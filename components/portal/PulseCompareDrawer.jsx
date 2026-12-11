@@ -56,7 +56,10 @@ export default function PulseCompareDrawer({
   useEffect(() => {
     if (!isOpen) return undefined;
     const onKeyDown = (e) => {
-      if (e.key === "Escape") onClose?.();
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        onClose?.();
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -102,22 +105,49 @@ export default function PulseCompareDrawer({
   const filterDriverItem = (it) => {
     if (!qLower) return true;
     return (
+      String(it.displayLabel || "").toLowerCase().includes(qLower) ||
+      String(it.summaryLabel || "").toLowerCase().includes(qLower) ||
       String(it.name || "").toLowerCase().includes(qLower) ||
       String(it.client || "").toLowerCase().includes(qLower) ||
+      String(it.jobName || "").toLowerCase().includes(qLower) ||
+      String(it.staffKind || "").toLowerCase().includes(qLower) ||
       String(it.sectionTitle || "").toLowerCase().includes(qLower)
     );
+  };
+
+  const renderEntityPrimaryLine = (it) => {
+    if (it?.client && it?.jobName) {
+      return (
+        <span>
+          <strong style={{ fontWeight: 700, color: "#0f172a" }}>{it.client}</strong>
+          <span style={{ fontWeight: 500, color: "#334155" }}> — {it.jobName}</span>
+        </span>
+      );
+    }
+    return <span style={{ fontWeight: 600, color: "#0f172a" }}>{it?.displayLabel || it?.name}</span>;
+  };
+
+  const getRoleTag = (it) =>
+    it?.staffKind === "employee" ? "Employee" : it?.staffKind === "contractor" ? "Contractor" : "";
+
+  const getDistinctSectionTitle = (it) => {
+    const sec = String(it?.sectionTitle || "").trim();
+    if (!sec) return "";
+    if (sec.toLowerCase() === String(analysis?.metricLabel || "").trim().toLowerCase()) return "";
+    return sec;
   };
 
   const renderDriverSection = (title, items, renderItem, emptyHide = true) => {
     const filtered = items.filter(filterDriverItem);
     if (emptyHide && filtered.length === 0) return null;
     return (
-      <div style={{ border: "1px solid #e2e8f0", borderRadius: "8px", overflow: "hidden", background: "#ffffff" }}>
+      <div style={{ border: "1px solid #e2e8f0", borderRadius: "8px", background: "#ffffff", flexShrink: 0 }}>
         <div
           style={{
             padding: "8px 12px",
             background: "#f8fafc",
             borderBottom: "1px solid #e2e8f0",
+            borderRadius: "8px 8px 0 0",
             fontSize: "12px",
             fontWeight: 700,
             color: "#0047AB",
@@ -156,7 +186,8 @@ export default function PulseCompareDrawer({
         style={{
           width: "540px",
           maxWidth: "100vw",
-          height: mobileVp?.height ? `${mobileVp.height}px` : "100%",
+          height: mobileVp?.height ? `${mobileVp.height}px` : "100vh",
+          maxHeight: mobileVp?.height ? `${mobileVp.height}px` : "100dvh",
           background: "#ffffff",
           boxShadow: "-10px 0 30px rgba(15, 23, 42, 0.2)",
           display: "flex",
@@ -174,6 +205,7 @@ export default function PulseCompareDrawer({
             justifyContent: "space-between",
             gap: "10px",
             background: "#ffffff",
+            flexShrink: 0,
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0 }}>
@@ -262,17 +294,19 @@ export default function PulseCompareDrawer({
 
         {/* Scrollable Body */}
         <div
+          className="pulse-compare-scroll-body"
           style={{
-            flex: 1,
+            flex: "1 1 0%",
             minHeight: 0,
             overflowY: "auto",
+            overflowX: "hidden",
+            WebkitOverflowScrolling: "touch",
+            overscrollBehavior: "contain",
             padding: "16px 18px",
-            display: "flex",
-            flexDirection: "column",
-            gap: "14px",
             background: "#f8fafc",
           }}
         >
+          <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
           {/* 1. Selected Figures Summary Cards */}
           {selectedFigures.length === 2 ? (
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
@@ -494,11 +528,189 @@ export default function PulseCompareDrawer({
           })()}
 
           {/* 4. Pairwise Constituent Line Bridge & Entity Drivers */}
-          {analysis.mode === "pair_same_metric" && analysis.drivers && (
+          {analysis.mode === "pair_same_metric" && analysis.drivers && analysis.drivers.bridgeMode === "cash_balance_window" && (
+            <>
+              <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", flexShrink: 0 }}>
+                <div
+                  style={{
+                    padding: "8px 12px",
+                    background: "#f8fafc",
+                    borderBottom: "1px solid #e2e8f0",
+                    borderRadius: "8px 8px 0 0",
+                    fontSize: "12px",
+                    fontWeight: 700,
+                    color: "#0047AB",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                  }}
+                >
+                  <span>Cashflow movements ({analysis.drivers.windowLabel})</span>
+                  <span style={{ fontSize: "11px", fontWeight: 700, color: analysis.drivers.windowNet >= 0 ? "#15803d" : "#b91c1c", fontVariantNumeric: "tabular-nums" }}>
+                    Net {fmtSigned(analysis.drivers.windowNet)}
+                  </span>
+                </div>
+                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                  <tbody>
+                    <tr style={{ borderBottom: "1px solid #e2e8f0", background: "#fafcff" }}>
+                      <td style={{ padding: "7px 12px", fontWeight: 600, color: "#475569" }}>
+                        {analysis.drivers.startPeriodLabel} {analysis.metricLabel.toLowerCase()}
+                      </td>
+                      <td style={{ padding: "7px 12px", textAlign: "right", fontWeight: 700, color: "#0f172a", fontVariantNumeric: "tabular-nums" }}>
+                        {fmtVal(analysis.drivers.startBalance)}
+                      </td>
+                    </tr>
+                    {(analysis.drivers.bridgeLines || []).map((line) => (
+                      <tr key={line.key || line.label} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                        <td style={{ padding: "7px 12px", color: "#0f172a" }}>
+                          <div style={{ fontWeight: 500 }}>{line.label}</div>
+                          {Array.isArray(line.taxSubItems) && line.taxSubItems.length > 0 && (
+                            <div style={{ fontSize: "11px", color: "#64748b", marginTop: "1px" }}>
+                              {line.taxSubItems.map((t) => `${t.label}: ${fmtSigned(t.amount)}`).join(" · ")}
+                            </div>
+                          )}
+                        </td>
+                        <td
+                          style={{
+                            padding: "7px 12px",
+                            textAlign: "right",
+                            fontWeight: 700,
+                            color: line.amount >= 0 ? "#15803d" : "#b91c1c",
+                            whiteSpace: "nowrap",
+                            fontVariantNumeric: "tabular-nums",
+                          }}
+                        >
+                          {fmtSigned(line.amount)}
+                        </td>
+                      </tr>
+                    ))}
+                    <tr style={{ background: "#f8fafc", borderTop: "1px solid #cbd5e1" }}>
+                      <td style={{ padding: "8px 12px", fontWeight: 700, color: "#0047AB" }}>
+                        {analysis.drivers.endPeriodLabel} {analysis.metricLabel.toLowerCase()}
+                      </td>
+                      <td
+                        style={{
+                          padding: "8px 12px",
+                          textAlign: "right",
+                          fontWeight: 800,
+                          color: analysis.drivers.endBalance < 0 ? "#b91c1c" : "#0047AB",
+                          fontVariantNumeric: "tabular-nums",
+                        }}
+                      >
+                        {fmtVal(analysis.drivers.endBalance)}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              {(analysis.drivers.cashOutflows?.length || 0) + (analysis.drivers.cashInflows?.length || 0) > 8 && (
+                <input
+                  type="text"
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  placeholder="Filter cashflow items..."
+                  style={{
+                    width: "100%",
+                    boxSizing: "border-box",
+                    padding: "7px 10px",
+                    borderRadius: "6px",
+                    border: "1px solid #cbd5e1",
+                    fontSize: "12.5px",
+                    background: "#ffffff",
+                  }}
+                />
+              )}
+
+              {renderDriverSection(
+                `Cash outflows in ${analysis.drivers.windowLabel}`,
+                analysis.drivers.cashOutflows || [],
+                (it, idx, isLast) => {
+                  const subMeta = [
+                    getRoleTag(it),
+                    getDistinctSectionTitle(it),
+                    it.subLabel,
+                    it.detail,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ");
+                  return (
+                    <div
+                      key={(it.entityKey || it.name) + idx}
+                      style={{
+                        padding: "8px 12px",
+                        borderBottom: isLast ? "none" : "1px solid #f1f5f9",
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "flex-start",
+                        gap: "12px",
+                        fontSize: "12.5px",
+                      }}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <div>{renderEntityPrimaryLine(it)}</div>
+                        {subMeta && (
+                          <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px" }}>
+                            {subMeta}
+                          </div>
+                        )}
+                      </div>
+                      <div style={{ fontWeight: 700, color: "#b91c1c", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
+                        {fmtSigned(it.amount)}
+                      </div>
+                    </div>
+                  );
+                }
+              )}
+
+              {renderDriverSection(
+                `Cash inflows in ${analysis.drivers.windowLabel}`,
+                analysis.drivers.cashInflows || [],
+                (it, idx, isLast) => {
+                  const subMeta = [
+                    getRoleTag(it),
+                    getDistinctSectionTitle(it),
+                    it.subLabel,
+                    it.detail,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ");
+                  return (
+                    <div
+                      key={(it.entityKey || it.name) + idx}
+                      style={{
+                        padding: "8px 12px",
+                        borderBottom: isLast ? "none" : "1px solid #f1f5f9",
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "flex-start",
+                        gap: "12px",
+                        fontSize: "12.5px",
+                      }}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <div>{renderEntityPrimaryLine(it)}</div>
+                        {subMeta && (
+                          <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px" }}>
+                            {subMeta}
+                          </div>
+                        )}
+                      </div>
+                      <div style={{ fontWeight: 700, color: "#15803d", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
+                        {fmtSigned(it.amount)}
+                      </div>
+                    </div>
+                  );
+                }
+              )}
+            </>
+          )}
+
+          {analysis.mode === "pair_same_metric" && analysis.drivers && analysis.drivers.bridgeMode !== "cash_balance_window" && (
             <>
               {analysis.drivers.subLineDiffs.length > 0 && (
-                <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", overflow: "hidden" }}>
-                  <div style={{ padding: "8px 12px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0", fontSize: "12px", fontWeight: 700, color: "#0047AB" }}>
+                <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", flexShrink: 0 }}>
+                  <div style={{ padding: "8px 12px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0", borderRadius: "8px 8px 0 0", fontSize: "12px", fontWeight: 700, color: "#0047AB" }}>
                     Line breakdown
                   </div>
                   <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
@@ -548,104 +760,133 @@ export default function PulseCompareDrawer({
               {renderDriverSection(
                 `Added in ${selectedFigures[1].periodLabel}`,
                 analysis.drivers.added,
-                (it, idx, isLast) => (
-                  <div
-                    key={it.entityKey + idx}
-                    style={{
-                      padding: "8px 12px",
-                      borderBottom: isLast ? "none" : "1px solid #f1f5f9",
-                      display: "flex",
-                      justifyContent: "space-between",
-                      alignItems: "flex-start",
-                      gap: "12px",
-                      fontSize: "12.5px",
-                    }}
-                  >
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontWeight: 600, color: "#0f172a" }}>{it.name}</div>
-                      {(it.client || it.sectionTitle || it.detailB) && (
-                        <div style={{ fontSize: "11px", color: "#64748b" }}>
-                          {[it.sectionTitle, it.client, it.detailB].filter(Boolean).join(" · ")}
-                        </div>
-                      )}
+                (it, idx, isLast) => {
+                  const subMeta = [
+                    getRoleTag(it),
+                    getDistinctSectionTitle(it),
+                    it.subLabel,
+                    it.detailB,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ");
+                  return (
+                    <div
+                      key={it.entityKey + idx}
+                      style={{
+                        padding: "8px 12px",
+                        borderBottom: isLast ? "none" : "1px solid #f1f5f9",
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "flex-start",
+                        gap: "12px",
+                        fontSize: "12.5px",
+                      }}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <div>{renderEntityPrimaryLine(it)}</div>
+                        {subMeta && (
+                          <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px" }}>
+                            {subMeta}
+                          </div>
+                        )}
+                      </div>
+                      <div style={{ fontWeight: 700, color: "#15803d", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
+                        {fmtSigned(it.amountB)}
+                      </div>
                     </div>
-                    <div style={{ fontWeight: 700, color: "#15803d", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
-                      {fmtSigned(it.amountB)}
-                    </div>
-                  </div>
-                )
+                  );
+                }
               )}
 
               {renderDriverSection(
                 `Changed between periods`,
                 analysis.drivers.changed,
-                (it, idx, isLast) => (
-                  <div
-                    key={it.entityKey + idx}
-                    style={{
-                      padding: "8px 12px",
-                      borderBottom: isLast ? "none" : "1px solid #f1f5f9",
-                      display: "flex",
-                      justifyContent: "space-between",
-                      alignItems: "flex-start",
-                      gap: "12px",
-                      fontSize: "12.5px",
-                    }}
-                  >
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontWeight: 600, color: "#0f172a" }}>{it.name}</div>
-                      <div style={{ fontSize: "11px", color: "#64748b", fontVariantNumeric: "tabular-nums" }}>
-                        {fmtVal(it.amountA)} → {fmtVal(it.amountB)}
-                        {it.sectionTitle ? ` · ${it.sectionTitle}` : ""}
-                      </div>
-                    </div>
+                (it, idx, isLast) => {
+                  const subMeta = [
+                    getRoleTag(it),
+                    getDistinctSectionTitle(it),
+                    it.subLabel,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ");
+                  return (
                     <div
+                      key={it.entityKey + idx}
                       style={{
-                        fontWeight: 700,
-                        color: it.delta >= 0 ? "#0047AB" : "#b91c1c",
-                        whiteSpace: "nowrap",
-                        fontVariantNumeric: "tabular-nums",
+                        padding: "8px 12px",
+                        borderBottom: isLast ? "none" : "1px solid #f1f5f9",
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "flex-start",
+                        gap: "12px",
+                        fontSize: "12.5px",
                       }}
                     >
-                      {fmtSigned(it.delta)}
+                      <div style={{ minWidth: 0 }}>
+                        <div>{renderEntityPrimaryLine(it)}</div>
+                        <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px", fontVariantNumeric: "tabular-nums" }}>
+                          {fmtVal(it.amountA)} → {fmtVal(it.amountB)}
+                          {subMeta ? ` · ${subMeta}` : ""}
+                        </div>
+                      </div>
+                      <div
+                        style={{
+                          fontWeight: 700,
+                          color: it.delta >= 0 ? "#0047AB" : "#b91c1c",
+                          whiteSpace: "nowrap",
+                          fontVariantNumeric: "tabular-nums",
+                        }}
+                      >
+                        {fmtSigned(it.delta)}
+                      </div>
                     </div>
-                  </div>
-                )
+                  );
+                }
               )}
 
               {renderDriverSection(
                 `Ended after ${selectedFigures[0].periodLabel}`,
                 analysis.drivers.removed,
-                (it, idx, isLast) => (
-                  <div
-                    key={it.entityKey + idx}
-                    style={{
-                      padding: "8px 12px",
-                      borderBottom: isLast ? "none" : "1px solid #f1f5f9",
-                      display: "flex",
-                      justifyContent: "space-between",
-                      alignItems: "flex-start",
-                      gap: "12px",
-                      fontSize: "12.5px",
-                    }}
-                  >
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontWeight: 600, color: "#0f172a" }}>{it.name}</div>
-                      {(it.client || it.sectionTitle || it.detailA) && (
-                        <div style={{ fontSize: "11px", color: "#64748b" }}>
-                          {[it.sectionTitle, it.client, it.detailA].filter(Boolean).join(" · ")}
-                        </div>
-                      )}
+                (it, idx, isLast) => {
+                  const subMeta = [
+                    getRoleTag(it),
+                    getDistinctSectionTitle(it),
+                    it.subLabel,
+                    it.detailA,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ");
+                  return (
+                    <div
+                      key={it.entityKey + idx}
+                      style={{
+                        padding: "8px 12px",
+                        borderBottom: isLast ? "none" : "1px solid #f1f5f9",
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "flex-start",
+                        gap: "12px",
+                        fontSize: "12.5px",
+                      }}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <div>{renderEntityPrimaryLine(it)}</div>
+                        {subMeta && (
+                          <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px" }}>
+                            {subMeta}
+                          </div>
+                        )}
+                      </div>
+                      <div style={{ fontWeight: 700, color: "#b91c1c", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
+                        {fmtSigned(-it.amountA)}
+                      </div>
                     </div>
-                    <div style={{ fontWeight: 700, color: "#b91c1c", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
-                      {fmtSigned(-it.amountA)}
-                    </div>
-                  </div>
-                )
+                  );
+                }
               )}
 
               {analysis.drivers.unchanged.length > 0 && (
-                <div style={{ border: "1px solid #e2e8f0", borderRadius: "8px", overflow: "hidden", background: "#ffffff" }}>
+                <div style={{ border: "1px solid #e2e8f0", borderRadius: "8px", background: "#ffffff", flexShrink: 0 }}>
                   <button
                     type="button"
                     onClick={() => setUnchangedOpen((prev) => !prev)}
@@ -654,6 +895,7 @@ export default function PulseCompareDrawer({
                       padding: "8px 12px",
                       background: "#f8fafc",
                       border: "none",
+                      borderRadius: unchangedOpen ? "8px 8px 0 0" : "8px",
                       cursor: "pointer",
                       display: "flex",
                       justifyContent: "space-between",
@@ -682,12 +924,16 @@ export default function PulseCompareDrawer({
                             borderBottom: idx === analysis.drivers.unchanged.length - 1 ? "none" : "1px solid #f1f5f9",
                             display: "flex",
                             justifyContent: "space-between",
+                            gap: "10px",
                             fontSize: "12px",
                             color: "#475569",
                           }}
                         >
-                          <span>{it.name}</span>
-                          <span style={{ fontVariantNumeric: "tabular-nums" }}>{fmtVal(it.amountB)}</span>
+                          <span style={{ minWidth: 0 }}>
+                            {renderEntityPrimaryLine(it)}
+                            {getRoleTag(it) ? ` (${getRoleTag(it).toLowerCase()})` : ""}
+                          </span>
+                          <span style={{ fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>{fmtVal(it.amountB)}</span>
                         </div>
                       ))}
                     </div>
@@ -700,8 +946,8 @@ export default function PulseCompareDrawer({
           {/* 5. Multi-period Step-by-Step Transitions & Top Contributors */}
           {analysis.mode === "multi_same_metric" && (
             <>
-              <div style={{ border: "1px solid #e2e8f0", borderRadius: "8px", overflow: "hidden", background: "#ffffff" }}>
-                <div style={{ padding: "8px 12px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0", fontSize: "12px", fontWeight: 700, color: "#0047AB" }}>
+              <div style={{ border: "1px solid #e2e8f0", borderRadius: "8px", background: "#ffffff", flexShrink: 0 }}>
+                <div style={{ padding: "8px 12px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0", borderRadius: "8px 8px 0 0", fontSize: "12px", fontWeight: 700, color: "#0047AB" }}>
                   Step-by-step movements
                 </div>
                 {analysis.stepTransitions.map((st, idx) => {
@@ -760,8 +1006,8 @@ export default function PulseCompareDrawer({
               </div>
 
               {analysis.topContributors.length > 0 && (
-                <div style={{ border: "1px solid #e2e8f0", borderRadius: "8px", overflow: "hidden", background: "#ffffff" }}>
-                  <div style={{ padding: "8px 12px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0", fontSize: "12px", fontWeight: 700, color: "#0047AB" }}>
+                <div style={{ border: "1px solid #e2e8f0", borderRadius: "8px", background: "#ffffff", flexShrink: 0 }}>
+                  <div style={{ padding: "8px 12px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0", borderRadius: "8px 8px 0 0", fontSize: "12px", fontWeight: 700, color: "#0047AB" }}>
                     Top contributors across selection
                   </div>
                   {analysis.topContributors.map((c, idx) => (
@@ -772,11 +1018,15 @@ export default function PulseCompareDrawer({
                         borderBottom: idx === analysis.topContributors.length - 1 ? "none" : "1px solid #f1f5f9",
                         display: "flex",
                         justifyContent: "space-between",
+                        gap: "10px",
                         fontSize: "12px",
                       }}
                     >
-                      <span style={{ fontWeight: 500, color: "#0f172a" }}>{c.name}</span>
-                      <span style={{ fontWeight: 700, color: "#0047AB", fontVariantNumeric: "tabular-nums" }}>
+                      <span style={{ minWidth: 0 }}>
+                        {renderEntityPrimaryLine(c)}
+                        {getRoleTag(c) ? ` (${getRoleTag(c).toLowerCase()})` : ""}
+                      </span>
+                      <span style={{ fontWeight: 700, color: "#0047AB", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
                         {fmtVal(c.total)}
                       </span>
                     </div>
@@ -802,9 +1052,12 @@ export default function PulseCompareDrawer({
                   {(fig.entities?.length || 0) > 0 ? (
                     <div style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
                       {fig.entities.slice(0, 5).map((e, eIdx) => (
-                        <div key={eIdx} style={{ display: "flex", justifyContent: "space-between", fontSize: "11.5px", color: "#475569" }}>
-                          <span>{e.name}</span>
-                          <span style={{ fontVariantNumeric: "tabular-nums" }}>{fmtVal(e.amount, fig.valueKind)}</span>
+                        <div key={eIdx} style={{ display: "flex", justifyContent: "space-between", gap: "8px", fontSize: "11.5px", color: "#475569" }}>
+                          <span style={{ minWidth: 0 }}>
+                            {renderEntityPrimaryLine(e)}
+                            {getRoleTag(e) ? ` (${getRoleTag(e).toLowerCase()})` : ""}
+                          </span>
+                          <span style={{ fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>{fmtVal(e.amount, fig.valueKind)}</span>
                         </div>
                       ))}
                     </div>
@@ -826,6 +1079,7 @@ export default function PulseCompareDrawer({
               ))}
             </div>
           )}
+          </div>
         </div>
 
         {/* Footer */}
@@ -838,6 +1092,7 @@ export default function PulseCompareDrawer({
             justifyContent: "space-between",
             alignItems: "center",
             gap: "10px",
+            flexShrink: 0,
           }}
         >
           <button

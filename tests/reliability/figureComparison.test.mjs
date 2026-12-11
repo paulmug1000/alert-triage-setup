@@ -152,15 +152,33 @@ test("pairwise same-metric entity diff reconciles added, removed, changed, and u
   assert.equal(analysis.mode, "pair_same_metric");
   assert.equal(analysis.delta, 10000);
   assert.equal(analysis.isFavorable, true);
-  assert.ok(analysis.drivers.added.some((x) => x.name === "Acme rebrand" && x.amountB === 18000));
-  assert.ok(analysis.drivers.removed.some((x) => x.name === "Beta discovery" && x.amountA === 8000));
-  assert.ok(analysis.drivers.unchanged.some((x) => x.name === "Ongoing retainer"));
+  assert.ok(
+    analysis.drivers.added.some(
+      (x) =>
+        x.name === "Acme rebrand" &&
+        x.client === "Acme Co" &&
+        x.jobName === "Acme rebrand" &&
+        x.displayLabel === "Acme Co — Acme rebrand" &&
+        x.amountB === 18000
+    )
+  );
+  assert.ok(
+    analysis.drivers.removed.some(
+      (x) =>
+        x.name === "Beta discovery" &&
+        x.client === "Beta Inc" &&
+        x.jobName === "Beta discovery" &&
+        x.amountA === 8000
+    )
+  );
+  assert.ok(analysis.drivers.unchanged.some((x) => x.name === "Ongoing retainer" && x.client === "Alpha Ltd"));
   assert.equal(analysis.drivers.residualDelta, 0);
-  assert.match(analysis.narrative, /Acme rebrand/);
+  assert.match(analysis.narrative, /Acme Co – Acme rebrand/);
   assert.match(analysis.narrative, /reconciled actuals/i);
   assert.equal(FORBIDDEN_SPREADSHEET_WORDS_RE.test(analysis.narrative), false);
 
   const clipText = formatComparisonSummaryText(analysis);
+  assert.match(clipText, /Acme Co – Acme rebrand/);
   assert.equal(FORBIDDEN_SPREADSHEET_WORDS_RE.test(clipText), false);
 });
 
@@ -442,4 +460,521 @@ test("buildQuickComparePresets generates Previous period, Prior year, and Budget
   assert.ok(presets.some((p) => p.id === "prior_year" && p.targetSnapshot.periodLabel === "Jun 25"));
   assert.ok(presets.some((p) => p.id === "vs_budget_lazy" && p.requiresBudgetFetch === true));
   assert.equal(normalizeComparisonMetric("Total income").metricKey, "total_revenue");
+});
+
+test("job comparison includes end-client in summary and disambiguates identical job names across clients", () => {
+  const keyData = {
+    currencySymbol: "£",
+    thousandsSeparator: ",",
+    outgoingsMeta: { mode: "Revenue", directCostsMode: "Contractors" },
+    jobs: {
+      confirmed: [
+        {
+          id: "k1",
+          jobName: "Klaviyo Support",
+          client: "Wild Cosmetics Ltd",
+          type: "Confirmed",
+          projectRetainer: "Project",
+          startDate: "2026-10-01",
+          endDate: "2026-10-31",
+          revenue: 3396,
+          directCosts: 0,
+        },
+        {
+          id: "k1_nov",
+          jobName: "Klaviyo Support",
+          client: "Wild Cosmetics Ltd",
+          type: "Confirmed",
+          projectRetainer: "Project",
+          startDate: "2026-11-01",
+          endDate: "2026-11-30",
+          revenue: 9850,
+          directCosts: 0,
+        },
+        {
+          id: "k2_nov",
+          jobName: "Klaviyo Support",
+          client: "Glow Skincare Ltd",
+          type: "Confirmed",
+          projectRetainer: "Project",
+          startDate: "2026-11-01",
+          endDate: "2026-11-30",
+          revenue: 2600,
+          directCosts: 0,
+        },
+      ],
+      pipeline: [],
+    },
+  };
+
+  const octSnap = createFigureSnapshot({
+    sourceType: "performance_fy",
+    sourceBadge: "Performance",
+    label: "Confirmed revenue",
+    fyLabel: "FY27",
+    periodLabel: "Oct 26",
+    periodKey: "FY27::m_6",
+    rawValue: 3396,
+    yearIdx: 1,
+    monthIdx: 6,
+    keyData,
+    targetDate: new Date(2026, 9, 1),
+  });
+  const novSnap = createFigureSnapshot({
+    sourceType: "performance_fy",
+    sourceBadge: "Performance",
+    label: "Confirmed revenue",
+    fyLabel: "FY27",
+    periodLabel: "Nov 26",
+    periodKey: "FY27::m_7",
+    rawValue: 12450,
+    yearIdx: 1,
+    monthIdx: 7,
+    keyData,
+    targetDate: new Date(2026, 10, 1),
+  });
+
+  const res = analyzeFigureComparison([octSnap, novSnap]);
+  assert.ok(
+    res.drivers.changed.some(
+      (x) => x.client === "Wild Cosmetics Ltd" && x.jobName === "Klaviyo Support" && x.delta === 6454
+    )
+  );
+  assert.ok(
+    res.drivers.added.some(
+      (x) => x.client === "Glow Skincare Ltd" && x.jobName === "Klaviyo Support" && x.amountB === 2600
+    )
+  );
+  assert.match(res.narrative, /Wild Cosmetics Ltd – Klaviyo Support/);
+  assert.match(res.narrative, /Glow Skincare Ltd – Klaviyo Support/);
+  assert.equal(FORBIDDEN_SPREADSHEET_WORDS_RE.test(res.narrative), false);
+});
+
+test("staff cost comparisons tag employees and contractors in summary while leaving non-person lines untagged", () => {
+  const keyData = {
+    currencySymbol: "£",
+    thousandsSeparator: ",",
+    outgoingsMeta: {
+      mode: "Revenue",
+      directCostsMode: "Contractors",
+      salariesDel: { 0: new Array(12).fill(0) },
+      makingUpCosBase: { 0: [500, 1200, ...new Array(10).fill(0)] },
+    },
+    salaries: {
+      staff: [
+        { name: "Jane Doe", role: "Lead", deliveryPct: "100%", actualAnnualCost: 48000 },
+        { name: "Sam Lee", role: "Dev", deliveryPct: "100%", actualAnnualCost: 36000 },
+      ],
+    },
+    outgoings: {
+      headers: {
+        1: ["Apr 26", "May 26", "Jun 26", "Jul 26", "Aug 26", "Sep 26", "Oct 26", "Nov 26", "Dec 26", "Jan 27", "Feb 27", "Mar 27"],
+      },
+      contractors: [
+        {
+          name: "Alex Freelance",
+          deliveryPct: "100%",
+          allocations: { 1: [1000, 3500, ...new Array(10).fill(0)] },
+          rawAllocations: { 1: [1000, 3500, ...new Array(10).fill(0)] },
+        },
+      ],
+      dividends: [],
+      expenses: [],
+    },
+    jobs: {
+      confirmed: [
+        {
+          id: "dc1",
+          jobName: "Purchase Order #8672",
+          client: "Acme Co",
+          type: "Confirmed",
+          projectRetainer: "Project",
+          startDate: "2026-05-01",
+          endDate: "2026-05-31",
+          revenue: 5000,
+          directCosts: 900,
+        },
+      ],
+      pipeline: [],
+    },
+  };
+
+  // Set salariesDel accurately for May (idx 1) so Employment allowance stays out
+  keyData.outgoingsMeta.salariesDel[0][0] = 7000;
+  keyData.outgoingsMeta.salariesDel[0][1] = 8500;
+
+  const aprSnap = createFigureSnapshot({
+    sourceType: "performance_fy",
+    label: "Staff costs - delivery",
+    fyLabel: "FY27",
+    periodLabel: "Apr 26",
+    periodKey: "FY27::m_0",
+    rawValue: 8500,
+    yearIdx: 1,
+    monthIdx: 0,
+    keyData,
+    targetDate: new Date(2026, 3, 1),
+  });
+
+  // Simulate salary bump + contractor increase in May 26 + direct cost job
+  keyData.salaries.staff[0].actualAnnualCost = 66000; // +1500/mo in May if separated, wait let's adjust contractor vs employee cleanly via direct items snapshot
+  const aprClean = createFigureSnapshot({
+    sourceType: "performance_fy",
+    label: "Staff costs - delivery",
+    fyLabel: "FY27",
+    periodLabel: "Apr 26",
+    periodKey: "FY27::m_0",
+    rawValue: 8500,
+    deepDiveData: {
+      title: "Delivery staff costs",
+      period: "Apr 26",
+      total: 8500,
+      items: [],
+      sections: [
+        { key: "salaries", title: "Salaries", amount: 7000, isAccordion: true, items: [{ name: "Jane Doe", role: "Lead", staffKind: "employee", amount: 4000 }, { name: "Employment allowance", role: "", amount: 500 }] },
+        { key: "contractors", title: "Contractors", amount: 1000, isAccordion: true, items: [{ name: "Alex Freelance", staffKind: "contractor", amount: 1000 }] },
+        { key: "cos", title: "Making up CoS", amount: 500, isAccordion: false, items: [] },
+      ],
+    },
+  });
+
+  const mayClean = createFigureSnapshot({
+    sourceType: "performance_fy",
+    label: "Staff costs - delivery",
+    fyLabel: "FY27",
+    periodLabel: "May 26",
+    periodKey: "FY27::m_1",
+    rawValue: 13400,
+    deepDiveData: {
+      title: "Delivery staff costs",
+      period: "May 26",
+      total: 13400,
+      items: [],
+      sections: [
+        { key: "salaries", title: "Salaries", amount: 8500, isAccordion: true, items: [{ name: "Jane Doe", role: "Lead", staffKind: "employee", amount: 6500 }, { name: "Employment allowance", role: "", amount: 500 }] },
+        { key: "contractors", title: "Contractors", amount: 4400, isAccordion: true, items: [{ name: "Alex Freelance", staffKind: "contractor", amount: 3500 }, { name: "Acme Co – Purchase Order #8672", client: "Acme Co", jobName: "Purchase Order #8672", isJobDirectCost: true, amount: 900 }] },
+        { key: "cos", title: "Making up CoS", amount: 500, isAccordion: false, items: [] },
+      ],
+    },
+  });
+
+  const res = analyzeFigureComparison([aprClean, mayClean]);
+  assert.equal(res.drivers.changed.find((x) => x.name === "Jane Doe")?.staffKind, "employee");
+  assert.equal(res.drivers.changed.find((x) => x.name === "Alex Freelance")?.staffKind, "contractor");
+  assert.equal(res.drivers.added.find((x) => x.jobName === "Purchase Order #8672")?.staffKind, "");
+  assert.equal(res.drivers.unchanged.find((x) => x.name === "Employment allowance")?.staffKind, "");
+  assert.match(res.narrative, /Jane Doe \(employee\)/);
+  assert.match(res.narrative, /Alex Freelance \(contractor\)/);
+  assert.match(res.narrative, /Acme Co – Purchase Order #8672/);
+  assert.doesNotMatch(res.narrative, /Purchase Order #8672 \(contractor\)/);
+  assert.doesNotMatch(res.narrative, /Employment allowance \(employee\)/);
+
+  const clip = formatComparisonSummaryText(res);
+  assert.match(clip, /Jane Doe \(employee\)/);
+  assert.match(clip, /Alex Freelance \(contractor\)/);
+
+  // Also test inferred section-based tagging when staffKind isn't pre-populated on raw entity
+  assert.ok(aprSnap.entities.some((e) => e.name === "Jane Doe" && e.staffKind === "employee"));
+  assert.ok(aprSnap.entities.some((e) => e.name === "Alex Freelance" && e.staffKind === "contractor"));
+  assert.equal(aprSnap.entities.find((e) => e.name === "Making up CoS")?.staffKind || "", "");
+});
+
+test("closing balance comparison explains intervening cash inflows and outflows rather than Net cash movement or Opening balance", () => {
+  const buildTimeline = () => ({
+    sectionKey: "excl",
+    months: [
+      {
+        monthIdx: 0,
+        periodLabel: "Jan 27",
+        opening: 5000,
+        net: 4798,
+        closing: 9798,
+        lines: [
+          {
+            key: "cashConfInflow",
+            label: "Confirmed cash incoming",
+            ddType: "cashConfInflow",
+            amount: 24798,
+            entities: [{ name: "Retainer Jan", client: "Alpha Ltd", amount: 24798 }],
+          },
+          {
+            key: "cashSalaries",
+            label: "Salaries",
+            ddType: "cashSalaries",
+            amount: -15000,
+            entities: [
+              { name: "Net Payroll", amount: -11000 },
+              { name: "HMRC (PAYE & NICs)", amount: -4000 },
+            ],
+          },
+          {
+            key: "cashOutgoings",
+            label: "Other expenses",
+            ddType: "cashOutgoings",
+            amount: -5000,
+            entities: [{ name: "Office rent", amount: -5000 }],
+          },
+        ],
+      },
+      {
+        monthIdx: 1,
+        periodLabel: "Feb 27",
+        opening: 9798,
+        net: -10341,
+        closing: -543,
+        lines: [
+          {
+            key: "cashConfInflow",
+            label: "Confirmed cash incoming",
+            ddType: "cashConfInflow",
+            amount: 22000,
+            entities: [
+              { name: "Platform build", client: "Beta Co", amount: 15000 },
+              { name: "Support retainer", client: "Alpha Ltd", amount: 7000 },
+            ],
+          },
+          {
+            key: "cashSalaries",
+            label: "Salaries",
+            ddType: "cashSalaries",
+            amount: -14500,
+            entities: [
+              { name: "Net Payroll", amount: -10500 },
+              { name: "HMRC (PAYE & NICs)", amount: -4000 },
+            ],
+          },
+          {
+            key: "cashTaxes",
+            label: "Tax payments",
+            ddType: "cashTaxes",
+            amount: -9800,
+            flatBreakdown: { baseItems: [{ title: "VAT", amount: -9800 }], adjTotal: 0 },
+            entities: [{ name: "VAT", amount: -9800 }],
+          },
+          {
+            key: "cashOutgoings",
+            label: "Other expenses",
+            ddType: "cashOutgoings",
+            amount: -8041,
+            entities: [
+              { name: "Software", amount: -3200 },
+              { name: "Office rent", amount: -4841 },
+            ],
+          },
+        ],
+      },
+      {
+        monthIdx: 2,
+        periodLabel: "Mar 27",
+        opening: -543,
+        net: 4543,
+        closing: 4000,
+        lines: [
+          {
+            key: "cashConfInflow",
+            label: "Confirmed cash incoming",
+            ddType: "cashConfInflow",
+            amount: 26543,
+            entities: [{ name: "Q1 milestone", client: "Gamma PLC", amount: 26543 }],
+          },
+          {
+            key: "cashSalaries",
+            label: "Salaries",
+            ddType: "cashSalaries",
+            amount: -14500,
+            entities: [{ name: "Net Payroll", amount: -14500 }],
+          },
+          {
+            key: "cashOutgoings",
+            label: "Other expenses",
+            ddType: "cashOutgoings",
+            amount: -7500,
+            entities: [{ name: "Software", amount: -7500 }],
+          },
+        ],
+      },
+    ],
+  });
+
+  const timeline = buildTimeline();
+  const janSnap = createFigureSnapshot({
+    sourceType: "cash_excl",
+    label: "Closing balance",
+    isCash: true,
+    periodLabel: "Jan 27",
+    periodKey: "cash_excl::m_0",
+    rawValue: 9798,
+    displayValue: "£9,798",
+    monthIdx: 0,
+    cashBridgeTimeline: timeline,
+  });
+  const febSnap = createFigureSnapshot({
+    sourceType: "cash_excl",
+    label: "Closing balance",
+    isCash: true,
+    periodLabel: "Feb 27",
+    periodKey: "cash_excl::m_1",
+    rawValue: -543,
+    displayValue: "-£543",
+    monthIdx: 1,
+    cashBridgeTimeline: timeline,
+  });
+  const marSnap = createFigureSnapshot({
+    sourceType: "cash_excl",
+    label: "Closing balance",
+    isCash: true,
+    periodLabel: "Mar 27",
+    periodKey: "cash_excl::m_2",
+    rawValue: 4000,
+    displayValue: "£4,000",
+    monthIdx: 2,
+    cashBridgeTimeline: timeline,
+  });
+
+  // 1. Pairwise Feb vs Jan
+  const pairRes = analyzeFigureComparison([janSnap, febSnap]);
+  assert.equal(pairRes.drivers.bridgeMode, "cash_balance_window");
+  assert.equal(pairRes.drivers.windowLabel, "Feb 27");
+  assert.equal(pairRes.drivers.totalInflows, 22000);
+  assert.equal(pairRes.drivers.totalOutflows, -32341);
+  assert.equal(pairRes.drivers.windowNet, -10341);
+  assert.equal(pairRes.drivers.startBalance + pairRes.drivers.windowNet, pairRes.drivers.endBalance);
+  assert.doesNotMatch(pairRes.narrative, /The largest drivers were Net cash movement/i);
+  assert.doesNotMatch(pairRes.narrative, /\bOpening balance\b/i);
+  assert.match(pairRes.narrative, /Salaries/);
+  assert.match(pairRes.narrative, /Tax payments.*VAT/);
+  assert.match(pairRes.narrative, /Other expenses/);
+
+  const clip = formatComparisonSummaryText(pairRes);
+  assert.match(clip, /Cashflow movements \(Feb 27\):/);
+  assert.match(clip, /Largest cash outflows:/);
+
+  // 2. Multi-month span Jan -> Mar aggregates Feb + Mar
+  const spanRes = analyzeFigureComparison([janSnap, marSnap]);
+  assert.equal(spanRes.drivers.bridgeMode, "cash_balance_window");
+  assert.equal(spanRes.drivers.windowLabel, "Feb 27 – Mar 27");
+  assert.equal(spanRes.drivers.totalInflows, 48543);
+  assert.equal(spanRes.drivers.totalOutflows, -54341);
+  assert.equal(spanRes.drivers.windowNet, -5798);
+
+  // 3. Senior redaction allows cash inflows & expenses while masking payroll breakdown items
+  const seniorRes = analyzeFigureComparison([janSnap, febSnap], { isSenior: true });
+  assert.equal(seniorRes.drivers.bridgeMode, "cash_balance_window");
+  assert.ok(seniorRes.drivers.bridgeLines.some((l) => l.label === "Salaries" && l.amount === -14500));
+  assert.equal(seniorRes.drivers.cashOutflows.some((e) => e.name === "Net Payroll" || e.name === "HMRC (PAYE & NICs)"), false);
+  assert.ok(seniorRes.drivers.cashOutflows.some((e) => e.name === "Office rent"));
+});
+
+test("cross-series Excl vs Incl Closing balance decomposes cumulative pipeline inflows and net cash movement avoids +2x drift", () => {
+  const exclTimeline = {
+    sectionKey: "excl",
+    months: [
+      {
+        monthIdx: 0,
+        periodLabel: "Jan 27",
+        opening: 5000,
+        net: 5000,
+        closing: 10000,
+        lines: [
+          {
+            key: "cashConfInflow",
+            label: "Confirmed cash incoming",
+            ddType: "cashConfInflow",
+            amount: 15000,
+            entities: [{ name: "Core Retainer", client: "Alpha Ltd", amount: 15000 }],
+          },
+          {
+            key: "cashOutgoings",
+            label: "Other expenses",
+            ddType: "cashOutgoings",
+            amount: -10000,
+            entities: [{ name: "Software", amount: -10000 }],
+          },
+        ],
+      },
+    ],
+  };
+
+  const inclTimeline = {
+    sectionKey: "incl",
+    months: [
+      {
+        monthIdx: 0,
+        periodLabel: "Jan 27",
+        opening: 5000,
+        net: 12500,
+        closing: 17500,
+        lines: [
+          ...exclTimeline.months[0].lines,
+          {
+            key: "cashPipeInflow",
+            label: "Pipeline cash incoming",
+            ddType: "cashPipeInflow",
+            amount: 9000,
+            entities: [{ name: "New Pitch", client: "Delta Ltd", amount: 9000 }],
+          },
+          {
+            key: "cashDirCosts",
+            label: "Direct costs",
+            ddType: "cashDirCosts",
+            amount: -1500,
+            entities: [{ name: "Pass-through Print", client: "Delta Ltd", amount: -1500 }],
+          },
+        ],
+      },
+    ],
+  };
+
+  const exclClose = createFigureSnapshot({
+    sourceType: "cash_excl",
+    sourceBadge: "Cashflow (excl. pipeline)",
+    label: "Closing balance",
+    isCash: true,
+    periodLabel: "Jan 27",
+    periodKey: "cash_excl::m_0",
+    rawValue: 10000,
+    monthIdx: 0,
+    cashBridgeTimeline: exclTimeline,
+  });
+
+  const inclClose = createFigureSnapshot({
+    sourceType: "cash_incl",
+    sourceBadge: "Cashflow (incl. pipeline)",
+    label: "Closing balance",
+    isCash: true,
+    periodLabel: "Jan 27",
+    periodKey: "cash_incl::m_0",
+    rawValue: 17500,
+    monthIdx: 0,
+    cashBridgeTimeline: inclTimeline,
+  });
+
+  const crossRes = analyzeFigureComparison([exclClose, inclClose]);
+  assert.equal(crossRes.delta, 7500);
+  assert.ok(crossRes.drivers.added.some((x) => x.client === "Delta Ltd" && x.jobName === "New Pitch" && x.amountB === 9000));
+  assert.match(crossRes.narrative, /Delta Ltd – New Pitch/);
+
+  // Net cash movement single-cell popover decomposition must preserve signed negative cellValue (no +2x Manual adjustment)
+  const netDd = buildCompositeRowDeepDiveData({
+    metricKey: "cash_net",
+    rowLabel: "Net cash movement",
+    periodLabel: "Jan 27",
+    cellVal: -9800,
+    subLines: [
+      {
+        key: "cashTaxes",
+        label: "Tax payments",
+        amount: -9800,
+        ddType: "cashTaxes",
+        flatBreakdown: { baseItems: [{ title: "VAT", amount: -9800 }], adjTotal: 0 },
+      },
+    ],
+    keyData: { vatRate: 0.2 },
+    yearIndex: 1,
+    monthIndex: 0,
+  });
+  const taxSec = netDd.sections.find((s) => s.key === "cashTaxes");
+  assert.ok(taxSec);
+  assert.equal(taxSec.items.some((it) => String(it.name || "").includes("Manual adjustment")), false);
+  assert.ok(taxSec.items.some((it) => it.name === "VAT" && it.amount === -9800));
 });

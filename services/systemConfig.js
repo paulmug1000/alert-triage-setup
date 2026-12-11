@@ -10,7 +10,18 @@ import { isValidGoogleScriptUrl } from "./eomTools.js";
 import { getSessionUser, safeCompareSecret } from "./authService.js";
 import { isUserAuthorizedForClient, verifyUserAuthorizedForSheet, getCanonicalAcSheetId, isReadOnlySession } from "./userPermissions.js";
 import { getClientWebAppUrl } from "./workspaces.js";
-import { postGasWebAppLocked, validateDateRange, isNoEndDateSentinel, sanitizeSpreadsheetTerms } from "../utils/helpers.js";
+import { postGasWebAppLocked, validateDateRange, isNoEndDateSentinel, sanitizeSpreadsheetTerms, isPlaceholderInvoice, isPlaceholderExpense, toSheetDateFormat, NO_END_DATE_SHEET_VALUE } from "../utils/helpers.js";
+import { colLetterToNum } from "./sheetUtils.js";
+import { canUserOverrideCrm, normalizeOverrideProjectCode } from "../utils/crmSyncPermissions.js";
+import {
+  loadClientCrmOverrides,
+  extractCurrentCrmDealSnapshotForCode,
+  extendCrmOverrideGrace,
+  acknowledgeCrmOverrideAlert,
+  deleteCrmOverrideEntry,
+} from "./crmOverridesService.js";
+import { updateJobFieldsDirect } from "./relationalWorkspaceJobsCoreService.js";
+import { unconfirmPortalJobDirect } from "./relationalPortalJobsService.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
 import { logPmaActivity } from "./pmaLogger.js";
@@ -1297,6 +1308,381 @@ export async function handleResolveCrmDataCorrection(req, res, sheets) {
   } catch (err) {
     console.error(`resolve_crm_data_correction error for "${cleanClientName}":`, err);
     const errMsg = err?.message || "Failed to apply alternative CRM dates.";
+    return res.status(500).json({
+      success: false,
+      error: isSysAdmin ? errMsg : sanitizeSpreadsheetTerms(errMsg),
+    });
+  }
+}
+
+export async function handleResolveCrmOverride(req, res, sheets) {
+  const sessionUser = getSessionUser(req);
+  if (!req.isSystemAuthorized && (!sessionUser || isReadOnlySession(sessionUser) || !canUserOverrideCrm(sessionUser))) {
+    return res.status(403).json({
+      success: false,
+      error: "Forbidden: Active Admin or Client Manager session required.",
+    });
+  }
+
+  const {
+    mode = "",
+    clientName = "",
+    clientId: reqClientId = "",
+    clientSheetId = "",
+    masterSheetId = "",
+    projectCode = "",
+    fieldKey = null,
+    includeStage = true,
+    eventId = null,
+    clearConflict = false,
+    alertType = "",
+    alertKey = "",
+    rowIndex = null,
+    sessionId = "",
+  } = req.body || {};
+
+  const cleanMode = String(mode || "").trim().toLowerCase();
+  const cleanCode = String(projectCode || "").trim();
+  const codeNorm = normalizeOverrideProjectCode(cleanCode);
+  const allowedModes = new Set(["extend", "revert", "accept_superseded", "keep_in_pulse"]);
+
+  if ((!clientName && !reqClientId) || !codeNorm || !allowedModes.has(cleanMode)) {
+    return res.status(400).json({
+      success: false,
+      error: "Missing or invalid client identifier, project code, or resolution mode.",
+    });
+  }
+
+  const isSysAdmin = Boolean(req.isSystemAuthorized || (!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin")));
+  if (!req.isSystemAuthorized && !sessionUser.isAdmin && clientName && !isUserAuthorizedForClient(sessionUser, clientName)) {
+    return res.status(403).json({ success: false, error: "Forbidden: Access denied to this client." });
+  }
+
+  const acId = getCanonicalAcSheetId();
+  const userEmail = sessionUser?.email || "PMA User";
+
+  try {
+    const supaCtx = await resolveSupabaseSheetContext({
+      ...(reqClientId ? { clientId: String(reqClientId).trim() } : {}),
+      ...(clientName ? { clientName: String(clientName).trim() } : {}),
+      ...(clientSheetId ? { spreadsheetId: clientSheetId } : {}),
+    });
+    if (!supaCtx || !supaCtx.clientId) {
+      return res.status(400).json({
+        success: false,
+        error: "CRM overrides are only supported for active clients.",
+      });
+    }
+
+    if (!req.isSystemAuthorized && sessionUser) {
+      if (!sessionUser.isAdmin && !isUserAuthorizedForClient(sessionUser, supaCtx.clientName)) {
+        return res.status(403).json({ success: false, error: "Forbidden: Access denied to this client." });
+      }
+      for (const sid of [clientSheetId, masterSheetId].filter(Boolean)) {
+        const auth = await verifyUserAuthorizedForSheet(sessionUser, sid, supaCtx.clientName, sheets);
+        if (!auth.authorized) {
+          return res.status(auth.status || 403).json({
+            success: false,
+            error: isSysAdmin ? auth.error : sanitizeSpreadsheetTerms(auth.error || "Forbidden: Access denied to this client."),
+          });
+        }
+      }
+    }
+
+    if (clientSheetId) {
+      const rawCId = unwrapSheetId(extractSheetIdFromUrl(clientSheetId) || String(clientSheetId).trim());
+      const validClientIds = new Set(
+        [supaCtx.clientSheetId, supaCtx.normalizedKey ? `sb-client-${supaCtx.normalizedKey}` : ""].filter(Boolean)
+      );
+      if (rawCId && validClientIds.size > 0 && !validClientIds.has(rawCId)) {
+        return res.status(403).json({ success: false, error: "Forbidden: Client reference mismatch." });
+      }
+    }
+    if (masterSheetId) {
+      const rawMId = unwrapSheetId(extractSheetIdFromUrl(masterSheetId) || String(masterSheetId).trim());
+      const validMasterIds = new Set(
+        [supaCtx.masterSheetId, supaCtx.normalizedKey ? `sb-master-${supaCtx.normalizedKey}` : ""].filter(Boolean)
+      );
+      if (rawMId && validMasterIds.size > 0 && !validMasterIds.has(rawMId)) {
+        return res.status(403).json({ success: false, error: "Forbidden: Client reference mismatch." });
+      }
+    }
+
+    const sb = getSupabaseAdmin();
+    const overridesMap = await loadClientCrmOverrides(supaCtx.clientId, { supabase: sb });
+    const row = overridesMap.get(codeNorm) || null;
+    const jobLabel = [row?.end_client_name, row?.job_name].filter(Boolean).join(" - ") || cleanCode;
+
+    let responseMessage = "CRM override updated.";
+    let activityAction = "CRM Override Updated";
+    let resolutionSummary = `Updated CRM override for ${jobLabel} [${cleanCode}]`;
+
+    if (cleanMode === "extend") {
+      const extRes = await extendCrmOverrideGrace({
+        supabase: sb,
+        clientId: supaCtx.clientId,
+        projectCode: cleanCode,
+        fieldKey: fieldKey || null,
+        includeStage: includeStage !== false,
+        extraDays: 14,
+        userEmail,
+      });
+      if (!extRes.success) {
+        return res.status(400).json({ success: false, error: extRes.error || "No active override to extend." });
+      }
+      responseMessage = "Manual CRM override extended by 14 days.";
+      activityAction = "CRM Override Extended";
+      resolutionSummary = `Extended manual CRM override for ${jobLabel} [${cleanCode}] by 14 days`;
+    } else if (cleanMode === "accept_superseded") {
+      await acknowledgeCrmOverrideAlert({
+        supabase: sb,
+        clientId: supaCtx.clientId,
+        projectCode: cleanCode,
+        eventId: eventId || null,
+      });
+      responseMessage = "Accepted latest CRM value.";
+      activityAction = "CRM Superseded Value Accepted";
+      resolutionSummary = `Accepted CRM update on overridden field for ${jobLabel} [${cleanCode}]`;
+    } else if (cleanMode === "keep_in_pulse") {
+      await acknowledgeCrmOverrideAlert({
+        supabase: sb,
+        clientId: supaCtx.clientId,
+        projectCode: cleanCode,
+        clearConflict: true,
+      });
+      if (row?.stage_override?.forcedStage) {
+        await extendCrmOverrideGrace({
+          supabase: sb,
+          clientId: supaCtx.clientId,
+          projectCode: cleanCode,
+          fieldKey: "stage",
+          includeStage: true,
+          extraDays: 14,
+          userEmail,
+        }).catch(() => {});
+      }
+      responseMessage = "Kept job active in Pulse and acknowledged CRM conflict.";
+      activityAction = "CRM Conflict Override Kept";
+      resolutionSummary = `Kept ${jobLabel} [${cleanCode}] active in Pulse after CRM conflict`;
+    } else if (cleanMode === "revert") {
+      const wantsStageRevert = Boolean(
+        includeStage || fieldKey === "stage" || (fieldKey === "ALL" && row?.stage_override?.forcedStage)
+      );
+      const isForcedConfirmed = row?.stage_override?.forcedStage === "confirmed" && wantsStageRevert;
+
+      const { data: clientJobs, error: jobsErr } = await sb
+        .from("pulse_jobs")
+        .select("id, tab_type, project_code, customer_name, job_name, is_job_costing, likelihood_pct, sheet_row_num")
+        .eq("client_id", supaCtx.clientId)
+        .range(0, 4999);
+      if (jobsErr) throw new Error(`Failed loading client jobs: ${jobsErr.message}`);
+
+      const matchingConfJob = (clientJobs || []).find(
+        (j) => j.tab_type === "confirmed" && normalizeOverrideProjectCode(j.project_code) === codeNorm
+      );
+      const matchingPipeJob = (clientJobs || []).find(
+        (j) => j.tab_type === "pipeline" && normalizeOverrideProjectCode(j.project_code) === codeNorm
+      );
+
+      if (isForcedConfirmed && matchingConfJob) {
+        const [{ data: invRows }, { data: expRows }] = await Promise.all([
+          sb
+            .from("pulse_job_invoices")
+            .select("id, invoice_ref, status, is_placeholder, accounting_invoice_id")
+            .eq("client_id", supaCtx.clientId)
+            .eq("job_id", matchingConfJob.id)
+            .range(0, 999),
+          sb
+            .from("pulse_job_expenses")
+            .select("id, description, status, is_placeholder, external_app_id, accounting_direct_cost_id")
+            .eq("client_id", supaCtx.clientId)
+            .eq("job_id", matchingConfJob.id)
+            .range(0, 999),
+        ]);
+        const hasRealInvoice = (invRows || []).some((inv) => {
+          if (inv.is_placeholder) return false;
+          const ref = String(inv.invoice_ref || "").trim();
+          const st = String(inv.status || "").trim();
+          if (isPlaceholderInvoice(ref, st)) return false;
+          return Boolean(inv.accounting_invoice_id || /sent|paid|part/i.test(st) || ref);
+        });
+        const hasRealExpense = (expRows || []).some((exp) => {
+          if (exp.is_placeholder) return false;
+          const extId = String(exp.external_app_id || "").trim();
+          const st = String(exp.status || "").trim();
+          if (isPlaceholderExpense(extId, exp.description || "", st)) return false;
+          return Boolean(exp.accounting_direct_cost_id || extId || /received|paid/i.test(st));
+        });
+        if (hasRealInvoice || hasRealExpense) {
+          return res.status(400).json({
+            success: false,
+            error: "Cannot revert this confirmed job to pipeline because it has linked accounting invoices or expenses.",
+          });
+        }
+
+        await deleteCrmOverrideEntry({
+          supabase: sb,
+          clientId: supaCtx.clientId,
+          projectCode: cleanCode,
+          fieldKey: "ALL",
+          includeStage: true,
+          clearConflict: true,
+        });
+
+        const restoreLik = row?.stage_override?.crmBaselineLikelihood ?? "50%";
+        const unconfRes = await unconfirmPortalJobDirect({
+          clientSheetId: supaCtx.clientSheetId || clientSheetId,
+          clientName: supaCtx.clientName,
+          jobUuid: matchingConfJob.id,
+          confirmedRow: matchingConfJob.sheet_row_num || null,
+          likelihood: restoreLik,
+          isAdmin: true,
+          crmOverride: true,
+          skipRecordStageOverride: true,
+        });
+        if (unconfRes?.handled && !unconfRes.success) {
+          return res.status(unconfRes.statusCode || 400).json({
+            success: false,
+            error: isSysAdmin ? unconfRes.error : sanitizeSpreadsheetTerms(unconfRes.error || "Failed reverting job to pipeline."),
+          });
+        }
+        responseMessage = "Reverted job back to pipeline and cleared override.";
+        activityAction = "CRM Stage Override Reverted";
+        resolutionSummary = `Reverted ${jobLabel} [${cleanCode}] back to Pipeline`;
+      } else {
+        const snap = await extractCurrentCrmDealSnapshotForCode({
+          clientId: supaCtx.clientId,
+          clientName: supaCtx.clientName,
+          projectCode: cleanCode,
+          supabase: sb,
+        });
+        const fieldOverrides = row?.field_overrides && typeof row.field_overrides === "object" ? row.field_overrides : {};
+        const keysToRevert =
+          fieldKey && fieldKey !== "ALL" && fieldKey !== "stage"
+            ? (fieldOverrides[fieldKey] ? [fieldKey] : [])
+            : Object.keys(fieldOverrides);
+
+        await deleteCrmOverrideEntry({
+          supabase: sb,
+          clientId: supaCtx.clientId,
+          projectCode: cleanCode,
+          fieldKey: fieldKey === "stage" ? null : (fieldKey || "ALL"),
+          includeStage: wantsStageRevert,
+          clearConflict: Boolean(clearConflict || wantsStageRevert),
+        });
+
+        const byTab = { Confirmed: [], Pipeline: [] };
+        for (const fk of keysToRevert) {
+          const ov = fieldOverrides[fk];
+          const tabTitle = String(ov?.tabName || "").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed";
+          const targetJob = tabTitle === "Pipeline" ? matchingPipeJob : matchingConfJob;
+          if (!targetJob) continue;
+          const isJC = Boolean(targetJob.is_job_costing);
+          const colMap = {
+            client: "A",
+            jobName: "B",
+            dateConf: "D",
+            leadSrc: "E",
+            projectRetainer: "AJ",
+            prodLine: "AK",
+            revenue: isJC ? "I" : "AG",
+            directCosts: isJC ? "K" : "AH",
+            startDate: isJC ? "F" : "AL",
+            endDate: isJC ? "G" : "AM",
+            likelihood: "AN",
+          };
+          const col = colMap[fk];
+          if (!col) continue;
+          let rawVal = snap.found && snap[fk] !== undefined ? snap[fk] : ov?.crmBaselineValue ?? "";
+          if (fk === "startDate" || fk === "endDate" || fk === "dateConf") {
+            rawVal = isNoEndDateSentinel(rawVal) ? NO_END_DATE_SHEET_VALUE : (toSheetDateFormat(rawVal) || rawVal);
+          }
+          const rNum = targetJob.sheet_row_num || 2;
+          byTab[tabTitle].push({
+            job: targetJob,
+            update: {
+              cellRef: `${col}${rNum}`,
+              colLetter: col,
+              rowNum: rNum,
+              value: rawVal,
+              _coord: {
+                colLetters: col,
+                colIdx0: colLetterToNum(col) - 1,
+                rowNum: rNum,
+                cellRef: `${col}${rNum}`,
+              },
+            },
+          });
+        }
+
+        for (const [tabTitle, items] of Object.entries(byTab)) {
+          if (items.length === 0) continue;
+          const targetJob = items[0].job;
+          await updateJobFieldsDirect({
+            clientSheetId: supaCtx.clientSheetId || clientSheetId,
+            masterSheetId: supaCtx.masterSheetId || "",
+            clientName: supaCtx.clientName,
+            tabName: tabTitle,
+            rowNum: targetJob.sheet_row_num || 2,
+            jobUuid: targetJob.id,
+            normalizedUpdates: items.map((x) => x.update),
+            isSysAdmin: true,
+            crmOverride: true,
+            skipRecordFieldOverride: true,
+          });
+        }
+
+        if (wantsStageRevert && row?.stage_override?.forcedStage === "pipeline") {
+          await runNativeMasterSync({
+            sheets,
+            clientName: supaCtx.clientName,
+            syncType: "crm",
+            types: ["crm"],
+            userEmail,
+          }).catch(() => {});
+        }
+
+        responseMessage = "Reverted overridden fields back to CRM values.";
+        activityAction = "CRM Field Override Reverted";
+        resolutionSummary = `Reverted overridden CRM fields for ${jobLabel} [${cleanCode}]`;
+      }
+    }
+
+    if (alertKey && alertType) {
+      await resolveSingleProactiveAlertInMemoryAndCache({
+        sheets,
+        acId,
+        clientName: supaCtx.clientName,
+        alertType,
+        alertKey,
+        rowIndex,
+        resolution: resolutionSummary,
+        sessionId,
+        sessionUser,
+        isSystemAuthorized: Boolean(req.isSystemAuthorized),
+      }).catch(() => {});
+    }
+
+    invalidateClientRelationalMasterCache(supaCtx.clientName);
+    await invalidatePmaClientCache(supaCtx.clientSheetId, supaCtx.masterSheetId, ["jobs", "views"]).catch(() => {});
+
+    await logPmaActivity(sheets, {
+      automationCommanderSheetId: acId,
+      clientName: supaCtx.clientName,
+      category: "CRM",
+      action: activityAction,
+      summary: `${resolutionSummary} (${supaCtx.clientName}) by ${userEmail}`,
+      details: { mode: cleanMode, projectCode: cleanCode, fieldKey, userEmail },
+    }).catch(() => {});
+
+    return res.status(200).json({
+      success: true,
+      resolved: true,
+      message: responseMessage,
+    });
+  } catch (err) {
+    console.error(`resolve_crm_override error for "${clientName || reqClientId}":`, err);
+    const errMsg = err?.message || "Failed to update CRM override.";
     return res.status(500).json({
       success: false,
       error: isSysAdmin ? errMsg : sanitizeSpreadsheetTerms(errMsg),

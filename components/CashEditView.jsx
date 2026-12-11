@@ -5,6 +5,7 @@ import { useAuth } from "../hooks/useAuth";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useFocusRevalidate } from "../hooks/useFocusRevalidate";
 import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
+import ActualTaxBillModal from "./ActualTaxBillModal";
 import CellNoteIndicator from "./CellNoteIndicator";
 import CellNoteModal from "./CellNoteModal";
 import CashBankBreakdownModal from "./CashBankBreakdownModal";
@@ -116,6 +117,10 @@ export default function CashEditView({
   // Auto-Save Status: "idle" | "saving" | "saved" | "error"
   const [saveStatus, setSaveStatus] = useState("idle");
   const [formulaOverridePrompt, setFormulaOverridePrompt] = useState(null);
+  const [taxBillConfirmPrompt, setTaxBillConfirmPrompt] = useState(null);
+  const [taxBillModalCtx, setTaxBillModalCtx] = useState(null);
+  const [taxBillsScheduleMeta, setTaxBillsScheduleMeta] = useState({ taxPaymentMethod: "Standard", horizonMonths: [] });
+  const [loadingTaxBillModal, setLoadingTaxBillModal] = useState(false);
   const saveTimeoutRef = useRef(null);
   const pendingUpdatesRef = useRef(new Map()); // key: `${rowKey}_${colIdx}` -> { rowKey, sheetRow?, colIdx, colLetter?, value }
   const pendingNotesRef = useRef(new Map()); // key: `${rowKey}_${colIdx}` -> { rowKey, sheetRow?, colIdx, colLetter?, note }
@@ -1084,8 +1089,13 @@ export default function CashEditView({
             if (rowKey === CASH_ACTUAL_CLOSING_ROW_KEY) {
               openBankBreakdownModalForCell(colIdx);
             } else {
-              const curVal = (matrixRef.current || matrix)[`${rowKey}_${colIdx}`]?.formattedValue || "";
-              setEditingCell({ rowKey, colIdx, editValue: curVal });
+              const cellObj = (matrixRef.current || matrix)[`${rowKey}_${colIdx}`] || {};
+              const curVal = cellObj.formattedValue || "";
+              if (cellObj.isManagedByTaxBill && cellObj.taxBillMeta) {
+                setTaxBillConfirmPrompt({ rowKey, colIdx, curVal, taxBillMeta: cellObj.taxBillMeta });
+              } else {
+                setEditingCell({ rowKey, colIdx, editValue: curVal });
+              }
             }
           }
         } else if ((e.key === "Delete" || e.key === "Backspace") && isAdmin && isCashCellEditableByRowKey(rowKey, colIdx)) {
@@ -1098,6 +1108,51 @@ export default function CashEditView({
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [isAdmin, activeCell, editingCell, matrix, visibleRowKeys, noteModal.isOpen, bankModal.isOpen, cashData, handleUndo, handleRedo, applyCellChanges, openNoteModalForCell, openBankBreakdownModalForCell]);
+
+  const openTaxBillModalFromCell = useCallback(async (meta) => {
+    const cid = getClientId(selectedClient);
+    if (!cid || !meta || loadingTaxBillModal) return;
+    setLoadingTaxBillModal(true);
+    try {
+      const res = await fetch(
+        `/api/pma/tax-bills?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(selectedClient?.clientName || "")}`
+      );
+      const json = await res.json();
+      if (res.ok && json?.success) {
+        const list = meta.taxType === "vat" ? (json.vatBills || []) : (json.corpTaxBills || []);
+        const matched = list.find((b) => b.periodKey === meta.periodKey) || null;
+        setTaxBillsScheduleMeta({
+          taxPaymentMethod: json.taxPaymentMethod || "Standard",
+          horizonMonths: json.horizonMonths || [],
+        });
+        if (matched) {
+          setTaxBillModalCtx(matched);
+          return;
+        }
+      }
+      setTaxBillModalCtx({
+        taxType: meta.taxType,
+        periodKey: meta.periodKey,
+        periodStartYm: String(meta.periodKey || "").split("..")[0] || meta.defaultDueYm,
+        periodEndYm: String(meta.periodKey || "").split("..")[1] || meta.defaultDueYm,
+        periodLabel: meta.periodLabel || meta.periodKey,
+        defaultDueYm: meta.defaultDueYm,
+        defaultDueLabel: meta.defaultDueYm,
+        modelledAmount: null,
+        existingBill: {
+          actualAmount: meta.actualAmount,
+          cashflowMode: meta.cashflowMode || "standard",
+          status: meta.status || "confirmed",
+          paymentSchedule: [],
+          rebalanceSchedule: [],
+        },
+      });
+    } catch (err) {
+      console.error("Failed opening tax bill editor:", err);
+    } finally {
+      setLoadingTaxBillModal(false);
+    }
+  }, [getClientId, selectedClient, loadingTaxBillModal]);
 
   // ─────────────────────────────────────────────────────────────────────────────
   // DRAG-TO-FILL MOUSE HANDLERS
@@ -1597,14 +1652,21 @@ export default function CashEditView({
                         if (rk === CASH_ACTUAL_CLOSING_ROW_KEY) {
                           openBankBreakdownModalForCell(colIdx);
                         } else {
-                          setEditingCell({
-                            rowKey: rk,
-                            colIdx,
-                            editValue: matrix[`${rk}_${colIdx}`]?.formattedValue || "",
-                          });
+                          const cellObj = matrix[`${rk}_${colIdx}`] || {};
+                          const curVal = cellObj.formattedValue || "";
+                          if (cellObj.isManagedByTaxBill && cellObj.taxBillMeta) {
+                            setTaxBillConfirmPrompt({ rowKey: rk, colIdx, curVal, taxBillMeta: cellObj.taxBillMeta });
+                          } else {
+                            setEditingCell({
+                              rowKey: rk,
+                              colIdx,
+                              editValue: curVal,
+                            });
+                          }
                         }
                       }
                     }}
+                    onOpenTaxBillModal={openTaxBillModalFromCell}
                     onEditChange={(editValue) => setEditingCell((prev) => prev ? { ...prev, editValue } : null)}
                     onEditBlur={commitCellEdit}
                     onEditKeyDown={(e) => {
@@ -1724,14 +1786,21 @@ export default function CashEditView({
                         if (rk === CASH_ACTUAL_CLOSING_ROW_KEY) {
                           openBankBreakdownModalForCell(colIdx);
                         } else {
-                          setEditingCell({
-                            rowKey: rk,
-                            colIdx,
-                            editValue: matrix[`${rk}_${colIdx}`]?.formattedValue || "",
-                          });
+                          const cellObj = matrix[`${rk}_${colIdx}`] || {};
+                          const curVal = cellObj.formattedValue || "";
+                          if (cellObj.isManagedByTaxBill && cellObj.taxBillMeta) {
+                            setTaxBillConfirmPrompt({ rowKey: rk, colIdx, curVal, taxBillMeta: cellObj.taxBillMeta });
+                          } else {
+                            setEditingCell({
+                              rowKey: rk,
+                              colIdx,
+                              editValue: curVal,
+                            });
+                          }
                         }
                       }
                     }}
+                    onOpenTaxBillModal={openTaxBillModalFromCell}
                     onEditChange={(editValue) => setEditingCell((prev) => prev ? { ...prev, editValue } : null)}
                     onEditBlur={commitCellEdit}
                     onEditKeyDown={(e) => {
@@ -1966,6 +2035,125 @@ export default function CashEditView({
           if (typeof actionFn === "function") actionFn();
         }}
       />
+
+      {taxBillConfirmPrompt && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(15, 23, 42, 0.45)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            zIndex: 10050,
+            padding: "16px",
+          }}
+        >
+          <div
+            style={{
+              background: "#ffffff",
+              borderRadius: "10px",
+              width: "100%",
+              maxWidth: "460px",
+              padding: "20px 22px",
+              boxShadow: "0 18px 40px rgba(15, 23, 42, 0.22)",
+              border: "1px solid #cbd5e1",
+            }}
+          >
+            <h3 style={{ margin: "0 0 8px 0", fontSize: "15.5px", fontWeight: 700, color: "#0f172a" }}>
+              Managed by confirmed actual tax bill
+            </h3>
+            <p style={{ margin: "0 0 14px 0", fontSize: "13px", color: "#475569", lineHeight: 1.5 }}>
+              This figure is automatically linked to the confirmed{" "}
+              {taxBillConfirmPrompt.taxBillMeta?.taxType === "vat" ? "VAT" : "Corporation tax"} bill (
+              {taxBillConfirmPrompt.taxBillMeta?.periodLabel || taxBillConfirmPrompt.taxBillMeta?.periodKey}
+              ). Editing it here will disconnect automatic bill updates for this month.
+            </p>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", flexWrap: "wrap" }}>
+              <button
+                type="button"
+                onClick={() => setTaxBillConfirmPrompt(null)}
+                style={{
+                  padding: "7px 12px",
+                  borderRadius: "6px",
+                  border: "1px solid #cbd5e1",
+                  background: "#ffffff",
+                  color: "#334155",
+                  fontSize: "12.5px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const p = taxBillConfirmPrompt;
+                  setTaxBillConfirmPrompt(null);
+                  setEditingCell({ rowKey: p.rowKey, colIdx: p.colIdx, editValue: p.curVal });
+                }}
+                style={{
+                  padding: "7px 12px",
+                  borderRadius: "6px",
+                  border: "1px solid #cbd5e1",
+                  background: "#f8fafc",
+                  color: "#0f172a",
+                  fontSize: "12.5px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                Override manually
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const meta = taxBillConfirmPrompt.taxBillMeta;
+                  setTaxBillConfirmPrompt(null);
+                  openTaxBillModalFromCell(meta);
+                }}
+                style={{
+                  padding: "7px 14px",
+                  borderRadius: "6px",
+                  border: "1px solid #0047AB",
+                  background: "#0047AB",
+                  color: "#ffffff",
+                  fontSize: "12.5px",
+                  fontWeight: 700,
+                  cursor: "pointer",
+                }}
+              >
+                Edit actual tax bill
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <ActualTaxBillModal
+        isOpen={Boolean(taxBillModalCtx)}
+        onClose={() => setTaxBillModalCtx(null)}
+        clientId={getClientId(selectedClient)}
+        clientName={selectedClient?.clientName || ""}
+        billContext={taxBillModalCtx}
+        taxPaymentMethod={taxBillsScheduleMeta.taxPaymentMethod || "Standard"}
+        currencySymbol={currencySymbol}
+        thousandsSeparator=","
+        horizonMonths={taxBillsScheduleMeta.horizonMonths || []}
+        onSaved={async () => {
+          const cid = getClientId(selectedClient);
+          if (cid && typeof invalidateCachedClientData === "function") {
+            invalidateCachedClientData(cid, "vat");
+            invalidateCachedClientData(cid, "cash");
+            invalidateCachedClientData(cid, "views");
+            invalidateCachedClientData(cid, "dashboard");
+          }
+          if (selectedClient) {
+            await loadCashData(selectedClient, true);
+          }
+        }}
+      />
     </div>
   );
 }
@@ -1992,6 +2180,7 @@ function CashRow({
   onActualClosingHover,
   onActualClosingLeave,
   onNoteHoverChange,
+  onOpenTaxBillModal,
   readOnly = false,
 }) {
   const { sheetRow, label, labelBg, isBold: isRowBold } = rowDef;
@@ -2136,6 +2325,34 @@ function CashRow({
                 showAddOnHover={!readOnly}
               />
             </div>
+
+            {/* Confirmed Actual Tax Bill Indicator */}
+            {cellData.taxBillMeta && !isEditing && (
+              <button
+                type="button"
+                data-pma-sum-ignore="true"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (!readOnly && onOpenTaxBillModal) {
+                    onOpenTaxBillModal(cellData.taxBillMeta);
+                  }
+                }}
+                title={`Confirmed ${cellData.taxBillMeta.taxType === "vat" ? "VAT" : "Corporation tax"} bill (${cellData.taxBillMeta.periodLabel || cellData.taxBillMeta.periodKey})${readOnly ? "" : " — click to view or edit"}`}
+                style={{
+                  position: "absolute",
+                  top: "3px",
+                  left: "3px",
+                  width: "7px",
+                  height: "7px",
+                  padding: 0,
+                  borderRadius: "50%",
+                  border: "none",
+                  background: cellData.isManagedByTaxBill ? "#0047AB" : "#64748b",
+                  cursor: readOnly ? "default" : "pointer",
+                  zIndex: 3,
+                }}
+              />
+            )}
 
             {/* In-Cell Edit Mode Input */}
             {isEditing ? (

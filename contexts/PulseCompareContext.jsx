@@ -38,11 +38,26 @@ export function PulseCompareProvider({
 
   const clientScopeKey = `${clientName}::${clientId}`;
   const prevClientScopeRef = useRef(clientScopeKey);
+  const selectedFiguresRef = useRef(selectedFigures);
+  selectedFiguresRef.current = selectedFigures;
+
+  const dragStateRef = useRef({
+    active: false,
+    mode: "add",
+    startId: null,
+    movedCrossCell: false,
+    visitedIds: new Set(),
+    justHandledId: null,
+    suppressUntil: 0,
+  });
 
   // Strict cross-tenant reset whenever switching clients
   useEffect(() => {
     if (prevClientScopeRef.current !== clientScopeKey) {
       prevClientScopeRef.current = clientScopeKey;
+      dragStateRef.current.active = false;
+      dragStateRef.current.movedCrossCell = false;
+      dragStateRef.current.justHandledId = null;
       setSelectedFigures([]);
       setIsCompareMode(false);
       setIsDrawerOpen(false);
@@ -50,17 +65,61 @@ export function PulseCompareProvider({
     }
   }, [clientScopeKey]);
 
-  // Escape key exits compare mode when drawer is closed
+  const clearFigures = useCallback(() => {
+    dragStateRef.current.active = false;
+    dragStateRef.current.movedCrossCell = false;
+    dragStateRef.current.justHandledId = null;
+    setSelectedFigures([]);
+    setIsCompareMode(false);
+    setIsDrawerOpen(false);
+    setPendingBudgetPreset(null);
+  }, []);
+
+  // Escape key cancels compare mode / clears selection completely when no modal/popover is open
   useEffect(() => {
-    if (!isCompareMode || isDrawerOpen) return undefined;
+    if (isDrawerOpen || (!isCompareMode && selectedFigures.length === 0 && !pendingBudgetPreset)) {
+      return undefined;
+    }
     const onKeyDown = (e) => {
-      if (e.key === "Escape") {
-        setIsCompareMode(false);
+      if (e.key !== "Escape") return;
+      if (typeof document !== "undefined" && document.querySelector('.deep-dive-box, [role="dialog"]')) {
+        return;
       }
+      e.preventDefault();
+      clearFigures();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isCompareMode, isDrawerOpen]);
+  }, [isCompareMode, isDrawerOpen, selectedFigures.length, pendingBudgetPreset, clearFigures]);
+
+  // Global mouseup / blur / post-drag click suppression while compare mode is active
+  useEffect(() => {
+    if (!isCompareMode) {
+      dragStateRef.current.active = false;
+      return undefined;
+    }
+    const endDrag = () => {
+      if (dragStateRef.current.active) {
+        dragStateRef.current.active = false;
+        dragStateRef.current.suppressUntil = Date.now() + 180;
+      }
+    };
+    const onCaptureClick = (e) => {
+      if (dragStateRef.current.movedCrossCell && Date.now() < dragStateRef.current.suppressUntil) {
+        e.stopPropagation();
+        e.preventDefault();
+        dragStateRef.current.movedCrossCell = false;
+      }
+    };
+    window.addEventListener("mouseup", endDrag, true);
+    window.addEventListener("blur", endDrag);
+    window.addEventListener("click", onCaptureClick, true);
+    return () => {
+      window.removeEventListener("mouseup", endDrag, true);
+      window.removeEventListener("blur", endDrag);
+      window.removeEventListener("click", onCaptureClick, true);
+    };
+  }, [isCompareMode]);
 
   // Rehydrate pinned snapshots whenever keyData or budgetData arrives
   useEffect(() => {
@@ -69,9 +128,18 @@ export function PulseCompareProvider({
       if (prev.length === 0) return prev;
       let changed = false;
       const next = prev.map((snap) => {
-        if ((snap.entities?.length || 0) > 0) return snap;
+        const needsTimelineHydration = Boolean(
+          keyData &&
+            snap.cashBridgeTimeline?.months?.some((m) =>
+              (m.lines || []).some((l) => l.ddType && (!l.entities || l.entities.length === 0))
+            )
+        );
+        if ((snap.entities?.length || 0) > 0 && !needsTimelineHydration) return snap;
         const updated = rehydrateFigureSnapshot(snap, { keyData, budgetData, isSenior });
-        if ((updated.entities?.length || 0) > (snap.entities?.length || 0)) {
+        if (
+          (updated.entities?.length || 0) > (snap.entities?.length || 0) ||
+          (needsTimelineHydration && updated.cashBridgeTimeline !== snap.cashBridgeTimeline)
+        ) {
           changed = true;
         }
         return updated;
@@ -113,6 +181,10 @@ export function PulseCompareProvider({
     thousandsSeparator,
   ]);
 
+  const isComparisonActive = Boolean(
+    isCompareMode || selectedFigures.length > 0 || isDrawerOpen || pendingBudgetPreset
+  );
+
   const toggleCompareMode = useCallback(() => {
     setIsCompareMode((prev) => {
       const next = !prev;
@@ -123,9 +195,32 @@ export function PulseCompareProvider({
     });
   }, [keyData, onEnsureKeyData]);
 
+  const handleToolbarCompareClick = useCallback(() => {
+    if (
+      isCompareMode ||
+      selectedFiguresRef.current.length > 0 ||
+      isDrawerOpen ||
+      pendingBudgetPreset
+    ) {
+      clearFigures();
+      return;
+    }
+    setIsCompareMode(true);
+    if (!keyData && typeof onEnsureKeyData === "function") {
+      onEnsureKeyData();
+    }
+  }, [isCompareMode, isDrawerOpen, pendingBudgetPreset, clearFigures, keyData, onEnsureKeyData]);
+
   const toggleFigure = useCallback(
     (snapshot) => {
       if (!snapshot || !snapshot.id) return;
+      if (
+        dragStateRef.current.justHandledId === snapshot.id &&
+        Date.now() < dragStateRef.current.suppressUntil
+      ) {
+        dragStateRef.current.justHandledId = null;
+        return;
+      }
       if (!keyData && typeof onEnsureKeyData === "function") {
         onEnsureKeyData();
       }
@@ -143,15 +238,67 @@ export function PulseCompareProvider({
     [keyData, onEnsureKeyData]
   );
 
+  const handleCompareMouseDown = useCallback(
+    (e, snapshot) => {
+      if (!isCompareMode || !snapshot || !snapshot.id || e?.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (!keyData && typeof onEnsureKeyData === "function") {
+        onEnsureKeyData();
+      }
+      const alreadySelected = selectedFiguresRef.current.some((f) => f.id === snapshot.id);
+      const mode = alreadySelected ? "remove" : "add";
+      dragStateRef.current = {
+        active: true,
+        mode,
+        startId: snapshot.id,
+        movedCrossCell: false,
+        visitedIds: new Set([snapshot.id]),
+        justHandledId: snapshot.id,
+        suppressUntil: Date.now() + 800,
+      };
+      setSelectedFigures((prev) => {
+        if (mode === "remove") {
+          return prev.filter((f) => f.id !== snapshot.id);
+        }
+        if (prev.some((f) => f.id === snapshot.id)) return prev;
+        if (prev.length >= MAX_PINNED_FIGURES) return prev;
+        return [...prev, snapshot];
+      });
+    },
+    [isCompareMode, keyData, onEnsureKeyData]
+  );
+
+  const handleCompareMouseEnter = useCallback(
+    (e, snapshot) => {
+      const ds = dragStateRef.current;
+      if (!isCompareMode || !ds.active || !snapshot || !snapshot.id) return;
+      if (typeof e?.buttons === "number" && (e.buttons & 1) === 0) {
+        ds.active = false;
+        return;
+      }
+      if (snapshot.id !== ds.startId) {
+        ds.movedCrossCell = true;
+      }
+      if (ds.visitedIds.has(snapshot.id)) return;
+      ds.visitedIds.add(snapshot.id);
+      ds.justHandledId = snapshot.id;
+      ds.suppressUntil = Date.now() + 400;
+      const mode = ds.mode;
+      setSelectedFigures((prev) => {
+        if (mode === "remove") {
+          return prev.filter((f) => f.id !== snapshot.id);
+        }
+        if (prev.some((f) => f.id === snapshot.id)) return prev;
+        if (prev.length >= MAX_PINNED_FIGURES) return prev;
+        return [...prev, snapshot];
+      });
+    },
+    [isCompareMode]
+  );
+
   const removeFigure = useCallback((id) => {
     setSelectedFigures((prev) => prev.filter((f) => f.id !== id));
-  }, []);
-
-  const clearFigures = useCallback(() => {
-    setSelectedFigures([]);
-    setIsCompareMode(false);
-    setIsDrawerOpen(false);
-    setPendingBudgetPreset(null);
   }, []);
 
   const swapPairOrder = useCallback(() => {
@@ -262,8 +409,10 @@ export function PulseCompareProvider({
     <PulseCompareContext.Provider
       value={{
         isCompareMode,
+        isComparisonActive,
         setIsCompareMode,
         toggleCompareMode,
+        handleToolbarCompareClick,
         selectedFigures,
         isDrawerOpen,
         openCompareDrawer,
@@ -276,6 +425,8 @@ export function PulseCompareProvider({
         pinAndStartPicking,
         getSelectionOrder,
         shouldInterceptCellClick,
+        handleCompareMouseDown,
+        handleCompareMouseEnter,
         buildPresetsForSnapshot,
         triggerQuickPreset,
       }}

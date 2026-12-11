@@ -867,6 +867,8 @@ export default function ScenariosView({
       label: node.label,
       isExpandedSub: true,
       parentMetricKey: parentNorm.metricKey,
+      subClient: node.clientLabel || "",
+      subStaffKind: node.staffKind || "",
       fyLabel: activeYear?.fyLabel || activeYear?.displayTitle || "",
       periodLabel,
       periodKey: `${activeYear?.fyLabel || activeYearIdx}::${mIdx === -1 ? "fy_total" : `m_${mIdx}`}`,
@@ -1750,6 +1752,12 @@ export default function ScenariosView({
                           return (
                             <td
                               key={mIdx}
+                              onMouseDown={(e) => {
+                                if (cellSnap) compareApi?.handleCompareMouseDown?.(e, cellSnap);
+                              }}
+                              onMouseEnter={(e) => {
+                                if (cellSnap) compareApi?.handleCompareMouseEnter?.(e, cellSnap);
+                              }}
                               onClick={(e) => {
                                 if (cellSnap && compareApi?.shouldInterceptCellClick(e)) {
                                   e.stopPropagation();
@@ -1784,6 +1792,12 @@ export default function ScenariosView({
                           return (
                             <td
                               key={mIdx}
+                              onMouseDown={(e) => {
+                                if (cellSnap) compareApi?.handleCompareMouseDown?.(e, cellSnap);
+                              }}
+                              onMouseEnter={(e) => {
+                                if (cellSnap) compareApi?.handleCompareMouseEnter?.(e, cellSnap);
+                              }}
                               onClick={(e) => {
                                 if (cellSnap && compareApi?.shouldInterceptCellClick(e)) {
                                   e.stopPropagation();
@@ -1826,6 +1840,9 @@ export default function ScenariosView({
                         return (
                           <td
                             key={mIdx}
+                            onMouseDown={(e) => {
+                              if (cellSnap) compareApi?.handleCompareMouseDown?.(e, cellSnap);
+                            }}
                             onClick={(e) => {
                               if (cellSnap && compareApi?.shouldInterceptCellClick(e)) {
                                 e.stopPropagation();
@@ -1850,6 +1867,7 @@ export default function ScenariosView({
                               ...cellCompareStyle,
                             }}
                             onMouseEnter={(e) => {
+                              if (cellSnap) compareApi?.handleCompareMouseEnter?.(e, cellSnap);
                               if (isClickable || canCompareCell) e.currentTarget.style.filter = "brightness(0.92)";
                             }}
                             onMouseLeave={(e) => {
@@ -1884,6 +1902,12 @@ export default function ScenariosView({
                         if (rowStyle.isMajor) {
                           return (
                             <td
+                              onMouseDown={(e) => {
+                                if (totalSnap) compareApi?.handleCompareMouseDown?.(e, totalSnap);
+                              }}
+                              onMouseEnter={(e) => {
+                                if (totalSnap) compareApi?.handleCompareMouseEnter?.(e, totalSnap);
+                              }}
                               onClick={(e) => {
                                 if (totalSnap && compareApi?.shouldInterceptCellClick(e)) {
                                   e.stopPropagation();
@@ -1917,6 +1941,12 @@ export default function ScenariosView({
                         if (isMarginRow) {
                           return (
                             <td
+                              onMouseDown={(e) => {
+                                if (totalSnap) compareApi?.handleCompareMouseDown?.(e, totalSnap);
+                              }}
+                              onMouseEnter={(e) => {
+                                if (totalSnap) compareApi?.handleCompareMouseEnter?.(e, totalSnap);
+                              }}
                               onClick={(e) => {
                                 if (totalSnap && compareApi?.shouldInterceptCellClick(e)) {
                                   e.stopPropagation();
@@ -1958,6 +1988,9 @@ export default function ScenariosView({
 
                         return (
                           <td
+                            onMouseDown={(e) => {
+                              if (totalSnap) compareApi?.handleCompareMouseDown?.(e, totalSnap);
+                            }}
                             onClick={(e) => {
                               if (totalSnap && compareApi?.shouldInterceptCellClick(e)) {
                                 e.stopPropagation();
@@ -1983,6 +2016,7 @@ export default function ScenariosView({
                               ...totalCompareStyle,
                             }}
                             onMouseEnter={(e) => {
+                              if (totalSnap) compareApi?.handleCompareMouseEnter?.(e, totalSnap);
                               if (isClickable || canCompareTotal) e.currentTarget.style.filter = "brightness(0.92)";
                             }}
                             onMouseLeave={(e) => {

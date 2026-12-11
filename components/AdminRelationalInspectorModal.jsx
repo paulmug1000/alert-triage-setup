@@ -468,7 +468,7 @@ export default function AdminRelationalInspectorModal({
                   border: "1px solid #bfdbfe",
                 }}
               >
-                {`${domainData.catalog.length || 55} tables`}
+                {`${domainData.catalog.length || 57} tables`}
               </span>
               {activeTableScope === "global" ? (
                 <span

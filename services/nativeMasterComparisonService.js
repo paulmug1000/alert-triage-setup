@@ -374,6 +374,7 @@ function runMasterComparisonEvaluators_(
       closedMonthsMeta: grids._closedMonthsMeta || null,
       entityInputs: grids._entityInputs || null,
       crmSanitizerContext: grids._entityInputs?.preferEntityInputs ? null : (grids._crmSanitizerContext || null),
+      crmOverridesByCode: grids._crmOverridesByCode || null,
     });
     grids.CRMList = serializeCrmTab_(crmRes, "CRMList", grids);
     grids.CRMComp = serializeCrmTab_(crmRes, "CRMComp", grids);
@@ -610,6 +611,15 @@ export async function evaluateNativeMasterComparisonsInMemory(
     : [];
 
   const needCrmSanitizer = (!domainSet || domainSet.has("crm")) && !skipPhase7aReplaced;
+  let crmOverridesByCode = null;
+  if (needCrmSanitizer && useDb && ctx?.clientId) {
+    try {
+      const { loadClientCrmOverrides } = await import("./crmOverridesService.js");
+      crmOverridesByCode = await loadClientCrmOverrides(ctx.clientId, { supabase: getSupabaseAdmin() });
+    } catch {
+      crmOverridesByCode = null;
+    }
+  }
   const resolvedClosedMonthsMeta = closedMonthsMetaOverride !== null
     ? closedMonthsMetaOverride
     : (needCrmSanitizer && useDb
@@ -646,6 +656,7 @@ export async function evaluateNativeMasterComparisonsInMemory(
     _jobsByRow: { value: jobsByRowOverride || new Map(), enumerable: false, configurable: true, writable: true },
     _closedMonthsMeta: { value: resolvedClosedMonthsMeta, enumerable: false, configurable: true, writable: true },
     _crmSanitizerContext: { value: crmSanitizerContext, enumerable: false, configurable: true, writable: true },
+    _crmOverridesByCode: { value: crmOverridesByCode, enumerable: false, configurable: true, writable: true },
   });
 
   runMasterComparisonEvaluators_(grids, requestedCrmMode, ctx?.clientSheetId || "", domainSet, {

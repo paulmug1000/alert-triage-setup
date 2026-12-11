@@ -13,6 +13,11 @@ import ConvertVariableRetainerModal from "./ConvertVariableRetainerModal";
 import InvoiceCostMonthControl from "./InvoiceCostMonthControl";
 import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
 import CrmOverrideUnlockModal from "./CrmOverrideUnlockModal";
+import {
+  canUserOverrideCrm,
+  isCrmJobFieldLocked,
+  normalizeOverrideProjectCode,
+} from "../utils/crmSyncPermissions";
 import { extractSplitMonths } from "../services/splitHelper";
 import CellNoteModal from "./CellNoteModal";
 import NoteIndicatorButton from "./NoteIndicatorButton";
@@ -244,7 +249,11 @@ export default function JobDetailModal({
     (propIsAdmin === undefined || Boolean(propIsAdmin))
   );
   const [crmOverrideUnlocked, setCrmOverrideUnlocked] = useState(false);
+  const [crmOverrideNote, setCrmOverrideNote] = useState("");
   const [showCrmUnlockModal, setShowCrmUnlockModal] = useState(false);
+  const [crmFieldLocks, setCrmFieldLocks] = useState(null);
+  const [crmOverridesByCode, setCrmOverridesByCode] = useState({});
+  const [resolvingOverride, setResolvingOverride] = useState(false);
   const prevUnlockTargetKeyRef = useRef("");
   const [crmTool, setCrmTool] = useState(() => target?.crmTool || target?.client?.crmTool || null);
   const [crmDrives, setCrmDrives] = useState(() => target?.crmDrives || target?.client?.crmDrives || null);
@@ -390,6 +399,7 @@ export default function JobDetailModal({
       loadedTargetKeyRef.current = "";
       prevUnlockTargetKeyRef.current = "";
       setCrmOverrideUnlocked(false);
+      setCrmOverrideNote("");
       setShowCrmUnlockModal(false);
       setJob(null);
       setDraftEdits({});
@@ -413,6 +423,7 @@ export default function JobDetailModal({
     if (prevUnlockTargetKeyRef.current !== targetKey) {
       prevUnlockTargetKeyRef.current = targetKey;
       setCrmOverrideUnlocked(false);
+      setCrmOverrideNote("");
       setShowCrmUnlockModal(false);
     }
     const isSilentRefresh = Boolean(
@@ -456,6 +467,8 @@ export default function JobDetailModal({
           if (data.hasAccountingIntegration !== undefined) setHasAccountingIntegration(Boolean(data.hasAccountingIntegration));
           if (data.crmTool) setCrmTool(data.crmTool);
           if (data.crmDrives) setCrmDrives(data.crmDrives);
+          if (data.crmFieldLocks !== undefined) setCrmFieldLocks(data.crmFieldLocks || null);
+          if (data.crmOverridesByCode !== undefined) setCrmOverridesByCode(data.crmOverridesByCode || {});
           if (data.splitEnabled !== undefined) setSplitEnabled(Boolean(data.splitEnabled));
           if (data.externalSheetLinkingEnabled !== undefined) setExternalSheetLinkingEnabled(Boolean(data.externalSheetLinkingEnabled));
           if (typeof data.noEndDateRetainerMonths === "number") setNoEndDateRetainerMonths(data.noEndDateRetainerMonths);
@@ -660,16 +673,35 @@ export default function JobDetailModal({
   }, [job, effectiveCrmTool, effectiveCrmDrives, tabName]);
 
   const isReadOnly = Boolean(target?.isReadOnly || user?.isReadOnly);
-  const canUnlockCrm = Boolean(isSysAdmin && !isReadOnly && isJobFromCrm);
+  const canUnlockCrm = Boolean(canUserOverrideCrm(user) && !isReadOnly && isJobFromCrm);
   const isCrmUnlocked = Boolean(canUnlockCrm && crmOverrideUnlocked);
   const isJobLocked = Boolean(isReadOnly || (isJobFromCrm && !isCrmUnlocked));
-  const lockTooltip = isJobLocked
-    ? (isReadOnly ? "Read-only view" : `Locked — syncing with ${crmDisplayName}${canUnlockCrm ? ". Click Unlock to edit." : ""}`)
-    : undefined;
+  const isFieldLocked = (fieldKey) => {
+    if (isReadOnly) return true;
+    if (isCrmUnlocked) return false;
+    return isCrmJobFieldLocked(
+      { ...(job || {}), tabName },
+      fieldKey,
+      { crmTool: effectiveCrmTool, crmDrives: effectiveCrmDrives, crmFieldLocks }
+    );
+  };
+  const getFieldLockTooltip = (fieldLocked) => (
+    fieldLocked
+      ? (isReadOnly ? "Read-only view" : `Locked — syncing with ${crmDisplayName}${canUnlockCrm ? ". Click Unlock to edit." : ""}`)
+      : (isJobFromCrm && isCrmUnlocked
+        ? `Manual override active (${crmDisplayName}): preserved for 14 days unless changed in ${crmDisplayName}.`
+        : undefined)
+  );
+  const getFieldLockedStyle = (fieldLocked) => (
+    fieldLocked
+      ? { backgroundColor: "#f8fafc", color: "#64748b", cursor: "not-allowed", borderColor: "#e2e8f0" }
+      : {}
+  );
+  const lockTooltip = getFieldLockTooltip(isJobLocked);
+  const lockedInputStyle = getFieldLockedStyle(isJobLocked);
 
-  const lockedInputStyle = isJobLocked
-    ? { backgroundColor: "#f8fafc", color: "#64748b", cursor: "not-allowed", borderColor: "#e2e8f0" }
-    : {};
+  const jobProjectCodeNorm = normalizeOverrideProjectCode(job?.projectCode || parentRow?.projectCode || "");
+  const jobOverride = (isJobFromCrm && jobProjectCodeNorm && crmOverridesByCode?.[jobProjectCodeNorm]) || null;
 
   if (!isOpen) return null;
 
@@ -686,12 +718,12 @@ export default function JobDetailModal({
   };
 
   const handleDraftFieldChange = (fieldKey, val) => {
-    if (isJobLocked && !(isConfirmed && !isReadOnly && fieldKey === "rechargedExpenses")) return;
+    if (isFieldLocked(fieldKey)) return;
     setDraftEdits((prev) => ({ ...prev, [fieldKey]: val }));
   };
 
   const handleDiscardChanges = () => {
-    if (isJobLocked && !(isConfirmed && !isReadOnly)) return;
+    if (isReadOnly) return;
     setDraftEdits({});
     setHasRechargedExpenses(false);
     if (job && job.rows) {
@@ -731,12 +763,54 @@ export default function JobDetailModal({
   const isDirty = Object.keys(draftEdits).length > 0 || invoicesModified;
 
   const handleRelockCrmJob = () => {
-    const hasLockedDraft = Object.keys(draftEdits).some((k) => !(isConfirmed && k === "rechargedExpenses")) || invoicesModified;
+    const hasLockedDraft = Object.keys(draftEdits).some((k) =>
+      isCrmJobFieldLocked({ ...(job || {}), tabName }, k, {
+        crmTool: effectiveCrmTool,
+        crmDrives: effectiveCrmDrives,
+        crmFieldLocks,
+      })
+    ) || invoicesModified;
     if (hasLockedDraft) {
       if (!window.confirm("Discard unsaved changes and re-lock this job?")) return;
       handleDiscardChanges();
     }
     setCrmOverrideUnlocked(false);
+    setCrmOverrideNote("");
+  };
+
+  const handleResolveActiveOverride = async (mode) => {
+    const clientId = resolvedClientInfo?.clientId || "";
+    const clientName = resolvedClientInfo?.client?.clientName || target?.clientName || "";
+    if (!clientId || !jobProjectCodeNorm || resolvingOverride) return;
+    setResolvingOverride(true);
+    try {
+      const resp = await fetch("/api/triage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "resolve_crm_override",
+          mode,
+          clientId,
+          clientName,
+          projectCode: job?.projectCode || parentRow?.projectCode || jobProjectCodeNorm,
+          includeStage: Boolean(jobOverride?.stageOverride?.forcedStage),
+          clearConflict: Boolean(mode === "revert" && jobOverride?.conflictState?.kind),
+        }),
+      });
+      const resData = await resp.json().catch(() => ({}));
+      if (!resp.ok || !resData?.success) {
+        alert(resData?.error || "Failed to update manual override.");
+        return;
+      }
+      hasSavedChangesRef.current = true;
+      setReloadTrigger((t) => t + 1);
+      if (typeof onJobSaved === "function") onJobSaved({ rowNum: parentRow?.rowNum, crmOverrideResolved: mode });
+      if (typeof onSaved === "function") onSaved({ rowNum: parentRow?.rowNum, crmOverrideResolved: mode });
+    } catch (err) {
+      alert(err?.message || "Failed to update manual override.");
+    } finally {
+      setResolvingOverride(false);
+    }
   };
 
   // Active values
@@ -1287,7 +1361,7 @@ export default function JobDetailModal({
   // Save changes handler
   const handleSaveJob = async (confirmFormulaOverride = false) => {
     const isConfirmedOverride = confirmFormulaOverride === true;
-    if (isJobLocked && !(isConfirmed && !isReadOnly)) return;
+    if (isReadOnly) return;
     const { clientId, client } = resolvedClientInfo;
     if (!job || !isDirty || !clientId) return;
 
@@ -1331,7 +1405,7 @@ export default function JobDetailModal({
 
     const updates = [];
     Object.keys(draftEdits).forEach((f) => {
-      if (isJobLocked && f !== "rechargedExpenses") return;
+      if (isFieldLocked(f)) return;
       const meta = FIELD_MAP[f];
       if (!meta) return;
       let val = draftEdits[f];
@@ -1404,7 +1478,7 @@ export default function JobDetailModal({
           updates,
           invoices: savedInvoicesModified ? activeDraftInvoices : undefined,
           ...(isConfirmedOverride ? { confirmFormulaOverride: true } : {}),
-          ...(isCrmUnlocked ? { crmOverride: true } : {}),
+          ...(isCrmUnlocked ? { crmOverride: true, ...(crmOverrideNote ? { crmOverrideNote } : {}) } : {}),
         })
       });
 
@@ -1443,7 +1517,7 @@ export default function JobDetailModal({
         const updatedRows = filteredRows.map((r, rIdx) => {
           const nextRow = { ...r };
           Object.keys(draftEdits).forEach((f) => {
-            if (isJobLocked && f !== "rechargedExpenses") return;
+            if (isFieldLocked(f)) return;
             let nextVal = draftEdits[f];
             if (FIELD_MAP[f]?.isDate && nextVal) nextVal = toSheetDateFormat(nextVal);
             if ((f === "revenue" || f === "directCosts" || f === "rechargedExpenses") && nextVal !== "" && nextVal !== null && nextVal !== undefined) {
@@ -2038,7 +2112,7 @@ export default function JobDetailModal({
                   }}
                 >
                   <CrmSyncIcon size={13} color="#475569" strokeWidth={2.2} />
-                  <span>This job is synced with {crmDisplayName || "CRM"} and core details are locked.</span>
+                  <span>This job is synced with {crmDisplayName || "CRM"}. Synced fields are locked.</span>
                   {canUnlockCrm && (
                     <button
                       type="button"
@@ -2089,7 +2163,7 @@ export default function JobDetailModal({
                     <line x1="12" y1="9" x2="12" y2="13" />
                     <line x1="12" y1="17" x2="12.01" y2="17" />
                   </svg>
-                  <span>Admin override active: synced with {crmDisplayName || "CRM"}. Changes may be overwritten at the next sync.</span>
+                  <span>Manual override active ({crmDisplayName || "CRM"}): changes are preserved for 14 days unless updated in {crmDisplayName || "CRM"}.</span>
                   <button
                     type="button"
                     onClick={handleRelockCrmJob}
@@ -2109,6 +2183,75 @@ export default function JobDetailModal({
                   >
                     Re-lock
                   </button>
+                </div>
+              )}
+
+              {isJobFromCrm && jobOverride?.hasActiveOverride && (
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "8px",
+                    flexWrap: "wrap",
+                    fontSize: "11.5px",
+                    color: jobOverride.conflictState ? "#991b1b" : (jobOverride.stale ? "#9a3412" : "#854d0e"),
+                    background: jobOverride.conflictState ? "#fef2f2" : (jobOverride.stale ? "#fff7ed" : "#fefce8"),
+                    padding: "5px 10px",
+                    borderRadius: "6px",
+                    border: jobOverride.conflictState ? "1px solid #fecaca" : (jobOverride.stale ? "1px solid #fed7aa" : "1px solid #fde68a"),
+                    width: "fit-content",
+                    marginTop: "2px"
+                  }}
+                >
+                  <span style={{ fontWeight: "700" }}>
+                    {jobOverride.conflictState
+                      ? "Sync conflict"
+                      : (jobOverride.stale ? "Override stale (14+ days)" : "Manual override active")}
+                  </span>
+                  {jobOverride.note && (
+                    <span style={{ color: "#475569" }}>· Note: {jobOverride.note}</span>
+                  )}
+                  {jobOverride.conflictReason && (
+                    <span style={{ color: "#991b1b" }}>· {jobOverride.conflictReason}</span>
+                  )}
+                  {canUnlockCrm && (
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                      <button
+                        type="button"
+                        disabled={resolvingOverride}
+                        onClick={() => handleResolveActiveOverride("extend")}
+                        style={{
+                          padding: "2px 8px",
+                          borderRadius: "4px",
+                          border: "1px solid #cbd5e1",
+                          background: "#ffffff",
+                          color: "#334155",
+                          fontSize: "11px",
+                          fontWeight: "600",
+                          cursor: resolvingOverride ? "wait" : "pointer",
+                        }}
+                      >
+                        Extend 14 days
+                      </button>
+                      <button
+                        type="button"
+                        disabled={resolvingOverride}
+                        onClick={() => handleResolveActiveOverride("revert")}
+                        style={{
+                          padding: "2px 8px",
+                          borderRadius: "4px",
+                          border: "1px solid #fca5a5",
+                          background: "#ffffff",
+                          color: "#b91c1c",
+                          fontSize: "11px",
+                          fontWeight: "600",
+                          cursor: resolvingOverride ? "wait" : "pointer",
+                        }}
+                      >
+                        Revert to CRM
+                      </button>
+                    </span>
+                  )}
                 </div>
               )}
             </div>
@@ -2326,14 +2469,14 @@ export default function JobDetailModal({
                         type="text"
                         value={clientVal}
                         onChange={(e) => handleDraftFieldChange("client", e.target.value)}
-                        disabled={isJobLocked}
-                        readOnly={isJobLocked}
-                        title={lockTooltip}
+                        disabled={isFieldLocked("client")}
+                        readOnly={isFieldLocked("client")}
+                        title={getFieldLockTooltip(isFieldLocked("client"))}
                         style={{
                           width: "100%", padding: "6px 8px", borderRadius: "5px",
                           border: draftEdits.client !== undefined ? "1px solid #f59e0b" : "1px solid #cbd5e1",
                           fontSize: "13px", fontWeight: "600", outline: "none", boxSizing: "border-box",
-                          ...lockedInputStyle
+                          ...getFieldLockedStyle(isFieldLocked("client"))
                         }}
                       />
                     </div>
@@ -2345,14 +2488,14 @@ export default function JobDetailModal({
                         type="text"
                         value={jobNameVal}
                         onChange={(e) => handleDraftFieldChange("jobName", e.target.value)}
-                        disabled={isJobLocked}
-                        readOnly={isJobLocked}
-                        title={lockTooltip}
+                        disabled={isFieldLocked("jobName")}
+                        readOnly={isFieldLocked("jobName")}
+                        title={getFieldLockTooltip(isFieldLocked("jobName"))}
                         style={{
                           width: "100%", padding: "6px 8px", borderRadius: "5px",
                           border: draftEdits.jobName !== undefined ? "1px solid #f59e0b" : "1px solid #cbd5e1",
                           fontSize: "13px", fontWeight: "500", outline: "none", boxSizing: "border-box",
-                          ...lockedInputStyle
+                          ...getFieldLockedStyle(isFieldLocked("jobName"))
                         }}
                       />
                     </div>
@@ -2363,15 +2506,15 @@ export default function JobDetailModal({
                       <select
                         value={isRetainer ? "Retainer" : "Project"}
                         onChange={(e) => handleDraftFieldChange("projectRetainer", e.target.value)}
-                        disabled={isJobLocked || isVarRetainer}
-                        title={lockTooltip}
+                        disabled={isFieldLocked("projectRetainer") || isVarRetainer}
+                        title={getFieldLockTooltip(isFieldLocked("projectRetainer"))}
                         style={{
                           width: "100%", padding: "6px 8px", borderRadius: "5px",
                           border: draftEdits.projectRetainer !== undefined ? "1px solid #f59e0b" : "1px solid #cbd5e1",
                           fontSize: "13px", fontWeight: "600",
-                          background: (isJobLocked || isVarRetainer) ? "#f8fafc" : (isRetainer ? "#e0f2fe" : "#f3e8ff"),
-                          color: (isJobLocked || isVarRetainer) ? "#64748b" : (isRetainer ? "#0284c7" : "#7e22ce"),
-                          cursor: (isJobLocked || isVarRetainer) ? "not-allowed" : "pointer",
+                          background: (isFieldLocked("projectRetainer") || isVarRetainer) ? "#f8fafc" : (isRetainer ? "#e0f2fe" : "#f3e8ff"),
+                          color: (isFieldLocked("projectRetainer") || isVarRetainer) ? "#64748b" : (isRetainer ? "#0284c7" : "#7e22ce"),
+                          cursor: (isFieldLocked("projectRetainer") || isVarRetainer) ? "not-allowed" : "pointer",
                           outline: "none", boxSizing: "border-box"
                         }}
                       >
@@ -2456,23 +2599,26 @@ export default function JobDetailModal({
                         const revExtLinked = Boolean(revExtLink?.spreadsheetId);
                         const dcExtLinkCheck = job?.externalSheetLinks?.directCosts || parentRow?.externalSheetLinks?.directCosts || null;
                         const dcExtLinkedCheck = Boolean(dcExtLinkCheck?.spreadsheetId);
-                        const canManageExt = Boolean(externalSheetLinkingEnabled && !isReadOnly && !isJobFromCrm && !job?.isJobCosting && !String(parentRow?.unevenSplit || "").trim().toLowerCase().startsWith("[split]"));
-                        const showRevSyncBtn = canManageExt && (extLinkToggle || revExtLinked || dcExtLinkedCheck);
-                        const revDisabled = Boolean(isJobLocked || revExtLinked);
+                        const revAllowedExt = !isCrmJobFieldLocked({ ...(job || {}), tabName }, "revenue", { crmTool: effectiveCrmTool, crmDrives: effectiveCrmDrives, crmFieldLocks });
+                        const dcAllowedExt = !isCrmJobFieldLocked({ ...(job || {}), tabName }, "directCosts", { crmTool: effectiveCrmTool, crmDrives: effectiveCrmDrives, crmFieldLocks });
+                        const canManageExt = Boolean(externalSheetLinkingEnabled && !isReadOnly && revAllowedExt && !job?.isJobCosting && !String(parentRow?.unevenSplit || "").trim().toLowerCase().startsWith("[split]"));
+                        const showRevSyncBtn = canManageExt && (extLinkToggle || revExtLinked || (dcAllowedExt && dcExtLinkedCheck));
+                        const revFieldLocked = isFieldLocked("revenue");
+                        const revDisabled = Boolean(revFieldLocked || revExtLinked);
                         const revTitle = revExtLinked
                           ? "Synced with Google Sheet — click the sync icon to edit or remove the link"
-                          : lockTooltip;
+                          : getFieldLockTooltip(revFieldLocked);
                         return (
                           <div style={{ display: "flex", alignItems: "center", gap: "5px" }}>
                             <input
                               type="text"
                               value={revVal}
                               onChange={(e) => {
-                                if (revExtLinked) return;
+                                if (revDisabled) return;
                                 handleDraftFieldChange("revenue", e.target.value);
                               }}
                               onBlur={(e) => {
-                                if (!revExtLinked && draftEdits.revenue !== undefined) {
+                                if (!revDisabled && draftEdits.revenue !== undefined) {
                                   const fmt = formatCurrency(e.target.value);
                                   if (fmt && fmt !== draftEdits.revenue) handleDraftFieldChange("revenue", fmt);
                                 }
@@ -2487,7 +2633,7 @@ export default function JobDetailModal({
                                 fontSize: "13px", fontWeight: "600", outline: "none", boxSizing: "border-box",
                                 ...(revExtLinked
                                   ? { backgroundColor: "#f8fafc", color: "#64748b", cursor: "not-allowed", borderColor: "#e2e8f0" }
-                                  : lockedInputStyle)
+                                  : getFieldLockedStyle(revFieldLocked))
                               }}
                             />
                             {showRevSyncBtn && (
@@ -2540,23 +2686,26 @@ export default function JobDetailModal({
                         const dcExtLinked = Boolean(dcExtLink?.spreadsheetId);
                         const revExtLinkCheck = job?.externalSheetLinks?.revenue || parentRow?.externalSheetLinks?.revenue || null;
                         const revExtLinkedCheck = Boolean(revExtLinkCheck?.spreadsheetId);
-                        const canManageExt = Boolean(externalSheetLinkingEnabled && !isReadOnly && !isJobFromCrm && !job?.isJobCosting && !String(parentRow?.unevenSplit || "").trim().toLowerCase().startsWith("[split]"));
-                        const showDcSyncBtn = canManageExt && (extLinkToggle || revExtLinkedCheck || dcExtLinked);
-                        const dcDisabled = Boolean(isJobLocked || dcExtLinked);
+                        const revAllowedExt = !isCrmJobFieldLocked({ ...(job || {}), tabName }, "revenue", { crmTool: effectiveCrmTool, crmDrives: effectiveCrmDrives, crmFieldLocks });
+                        const dcAllowedExt = !isCrmJobFieldLocked({ ...(job || {}), tabName }, "directCosts", { crmTool: effectiveCrmTool, crmDrives: effectiveCrmDrives, crmFieldLocks });
+                        const canManageExt = Boolean(externalSheetLinkingEnabled && !isReadOnly && dcAllowedExt && !job?.isJobCosting && !String(parentRow?.unevenSplit || "").trim().toLowerCase().startsWith("[split]"));
+                        const showDcSyncBtn = canManageExt && (extLinkToggle || (revAllowedExt && revExtLinkedCheck) || dcExtLinked);
+                        const dcFieldLocked = isFieldLocked("directCosts");
+                        const dcDisabled = Boolean(dcFieldLocked || dcExtLinked);
                         const dcTitle = dcExtLinked
                           ? "Synced with Google Sheet — click the sync icon to edit or remove the link"
-                          : lockTooltip;
+                          : getFieldLockTooltip(dcFieldLocked);
                         return (
                           <div style={{ display: "flex", alignItems: "center", gap: "5px" }}>
                             <input
                               type="text"
                               value={directCostsVal}
                               onChange={(e) => {
-                                if (dcExtLinked) return;
+                                if (dcDisabled) return;
                                 handleDraftFieldChange("directCosts", e.target.value);
                               }}
                               onBlur={(e) => {
-                                if (!dcExtLinked && draftEdits.directCosts !== undefined) {
+                                if (!dcDisabled && draftEdits.directCosts !== undefined) {
                                   const fmt = formatCurrency(e.target.value);
                                   if (fmt && fmt !== draftEdits.directCosts) handleDraftFieldChange("directCosts", fmt);
                                 }
@@ -2571,7 +2720,7 @@ export default function JobDetailModal({
                                 fontSize: "13px", color: dcDisabled ? "#64748b" : "#475569", outline: "none", boxSizing: "border-box",
                                 ...(dcExtLinked
                                   ? { backgroundColor: "#f8fafc", color: "#64748b", cursor: "not-allowed", borderColor: "#e2e8f0" }
-                                  : lockedInputStyle)
+                                  : getFieldLockedStyle(dcFieldLocked))
                               }}
                             />
                             {showDcSyncBtn && (
@@ -2620,14 +2769,14 @@ export default function JobDetailModal({
                         value={startDateVal}
                         onChange={(val) => handleDraftFieldChange("startDate", val)}
                         isDirty={draftEdits.startDate !== undefined}
-                        disabled={isJobLocked}
-                        readOnly={isJobLocked}
-                        title={lockTooltip}
-                        defaultBorder={isJobLocked ? "1px solid #e2e8f0" : "1px solid #cbd5e1"}
-                        defaultBg={isJobLocked ? "#f8fafc" : "#ffffff"}
+                        disabled={isFieldLocked("startDate")}
+                        readOnly={isFieldLocked("startDate")}
+                        title={getFieldLockTooltip(isFieldLocked("startDate"))}
+                        defaultBorder={isFieldLocked("startDate") ? "1px solid #e2e8f0" : "1px solid #cbd5e1"}
+                        defaultBg={isFieldLocked("startDate") ? "#f8fafc" : "#ffffff"}
                         style={{
                           width: "100%", padding: "6px 8px", boxSizing: "border-box",
-                          ...(isJobLocked ? { cursor: "not-allowed", color: "#64748b" } : {})
+                          ...(isFieldLocked("startDate") ? { cursor: "not-allowed", color: "#64748b" } : {})
                         }}
                       />
                     </div>
@@ -2636,7 +2785,7 @@ export default function JobDetailModal({
                     <div>
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "3px" }}>
                         <label style={{ display: "block", fontSize: "11px", fontWeight: "600", color: "#64748b", margin: 0 }}>End Date</label>
-                        {isRetainer && !isJobLocked && (
+                        {isRetainer && !isFieldLocked("endDate") && (
                           <label style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "10px", fontWeight: "600", color: "#475569", cursor: "pointer", userSelect: "none" }}>
                             <input
                               type="checkbox"
@@ -2660,7 +2809,7 @@ export default function JobDetailModal({
                           value="No end date"
                           disabled
                           readOnly
-                          title={lockTooltip}
+                          title={getFieldLockTooltip(isFieldLocked("endDate"))}
                           style={{
                             width: "100%", padding: "6px 8px", borderRadius: "5px",
                             border: draftEdits.endDate !== undefined ? "1px solid #f59e0b" : "1px solid #e2e8f0",
@@ -2673,14 +2822,14 @@ export default function JobDetailModal({
                           value={endDateVal}
                           onChange={(val) => handleDraftFieldChange("endDate", val)}
                           isDirty={draftEdits.endDate !== undefined}
-                          disabled={isJobLocked}
-                          readOnly={isJobLocked}
-                          title={lockTooltip}
-                          defaultBorder={isJobLocked ? "1px solid #e2e8f0" : "1px solid #cbd5e1"}
-                          defaultBg={isJobLocked ? "#f8fafc" : "#ffffff"}
+                          disabled={isFieldLocked("endDate")}
+                          readOnly={isFieldLocked("endDate")}
+                          title={getFieldLockTooltip(isFieldLocked("endDate"))}
+                          defaultBorder={isFieldLocked("endDate") ? "1px solid #e2e8f0" : "1px solid #cbd5e1"}
+                          defaultBg={isFieldLocked("endDate") ? "#f8fafc" : "#ffffff"}
                           style={{
                             width: "100%", padding: "6px 8px", boxSizing: "border-box",
-                            ...(isJobLocked ? { cursor: "not-allowed", color: "#64748b" } : {})
+                            ...(isFieldLocked("endDate") ? { cursor: "not-allowed", color: "#64748b" } : {})
                           }}
                         />
                       )}
@@ -2726,21 +2875,21 @@ export default function JobDetailModal({
                           value={likelihoodVal !== undefined && likelihoodVal !== "" ? likelihoodVal : ""}
                           onChange={(e) => handleDraftFieldChange("likelihood", e.target.value)}
                           onBlur={(e) => {
-                            if (draftEdits.likelihood !== undefined) {
+                            if (!isFieldLocked("likelihood") && draftEdits.likelihood !== undefined) {
                               const fmt = normalizeLikelihoodInput(e.target.value);
                               if (fmt && fmt !== draftEdits.likelihood) handleDraftFieldChange("likelihood", fmt);
                             }
                           }}
-                          disabled={isJobLocked}
-                          readOnly={isJobLocked}
-                          title={isJobLocked ? lockTooltip : undefined}
+                          disabled={isFieldLocked("likelihood")}
+                          readOnly={isFieldLocked("likelihood")}
+                          title={getFieldLockTooltip(isFieldLocked("likelihood"))}
                           style={{
                             width: "100%", padding: "6px 8px", borderRadius: "5px",
                             border: draftEdits.likelihood !== undefined ? "1px solid #f59e0b" : "1px solid #cbd5e1",
                             fontSize: "13px", fontWeight: "600",
-                            color: isJobLocked ? "#64748b" : "#0369a1",
-                            backgroundColor: isJobLocked ? "#f8fafc" : "#ffffff",
-                            cursor: isJobLocked ? "not-allowed" : "text",
+                            color: isFieldLocked("likelihood") ? "#64748b" : "#0369a1",
+                            backgroundColor: isFieldLocked("likelihood") ? "#f8fafc" : "#ffffff",
+                            cursor: isFieldLocked("likelihood") ? "not-allowed" : "text",
                             outline: "none", boxSizing: "border-box"
                           }}
                         />
@@ -2775,14 +2924,14 @@ export default function JobDetailModal({
                           value={dateConfVal}
                           onChange={(val) => handleDraftFieldChange("dateConf", val)}
                           isDirty={draftEdits.dateConf !== undefined}
-                          disabled={isJobLocked}
-                          readOnly={isJobLocked}
-                          title={lockTooltip}
-                          defaultBorder={isJobLocked ? "1px solid #e2e8f0" : "1px solid #cbd5e1"}
-                          defaultBg={isJobLocked ? "#f8fafc" : "#ffffff"}
+                          disabled={isFieldLocked("dateConf")}
+                          readOnly={isFieldLocked("dateConf")}
+                          title={getFieldLockTooltip(isFieldLocked("dateConf"))}
+                          defaultBorder={isFieldLocked("dateConf") ? "1px solid #e2e8f0" : "1px solid #cbd5e1"}
+                          defaultBg={isFieldLocked("dateConf") ? "#f8fafc" : "#ffffff"}
                           style={{
                             width: "100%", padding: "5px 7px", boxSizing: "border-box",
-                            ...(isJobLocked ? { cursor: "not-allowed", color: "#64748b" } : {})
+                            ...(isFieldLocked("dateConf") ? { cursor: "not-allowed", color: "#64748b" } : {})
                           }}
                         />
                       </div>
@@ -2797,14 +2946,14 @@ export default function JobDetailModal({
                           value={projectCodeVal || ""}
                           onChange={(e) => handleDraftFieldChange("projectCode", e.target.value)}
                           placeholder="e.g. PRJ-2026-01"
-                          disabled={isJobLocked}
-                          readOnly={isJobLocked}
-                          title={lockTooltip}
+                          disabled={isFieldLocked("projectCode")}
+                          readOnly={isFieldLocked("projectCode")}
+                          title={getFieldLockTooltip(isFieldLocked("projectCode"))}
                           style={{
                             width: "100%", padding: "5px 7px", borderRadius: "5px",
                             border: draftEdits.projectCode !== undefined ? "1px solid #f59e0b" : "1px solid #cbd5e1",
                             fontSize: "12px", outline: "none", boxSizing: "border-box",
-                            ...lockedInputStyle
+                            ...getFieldLockedStyle(isFieldLocked("projectCode"))
                           }}
                         />
                         {isJobFromCrm && isCrmUnlocked && (
@@ -2822,15 +2971,15 @@ export default function JobDetailModal({
                         <select
                           value={leadSrcVal || ""}
                           onChange={(e) => handleDraftFieldChange("leadSrc", e.target.value)}
-                          disabled={isJobLocked}
-                          title={lockTooltip}
+                          disabled={isFieldLocked("leadSrc")}
+                          title={getFieldLockTooltip(isFieldLocked("leadSrc"))}
                           style={{
                             width: "100%", padding: "5px 7px", borderRadius: "5px",
                             border: draftEdits.leadSrc !== undefined ? "1px solid #f59e0b" : "1px solid #cbd5e1",
                             fontSize: "12px", outline: "none",
-                            background: isJobLocked ? "#f8fafc" : "#ffffff",
-                            color: isJobLocked ? "#64748b" : "#0f172a",
-                            cursor: isJobLocked ? "not-allowed" : "pointer",
+                            background: isFieldLocked("leadSrc") ? "#f8fafc" : "#ffffff",
+                            color: isFieldLocked("leadSrc") ? "#64748b" : "#0f172a",
+                            cursor: isFieldLocked("leadSrc") ? "not-allowed" : "pointer",
                             boxSizing: "border-box"
                           }}
                         >
@@ -2849,15 +2998,15 @@ export default function JobDetailModal({
                         <select
                           value={prodLineVal || ""}
                           onChange={(e) => handleDraftFieldChange("prodLine", e.target.value)}
-                          disabled={isJobLocked}
-                          title={lockTooltip}
+                          disabled={isFieldLocked("prodLine")}
+                          title={getFieldLockTooltip(isFieldLocked("prodLine"))}
                           style={{
                             width: "100%", padding: "5px 7px", borderRadius: "5px",
                             border: draftEdits.prodLine !== undefined ? "1px solid #f59e0b" : "1px solid #cbd5e1",
                             fontSize: "12px", outline: "none",
-                            background: isJobLocked ? "#f8fafc" : "#ffffff",
-                            color: isJobLocked ? "#64748b" : "#0f172a",
-                            cursor: isJobLocked ? "not-allowed" : "pointer",
+                            background: isFieldLocked("prodLine") ? "#f8fafc" : "#ffffff",
+                            color: isFieldLocked("prodLine") ? "#64748b" : "#0f172a",
+                            cursor: isFieldLocked("prodLine") ? "not-allowed" : "pointer",
                             boxSizing: "border-box"
                           }}
                         >
@@ -2876,15 +3025,15 @@ export default function JobDetailModal({
                         <select
                           value={vatVal}
                           onChange={(e) => handleDraftFieldChange("vat", e.target.value)}
-                          disabled={isJobLocked}
-                          title={lockTooltip}
+                          disabled={isFieldLocked("vat")}
+                          title={getFieldLockTooltip(isFieldLocked("vat"))}
                           style={{
                             width: "100%", padding: "5px 7px", borderRadius: "5px",
                             border: draftEdits.vat !== undefined ? "1px solid #f59e0b" : "1px solid #cbd5e1",
                             fontSize: "12px", outline: "none",
-                            background: isJobLocked ? "#f8fafc" : "#ffffff",
-                            color: isJobLocked ? "#64748b" : "#0f172a",
-                            cursor: isJobLocked ? "not-allowed" : "pointer",
+                            background: isFieldLocked("vat") ? "#f8fafc" : "#ffffff",
+                            color: isFieldLocked("vat") ? "#64748b" : "#0f172a",
+                            cursor: isFieldLocked("vat") ? "not-allowed" : "pointer",
                             boxSizing: "border-box"
                           }}
                         >
@@ -2960,9 +3109,12 @@ export default function JobDetailModal({
                         const extLinks = job?.externalSheetLinks || parentRow?.externalSheetLinks || null;
                         const hasAnyExtLink = Boolean(extLinks?.revenue?.spreadsheetId || extLinks?.directCosts?.spreadsheetId);
                         const hasSplit = String(unevenSplitVal || "").trim().toLowerCase().startsWith("[split]");
-                        const extLinkDisabled = Boolean(isReadOnly || isJobFromCrm || hasSplit || unlinkingExt);
+                        const revAllowedExt = !isCrmJobFieldLocked({ ...(job || {}), tabName }, "revenue", { crmTool: effectiveCrmTool, crmDrives: effectiveCrmDrives, crmFieldLocks });
+                        const dcAllowedExt = !isCrmJobFieldLocked({ ...(job || {}), tabName }, "directCosts", { crmTool: effectiveCrmTool, crmDrives: effectiveCrmDrives, crmFieldLocks });
+                        const crmBlocksAllExt = Boolean(isJobFromCrm && !revAllowedExt && !dcAllowedExt);
+                        const extLinkDisabled = Boolean(isReadOnly || crmBlocksAllExt || hasSplit || unlinkingExt);
                         const extChecked = hasAnyExtLink || extLinkToggle;
-                        const extDisableReason = isJobFromCrm
+                        const extDisableReason = crmBlocksAllExt
                           ? `External sheet linking is disabled for CRM-synced jobs (${crmDisplayName})`
                           : hasSplit
                             ? "External sheet linking is disabled when uneven revenue split is active"
@@ -3051,10 +3203,11 @@ export default function JobDetailModal({
                           parentRow?.externalSheetLinks?.revenue?.spreadsheetId ||
                           parentRow?.externalSheetLinks?.directCosts?.spreadsheetId
                         );
-                        const splitBtnDisabled = Boolean(isJobLocked || hasAnyExtLink);
+                        const revFieldLockedForSplit = isFieldLocked("revenue");
+                        const splitBtnDisabled = Boolean(revFieldLockedForSplit || hasAnyExtLink);
                         const splitBtnTitle = hasAnyExtLink
                           ? "Remove external Google Sheet links before configuring an uneven split"
-                          : (isJobLocked ? lockTooltip : undefined);
+                          : (revFieldLockedForSplit ? getFieldLockTooltip(true) : undefined);
                         return (
                         <div style={{ gridColumn: "span 2", marginTop: "4px", padding: "8px 10px", background: "#f8fafc", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
                           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
@@ -4358,7 +4511,7 @@ export default function JobDetailModal({
             </div>
 
             <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
-              {(!isJobLocked || (isConfirmed && !isReadOnly)) && isDirty && (
+              {!isReadOnly && isDirty && (
                 <button
                   type="button"
                   onClick={handleDiscardChanges}
@@ -4378,7 +4531,7 @@ export default function JobDetailModal({
                 </button>
               )}
 
-              {(!isJobLocked || (isConfirmed && !isReadOnly)) && (isDirty || saving || recentlySaved) && (
+              {!isReadOnly && (isDirty || saving || recentlySaved) && (
                 <button
                   type="button"
                   onClick={handleSaveJob}
@@ -4576,9 +4729,10 @@ export default function JobDetailModal({
         jobLabel={[clientVal || job?.client, jobNameVal || job?.jobName].filter(Boolean).join(" · ")}
         isConfirmed={isConfirmed}
         onCancel={() => setShowCrmUnlockModal(false)}
-        onConfirm={() => {
+        onConfirm={(note) => {
           setShowCrmUnlockModal(false);
           setCrmOverrideUnlocked(true);
+          setCrmOverrideNote(String(note || "").trim().slice(0, 300));
         }}
       />
 

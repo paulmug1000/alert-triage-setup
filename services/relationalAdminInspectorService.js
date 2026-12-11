@@ -256,6 +256,14 @@ export const INSPECTABLE_RELATIONAL_TABLES = Object.freeze({
     orderBy: [{ col: "period_ym", ascending: false }, { col: "line_order", ascending: true }],
     searchCols: ["account_name", "month_key", "period_ym"],
   }),
+  pulse_tax_bills: Object.freeze({
+    group: "Financial engine & time series",
+    scope: "client_id",
+    label: "Actual tax bills",
+    cols: "id, client_id, client_name, tax_type, period_key, period_start_ym, period_end_ym, period_label, default_due_ym, actual_amount, modelled_amount_snapshot, cashflow_mode, status, source, reference, notes, confirmed_by, confirmed_at, paid_at, updated_at",
+    orderBy: [{ col: "default_due_ym", ascending: false }, { col: "tax_type", ascending: true }],
+    searchCols: ["tax_type", "period_key", "period_label", "status", "reference", "notes"],
+  }),
 
   // External ingestion & comparisons
   accounting_invoices: Object.freeze({
@@ -329,6 +337,14 @@ export const INSPECTABLE_RELATIONAL_TABLES = Object.freeze({
     cols: "id, client_id, period_ym, check_domain, item_key, signed_off_pulse_amount, signed_off_accounting_amount, signed_off_variance, reason_tag, note_text, signed_off_by, signed_off_at",
     orderBy: [{ col: "signed_off_at", ascending: false }],
     searchCols: ["period_ym", "check_domain", "item_key", "reason_tag", "signed_off_by"],
+  }),
+  pulse_crm_overrides: Object.freeze({
+    group: "External ingestion & comparisons",
+    scope: "client_id",
+    label: "CRM sync overrides",
+    cols: "id, client_id, client_name, project_code, project_code_norm, job_id, end_client_name, job_name, crm_tool, field_overrides, stage_override, conflict_state, updated_at",
+    orderBy: [{ col: "updated_at", ascending: false }],
+    searchCols: ["project_code", "end_client_name", "job_name", "crm_tool"],
   }),
 
   // Bank reconciliation
@@ -481,6 +497,14 @@ export const INSPECTABLE_RELATIONAL_TABLES = Object.freeze({
     cols: "id, logged_at, source, client_name, category, action, summary, user_email, details",
     orderBy: [{ col: "logged_at", ascending: false }],
     searchCols: ["client_name", "category", "action", "summary", "user_email"],
+  }),
+  pulse_crm_overrides: Object.freeze({
+    group: "Notes, tasks, EoM & alerts",
+    scope: "client_id",
+    label: "CRM overrides",
+    cols: "id, client_id, client_name, project_code, project_code_norm, job_id, end_client_name, job_name, crm_tool, field_overrides, stage_override, conflict_state, superseded_events, created_at, updated_at",
+    orderBy: [{ col: "updated_at", ascending: false }],
+    searchCols: ["client_name", "project_code", "end_client_name", "job_name", "crm_tool"],
   }),
 
   // Logs, users & system

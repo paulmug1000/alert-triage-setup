@@ -38,14 +38,14 @@ export default function PulseCompareBar({
     if (selectedFigures.length === 0) {
       return (
         <span style={{ fontSize: "12px", color: "#475569" }}>
-          Click any figure to add it to comparison (switch views or years anytime).
+          Click or drag across figures to compare (switch views or years anytime · Esc to cancel).
         </span>
       );
     }
     if (selectedFigures.length === 1) {
       return (
         <span style={{ fontSize: "12px", color: "#475569" }}>
-          Pick 1 or more additional figures to explain the difference.
+          Click or drag across additional figures to explain the difference (Esc to cancel).
         </span>
       );
     }
@@ -263,23 +263,25 @@ export default function PulseCompareBar({
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-          <button
-            type="button"
-            onClick={onToggleCompareMode}
-            style={{
-              padding: "5px 10px",
-              borderRadius: "6px",
-              border: "1px solid #cbd5e1",
-              background: isCompareMode ? "#eff6ff" : "#ffffff",
-              color: "#0047AB",
-              fontSize: "12px",
-              fontWeight: 600,
-              cursor: "pointer",
-              fontFamily: "inherit",
-            }}
-          >
-            {isCompareMode ? "Done selecting" : "Add more"}
-          </button>
+          {selectedFigures.length > 0 && (
+            <button
+              type="button"
+              onClick={onToggleCompareMode}
+              style={{
+                padding: "5px 10px",
+                borderRadius: "6px",
+                border: "1px solid #cbd5e1",
+                background: isCompareMode ? "#eff6ff" : "#ffffff",
+                color: "#0047AB",
+                fontSize: "12px",
+                fontWeight: 600,
+                cursor: "pointer",
+                fontFamily: "inherit",
+              }}
+            >
+              {isCompareMode ? "Pause selecting" : "Add more"}
+            </button>
+          )}
 
           <button
             type="button"
@@ -315,7 +317,7 @@ export default function PulseCompareBar({
               fontFamily: "inherit",
             }}
           >
-            Clear
+            {selectedFigures.length === 0 ? "Cancel" : "Clear"}
           </button>
         </div>
       </div>

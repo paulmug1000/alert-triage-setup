@@ -1534,6 +1534,12 @@ export default function BudgetVarianceView({
                           });
                           return (
                         <td
+                          onMouseDown={(e) => {
+                            if (actSnap) compareApi?.handleCompareMouseDown?.(e, actSnap);
+                          }}
+                          onMouseEnter={(e) => {
+                            if (actSnap) compareApi?.handleCompareMouseEnter?.(e, actSnap);
+                          }}
                           onClick={(e) => {
                             if (actSnap && compareApi?.shouldInterceptCellClick(e)) {
                               e.stopPropagation();
@@ -1592,6 +1598,12 @@ export default function BudgetVarianceView({
                           });
                           return (
                         <td
+                          onMouseDown={(e) => {
+                            if (budSnap) compareApi?.handleCompareMouseDown?.(e, budSnap);
+                          }}
+                          onMouseEnter={(e) => {
+                            if (budSnap) compareApi?.handleCompareMouseEnter?.(e, budSnap);
+                          }}
                           onClick={(e) => {
                             if (budSnap && compareApi?.shouldInterceptCellClick(e)) {
                               e.stopPropagation();
@@ -1771,6 +1783,12 @@ export default function BudgetVarianceView({
                           return (
                             <td
                               key={m}
+                              onMouseDown={(e) => {
+                                if (mSnap) compareApi?.handleCompareMouseDown?.(e, mSnap);
+                              }}
+                              onMouseEnter={(e) => {
+                                if (mSnap) compareApi?.handleCompareMouseEnter?.(e, mSnap);
+                              }}
                               onClick={(e) => {
                                 if (mSnap && compareApi?.shouldInterceptCellClick(e)) {
                                   e.stopPropagation();
@@ -1800,6 +1818,12 @@ export default function BudgetVarianceView({
                           return (
                             <td
                               key={m}
+                              onMouseDown={(e) => {
+                                if (mSnap) compareApi?.handleCompareMouseDown?.(e, mSnap);
+                              }}
+                              onMouseEnter={(e) => {
+                                if (mSnap) compareApi?.handleCompareMouseEnter?.(e, mSnap);
+                              }}
                               onClick={(e) => {
                                 if (mSnap && compareApi?.shouldInterceptCellClick(e)) {
                                   e.stopPropagation();
@@ -1840,6 +1864,12 @@ export default function BudgetVarianceView({
                         return (
                           <td
                             key={m}
+                            onMouseDown={(e) => {
+                              if (mSnap) compareApi?.handleCompareMouseDown?.(e, mSnap);
+                            }}
+                            onMouseEnter={(e) => {
+                              if (mSnap) compareApi?.handleCompareMouseEnter?.(e, mSnap);
+                            }}
                             onClick={(e) => {
                               if (mSnap && compareApi?.shouldInterceptCellClick(e)) {
                                 e.stopPropagation();
@@ -1880,6 +1910,12 @@ export default function BudgetVarianceView({
                         });
                         return (
                       <td
+                        onMouseDown={(e) => {
+                          if (actTotSnap) compareApi?.handleCompareMouseDown?.(e, actTotSnap);
+                        }}
+                        onMouseEnter={(e) => {
+                          if (actTotSnap) compareApi?.handleCompareMouseEnter?.(e, actTotSnap);
+                        }}
                         onClick={(e) => {
                           if (actTotSnap && compareApi?.shouldInterceptCellClick(e)) {
                             e.stopPropagation();
@@ -1941,6 +1977,12 @@ export default function BudgetVarianceView({
                         });
                         return (
                       <td
+                        onMouseDown={(e) => {
+                          if (budTotSnap) compareApi?.handleCompareMouseDown?.(e, budTotSnap);
+                        }}
+                        onMouseEnter={(e) => {
+                          if (budTotSnap) compareApi?.handleCompareMouseEnter?.(e, budTotSnap);
+                        }}
                         onClick={(e) => {
                           if (budTotSnap && compareApi?.shouldInterceptCellClick(e)) {
                             e.stopPropagation();

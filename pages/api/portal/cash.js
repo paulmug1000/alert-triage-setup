@@ -12,6 +12,7 @@ import {
   loadClientContinuousMetricSeries,
   buildPortalCashPayloadFromSeries,
 } from "../../../services/metricSeriesService.js";
+import { buildPortalTaxBillMetaByMonth } from "../../../services/taxBillsService.js";
 import {
   buildFinancialSheetRowData,
   canUseRelationalFinancialViewReads,
@@ -159,6 +160,11 @@ export async function buildPortalCashPayload({
   let usedRel = false;
   const horizonFyCount = 3;
 
+  let taxBillMetaByMonth = {};
+  if (sbCtx?.clientId && isSupabaseConfigured()) {
+    taxBillMetaByMonth = await buildPortalTaxBillMetaByMonth(getSupabaseAdmin(), sbCtx.clientId).catch(() => ({}));
+  }
+
   if (useRel && sbCtx?.clientId) {
     const [{ bundle, tabs }, series] = await Promise.all([
       loadRelationalFinancialGrids(sbCtx, ["Cash"], {
@@ -173,6 +179,7 @@ export async function buildPortalCashPayload({
           series,
           kiCtx,
           fallbackCashTab: tabs.Cash || null,
+          taxBillMetaByMonth,
         });
       }
       usedRel = true;
@@ -251,9 +258,13 @@ export async function buildPortalCashPayload({
     const h = String(headerRow[c]?.formattedValue || "").trim();
     if (!h) continue;
     const parsedDate = parseMonthYear(h);
+    const ym = parsedDate
+      ? `${parsedDate.getFullYear()}-${String(parsedDate.getMonth() + 1).padStart(2, "0")}`
+      : "";
     monthCols.push({
       colIndex: c,
       monthStr: h,
+      ym,
       date: parsedDate ? parsedDate.toISOString() : null,
     });
   }
@@ -350,12 +361,15 @@ export async function buildPortalCashPayload({
     currentMonth: monthCols[currentMonthIdx]?.monthStr || "Current Month",
     currentMonthIdx,
     rollingMonths: rollingMonthCols.map((m) => m.monthStr),
+    rollingMonthKeys: rollingMonthCols.map((m) => m.ym),
     allMonths: monthCols.map((m) => m.monthStr),
+    allMonthKeys: monthCols.map((m) => m.ym),
     excludingPipeline: excludingPipelineRows,
     includingPipeline: includingPipelineRows,
     showChart,
     showExpansionBreakdowns,
     isTransfersMode,
+    taxBillMetaByMonth,
   };
 }
 

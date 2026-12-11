@@ -1,4 +1,4 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useState } from "react";
 
 export default function CrmOverrideUnlockModal({
   isOpen,
@@ -8,8 +8,13 @@ export default function CrmOverrideUnlockModal({
   onCancel,
   onConfirm,
 }) {
+  const [note, setNote] = useState("");
+
   useEffect(() => {
-    if (!isOpen) return undefined;
+    if (!isOpen) {
+      setNote("");
+      return undefined;
+    }
     const handleKeyDown = (e) => {
       if (e.key === "Escape" && typeof onCancel === "function") {
         e.stopPropagation();
@@ -92,8 +97,8 @@ export default function CrmOverrideUnlockModal({
           </div>
         </div>
 
-        <p style={{ margin: "0 0 14px", fontSize: "13px", color: "#475569", lineHeight: "1.5" }}>
-          This job is synced with {crmName}. Any edits you make in PMA may be overwritten at the next CRM sync unless you also update {crmName}.
+        <p style={{ margin: "0 0 12px", fontSize: "13px", color: "#475569", lineHeight: "1.5" }}>
+          This job is synced with {crmName}. Your manual changes will hold for a 14-day grace period until {crmName} catches up:
         </p>
 
         <div
@@ -102,20 +107,49 @@ export default function CrmOverrideUnlockModal({
             border: "1px solid #fde68a",
             borderRadius: "8px",
             padding: "10px 12px",
-            marginBottom: "18px",
+            marginBottom: "14px",
             fontSize: "12.5px",
             color: "#92400e",
             lineHeight: "1.45",
           }}
         >
           <ul style={{ margin: 0, paddingLeft: "18px", display: "flex", flexDirection: "column", gap: "5px" }}>
-            <li>Changing the project code ({crmName} deal ID) can break sync matching for this job.</li>
+            <li>Keep the project code unchanged so {crmName} sync matching stays intact.</li>
+            <li>If {crmName} does not update within 14 days, Pulse will raise an alert to extend or revert the override.</li>
+            <li>If {crmName} updates an overridden field to a different value, Pulse automatically resumes sync with {crmName} and notifies you.</li>
             <li>
               {isConfirmed
-                ? `Moving a synced job back to pipeline may diverge from ${crmName} or be reversed at the next sync.`
-                : `Manually confirming or marking this pipeline deal as confirmed may diverge from ${crmName} or create duplicates at the next sync.`}
+                ? `Moving a synced job back to pipeline will stay active until ${crmName} catches up or conflicts.`
+                : `Forcing a pipeline deal to confirmed protects it in Pulse while ${crmName} catches up.`}
             </li>
           </ul>
+        </div>
+
+        <div style={{ marginBottom: "18px" }}>
+          <label
+            htmlFor="crm-override-note-input"
+            style={{ display: "block", fontSize: "12px", fontWeight: "600", color: "#334155", marginBottom: "5px" }}
+          >
+            Reason or note (optional)
+          </label>
+          <input
+            id="crm-override-note-input"
+            type="text"
+            maxLength={300}
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder="e.g. Client signed variation; awaiting CRM update"
+            style={{
+              width: "100%",
+              padding: "8px 10px",
+              borderRadius: "6px",
+              border: "1px solid #cbd5e1",
+              fontSize: "12.5px",
+              color: "#0f172a",
+              boxSizing: "border-box",
+              outline: "none",
+            }}
+          />
         </div>
 
         <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", flexWrap: "wrap" }}>
@@ -137,7 +171,7 @@ export default function CrmOverrideUnlockModal({
           </button>
           <button
             type="button"
-            onClick={onConfirm}
+            onClick={() => onConfirm && onConfirm(note.trim())}
             style={{
               padding: "8px 15px",
               borderRadius: "6px",

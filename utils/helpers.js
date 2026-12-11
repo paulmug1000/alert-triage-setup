@@ -680,6 +680,9 @@ export const PROACTIVE_TYPE_LABELS = {
   crm_wipe: "CRM data wipe",
   crm_sync_blocked: "CRM sync paused",
   crm_data_auto_corrected: "CRM data auto-corrected",
+  crm_override_conflict: "CRM override conflict",
+  crm_override_superseded: "CRM updated overridden field",
+  crm_override_stale: "Manual CRM override overdue",
   revenue_mismatch: "Revenue / invoiced mismatch",
   direct_costs_mismatch: "Direct costs / expenses mismatch",
   pipeline_confirmed_overlap: "Pipeline / Confirmed overlap",
@@ -2135,6 +2138,36 @@ export function getProactiveCardTitle(alert, isAdmin = true) {
         ? `CRM job details auto-corrected — ${jobLabel}`
         : "CRM job details auto-corrected";
     }
+    case "crm_override_conflict": {
+      const jobLabel = [m.endClientName, m.jobName].filter(Boolean).join(" — ");
+      const toolLabel = m.crmTool || "CRM";
+      if (m.conflict?.kind === "delete_blocked_actuals") {
+        return jobLabel
+          ? `Confirmed job protected from deletion — ${jobLabel}`
+          : "Confirmed job protected from deletion";
+      }
+      if (m.conflict?.kind === "crm_removed") {
+        return jobLabel
+          ? `${toolLabel} deal missing for forced job — ${jobLabel}`
+          : `${toolLabel} deal missing for forced job`;
+      }
+      return jobLabel
+        ? `${toolLabel} status conflict — ${jobLabel}`
+        : `${toolLabel} status conflict`;
+    }
+    case "crm_override_superseded": {
+      const jobLabel = [m.endClientName, m.jobName].filter(Boolean).join(" — ");
+      const fieldLabel = String(m.event?.fieldLabel || "field").toLowerCase();
+      return jobLabel
+        ? `${m.crmTool || "CRM"} updated ${fieldLabel} — ${jobLabel}`
+        : `${m.crmTool || "CRM"} updated overridden ${fieldLabel}`;
+    }
+    case "crm_override_stale": {
+      const jobLabel = [m.endClientName, m.jobName].filter(Boolean).join(" — ");
+      return jobLabel
+        ? `Manual CRM override overdue — ${jobLabel}`
+        : "Manual CRM override overdue";
+    }
     case "revenue_mismatch":
       return "Total invoiced does not match confirmed job revenue budget";
     case "direct_costs_mismatch":
@@ -2915,16 +2948,18 @@ function getAlertJobTargetInternal_(alertOrNa, isInfo = false, clientInfo = null
     };
   }
 
-  if (alertType === "crm_data_auto_corrected") {
+  if (alertType === "crm_data_auto_corrected" || alertType === "crm_override_conflict" || alertType === "crm_override_superseded" || alertType === "crm_override_stale") {
     const projectCode = String(m.projectCode || alertOrNa.projectCode || "").trim();
     const jobName = String(m.jobName || alertOrNa.jobName || "").trim();
     const endClientName = String(m.endClientName || alertOrNa.endClientName || "").trim();
-    const status = String(m.status || alertOrNa.status || "").trim();
-    const existingValues = m.existingValues || alertOrNa.existingValues || null;
-    if (status === "paused_closed_month" && !existingValues) return null;
+    if (alertType === "crm_data_auto_corrected") {
+      const status = String(m.status || alertOrNa.status || "").trim();
+      const existingValues = m.existingValues || alertOrNa.existingValues || null;
+      if (status === "paused_closed_month" && !existingValues) return null;
+    }
     if (!projectCode && !jobName) return null;
-    const rawStage = String(m.stage || alertOrNa.stage || "").trim();
-    const tabName = rawStage === "Confirmed" ? "Confirmed" : "Pipeline";
+    const rawStage = String(m.tabName || m.stage || alertOrNa.stage || "").trim();
+    const tabName = rawStage === "Pipeline" ? "Pipeline" : (rawStage === "Confirmed" ? "Confirmed" : (alertType === "crm_override_conflict" ? "Confirmed" : "Pipeline"));
     return {
       isOutgoings: false,
       client: effectiveClient,

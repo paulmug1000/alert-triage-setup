@@ -1565,6 +1565,14 @@ export async function getCashflowReconData({
     plCompB180To229: prefetchedPlCompRes?.data?.valueRanges?.[2]?.values || null,
   }).catch(() => []);
 
+  let taxBillsForMonth = { vat: [], corpTax: [] };
+  if (sbCtx?.clientId && isSupabaseConfigured()) {
+    try {
+      const { loadTaxBillsForReconMonth } = await import("./taxBillsService.js");
+      taxBillsForMonth = await loadTaxBillsForReconMonth(getSupabaseAdmin(), sbCtx.clientId, resolvedTargetMonthKey);
+    } catch { }
+  }
+
   return {
     success: true,
     clientSheetId: cleanClientSheetId,
@@ -1572,6 +1580,7 @@ export async function getCashflowReconData({
     reconSheetId: cleanReconSheetId,
     taxPaymentMethod: taxPaymentMethodRaw || "Actual",
     isTransfersMode: Boolean(isTransfersMode),
+    taxBillsForMonth,
     targetMonthLabel: `${FULL_MONTH_NAMES[targetMonthInfo.month]} ${targetMonthInfo.year}`,
     targetMonthKey: resolvedTargetMonthKey,
     reconTabName,

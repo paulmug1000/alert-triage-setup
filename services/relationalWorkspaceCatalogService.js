@@ -27,6 +27,8 @@ import { verifyRelationalJobsParity } from "./relationalJobsService.js";
 import { verifyRelationalInputsParity } from "./relationalInputsService.js";
 import { buildCanonicalJobTabHeaderRow } from "./relationalJobsService.js";
 import { getToleranceValues, buildInvFromAppMetaMap, lookupInvFromAppMeta } from "./sharedHelpers.js";
+import { recordCrmFieldOverrides, recordCrmStageOverride } from "./crmOverridesService.js";
+import { resolveCrmFieldKeyForCol, resolveCrmTabFieldLocks } from "../utils/crmSyncPermissions.js";
 import {
   convertColMapToYmMap,
   convertSalariesColMapToSemanticMap,
@@ -1824,7 +1826,12 @@ export async function markPipelineAlreadyConfirmedDirect({
   jobName = "",
   updates = [],
   isSysAdmin = false,
+  canOverrideCrm = false,
   crmOverride = false,
+  crmOverrideNote = "",
+  userEmail = "",
+  userRole = "",
+  skipRecordStageOverride = false,
 }) {
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "jobs")) return { handled: false };
@@ -1843,14 +1850,17 @@ export async function markPipelineAlreadyConfirmedDirect({
   const job = resolved.job;
   if (!job?.id || job.tab_type !== "pipeline") return { handled: false };
 
-  // CRM Pipeline guard using KeyInfo!Q8:Q9 (via tenant_key_info when pure_entity)
+  // CRM Pipeline guard using KeyInfo!Q8:Q9 / tenant_key_info
   let crmOverrideUsed = false;
+  let resolvedCrmTool = "None";
+  let resolvedPipeFieldLocks = null;
+  const allowStageOverride = Boolean(canOverrideCrm || isSysAdmin);
   const parentProjectCode = String(job.project_code || "").trim();
   if (parentProjectCode) {
     let crmTool = "None";
     let crmDrives = "NA";
-    if (resolveStage2WriteMode_(sbCtx) === "pure_entity") {
-      const tki = await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null);
+    const tki = await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null);
+    if (tki) {
       crmTool = String(tki?.crm_tool || "None").trim() || "None";
       crmDrives = String(tki?.crm_drives || "NA").trim() || "NA";
     } else {
@@ -1859,13 +1869,22 @@ export async function markPipelineAlreadyConfirmedDirect({
       crmTool = String(kiRows[7]?.[16] ?? "None").trim() || "None";
       crmDrives = String(kiRows[8]?.[16] ?? "NA").trim() || "NA";
     }
+    resolvedCrmTool = crmTool;
     if (hasActiveCrmIntegration(crmTool) && isCrmDrivenTab("pipeline", crmDrives)) {
-      if (isSysAdmin && crmOverride) {
+      resolvedPipeFieldLocks = resolveCrmTabFieldLocks({
+        crmTool,
+        crmDrives,
+        crmFieldMappings: tki?.automation_config?.crm?.fieldMappings || null,
+        crmRules: tki?.automation_config?.crm?.rules || null,
+        tabName: "Pipeline",
+        isJobCosting: Boolean(job?.is_job_costing) || String(tki?.job_costing_style || "").trim().toLowerCase() === "jobcosting",
+      }).lockedFields;
+      if (allowStageOverride && crmOverride) {
         crmOverrideUsed = true;
       } else {
         throw Object.assign(
           new Error(`Cannot manually confirm a CRM pipeline deal. Please update the deal status directly in ${getCrmDisplayName(crmTool)}.`),
-          { statusCode: 400 }
+          { statusCode: 400, ...(allowStageOverride ? { requiresCrmOverride: true } : {}) }
         );
       }
     }
@@ -1932,6 +1951,46 @@ export async function markPipelineAlreadyConfirmedDirect({
   });
 
   if (!reconcRes?.handled) return { handled: false };
+
+  if (crmOverrideUsed && !skipRecordStageOverride && sbCtx.clientId) {
+    await recordCrmStageOverride({
+      clientId: sbCtx.clientId,
+      clientName: sbCtx.clientName,
+      job: reconcRes.job || job,
+      forcedStage: "confirmed",
+      crmTool: resolvedCrmTool,
+      userEmail,
+      userRole,
+      note: crmOverrideNote,
+      supabase,
+    }).catch(() => {});
+
+    if (Array.isArray(updates) && updates.length > 0 && resolvedPipeFieldLocks) {
+      const lockedFieldValues = {};
+      for (const u of updates) {
+        const match = String(u?.cellRef || "").trim().toUpperCase().match(/^([A-Z]{1,2})(\d{1,4})$/);
+        if (!match || u.value === undefined) continue;
+        const fk = resolveCrmFieldKeyForCol("Pipeline", match[1]);
+        if (fk && fk !== "other" && fk !== "likelihood" && resolvedPipeFieldLocks[fk] !== false) {
+          lockedFieldValues[fk] = u.value;
+        }
+      }
+      if (Object.keys(lockedFieldValues).length > 0) {
+        await recordCrmFieldOverrides({
+          clientId: sbCtx.clientId,
+          clientName: sbCtx.clientName,
+          job: reconcRes.job || job,
+          tabName: "Pipeline",
+          fieldValues: lockedFieldValues,
+          crmTool: resolvedCrmTool,
+          userEmail,
+          userRole,
+          note: crmOverrideNote,
+          supabase,
+        }).catch(() => {});
+      }
+    }
+  }
 
   return {
     handled: true,

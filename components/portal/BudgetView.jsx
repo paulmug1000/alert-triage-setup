@@ -586,6 +586,8 @@ export default function BudgetView({
       label: node.label,
       isExpandedSub: true,
       parentMetricKey: parentNorm.metricKey,
+      subClient: node.clientLabel || "",
+      subStaffKind: node.staffKind || "",
       fyLabel: activeFyLabel,
       periodLabel,
       periodKey: `${activeFyLabel}::${mIdx === -1 ? "fy_total" : `m_${mIdx}`}`,
@@ -1127,6 +1129,12 @@ export default function BudgetView({
                           return (
                             <td
                               key={mIdx}
+                              onMouseDown={(e) => {
+                                if (cellSnap) compareApi?.handleCompareMouseDown?.(e, cellSnap);
+                              }}
+                              onMouseEnter={(e) => {
+                                if (cellSnap) compareApi?.handleCompareMouseEnter?.(e, cellSnap);
+                              }}
                               onClick={(e) => handleCellClick(e, r, val, mIdx, monthLabel)}
                               style={{
                                 padding: "4.5px 4px",
@@ -1154,6 +1162,12 @@ export default function BudgetView({
                           return (
                             <td
                               key={mIdx}
+                              onMouseDown={(e) => {
+                                if (cellSnap) compareApi?.handleCompareMouseDown?.(e, cellSnap);
+                              }}
+                              onMouseEnter={(e) => {
+                                if (cellSnap) compareApi?.handleCompareMouseEnter?.(e, cellSnap);
+                              }}
                               onClick={(e) => {
                                 if (cellSnap && compareApi?.shouldInterceptCellClick(e)) {
                                   e.stopPropagation();
@@ -1195,6 +1209,9 @@ export default function BudgetView({
                         return (
                           <td
                             key={mIdx}
+                            onMouseDown={(e) => {
+                              if (cellSnap) compareApi?.handleCompareMouseDown?.(e, cellSnap);
+                            }}
                             onClick={(e) => handleCellClick(e, r, val, mIdx, monthLabel)}
                             style={{
                               padding: "4.5px 4px",
@@ -1213,6 +1230,7 @@ export default function BudgetView({
                               ...compareStyle,
                             }}
                             onMouseEnter={(e) => {
+                              if (cellSnap) compareApi?.handleCompareMouseEnter?.(e, cellSnap);
                               if (isClickable || canCompare) e.currentTarget.style.filter = "brightness(0.92)";
                             }}
                             onMouseLeave={(e) => {
@@ -1247,6 +1265,12 @@ export default function BudgetView({
                         if (isBigTotal) {
                           return (
                             <td
+                              onMouseDown={(e) => {
+                                if (totalSnap) compareApi?.handleCompareMouseDown?.(e, totalSnap);
+                              }}
+                              onMouseEnter={(e) => {
+                                if (totalSnap) compareApi?.handleCompareMouseEnter?.(e, totalSnap);
+                              }}
                               onClick={(e) => handleCellClick(e, r, totalVal, -1, totalPeriodLabel)}
                               style={{
                                 padding: "4.5px 10px",
@@ -1274,6 +1298,12 @@ export default function BudgetView({
                           const totalThreshBg = r.isRedacted ? null : getMarginColor(r.label, totalVal);
                           return (
                             <td
+                              onMouseDown={(e) => {
+                                if (totalSnap) compareApi?.handleCompareMouseDown?.(e, totalSnap);
+                              }}
+                              onMouseEnter={(e) => {
+                                if (totalSnap) compareApi?.handleCompareMouseEnter?.(e, totalSnap);
+                              }}
                               onClick={(e) => {
                                 if (totalSnap && compareApi?.shouldInterceptCellClick(e)) {
                                   e.stopPropagation();
@@ -1315,6 +1345,9 @@ export default function BudgetView({
 
                         return (
                           <td
+                            onMouseDown={(e) => {
+                              if (totalSnap) compareApi?.handleCompareMouseDown?.(e, totalSnap);
+                            }}
                             onClick={(e) => handleCellClick(e, r, totalVal, -1, totalPeriodLabel)}
                             style={{
                               padding: "4.5px 10px",
@@ -1334,6 +1367,7 @@ export default function BudgetView({
                               ...totalCompareStyle,
                             }}
                             onMouseEnter={(e) => {
+                              if (totalSnap) compareApi?.handleCompareMouseEnter?.(e, totalSnap);
                               if (isClickable || canCompareTotal) e.currentTarget.style.filter = "brightness(0.92)";
                             }}
                             onMouseLeave={(e) => {

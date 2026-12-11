@@ -710,3 +710,410 @@ test("Cat70.5: Admin-only security isolation for alerts, NavShell, and /api/pma/
   const navSrc = fs.readFileSync(path.join(APP_ROOT, "components/NavShell.jsx"), "utf8");
   assert.ok(navSrc.includes('isAdmin ? [{ key: "crosscheck", label: "Cross-check", handler: onCrossCheck }] : []'));
 });
+
+test("Cat70.6: Structural bridges (dividends in lieu of salary, scheduled Outgoings depreciation, subcontractors phasing, CoS recon adjustments, CrossCheckPLArchive & scoped totals)", async () => {
+  clearAllCaches();
+  const clientId = makeSyntheticUuid(70601);
+  const clientName = "Eleven Style Agency Ltd";
+  const jobId = makeSyntheticUuid(70602);
+  const makeRow36 = (v = "") => new Array(36).fill(v);
+
+  // FY starts 2025-04 -> idx 0 = 2025-04 (missing P&L), idx 1 = 2025-05 (CrossCheckPLArchive), idx 12 = 2026-04 (PLFromApp)
+  const perfR2 = makeRow36("");
+  perfR2[0] = "Actual"; // 2025-04: no P&L -> must NOT distort period totals!
+  perfR2[1] = "Actual"; // 2025-05: covered by CrossCheckPLArchive
+  perfR2[12] = "Actual"; // 2026-04: covered by PLFromApp
+
+  const perfR5 = makeRow36(0);
+  const perfR18 = makeRow36(0);
+  const perfR26 = makeRow36(0);
+  const perfR29 = makeRow36(0);
+  const perfR30 = makeRow36(0);
+  const perfR40 = makeRow36(0);
+  const perfR41 = makeRow36(0);
+  const perfR47 = makeRow36(0);
+  const dashR50 = makeRow36(0);
+
+  // 2025-04 (no P&L): Pulse invoiced = 9999 (must be excluded from totals!)
+  perfR5[0] = 9999;
+  perfR26[0] = 9999;
+  perfR47[0] = 5000;
+  dashR50[0] = 5000;
+
+  // 2025-05 (CrossCheckPLArchive): Revenue = 20000 (invoiced = 20000), PAYE = 8000, OH = 1000 -> OpProfit = 11000
+  perfR5[1] = 20000;
+  perfR26[1] = 20000;
+  perfR29[1] = 6000;
+  perfR40[1] = 2000;
+  perfR41[1] = 1000;
+  perfR47[1] = 11000;
+  dashR50[1] = 11000;
+
+  // 2026-04 (PLFromApp):
+  // Invoiced = 50000, Xero Sales = 50000
+  // Xero PAYE = 15000, Pulse PAYE = 15000
+  // Xero 321-Subcontractors = 8000; Pulse Contractors Outgoings = 6000 + Job Direct Costs (R18) = 1500 => 7500 (subcontractorPhasingShift = +500)
+  // Xero T&S On Jobs = 0 + Recon CoS Adj (+35) => 35; Pulse CoS direct = 35
+  // Xero OH (Software) = 2000 + Recon OH Adj (+200) => 2200; Pulse OH ex-dep = 2200, plus Outgoings Scheduled Depreciation = 480 => perfR41 = 2680
+  // Pulse Dividends in lieu of salary = 7000 (included in perfR40/R47 -> dashR50 is +7000 higher)
+  // perfR29 = 15000 + 7500 = 22500; perfR40 = 0 + 7000 = 7000
+  // perfR47 = 50000 - 35 - 22500 - 7000 - 2680 = 17785; dashR50 = 17785 + 7000 = 24785
+  perfR5[12] = 50000;
+  perfR18[12] = 1500;
+  perfR26[12] = 50000;
+  perfR29[12] = 22500;
+  perfR30[12] = 35;
+  perfR40[12] = 7000;
+  perfR41[12] = 2680;
+  perfR47[12] = 17785;
+  dashR50[12] = 24785;
+
+  const makeStmt = (type, rowIdx, vals) => ({
+    id: makeSyntheticUuid(70620 + (type === "dashboard" ? 100 : 0) + rowIdx),
+    client_id: clientId,
+    client_name: clientName,
+    statement_type: type,
+    row_index: rowIdx,
+    section: "",
+    line_label: "",
+    fy1_months: vals.slice(0, 12),
+    fy2_months: vals.slice(12, 24),
+    fy3_months: vals.slice(24, 36),
+    fy_months_by_index: [vals.slice(0, 12), vals.slice(12, 24), vals.slice(24, 36)],
+    raw_row: [],
+  });
+
+  const archiveValue = {
+    headers: ["Description", "May 2025"],
+    pulledAt: "2026-12-11T12:00:00Z",
+    rows: [
+      { source_tab: "CrossCheckPLArchive", sheet_row_num: 2, row_kind: "section", section: "Income", account_name: "Income", monthly_amounts: [] },
+      { source_tab: "CrossCheckPLArchive", sheet_row_num: 3, row_kind: "account", section: "Income", account_name: "Sales", monthly_amounts: [20000] },
+      { source_tab: "CrossCheckPLArchive", sheet_row_num: 4, row_kind: "section", section: "Less Cost of Sales", account_name: "Less Cost of Sales", monthly_amounts: [] },
+      { source_tab: "CrossCheckPLArchive", sheet_row_num: 5, row_kind: "account", section: "Less Cost of Sales", account_name: "Employee Salaries", monthly_amounts: [6000] },
+      { source_tab: "CrossCheckPLArchive", sheet_row_num: 6, row_kind: "section", section: "Less Operating Expenses", account_name: "Less Operating Expenses", monthly_amounts: [] },
+      { source_tab: "CrossCheckPLArchive", sheet_row_num: 7, row_kind: "account", section: "Less Operating Expenses", account_name: "Directors Salaries", monthly_amounts: [2000] },
+      { source_tab: "CrossCheckPLArchive", sheet_row_num: 8, row_kind: "account", section: "Less Operating Expenses", account_name: "Software", monthly_amounts: [1000] },
+    ],
+  };
+
+  resetOfflineHarness({
+    supabaseSeed: {
+      clients: [{ id: clientId, client_name: clientName, status: "Active", metadata: {} }],
+      tenant_key_info: [
+        {
+          client_id: clientId,
+          client_name: clientName,
+          normalized_key: "eleven_style_agency_ltd",
+          fy_start_date: "2025-04-01",
+          accounting_tool: "Xero",
+          currency_symbol: "£",
+          revenue_or_income_mode: "Revenue",
+          direct_costs_mode: "Contractors",
+          use_gross_profit_method: "Yes",
+          accounting_category_mappings: {
+            revenue: ["Sales"],
+            cosStaffCosts: ["Employee Salaries", "Subcontractors"],
+            nonCosStaffCosts: ["Directors Salaries"],
+            corporationTax: [],
+            depreciation: ["Depreciation Expense"],
+            otherCostOfSale: ["Travel and Subsistence (on jobs only)"],
+            nonOperatingIncome: [],
+            nonOperatingExpenses: [],
+            ignore: [],
+          },
+          contractor_categories: ["321 - Subcontractors"],
+          passthrough_categories: [],
+          connector_state: {
+            pl_headers: ["Description", "April 2026"],
+            year0_pl_headers: [],
+          },
+        },
+      ],
+      system_config: [
+        {
+          key: `cross_check_pl_archive:${clientId}`,
+          value: JSON.stringify(archiveValue),
+          updated_at: "2026-12-11T12:00:00Z",
+        },
+      ],
+      pulse_financial_statements: [
+        makeStmt("performance", 2, perfR2),
+        makeStmt("performance", 5, perfR5),
+        makeStmt("performance", 18, perfR18),
+        makeStmt("performance", 26, perfR26),
+        makeStmt("performance", 29, perfR29),
+        makeStmt("performance", 30, perfR30),
+        makeStmt("performance", 40, perfR40),
+        makeStmt("performance", 41, perfR41),
+        makeStmt("performance", 47, perfR47),
+        makeStmt("dashboard", 30, perfR47),
+        makeStmt("dashboard", 50, dashR50),
+      ],
+      accounting_pl_lines: [
+        { id: makeSyntheticUuid(70640), client_id: clientId, client_name: clientName, source_tab: "PLFromApp", sheet_row_num: 2, row_kind: "section", section: "Income", account_name: "Income", monthly_amounts: [], synced_at: "2026-12-11T12:00:00Z" },
+        { id: makeSyntheticUuid(70641), client_id: clientId, client_name: clientName, source_tab: "PLFromApp", sheet_row_num: 3, row_kind: "account", section: "Income", account_name: "Sales", monthly_amounts: [50000], synced_at: "2026-12-11T12:00:00Z" },
+        { id: makeSyntheticUuid(70642), client_id: clientId, client_name: clientName, source_tab: "PLFromApp", sheet_row_num: 4, row_kind: "section", section: "Less Cost of Sales", account_name: "Less Cost of Sales", monthly_amounts: [], synced_at: "2026-12-11T12:00:00Z" },
+        { id: makeSyntheticUuid(70643), client_id: clientId, client_name: clientName, source_tab: "PLFromApp", sheet_row_num: 5, row_kind: "account", section: "Less Cost of Sales", account_name: "Employee Salaries", monthly_amounts: [15000], synced_at: "2026-12-11T12:00:00Z" },
+        { id: makeSyntheticUuid(70644), client_id: clientId, client_name: clientName, source_tab: "PLFromApp", sheet_row_num: 6, row_kind: "account", section: "Less Cost of Sales", account_name: "Subcontractors", monthly_amounts: [8000], synced_at: "2026-12-11T12:00:00Z" },
+        { id: makeSyntheticUuid(70645), client_id: clientId, client_name: clientName, source_tab: "PLFromApp", sheet_row_num: 7, row_kind: "section", section: "Less Operating Expenses", account_name: "Less Operating Expenses", monthly_amounts: [], synced_at: "2026-12-11T12:00:00Z" },
+        { id: makeSyntheticUuid(70646), client_id: clientId, client_name: clientName, source_tab: "PLFromApp", sheet_row_num: 8, row_kind: "account", section: "Less Operating Expenses", account_name: "Software", monthly_amounts: [2000], synced_at: "2026-12-11T12:00:00Z" },
+      ],
+      accounting_invoices: [],
+      accounting_direct_costs: [],
+      pulse_jobs: [
+        { id: jobId, client_id: clientId, client_name: clientName, tab_type: "confirmed", customer_name: "Client A", job_name: "Retainer", start_date: "2025-04-01", end_date: "2026-12-31", no_end_date: false, sheet_row_num: 2 },
+      ],
+      pulse_job_invoices: [
+        { id: makeSyntheticUuid(70651), client_id: clientId, client_name: clientName, job_id: jobId, amount: 9999, invoice_ref: "INV-0", send_date: "2025-04-15", status: "Paid", of_which_recharged: 0, is_placeholder: false },
+        { id: makeSyntheticUuid(70652), client_id: clientId, client_name: clientName, job_id: jobId, amount: 20000, invoice_ref: "INV-1", send_date: "2025-05-15", status: "Paid", of_which_recharged: 0, is_placeholder: false },
+        { id: makeSyntheticUuid(70653), client_id: clientId, client_name: clientName, job_id: jobId, amount: 50000, invoice_ref: "INV-2", send_date: "2026-04-15", status: "Paid", of_which_recharged: 0, is_placeholder: false },
+      ],
+      pulse_job_expenses: [],
+      pulse_job_period_recognitions: [
+        { id: makeSyntheticUuid(70661), client_id: clientId, client_name: clientName, scenario_id: "base", job_id: jobId, tab_type: "confirmed", period_ym: "2025-04", recognised_revenue: 9999, recognised_direct_cost: 0 },
+        { id: makeSyntheticUuid(70662), client_id: clientId, client_name: clientName, scenario_id: "base", job_id: jobId, tab_type: "confirmed", period_ym: "2025-05", recognised_revenue: 20000, recognised_direct_cost: 0 },
+        { id: makeSyntheticUuid(70663), client_id: clientId, client_name: clientName, scenario_id: "base", job_id: jobId, tab_type: "confirmed", period_ym: "2026-04", recognised_revenue: 50000, recognised_direct_cost: 0 },
+      ],
+      pulse_outgoing_items: [
+        { id: makeSyntheticUuid(70671), client_id: clientId, client_name: clientName, sheet_row_num: 13, section: "contractor", name: "Freelancer A", delivery_pct: 1, is_system_row: false, monthly_ym_amounts: { "2026-04": 6000 }, monthly_amounts: {} },
+        { id: makeSyntheticUuid(70672), client_id: clientId, client_name: clientName, sheet_row_num: 118, section: "dividend", name: "Dividends in lieu of salary", delivery_pct: 0, is_system_row: false, monthly_ym_amounts: { "2026-04": 7000 }, monthly_amounts: {} },
+        { id: makeSyntheticUuid(70673), client_id: clientId, client_name: clientName, sheet_row_num: 130, section: "expense", name: "Software", delivery_pct: 0, is_system_row: false, monthly_ym_amounts: { "2025-05": 1000, "2026-04": 2200 }, monthly_amounts: {} },
+        { id: makeSyntheticUuid(70674), client_id: clientId, client_name: clientName, sheet_row_num: 131, section: "expense", name: "Travel and Subsistence (on jobs only)", delivery_pct: 1, is_system_row: false, monthly_ym_amounts: { "2026-04": 35 }, monthly_amounts: {} },
+        { id: makeSyntheticUuid(70675), client_id: clientId, client_name: clientName, sheet_row_num: 224, section: "expense", name: "Depreciation expense", delivery_pct: 0, is_system_row: false, monthly_ym_amounts: { "2026-04": 480 }, monthly_amounts: {} },
+      ],
+      pulse_pl_adjustments: [
+        { id: makeSyntheticUuid(70681), client_id: clientId, client_name: clientName, month_key: "2604", period_ym: "2026-04", line_order: 1, account_name: "Software", amount: 200 },
+        { id: makeSyntheticUuid(70682), client_id: clientId, client_name: clientName, month_key: "2604", period_ym: "2026-04", line_order: 2, account_name: "Travel and Subsistence (on jobs only)", amount: 35 },
+      ],
+      pulse_cash_bank_balances: [],
+      pulse_vat_period_actuals: [],
+      pulse_vat_schedules: [],
+      accounting_balance_sheet_snapshots: [],
+      pulse_cross_check_signoffs: [],
+    },
+    supabaseOptions: { strictSchema: true },
+  });
+
+  const res = await evaluateClientAccountingCrossCheck(
+    { clientId, clientName },
+    { includeYear0: false, nowDate: new Date("2026-12-11T10:00:00Z") }
+  );
+
+  // Scoped totals must ignore 2025-04 (missing P&L) and sum only 2025-05 (from CrossCheckPLArchive) + 2026-04 (from PLFromApp)
+  assert.equal(res.summary.closedMonthsCount, 3);
+  assert.equal(res.summary.plCoverageCount, 2);
+  assert.equal(res.totals.pulseInvoicedNet, 70000);
+  assert.equal(res.totals.acctPlRevenue, 70000);
+  assert.equal(res.totals.invoicedVsAcctRevenue, 0);
+  assert.equal(res.totals.operatingProfitResidual, 0);
+  assert.equal(res.totals.staffCosts, 0);
+  assert.equal(res.totals.overheadsExpenses, 0);
+  assert.equal(res.summary.status, "aligned");
+  assert.equal(res.summary.unexplainedCount, 0);
+
+  const apr26 = res.months.find((m) => m.ym === "2026-04");
+  assert.equal(apr26.cells.staff_costs.pulseAmount, 15000);
+  assert.equal(apr26.cells.staff_costs.accountingAmount, 15000);
+  assert.equal(apr26.cells.staff_costs.status, "aligned");
+  assert.equal(apr26.cells.subcontractors_phasing.pulseAmount, 7500);
+  assert.equal(apr26.cells.subcontractors_phasing.accountingAmount, 8000);
+  assert.equal(apr26.cells.subcontractors_phasing.status, "explained_timing");
+  assert.equal(apr26.cells.direct_costs_billed.variance, 0);
+  assert.equal(apr26.cells.direct_costs_billed.status, "aligned");
+  assert.equal(apr26.cells.overheads_expenses.variance, 0);
+  assert.equal(apr26.cells.overheads_expenses.status, "aligned");
+  assert.equal(apr26.cells.pulse_structural_deductions.pulseAmount, -7480);
+  assert.equal(apr26.handledDifferently.depreciation.pulseAmount, 480);
+});
+
+test("Cat70.7: Completed-jobs lifetime audit excludes pre-FY1 jobs and classifies placeholder-covered gaps as awaiting_invoice", async () => {
+  clearAllCaches();
+  const f = buildPhasedCrossCheckFixture({ fyStartDate: "2026-04-01" });
+  const preFy1JobId = makeSyntheticUuid(70701);
+  const placeholderJobId = makeSyntheticUuid(70702);
+  const realGapJobId = makeSyntheticUuid(70703);
+
+  f.tables.pulse_jobs.push(
+    {
+      id: preFy1JobId,
+      client_id: f.clientId,
+      client_name: f.clientName,
+      tab_type: "confirmed",
+      customer_name: "Legacy Co",
+      job_name: "Pre-FY1 Project",
+      project_code: "OLD-1",
+      revenue: 17500,
+      direct_costs: 0,
+      recharged_expenses: 0,
+      job_type: "Project",
+      start_date: "2024-08-01",
+      end_date: "2024-10-31",
+      no_end_date: false,
+      sheet_row_num: 3,
+    },
+    {
+      id: placeholderJobId,
+      client_id: f.clientId,
+      client_name: f.clientName,
+      tab_type: "confirmed",
+      customer_name: "Awaiting Bill Co",
+      job_name: "Phase 2",
+      project_code: "AW-1",
+      revenue: 25000,
+      direct_costs: 0,
+      recharged_expenses: 0,
+      job_type: "Project",
+      start_date: "2026-05-01",
+      end_date: "2026-07-31",
+      no_end_date: false,
+      sheet_row_num: 4,
+    }
+  );
+  f.tables.pulse_job_invoices.push(
+    {
+      id: makeSyntheticUuid(70711),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      job_id: preFy1JobId,
+      amount: 17500,
+      invoice_ref: "INV-OLD-1",
+      send_date: "2024-10-31",
+      status: "Paid",
+      of_which_recharged: 0,
+      is_placeholder: false,
+      raw_cells: [],
+    },
+    {
+      id: makeSyntheticUuid(70712),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      job_id: placeholderJobId,
+      amount: 15000,
+      invoice_ref: "INV-2001",
+      send_date: "2026-05-15",
+      status: "Paid",
+      of_which_recharged: 0,
+      is_placeholder: false,
+      raw_cells: [],
+    },
+    {
+      id: makeSyntheticUuid(70713),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      job_id: placeholderJobId,
+      amount: 10000,
+      invoice_ref: "Placeholder 2",
+      send_date: "2026-08-15",
+      status: "Placeholder",
+      of_which_recharged: 0,
+      is_placeholder: true,
+      raw_cells: [],
+    }
+  );
+  f.tables.pulse_job_period_recognitions.push({
+    id: makeSyntheticUuid(70721),
+    client_id: f.clientId,
+    client_name: f.clientName,
+    scenario_id: "base",
+    job_id: placeholderJobId,
+    tab_type: "confirmed",
+    period_ym: "2026-05",
+    recognised_revenue: 25000,
+    recognised_direct_cost: 0,
+  });
+
+  // Align May 2026 P&L & Pulse Statements with the added placeholderJob (£15,000 invoiced, £25,000 recognised)
+  const updateStmtVal = (type, rowIdx, mIdx, delta) => {
+    const row = f.tables.pulse_financial_statements.find((r) => r.statement_type === type && r.row_index === rowIdx);
+    if (!row) return;
+    row.fy1_months[mIdx] = (Number(row.fy1_months[mIdx]) || 0) + delta;
+    row.fy_months_by_index[0][mIdx] = row.fy1_months[mIdx];
+  };
+  updateStmtVal("performance", 5, 1, 25000);
+  updateStmtVal("performance", 26, 1, 25000);
+  updateStmtVal("performance", 47, 1, 25000);
+  updateStmtVal("dashboard", 9, 1, 25000);
+  updateStmtVal("dashboard", 30, 1, 25000);
+  f.tables.accounting_pl_lines.find((r) => r.account_name === "Sales").monthly_amounts[0] += 15000;
+  // Also mark INV-2001 as paid in May so AR balance at 2026-05 remains unchanged
+  f.tables.accounting_invoices.push({
+    id: makeSyntheticUuid(70715),
+    client_id: f.clientId,
+    client_name: f.clientName,
+    external_id: "xinv-2001",
+    invoice_number: "INV-2001",
+    contact_name: "Awaiting Bill Co",
+    issue_date: "2026-05-15",
+    fully_paid_date: "2026-05-20",
+    status: "PAID",
+    invoice_type: "ACCREC",
+    sub_total: 15000,
+    tax_total: 3000,
+    total: 18000,
+    amount_due: 0,
+    record_kind: "invoice",
+    sheet_row_num: 3,
+  });
+
+  // Step A: only pre-FY1 job + placeholder-covered job -> issueCount === 0 & status === "aligned"
+  resetOfflineHarness({ supabaseSeed: f.tables, supabaseOptions: { strictSchema: true } });
+  const resPlaceholderOnly = await evaluateClientAccountingCrossCheck(
+    { clientId: f.clientId, clientName: f.clientName },
+    { includeYear0: false, nowDate: new Date("2026-12-11T10:00:00Z") }
+  );
+  assert.equal(resPlaceholderOnly.completedJobAudit.excludedPreHorizonCount, 1);
+  assert.equal(resPlaceholderOnly.completedJobAudit.checkedCount, 2);
+  assert.equal(resPlaceholderOnly.completedJobAudit.awaitingInvoiceCount, 1);
+  assert.equal(resPlaceholderOnly.completedJobAudit.issueCount, 0);
+  assert.equal(resPlaceholderOnly.completedJobAudit.issues.length, 1);
+  assert.equal(resPlaceholderOnly.completedJobAudit.issues[0].status, "awaiting_invoice");
+  assert.equal(resPlaceholderOnly.summary.unexplainedCount, 0);
+  assert.equal(resPlaceholderOnly.summary.status, "aligned");
+
+  // Step B: add a genuine post-FY1 unbilled gap without placeholder -> flagged as unexplained_variance
+  clearAllCaches();
+  updateStmtVal("performance", 5, 1, 8000);
+  updateStmtVal("performance", 26, 1, 8000);
+  updateStmtVal("performance", 47, 1, 8000);
+  updateStmtVal("dashboard", 9, 1, 8000);
+  updateStmtVal("dashboard", 30, 1, 8000);
+  f.tables.pulse_jobs.push({
+    id: realGapJobId,
+    client_id: f.clientId,
+    client_name: f.clientName,
+    tab_type: "confirmed",
+    customer_name: "Missed Bill Co",
+    job_name: "Completed Without Final Bill",
+    project_code: "MISS-1",
+    revenue: 8000,
+    direct_costs: 0,
+    recharged_expenses: 0,
+    job_type: "Project",
+    start_date: "2026-05-01",
+    end_date: "2026-07-31",
+    no_end_date: false,
+    sheet_row_num: 5,
+  });
+  f.tables.pulse_job_period_recognitions.push({
+    id: makeSyntheticUuid(70722),
+    client_id: f.clientId,
+    client_name: f.clientName,
+    scenario_id: "base",
+    job_id: realGapJobId,
+    tab_type: "confirmed",
+    period_ym: "2026-05",
+    recognised_revenue: 8000,
+    recognised_direct_cost: 0,
+  });
+  resetOfflineHarness({ supabaseSeed: f.tables, supabaseOptions: { strictSchema: true } });
+  const resWithGap = await evaluateClientAccountingCrossCheck(
+    { clientId: f.clientId, clientName: f.clientName },
+    { includeYear0: false, nowDate: new Date("2026-12-11T10:00:00Z") }
+  );
+  assert.equal(resWithGap.completedJobAudit.issueCount, 1);
+  const gapIssue = resWithGap.completedJobAudit.issues.find((j) => j.jobId === realGapJobId);
+  assert.equal(gapIssue.status, "unexplained_variance");
+  assert.equal(gapIssue.variance, 8000);
+  assert.equal(resWithGap.summary.status, "needs_attention");
+});

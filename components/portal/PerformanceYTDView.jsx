@@ -523,6 +523,8 @@ export default function PerformanceYTDView({
       label: node.label,
       isExpandedSub: true,
       parentMetricKey: parentNorm.metricKey,
+      subClient: node.clientLabel || "",
+      subStaffKind: node.staffKind || "",
       fyLabel: activeYear?.fyLabel || activeYear?.displayTitle || "",
       periodLabel,
       periodKey: `${activeYear?.fyLabel || activeYearIdx}::${mIdx === -1 ? `ytd_${displayedMonths.length}` : `m_${mIdx}`}`,
@@ -1268,6 +1270,12 @@ export default function PerformanceYTDView({
                       return (
                         <td
                           key={mIdx}
+                          onMouseDown={(e) => {
+                            if (cellSnap) compareApi?.handleCompareMouseDown?.(e, cellSnap);
+                          }}
+                          onMouseEnter={(e) => {
+                            if (cellSnap) compareApi?.handleCompareMouseEnter?.(e, cellSnap);
+                          }}
                           onClick={(e) => {
                             if (cellSnap && compareApi?.shouldInterceptCellClick(e)) {
                               e.stopPropagation();
@@ -1302,6 +1310,12 @@ export default function PerformanceYTDView({
                       return (
                         <td
                           key={mIdx}
+                          onMouseDown={(e) => {
+                            if (cellSnap) compareApi?.handleCompareMouseDown?.(e, cellSnap);
+                          }}
+                          onMouseEnter={(e) => {
+                            if (cellSnap) compareApi?.handleCompareMouseEnter?.(e, cellSnap);
+                          }}
                           onClick={(e) => {
                             if (cellSnap && compareApi?.shouldInterceptCellClick(e)) {
                               e.stopPropagation();
@@ -1344,6 +1358,9 @@ export default function PerformanceYTDView({
                     return (
                       <td
                         key={mIdx}
+                        onMouseDown={(e) => {
+                          if (cellSnap) compareApi?.handleCompareMouseDown?.(e, cellSnap);
+                        }}
                         onClick={(e) => {
                           if (cellSnap && compareApi?.shouldInterceptCellClick(e)) {
                             e.stopPropagation();
@@ -1368,6 +1385,7 @@ export default function PerformanceYTDView({
                           ...cellCompareStyle,
                         }}
                         onMouseEnter={(e) => {
+                          if (cellSnap) compareApi?.handleCompareMouseEnter?.(e, cellSnap);
                           if (isClickable || canCompareCell) e.currentTarget.style.filter = "brightness(0.92)";
                         }}
                         onMouseLeave={(e) => {
@@ -1404,6 +1422,12 @@ export default function PerformanceYTDView({
                     if (rowStyle.isMajor) {
                       return (
                         <td
+                          onMouseDown={(e) => {
+                            if (totalSnap) compareApi?.handleCompareMouseDown?.(e, totalSnap);
+                          }}
+                          onMouseEnter={(e) => {
+                            if (totalSnap) compareApi?.handleCompareMouseEnter?.(e, totalSnap);
+                          }}
                           onClick={(e) => {
                             if (totalSnap && compareApi?.shouldInterceptCellClick(e)) {
                               e.stopPropagation();
@@ -1437,6 +1461,12 @@ export default function PerformanceYTDView({
                     if (isMarginRow) {
                       return (
                         <td
+                          onMouseDown={(e) => {
+                            if (totalSnap) compareApi?.handleCompareMouseDown?.(e, totalSnap);
+                          }}
+                          onMouseEnter={(e) => {
+                            if (totalSnap) compareApi?.handleCompareMouseEnter?.(e, totalSnap);
+                          }}
                           onClick={(e) => {
                             if (totalSnap && compareApi?.shouldInterceptCellClick(e)) {
                               e.stopPropagation();
@@ -1478,6 +1508,9 @@ export default function PerformanceYTDView({
 
                     return (
                       <td
+                        onMouseDown={(e) => {
+                          if (totalSnap) compareApi?.handleCompareMouseDown?.(e, totalSnap);
+                        }}
                         onClick={(e) => {
                           if (totalSnap && compareApi?.shouldInterceptCellClick(e)) {
                             e.stopPropagation();
@@ -1503,6 +1536,7 @@ export default function PerformanceYTDView({
                           ...totalCompareStyle,
                         }}
                         onMouseEnter={(e) => {
+                          if (totalSnap) compareApi?.handleCompareMouseEnter?.(e, totalSnap);
                           if (isClickable || canCompareTotal) e.currentTarget.style.filter = "brightness(0.92)";
                         }}
                         onMouseLeave={(e) => {

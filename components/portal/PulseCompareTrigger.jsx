@@ -70,10 +70,17 @@ export function getCompareCellOverlayStyle({
 }) {
   if (!isSelected && !(isCompareMode && isSelectable)) return {};
   const style = { position: "relative" };
+  if (isCompareMode && isSelectable) {
+    style.userSelect = "none";
+    style.WebkitUserSelect = "none";
+  }
   if (isSelected) {
     style.boxShadow = isMajor ? "inset 0 0 0 2px #ffffff" : "inset 0 0 0 2px #0047AB";
     if (!isMajor) {
       style.background = "rgba(0, 71, 171, 0.08)";
+    }
+    if (isCompareMode) {
+      style.cursor = "crosshair";
     }
   } else if (isCompareMode && isSelectable) {
     style.cursor = "crosshair";
@@ -125,9 +132,9 @@ export default function PulseCompareTrigger({
 
   if (variant === "toolbar") {
     const count = compare.selectedFigures.length;
-    const active = compare.isCompareMode;
+    const active = Boolean(compare.isComparisonActive ?? compare.isCompareMode);
     const tooltip = active
-      ? "Exit compare mode"
+      ? "Cancel figure comparison (Esc)"
       : "Compare figures (or Shift+click any figure)";
 
     return (
@@ -135,7 +142,11 @@ export default function PulseCompareTrigger({
         type="button"
         onClick={(e) => {
           e.stopPropagation();
-          compare.toggleCompareMode();
+          if (typeof compare.handleToolbarCompareClick === "function") {
+            compare.handleToolbarCompareClick();
+          } else {
+            compare.toggleCompareMode();
+          }
         }}
         title={tooltip}
         aria-label={tooltip}

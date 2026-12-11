@@ -2002,7 +2002,7 @@ export async function saveCashflowReconCellsDirect({
     return { rowNum, colIdx };
   };
 
-  const { getOrInitAdj, flush, compileCashSemanticFormula, cashSemanticReady } = await createCashAdjustmentBatchWriter_({
+  const { getOrInitAdj, flush, compileCashSemanticFormula, cashSemanticReady, cashManagedColsReady } = await createCashAdjustmentBatchWriter_({
     supabase,
     sbCtx,
     existingRows: adjRows || [],
@@ -2058,6 +2058,10 @@ export async function saveCashflowReconCellsDirect({
       rec.raw_value = norm.value === "" ? (isClearedCoreRow ? "" : null) : norm.value;
       rec.numeric_value = norm.value === "" ? null : parseNullableNumeric_(norm.value);
     }
+    if (cashManagedColsReady && (rowNum === 20 || rowNum === 22)) {
+      rec.managed_by_tax_bills = false;
+      rec.managed_tax_bill_ids = [];
+    }
   }
 
   for (const n of notes || []) {
@@ -2068,6 +2072,24 @@ export async function saveCashflowReconCellsDirect({
   }
 
   await flush();
+
+  // Best-effort: mark matching tax-bill instalments as paid when Recon reconciles Cash row 20 or 22
+  const taxReconUpdates = resolvedUpdateCoords.filter((c) => c.rowNum === 20 || c.rowNum === 22);
+  if (taxReconUpdates.length > 0) {
+    try {
+      const { markTaxBillInstallmentsPaidForReconMonth } = await import("./taxBillsService.js");
+      for (const coord of taxReconUpdates) {
+        const adjEntry = getOrInitAdj(coord.rowNum, coord.colIdx);
+        const ym = String(adjEntry?.period_ym || "").trim();
+        if (/^\d{4}-\d{2}$/.test(ym)) {
+          await markTaxBillInstallmentsPaidForReconMonth(supabase, sbCtx.clientId, {
+            taxType: coord.rowNum === 22 ? "vat" : "corp_tax",
+            periodYm: ym,
+          });
+        }
+      }
+    } catch { }
+  }
 
   const resolvedBgChanges = (bgChanges || []).map((ch) => {
     const { rowNum: rResolved, colIdx: cResolved } = resolveReconTarget(ch);

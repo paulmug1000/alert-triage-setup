@@ -7,7 +7,7 @@ import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 
 function maskTaxErrorDisplay_(raw) {
-  return /^#(?:REF!|NAME\?|VALUE!|DIV\/0!|NUM!|N\/A|ERROR!)\b/i.test(String(raw || "").trim())
+  return /^#(?:REF!|NAME\?|VALUE!|DIV\/0!|NUM!|N\/A|ERROR!)(?:$|\s)/i.test(String(raw || "").trim())
     ? "Error"
     : raw;
 }
@@ -72,6 +72,27 @@ export function redactTaxesPayloadForNonAdmin(data) {
                 ...rRest,
                 fyData: redactFyDataMap_(rRest.fyData),
               })),
+            })),
+          },
+        }
+      : {}),
+    ...(data.taxBills
+      ? {
+          taxBills: {
+            ...data.taxBills,
+            vatBills: (data.taxBills.vatBills || []).map((b) => ({
+              ...b,
+              periodLabel: sanitizeSpreadsheetTerms(b.periodLabel || ""),
+              existingBill: b.existingBill
+                ? { ...b.existingBill, notes: sanitizeSpreadsheetTerms(b.existingBill.notes || "") }
+                : null,
+            })),
+            corpTaxBills: (data.taxBills.corpTaxBills || []).map((b) => ({
+              ...b,
+              periodLabel: sanitizeSpreadsheetTerms(b.periodLabel || ""),
+              existingBill: b.existingBill
+                ? { ...b.existingBill, notes: sanitizeSpreadsheetTerms(b.existingBill.notes || "") }
+                : null,
             })),
           },
         }

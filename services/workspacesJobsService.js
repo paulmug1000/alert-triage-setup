@@ -92,6 +92,9 @@ import {
   createVariableRetainerSeries_,
 } from "./retainers.js";
 import { createFixedRetainerJobDirect } from "./relationalRetainersService.js";
+import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
+import { loadClientCrmOverrides, serializeCrmOverridesForClient } from "./crmOverridesService.js";
+import { canUserOverrideCrm, resolveCrmFieldLocksForClient, resolveCrmTabFieldLocks, resolveCrmFieldKeyForCol } from "../utils/crmSyncPermissions.js";
 import {
   getPendingJobFieldOverlay_,
   applyPendingJobFieldOverlayToJobs_,
@@ -444,6 +447,12 @@ export async function handleGetDirectCostsJobs(req, res, sheets) {
         const extLinksPromise = sbCtx?.clientId
           ? getExternalSheetLinksMapForClient(sbCtx.clientId).catch(() => ({ byJobId: {}, byTabRow: {} }))
           : Promise.resolve({ byJobId: {}, byTabRow: {} });
+        const crmMetaPromise = sbCtx?.clientId
+          ? Promise.all([
+              loadTenantKeyInfo(sbCtx.clientId).catch(() => null),
+              loadClientCrmOverrides(sbCtx.clientId).catch(() => new Map()),
+            ])
+          : Promise.resolve([null, new Map()]);
 
         if (useRelationalReads && sbCtx?.clientId) {
           const [sharedKi, relBundle] = await Promise.all([
@@ -690,6 +699,12 @@ export async function handleGetInvoiceJobs(req, res, sheets) {
         const extLinksPromise = sbCtx?.clientId
           ? getExternalSheetLinksMapForClient(sbCtx.clientId).catch(() => ({ byJobId: {}, byTabRow: {} }))
           : Promise.resolve({ byJobId: {}, byTabRow: {} });
+        const crmMetaPromise = sbCtx?.clientId
+          ? Promise.all([
+              loadTenantKeyInfo(sbCtx.clientId).catch(() => null),
+              loadClientCrmOverrides(sbCtx.clientId).catch(() => new Map()),
+            ])
+          : Promise.resolve([null, new Map()]);
 
         if (useRelationalReads && sbCtx?.clientId) {
           const [sharedKi, relBundle] = await Promise.all([
@@ -951,6 +966,12 @@ export async function handleGetAllClientJobs(req, res, sheets) {
         const extLinksPromise = sbCtx?.clientId
           ? getExternalSheetLinksMapForClient(sbCtx.clientId).catch(() => ({ byJobId: {}, byTabRow: {} }))
           : Promise.resolve({ byJobId: {}, byTabRow: {} });
+        const crmMetaPromise = sbCtx?.clientId
+          ? Promise.all([
+              loadTenantKeyInfo(sbCtx.clientId).catch(() => null),
+              loadClientCrmOverrides(sbCtx.clientId).catch(() => new Map()),
+            ])
+          : Promise.resolve([null, new Map()]);
 
         if (useRelationalReads && sbCtx?.clientId) {
           const [sharedKi, relBundle] = await Promise.all([
@@ -981,7 +1002,10 @@ export async function handleGetAllClientJobs(req, res, sheets) {
             usedRelationalReadPath = true;
             preloadedBundle = relBundle;
             if (effectiveStage1Mode === "pure_entity") {
-              const extLinksMapDirect = await extLinksPromise.catch(() => ({ byJobId: {}, byTabRow: {} }));
+              const [extLinksMapDirect, [tkiDirect, crmOverridesMapDirect]] = await Promise.all([
+                extLinksPromise.catch(() => ({ byJobId: {}, byTabRow: {} })),
+                crmMetaPromise,
+              ]);
               const deletedConfEntriesDirect = new Set(memoryCache.get(`deleted_job_rows:${sheetIdClean}:confirmed`) || []);
               const deletedPipeEntriesDirect = new Set(memoryCache.get(`deleted_job_rows:${sheetIdClean}:pipeline`) || []);
               return buildAllClientJobsDirectFromBundle(relBundle, {
@@ -991,6 +1015,8 @@ export async function handleGetAllClientJobs(req, res, sheets) {
                 extLinksMap: extLinksMapDirect,
                 deletedConfEntries: deletedConfEntriesDirect,
                 deletedPipeEntries: deletedPipeEntriesDirect,
+                tki: tkiDirect,
+                crmOverridesMap: crmOverridesMapDirect,
               });
             }
             relLookup = relBundle.relLookup;
@@ -1048,8 +1074,10 @@ export async function handleGetAllClientJobs(req, res, sheets) {
         }
 
         let extLinksMap = { byJobId: {}, byTabRow: {} };
+        let tkiMeta = null;
+        let crmOverridesMap = new Map();
         try {
-          extLinksMap = await extLinksPromise;
+          [extLinksMap, [tkiMeta, crmOverridesMap]] = await Promise.all([extLinksPromise, crmMetaPromise]);
         } catch (_) { }
 
         let productLines = [...(shared.productLines || [])];
@@ -1321,6 +1349,14 @@ export async function handleGetAllClientJobs(req, res, sheets) {
         leadSources = Array.from(distinctLs).filter(Boolean).sort();
         const existingClients = Array.from(distinctClients).filter(Boolean).sort();
         const hasAccountingIntegration = ["xero", "quickbooks", "qb"].some(t => accountingTool.toLowerCase().includes(t));
+        const crmFieldLocks = resolveCrmFieldLocksForClient({
+          crmTool,
+          crmDrives,
+          crmFieldMappings: tkiMeta?.automation_config?.crm?.fieldMappings || null,
+          crmRules: tkiMeta?.automation_config?.crm?.rules || null,
+          isJobCosting,
+        });
+        const crmOverridesByCode = serializeCrmOverridesForClient(crmOverridesMap, { isPortal: false });
         const payload = {
           success: true,
           jobs,
@@ -1330,6 +1366,8 @@ export async function handleGetAllClientJobs(req, res, sheets) {
           accountingTool,
           crmTool,
           crmDrives,
+          crmFieldLocks,
+          crmOverridesByCode,
           clientMode: sbCtx?.clientMode || "sheet",
           jobsMode: sbCtx?.jobsMode || "grid",
           jobsReadMode: usedRelationalReadPath ? "relational" : "grid",
@@ -1521,7 +1559,27 @@ async function resolveCrmSyncLockStateLegacy_(
     }
   }
   const isCrmSynced = Boolean(hasActiveCrmIntegration(crmTool) && isCrmDrivenTab(tabName, crmDrives));
-  return { isCrmSynced, crmTool, crmDrives };
+  if (!isCrmSynced) {
+    return { isCrmSynced: false, crmTool, crmDrives, lockedFields: {} };
+  }
+  const sbCtx = await resolveSupabaseSheetContext({ spreadsheetId: sheetIdClean, clientName }).catch(() => null);
+  const tki = sbCtx?.clientId ? await loadTenantKeyInfo(sbCtx.clientId).catch(() => null) : null;
+  const resolved = resolveCrmTabFieldLocks({
+    crmTool,
+    crmDrives,
+    crmFieldMappings: tki?.automation_config?.crm?.fieldMappings || null,
+    crmRules: tki?.automation_config?.crm?.rules || null,
+    tabName,
+    isJobCosting: String(tki?.job_costing_style || "").trim().toLowerCase() === "jobcosting",
+  });
+  return { isCrmSynced: resolved.isCrmDrivenTab, crmTool, crmDrives, lockedFields: resolved.lockedFields };
+}
+
+function isColumnLockedByCrmLegacy_(crmLock, tabName, colLetters) {
+  if (!crmLock?.isCrmSynced) return false;
+  const fk = resolveCrmFieldKeyForCol(tabName, colLetters);
+  if (fk === "other") return !(tabName === "Confirmed" && colLetters === "R");
+  return crmLock.lockedFields?.[fk] !== false;
 }
 
 export async function handleUpdateJobField(req, res, sheets) {
@@ -1567,8 +1625,13 @@ export async function handleUpdateJobField(req, res, sheets) {
     const isSysAdmin = Boolean(
       !req._liveSessionUser?.isReadOnly && (req._liveSessionUser?.isAdmin || req._liveSessionUser?.role === "Admin")
     );
+    const canOverrideCrm = canUserOverrideCrm(req._liveSessionUser) || Boolean(req.isSystemAuthorized);
+    const allowCrmOverride = Boolean(canOverrideCrm || isSysAdmin);
     const confirmFormulaOverride = req.body?.confirmFormulaOverride === true;
-    const crmOverride = Boolean(isSysAdmin && req.body?.crmOverride === true);
+    const crmOverride = Boolean(allowCrmOverride && req.body?.crmOverride === true);
+    const crmOverrideNote = String(req.body?.crmOverrideNote || "").slice(0, 300);
+    const userEmail = req._liveSessionUser?.email || "PMA User";
+    const userRole = req._liveSessionUser?.role || (isSysAdmin ? "Admin" : "");
 
     const directFieldRes = await updateJobFieldDirect({
       clientSheetId: sheetIdClean,
@@ -1584,10 +1647,15 @@ export async function handleUpdateJobField(req, res, sheets) {
       jobName: jobName || "",
       confirmFormulaOverride,
       isSysAdmin,
+      canOverrideCrm,
       crmOverride,
+      crmOverrideNote,
+      userEmail,
+      userRole,
     });
     if (directFieldRes?.handled) {
       if (!directFieldRes.success) {
+        const rawErr = directFieldRes.error || "Failed updating job field.";
         return res.status(directFieldRes.statusCode || 400).json({
           success: false,
           ...(directFieldRes.requiresFormulaOverride
@@ -1597,7 +1665,7 @@ export async function handleUpdateJobField(req, res, sheets) {
             }
             : {}),
           ...(directFieldRes.requiresCrmOverride ? { requiresCrmOverride: true } : {}),
-          error: directFieldRes.error || "Failed updating job field.",
+          error: isSysAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr),
         });
       }
       const FIELD_NAMES = {
@@ -1644,7 +1712,7 @@ export async function handleUpdateJobField(req, res, sheets) {
           clientName: resolvedClient,
           category: "JOB",
           action: `Job ${resolvedFieldName} Updated`,
-          summary: `Updated ${resolvedFieldName} for ${jobIdentifier}${valStr}${directFieldRes.crmOverrideUsed ? " (admin CRM override)" : ""}`,
+          summary: `Updated ${resolvedFieldName} for ${jobIdentifier}${valStr}${directFieldRes.crmOverrideUsed ? " (CRM override)" : ""}`,
           details: {
             tabName,
             cellRef: validatedCellRef,
@@ -1653,7 +1721,7 @@ export async function handleUpdateJobField(req, res, sheets) {
             jobName: resolvedJobName,
             newValue: value,
             clientName: resolvedClient,
-            ...(directFieldRes.crmOverrideUsed ? { adminCrmOverride: true } : {}),
+            ...(directFieldRes.crmOverrideUsed ? { crmOverride: true, ...(isSysAdmin ? { adminCrmOverride: true } : {}) } : {}),
           },
         }).catch(e => console.error("PMA log failed:", e))
       );
@@ -1666,7 +1734,7 @@ export async function handleUpdateJobField(req, res, sheets) {
     }
 
     let legacyCrmOverrideUsed = false;
-    if (!(tabName === "Confirmed" && targetCol === "R") && targetRow) {
+    if (targetRow) {
       const legacyCrmLock = await resolveCrmSyncLockStateLegacy_(
         sheets,
         sheetIdClean,
@@ -1674,17 +1742,17 @@ export async function handleUpdateJobField(req, res, sheets) {
         targetRow,
         req.body.clientName || ""
       );
-      if (legacyCrmLock.isCrmSynced) {
+      if (isColumnLockedByCrmLegacy_(legacyCrmLock, tabName, targetCol)) {
         if (crmOverride) {
           legacyCrmOverrideUsed = true;
         } else {
           const crmLabel = getCrmDisplayName(legacyCrmLock.crmTool);
-          return res.status(isSysAdmin ? 400 : 403).json({
+          return res.status(allowCrmOverride ? 400 : 403).json({
             success: false,
-            ...(isSysAdmin ? { requiresCrmOverride: true } : {}),
-            error: isSysAdmin
-              ? `This job is synced with ${crmLabel}. Unlock the job to override and save changes.`
-              : `This job is synced with ${crmLabel} and cannot be edited here.`,
+            ...(allowCrmOverride ? { requiresCrmOverride: true } : {}),
+            error: allowCrmOverride
+              ? `This field is synced with ${crmLabel}. Unlock the job to override and save changes.`
+              : `This field is synced with ${crmLabel} and cannot be edited here.`,
           });
         }
       }
@@ -2004,7 +2072,7 @@ export async function handleUpdateJobField(req, res, sheets) {
 
     const displayLogVal = targetCol === "AM" ? formatJobEndDateDisplay(normalizedVal, "") : normalizedVal;
     const valStr = displayLogVal !== "" && displayLogVal !== null && displayLogVal !== undefined ? ` to "${displayLogVal}"` : " (cleared)";
-    const summary = `Updated ${resolvedFieldName} for ${jobIdentifier}${valStr}${legacyCrmOverrideUsed ? " (admin CRM override)" : ""}`;
+    const summary = `Updated ${resolvedFieldName} for ${jobIdentifier}${valStr}${legacyCrmOverrideUsed ? " (CRM override)" : ""}`;
 
     await Promise.all([
       flushImmediateAndScheduleBackgroundClientRecomputes(sheets, resolvedClient).catch(e =>
@@ -2028,7 +2096,7 @@ export async function handleUpdateJobField(req, res, sheets) {
           jobName: resolvedJobName,
           newValue: value,
           clientName: resolvedClient,
-          ...(legacyCrmOverrideUsed ? { adminCrmOverride: true } : {}),
+          ...(legacyCrmOverrideUsed ? { crmOverride: true, ...(isSysAdmin ? { adminCrmOverride: true } : {}) } : {}),
         }
       }).catch(e => console.error("PMA log failed:", e))
     );
@@ -2134,8 +2202,13 @@ export async function handleUpdateJobFields(req, res, sheets) {
     }
 
     const isSysAdmin = Boolean(!req._liveSessionUser?.isReadOnly && (req._liveSessionUser?.isAdmin || req._liveSessionUser?.role === "Admin"));
+    const canOverrideCrm = canUserOverrideCrm(req._liveSessionUser) || Boolean(req.isSystemAuthorized);
+    const allowCrmOverride = Boolean(canOverrideCrm || isSysAdmin);
     const confirmFormulaOverride = req.body?.confirmFormulaOverride === true;
-    const crmOverride = Boolean(isSysAdmin && req.body?.crmOverride === true);
+    const crmOverride = Boolean(allowCrmOverride && req.body?.crmOverride === true);
+    const crmOverrideNote = String(req.body?.crmOverrideNote || "").slice(0, 300);
+    const userEmail = req._liveSessionUser?.email || "PMA User";
+    const userRole = req._liveSessionUser?.role || (isSysAdmin ? "Admin" : "");
     const directFieldsRes = await updateJobFieldsDirect({
       clientSheetId: sheetIdClean,
       masterSheetId: req.body.masterSheetId || "",
@@ -2150,8 +2223,12 @@ export async function handleUpdateJobFields(req, res, sheets) {
       endClientName: endClientName || "",
       jobName: jobName || "",
       isSysAdmin,
+      canOverrideCrm,
       confirmFormulaOverride,
       crmOverride,
+      crmOverrideNote,
+      userEmail,
+      userRole,
     });
     if (directFieldsRes?.handled) {
       if (directFieldsRes.noOp) {
@@ -2206,7 +2283,7 @@ export async function handleUpdateJobFields(req, res, sheets) {
           clientName: resolvedClient,
           category: "JOB",
           action: "Job Fields Updated",
-          summary: `Updated ${fieldSummary} for ${jobIdentifier}${directFieldsRes.crmOverrideUsed ? " (admin CRM override)" : ""}`,
+          summary: `Updated ${fieldSummary} for ${jobIdentifier}${directFieldsRes.crmOverrideUsed ? " (CRM override)" : ""}`,
           details: {
             tabName,
             rowNum,
@@ -2217,7 +2294,7 @@ export async function handleUpdateJobFields(req, res, sheets) {
             isRetainer: Boolean(directFieldsRes.isRetainer),
             trimmed: directFieldsRes.trimmed ?? 0,
             grown: directFieldsRes.grown ?? 0,
-            ...(directFieldsRes.crmOverrideUsed ? { adminCrmOverride: true } : {}),
+            ...(directFieldsRes.crmOverrideUsed ? { crmOverride: true, ...(isSysAdmin ? { adminCrmOverride: true } : {}) } : {}),
           },
         }).catch(e => console.error("PMA log failed:", e))
       );
@@ -2312,10 +2389,7 @@ export async function handleUpdateJobFields(req, res, sheets) {
 
     let legacyCrmOverrideUsed = false;
     {
-      const touchesLockedCol = normalizedUpdates.some(
-        (u) => !(tabName === "Confirmed" && u?._coord?.colLetters === "R")
-      );
-      if (touchesLockedCol || hasInvoices) {
+      if (normalizedUpdates.length > 0 || hasInvoices) {
         const preloadedCode = preloadedGroup?.parentRow ? String(preloadedGroup.parentRow[2] || "").trim() : null;
         const legacyCrmLock = await resolveCrmSyncLockStateLegacy_(
           sheets,
@@ -2326,8 +2400,11 @@ export async function handleUpdateJobFields(req, res, sheets) {
           preloadedCode
         );
         if (legacyCrmLock.isCrmSynced) {
+          const touchesLockedCol = normalizedUpdates.some(
+            (u) => isColumnLockedByCrmLegacy_(legacyCrmLock, tabName, u?._coord?.colLetters)
+          );
           let touchesLockedInvoices = false;
-          if (!touchesLockedCol && hasInvoices) {
+          if (!touchesLockedCol && hasInvoices && legacyCrmLock.lockedFields?.revenue !== false) {
             if (tabName !== "Confirmed") {
               touchesLockedInvoices = true;
             } else if (preloadedGroup && Array.isArray(preloadedGroup.allRowNums) && Array.isArray(preloadedGroup.allRows)) {
@@ -2356,10 +2433,10 @@ export async function handleUpdateJobFields(req, res, sheets) {
               legacyCrmOverrideUsed = true;
             } else {
               const crmLabel = getCrmDisplayName(legacyCrmLock.crmTool);
-              return res.status(isSysAdmin ? 400 : 403).json({
+              return res.status(allowCrmOverride ? 400 : 403).json({
                 success: false,
-                ...(isSysAdmin ? { requiresCrmOverride: true } : {}),
-                error: isSysAdmin
+                ...(allowCrmOverride ? { requiresCrmOverride: true } : {}),
+                error: allowCrmOverride
                   ? `This job is synced with ${crmLabel}. Unlock the job to override and save changes.`
                   : `This job is synced with ${crmLabel} and cannot be edited here.`,
               });
@@ -4854,7 +4931,11 @@ export async function handleMarkPipelineAlreadyConfirmed(req, res, sheets) {
     const isSysAdmin = Boolean(
       !req._liveSessionUser?.isReadOnly && (req._liveSessionUser?.isAdmin || req._liveSessionUser?.role === "Admin")
     );
-    const allowAdminCrmOverride = Boolean(isSysAdmin && req.body?.crmOverride === true);
+    const canOverrideCrm = canUserOverrideCrm(req._liveSessionUser) || Boolean(req.isSystemAuthorized);
+    const allowAdminCrmOverride = Boolean((canOverrideCrm || isSysAdmin) && req.body?.crmOverride === true);
+    const crmOverrideNote = String(req.body?.crmOverrideNote || "").slice(0, 300);
+    const userEmail = req._liveSessionUser?.email || "PMA User";
+    const userRole = req._liveSessionUser?.role || (isSysAdmin ? "Admin" : "");
 
     const directMarkConfRes = await markPipelineAlreadyConfirmedDirect({
       clientSheetId: sheetIdClean,
@@ -4866,7 +4947,11 @@ export async function handleMarkPipelineAlreadyConfirmed(req, res, sheets) {
       jobName: jobName || "",
       updates,
       isSysAdmin,
+      canOverrideCrm,
       crmOverride: allowAdminCrmOverride,
+      crmOverrideNote,
+      userEmail,
+      userRole,
     });
     if (directMarkConfRes?.handled) {
       const tenantClient = directMarkConfRes.clientName || clientName || "";
@@ -4880,12 +4965,12 @@ export async function handleMarkPipelineAlreadyConfirmed(req, res, sheets) {
         clientName: tenantClient,
         category: "JOBS",
         action: "JOB_MARKED_ALREADY_CONFIRMED",
-        summary: `Marked job "${endClientName ? `${endClientName} - ` : ""}${jobName || "Job"}" as already confirmed (Pipeline Row ${directMarkConfRes.rowNum}: Likelihood = 100%, Copied = Yes)${directMarkConfRes.crmOverrideUsed ? " (admin CRM override)" : ""}`,
+        summary: `Marked job "${endClientName ? `${endClientName} - ` : ""}${jobName || "Job"}" as already confirmed (Pipeline Row ${directMarkConfRes.rowNum}: Likelihood = 100%, Copied = Yes)${directMarkConfRes.crmOverrideUsed ? " (CRM override)" : ""}`,
         details: {
           jobName,
           endClientName,
           rowNum: directMarkConfRes.rowNum,
-          ...(directMarkConfRes.crmOverrideUsed ? { adminCrmOverride: true } : {}),
+          ...(directMarkConfRes.crmOverrideUsed ? { crmOverride: true, ...(isSysAdmin ? { adminCrmOverride: true } : {}) } : {}),
         },
       }).catch(e => console.error("PMA log failed:", e));
       return res.status(200).json({ success: true, rowNum: directMarkConfRes.rowNum, jobUuid: directMarkConfRes.jobUuid });
@@ -5032,7 +5117,7 @@ export async function handleMarkPipelineAlreadyConfirmed(req, res, sheets) {
       clientName: tenantClient,
       category: "JOBS",
       action: "JOB_MARKED_ALREADY_CONFIRMED",
-      summary: `Marked job "${endClientName ? `${endClientName} - ` : ""}${jobName || "Job"}" as already confirmed (Pipeline Row ${pRow}: Likelihood = 100%, Copied = Yes)${legacyCrmOverrideUsed ? " (admin CRM override)" : ""}`,
+      summary: `Marked job "${endClientName ? `${endClientName} - ` : ""}${jobName || "Job"}" as already confirmed (Pipeline Row ${pRow}: Likelihood = 100%, Copied = Yes)${legacyCrmOverrideUsed ? " (CRM override)" : ""}`,
       details: {
         jobName,
         endClientName,

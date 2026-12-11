@@ -48,6 +48,8 @@ import {
 import { getJobExternalSheetLinks } from "./externalSheetLinksService.js";
 import { getToleranceValues } from "./sharedHelpers.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
+import { recordCrmFieldOverrides, recordCrmStageOverride, overrideValuesEqual_ } from "./crmOverridesService.js";
+import { resolveCrmTabFieldLocks } from "../utils/crmSyncPermissions.js";
 import { relinkNotesForJobChange } from "./pulseNotesService.js";
 import { buildJobNoteKey, buildJobNoteLabel } from "../utils/pulseNotesKeys.js";
 import {
@@ -860,7 +862,13 @@ export async function savePortalJobDirect({
   job,
   canEnterFormulas = false,
   isAdmin = false,
+  canOverrideCrm = false,
   crmOverride = false,
+  crmOverrideNote = "",
+  userEmail = "",
+  userRole = "",
+  skipRecordStageOverride = false,
+  skipRecordFieldOverride = false,
   deferComparisonRecompute = false,
 }) {
   if (!clientSheetId || !job) return { handled: false };
@@ -1004,43 +1012,121 @@ export async function savePortalJobDirect({
       ? toSheetDateFormat(new Date())
       : null;
 
-  // CRM & actual-items guard on Confirmed <-> Pipeline transitions
+  // CRM & actual-items guard on Confirmed <-> Pipeline transitions and field-level CRM locks
+  const allowSaveCrmOverride = Boolean(canOverrideCrm || isAdmin);
+  let saveStageOverrideTarget = null;
+  let saveCrmTool = "None";
+  let saveFieldOverrideValues = null;
+  const resolvePortalSaveCrmMeta_ = async () => {
+    const tkiForCrm = tkiDirect || (sbCtx?.clientId ? await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null) : null);
+    if (tkiForCrm) {
+      return {
+        crmTool: String(tkiForCrm.crm_tool || "None").trim() || "None",
+        crmDrives: String(tkiForCrm.crm_drives || "NA").trim() || "NA",
+        tkiForCrm,
+      };
+    }
+    const cfg = readCrmConfigFromKeyInfoGrid_(keyInfoGrid);
+    return { crmTool: cfg.crmTool, crmDrives: cfg.crmDrives, tkiForCrm: null };
+  };
+
   if (wasPipeline && isTargetConfirmed) {
     let code = String(job.projectCode || "").trim();
     if (!code && sourceJob?.project_code) code = String(sourceJob.project_code).trim();
     if (code) {
-      const { crmTool, crmDrives } = isStage2Pure
-        ? {
-            crmTool: String(tkiDirect?.crm_tool || "None").trim() || "None",
-            crmDrives: String(tkiDirect?.crm_drives || "NA").trim() || "NA",
-          }
-        : readCrmConfigFromKeyInfoGrid_(keyInfoGrid);
+      const { crmTool, crmDrives } = await resolvePortalSaveCrmMeta_();
+      saveCrmTool = crmTool;
       if (hasActiveCrmIntegration(crmTool) && isCrmDrivenTab("pipeline", crmDrives)) {
-        return {
-          handled: true,
-          statusCode: 400,
-          success: false,
-          error: `Cannot manually promote a CRM pipeline deal. Please update the deal status directly in ${getCrmDisplayName(crmTool)}.`,
-        };
+        if (allowSaveCrmOverride && crmOverride) {
+          saveStageOverrideTarget = "confirmed";
+        } else {
+          return {
+            handled: true,
+            statusCode: 400,
+            success: false,
+            error: `Cannot manually promote a CRM pipeline deal. Please update the deal status directly in ${getCrmDisplayName(crmTool)}.`,
+          };
+        }
       }
     }
   } else if (wasConfirmed && !isTargetConfirmed && sourceJob?.id) {
     const code = String(sourceJob.project_code || job.projectCode || "").trim();
     if (code) {
-      const { crmTool, crmDrives } = isStage2Pure
-        ? {
-            crmTool: String(tkiDirect?.crm_tool || "None").trim() || "None",
-            crmDrives: String(tkiDirect?.crm_drives || "NA").trim() || "NA",
-          }
-        : readCrmConfigFromKeyInfoGrid_(keyInfoGrid);
+      const { crmTool, crmDrives } = await resolvePortalSaveCrmMeta_();
+      saveCrmTool = crmTool;
       if (hasActiveCrmIntegration(crmTool) && isCrmDrivenTab("confirmed", crmDrives)) {
-        if (!(isAdmin && crmOverride)) {
+        if (allowSaveCrmOverride && crmOverride) {
+          saveStageOverrideTarget = "pipeline";
+        } else {
           return {
             handled: true,
             statusCode: 400,
             success: false,
             error: `Cannot manually move a CRM-synced job back to pipeline. Please update the deal status directly in ${getCrmDisplayName(crmTool)}.`,
           };
+        }
+      }
+    }
+  } else if (!isNewJobFlag && sourceJob && !isSheetChange) {
+    const code = String(sourceJob.project_code || job.projectCode || "").trim();
+    if (code) {
+      const { crmTool, crmDrives, tkiForCrm } = await resolvePortalSaveCrmMeta_();
+      saveCrmTool = crmTool;
+      if (hasActiveCrmIntegration(crmTool) && isCrmDrivenTab(expectedSourceTab, crmDrives)) {
+        const { lockedFields } = resolveCrmTabFieldLocks({
+          crmTool,
+          crmDrives,
+          crmFieldMappings: tkiForCrm?.automation_config?.crm?.fieldMappings || null,
+          crmRules: tkiForCrm?.automation_config?.crm?.rules || null,
+          tabName: expectedSourceTab,
+          isJobCosting,
+        });
+        const existingRev = isJobCosting
+          ? (sourceJob.jc_job_revenue ?? sourceJob.revenue ?? "")
+          : (sourceJob.revenue ?? "");
+        const existingDc = isJobCosting
+          ? (sourceJob.jc_direct_costs ?? sourceJob.direct_costs ?? "")
+          : (sourceJob.direct_costs ?? "");
+        const existingStart = sourceJob.start_date || sourceJob.jc_start_date || "";
+        const existingEnd = sourceJob.end_date || sourceJob.jc_end_date || "";
+        const candidatePairs = [
+          { key: "client", hasInput: job.client !== undefined, nextVal: job.client, prevVal: sourceJob.customer_name ?? "" },
+          { key: "jobName", hasInput: job.jobName !== undefined, nextVal: job.jobName, prevVal: sourceJob.job_name ?? "" },
+          { key: "projectCode", hasInput: job.projectCode !== undefined, nextVal: job.projectCode, prevVal: sourceJob.project_code ?? "" },
+          { key: "revenue", hasInput: job.revenue !== undefined, nextVal: job.revenue, prevVal: existingRev },
+          { key: "directCosts", hasInput: job.directCosts !== undefined, nextVal: job.directCosts, prevVal: existingDc },
+          { key: "startDate", hasInput: job.startDate !== undefined, nextVal: job.startDate, prevVal: existingStart },
+          {
+            key: "endDate",
+            hasInput: job.endDate !== undefined || job.noEndDate !== undefined,
+            nextVal: job.noEndDate ? NO_END_DATE_SHEET_VALUE : job.endDate,
+            prevVal: existingEnd,
+          },
+          { key: "likelihood", hasInput: job.likelihood !== undefined && expectedSourceTab === "Pipeline", nextVal: job.likelihood, prevVal: sourceJob.likelihood_pct ?? "" },
+          { key: "dateConf", hasInput: job.dateConfirmed !== undefined, nextVal: job.dateConfirmed, prevVal: sourceJob.date_confirmed ?? "" },
+          { key: "leadSrc", hasInput: job.leadSource !== undefined, nextVal: job.leadSource, prevVal: sourceJob.lead_source ?? "" },
+          { key: "prodLine", hasInput: job.productLine !== undefined, nextVal: job.productLine, prevVal: sourceJob.product_line ?? "" },
+          { key: "projectRetainer", hasInput: job.projectRetainer !== undefined, nextVal: job.projectRetainer, prevVal: sourceJob.job_type ?? "" },
+        ];
+        const changedLocked = {};
+        for (const pair of candidatePairs) {
+          if (!pair.hasInput) continue;
+          if (lockedFields?.[pair.key] === false) continue;
+          if (!overrideValuesEqual_(pair.key, pair.nextVal, pair.prevVal)) {
+            changedLocked[pair.key] = pair.nextVal;
+          }
+        }
+        if (Object.keys(changedLocked).length > 0) {
+          if (allowSaveCrmOverride && crmOverride) {
+            saveFieldOverrideValues = changedLocked;
+          } else {
+            return {
+              handled: true,
+              statusCode: allowSaveCrmOverride ? 400 : 403,
+              success: false,
+              error: `Some fields on this job are synced with ${getCrmDisplayName(crmTool)} and cannot be edited here.`,
+            };
+          }
         }
       }
     }
@@ -1215,6 +1301,19 @@ export async function savePortalJobDirect({
         deferComparisonRecompute,
       });
       didInvalidateCache = Boolean(commitRes?.didInvalidateCache);
+    }
+    if (saveStageOverrideTarget && !skipRecordStageOverride && sbCtx.clientId) {
+      await recordCrmStageOverride({
+        clientId: sbCtx.clientId,
+        clientName: sbCtx.clientName,
+        job: { ...sourceJob, project_code: workingJob.projectCode || sourceJob?.project_code || "", customer_name: workingJob.client, job_name: seriesTag?.seriesName || workingJob.jobName },
+        forcedStage: saveStageOverrideTarget,
+        crmTool: saveCrmTool,
+        userEmail,
+        userRole,
+        note: crmOverrideNote,
+        supabase,
+      }).catch(() => {});
     }
     return {
       handled: true,
@@ -2032,6 +2131,34 @@ export async function savePortalJobDirect({
     directExpenses: validExpenses,
   }).catch(() => { });
 
+  if (saveStageOverrideTarget && !skipRecordStageOverride && sbCtx.clientId) {
+    await recordCrmStageOverride({
+      clientId: sbCtx.clientId,
+      clientName: sbCtx.clientName,
+      job: persistRes.savedJob || sourceJob,
+      forcedStage: saveStageOverrideTarget,
+      crmTool: saveCrmTool,
+      userEmail,
+      userRole,
+      note: crmOverrideNote,
+      supabase,
+    }).catch(() => {});
+  }
+  if (saveFieldOverrideValues && !skipRecordFieldOverride && sbCtx.clientId) {
+    await recordCrmFieldOverrides({
+      clientId: sbCtx.clientId,
+      clientName: sbCtx.clientName,
+      job: persistRes.savedJob || sourceJob,
+      tabName: sheetName,
+      fieldValues: saveFieldOverrideValues,
+      crmTool: saveCrmTool,
+      userEmail,
+      userRole,
+      note: crmOverrideNote,
+      supabase,
+    }).catch(() => {});
+  }
+
   return {
     handled: true,
     success: true,
@@ -2062,7 +2189,12 @@ export async function confirmPortalJobDirect({
   pipelineRow = null,
   jobUuid = null,
   isAdmin = false,
+  canOverrideCrm = false,
   crmOverride = false,
+  crmOverrideNote = "",
+  userEmail = "",
+  userRole = "",
+  skipRecordStageOverride = false,
 }) {
   if (!clientSheetId) return { handled: false };
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
@@ -2187,6 +2319,8 @@ export async function confirmPortalJobDirect({
   }
 
   let crmOverrideUsed = false;
+  let resolvedConfCrmTool = "None";
+  const allowConfCrmOverride = Boolean(canOverrideCrm || isAdmin);
   if (parentProjectCode) {
     const { crmTool, crmDrives } = isStage2Pure
       ? {
@@ -2194,8 +2328,9 @@ export async function confirmPortalJobDirect({
           crmDrives: String(tkiDirect?.crm_drives || "NA").trim() || "NA",
         }
       : readCrmConfigFromKeyInfoGrid_(keyInfoGrid);
+    resolvedConfCrmTool = crmTool;
     if (hasActiveCrmIntegration(crmTool) && isCrmDrivenTab("pipeline", crmDrives)) {
-      if (isAdmin && crmOverride) {
+      if (allowConfCrmOverride && crmOverride) {
         crmOverrideUsed = true;
       } else {
         return {
@@ -2328,6 +2463,19 @@ export async function confirmPortalJobDirect({
       }),
       newJobLabel: buildJobNoteLabel({ client: parentClient, jobName: varRetMeta.seriesName || parentJobName }),
     }).catch(() => { });
+    if (crmOverrideUsed && !skipRecordStageOverride && sbCtx.clientId) {
+      await recordCrmStageOverride({
+        clientId: sbCtx.clientId,
+        clientName: sbCtx.clientName,
+        job: pipeJob,
+        forcedStage: "confirmed",
+        crmTool: resolvedConfCrmTool,
+        userEmail,
+        userRole,
+        note: crmOverrideNote,
+        supabase,
+      }).catch(() => {});
+    }
     return {
       handled: true,
       success: true,
@@ -2527,6 +2675,20 @@ export async function confirmPortalJobDirect({
     newJobLabel: buildJobNoteLabel({ client: parentClient, jobName: parentJobName }),
   }).catch(() => { });
 
+  if (crmOverrideUsed && !skipRecordStageOverride && sbCtx.clientId) {
+    await recordCrmStageOverride({
+      clientId: sbCtx.clientId,
+      clientName: sbCtx.clientName,
+      job: { ...pipeJob, id: persistConf.savedJob.id },
+      forcedStage: "confirmed",
+      crmTool: resolvedConfCrmTool,
+      userEmail,
+      userRole,
+      note: crmOverrideNote,
+      supabase,
+    }).catch(() => {});
+  }
+
   return {
     handled: true,
     success: true,
@@ -2555,7 +2717,12 @@ export async function unconfirmPortalJobDirect({
   jobUuid = null,
   likelihood = undefined,
   isAdmin = false,
+  canOverrideCrm = false,
   crmOverride = false,
+  crmOverrideNote = "",
+  userEmail = "",
+  userRole = "",
+  skipRecordStageOverride = false,
 }) {
   if (!clientSheetId) return { handled: false };
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
@@ -2630,6 +2797,8 @@ export async function unconfirmPortalJobDirect({
   ]);
 
   let crmOverrideUsed = false;
+  let resolvedUnconfCrmTool = "None";
+  const allowUnconfCrmOverride = Boolean(canOverrideCrm || isAdmin);
   const confProjectCode = String(confJob.project_code ?? confJob.raw_scalars?.["2"] ?? "").trim();
   if (confProjectCode) {
     const { crmTool, crmDrives } = isStage2Pure
@@ -2638,8 +2807,9 @@ export async function unconfirmPortalJobDirect({
           crmDrives: String(tkiDirect?.crm_drives || "NA").trim() || "NA",
         }
       : readCrmConfigFromKeyInfoGrid_(keyInfoRes?.data?.values_grid || []);
+    resolvedUnconfCrmTool = crmTool;
     if (hasActiveCrmIntegration(crmTool) && isCrmDrivenTab("confirmed", crmDrives)) {
-      if (isAdmin && crmOverride) {
+      if (allowUnconfCrmOverride && crmOverride) {
         crmOverrideUsed = true;
       } else {
         return {
@@ -2972,6 +3142,20 @@ export async function unconfirmPortalJobDirect({
     newJobKey: buildJobNoteKey({ client: parentClient, jobName: parentJobName, projectCode: parentProjectCode, rowNumber: finalPipeRow }),
     newJobLabel: buildJobNoteLabel({ client: parentClient, jobName: parentJobName }),
   }).catch(() => { });
+
+  if (crmOverrideUsed && !skipRecordStageOverride && sbCtx.clientId) {
+    await recordCrmStageOverride({
+      clientId: sbCtx.clientId,
+      clientName: sbCtx.clientName,
+      job: { ...confJob, id: persistPipe.savedJob.id },
+      forcedStage: "pipeline",
+      crmTool: resolvedUnconfCrmTool,
+      userEmail,
+      userRole,
+      note: crmOverrideNote,
+      supabase,
+    }).catch(() => {});
+  }
 
   return {
     handled: true,

@@ -49,6 +49,10 @@ import AssignAccountingItemsModal from "../AssignAccountingItemsModal";
 import InvoiceDetailsModal from "../InvoiceDetailsModal";
 import ExpenseDetailsModal from "../ExpenseDetailsModal";
 import CrmSyncBadge, { CrmSyncIcon } from "../CrmSyncBadge";
+import {
+  isCrmJobFieldLocked,
+  normalizeOverrideProjectCode,
+} from "../../utils/crmSyncPermissions";
 import PlaceholderPill, {
   isAutoPlaceholder,
   generatePlaceholderInvoiceRef,
@@ -246,6 +250,8 @@ export default function PortalJobsView({
 
   const crmTool = data?.crmTool || "None";
   const crmDrives = data?.crmDrives || "NA";
+  const crmFieldLocks = data?.crmFieldLocks || null;
+  const crmOverridesByCode = data?.crmOverridesByCode || {};
   const crmDisplayName = useMemo(() => getCrmDisplayName(crmTool), [crmTool]);
   const canShowCrmSync = useMemo(() => {
     if (!hasActiveCrmIntegration(crmTool)) return false;
@@ -468,12 +474,32 @@ export default function PortalJobsView({
     String(editingJob?.projectRetainer || "").toLowerCase() === "retainer" &&
     editingJob?.isVariableRetainer
   );
-  const getCrmInputStyle = (isSelect = false) => ({
-    ...formInputStyle,
-    cursor: isEditingCrmDeal ? "not-allowed" : (isSelect ? "pointer" : "text"),
-    backgroundColor: isEditingCrmDeal ? "#f8fafc" : "#ffffff",
-    opacity: isEditingCrmDeal ? 0.85 : 1,
-  });
+  const isEditFieldLocked = (fieldKey) => {
+    if (isReadOnly) return true;
+    if (fieldKey === "projectCode" || fieldKey === "status") return isEditingCrmDeal;
+    return isCrmJobFieldLocked(editingJob, fieldKey, {
+      crmTool,
+      crmDrives,
+      crmFieldLocks,
+    });
+  };
+  const getFieldLockTitle = (fieldKey) => {
+    if (fieldKey === "projectCode" || fieldKey === "status") {
+      return isEditingCrmDeal && !isReadOnly ? `Synced with ${crmDisplayName}` : undefined;
+    }
+    return isEditFieldLocked(fieldKey) && !isReadOnly ? `Synced with ${crmDisplayName}` : undefined;
+  };
+  const getFieldInputStyle = (fieldKey, isSelect = false) => {
+    const locked = fieldKey ? isEditFieldLocked(fieldKey) : isEditingCrmDeal;
+    return {
+      ...formInputStyle,
+      cursor: locked ? "not-allowed" : (isSelect ? "pointer" : "text"),
+      backgroundColor: locked ? "#f8fafc" : "#ffffff",
+      opacity: locked ? 0.85 : 1,
+    };
+  };
+  const editingJobCodeNorm = normalizeOverrideProjectCode(editingJob?.projectCode || "");
+  const editingJobOverride = (isEditingCrmDeal && editingJobCodeNorm && crmOverridesByCode?.[editingJobCodeNorm]) || null;
 
   const candidateTargetJobs = useMemo(() => {
     const currentKey = editingJob?.id !== undefined ? editingJob.id : editingJob?.rowNumber;
@@ -2860,6 +2886,28 @@ export default function PortalJobsView({
                               {job.type}
                             </span>
                             {isJobFromCrm && <CrmSyncBadge crmDisplayName={crmDisplayName} size={18} iconSize={10} />}
+                            {(() => {
+                              const rowCodeNorm = normalizeOverrideProjectCode(job.projectCode || "");
+                              const rowOverride = isJobFromCrm && rowCodeNorm ? crmOverridesByCode?.[rowCodeNorm] : null;
+                              if (!rowOverride) return null;
+                              return (
+                                <span
+                                  title={`Updated manually — awaiting ${crmDisplayName} update`}
+                                  style={{
+                                    padding: "1px 6px",
+                                    borderRadius: "10px",
+                                    fontSize: "10px",
+                                    fontWeight: 600,
+                                    background: "#fffbeb",
+                                    color: "#b45309",
+                                    border: "1px solid #fde68a",
+                                    whiteSpace: "nowrap",
+                                  }}
+                                >
+                                  Updated manually — awaiting {crmDisplayName} update
+                                </span>
+                              );
+                            })()}
                             {Boolean(
                               job.externalSheetLinks?.revenue?.linked ||
                               job.externalSheetLinks?.directCosts?.linked ||
@@ -3301,7 +3349,7 @@ export default function PortalJobsView({
               <form id="job-modal-form" onSubmit={handleSaveJob} style={{ display: "flex", flexDirection: "column", gap: "1rem", width: "100%", maxWidth: "100%", minWidth: 0 }}>
                 <fieldset disabled={isReadOnly} style={{ border: "none", padding: 0, margin: 0, display: "flex", flexDirection: "column", gap: "1rem", minWidth: 0, width: "100%", maxWidth: "100%" }}>
                   {isEditingCrmDeal && (
-                    <div style={{ marginBottom: "-0.25rem" }}>
+                    <div style={{ marginBottom: "-0.25rem", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                       <span
                         title={crmDisplayName ? `Synced with ${crmDisplayName}` : "Synced with CRM"}
                         style={{
@@ -3320,47 +3368,62 @@ export default function PortalJobsView({
                         <CrmSyncIcon size={11} color="#64748b" />
                         <span>Syncing with CRM</span>
                       </span>
+                      {editingJobOverride && (
+                        <span
+                          style={{
+                            fontSize: "11px",
+                            fontWeight: 600,
+                            color: "#b45309",
+                            background: "#fffbeb",
+                            padding: "2px 8px",
+                            borderRadius: "4px",
+                            border: "1px solid #fde68a",
+                          }}
+                        >
+                          Updated manually — awaiting {crmDisplayName} update
+                        </span>
+                      )}
                     </div>
                   )}
 
                   {/* Row 1: Client Name (25%) | Job Name (75%) */}
                   <div className="modal-form-row modal-form-row-1" style={{ display: "grid", gridTemplateColumns: "1fr 3fr", gap: "0.75rem" }}>
-                    <div title={crmLockedTooltip}>
+                    <div title={getFieldLockTitle("client")}>
                       <label style={formLabelStyle}>Client Name *</label>
                       <input
                         type="text"
                         required
-                        disabled={isReadOnly || isEditingCrmDeal}
-                        title={crmLockedTooltip}
+                        disabled={isEditFieldLocked("client")}
+                        title={getFieldLockTitle("client")}
                         value={editingJob.client || ""}
                         onChange={(e) => setEditingJob({ ...editingJob, client: e.target.value })}
-                        style={getCrmInputStyle(false)}
+                        style={getFieldInputStyle("client", false)}
                       />
                     </div>
-                    <div title={crmLockedTooltip}>
+                    <div title={getFieldLockTitle("jobName")}>
                       <label style={formLabelStyle}>Job Name *</label>
                       <input
                         type="text"
                         required
-                        disabled={isReadOnly || isEditingCrmDeal}
-                        title={crmLockedTooltip}
+                        disabled={isEditFieldLocked("jobName")}
+                        title={getFieldLockTitle("jobName")}
                         value={editingJob.jobName || ""}
                         onChange={(e) => setEditingJob({ ...editingJob, jobName: e.target.value })}
-                        style={getCrmInputStyle(false)}
+                        style={getFieldInputStyle("jobName", false)}
                       />
                     </div>
                   </div>
 
                   {/* Row 2: Type | Status | % Likelihood | Project Code */}
                   <div className="modal-form-row modal-form-row-2" style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: "0.75rem" }}>
-                    <div title={crmLockedTooltip}>
+                    <div title={getFieldLockTitle("projectRetainer")}>
                       <label style={formLabelStyle}>Type *</label>
                       <select
                         value={editingJob.projectRetainer || "Project"}
-                        disabled={isReadOnly || isEditingCrmDeal || Boolean(editingJob.isVariableRetainerSeries)}
-                        title={crmLockedTooltip}
+                        disabled={isEditFieldLocked("projectRetainer") || Boolean(editingJob.isVariableRetainerSeries)}
+                        title={getFieldLockTitle("projectRetainer")}
                         onChange={(e) => {
-                          if (isEditingCrmDeal || editingJob.isVariableRetainerSeries) return;
+                          if (isEditFieldLocked("projectRetainer") || editingJob.isVariableRetainerSeries) return;
                           const val = e.target.value;
                           setEditingJob({
                             ...editingJob,
@@ -3372,7 +3435,10 @@ export default function PortalJobsView({
                             setLockedMonths({});
                           }
                         }}
-                        style={getCrmInputStyle(true)}
+                        style={{
+                          ...getFieldInputStyle("projectRetainer", true),
+                          ...(editingJob.isVariableRetainerSeries ? { cursor: "not-allowed", backgroundColor: "#f8fafc", opacity: 0.85 } : {}),
+                        }}
                       >
                         <option value="Project">Project</option>
                         <option value="Retainer">Retainer</option>
@@ -3526,15 +3592,15 @@ export default function PortalJobsView({
                         <option value="Pipeline">Pipeline</option>
                       </select>
                     </div>
-                    <div title={crmLockedTooltip}>
+                    <div title={getFieldLockTitle("likelihood")}>
                       <label style={formLabelStyle}>% Likelihood</label>
                       <input
                         type="text"
                         value={editingJob.type === "Confirmed" ? "100%" : (editingJob.likelihood !== undefined ? editingJob.likelihood : "50%")}
-                        disabled={isReadOnly || isEditingCrmDeal || editingJob.type === "Confirmed"}
-                        title={crmLockedTooltip}
+                        disabled={isEditFieldLocked("likelihood") || editingJob.type === "Confirmed"}
+                        title={getFieldLockTitle("likelihood")}
                         onChange={(e) => {
-                          if (isEditingCrmDeal) return;
+                          if (isEditFieldLocked("likelihood")) return;
                           const val = e.target.value;
                           const num = parseFloat(String(val).replace(/[%,\s]/g, ""));
                           if (!isNaN(num) && num >= 100) {
@@ -3558,7 +3624,7 @@ export default function PortalJobsView({
                           }
                         }}
                         onBlur={(e) => {
-                          if (isEditingCrmDeal || editingJob.type === "Confirmed") return;
+                          if (isEditFieldLocked("likelihood") || editingJob.type === "Confirmed") return;
                           const raw = String(e.target.value || "").trim();
                           if (!raw) {
                             setEditingJob((prev) => prev ? { ...prev, likelihood: "50%" } : prev);
@@ -3588,21 +3654,21 @@ export default function PortalJobsView({
                         }}
                         style={{
                           ...formInputStyle,
-                          cursor: (isEditingCrmDeal || editingJob.type === "Confirmed") ? "not-allowed" : "text",
-                          backgroundColor: (isEditingCrmDeal || editingJob.type === "Confirmed") ? "#f8fafc" : "#ffffff",
-                          opacity: (isEditingCrmDeal || editingJob.type === "Confirmed") ? 0.85 : 1,
+                          cursor: (isEditFieldLocked("likelihood") || editingJob.type === "Confirmed") ? "not-allowed" : "text",
+                          backgroundColor: (isEditFieldLocked("likelihood") || editingJob.type === "Confirmed") ? "#f8fafc" : "#ffffff",
+                          opacity: (isEditFieldLocked("likelihood") || editingJob.type === "Confirmed") ? 0.85 : 1,
                         }}
                       />
                     </div>
-                    <div title={crmLockedTooltip}>
+                    <div title={getFieldLockTitle("projectCode")}>
                       <label style={formLabelStyle}>Project Code</label>
                       <input
                         type="text"
                         value={editingJob.projectCode || ""}
-                        disabled={isReadOnly || isEditingCrmDeal}
-                        title={crmLockedTooltip}
+                        disabled={isEditFieldLocked("projectCode")}
+                        title={getFieldLockTitle("projectCode")}
                         onChange={(e) => setEditingJob({ ...editingJob, projectCode: e.target.value })}
-                        style={getCrmInputStyle(false)}
+                        style={getFieldInputStyle("projectCode", false)}
                       />
                     </div>
                   </div>
@@ -3709,7 +3775,8 @@ export default function PortalJobsView({
                     const rechActive = !isConvertingExistingToVar && !(isPersistedEditingJob && editingJob.originalIsVariableRetainer) && isRechargedActiveForJob(editingJob);
                     const showRechRow = editingJob.type === "Confirmed" && rechActive;
                     const jcRevExtLinked = Boolean(editingJob?.externalSheetLinks?.revenue?.linked);
-                    const jcRevLockedTitle = jcRevExtLinked ? "Synced with Google Sheet" : crmLockedTooltip;
+                    const jcRevDisabled = Boolean(isEditFieldLocked("revenue") || jcRevExtLinked);
+                    const jcRevLockedTitle = jcRevExtLinked ? "Synced with Google Sheet" : getFieldLockTitle("revenue");
                     return (
                       <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "0.85rem" }}>
                         <div className="modal-form-row modal-form-row-3" style={{ display: "grid", gridTemplateColumns: showRechRow ? "2fr 2fr 2fr 1fr 2fr" : "2fr 1fr 2fr", gap: "0.75rem" }}>
@@ -3718,21 +3785,21 @@ export default function PortalJobsView({
                             <input
                               type="text"
                               required
-                              disabled={isReadOnly || isEditingCrmDeal || jcRevExtLinked}
-                              readOnly={jcRevExtLinked}
+                              disabled={jcRevDisabled}
+                              readOnly={jcRevDisabled}
                               title={jcRevLockedTitle}
                               value={editingJob.jobRevenue ?? editingJob.revenue ?? ""}
                               onChange={(e) => {
-                                if (jcRevExtLinked) return;
+                                if (jcRevDisabled) return;
                                 updateJobCostingField({ jobRevenue: e.target.value });
                               }}
                               onBlur={(e) => {
-                                if (jcRevExtLinked) return;
+                                if (jcRevDisabled) return;
                                 const fmt = normalizeAmount(e.target.value);
                                 if (fmt) updateJobCostingField({ jobRevenue: fmt });
                               }}
                               style={{
-                                ...getCrmInputStyle(false),
+                                ...getFieldInputStyle("revenue", false),
                                 ...(jcRevExtLinked ? { backgroundColor: "#f0f9ff", color: "#0369a1", borderColor: "#bae6fd", cursor: "not-allowed", fontWeight: 600 } : {}),
                               }}
                             />
@@ -3775,30 +3842,30 @@ export default function PortalJobsView({
                               </div>
                             </>
                           )}
-                          <div title={crmLockedTooltip}>
+                          <div title={getFieldLockTitle("vat")}>
                             <label style={formLabelStyle}>VAT? *</label>
                             <select
                               value={editingJob.vat || "Yes"}
-                              disabled={isReadOnly || isEditingCrmDeal}
-                              title={crmLockedTooltip}
+                              disabled={isEditFieldLocked("vat")}
+                              title={getFieldLockTitle("vat")}
                               onChange={(e) => setEditingJob({ ...editingJob, vat: e.target.value })}
-                              style={getCrmInputStyle(true)}
+                              style={getFieldInputStyle("vat", true)}
                             >
                               <option value="Yes">Yes</option>
                               <option value="No">No</option>
                             </select>
                           </div>
-                          <div title={crmLockedTooltip}>
+                          <div title={getFieldLockTitle("dateConf")}>
                             <label style={formLabelStyle}>
                               {editingJob.type === "Pipeline" ? "Date added" : "Date confirmed"}
                             </label>
                             <DateInput
                               outputFormat="iso"
-                              disabled={isReadOnly || isEditingCrmDeal}
-                              title={crmLockedTooltip}
+                              disabled={isEditFieldLocked("dateConf")}
+                              title={getFieldLockTitle("dateConf")}
                               value={editingJob.dateConfirmed || ""}
                               onChange={(e) => setEditingJob({ ...editingJob, dateConfirmed: e.target.value, _dateConfirmedManuallyEdited: true })}
-                              style={getCrmInputStyle(false)}
+                              style={getFieldInputStyle("dateConf", false)}
                             />
                           </div>
                         </div>
@@ -3888,8 +3955,10 @@ export default function PortalJobsView({
                     const stdTotalBillable = formatMoney(stdRevNum + stdRechNum, 2, currencySymbol, thousandsSeparator);
                     const stdRevExtLinked = Boolean(!editingJob.isVariableRetainerSeries && editingJob?.externalSheetLinks?.revenue?.linked);
                     const stdDcExtLinked = Boolean(!editingJob.isVariableRetainerSeries && editingJob?.externalSheetLinks?.directCosts?.linked);
-                    const stdRevTitle = stdRevExtLinked ? "Synced with Google Sheet" : crmLockedTooltip;
-                    const stdDcTitle = stdDcExtLinked ? "Synced with Google Sheet" : crmLockedTooltip;
+                    const stdRevDisabled = Boolean(isEditFieldLocked("revenue") || stdRevExtLinked);
+                    const stdDcDisabled = Boolean(isEditFieldLocked("directCosts") || stdDcExtLinked);
+                    const stdRevTitle = stdRevExtLinked ? "Synced with Google Sheet" : getFieldLockTitle("revenue");
+                    const stdDcTitle = stdDcExtLinked ? "Synced with Google Sheet" : getFieldLockTitle("directCosts");
                     return (
                     <div className="modal-form-row modal-form-row-3" style={{ display: "grid", gridTemplateColumns: stdRechActive ? "2fr 2fr 2fr 2fr 1fr 2fr" : "2fr 2fr 1fr 2fr", gap: "0.75rem" }}>
                       <div title={stdRevTitle}>
@@ -3899,21 +3968,21 @@ export default function PortalJobsView({
                         <input
                           type="text"
                           required
-                          disabled={isReadOnly || isEditingCrmDeal || stdRevExtLinked}
-                          readOnly={stdRevExtLinked}
+                          disabled={stdRevDisabled}
+                          readOnly={stdRevDisabled}
                           title={stdRevTitle}
                           value={editingJob.revenue || ""}
                           onChange={(e) => {
-                            if (stdRevExtLinked) return;
+                            if (stdRevDisabled) return;
                             setEditingJob({ ...editingJob, revenue: e.target.value });
                           }}
                           onBlur={(e) => {
-                            if (stdRevExtLinked) return;
+                            if (stdRevDisabled) return;
                             const fmt = normalizeAmount(e.target.value);
                             if (fmt) setEditingJob((prev) => prev ? { ...prev, revenue: fmt } : prev);
                           }}
                           style={{
-                            ...getCrmInputStyle(false),
+                            ...getFieldInputStyle("revenue", false),
                             ...(stdRevExtLinked ? { backgroundColor: "#f0f9ff", color: "#0369a1", borderColor: "#bae6fd", cursor: "not-allowed", fontWeight: 600 } : {}),
                           }}
                         />
@@ -3963,21 +4032,21 @@ export default function PortalJobsView({
                         <input
                           type="text"
                           required
-                          disabled={isReadOnly || isEditingCrmDeal || stdDcExtLinked}
-                          readOnly={stdDcExtLinked}
+                          disabled={stdDcDisabled}
+                          readOnly={stdDcDisabled}
                           title={stdDcTitle}
                           value={editingJob.directCosts || ""}
                           onChange={(e) => {
-                            if (stdDcExtLinked) return;
+                            if (stdDcDisabled) return;
                             setEditingJob({ ...editingJob, directCosts: e.target.value });
                           }}
                           onBlur={(e) => {
-                            if (stdDcExtLinked) return;
+                            if (stdDcDisabled) return;
                             const fmt = normalizeAmount(e.target.value);
                             if (fmt) setEditingJob((prev) => prev ? { ...prev, directCosts: fmt } : prev);
                           }}
                           style={{
-                            ...getCrmInputStyle(false),
+                            ...getFieldInputStyle("directCosts", false),
                             ...(stdDcExtLinked ? { backgroundColor: "#f0f9ff", color: "#0369a1", borderColor: "#bae6fd", cursor: "not-allowed", fontWeight: 600 } : {}),
                           }}
                         />
@@ -3988,30 +4057,30 @@ export default function PortalJobsView({
                           </div>
                         )}
                       </div>
-                      <div title={crmLockedTooltip}>
+                      <div title={getFieldLockTitle("vat")}>
                         <label style={formLabelStyle}>VAT? *</label>
                         <select
                           value={editingJob.vat || "Yes"}
-                          disabled={isReadOnly || isEditingCrmDeal}
-                          title={crmLockedTooltip}
+                          disabled={isEditFieldLocked("vat")}
+                          title={getFieldLockTitle("vat")}
                           onChange={(e) => setEditingJob({ ...editingJob, vat: e.target.value })}
-                          style={getCrmInputStyle(true)}
+                          style={getFieldInputStyle("vat", true)}
                         >
                           <option value="Yes">Yes</option>
                           <option value="No">No</option>
                         </select>
                       </div>
-                      <div title={crmLockedTooltip}>
+                      <div title={getFieldLockTitle("dateConf")}>
                         <label style={formLabelStyle}>
                           {editingJob.type === "Pipeline" ? "Date added" : "Date confirmed"}
                         </label>
                         <DateInput
                           outputFormat="iso"
-                          disabled={isReadOnly || isEditingCrmDeal}
-                          title={crmLockedTooltip}
+                          disabled={isEditFieldLocked("dateConf")}
+                          title={getFieldLockTitle("dateConf")}
                           value={editingJob.dateConfirmed || ""}
                           onChange={(e) => setEditingJob({ ...editingJob, dateConfirmed: e.target.value, _dateConfirmedManuallyEdited: true })}
-                          style={getCrmInputStyle(false)}
+                          style={getFieldInputStyle("dateConf", false)}
                         />
                       </div>
                     </div>
@@ -4020,19 +4089,22 @@ export default function PortalJobsView({
 
                   {/* Row 4: Start Date | End Date | Product Line | Lead Source */}
                   <div className="modal-form-row modal-form-row-4" style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: "0.75rem" }}>
-                    <div title={crmLockedTooltip}>
+                    <div title={getFieldLockTitle("startDate")}>
                       <label style={formLabelStyle}>Start Date *</label>
                       <DateInput
                         outputFormat="iso"
                         required
-                        disabled={isReadOnly || isEditingCrmDeal || Boolean(editingJob.isVariableRetainerSeries)}
-                        title={crmLockedTooltip}
+                        disabled={isEditFieldLocked("startDate") || Boolean(editingJob.isVariableRetainerSeries)}
+                        title={getFieldLockTitle("startDate")}
                         value={editingJob.startDate || ""}
                         onChange={(e) => setEditingJob({ ...editingJob, startDate: e.target.value })}
-                        style={getCrmInputStyle(false)}
+                        style={{
+                          ...getFieldInputStyle("startDate", false),
+                          ...(editingJob.isVariableRetainerSeries ? { cursor: "not-allowed", backgroundColor: "#f8fafc", opacity: 0.85 } : {}),
+                        }}
                       />
                     </div>
-                    <div title={crmLockedTooltip}>
+                    <div title={getFieldLockTitle("endDate")}>
                       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "4px" }}>
                         <label style={{ ...formLabelStyle, marginBottom: 0 }}>End Date *</label>
                         {String(editingJob.projectRetainer || "").toLowerCase() === "retainer" && (
@@ -4043,17 +4115,17 @@ export default function PortalJobsView({
                               gap: "5px",
                               fontSize: "11.5px",
                               fontWeight: 600,
-                              color: (isReadOnly || isEditingCrmDeal) ? "#94a3b8" : "#475569",
-                              cursor: (isReadOnly || isEditingCrmDeal) ? "not-allowed" : "pointer",
+                              color: isEditFieldLocked("endDate") ? "#94a3b8" : "#475569",
+                              cursor: isEditFieldLocked("endDate") ? "not-allowed" : "pointer",
                               userSelect: "none",
                             }}
                           >
                             <input
                               type="checkbox"
                               checked={Boolean(editingJob.noEndDate)}
-                              disabled={isReadOnly || isEditingCrmDeal}
+                              disabled={isEditFieldLocked("endDate")}
                               onChange={(e) => {
-                                if (isReadOnly || isEditingCrmDeal) return;
+                                if (isEditFieldLocked("endDate")) return;
                                 const checked = e.target.checked;
                                 setEditingJob({
                                   ...editingJob,
@@ -4061,7 +4133,7 @@ export default function PortalJobsView({
                                   endDate: checked ? "" : editingJob.endDate,
                                 });
                               }}
-                              style={{ margin: 0, cursor: (isReadOnly || isEditingCrmDeal) ? "not-allowed" : "pointer" }}
+                              style={{ margin: 0, cursor: isEditFieldLocked("endDate") ? "not-allowed" : "pointer" }}
                             />
                             <span>No end date</span>
                           </label>
@@ -4073,7 +4145,7 @@ export default function PortalJobsView({
                           disabled
                           value="No end date"
                           style={{
-                            ...getCrmInputStyle(false),
+                            ...getFieldInputStyle("endDate", false),
                             backgroundColor: "#f1f5f9",
                             color: "#64748b",
                             cursor: "not-allowed",
@@ -4083,23 +4155,23 @@ export default function PortalJobsView({
                         <DateInput
                           outputFormat="iso"
                           required
-                          disabled={isReadOnly || isEditingCrmDeal}
-                          title={crmLockedTooltip}
+                          disabled={isEditFieldLocked("endDate")}
+                          title={getFieldLockTitle("endDate")}
                           value={editingJob.endDate || ""}
                           min={editingJob.startDate || undefined}
                           onChange={(e) => setEditingJob({ ...editingJob, endDate: e.target.value, noEndDate: false })}
-                          style={getCrmInputStyle(false)}
+                          style={getFieldInputStyle("endDate", false)}
                         />
                       )}
                     </div>
-                    <div title={crmLockedTooltip}>
+                    <div title={getFieldLockTitle("prodLine")}>
                       <label style={formLabelStyle}>Product Line</label>
                       <select
                         value={editingJob.productLine || ""}
-                        disabled={isReadOnly || isEditingCrmDeal}
-                        title={crmLockedTooltip}
+                        disabled={isEditFieldLocked("prodLine")}
+                        title={getFieldLockTitle("prodLine")}
                         onChange={(e) => setEditingJob({ ...editingJob, productLine: e.target.value })}
-                        style={getCrmInputStyle(true)}
+                        style={getFieldInputStyle("prodLine", true)}
                       >
                         <option value="">Select...</option>
                         {productLineOptions.map((opt) => (
@@ -4109,14 +4181,14 @@ export default function PortalJobsView({
                         ))}
                       </select>
                     </div>
-                    <div title={crmLockedTooltip}>
+                    <div title={getFieldLockTitle("leadSrc")}>
                       <label style={formLabelStyle}>Lead Source</label>
                       <select
                         value={editingJob.leadSource || ""}
-                        disabled={isReadOnly || isEditingCrmDeal}
-                        title={crmLockedTooltip}
+                        disabled={isEditFieldLocked("leadSrc")}
+                        title={getFieldLockTitle("leadSrc")}
                         onChange={(e) => setEditingJob({ ...editingJob, leadSource: e.target.value })}
-                        style={getCrmInputStyle(true)}
+                        style={getFieldInputStyle("leadSrc", true)}
                       >
                         <option value="">Select...</option>
                         {leadSourceOptions.map((opt) => (
@@ -4368,10 +4440,10 @@ export default function PortalJobsView({
                       editingJob?.externalSheetLinks?.revenue?.linked ||
                       editingJob?.externalSheetLinks?.directCosts?.linked
                     );
-                    const isSplitLocked = isEditingCrmDeal || hasExternalSheetLinks;
+                    const isSplitLocked = isEditFieldLocked("revenue") || hasExternalSheetLinks;
                     const splitTooltip = hasExternalSheetLinks
                       ? "External Google Sheet linking cannot be combined with an uneven revenue split"
-                      : crmLockedTooltip;
+                      : getFieldLockTitle("revenue");
                     return (
                     <div
                       id="split-revenue-section"
@@ -4436,11 +4508,11 @@ export default function PortalJobsView({
                       {enableSplit && (
                         <div
                           id="split-grid-container"
-                          title={crmLockedTooltip}
+                          title={getFieldLockTitle("revenue")}
                           style={{
                             marginTop: "0.75rem",
-                            pointerEvents: isEditingCrmDeal ? "none" : "auto",
-                            opacity: isEditingCrmDeal ? 0.75 : 1,
+                            pointerEvents: isEditFieldLocked("revenue") ? "none" : "auto",
+                            opacity: isEditFieldLocked("revenue") ? 0.75 : 1,
                           }}
                         >
                           {splitDateError ? (
@@ -6472,7 +6544,7 @@ export default function PortalJobsView({
                 const isExistingEditable = Boolean(!isReadOnly && isPersistedEditingJob);
                 const jobTypeLower = String(editingJob.type || "").toLowerCase();
                 const showConfirmBtn = isExistingEditable && jobTypeLower === "pipeline" && !isEditingCrmPipelineDeal;
-                const showUnconfirmBtn = isExistingEditable && !editingJob.isVariableRetainerSeries && jobTypeLower === "confirmed";
+                const showUnconfirmBtn = isExistingEditable && !editingJob.isVariableRetainerSeries && jobTypeLower === "confirmed" && !isEditingCrmDeal;
                 const hasActualInvoices = showUnconfirmBtn && (editingJob.invoices || []).some(
                   (inv) => Boolean(inv.ref && String(inv.ref).trim() !== "" && !isPlaceholderInvoice(inv.ref, inv.status))
                 );
@@ -6612,24 +6684,24 @@ export default function PortalJobsView({
                         <button
                           type="button"
                           onClick={() => setDeleteJobPrompt(editingJob)}
-                          disabled={isBusy}
+                          disabled={isBusy || isEditingCrmDeal}
                           style={{
-                            background: "#ffffff",
-                            border: "1px solid #fca5a5",
-                            color: "#dc2626",
+                            background: isEditingCrmDeal ? "#f1f5f9" : "#ffffff",
+                            border: `1px solid ${isEditingCrmDeal ? "#cbd5e1" : "#fca5a5"}`,
+                            color: isEditingCrmDeal ? "#94a3b8" : "#dc2626",
                             padding: "7px 14px",
                             borderRadius: "6px",
                             fontSize: "13px",
                             fontWeight: 600,
-                            cursor: isBusy ? "not-allowed" : "pointer",
+                            cursor: (isBusy || isEditingCrmDeal) ? "not-allowed" : "pointer",
                             display: "inline-flex",
                             alignItems: "center",
                             gap: "6px",
                             transition: "all 0.15s ease",
                           }}
-                          onMouseEnter={(e) => { if (!isBusy) e.currentTarget.style.backgroundColor = "#fef2f2"; }}
-                          onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = "#ffffff"; }}
-                          title="Delete this job from Pulse"
+                          onMouseEnter={(e) => { if (!isBusy && !isEditingCrmDeal) e.currentTarget.style.backgroundColor = "#fef2f2"; }}
+                          onMouseLeave={(e) => { if (!isEditingCrmDeal) e.currentTarget.style.backgroundColor = "#ffffff"; }}
+                          title={isEditingCrmDeal ? `Synced with ${crmDisplayName}` : "Delete this job from Pulse"}
                         >
                           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                             <polyline points="3 6 5 6 21 6" />

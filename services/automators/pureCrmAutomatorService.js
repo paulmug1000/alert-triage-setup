@@ -72,7 +72,15 @@ import {
   snapshotEntityJobsForCrmBreaker,
 } from "../crmWriteCircuitBreaker.js";
 import { formatGasDate } from "../utils/sheetValueUtils.js";
-import { DEFAULT_STALE_PUSH_DAYS, parseStalePushDays, toSheetDateFormat } from "../../utils/helpers.js";
+import { DEFAULT_STALE_PUSH_DAYS, isPlaceholderExpense, parseStalePushDays, toSheetDateFormat } from "../../utils/helpers.js";
+import { normalizeOverrideProjectCode } from "../../utils/crmSyncPermissions.js";
+import {
+  loadClientCrmOverrides,
+  mappedCrmARowToSnapshot_,
+  persistReconciledCrmOverrides,
+  reconcileCrmOverridesAgainstDeals,
+  recordDeleteBlockedConflict,
+} from "../crmOverridesService.js";
 import {
   computeInclusiveRetainerMonths_,
   computeUpdatedRollingLog_,
@@ -482,6 +490,19 @@ function jobHasRealLinkedInvoice_(repo, job) {
     const ref = String(inv?.invoice_ref ?? "").trim();
     if (!ref || ref === "0") continue;
     if (!isPlaceholderInvoice_(ref)) return true;
+  }
+  return false;
+}
+
+function jobHasRealLinkedExpense_(repo, job) {
+  if (!job?.id) return false;
+  const exps = repo.getExpensesForJob(job.id) || [];
+  for (const exp of exps) {
+    if (exp?.is_placeholder) continue;
+    const extId = String(exp?.external_app_id ?? "").trim();
+    const st = String(exp?.status ?? "").trim();
+    if (isPlaceholderExpense(extId, exp?.description || "", st)) continue;
+    if (extId || /received|paid/i.test(st)) return true;
   }
   return false;
 }
@@ -1343,7 +1364,7 @@ function updateCheckedRowsOnRepo_({
         prodLineCol: { section: "Actions required 2", header: "Prod. line" },
       };
 
-  const result = { count: 0, jobsToCheck: [], revertedJobs: [], deletedJobs: [], logs: [], needsGapAudit: false, needsInvoiceGapAudit: false };
+  const result = { count: 0, jobsToCheck: [], revertedJobs: [], deletedJobs: [], deleteBlockedJobs: [], logs: [], needsGapAudit: false, needsInvoiceGapAudit: false };
   const lastCol = crmCompAcc.getLastColumn();
   if (lastCol < 1 || crmCompAcc.getLastRow() < 5) return result;
 
@@ -1572,6 +1593,16 @@ function updateCheckedRowsOnRepo_({
       }
       const targetPlaced = targetIdx >= 0 ? candList[targetIdx] : null;
       if (targetPlaced) {
+        const hasLinkedActuals =
+          jobHasRealLinkedInvoice_(repo, targetPlaced.job) || jobHasRealLinkedExpense_(repo, targetPlaced.job);
+        if (hasLinkedActuals) {
+          result.deleteBlockedJobs.push({ job: targetPlaced.job, code: uniqueIdToFind });
+          result.logs.push(
+            `[CRM Delete Guard] Kept Confirmed job (${formatLogField_(clientName)} | ${formatLogField_(jobName)} [${uniqueIdToFind}]) because it has linked accounting invoices or expenses.`
+          );
+          crmCompAcc.setCell(i + 6, checkboxCol, false);
+          continue;
+        }
         repo.removeJob(targetPlaced.job.id);
         candList.splice(targetIdx, 1);
         if (candList.length === 0) {
@@ -1926,14 +1957,40 @@ function updateCheckedRowsOnRepo_({
             const str = String(val).trim().toUpperCase();
             return str === "IGNORE" || str === "<IGNORE>" ? "_SKIP_THIS_CELL_" : val;
           };
+
+          if (targetPlaced?.job) {
+            const skipFallbackNorms = new Set(["copiedtoconfirmedtab", "likel", "likelihood", "dateoriginallyaddedtopipeline", "dateadded", "dateaddedtopipeline"]);
+            for (let colIdx = 0; colIdx < Math.min(40, sourceHeaders.length); colIdx++) {
+              const hdr = String(sourceHeaders[colIdx] || "").trim();
+              if (!hdr) continue;
+              const hNorm = normalizeHdr(hdr);
+              if (skipFallbackNorms.has(hNorm)) continue;
+              const hasDyn = Object.keys(dynamicData).some((k) => normalizeHdr(k) === hNorm);
+              if (!hasDyn) {
+                const pipeVal = readJobColForComparison_(targetPlaced.job, colIdx);
+                if (pipeVal !== "" && pipeVal !== null && pipeVal !== undefined) {
+                  dynamicData[hdr] = pipeVal;
+                }
+              }
+            }
+          }
+
+          const pipeJobFallback = targetPlaced?.job || null;
+          const rawRev = revenueCol > 0 ? sanitizeIgnore(row[revenueCol - 1]) : "";
+          const rawStart = startDateCol > 0 ? sanitizeIgnore(row[startDateCol - 1]) : "";
+          const rawEnd = endDateCol > 0 ? sanitizeIgnore(row[endDateCol - 1]) : "";
+          const rawClient = sanitizeIgnore(clientName);
+          const rawJobName = sanitizeIgnore(jobName);
+          const rawJobType = jobTypeCol > 0 ? sanitizeIgnore(String(row[jobTypeCol - 1])) : "Project";
+
           const jobDetails = {
-            client: sanitizeIgnore(clientName),
-            jobName: sanitizeIgnore(jobName),
+            client: rawClient !== "_SKIP_THIS_CELL_" ? rawClient : (pipeJobFallback?.customer_name || "_SKIP_THIS_CELL_"),
+            jobName: rawJobName !== "_SKIP_THIS_CELL_" ? rawJobName : (pipeJobFallback?.job_name || "_SKIP_THIS_CELL_"),
             projCode: uniqueIdToFind,
-            revenue: revenueCol > 0 ? sanitizeIgnore(row[revenueCol - 1]) : "",
-            startDate: startDateCol > 0 ? sanitizeIgnore(row[startDateCol - 1]) : "",
-            endDate: endDateCol > 0 ? sanitizeIgnore(row[endDateCol - 1]) : "",
-            jobType: jobTypeCol > 0 ? sanitizeIgnore(String(row[jobTypeCol - 1])) : "Project",
+            revenue: rawRev !== "_SKIP_THIS_CELL_" ? rawRev : (pipeJobFallback ? readJobColForComparison_(pipeJobFallback, isTargetJobCosting ? 8 : 32) : "_SKIP_THIS_CELL_"),
+            startDate: rawStart !== "_SKIP_THIS_CELL_" ? rawStart : (pipeJobFallback ? readJobColForComparison_(pipeJobFallback, isTargetJobCosting ? 5 : 37) : "_SKIP_THIS_CELL_"),
+            endDate: rawEnd !== "_SKIP_THIS_CELL_" ? rawEnd : (pipeJobFallback ? readJobColForComparison_(pipeJobFallback, isTargetJobCosting ? 6 : 38) : "_SKIP_THIS_CELL_"),
+            jobType: rawJobType !== "_SKIP_THIS_CELL_" ? rawJobType : (pipeJobFallback?.job_type || "Project"),
             dateConf: new Date(nowDate),
             dynamicPayload: dynamicData,
           };
@@ -1998,6 +2055,7 @@ function processInstantConfirmedJobsPure_({
   alertGrid,
   nowDate = new Date(),
   pausedConfirmedCodes = null,
+  crmOverridesByCode = null,
 }) {
   const instantLogs = [];
   const alertAcc = makeGridAdapter_(alertGrid);
@@ -2092,6 +2150,9 @@ function processInstantConfirmedJobsPure_({
     const codeStr = String(projCode).trim();
     if (!codeStr) continue;
     const codeUpper = codeStr.toUpperCase();
+    if (crmOverridesByCode instanceof Map && crmOverridesByCode.get(codeUpper)?.stage_override?.forcedStage === "pipeline") {
+      continue;
+    }
 
     if (cutoffDate && startDate) {
       const startObj = parseDateAny_(startDate);
@@ -2451,6 +2512,7 @@ async function processCrmWorkflowPure_({
   const jobsToCheckList = [];
   const revertedJobsList = [];
   const deletedJobsList = [];
+  const deleteBlockedJobsList = [];
   const logsList = [];
   let needsGapAuditFlag = false;
   let needsInvoiceGapAuditFlag = false;
@@ -2492,6 +2554,7 @@ async function processCrmWorkflowPure_({
         if (res.jobsToCheck) jobsToCheckList.push(...res.jobsToCheck);
         if (res.revertedJobs) revertedJobsList.push(...res.revertedJobs);
         if (res.deletedJobs) deletedJobsList.push(...res.deletedJobs);
+        if (res.deleteBlockedJobs) deleteBlockedJobsList.push(...res.deleteBlockedJobs);
         if (res.logs?.length) logsList.push(...res.logs);
         if (res.needsGapAudit) needsGapAuditFlag = true;
         if (res.needsInvoiceGapAudit) needsInvoiceGapAuditFlag = true;
@@ -2561,6 +2624,7 @@ async function processCrmWorkflowPure_({
         if (res.jobsToCheck) jobsToCheckList.push(...res.jobsToCheck);
         if (res.revertedJobs) revertedJobsList.push(...res.revertedJobs);
         if (res.deletedJobs) deletedJobsList.push(...res.deletedJobs);
+        if (res.deleteBlockedJobs) deleteBlockedJobsList.push(...res.deleteBlockedJobs);
         if (res.logs?.length) logsList.push(...res.logs);
         if (res.needsGapAudit) needsGapAuditFlag = true;
         if (res.needsInvoiceGapAudit) needsInvoiceGapAuditFlag = true;
@@ -2624,6 +2688,7 @@ async function processCrmWorkflowPure_({
     jobsToCheck: [...new Set(jobsToCheckList)],
     revertedJobs: [...new Set(revertedJobsList)],
     deletedJobs: [...new Set(deletedJobsList)],
+    deleteBlockedJobs: deleteBlockedJobsList,
     skippedRows: skippedCount,
     logs: logsList,
     needsGapAudit: needsGapAuditFlag,
@@ -2871,7 +2936,16 @@ export async function runPureCrmSequenceDirect(
         todaySerial: todaySerialLondon(nowDate),
       };
 
-      const evalCrmCompFn = ({ lookbackA2, stageB2, e2Value = true }) => {
+      const storedOverridesMap =
+        repoOverride?.crmOverridesByCode instanceof Map
+          ? repoOverride.crmOverridesByCode
+          : repo.clientId
+            ? await loadClientCrmOverrides(repo.clientId).catch(() => new Map())
+            : new Map();
+      let activeCrmOverridesByCode = storedOverridesMap;
+      let reconciledOverrides = { effectiveOverridesByCode: storedOverridesMap, rowsToUpsert: [], rowsToDelete: [], logs: [] };
+
+      const evalCrmCompFn = ({ lookbackA2, stageB2, e2Value = true, overridesOverride = undefined }) => {
         while (workingCrmCompGrid.length <= 1) workingCrmCompGrid.push([]);
         while (workingCrmCompGrid[1].length <= 4) workingCrmCompGrid[1].push("");
         workingCrmCompGrid[1][0] = lookbackA2;
@@ -2895,6 +2969,7 @@ export async function runPureCrmSequenceDirect(
           closedMonthsMeta,
           crmSanitizerContext,
           entityInputs,
+          crmOverridesByCode: overridesOverride !== undefined ? overridesOverride : activeCrmOverridesByCode,
         });
 
         workingCrmListGrid = serializeCrmTab_(domainRes, "CRMList", {
@@ -2907,6 +2982,32 @@ export async function runPureCrmSequenceDirect(
         });
         return { domainRes, CRMList: workingCrmListGrid, CRMComp: workingCrmCompGrid };
       };
+
+      if (storedOverridesMap instanceof Map && storedOverridesMap.size > 0) {
+        const preOvEval = evalCrmCompFn({
+          lookbackA2: alertAcc.getA1("B55"),
+          stageB2: "Pipeline",
+          e2Value: true,
+          overridesOverride: null,
+        });
+        const crmDealsByCode = new Map();
+        for (const aCells of preOvEval?.domainRes?.aRows || []) {
+          const codeNorm = normalizeOverrideProjectCode(aCells?.[2]);
+          if (codeNorm && !crmDealsByCode.has(codeNorm)) {
+            crmDealsByCode.set(codeNorm, mappedCrmARowToSnapshot_(aCells));
+          }
+        }
+        const confirmedCodeSet = preOvEval?.domainRes?.confirmedDealCodes || new Set();
+        const pipelineCodeSet = preOvEval?.domainRes?.pipelineDealCodes || new Set();
+        reconciledOverrides = reconcileCrmOverridesAgainstDeals({
+          overridesMap: storedOverridesMap,
+          crmDealsByCode,
+          confirmedRuleFn: (d) => confirmedCodeSet.has(normalizeOverrideProjectCode(d?.projectCode)),
+          pipelineRuleFn: (d) => pipelineCodeSet.has(normalizeOverrideProjectCode(d?.projectCode)),
+          nowDate,
+        });
+        activeCrmOverridesByCode = reconciledOverrides.effectiveOverridesByCode;
+      }
 
       const preConfirmedSnap = snapshotEntityJobsForCrmBreaker(repo.confirmedJobs, "confirmed");
       const prePipelineSnap = snapshotEntityJobsForCrmBreaker(repo.pipelineJobs, "pipeline");
@@ -2999,6 +3100,7 @@ export async function runPureCrmSequenceDirect(
               alertGrid,
               nowDate,
               pausedConfirmedCodes: crmSanitizerContext.pausedConfirmedCodes,
+              crmOverridesByCode: activeCrmOverridesByCode,
             }) || { needsGapAudit: false, logs: [] };
         }
       } catch (instErr) {
@@ -3212,6 +3314,7 @@ export async function runPureCrmSequenceDirect(
       }
 
       if (sanitizerLogLines.length > 0) crmLogs = crmLogs.concat(sanitizerLogLines);
+      if (reconciledOverrides?.logs?.length > 0) crmLogs = crmLogs.concat(reconciledOverrides.logs);
       if (cleanSlateLogs.length > 0) crmLogs = crmLogs.concat(cleanSlateLogs);
       if (pipeStats.logs?.length > 0) crmLogs = crmLogs.concat(pipeStats.logs);
       if (confStats.logs?.length > 0) crmLogs = crmLogs.concat(confStats.logs);
@@ -3227,6 +3330,7 @@ export async function runPureCrmSequenceDirect(
 
       const hasOtherCrmChanges =
         sanitizerLogLines.length > 0 ||
+        (reconciledOverrides?.logs?.length > 0) ||
         cleanSlateLogs.length > 0 ||
         (pipeStats.logs && pipeStats.logs.length > 0) ||
         (confStats.logs && confStats.logs.length > 0) ||
@@ -3260,6 +3364,23 @@ export async function runPureCrmSequenceDirect(
           });
           crmDirtyJobTabs = Array.isArray(commitRes?.dirtyJobTabs) ? commitRes.dirtyJobTabs : [];
           entityWriteSucceeded = true;
+          if (!repoOverride && repo.clientId) {
+            await persistReconciledCrmOverrides({
+              clientId: repo.clientId,
+              rowsToUpsert: reconciledOverrides.rowsToUpsert,
+              rowsToDelete: reconciledOverrides.rowsToDelete,
+            }).catch(() => {});
+            const allDeleteBlocked = [...(pipeStats.deleteBlockedJobs || []), ...(confStats.deleteBlockedJobs || [])];
+            for (const blk of allDeleteBlocked) {
+              await recordDeleteBlockedConflict({
+                clientId: repo.clientId,
+                clientName: repo.clientName,
+                job: blk.job,
+                crmTool: String(kiAcc.getA1("Q8") || "CRM").trim(),
+                nowDate,
+              }).catch(() => {});
+            }
+          }
         } catch (commitErr) {
           if (commitErr?.recomputeOnlyError) {
             entityWriteSucceeded = true;

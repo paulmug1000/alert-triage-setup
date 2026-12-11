@@ -40,6 +40,8 @@ import { getToleranceValues } from "./sharedHelpers.js";
 import { splitEntityFormulasAndNotes, syncJobBridgeLayoutAfterDirectWrite } from "./phase8BridgeLayoutService.js";
 import { commitDirectRelationalProjectionToEngine_, resolveStage2WriteMode_ } from "./masterEngineService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
+import { recordCrmFieldOverrides } from "./crmOverridesService.js";
+import { resolveCrmFieldKeyForCol, resolveCrmTabFieldLocks } from "../utils/crmSyncPermissions.js";
 import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
 import {
   reconcileJobPureEntityAdapter_,
@@ -264,23 +266,43 @@ function applySimpleJobScalarField_({ job, tabName, colLetters, colIdx, safeValu
 export async function resolveCrmSyncLockStateDirect_(sbCtx, tabName, job) {
   const projectCode = String(job?.project_code ?? job?.raw_scalars?.["2"] ?? "").trim();
   if (!projectCode) {
-    return { isCrmSynced: false, crmTool: "None", crmDrives: "NA" };
+    return { isCrmSynced: false, crmTool: "None", crmDrives: "NA", lockedFields: {} };
   }
-  if (resolveStage2WriteMode_(sbCtx) === "pure_entity" && sbCtx?.clientId) {
-    const tki = await loadTenantKeyInfo(sbCtx.clientId).catch(() => null);
-    if (tki) {
-      const crmTool = String(tki.crm_tool || "None").trim() || "None";
-      const crmDrives = String(tki.crm_drives || "NA").trim() || "NA";
-      const isCrmSynced = Boolean(hasActiveCrmIntegration(crmTool) && isCrmDrivenTab(tabName, crmDrives));
-      return { isCrmSynced, crmTool, crmDrives };
-    }
+  const tki = sbCtx?.clientId ? await loadTenantKeyInfo(sbCtx.clientId).catch(() => null) : null;
+  let crmTool = String(tki?.crm_tool || "").trim();
+  let crmDrives = String(tki?.crm_drives || "").trim();
+  if (!crmTool) {
+    const { data: kiGrid } = await getLiveClientTabGrid_(sbCtx, "KeyInfo").catch(() => ({ data: null }));
+    const kiRows = kiGrid?.values_grid || [];
+    crmTool = String(kiRows[7]?.[16] ?? "None").trim() || "None";
+    crmDrives = String(kiRows[8]?.[16] ?? "NA").trim() || "NA";
+  } else if (!crmDrives) {
+    crmDrives = "NA";
   }
-  const { data: kiGrid } = await getLiveClientTabGrid_(sbCtx, "KeyInfo").catch(() => ({ data: null }));
-  const kiRows = kiGrid?.values_grid || [];
-  const crmTool = String(kiRows[7]?.[16] ?? "None").trim() || "None";
-  const crmDrives = String(kiRows[8]?.[16] ?? "NA").trim() || "NA";
-  const isCrmSynced = Boolean(hasActiveCrmIntegration(crmTool) && isCrmDrivenTab(tabName, crmDrives));
-  return { isCrmSynced, crmTool, crmDrives };
+  const isJobCosting =
+    Boolean(job?.is_job_costing) ||
+    String(tki?.job_costing_style || "").trim().toLowerCase() === "jobcosting";
+  const resolved = resolveCrmTabFieldLocks({
+    crmTool,
+    crmDrives,
+    crmFieldMappings: tki?.automation_config?.crm?.fieldMappings || null,
+    crmRules: tki?.automation_config?.crm?.rules || null,
+    tabName,
+    isJobCosting,
+  });
+  return {
+    isCrmSynced: resolved.isCrmDrivenTab,
+    crmTool,
+    crmDrives,
+    lockedFields: resolved.lockedFields,
+  };
+}
+
+function isColumnLockedByCrm_(crmLock, tabName, colLetters) {
+  if (!crmLock?.isCrmSynced) return false;
+  const fieldKey = resolveCrmFieldKeyForCol(tabName, colLetters);
+  if (fieldKey === "other") return !(tabName === "Confirmed" && colLetters === "R");
+  return crmLock.lockedFields?.[fieldKey] !== false;
 }
 
 export function hasLockedInvoiceChangesForCrmDirect_(existingInvoices = [], submittedInvoices = []) {
@@ -338,7 +360,12 @@ export async function updateJobFieldDirect({
   jobName = "",
   confirmFormulaOverride = false,
   isSysAdmin = false,
+  canOverrideCrm = false,
   crmOverride = false,
+  crmOverrideNote = "",
+  userEmail = "",
+  userRole = "",
+  skipRecordFieldOverride = false,
 }) {
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "jobs")) return { handled: false };
@@ -353,23 +380,23 @@ export async function updateJobFieldDirect({
   if (!job?.id) return { handled: false };
 
   let crmOverrideUsed = false;
-  if (!(tabName === "Confirmed" && targetCol === "R")) {
-    const crmLock = await resolveCrmSyncLockStateDirect_(sbCtx, tabName, job);
-    if (crmLock.isCrmSynced) {
-      if (isSysAdmin && crmOverride) {
-        crmOverrideUsed = true;
-      } else {
-        const crmLabel = getCrmDisplayName(crmLock.crmTool);
-        return {
-          handled: true,
-          statusCode: isSysAdmin ? 400 : 403,
-          success: false,
-          ...(isSysAdmin ? { requiresCrmOverride: true } : {}),
-          error: isSysAdmin
-            ? `This job is synced with ${crmLabel}. Unlock the job to override and save changes.`
-            : `This job is synced with ${crmLabel} and cannot be edited here.`,
-        };
-      }
+  const allowOverride = Boolean(canOverrideCrm || isSysAdmin);
+  const crmLock = await resolveCrmSyncLockStateDirect_(sbCtx, tabName, job);
+  const singleColFieldKey = resolveCrmFieldKeyForCol(tabName, targetCol);
+  if (isColumnLockedByCrm_(crmLock, tabName, targetCol)) {
+    if (allowOverride && crmOverride) {
+      crmOverrideUsed = true;
+    } else {
+      const crmLabel = getCrmDisplayName(crmLock.crmTool);
+      return {
+        handled: true,
+        statusCode: allowOverride ? 400 : 403,
+        success: false,
+        ...(allowOverride ? { requiresCrmOverride: true } : {}),
+        error: allowOverride
+          ? `This field is synced with ${crmLabel}. Unlock the job to override and save changes.`
+          : `This field is synced with ${crmLabel} and cannot be edited here.`,
+      };
     }
   }
 
@@ -556,6 +583,20 @@ export async function updateJobFieldDirect({
 
     await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName, jobId: job.id, repackSlots: false });
     await commitDirectRelationalProjectionToEngine_(sbCtx, [tabName]);
+    if (crmOverrideUsed && !skipRecordFieldOverride && sbCtx.clientId && singleColFieldKey !== "other") {
+      await recordCrmFieldOverrides({
+        clientId: sbCtx.clientId,
+        clientName: sbCtx.clientName,
+        job,
+        tabName,
+        fieldValues: { [singleColFieldKey]: safeValue },
+        crmTool: crmLock.crmTool,
+        userEmail,
+        userRole,
+        note: crmOverrideNote,
+        supabase,
+      }).catch(() => {});
+    }
     return {
       handled: true,
       success: true,
@@ -768,6 +809,21 @@ export async function updateJobFieldDirect({
     ? remapNormResForResponse_(reconcRes.normRes.byKind.expense, respParentRow, 2)
     : null;
 
+  if (crmOverrideUsed && !skipRecordFieldOverride && sbCtx.clientId && singleColFieldKey !== "other") {
+    await recordCrmFieldOverrides({
+      clientId: sbCtx.clientId,
+      clientName: sbCtx.clientName,
+      job: reconcRes.job || job,
+      tabName,
+      fieldValues: { [singleColFieldKey]: safeValue },
+      crmTool: crmLock.crmTool,
+      userEmail,
+      userRole,
+      note: crmOverrideNote,
+      supabase,
+    }).catch(() => {});
+  }
+
   return {
     handled: true,
     success: true,
@@ -797,8 +853,13 @@ export async function updateJobFieldsDirect({
   endClientName = "",
   jobName = "",
   isSysAdmin = false,
+  canOverrideCrm = false,
   confirmFormulaOverride = false,
   crmOverride = false,
+  crmOverrideNote = "",
+  userEmail = "",
+  userRole = "",
+  skipRecordFieldOverride = false,
 }) {
   if (!hasInvoices && (!Array.isArray(normalizedUpdates) || normalizedUpdates.length === 0)) {
     return { handled: false };
@@ -891,13 +952,14 @@ export async function updateJobFieldsDirect({
   }
 
   let crmOverrideUsed = false;
+  const allowBatchCrmOverride = Boolean(canOverrideCrm || isSysAdmin);
   const crmLock = await resolveCrmSyncLockStateDirect_(sbCtx, tabName, job);
   if (crmLock.isCrmSynced) {
     const touchesLockedCol = workingUpdates.some(
-      (u) => !(tabName === "Confirmed" && u?._coord?.colLetters === "R")
+      (u) => isColumnLockedByCrm_(crmLock, tabName, u?._coord?.colLetters)
     );
     let touchesLockedInvoices = false;
-    if (!touchesLockedCol && hasInvoices) {
+    if (!touchesLockedCol && hasInvoices && crmLock.lockedFields?.revenue !== false) {
       if (tabName !== "Confirmed") {
         touchesLockedInvoices = true;
       } else {
@@ -913,16 +975,16 @@ export async function updateJobFieldsDirect({
       }
     }
     if (touchesLockedCol || touchesLockedInvoices) {
-      if (isSysAdmin && crmOverride) {
+      if (allowBatchCrmOverride && crmOverride) {
         crmOverrideUsed = true;
       } else {
         const crmLabel = getCrmDisplayName(crmLock.crmTool);
         return {
           handled: true,
-          statusCode: isSysAdmin ? 400 : 403,
+          statusCode: allowBatchCrmOverride ? 400 : 403,
           success: false,
-          ...(isSysAdmin ? { requiresCrmOverride: true } : {}),
-          error: isSysAdmin
+          ...(allowBatchCrmOverride ? { requiresCrmOverride: true } : {}),
+          error: allowBatchCrmOverride
             ? `This job is synced with ${crmLabel}. Unlock the job to override and save changes.`
             : `This job is synced with ${crmLabel} and cannot be edited here.`,
         };
@@ -1652,6 +1714,32 @@ export async function updateJobFieldsDirect({
   const expNorm = reconcRes.normRes?.byKind?.expense
     ? remapNormResForResponse_(reconcRes.normRes.byKind.expense, respParentRow, 2)
     : null;
+
+  if (crmOverrideUsed && !skipRecordFieldOverride && sbCtx.clientId) {
+    const lockedFieldValues = {};
+    for (const u of workingUpdates) {
+      const colUp = u?._coord?.colLetters;
+      if (!colUp || !isColumnLockedByCrm_(crmLock, tabName, colUp)) continue;
+      const fk = resolveCrmFieldKeyForCol(tabName, colUp);
+      if (fk && fk !== "other") {
+        lockedFieldValues[fk] = u.value;
+      }
+    }
+    if (Object.keys(lockedFieldValues).length > 0) {
+      await recordCrmFieldOverrides({
+        clientId: sbCtx.clientId,
+        clientName: sbCtx.clientName,
+        job: reconcRes.job || job,
+        tabName,
+        fieldValues: lockedFieldValues,
+        crmTool: crmLock.crmTool,
+        userEmail,
+        userRole,
+        note: crmOverrideNote,
+        supabase,
+      }).catch(() => {});
+    }
+  }
 
   return {
     handled: true,

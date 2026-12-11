@@ -832,6 +832,12 @@ export function ScenariosMultiYearSummaryPanel({
                   return (
                     <td
                       key={c.yIdx}
+                      onMouseDown={(e) => {
+                        if (sumSnap) compareApi?.handleCompareMouseDown?.(e, sumSnap);
+                      }}
+                      onMouseEnter={(e) => {
+                        if (sumSnap) compareApi?.handleCompareMouseEnter?.(e, sumSnap);
+                      }}
                       onClick={(e) => {
                         if (sumSnap && compareApi?.shouldInterceptCellClick(e)) {
                           e.stopPropagation();
@@ -911,6 +917,73 @@ export function ScenariosCashRunwayPanel({
     const scenPts = months.map((m, i) => `${toX(i).toFixed(1)},${toY(m.scenarioClosing).toFixed(1)}`).join(" ");
     const zeroY = toY(0);
     return { w, h, padL, padR, plotW, zeroY, minV, maxV, basePts, scenPts, toX, toY };
+  }, [months]);
+
+  const runwayTimelines = useMemo(() => {
+    if (months.length === 0) return null;
+    const baseMonths = months.map((m, tIdx) => {
+      const baseNet = Math.round(m.baselineNet || (tIdx > 0 ? m.baselineClosing - months[tIdx - 1].baselineClosing : 0));
+      const baseOpen = Math.round(m.baselineOpening ?? (m.baselineClosing - baseNet));
+      const baseLines =
+        Math.abs(baseNet) >= 1
+          ? [
+              {
+                key: "baseline_cash_flow",
+                label: baseNet >= 0 ? "Baseline forecast net inflow" : "Baseline forecast net outflow",
+                amount: baseNet,
+                entities: [],
+              },
+            ]
+          : [];
+      return {
+        monthIdx: tIdx,
+        periodLabel: m.label,
+        opening: baseOpen,
+        net: baseNet,
+        closing: m.baselineClosing,
+        lines: baseLines,
+      };
+    });
+
+    const scenMonths = months.map((m, tIdx) => {
+      const baseNet = Math.round(m.baselineNet || (tIdx > 0 ? m.baselineClosing - months[tIdx - 1].baselineClosing : 0));
+      const lines = [];
+      if (Math.abs(baseNet) >= 1) {
+        lines.push({
+          key: "baseline_cash_flow",
+          label: baseNet >= 0 ? "Baseline forecast net inflow" : "Baseline forecast net outflow",
+          amount: baseNet,
+          entities: [],
+        });
+      }
+      if (!m.isActual) {
+        const revDelta = Math.round(m.revCashInDelta || 0);
+        const staffDelta = -Math.round(m.staffCashOutDelta || 0);
+        const expDelta = -Math.round(m.expCashOutDelta || 0);
+        const vatDelta = Math.round(m.vatCashDelta || 0);
+        const corpTaxDelta = Math.round(m.corpTaxCashDelta || 0);
+        if (Math.abs(revDelta) >= 1) lines.push({ key: "scen_rev_cash", label: "Scenario revenue cash delta", amount: revDelta, entities: [] });
+        if (Math.abs(staffDelta) >= 1) lines.push({ key: "scen_staff_cash", label: "Scenario staff cost delta", amount: staffDelta, entities: [] });
+        if (Math.abs(expDelta) >= 1) lines.push({ key: "scen_exp_cash", label: "Scenario expense cash delta", amount: expDelta, entities: [] });
+        if (Math.abs(vatDelta) >= 1) lines.push({ key: "scen_vat_cash", label: "Scenario VAT cash delta", amount: vatDelta, entities: [] });
+        if (Math.abs(corpTaxDelta) >= 1) lines.push({ key: "scen_ct_cash", label: "Scenario corporation tax delta", amount: corpTaxDelta, entities: [] });
+      }
+      const scenNet = Math.round(m.scenarioNet ?? (baseNet + (m.cashDelta || 0)));
+      const scenOpen = Math.round(m.scenarioOpening ?? (m.scenarioClosing - scenNet));
+      return {
+        monthIdx: tIdx,
+        periodLabel: m.label,
+        opening: scenOpen,
+        net: scenNet,
+        closing: m.scenarioClosing,
+        lines,
+      };
+    });
+
+    return {
+      base: { sectionKey: "runway_base", months: baseMonths },
+      scen: { sectionKey: "runway_scen", months: scenMonths },
+    };
   }, [months]);
 
   return (
@@ -1045,23 +1118,30 @@ export function ScenariosCashRunwayPanel({
               </tr>
             </thead>
             <tbody>
-              {months.map((m) => {
+              {months.map((m, tIdx) => {
                 const costDelta = -(m.staffCashOutDelta + m.expCashOutDelta);
                 const taxDelta = m.vatCashDelta + m.corpTaxCashDelta;
                 const cleanScenName = String(scenarioName || "").trim();
                 const makeRunwayCell = (colLabel, valNum, dispText, extraStyle = {}, isBoldVal = false) => {
+                  const isBaseClosing = colLabel === "Baseline closing";
+                  const isScenClosing = colLabel === "Scenario closing";
+                  const closingTimeline = isBaseClosing
+                    ? runwayTimelines?.base || null
+                    : isScenClosing
+                      ? runwayTimelines?.scen || null
+                      : null;
                   const snap = compareApi
                     ? createFigureSnapshot({
-                        sourceType: colLabel === "Baseline closing" ? "cash_excl" : "scenario",
+                        sourceType: isBaseClosing ? "cash_excl" : "scenario",
                         sourceBadge:
-                          colLabel === "Baseline closing"
+                          isBaseClosing
                             ? "Cashflow baseline"
                             : cleanScenName
                               ? `Scenario: ${cleanScenName}`
                               : "Scenario",
-                        scenarioKey: colLabel === "Baseline closing" ? "base_runway" : `${scenarioSignature}_runway`,
+                        scenarioKey: isBaseClosing ? "base_runway" : `${scenarioSignature}_runway`,
                         scenarioName: cleanScenName,
-                        label: colLabel,
+                        label: isBaseClosing || isScenClosing ? "Closing balance" : colLabel,
                         isCash: true,
                         fyLabel: m.fyLabel,
                         periodLabel: m.label,
@@ -1069,10 +1149,11 @@ export function ScenariosCashRunwayPanel({
                         rawValue: valNum,
                         displayValue: dispText,
                         periodStatus: m.isActual ? "actual" : "scenario",
-                        monthIdx: m.mIdx,
+                        monthIdx: isBaseClosing || isScenClosing ? tIdx : m.mIdx,
                         currencySymbol,
                         thousandsSeparator,
                         isSenior,
+                        cashBridgeTimeline: closingTimeline,
                       })
                     : null;
                   const ord = snap ? compareApi.getSelectionOrder(snap.id) : 0;
@@ -1084,6 +1165,12 @@ export function ScenariosCashRunwayPanel({
                   });
                   return (
                     <td
+                      onMouseDown={(e) => {
+                        if (snap) compareApi?.handleCompareMouseDown?.(e, snap);
+                      }}
+                      onMouseEnter={(e) => {
+                        if (snap) compareApi?.handleCompareMouseEnter?.(e, snap);
+                      }}
                       onClick={(e) => {
                         if (snap && compareApi?.shouldInterceptCellClick(e)) {
                           e.stopPropagation();

@@ -29,6 +29,7 @@ import {
   flushImmediateAndScheduleBackgroundClientRecomputes,
 } from "./masterEngineService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
+import { resolveCrmTabFieldLocks } from "../utils/crmSyncPermissions.js";
 import {
   resolveAuthoritativeJobAnchor,
 } from "./relationalJobsService.js";
@@ -525,17 +526,25 @@ async function invalidateClientAfterExternalSync_(sheets, ctx, dirtyTabs = ["Con
   }
 }
 
-async function checkJobIsCrmSynced_(ctx, job) {
+async function checkJobFieldIsCrmLocked_(ctx, job, fieldType) {
   try {
     const tki = await loadTenantKeyInfo(ctx.clientId || ctx.clientName).catch(() => null);
     const crmTool = String(tki?.crm_tool || "None").trim();
     const crmDrives = String(tki?.crm_drives || "NA").trim();
     const tabTitle = String(job?.tab_type || "").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed";
-    return isCrmDeal(
-      { tabName: tabTitle, projectCode: job?.project_code || "" },
+    if (!isCrmDeal({ tabName: tabTitle, projectCode: job?.project_code || "" }, crmTool, crmDrives)) {
+      return false;
+    }
+    const { lockedFields } = resolveCrmTabFieldLocks({
       crmTool,
-      crmDrives
-    );
+      crmDrives,
+      crmFieldMappings: tki?.automation_config?.crm?.fieldMappings || null,
+      crmRules: tki?.automation_config?.crm?.rules || null,
+      tabName: tabTitle,
+      isJobCosting: Boolean(job?.is_job_costing) || String(tki?.job_costing_style || "").trim().toLowerCase() === "jobcosting",
+    });
+    const fieldKey = fieldType === "directCosts" ? "directCosts" : "revenue";
+    return lockedFields?.[fieldKey] !== false;
   } catch {
     return false;
   }
@@ -599,9 +608,9 @@ export async function linkJobFieldToExternalSheet({
       { statusCode: 400 }
     );
   }
-  if (await checkJobIsCrmSynced_(ctx, job)) {
+  if (await checkJobFieldIsCrmLocked_(ctx, job, fieldType)) {
     throw Object.assign(
-      new Error("External sheet linking is disabled on CRM-synced jobs."),
+      new Error("External sheet linking is disabled on fields synced with your CRM."),
       { statusCode: 400 }
     );
   }

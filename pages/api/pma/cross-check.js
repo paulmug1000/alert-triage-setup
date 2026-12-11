@@ -23,6 +23,7 @@ import { resolveSupabaseSheetContext } from "../../../services/masterEngineServi
 import {
   pullNativeProfitAndLoss,
   pullNativeYear0ProfitAndLoss,
+  pullHistoricalMonthsProfitAndLossArchive,
 } from "../../../services/nativeAccountingPullService.js";
 import { pullNativeBalanceSheetSnapshots } from "../../../services/accountingBalanceSheetPullService.js";
 import {
@@ -145,16 +146,37 @@ export default async function handler(req, res) {
           warnings.push(`Prior FY P&L refresh: ${y0PlRes.lastError || "Failed"}`);
         }
 
+        const preEval = await evaluateClientAccountingCrossCheck(ctx, { includeYear0 });
+        const missingPlYms = (preEval.months || []).filter((m) => !m.hasPl).map((m) => m.ym);
+        let histPlRes = null;
+        let data = preEval;
+        if (missingPlYms.length > 0) {
+          histPlRes = await pullHistoricalMonthsProfitAndLossArchive(ctx, missingPlYms, {
+            persistToDb: true,
+          }).catch((e) => ({
+            success: false,
+            lastError: e?.message || String(e),
+          }));
+          if (histPlRes?.success === false) {
+            warnings.push(`Historical P&L refresh: ${histPlRes.lastError || "Failed"}`);
+          } else if (histPlRes?.success) {
+            data = await evaluateClientAccountingCrossCheck(ctx, { includeYear0 });
+          }
+        }
+
         await logPmaActivity({
           clientName: ctx.clientName,
           category: "CROSS_CHECK",
           action: "CROSS_CHECK_REFRESH",
           summary: `Refreshed accounting P&L and Balance Sheet data for ${ctx.clientName}`,
-          details: { warnings, bsSnapshotsCount: bsRes?.snapshotsCount || 0 },
+          details: {
+            warnings,
+            bsSnapshotsCount: bsRes?.snapshotsCount || 0,
+            historicalPlMonthsFetched: histPlRes?.fetchedMonths?.length || 0,
+          },
           userEmail: sessionUser.email || "",
         });
 
-        const data = await evaluateClientAccountingCrossCheck(ctx, { includeYear0 });
         return res.status(200).json({
           success: true,
           warnings,
@@ -162,6 +184,7 @@ export default async function handler(req, res) {
             plSuccess: Boolean(plRes?.success),
             bsSuccess: Boolean(bsRes?.success),
             bsSnapshotsCount: bsRes?.snapshotsCount || 0,
+            historicalPlMonthsFetched: histPlRes?.fetchedMonths?.length || 0,
           },
           ...data,
         });

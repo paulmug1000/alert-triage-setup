@@ -1312,7 +1312,7 @@ const OUTGOINGS_SEMANTIC_ROW_MAP_ = {
   non_operating_expenses_total: "R293",
 };
 
-export function isCanonicalCashBlueprintFormula(formulaStr, rowNum = 0) {
+export function isCanonicalCashBlueprintFormula(formulaStr, rowNum = 0, options = {}) {
   if (CASH_USER_ADJ_ROWS_.has(rowNum)) return false;
   if (typeof formulaStr !== "string") return false;
   const u = formulaStr.trim().toUpperCase();
@@ -1320,8 +1320,12 @@ export function isCanonicalCashBlueprintFormula(formulaStr, rowNum = 0) {
   // Never treat IMPORTRANGE bank-recon overrides as canonical sheet formulas
   if (u.includes("IMPORTRANGE")) return false;
   // On M8 Cash!R19 / Cash!R61, only `-1000000` is the unedited template placeholder; custom numeric literals
-  // (e.g. `=if(KeyInfo!$B$10="Transfers",-Performance!N63,-20097.63)`) hold static client tax overrides
+  // (e.g. `=if(KeyInfo!$B$10="Transfers",-Performance!N63,-20097.63)`) hold static client tax overrides.
+  // An explicit `,0)` on M8 in Standard mode represents a confirmed zeroed Year 0 tax override (e.g. settled via Row 20/62).
   if ((rowNum === 19 || rowNum === 61) && u.includes('KEYINFO!$B$10="TRANSFERS"')) {
+    const isZeroOverrideOnM8 =
+      options && !options.isTransfers && options.monthIdx === 8 && /,0\)$/.test(u);
+    if (isZeroOverrideOnM8) return false;
     return /,-1000000\)$/.test(u) || /,0\)$/.test(u) || /,-?PERFORMANCE!\$?[A-Z]+\$?63\)$/.test(u);
   }
   return (
@@ -1500,7 +1504,7 @@ export function computeCash({
 
   const evaluateAdjEntry_ = (entry, m, rowNum) => {
     const f = String(entry?.formula || "").trim();
-    if (f.startsWith("=") && isCanonicalCashBlueprintFormula(f, rowNum)) {
+    if (f.startsWith("=") && isCanonicalCashBlueprintFormula(f, rowNum, { monthIdx: m, isTransfers })) {
       return { ok: false, canonical: true };
     }
 

@@ -4,7 +4,10 @@ import { resolveAuthorizedApiTenant } from "../../../services/userPermissions.js
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { resolvePortalCache } from "../../../services/cacheService.js";
 import { parseMoney, formatMoney } from "../../../services/deepDiveHelper.js";
-import { isPlaceholderExpense, isJobCostingStyle, assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
+import { isPlaceholderExpense, isJobCostingStyle, hasActiveCrmIntegration, assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
+import { resolveCrmFieldLocksForClient } from "../../../utils/crmSyncPermissions.js";
+import { loadTenantKeyInfo } from "../../../services/tenantKeyInfoService.js";
+import { loadClientCrmOverrides, serializeCrmOverridesForClient } from "../../../services/crmOverridesService.js";
 import { getClients } from "../../../services/workspaces.js";
 import { resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
 import { loadClientContinuousMetricSeries, extendPortalKeyDataFromSeries } from "../../../services/metricSeriesService.js";
@@ -1922,6 +1925,23 @@ export async function buildPortalKeyDataPayload({
       .trim()
       .toLowerCase() !== "no";
 
+  const crmSyncMetaPromise =
+    sbCtx?.clientId && hasActiveCrmIntegration(crmTool)
+      ? Promise.all([
+          loadTenantKeyInfo(sbCtx.clientId).catch(() => null),
+          loadClientCrmOverrides(sbCtx.clientId).catch(() => new Map()),
+        ])
+      : Promise.resolve([null, new Map()]);
+  const [crmTki, crmOverridesMap] = await crmSyncMetaPromise;
+  const crmFieldLocks = resolveCrmFieldLocksForClient({
+    crmTool,
+    crmDrives,
+    crmFieldMappings: crmTki?.automation_config?.crm?.fieldMappings || null,
+    crmRules: crmTki?.automation_config?.crm?.rules || null,
+    isJobCosting,
+  });
+  const crmOverridesByCode = serializeCrmOverridesForClient(crmOverridesMap, { isPortal: true });
+
   const keyDataPayload = {
     _horizonV: 3,
     _salCashV: 2,
@@ -2033,6 +2053,8 @@ export async function buildPortalKeyDataPayload({
     accountingTool,
     crmTool,
     crmDrives,
+    crmFieldLocks,
+    crmOverridesByCode,
     hasAccountingIntegration,
     clientInfo: {
       currencySymbol,

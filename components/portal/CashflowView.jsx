@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import Spinner from "../Spinner";
 import { CashflowSkeleton } from "../Skeleton";
 import DeepDivePopover from "./DeepDivePopover";
@@ -24,6 +24,7 @@ import {
   createFigureSnapshot,
   buildCompositeRowDeepDiveData,
   normalizeComparisonMetric,
+  extractEntitiesFromDeepDive,
 } from "../../services/figureComparisonHelper";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { buildScreenNoteKey } from "../../utils/pulseNotesKeys";
@@ -55,6 +56,12 @@ export default function CashflowView({
   const [expandedSubNodes, setExpandedSubNodes] = useState({});
   const { openNotes, getEntitySummary } = usePulseNotes();
   const compareApi = usePulseCompareOptional();
+  const timelineCacheRef = useRef({
+    dataRef: null,
+    keyDataRef: null,
+    isSeniorVal: null,
+    timelines: {},
+  });
 
   useEffect(() => {
     setExpandedRows({});
@@ -215,197 +222,46 @@ export default function CashflowView({
       const raw = r?.rollingRawValues?.[mIdx];
       return typeof raw === "number" && Number.isFinite(raw) ? raw : parseMoney(r?.rollingValues?.[mIdx]);
     };
+    const ym = Array.isArray(data?.rollingMonthKeys) ? data.rollingMonthKeys[mIdx] : "";
+    const monthTaxMeta = ym && data?.taxBillMetaByMonth ? data.taxBillMetaByMonth[ym] : null;
+    const taxHandledAdjKeys = new Set();
+
     const baseItems = [];
     baseDefs.forEach(({ metricKey, label }) => {
       const r = rows.find((row) => row?.metricKey === metricKey) ||
         findMatchingRows(rows, [label], [])[0];
-      const val = readRaw(r);
-      if (Math.abs(val) > 0.01) {
-        baseItems.push({ title: label, amount: Math.round(val * 100) / 100 });
+      const baseVal = readRaw(r);
+      const taxMetaSlot =
+        metricKey === "corp_tax"
+          ? monthTaxMeta?.corpTax
+          : metricKey === "vat"
+            ? monthTaxMeta?.vat
+            : null;
+      if (taxMetaSlot?.isActual) {
+        const adjKey = metricKey === "corp_tax" ? "corp_tax_adjustment" : "vat_adjustment";
+        const adjRow = rows.find((row) => row?.metricKey === adjKey);
+        const combinedVal = baseVal + readRaw(adjRow);
+        taxHandledAdjKeys.add(adjKey);
+        if (Math.abs(combinedVal) > 0.01) {
+          const itemTitle = taxMetaSlot.isSplit
+            ? `${label} (confirmed instalment — ${taxMetaSlot.periodLabel})`
+            : `${label} (confirmed bill — ${taxMetaSlot.periodLabel})`;
+          baseItems.push({ title: itemTitle, amount: Math.round(combinedVal * 100) / 100 });
+        }
+        return;
+      }
+      if (Math.abs(baseVal) > 0.01) {
+        baseItems.push({ title: label, amount: Math.round(baseVal * 100) / 100 });
       }
     });
     let adjTotal = 0;
     adjMetricKeys.forEach((mKey) => {
+      if (taxHandledAdjKeys.has(mKey)) return;
       const r = rows.find((row) => row?.metricKey === mKey);
       adjTotal += readRaw(r);
     });
     return { baseItems, adjTotal: Math.round(adjTotal * 100) / 100 };
   };
-
-  // Deep dive cell click
-  const buildCashCompareSnapshot = ({
-    sectionKey, // "excl" | "incl"
-    rowLabel,
-    mIdx,
-    rawVal,
-    displayVal = "",
-    ddType = "",
-    detail = null,
-  }) => {
-    const sourceType = sectionKey === "incl" ? "cash_incl" : "cash_excl";
-    const sourceBadge = sectionKey === "incl" ? "Cashflow (incl. pipeline)" : "Cashflow (excl. pipeline)";
-    const monthLabel = rollingMonths[mIdx] || `Month ${mIdx + 1}`;
-    const parsedTargetDate = DeepDiveEngine.parseHeaderDate(monthLabel) || new Date();
-    const norm = normalizeComparisonMetric(rowLabel, { ddType, isCash: true });
-    const detailsList = sectionKey === "incl" ? inclDetails : exclDetails;
-
-    let subLines = [];
-    if (norm.metricKey === "cash_net") {
-      subLines = detailsList
-        .map((d) => {
-          const rv = d.rawValues?.[mIdx];
-          const valNum = typeof rv === "number" && Number.isFinite(rv) ? rv : parseMoney(d.values?.[mIdx]);
-          if (Math.abs(valNum) < 0.005) return null;
-          return { key: d.ddType || d.label, label: d.label, amount: valNum, ddType: d.ddType };
-        })
-        .filter(Boolean);
-    } else if (norm.metricKey === "cash_closing") {
-      const openArr = sectionKey === "incl" ? inclRawOpening : exclRawOpening;
-      const netArr = sectionKey === "incl" ? inclRawNet : exclRawNet;
-      subLines = [
-        { key: "opening_balance", label: "Opening balance", amount: openArr[mIdx] || 0 },
-        { key: "net_cash_movement", label: "Net cash movement", amount: netArr[mIdx] || 0 },
-      ];
-    }
-
-    let ddData = null;
-    if (ddType) {
-      const flatBreakdown = detail?.getBreakdown ? detail.getBreakdown(mIdx) : null;
-      const cellNote = detail?.getNote ? detail.getNote(mIdx) : "";
-      ddData = buildDeepDiveData({
-        ddType,
-        periodLabel: monthLabel,
-        monthIndex: mIdx,
-        cellValue: rawVal,
-        yearIndex: 1,
-        targetDate: parsedTargetDate,
-        keyData,
-        isRestricted: isSenior,
-        cellNote,
-        flatBreakdown,
-      });
-    }
-
-    return createFigureSnapshot({
-      sourceType,
-      sourceBadge,
-      label: rowLabel,
-      ddType,
-      isCash: true,
-      fyLabel: "",
-      periodLabel: monthLabel,
-      periodKey: `${sourceType}::m_${mIdx}`,
-      rawValue: rawVal,
-      displayValue: displayVal || formatMoney(rawVal),
-      periodStatus: mIdx === 0 && hasActualClosingForLatest ? "actual" : "forecast",
-      yearIdx: 1,
-      monthIdx: mIdx,
-      currencySymbol,
-      thousandsSeparator,
-      isSenior,
-      subLines,
-      deepDiveData: ddData,
-      keyData,
-      targetDate: parsedTargetDate,
-      rehydrateSpec: { targetDateMs: parsedTargetDate.getTime() },
-    });
-  };
-
-  const handleCashSummaryCellClick = (e, sectionKey, rowLabel, mIdx, rawVal, displayVal) => {
-    e.stopPropagation();
-    const snap = buildCashCompareSnapshot({ sectionKey, rowLabel, mIdx, rawVal, displayVal });
-    if (compareApi?.shouldInterceptCellClick(e)) {
-      if (snap) compareApi.toggleFigure(snap);
-      return;
-    }
-    const monthLabel = rollingMonths[mIdx] || `Month ${mIdx + 1}`;
-    const ddData = buildCompositeRowDeepDiveData({
-      metricKey: snap?.metricKey || "cash_net",
-      rowLabel,
-      periodLabel: monthLabel,
-      cellVal: rawVal,
-      subLines: snap?.subLines || [],
-      keyData,
-      yearIndex: 1,
-      monthIndex: mIdx,
-      isSenior,
-    });
-    setActivePopover({
-      isOpen: true,
-      targetRect: e.currentTarget.getBoundingClientRect(),
-      title: ddData.title,
-      period: ddData.period,
-      total: ddData.total,
-      items: [],
-      sections: ddData.sections,
-      isLoading: false,
-      compareSnapshot: snap,
-      _clickParams: null,
-    });
-  };
-
-  const handleCellClick = (e, rowLabel, val, mIdx, ddType, cellNote = "", flatBreakdown = null, rawVal = undefined, sectionKey = "excl", detail = null) => {
-    const effectiveCellVal = typeof rawVal === "number" && Number.isFinite(rawVal) ? rawVal : val;
-    if (compareApi?.shouldInterceptCellClick(e)) {
-      e.stopPropagation();
-      const snap = buildCashCompareSnapshot({
-        sectionKey,
-        rowLabel,
-        mIdx,
-        rawVal: effectiveCellVal,
-        displayVal: val,
-        ddType,
-        detail,
-      });
-      if (snap) compareApi.toggleFigure(snap);
-      return;
-    }
-
-    if (!ddType || !val || val === "—" || Math.abs(parseMoney(val)) < 0.001) return;
-
-    const monthLabel = rollingMonths[mIdx] || `Month ${mIdx + 1}`;
-    const rect = e.currentTarget.getBoundingClientRect();
-    const parsedTargetDate = DeepDiveEngine.parseHeaderDate(rollingMonths[mIdx]) || new Date();
-
-    const isDataLoading = !keyData || isLoading;
-
-    const ddData = buildDeepDiveData({
-      ddType,
-      periodLabel: monthLabel,
-      monthIndex: mIdx,
-      cellValue: effectiveCellVal,
-      yearIndex: 1,
-      targetDate: parsedTargetDate,
-      keyData,
-      isRestricted: isSenior,
-      cellNote,
-      flatBreakdown,
-    });
-
-    const compareSnapshot = buildCashCompareSnapshot({
-      sectionKey,
-      rowLabel,
-      mIdx,
-      rawVal: effectiveCellVal,
-      displayVal: val,
-      ddType,
-      detail,
-    });
-
-    setActivePopover({
-      isOpen: true,
-      targetRect: rect,
-      title: ddData.title,
-      period: ddData.period,
-      total: ddData.total,
-      items: ddData.items,
-      sections: ddData.sections,
-      isLoading: isDataLoading,
-      compareSnapshot,
-      _clickParams: { ddType, monthLabel, mIdx, val: effectiveCellVal, parsedTargetDate, rect, cellNote, flatBreakdown },
-    });
-  };
-
 
   const KEY_DATA_CASH_TYPES = [
     "cashConfInflow",
@@ -726,6 +582,264 @@ export default function CashflowView({
       { baseDefs: [{ metricKey: "other_cash_movements", label: "Other cash movements" }], adjMetricKeys: ["other_cash_adjustments"] }
     ),
   ];
+
+  if (
+    timelineCacheRef.current.dataRef !== data ||
+    timelineCacheRef.current.keyDataRef !== keyData ||
+    timelineCacheRef.current.isSeniorVal !== isSenior
+  ) {
+    timelineCacheRef.current = {
+      dataRef: data,
+      keyDataRef: keyData,
+      isSeniorVal: isSenior,
+      timelines: {},
+    };
+  }
+
+  const getCashTimeline = (sectionKey) => {
+    const cache = timelineCacheRef.current.timelines;
+    if (cache[sectionKey]) return cache[sectionKey];
+    const detailsList = sectionKey === "incl" ? inclDetails : exclDetails;
+    const openArr = sectionKey === "incl" ? inclRawOpening : exclRawOpening;
+    const netArr = sectionKey === "incl" ? inclRawNet : exclRawNet;
+    const closeArr = sectionKey === "incl" ? inclRawClosing : exclRawClosing;
+
+    const tl = {
+      sectionKey,
+      months: rollingMonths.map((mLbl, tIdx) => {
+        const parsedDate = DeepDiveEngine.parseHeaderDate(mLbl) || new Date();
+        const lines = detailsList
+          .map((d) => {
+            const rv = d.rawValues?.[tIdx];
+            const valNum = typeof rv === "number" && Number.isFinite(rv) ? rv : parseMoney(d.values?.[tIdx]);
+            if (Math.abs(valNum) < 0.005) return null;
+            const flatBreakdown = d.getBreakdown ? d.getBreakdown(tIdx) : null;
+            const cellNote = d.getNote ? d.getNote(tIdx) : "";
+            let lineEntities = [];
+            if (d.ddType && (keyData || flatBreakdown)) {
+              const dd = buildDeepDiveData({
+                ddType: d.ddType,
+                periodLabel: mLbl,
+                monthIndex: tIdx,
+                cellValue: valNum,
+                yearIndex: 1,
+                targetDate: parsedDate,
+                keyData: keyData || { jobs: {}, outgoings: {} },
+                isRestricted: isSenior,
+                cellNote,
+                flatBreakdown,
+              });
+              lineEntities = extractEntitiesFromDeepDive(dd, d.label);
+            }
+            return {
+              key: d.ddType || d.label,
+              label: d.label,
+              amount: Math.round(valNum * 100) / 100,
+              ddType: d.ddType,
+              flatBreakdown,
+              cellNote,
+              entities: lineEntities,
+            };
+          })
+          .filter(Boolean);
+        return {
+          monthIdx: tIdx,
+          periodLabel: mLbl,
+          targetDateMs: parsedDate.getTime(),
+          opening: openArr[tIdx] || 0,
+          net: netArr[tIdx] || 0,
+          closing: closeArr[tIdx] || 0,
+          lines,
+        };
+      }),
+    };
+    cache[sectionKey] = tl;
+    return tl;
+  };
+
+  // Deep dive cell click & comparison snapshot builder
+  const buildCashCompareSnapshot = ({
+    sectionKey, // "excl" | "incl"
+    rowLabel,
+    mIdx,
+    rawVal,
+    displayVal = "",
+    ddType = "",
+    detail = null,
+  }) => {
+    const sourceType = sectionKey === "incl" ? "cash_incl" : "cash_excl";
+    const sourceBadge = sectionKey === "incl" ? "Cashflow (incl. pipeline)" : "Cashflow (excl. pipeline)";
+    const monthLabel = rollingMonths[mIdx] || `Month ${mIdx + 1}`;
+    const parsedTargetDate = DeepDiveEngine.parseHeaderDate(monthLabel) || new Date();
+    const norm = normalizeComparisonMetric(rowLabel, { ddType, isCash: true });
+
+    let subLines = [];
+    let entities = [];
+    let cashBridgeTimeline = null;
+    if (norm.metricKey === "cash_net") {
+      const timeline = getCashTimeline(sectionKey);
+      subLines = timeline.months[mIdx]?.lines || [];
+      entities = subLines.flatMap((l) => l.entities || []);
+    } else if (norm.metricKey === "cash_closing" || norm.metricKey === "cash_opening") {
+      cashBridgeTimeline = getCashTimeline(sectionKey);
+    }
+
+    let ddData = null;
+    if (ddType) {
+      const flatBreakdown = detail?.getBreakdown ? detail.getBreakdown(mIdx) : null;
+      const cellNote = detail?.getNote ? detail.getNote(mIdx) : "";
+      ddData = buildDeepDiveData({
+        ddType,
+        periodLabel: monthLabel,
+        monthIndex: mIdx,
+        cellValue: rawVal,
+        yearIndex: 1,
+        targetDate: parsedTargetDate,
+        keyData,
+        isRestricted: isSenior,
+        cellNote,
+        flatBreakdown,
+      });
+    }
+
+    return createFigureSnapshot({
+      sourceType,
+      sourceBadge,
+      label: rowLabel,
+      ddType,
+      isCash: true,
+      fyLabel: "",
+      periodLabel: monthLabel,
+      periodKey: `${sourceType}::m_${mIdx}`,
+      rawValue: rawVal,
+      displayValue: displayVal || formatMoney(rawVal),
+      periodStatus: mIdx === 0 && hasActualClosingForLatest ? "actual" : "forecast",
+      yearIdx: 1,
+      monthIdx: mIdx,
+      currencySymbol,
+      thousandsSeparator,
+      isSenior,
+      subLines,
+      entities,
+      deepDiveData: ddData,
+      cashBridgeTimeline,
+      keyData,
+      targetDate: parsedTargetDate,
+      rehydrateSpec: { targetDateMs: parsedTargetDate.getTime(), isCashTimeline: Boolean(cashBridgeTimeline) },
+    });
+  };
+
+  const handleCashSummaryCellClick = (e, sectionKey, rowLabel, mIdx, rawVal, displayVal) => {
+    e.stopPropagation();
+    const snap = buildCashCompareSnapshot({ sectionKey, rowLabel, mIdx, rawVal, displayVal });
+    if (compareApi?.shouldInterceptCellClick(e)) {
+      if (snap) compareApi.toggleFigure(snap);
+      return;
+    }
+    const monthLabel = rollingMonths[mIdx] || `Month ${mIdx + 1}`;
+    const timeline = getCashTimeline(sectionKey);
+    const monthEntry = timeline.months[mIdx];
+    const openVal = monthEntry?.opening || 0;
+    const popoverSubLines =
+      rowLabel === "Closing balance"
+        ? [
+            {
+              key: "opening_balance",
+              label:
+                mIdx > 0 && rollingMonths[mIdx - 1]
+                  ? `Opening balance (from ${rollingMonths[mIdx - 1]})`
+                  : "Opening balance",
+              amount: openVal,
+            },
+            ...(monthEntry?.lines || []),
+          ]
+        : monthEntry?.lines || snap?.subLines || [];
+    const ddData = buildCompositeRowDeepDiveData({
+      metricKey: snap?.metricKey || "cash_net",
+      rowLabel,
+      periodLabel: monthLabel,
+      cellVal: rawVal,
+      subLines: popoverSubLines,
+      keyData,
+      yearIndex: 1,
+      monthIndex: mIdx,
+      isSenior,
+    });
+    setActivePopover({
+      isOpen: true,
+      targetRect: e.currentTarget.getBoundingClientRect(),
+      title: ddData.title,
+      period: ddData.period,
+      total: ddData.total,
+      items: [],
+      sections: ddData.sections,
+      isLoading: false,
+      compareSnapshot: snap,
+      _clickParams: null,
+    });
+  };
+
+  const handleCellClick = (e, rowLabel, val, mIdx, ddType, cellNote = "", flatBreakdown = null, rawVal = undefined, sectionKey = "excl", detail = null) => {
+    const effectiveCellVal = typeof rawVal === "number" && Number.isFinite(rawVal) ? rawVal : val;
+    if (compareApi?.shouldInterceptCellClick(e)) {
+      e.stopPropagation();
+      const snap = buildCashCompareSnapshot({
+        sectionKey,
+        rowLabel,
+        mIdx,
+        rawVal: effectiveCellVal,
+        displayVal: val,
+        ddType,
+        detail,
+      });
+      if (snap) compareApi.toggleFigure(snap);
+      return;
+    }
+
+    if (!ddType || !val || val === "—" || Math.abs(parseMoney(val)) < 0.001) return;
+
+    const monthLabel = rollingMonths[mIdx] || `Month ${mIdx + 1}`;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const parsedTargetDate = DeepDiveEngine.parseHeaderDate(rollingMonths[mIdx]) || new Date();
+
+    const isDataLoading = !keyData || isLoading;
+
+    const ddData = buildDeepDiveData({
+      ddType,
+      periodLabel: monthLabel,
+      monthIndex: mIdx,
+      cellValue: effectiveCellVal,
+      yearIndex: 1,
+      targetDate: parsedTargetDate,
+      keyData,
+      isRestricted: isSenior,
+      cellNote,
+      flatBreakdown,
+    });
+
+    const compareSnapshot = buildCashCompareSnapshot({
+      sectionKey,
+      rowLabel,
+      mIdx,
+      rawVal: effectiveCellVal,
+      displayVal: val,
+      ddType,
+      detail,
+    });
+
+    setActivePopover({
+      isOpen: true,
+      targetRect: rect,
+      title: ddData.title,
+      period: ddData.period,
+      total: ddData.total,
+      items: ddData.items,
+      sections: ddData.sections,
+      isLoading: isDataLoading,
+      compareSnapshot,
+      _clickParams: { ddType, monthLabel, mIdx, val: effectiveCellVal, parsedTargetDate, rect, cellNote, flatBreakdown },
+    });
+  };
 
   const isRowEmpty = (vals) => vals.every((v) => Math.abs(parseMoney(v)) < 0.01);
 
@@ -1113,6 +1227,12 @@ export default function CashflowView({
                       return (
                         <td
                           key={idx}
+                          onMouseDown={(e) => {
+                            if (snap) compareApi?.handleCompareMouseDown?.(e, snap);
+                          }}
+                          onMouseEnter={(e) => {
+                            if (snap) compareApi?.handleCompareMouseEnter?.(e, snap);
+                          }}
                           onClick={(e) => {
                             if (snap && compareApi?.shouldInterceptCellClick(e)) {
                               e.stopPropagation();
@@ -1190,6 +1310,12 @@ export default function CashflowView({
                       return (
                         <td
                           key={idx}
+                          onMouseDown={(e) => {
+                            if (snap) compareApi?.handleCompareMouseDown?.(e, snap);
+                          }}
+                          onMouseEnter={(e) => {
+                            if (snap) compareApi?.handleCompareMouseEnter?.(e, snap);
+                          }}
                           onClick={(e) => handleCashSummaryCellClick(e, "excl", "Net cash movement", idx, rawV, val)}
                           style={{
                             ...dataCellStyle,
@@ -1272,6 +1398,12 @@ export default function CashflowView({
                               return (
                                 <td
                                   key={mIdx}
+                                  onMouseDown={(e) => {
+                                    if (snap) compareApi?.handleCompareMouseDown?.(e, snap);
+                                  }}
+                                  onMouseEnter={(e) => {
+                                    if (snap) compareApi?.handleCompareMouseEnter?.(e, snap);
+                                  }}
                                   onClick={(e) => {
                                     if (snap && compareApi?.shouldInterceptCellClick(e)) {
                                       e.stopPropagation();
@@ -1320,6 +1452,8 @@ export default function CashflowView({
                                   label: node.label,
                                   isExpandedSub: true,
                                   parentMetricKey: parentNorm.metricKey,
+                                  subClient: node.clientLabel || "",
+                                  subStaffKind: node.staffKind || "",
                                   periodLabel: monthLabel,
                                   periodKey: `cash_excl::m_${mIdx}`,
                                   rawValue: rawVal,
@@ -1383,6 +1517,12 @@ export default function CashflowView({
                       return (
                         <td
                           key={idx}
+                          onMouseDown={(e) => {
+                            if (snap) compareApi?.handleCompareMouseDown?.(e, snap);
+                          }}
+                          onMouseEnter={(e) => {
+                            if (snap) compareApi?.handleCompareMouseEnter?.(e, snap);
+                          }}
                           onClick={(e) => handleCashSummaryCellClick(e, "excl", "Closing balance", idx, rawV, val)}
                           style={{
                             ...dataCellStyle,
@@ -1452,6 +1592,12 @@ export default function CashflowView({
                       return (
                         <td
                           key={idx}
+                          onMouseDown={(e) => {
+                            if (snap) compareApi?.handleCompareMouseDown?.(e, snap);
+                          }}
+                          onMouseEnter={(e) => {
+                            if (snap) compareApi?.handleCompareMouseEnter?.(e, snap);
+                          }}
                           onClick={(e) => {
                             if (snap && compareApi?.shouldInterceptCellClick(e)) {
                               e.stopPropagation();
@@ -1529,6 +1675,12 @@ export default function CashflowView({
                       return (
                         <td
                           key={idx}
+                          onMouseDown={(e) => {
+                            if (snap) compareApi?.handleCompareMouseDown?.(e, snap);
+                          }}
+                          onMouseEnter={(e) => {
+                            if (snap) compareApi?.handleCompareMouseEnter?.(e, snap);
+                          }}
                           onClick={(e) => handleCashSummaryCellClick(e, "incl", "Net cash movement", idx, rawV, val)}
                           style={{
                             ...dataCellStyle,
@@ -1611,6 +1763,12 @@ export default function CashflowView({
                               return (
                                 <td
                                   key={mIdx}
+                                  onMouseDown={(e) => {
+                                    if (snap) compareApi?.handleCompareMouseDown?.(e, snap);
+                                  }}
+                                  onMouseEnter={(e) => {
+                                    if (snap) compareApi?.handleCompareMouseEnter?.(e, snap);
+                                  }}
                                   onClick={(e) => {
                                     if (snap && compareApi?.shouldInterceptCellClick(e)) {
                                       e.stopPropagation();
@@ -1659,6 +1817,8 @@ export default function CashflowView({
                                   label: node.label,
                                   isExpandedSub: true,
                                   parentMetricKey: parentNorm.metricKey,
+                                  subClient: node.clientLabel || "",
+                                  subStaffKind: node.staffKind || "",
                                   periodLabel: monthLabel,
                                   periodKey: `cash_incl::m_${mIdx}`,
                                   rawValue: rawVal,
@@ -1722,6 +1882,12 @@ export default function CashflowView({
                       return (
                         <td
                           key={idx}
+                          onMouseDown={(e) => {
+                            if (snap) compareApi?.handleCompareMouseDown?.(e, snap);
+                          }}
+                          onMouseEnter={(e) => {
+                            if (snap) compareApi?.handleCompareMouseEnter?.(e, snap);
+                          }}
                           onClick={(e) => handleCashSummaryCellClick(e, "incl", "Closing balance", idx, rawV, val)}
                           style={{
                             ...dataCellStyle,

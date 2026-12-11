@@ -452,22 +452,48 @@ export default function CashflowBreakdownView({
     if (activeCategory === "cashTaxes") {
       const results = [];
       const rows = data?.includingPipeline || data?.excludingPipeline || [];
-      const corpRow = rows.find((r) => (r.label || "").toLowerCase() === "corporation tax");
-      const vatRow = rows.find((r) => (r.label || "").toLowerCase() === "vat");
+      const corpRow = rows.find((r) => r.metricKey === "corp_tax" || (r.label || "").toLowerCase() === "corporation tax");
+      const corpAdjRow = rows.find((r) => r.metricKey === "corp_tax_adjustment");
+      const vatRow = rows.find((r) => r.metricKey === "vat" || (r.label || "").toLowerCase() === "vat");
+      const vatAdjRow = rows.find((r) => r.metricKey === "vat_adjustment");
 
-      const corpVal = getRowValue(corpRow, selectedMonthIdx);
-      if (Math.abs(corpVal) > 0.01) {
+      const monthKeys = (data?.allMonths && data.allMonths.length > 0 ? data?.allMonthKeys : data?.rollingMonthKeys) || [];
+      const selectedYm = monthKeys[selectedMonthIdx] || "";
+      const monthTaxMeta = selectedYm && data?.taxBillMetaByMonth ? data.taxBillMetaByMonth[selectedYm] : null;
+
+      const corpBaseVal = getRowValue(corpRow, selectedMonthIdx);
+      if (monthTaxMeta?.corpTax?.isActual) {
+        const corpCombined = corpBaseVal + getRowValue(corpAdjRow, selectedMonthIdx);
+        if (Math.abs(corpCombined) > 0.01) {
+          results.push({
+            name: monthTaxMeta.corpTax.isSplit
+              ? `Corporation tax (confirmed instalment — ${monthTaxMeta.corpTax.periodLabel})`
+              : `Corporation tax (confirmed bill — ${monthTaxMeta.corpTax.periodLabel})`,
+            amount: corpCombined,
+          });
+        }
+      } else if (Math.abs(corpBaseVal) > 0.01) {
         results.push({
           name: "Corporation tax",
-          amount: corpVal,
+          amount: corpBaseVal,
         });
       }
 
-      const vatVal = getRowValue(vatRow, selectedMonthIdx);
-      if (Math.abs(vatVal) > 0.01) {
+      const vatBaseVal = getRowValue(vatRow, selectedMonthIdx);
+      if (monthTaxMeta?.vat?.isActual) {
+        const vatCombined = vatBaseVal + getRowValue(vatAdjRow, selectedMonthIdx);
+        if (Math.abs(vatCombined) > 0.01) {
+          results.push({
+            name: monthTaxMeta.vat.isSplit
+              ? `VAT (confirmed instalment — ${monthTaxMeta.vat.periodLabel})`
+              : `VAT (confirmed bill — ${monthTaxMeta.vat.periodLabel})`,
+            amount: vatCombined,
+          });
+        }
+      } else if (Math.abs(vatBaseVal) > 0.01) {
         results.push({
           name: "VAT",
-          amount: vatVal,
+          amount: vatBaseVal,
         });
       }
 

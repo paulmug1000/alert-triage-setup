@@ -92,6 +92,7 @@ import {
   extractCrmSanitizerTenantConfig,
 } from "./crmDataSanitizer.js";
 import { isActiveClientRow, mapWithConcurrency } from "../utils/helpers.js";
+import { normalizeOverrideProjectCode } from "../utils/crmSyncPermissions.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/relationalComparisonEngine.js must never run in browser code.");
@@ -2470,6 +2471,7 @@ export function evaluateRelationalCrmDomain({
   closedMonthsMeta = null,
   crmSanitizerContext = null,
   entityInputs = null,
+  crmOverridesByCode = null,
 } = {}) {
   const b2Mode = String(crmMode || getCell(crmCompSeed, 1, 1) || "Pipeline").trim();
   const isConfMode = gsEq(b2Mode, "Confirmed");
@@ -2993,18 +2995,34 @@ export function evaluateRelationalCrmDomain({
   }
 
   const tkiCrmRules = tkiEntity?.automation_config?.crm?.rules || null;
-  const isAlertIgnore = (r0, c0) => {
+  const isAlertIgnore = (r0, c0, fieldRegex = null) => {
     if (tkiCrmRules) {
       const bucket = r0 >= 71 ? (c0 === 4 ? "crmConf" : "crmPipe") : (c0 === 4 ? "dashConf" : "dashPipe");
-      const ruleIdx = r0 >= 71 ? r0 - 71 : r0 - 58;
-      const rule = Array.isArray(tkiCrmRules[bucket]) ? tkiCrmRules[bucket][ruleIdx] : null;
-      if (rule && rule.gasAction !== undefined) {
-        return gsEq(String(rule.gasAction || "").trim(), "Ignore");
+      const arr = Array.isArray(tkiCrmRules[bucket]) ? tkiCrmRules[bucket] : null;
+      if (arr && arr.length > 0) {
+        if (fieldRegex) {
+          const matchedRule = arr.find((item) => item && fieldRegex.test(String(item.label || "")));
+          if (matchedRule && matchedRule.gasAction !== undefined) {
+            return gsEq(String(matchedRule.gasAction || "").trim(), "Ignore");
+          }
+          const hasAnyLabels = arr.some((item) => item && String(item.label || "").trim() !== "");
+          if (hasAnyLabels) return false;
+        }
+        const ruleIdx = r0 >= 71 ? r0 - 71 : r0 - 58;
+        const rule = arr[ruleIdx] || null;
+        if (rule && rule.gasAction !== undefined) {
+          return gsEq(String(rule.gasAction || "").trim(), "Ignore");
+        }
       }
     }
     return gsEq(getCell(dataChgAlertGrid, r0, c0), "Ignore");
   };
   const colIgnore4 = (c0) => gsEq(getH4(c0), "Ignore");
+  const getActiveCrmOverride = (codeVal) => {
+    if (!(crmOverridesByCode instanceof Map) || crmOverridesByCode.size === 0) return null;
+    const normCode = normalizeOverrideProjectCode(codeVal);
+    return normCode ? crmOverridesByCode.get(normCode) || null : null;
+  };
 
   const aoHeaders = crmCompHeaderRow5.slice(40, 50);
   const aoToDmMap = aoHeaders.map((h) => matchInRow0(h, dmHeaders));
@@ -3033,15 +3051,32 @@ export function evaluateRelationalCrmDomain({
     const [AO, AP, AQ, AR, AS, AT, AU, AV, AW, AX] = aoRow;
     const matchedCopiedToConf = matchedDm && copiedDmIdx >= 0 ? (matchedDm[copiedDmIdx] ?? "") : "";
 
-    const AY = !isBlankCell(Z) && isBlankCell(AO) ? 1 : "";
+    const ov = getActiveCrmOverride(Z);
+    const ovFields = ov?.field_overrides || {};
+    const ovStage = ov?.stage_override?.forcedStage || null;
+
+    let AY = !isBlankCell(Z) && isBlankCell(AO) ? 1 : "";
     const hasAO = !isBlankCell(AO);
-    const AZ = hasAO && !gsValEq(AP, X) ? 1 : "";
-    const BA = String(AO ?? "").trim() !== "" && !gsEq(String(AQ ?? "").trim(), String(Y ?? "").trim()) ? 1 : "";
-    const BB = hasAO && !(isConfMode ? gsValEq(AR, AA) : pipelineNumEq(AR, AA)) ? 1 : "";
-    const BC = hasAO && !gsValEq(AS, AB) ? 1 : "";
-    const BD = hasAO && !gsValEq(AT, AC) ? 1 : "";
-    const BE = hasAO && !gsValEq(AU, AD) ? 1 : "";
-    const BF = isConfMode ? "" : hasAO && !pipelineNumEq(AV, AE) ? 1 : "";
+    let AZ = hasAO && !gsValEq(AP, X) ? 1 : "";
+    let BA = String(AO ?? "").trim() !== "" && !gsEq(String(AQ ?? "").trim(), String(Y ?? "").trim()) ? 1 : "";
+    let BB = hasAO && !(isConfMode ? gsValEq(AR, AA) : pipelineNumEq(AR, AA)) ? 1 : "";
+    let BC = hasAO && !gsValEq(AS, AB) ? 1 : "";
+    let BD = hasAO && !gsValEq(AT, AC) ? 1 : "";
+    let BE = hasAO && !gsValEq(AU, AD) ? 1 : "";
+    let BF = isConfMode ? "" : hasAO && !pipelineNumEq(AV, AE) ? 1 : "";
+
+    if (ovFields.client) AZ = "";
+    if (ovFields.jobName) BA = "";
+    if (ovFields.revenue) BB = "";
+    if (ovFields.directCosts) BC = "";
+    if (ovFields.startDate) BD = "";
+    if (ovFields.endDate) BE = "";
+    if (ovFields.likelihood) BF = "";
+    if (ovStage === "confirmed") {
+      BF = "";
+    } else if (ovStage === "pipeline" && isConfMode) {
+      AY = "";
+    }
 
     const flagCheck = `${AY}${AZ}${BA}${BB}${BC}${BD}${BE}${BF}`;
     const alertCol0 = isConfMode ? 4 : 1;
@@ -3052,31 +3087,33 @@ export function evaluateRelationalCrmDomain({
     let cxDeleteOnly = false;
 
     if (flagCheck !== "") {
-      const BJ = isAlertIgnore(59, alertCol0) ? "<IGNORE>" : X;
-      const BK = isAlertIgnore(60, alertCol0) ? "<IGNORE>" : Y;
+      const BJ = (isAlertIgnore(59, alertCol0, /client/i) || Boolean(ovFields.client)) ? "<IGNORE>" : X;
+      const BK = (isAlertIgnore(60, alertCol0, /job\s*name/i) || Boolean(ovFields.jobName)) ? "<IGNORE>" : Y;
       const BL = Z;
-      const BM = isConfMode ? "" : AI;
-      const BN = AH;
+      const BM = isConfMode ? "" : (ovFields.dateConf ? "<IGNORE>" : AI);
+      const BN = ovFields.leadSrc ? "<IGNORE>" : AH;
 
-      const CP = colIgnore4(93) ? "<IGNORE>" : AA;
-      const CQ = (isAlertIgnore(62, alertCol0) || colIgnore4(94)) ? "<IGNORE>" : AB;
+      const CP = (isAlertIgnore(61, alertCol0, /revenue/i) || colIgnore4(93) || Boolean(ovFields.revenue)) ? "<IGNORE>" : AA;
+      const CQ = (isAlertIgnore(62, alertCol0, /direct\s*cost/i) || colIgnore4(94) || Boolean(ovFields.directCosts)) ? "<IGNORE>" : AB;
       const CR = isBlankCell(CP) ? "" : isBlankCell(AX) ? "Yes" : colIgnore4(95) ? "<IGNORE>" : AX;
-      const CS = isBlankCell(CP) ? "" : colIgnore4(96) ? "<IGNORE>" : AG;
-      const CT = isBlankCell(CQ) ? "" : colIgnore4(97) ? "<IGNORE>" : AJ;
-      const CU = (isAlertIgnore(63, alertCol0) || colIgnore4(98)) ? "<IGNORE>" : AC;
-      const CV = (isAlertIgnore(64, alertCol0) || colIgnore4(99)) ? "<IGNORE>" : AD;
-      const CW = isConfMode ? "" : (isAlertIgnore(65, alertCol0) || colIgnore4(100)) ? "<IGNORE>" : AE;
-      const CX = isConfMode ? (BF === 1 ? "DELETE" : "") : (toNumOrZero(AE) === 1 ? "Yes" : "No");
+      const CS = isBlankCell(CP) ? "" : (colIgnore4(96) || Boolean(ovFields.projectRetainer)) ? "<IGNORE>" : AG;
+      const CT = isBlankCell(CQ) ? "" : (colIgnore4(97) || Boolean(ovFields.prodLine)) ? "<IGNORE>" : AJ;
+      const CU = (isAlertIgnore(63, alertCol0, /start\s*date/i) || colIgnore4(98) || Boolean(ovFields.startDate)) ? "<IGNORE>" : AC;
+      const CV = (isAlertIgnore(64, alertCol0, /end\s*date/i) || colIgnore4(99) || Boolean(ovFields.endDate)) ? "<IGNORE>" : AD;
+      const CW = isConfMode ? "" : (isAlertIgnore(65, alertCol0, /likel/i) || colIgnore4(100) || Boolean(ovFields.likelihood) || ovStage === "confirmed") ? "<IGNORE>" : AE;
+      const CX = isConfMode
+        ? (ovStage === "confirmed" || ovStage === "pipeline" ? "" : (BF === 1 ? "DELETE" : ""))
+        : (ovStage === "confirmed" ? "Yes" : ovStage === "pipeline" ? "No" : (toNumOrZero(AE) === 1 ? "Yes" : "No"));
 
       actionLeft = [BJ, BK, BL, BM, BN];
       if (isJobCosting || !isBlankCell(getH5(66))) {
-        const BO = (isAlertIgnore(63, alertCol0) || colIgnore4(66)) ? "<IGNORE>" : AC;
-        const BP = (isAlertIgnore(64, alertCol0) || colIgnore4(67)) ? "<IGNORE>" : AD;
-        const BR = colIgnore4(69) ? "<IGNORE>" : AA;
+        const BO = (isAlertIgnore(63, alertCol0, /start\s*date/i) || colIgnore4(66) || Boolean(ovFields.startDate)) ? "<IGNORE>" : AC;
+        const BP = (isAlertIgnore(64, alertCol0, /end\s*date/i) || colIgnore4(67) || Boolean(ovFields.endDate)) ? "<IGNORE>" : AD;
+        const BR = (isAlertIgnore(61, alertCol0, /revenue/i) || colIgnore4(69) || Boolean(ovFields.revenue)) ? "<IGNORE>" : AA;
         actionJC = { BO, BP, BR };
       }
       actionRight = [CP, CQ, CR, CS, CT, CU, CV, CW, CX];
-    } else if (isConfMode && BF === 1) {
+    } else if (isConfMode && BF === 1 && ovStage !== "confirmed" && ovStage !== "pipeline") {
       cxDeleteOnly = true;
     }
 
@@ -3202,13 +3239,17 @@ export function evaluateRelationalCrmDomain({
     const euRow = euToAMap.map((idx) => (matchedA && idx >= 0 ? (matchedA[idx] ?? "") : ""));
     const [EU, EV, EW, EX, EY, EZ, FA, FB, FC, FD] = euRow;
 
+    const ovRight = getActiveCrmOverride(EH);
+    const ovRightFields = ovRight?.field_overrides || {};
+    const ovRightStage = ovRight?.stage_override?.forcedStage || null;
+
     const FE = !isBlankCell(EG) && isBlankCell(EU) ? 1 : "";
-    const FF = FE === 1 ? "" : !gsValEq(EF, EV) ? 1 : "";
-    const FG = FE === 1 ? "" : !gsEq(String(EG ?? "").trim(), String(EW ?? "").trim()) ? 1 : "";
-    const FH = FE === 1 ? "" : !(isConfMode ? gsValEq(EI, EX) : pipelineNumEq(EI, EX)) ? 1 : "";
-    const FI = FE === 1 ? "" : !gsValEq(EJ, EY) ? 1 : "";
-    const FJ = FE === 1 ? "" : !gsValEq(EK, EZ) ? 1 : "";
-    const FK = FE === 1 ? "" : !gsValEq(EL, FA) ? 1 : "";
+    let FF = FE === 1 ? "" : !gsValEq(EF, EV) ? 1 : "";
+    let FG = FE === 1 ? "" : !gsEq(String(EG ?? "").trim(), String(EW ?? "").trim()) ? 1 : "";
+    let FH = FE === 1 ? "" : !(isConfMode ? gsValEq(EI, EX) : pipelineNumEq(EI, EX)) ? 1 : "";
+    let FI = FE === 1 ? "" : !gsValEq(EJ, EY) ? 1 : "";
+    let FJ = FE === 1 ? "" : !gsValEq(EK, EZ) ? 1 : "";
+    let FK = FE === 1 ? "" : !gsValEq(EL, FA) ? 1 : "";
 
     let FL = "";
     let rowIsConf = false;
@@ -3240,6 +3281,16 @@ export function evaluateRelationalCrmDomain({
       }
     }
 
+    if (ovRightFields.client) FF = "";
+    if (ovRightFields.jobName) FG = "";
+    if (ovRightFields.revenue) FH = "";
+    if (ovRightFields.directCosts) FI = "";
+    if (ovRightFields.startDate) FJ = "";
+    if (ovRightFields.endDate) FK = "";
+    if (ovRightFields.likelihood) FL = "";
+    if (ovRightStage === "confirmed") FL = "";
+    if (ovRightStage === "pipeline" && !isConfMode) FL = "";
+
     const rFlagCheck = `${FF}${FG}${FH}${FI}${FJ}${FK}${FL}`;
     const alertCol0 = isConfMode ? 4 : 1;
 
@@ -3252,37 +3303,39 @@ export function evaluateRelationalCrmDomain({
     let hasHC = false;
 
     if (rFlagCheck !== "") {
-      const FO = isAlertIgnore(72, alertCol0) ? "<IGNORE>" : EV;
-      const FP = isAlertIgnore(73, alertCol0) ? "<IGNORE>" : EW;
+      const FO = (isAlertIgnore(72, alertCol0, /client/i) || Boolean(ovRightFields.client)) ? "<IGNORE>" : EV;
+      const FP = (isAlertIgnore(73, alertCol0, /job\s*name/i) || Boolean(ovRightFields.jobName)) ? "<IGNORE>" : EW;
       const FQ = EU;
-      const FR = isConfMode ? "" : EO;
-      const FS = EP;
+      const FR = isConfMode ? "" : (ovRightFields.dateConf ? "<IGNORE>" : EO);
+      const FS = ovRightFields.leadSrc ? "<IGNORE>" : EP;
 
-      const GU = (isAlertIgnore(74, alertCol0) || colIgnore4(202)) ? "<IGNORE>" : EX;
-      const GV = (isAlertIgnore(75, alertCol0) || colIgnore4(203)) ? "<IGNORE>" : EY;
+      const GU = (isAlertIgnore(74, alertCol0, /revenue/i) || colIgnore4(202) || Boolean(ovRightFields.revenue)) ? "<IGNORE>" : EX;
+      const GV = (isAlertIgnore(75, alertCol0, /direct\s*cost/i) || colIgnore4(203) || Boolean(ovRightFields.directCosts)) ? "<IGNORE>" : EY;
       const GW = isBlankCell(GU) ? "" : isBlankCell(ER) ? "Yes" : colIgnore4(204) ? "<IGNORE>" : ER;
-      const GX = isBlankCell(GU) ? "" : colIgnore4(205) ? "<IGNORE>" : FD;
-      const GY = isBlankCell(GU) ? "" : colIgnore4(206) ? "<IGNORE>" : EQ;
-      const GZ = (isAlertIgnore(76, alertCol0) || colIgnore4(207)) ? "<IGNORE>" : EZ;
-      const HA = (isAlertIgnore(76, alertCol0) || colIgnore4(208)) ? "<IGNORE>" : FA;
+      const GX = isBlankCell(GU) ? "" : (colIgnore4(205) || Boolean(ovRightFields.projectRetainer)) ? "<IGNORE>" : FD;
+      const GY = isBlankCell(GU) ? "" : (colIgnore4(206) || Boolean(ovRightFields.prodLine)) ? "<IGNORE>" : EQ;
+      const GZ = (isAlertIgnore(76, alertCol0, /start\s*date/i) || colIgnore4(207) || Boolean(ovRightFields.startDate)) ? "<IGNORE>" : EZ;
+      const HA = (isAlertIgnore(77, alertCol0, /end\s*date/i) || colIgnore4(208) || Boolean(ovRightFields.endDate)) ? "<IGNORE>" : FA;
 
       actionFO = [FO, FP, FQ, FR, FS];
       if (isJobCosting || !isBlankCell(getH5(175))) {
-        const FT = (isAlertIgnore(76, alertCol0) || colIgnore4(175)) ? "<IGNORE>" : EZ;
-        const FU = (isAlertIgnore(76, alertCol0) || colIgnore4(176)) ? "<IGNORE>" : FA;
-        const FW = (isAlertIgnore(74, alertCol0) || colIgnore4(178)) ? "<IGNORE>" : EX;
+        const FT = (isAlertIgnore(76, alertCol0, /start\s*date/i) || colIgnore4(175) || Boolean(ovRightFields.startDate)) ? "<IGNORE>" : EZ;
+        const FU = (isAlertIgnore(77, alertCol0, /end\s*date/i) || colIgnore4(176) || Boolean(ovRightFields.endDate)) ? "<IGNORE>" : FA;
+        const FW = (isAlertIgnore(74, alertCol0, /revenue/i) || colIgnore4(178) || Boolean(ovRightFields.revenue)) ? "<IGNORE>" : EX;
         actionJC = { FT, FU, FW };
       }
       actionGU = [GU, GV, GW, GX, GY, GZ, HA];
       if (isJobCosting || !isBlankCell(getH5(209))) {
         hasHB = true;
-        actionHB = isConfMode ? "" : (isAlertIgnore(78, alertCol0) || colIgnore4(209)) ? "<IGNORE>" : FB;
+        actionHB = isConfMode ? "" : (isAlertIgnore(78, alertCol0, /likel/i) || colIgnore4(209) || Boolean(ovRightFields.likelihood) || ovRightStage === "confirmed") ? "<IGNORE>" : FB;
       }
       if (isJobCosting || !isBlankCell(getH5(210))) {
         hasHC = true;
-        actionHC = isConfMode ? (FL === 1 ? "DELETE" : "") : (isBlankCell(FB) ? "" : (rowIsConf ? "Yes" : "No"));
+        actionHC = isConfMode
+          ? (ovRightStage === "confirmed" || ovRightStage === "pipeline" ? "" : (FL === 1 ? "DELETE" : ""))
+          : (ovRightStage === "confirmed" ? "Yes" : ovRightStage === "pipeline" ? "No" : (isBlankCell(FB) ? "" : (rowIsConf ? "Yes" : "No")));
       }
-    } else if (isConfMode && FL === 1 && (isJobCosting || !isBlankCell(getH5(210)))) {
+    } else if (isConfMode && FL === 1 && ovRightStage !== "confirmed" && ovRightStage !== "pipeline" && (isJobCosting || !isBlankCell(getH5(210)))) {
       hasHC = true;
       actionHC = "DELETE";
     }
@@ -3422,6 +3475,8 @@ export function evaluateRelationalCrmDomain({
     rightEvalRows,
     flaggedRows,
     meta,
+    confirmedDealCodes: new Set(czObjs.map((o) => normalizeOverrideProjectCode(o.cells[2])).filter(Boolean)),
+    pipelineDealCodes: new Set(duObjs.map((o) => normalizeOverrideProjectCode(o.cells[2])).filter(Boolean)),
   };
 }
 
@@ -3917,6 +3972,16 @@ async function loadDomainContextData_(ctx, domainsSet, source = "db") {
     masterBundle.tenantKeyInfo = tki;
   }
 
+  let crmOverridesByCode = null;
+  if (needCrm && ctx.clientId) {
+    try {
+      const { loadClientCrmOverrides } = await import("./crmOverridesService.js");
+      crmOverridesByCode = await loadClientCrmOverrides(ctx.clientId, { supabase });
+    } catch {
+      crmOverridesByCode = null;
+    }
+  }
+
   return {
     masterBundle,
     clientCalcsMap,
@@ -3931,6 +3996,7 @@ async function loadDomainContextData_(ctx, domainsSet, source = "db") {
     confirmedJobsByRow,
     jobsByRow,
     closedMonthsMeta,
+    crmOverridesByCode,
   };
 }
 
@@ -4011,6 +4077,7 @@ export async function serializeRelationalComparisonsBatch(
       jobsByRow: loaded.jobsByRow,
       closedMonthsMeta: loaded.closedMonthsMeta,
       entityInputs: loaded.entityInputs || null,
+      crmOverridesByCode: loaded.crmOverridesByCode || null,
     })
     : null;
 
@@ -4092,6 +4159,7 @@ export async function evaluateRelationalDomainPayload(
       jobsByRow: loaded.jobsByRow,
       closedMonthsMeta: loaded.closedMonthsMeta,
       entityInputs: loaded.entityInputs || null,
+      crmOverridesByCode: loaded.crmOverridesByCode || null,
     });
   }
   return { ctx, loaded, domainRes };
@@ -4337,6 +4405,7 @@ export async function computeAndPersistRelationalDiscrepancies(
           jobsByRow: loaded.jobsByRow,
           closedMonthsMeta: loaded.closedMonthsMeta,
           entityInputs: loaded.entityInputs || null,
+          crmOverridesByCode: loaded.crmOverridesByCode || null,
         });
         const rowsToWrite = buildDiscrepancyDomainWriteRows_(crmRes, computedAt);
         writeTasks.push(replaceDomainDiscrepanciesRows_(supabase, ctx.clientId, "crm", cleanMode, rowsToWrite));
@@ -4630,6 +4699,7 @@ export async function verifyRelationalDiscrepanciesParity({
         jobsByRow: loaded.jobsByRow,
         closedMonthsMeta: loaded.closedMonthsMeta,
         entityInputs: loaded.entityInputs || null,
+        crmOverridesByCode: loaded.crmOverridesByCode || null,
       });
       const crmConfRes = evaluateRelationalCrmDomain({
         clientId: ctx.clientId,
@@ -4645,6 +4715,7 @@ export async function verifyRelationalDiscrepanciesParity({
         jobsByRow: loaded.jobsByRow,
         closedMonthsMeta: loaded.closedMonthsMeta,
         entityInputs: loaded.entityInputs || null,
+        crmOverridesByCode: loaded.crmOverridesByCode || null,
       });
 
       const calcsMapOverride =

@@ -1425,6 +1425,7 @@ export function buildPortalCashPayloadFromSeries({
   series,
   kiCtx = {},
   fallbackCashTab = null,
+  taxBillMetaByMonth = null,
   now = new Date(),
 } = {}) {
   if (!series?.scopes?.cashflow || !series?.fyCalendar?.months?.length) return null;
@@ -1560,12 +1561,15 @@ export function buildPortalCashPayloadFromSeries({
     currentMonth: monthCols[currentMonthIdx]?.monthStr || "Current Month",
     currentMonthIdx,
     rollingMonths: monthCols.slice(windowStartIdx, windowEndIdx).map((m) => m.monthStr),
+    rollingMonthKeys: monthCols.slice(windowStartIdx, windowEndIdx).map((m) => m.ym),
     allMonths: monthCols.map((m) => m.monthStr),
+    allMonthKeys: monthCols.map((m) => m.ym),
     excludingPipeline: buildSection(2, 36),
     includingPipeline: buildSection(43, 75),
     showChart,
     showExpansionBreakdowns,
     isTransfersMode,
+    taxBillMetaByMonth: taxBillMetaByMonth || {},
   };
 }
 

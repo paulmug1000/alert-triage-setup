@@ -28,6 +28,7 @@ import { flushImmediateAndScheduleBackgroundClientRecomputes } from "../../../se
 import { resolveAuthoritativeJobAnchor, getClientRelationalJobsLookup, getRecentReconciledJobUuid } from "../../../services/relationalJobsService.js";
 import { relinkNotesForJobChange } from "../../../services/pulseNotesService.js";
 import { confirmPortalJobDirect } from "../../../services/relationalPortalJobsService.js";
+import { canUserOverrideCrm } from "../../../utils/crmSyncPermissions.js";
 import { buildJobNoteKey, buildJobNoteLabel } from "../../../utils/pulseNotesKeys.js";
 
 function colToLetter(colIndex) {
@@ -67,7 +68,9 @@ export default async function handler(req, res) {
   const { clientId: reqClientId = "", clientSheetId: rawClientSheetId = "", clientName, pipelineRow, jobUuid } = req.body || {};
 
   const isPortalAdmin = Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin"));
-  const allowAdminCrmOverride = Boolean(isPortalAdmin && req.body?.crmOverride === true);
+  const canOverrideCrm = canUserOverrideCrm(sessionUser);
+  const allowAdminCrmOverride = Boolean((canOverrideCrm || isPortalAdmin) && req.body?.crmOverride === true);
+  const crmOverrideNote = String(req.body?.crmOverrideNote || "").slice(0, 300);
   const parsedPRow = parseInt(pipelineRow, 10);
   if ((!String(reqClientId || "").trim() && !String(rawClientSheetId || "").trim()) || (!jobUuid && (isNaN(parsedPRow) || parsedPRow < 2))) {
     return res.status(400).json({
@@ -104,7 +107,11 @@ export default async function handler(req, res) {
       pipelineRow: !isNaN(parsedPRow) && parsedPRow >= 2 ? parsedPRow : null,
       jobUuid: jobUuid || null,
       isAdmin: isPortalAdmin,
+      canOverrideCrm,
       crmOverride: allowAdminCrmOverride,
+      crmOverrideNote,
+      userEmail: sessionUser.email || "",
+      userRole: sessionUser.role || (isPortalAdmin ? "Admin" : ""),
     });
     if (directConfRes?.handled) {
       if (!directConfRes.success) {
@@ -125,14 +132,14 @@ export default async function handler(req, res) {
           clientName: directConfRes.clientName || verifiedClientName || clientName || directConfRes.parentClient || "Client",
           category: "JOB",
           action: "JOB_CONFIRMED",
-          summary: `Confirmed job: "${directConfRes.parentJobName || "Job"}"${directConfRes.pipelineRow && directConfRes.confirmedRow ? ` (Pipeline row ${directConfRes.pipelineRow} → Confirmed row ${directConfRes.confirmedRow})` : ""}${directConfRes.crmOverrideUsed ? " (admin CRM override)" : ""}`,
+          summary: `Confirmed job: "${directConfRes.parentJobName || "Job"}"${directConfRes.pipelineRow && directConfRes.confirmedRow ? ` (Pipeline row ${directConfRes.pipelineRow} → Confirmed row ${directConfRes.confirmedRow})` : ""}${directConfRes.crmOverrideUsed ? " (CRM override)" : ""}`,
           details: {
             jobName: directConfRes.parentJobName,
             client: directConfRes.parentClient,
             pipelineRow: directConfRes.pipelineRow,
             confirmedRow: directConfRes.confirmedRow,
             childRowsCount: (directConfRes.childRows || []).length,
-            ...(directConfRes.crmOverrideUsed ? { adminCrmOverride: true } : {}),
+            ...(directConfRes.crmOverrideUsed ? { crmOverride: true, ...(isPortalAdmin ? { adminCrmOverride: true } : {}) } : {}),
           },
           user: sessionUser.name || sessionUser.email,
         }).catch((logErr) => console.warn("⚠️ Failed to log confirm-job activity:", logErr.message));

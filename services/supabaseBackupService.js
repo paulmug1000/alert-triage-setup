@@ -135,6 +135,7 @@ export const RELATIONAL_BACKUP_TABLES = Object.freeze([
   { table: "pulse_vat_period_actuals", domain: "client", optionalTable: true },
   { table: "pulse_outgoing_period_transactions", domain: "client", optionalTable: true },
   { table: "pulse_budget_items", domain: "client" },
+  { table: "pulse_tax_bills", domain: "client", optionalTable: true },
   { table: "pulse_cash_adjustments", domain: "client" },
   { table: "pulse_cash_bank_balances", domain: "client" },
   { table: "pulse_job_monthly_rollups", domain: "client" },

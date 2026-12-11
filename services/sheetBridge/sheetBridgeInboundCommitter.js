@@ -696,6 +696,28 @@ export async function commitInboundBridgeMergesDirect({
       preloadedGrids,
       allowClearAllNotes: inputTabs.some((t) => allowClearAllNotesTabs.has(t)),
     });
+    if (inboundSet.has("Cash")) {
+      const cashMerge = mergeResults.find((mr) => mr.tabName === "Cash");
+      const taxAdjChanges = (cashMerge?.merge?.inboundChanges || []).filter(
+        (ch) => ch && (ch.row0 === 19 || ch.row0 === 21) && Number.isInteger(ch.col0) && ch.col0 >= 1
+      );
+      if (taxAdjChanges.length > 0) {
+        try {
+          const { checkTaxBillsSchemaStatus } = await import("../taxBillsSchemaStatus.js");
+          const tbSchema = await checkTaxBillsSchemaStatus(supabase);
+          if (tbSchema?.cashManagedColsReady) {
+            for (const ch of taxAdjChanges) {
+              await supabase
+                .from("pulse_cash_adjustments")
+                .update({ managed_by_tax_bills: false, managed_tax_bill_ids: [] })
+                .eq("client_id", ctx.clientId)
+                .eq("sheet_row_num", ch.row0 + 1)
+                .eq("sheet_col_idx", ch.col0);
+            }
+          }
+        } catch { }
+      }
+    }
   }
 
   if (inboundSet.has("Performance") && preloadedGrids.Performance?.values?.length) {

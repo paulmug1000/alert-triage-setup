@@ -127,6 +127,7 @@ export default function DbViewCoreSections({ ctx }) {
 
             <button
               type="button"
+              title="Spreadsheet-style grid viewer and cell editor reconstructed live from Supabase relational tables across Master, Bank recon, Client portal, and execution logs."
               onClick={() => {
                 setInspectorInitialRole("master");
                 setInspectorOpen(true);

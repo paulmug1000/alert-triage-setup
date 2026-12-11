@@ -427,18 +427,22 @@ export async function createCashAdjustmentBatchWriter_({
     { checkPhase9FoundationSchemaStatus, computeFyCalendar, loadTenantKeyInfo, cashColIdxToYm },
     { compileA1FormulaToSemantic },
     { isCanonicalCashBlueprintFormula },
+    { checkTaxBillsSchemaStatus },
   ] = await Promise.all([
     import("./phase8BridgeLayoutService.js"),
     import("./tenantKeyInfoService.js"),
     import("./semanticFormulaService.js"),
     import("./calcEngine/statementsCalc.js"),
+    import("./taxBillsSchemaStatus.js"),
   ]);
-  const [schema8ef, schema9] = await Promise.all([
+  const [schema8ef, schema9, taxBillsSchema] = await Promise.all([
     checkPhase8efSchemaStatus(),
     checkPhase9FoundationSchemaStatus({ supabase }),
+    checkTaxBillsSchemaStatus(supabase),
   ]);
   const cashReady = Boolean(schema8ef?.cashReady);
   const cashSemanticReady = Boolean(schema9?.cashSemanticFormulaReady);
+  const cashManagedColsReady = Boolean(taxBillsSchema?.cashManagedColsReady);
   const headerRow = Array.isArray(cashValuesGrid?.[0]) ? cashValuesGrid[0] : [];
 
   let fyCalendar = null;
@@ -547,6 +551,10 @@ export async function createCashAdjustmentBatchWriter_({
     if (!cashSemanticReady) {
       delete entry.semantic_formula;
     }
+    if (!cashManagedColsReady) {
+      delete entry.managed_by_tax_bills;
+      delete entry.managed_tax_bill_ids;
+    }
     pendingByKey.set(key, entry);
     return entry;
   };
@@ -592,7 +600,7 @@ export async function createCashAdjustmentBatchWriter_({
     }
   };
 
-  return { getOrInitAdj, flush, compileCashSemanticFormula, cashSemanticReady, fyCalendar, cashColIdxToYm };
+  return { getOrInitAdj, flush, compileCashSemanticFormula, cashSemanticReady, cashManagedColsReady, fyCalendar, cashColIdxToYm };
 }
 
 export async function saveCashBatchDirect({
@@ -760,7 +768,7 @@ export async function saveCashBatchDirect({
     return warningResponse;
   }
 
-  const { getOrInitAdj, flush, compileCashSemanticFormula, cashSemanticReady, fyCalendar, cashColIdxToYm } = await createCashAdjustmentBatchWriter_({
+  const { getOrInitAdj, flush, compileCashSemanticFormula, cashSemanticReady, cashManagedColsReady, fyCalendar, cashColIdxToYm } = await createCashAdjustmentBatchWriter_({
     supabase,
     sbCtx,
     existingRows: adjResp.data || [],
@@ -802,6 +810,10 @@ export async function saveCashBatchDirect({
         rec.raw_value = norm.value === "" ? null : norm.value;
       }
       rec.numeric_value = norm.value === "" ? null : parseNullableNumeric_(norm.value);
+    }
+    if (cashManagedColsReady && (vItem.rowNum === 20 || vItem.rowNum === 22)) {
+      rec.managed_by_tax_bills = false;
+      rec.managed_tax_bill_ids = [];
     }
   }
 

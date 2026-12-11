@@ -7,6 +7,34 @@ import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useFocusRevalidate } from "../hooks/useFocusRevalidate";
 import { formatMoney as universalFormatMoney } from "../services/deepDiveHelper";
 import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
+import ActualTaxBillModal from "./ActualTaxBillModal";
+
+function absMonthToYm_(abs) {
+  if (typeof abs !== "number" || !Number.isFinite(abs)) return "";
+  const y = Math.floor(abs / 12);
+  const m = ((abs % 12) + 12) % 12 + 1;
+  return `${y}-${String(m).padStart(2, "0")}`;
+}
+
+function formatBillScheduleSummary_(bill, horizonMonths = []) {
+  const existing = bill?.existingBill;
+  if (!existing) return bill?.defaultDueLabel || "—";
+  if (existing.cashflowMode === "transfers_pot_only") {
+    return `${bill.defaultDueLabel || "—"} (tax pot variance only)`;
+  }
+  const labelByYm = new Map((horizonMonths || []).map((m) => [m.ym, m.label]));
+  const items = existing.cashflowMode === "transfers_rebalance"
+    ? (existing.rebalanceSchedule || [])
+    : (existing.paymentSchedule || []);
+  if (!items.length) return bill?.defaultDueLabel || "—";
+  if (items.length === 1) {
+    const ym = items[0].payment_ym;
+    const baseLbl = labelByYm.get(ym) || ym;
+    return ym !== bill.defaultDueYm ? `${baseLbl} (moved)` : baseLbl;
+  }
+  const labels = items.map((s) => labelByYm.get(s.payment_ym) || s.payment_ym);
+  return `${items.length} instalments (${labels.join(", ")})`;
+}
 
 function isCompleteTaxesPayload_(data) {
   return Boolean(
@@ -34,7 +62,7 @@ export default function VATView({
     !user?.isReadOnly &&
     (user?.isAdmin || user?.role === "Admin" || user?.role === "ClientManager")
   );
-  const { getCachedClientData, setCachedClientData, getInFlightPrefetch, resolveClientCacheKey } = useAppGlobals();
+  const { getCachedClientData, setCachedClientData, invalidateCachedClientData, getInFlightPrefetch, resolveClientCacheKey } = useAppGlobals();
   const getClientId = useCallback((c) => (resolveClientCacheKey ? resolveClientCacheKey(c) : String(c?.clientId || "").trim()), [resolveClientCacheKey]);
 
   const [selectedClient, setSelectedClient] = useState(() => {
@@ -72,6 +100,10 @@ export default function VATView({
   const [savingSection, setSavingSection] = useState(null);
   const [saveFeedback, setSaveFeedback] = useState({});
   const [formulaOverridePrompt, setFormulaOverridePrompt] = useState(null);
+  const [taxBillModalCtx, setTaxBillModalCtx] = useState(null);
+  const [reapplyingType, setReapplyingType] = useState(null);
+  const [showAllVatBillFys, setShowAllVatBillFys] = useState(false);
+  const [taxBillToast, setTaxBillToast] = useState(null);
   const fetchReqSeqRef = useRef(0);
   const activeClientIdRef = useRef("");
   activeClientIdRef.current = getClientId(selectedClient);
@@ -88,6 +120,8 @@ export default function VATView({
           setLoading(true);
           setShowOtherVatScheme(false);
           setSaveFeedback({});
+          setTaxBillModalCtx(null);
+          setTaxBillToast(null);
         }
         return match;
       });
@@ -107,6 +141,8 @@ export default function VATView({
             setLoading(true);
             setShowOtherVatScheme(false);
             setSaveFeedback({});
+            setTaxBillModalCtx(null);
+            setTaxBillToast(null);
           }
           return match;
         });
@@ -117,6 +153,8 @@ export default function VATView({
   const handleBackToClients = () => {
     setShowOtherVatScheme(false);
     setSaveFeedback({});
+    setTaxBillModalCtx(null);
+    setTaxBillToast(null);
     if (managedClient && onClearManagedClient) {
       onClearManagedClient();
     } else {
@@ -330,6 +368,385 @@ export default function VATView({
     } finally {
       setSavingSection(null);
     }
+  };
+
+  const handleTaxBillSaved = useCallback(async (resJson, actionLabel = "Saved actual tax bill") => {
+    const cid = getClientId(selectedClient);
+    if (cid && typeof invalidateCachedClientData === "function") {
+      invalidateCachedClientData(cid, "cash");
+      invalidateCachedClientData(cid, "views");
+      invalidateCachedClientData(cid, "dashboard");
+    }
+    if (resJson?.data) {
+      setVatData(resJson.data);
+      if (cid) setCachedClientData(cid, "vat", resJson.data);
+    } else if (selectedClient) {
+      await fetchVatData(selectedClient, true, true);
+    }
+    const skipped = Array.isArray(resJson?.skippedMonths) ? resJson.skippedMonths : [];
+    setTaxBillToast({
+      type: skipped.length > 0 ? "warning" : "success",
+      message: skipped.length > 0
+        ? `${actionLabel}. Note: manual or reconciled months (${skipped.join(", ")}) were preserved.`
+        : actionLabel,
+    });
+    setTimeout(() => {
+      setTaxBillToast((prev) => (prev ? null : prev));
+    }, 5000);
+  }, [getClientId, selectedClient, invalidateCachedClientData, setCachedClientData, fetchVatData]);
+
+  const handleReapplyTaxBills = async (taxType) => {
+    const cid = getClientId(selectedClient);
+    if (!cid || !canEditCorpTax) return;
+    setReapplyingType(taxType);
+    try {
+      const res = await fetch("/api/pma/tax-bills", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "reapply",
+          clientId: cid,
+          clientName: selectedClient.clientName || "",
+          taxType,
+        }),
+      });
+      const resData = await res.json();
+      if (!res.ok || !resData.success) {
+        throw new Error(resData.error || "Failed to re-apply tax schedule to cashflow");
+      }
+      await handleTaxBillSaved(resData, "Re-applied tax bill schedule to cashflow");
+    } catch (err) {
+      setTaxBillToast({ type: "error", message: err.message || "Failed to re-apply tax schedule" });
+    } finally {
+      setReapplyingType(null);
+    }
+  };
+
+  const renderTaxBillsCard = (taxType) => {
+    const scheduleData = vatData?.taxBills;
+    if (!scheduleData) return null;
+    const isVat = taxType === "vat";
+    const allBills = isVat ? (scheduleData.vatBills || []) : (scheduleData.corpTaxBills || []);
+    const horizonMonths = scheduleData.horizonMonths || [];
+    const isTransfers = Boolean(scheduleData.isTransfersMode ?? vatData?.isTransfersMode);
+    const schemaReady = scheduleData.schemaReady !== false;
+
+    const visibleBills = isVat && !showAllVatBillFys && currentFy?.id
+      ? allBills.filter((b) => b.fyId === currentFy.id || b.dueFyId === currentFy.id || (b.fyId === "year0" && currentFy.id === "fy1"))
+      : allBills;
+
+    const confirmedCount = allBills.filter((b) => Boolean(b.existingBill)).length;
+    const outOfSyncBills = allBills.filter((b) => b.syncStatus === "out_of_sync");
+    const overriddenBills = allBills.filter((b) => b.syncStatus === "reconciled_override");
+
+    return (
+      <div
+        style={{
+          marginTop: "16px",
+          background: "#ffffff",
+          borderRadius: "8px",
+          border: "1px solid #cbd5e1",
+          overflow: "hidden",
+          boxShadow: "0 1px 2px rgba(0,0,0,0.03)",
+        }}
+      >
+        <div
+          style={{
+            padding: "11px 16px",
+            background: "#f8fafc",
+            borderBottom: "1px solid #e2e8f0",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: "10px",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+            <h3 style={{ margin: 0, fontSize: "14px", fontWeight: 700, color: "#0f172a" }}>
+              {isVat ? "VAT bills & payment schedule" : "Corporation tax bills & payment schedule"}
+            </h3>
+            <span
+              style={{
+                fontSize: "11px",
+                fontWeight: 700,
+                padding: "2px 8px",
+                borderRadius: "12px",
+                background: confirmedCount > 0 ? "#dbeafe" : "#f1f5f9",
+                color: confirmedCount > 0 ? "#1d4ed8" : "#64748b",
+              }}
+            >
+              {confirmedCount} confirmed
+            </span>
+            {isTransfers && (
+              <span
+                style={{
+                  fontSize: "11px",
+                  fontWeight: 600,
+                  padding: "2px 8px",
+                  borderRadius: "12px",
+                  background: "#f0fdf4",
+                  color: "#166534",
+                  border: "1px solid #bbf7d0",
+                }}
+              >
+                Transfers mode: compares actual against tax pot
+              </span>
+            )}
+          </div>
+
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            {outOfSyncBills.length > 0 && canEditCorpTax && schemaReady && (
+              <button
+                type="button"
+                disabled={reapplyingType === taxType}
+                onClick={() => handleReapplyTaxBills(taxType)}
+                style={{
+                  padding: "4px 10px",
+                  borderRadius: "6px",
+                  border: "1px solid #f59e0b",
+                  background: "#fffbeb",
+                  color: "#92400e",
+                  fontSize: "11.5px",
+                  fontWeight: 700,
+                  cursor: reapplyingType === taxType ? "not-allowed" : "pointer",
+                }}
+              >
+                {reapplyingType === taxType ? "Re-applying..." : "Re-apply to cash"}
+              </button>
+            )}
+            {isVat && allBills.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowAllVatBillFys((prev) => !prev)}
+                style={{
+                  padding: "4px 10px",
+                  borderRadius: "6px",
+                  border: "1px solid #cbd5e1",
+                  background: "#ffffff",
+                  color: "#334155",
+                  fontSize: "11.5px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                {showAllVatBillFys ? "Show current financial year only" : "Show all periods"}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {!schemaReady && isSysAdmin && (
+          <div style={{ padding: "10px 16px", background: "#fffbeb", borderBottom: "1px solid #fde68a", fontSize: "12px", color: "#92400e" }}>
+            Migration 0044 (`pulse_tax_bills`) is not yet applied in the database. Apply migration 0044 before saving actual bills.
+          </div>
+        )}
+
+        {overriddenBills.length > 0 && (
+          <div style={{ padding: "8px 16px", background: "#fffbeb", borderBottom: "1px solid #fde68a", fontSize: "12px", color: "#92400e" }}>
+            One or more months have manual or reconciled cashflow overrides that take precedence. Use Re-apply to cash if you want the confirmed bill schedule to overwrite them.
+          </div>
+        )}
+
+        <div style={{ overflowX: "auto" }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+            <thead>
+              <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#475569" }}>
+                <th style={{ padding: "8px 12px", textAlign: "left", fontWeight: 700 }}>Period</th>
+                <th style={{ padding: "8px 10px", textAlign: "left", fontWeight: 700 }}>Due / schedule</th>
+                <th style={{ padding: "8px 10px", textAlign: "right", fontWeight: 700 }}>Modelled</th>
+                <th style={{ padding: "8px 10px", textAlign: "right", fontWeight: 700 }}>Actual bill</th>
+                <th style={{ padding: "8px 10px", textAlign: "right", fontWeight: 700 }}>Variance</th>
+                {!isVat && (
+                  <th style={{ padding: "8px 10px", textAlign: "right", fontWeight: 700 }}>Effective rate</th>
+                )}
+                {isTransfers && (
+                  <th style={{ padding: "8px 10px", textAlign: "right", fontWeight: 700 }}>Pot variance</th>
+                )}
+                <th style={{ padding: "8px 10px", textAlign: "left", fontWeight: 700 }}>Status</th>
+                {canEditCorpTax && (
+                  <th style={{ padding: "8px 12px", textAlign: "right", fontWeight: 700 }}>Action</th>
+                )}
+              </tr>
+            </thead>
+            <tbody>
+              {visibleBills.length === 0 ? (
+                <tr>
+                  <td colSpan={canEditCorpTax ? 8 : 7} style={{ padding: "16px", textAlign: "center", color: "#64748b" }}>
+                    No tax periods available for this selection.
+                  </td>
+                </tr>
+              ) : (
+                visibleBills.map((b, idx) => {
+                  const ex = b.existingBill;
+                  const statusLabel = !ex
+                    ? "Modelled"
+                    : ex.status === "paid"
+                      ? "Paid"
+                      : "Confirmed";
+                  const schedSummary = formatBillScheduleSummary_(b, horizonMonths);
+                  const varNeg = typeof b.variance === "number" && b.variance > 0.005;
+                  const varPos = typeof b.variance === "number" && b.variance < -0.005;
+
+                  return (
+                    <tr
+                      key={`${b.taxType}_${b.periodKey}`}
+                      style={{
+                        borderBottom: "1px solid #f1f5f9",
+                        background: ex ? "#f8fbff" : idx % 2 === 1 ? "#fafafa" : "#ffffff",
+                      }}
+                    >
+                      <td style={{ padding: "8px 12px", fontWeight: 600, color: "#0f172a" }}>
+                        <div>{b.periodLabel}</div>
+                        {ex?.reference && (
+                          <div style={{ fontSize: "10.5px", color: "#64748b", fontWeight: 500 }}>
+                            Ref: {ex.reference}
+                          </div>
+                        )}
+                      </td>
+                      <td style={{ padding: "8px 10px", color: "#334155" }}>
+                        <div>{schedSummary}</div>
+                        {ex?.cashflowMode === "transfers_rebalance" && Array.isArray(ex.rebalanceSchedule) && ex.rebalanceSchedule.length > 0 && (
+                          <div style={{ fontSize: "10.5px", color: "#1d4ed8" }}>
+                            Rebalance: {ex.rebalanceSchedule.map((r) => `${r.payment_ym}: ${formatMoney(r.amount)}`).join(", ")}
+                          </div>
+                        )}
+                      </td>
+                      <td style={{ padding: "8px 10px", textAlign: "right", fontVariantNumeric: "tabular-nums", color: "#334155" }}>
+                        {b.isPlaceholder ? (
+                          <span style={{ fontSize: "11px", padding: "2px 6px", borderRadius: "4px", background: "#fef3c7", color: "#92400e", fontWeight: 600 }}>
+                            Not set
+                          </span>
+                        ) : b.modelledAmount !== null && b.modelledAmount !== undefined ? (
+                          formatMoney(b.modelledAmount)
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                      <td style={{ padding: "8px 10px", textAlign: "right", fontVariantNumeric: "tabular-nums", fontWeight: ex ? 700 : 500, color: ex ? "#0047AB" : "#94a3b8" }}>
+                        {ex ? formatMoney(ex.actualAmount) : "Modelled"}
+                      </td>
+                      <td
+                        style={{
+                          padding: "8px 10px",
+                          textAlign: "right",
+                          fontVariantNumeric: "tabular-nums",
+                          fontWeight: ex ? 600 : 400,
+                          color: varNeg ? "#dc2626" : varPos ? "#15803d" : "#64748b",
+                        }}
+                      >
+                        {ex && b.variance !== null ? (
+                          <>
+                            {b.variance > 0 ? "+" : ""}
+                            {formatMoney(b.variance)}
+                            {b.variancePct !== null && (
+                              <span style={{ fontSize: "10.5px", marginLeft: "4px", opacity: 0.85 }}>
+                                ({b.variancePct > 0 ? "+" : ""}{b.variancePct.toFixed(1)}%)
+                              </span>
+                            )}
+                          </>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                      {!isVat && (
+                        <td style={{ padding: "8px 10px", textAlign: "right", fontVariantNumeric: "tabular-nums", color: "#334155" }}>
+                          {ex && b.impliedEffectiveRatePct !== null && b.impliedEffectiveRatePct !== undefined
+                            ? `${b.impliedEffectiveRatePct.toFixed(1)}%`
+                            : "—"}
+                        </td>
+                      )}
+                      {isTransfers && (
+                        <td style={{ padding: "8px 10px", textAlign: "right", fontVariantNumeric: "tabular-nums", color: "#334155" }}>
+                          {ex && b.potVariance !== null && b.potVariance !== undefined
+                            ? `${b.potVariance > 0 ? "+" : ""}${formatMoney(b.potVariance)}`
+                            : "—"}
+                        </td>
+                      )}
+                      <td style={{ padding: "8px 10px" }}>
+                        <div style={{ display: "inline-flex", alignItems: "center", gap: "5px", flexWrap: "wrap" }}>
+                          <span
+                            style={{
+                              fontSize: "11px",
+                              fontWeight: 700,
+                              padding: "2px 8px",
+                              borderRadius: "10px",
+                              background:
+                                statusLabel === "Paid"
+                                  ? "#dcfce7"
+                                  : statusLabel === "Confirmed"
+                                    ? "#dbeafe"
+                                    : "#f1f5f9",
+                              color:
+                                statusLabel === "Paid"
+                                  ? "#166534"
+                                  : statusLabel === "Confirmed"
+                                    ? "#1d4ed8"
+                                    : "#64748b",
+                            }}
+                          >
+                            {statusLabel}
+                          </span>
+                          {b.syncStatus === "reconciled_override" && (
+                            <span
+                              style={{
+                                fontSize: "10.5px",
+                                fontWeight: 600,
+                                padding: "2px 6px",
+                                borderRadius: "6px",
+                                background: "#fef3c7",
+                                color: "#92400e",
+                              }}
+                            >
+                              Cash overridden
+                            </span>
+                          )}
+                          {b.syncStatus === "out_of_sync" && (
+                            <span
+                              style={{
+                                fontSize: "10.5px",
+                                fontWeight: 600,
+                                padding: "2px 6px",
+                                borderRadius: "6px",
+                                background: "#fee2e2",
+                                color: "#b91c1c",
+                              }}
+                            >
+                              Out of sync
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      {canEditCorpTax && (
+                        <td style={{ padding: "8px 12px", textAlign: "right", whiteSpace: "nowrap" }}>
+                          <button
+                            type="button"
+                            disabled={!schemaReady}
+                            onClick={() => setTaxBillModalCtx(b)}
+                            style={{
+                              padding: "4px 10px",
+                              borderRadius: "5px",
+                              border: `1px solid ${ex ? "#cbd5e1" : "#0047AB"}`,
+                              background: ex ? "#ffffff" : "#eff6ff",
+                              color: ex ? "#0f172a" : "#0047AB",
+                              fontSize: "11.5px",
+                              fontWeight: 600,
+                              cursor: schemaReady ? "pointer" : "not-allowed",
+                            }}
+                          >
+                            {ex ? "Edit" : "Enter actual"}
+                          </button>
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    );
   };
 
   const renderTableColGroup = () => (
@@ -566,6 +983,14 @@ export default function VATView({
                   const tooltipText = isPartial
                     ? `${grp.periodLabel}: includes ${grp.includedMonths.join(", ")} (${grp.includedCount} of 3 months available in forecast range)`
                     : `${grp.periodLabel}: ${grp.includedMonths.join(", ")}`;
+                  const grpPeriodKey =
+                    typeof grp.periodStartAbs === "number" && typeof grp.periodEndAbs === "number"
+                      ? `${absMonthToYm_(grp.periodStartAbs)}..${absMonthToYm_(grp.periodEndAbs)}`
+                      : "";
+                  const matchedBill =
+                    keyPrefix === "primary" && grpPeriodKey
+                      ? (vatData?.taxBills?.vatBills || []).find((b) => b.periodKey === grpPeriodKey)
+                      : null;
 
                   return (
                     <td
@@ -610,6 +1035,46 @@ export default function VATView({
                       >
                         {formatMoney(grp.total)}
                       </div>
+                      {matchedBill?.existingBill && (
+                        <div style={{ marginTop: "3px" }}>
+                          {canEditCorpTax ? (
+                            <button
+                              type="button"
+                              onClick={() => setTaxBillModalCtx(matchedBill)}
+                              title="Click to edit confirmed actual VAT bill"
+                              style={{
+                                padding: "1px 6px",
+                                borderRadius: "8px",
+                                border: "1px solid #93c5fd",
+                                background: "#dbeafe",
+                                color: "#1d4ed8",
+                                fontSize: "10px",
+                                fontWeight: 700,
+                                cursor: "pointer",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              Actual: {formatMoney(matchedBill.existingBill.actualAmount)}
+                            </button>
+                          ) : (
+                            <span
+                              style={{
+                                display: "inline-block",
+                                padding: "1px 6px",
+                                borderRadius: "8px",
+                                border: "1px solid #93c5fd",
+                                background: "#dbeafe",
+                                color: "#1d4ed8",
+                                fontSize: "10px",
+                                fontWeight: 700,
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              Actual: {formatMoney(matchedBill.existingBill.actualAmount)}
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </td>
                   );
                 })}
@@ -1337,6 +1802,42 @@ export default function VATView({
             {/* Active scheme VAT tables */}
             {vatData.sections.map((section) => renderVatTable(section, "primary"))}
 
+            {taxBillToast && (
+              <div
+                style={{
+                  marginTop: "12px",
+                  padding: "10px 14px",
+                  borderRadius: "6px",
+                  fontSize: "12.5px",
+                  fontWeight: 600,
+                  background:
+                    taxBillToast.type === "error"
+                      ? "#fef2f2"
+                      : taxBillToast.type === "warning"
+                        ? "#fffbeb"
+                        : "#f0fdf4",
+                  color:
+                    taxBillToast.type === "error"
+                      ? "#b91c1c"
+                      : taxBillToast.type === "warning"
+                        ? "#92400e"
+                        : "#166534",
+                  border: `1px solid ${
+                    taxBillToast.type === "error"
+                      ? "#fecaca"
+                      : taxBillToast.type === "warning"
+                        ? "#fde68a"
+                        : "#bbf7d0"
+                  }`,
+                }}
+              >
+                {taxBillToast.message}
+              </div>
+            )}
+
+            {/* Actual VAT bills & payment schedule */}
+            {renderTaxBillsCard("vat")}
+
             {/* Other scheme VAT tables when checkbox checked */}
             {showOtherVatScheme && Array.isArray(vatData.otherSections) && vatData.otherSections.length > 0 && (
               <div style={{ marginTop: "24px" }}>
@@ -1378,6 +1879,9 @@ export default function VATView({
               </div>
 
               {vatData.corpTax.sections.map((section) => renderCorpTaxSection(section))}
+
+              {/* Actual corporation tax bills & payment schedule */}
+              {renderTaxBillsCard("corp_tax")}
             </div>
           )}
         </>
@@ -1395,6 +1899,19 @@ export default function VATView({
           setFormulaOverridePrompt(null);
           if (typeof actionFn === "function") actionFn();
         }}
+      />
+
+      <ActualTaxBillModal
+        isOpen={Boolean(taxBillModalCtx)}
+        onClose={() => setTaxBillModalCtx(null)}
+        clientId={getClientId(selectedClient)}
+        clientName={selectedClient?.clientName || ""}
+        billContext={taxBillModalCtx}
+        taxPaymentMethod={vatData?.taxBills?.taxPaymentMethod || vatData?.taxPaymentMethod || "Standard"}
+        currencySymbol={currencySymbol}
+        thousandsSeparator={thousandsSeparator}
+        horizonMonths={vatData?.taxBills?.horizonMonths || []}
+        onSaved={(resJson) => handleTaxBillSaved(resJson, "Actual tax bill saved")}
       />
     </div>
   );

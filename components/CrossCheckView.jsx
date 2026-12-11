@@ -43,6 +43,7 @@ function StatusBadge({ status }) {
     unexplained_variance: { label: "Variance", bg: "#fef2f2", color: "#b91c1c", border: "#fecaca" },
     drifted_since_signoff: { label: "Drifted", bg: "#fff7ed", color: "#c2410c", border: "#fed7aa" },
     explained_timing: { label: "Timing", bg: "#f1f5f9", color: "#334155", border: "#cbd5e1" },
+    awaiting_invoice: { label: "Awaiting invoice", bg: "#fffbeb", color: "#b45309", border: "#fde68a" },
     missing_data: { label: "Missing P&L", bg: "#f8fafc", color: "#64748b", border: "#e2e8f0" },
     no_accounting_tool: { label: "No accounting link", bg: "#f8fafc", color: "#64748b", border: "#e2e8f0" },
     error: { label: "Error", bg: "#fef2f2", color: "#b91c1c", border: "#fecaca" },
@@ -73,6 +74,7 @@ const CELL_STYLES = {
   drifted_since_signoff: { bg: "#fff7ed", color: "#c2410c", border: "#fdba74" },
   unexplained_variance: { bg: "#fef2f2", color: "#b91c1c", border: "#fecaca" },
   explained_timing: { bg: "#f8fafc", color: "#334155", border: "#e2e8f0" },
+  awaiting_invoice: { bg: "#fffbeb", color: "#b45309", border: "#fde68a" },
   info: { bg: "#ffffff", color: "#1e293b", border: "#e2e8f0" },
   missing: { bg: "#f8fafc", color: "#94a3b8", border: "#e2e8f0" },
   missing_bs: { bg: "#f8fafc", color: "#94a3b8", border: "#e2e8f0" },
@@ -233,12 +235,13 @@ export default function CrossCheckView({
       }
       setClientData(json);
       const warnList = Array.isArray(json.warnings) ? json.warnings : [];
+      const histCount = json.refreshSummary?.historicalPlMonthsFetched || 0;
       setStatusBanner({
         type: warnList.length > 0 ? "warning" : "success",
         text:
           warnList.length > 0
             ? `Refreshed with warnings: ${warnList.join("; ")}`
-            : `Refreshed P&L and ${json.refreshSummary?.bsSnapshotsCount || 0} Balance Sheet month-ends from ${json.accountingTool}.`,
+            : `Refreshed P&L${histCount > 0 ? ` (+${histCount} historical month${histCount === 1 ? "" : "s"})` : ""} and ${json.refreshSummary?.bsSnapshotsCount || 0} Balance Sheet month-ends from ${json.accountingTool}.`,
       });
     } catch (err) {
       setErrorMsg(err?.message || "Failed to refresh accounting data.");
@@ -398,7 +401,9 @@ export default function CrossCheckView({
         { key: "acct_adjusted_op_profit", domain: "profit_bridge", label: "Accounting operating profit (adjusted)", displayMode: "accounting", help: "Accounting Revenue minus Direct costs, Staff costs, and Overheads." },
         { key: "rev_phasing_bridge", domain: "profit_bridge", label: "Revenue phasing shift (recognised − invoiced)", displayMode: "pulse", help: "Positive = accrued/unbilled delivery; Negative = deferred advance billing." },
         { key: "cos_phasing_bridge", domain: "profit_bridge", label: "Direct cost phasing shift (billed − recognised)", displayMode: "pulse", help: "Difference between supplier bill date and Pulse delivery month." },
+        { key: "subcontractor_phasing_bridge", domain: "profit_bridge", label: "Subcontractor phasing shift (billed − delivery)", displayMode: "pulse", help: "Difference between Xero subcontractor bills and Pulse delivery-month freelancer / job direct costs." },
         { key: "recon_pl_adjustments", domain: "profit_bridge", label: "Month-end recon P&L adjustments", displayMode: "pulse", help: "Net manual P&L adjustments from Cashflow recon." },
+        { key: "pulse_structural_deductions", domain: "profit_bridge", label: "Less: Pulse dividends-as-salary & depreciation", displayMode: "pulse", help: "Intentional Pulse P&L deductions not in Xero Operating profit (dividends in lieu of salary, scheduled Outgoings depreciation, making up CoS)." },
         { key: "expected_pulse_op_profit", domain: "profit_bridge", label: "Expected Pulse operating profit", displayMode: "accounting", help: "Bridged operating profit expected in Pulse." },
         { key: "actual_pulse_op_profit", domain: "profit_bridge", label: "Actual Pulse operating profit", displayMode: "pulse", help: "Pulse Dashboard Operating profit." },
         { key: "operating_profit_residual", domain: "profit_bridge", label: "Unexplained operating profit variance", displayMode: "variance", bold: true, help: "Target £0.00 (±£1.00 tolerance). Any remainder indicates an unbridged discrepancy." },
@@ -409,9 +414,10 @@ export default function CrossCheckView({
       subtitle: "Like-for-like checks comparing equivalent bases without phasing distortion.",
       rows: [
         { key: "invoiced_vs_acct_revenue", domain: "pnl_line", label: "Invoiced revenue vs accounting P&L income", displayMode: "variance", help: "Catches missing invoices, manual revenue journals, or unmapped income accounts." },
-        { key: "staff_costs", domain: "pnl_line", label: "Staff costs (Pulse vs accounting P&L)", displayMode: "variance", help: "Salaries, employer NI, and pensions across CoS and Overheads." },
-        { key: "direct_costs_billed", domain: "pnl_line", label: "Direct costs (recognised vs P&L)", displayMode: "variance", help: "Non-staff CoS; differences here are normally explained by cost-month phasing above." },
-        { key: "overheads_expenses", domain: "pnl_line", label: "Overheads & expenses (incl. recon adjustments)", displayMode: "variance", help: "Pulse overheads compared against Accounting P&L overheads plus recon adjustments." },
+        { key: "staff_costs", domain: "pnl_line", label: "Staff costs — PAYE payroll (Pulse vs accounting P&L)", displayMode: "variance", help: "Employee salaries, director salaries, employer NI, and pensions (excluding dividends-in-lieu-of-salary and subcontractors)." },
+        { key: "subcontractors_phasing", domain: "pnl_line", label: "Subcontractors & job direct costs (delivery vs billed)", displayMode: "variance", help: "Pulse freelancer Outgoings + confirmed job direct costs vs Xero Subcontractors; timing differences reverse across months." },
+        { key: "direct_costs_billed", domain: "pnl_line", label: "Direct costs (recognised vs P&L)", displayMode: "variance", help: "Non-staff CoS (including any CoS recon adjustments); differences here are normally explained by cost-month phasing above." },
+        { key: "overheads_expenses", domain: "pnl_line", label: "Overheads & expenses (incl. recon adjustments)", displayMode: "variance", help: "Pulse overheads (excluding scheduled depreciation) compared against Accounting P&L overheads plus overhead recon adjustments." },
         { key: "unmapped_accounts", domain: "pnl_line", label: "Unmapped income / CoS accounts", displayMode: "count", help: "Nominal accounts in Income or Cost of sales not mapped in settings." },
       ],
     },
@@ -761,7 +767,7 @@ export default function CrossCheckView({
             <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "12px 14px" }}>
               <div style={{ fontSize: "12px", color: "#64748b" }}>Closed months audited</div>
               <div style={{ fontSize: "20px", fontWeight: 700, color: "#0f172a", marginTop: "4px" }}>
-                {cSummary.closedMonthsCount} <span style={{ fontSize: "12px", fontWeight: 500, color: "#64748b" }}>({cSummary.bsCoverageCount} with BS)</span>
+                {cSummary.closedMonthsCount} <span style={{ fontSize: "12px", fontWeight: 500, color: "#64748b" }}>({cSummary.plCoverageCount} P&amp;L · {cSummary.bsCoverageCount} BS)</span>
               </div>
             </div>
             <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "12px 14px" }}>
@@ -865,21 +871,36 @@ export default function CrossCheckView({
                       </td>
                     </tr>
                     {sec.rows.map((rowDef) => {
+                      const isPointInTimeRow =
+                        rowDef.key === "closing_bank_balance" ||
+                        rowDef.key === "trade_debtors_ar" ||
+                        rowDef.key === "vat_position";
                       const totalVal = (() => {
-                        if (rowDef.key === "operating_profit_residual") return totals.operatingProfitResidual;
-                        if (rowDef.key === "invoiced_vs_acct_revenue") return totals.invoicedVsAcctRevenue;
-                        if (rowDef.key === "staff_costs") return totals.staffCosts;
-                        if (rowDef.key === "overheads_expenses") return totals.overheadsExpenses;
-                        if (rowDef.key === "actual_pulse_op_profit") return totals.pulseOpProfit;
-                        if (rowDef.key === "expected_pulse_op_profit") return totals.expectedPulseOpProfit;
-                        if (rowDef.key === "dividends_and_drawings") return (totals.pulseDividends ?? 0) - (totals.acctDividends ?? 0);
+                        if (isPointInTimeRow) return "__POINT_IN_TIME__";
+                        const hasAnyPl = months.some((m) => m.hasPl);
+                        const hasAnyBs = months.some((m) => m.hasBs);
+                        if (rowDef.key === "dividends_and_drawings") {
+                          return hasAnyBs ? (totals.pulseDividends ?? 0) - (totals.acctDividends ?? 0) : null;
+                        }
                         if (rowDef.displayMode === "count") {
-                          return months.reduce((s, m) => s + (m.cells?.[rowDef.key]?.count || 0), 0);
+                          return months.filter((m) => m.hasPl).reduce((s, m) => s + (m.cells?.[rowDef.key]?.count || 0), 0);
                         }
-                        if (rowDef.key === "closing_bank_balance" || rowDef.key === "trade_debtors_ar" || rowDef.key === "vat_position") {
-                          return null; // point-in-time balance sheet items shouldn't sum across months
+                        if (rowDef.domain === "profit_bridge" || rowDef.domain === "pnl_line") {
+                          if (!hasAnyPl) return null;
+                          if (rowDef.key === "operating_profit_residual") return totals.operatingProfitResidual;
+                          if (rowDef.key === "invoiced_vs_acct_revenue") return totals.invoicedVsAcctRevenue;
+                          if (rowDef.key === "staff_costs") return totals.staffCosts;
+                          if (rowDef.key === "subcontractors_phasing") return totals.subcontractorsPhasing;
+                          if (rowDef.key === "direct_costs_billed") return totals.directCostsBilled;
+                          if (rowDef.key === "overheads_expenses") return totals.overheadsExpenses;
+                          if (rowDef.key === "actual_pulse_op_profit") return totals.pulseOpProfit;
+                          if (rowDef.key === "expected_pulse_op_profit") return totals.expectedPulseOpProfit;
                         }
-                        return months.reduce((s, m) => {
+                        const targetMonths =
+                          rowDef.domain === "profit_bridge" || rowDef.domain === "pnl_line"
+                            ? months.filter((m) => m.hasPl)
+                            : months.filter((m) => m.hasBs);
+                        return targetMonths.reduce((s, m) => {
                           const c = m.cells?.[rowDef.key];
                           if (!c) return s;
                           if (rowDef.displayMode === "accounting") return s + (Number(c.accountingAmount) || 0);
@@ -961,8 +982,10 @@ export default function CrossCheckView({
                               color: "#0f172a",
                             }}
                           >
-                            {totalVal === null
+                            {totalVal === "__POINT_IN_TIME__"
                               ? "Point-in-time"
+                              : totalVal === null
+                              ? "—"
                               : rowDef.displayMode === "count"
                               ? totalVal
                               : fmtMoney(totalVal, currency)}
@@ -984,7 +1007,9 @@ export default function CrossCheckView({
                   Completed jobs lifetime check
                 </h2>
                 <div style={{ fontSize: "12px", color: "#64748b", marginTop: "2px" }}>
-                  Audited {completedAudit.checkedCount} completed confirmed jobs where delivery ended on or before {clientData?.latestClosedYm || "latest closed month"}.
+                  Audited {completedAudit.checkedCount} completed confirmed jobs where delivery ended on or before {clientData?.latestClosedYm || "latest closed month"}
+                  {(completedAudit.excludedPreHorizonCount || 0) > 0 && ` · Excluded ${completedAudit.excludedPreHorizonCount} pre-FY1 historical jobs`}
+                  {(completedAudit.awaitingInvoiceCount || 0) > 0 && ` · ${completedAudit.awaitingInvoiceCount} awaiting invoice`}.
                 </div>
               </div>
               <StatusBadge status={completedAudit.issues.some((i) => i.status === "unexplained_variance" || i.status === "drifted_since_signoff") ? "needs_attention" : "aligned"} />
@@ -1022,7 +1047,7 @@ export default function CrossCheckView({
                         <td style={{ padding: "8px 10px", textAlign: "right" }}>{fmtMoney(ji.lifetimeRecognised, currency)}</td>
                         <td style={{ padding: "8px 10px", textAlign: "right" }}>{fmtMoney(ji.lifetimeInvoicedFee, currency)}</td>
                         <td style={{ padding: "8px 10px", textAlign: "right", color: "#64748b" }}>{fmtMoney(ji.placeholderFutureFee, currency)}</td>
-                        <td style={{ padding: "8px 10px", textAlign: "right", fontWeight: 700, color: ji.status === "signed_off" ? "#1d4ed8" : "#b91c1c" }}>
+                        <td style={{ padding: "8px 10px", textAlign: "right", fontWeight: 700, color: ji.status === "signed_off" ? "#1d4ed8" : ji.status === "awaiting_invoice" ? "#b45309" : "#b91c1c" }}>
                           {fmtMoney(ji.variance, currency)}
                         </td>
                         <td style={{ padding: "8px 10px" }}>
@@ -1090,6 +1115,14 @@ export default function CrossCheckView({
                       {months.map((m) => (
                         <td key={m.ym} style={{ padding: "7px 10px", textAlign: "right" }}>
                           {fmtMoney(m.handledDifferently?.corpTax?.bsLiability, currency)}
+                        </td>
+                      ))}
+                    </tr>
+                    <tr style={{ borderBottom: "1px solid #f1f5f9" }}>
+                      <td style={{ padding: "7px 10px" }}>Pulse scheduled depreciation (Outgoings)</td>
+                      {months.map((m) => (
+                        <td key={m.ym} style={{ padding: "7px 10px", textAlign: "right" }}>
+                          {fmtMoney(m.handledDifferently?.depreciation?.pulseAmount, currency)}
                         </td>
                       ))}
                     </tr>
@@ -1227,8 +1260,62 @@ export default function CrossCheckView({
                   </div>
                 )}
 
+                {(activeDrill.rowDef.key === "staff_costs" || activeDrill.rowDef.key === "subcontractors_phasing") && activeDrill.drilldown?.staffDetail && (
+                  <div style={{ marginBottom: "16px", fontSize: "12px" }}>
+                    <div style={{ background: "#f8fafc", padding: "10px 12px", borderRadius: "6px", border: "1px solid #e2e8f0", marginBottom: "10px" }}>
+                      <div><strong>Pulse PAYE payroll (net of bridged items):</strong> {fmtMoney(activeDrill.drilldown.staffDetail.pulsePayrollStaff, currency)}</div>
+                      <div><strong>Accounting P&amp;L PAYE payroll:</strong> {fmtMoney(activeDrill.drilldown.staffDetail.accountingPayrollStaff, currency)}</div>
+                      <div><strong>Pulse freelancers (Outgoings + job direct costs):</strong> {fmtMoney(activeDrill.drilldown.staffDetail.pulseContractorsTotal, currency)} ({fmtMoney(activeDrill.drilldown.staffDetail.pulseContractorsOutgoings, currency)} Outgoings + {fmtMoney(activeDrill.drilldown.staffDetail.pulseJobDirectCostsInStaff, currency)} jobs)</div>
+                      <div><strong>Accounting P&amp;L subcontractors:</strong> {fmtMoney(activeDrill.drilldown.staffDetail.accountingContractors, currency)}</div>
+                      <div style={{ marginTop: "4px", color: "#64748b" }}>
+                        <strong>Bridged structurally:</strong> {fmtMoney(activeDrill.drilldown.staffDetail.pulseDivsInPl, currency)} dividends in lieu of salary · {fmtMoney(activeDrill.drilldown.staffDetail.pulseMakingUpCos, currency)} making up CoS
+                      </div>
+                    </div>
+                    {(activeDrill.drilldown.staffDetail.accountingStaffAccounts || []).length > 0 && (
+                      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                        <thead>
+                          <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0" }}>
+                            <th style={{ padding: "6px", textAlign: "left" }}>Accounting nominal account</th>
+                            <th style={{ padding: "6px", textAlign: "left" }}>Group</th>
+                            <th style={{ padding: "6px", textAlign: "right" }}>Amount</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {activeDrill.drilldown.staffDetail.accountingStaffAccounts.map((sa, idx) => (
+                            <tr key={`${sa.kind}-${sa.accountName}-${idx}`} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                              <td style={{ padding: "6px" }}>{sa.accountName}</td>
+                              <td style={{ padding: "6px", color: "#64748b" }}>{sa.kind === "contractor" ? "Subcontractors" : "PAYE payroll"}</td>
+                              <td style={{ padding: "6px", textAlign: "right", fontWeight: 600 }}>{fmtMoney(sa.amount, currency)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    )}
+                  </div>
+                )}
+
+                {activeDrill.rowDef.key === "pulse_structural_deductions" && activeDrill.drilldown?.pulseStructuralDetail && (
+                  <div style={{ marginBottom: "16px", fontSize: "12px", background: "#f8fafc", padding: "10px 12px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
+                    <div><strong>Dividends in lieu of salary (in Pulse P&amp;L):</strong> {fmtMoney(activeDrill.drilldown.pulseStructuralDetail.dividendsInLieuOfSalary, currency)}</div>
+                    <div><strong>Scheduled Outgoings depreciation (bridged):</strong> {fmtMoney(activeDrill.drilldown.pulseStructuralDetail.scheduledDepreciation, currency)}</div>
+                    <div><strong>Making up CoS top-up:</strong> {fmtMoney(activeDrill.drilldown.pulseStructuralDetail.makingUpCos, currency)}</div>
+                    <div style={{ marginTop: "4px", fontWeight: 700 }}>
+                      Net bridge deduction: {fmtMoney(activeDrill.drilldown.pulseStructuralDetail.totalStructuralDeductions, currency)}
+                    </div>
+                  </div>
+                )}
+
                 {activeDrill.rowDef.key === "overheads_expenses" && activeDrill.drilldown?.overheadCategoryRows?.length > 0 && (
                   <div style={{ marginBottom: "16px" }}>
+                    {activeDrill.drilldown?.reconAdjustmentsSummary && (
+                      <div style={{ marginBottom: "8px", fontSize: "12px", background: "#f8fafc", padding: "8px 10px", borderRadius: "6px", border: "1px solid #e2e8f0", color: "#334155" }}>
+                        <strong>Overhead recon adjustments included:</strong> {fmtMoney(activeDrill.drilldown.reconAdjustmentsSummary.overheadsTotal, currency)}
+                        {Math.abs(activeDrill.drilldown.reconAdjustmentsSummary.cosTotal || 0) > 0.01 &&
+                          ` (CoS recon adjustments ${fmtMoney(activeDrill.drilldown.reconAdjustmentsSummary.cosTotal, currency)} routed to Direct costs)`}
+                        {Math.abs(activeDrill.drilldown.reconAdjustmentsSummary.pulseScheduledDepreciation || 0) > 0.01 &&
+                          ` · Pulse depreciation ${fmtMoney(activeDrill.drilldown.reconAdjustmentsSummary.pulseScheduledDepreciation, currency)} bridged separately`}
+                      </div>
+                    )}
                     <div style={{ fontSize: "12px", fontWeight: 700, marginBottom: "6px" }}>Category breakdown (Pulse vs accounting P&amp;L)</div>
                     <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
                       <thead>

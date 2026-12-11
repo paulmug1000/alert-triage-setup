@@ -3864,6 +3864,46 @@ export default function CashflowReconTab({
                                       }}
                                     >
                                       <span>{elem.title}</span>
+                                      {(elem.mappedItemType === "vat" || elem.mappedItemType === "corporation_tax" || elem.mappedItemType === "tax_transfer") && (() => {
+                                        const taxMeta = reconData?.taxBillsForMonth || {};
+                                        const matchingBills = elem.mappedItemType === "vat"
+                                          ? (taxMeta.vat || [])
+                                          : elem.mappedItemType === "corporation_tax"
+                                            ? (taxMeta.corpTax || [])
+                                            : [...(taxMeta.vat || []), ...(taxMeta.corpTax || [])];
+                                        if (!matchingBills.length) return null;
+                                        return (
+                                          <span style={{ display: "inline-flex", alignItems: "center", gap: "4px", flexWrap: "wrap" }}>
+                                            {matchingBills.map((tb) => {
+                                              const badgeLabel = tb.cashflowMode === "transfers_rebalance"
+                                                ? "Tax pot rebalance"
+                                                : tb.isSplit
+                                                  ? `Instalment ${tb.instalmentIndex} of ${tb.instalmentCount}`
+                                                  : "Confirmed bill";
+                                              const typeTxt = tb.taxType === "vat" ? "VAT" : "Corporation tax";
+                                              const tip = `${typeTxt} (${tb.periodLabel || tb.periodKey}): ${formatGBP(tb.amount)}`;
+                                              return (
+                                                <span
+                                                  key={`${tb.billId}_${tb.instalmentIndex}`}
+                                                  title={tip}
+                                                  style={{
+                                                    padding: "2px 7px",
+                                                    background: "#eff6ff",
+                                                    color: "#1d4ed8",
+                                                    border: "1px solid #bfdbfe",
+                                                    borderRadius: "4px",
+                                                    fontSize: "10px",
+                                                    fontWeight: "600",
+                                                    whiteSpace: "nowrap",
+                                                  }}
+                                                >
+                                                  {badgeLabel}
+                                                </span>
+                                              );
+                                            })}
+                                          </span>
+                                        );
+                                      })()}
                                       {elem.mappedItemType === "salaries" && Math.abs(Number(reconData?.salariesProfitShare?.forecastAmount) || 0) >= 0.01 && (
                                         <button
                                           type="button"
@@ -4555,6 +4595,46 @@ export default function CashflowReconTab({
                                         }}
                                       >
                                         <span>{elem.title}</span>
+                                      {(elem.mappedItemType === "vat" || elem.mappedItemType === "corporation_tax" || elem.mappedItemType === "tax_transfer") && (() => {
+                                        const taxMeta = reconData?.taxBillsForMonth || {};
+                                        const matchingBills = elem.mappedItemType === "vat"
+                                          ? (taxMeta.vat || [])
+                                          : elem.mappedItemType === "corporation_tax"
+                                            ? (taxMeta.corpTax || [])
+                                            : [...(taxMeta.vat || []), ...(taxMeta.corpTax || [])];
+                                        if (!matchingBills.length) return null;
+                                        return (
+                                          <span style={{ display: "inline-flex", alignItems: "center", gap: "4px", flexWrap: "wrap" }}>
+                                            {matchingBills.map((tb) => {
+                                              const badgeLabel = tb.cashflowMode === "transfers_rebalance"
+                                                ? "Tax pot rebalance"
+                                                : tb.isSplit
+                                                  ? `Instalment ${tb.instalmentIndex} of ${tb.instalmentCount}`
+                                                  : "Confirmed bill";
+                                              const typeTxt = tb.taxType === "vat" ? "VAT" : "Corporation tax";
+                                              const tip = `${typeTxt} (${tb.periodLabel || tb.periodKey}): ${formatGBP(tb.amount)}`;
+                                              return (
+                                                <span
+                                                  key={`${tb.billId}_${tb.instalmentIndex}`}
+                                                  title={tip}
+                                                  style={{
+                                                    padding: "2px 7px",
+                                                    background: "#eff6ff",
+                                                    color: "#1d4ed8",
+                                                    border: "1px solid #bfdbfe",
+                                                    borderRadius: "4px",
+                                                    fontSize: "10px",
+                                                    fontWeight: "600",
+                                                    whiteSpace: "nowrap",
+                                                  }}
+                                                >
+                                                  {badgeLabel}
+                                                </span>
+                                              );
+                                            })}
+                                          </span>
+                                        );
+                                      })()}
                                         {isTargetInBalance && (
                                           <span style={{
                                             fontSize: "9px",

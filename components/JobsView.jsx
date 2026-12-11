@@ -30,6 +30,11 @@ import {
   resolveJobAddedBadgeInfo,
 } from "../utils/helpers";
 import {
+  canUserOverrideCrm,
+  isCrmJobFieldLocked,
+  normalizeOverrideProjectCode,
+} from "../utils/crmSyncPermissions";
+import {
   AutoResizeTextarea,
   HighlightText,
   JOB_SEARCH_SCOPES,
@@ -84,6 +89,7 @@ export default function JobsView({
   const auth = useAuth();
   const isAdmin = propIsAdmin !== undefined ? propIsAdmin : (!auth?.user?.isReadOnly && !!(auth?.user?.isAdmin || auth?.user?.role === "Admin"));
   const isSysAdmin = Boolean(!auth?.user?.isReadOnly && (auth?.user?.isAdmin || auth?.user?.role === "Admin"));
+  const canOverrideCrm = canUserOverrideCrm(auth?.user);
   const { outgoingsPullPendingRef, assignedAppIds, setAssignedAppIds, invalidateCachedClientData } = useAppGlobals();
 
   const {
@@ -101,6 +107,8 @@ export default function JobsView({
     hasAccountingIntegration,
     crmTool,
     crmDrives,
+    crmFieldLocks,
+    crmOverridesByCode,
     clientMode,
     splitEnabled,
     externalSheetLinkingEnabled,
@@ -257,7 +265,9 @@ export default function JobsView({
   const [extLinkModalTarget, setExtLinkModalTarget] = useState(null);
   const [unlinkingExtKeys, setUnlinkingExtKeys] = useState(() => new Set());
   const [unlockedCrmJobKeys, setUnlockedCrmJobKeys] = useState(() => new Set());
+  const [crmOverrideNotesByKey, setCrmOverrideNotesByKey] = useState({});
   const [crmUnlockPrompt, setCrmUnlockPrompt] = useState(null);
+  const [resolvingOverrideCode, setResolvingOverrideCode] = useState("");
 
   // Loading / saving states
   const [savingJobKeys, setSavingJobKeys] = useState(() => new Set());
@@ -606,13 +616,19 @@ export default function JobsView({
   const isReadOnlyUser = Boolean(auth?.user?.isReadOnly);
 
   const isJobCrmUnlocked = useCallback((job) => {
-    if (!job || !isSysAdmin || isReadOnlyUser) return false;
+    if (!job || !canOverrideCrm) return false;
     if (!isCrmDeal(job, crmTool, crmDrives)) return false;
     return unlockedCrmJobKeys.has(getJobKey(job));
-  }, [isSysAdmin, isReadOnlyUser, crmTool, crmDrives, unlockedCrmJobKeys, getJobKey]);
+  }, [canOverrideCrm, crmTool, crmDrives, unlockedCrmJobKeys, getJobKey]);
+
+  const isFieldLockedForJob = useCallback((job, fieldKey, isUnlocked) => {
+    if (isReadOnlyUser) return true;
+    if (isUnlocked) return false;
+    return isCrmJobFieldLocked(job, fieldKey, { crmTool, crmDrives, crmFieldLocks });
+  }, [isReadOnlyUser, crmTool, crmDrives, crmFieldLocks]);
 
   const handleRequestUnlockCrmJob = useCallback((job) => {
-    if (!job || !isSysAdmin || isReadOnlyUser) return;
+    if (!job || !canOverrideCrm) return;
     if (!isCrmDeal(job, crmTool, crmDrives)) return;
     const jobKey = getJobKey(job);
     const parentRow = job?.rows?.[0] || job;
@@ -625,37 +641,81 @@ export default function JobsView({
       isConfirmed: tab === "confirmed",
       jobLabel,
     });
-  }, [isSysAdmin, isReadOnlyUser, crmTool, crmDrives, getJobKey]);
+  }, [canOverrideCrm, crmTool, crmDrives, getJobKey]);
 
-  const handleConfirmUnlockCrmJob = useCallback(() => {
+  const handleConfirmUnlockCrmJob = useCallback((note = "") => {
     if (!crmUnlockPrompt?.jobKey) {
       setCrmUnlockPrompt(null);
       return;
     }
     const unlockKey = crmUnlockPrompt.jobKey;
+    const cleanNote = String(note || "").trim().slice(0, 300);
     setUnlockedCrmJobKeys((prev) => {
       const next = new Set(prev);
       next.add(unlockKey);
       return next;
     });
+    setCrmOverrideNotesByKey((prev) => ({
+      ...prev,
+      [unlockKey]: cleanNote,
+    }));
     setCrmUnlockPrompt(null);
   }, [crmUnlockPrompt]);
+
+  const handleQuickResolveCrmOverride = useCallback(async (job, payload = {}) => {
+    if (!canOverrideCrm || !jobsClient?.clientId) return;
+    const parentRow = job?.rows?.[0] || {};
+    const projectCode = String(job?.projectCode || parentRow?.projectCode || "").trim();
+    if (!projectCode) return;
+    const codeKey = normalizeOverrideProjectCode(projectCode);
+    setResolvingOverrideCode(codeKey);
+    setActionError(null);
+    try {
+      const res = await fetch("/api/triage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "resolve_crm_override",
+          clientId: jobsClient.clientId,
+          clientName: jobsClient.clientName || jobsClient.name || "",
+          projectCode,
+          ...payload,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || "Failed to update CRM override.");
+      }
+      invalidateClientJobCaches();
+      await loadJobsData(jobsClient, "All", true);
+    } catch (err) {
+      setActionError(err?.message || "Failed to update CRM override.");
+    } finally {
+      setResolvingOverrideCode("");
+    }
+  }, [canOverrideCrm, jobsClient, invalidateClientJobCaches, loadJobsData]);
 
   const handleRelockCrmJob = useCallback((job) => {
     if (!job) return;
     const jobKey = getJobKey(job);
-    const parentRow = job?.rows?.[0] || job;
-    const isConf = String(job.tabName || parentRow.tabName || "Confirmed").toLowerCase() === "confirmed";
     const currentDraft = draftEditsRef.current?.[jobKey] || {};
-    const hasLockedDraft = Object.keys(currentDraft).some((k) => !(isConf && k === "rechargedExpenses"));
+    const hasLockedDraft = Object.keys(currentDraft).some((k) =>
+      isCrmJobFieldLocked(job, k, { crmTool, crmDrives, crmFieldLocks })
+    );
     if (hasLockedDraft) {
-      if (!window.confirm("Discard unsaved changes and re-lock this job?")) return;
+      if (!window.confirm("Discard unsaved changes to CRM-locked fields and re-lock this job?")) return;
       setDraftEdits((prev) => {
         const cur = prev[jobKey];
         if (!cur) return prev;
         const next = { ...prev };
-        if (isConf && cur.rechargedExpenses !== undefined) {
-          next[jobKey] = { rechargedExpenses: cur.rechargedExpenses };
+        const kept = {};
+        for (const [fk, fv] of Object.entries(cur)) {
+          if (!isCrmJobFieldLocked(job, fk, { crmTool, crmDrives, crmFieldLocks })) {
+            kept[fk] = fv;
+          }
+        }
+        if (Object.keys(kept).length > 0) {
+          next[jobKey] = kept;
         } else {
           delete next[jobKey];
         }
@@ -668,7 +728,13 @@ export default function JobsView({
       next.delete(jobKey);
       return next;
     });
-  }, [getJobKey]);
+    setCrmOverrideNotesByKey((prev) => {
+      if (!Object.prototype.hasOwnProperty.call(prev, jobKey)) return prev;
+      const next = { ...prev };
+      delete next[jobKey];
+      return next;
+    });
+  }, [getJobKey, crmTool, crmDrives, crmFieldLocks]);
 
   // Check if a specific job has unsaved changes
   const isJobDirty = (jobKey) => {
@@ -730,11 +796,8 @@ export default function JobsView({
   // Update a single draft field for a job
   const handleDraftFieldChange = (job, fieldKey, newValue) => {
     if (!job) return;
-    const isCrm = isCrmDeal(job, crmTool, crmDrives);
     const isUnlocked = isJobCrmUnlocked(job);
-    const isLocked = Boolean(isReadOnlyUser || (isCrm && !isUnlocked));
-    const isConf = String(job.tabName || job.rows?.[0]?.tabName || "Confirmed").toLowerCase() === "confirmed";
-    if (isLocked && !(isConf && !isReadOnlyUser && fieldKey === "rechargedExpenses")) {
+    if (isFieldLockedForJob(job, fieldKey, isUnlocked)) {
       return;
     }
     const jobKey = getJobKey(job);
@@ -891,7 +954,7 @@ export default function JobsView({
           jobName: currentDraft.jobName || parentRow.jobName || job.jobName,
           updates,
           ...(isConfirmedOverride ? { confirmFormulaOverride: true } : {}),
-          ...(isJobCrmUnlocked(job) ? { crmOverride: true } : {}),
+          ...(isJobCrmUnlocked(job) ? { crmOverride: true, ...(crmOverrideNotesByKey[jobKey] ? { crmOverrideNote: crmOverrideNotesByKey[jobKey] } : {}) } : {}),
         })
       });
       const data = await res.json();
@@ -943,7 +1006,7 @@ export default function JobsView({
           clientName: jobsClient.clientName || jobsClient.name || "",
           pipelineRow: pipelineRowNum,
           ...(job.jobUuid ? { jobUuid: job.jobUuid } : {}),
-          ...(isUnlocked ? { crmOverride: true } : {}),
+          ...(isUnlocked ? { crmOverride: true, ...(crmOverrideNotesByKey[jobKey] ? { crmOverrideNote: crmOverrideNotesByKey[jobKey] } : {}) } : {}),
         })
       });
 
@@ -1066,7 +1129,7 @@ export default function JobsView({
         clientName: jobsClient.clientName || jobsClient.name || "",
         confirmedRow: confirmedRowNum,
         ...(job.jobUuid ? { jobUuid: job.jobUuid } : {}),
-        ...(isUnlocked ? { crmOverride: true } : {}),
+        ...(isUnlocked ? { crmOverride: true, ...(crmOverrideNotesByKey[jobKey] ? { crmOverrideNote: crmOverrideNotesByKey[jobKey] } : {}) } : {}),
       };
       if (targetLikelihood) {
         payload.likelihood = targetLikelihood;
@@ -1212,7 +1275,7 @@ export default function JobsView({
           rowNum: pipelineRowNum,
           ...(job.jobUuid ? { jobUuid: job.jobUuid } : {}),
           updates,
-          ...(isUnlocked ? { crmOverride: true } : {}),
+          ...(isUnlocked ? { crmOverride: true, ...(crmOverrideNotesByKey[jobKey] ? { crmOverrideNote: crmOverrideNotesByKey[jobKey] } : {}) } : {}),
         }),
       });
 
@@ -1639,7 +1702,7 @@ export default function JobsView({
 
     const updates = [];
     Object.keys(currentDraft).forEach((fieldKey) => {
-      if (isCrm && !isUnlocked && !(isConfirmed && fieldKey === "rechargedExpenses")) return;
+      if (isFieldLockedForJob(job, fieldKey, isUnlocked)) return;
       const meta = FIELD_MAP[fieldKey];
       if (!meta) return;
       let val = currentDraft[fieldKey];
@@ -1774,7 +1837,7 @@ export default function JobsView({
           jobName: currentDraft.jobName || parentRow.jobName || job.jobName,
           updates,
           ...(isConfirmedOverride ? { confirmFormulaOverride: true } : {}),
-          ...(isJobCrmUnlocked(job) ? { crmOverride: true } : {}),
+          ...(isJobCrmUnlocked(job) ? { crmOverride: true, ...(crmOverrideNotesByKey[jobKey] ? { crmOverrideNote: crmOverrideNotesByKey[jobKey] } : {}) } : {}),
         })
       });
 
@@ -1878,7 +1941,17 @@ export default function JobsView({
 
       invalidateClientJobCaches();
 
-      if (data.shiftedExistingRows) {
+      const usedOverrideOnSave = isJobCrmUnlocked(job);
+      if (usedOverrideOnSave) {
+        setCrmOverrideNotesByKey((prev) => {
+          if (!Object.prototype.hasOwnProperty.call(prev, jobKey)) return prev;
+          const next = { ...prev };
+          delete next[jobKey];
+          return next;
+        });
+      }
+
+      if (data.shiftedExistingRows || usedOverrideOnSave) {
         loadJobsData(jobsClient, "All", true, true);
       } else if (data.backgroundProvisioning) {
         setTimeout(() => loadJobsData(jobsClient, "All", true, true), 4000);
@@ -2959,11 +3032,28 @@ export default function JobsView({
                           const isConfirmed = tabName.toLowerCase() === "confirmed";
                           const isJobFromCrm = isCrmDeal(job, crmTool, crmDrives);
                           const crmDisplayName = getCrmDisplayName(crmTool);
-                          const isCrmUnlocked = Boolean(isSysAdmin && !isReadOnlyUser && isJobFromCrm && unlockedCrmJobKeys.has(jobKey));
+                          const isCrmUnlocked = isJobCrmUnlocked(job);
                           const isJobLocked = Boolean(isReadOnlyUser || (isJobFromCrm && !isCrmUnlocked));
-                          const lockTooltip = isJobLocked
-                            ? (isReadOnlyUser ? "Read-only session" : `Locked — synced with ${crmDisplayName}${isSysAdmin ? ". Click Unlock to edit." : ""}`)
-                            : (isJobFromCrm ? `Admin override active (${crmDisplayName}): changes may be overwritten at the next sync.` : undefined);
+                          const isClientLocked = isFieldLockedForJob(job, "client", isCrmUnlocked);
+                          const isJobNameLocked = isFieldLockedForJob(job, "jobName", isCrmUnlocked);
+                          const isTypeLocked = isFieldLockedForJob(job, "projectRetainer", isCrmUnlocked);
+                          const isRevFieldLocked = isFieldLockedForJob(job, "revenue", isCrmUnlocked);
+                          const isDcFieldLocked = isFieldLockedForJob(job, "directCosts", isCrmUnlocked);
+                          const isStartLocked = isFieldLockedForJob(job, "startDate", isCrmUnlocked);
+                          const isEndLocked = isFieldLockedForJob(job, "endDate", isCrmUnlocked);
+                          const isLikLocked = isFieldLockedForJob(job, "likelihood", isCrmUnlocked);
+                          const jobProjectCodeNorm = normalizeOverrideProjectCode(job.projectCode || parentRow.projectCode || "");
+                          const jobOverride = (isJobFromCrm && jobProjectCodeNorm && crmOverridesByCode?.[jobProjectCodeNorm]) || null;
+                          const getFieldLockTitle = (fieldLocked) => (
+                            fieldLocked
+                              ? (isReadOnlyUser
+                                ? "Read-only session"
+                                : `Locked — syncing with ${crmDisplayName}${canOverrideCrm ? ". Click Unlock to edit." : ""}`)
+                              : (isJobFromCrm && isCrmUnlocked
+                                ? `Manual override active (${crmDisplayName}): preserved for 14 days unless changed in ${crmDisplayName}.`
+                                : undefined)
+                          );
+                          const lockTooltip = getFieldLockTitle(isJobLocked);
                           const addedBadgeInfo = resolveJobAddedBadgeInfo(job, { isCrmDeal: isJobFromCrm, crmDisplayName });
 
                           // Current values (draft if modified, else parentRow)
@@ -3101,7 +3191,29 @@ export default function JobsView({
                                         {isConfirmed ? "Confirmed" : "Pipeline"}
                                       </span>
                                       {isJobFromCrm && <CrmSyncBadge crmDisplayName={crmDisplayName} />}
-                                      {isJobFromCrm && isSysAdmin && !isReadOnlyUser && (
+                                      {jobOverride?.hasActiveOverride && (
+                                        <span
+                                          title={
+                                            jobOverride.conflictState
+                                              ? `CRM sync conflict: ${jobOverride.conflictReason || "Review required"}`
+                                              : (jobOverride.stale ? "Manual override active for over 14 days" : `Manual override active (${crmDisplayName})`)
+                                          }
+                                          style={{
+                                            display: "inline-block",
+                                            padding: "1px 6px",
+                                            borderRadius: "10px",
+                                            fontSize: "9.5px",
+                                            fontWeight: "700",
+                                            background: jobOverride.conflictState ? "#fef2f2" : (jobOverride.stale ? "#fff7ed" : "#fefce8"),
+                                            color: jobOverride.conflictState ? "#b91c1c" : (jobOverride.stale ? "#c2410c" : "#a16207"),
+                                            border: jobOverride.conflictState ? "1px solid #fecaca" : (jobOverride.stale ? "1px solid #fed7aa" : "1px solid #fde68a"),
+                                            whiteSpace: "nowrap"
+                                          }}
+                                        >
+                                          {jobOverride.conflictState ? "Sync conflict" : (jobOverride.stale ? "Override stale" : "Overridden")}
+                                        </span>
+                                      )}
+                                      {isJobFromCrm && canOverrideCrm && !isReadOnlyUser && (
                                         <button
                                           type="button"
                                           onClick={(e) => {
@@ -3114,8 +3226,8 @@ export default function JobsView({
                                           }}
                                           title={
                                             isCrmUnlocked
-                                              ? `CRM override active for this ${crmDisplayName} deal. Click to re-lock.`
-                                              : `Unlock this ${crmDisplayName} deal for admin override editing`
+                                              ? `Manual override active for this ${crmDisplayName} deal. Click to re-lock.`
+                                              : `Unlock this ${crmDisplayName} deal for manual override editing`
                                           }
                                           style={{
                                             display: "inline-flex",
@@ -3282,14 +3394,14 @@ export default function JobsView({
                                     onChange={(e) => handleDraftFieldChange(job, "client", e.target.value)}
                                     onKeyDown={(e) => handleFieldKeyDown(e, job, "client")}
                                     placeholder="Client name"
-                                    disabled={isJobLocked}
-                                    readOnly={isJobLocked}
-                                    title={lockTooltip}
+                                    disabled={isClientLocked}
+                                    readOnly={isClientLocked}
+                                    title={getFieldLockTitle(isClientLocked)}
                                     isDirty={isDirty && draftEdits[jobKey]?.client !== undefined}
                                     isSearchMatch={clientMatched}
                                     style={{
                                       fontWeight: "600",
-                                      color: isJobLocked ? "#64748b" : "#0f172a"
+                                      color: isClientLocked ? "#64748b" : "#0f172a"
                                     }}
                                   />
                                 </td>
@@ -3301,14 +3413,14 @@ export default function JobsView({
                                     onChange={(e) => handleDraftFieldChange(job, "jobName", e.target.value)}
                                     onKeyDown={(e) => handleFieldKeyDown(e, job, "jobName")}
                                     placeholder="Job name"
-                                    disabled={isJobLocked}
-                                    readOnly={isJobLocked}
-                                    title={lockTooltip}
+                                    disabled={isJobNameLocked}
+                                    readOnly={isJobNameLocked}
+                                    title={getFieldLockTitle(isJobNameLocked)}
                                     isDirty={isDirty && draftEdits[jobKey]?.jobName !== undefined}
                                     isSearchMatch={jobNameMatched}
                                     style={{
                                       fontWeight: "500",
-                                      color: isJobLocked ? "#64748b" : "#334155"
+                                      color: isJobNameLocked ? "#64748b" : "#334155"
                                     }}
                                   />
                                   {nestedMatchSummary && nestedMatchSummary.totalCount > 0 && (
@@ -3510,17 +3622,17 @@ export default function JobsView({
                                           value={isRetainer ? "Retainer" : "Project"}
                                           onChange={(e) => handleDraftFieldChange(job, "projectRetainer", e.target.value)}
                                           onKeyDown={(e) => handleFieldKeyDown(e, job, "projectRetainer")}
-                                          disabled={isJobLocked}
-                                          title={lockTooltip}
+                                          disabled={isTypeLocked}
+                                          title={getFieldLockTitle(isTypeLocked)}
                                           style={{
                                             padding: "3px 6px",
                                             borderRadius: "5px",
                                             border: isDirty && draftEdits[jobKey]?.projectRetainer !== undefined ? "1px solid #f59e0b" : "1px solid #e2e8f0",
-                                            background: isJobLocked ? "#f8fafc" : (isRetainer ? "#e0f2fe" : "#f3e8ff"),
-                                            color: isJobLocked ? "#64748b" : (isRetainer ? "#0284c7" : "#7e22ce"),
+                                            background: isTypeLocked ? "#f8fafc" : (isRetainer ? "#e0f2fe" : "#f3e8ff"),
+                                            color: isTypeLocked ? "#64748b" : (isRetainer ? "#0284c7" : "#7e22ce"),
                                             fontSize: "11px",
                                             fontWeight: "600",
-                                            cursor: isJobLocked ? "not-allowed" : "pointer",
+                                            cursor: isTypeLocked ? "not-allowed" : "pointer",
                                             outline: "none"
                                           }}
                                         >
@@ -3577,12 +3689,14 @@ export default function JobsView({
                                     const revExtLinked = Boolean(revExtLink?.spreadsheetId);
                                     const dcExtLinked = !isVarSeries && Boolean(extLinks?.directCosts?.spreadsheetId);
                                     const hasSplit = String(unevenSplitVal || "").trim().toLowerCase().startsWith("[split]");
-                                    const canShowSync = Boolean(!isVarSeries && externalSheetLinkingEnabled && !auth?.user?.isReadOnly && !isJobFromCrm && !job.isJobCosting && !hasSplit);
-                                    const showRevSync = canShowSync && (Boolean(externalLinkToggleByKey[jobKey]) || revExtLinked || dcExtLinked);
-                                    const revDisabled = Boolean(isJobLocked || revExtLinked);
+                                    const revAllowedExt = !isFieldLockedForJob(job, "revenue", false);
+                                    const dcAllowedExt = !isFieldLockedForJob(job, "directCosts", false);
+                                    const canShowSync = Boolean(!isVarSeries && externalSheetLinkingEnabled && !auth?.user?.isReadOnly && revAllowedExt && !job.isJobCosting && !hasSplit);
+                                    const showRevSync = canShowSync && (Boolean(externalLinkToggleByKey[jobKey]) || revExtLinked || (dcAllowedExt && dcExtLinked));
+                                    const revDisabled = Boolean(isRevFieldLocked || revExtLinked);
                                     const revTitle = revExtLinked
                                       ? "Synced with Google Sheet — click the sync icon to edit or remove"
-                                      : lockTooltip;
+                                      : getFieldLockTitle(isRevFieldLocked);
                                     return (
                                       <div style={{ position: "relative", display: "flex", alignItems: "center", gap: "4px" }}>
                                         <input
@@ -3726,12 +3840,14 @@ export default function JobsView({
                                     const dcExtLinked = Boolean(dcExtLink?.spreadsheetId);
                                     const revExtLinked = !isVarSeries && Boolean(extLinks?.revenue?.spreadsheetId);
                                     const hasSplit = String(unevenSplitVal || "").trim().toLowerCase().startsWith("[split]");
-                                    const canShowSync = Boolean(!isVarSeries && externalSheetLinkingEnabled && !auth?.user?.isReadOnly && !isJobFromCrm && !job.isJobCosting && !hasSplit);
-                                    const showDcSync = canShowSync && (Boolean(externalLinkToggleByKey[jobKey]) || revExtLinked || dcExtLinked);
-                                    const dcDisabled = Boolean(isJobLocked || dcExtLinked);
+                                    const revAllowedExt = !isFieldLockedForJob(job, "revenue", false);
+                                    const dcAllowedExt = !isFieldLockedForJob(job, "directCosts", false);
+                                    const canShowSync = Boolean(!isVarSeries && externalSheetLinkingEnabled && !auth?.user?.isReadOnly && dcAllowedExt && !job.isJobCosting && !hasSplit);
+                                    const showDcSync = canShowSync && (Boolean(externalLinkToggleByKey[jobKey]) || (revAllowedExt && revExtLinked) || dcExtLinked);
+                                    const dcDisabled = Boolean(isDcFieldLocked || dcExtLinked);
                                     const dcTitle = dcExtLinked
                                       ? "Synced with Google Sheet — click the sync icon to edit or remove"
-                                      : lockTooltip;
+                                      : getFieldLockTitle(isDcFieldLocked);
                                     return (
                                       <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
                                         <input
@@ -3867,11 +3983,11 @@ export default function JobsView({
                                     onChange={(val) => handleDraftFieldChange(job, "startDate", val)}
                                     onKeyDown={(e) => handleFieldKeyDown(e, job, "startDate")}
                                     isDirty={isDirty && draftEdits[jobKey]?.startDate !== undefined}
-                                    disabled={isJobLocked}
-                                    readOnly={isJobLocked}
-                                    title={lockTooltip}
-                                    defaultBg={isJobLocked ? "#f8fafc" : "transparent"}
-                                    style={isJobLocked ? { cursor: "not-allowed", color: "#64748b" } : undefined}
+                                    disabled={isStartLocked}
+                                    readOnly={isStartLocked}
+                                    title={getFieldLockTitle(isStartLocked)}
+                                    defaultBg={isStartLocked ? "#f8fafc" : "transparent"}
+                                    style={isStartLocked ? { cursor: "not-allowed", color: "#64748b" } : undefined}
                                   />
                                 </td>
 
@@ -3880,7 +3996,7 @@ export default function JobsView({
                                   {isNoEndDateSentinel(endDateVal) ? (
                                     <div style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
                                       <div
-                                        title={isJobLocked ? lockTooltip : undefined}
+                                        title={isEndLocked ? getFieldLockTitle(isEndLocked) : undefined}
                                         style={{
                                           padding: "3px 6px",
                                           borderRadius: "5px",
@@ -3890,36 +4006,36 @@ export default function JobsView({
                                           color: "#64748b",
                                           fontWeight: "500",
                                           whiteSpace: "nowrap",
-                                          cursor: isJobLocked ? "not-allowed" : "default"
+                                          cursor: isEndLocked ? "not-allowed" : "default"
                                         }}
                                       >
                                         No end date
                                       </div>
                                       {isRetainer && (
                                         <label
-                                          title={isJobLocked ? lockTooltip : undefined}
+                                          title={isEndLocked ? getFieldLockTitle(isEndLocked) : undefined}
                                           style={{
                                             display: "inline-flex",
                                             alignItems: "center",
                                             gap: "4px",
                                             fontSize: "10px",
                                             fontWeight: "600",
-                                            color: isJobLocked ? "#94a3b8" : "#475569",
-                                            cursor: isJobLocked ? "not-allowed" : "pointer",
+                                            color: isEndLocked ? "#94a3b8" : "#475569",
+                                            cursor: isEndLocked ? "not-allowed" : "pointer",
                                             userSelect: "none"
                                           }}
                                         >
                                           <input
                                             type="checkbox"
                                             checked={true}
-                                            disabled={isJobLocked}
+                                            disabled={isEndLocked}
                                             onChange={(e) => {
-                                              if (isJobLocked) return;
+                                              if (isEndLocked) return;
                                               if (!e.target.checked) {
                                                 handleDraftFieldChange(job, "endDate", startDateVal || "");
                                               }
                                             }}
-                                            style={{ margin: 0, cursor: isJobLocked ? "not-allowed" : "pointer" }}
+                                            style={{ margin: 0, cursor: isEndLocked ? "not-allowed" : "pointer" }}
                                           />
                                           No end date
                                         </label>
@@ -3932,37 +4048,37 @@ export default function JobsView({
                                         onChange={(val) => handleDraftFieldChange(job, "endDate", val)}
                                         onKeyDown={(e) => handleFieldKeyDown(e, job, "endDate")}
                                         isDirty={isDirty && draftEdits[jobKey]?.endDate !== undefined}
-                                        disabled={isJobLocked}
-                                        readOnly={isJobLocked}
-                                        title={lockTooltip}
-                                        defaultBg={isJobLocked ? "#f8fafc" : "transparent"}
-                                        style={isJobLocked ? { cursor: "not-allowed", color: "#64748b" } : undefined}
+                                        disabled={isEndLocked}
+                                        readOnly={isEndLocked}
+                                        title={getFieldLockTitle(isEndLocked)}
+                                        defaultBg={isEndLocked ? "#f8fafc" : "transparent"}
+                                        style={isEndLocked ? { cursor: "not-allowed", color: "#64748b" } : undefined}
                                       />
                                       {isRetainer && (
                                         <label
-                                          title={isJobLocked ? lockTooltip : undefined}
+                                          title={isEndLocked ? getFieldLockTitle(isEndLocked) : undefined}
                                           style={{
                                             display: "inline-flex",
                                             alignItems: "center",
                                             gap: "4px",
                                             fontSize: "10px",
                                             fontWeight: "600",
-                                            color: isJobLocked ? "#94a3b8" : "#475569",
-                                            cursor: isJobLocked ? "not-allowed" : "pointer",
+                                            color: isEndLocked ? "#94a3b8" : "#475569",
+                                            cursor: isEndLocked ? "not-allowed" : "pointer",
                                             userSelect: "none"
                                           }}
                                         >
                                           <input
                                             type="checkbox"
                                             checked={false}
-                                            disabled={isJobLocked}
+                                            disabled={isEndLocked}
                                             onChange={(e) => {
-                                              if (isJobLocked) return;
+                                              if (isEndLocked) return;
                                               if (e.target.checked) {
                                                 handleDraftFieldChange(job, "endDate", NO_END_DATE_SHEET_VALUE);
                                               }
                                             }}
-                                            style={{ margin: 0, cursor: isJobLocked ? "not-allowed" : "pointer" }}
+                                            style={{ margin: 0, cursor: isEndLocked ? "not-allowed" : "pointer" }}
                                           />
                                           No end date
                                         </label>
@@ -3978,29 +4094,29 @@ export default function JobsView({
                                     value={likelihoodVal !== undefined && likelihoodVal !== "" ? likelihoodVal : (isConfirmed ? "100%" : "")}
                                     onChange={(e) => handleDraftFieldChange(job, "likelihood", e.target.value)}
                                     onKeyDown={(e) => handleFieldKeyDown(e, job, "likelihood")}
-                                    disabled={isJobLocked}
-                                    readOnly={isJobLocked}
+                                    disabled={isLikLocked}
+                                    readOnly={isLikLocked}
                                     placeholder={isConfirmed ? "100%" : "50%"}
-                                    title={isJobLocked ? lockTooltip : (lockTooltip || (isConfirmed ? "Confirmed (100%). Change to <100% and save to unconfirm." : "Pipeline likelihood. Change to 100% and save to confirm."))}
+                                    title={isLikLocked ? getFieldLockTitle(isLikLocked) : (getFieldLockTitle(isLikLocked) || (isConfirmed ? "Confirmed (100%). Change to <100% and save to unconfirm." : "Pipeline likelihood. Change to 100% and save to confirm."))}
                                     style={{
                                       width: "60px",
                                       padding: "3px 5px",
                                       borderRadius: "5px",
                                       border: isDirty && draftEdits[jobKey]?.likelihood !== undefined ? "1px solid #f59e0b" : "1px solid transparent",
-                                      background: isJobLocked ? "#f8fafc" : (isConfirmed && (draftEdits[jobKey]?.likelihood === undefined || draftEdits[jobKey]?.likelihood === "100%") ? "#f0fdf4" : "transparent"),
+                                      background: isLikLocked ? "#f8fafc" : (isConfirmed && (draftEdits[jobKey]?.likelihood === undefined || draftEdits[jobKey]?.likelihood === "100%") ? "#f0fdf4" : "transparent"),
                                       fontSize: "12px",
                                       fontWeight: "600",
-                                      color: isJobLocked ? "#64748b" : (isConfirmed && (draftEdits[jobKey]?.likelihood === undefined || draftEdits[jobKey]?.likelihood === "100%") ? "#15803d" : "#0369a1"),
-                                      cursor: isJobLocked ? "not-allowed" : "text",
+                                      color: isLikLocked ? "#64748b" : (isConfirmed && (draftEdits[jobKey]?.likelihood === undefined || draftEdits[jobKey]?.likelihood === "100%") ? "#15803d" : "#0369a1"),
+                                      cursor: isLikLocked ? "not-allowed" : "text",
                                       outline: "none"
                                     }}
                                     onFocus={(e) => {
-                                      if (isJobLocked) return;
+                                      if (isLikLocked) return;
                                       e.target.style.background = "#ffffff";
                                       e.target.style.borderColor = "#3b82f6";
                                     }}
                                     onBlur={(e) => {
-                                      if (isJobLocked) return;
+                                      if (isLikLocked) return;
                                       e.target.style.background = isConfirmed && (draftEdits[jobKey]?.likelihood === undefined || draftEdits[jobKey]?.likelihood === "100%") ? "#f0fdf4" : "transparent";
                                       e.target.style.borderColor = isDirty && draftEdits[jobKey]?.likelihood !== undefined ? "#f59e0b" : "transparent";
                                       if (draftEdits[jobKey]?.likelihood !== undefined) {
@@ -4035,7 +4151,7 @@ export default function JobsView({
                                 </td>
                               </tr>
 
-                              {isExpanded && <JobsViewExpandedRow ctx={{ auth, deletingJobKeys, draftEdits, effectiveViewMode, externalLinkToggleByKey, externalSheetLinkingEnabled, filterType, handleAddNewExpensePlaceholder, handleAddNewInvoicePlaceholder, handleConfirmJob, handleDiscardChanges, handleDraftFieldChange, handleDuplicateJobClick, handleFieldKeyDown, handleMarkAlreadyConfirmed, handleRelockCrmJob, handleRenewalJobClick, handleRequestUnlockCrmJob, handleSaveJob, handleUnconfirmJob, hasAccountingIntegration, invalidateClientJobCaches, isAdmin, isSysAdmin, jobsClient, jobsTab, loadJobsData, markingAlreadyConfirmedKeys, openSlotNoteModal, outgoingsPullPendingRef, rechargedToggleByKey, searchQuery, searchScope, setAssignModalConfig, setDeletingJob, setDirectCostsEditSlot, setExtLinkModalTarget, setExternalLinkToggleByKey, setInvoicesEditSlot, setJobsEditSplit, setRechargedToggleByKey, setRetainersEditJob, setSelectedJobForDetail, setUnlinkingExtKeys, splitEnabled, unlinkingExtKeys }} row={{ crmDisplayName, dateConfVal, effectiveJobForDisplay, endDateVal, isConfirmed, isConfirming, isCrmUnlocked, isDirty, isExpanded, isJobFromCrm, isJobLocked, isRetainer, isSaving, job, jobKey, leadSrcVal, likelihoodVal, lockTooltip, lsOptions, metrics, parentRow, plOptions, prodLineVal, projectCodeVal, rechVal, tabName, unevenSplitVal, vatVal }} />}
+                              {isExpanded && <JobsViewExpandedRow ctx={{ auth, canOverrideCrm, deletingJobKeys, draftEdits, effectiveViewMode, externalLinkToggleByKey, externalSheetLinkingEnabled, filterType, handleAddNewExpensePlaceholder, handleAddNewInvoicePlaceholder, handleConfirmJob, handleDiscardChanges, handleDraftFieldChange, handleDuplicateJobClick, handleFieldKeyDown, handleMarkAlreadyConfirmed, handleQuickResolveCrmOverride, handleRelockCrmJob, handleRenewalJobClick, handleRequestUnlockCrmJob, handleSaveJob, handleUnconfirmJob, hasAccountingIntegration, invalidateClientJobCaches, isAdmin, isFieldLockedForJob, isSysAdmin, jobsClient, jobsTab, loadJobsData, markingAlreadyConfirmedKeys, openSlotNoteModal, outgoingsPullPendingRef, rechargedToggleByKey, resolvingOverrideCode, searchQuery, searchScope, setAssignModalConfig, setDeletingJob, setDirectCostsEditSlot, setExtLinkModalTarget, setExternalLinkToggleByKey, setInvoicesEditSlot, setJobsEditSplit, setRechargedToggleByKey, setRetainersEditJob, setSelectedJobForDetail, setUnlinkingExtKeys, splitEnabled, unlinkingExtKeys }} row={{ crmDisplayName, dateConfVal, effectiveJobForDisplay, endDateVal, isConfirmed, isConfirming, isCrmUnlocked, isDirty, isExpanded, isJobFromCrm, isJobLocked, isRetainer, isSaving, job, jobKey, jobOverride, leadSrcVal, likelihoodVal, lockTooltip, lsOptions, metrics, parentRow, plOptions, prodLineVal, projectCodeVal, rechVal, tabName, unevenSplitVal, vatVal }} />}
                             </React.Fragment>
                           );
                         })}

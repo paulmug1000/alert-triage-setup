@@ -486,6 +486,7 @@ export const DeepDiveEngine = {
           list.push({
             name: String(name).trim(),
             role: String(role || "").trim(),
+            staffKind: "employee",
             amount: Math.round(totalCost * applicablePct * 100) / 100,
             totalCost: totalCost,
             pct: applicablePct,
@@ -513,6 +514,7 @@ export const DeepDiveEngine = {
           list.push({
             name: s.name,
             role: s.role || "",
+            staffKind: "employee",
             amount: amt,
             totalCost: monthlyCost,
             pct: applicablePct,
@@ -2089,6 +2091,7 @@ export function buildDeepDiveData({
         contractors.push({
           name: c.name,
           role: "",
+          staffKind: "contractor",
           amount: amt,
           totalCost: rawAmt,
           pct: applicablePct,
@@ -2115,6 +2118,9 @@ export function buildDeepDiveData({
             : (jItem.detail || "");
           contractors.push({
             name: jobLabel,
+            client: jItem.client || "",
+            jobName: jItem.name || "",
+            isJobDirectCost: true,
             role: "",
             detail: jobDetail,
             amount: amt,
@@ -3078,6 +3084,7 @@ export function buildBudgetDeepDiveData({
         return {
           name: String(s?.name || "").trim() || "Unnamed employee",
           role: "",
+          staffKind: "employee",
           amount,
           totalCost: round2(totalCost),
           pct,
@@ -3101,6 +3108,7 @@ export function buildBudgetDeepDiveData({
         return {
           name: String(c?.name || "").trim() || "Unnamed contractor",
           role: "",
+          staffKind: "contractor",
           amount,
           totalCost: round2(totalCost),
           pct,
@@ -3115,6 +3123,7 @@ export function buildBudgetDeepDiveData({
         if (Math.abs(amount) >= 0.01) {
           contractors.push({
             name: String(dc?.name || "").trim() || "Other direct costs",
+            isJobDirectCost: true,
             role: "",
             detail: dc?.detail || "",
             amount,

@@ -2193,7 +2193,7 @@ async function fetchXeroCostTransactions_({
           const baseVat = Math.round(lineVat * convFactor * 100) / 100;
           const baseGross = Math.round(lineGross * convFactor * 100) / 100;
 
-          const lineRatio = effectiveTotal > 0 && Math.abs(baseGross - effectiveTotal) > 0.01 ? baseGross / effectiveTotal : 1;
+          const lineRatio = effectiveTotal > 0 && Math.abs(lineGross - effectiveTotal) > 0.01 ? lineGross / effectiveTotal : 1;
           const baseDue = Math.round(rawDue * lineRatio * convFactor * 100) / 100;
           const basePaid = Math.round(rawPaid * lineRatio * convFactor * 100) / 100;
 
@@ -3648,6 +3648,164 @@ export async function pullNativeYear0ProfitAndLoss(ctx, options = {}) {
     tool,
     rowsCount: Math.max(0, nextGrid.length - 1),
     nextGrid,
+    lastError: "",
+  };
+}
+
+/**
+ * Fetches monthly P&L reports for arbitrary closed historical `YYYY-MM` months
+ * outside the rolling 12-month `PLFromApp` window and stores them in `system_config`
+ * under `cross_check_pl_archive:<clientId>` without altering `PLFromApp`.
+ */
+export async function pullHistoricalMonthsProfitAndLossArchive(
+  ctx,
+  targetYms = [],
+  options = {}
+) {
+  const {
+    tokenOverride = null,
+    fetchImpl = null,
+    sleepImpl = null,
+    persistToDb = true,
+    keyInfoOverride = null,
+  } = options;
+
+  const cleanSet = new Set();
+  for (const rawYm of Array.isArray(targetYms) ? targetYms : []) {
+    const s = String(rawYm || "").trim();
+    if (/^\d{4}-\d{2}$/.test(s)) cleanSet.add(s);
+  }
+  const boundedYms = Array.from(cleanSet).sort().slice(-24);
+  if (boundedYms.length === 0) {
+    return {
+      success: true,
+      fetchedMonths: [],
+      rowsCount: 0,
+      headers: ["Description"],
+      rows: [],
+      lastError: "",
+    };
+  }
+
+  const state = await loadConnectorContextState(ctx, keyInfoOverride);
+  const tki = state.tki || null;
+  const hasExplicitKeyInfo = Array.isArray(keyInfoOverride) && keyInfoOverride.length > 0;
+  const tool = normalizeAccountingToolName_(
+    hasExplicitKeyInfo ? readKeyInfoCellRaw(keyInfoOverride, "Q4", "Xero") : String(tki?.accounting_tool || "Xero")
+  );
+
+  let auth;
+  try {
+    auth = await resolveAccountingAuth_(
+      ctx,
+      { tki, keyInfoOverride: hasExplicitKeyInfo ? keyInfoOverride : null },
+      tool,
+      tokenOverride
+    );
+  } catch (err) {
+    return {
+      success: false,
+      fetchedMonths: [],
+      rowsCount: 0,
+      headers: ["Description"],
+      rows: [],
+      lastError: err.message || String(err),
+      reconnectRequired: Boolean(err.reconnectRequired),
+    };
+  }
+
+  if (!auth?.tenantOrRealmId) {
+    return {
+      success: false,
+      fetchedMonths: [],
+      rowsCount: 0,
+      headers: ["Description"],
+      rows: [],
+      lastError: `Missing ${tool === "quickbooks" ? "QuickBooks Realm ID" : "Xero Tenant ID"}.`,
+    };
+  }
+
+  // Build descending order because fetchMonthlyPLReportData_ splices headers at index 1
+  const monthStartDates = [];
+  for (let i = boundedYms.length - 1; i >= 0; i--) {
+    const [yrStr, moStr] = boundedYms[i].split("-");
+    monthStartDates.push(new Date(Number(yrStr), Number(moStr) - 1, 1));
+  }
+
+  const reportData = await fetchMonthlyPLReportData_({
+    tool,
+    accessToken: auth.accessToken,
+    tenantOrRealmId: auth.tenantOrRealmId,
+    monthStartDates,
+    fetchImpl,
+    sleepImpl,
+  });
+
+  if (reportData.rowOrder.length === 0) {
+    return {
+      success: false,
+      tool,
+      fetchedMonths: [],
+      rowsCount: 0,
+      headers: reportData.headers || ["Description"],
+      rows: [],
+      lastError: "Failed to fetch historical P&L report data.",
+    };
+  }
+
+  const nextGrid = buildPLMatrixFromReportData_(reportData, "CrossCheckPLArchive");
+  const parsed = parsePLTabGrid({
+    clientId: ctx?.clientId || "",
+    clientName: ctx?.clientName || "",
+    sourceTab: "CrossCheckPLArchive",
+    grid: nextGrid,
+  });
+
+  const archiveRows = parsed.rows.map((r) => ({
+    source_tab: "CrossCheckPLArchive",
+    sheet_row_num: r.sheet_row_num,
+    row_kind: r.row_kind,
+    section: r.section,
+    account_name: r.account_name,
+    monthly_amounts: r.monthly_amounts,
+  }));
+
+  if (persistToDb && ctx?.clientId) {
+    const supabase = getSupabaseAdmin();
+    if (supabase) {
+      const normalizedKey = String(ctx.clientId)
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]/g, "_");
+      const cfgKey = `cross_check_pl_archive:${normalizedKey}`;
+      const nowIso = new Date().toISOString();
+      const { error: upsertErr } = await supabase
+        .from("system_config")
+        .upsert(
+          {
+            key: cfgKey,
+            value: JSON.stringify({
+              headers: nextGrid[0] || [],
+              rows: archiveRows,
+              pulledAt: nowIso,
+            }),
+            updated_at: nowIso,
+          },
+          { onConflict: "key" }
+        );
+      if (upsertErr) {
+        throw new Error(`cross_check_pl_archive upsert failed: ${upsertErr.message}`);
+      }
+    }
+  }
+
+  return {
+    success: true,
+    tool,
+    fetchedMonths: boundedYms,
+    rowsCount: archiveRows.length,
+    headers: nextGrid[0] || [],
+    rows: archiveRows,
     lastError: "",
   };
 }

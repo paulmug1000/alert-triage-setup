@@ -126,22 +126,33 @@ export async function fetchCashData(clientName, clientSheetId, bypassCache = fal
     let storedBreakdowns = null;
     let relCashAdjustments = null;
     let usedRelCashGrid = false;
+    let taxBillMetaByTypeYm = new Map();
 
     if (useRelReads && useRelFinReads && sbCtx?.clientId) {
-      const [finRes, breakdownsRes, adjRes] = await Promise.all([
+      const { checkTaxBillsSchemaStatus } = await import("./taxBillsSchemaStatus.js");
+      const sbForTax = isSupabaseConfigured() ? getSupabaseAdmin() : null;
+      const tbSchema = sbForTax ? await checkTaxBillsSchemaStatus(sbForTax).catch(() => null) : null;
+      const [finRes, breakdownsRes, adjRes, tbRowsRes] = await Promise.all([
         loadRelationalFinancialGrids(sbCtx, ["Cash"], { includeFormulas: true, includeCashAdjustments: false }),
         getClientCashBankBreakdowns(resolvedClientName, forceMode ? { _forceInputsReadMode: forceMode } : {}),
-        isSupabaseConfigured()
+        sbForTax
           ? (async () => {
-            const sb = getSupabaseAdmin();
             const rows = [];
             for (let from = 0; ; from += 1000) {
-              const { data, error } = await sb
-                .from("pulse_cash_adjustments")
-                .select("sheet_row_num, sheet_col_idx, section_key, semantic_line_key, line_key, period_ym, raw_value, numeric_value, formula, cell_note")
-                .eq("client_id", sbCtx.clientId)
-                .order("id", { ascending: true })
-                .range(from, from + 999);
+              const q = tbSchema?.cashManagedColsReady
+                ? sbForTax
+                    .from("pulse_cash_adjustments")
+                    .select("sheet_row_num, sheet_col_idx, section_key, semantic_line_key, line_key, period_ym, raw_value, numeric_value, formula, cell_note, managed_by_tax_bills, managed_tax_bill_ids")
+                    .eq("client_id", sbCtx.clientId)
+                    .order("id", { ascending: true })
+                    .range(from, from + 999)
+                : sbForTax
+                    .from("pulse_cash_adjustments")
+                    .select("sheet_row_num, sheet_col_idx, section_key, semantic_line_key, line_key, period_ym, raw_value, numeric_value, formula, cell_note")
+                    .eq("client_id", sbCtx.clientId)
+                    .order("id", { ascending: true })
+                    .range(from, from + 999);
+              const { data, error } = await q;
               if (error) return null;
               if (Array.isArray(data) && data.length > 0) rows.push(...data);
               if (!Array.isArray(data) || data.length < 1000) break;
@@ -149,7 +160,47 @@ export async function fetchCashData(clientName, clientSheetId, bypassCache = fal
             return rows;
           })().catch(() => null)
           : Promise.resolve(null),
+        sbForTax && tbSchema?.taxBillsTableReady
+          ? (async () => {
+            const rows = [];
+            for (let from = 0; ; from += 1000) {
+              const { data, error } = await sbForTax
+                .from("pulse_tax_bills")
+                .select("id, tax_type, period_key, period_label, default_due_ym, actual_amount, cashflow_mode, payment_schedule, rebalance_schedule, status")
+                .eq("client_id", sbCtx.clientId)
+                .order("default_due_ym", { ascending: true })
+                .range(from, from + 999);
+              if (error) return [];
+              if (Array.isArray(data) && data.length > 0) rows.push(...data);
+              if (!Array.isArray(data) || data.length < 1000) break;
+            }
+            return rows;
+          })().catch(() => [])
+          : Promise.resolve([]),
       ]);
+      for (const tb of tbRowsRes || []) {
+        const sched = tb.cashflow_mode === "transfers_rebalance" ? tb.rebalance_schedule : tb.payment_schedule;
+        const list = Array.isArray(sched) && sched.length > 0 ? sched : [{ payment_ym: tb.default_due_ym, amount: tb.actual_amount }];
+        for (let i = 0; i < list.length; i++) {
+          const ym = String(list[i]?.payment_ym || "").trim();
+          if (!ym) continue;
+          const k = `${tb.tax_type}:${ym}`;
+          if (!taxBillMetaByTypeYm.has(k)) {
+            taxBillMetaByTypeYm.set(k, {
+              billId: tb.id,
+              taxType: tb.tax_type,
+              periodKey: tb.period_key,
+              periodLabel: tb.period_label || tb.period_key,
+              defaultDueYm: tb.default_due_ym,
+              actualAmount: Number(tb.actual_amount) || 0,
+              cashflowMode: tb.cashflow_mode || "standard",
+              status: tb.status || "confirmed",
+              isSplit: list.length > 1,
+              instalmentCount: list.length,
+            });
+          }
+        }
+      }
       storedBreakdowns = breakdownsRes;
       relCashAdjustments = adjRes;
       if (finRes?.tabs?.Cash || isPureRel) {
@@ -323,11 +374,21 @@ export async function fetchCashData(clientName, clientSheetId, bypassCache = fal
           let bgColor = colorToCss(cellData?.effectiveFormat?.backgroundColor);
           const cellBold = Boolean(cellData?.effectiveFormat?.textFormat?.bold);
 
+          let isManagedByTaxBill = false;
+          let taxBillMeta = null;
           if (usedRelReads) {
             const adj =
               (label && m.monthKey ? cashAdjByKey.get(`${tblPrefix}${label.toLowerCase()}:${m.monthKey}`) : null) ||
               cashAdjByCoord.get(`${r}:${m.colIdx}`) ||
               null;
+            isManagedByTaxBill = Boolean(adj?.managed_by_tax_bills);
+            if (m.monthKey && (r === 19 || r === 20 || r === 21 || r === 22)) {
+              const tType = r === 21 || r === 22 ? "vat" : "corp_tax";
+              const matchedBill = taxBillMetaByTypeYm.get(`${tType}:${m.monthKey}`) || null;
+              if (matchedBill && (isManagedByTaxBill || r === 19 || r === 21)) {
+                taxBillMeta = { ...matchedBill, managed: isManagedByTaxBill };
+              }
+            }
             if (isEditable) {
               formula = adj?.formula || "";
               const rawVal = adj && adj.raw_value !== undefined && adj.raw_value !== null ? adj.raw_value : "";
@@ -372,6 +433,8 @@ export async function fetchCashData(clientName, clientSheetId, bypassCache = fal
             isEditable,
             bgColor,
             isBold: cellBold,
+            ...(taxBillMeta ? { taxBillMeta } : {}),
+            ...(isManagedByTaxBill ? { isManagedByTaxBill: true } : {}),
           };
 
           if (r === 36) {

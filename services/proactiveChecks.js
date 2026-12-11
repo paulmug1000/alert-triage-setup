@@ -26,6 +26,8 @@ import {
 import { getEomPayrollRunTargetMonthsForClient_ } from "./eomTools.js";
 import { pushOutgoingsAndExpenseBreakdownNative } from "./masterSyncEngine.js";
 import { loadRelationalDiscrepancies } from "./relationalComparisonEngine.js";
+import { loadClientCrmOverrides } from "./crmOverridesService.js";
+import { CRM_OVERRIDE_FIELD_LABELS, normalizeOverrideProjectCode } from "../utils/crmSyncPermissions.js";
 import {
   detectPLSectionForAccount,
   matchJournalTransactionsForCategory_,
@@ -1019,6 +1021,182 @@ export async function checkCrmIllegalDataCorrections_(clientName, masterSheetId,
     }
   } catch (e) { }
   return alerts;
+}
+
+export async function checkCrmOverrides_(clientName, masterSheetId, { clientId = null, crmTool = "", nowDate = new Date() } = {}) {
+  const out = { conflict: [], superseded: [], stale: [] };
+  try {
+    let effClientId = clientId;
+    if (!effClientId && (clientName || masterSheetId)) {
+      const sbCtx = await resolveSupabaseSheetContext({
+        ...(clientName ? { clientName } : {}),
+        ...(masterSheetId ? { spreadsheetId: masterSheetId } : {}),
+      }).catch(() => null);
+      effClientId = sbCtx?.clientId || null;
+    }
+    if (!effClientId) return out;
+
+    const overridesMap = await loadClientCrmOverrides(effClientId);
+    if (!(overridesMap instanceof Map) || overridesMap.size === 0) return out;
+
+    const nowMs = nowDate instanceof Date && !Number.isNaN(nowDate.getTime()) ? nowDate.getTime() : Date.now();
+    const MS_PER_DAY = 86400000;
+
+    for (const [codeKey, row] of overridesMap.entries()) {
+      if (!row) continue;
+      const projectCode = String(row.project_code || codeKey || "").trim();
+      const codeNorm = normalizeOverrideProjectCode(projectCode);
+      const endClientName = String(row.end_client_name || "").trim();
+      const jobName = String(row.job_name || "").trim();
+      const jobLabel = [endClientName, jobName].filter(Boolean).join(" — ") || projectCode;
+      const toolLabel = String(row.crm_tool || crmTool || "CRM").trim() || "CRM";
+
+      const conflict = row.conflict_state && typeof row.conflict_state === "object" ? row.conflict_state : null;
+      if (conflict?.kind) {
+        let heading = `CRM override conflict — ${jobLabel}`;
+        let detail = "";
+        if (conflict.kind === "crm_marked_lost") {
+          heading = `${toolLabel} status conflict — ${jobLabel}`;
+          detail = `${toolLabel} updated this deal's status to "${conflict.crmStatus || "Lost/Excluded"}", but it was manually forced to Confirmed in Pulse.`;
+        } else if (conflict.kind === "crm_removed") {
+          heading = `${toolLabel} deal missing — ${jobLabel}`;
+          detail = `This deal no longer appears in active ${toolLabel} data, but was manually forced to Confirmed in Pulse.`;
+        } else if (conflict.kind === "delete_blocked_actuals") {
+          heading = `Confirmed job protected from deletion — ${jobLabel}`;
+          detail = `${toolLabel} no longer includes this confirmed job, but Pulse kept it because it has linked accounting invoices or expenses.`;
+        }
+        out.conflict.push({
+          alertType: "crm_override_conflict",
+          alertKey: `crm_override_conflict|${clientName}|${codeNorm}|${conflict.kind}`,
+          heading,
+          detail,
+          clientName,
+          endClientName,
+          jobName,
+          projectCode,
+          crmTool: toolLabel,
+          metadata: {
+            clientName,
+            endClientName,
+            jobName,
+            projectCode,
+            crmTool: toolLabel,
+            tabName: "Confirmed",
+            conflict,
+            forcedBy: conflict.forcedBy || row.stage_override?.forcedBy || "",
+            note: conflict.note || row.stage_override?.note || "",
+          },
+        });
+      }
+
+      const supersededEvents = Array.isArray(row.superseded_events) ? row.superseded_events : [];
+      for (const ev of supersededEvents) {
+        if (!ev || !ev.id) continue;
+        const fieldLabel = ev.fieldLabel || CRM_OVERRIDE_FIELD_LABELS[ev.fieldKey] || ev.fieldKey || "Field";
+        const tabName = String(ev.tabName || "").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed";
+        out.superseded.push({
+          alertType: "crm_override_superseded",
+          alertKey: `crm_override_superseded|${clientName}|${codeNorm}|${ev.id}`,
+          heading: `${toolLabel} updated ${fieldLabel.toLowerCase()} — ${jobLabel}`,
+          detail: `${toolLabel} changed ${fieldLabel} from "${ev.crmBaselineValue ?? ""}" to "${ev.newCrmValue ?? ""}", replacing the manual override ("${ev.forcedValue ?? ""}").`,
+          clientName,
+          endClientName,
+          jobName,
+          projectCode,
+          crmTool: toolLabel,
+          metadata: {
+            clientName,
+            endClientName,
+            jobName,
+            projectCode,
+            crmTool: toolLabel,
+            tabName,
+            event: ev,
+            forcedBy: ev.forcedBy || "",
+            note: ev.note || "",
+          },
+        });
+      }
+
+      const fieldOverrides = row.field_overrides && typeof row.field_overrides === "object" ? row.field_overrides : {};
+      const staleFields = [];
+      for (const [fKey, ov] of Object.entries(fieldOverrides)) {
+        if (!ov || typeof ov !== "object") continue;
+        const graceMs = Date.parse(ov.graceEndsAt || "");
+        if (Number.isFinite(graceMs) && graceMs <= nowMs) {
+          const daysPast = Math.max(1, Math.floor((nowMs - graceMs) / MS_PER_DAY));
+          staleFields.push({
+            fieldKey: fKey,
+            fieldLabel: CRM_OVERRIDE_FIELD_LABELS[fKey] || fKey,
+            tabName: ov.tabName || "Confirmed",
+            forcedValue: ov.forcedValue ?? "",
+            crmBaselineValue: ov.crmBaselineValue ?? "",
+            forcedBy: ov.forcedBy || "",
+            forcedAt: ov.forcedAt || "",
+            graceEndsAt: ov.graceEndsAt || "",
+            daysOverdue: daysPast,
+            note: ov.note || "",
+          });
+        }
+      }
+
+      let staleStage = null;
+      const stageOv = row.stage_override && typeof row.stage_override === "object" ? row.stage_override : null;
+      if (stageOv?.forcedStage) {
+        const graceMs = Date.parse(stageOv.graceEndsAt || "");
+        if (Number.isFinite(graceMs) && graceMs <= nowMs) {
+          staleStage = {
+            forcedStage: stageOv.forcedStage,
+            crmBaselineStatus: stageOv.crmBaselineStatus || "",
+            forcedBy: stageOv.forcedBy || "",
+            forcedAt: stageOv.forcedAt || "",
+            graceEndsAt: stageOv.graceEndsAt || "",
+            daysOverdue: Math.max(1, Math.floor((nowMs - graceMs) / MS_PER_DAY)),
+            note: stageOv.note || "",
+          };
+        }
+      }
+
+      if (staleFields.length > 0 || staleStage) {
+        const summaryParts = [];
+        if (staleStage) {
+          summaryParts.push(`stage forced to ${staleStage.forcedStage === "confirmed" ? "Confirmed" : "Pipeline"}`);
+        }
+        if (staleFields.length > 0) {
+          summaryParts.push(staleFields.map((sf) => sf.fieldLabel).join(", "));
+        }
+        const primaryTab = staleStage
+          ? (staleStage.forcedStage === "confirmed" ? "Confirmed" : "Pipeline")
+          : (staleFields[0]?.tabName || "Confirmed");
+        out.stale.push({
+          alertType: "crm_override_stale",
+          alertKey: `crm_override_stale|${clientName}|${codeNorm}`,
+          heading: `Manual CRM override overdue — ${jobLabel}`,
+          detail: `${toolLabel} has not caught up after 14 days (${summaryParts.join("; ")}).`,
+          clientName,
+          endClientName,
+          jobName,
+          projectCode,
+          crmTool: toolLabel,
+          metadata: {
+            clientName,
+            endClientName,
+            jobName,
+            projectCode,
+            crmTool: toolLabel,
+            tabName: primaryTab,
+            staleFields,
+            staleStage,
+            forcedBy: staleStage?.forcedBy || staleFields[0]?.forcedBy || "",
+            note: staleStage?.note || staleFields[0]?.note || "",
+          },
+        });
+      }
+    }
+  } catch (err) {
+    console.warn(`[checkCrmOverrides_] Warning for ${clientName}:`, err?.message || err);
+  }
+  return out;
 }
 
 

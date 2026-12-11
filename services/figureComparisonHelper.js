@@ -38,8 +38,6 @@ const SENSITIVE_PAYROLL_METRICS = new Set([
   "staff_ratio",
   "cash_salaries",
   "cash_dividends",
-  "cash_net",
-  "cash_closing",
 ]);
 
 const COST_SUBLINE_MASKED_FOR_SENIOR = new Set([
@@ -65,6 +63,80 @@ function normEntityName(s) {
     .replace(/^\d+\s*[-–]\s*/, "")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+function resolveCleanClientName(rawClient, rawName) {
+  const cleanClient = String(rawClient || "").trim();
+  if (!cleanClient || cleanClient.toLowerCase() === "general") return "";
+  if (normEntityName(cleanClient) === normEntityName(rawName)) return "";
+  return cleanClient;
+}
+
+function stripClientPrefixFromJob(cleanClient, rawName, explicitJobName = "") {
+  const expJob = String(explicitJobName || "").trim();
+  if (expJob) return expJob;
+  const raw = String(rawName || "").trim();
+  if (!cleanClient || !raw) return raw;
+  const escaped = cleanClient.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const stripped = raw.replace(new RegExp(`^${escaped}\\s*[-–—:]\\s*`, "i"), "").trim();
+  return stripped || raw;
+}
+
+function resolveStaffKind(it, sectionTitle = "", cleanClient = "") {
+  if (it?.isJobDirectCost) return "";
+  if (it?.staffKind === "employee" || it?.staffKind === "contractor") {
+    return it.staffKind;
+  }
+  const secNorm = normEntityName(sectionTitle);
+  const nameNorm = normEntityName(it?.name || it?.supplier || it?.title || "");
+  if (!nameNorm || nameNorm.includes("adjustment")) return "";
+  if (secNorm === "salaries" && nameNorm !== "employment allowance") {
+    return "employee";
+  }
+  if (
+    secNorm === "contractors" &&
+    !cleanClient &&
+    nameNorm !== "new business to find" &&
+    !nameNorm.includes("making up cos")
+  ) {
+    return "contractor";
+  }
+  return "";
+}
+
+function formatEntityLabels(it, sectionTitle = "") {
+  const rawName = String(it?.name || it?.supplier || it?.title || "").trim();
+  const cleanClient = resolveCleanClientName(it?.client, rawName);
+  const cleanJobName = cleanClient
+    ? stripClientPrefixFromJob(cleanClient, rawName, it?.jobName)
+    : "";
+  const staffKind = resolveStaffKind(it, sectionTitle, cleanClient);
+
+  const displayLabel = cleanClient
+    ? cleanJobName
+      ? `${cleanClient} — ${cleanJobName}`
+      : cleanClient
+    : rawName;
+
+  const summaryBase = cleanClient
+    ? cleanJobName
+      ? `${cleanClient} – ${cleanJobName}`
+      : cleanClient
+    : rawName;
+
+  const summaryLabel =
+    staffKind && summaryBase && !/\b(employee|contractor)\b/i.test(summaryBase)
+      ? `${summaryBase} (${staffKind})`
+      : summaryBase;
+
+  return {
+    rawName,
+    client: cleanClient,
+    jobName: cleanJobName,
+    staffKind,
+    displayLabel,
+    summaryLabel,
+  };
 }
 
 export function parsePeriodSortTimestamp(periodLabel) {
@@ -93,13 +165,30 @@ export function normalizeComparisonMetric(label, options = {}) {
     isCash = false,
     isExpandedSub = false,
     parentMetricKey = "",
+    subClient = "",
+    subStaffKind = "",
   } = options;
 
   const clean = normText(label);
   if (isExpandedSub && parentMetricKey) {
+    const rawSubName = String(label || "Sub-item").trim();
+    const cleanSubClient = resolveCleanClientName(subClient, rawSubName);
+    const cleanSubJob = cleanSubClient ? stripClientPrefixFromJob(cleanSubClient, rawSubName) : "";
+    let resolvedSubLabel = cleanSubClient
+      ? cleanSubJob
+        ? `${cleanSubClient} — ${cleanSubJob}`
+        : cleanSubClient
+      : rawSubName;
+    if (
+      (subStaffKind === "employee" || subStaffKind === "contractor") &&
+      resolvedSubLabel &&
+      !/\b(employee|contractor)\b/i.test(resolvedSubLabel)
+    ) {
+      resolvedSubLabel = `${resolvedSubLabel} (${subStaffKind})`;
+    }
     return {
       metricKey: `sub::${parentMetricKey}::${normEntityName(label)}`,
-      metricLabel: String(label || "Sub-item").trim(),
+      metricLabel: resolvedSubLabel,
       valueKind: "currency",
       aggregationKind: "flow",
       polarity:
@@ -322,15 +411,22 @@ export function extractEntitiesFromDeepDive(ddData, defaultSectionTitle = "") {
     if (!rawName) return;
     const amt = Number(it.amount);
     if (!Number.isFinite(amt) || Math.abs(amt) < 0.005) return;
-    const secNorm = normEntityName(sectionTitle);
-    const nameNorm = normEntityName(rawName);
-    const clientPart = it.client ? `::${normEntityName(it.client)}` : "";
+    const effectiveSecTitle = String(it.sectionTitle || sectionTitle || defaultSectionTitle || "").trim();
+    const secNorm = normEntityName(effectiveSecTitle);
+    const labels = formatEntityLabels(it, effectiveSecTitle);
+    const nameNorm = normEntityName(labels.jobName || rawName);
+    const clientPart = labels.client ? `::${normEntityName(labels.client)}` : "";
     out.push({
       entityKey: `${secNorm}::${nameNorm}${clientPart}`,
       name: rawName,
-      client: it.client ? String(it.client).trim() : "",
+      client: labels.client,
+      jobName: labels.jobName,
+      staffKind: labels.staffKind,
+      displayLabel: labels.displayLabel,
+      summaryLabel: labels.summaryLabel,
+      isJobDirectCost: Boolean(it.isJobDirectCost),
       subLabel: it.role ? String(it.role).trim() : it.payDateStr ? String(it.payDateStr).trim() : "",
-      sectionTitle: sectionTitle || defaultSectionTitle || "",
+      sectionTitle: effectiveSecTitle,
       amount: round2(amt),
       detail: it.detail ? String(it.detail).trim() : it.desc ? String(it.desc).trim() : "",
     });
@@ -399,14 +495,23 @@ export function buildCompositeRowDeepDiveData({
       }
 
       const slDdType = sl.ddType || getDeepDiveType(sl.label);
+      const isRestrictedPayrollSub = Boolean(
+        isSenior && (slDdType === "cashSalaries" || slDdType === "cashDividends" || slDdType === "staffDel" || slDdType === "staffNonDel")
+      );
       let childItems = [];
-      if (isBudget && budgetBreakdown && (slDdType === "staffDel" || slDdType === "staffNonDel" || slDdType === "expDel" || slDdType === "expNonDel")) {
+      if (!isRestrictedPayrollSub && Array.isArray(sl.entities) && sl.entities.length > 0) {
+        childItems = sl.entities.map((it) => ({
+          ...it,
+          sectionTitle: it.sectionTitle || sl.label,
+          amount: sl.sign === -1 ? -Math.abs(Number(it.amount) || 0) : it.amount,
+        }));
+      } else if (isBudget && budgetBreakdown && (slDdType === "staffDel" || slDdType === "staffNonDel" || slDdType === "expDel" || slDdType === "expNonDel")) {
         const bdd = buildBudgetDeepDiveData({
           ddType: slDdType,
           periodLabel,
           yearIndex,
           monthIndex,
-          cellValue: Math.abs(sl.amount),
+          cellValue: sl.sign === -1 ? Math.abs(sl.amount) : sl.amount,
           breakdown: budgetBreakdown,
           isRestricted: Boolean(isSenior),
         });
@@ -418,7 +523,7 @@ export function buildCompositeRowDeepDiveData({
           ddType: slDdType,
           periodLabel,
           monthIndex,
-          cellValue: Math.abs(sl.amount),
+          cellValue: sl.sign === -1 ? Math.abs(sl.amount) : sl.amount,
           yearIndex,
           targetDate,
           aggregateCount,
@@ -427,6 +532,8 @@ export function buildCompositeRowDeepDiveData({
           isRestricted: Boolean(isSenior),
           isScenarioView,
           scenariosConfig,
+          cellNote: sl.cellNote || "",
+          flatBreakdown: sl.flatBreakdown || null,
         });
         childItems = extractEntitiesFromDeepDive(dd, sl.label);
         if (sl.sign === -1) {
@@ -504,6 +611,34 @@ function buildCompositeSubLinesFromDataset({
   };
 
   const out = [];
+  const pushRevenueLeaves = () => {
+    const before = out.length;
+    pushIfRow(out, "confirmed_revenue", 1);
+    pushIfRow(out, "pipeline_revenue", 1);
+    pushIfRow(out, "nb_to_find", 1);
+    if (out.length === before) {
+      pushIfRow(out, "total_revenue", 1);
+    }
+  };
+  const pushCosLeaves = () => {
+    const before = out.length;
+    pushIfRow(out, "staff_del", -1, "Less: ");
+    pushIfRow(out, "dir_costs", -1, "Less: ");
+    pushIfRow(out, "exp_del", -1, "Less: ");
+    if (out.length === before) {
+      pushIfRow(out, "total_cos", -1, "Less: ");
+    }
+  };
+  const pushOverheadLeaves = () => {
+    const before = out.length;
+    pushIfRow(out, "staff_non_del", -1, "Less: ");
+    pushIfRow(out, "exp_non_del", -1, "Less: ");
+    pushIfRow(out, "dividends", -1, "Less: ");
+    if (out.length === before) {
+      pushIfRow(out, "total_overheads", -1, "Less: ");
+    }
+  };
+
   if (metricKey === "total_revenue") {
     pushIfRow(out, "confirmed_revenue", 1);
     pushIfRow(out, "pipeline_revenue", 1);
@@ -514,8 +649,13 @@ function buildCompositeSubLinesFromDataset({
     pushIfRow(out, "dir_costs", 1);
     pushIfRow(out, "exp_del", 1);
   } else if (metricKey === "gross_profit") {
-    pushIfRow(out, "total_revenue", 1);
-    pushIfRow(out, "total_cos", -1, "Less: ");
+    if (isSenior) {
+      pushIfRow(out, "total_revenue", 1);
+      pushIfRow(out, "total_cos", -1, "Less: ");
+    } else {
+      pushRevenueLeaves();
+      pushCosLeaves();
+    }
   } else if (metricKey === "total_overheads") {
     if (isSenior) return [];
     pushIfRow(out, "staff_non_del", 1);
@@ -523,12 +663,20 @@ function buildCompositeSubLinesFromDataset({
     pushIfRow(out, "dividends", 1);
   } else if (metricKey === "op_profit") {
     const hasGp = Boolean(findByMetric("gross_profit"));
-    if (hasGp) {
-      pushIfRow(out, "gross_profit", 1);
-      pushIfRow(out, "total_overheads", -1, "Less: ");
+    if (isSenior) {
+      if (hasGp) {
+        pushIfRow(out, "gross_profit", 1);
+        pushIfRow(out, "total_overheads", -1, "Less: ");
+      } else {
+        pushIfRow(out, "total_revenue", 1);
+        pushIfRow(out, "total_overheads", -1, "Less: ");
+      }
     } else {
-      pushIfRow(out, "total_revenue", 1);
-      pushIfRow(out, "total_overheads", -1, "Less: ");
+      pushRevenueLeaves();
+      if (hasGp) {
+        pushCosLeaves();
+      }
+      pushOverheadLeaves();
     }
   } else if (metricKey === "gp_margin" || metricKey === "op_margin" || metricKey === "overheads_pct" || metricKey === "staff_ratio") {
     // Margin rows return empty subLines; numerator/denominator handled directly.
@@ -553,6 +701,8 @@ export function createFigureSnapshot({
   isCash = false,
   isExpandedSub = false,
   parentMetricKey = "",
+  subClient = "",
+  subStaffKind = "",
   fyLabel = "",
   periodLabel = "",
   periodKey = "",
@@ -571,6 +721,7 @@ export function createFigureSnapshot({
   numeratorVal = null,
   denominatorVal = null,
   deepDiveData = null,
+  cashBridgeTimeline = null,
   rehydrateSpec = null,
   rowsForComposite = null,
   readCompositeRowValue = null,
@@ -586,6 +737,8 @@ export function createFigureSnapshot({
     isCash,
     isExpandedSub,
     parentMetricKey,
+    subClient,
+    subStaffKind,
   });
 
   const numericRaw =
@@ -736,6 +889,7 @@ export function createFigureSnapshot({
     denominatorVal: Number.isFinite(Number(denominatorVal)) ? round2(denominatorVal) : null,
     subLines: resolvedSubLines,
     entities: resolvedEntities,
+    cashBridgeTimeline: cashBridgeTimeline || null,
     rehydrateSpec: rehydrateSpec || null,
   };
 }
@@ -767,10 +921,41 @@ export function rehydrateFigureSnapshot(snapshot, { keyData = null, budgetData =
     subLines: snapshot.subLines,
   });
 
+  let nextTimeline = snapshot.cashBridgeTimeline || null;
+  if (nextTimeline?.months?.length && keyData) {
+    let timelineChanged = false;
+    const nextMonths = nextTimeline.months.map((m) => {
+      const lines = (m.lines || []).map((l) => {
+        if (!l?.ddType || (l.entities && l.entities.length > 0)) return l;
+        const mDate = m.targetDateMs ? new Date(m.targetDateMs) : targetDate || new Date();
+        const dd = buildDeepDiveData({
+          ddType: l.ddType,
+          periodLabel: m.periodLabel || snapshot.periodLabel,
+          monthIndex: m.monthIdx ?? snapshot.monthIdx ?? 0,
+          cellValue: l.amount,
+          yearIndex: 1,
+          targetDate: mDate,
+          keyData,
+          isRestricted: Boolean(isSenior),
+          cellNote: l.cellNote || "",
+          flatBreakdown: l.flatBreakdown || null,
+        });
+        const hydratedEnts = extractEntitiesFromDeepDive(dd, l.label);
+        if (hydratedEnts.length > 0) timelineChanged = true;
+        return { ...l, entities: hydratedEnts };
+      });
+      return { ...m, lines };
+    });
+    if (timelineChanged) {
+      nextTimeline = { ...nextTimeline, months: nextMonths };
+    }
+  }
+
   return {
     ...snapshot,
     subLines: hydrated.subLines?.length ? hydrated.subLines : snapshot.subLines,
     entities: hydrated.entities?.length ? hydrated.entities : snapshot.entities,
+    cashBridgeTimeline: nextTimeline,
   };
 }
 
@@ -1268,30 +1453,263 @@ export function buildQuickComparePresets(anchor, datasets = {}) {
   return presets;
 }
 
+function collectCashWindowAggregation(monthsSlice = [], isSenior = false) {
+  const lineMap = new Map();
+  const entMap = new Map();
+
+  for (const m of monthsSlice) {
+    for (const l of m.lines || []) {
+      const amt = round2(l?.amount || 0);
+      if (Math.abs(amt) < 0.005) continue;
+      const lineKey = l.key || normEntityName(l.label);
+      const prevLine = lineMap.get(lineKey) || {
+        key: lineKey,
+        label: l.label,
+        ddType: l.ddType || "",
+        amount: 0,
+        taxMap: new Map(),
+      };
+      prevLine.amount = round2(prevLine.amount + amt);
+
+      if (l.ddType === "cashTaxes") {
+        if (Array.isArray(l.flatBreakdown?.baseItems) && l.flatBreakdown.baseItems.length > 0) {
+          for (const bi of l.flatBreakdown.baseItems) {
+            const biAmt = round2(bi?.amount || 0);
+            if (Math.abs(biAmt) < 0.005) continue;
+            const tLbl = String(bi.title || "Tax").trim();
+            prevLine.taxMap.set(tLbl, round2((prevLine.taxMap.get(tLbl) || 0) + biAmt));
+          }
+          const adjAmt = round2(l.flatBreakdown.adjTotal || 0);
+          if (Math.abs(adjAmt) >= 0.005) {
+            prevLine.taxMap.set("Tax adjustment", round2((prevLine.taxMap.get("Tax adjustment") || 0) + adjAmt));
+          }
+        } else if (Array.isArray(l.entities) && l.entities.length > 0) {
+          for (const te of l.entities) {
+            const teAmt = round2(te?.amount || 0);
+            if (Math.abs(teAmt) < 0.005) continue;
+            const tLbl = String(te.name || "Tax").trim();
+            if (normEntityName(tLbl) !== "tax payments") {
+              prevLine.taxMap.set(tLbl, round2((prevLine.taxMap.get(tLbl) || 0) + teAmt));
+            }
+          }
+        }
+      }
+
+      lineMap.set(lineKey, prevLine);
+
+      const isRestrictedPayrollLine = Boolean(
+        isSenior &&
+          (l.ddType === "cashSalaries" ||
+            l.ddType === "cashDividends" ||
+            normEntityName(l.label) === "salaries" ||
+            normEntityName(l.label) === "dividends as salary")
+      );
+      if (isRestrictedPayrollLine) continue;
+
+      const rawEnts = Array.isArray(l.entities) ? l.entities : [];
+      const lineNorm = normEntityName(l.label);
+      for (const ent of rawEnts) {
+        const entAmt = round2(ent?.amount || 0);
+        if (Math.abs(entAmt) < 0.005) continue;
+        const entNorm = normEntityName(ent.displayLabel || ent.name);
+        if (rawEnts.length === 1 && entNorm === lineNorm) continue;
+
+        const ek = ent.entityKey || `${lineNorm}::${entNorm}`;
+        const prevEnt = entMap.get(ek);
+        if (prevEnt) {
+          prevEnt.amount = round2(prevEnt.amount + entAmt);
+        } else {
+          const labels = formatEntityLabels(ent, ent.sectionTitle || l.label);
+          entMap.set(ek, {
+            ...ent,
+            entityKey: ek,
+            client: ent.client || labels.client,
+            jobName: ent.jobName || labels.jobName,
+            staffKind: ent.staffKind || labels.staffKind,
+            displayLabel: ent.displayLabel || labels.displayLabel,
+            summaryLabel: ent.summaryLabel || labels.summaryLabel,
+            sectionTitle: ent.sectionTitle || l.label,
+            amount: entAmt,
+          });
+        }
+      }
+    }
+  }
+
+  const lines = Array.from(lineMap.values())
+    .filter((l) => Math.abs(l.amount) >= 0.5)
+    .map((l) => ({
+      key: l.key,
+      label: l.label,
+      ddType: l.ddType,
+      amount: round2(l.amount),
+      taxSubItems: Array.from(l.taxMap.entries())
+        .filter(([, v]) => Math.abs(v) >= 0.5)
+        .map(([label, amount]) => ({ label, amount: round2(amount) }))
+        .sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount)),
+    }));
+
+  const entities = Array.from(entMap.values()).filter((e) => Math.abs(e.amount) >= 0.5);
+  return { lines, entities };
+}
+
+function diffCashBalancePair(snapA, snapB, isSenior = false) {
+  const isClosingPair = snapA.metricKey === "cash_closing" && snapB.metricKey === "cash_closing";
+  const isOpeningPair = snapA.metricKey === "cash_opening" && snapB.metricKey === "cash_opening";
+  if (!isClosingPair && !isOpeningPair) return null;
+
+  const tlA = snapA.cashBridgeTimeline;
+  const tlB = snapB.cashBridgeTimeline;
+  const sameSeries =
+    snapA.sourceType === snapB.sourceType && (snapA.scenarioKey || "base") === (snapB.scenarioKey || "base");
+
+  // Case 1: Same cashflow series across two months -> bridge intervening cash inflows & outflows
+  if (sameSeries) {
+    const timeline = tlB?.months?.length ? tlB : tlA;
+    if (!timeline?.months?.length || typeof snapA.monthIdx !== "number" || typeof snapB.monthIdx !== "number") {
+      return null;
+    }
+    if (snapA.monthIdx === snapB.monthIdx) return null;
+
+    const rawDelta = round2(snapB.rawValue - snapA.rawValue);
+    const lowM = Math.min(snapA.monthIdx, snapB.monthIdx);
+    const highM = Math.max(snapA.monthIdx, snapB.monthIdx);
+    const startM = isOpeningPair ? lowM : lowM + 1;
+    const endM = isOpeningPair ? highM - 1 : highM;
+    const direction = snapB.monthIdx > snapA.monthIdx ? 1 : -1;
+    const chronologicalDelta = direction === 1 ? rawDelta : -rawDelta;
+
+    const windowMonths = timeline.months.slice(Math.max(0, startM), endM + 1);
+    if (windowMonths.length === 0) return null;
+
+    const windowLabel =
+      windowMonths.length === 1
+        ? windowMonths[0].periodLabel
+        : `${windowMonths[0].periodLabel} – ${windowMonths[windowMonths.length - 1].periodLabel}`;
+
+    const { lines, entities } = collectCashWindowAggregation(windowMonths, isSenior);
+
+    const inflowLines = lines.filter((l) => l.amount > 0).sort((a, b) => b.amount - a.amount);
+    const outflowLines = lines.filter((l) => l.amount < 0).sort((a, b) => a.amount - b.amount);
+
+    let totalInflows = round2(inflowLines.reduce((s, l) => s + l.amount, 0));
+    let totalOutflows = round2(outflowLines.reduce((s, l) => s + l.amount, 0));
+    let windowNet = round2(totalInflows + totalOutflows);
+
+    const reconResidual = round2(chronologicalDelta - windowNet);
+    if (Math.abs(reconResidual) >= 2) {
+      const adjLine = {
+        key: "balance_recon_adj",
+        label: "Opening/actual balance adjustment",
+        ddType: "",
+        amount: reconResidual,
+        taxSubItems: [],
+      };
+      if (reconResidual > 0) {
+        inflowLines.push(adjLine);
+        inflowLines.sort((a, b) => b.amount - a.amount);
+      } else {
+        outflowLines.push(adjLine);
+        outflowLines.sort((a, b) => a.amount - b.amount);
+      }
+      totalInflows = round2(inflowLines.reduce((s, l) => s + l.amount, 0));
+      totalOutflows = round2(outflowLines.reduce((s, l) => s + l.amount, 0));
+      windowNet = round2(totalInflows + totalOutflows);
+    }
+
+    const cashInflows = entities.filter((e) => e.amount > 0).sort((a, b) => b.amount - a.amount);
+    const cashOutflows = entities.filter((e) => e.amount < 0).sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount));
+
+    return {
+      rawDelta,
+      bridgeMode: "cash_balance_window",
+      bridgeDirection: direction,
+      windowLabel,
+      startBalance: direction === 1 ? snapA.rawValue : snapB.rawValue,
+      endBalance: direction === 1 ? snapB.rawValue : snapA.rawValue,
+      startPeriodLabel: direction === 1 ? snapA.periodLabel : snapB.periodLabel,
+      endPeriodLabel: direction === 1 ? snapB.periodLabel : snapA.periodLabel,
+      totalInflows,
+      totalOutflows,
+      windowNet,
+      bridgeLines: [...inflowLines, ...outflowLines],
+      cashOutflows,
+      cashInflows,
+      blockSensitiveDrivers: false,
+      subLineDiffs: [],
+      added: [],
+      removed: [],
+      changed: [],
+      unchanged: [],
+      unchangedTotal: 0,
+      residualDelta: round2(chronologicalDelta - windowNet),
+      residualReason: "",
+    };
+  }
+
+  // Case 2: Different series or scenarios (e.g. Excl pipeline vs Incl pipeline, Baseline vs Scenario)
+  if (!tlA?.months?.length || !tlB?.months?.length) return null;
+  if (typeof snapA.monthIdx !== "number" || typeof snapB.monthIdx !== "number") return null;
+
+  const endIdxA = isOpeningPair ? snapA.monthIdx - 1 : snapA.monthIdx;
+  const endIdxB = isOpeningPair ? snapB.monthIdx - 1 : snapB.monthIdx;
+  const aggA = collectCashWindowAggregation(endIdxA >= 0 ? tlA.months.slice(0, endIdxA + 1) : [], isSenior);
+  const aggB = collectCashWindowAggregation(endIdxB >= 0 ? tlB.months.slice(0, endIdxB + 1) : [], isSenior);
+
+  const open0A = round2(tlA.months[0]?.opening || 0);
+  const open0B = round2(tlB.months[0]?.opening || 0);
+  if (Math.abs(open0B - open0A) >= 1) {
+    aggA.lines.push({ key: "initial_opening_balance", label: "Starting opening balance", amount: open0A });
+    aggB.lines.push({ key: "initial_opening_balance", label: "Starting opening balance", amount: open0B });
+  }
+
+  return {
+    bridgeMode: "cash_cumulative_diff",
+    virtualSubLinesA: aggA.lines,
+    virtualSubLinesB: aggB.lines,
+    virtualEntitiesA: aggA.entities,
+    virtualEntitiesB: aggB.entities,
+  };
+}
+
 /**
  * Diffs constituent sub-lines and entity lists between two snapshots of a compatible metric.
  */
 function diffPairDrivers(snapA, snapB, isSenior = false) {
-  const rawDelta = round2(snapB.rawValue - snapA.rawValue);
+  const cashBridge = diffCashBalancePair(snapA, snapB, isSenior);
+  if (cashBridge && cashBridge.bridgeMode === "cash_balance_window") {
+    return cashBridge;
+  }
+
+  const effSnapA =
+    cashBridge?.bridgeMode === "cash_cumulative_diff"
+      ? { ...snapA, subLines: cashBridge.virtualSubLinesA, entities: cashBridge.virtualEntitiesA }
+      : snapA;
+  const effSnapB =
+    cashBridge?.bridgeMode === "cash_cumulative_diff"
+      ? { ...snapB, subLines: cashBridge.virtualSubLinesB, entities: cashBridge.virtualEntitiesB }
+      : snapB;
+
+  const rawDelta = round2(effSnapB.rawValue - effSnapA.rawValue);
   const blockSensitiveDrivers = Boolean(
     isSenior &&
-      (COST_SUBLINE_MASKED_FOR_SENIOR.has(snapA.metricKey) ||
-        COST_SUBLINE_MASKED_FOR_SENIOR.has(snapB.metricKey) ||
-        snapA.containsSensitivePayroll ||
-        snapB.containsSensitivePayroll)
+      (COST_SUBLINE_MASKED_FOR_SENIOR.has(effSnapA.metricKey) ||
+        COST_SUBLINE_MASKED_FOR_SENIOR.has(effSnapB.metricKey) ||
+        effSnapA.containsSensitivePayroll ||
+        effSnapB.containsSensitivePayroll)
   );
 
   // 1. Constituent sub-line diff
   const subLineDiffs = [];
   const allowSubLines =
     !isSenior ||
-    (!COST_SUBLINE_MASKED_FOR_SENIOR.has(snapA.metricKey) && !COST_SUBLINE_MASKED_FOR_SENIOR.has(snapB.metricKey));
+    (!COST_SUBLINE_MASKED_FOR_SENIOR.has(effSnapA.metricKey) && !COST_SUBLINE_MASKED_FOR_SENIOR.has(effSnapB.metricKey));
 
-  if (allowSubLines && ((snapA.subLines?.length || 0) > 0 || (snapB.subLines?.length || 0) > 0)) {
+  if (allowSubLines && ((effSnapA.subLines?.length || 0) > 0 || (effSnapB.subLines?.length || 0) > 0)) {
     const mapA = new Map();
     const mapB = new Map();
-    (snapA.subLines || []).forEach((s) => mapA.set(s.key || normEntityName(s.label), s));
-    (snapB.subLines || []).forEach((s) => mapB.set(s.key || normEntityName(s.label), s));
+    (effSnapA.subLines || []).forEach((s) => mapA.set(s.key || normEntityName(s.label), s));
+    (effSnapB.subLines || []).forEach((s) => mapB.set(s.key || normEntityName(s.label), s));
     const allKeys = new Set([...mapA.keys(), ...mapB.keys()]);
     allKeys.forEach((k) => {
       const sa = mapA.get(k);
@@ -1316,7 +1734,7 @@ function diffPairDrivers(snapA, snapB, isSenior = false) {
   const changed = [];
   const unchanged = [];
 
-  if (!blockSensitiveDrivers && ((snapA.entities?.length || 0) > 0 || (snapB.entities?.length || 0) > 0)) {
+  if (!blockSensitiveDrivers && ((effSnapA.entities?.length || 0) > 0 || (effSnapB.entities?.length || 0) > 0)) {
     const aggregateEntities = (list = []) => {
       const m = new Map();
       list.forEach((it) => {
@@ -1331,8 +1749,8 @@ function diffPairDrivers(snapA, snapB, isSenior = false) {
       return m;
     };
 
-    const entA = aggregateEntities(snapA.entities);
-    const entB = aggregateEntities(snapB.entities);
+    const entA = aggregateEntities(effSnapA.entities);
+    const entB = aggregateEntities(effSnapB.entities);
     const allEntKeys = new Set([...entA.keys(), ...entB.keys()]);
 
     allEntKeys.forEach((k) => {
@@ -1341,11 +1759,23 @@ function diffPairDrivers(snapA, snapB, isSenior = false) {
       const valA = round2(aItem?.amount || 0);
       const valB = round2(bItem?.amount || 0);
       const d = round2(valB - valA);
-      const meta = bItem || aItem;
+      const meta = {
+        ...(aItem || {}),
+        ...(bItem || {}),
+        client: bItem?.client || aItem?.client || "",
+        jobName: bItem?.jobName || aItem?.jobName || "",
+        staffKind: bItem?.staffKind || aItem?.staffKind || "",
+        sectionTitle: bItem?.sectionTitle || aItem?.sectionTitle || "",
+      };
+      const labels = formatEntityLabels(meta, meta.sectionTitle);
       const baseObj = {
         entityKey: k,
         name: meta.name,
-        client: meta.client || "",
+        client: labels.client,
+        jobName: labels.jobName,
+        staffKind: labels.staffKind,
+        displayLabel: meta.displayLabel || labels.displayLabel,
+        summaryLabel: meta.summaryLabel || labels.summaryLabel,
         subLabel: meta.subLabel || "",
         sectionTitle: meta.sectionTitle || "",
         detailA: aItem?.detail || "",
@@ -1482,24 +1912,83 @@ function buildPairNarrative(snapA, snapB, movement, drivers, currencySymbol, tho
   let s1 = `${snapA.metricLabel} is ${movement.magnitudePhrase} in ${lblB} (${snapB.displayValue}) compared with ${lblA} (${snapA.displayValue}).`;
 
   let s2 = "";
-  if (snapA.valueKind === "percent" && snapA.numeratorVal !== null && snapB.numeratorVal !== null && snapA.denominatorVal !== null && snapB.denominatorVal !== null) {
+  let s3 = "";
+  const formatBridgeLinePhrase = (line) => {
+    if (line.taxSubItems?.length === 1) {
+      return `${line.label} – ${line.taxSubItems[0].label} (${fmtSigned(line.amount)})`;
+    }
+    if (line.taxSubItems?.length > 1) {
+      const detail = line.taxSubItems
+        .slice(0, 2)
+        .map((t) => `${t.label} ${fmtSigned(t.amount)}`)
+        .join(", ");
+      return `${line.label} (${fmtSigned(line.amount)}: ${detail})`;
+    }
+    return `${line.label} (${fmtSigned(line.amount)})`;
+  };
+
+  if (drivers.bridgeMode === "cash_balance_window") {
+    const inflowLines = (drivers.bridgeLines || []).filter((l) => l.amount > 0.5);
+    const outflowLines = (drivers.bridgeLines || []).filter((l) => l.amount < -0.5).sort((a, b) => a.amount - b.amount);
+    const netNegative = drivers.windowNet < -0.5;
+    const netPositive = drivers.windowNet > 0.5;
+
+    if (netNegative) {
+      const topOutPhrases = outflowLines.slice(0, 3).map(formatBridgeLinePhrase);
+      if (drivers.totalInflows < 0.5) {
+        s2 = `In ${drivers.windowLabel}, ${fmt(0)} of cash inflows are scheduled against ${fmt(Math.abs(drivers.totalOutflows))} of cash outflows${topOutPhrases.length ? `, led by ${topOutPhrases.join(", ")}` : ""}.`;
+      } else {
+        s2 = `In ${drivers.windowLabel}, cash outflows of ${fmt(Math.abs(drivers.totalOutflows))} exceeded cash inflows of ${fmt(drivers.totalInflows)} (net ${fmtSigned(drivers.windowNet)})${topOutPhrases.length ? `, with the largest outflows in ${topOutPhrases.join(", ")}` : ""}.`;
+      }
+      const lineAndTaxNames = new Set();
+      outflowLines.slice(0, 3).forEach((l) => {
+        lineAndTaxNames.add(normEntityName(l.label));
+        (l.taxSubItems || []).forEach((t) => lineAndTaxNames.add(normEntityName(t.label)));
+      });
+      const specificOut = (drivers.cashOutflows || [])
+        .filter((e) => !lineAndTaxNames.has(normEntityName(e.displayLabel || e.name)))
+        .slice(0, 3)
+        .map((e) => `${e.summaryLabel || e.displayLabel || e.name} (${fmtSigned(e.amount)})`);
+      if (specificOut.length > 0) {
+        s3 = `Specific largest outflows included ${specificOut.join(", ")}.`;
+      }
+    } else if (netPositive) {
+      const topInPhrases = inflowLines.slice(0, 3).map(formatBridgeLinePhrase);
+      if (Math.abs(drivers.totalOutflows) < 0.5) {
+        s2 = `In ${drivers.windowLabel}, cash inflows totalled ${fmt(drivers.totalInflows)} with no scheduled cash outflows${topInPhrases.length ? `, led by ${topInPhrases.join(", ")}` : ""}.`;
+      } else {
+        s2 = `In ${drivers.windowLabel}, cash inflows of ${fmt(drivers.totalInflows)} exceeded cash outflows of ${fmt(Math.abs(drivers.totalOutflows))} (net ${fmtSigned(drivers.windowNet)})${topInPhrases.length ? `, led by ${topInPhrases.join(", ")}` : ""}.`;
+      }
+      const lineNames = new Set(inflowLines.slice(0, 3).map((l) => normEntityName(l.label)));
+      const specificIn = (drivers.cashInflows || [])
+        .filter((e) => !lineNames.has(normEntityName(e.displayLabel || e.name)))
+        .slice(0, 3)
+        .map((e) => `${e.summaryLabel || e.displayLabel || e.name} (${fmtSigned(e.amount)})`);
+      if (specificIn.length > 0) {
+        s3 = `Key incoming receipts included ${specificIn.join(", ")}.`;
+      }
+    } else {
+      s2 = `In ${drivers.windowLabel}, cash inflows and outflows offset each other (${fmt(drivers.totalInflows)} in vs ${fmt(Math.abs(drivers.totalOutflows))} out).`;
+    }
+  } else if (snapA.valueKind === "percent" && snapA.numeratorVal !== null && snapB.numeratorVal !== null && snapA.denominatorVal !== null && snapB.denominatorVal !== null) {
     const revDiff = round2(snapB.denominatorVal - snapA.denominatorVal);
     const numDiff = round2(snapB.numeratorVal - snapA.numeratorVal);
     s2 = `The numerator changed by ${universalFormatMoney(numDiff, 0, currencySymbol, thousandsSeparator)} while total revenue moved by ${universalFormatMoney(revDiff, 0, currencySymbol, thousandsSeparator)}.`;
   } else if (drivers.blockSensitiveDrivers && isSenior) {
     s2 = "Detailed payroll and dividend sub-drivers are hidden for your access level.";
   } else {
+    const labelOf = (x) => x.summaryLabel || x.displayLabel || x.name;
     const allMovers = [
       ...drivers.added.map((x) => ({
-        phrase: `${x.name} added in ${snapB.periodLabel} (${fmtSigned(x.amountB)})`,
+        phrase: `${labelOf(x)} added in ${snapB.periodLabel} (${fmtSigned(x.amountB)})`,
         abs: Math.abs(x.amountB),
       })),
       ...drivers.removed.map((x) => ({
-        phrase: `${x.name} absent in ${snapB.periodLabel} (${fmtSigned(-x.amountA)})`,
+        phrase: `${labelOf(x)} absent in ${snapB.periodLabel} (${fmtSigned(-x.amountA)})`,
         abs: Math.abs(x.amountA),
       })),
       ...drivers.changed.map((x) => ({
-        phrase: `${x.name} (${fmtSigned(x.delta)})`,
+        phrase: `${labelOf(x)} (${fmtSigned(x.delta)})`,
         abs: Math.abs(x.delta),
       })),
     ].sort((a, b) => b.abs - a.abs);
@@ -1523,22 +2012,22 @@ function buildPairNarrative(snapA, snapB, movement, drivers, currencySymbol, tho
     }
   }
 
-  let s3 = "";
+  let s4 = "";
   const stA = snapA.periodStatus;
   const stB = snapB.periodStatus;
   if (stA !== stB) {
     if ((stA === "actual" && stB === "forecast") || (stA === "forecast" && stB === "actual")) {
-      s3 = `Note that ${stA === "actual" ? lblA : lblB} reflects reconciled actuals while ${stA === "forecast" ? lblA : lblB} is a forecast.`;
+      s4 = `Note that ${stA === "actual" ? lblA : lblB} reflects reconciled actuals while ${stA === "forecast" ? lblA : lblB} is a forecast.`;
     } else if (stA === "budget" || stB === "budget") {
-      s3 = "This compares budgeted targets against live performance.";
+      s4 = "This compares budgeted targets against live performance.";
     } else if (stA === "scenario" || stB === "scenario") {
-      s3 = "This highlights the impact of scenario toggles and adjustments.";
+      s4 = "This highlights the impact of scenario toggles and adjustments.";
     }
-  } else if (drivers.residualReason && Math.abs(drivers.residualDelta) >= 1) {
-    s3 = drivers.residualReason;
+  } else if (drivers.bridgeMode !== "cash_balance_window" && drivers.residualReason && Math.abs(drivers.residualDelta) >= 1) {
+    s4 = drivers.residualReason;
   }
 
-  return [s1, s2, s3].filter(Boolean).join(" ");
+  return [s1, s2, s3, s4].filter(Boolean).join(" ");
 }
 
 /**
@@ -1610,13 +2099,24 @@ export function analyzeFigureComparison(
       const curr = snapshots[i];
       const stepMove = describePairMovement(prev, curr, currencySymbol, thousandsSeparator);
       const stepDrivers = diffPairDrivers(prev, curr, isSenior);
-      const topMovers = [
-        ...stepDrivers.added.map((x) => ({ name: x.name, delta: x.amountB, tag: "Added" })),
-        ...stepDrivers.removed.map((x) => ({ name: x.name, delta: -x.amountA, tag: "Ended" })),
-        ...stepDrivers.changed.map((x) => ({ name: x.name, delta: x.delta, tag: "Changed" })),
-      ]
-        .sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta))
-        .slice(0, 4);
+      const stepLabelOf = (x) => x.summaryLabel || x.displayLabel || x.name;
+      const topMovers =
+        stepDrivers.bridgeMode === "cash_balance_window"
+          ? (stepDrivers.bridgeLines || [])
+              .map((l) => ({
+                name: `${l.label} (${stepDrivers.windowLabel})`,
+                delta: round2(l.amount * (stepDrivers.bridgeDirection || 1)),
+                tag: l.amount >= 0 ? "Inflow" : "Outflow",
+              }))
+              .sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta))
+              .slice(0, 6)
+          : [
+              ...stepDrivers.added.map((x) => ({ name: stepLabelOf(x), delta: x.amountB, tag: "Added" })),
+              ...stepDrivers.removed.map((x) => ({ name: stepLabelOf(x), delta: -x.amountA, tag: "Ended" })),
+              ...stepDrivers.changed.map((x) => ({ name: stepLabelOf(x), delta: x.delta, tag: "Changed" })),
+            ]
+              .sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta))
+              .slice(0, 4);
 
       const stepObj = {
         fromLabel: prev.periodLabel,
@@ -1641,9 +2141,15 @@ export function analyzeFigureComparison(
     if (!isSenior || !first.containsSensitivePayroll) {
       snapshots.forEach((s) => {
         (s.entities || []).forEach((it) => {
+          const labels = formatEntityLabels(it, it.sectionTitle);
           const k = it.entityKey || normEntityName(it.name);
           const entry = contributorMap.get(k) || {
-            name: it.name,
+            name: it.summaryLabel || it.displayLabel || labels.summaryLabel || it.name,
+            client: it.client || labels.client,
+            jobName: it.jobName || labels.jobName,
+            staffKind: it.staffKind || labels.staffKind,
+            displayLabel: it.displayLabel || labels.displayLabel,
+            summaryLabel: it.summaryLabel || labels.summaryLabel,
             sectionTitle: it.sectionTitle,
             total: 0,
             min: it.amount,
@@ -1754,25 +2260,50 @@ export function formatComparisonSummaryText(
       const absStr = formatComparisonValue(Math.abs(v), analysis.valueKind, currencySymbol, thousandsSeparator);
       return v >= 0 ? `+${absStr}` : `-${absStr}`;
     };
-    const { subLineDiffs, added, removed, changed } = analysis.drivers;
-    if (subLineDiffs?.length) {
-      lines.push("");
-      lines.push("Line breakdown:");
-      subLineDiffs.forEach((sl) => {
-        if (Math.abs(sl.delta) >= 0.5) {
-          lines.push(`- ${sl.label}: ${fmt(sl.delta)}`);
-        }
-      });
-    }
-    const topItems = [
-      ...added.map((x) => `- Added: ${x.name} (${fmt(x.amountB)})`),
-      ...removed.map((x) => `- Ended: ${x.name} (${fmt(-x.amountA)})`),
-      ...changed.map((x) => `- Changed: ${x.name} (${fmt(x.delta)})`),
-    ].slice(0, 8);
-    if (topItems.length > 0) {
-      lines.push("");
-      lines.push("Top drivers:");
-      lines.push(...topItems);
+    const { bridgeMode, windowLabel, bridgeLines, cashOutflows, cashInflows, subLineDiffs, added, removed, changed } = analysis.drivers;
+    if (bridgeMode === "cash_balance_window") {
+      if (bridgeLines?.length) {
+        lines.push("");
+        lines.push(`Cashflow movements (${windowLabel}):`);
+        bridgeLines.forEach((l) => {
+          lines.push(`- ${l.label}: ${fmt(l.amount)}`);
+        });
+      }
+      if (cashOutflows?.length) {
+        lines.push("");
+        lines.push("Largest cash outflows:");
+        cashOutflows.slice(0, 6).forEach((x) => {
+          lines.push(`- ${x.summaryLabel || x.displayLabel || x.name} (${fmt(x.amount)})`);
+        });
+      }
+      if (cashInflows?.length) {
+        lines.push("");
+        lines.push("Largest cash inflows:");
+        cashInflows.slice(0, 6).forEach((x) => {
+          lines.push(`- ${x.summaryLabel || x.displayLabel || x.name} (${fmt(x.amount)})`);
+        });
+      }
+    } else {
+      if (subLineDiffs?.length) {
+        lines.push("");
+        lines.push("Line breakdown:");
+        subLineDiffs.forEach((sl) => {
+          if (Math.abs(sl.delta) >= 0.5) {
+            lines.push(`- ${sl.label}: ${fmt(sl.delta)}`);
+          }
+        });
+      }
+      const sumLabel = (x) => x.summaryLabel || x.displayLabel || x.name;
+      const topItems = [
+        ...added.map((x) => `- Added: ${sumLabel(x)} (${fmt(x.amountB)})`),
+        ...removed.map((x) => `- Ended: ${sumLabel(x)} (${fmt(-x.amountA)})`),
+        ...changed.map((x) => `- Changed: ${sumLabel(x)} (${fmt(x.delta)})`),
+      ].slice(0, 8);
+      if (topItems.length > 0) {
+        lines.push("");
+        lines.push("Top drivers:");
+        lines.push(...topItems);
+      }
     }
   }
 

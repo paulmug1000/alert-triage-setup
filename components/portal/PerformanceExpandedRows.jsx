@@ -325,6 +325,9 @@ export function PerformanceExpandedRows({
                   key={mIdx}
                   colSpan={span > 1 ? span : undefined}
                   title={exactTitle}
+                  onMouseDown={(e) => {
+                    if (subSnapshot) compareApi?.handleCompareMouseDown?.(e, subSnapshot);
+                  }}
                   onClick={(e) => {
                     if (subSnapshot && compareApi?.shouldInterceptCellClick(e)) {
                       e.stopPropagation();
@@ -334,6 +337,7 @@ export function PerformanceExpandedRows({
                     if (canClick) onCellPopoverClick(e, node, mIdx, rawVal);
                   }}
                   onMouseEnter={(e) => {
+                    if (subSnapshot) compareApi?.handleCompareMouseEnter?.(e, subSnapshot);
                     if (canInteract) e.currentTarget.style.filter = "brightness(0.92)";
                   }}
                   onMouseLeave={(e) => {
@@ -387,6 +391,9 @@ export function PerformanceExpandedRows({
                       ? universalFormatMoney(node.totalValue, 2, currencySymbol, thousandsSeparator)
                       : undefined
                   }
+                  onMouseDown={(e) => {
+                    if (totalSubSnapshot) compareApi?.handleCompareMouseDown?.(e, totalSubSnapshot);
+                  }}
                   onClick={(e) => {
                     if (totalSubSnapshot && compareApi?.shouldInterceptCellClick(e)) {
                       e.stopPropagation();
@@ -396,6 +403,7 @@ export function PerformanceExpandedRows({
                     if (canClickTotal) onCellPopoverClick(e, node, -1, node.totalValue);
                   }}
                   onMouseEnter={(e) => {
+                    if (totalSubSnapshot) compareApi?.handleCompareMouseEnter?.(e, totalSubSnapshot);
                     if (canInteractTotal) e.currentTarget.style.filter = "brightness(0.92)";
                   }}
                   onMouseLeave={(e) => {

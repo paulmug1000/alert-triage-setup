@@ -479,6 +479,8 @@ function buildGroupedJobNodes({
         return {
           key: `${prefix}:job:${idx}:${j.key}`,
           label: `${j.client} – ${j.name}`,
+          clientLabel: j.client,
+          jobName: j.name,
           subLabel: `${statusTag}${j.typeLabel}`,
           depth: 1,
           monthlyValues: j.monthlyValues,
@@ -538,6 +540,8 @@ function buildGroupedJobNodes({
           return {
             key: `${prefix}:grp:${g.label}:job:${j.key}`,
             label: childLabel,
+            clientLabel: j.client,
+            jobName: j.name,
             subLabel: childSub || undefined,
             depth: 2,
             monthlyValues: j.monthlyValues,
@@ -1013,6 +1017,7 @@ function buildStaffNodes({
     .map((e, idx) => ({
       key: `${prefix}:sal:emp:${idx}:${e.name}`,
       label: e.role ? `${e.name} – ${e.role}` : e.name,
+      staffKind: "employee",
       depth: 2,
       monthlyValues: e.monthlyValues,
       totalValue: round2(sumArr(e.monthlyValues)),
@@ -1098,6 +1103,7 @@ function buildStaffNodes({
       contractorChildren.push({
         key: `${prefix}:con:${idx}:${c.name}`,
         label: c.name,
+        staffKind: "contractor",
         depth: 2,
         monthlyValues: mv,
         totalValue: round2(sumArr(mv)),

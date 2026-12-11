@@ -515,6 +515,8 @@ export default function PerformanceFYView({
       label: node.label,
       isExpandedSub: true,
       parentMetricKey: parentNorm.metricKey,
+      subClient: node.clientLabel || "",
+      subStaffKind: node.staffKind || "",
       fyLabel: activeYear?.fyLabel || activeYear?.displayTitle || "",
       periodLabel,
       periodKey: `${activeYear?.fyLabel || activeYearIdx}::${periodKeySuffix || (mIdx === -1 ? "fy_total" : `m_${mIdx}`)}`,
@@ -1550,6 +1552,9 @@ export default function PerformanceFYView({
                             <td
                               key={p.key}
                               colSpan={p.span}
+                              onMouseDown={(e) => {
+                                if (sumSnap) compareApi?.handleCompareMouseDown?.(e, sumSnap);
+                              }}
                               onClick={(e) => {
                                 if (sumSnap && compareApi?.shouldInterceptCellClick(e)) {
                                   e.stopPropagation();
@@ -1577,6 +1582,7 @@ export default function PerformanceFYView({
                                 ...sumCompareStyle,
                               }}
                               onMouseEnter={(e) => {
+                                if (sumSnap) compareApi?.handleCompareMouseEnter?.(e, sumSnap);
                                 if (cell.isClickable || canSelectSum) e.currentTarget.style.filter = "brightness(0.92)";
                               }}
                               onMouseLeave={(e) => {
@@ -2108,6 +2114,12 @@ export default function PerformanceFYView({
                         return (
                           <td
                             key={mIdx}
+                            onMouseDown={(e) => {
+                              if (cellSnap) compareApi?.handleCompareMouseDown?.(e, cellSnap);
+                            }}
+                            onMouseEnter={(e) => {
+                              if (cellSnap) compareApi?.handleCompareMouseEnter?.(e, cellSnap);
+                            }}
                             onClick={(e) => {
                               if (cellSnap && compareApi?.shouldInterceptCellClick(e)) {
                                 e.stopPropagation();
@@ -2142,6 +2154,12 @@ export default function PerformanceFYView({
                         return (
                           <td
                             key={mIdx}
+                            onMouseDown={(e) => {
+                              if (cellSnap) compareApi?.handleCompareMouseDown?.(e, cellSnap);
+                            }}
+                            onMouseEnter={(e) => {
+                              if (cellSnap) compareApi?.handleCompareMouseEnter?.(e, cellSnap);
+                            }}
                             onClick={(e) => {
                               if (cellSnap && compareApi?.shouldInterceptCellClick(e)) {
                                 e.stopPropagation();
@@ -2185,6 +2203,9 @@ export default function PerformanceFYView({
                       return (
                         <td
                           key={mIdx}
+                          onMouseDown={(e) => {
+                            if (cellSnap) compareApi?.handleCompareMouseDown?.(e, cellSnap);
+                          }}
                           onClick={(e) => {
                             if (cellSnap && compareApi?.shouldInterceptCellClick(e)) {
                               e.stopPropagation();
@@ -2209,6 +2230,7 @@ export default function PerformanceFYView({
                             ...cellCompareStyle,
                           }}
                           onMouseEnter={(e) => {
+                            if (cellSnap) compareApi?.handleCompareMouseEnter?.(e, cellSnap);
                             if (isClickable || canCompareCell) e.currentTarget.style.filter = "brightness(0.92)";
                           }}
                           onMouseLeave={(e) => {
@@ -2245,6 +2267,12 @@ export default function PerformanceFYView({
                         const totalCellMathVal = typeof row.totalMath === "number" ? row.totalMath : totalVal;
                         return (
                           <td
+                            onMouseDown={(e) => {
+                              if (totalSnap) compareApi?.handleCompareMouseDown?.(e, totalSnap);
+                            }}
+                            onMouseEnter={(e) => {
+                              if (totalSnap) compareApi?.handleCompareMouseEnter?.(e, totalSnap);
+                            }}
                             onClick={(e) => {
                               if (totalSnap && compareApi?.shouldInterceptCellClick(e)) {
                                 e.stopPropagation();
@@ -2278,6 +2306,12 @@ export default function PerformanceFYView({
                       if (isMarginRow) {
                         return (
                           <td
+                            onMouseDown={(e) => {
+                              if (totalSnap) compareApi?.handleCompareMouseDown?.(e, totalSnap);
+                            }}
+                            onMouseEnter={(e) => {
+                              if (totalSnap) compareApi?.handleCompareMouseEnter?.(e, totalSnap);
+                            }}
                             onClick={(e) => {
                               if (totalSnap && compareApi?.shouldInterceptCellClick(e)) {
                                 e.stopPropagation();
@@ -2320,6 +2354,9 @@ export default function PerformanceFYView({
                       const totalCellMathVal = typeof row.totalMath === "number" ? row.totalMath : totalVal;
                       return (
                         <td
+                          onMouseDown={(e) => {
+                            if (totalSnap) compareApi?.handleCompareMouseDown?.(e, totalSnap);
+                          }}
                           onClick={(e) => {
                             if (totalSnap && compareApi?.shouldInterceptCellClick(e)) {
                               e.stopPropagation();
@@ -2346,6 +2383,7 @@ export default function PerformanceFYView({
                             ...totalCompareStyle,
                           }}
                           onMouseEnter={(e) => {
+                            if (totalSnap) compareApi?.handleCompareMouseEnter?.(e, totalSnap);
                             if (isClickable || canCompareTotal) e.currentTarget.style.filter = "brightness(0.92)";
                           }}
                           onMouseLeave={(e) => {

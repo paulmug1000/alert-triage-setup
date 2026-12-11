@@ -4,6 +4,7 @@ import NoteIndicatorButton from "./NoteIndicatorButton";
 import { CrmSyncIcon } from "./CrmSyncBadge";
 import { ExternalSheetSyncIcon } from "./ExternalSheetLinkModal";
 import PlaceholderPill, { isAutoPlaceholder } from "./PlaceholderPill";
+import { normalizeOverrideProjectCode } from "../utils/crmSyncPermissions";
 import {
   isPlaceholderInvoice,
   isPlaceholderExpense,
@@ -29,6 +30,7 @@ import {
 export default function JobsViewExpandedRow({ ctx, row }) {
   const {
     auth,
+    canOverrideCrm,
     deletingJobKeys,
     draftEdits,
     effectiveViewMode,
@@ -43,6 +45,7 @@ export default function JobsViewExpandedRow({ ctx, row }) {
     handleDuplicateJobClick,
     handleFieldKeyDown,
     handleMarkAlreadyConfirmed,
+    handleQuickResolveCrmOverride,
     handleRelockCrmJob,
     handleRenewalJobClick,
     handleRequestUnlockCrmJob,
@@ -51,6 +54,7 @@ export default function JobsViewExpandedRow({ ctx, row }) {
     hasAccountingIntegration,
     invalidateClientJobCaches,
     isAdmin,
+    isFieldLockedForJob,
     isSysAdmin,
     jobsClient,
     jobsTab,
@@ -59,6 +63,7 @@ export default function JobsViewExpandedRow({ ctx, row }) {
     openSlotNoteModal,
     outgoingsPullPendingRef,
     rechargedToggleByKey,
+    resolvingOverrideCode,
     searchQuery,
     searchScope,
     setAssignModalConfig,
@@ -91,6 +96,7 @@ export default function JobsViewExpandedRow({ ctx, row }) {
     isSaving,
     job,
     jobKey,
+    jobOverride,
     leadSrcVal,
     likelihoodVal,
     lockTooltip,
@@ -131,8 +137,11 @@ export default function JobsViewExpandedRow({ ctx, row }) {
                                                 .filter(Boolean);
                                               const varHasAnyExtLink = varLinkedUuids.length > 0;
                                               const varExtChecked = varHasAnyExtLink || Boolean(externalLinkToggleByKey[jobKey]);
-                                              const varExtDisabled = Boolean(auth?.user?.isReadOnly || isJobFromCrm || unlinkingExtKeys.has(jobKey));
-                                              const varExtTitle = isJobFromCrm
+                                              const revAllowedExt = !isFieldLockedForJob(job, "revenue", false);
+                                              const dcAllowedExt = !isFieldLockedForJob(job, "directCosts", false);
+                                              const crmBlocksAllExt = Boolean(isJobFromCrm && !revAllowedExt && !dcAllowedExt);
+                                              const varExtDisabled = Boolean(auth?.user?.isReadOnly || crmBlocksAllExt || unlinkingExtKeys.has(jobKey));
+                                              const varExtTitle = crmBlocksAllExt
                                                 ? `External sheet linking is disabled for CRM-synced jobs (${crmDisplayName})`
                                                 : auth?.user?.isReadOnly
                                                   ? "Read-only session"
@@ -325,13 +334,16 @@ export default function JobsViewExpandedRow({ ctx, row }) {
                                                 const varSeriesAnyLinked = (job.varSeriesMonths || []).some((m) =>
                                                   Boolean(m.externalSheetLinks?.revenue?.spreadsheetId || m.externalSheetLinks?.directCosts?.spreadsheetId)
                                                 );
-                                                const showMrSync = Boolean(
+                                                const revAllowedExt = !isFieldLockedForJob(job, "revenue", false);
+                                                const dcAllowedExt = !isFieldLockedForJob(job, "directCosts", false);
+                                                const showMrSyncBase = Boolean(
                                                   externalSheetLinkingEnabled &&
                                                   !job.isJobCosting &&
                                                   !auth?.user?.isReadOnly &&
-                                                  !isJobFromCrm &&
                                                   (Boolean(externalLinkToggleByKey[jobKey]) || varSeriesAnyLinked)
                                                 );
+                                                const showMrRevSync = showMrSyncBase && revAllowedExt;
+                                                const showMrDcSync = showMrSyncBase && dcAllowedExt;
                                                 return (
                                                   <tr key={mr.rowNum || mIdx} style={{ borderBottom: "1px solid #f1f5f9" }}>
                                                     <td style={{ padding: "7px 8px", fontWeight: "600", color: "#1e293b", whiteSpace: "nowrap" }}>
@@ -346,7 +358,7 @@ export default function JobsViewExpandedRow({ ctx, row }) {
                                                     <td style={{ padding: "7px 8px", textAlign: "right", fontVariantNumeric: "tabular-nums", fontWeight: "600" }}>
                                                       <div style={{ display: "inline-flex", alignItems: "center", justifyContent: "flex-end", gap: "5px" }}>
                                                         <span>{formatCurrency(mr.revenue) || "£0.00"}</span>
-                                                        {showMrSync && (
+                                                        {showMrRevSync && (
                                                           <button
                                                             type="button"
                                                             onClick={(e) => {
@@ -381,7 +393,7 @@ export default function JobsViewExpandedRow({ ctx, row }) {
                                                     <td style={{ padding: "7px 8px", textAlign: "right", fontVariantNumeric: "tabular-nums", color: "#475569" }}>
                                                       <div style={{ display: "inline-flex", alignItems: "center", justifyContent: "flex-end", gap: "5px" }}>
                                                         <span>{formatCurrency(mr.directCosts) || "£0.00"}</span>
-                                                        {showMrSync && (
+                                                        {showMrDcSync && (
                                                           <button
                                                             type="button"
                                                             onClick={(e) => {
@@ -608,10 +620,10 @@ export default function JobsViewExpandedRow({ ctx, row }) {
                                           <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
                                             <CrmSyncIcon size={14} color="#475569" strokeWidth={2.2} />
                                             <span>
-                                              <strong>Synced with {crmDisplayName}:</strong> Core job details are locked.
+                                              <strong>Synced with {crmDisplayName}:</strong> CRM-mapped fields are locked; ignored or unmapped fields remain editable.
                                             </span>
                                           </div>
-                                          {isSysAdmin && !auth?.user?.isReadOnly && (
+                                          {canOverrideCrm && !auth?.user?.isReadOnly && (
                                             <button
                                               type="button"
                                               onClick={() => handleRequestUnlockCrmJob(job)}
@@ -662,7 +674,7 @@ export default function JobsViewExpandedRow({ ctx, row }) {
                                               <line x1="12" y1="17" x2="12.01" y2="17" />
                                             </svg>
                                             <span>
-                                              <strong>Admin override active:</strong> Synced with {crmDisplayName}. Changes may be overwritten at the next sync.
+                                              <strong>Manual override active:</strong> Synced with {crmDisplayName}. Edits hold for 14 days until {crmDisplayName} catches up.
                                             </span>
                                           </div>
                                           <button
@@ -683,6 +695,73 @@ export default function JobsViewExpandedRow({ ctx, row }) {
                                           </button>
                                         </div>
                                       )}
+                                      {jobOverride && (Object.keys(jobOverride.fieldOverrides || {}).length > 0 || jobOverride.stageOverride?.forcedStage || jobOverride.conflictState?.kind) && (() => {
+                                        const fieldList = Object.entries(jobOverride.fieldOverrides || {});
+                                        const stageOv = jobOverride.stageOverride;
+                                        const conflict = jobOverride.conflictState;
+                                        const codeKey = normalizeOverrideProjectCode(projectCodeVal || job.projectCode);
+                                        const isBusy = resolvingOverrideCode && resolvingOverrideCode === codeKey;
+                                        return (
+                                          <div
+                                            style={{
+                                              background: conflict?.kind ? "#fef2f2" : "#fffbeb",
+                                              border: `1px solid ${conflict?.kind ? "#fecaca" : "#fde68a"}`,
+                                              borderRadius: "8px",
+                                              padding: "10px 14px",
+                                              marginBottom: "14px",
+                                              fontSize: "12px",
+                                              color: conflict?.kind ? "#991b1b" : "#92400e",
+                                              display: "flex",
+                                              flexDirection: "column",
+                                              gap: "6px",
+                                            }}
+                                          >
+                                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                                              <strong>
+                                                {conflict?.kind
+                                                  ? `CRM conflict — overridden in Pulse awaiting ${crmDisplayName} update`
+                                                  : `Overridden in Pulse — awaiting ${crmDisplayName} update`}
+                                              </strong>
+                                              {canOverrideCrm && typeof handleQuickResolveCrmOverride === "function" && (
+                                                <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                                                  {(fieldList.length > 0 || stageOv?.forcedStage) && (
+                                                    <button
+                                                      type="button"
+                                                      disabled={Boolean(isBusy)}
+                                                      onClick={() => handleQuickResolveCrmOverride(job, { mode: "extend", includeStage: Boolean(stageOv?.forcedStage) })}
+                                                      style={{ padding: "3px 9px", borderRadius: "5px", border: "1px solid #d97706", background: "#ffffff", color: "#b45309", fontSize: "11px", fontWeight: "600", cursor: isBusy ? "wait" : "pointer" }}
+                                                    >
+                                                      {isBusy ? "Updating..." : "Extend 14 days"}
+                                                    </button>
+                                                  )}
+                                                  {conflict?.kind !== "delete_blocked_actuals" && (
+                                                    <button
+                                                      type="button"
+                                                      disabled={Boolean(isBusy)}
+                                                      onClick={() => handleQuickResolveCrmOverride(job, { mode: "revert", fieldKey: "ALL", includeStage: Boolean(stageOv?.forcedStage), clearConflict: true })}
+                                                      style={{ padding: "3px 9px", borderRadius: "5px", border: "1px solid #fecaca", background: "#ffffff", color: "#b91c1c", fontSize: "11px", fontWeight: "600", cursor: isBusy ? "wait" : "pointer" }}
+                                                    >
+                                                      Revert to CRM
+                                                    </button>
+                                                  )}
+                                                </div>
+                                              )}
+                                            </div>
+                                            {stageOv?.forcedStage && (
+                                              <div>
+                                                Stage forced to <strong>{stageOv.forcedStage === "confirmed" ? "Confirmed" : "Pipeline"}</strong> ({stageOv.isStale ? "overdue" : `${stageOv.daysRemaining}d left`})
+                                                {stageOv.note ? ` — "${stageOv.note}"` : ""}
+                                              </div>
+                                            )}
+                                            {fieldList.map(([fk, fv]) => (
+                                              <div key={fk}>
+                                                <strong>{fv.fieldLabel || fk}:</strong> {String(fv.forcedValue ?? "—")} (was {String(fv.crmBaselineValue ?? "—")} in {crmDisplayName}, {fv.isStale ? "overdue" : `${fv.daysRemaining}d left`})
+                                                {fv.note ? ` — "${fv.note}"` : ""}
+                                              </div>
+                                            ))}
+                                          </div>
+                                        );
+                                      })()}
 
                                       {/* Sub-grid of cards */}
                                       <div style={{ display: "grid", gridTemplateColumns: "1.2fr 1.4fr 1.4fr", gap: "16px", marginBottom: "16px" }}>
@@ -707,23 +786,28 @@ export default function JobsViewExpandedRow({ ctx, row }) {
                                               <label style={{ display: "block", fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "3px" }}>
                                                 {isConfirmed ? "Date confirmed" : "Date added"}
                                               </label>
+                                              {(() => {
+                                                const isDateConfLocked = isFieldLockedForJob(job, "dateConf", isCrmUnlocked);
+                                                return (
                                               <JobDateInput
                                                 value={dateConfVal}
                                                 onChange={(val) => handleDraftFieldChange(job, "dateConf", val)}
                                                 onKeyDown={(e) => handleFieldKeyDown(e, job, "dateConf")}
                                                 isDirty={isDirty && draftEdits[jobKey]?.dateConf !== undefined}
-                                                disabled={isJobLocked}
-                                                readOnly={isJobLocked}
-                                                title={isJobLocked ? lockTooltip : undefined}
-                                                defaultBorder={isJobLocked ? "1px solid #e2e8f0" : "1px solid #cbd5e1"}
-                                                defaultBg={isJobLocked ? "#f8fafc" : "#ffffff"}
+                                                disabled={isDateConfLocked}
+                                                readOnly={isDateConfLocked}
+                                                title={isDateConfLocked ? lockTooltip : undefined}
+                                                defaultBorder={isDateConfLocked ? "1px solid #e2e8f0" : "1px solid #cbd5e1"}
+                                                defaultBg={isDateConfLocked ? "#f8fafc" : "#ffffff"}
                                                 style={{
                                                   width: "100%",
                                                   padding: "5px 7px",
                                                   boxSizing: "border-box",
-                                                  ...(isJobLocked ? { cursor: "not-allowed", color: "#64748b" } : {})
+                                                  ...(isDateConfLocked ? { cursor: "not-allowed", color: "#64748b" } : {})
                                                 }}
                                               />
+                                                );
+                                              })()}
                                             </div>
 
                                             {/* % Likelihood */}
@@ -731,6 +815,9 @@ export default function JobsViewExpandedRow({ ctx, row }) {
                                               <label style={{ display: "block", fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "3px" }}>
                                                 % Likelihood {isConfirmed ? "(100% = Confirmed)" : ""} {isJobFromCrm ? `(${crmDisplayName} synced)` : ""}
                                               </label>
+                                              {(() => {
+                                                const isLikExpLocked = isFieldLockedForJob(job, "likelihood", isCrmUnlocked);
+                                                return (
                                               <input
                                                 type="text"
                                                 value={likelihoodVal !== undefined && likelihoodVal !== "" ? likelihoodVal : (isConfirmed ? "100%" : "")}
@@ -745,9 +832,9 @@ export default function JobsViewExpandedRow({ ctx, row }) {
                                                 }}
                                                 onKeyDown={(e) => handleFieldKeyDown(e, job, "likelihood")}
                                                 placeholder={isConfirmed ? "100%" : "50%"}
-                                                disabled={isJobLocked}
-                                                readOnly={isJobLocked}
-                                                title={isJobLocked ? lockTooltip : (isConfirmed ? "Confirmed (100%). Change to <100% and save to unconfirm." : "Pipeline likelihood. Change to 100% and save to confirm.")}
+                                                disabled={isLikExpLocked}
+                                                readOnly={isLikExpLocked}
+                                                title={isLikExpLocked ? lockTooltip : (isConfirmed ? "Confirmed (100%). Change to <100% and save to unconfirm." : "Pipeline likelihood. Change to 100% and save to confirm.")}
                                                 style={{
                                                   width: "100%",
                                                   padding: "5px 7px",
@@ -755,13 +842,15 @@ export default function JobsViewExpandedRow({ ctx, row }) {
                                                   border: isDirty && draftEdits[jobKey]?.likelihood !== undefined ? "1px solid #f59e0b" : "1px solid #cbd5e1",
                                                   fontSize: "12px",
                                                   fontWeight: "600",
-                                                  background: isJobLocked ? "#f8fafc" : "#ffffff",
-                                                  color: isJobLocked ? "#64748b" : (isConfirmed && (draftEdits[jobKey]?.likelihood === undefined || draftEdits[jobKey]?.likelihood === "100%") ? "#15803d" : "#0369a1"),
-                                                  cursor: isJobLocked ? "not-allowed" : "text",
+                                                  background: isLikExpLocked ? "#f8fafc" : "#ffffff",
+                                                  color: isLikExpLocked ? "#64748b" : (isConfirmed && (draftEdits[jobKey]?.likelihood === undefined || draftEdits[jobKey]?.likelihood === "100%") ? "#15803d" : "#0369a1"),
+                                                  cursor: isLikExpLocked ? "not-allowed" : "text",
                                                   outline: "none",
                                                   boxSizing: "border-box"
                                                 }}
                                               />
+                                                );
+                                              })()}
                                             </div>
 
                                             {/* Lead Source */}
@@ -769,12 +858,15 @@ export default function JobsViewExpandedRow({ ctx, row }) {
                                               <label style={{ display: "block", fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "3px" }}>
                                                 Lead Source
                                               </label>
+                                              {(() => {
+                                                const isLeadLocked = isFieldLockedForJob(job, "leadSrc", isCrmUnlocked);
+                                                return (
                                               <select
                                                 value={leadSrcVal || ""}
                                                 onChange={(e) => handleDraftFieldChange(job, "leadSrc", e.target.value)}
                                                 onKeyDown={(e) => handleFieldKeyDown(e, job, "leadSrc")}
-                                                disabled={isJobLocked}
-                                                title={isJobLocked ? lockTooltip : undefined}
+                                                disabled={isLeadLocked}
+                                                title={isLeadLocked ? lockTooltip : undefined}
                                                 style={{
                                                   width: "100%",
                                                   padding: "5px 7px",
@@ -782,9 +874,9 @@ export default function JobsViewExpandedRow({ ctx, row }) {
                                                   border: isDirty && draftEdits[jobKey]?.leadSrc !== undefined ? "1px solid #f59e0b" : "1px solid #cbd5e1",
                                                   fontSize: "12px",
                                                   outline: "none",
-                                                  background: isJobLocked ? "#f8fafc" : "#ffffff",
-                                                  color: isJobLocked ? "#64748b" : "inherit",
-                                                  cursor: isJobLocked ? "not-allowed" : "pointer",
+                                                  background: isLeadLocked ? "#f8fafc" : "#ffffff",
+                                                  color: isLeadLocked ? "#64748b" : "inherit",
+                                                  cursor: isLeadLocked ? "not-allowed" : "pointer",
                                                   boxSizing: "border-box"
                                                 }}
                                               >
@@ -793,6 +885,8 @@ export default function JobsViewExpandedRow({ ctx, row }) {
                                                   <option key={opt} value={opt}>{opt}</option>
                                                 ))}
                                               </select>
+                                                );
+                                              })()}
                                             </div>
 
                                             {/* Product Line */}
@@ -800,12 +894,15 @@ export default function JobsViewExpandedRow({ ctx, row }) {
                                               <label style={{ display: "block", fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "3px" }}>
                                                 Product Line
                                               </label>
+                                              {(() => {
+                                                const isProdLocked = isFieldLockedForJob(job, "prodLine", isCrmUnlocked);
+                                                return (
                                               <select
                                                 value={prodLineVal || ""}
                                                 onChange={(e) => handleDraftFieldChange(job, "prodLine", e.target.value)}
                                                 onKeyDown={(e) => handleFieldKeyDown(e, job, "prodLine")}
-                                                disabled={isJobLocked}
-                                                title={isJobLocked ? lockTooltip : undefined}
+                                                disabled={isProdLocked}
+                                                title={isProdLocked ? lockTooltip : undefined}
                                                 style={{
                                                   width: "100%",
                                                   padding: "5px 7px",
@@ -813,9 +910,9 @@ export default function JobsViewExpandedRow({ ctx, row }) {
                                                   border: isDirty && draftEdits[jobKey]?.prodLine !== undefined ? "1px solid #f59e0b" : "1px solid #cbd5e1",
                                                   fontSize: "12px",
                                                   outline: "none",
-                                                  background: isJobLocked ? "#f8fafc" : "#ffffff",
-                                                  color: isJobLocked ? "#64748b" : "inherit",
-                                                  cursor: isJobLocked ? "not-allowed" : "pointer",
+                                                  background: isProdLocked ? "#f8fafc" : "#ffffff",
+                                                  color: isProdLocked ? "#64748b" : "inherit",
+                                                  cursor: isProdLocked ? "not-allowed" : "pointer",
                                                   boxSizing: "border-box"
                                                 }}
                                               >
@@ -824,6 +921,8 @@ export default function JobsViewExpandedRow({ ctx, row }) {
                                                   <option key={opt} value={opt}>{opt}</option>
                                                 ))}
                                               </select>
+                                                );
+                                              })()}
                                             </div>
 
                                             {/* VAT Status */}
@@ -831,12 +930,15 @@ export default function JobsViewExpandedRow({ ctx, row }) {
                                               <label style={{ display: "block", fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "3px" }}>
                                                 VAT Applicable?
                                               </label>
+                                              {(() => {
+                                                const isVatLocked = isFieldLockedForJob(job, "vat", isCrmUnlocked);
+                                                return (
                                               <select
                                                 value={vatVal}
                                                 onChange={(e) => handleDraftFieldChange(job, "vat", e.target.value)}
                                                 onKeyDown={(e) => handleFieldKeyDown(e, job, "vat")}
-                                                disabled={isJobLocked}
-                                                title={isJobLocked ? lockTooltip : undefined}
+                                                disabled={isVatLocked}
+                                                title={isVatLocked ? lockTooltip : undefined}
                                                 style={{
                                                   width: "100%",
                                                   padding: "5px 7px",
@@ -844,15 +946,17 @@ export default function JobsViewExpandedRow({ ctx, row }) {
                                                   border: isDirty && draftEdits[jobKey]?.vat !== undefined ? "1px solid #f59e0b" : "1px solid #cbd5e1",
                                                   fontSize: "12px",
                                                   outline: "none",
-                                                  background: isJobLocked ? "#f8fafc" : "#ffffff",
-                                                  color: isJobLocked ? "#64748b" : "inherit",
-                                                  cursor: isJobLocked ? "not-allowed" : "pointer",
+                                                  background: isVatLocked ? "#f8fafc" : "#ffffff",
+                                                  color: isVatLocked ? "#64748b" : "inherit",
+                                                  cursor: isVatLocked ? "not-allowed" : "pointer",
                                                   boxSizing: "border-box"
                                                 }}
                                               >
                                                 <option value="Yes">Yes</option>
                                                 <option value="No">No</option>
                                               </select>
+                                                );
+                                              })()}
                                             </div>
 
                                             {/* Project Code */}
@@ -860,15 +964,18 @@ export default function JobsViewExpandedRow({ ctx, row }) {
                                               <label style={{ display: "block", fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "3px" }}>
                                                 Project Code {isJobFromCrm ? `(${crmDisplayName} ID)` : ""}
                                               </label>
+                                              {(() => {
+                                                const isCodeLocked = isFieldLockedForJob(job, "projectCode", isCrmUnlocked);
+                                                return (
                                               <input
                                                 type="text"
                                                 value={projectCodeVal || ""}
-                                                onChange={(e) => !isJobLocked && handleDraftFieldChange(job, "projectCode", e.target.value)}
+                                                onChange={(e) => !isCodeLocked && handleDraftFieldChange(job, "projectCode", e.target.value)}
                                                 onKeyDown={(e) => handleFieldKeyDown(e, job, "projectCode")}
                                                 placeholder="e.g. PRJ-2026-01"
-                                                disabled={isJobLocked}
-                                                readOnly={isJobLocked}
-                                                title={isJobLocked ? lockTooltip : undefined}
+                                                disabled={isCodeLocked}
+                                                readOnly={isCodeLocked}
+                                                title={isCodeLocked ? lockTooltip : undefined}
                                                 style={{
                                                   width: "100%",
                                                   padding: "5px 7px",
@@ -877,11 +984,13 @@ export default function JobsViewExpandedRow({ ctx, row }) {
                                                   fontSize: "12px",
                                                   outline: "none",
                                                   boxSizing: "border-box",
-                                                  background: isJobLocked ? "#f1f5f9" : "#ffffff",
-                                                  color: isJobLocked ? "#64748b" : "inherit",
-                                                  cursor: isJobLocked ? "not-allowed" : "text"
+                                                  background: isCodeLocked ? "#f1f5f9" : "#ffffff",
+                                                  color: isCodeLocked ? "#64748b" : "inherit",
+                                                  cursor: isCodeLocked ? "not-allowed" : "text"
                                                 }}
                                               />
+                                                );
+                                              })()}
                                               {isJobFromCrm && isCrmUnlocked && (
                                                 <div style={{ marginTop: "3px", fontSize: "10.5px", color: "#b45309", lineHeight: "1.25" }}>
                                                   {crmDisplayName || "CRM"} deal ID — changing this may break sync matching.
@@ -955,9 +1064,12 @@ export default function JobsViewExpandedRow({ ctx, row }) {
                                               const extLinks = job.externalSheetLinks || parentRow.externalSheetLinks || null;
                                               const hasAnyExtLink = Boolean(extLinks?.revenue?.spreadsheetId || extLinks?.directCosts?.spreadsheetId);
                                               const hasSplit = String(unevenSplitVal || "").trim().toLowerCase().startsWith("[split]");
-                                              const extLinkDisabled = Boolean(auth?.user?.isReadOnly || isJobFromCrm || hasSplit || unlinkingExtKeys.has(jobKey));
+                                              const revAllowedExt = !isFieldLockedForJob(job, "revenue", false);
+                                              const dcAllowedExt = !isFieldLockedForJob(job, "directCosts", false);
+                                              const crmBlocksAllExt = Boolean(isJobFromCrm && !revAllowedExt && !dcAllowedExt);
+                                              const extLinkDisabled = Boolean(auth?.user?.isReadOnly || crmBlocksAllExt || hasSplit || unlinkingExtKeys.has(jobKey));
                                               const extChecked = hasAnyExtLink || Boolean(externalLinkToggleByKey[jobKey]);
-                                              const extDisableReason = isJobFromCrm
+                                              const extDisableReason = crmBlocksAllExt
                                                 ? `External sheet linking is disabled for CRM-synced jobs (${crmDisplayName})`
                                                 : hasSplit
                                                   ? "External sheet linking is disabled when uneven revenue split is active"
@@ -1047,7 +1159,8 @@ export default function JobsViewExpandedRow({ ctx, row }) {
                                             {(splitEnabled || String(unevenSplitVal).toLowerCase().startsWith("[split]")) && (() => {
                                               const extLinksForSplit = job.externalSheetLinks || parentRow.externalSheetLinks || null;
                                               const hasAnyExtLinkForSplit = Boolean(extLinksForSplit?.revenue?.spreadsheetId || extLinksForSplit?.directCosts?.spreadsheetId);
-                                              const splitBtnDisabled = Boolean(isJobLocked || hasAnyExtLinkForSplit);
+                                              const isRevSplitLocked = typeof isFieldLockedForJob === "function" ? isFieldLockedForJob(job, "revenue", isCrmUnlocked) : isJobLocked;
+                                              const splitBtnDisabled = Boolean(isRevSplitLocked || hasAnyExtLinkForSplit);
                                               return (
                                                 <div style={{ gridColumn: "span 2", marginTop: "4px", padding: "8px 10px", background: "#f8fafc", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
                                                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
@@ -1065,7 +1178,7 @@ export default function JobsViewExpandedRow({ ctx, row }) {
                                                       <button
                                                         type="button"
                                                         disabled={splitBtnDisabled}
-                                                        title={isJobLocked ? lockTooltip : (hasAnyExtLinkForSplit ? "Remove external Google Sheet links before configuring an uneven split" : undefined)}
+                                                        title={isRevSplitLocked ? lockTooltip : (hasAnyExtLinkForSplit ? "Remove external Google Sheet links before configuring an uneven split" : undefined)}
                                                         onClick={() => {
                                                           if (splitBtnDisabled) return;
                                                           const currentDraft = draftEdits[jobKey] || {};

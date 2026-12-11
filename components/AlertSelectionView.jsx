@@ -14,6 +14,8 @@ import ExpenseDetailsModal from "./ExpenseDetailsModal";
 import DeleteInvoiceFromPulseModal from "./DeleteInvoiceFromPulseModal";
 import DeleteExpenseFromPulseModal from "./DeleteExpenseFromPulseModal";
 import CrmDataCorrectionAlertCard from "./CrmDataCorrectionAlertCard";
+import CrmOverrideAlertCard from "./CrmOverrideAlertCard";
+import { canUserOverrideCrm } from "../utils/crmSyncPermissions";
 import { useBulkActions } from "../hooks/useBulkActions";
 import { useTasks } from "../contexts/TaskContext";
 import { useTriage } from "../contexts/TriageContext";
@@ -41,6 +43,9 @@ const KNOWN_PROACTIVE_TYPES = new Set([
   "crm_wipe",
   "crm_sync_blocked",
   "crm_data_auto_corrected",
+  "crm_override_conflict",
+  "crm_override_superseded",
+  "crm_override_stale",
   "revenue_mismatch",
   "direct_costs_mismatch",
   "pipeline_confirmed_overlap",
@@ -576,6 +581,72 @@ export default function AlertSelectionView({
   const [crmBlockFeedback, setCrmBlockFeedback] = useState({});
   const [resolvingCrmCorrection, setResolvingCrmCorrection] = useState({});
   const [crmCorrectionFeedback, setCrmCorrectionFeedback] = useState({});
+  const [resolvingCrmOverride, setResolvingCrmOverride] = useState({});
+  const [crmOverrideFeedback, setCrmOverrideFeedback] = useState({});
+
+  const handleResolveCrmOverride = async (alert, payload = {}) => {
+    const alertKey = alert.alertKey || (alert.rowIndex != null ? `row-${alert.rowIndex}` : "");
+    const m = alert.metadata || {};
+    const clientName = alert.clientName || selectedClient?.clientName;
+    const projectCode = m.projectCode || alert.projectCode || "";
+    if (!alertKey || !clientName || !projectCode) return;
+
+    const clientInfo = getClientInfoForAlert(alert, clientName);
+    const targetClientId = clientInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
+    const mode = payload.mode || "extend";
+
+    setResolvingCrmOverride(prev => ({ ...prev, [alertKey]: mode }));
+    setCrmOverrideFeedback(prev => ({ ...prev, [alertKey]: null }));
+
+    try {
+      const res = await fetch("/api/triage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "resolve_crm_override",
+          ...(targetClientId ? { clientId: targetClientId } : {}),
+          clientName,
+          projectCode,
+          alertType: alert.alertType,
+          alertKey: alert.alertKey,
+          rowIndex: alert.rowIndex,
+          sessionId,
+          ...payload,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "Failed to update CRM override.");
+      }
+
+      if (data.resolved) {
+        if (targetClientId) {
+          invalidateCachedClientData(targetClientId);
+        }
+        setExitingAlertKeys(prev => new Set([...prev, alertKey]));
+        setTimeout(() => {
+          setExitingAlertKeys(prev => {
+            const next = new Set(prev);
+            next.delete(alertKey);
+            return next;
+          });
+          removeResolvedProactiveAlert(alert.alertKey, alert.rowIndex);
+        }, 320);
+      } else {
+        setCrmOverrideFeedback(prev => ({
+          ...prev,
+          [alertKey]: { type: "info", text: data.message || "Updated." },
+        }));
+      }
+    } catch (err) {
+      setCrmOverrideFeedback(prev => ({
+        ...prev,
+        [alertKey]: { type: "error", text: err.message || "Request failed." },
+      }));
+    } finally {
+      setResolvingCrmOverride(prev => ({ ...prev, [alertKey]: null }));
+    }
+  };
 
   const handleResolveCrmDataCorrection = async (alert, payload = {}) => {
     const alertKey = alert.alertKey || (alert.rowIndex != null ? `row-${alert.rowIndex}` : "");
@@ -3312,6 +3383,23 @@ export default function AlertSelectionView({
                                           busyMode={resolvingCrmCorrection[corrKey]}
                                           feedback={crmCorrectionFeedback[corrKey]}
                                           onResolve={handleResolveCrmDataCorrection}
+                                        />
+                                      );
+                                    })()}
+
+                                    {(alert.alertType === "crm_override_conflict" ||
+                                      alert.alertType === "crm_override_superseded" ||
+                                      alert.alertType === "crm_override_stale") && (() => {
+                                      const ovKey = alert.alertKey || (alert.rowIndex != null ? `row-${alert.rowIndex}` : "");
+                                      return (
+                                        <CrmOverrideAlertCard
+                                          alert={alert}
+                                          alertKey={ovKey}
+                                          styles={styles}
+                                          busyMode={resolvingCrmOverride[ovKey]}
+                                          feedback={crmOverrideFeedback[ovKey]}
+                                          canAct={canUserOverrideCrm(currentUser)}
+                                          onResolve={handleResolveCrmOverride}
                                         />
                                       );
                                     })()}

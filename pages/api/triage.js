@@ -32,7 +32,7 @@ import {
   handleLogClaudeUsage, handleGetAppLog, handleTriggerProactiveChecks,
   handleGetSweepSchedule, handleSaveSweepFrequency, handleTriggerAgentRun,
   handleAgentProgress, handleGetAgentRunProgress, handleGetActiveAgentRun,
-  handleSyncAllMasterScriptSecrets, handleResolveCrmSyncBlock, handleResolveCrmDataCorrection
+  handleSyncAllMasterScriptSecrets, handleResolveCrmSyncBlock, handleResolveCrmDataCorrection, handleResolveCrmOverride
 } from "../../services/systemConfig";
 import {
   getAllClients,
@@ -337,6 +337,7 @@ export default async function handler(req, res) {
       update_part_paid_date: ["invoices", "jobs", "cash"],
       resolve_crm_sync_block: ["jobs", "views"],
       resolve_crm_data_correction: ["jobs", "views"],
+      resolve_crm_override: ["jobs", "views"],
       eom_push_outgoings: ["outgoings", "expenses", "cash", "views"],
       eom_save_cash_balance: ["cash"],
       eom_mark_month_actual: ["cash", "views"],
@@ -2182,6 +2183,8 @@ export default async function handler(req, res) {
       return await handleResolveCrmSyncBlock(req, res, sheets);
     } else if (action === "resolve_crm_data_correction") {
       return await handleResolveCrmDataCorrection(req, res, sheets);
+    } else if (action === "resolve_crm_override") {
+      return await handleResolveCrmOverride(req, res, sheets);
     } else if (action === "update_part_paid_date") {
       const {
         clientName, clientSheetId, masterSheetId, itemType,

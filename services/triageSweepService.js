@@ -22,6 +22,7 @@ import {
   checkCRMWipe_,
   checkCrmSyncBlocked_,
   checkCrmIllegalDataCorrections_,
+  checkCrmOverrides_,
   checkRevenueMismatch_,
   checkDirectCostsMismatch_,
   checkPipelineConfirmedOverlap_,
@@ -68,6 +69,8 @@ import { getCanonicalAcSheetId } from "./userPermissions.js";
 import { toSerialOrNull, edateSerial } from "./utils/sheetPrimitives.js";
 import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import { getSupabaseAdmin, isSupabaseControlPlaneActive } from "./supabaseClient.js";
+import { loadClientCrmOverrides } from "./crmOverridesService.js";
+import { normalizeOverrideProjectCode } from "../utils/crmSyncPermissions.js";
 import { getGlobalExecutionControls } from "./globalExecutionControlsService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
@@ -1347,7 +1350,7 @@ export async function readCRMCompAlerts(sheets, spreadsheetId, mode, alertTypes,
             crmConf: parseRuleList(crmRules.crmConf),
           };
 
-          const [crmDisc, auxRes] = await Promise.all([
+          const [crmDisc, auxRes, crmOverridesMap] = await Promise.all([
             loadRelationalDiscrepancies(sbCtx, { domain: "crm", crmMode: mode, onlyFlagged: true }),
             mode === "Pipeline"
               ? (async () => {
@@ -1402,6 +1405,7 @@ export async function readCRMCompAlerts(sheets, spreadsheetId, mode, alertTypes,
                   return { data: rows, error: null };
                 })(),
               ]),
+            loadClientCrmOverrides(sbCtx.clientId, { supabase }).catch(() => new Map()),
           ]);
 
           const pipelineJobMapRel = new Map();
@@ -1472,6 +1476,24 @@ export async function readCRMCompAlerts(sheets, spreadsheetId, mode, alertTypes,
                   if (isInvoiced) filteredFlags[1] = "0";
                 }
               }
+              const rowOvCode = normalizeOverrideProjectCode(p.projectCode || app.projectCode);
+              const rowOv = rowOvCode && crmOverridesMap instanceof Map ? crmOverridesMap.get(rowOvCode) : null;
+              if (rowOv) {
+                const fOv = rowOv.field_overrides || {};
+                const sOv = rowOv.stage_override?.forcedStage || null;
+                if (fOv.client) filteredFlags[1] = "0";
+                if (fOv.jobName) filteredFlags[2] = "0";
+                if (fOv.revenue) filteredFlags[3] = "0";
+                if (fOv.directCosts) filteredFlags[4] = "0";
+                if (fOv.startDate) filteredFlags[5] = "0";
+                if (fOv.endDate) filteredFlags[6] = "0";
+                if (fOv.likelihood) filteredFlags[7] = "0";
+                if (sOv === "confirmed" || sOv === "pipeline") {
+                  filteredFlags[7] = "0";
+                  if (mode === "Confirmed") filteredFlags[0] = "0";
+                }
+              }
+
               if (!filteredFlags.some((v) => v === "1")) continue;
 
               if (mode === "Pipeline") {
@@ -3620,17 +3642,21 @@ export async function handleRunFlagSweep(req, res, sheets) {
             crmMode: batchData.crmMode || "",
             gasLocks,
           };
-          const [autoLogErrAlerts, infiniteLoopAlerts, crmSyncBlockedAlerts, crmCorrectionAlerts] = await Promise.all([
+          const [autoLogErrAlerts, infiniteLoopAlerts, crmSyncBlockedAlerts, crmCorrectionAlerts, crmOverrideAlerts] = await Promise.all([
             checkAutoLogErrors_(client.clientName, client.masterSheetId, autoLogSharedData),
             checkAutoLogInfiniteLoops_(client.clientName, client.masterSheetId, autoLogSharedData),
             hasCRM ? checkCrmSyncBlocked_(client.clientName, client.masterSheetId, autoLogSharedData) : Promise.resolve([]),
             hasCRM ? checkCrmIllegalDataCorrections_(client.clientName, client.masterSheetId, autoLogSharedData) : Promise.resolve([]),
+            hasCRM ? checkCrmOverrides_(client.clientName, client.masterSheetId, { clientId: client.clientId, crmTool: client.crmTool || "" }) : Promise.resolve({ conflict: [], superseded: [], stale: [] }),
           ]);
           const fastProactiveByType = {
             autolog_error: autoLogErrAlerts || [],
             infinite_loop: infiniteLoopAlerts || [],
             crm_sync_blocked: crmSyncBlockedAlerts || [],
             crm_data_auto_corrected: crmCorrectionAlerts || [],
+            crm_override_conflict: crmOverrideAlerts?.conflict || [],
+            crm_override_superseded: crmOverrideAlerts?.superseded || [],
+            crm_override_stale: crmOverrideAlerts?.stale || [],
           };
           for (const [fastType, fastAlerts] of Object.entries(fastProactiveByType)) {
             fastAlerts.forEach(a => {

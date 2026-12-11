@@ -25,6 +25,7 @@ import {
   sliceFinancialTabValues,
 } from "./relationalFinancialViewHelper.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
+import { loadClientTaxBillsSchedule } from "./taxBillsService.js";
 
 const MONTH_NAMES = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -752,6 +753,14 @@ export async function fetchVatData(clientName, clientSheetId, bypassCache = fals
         }),
       ];
 
+      const taxBillsData = sbCtx?.clientId
+        ? await loadClientTaxBillsSchedule({
+            clientId: sbCtx.clientId,
+            clientName: sbCtx.clientName || clientName || "",
+            clientSheetId: cleanClientId,
+          }).catch(() => null)
+        : null;
+
       return {
         success: true,
         clientName: clientName || "Client",
@@ -759,6 +768,8 @@ export async function fetchVatData(clientName, clientSheetId, bypassCache = fals
         vatScheme,
         otherScheme,
         vatQuarters,
+        taxPaymentMethod: taxBillsData?.taxPaymentMethod || "Standard",
+        isTransfersMode: Boolean(taxBillsData?.isTransfersMode),
         currencySymbol,
         thousandsSeparator,
         fyConfigs,
@@ -768,6 +779,15 @@ export async function fetchVatData(clientName, clientSheetId, bypassCache = fals
         corpTax: {
           sections: corpTaxSections,
         },
+        taxBills: taxBillsData
+          ? {
+              schemaReady: Boolean(taxBillsData.schemaReady),
+              taxBillsTableReady: Boolean(taxBillsData.taxBillsTableReady),
+              vatBills: taxBillsData.vatBills || [],
+              corpTaxBills: taxBillsData.corpTaxBills || [],
+              horizonMonths: taxBillsData.horizonMonths || [],
+            }
+          : { schemaReady: false, taxBillsTableReady: false, vatBills: [], corpTaxBills: [], horizonMonths: [] },
         lastUpdated: new Date().toISOString(),
       };
     },

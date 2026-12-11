@@ -42,6 +42,8 @@ import {
   patchMasterGridsFromTenantKeyInfo,
 } from "./tenantKeyInfoService.js";
 import { sanitizeExternalLinksForPortal } from "./externalSheetLinksService.js";
+import { serializeCrmOverridesForClient } from "./crmOverridesService.js";
+import { resolveCrmFieldLocksForClient } from "../utils/crmSyncPermissions.js";
 import { buildInvFromAppMetaMap, lookupInvFromAppMeta } from "./sharedHelpers.js";
 import {
   canonicalizeInvoiceStatus,
@@ -1345,6 +1347,8 @@ export function buildAllClientJobsDirectFromBundle(
     extLinksMap = null,
     deletedConfEntries = new Set(),
     deletedPipeEntries = new Set(),
+    tki = null,
+    crmOverridesMap = null,
   } = {}
 ) {
   const relLookup = relBundle?.relLookup || null;
@@ -1584,6 +1588,16 @@ export function buildAllClientJobsDirectFromBundle(
     });
   });
 
+  const effTki = tki || relBundle?.tenantKeyInfo || shared?.tenantKeyInfo || null;
+  const crmFieldLocks = resolveCrmFieldLocksForClient({
+    crmTool,
+    crmDrives,
+    crmFieldMappings: effTki?.automation_config?.crm?.fieldMappings || null,
+    crmRules: effTki?.automation_config?.crm?.rules || null,
+    isJobCosting,
+  });
+  const crmOverridesByCode = serializeCrmOverridesForClient(crmOverridesMap, { isPortal: false });
+
   return {
     success: true,
     jobs,
@@ -1593,6 +1607,8 @@ export function buildAllClientJobsDirectFromBundle(
     accountingTool,
     crmTool,
     crmDrives,
+    crmFieldLocks,
+    crmOverridesByCode,
     clientMode: sbCtx?.clientMode || "sheet",
     jobsMode: sbCtx?.jobsMode || "grid",
     jobsReadMode: "relational",

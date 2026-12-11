@@ -83,10 +83,13 @@ const SERVER_ONLY_IMPORTS = [
   "pureInvoiceAutomatorService",
   "pureExpenseAutomatorService",
   "pureCrmAutomatorService",
+  "crmOverridesService",
   "plQuarantineService",
   "apiErrorTelemetryService",
   "accountingBalanceSheetPullService",
   "accountingCrossCheckService",
+  "taxBillsService",
+  "taxBillsSchemaStatus",
 ];
 
 const STAGE3_AUTOMATOR_FORBIDDEN_TOKENS = [
@@ -1011,6 +1014,7 @@ export const STAGE7D_PURE_CORE_NO_SHEETS_FILES = [
   "pages/api/pma/nbtofind.js",
   "pages/api/pma/notes.js",
   "pages/api/pma/salaries.js",
+  "pages/api/pma/tax-bills.js",
   "pages/api/pma/vat.js",
   "services/authService.js",
   "services/vaultService.js",
@@ -1039,6 +1043,8 @@ export const STAGE7D_PURE_CORE_NO_SHEETS_FILES = [
   "services/relationalWorkspaceCore.js",
   "services/relationalWorkspaceInputsService.js",
   "services/relationalWorkspaceJobsCoreService.js",
+  "services/taxBillsSchemaStatus.js",
+  "services/taxBillsService.js",
 ];
 
 const STAGE7D_FORBIDDEN_SHEETS_IMPORT_RE =

@@ -29,6 +29,7 @@ import { getJobExternalSheetLinks } from "../../../services/externalSheetLinksSe
 import { resolveAuthoritativeJobAnchor, getClientRelationalJobsLookup, getRecentReconciledJobUuid } from "../../../services/relationalJobsService.js";
 import { relinkNotesForJobChange } from "../../../services/pulseNotesService.js";
 import { savePortalJobDirect } from "../../../services/relationalPortalJobsService.js";
+import { canUserOverrideCrm } from "../../../utils/crmSyncPermissions.js";
 import { buildJobNoteKey, buildJobNoteLabel } from "../../../utils/pulseNotesKeys.js";
 import {
   canonicalizeInvoiceStatus,
@@ -694,12 +695,20 @@ export default async function handler(req, res) {
     }
 
     const canEnterFormulasDirect = isPortalAdmin;
+    const canOverrideCrm = canUserOverrideCrm(sessionUser);
+    const crmOverrideDirect = Boolean((canOverrideCrm || isPortalAdmin) && req.body?.crmOverride === true);
+    const crmOverrideNoteDirect = String(req.body?.crmOverrideNote || "").slice(0, 300);
     const directSaveRes = await savePortalJobDirect({
       clientSheetId,
       clientName: verifiedClientName || clientName || "",
       job,
       canEnterFormulas: canEnterFormulasDirect,
       isAdmin: isPortalAdmin,
+      canOverrideCrm,
+      crmOverride: crmOverrideDirect,
+      crmOverrideNote: crmOverrideNoteDirect,
+      userEmail: sessionUser.email || "",
+      userRole: sessionUser.role || (isPortalAdmin ? "Admin" : ""),
       deferComparisonRecompute: true,
     });
     if (directSaveRes?.handled) {

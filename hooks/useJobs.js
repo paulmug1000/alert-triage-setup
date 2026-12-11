@@ -76,6 +76,22 @@ export function useJobs(initialClient = null) {
     if (initialClient?.crmDrives) return initialClient.crmDrives;
     return "NA";
   });
+  const [crmFieldLocks, setCrmFieldLocks] = useState(() => {
+    const cid = getClientKey(initialClient);
+    if (cid) {
+      const cached = getCachedClientData(cid, "jobs_All");
+      if (cached?.data?.crmFieldLocks) return cached.data.crmFieldLocks;
+    }
+    return null;
+  });
+  const [crmOverridesByCode, setCrmOverridesByCode] = useState(() => {
+    const cid = getClientKey(initialClient);
+    if (cid) {
+      const cached = getCachedClientData(cid, "jobs_All");
+      if (cached?.data?.crmOverridesByCode) return cached.data.crmOverridesByCode;
+    }
+    return {};
+  });
   const [clientMode, setClientMode] = useState(() => {
     const cid = getClientKey(initialClient);
     if (cid) {
@@ -149,6 +165,8 @@ export function useJobs(initialClient = null) {
       if (cached.data.existingClients) setExistingClients(cached.data.existingClients);
       if (cached.data.crmTool) setCrmTool(cached.data.crmTool);
       if (cached.data.crmDrives) setCrmDrives(cached.data.crmDrives);
+      if (cached.data.crmFieldLocks !== undefined) setCrmFieldLocks(cached.data.crmFieldLocks || null);
+      if (cached.data.crmOverridesByCode !== undefined) setCrmOverridesByCode(cached.data.crmOverridesByCode || {});
       if (cached.data.clientMode) setClientMode(cached.data.clientMode);
       if (typeof cached.data.noEndDateRetainerMonths === "number") setNoEndDateRetainerMonths(cached.data.noEndDateRetainerMonths);
       if (cached.data.hasAccountingIntegration !== undefined) setHasAccountingIntegration(Boolean(cached.data.hasAccountingIntegration));
@@ -180,6 +198,8 @@ export function useJobs(initialClient = null) {
             if (fresh.data.existingClients) setExistingClients(fresh.data.existingClients);
             if (fresh.data.crmTool) setCrmTool(fresh.data.crmTool);
             if (fresh.data.crmDrives) setCrmDrives(fresh.data.crmDrives);
+            if (fresh.data.crmFieldLocks !== undefined) setCrmFieldLocks(fresh.data.crmFieldLocks || null);
+            if (fresh.data.crmOverridesByCode !== undefined) setCrmOverridesByCode(fresh.data.crmOverridesByCode || {});
             if (fresh.data.clientMode) setClientMode(fresh.data.clientMode);
             if (typeof fresh.data.noEndDateRetainerMonths === "number") setNoEndDateRetainerMonths(fresh.data.noEndDateRetainerMonths);
             if (fresh.data.hasAccountingIntegration !== undefined) setHasAccountingIntegration(Boolean(fresh.data.hasAccountingIntegration));
@@ -238,6 +258,8 @@ export function useJobs(initialClient = null) {
         if (data.existingClients) setExistingClients(data.existingClients);
         if (data.crmTool) setCrmTool(data.crmTool);
         if (data.crmDrives) setCrmDrives(data.crmDrives);
+        setCrmFieldLocks(data.crmFieldLocks || null);
+        setCrmOverridesByCode(data.crmOverridesByCode || {});
         setClientMode(data.clientMode || "sheet");
         if (typeof data.noEndDateRetainerMonths === "number") setNoEndDateRetainerMonths(data.noEndDateRetainerMonths);
         if (data.hasAccountingIntegration !== undefined) setHasAccountingIntegration(Boolean(data.hasAccountingIntegration));
@@ -273,6 +295,8 @@ export function useJobs(initialClient = null) {
     hasAccountingIntegration,
     crmTool, setCrmTool,
     crmDrives, setCrmDrives,
+    crmFieldLocks,
+    crmOverridesByCode,
     clientMode,
     splitEnabled,
     externalSheetLinkingEnabled,

@@ -134,7 +134,7 @@ export default function CashflowView({
   const thousandsSeparator = propThousandsSeparator || keyData?.thousandsSeparator || ",";
 
   const parseMoney = (val) => {
-    return universalParseMoney(val);
+    return universalParseMoney(val, thousandsSeparator);
   };
 
   const formatMoney = (val) => {

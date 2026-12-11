@@ -1396,6 +1396,7 @@ export default function BudgetView({
           });
         } else {
           invalidateCachedClientData(targetKey, "budget");
+          invalidateCachedClientData(targetKey, ["views", "nbtofind", "expenses", "cash"]);
         }
       } catch (err) {
         console.error("save_batch error:", err);
@@ -1600,12 +1601,14 @@ export default function BudgetView({
         setBudgetData((prev) => (prev ? { ...prev, matrix: data.updatedMatrix } : prev));
       }
       invalidateCachedClientData(targetKey, "budget");
+      invalidateCachedClientData(targetKey, ["views", "nbtofind", "expenses", "cash"]);
       setSaveSuccessMsg(`Spread ${formatMoney(cleanNum)} evenly across ${activeFyLabel}`);
       setTimeout(() => setSaveSuccessMsg(""), 3500);
     } catch (err) {
       console.error("spread_view_row error:", err);
       if (activeClientIdRef.current === targetKey) {
-        setError(err.message || "Failed to spread row");
+        const msg = err.message || "Failed to spread row";
+        setError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
         fetchBudgetData(targetClient, true);
       }
     } finally {
@@ -1901,6 +1904,7 @@ export default function BudgetView({
         const targetKey = getClientId(targetClient);
         if (targetKey) {
           setCachedClientData(targetKey, "budget", nextData);
+          invalidateCachedClientData(targetKey, ["views", "nbtofind", "expenses", "cash"]);
         }
         return nextData;
       });
@@ -1909,7 +1913,7 @@ export default function BudgetView({
         setTimeout(() => setSaveSuccessMsg(""), 3500);
       }
     },
-    [getClientId, setCachedClientData]
+    [getClientId, setCachedClientData, invalidateCachedClientData]
   );
 
   const handleAddExpenseCategory = async (e) => {
@@ -5567,6 +5571,7 @@ export default function BudgetView({
             selectedFyIdx={selectedFyIdx}
             activeFyLabel={activeFyLabel}
             formatMoney2={formatMoney2}
+            isSysAdmin={isSysAdmin}
             onApplied={(data) =>
               handleServerPayloadApplied(
                 data,
@@ -5584,6 +5589,7 @@ export default function BudgetView({
             payrollTaxTable={payrollTaxTable}
             currencySymbol={currencySymbol}
             formatMoney2={formatMoney2}
+            isSysAdmin={isSysAdmin}
             onSaved={(data) => handleServerPayloadApplied(data, "Saved planned salary increase rules")}
           />
 
@@ -5683,6 +5689,7 @@ export default function BudgetView({
         activeFyLabel={activeFyLabel}
         currencySymbol={currencySymbol}
         formatMoney={formatMoney}
+        isSysAdmin={isSysAdmin}
         onApplied={(data) => {
           const appliedCount = (data?.updatedCount || 0) + (data?.addedCount || 0);
           const zeroedCount = data?.zeroedCount || 0;
@@ -5706,6 +5713,7 @@ export default function BudgetView({
         activeFyLabel={activeFyLabel}
         currencySymbol={currencySymbol}
         formatMoney={formatMoney}
+        isSysAdmin={isSysAdmin}
         onApplied={(data) => {
           const appliedCount = (data?.updatedCount || 0) + (data?.addedCount || 0);
           const zeroedCount = data?.zeroedCount || 0;

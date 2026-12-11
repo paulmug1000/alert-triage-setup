@@ -1951,7 +1951,7 @@ export function extendPortalKeyDataFromSeries(
         if (!hasExistingStr && hasExistingRaw && !computedVec && !fallbackVec) {
           allocations[y] = rawAllocations[y].map((v) => fmtMoney0(v));
           if (totals[y] === undefined) {
-            totals[y] = fmtMoney0(rawAllocations[y].reduce((acc, v) => acc + toNumOrZero(v), 0));
+            totals[y] = Math.round(rawAllocations[y].reduce((acc, v) => acc + toNumOrZero(v), 0) * 100) / 100;
           }
         } else if (!hasExistingStr) {
           const start = (y - 1) * 12;
@@ -1969,7 +1969,7 @@ export function extendPortalKeyDataFromSeries(
           }
           rawAllocations[y] = nums;
           allocations[y] = strs;
-          totals[y] = fmtMoney0(sum);
+          totals[y] = Math.round(sum * 100) / 100;
         }
         if (!Array.isArray(lockedCells[y])) lockedCells[y] = new Array(12).fill(false);
         if (!Array.isArray(monthlyBlocks[y])) monthlyBlocks[y] = Array.from({ length: 12 }, () => []);

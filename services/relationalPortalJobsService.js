@@ -77,6 +77,7 @@ import {
   buildJobAddedMeta,
   normalizeClientJobCreationOrigin,
   parseAccountingFloat,
+  normalizeJobMoneyFieldsForSave,
 } from "../utils/helpers.js";
 
 function parseMoneyVal_(val) {
@@ -881,8 +882,10 @@ export async function savePortalJobDirect({
     isStage2Pure ? Promise.resolve({ data: null }) : getLiveClientTabGrid_(sbCtx, "KeyInfo"),
     isStage2Pure ? Promise.resolve({ data: null }) : getLiveClientTabGrid_(sbCtx, "Confirmed"),
     isStage2Pure ? Promise.resolve({ data: null }) : getLiveClientTabGrid_(sbCtx, "Pipeline"),
-    isStage2Pure ? loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null) : Promise.resolve(null),
+    sbCtx?.clientId ? loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null) : Promise.resolve(null),
   ]);
+  const effThousandsSep = tkiDirect?.thousands_separator || (String(tkiDirect?.currency_symbol || "").trim() === "€" ? "." : ",");
+  job = normalizeJobMoneyFieldsForSave(job, effThousandsSep);
   const keyInfoGrid = keyInfoRes?.data?.values_grid || [];
 
   // Validate [SPLIT] against KeyInfo!D16 (via tenant_key_info when pure_entity)

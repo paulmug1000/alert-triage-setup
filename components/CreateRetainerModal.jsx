@@ -2,7 +2,7 @@ import React from "react";
 import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
 import DateInput from "./DateInput";
-import { validateDateRange } from "../utils/helpers";
+import { validateDateRange, sanitizeSpreadsheetTerms } from "../utils/helpers";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
 
 export default function CreateRetainerModal({ clientName: agencyClientName, clientId, onClose, onCreated }) {
@@ -80,10 +80,10 @@ export default function CreateRetainerModal({ clientName: agencyClientName, clie
         }),
       });
       const data = await res.json();
-      if (!data.success) { setError(data.error || "Failed to create retainer"); setSaving(false); setSavingMessage(""); return; }
+      if (!data.success) { setError(sanitizeSpreadsheetTerms(data.error || "Failed to create retainer")); setSaving(false); setSavingMessage(""); return; }
       onClose();
       if (onCreated) onCreated(data);
-    } catch (e) { setError(e.message); setSaving(false); setSavingMessage(""); }
+    } catch (e) { setError(sanitizeSpreadsheetTerms(e.message || "Failed to create retainer")); setSaving(false); setSavingMessage(""); }
   };
 
   const modalContent = (

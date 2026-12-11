@@ -1199,6 +1199,7 @@ function buildAssignmentJobsDirectFromBundle_(
     while (cj <= maxRowNum) {
       const nextRec = rowsByNum.get(cj);
       if (!nextRec) break;
+      if (rec.relJob?.id && nextRec.relJob?.id && nextRec.relJob.id !== rec.relJob.id) break;
       const next = nextRec.cells;
       const nc = String(next[0] || "").trim();
       const nj = String(next[1] || "").trim();
@@ -1715,6 +1716,7 @@ export function buildRetainerJobsDirectFromBundle(relBundle) {
     while (cj <= maxRowNum) {
       const nextRec = rowsByNum.get(cj);
       if (!nextRec) break;
+      if (rec.relJob?.id && nextRec.relJob?.id && nextRec.relJob.id !== rec.relJob.id) break;
       const next = nextRec.cells;
       const nc = String(next[0] || "").trim();
       const nj = String(next[1] || "").trim();
@@ -1782,6 +1784,7 @@ export function buildRetainerJobsDirectFromBundle(relBundle) {
     while (cj <= maxRowNum) {
       const nextRec = rowsByNum.get(cj);
       if (!nextRec) break;
+      if (rec.relJob?.id && nextRec.relJob?.id && nextRec.relJob.id !== rec.relJob.id) break;
       const next = nextRec.cells;
       const nc = String(next[0] || "").trim();
       const nj = String(next[1] || "").trim();
@@ -2129,6 +2132,7 @@ export async function loadAccountingCatalogDirect({
     while (cj <= maxRowNum) {
       const nextRec = rowsByNum.get(cj);
       if (!nextRec) break;
+      if (rec.relJob?.id && nextRec.relJob?.id && nextRec.relJob.id !== rec.relJob.id) break;
       const next = nextRec.cells;
       const nc = normalizeStr_(next[0]);
       const nj = normalizeStr_(next[1]);

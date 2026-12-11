@@ -3,7 +3,7 @@ import { getSheetsClient, withRetry, extractSheetIdFromUrl } from "../../../serv
 import { resolveAuthorizedApiTenant, unwrapSheetId } from "../../../services/userPermissions.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { resolvePortalCache } from "../../../services/cacheService.js";
-import { formatMoney as formatPortalMoney } from "../../../services/deepDiveHelper.js";
+import { formatMoney as formatPortalMoney, parseMoney as parsePortalMoney } from "../../../services/deepDiveHelper.js";
 import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 import { getCashLineSemanticMeta, CASH_PAYROLL_DIVIDEND_METRIC_KEYS } from "../../../utils/cashRowKeys.js";
@@ -57,7 +57,7 @@ export function sanitizeCashForUser(payload, isSeniorUser) {
       isRestrictedLabel(r?.label)
     );
 
-  let detectedCurrency = "£";
+  let detectedCurrency = payload.currencySymbol || "£";
   const sampleRows = [...(payload.excludingPipeline || []), ...(payload.includingPipeline || [])];
   for (const r of sampleRows) {
     if (isPayrollOrDividendRow(r)) continue;
@@ -70,6 +70,7 @@ export function sanitizeCashForUser(payload, isSeniorUser) {
       }
     }
   }
+  const resolvedThousandsSep = payload.thousandsSeparator || (detectedCurrency === "€" ? "." : ",");
 
   const mergeAndRedactSection = (rows) => {
     if (!Array.isArray(rows)) return rows;
@@ -95,8 +96,8 @@ export function sanitizeCashForUser(payload, isSeniorUser) {
 
     const combinedRollingRaw = rowsToMerge.length > 0 ? sumNumericArrays("rollingRawValues") : null;
     const combinedAllRaw = rowsToMerge.length > 0 ? sumNumericArrays("allRawValues") : null;
-    const combinedRollingVals = combinedRollingRaw ? combinedRollingRaw.map((n) => formatPortalMoney(n, 0, detectedCurrency, ",")) : null;
-    const combinedAllVals = combinedAllRaw ? combinedAllRaw.map((n) => formatPortalMoney(n, 0, detectedCurrency, ",")) : null;
+    const combinedRollingVals = combinedRollingRaw ? combinedRollingRaw.map((n) => formatPortalMoney(n, 0, detectedCurrency, resolvedThousandsSep)) : null;
+    const combinedAllVals = combinedAllRaw ? combinedAllRaw.map((n) => formatPortalMoney(n, 0, detectedCurrency, resolvedThousandsSep)) : null;
 
     return rows.map((r) => {
       if (primaryTarget && r === primaryTarget && combinedRollingRaw && combinedAllRaw) {
@@ -246,6 +247,18 @@ export async function buildPortalCashPayload({
   const showChart = (b146Val || "yes") === "yes";
   const showExpansionBreakdowns = (showExpVal || "yes") !== "no";
   const isTransfersMode = b10Val.includes("transfer");
+  let cashGridCurrency = "£";
+  let cashGridSep = ",";
+  for (let sr = 0; sr < Math.min(rawRows.length, 40); sr++) {
+    const vals = rawRows[sr]?.values || [];
+    const hit = vals.find((c) => /[£$€¥]/.test(String(c?.formattedValue || "")));
+    if (hit) {
+      const mSym = String(hit.formattedValue).match(/([£$€¥])/);
+      if (mSym) cashGridCurrency = mSym[1];
+      if (cashGridCurrency === "€") cashGridSep = ".";
+      break;
+    }
+  }
 
   if (!rawRows.length) {
     return { _skipCache: true, _notFound: true };
@@ -287,13 +300,12 @@ export async function buildPortalCashPayload({
   const windowEndIdx = Math.min(monthCols.length, windowStartIdx + 7);
   const rollingMonthCols = monthCols.slice(windowStartIdx, windowEndIdx);
 
-  const extractRawVal = (cell) => {
+  const extractRawVal = (cell, sep = ",") => {
     const eff = cell?.effectiveValue?.numberValue;
     if (typeof eff === "number" && Number.isFinite(eff)) return Math.round(eff * 100) / 100;
     const fmt = cell?.formattedValue;
     if (fmt === undefined || fmt === null || fmt === "") return 0;
-    const cleaned = String(fmt).replace(/[£$€,\s]/g, "").replace(/^\((.*)\)$/, "-$1");
-    const n = Number(cleaned);
+    const n = parsePortalMoney(fmt, sep);
     return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
   };
 
@@ -307,10 +319,10 @@ export async function buildPortalCashPayload({
       const rollingValues = rollingMonthCols.map((m) => {
         const cell = rowCells[m.colIndex];
         const val = cell?.formattedValue;
-        return val !== undefined && val !== null ? String(val).trim() : "£0";
+        return val !== undefined && val !== null ? String(val).trim() : `${cashGridCurrency}0`;
       });
 
-      const rollingRawValues = rollingMonthCols.map((m) => extractRawVal(rowCells[m.colIndex]));
+      const rollingRawValues = rollingMonthCols.map((m) => extractRawVal(rowCells[m.colIndex], cashGridSep));
 
       const rollingNotes = rollingMonthCols.map((m) => {
         const cell = rowCells[m.colIndex];
@@ -321,10 +333,10 @@ export async function buildPortalCashPayload({
       const allValues = monthCols.map((m) => {
         const cell = rowCells[m.colIndex];
         const val = cell?.formattedValue;
-        return val !== undefined && val !== null ? String(val).trim() : "£0";
+        return val !== undefined && val !== null ? String(val).trim() : `${cashGridCurrency}0`;
       });
 
-      const allRawValues = monthCols.map((m) => extractRawVal(rowCells[m.colIndex]));
+      const allRawValues = monthCols.map((m) => extractRawVal(rowCells[m.colIndex], cashGridSep));
 
       const allNotes = monthCols.map((m) => {
         const cell = rowCells[m.colIndex];

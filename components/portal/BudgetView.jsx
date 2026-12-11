@@ -393,17 +393,26 @@ export default function BudgetView({
     : new Array(13).fill(0);
   const expDel = getRowData("other_expenses_delivery", hasPassThroughRow ? 30 : 29, "other expenses - delivery");
 
-  const staffNonDel = getRowData("staff_costs_non_delivery", 39, "staff costs - non-delivery");
-  const expNonDel = getRowData("other_expenses_non_delivery", 40, "other expenses - non-delivery");
+  const isNoGrossProfitMode = Boolean(
+    keyData?.outgoingsMeta?.useGrossProfitMethod === false ||
+    String(keyData?.outgoingsMeta?.useGrossProfitMethod || "").trim().toLowerCase() === "no" ||
+    data?.breakdown?.useGpMethod === false ||
+    data?.years?.[selectedYearIdx]?.rows?.some((r) => String(r?.label || "").toLowerCase().trim() === "total outgoings") ||
+    allFYData?.years?.some((y) => y?.rows?.some((r) => String(r?.label || "").toLowerCase().trim() === "total outgoings")) ||
+    rawVals?.some((r) => String(r?.[0] || "").toLowerCase().trim() === "total outgoings")
+  );
+
+  const staffNonDel = getRowData("staff_costs_non_delivery", 39, isNoGrossProfitMode ? "staff costs" : "staff costs - non-delivery");
+  const expNonDel = getRowData("other_expenses_non_delivery", 40, isNoGrossProfitMode ? "other expenses" : "other expenses - non-delivery");
 
   const preTotalCoS = getRowData("total_cos", 32, "total costs of sale");
   const preGp = getRowData("gross_profit", 34, "gross profit", ["%", "margin"]);
-  const preTotalOverheads = getRowData("total_overheads", 42, "total overheads");
+  const preTotalOverheads = getRowData("total_overheads", 42, isNoGrossProfitMode ? "total outgoings" : "total overheads");
   const preOpProfit = getRowData("operating_profit", 46, "operating profit", ["%", "margin"]);
   const isStaffRedacted = Boolean(
     isSenior ||
     (isBudgetRowMasked("staff_costs_delivery", 28, "staff costs - delivery") &&
-      isBudgetRowMasked("staff_costs_non_delivery", 39, "staff costs - non-delivery") &&
+      isBudgetRowMasked("staff_costs_non_delivery", 39, isNoGrossProfitMode ? "staff costs" : "staff costs - non-delivery") &&
       (preTotalCoS.some((v) => Math.abs(v) > 0) || preTotalOverheads.some((v) => Math.abs(v) > 0)))
   );
 
@@ -420,7 +429,7 @@ export default function BudgetView({
     ? preTotalOverheads
     : staffNonDel.map((v, i) => v + expNonDel[i]);
   const overheadsPct = totalOverheads.map((v, i) => (totalRev[i] ? v / totalRev[i] : 0));
-  const opProfit = isStaffRedacted ? preOpProfit : gp.map((v, i) => v - totalOverheads[i]);
+  const opProfit = isStaffRedacted ? preOpProfit : (isNoGrossProfitMode ? totalRev.map((v, i) => v - totalOverheads[i]) : gp.map((v, i) => v - totalOverheads[i]));
   const opProfitPct = opProfit.map((v, i) => (totalRev[i] ? v / totalRev[i] : 0));
   const staffToIncPct = isStaffRedacted
     ? new Array(13).fill(null)
@@ -453,7 +462,7 @@ export default function BudgetView({
     let accentBar = null;
     const l = String(label || "").toLowerCase();
     if (l.includes("gross profit margin") || l.includes("gross profit %")) accentBar = "#e69138";
-    else if (l.includes("overheads as %") || l.includes("overheads %")) accentBar = "#45818e";
+    else if (l.includes("overheads as %") || l.includes("overheads %") || l.includes("outgoings as %") || l.includes("outgoings %")) accentBar = "#45818e";
     else if (l.includes("operating profit %")) accentBar = "#1155cc";
     else if (l.includes("staff costs to") || l.includes("staff ratio")) accentBar = "#64748b";
 
@@ -490,28 +499,39 @@ export default function BudgetView({
   addDataRow(isRevMode ? "Total revenue" : "Total income", totalRev, true, true, false, "#9900ff", "#ffffff");
   addSpacer(20);
 
-  addSectionHeader("Costs of sale");
-  addDataRow("Staff costs - delivery", staffDel, true, false, false, "#ffffff", "#0047AB", false, isStaffRedacted, "staffDel");
-  if (isRevMode && directCostsMode === "Pass-through") {
-    addDataRow("Pass-through costs", dirCosts, true, false, false, "#ffffff", "#0047AB");
-  }
-  addDataRow("Other expenses - delivery", expDel, true, false, false, "#ffffff", "#0047AB", false, false, "expDel");
-  addSpacer(4);
-  addDataRow("Total costs of sale", totalCoS, true, false, false, "#ffffff", "#0047AB", true);
-  addSpacer(12);
-  addDataRow("Gross profit", gp, true, true, false, "#e69138", "#ffffff");
-  addSpacer(10);
-  addDataRow("Gross profit margin %", gpMargin, false, false, true, "#ffffff", "#0047AB");
-  addSpacer(16);
+  if (!isNoGrossProfitMode) {
+    addSectionHeader("Costs of sale");
+    addDataRow("Staff costs - delivery", staffDel, true, false, false, "#ffffff", "#0047AB", false, isStaffRedacted, "staffDel");
+    if (isRevMode && directCostsMode === "Pass-through") {
+      addDataRow("Pass-through costs", dirCosts, true, false, false, "#ffffff", "#0047AB");
+    }
+    addDataRow("Other expenses - delivery", expDel, true, false, false, "#ffffff", "#0047AB", false, false, "expDel");
+    addSpacer(4);
+    addDataRow("Total costs of sale", totalCoS, true, false, false, "#ffffff", "#0047AB", true);
+    addSpacer(12);
+    addDataRow("Gross profit", gp, true, true, false, "#e69138", "#ffffff");
+    addSpacer(10);
+    addDataRow("Gross profit margin %", gpMargin, false, false, true, "#ffffff", "#0047AB");
+    addSpacer(16);
 
-  addSectionHeader("Overheads");
-  addDataRow("Staff costs - non-delivery", staffNonDel, true, false, false, "#ffffff", "#0047AB", false, isStaffRedacted, "staffNonDel");
-  addDataRow("Other expenses - non-delivery", expNonDel, true, false, false, "#ffffff", "#0047AB", false, false, "expNonDel");
-  addSpacer(20);
-  addDataRow("Total overheads", totalOverheads, true, true, false, "#45818e", "#ffffff");
-  addSpacer(12);
-  addDataRow(isRevMode ? "Overheads as % of revenue" : "Overheads as % of income", overheadsPct, false, false, true, "#ffffff", "#0047AB");
-  addSpacer(20);
+    addSectionHeader("Overheads");
+    addDataRow("Staff costs - non-delivery", staffNonDel, true, false, false, "#ffffff", "#0047AB", false, isStaffRedacted, "staffNonDel");
+    addDataRow("Other expenses - non-delivery", expNonDel, true, false, false, "#ffffff", "#0047AB", false, false, "expNonDel");
+    addSpacer(20);
+    addDataRow("Total overheads", totalOverheads, true, true, false, "#45818e", "#ffffff");
+    addSpacer(12);
+    addDataRow(isRevMode ? "Overheads as % of revenue" : "Overheads as % of income", overheadsPct, false, false, true, "#ffffff", "#0047AB");
+    addSpacer(20);
+  } else {
+    addSectionHeader("Outgoings");
+    addDataRow("Staff costs", staffNonDel, true, false, false, "#ffffff", "#0047AB", false, isStaffRedacted, "staffNonDel");
+    addDataRow("Other expenses", expNonDel, true, false, false, "#ffffff", "#0047AB", false, false, "expNonDel");
+    addSpacer(20);
+    addDataRow("Total outgoings", totalOverheads, true, true, false, "#45818e", "#ffffff");
+    addSpacer(12);
+    addDataRow(isRevMode ? "Outgoings as % of revenue" : "Outgoings as % of income", overheadsPct, false, false, true, "#ffffff", "#0047AB");
+    addSpacer(20);
+  }
 
   addDataRow("Operating profit", opProfit, true, true, false, "#1155cc", "#ffffff");
   addSpacer(12);

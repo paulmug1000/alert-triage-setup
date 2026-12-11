@@ -1289,17 +1289,23 @@ export default function TasksView({
                   {option.facts.invoiceMatchStatus && <li><strong>{option.facts.invoiceMatchStatus}</strong></li>}
                 </ul>
               )}
-              {option.recommendedActions?.length > 0 && (
-                <div style={{ fontSize: "13px", marginBottom: "8px" }}>
-                  <strong>Actions:</strong>
-                  {option.recommendedActions.map((a, i) => {
-                    const cleanAction = sanitizeTaskTextForUser(a, isAdmin);
-                    return (
-                      <div key={i} style={{ marginTop: "3px" }}>{i === 0 ? <strong style={{ color: "#059669" }}>✓ {cleanAction}</strong> : `• ${cleanAction}`}</div>
-                    );
-                  })}
-                </div>
-              )}
+              {(() => {
+                const visibleActions = (option.recommendedActions || []).filter((a) =>
+                  isAdmin || !/^\s*(?:write\s+.+?\s+to\s+[A-Z]{1,3}\d+|blank all cells\b)/i.test(String(a || ""))
+                );
+                if (visibleActions.length === 0) return null;
+                return (
+                  <div style={{ fontSize: "13px", marginBottom: "8px" }}>
+                    <strong>Actions:</strong>
+                    {visibleActions.map((a, i) => {
+                      const cleanAction = sanitizeTaskTextForUser(a, isAdmin);
+                      return (
+                        <div key={i} style={{ marginTop: "3px" }}>{i === 0 ? <strong style={{ color: "#059669" }}>✓ {cleanAction}</strong> : `• ${cleanAction}`}</div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
               {option.matchType !== "info" && (
                 <button className="triage-btn triage-btn-primary no-click-spinner"
                   onClick={() => {

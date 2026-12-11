@@ -10,8 +10,8 @@ import {
 import { logPmaActivity } from "./pmaLogger";
 import { getSessionUser } from "./authService";
 import { matchesClientName, isUserAuthorizedForClient, canViewSalariesAndDividends } from "./userPermissions";
-import { ADMIN_ONLY_ALERT_TYPES, KNOWN_PROACTIVE_ALERT_TYPES } from "../utils/helpers";
-import { restoreAlertToCacheAndSession, applyAlertRemovalToTriageData, PRECOMPUTED_KEY, prunePrecomputedInBackground_, TRIAGE_SESSION_TTL_SECONDS } from "./alertState";
+import { ADMIN_ONLY_ALERT_TYPES, KNOWN_PROACTIVE_ALERT_TYPES, sanitizeSpreadsheetTerms, sanitizeTriageOptionsForNonAdmin_, sanitizeTriageAlertCollectionForNonAdmin_ } from "../utils/helpers";
+import { restoreAlertToCacheAndSession, applyAlertRemovalToTriageData, PRECOMPUTED_KEY, prunePrecomputedInBackground_, buildScopedPrecomputedRemovalTargetIds_, buildClientScopedRemovalCheck_, TRIAGE_SESSION_TTL_SECONDS } from "./alertState";
 import { invalidatePrecomputedMemoryCache } from "./triageEngine";
 
 function isTaskRestrictedForUser_(alertType, taskMeta, sessionUser) {
@@ -239,17 +239,8 @@ export async function handleBulkCreateTasks(req, res, sheets) {
         statusByHash[fingerprintHash] = "task";
         if (legacyHash) statusByHash[legacyHash] = "task";
 
-        targetIdsToRemove.push(fingerprintHash);
-        if (legacyHash) targetIdsToRemove.push(legacyHash);
-        if (rawAlertKey) targetIdsToRemove.push(rawAlertKey);
-        if (rawLegacyKey) targetIdsToRemove.push(rawLegacyKey);
-        if (alert.id) targetIdsToRemove.push(alert.id);
-        if (alert.rowIndex != null) targetIdsToRemove.push(String(alert.rowIndex));
-        if (alert.sheetName && alert.rowNumber != null) {
-          targetIdsToRemove.push(`${alert.sheetName}-${alert.rowNumber}`);
-          if (alert.flagType || alert.type) {
-            targetIdsToRemove.push(`${alert.flagType || alert.type}-${alert.sheetName}-${alert.rowNumber}`);
-          }
+        for (const sid of buildScopedPrecomputedRemovalTargetIds_(alert, [fingerprintHash, legacyHash, rawAlertKey, rawLegacyKey])) {
+          targetIdsToRemove.push(sid);
         }
 
         results.push({ fingerprintHash, taskKey });
@@ -271,7 +262,8 @@ export async function handleBulkCreateTasks(req, res, sheets) {
           }
         }
       });
-      const canRemoveClient = (cName) => sessionUser.isAdmin || isUserAuthorizedForClient(sessionUser, cName);
+      const bulkTargetClients = Array.from(new Set(alertsToTask.map((a) => String(a?.clientName || "").trim()).filter(Boolean)));
+      const canRemoveClient = buildClientScopedRemovalCheck_(req, sessionUser, bulkTargetClients);
       await pruneTaskAlertsFromRedisCaches_({ sessionId, targetIds: targetIdsToRemove, canRemoveClient });
     }
 
@@ -478,19 +470,8 @@ export async function handleCreateTask(req, res, sheets) {
       }
     });
 
-    const targetIdsToRemove = [fingerprintHash];
-    if (legacyHash) targetIdsToRemove.push(legacyHash);
-    if (effectiveAlertKey) targetIdsToRemove.push(effectiveAlertKey);
-    if (rawLegacyKey) targetIdsToRemove.push(rawLegacyKey);
-    if (alert.id) targetIdsToRemove.push(alert.id);
-    if (alert.rowIndex != null) targetIdsToRemove.push(String(alert.rowIndex));
-    if (alert.sheetName && alert.rowNumber != null) {
-      targetIdsToRemove.push(`${alert.sheetName}-${alert.rowNumber}`);
-      if (alert.flagType || alert.type) {
-        targetIdsToRemove.push(`${alert.flagType || alert.type}-${alert.sheetName}-${alert.rowNumber}`);
-      }
-    }
-    const canRemoveClient = (cName) => sessionUser.isAdmin || isUserAuthorizedForClient(sessionUser, cName);
+    const targetIdsToRemove = buildScopedPrecomputedRemovalTargetIds_(alert, [fingerprintHash, legacyHash, effectiveAlertKey, rawLegacyKey]);
+    const canRemoveClient = buildClientScopedRemovalCheck_(req, sessionUser, alert.clientName ? [alert.clientName] : []);
     await pruneTaskAlertsFromRedisCaches_({ sessionId, targetIds: targetIdsToRemove, canRemoveClient });
 
     const taskCat = (() => {
@@ -716,9 +697,53 @@ export async function handleGetTasks(req, res, sheets) {
       filtered.sort((a, b) => new Date(a.taskCreatedAt || 0) - new Date(b.taskCreatedAt || 0));
     }
 
+    const sanitizedTasks = isAdmin
+      ? filtered
+      : filtered.map((t) => {
+          const clone = { ...t };
+          clone.alertSummary = sanitizeSpreadsheetTerms(String(t.alertSummary || ""));
+          clone.taskNote = sanitizeSpreadsheetTerms(String(t.taskNote || ""));
+          clone.furtherNotes = Array.isArray(t.furtherNotes)
+            ? t.furtherNotes.map((n) => ({
+                ...n,
+                text: n?.text ? sanitizeSpreadsheetTerms(String(n.text)) : "",
+              }))
+            : [];
+          if (t.cachedOptionsJSON) {
+            try {
+              const parsedOpts = JSON.parse(t.cachedOptionsJSON);
+              if (Array.isArray(parsedOpts)) {
+                clone.cachedOptionsJSON = JSON.stringify(sanitizeTriageOptionsForNonAdmin_(parsedOpts));
+              } else {
+                clone.cachedOptionsJSON = "";
+              }
+            } catch (_) {
+              clone.cachedOptionsJSON = "";
+            }
+          }
+          if (t.alertDataJSON) {
+            try {
+              const rawAlert = typeof t.alertDataJSON === "string" ? JSON.parse(t.alertDataJSON) : t.alertDataJSON;
+              const scrubbedAlert = sanitizeTriageAlertCollectionForNonAdmin_([rawAlert])[0] || null;
+              if (scrubbedAlert) {
+                delete scrubbedAlert.clientId;
+                delete scrubbedAlert.clientSheetId;
+                delete scrubbedAlert.masterSheetId;
+                delete scrubbedAlert.masterId;
+                clone.alertDataJSON = JSON.stringify(scrubbedAlert);
+              } else {
+                clone.alertDataJSON = "";
+              }
+            } catch (_) {
+              clone.alertDataJSON = sanitizeSpreadsheetTerms(String(t.alertDataJSON));
+            }
+          }
+          return clone;
+        });
+
     return res.status(200).json({
       success: true,
-      tasks: filtered,
+      tasks: sanitizedTasks,
       filter: requestedFilter,
       counts: {
         active: myActiveCount,

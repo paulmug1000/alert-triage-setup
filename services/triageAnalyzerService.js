@@ -1617,15 +1617,20 @@ export async function handleAnalyzeAlert(req, res, sheets) {
 
           // Build write actions and explanation parts based on active flags
           const writeActions = [];
+          const structuredUpdates = [];
           const explanationParts = [];
           const mismatchNames = [];
+          const quoteAct = (v) => `"${String(v ?? "").replace(/"/g, "'")}"`;
 
           // Description mismatch (flag 2)
           if (String(flags[2] || "").trim() === "1") {
             if (expDescription) {
               mismatchNames.push("description");
               explanationParts.push(`Description: "${expDescription}"`);
-              if (confirmedRow !== -1) writeActions.push(`write "${expDescription}" to ${cols.d}${confirmedRow}`);
+              if (confirmedRow !== -1) {
+                writeActions.push(`write ${quoteAct(expDescription)} to ${cols.d}${confirmedRow}`);
+                structuredUpdates.push({ cell: `${cols.d}${confirmedRow}`, value: String(expDescription) });
+              }
             }
           }
 
@@ -1633,7 +1638,11 @@ export async function handleAnalyzeAlert(req, res, sheets) {
           if (String(flags[3] || "").trim() === "1" || (!activeFlags.length && expAmount > 0)) {
             mismatchNames.push("amount");
             explanationParts.push(`Amount: £${expAmount.toFixed(2)}`);
-            if (confirmedRow !== -1) writeActions.push(`write ${expAmount.toFixed(2)} to ${cols.a}${confirmedRow}`);
+            if (confirmedRow !== -1) {
+              const amtVal = expAmount.toFixed(2);
+              writeActions.push(`write ${amtVal} to ${cols.a}${confirmedRow}`);
+              structuredUpdates.push({ cell: `${cols.a}${confirmedRow}`, value: amtVal });
+            }
           }
 
           // VAT mismatch (flag 4)
@@ -1641,7 +1650,10 @@ export async function handleAnalyzeAlert(req, res, sheets) {
             const newVATValue = vatAmount > 0 ? "Yes" : "No";
             mismatchNames.push("VAT setting");
             explanationParts.push(`VAT: "${newVATValue}" (accounting VAT: £${vatAmount.toFixed(2)})`);
-            if (confirmedRow !== -1) writeActions.push(`write ${newVATValue} to ${cols.v}${confirmedRow}`);
+            if (confirmedRow !== -1) {
+              writeActions.push(`write ${quoteAct(newVATValue)} to ${cols.v}${confirmedRow}`);
+              structuredUpdates.push({ cell: `${cols.v}${confirmedRow}`, value: newVATValue });
+            }
           }
 
           // Rec date mismatch (flag 5)
@@ -1649,7 +1661,10 @@ export async function handleAnalyzeAlert(req, res, sheets) {
             if (expDate) {
               mismatchNames.push("rec date");
               explanationParts.push(`Rec Date: ${expDate}`);
-              if (confirmedRow !== -1) writeActions.push(`write ${expDate} to ${cols.dt}${confirmedRow}`);
+              if (confirmedRow !== -1) {
+                writeActions.push(`write ${quoteAct(expDate)} to ${cols.dt}${confirmedRow}`);
+                structuredUpdates.push({ cell: `${cols.dt}${confirmedRow}`, value: String(expDate) });
+              }
             }
           }
 
@@ -1659,7 +1674,10 @@ export async function handleAnalyzeAlert(req, res, sheets) {
             if (expectedExpDays !== null) {
               mismatchNames.push("days to pay");
               explanationParts.push(`Days to pay: ${expectedExpDays} (paid ${expDatePaid})`);
-              if (confirmedRow !== -1) writeActions.push(`write ${expectedExpDays} to ${cols.dp}${confirmedRow}`);
+              if (confirmedRow !== -1) {
+                writeActions.push(`write ${expectedExpDays} to ${cols.dp}${confirmedRow}`);
+                structuredUpdates.push({ cell: `${cols.dp}${confirmedRow}`, value: String(expectedExpDays) });
+              }
             }
           }
 
@@ -1667,7 +1685,10 @@ export async function handleAnalyzeAlert(req, res, sheets) {
           if (String(flags[7] || "").trim() === "1") {
             mismatchNames.push("status");
             explanationParts.push(`Status: ${expStatus}`);
-            if (confirmedRow !== -1) writeActions.push(`write ${expStatus} to ${cols.st}${confirmedRow}`);
+            if (confirmedRow !== -1) {
+              writeActions.push(`write ${quoteAct(expStatus)} to ${cols.st}${confirmedRow}`);
+              structuredUpdates.push({ cell: `${cols.st}${confirmedRow}`, value: String(expStatus) });
+            }
           }
 
           // If no specific flag matched but it's a data mismatch, update amount & description
@@ -1675,11 +1696,18 @@ export async function handleAnalyzeAlert(req, res, sheets) {
             mismatchNames.push("expense details");
             if (expAmount > 0) {
               explanationParts.push(`Amount: £${expAmount.toFixed(2)}`);
-              if (confirmedRow !== -1) writeActions.push(`write ${expAmount.toFixed(2)} to ${cols.a}${confirmedRow}`);
+              if (confirmedRow !== -1) {
+                const amtVal = expAmount.toFixed(2);
+                writeActions.push(`write ${amtVal} to ${cols.a}${confirmedRow}`);
+                structuredUpdates.push({ cell: `${cols.a}${confirmedRow}`, value: amtVal });
+              }
             }
             if (expDescription) {
               explanationParts.push(`Description: "${expDescription}"`);
-              if (confirmedRow !== -1) writeActions.push(`write "${expDescription}" to ${cols.d}${confirmedRow}`);
+              if (confirmedRow !== -1) {
+                writeActions.push(`write ${quoteAct(expDescription)} to ${cols.d}${confirmedRow}`);
+                structuredUpdates.push({ cell: `${cols.d}${confirmedRow}`, value: String(expDescription) });
+              }
             }
           }
 
@@ -1731,6 +1759,7 @@ export async function handleAnalyzeAlert(req, res, sheets) {
                 reasonForChoice: `Discrepancy: ${activeFlags.join(", ") || mismatchNames.join(", ")}. Accounting system: ${explanationParts.join("; ")}. Updating Pulse${targetJobLabel ? ` ("${targetJobLabel}")` : ""} to match.`,
                 discrepancies: activeFlags.join(", ") || mismatchNames.join(", "),
               },
+              ...(structuredUpdates.length > 0 ? { cellUpdates: structuredUpdates } : {}),
               recommendedActions: [
                 `Update ${mismatchNames.join(", ")} for "${displayName}"${targetJobLabel ? ` on "${targetJobLabel}"` : ""} to match accounting: ${explanationParts.join(", ")}`,
                 ...writeActions
@@ -1870,7 +1899,9 @@ export async function handleAnalyzeAlert(req, res, sheets) {
           // Sub-case: VAT mismatch
           if (isVATMismatch) {
             const newVATValue = vatAmount > 0 ? "Yes" : "No";
-            const writeActions = outgoingsVendorRow !== -1 ? [`write ${newVATValue} to B${outgoingsVendorRow}`] : [];
+            const vatCell = outgoingsVendorRow !== -1 ? `B${outgoingsVendorRow}` : "";
+            const writeActions = vatCell ? [`write "${newVATValue}" to ${vatCell}`] : [];
+            const cellUpdates = vatCell ? [{ cell: vatCell, value: newVATValue }] : [];
 
             const options = [
               {
@@ -1882,6 +1913,7 @@ export async function handleAnalyzeAlert(req, res, sheets) {
                 jobName: resolvedVendorName,
                 tabName: "Outgoings",
                 vatUpdate: outgoingsVendorRow !== -1 ? { cells: [`B${outgoingsVendorRow}`], newValue: newVATValue } : null,
+                ...(cellUpdates.length > 0 ? { cellUpdates } : {}),
                 explanation: `Accounting system shows VAT ${vatAmount > 0 ? `of £${vatAmount.toFixed(2)}` : "not applied"} for this expense. Updating vendor VAT setting in Outgoings to "${newVATValue}".`,
                 matchingDetails: {
                   unmatchedJobSummary: {
@@ -2966,7 +2998,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
               { name: "Direct costs", sheet: dirCosts, crm: crmDirCosts, col: "AH", writable: false },
               { name: "Start date", sheet: startDate, crm: crmStart, col: "F", writable: true },
               { name: "End date", sheet: endDate, crm: crmEnd, col: "G", writable: true },
-              { name: "% Likelihood", sheet: likelihood, crm: crmLikely, col: "AN", writable: tabName === "Pipeline" },
+              { name: "% Likelihood", sheet: likelihood, crm: crmLikely, col: "J", writable: tabName === "Pipeline" },
             ]
             : [
               { name: "Client name", sheet: client, crm: crmClient, col: "A", writable: true },
@@ -2993,16 +3025,22 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
             }
 
             const actions = [];
+            const structuredUpdates = [];
             const explanations = [];
 
             for (const fc of APP_FIELD_CONFIG) {
               if (!mismatchFields.includes(fc.name)) continue;
               if (fc.writable) {
                 explanations.push(`${fc.name} (${tabName}: "${fc.sheet}" → CRM: "${fc.crm}")`);
+                const valStr = String(fc.crm ?? "").replace(/"/g, "'");
                 if (fc.name === "Client name" || fc.name === "Job name") {
-                  jobRowsToUpdate.forEach(r => actions.push(`Write "${fc.crm}" to ${fc.col}${r}`));
+                  jobRowsToUpdate.forEach(r => {
+                    actions.push(`Write "${valStr}" to ${fc.col}${r}`);
+                    structuredUpdates.push({ cell: `${fc.col}${r}`, value: String(fc.crm ?? "") });
+                  });
                 } else {
-                  actions.push(`Write "${fc.crm}" to ${fc.col}${jobRow}`);
+                  actions.push(`Write "${valStr}" to ${fc.col}${jobRow}`);
+                  structuredUpdates.push({ cell: `${fc.col}${jobRow}`, value: String(fc.crm ?? "") });
                 }
               }
             }
@@ -3037,6 +3075,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
                   reasonForChoice: `Mismatched fields: ${explanations.join("; ")}. Updating ${tabName === "Pipeline" ? "pipeline jobs" : "confirmed jobs"} to match CRM data.`,
                   discrepancies: `Mismatch fields: ${mismatchFields.join(", ")}`,
                 },
+                cellUpdates: structuredUpdates,
                 recommendedActions: [
                   `Update all writable mismatched fields in ${tabName === "Pipeline" ? "pipeline jobs" : "confirmed jobs"} to match CRM values`,
                   ...actions
@@ -3291,7 +3330,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
             { name: "Direct costs", crm: crmDirCosts, sheet: shtDirCosts, col: "AH", writable: false },
             { name: "Start date", crm: crmStart, sheet: shtStart, col: "F", writable: true },
             { name: "End date", crm: crmEnd, sheet: shtEnd, col: "G", writable: true },
-            { name: "% Likelihood", crm: crmLikely, sheet: shtLikely, col: "AN", writable: tabName === "Pipeline" },
+            { name: "% Likelihood", crm: crmLikely, sheet: shtLikely, col: "J", writable: tabName === "Pipeline" },
           ]
           : [
             { name: "Client name", crm: crmClient, sheet: shtClient, col: "A", writable: true },
@@ -3319,6 +3358,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
           }
 
           const actions = [];
+          const structuredUpdates = [];
           const explanations = [];
           const unWritable = [];
 
@@ -3326,11 +3366,16 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
             if (!mismatchFields.includes(fc.name)) continue;
             if (fc.writable) {
               explanations.push(`${fc.name} (${tabName}: "${fc.sheet}" → CRM: "${fc.crm}")`);
+              const valStr = String(fc.crm ?? "").replace(/"/g, "'");
               // Structural fields map to every row in the block; scalar fields map only to the parent
               if (fc.name === "Client name" || fc.name === "Job name") {
-                jobRowsToUpdate.forEach(r => actions.push(`Write "${fc.crm}" to ${fc.col}${r}`));
+                jobRowsToUpdate.forEach(r => {
+                  actions.push(`Write "${valStr}" to ${fc.col}${r}`);
+                  structuredUpdates.push({ cell: `${fc.col}${r}`, value: String(fc.crm ?? "") });
+                });
               } else {
-                actions.push(`Write "${fc.crm}" to ${fc.col}${jobRow}`);
+                actions.push(`Write "${valStr}" to ${fc.col}${jobRow}`);
+                structuredUpdates.push({ cell: `${fc.col}${jobRow}`, value: String(fc.crm ?? "") });
               }
             } else {
               unWritable.push(fc.name);
@@ -3373,6 +3418,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
                 reasonForChoice: `Mismatched fields: ${explanations.join("; ")}. Updating ${tabName === "Pipeline" ? "pipeline jobs" : "confirmed jobs"} to match CRM data.${rechMismatchNote}`,
                 discrepancies: `Mismatch fields: ${mismatchFields.join(", ")}`,
               },
+              cellUpdates: structuredUpdates,
               recommendedActions: [
                 `Update all writable mismatched fields in ${tabName === "Pipeline" ? "pipeline jobs" : "confirmed jobs"} to match CRM values`,
                 ...actions
@@ -3972,8 +4018,10 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
         const correctAmount = totalExclVAT > 0 ? totalExclVAT : grossAmount;
 
         const nonVatWriteActions = [];
+        const nonVatCellUpdates = [];
         const nonVatMismatchNames = [];
         const nonVatExplanationParts = [];
+        const qAct = (v) => `"${String(v ?? "").replace(/"/g, "'")}"`;
 
         // 1. VAT Mismatch scenario check (with dynamic VAT rate & full-job invoice inspection)
         const vatEpsilon = 0.02;
@@ -4054,7 +4102,9 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
           if (Math.abs(curSlotAmt - correctAmount) >= 0.01) {
             nonVatMismatchNames.push("amount");
             nonVatExplanationParts.push(`Amount: £${correctAmount.toFixed(2)} (excl VAT)`);
-            nonVatWriteActions.push(`write ${correctAmount.toFixed(2)} to ${slotCols.amt}${matchedRowNum}`);
+            const amtVal = correctAmount.toFixed(2);
+            nonVatWriteActions.push(`write ${amtVal} to ${slotCols.amt}${matchedRowNum}`);
+            nonVatCellUpdates.push({ cell: `${slotCols.amt}${matchedRowNum}`, value: amtVal });
           } else if (!isVatScenarioA && !isVatScenarioB) {
             nonVatExplanationParts.push(`Amount: £${curSlotAmt.toFixed(2)} excl VAT matches accounting`);
           }
@@ -4073,14 +4123,16 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
         if ((isSentDateMismatch || (invSentDate && !sameSheetDate_(curSlotSent, invSentDate))) && invSentDate) {
           nonVatMismatchNames.push("sent date");
           nonVatExplanationParts.push(`Sent date: "${invSentDate}"`);
-          nonVatWriteActions.push(`write ${invSentDate} to ${slotCols.sent}${matchedRowNum}`);
+          nonVatWriteActions.push(`write ${qAct(invSentDate)} to ${slotCols.sent}${matchedRowNum}`);
+          nonVatCellUpdates.push({ cell: `${slotCols.sent}${matchedRowNum}`, value: invSentDate });
         }
 
         // 4. Status mismatch
         if ((isStatusMismatch || (invStatus && curSlotStatus.toLowerCase() !== invStatus.toLowerCase())) && invStatus) {
           nonVatMismatchNames.push("status");
           nonVatExplanationParts.push(`Status: "${invStatus}"`);
-          nonVatWriteActions.push(`write ${invStatus} to ${slotCols.status}${matchedRowNum}`);
+          nonVatWriteActions.push(`write ${qAct(invStatus)} to ${slotCols.status}${matchedRowNum}`);
+          nonVatCellUpdates.push({ cell: `${slotCols.status}${matchedRowNum}`, value: invStatus });
         }
 
         // 5. Pay date mismatch (numeric Days to pay = paidDate - sentDate)
@@ -4094,6 +4146,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
           nonVatMismatchNames.push("days to pay");
           nonVatExplanationParts.push(`Days to pay: ${expectedDaysToPay} (paid ${invPayDate})`);
           nonVatWriteActions.push(`write ${expectedDaysToPay} to ${slotCols.days}${matchedRowNum}`);
+          nonVatCellUpdates.push({ cell: `${slotCols.days}${matchedRowNum}`, value: String(expectedDaysToPay) });
         }
 
         // 6. Client mismatch (update parent row and any explicit child continuation rows with Col A populated)
@@ -4128,7 +4181,8 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
             clientWriteRows.push(ri + 1);
           }
           for (const rNum of clientWriteRows) {
-            nonVatWriteActions.push(`write "${invClient.replace(/"/g, "'")}" to A${rNum}`);
+            nonVatWriteActions.push(`write ${qAct(invClient)} to A${rNum}`);
+            nonVatCellUpdates.push({ cell: `A${rNum}`, value: String(invClient) });
           }
         }
 
@@ -4207,7 +4261,11 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
             ...nonVatExplanationParts,
           ];
           const optionMismatchNames = ["VAT setting", ...nonVatMismatchNames];
-          const vatWriteActions = (targetVatRows || []).map((rNum) => `write ${targetVatStr} to AI${rNum}`);
+          const vatWriteActions = (targetVatRows || []).map((rNum) => `write ${qAct(targetVatStr)} to AI${rNum}`);
+          const vatCellUpdates = [
+            ...(targetVatRows || []).map((rNum) => ({ cell: `AI${rNum}`, value: targetVatStr })),
+            ...nonVatCellUpdates,
+          ];
           const allActions = [...vatWriteActions, ...nonVatWriteActions];
           const firstRow = targetVatRows?.[0] || matchedRowNum;
           const summaryRowArr = (vatGroupInfo && firstRow === vatGroupInfo.parentRowNum && vatGroupInfo.parentRow)
@@ -4244,6 +4302,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
               reasonForChoice: `Discrepancy: ${activeInvFlags.join(", ") || optionMismatchNames.join(", ")}. Accounting shows: ${vatOnlyParts.join("; ")}. ${reasonSuffix}`,
               discrepancies: activeInvFlags.join(", ") || optionMismatchNames.join(", "),
             },
+            ...(vatCellUpdates.length > 0 ? { cellUpdates: vatCellUpdates } : {}),
             recommendedActions: [
               `Update ${optionMismatchNames.join(", ")} for invoice #${invoiceNo} on "${jobName}" in confirmed jobs: ${vatOnlyParts.join(", ")}`,
               ...allActions,
@@ -4355,6 +4414,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
         }
         if (!Array.isArray(options) || options.length === 0) {
           const writeActions = [...nonVatWriteActions];
+          const structuredUpdates = [...nonVatCellUpdates];
           const mismatchNames = [...nonVatMismatchNames];
           const explanationParts = [...nonVatExplanationParts];
           let fallbackAmtAdded = false;
@@ -4363,17 +4423,21 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
           if (mismatchNames.length === 0) {
             mismatchNames.push("invoice details");
             if (correctAmount > 0) {
-              explanationParts.push(`Amount: £${correctAmount.toFixed(2)}`);
-              writeActions.push(`write ${correctAmount.toFixed(2)} to ${slotCols.amt}${matchedRowNum}`);
+              const amtVal = correctAmount.toFixed(2);
+              explanationParts.push(`Amount: £${amtVal}`);
+              writeActions.push(`write ${amtVal} to ${slotCols.amt}${matchedRowNum}`);
+              structuredUpdates.push({ cell: `${slotCols.amt}${matchedRowNum}`, value: amtVal });
               fallbackAmtAdded = true;
             }
             if (invSentDate) {
               explanationParts.push(`Sent date: "${invSentDate}"`);
-              writeActions.push(`write ${invSentDate} to ${slotCols.sent}${matchedRowNum}`);
+              writeActions.push(`write ${qAct(invSentDate)} to ${slotCols.sent}${matchedRowNum}`);
+              structuredUpdates.push({ cell: `${slotCols.sent}${matchedRowNum}`, value: invSentDate });
             }
             if (invStatus) {
               explanationParts.push(`Status: "${invStatus}"`);
-              writeActions.push(`write ${invStatus} to ${slotCols.status}${matchedRowNum}`);
+              writeActions.push(`write ${qAct(invStatus)} to ${slotCols.status}${matchedRowNum}`);
+              structuredUpdates.push({ cell: `${slotCols.status}${matchedRowNum}`, value: invStatus });
             }
           }
 
@@ -4406,6 +4470,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
                 reasonForChoice: `Discrepancy: ${activeInvFlags.join(", ") || mismatchNames.join(", ")}. Accounting shows: ${explanationParts.join("; ")}. Updating Pulse ("${jobName}") to match.`,
                 discrepancies: activeInvFlags.join(", ") || mismatchNames.join(", "),
               },
+              ...(structuredUpdates.length > 0 ? { cellUpdates: structuredUpdates } : {}),
               recommendedActions: [
                 `Update ${mismatchNames.join(", ")} for invoice #${invoiceNo} on "${jobName}" in confirmed jobs: ${explanationParts.join(", ")}`,
                 ...writeActions,
@@ -5280,21 +5345,35 @@ INSTRUCTIONS FOR USING THESE MATCHES:
 
       const parentRow = m.parentRowNum || rowNum;
       const tier1InvClient = String(alert.summary?.client || invoiceClient || alert.data?.accounting?.[0] || "").trim();
+      const qT1 = (v) => `"${String(v ?? "").replace(/"/g, "'")}"`;
+      const tier1AmtStr = invoiceAmtForMatch.toFixed(2);
+      const tier1DaysStr = String(daysToPayValue || 30);
+      const tier1StatusStr = String(invoiceStatus || "Sent");
+      const tier1CellUpdates = [
+        { cell: `${slotColLetter}${rowNum}`, value: tier1AmtStr },
+        { cell: `${refColLetter}${rowNum}`, value: String(invoiceRef ?? "") },
+        { cell: `${sentColLetter}${rowNum}`, value: String(sentDate || "") },
+        { cell: `${daysColLetter}${rowNum}`, value: tier1DaysStr },
+        { cell: `${statColLetter}${rowNum}`, value: tier1StatusStr },
+      ];
       const tier1RecActions = [
-        `Place invoice ${invoiceRef} (£${invoiceAmtForMatch.toFixed(2)}) in ${m.client} - ${m.jobName} (${isManual ? slotDesc : "matching entry"})`,
+        `Place invoice ${invoiceRef} (£${tier1AmtStr}) in ${m.client} - ${m.jobName} (${isManual ? slotDesc : "matching entry"})`,
         [
-          `write ${invoiceAmtForMatch.toFixed(2)} to ${slotColLetter}${rowNum} (invoice ${slotNum} amount)`,
-          `write ${invoiceRef} to ${refColLetter}${rowNum} (invoice ${slotNum} reference)`,
-          `write ${sentDate || ""} to ${sentColLetter}${rowNum} (invoice ${slotNum} sent date)`,
-          `write ${daysToPayValue || 30} to ${daysColLetter}${rowNum} (invoice ${slotNum} days to pay)`,
-          `write ${invoiceStatus || "Sent"} to ${statColLetter}${rowNum} (invoice ${slotNum} status)`,
+          `write ${tier1AmtStr} to ${slotColLetter}${rowNum} (invoice ${slotNum} amount)`,
+          `write ${qT1(invoiceRef)} to ${refColLetter}${rowNum} (invoice ${slotNum} reference)`,
+          `write ${qT1(sentDate || "")} to ${sentColLetter}${rowNum} (invoice ${slotNum} sent date)`,
+          `write ${tier1DaysStr} to ${daysColLetter}${rowNum} (invoice ${slotNum} days to pay)`,
+          `write ${qT1(tier1StatusStr)} to ${statColLetter}${rowNum} (invoice ${slotNum} status)`,
         ].join(", "),
       ];
       if (tier1InvClient && tier1InvClient.toLowerCase() !== String(m.client || "").trim().toLowerCase()) {
         const targetClientRows = m.jobRowNums?.length ? m.jobRowNums : [parentRow];
         tier1RecActions.push(
-          targetClientRows.map(r => `write "${tier1InvClient.replace(/"/g, "'")}" to A${r}`).join(", ")
+          targetClientRows.map(r => `write ${qT1(tier1InvClient)} to A${r}`).join(", ")
         );
+        for (const r of targetClientRows) {
+          tier1CellUpdates.push({ cell: `A${r}`, value: tier1InvClient });
+        }
       }
 
       const isExactTier1Amt = Math.abs(Math.round((m.slotAmt || 0) * 100) - Math.round(invoiceAmtForMatch * 100)) <= 5;
@@ -5324,6 +5403,7 @@ INSTRUCTIONS FOR USING THESE MATCHES:
           reasonForChoice: `${isExactTier1Amt ? `Amount exact match (£${invoiceAmtForMatch.toFixed(2)})` : `Amount match within tolerance (invoice £${invoiceAmtForMatch.toFixed(2)} vs expected £${Number(m.slotAmt || 0).toFixed(2)})`}. Client name match (${m.client}). Invoice sent ${sentDate} vs expected date ${m.slotDate} - within tolerance.`,
           discrepancies: "None",
         },
+        cellUpdates: tier1CellUpdates,
         recommendedActions: tier1RecActions,
         slotBreakdown: { lines: [`${m.jobName}: ${invoiceRef} £${invoiceAmtForMatch.toFixed(2)} ← this invoice`], correctedTotal: `£${invoiceAmtForMatch.toFixed(2)}`, currentRevenue: `£${m.revenue || 0}` },
       };
@@ -5565,18 +5645,31 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
         ? `${revPrefix} | Invoiced to date (real): £${job.totalRealInvoiced.toFixed(2)} | New total: £${newTotal.toFixed(2)} | Remaining: £${(job.revenueNum - newTotal).toFixed(2)}`
         : `Revenue: unknown`;
 
+      const qT2 = (v) => `"${String(v ?? "").replace(/"/g, "'")}"`;
+      const tier2AmtStr = invoiceAmtForMatch.toFixed(2);
+      const tier2DaysStr = String(daysToPayValue || 30);
+      const tier2StatusStr = String(invoiceStatus || "Sent");
+      const tier2CellUpdates = [
+        { cell: `${targetSlot.amtCol}${targetSlot.sheetRow}`, value: tier2AmtStr },
+        { cell: `${targetSlot.refCol}${targetSlot.sheetRow}`, value: String(invoiceRef ?? "") },
+        { cell: `${targetSlot.sentCol}${targetSlot.sheetRow}`, value: String(sentDate || "") },
+        { cell: `${targetSlot.daysCol}${targetSlot.sheetRow}`, value: tier2DaysStr },
+        { cell: `${targetSlot.statusCol}${targetSlot.sheetRow}`, value: tier2StatusStr },
+      ];
       const slotWriteFields = [
-        `write ${invoiceAmtForMatch.toFixed(2)} to ${targetSlot.amtCol}${targetSlot.sheetRow}`,
-        `write ${invoiceRef} to ${targetSlot.refCol}${targetSlot.sheetRow}`,
-        `write ${sentDate || ""} to ${targetSlot.sentCol}${targetSlot.sheetRow}`,
-        `write ${daysToPayValue || 30} to ${targetSlot.daysCol}${targetSlot.sheetRow}`,
-        `write ${invoiceStatus || "Sent"} to ${targetSlot.statusCol}${targetSlot.sheetRow}`,
+        `write ${tier2AmtStr} to ${targetSlot.amtCol}${targetSlot.sheetRow}`,
+        `write ${qT2(invoiceRef)} to ${targetSlot.refCol}${targetSlot.sheetRow}`,
+        `write ${qT2(sentDate || "")} to ${targetSlot.sentCol}${targetSlot.sheetRow}`,
+        `write ${tier2DaysStr} to ${targetSlot.daysCol}${targetSlot.sheetRow}`,
+        `write ${qT2(tier2StatusStr)} to ${targetSlot.statusCol}${targetSlot.sheetRow}`,
       ];
       if (isRechargedFeeMatch && targetSlot.rechCol) {
-        slotWriteFields.push(`write ${missingInvRecharged.toFixed(2)} to ${targetSlot.rechCol}${targetSlot.sheetRow}`);
+        const rechStr = missingInvRecharged.toFixed(2);
+        slotWriteFields.push(`write ${rechStr} to ${targetSlot.rechCol}${targetSlot.sheetRow}`);
+        tier2CellUpdates.push({ cell: `${targetSlot.rechCol}${targetSlot.sheetRow}`, value: rechStr });
       }
       const recActions = [
-        `Place invoice ${invoiceRef} (£${invoiceAmtForMatch.toFixed(2)}) in ${job.client} - ${job.jobName}, ${slotDesc}`,
+        `Place invoice ${invoiceRef} (£${tier2AmtStr}) in ${job.client} - ${job.jobName}, ${slotDesc}`,
         slotWriteFields.join(", "),
       ];
 
@@ -5584,15 +5677,11 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
         for (const s of job.nonRealSlots) {
           if (s.sheetRow === targetSlot.sheetRow && s.slotNum === targetSlot.slotNum) continue;
           if (s.isManual || s.amt > 0) {
-            recActions.push([
-              `write "" to ${s.amtCol}${s.sheetRow}`,
-              `write "" to ${s.refCol}${s.sheetRow}`,
-              `write "" to ${s.sentCol}${s.sheetRow}`,
-              `write "" to ${s.daysCol}${s.sheetRow}`,
-              `write "" to ${s.statusCol}${s.sheetRow}`,
-              `write "" to ${s.rechCol}${s.sheetRow}`,
-              `write "" to ${s.cmCol}${s.sheetRow}`,
-            ].join(", "));
+            const clearCols = [s.amtCol, s.refCol, s.sentCol, s.daysCol, s.statusCol, s.rechCol, s.cmCol].filter(Boolean);
+            recActions.push(clearCols.map((c) => `write "" to ${c}${s.sheetRow}`).join(", "));
+            for (const c of clearCols) {
+              tier2CellUpdates.push({ cell: `${c}${s.sheetRow}`, value: "" });
+            }
           }
         }
       }
@@ -5604,8 +5693,11 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
           .map(jr => jr.sheetRow);
         if (targetClientRows.length > 0) {
           recActions.push(
-            targetClientRows.map(r => `write "${tier2InvClient.replace(/"/g, "'")}" to A${r}`).join(", ")
+            targetClientRows.map(r => `write ${qT2(tier2InvClient)} to A${r}`).join(", ")
           );
+          for (const r of targetClientRows) {
+            tier2CellUpdates.push({ cell: `A${r}`, value: tier2InvClient });
+          }
         }
       }
 
@@ -5660,6 +5752,7 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
           discrepancies: dateMatch ? "None" : `Date outside tolerance: ${dateNote}`,
           whyItDidntAutoMatch: "Multiple slot matches, client mismatch, or foreign currency - system presented candidate options",
         },
+        cellUpdates: tier2CellUpdates,
         recommendedActions: recActions,
         slotBreakdown: { lines: slotLines, correctedTotal: `£${newTotal.toFixed(2)}`, currentRevenue: `£${job.revenueNum.toFixed(2)}`, revLine },
         _signalType: signalType,

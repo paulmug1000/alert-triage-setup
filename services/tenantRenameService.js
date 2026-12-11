@@ -58,7 +58,7 @@ function getSheetIndexRedisKey_(masterSheetId, tool) {
   return `pulse:vault:sheet:${String(masterSheetId).trim()}:${normalizeTenantClientKey(tool)}`;
 }
 
-function replaceSnapshotClientName_(rawValue, oldClientName, newClientName) {
+export function replaceSnapshotClientName_(rawValue, oldClientName, newClientName) {
   if (rawValue === null || rawValue === undefined || rawValue === "") {
     return { changed: false, value: rawValue };
   }
@@ -76,6 +76,7 @@ function replaceSnapshotClientName_(rawValue, oldClientName, newClientName) {
   }
   let changed = false;
   const next = { ...parsed };
+  const oldLower = String(oldClientName || "").toLowerCase();
   if (next.clientName === oldClientName) {
     next.clientName = newClientName;
     changed = true;
@@ -83,6 +84,17 @@ function replaceSnapshotClientName_(rawValue, oldClientName, newClientName) {
   if (next.client_name === oldClientName) {
     next.client_name = newClientName;
     changed = true;
+  }
+  if (typeof next.taskKey === "string" && oldClientName && next.taskKey.toLowerCase().startsWith(`${oldLower}||`)) {
+    next.taskKey = `${newClientName}${next.taskKey.slice(oldClientName.length)}`;
+    changed = true;
+  }
+  if (next.alertData !== undefined && next.alertData !== null) {
+    const nested = replaceSnapshotClientName_(next.alertData, oldClientName, newClientName);
+    if (nested.changed) {
+      next.alertData = nested.value;
+      changed = true;
+    }
   }
   if (!changed) return { changed: false, value: rawValue };
   return { changed: true, value: isString ? JSON.stringify(next) : next };
@@ -359,18 +371,31 @@ async function renameKeyedTenantTables_({
     summary.tablesUpdated.push(table);
   }
 
-  for (const table of ["sync_schedules"]) {
+  for (const table of ["sync_schedules", "pulse_tax_bills", "pulse_crm_overrides"]) {
+    const isOptionalTbl = table !== "sync_schedules";
     const { error: byIdErr } = await sb
       .from(table)
       .update({ client_name: newClientName })
       .eq("client_id", clientRow.id);
-    if (byIdErr) throw new Error(`Failed to update ${table} by client_id: ${byIdErr.message}`);
+    if (byIdErr) {
+      const msg = String(byIdErr.message || "");
+      if (isOptionalTbl && (byIdErr.code === "42P01" || byIdErr.code === "PGRST205" || /does not exist|Could not find/i.test(msg))) {
+        continue;
+      }
+      throw new Error(`Failed to update ${table} by client_id: ${msg}`);
+    }
 
     const { error: byNameErr } = await sb
       .from(table)
       .update({ client_name: newClientName })
       .eq("client_name", oldClientName);
-    if (byNameErr) throw new Error(`Failed to update ${table} by client_name: ${byNameErr.message}`);
+    if (byNameErr) {
+      const msg = String(byNameErr.message || "");
+      if (isOptionalTbl && (byNameErr.code === "42P01" || byNameErr.code === "PGRST205" || /does not exist|Could not exist|Could not find/i.test(msg))) {
+        continue;
+      }
+      throw new Error(`Failed to update ${table} by client_name: ${msg}`);
+    }
     summary.tablesUpdated.push(table);
   }
 
@@ -404,13 +429,14 @@ async function renameKeyedTenantTables_({
   summary.alertMemoryRowsUpdated = alertUpdated;
   summary.tablesUpdated.push("alert_memory");
 
-  // pma_tasks: paginated rename client_name and patch clientName inside data_snapshot JSONB
+  // pma_tasks: paginated rename client_name, task_key prefix, and patch clientName/taskKey/alertData inside data_snapshot JSONB
   let tasksUpdated = 0;
   let prevTaskFirstId = null;
+  const oldTaskPrefixLower = `${oldClientName.toLowerCase()}||`;
   for (;;) {
     const { data: taskRows, error: taskReadErr } = await sb
       .from("pma_tasks")
-      .select("id, data_snapshot")
+      .select("id, task_key, data_snapshot")
       .eq("client_name", oldClientName)
       .order("id", { ascending: true })
       .range(0, 999);
@@ -425,6 +451,9 @@ async function renameKeyedTenantTables_({
       const snapRes = replaceSnapshotClientName_(tRow.data_snapshot, oldClientName, newClientName);
       const patch = { client_name: newClientName };
       if (snapRes.changed) patch.data_snapshot = snapRes.value;
+      if (typeof tRow.task_key === "string" && tRow.task_key.toLowerCase().startsWith(oldTaskPrefixLower)) {
+        patch.task_key = `${newClientName}${tRow.task_key.slice(oldClientName.length)}`;
+      }
       const { error } = await sb.from("pma_tasks").update(patch).eq("id", tRow.id);
       if (error) throw new Error(`Failed to update pma_tasks (${tRow.id}): ${error.message}`);
     }
@@ -671,13 +700,18 @@ async function rewriteTriageRedisAndBustCaches_({
       m.invalidateClientRelationalFinancialsCache?.(oldClientName);
       m.invalidateClientRelationalFinancialsCache?.(newClientName);
     }).catch(() => {}),
-    import("./relationalMasterService.js").then((m) => {
-      m.invalidateClientRelationalMasterCache?.(oldClientName);
-      m.invalidateClientRelationalMasterCache?.(newClientName);
-    }).catch(() => {}),
     import("./nativeMasterComparisonService.js").then((m) => {
       m.invalidateClientNativeMasterCompCache?.(oldClientName);
       m.invalidateClientNativeMasterCompCache?.(newClientName);
+    }).catch(() => {}),
+    import("./tenantKeyInfoService.js").then((m) => {
+      m.invalidateTenantKeyInfoCache?.(oldClientName, clientRow.id);
+      m.invalidateTenantKeyInfoCache?.(newClientName, clientRow.id);
+    }).catch(() => {}),
+    import("./tasksController.js").then((m) => m.invalidateTasksCache?.()).catch(() => {}),
+    import("./activityService.js").then((m) => {
+      m.invalidateClientActivityCache?.(oldClientName);
+      m.invalidateClientActivityCache?.(newClientName);
     }).catch(() => {}),
   ]);
 

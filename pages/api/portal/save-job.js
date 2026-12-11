@@ -29,6 +29,7 @@ import { getJobExternalSheetLinks } from "../../../services/externalSheetLinksSe
 import { resolveAuthoritativeJobAnchor, getClientRelationalJobsLookup, getRecentReconciledJobUuid } from "../../../services/relationalJobsService.js";
 import { relinkNotesForJobChange } from "../../../services/pulseNotesService.js";
 import { savePortalJobDirect } from "../../../services/relationalPortalJobsService.js";
+import { loadTenantKeyInfo } from "../../../services/tenantKeyInfoService.js";
 import { canUserOverrideCrm } from "../../../utils/crmSyncPermissions.js";
 import { buildJobNoteKey, buildJobNoteLabel } from "../../../utils/pulseNotesKeys.js";
 import {
@@ -59,6 +60,8 @@ import {
   resolveEditableJobSheetMeta,
   isContiguousJobChildRow,
   evaluateVariableRetainerConversionEligibility,
+  normalizeJobMoneyFieldsForSave,
+  parseAccountingFloat,
 } from "../../../utils/helpers.js";
 
 // Helper to convert 0-indexed column number to letters (e.g. 0 -> A, 27 -> AB)
@@ -73,10 +76,12 @@ function colToLetter(colIndex) {
   return letter;
 }
 
-const parseMoney = (val) => {
+const parseMoney = (val, thousandsSeparator = null) => {
   if (val === undefined || val === null || val === "") return "";
+  const parsed = parseAccountingFloat(val, { stripPercent: false, strict: false, thousandsSeparator });
+  if (parsed !== null) return parsed;
   const num = parseFloat(String(val).replace(/[£$€,\s]/g, ""));
-  return isNaN(num) ? sanitizeFormulaInput(String(val)) : num;
+  return isNaN(num) ? sanitizeFormulaInput(String(val), thousandsSeparator) : num;
 };
 
 const formatDate = (val) => {
@@ -694,6 +699,20 @@ export default async function handler(req, res) {
       });
     }
 
+    let tenantThousandsSeparator = null;
+    if (auth?.clientId) {
+      const tkiPortal = await loadTenantKeyInfo(auth.clientId).catch(() => null);
+      if (tkiPortal?.thousands_separator) {
+        tenantThousandsSeparator = tkiPortal.thousands_separator;
+      } else if (String(tkiPortal?.currency_symbol || "").trim() === "€") {
+        tenantThousandsSeparator = ".";
+      }
+    }
+    const normalizedJob = normalizeJobMoneyFieldsForSave(job, tenantThousandsSeparator);
+    if (normalizedJob && typeof normalizedJob === "object" && req.body) {
+      req.body.job = normalizedJob;
+    }
+
     const canEnterFormulasDirect = isPortalAdmin;
     const canOverrideCrm = canUserOverrideCrm(sessionUser);
     const crmOverrideDirect = Boolean((canOverrideCrm || isPortalAdmin) && req.body?.crmOverride === true);
@@ -701,7 +720,7 @@ export default async function handler(req, res) {
     const directSaveRes = await savePortalJobDirect({
       clientSheetId,
       clientName: verifiedClientName || clientName || "",
-      job,
+      job: normalizedJob,
       canEnterFormulas: canEnterFormulasDirect,
       isAdmin: isPortalAdmin,
       canOverrideCrm,

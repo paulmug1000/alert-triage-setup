@@ -75,7 +75,7 @@ export default function AssignAccountingItemsModal({
   onCompleted,
   isAdmin = false,
 }) {
-  const { removeAssignedAppId, invalidateCachedClientData } = useOptionalAppGlobals();
+  const { addAssignedAppId, removeAssignedAppId, invalidateCachedClientData } = useOptionalAppGlobals();
   const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
   const bodyRef = useRef(null);
   const isInvoice = itemType === "invoice";
@@ -532,11 +532,18 @@ export default function AssignAccountingItemsModal({
       };
       const res = await callMutationEndpoint("batch_assign", payload);
       if (!mountedRef.current) return;
-      if (isInvoice && pendingStats.unassignKeys.length > 0) {
-        if (removeAssignedAppId) removeAssignedAppId(pendingStats.unassignKeys, clientName);
-        if (clientId && invalidateCachedClientData) {
-          invalidateCachedClientData(clientId, "invoices_inbox");
-        }
+      const inboxKey = isInvoice ? "invoices_inbox" : "outgoings_inbox";
+      if (pendingStats.unassignKeys.length > 0 && removeAssignedAppId) {
+        removeAssignedAppId(pendingStats.unassignKeys, clientName);
+      }
+      if (pendingStats.assignItems.length > 0 && addAssignedAppId) {
+        addAssignedAppId(
+          pendingStats.assignItems.map((it) => it.key || it.invoiceNo || it.appId).filter(Boolean),
+          clientName
+        );
+      }
+      if (clientId && invalidateCachedClientData) {
+        invalidateCachedClientData(clientId, [inboxKey, "retainers", "cross_check"]);
       }
       onCompleted?.(res);
       onClose?.();
@@ -622,6 +629,10 @@ export default function AssignAccountingItemsModal({
       });
       if (!mountedRef.current) return;
       setConfirmMoveKey(null);
+      if (clientId && invalidateCachedClientData) {
+        const inboxKey = isInvoice ? "invoices_inbox" : "outgoings_inbox";
+        invalidateCachedClientData(clientId, [inboxKey, "retainers", "cross_check"]);
+      }
       onCompleted?.(res);
       await fetchCatalog(lookbackMonths, { showSpinner: false });
     } catch (err) {

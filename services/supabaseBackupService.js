@@ -93,7 +93,9 @@ const ALLOWED_TENANT_KEY_INFO_FIELDS = [
   "key_info_extra",
   "accounting_coa_categories",
   "connector_state",
-  "bridge_fy_start_date",
+  "sheet_fy_start_date",
+  "fy_count",
+  "extended_fy_meta",
 ];
 
 // Strict parent-before-child topological order so FK constraints always succeed
@@ -107,7 +109,6 @@ export const RELATIONAL_BACKUP_TABLES = Object.freeze([
   { table: "accounting_pl_lines", domain: "master" },
   { table: "accounting_balance_sheet_snapshots", domain: "master", optionalTable: true },
   { table: "pulse_external_crm_rows", domain: "master", optionalTable: true },
-  { table: "pulse_sheet_bridge_baselines", domain: "master", optionalTable: true },
   { table: "pulse_automation_logs", domain: "master" },
   { table: "pulse_execution_logs", domain: "master" },
   // Recon domain
@@ -127,10 +128,12 @@ export const RELATIONAL_BACKUP_TABLES = Object.freeze([
   { table: "pulse_outgoing_items", domain: "client" },
   { table: "pulse_contractor_entries", domain: "client" },
   { table: "pulse_sheet_bridge_layout_map", domain: "client", optionalTable: true },
+  { table: "pulse_sheet_bridge_baselines", domain: "client", optionalTable: true },
   // Master tables with nullable FKs into pulse_jobs / pulse_employees (must insert AFTER parents & delete BEFORE parents)
   { table: "crm_deals_raw", domain: "master" },
   { table: "time_entries_raw", domain: "master" },
   { table: "pulse_discrepancies", domain: "master", optionalTable: true },
+  { table: "pulse_crm_overrides", domain: "master", optionalTable: true },
   { table: "pulse_nb_to_find", domain: "client" },
   { table: "pulse_vat_period_actuals", domain: "client", optionalTable: true },
   { table: "pulse_outgoing_period_transactions", domain: "client", optionalTable: true },
@@ -916,17 +919,40 @@ export async function restoreClientSnapshot({
 
     // Partial-scope restores (`scope = "client"` or `"master_recon"`): snapshot cross-domain FKs held on the surviving side before parent DELETE sets them NULL via ON DELETE SET NULL
     let preservedCrmDealsJobFks = [];
+    let preservedCrmOverridesJobFks = [];
     let preservedTimeEntriesEmpFks = [];
+    let preservedDiscrepanciesClientFks = [];
     let preservedJobInvAccFks = [];
     let preservedJobExpDcFks = [];
     let preservedContractorDcFks = [];
     if (allowedDomains.has("client") && !allowedDomains.has("master")) {
-      const [crmSnap, timeSnap] = await Promise.all([
+      const [crmSnap, crmOvrSnap, timeSnap, discSnap] = await Promise.all([
         fetchPaginatedEq_(sb, "crm_deals_raw", "client_id", clientId, "id", "id, matched_job_id").catch(() => []),
+        fetchPaginatedEq_(sb, "pulse_crm_overrides", "client_id", clientId, "id", "id, job_id").catch(() => []),
         fetchPaginatedEq_(sb, "time_entries_raw", "client_id", clientId, "id", "id, employee_id").catch(() => []),
+        fetchPaginatedEq_(
+          sb,
+          "pulse_discrepancies",
+          "client_id",
+          clientId,
+          "id",
+          "id, job_id, job_invoice_id, job_expense_id, outgoing_item_id, contractor_entry_id, retainer_period_id"
+        ).catch(() => []),
       ]);
       preservedCrmDealsJobFks = crmSnap.filter((r) => Boolean(r.matched_job_id));
+      preservedCrmOverridesJobFks = crmOvrSnap.filter((r) => Boolean(r.job_id));
       preservedTimeEntriesEmpFks = timeSnap.filter((r) => Boolean(r.employee_id));
+      preservedDiscrepanciesClientFks = discSnap.filter(
+        (r) =>
+          Boolean(
+            r.job_id ||
+              r.job_invoice_id ||
+              r.job_expense_id ||
+              r.outgoing_item_id ||
+              r.contractor_entry_id ||
+              r.retainer_period_id
+          )
+      );
     }
     if (allowedDomains.has("master") && !allowedDomains.has("client")) {
       const [jiSnap, jeSnap, ceSnap] = await Promise.all([
@@ -986,6 +1012,9 @@ export async function restoreClientSnapshot({
       "period_id",
       "accounting_invoice_id",
       "accounting_direct_cost_id",
+      "crm_deal_id",
+      "parent_entity_id",
+      "matched_entity_id",
     ];
     if (shouldRemapUuids) {
       for (const { table } of targetTables) {
@@ -1042,6 +1071,17 @@ export async function restoreClientSnapshot({
           if (clean[fkCol]) {
             clean[fkCol] = uuidRemap.has(clean[fkCol]) ? uuidRemap.get(clean[fkCol]) : null;
           }
+        }
+        if (clean.accounting_id && uuidRemap.has(String(clean.accounting_id))) {
+          clean.accounting_id = uuidRemap.get(String(clean.accounting_id));
+        }
+        if (clean.scenario_id && uuidRemap.has(String(clean.scenario_id))) {
+          clean.scenario_id = uuidRemap.get(String(clean.scenario_id));
+        }
+        if (Array.isArray(clean.managed_tax_bill_ids)) {
+          clean.managed_tax_bill_ids = clean.managed_tax_bill_ids.map((idVal) =>
+            uuidRemap.has(String(idVal)) ? uuidRemap.get(String(idVal)) : idVal
+          );
         }
         if ("normalized_key" in clean) {
           clean.normalized_key = canonicalNormKey;
@@ -1108,6 +1148,9 @@ export async function restoreClientSnapshot({
     let restoredRowsCount = 0;
     const restoredParentIds = {
       pulse_jobs: new Set(),
+      pulse_retainer_periods: new Set(),
+      pulse_job_invoices: new Set(),
+      pulse_job_expenses: new Set(),
       pulse_employees: new Set(),
       pulse_outgoing_items: new Set(),
       pulse_contractor_entries: new Set(),
@@ -1123,6 +1166,7 @@ export async function restoreClientSnapshot({
 
     for (const { table, optionalTable } of targetTables) {
       if (table === "pulse_notes" && !hasNotesInSnapshot) continue;
+      if (table === "pulse_sheet_bridge_baselines" && !isSameClientTarget) continue;
       let srcRows = Array.isArray(payload.tables[table]) ? payload.tables[table] : [];
       if (srcRows.length === 0) continue;
       if (table === "pulse_automation_logs" || table === "pulse_execution_logs") {
@@ -1241,9 +1285,26 @@ export async function restoreClientSnapshot({
           await sb.from("crm_deals_raw").update({ matched_job_id: row.matched_job_id }).eq("id", row.id);
         }
       }
+      for (const row of preservedCrmOverridesJobFks) {
+        if (restoredParentIds.pulse_jobs.has(row.job_id)) {
+          await sb.from("pulse_crm_overrides").update({ job_id: row.job_id }).eq("id", row.id);
+        }
+      }
       for (const row of preservedTimeEntriesEmpFks) {
         if (restoredParentIds.pulse_employees.has(row.employee_id)) {
           await sb.from("time_entries_raw").update({ employee_id: row.employee_id }).eq("id", row.id);
+        }
+      }
+      for (const row of preservedDiscrepanciesClientFks) {
+        const patch = {};
+        if (row.job_id && restoredParentIds.pulse_jobs.has(row.job_id)) patch.job_id = row.job_id;
+        if (row.retainer_period_id && restoredParentIds.pulse_retainer_periods.has(row.retainer_period_id)) patch.retainer_period_id = row.retainer_period_id;
+        if (row.job_invoice_id && restoredParentIds.pulse_job_invoices.has(row.job_invoice_id)) patch.job_invoice_id = row.job_invoice_id;
+        if (row.job_expense_id && restoredParentIds.pulse_job_expenses.has(row.job_expense_id)) patch.job_expense_id = row.job_expense_id;
+        if (row.outgoing_item_id && restoredParentIds.pulse_outgoing_items.has(row.outgoing_item_id)) patch.outgoing_item_id = row.outgoing_item_id;
+        if (row.contractor_entry_id && restoredParentIds.pulse_contractor_entries.has(row.contractor_entry_id)) patch.contractor_entry_id = row.contractor_entry_id;
+        if (Object.keys(patch).length > 0) {
+          await sb.from("pulse_discrepancies").update(patch).eq("id", row.id);
         }
       }
     }
@@ -1330,8 +1391,11 @@ export async function restoreClientSnapshot({
       import("./relationalJobsService.js").then((m) => m.invalidateClientRelationalJobsCache?.(canonicalClient)).catch(() => { }),
       import("./relationalInputsService.js").then((m) => m.invalidateClientRelationalInputsCache?.(canonicalClient)).catch(() => { }),
       import("./relationalFinancialsService.js").then((m) => m.invalidateClientRelationalFinancialsCache?.(canonicalClient)).catch(() => { }),
-      import("./relationalJobsService.js").then((m) => m.invalidateClientRelationalJobsCache?.(canonicalClient)).catch(() => { }),
       import("./nativeMasterComparisonService.js").then((m) => m.invalidateClientNativeMasterCompCache?.(canonicalClient)).catch(() => { }),
+      import("./tenantKeyInfoService.js").then((m) => m.invalidateTenantKeyInfoCache?.(canonicalClient, clientId)).catch(() => { }),
+      import("./tasksController.js").then((m) => m.invalidateTasksCache?.()).catch(() => { }),
+      import("./alertState.js").then((m) => m.flushAllAlertMemoryCaches?.()).catch(() => { }),
+      import("./activityService.js").then((m) => m.invalidateClientActivityCache?.(canonicalClient)).catch(() => { }),
       cfgRow?.client_sheet_id
         ? import("./cacheService.js").then((m) => m.invalidatePmaClientCache(cfgRow.client_sheet_id, cfgRow.master_sheet_id || null, ["all"])).catch(() => { })
         : Promise.resolve(),

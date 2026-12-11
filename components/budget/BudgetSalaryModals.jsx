@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import Spinner from "../Spinner";
 import DateInput from "../DateInput";
+import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
 import {
   computeEmployerMonthlyCost,
   formatBudgetDateDMmmYy,
@@ -10,6 +11,9 @@ import {
 // ─────────────────────────────────────────────────────────────────────────────
 // PULL LATEST EMPLOYEES MODAL
 // ─────────────────────────────────────────────────────────────────────────────
+const getPullEmployeeMatchKey = (m) => m?.budgetItemUuid || m?.employeeId || String(m?.sheetRow ?? "");
+const getPullEmployeeRemoveKey = (b) => b?.budgetItemUuid || b?.budgetItemId || String(b?.sheetRow ?? "");
+
 export function PullEmployeesModal({
   isOpen,
   onClose,
@@ -18,6 +22,7 @@ export function PullEmployeesModal({
   activeFyLabel,
   formatMoney2,
   onApplied,
+  isSysAdmin = false,
 }) {
   const [loading, setLoading] = useState(false);
   const [applying, setApplying] = useState(false);
@@ -53,7 +58,8 @@ export function PullEmployeesModal({
           new Set(
             (d.matched || [])
               .filter((m) => m.hasChanges && !m.isHistoricalLeaver)
-              .map((m) => m.sheetRow)
+              .map((m) => getPullEmployeeMatchKey(m))
+              .filter(Boolean)
           )
         );
         setSelectedAdditionIds(
@@ -66,7 +72,8 @@ export function PullEmployeesModal({
         setRemoveBudgetRows(new Set());
       })
       .catch((err) => {
-        if (!cancelled) setError(err.message || "Failed to load latest employee details");
+        const msg = err.message || "Failed to load latest employee details";
+        if (!cancelled) setError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -74,7 +81,7 @@ export function PullEmployeesModal({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, selectedClient, selectedFyIdx]);
+  }, [isOpen, selectedClient, selectedFyIdx, isSysAdmin]);
 
   const visibleMatched = useMemo(() => {
     if (!preview?.matched) return [];
@@ -101,9 +108,10 @@ export function PullEmployeesModal({
     setError("");
     try {
       const updates = visibleMatched
-        .filter((m) => selectedUpdateRows.has(m.sheetRow))
+        .filter((m) => selectedUpdateRows.has(getPullEmployeeMatchKey(m)))
         .map((m) => ({
           sheetRow: m.sheetRow,
+          budgetItemUuid: m.budgetItemUuid || null,
           name: m.name,
           equivSalary: m.latest.equivSalary,
           startDate: m.latest.startDate,
@@ -119,12 +127,14 @@ export function PullEmployeesModal({
           endDate: n.endDate,
           deliveryPct: n.deliveryPct,
         }));
-      const removeSheetRows = Array.from(removeBudgetRows);
-      const budgetOnlyByRow = new Map(
-        (preview.budgetOnly || []).map((b) => [Number(b.sheetRow), b.budgetItemUuid || b.budgetItemId || null])
+      const selectedBudgetOnly = (preview.budgetOnly || []).filter((b) =>
+        removeBudgetRows.has(getPullEmployeeRemoveKey(b))
       );
-      const removeBudgetItemUuids = removeSheetRows
-        .map((sr) => budgetOnlyByRow.get(Number(sr)))
+      const removeSheetRows = selectedBudgetOnly
+        .map((b) => Number(b.sheetRow))
+        .filter((n) => Number.isInteger(n) && n > 0);
+      const removeBudgetItemUuids = selectedBudgetOnly
+        .map((b) => b.budgetItemUuid || b.budgetItemId || null)
         .filter(Boolean);
 
       const res = await fetch("/api/pma/budget", {
@@ -147,7 +157,8 @@ export function PullEmployeesModal({
       onApplied?.(data);
       onClose();
     } catch (err) {
-      setError(err.message || "Failed to apply employee updates");
+      const msg = err.message || "Failed to apply employee updates";
+      setError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
     } finally {
       setApplying(false);
     }
@@ -286,9 +297,10 @@ export function PullEmployeesModal({
                       </thead>
                       <tbody>
                         {visibleMatched.map((m) => {
-                          const checked = selectedUpdateRows.has(m.sheetRow);
+                          const mKey = getPullEmployeeMatchKey(m);
+                          const checked = selectedUpdateRows.has(mKey);
                           return (
-                            <tr key={m.sheetRow} style={{ borderTop: "1px solid #f1f5f9", background: m.hasChanges ? "#fffbeb" : "#ffffff" }}>
+                            <tr key={mKey} style={{ borderTop: "1px solid #f1f5f9", background: m.hasChanges ? "#fffbeb" : "#ffffff" }}>
                               <td style={{ padding: "7px 8px", textAlign: "center" }}>
                                 <input
                                   type="checkbox"
@@ -296,8 +308,8 @@ export function PullEmployeesModal({
                                   onChange={() => {
                                     setSelectedUpdateRows((prev) => {
                                       const next = new Set(prev);
-                                      if (next.has(m.sheetRow)) next.delete(m.sheetRow);
-                                      else next.add(m.sheetRow);
+                                      if (next.has(mKey)) next.delete(mKey);
+                                      else next.add(mKey);
                                       return next;
                                     });
                                   }}
@@ -467,9 +479,10 @@ export function PullEmployeesModal({
                       </thead>
                       <tbody>
                         {preview.budgetOnly.map((b) => {
-                          const markedRemove = removeBudgetRows.has(b.sheetRow);
+                          const bKey = getPullEmployeeRemoveKey(b);
+                          const markedRemove = removeBudgetRows.has(bKey);
                           return (
-                            <tr key={b.sheetRow} style={{ borderTop: "1px solid #f1f5f9", background: markedRemove ? "#fef2f2" : "#ffffff" }}>
+                            <tr key={bKey} style={{ borderTop: "1px solid #f1f5f9", background: markedRemove ? "#fef2f2" : "#ffffff" }}>
                               <td style={{ padding: "7px 8px", fontWeight: 600, color: markedRemove ? "#b91c1c" : "#1e293b" }}>
                                 {b.name}
                               </td>
@@ -485,8 +498,8 @@ export function PullEmployeesModal({
                                     onChange={() => {
                                       setRemoveBudgetRows((prev) => {
                                         const next = new Set(prev);
-                                        if (next.has(b.sheetRow)) next.delete(b.sheetRow);
-                                        else next.add(b.sheetRow);
+                                        if (next.has(bKey)) next.delete(bKey);
+                                        else next.add(bKey);
                                         return next;
                                       });
                                     }}
@@ -578,6 +591,7 @@ export function SalaryIncreasesModal({
   currencySymbol = "£",
   formatMoney2,
   onSaved,
+  isSysAdmin = false,
 }) {
   const [localRules, setLocalRules] = useState([]);
   const [editingRuleId, setEditingRuleId] = useState(null);
@@ -815,7 +829,8 @@ export function SalaryIncreasesModal({
       onSaved?.(data);
       onClose();
     } catch (err) {
-      setError(err.message || "Failed to save salary increase rules");
+      const msg = err.message || "Failed to save salary increase rules";
+      setError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
     } finally {
       setSaving(false);
     }

@@ -151,14 +151,14 @@ function seedTimeCompFromMeta_(meta = {}, timeEntries = []) {
           sr.days_pattern ?? "",
           sr.is_included !== false,
         ];
-        const ov = sr.monthly_overrides && typeof sr.monthly_overrides === "object" ? sr.monthly_overrides : null;
-        if (ov) {
-          for (const [k, v] of Object.entries(ov)) {
-            const colIdx = Number(k);
-            if (Number.isInteger(colIdx) && colIdx >= 5 && colIdx < 2000) {
-              while (row.length <= colIdx) row.push("");
-              row[colIdx] = v ?? "";
-            }
+      }
+      const ov = sr.monthly_overrides && typeof sr.monthly_overrides === "object" ? sr.monthly_overrides : null;
+      if (ov) {
+        for (const [k, v] of Object.entries(ov)) {
+          const colIdx = Number(k);
+          if (Number.isInteger(colIdx) && colIdx >= 5 && colIdx < 2000) {
+            while (row.length <= colIdx) row.push("");
+            row[colIdx] = v ?? "";
           }
         }
       }
@@ -783,12 +783,25 @@ export async function evaluateRelationalTimeCompDirect(
   const a10Blank = isBlankCell(getCell(tc, 9, 0));
   let prevMonthSerial = fyStart;
 
+  const staffConfigByRow0 = new Map();
+  for (const sr of (bundleMaster?.timeEntries || []).filter((e) => e.entry_kind === "staff_config")) {
+    const r0 = Number(sr.sheet_row_num) - 1;
+    if (Number.isInteger(r0) && r0 >= 11 && r0 <= maxStaffRow) {
+      staffConfigByRow0.set(r0, sr);
+    }
+  }
+
   for (let bIdx = 0; bIdx < blockCols.length; bIdx++) {
     const baseC0 = blockCols[bIdx];
     const monthSerial = bIdx === 0 ? fyStart : firstOfNextMonthSerial_(prevMonthSerial);
     prevMonthSerial = monthSerial;
 
+    let blockYmStr = "";
     if (monthSerial !== null) {
+      const mDate = new Date(Date.UTC(1899, 11, 30) + Math.round(monthSerial) * 86400000);
+      if (!isNaN(mDate.getTime())) {
+        blockYmStr = `${mDate.getUTCFullYear()}-${String(mDate.getUTCMonth() + 1).padStart(2, "0")}`;
+      }
       setCell(tc, 3, baseC0, monthSerial);
       const mStart = eomonthSerial(monthSerial, -1) + 1;
       const mEnd = eomonthSerial(monthSerial, 0);
@@ -806,6 +819,17 @@ export async function evaluateRelationalTimeCompDirect(
         continue;
       }
 
+      if (blockYmStr) {
+        const srOv = staffConfigByRow0.get(r0)?.monthly_overrides;
+        if (srOv && typeof srOv === "object") {
+          if (srOv[`ym:${blockYmStr}:billable`] !== undefined) {
+            setCell(tc, r0, baseC0 + 0, srOv[`ym:${blockYmStr}:billable`]);
+          }
+          if (srOv[`ym:${blockYmStr}:total`] !== undefined) {
+            setCell(tc, r0, baseC0 + 1, srOv[`ym:${blockYmStr}:total`]);
+          }
+        }
+      }
       const billableHrs = toNumOrZero(getCell(tc, r0, baseC0 + 0));
       const totalLoggedHrs = toNumOrZero(getCell(tc, r0, baseC0 + 1));
       const totalWorkingHrs = workingDays * workHoursPerDay;

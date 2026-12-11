@@ -36,7 +36,7 @@ import {
   sanitizeOutgNotesVal_,
 } from "./workspaces.js";
 import { provisionRetainerScheduleInBackground } from "./retainers.js";
-import { applyAlertRemovalToTriageData, prunePrecomputedInBackground_, scheduleWaitUntil_, reopenUnassignedAlertsInMemory, TRIAGE_SESSION_TTL_SECONDS } from "./alertState.js";
+import { applyAlertRemovalToTriageData, prunePrecomputedInBackground_, buildScopedPrecomputedRemovalTargetIds_, buildClientScopedRemovalCheck_, scheduleWaitUntil_, reopenUnassignedAlertsInMemory, TRIAGE_SESSION_TTL_SECONDS } from "./alertState.js";
 import { getToleranceValues } from "./sharedHelpers.js";
 import { toSerialOrNull } from "./utils/sheetPrimitives.js";
 import { redisClient } from "./redisClient.js";
@@ -65,6 +65,7 @@ import {
   applyTriageCellUpdatesDirect,
   applyTriageSplitInvoiceDirect,
   applyFormulaPreservingUpdates_,
+  parseRecommendedActionCellUpdates_,
 } from "./relationalTriageService.js";
 import { invalidatePrecomputedMemoryCache, hasNonZeroMoney_ } from "./triageShared.js";
 
@@ -647,8 +648,8 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
 
       // Clear RAM cache immediately and prune shared precomputed cache in background via waitUntil
       try {
-        const canRemoveClient = (cName) => req.isSystemAuthorized || !callerUser || callerUser.isAdmin || isUserAuthorizedForClient(callerUser, cName);
-        const targetIds = [fp, `${alert.flagType || alert.type}-${alert.sheetName}-${alert.rowNumber}`].filter(Boolean);
+        const canRemoveClient = buildClientScopedRemovalCheck_(req, callerUser, alert.clientName ? [alert.clientName] : []);
+        const targetIds = buildScopedPrecomputedRemovalTargetIds_(alert, [fp]);
         invalidatePrecomputedMemoryCache();
         prunePrecomputedInBackground_({
           targetIds,
@@ -728,9 +729,24 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
         expectedJobName: targetJob,
         expectedProjectCode: targetCode,
       }).catch((directErr) => {
-        if (directErr?.statusCode === 409) return { handled: false };
+        if (directErr?.statusCode) {
+          return {
+            handled: true,
+            success: false,
+            statusCode: directErr.statusCode,
+            error: directErr.error || directErr.message || "Job data has changed since it was opened. Please refresh and try again.",
+          };
+        }
         throw directErr;
       });
+      if (directDelRes?.handled && directDelRes.statusCode && !directDelRes.success) {
+        const isAdminDelErr = Boolean(req?.isSystemAuthorized || acceptDirectSessionUser?.isAdmin);
+        const msg = directDelRes.error || "Could not delete job.";
+        return res.status(directDelRes.statusCode).json({
+          success: false,
+          error: isAdminDelErr ? msg : sanitizeSpreadsheetTerms(msg),
+        });
+      }
       if (directDelRes?.handled) {
         const rowsToClear = directDelRes.rowsToClear || [];
         await ensureAlertMemoryTab(sheets, automationCommanderSheetId);
@@ -759,8 +775,8 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
         ]);
         try {
           const sessionUser = req?._liveSessionUser || sessionUserArg || getSessionUser(req);
-          const canRemoveClient = (cName) => req.isSystemAuthorized || !sessionUser || sessionUser.isAdmin || isUserAuthorizedForClient(sessionUser, cName);
-          const targetIds = [fp2, `${alert.sheetName}-${alert.rowNumber}`, `${alert.flagType || alert.type}-${alert.sheetName}-${alert.rowNumber}`].filter(Boolean);
+          const canRemoveClient = buildClientScopedRemovalCheck_(req, sessionUser, alert.clientName ? [alert.clientName] : []);
+          const targetIds = buildScopedPrecomputedRemovalTargetIds_(alert, [fp2]);
           invalidatePrecomputedMemoryCache();
           prunePrecomputedInBackground_({
             targetIds,
@@ -927,8 +943,8 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
 
       try {
         const sessionUser = req?._liveSessionUser || sessionUserArg || getSessionUser(req);
-        const canRemoveClient = (cName) => req.isSystemAuthorized || !sessionUser || sessionUser.isAdmin || isUserAuthorizedForClient(sessionUser, cName);
-        const targetIds = [fp2, `${alert.sheetName}-${alert.rowNumber}`, `${alert.flagType || alert.type}-${alert.sheetName}-${alert.rowNumber}`].filter(Boolean);
+        const canRemoveClient = buildClientScopedRemovalCheck_(req, sessionUser, alert.clientName ? [alert.clientName] : []);
+        const targetIds = buildScopedPrecomputedRemovalTargetIds_(alert, [fp2]);
         invalidatePrecomputedMemoryCache();
         prunePrecomputedInBackground_({
           targetIds,
@@ -1002,8 +1018,8 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
         ]);
         try {
           const sessionUser = req?._liveSessionUser || sessionUserArg || getSessionUser(req);
-          const canRemoveClient = (cName) => req.isSystemAuthorized || !sessionUser || sessionUser.isAdmin || isUserAuthorizedForClient(sessionUser, cName);
-          const targetIds = [fp2, `${alert.sheetName}-${alert.rowNumber}`, `${alert.flagType || alert.type}-${alert.sheetName}-${alert.rowNumber}`].filter(Boolean);
+          const canRemoveClient = buildClientScopedRemovalCheck_(req, sessionUser, alert.clientName ? [alert.clientName] : []);
+          const targetIds = buildScopedPrecomputedRemovalTargetIds_(alert, [fp2]);
           invalidatePrecomputedMemoryCache();
           prunePrecomputedInBackground_({
             targetIds,
@@ -1011,6 +1027,17 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
             label: "handleAcceptOption(delete_and_update:direct)",
           });
         } catch (rErr) { }
+        const directReopenInvs = (directDelUpd.unassignedInvoices || []).map((i) => i.invoiceNo).filter(Boolean);
+        const directReopenExps = (directDelUpd.unassignedExpenses || []).map((e) => e.appId).filter(Boolean);
+        if (directReopenInvs.length > 0 || directReopenExps.length > 0) {
+          await reopenUnassignedAlertsInMemory(sheets, {
+            acSheetId: automationCommanderSheetId,
+            clientName: alert?.clientName || "",
+            clientSheetId: directDelUpd.clientSheetId || alert.clientId,
+            invoiceNos: directReopenInvs,
+            expenseIds: directReopenExps,
+          }).catch(() => { });
+        }
         await invalidatePmaClientCache(
           directDelUpd.clientSheetId || alert.clientId,
           directDelUpd.masterSheetId || alert.masterSheetId || alert.masterId || null,
@@ -1167,8 +1194,8 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
 
       try {
         const sessionUser = req?._liveSessionUser || sessionUserArg || getSessionUser(req);
-        const canRemoveClient = (cName) => req.isSystemAuthorized || !sessionUser || sessionUser.isAdmin || isUserAuthorizedForClient(sessionUser, cName);
-        const targetIds = [fp2, `${alert.sheetName}-${alert.rowNumber}`, `${alert.flagType || alert.type}-${alert.sheetName}-${alert.rowNumber}`].filter(Boolean);
+        const canRemoveClient = buildClientScopedRemovalCheck_(req, sessionUser, alert.clientName ? [alert.clientName] : []);
+        const targetIds = buildScopedPrecomputedRemovalTargetIds_(alert, [fp2]);
         invalidatePrecomputedMemoryCache();
         prunePrecomputedInBackground_({
           targetIds,
@@ -1269,11 +1296,10 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
       }
 
       // Remove alert from caller Redis session synchronously; prune shared precomputed cache in background
-      const alertId = `${alert.sheetName}-${alert.rowNumber}`;
-      const targetIds = [alertId, fp, `${alert.flagType || alert.type}-${alert.sheetName}-${alert.rowNumber}`, String(rawTxnId).trim()].filter(Boolean);
+      const targetIds = buildScopedPrecomputedRemovalTargetIds_(alert, [fp, String(rawTxnId).trim()]);
       try {
         const sessionUser = req?._liveSessionUser || sessionUserArg || getSessionUser(req);
-        const canRemoveClient = (cName) => req.isSystemAuthorized || !sessionUser || sessionUser.isAdmin || isUserAuthorizedForClient(sessionUser, cName);
+        const canRemoveClient = buildClientScopedRemovalCheck_(req, sessionUser, alert.clientName ? [alert.clientName] : []);
         if (req.body.sessionId) {
           const sRaw = await redisClient?.get(`triage_alerts:${req.body.sessionId}`);
           if (sRaw) {
@@ -1408,8 +1434,8 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
         await updateHandledAlertHash(automationCommanderSheetId, fingerprintHash2, "accepted").catch(() => { });
         try {
           const sessionUser = req?._liveSessionUser || sessionUserArg || getSessionUser(req);
-          const canRemoveClient = (cName) => req.isSystemAuthorized || !sessionUser || sessionUser.isAdmin || isUserAuthorizedForClient(sessionUser, cName);
-          const targetIds = [fingerprintHash2, `${alert.sheetName}-${alert.rowNumber}`, `${alert.flagType || alert.type}-${alert.sheetName}-${alert.rowNumber}`].filter(Boolean);
+          const canRemoveClient = buildClientScopedRemovalCheck_(req, sessionUser, alert.clientName ? [alert.clientName] : []);
+          const targetIds = buildScopedPrecomputedRemovalTargetIds_(alert, [fingerprintHash2]);
           invalidatePrecomputedMemoryCache();
           prunePrecomputedInBackground_({
             targetIds,
@@ -1647,32 +1673,30 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
         }
         console.log(`  newJobData parsed: ${createCellUpdates.length} fields (+${jobCostingFormulaUpdates.length} formulas)`);
 
+      } else if (Array.isArray(option?.cellUpdates) && option.cellUpdates.length > 0) {
+        for (const u of option.cellUpdates) {
+          if (u && u.cell && u.value !== undefined) {
+            createCellUpdates.push({ cell: String(u.cell).toUpperCase(), value: String(u.value) });
+          }
+        }
       } else {
         // Fallback: try to parse from recommendedActions text
         for (const actionString of (option.recommendedActions || [])) {
           // Format 1: "write VALUE to Col X"
-          const regex1 = /write\s+(.+?)\s+to\s+Col(?:umn)?\s+([A-Z]{1,3})(?:\s*[,.()\n]|$)/gi;
+          const regex1 = /\bwrite\s+(?:"([^"]*)"|'([^']*)'|([^\s"',()][^"']*?))\s+to\s+Col(?:umn)?\s+([A-Z]{1,3})(?=\s*[,.()\n]|$)/gi;
           let match1;
           while ((match1 = regex1.exec(actionString)) !== null) {
-            const rawVal1 = match1[1].trim();
-            const val1 = rawVal1.replace(/^["']|["']$/g, '').trim();
-            if (val1 && (rawVal1.startsWith('"') || rawVal1.startsWith("'") || !/\bto\s+[A-Z]{1,3}\d+/i.test(rawVal1))) {
-              createCellUpdates.push({ cell: `${match1[2]}${newRow}`, value: val1 });
+            const val1 = match1[1] !== undefined ? match1[1].trim() : match1[2] !== undefined ? match1[2].trim() : String(match1[3] ?? "").trim();
+            if (match1[3] !== undefined && /\bto\s+[A-Z]{1,3}\d+/i.test(val1)) continue;
+            if (val1 !== undefined) {
+              createCellUpdates.push({ cell: `${match1[4]}${newRow}`, value: val1 });
             }
           }
         }
         if (createCellUpdates.length === 0) {
           // Format 2: "write VALUE to A251"
-          for (const actionString of (option.recommendedActions || [])) {
-            const regex2 = /write\s+(.+?)\s+to\s+([A-Z]{1,3}\d+)(?:\s*[,(]|$)/gi;
-            let match2;
-            while ((match2 = regex2.exec(actionString)) !== null) {
-              const rawVal2 = match2[1].trim();
-              const val2 = rawVal2.replace(/^["']|["']$/g, '').trim();
-              if (val2 && (rawVal2.startsWith('"') || rawVal2.startsWith("'") || !/\bto\s+[A-Z]{1,3}\d+/i.test(rawVal2))) {
-                createCellUpdates.push({ cell: match2[2], value: val2 });
-              }
-            }
+          for (const u of parseRecommendedActionCellUpdates_(option.recommendedActions || [])) {
+            createCellUpdates.push(u);
           }
         }
         console.log(`  Text fallback parsed: ${createCellUpdates.length} fields`);
@@ -1765,8 +1789,8 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
       await updateHandledAlertHash(automationCommanderSheetId, fingerprintHash2, "accepted").catch(() => { });
       try {
         const sessionUser = req?._liveSessionUser || sessionUserArg || getSessionUser(req);
-        const canRemoveClient = (cName) => req.isSystemAuthorized || !sessionUser || sessionUser.isAdmin || isUserAuthorizedForClient(sessionUser, cName);
-        const targetIds = [fingerprintHash2, `${alert.sheetName}-${alert.rowNumber}`, `${alert.flagType || alert.type}-${alert.sheetName}-${alert.rowNumber}`].filter(Boolean);
+        const canRemoveClient = buildClientScopedRemovalCheck_(req, sessionUser, alert.clientName ? [alert.clientName] : []);
+        const targetIds = buildScopedPrecomputedRemovalTargetIds_(alert, [fingerprintHash2]);
         invalidatePrecomputedMemoryCache();
         prunePrecomputedInBackground_({
           targetIds,
@@ -1921,8 +1945,8 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
 
       if (splitRes.isFullSplit) {
         try {
-          const canRemoveClient = (cName) => req.isSystemAuthorized || !acceptDirectSessionUser || acceptDirectSessionUser.isAdmin || isUserAuthorizedForClient(acceptDirectSessionUser, cName);
-          const targetIds = [splitFpHash, `${alert.sheetName}-${alert.rowNumber}`, `${alert.flagType || alert.type}-${alert.sheetName}-${alert.rowNumber}`].filter(Boolean);
+          const canRemoveClient = buildClientScopedRemovalCheck_(req, acceptDirectSessionUser, alert.clientName ? [alert.clientName] : []);
+          const targetIds = buildScopedPrecomputedRemovalTargetIds_(alert, [splitFpHash]);
           invalidatePrecomputedMemoryCache();
           prunePrecomputedInBackground_({
             targetIds,
@@ -2033,8 +2057,8 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
         console.log(`  ⚠ AlertMemory update failed (non-fatal): ${memErr.message}`);
       }
       try {
-        const canRemoveClient = (cName) => req.isSystemAuthorized || !acceptDirectSessionUser || acceptDirectSessionUser.isAdmin || isUserAuthorizedForClient(acceptDirectSessionUser, cName);
-        const targetIds = [fpHashFinal, `${alert.sheetName}-${alert.rowNumber}`, `${alert.flagType || alert.type}-${alert.sheetName}-${alert.rowNumber}`].filter(Boolean);
+        const canRemoveClient = buildClientScopedRemovalCheck_(req, acceptDirectSessionUser, alert.clientName ? [alert.clientName] : []);
+        const targetIds = buildScopedPrecomputedRemovalTargetIds_(alert, [fpHashFinal]);
         invalidatePrecomputedMemoryCache();
         prunePrecomputedInBackground_({
           targetIds,
@@ -2079,38 +2103,27 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
     }
 
     const cellUpdates = [];
-    if (option.recommendedActions && Array.isArray(option.recommendedActions)) {
-      for (const actionString of option.recommendedActions) {
-        if (actionString.includes("Write") || actionString.includes("write")) {
-          const regex = /write\s+(.+?)\s+to\s+([A-Z]{1,3}\d+)(?:\s*[,(]|$)/gi;
-          let match;
-          while ((match = regex.exec(actionString)) !== null) {
-            let value = match[1].trim();
-            const cell = match[2];
-            // Reject malformed captures where an unquoted value itself contains a cell reference
-            // e.g. "to CI51, write Received" - allow quoted values like "Studio A1" or "B2B Ltd"
-            const isQuotedValue = (value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"));
-            if (!isQuotedValue && /\bto\s+[A-Z]{1,3}\d+/i.test(value)) {
-              console.log(`  ⚠ Skipping malformed write action - value "${value}" contains cell reference`);
-              continue;
-            }
-            if (!isQuotedValue && /[A-Z]{1,3}\d+/.test(value) && value.includes(",")) {
-              console.log(`  ⚠ Skipping malformed write action - value "${value}" contains cell reference`);
-              continue;
-            }
-            // Strip surrounding quotes if Claude wrapped the value in them
-            value = value.replace(/^["']|["']$/g, '').trim();
-            // Allow empty string writes - these are intentional slot clears (e.g. clearing a MANUAL-INV placeholder)
-            if (cell && value !== undefined) cellUpdates.push({ cell, value });
-          }
+    if (Array.isArray(option?.cellUpdates) && option.cellUpdates.length > 0) {
+      for (const u of option.cellUpdates) {
+        if (u && u.cell && !cellUpdates.some((x) => x.cell === String(u.cell).toUpperCase())) {
+          cellUpdates.push({ cell: String(u.cell).toUpperCase(), value: u.value });
         }
       }
     }
 
     if (option.vatUpdate && Array.isArray(option.vatUpdate.cells)) {
       for (const cell of option.vatUpdate.cells) {
-        if (!cellUpdates.some(u => u.cell === cell)) {
-          cellUpdates.push({ cell, value: option.vatUpdate.newValue });
+        const upperCell = String(cell || "").trim().toUpperCase();
+        if (upperCell && !cellUpdates.some(u => u.cell === upperCell)) {
+          cellUpdates.push({ cell: upperCell, value: option.vatUpdate.newValue });
+        }
+      }
+    }
+
+    if (!Array.isArray(option?.cellUpdates) || option.cellUpdates.length === 0) {
+      for (const u of parseRecommendedActionCellUpdates_(option.recommendedActions || [])) {
+        if (!cellUpdates.some((x) => x.cell === u.cell)) {
+          cellUpdates.push(u);
         }
       }
     }
@@ -2584,7 +2597,7 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
           const m = String(cell || "").match(/^([A-Z]{1,3})(\d+)$/);
           if (!m) return false;
           const idx0 = m[1].split("").reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0) - 1;
-          return idx0 >= 5 && idx0 <= 38;
+          return idx0 >= 5 && idx0 <= 39;
         });
         if (touchesRange5to38) {
           try {
@@ -2596,6 +2609,13 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
             isJobCostingWriteTab = isJobCostingStyle({ headers: hdrRow });
           } catch (hdrErr) {
             console.warn(`Header lookup skipped for ${writeTab}:`, hdrErr.message);
+          }
+        }
+        if (isJobCostingWriteTab && writeTab === "Pipeline") {
+          for (const u of cellUpdates) {
+            if (/^AN(\d+)$/i.test(String(u.cell || ""))) {
+              u.cell = String(u.cell).replace(/^AN(\d+)$/i, "J$1");
+            }
           }
         }
       }
@@ -2641,7 +2661,8 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
             colIdx0 === 32 ||
             colIdx0 === 33 ||
             colIdx0 === 37 ||
-            colIdx0 === 38
+            colIdx0 === 38 ||
+            (writeTab === "Pipeline" && colIdx0 === 39)
           );
         }
         return (colIdx0 >= 5 && colIdx0 <= 29 && !(writeTab === "Confirmed" && colIdx0 === 17)) || colIdx0 === 31;
@@ -3013,8 +3034,8 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
 
     try {
       const sessionUser = req?._liveSessionUser || sessionUserArg || getSessionUser(req);
-      const canRemoveClient = (cName) => req.isSystemAuthorized || !sessionUser || sessionUser.isAdmin || isUserAuthorizedForClient(sessionUser, cName);
-      const targetIds = [fpHashFinal, `${alert.sheetName}-${alert.rowNumber}`, `${alert.flagType || alert.type}-${alert.sheetName}-${alert.rowNumber}`].filter(Boolean);
+      const canRemoveClient = buildClientScopedRemovalCheck_(req, sessionUser, alert.clientName ? [alert.clientName] : []);
+      const targetIds = buildScopedPrecomputedRemovalTargetIds_(alert, [fpHashFinal]);
       invalidatePrecomputedMemoryCache();
       prunePrecomputedInBackground_({
         targetIds,
@@ -3139,7 +3160,23 @@ export async function handleDeleteJob(req, res, sheets) {
           expectedProjectCode: candJobUuid ? "" : targetCode,
         });
       } catch (directErr) {
-        if (directErr?.statusCode !== 409) throw directErr;
+        if (directErr?.statusCode) {
+          const isAdminDel = Boolean(req?.isSystemAuthorized || getSessionUser(req)?.isAdmin);
+          const msg = directErr.error || directErr.message || "Job data has changed since it was opened. Please refresh and try again.";
+          return res.status(directErr.statusCode).json({
+            success: false,
+            error: isAdminDel ? msg : sanitizeSpreadsheetTerms(msg),
+          });
+        }
+        throw directErr;
+      }
+      if (directDel?.handled && directDel.statusCode && !directDel.success) {
+        const isAdminDel = Boolean(req?.isSystemAuthorized || getSessionUser(req)?.isAdmin);
+        const msg = directDel.error || "Could not delete job.";
+        return res.status(directDel.statusCode).json({
+          success: false,
+          error: isAdminDel ? msg : sanitizeSpreadsheetTerms(msg),
+        });
       }
       if (directDel?.handled) {
         const deletedLabel = option.jobName || directDel.jobName || "Job";
@@ -3178,8 +3215,8 @@ export async function handleDeleteJob(req, res, sheets) {
 
         try {
           const sessionUser = req?._liveSessionUser || getSessionUser(req);
-          const canRemoveClient = (cName) => req.isSystemAuthorized || !sessionUser || sessionUser.isAdmin || isUserAuthorizedForClient(sessionUser, cName);
-          const targetIds = [delFpHash, `${alert.sheetName}-${alert.rowNumber}`, `${alert.flagType || alert.type}-${alert.sheetName}-${alert.rowNumber}`].filter(Boolean);
+          const canRemoveClient = buildClientScopedRemovalCheck_(req, sessionUser, alert.clientName ? [alert.clientName] : []);
+          const targetIds = buildScopedPrecomputedRemovalTargetIds_(alert, [delFpHash]);
           invalidatePrecomputedMemoryCache();
           prunePrecomputedInBackground_({
             targetIds,
@@ -3385,8 +3422,8 @@ export async function handleDeleteJob(req, res, sheets) {
 
     try {
       const sessionUser = req?._liveSessionUser || getSessionUser(req);
-      const canRemoveClient = (cName) => req.isSystemAuthorized || !sessionUser || sessionUser.isAdmin || isUserAuthorizedForClient(sessionUser, cName);
-      const targetIds = [delFpHash, `${alert.sheetName}-${alert.rowNumber}`, `${alert.flagType || alert.type}-${alert.sheetName}-${alert.rowNumber}`].filter(Boolean);
+      const canRemoveClient = buildClientScopedRemovalCheck_(req, sessionUser, alert.clientName ? [alert.clientName] : []);
+      const targetIds = buildScopedPrecomputedRemovalTargetIds_(alert, [delFpHash]);
       invalidatePrecomputedMemoryCache();
       prunePrecomputedInBackground_({
         targetIds,

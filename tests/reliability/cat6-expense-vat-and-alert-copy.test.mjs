@@ -355,7 +355,7 @@ test("handleAnalyzeAlert for Confirmed expense VAT mismatch omits Slot/Confirmed
   assert.doesNotMatch(opt1.matchAnalysis?.reasonForChoice || "", /\bSlot\s*\d+\b/i);
   assert.doesNotMatch(opt1.recommendedActions?.[0] || "", /\bSlot\s*\d+\b|Confirmed tab/i);
   assert.ok(
-    (opt1.recommendedActions || []).some((a) => /^write No to CN53$/i.test(a)),
+    (opt1.recommendedActions || []).some((a) => /^write "?No"? to CN53$/i.test(a)),
     "machine write directive write No to CN53 must be preserved for execution"
   );
 });

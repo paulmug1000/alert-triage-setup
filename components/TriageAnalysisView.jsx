@@ -108,10 +108,16 @@ export default function TriageAnalysisView({
     }
 
     if (sessionId) {
+      const scopedRemoveId = targetAlert?.fingerprintHash || `${targetAlert?.clientName || ""}:::${alertId}`;
       fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "remove_alert", sessionId, alertId }),
+        body: JSON.stringify({
+          action: "remove_alert",
+          sessionId,
+          alertId: scopedRemoveId,
+          ...(targetClientName ? { clientName: targetClientName } : {}),
+        }),
       }).catch(() => { });
     }
 
@@ -2444,15 +2450,34 @@ export default function TriageAnalysisView({
                                     if (option.matchType === "info") {
                                       const alert2 = clientAlerts[currentClientAlertIndex];
                                       const alertId = `${alert2.sheetName}-${alert2.rowNumber}`;
+                                      const scopedInfoId = alert2.fingerprintHash || `${alert2.clientName || ""}:::${alertId}`;
                                       setProcessedAlerts(new Set([...processedAlerts, alertId]));
                                       if (sessionId) {
                                         fetch("/api/triage", {
                                           method: "POST",
                                           headers: { "Content-Type": "application/json" },
-                                          body: JSON.stringify({ action: "remove_alert", sessionId, alertId }),
+                                          body: JSON.stringify({
+                                            action: "remove_alert",
+                                            sessionId,
+                                            alertId: scopedInfoId,
+                                            ...(alert2.clientName ? { clientName: alert2.clientName } : {}),
+                                          }),
                                           rank: 1,
                                         }).catch(() => { });
                                       }
+                                      fetch("/api/triage", {
+                                        method: "POST",
+                                        headers: { "Content-Type": "application/json" },
+                                        body: JSON.stringify({
+                                          action: "record_decision",
+                                          sessionId,
+                                          alert: alert2,
+                                          decision: {
+                                            action: "ACCEPTED",
+                                            notes: option.title || "Marked as reviewed in alert triage",
+                                          },
+                                        }),
+                                      }).catch(() => { });
                                       const updatedAlerts = clientAlerts.filter((_, i) => i !== currentClientAlertIndex);
                                       setClientAlerts(updatedAlerts);
                                       if (updatedAlerts.length === 0) {

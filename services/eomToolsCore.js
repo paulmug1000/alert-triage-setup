@@ -82,7 +82,6 @@ export async function loadAllClientRoutingRows_(_sheets, _automationCommanderShe
         clientMode: "supabase",
         masterMode: "supabase",
         webAppUrl: "",
-        backupSheetId: "",
       };
     });
 }
@@ -127,7 +126,6 @@ export async function resolveClientRoutingRow_(_sheets, _automationCommanderShee
     clientSheetId,
     masterSheetId,
     webAppUrl: "",
-    backupSheetId: "",
   };
 }
 
@@ -146,7 +144,8 @@ export function eomErrorMsg_(req, err, fallbackMsg = "Operation failed. Please t
 }
 
 function buildCanonicalFyHeaderRow_(tki) {
-  const months = Array.isArray(tki?.fyCalendar?.months) ? tki.fyCalendar.months : [];
+  const cal = tki?.bridgeFyCalendar || tki?.fyCalendar;
+  const months = Array.isArray(cal?.months) ? cal.months : [];
   if (months.length === 0) return [];
   const row = new Array(50).fill("");
   for (let m = 0; m < Math.min(36, months.length); m++) {
@@ -184,7 +183,8 @@ export function mergeCanonicalFyHeaderRow_(headers, tki) {
 }
 
 export function buildCanonicalCashFyHeaderRow_(tki) {
-  const months = Array.isArray(tki?.fyCalendar?.months) ? tki.fyCalendar.months : [];
+  const cal = tki?.bridgeFyCalendar || tki?.fyCalendar;
+  const months = Array.isArray(cal?.months) ? cal.months : [];
   if (months.length === 0) return [];
   const row = new Array(38).fill("");
   for (let m = 0; m < Math.min(36, months.length); m++) {

@@ -983,16 +983,16 @@ export function filterClientsForUser(allClients, user) {
  * Neutralizes strings starting with =, +, -, @, ', \t, \r by prefixing with a single quote ',
  * unless the string is a valid finite numeric value.
  */
-export function sanitizeFormulaInput(val) {
+export function sanitizeFormulaInput(val, thousandsSeparator = null) {
   if (typeof val !== "string") return val;
   const trimmed = val.trim();
   if (!trimmed) return val;
   // If it's a valid finite number, it is safe (e.g. "-500", "+25.5")
   if (!isNaN(Number(trimmed))) return val;
-  // If it's a signed currency/comma-formatted number (e.g. "-£974", "-1,500", "+£500"),
+  // If it's a signed currency/comma-formatted number (e.g. "-£974", "-1,500", "+£500", "-€1.250,50"),
   // normalize to a clean finite numeric string instead of escaping as forced text.
   if (/^[+-]/.test(trimmed)) {
-    const parsed = parseFormattedNumericInput(trimmed, { allowPlain: true, allowParens: false });
+    const parsed = parseFormattedNumericInput(trimmed, { allowPlain: true, allowParens: false, thousandsSeparator });
     if (parsed !== null) return String(parsed);
   }
   // If it starts with formula trigger characters or a leading single quote that Google Sheets strips on USER_ENTERED, neutralize it

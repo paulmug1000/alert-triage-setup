@@ -881,7 +881,7 @@ export async function buildPortalKeyDataPayload({
 
   const formatMoneyVal = (v) => {
     if (v === null || v === undefined || v === "" || v === 0 || v === "0") return `${currencySymbol}0`;
-    const num = parseMoney(v);
+    const num = parseMoney(v, thousandsSeparator);
     return formatMoney(num, 0, currencySymbol, thousandsSeparator);
   };
 
@@ -893,7 +893,7 @@ export async function buildPortalKeyDataPayload({
       const name = String(row[0] || "").trim();
       if (!name) continue;
       const role = String(row[1] || "").trim();
-      const fteSalaryNum = parseMoney(row[2]);
+      const fteSalaryNum = parseMoney(row[2], thousandsSeparator);
       const fteSalary = formatMoney(fteSalaryNum, 0, currencySymbol, thousandsSeparator);
       row[2] = fteSalary; // Normalize rawRows for salaries
       const fte = String(row[3] || "1.00").trim();
@@ -940,7 +940,7 @@ export async function buildPortalKeyDataPayload({
     for (const emp of overflowEmployees) {
       const name = String(emp.employee_name || emp.name || "").trim();
       if (!name) continue;
-      const fteSalaryNum = parseMoney(emp.fte_salary ?? emp.raw_scalars?.["2"] ?? 0);
+      const fteSalaryNum = parseMoney(emp.fte_salary ?? emp.raw_scalars?.["2"] ?? 0, thousandsSeparator);
       const fteSalary = formatMoney(fteSalaryNum, 0, currencySymbol, thousandsSeparator);
       const fte = String(emp.fte ?? emp.raw_scalars?.["3"] ?? "1.00").trim() || "1.00";
       const deliveryNum = Number(emp.delivery_pct);
@@ -996,7 +996,7 @@ export async function buildPortalKeyDataPayload({
 
   const toNumericVal = (rawCell, fmtCell) => {
     if (typeof rawCell === "number" && Number.isFinite(rawCell)) return rawCell;
-    return parseMoney(fmtCell);
+    return parseMoney(fmtCell, thousandsSeparator);
   };
 
   const parseOutgoingsSection = (startRow, endRow) => {
@@ -1029,7 +1029,7 @@ export async function buildPortalKeyDataPayload({
       const rawAllocationsY3 = extractRawSlice(36, 48);
 
       const sumAllocations = (arr) =>
-        Math.round(arr.reduce((acc, val) => acc + (typeof val === "number" ? val : parseMoney(val)), 0) * 100) / 100;
+        Math.round(arr.reduce((acc, val) => acc + (typeof val === "number" ? val : parseMoney(val, thousandsSeparator)), 0) * 100) / 100;
 
       const totalY1 = sumAllocations(rawAllocationsY1);
       const totalY2 = sumAllocations(rawAllocationsY2);
@@ -1814,7 +1814,7 @@ export async function buildPortalKeyDataPayload({
   const nbDcY3 = nbDirectCostsRow.length > 0 ? (nbDirectCostsRow.slice(36, 48) || []).map(formatMoneyVal) : [];
 
   const sumNB = (arr) =>
-    (arr || []).reduce((acc, v) => acc + parseMoney(v), 0);
+    (arr || []).reduce((acc, v) => acc + parseMoney(v, thousandsSeparator), 0);
 
   const totalConfirmedRevenue = confirmedJobs.reduce((acc, j) => acc + j.revNum, 0);
   const totalPipelineRevenue = pipelineJobs.reduce((acc, j) => acc + j.revNum, 0);

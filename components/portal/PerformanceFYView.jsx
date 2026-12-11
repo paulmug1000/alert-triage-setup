@@ -297,8 +297,8 @@ export default function PerformanceFYView({
     return l === "gross profit";
   });
   const gpMarginRow = findRow(["gross profit margin"]);
-  const overheadsRow = findRow(["total overheads", "overheads"]);
-  const overheadsPctRow = findRow(["overheads as %"]);
+  const overheadsRow = findRow(["total outgoings", "total overheads", "overheads"]);
+  const overheadsPctRow = findRow(["outgoings as %", "overheads as %"]);
   const opProfitRow = activeYear.rows?.find((r) => {
     const l = String(r.label || "").toLowerCase().trim();
     return l === "operating profit";
@@ -350,19 +350,19 @@ export default function PerformanceFYView({
     if (l === "gross profit") {
       return { bg: "#e69138", color: "#ffffff", bold: true, isMajor: true };
     }
-    if (l === "total overheads") {
+    if (l === "total overheads" || l === "total outgoings") {
       return { bg: "#45818e", color: "#ffffff", bold: true, isMajor: true };
     }
     if (l === "operating profit") {
       return { bg: "#1155cc", color: "#ffffff", bold: true, isMajor: true };
     }
-    if (["income", "revenue", "costs of sale", "cost of sales", "overheads"].includes(l)) {
+    if (["income", "revenue", "costs of sale", "cost of sales", "overheads", "outgoings"].includes(l)) {
       return { bg: "#ffffff", color: "#0047AB", bold: true, isHeader: true };
     }
     if (l.includes("gross profit margin") || l.includes("gross profit %")) {
       return { bg: "#ffffff", color: "#0047AB", bold: false, isMajor: false, isMarginRow: true, accentBar: "#e69138" };
     }
-    if (l.includes("overheads as %") || l.includes("overheads %")) {
+    if (l.includes("overheads as %") || l.includes("overheads %") || l.includes("outgoings as %") || l.includes("outgoings %")) {
       return { bg: "#ffffff", color: "#0047AB", bold: false, isMajor: false, isMarginRow: true, accentBar: "#45818e" };
     }
     if (l.includes("operating profit %") || l.includes("operating profit margin")) {
@@ -2439,7 +2439,7 @@ export default function PerformanceFYView({
         months={activeYear.headerMonths || []}
         statuses={activeYear.statusValues || activeYear.monthStatuses || []}
         revenue={chartRevVals}
-        grossProfit={chartGpVals}
+        grossProfit={isNoGrossProfitMode ? [] : chartGpVals}
         operatingProfit={chartOpVals}
         revenueLabel={revenueLabel}
         currencySymbol={currencySymbol}

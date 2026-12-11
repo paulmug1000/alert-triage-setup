@@ -300,6 +300,47 @@ export async function handleGetAlerts(req, res) {
   }
 }
 
+export function buildScopedPrecomputedRemovalTargetIds_(alert, extraIds = []) {
+  const ids = [];
+  if (alert && typeof alert === "object") {
+    const fp = alert.fingerprintHash || "";
+    if (fp) ids.push(fp);
+    if (alert.id) ids.push(String(alert.id));
+    if (alert.alertKey) ids.push(String(alert.alertKey));
+    if (alert.legacyAlertKey) ids.push(String(alert.legacyAlertKey));
+    if (alert.metadata?.legacyAlertKey) ids.push(String(alert.metadata.legacyAlertKey));
+    const cName = String(alert.clientName || "").trim();
+    if (cName && alert.sheetName && alert.rowNumber != null) {
+      ids.push(`${cName}:::${alert.sheetName}-${alert.rowNumber}`);
+      const ft = alert.flagType || alert.type;
+      if (ft) ids.push(`${cName}:::${ft}-${alert.sheetName}-${alert.rowNumber}`);
+    }
+    if (cName && alert.rowIndex != null) {
+      ids.push(`${cName}:::row:${alert.rowIndex}`);
+    }
+  }
+  for (const x of extraIds || []) {
+    if (x !== undefined && x !== null && String(x).trim() !== "") {
+      ids.push(String(x));
+    }
+  }
+  return Array.from(new Set(ids.filter(Boolean)));
+}
+
+export function buildClientScopedRemovalCheck_(req, sessionUser, targetClientNames = []) {
+  const targetNames = (Array.isArray(targetClientNames) ? targetClientNames : [targetClientNames])
+    .map((n) => String(n || "").trim())
+    .filter(Boolean);
+  return (cName) => {
+    if (!cName) return false;
+    if (targetNames.length > 0 && !targetNames.some((tc) => matchesClientName(cName, tc))) {
+      return false;
+    }
+    if (req?.isSystemAuthorized || !sessionUser || sessionUser.isAdmin) return true;
+    return isUserAuthorizedForClient(sessionUser, cName);
+  };
+}
+
 export function applyAlertRemovalToTriageData(data, targetIds, allowedClientCheck = null) {
   if (!data) return { removedCount: 0 };
   const targetList = Array.isArray(targetIds) ? targetIds : Array.from(targetIds || []);
@@ -310,12 +351,12 @@ export function applyAlertRemovalToTriageData(data, targetIds, allowedClientChec
   const keptAlerts = [];
   for (const a of (data.alerts || [])) {
     const scopedRowKey = `${a.clientName || ""}:::${a.sheetName}-${a.rowNumber}`;
+    const scopedFlagRowKey = `${a.clientName || ""}:::${a.flagType || a.type}-${a.sheetName}-${a.rowNumber}`;
     const isTarget = canRemove(a) && (
       targetSet.has(scopedRowKey)
-      || targetSet.has(`${a.sheetName}-${a.rowNumber}`)
+      || targetSet.has(scopedFlagRowKey)
       || (a.fingerprintHash && targetSet.has(a.fingerprintHash))
       || (a.id && targetSet.has(a.id))
-      || targetSet.has(`${a.flagType || a.type}-${a.sheetName}-${a.rowNumber}`)
     );
     if (isTarget) removedAlerts.push(a);
     else keptAlerts.push(a);
@@ -342,7 +383,7 @@ export function applyAlertRemovalToTriageData(data, targetIds, allowedClientChec
       || (pa.legacyAlertKey && targetSet.has(pa.legacyAlertKey))
       || (pa.metadata?.legacyAlertKey && targetSet.has(pa.metadata.legacyAlertKey))
       || (pa.fingerprintHash && targetSet.has(pa.fingerprintHash))
-      || (pa.rowIndex != null && (targetSet.has(`${pa.clientName || ""}:::row:${pa.rowIndex}`) || targetSet.has(String(pa.rowIndex))))
+      || (pa.rowIndex != null && pa.clientName && targetSet.has(`${pa.clientName}:::row:${pa.rowIndex}`))
     );
     if (isTarget) removedProactive.push(pa);
     else keptProactive.push(pa);
@@ -1068,13 +1109,19 @@ export async function reconcileResolvedDiscrepancyAlertsInMemoryAndCache(sheets,
 }
 
 export async function handleRemoveAlert(req, res) {
-  const { sessionId, alertId, alertIds } = req.body;
-  const targetIds = Array.isArray(alertIds) ? alertIds : (alertId ? [alertId] : []);
-  if (!sessionId || !targetIds.length) return res.status(400).json({ success: false, error: "Missing sessionId or alertId(s)" });
+  const { sessionId, alertId, alertIds, clientName: explicitClientName = "" } = req.body;
+  const rawTargetIds = Array.isArray(alertIds) ? alertIds : (alertId ? [alertId] : []);
+  if (!sessionId || !rawTargetIds.length) return res.status(400).json({ success: false, error: "Missing sessionId or alertId(s)" });
+  const targetClientName = String(explicitClientName || "").trim();
+  const targetIds = rawTargetIds.map((rawId) => {
+    const s = String(rawId || "");
+    if (targetClientName && !s.includes(":::") && /^[A-Za-z]+-\d+$/.test(s)) {
+      return `${targetClientName}:::${s}`;
+    }
+    return s;
+  });
   const sessionUser = getSessionUser(req);
-  const allowedClientCheck = (!req.isSystemAuthorized && sessionUser && !sessionUser.isAdmin)
-    ? (cName) => Boolean(cName && isUserAuthorizedForClient(sessionUser, cName))
-    : null;
+  const allowedClientCheck = buildClientScopedRemovalCheck_(req, sessionUser, targetClientName ? [targetClientName] : []);
   try {
     const sessionData = await redisClient.get(`triage_alerts:${sessionId}`);
     if (!sessionData) return res.status(200).json({ success: true, notFound: true });
@@ -1453,22 +1500,26 @@ export async function handleRecordDecision(req, res, sheets) {
 
       try {
         const fp = alert.fingerprintHash || buildAlertFingerprint(alert);
-        const alertId = `${alert.sheetName}-${alert.rowNumber}`;
         const txnId = alert.summary?.transactionId || alert.summary?.appId || "";
-        const targetIds = [alertId, fp, `${alert.flagType || alert.type}-${alert.sheetName}-${alert.rowNumber}`, txnId].filter(Boolean);
+        const targetIds = buildScopedPrecomputedRemovalTargetIds_(alert, [fp, txnId]);
+        const decisionCanRemove = buildClientScopedRemovalCheck_(
+          req,
+          getSessionUser(req),
+          alert.clientName ? [alert.clientName] : []
+        );
 
         if (req.body.sessionId) {
           const sRaw = await redisClient?.get(`triage_alerts:${req.body.sessionId}`);
           if (sRaw) {
             const sData = JSON.parse(sRaw);
-            applyAlertRemovalToTriageData(sData, targetIds, canRemoveClient);
+            applyAlertRemovalToTriageData(sData, targetIds, decisionCanRemove);
             await redisClient?.set(`triage_alerts:${req.body.sessionId}`, JSON.stringify(sData), { EX: TRIAGE_SESSION_TTL_SECONDS });
           }
         }
         invalidatePrecomputedMemoryCache();
         prunePrecomputedInBackground_({
           targetIds,
-          canRemoveClient,
+          canRemoveClient: decisionCanRemove,
           label: "handleRecordDecision",
         });
       } catch (rErr) {
@@ -1508,17 +1559,9 @@ export async function handleBulkIgnoreAlerts(req, res, sheets) {
         return res.status(403).json({ success: false, error: "Forbidden: Not authorized for one or more alerts in batch." });
       }
       const fingerprintHash = alert.fingerprintHash || buildAlertFingerprint(alert);
-      if (fingerprintHash) targetIdsToRemove.push(fingerprintHash);
-      if (alert.id) targetIdsToRemove.push(alert.id);
-      if (alert.sheetName && alert.rowNumber != null) {
-        targetIdsToRemove.push(`${alert.sheetName}-${alert.rowNumber}`);
-        if (alert.flagType || alert.type) {
-          targetIdsToRemove.push(`${alert.flagType || alert.type}-${alert.sheetName}-${alert.rowNumber}`);
-        }
+      for (const sid of buildScopedPrecomputedRemovalTargetIds_(alert, [fingerprintHash])) {
+        targetIdsToRemove.push(sid);
       }
-      if (alert.alertKey) targetIdsToRemove.push(alert.alertKey);
-      if (alert.legacyAlertKey) targetIdsToRemove.push(alert.legacyAlertKey);
-      if (alert.rowIndex != null) targetIdsToRemove.push(String(alert.rowIndex));
 
       const memoryRow = findMemoryRow(memoryRows, fingerprintHash);
       if (memoryRow && !req.isSystemAuthorized && sessionUser && !sessionUser.isAdmin && (!memoryRow.clientName || !isUserAuthorizedForClient(sessionUser, memoryRow.clientName))) {
@@ -1553,7 +1596,10 @@ export async function handleBulkIgnoreAlerts(req, res, sheets) {
     }
 
     if (targetIdsToRemove.length > 0) {
-      const canRemoveClient = (cName) => req.isSystemAuthorized || !sessionUser || sessionUser.isAdmin || isUserAuthorizedForClient(sessionUser, cName);
+      const targetClientNames = Array.from(
+        new Set(alertsToIgnore.map((a) => String(a?.clientName || "").trim()).filter(Boolean))
+      );
+      const canRemoveClient = buildClientScopedRemovalCheck_(req, sessionUser, targetClientNames);
       if (sessionId) {
         try {
           const sessionData = await redisClient.get(`triage_alerts:${sessionId}`);
@@ -2610,22 +2656,55 @@ export async function handleGetProactiveAlerts(req, res, sheets) {
           byClient.get(ca.clientName).push(ca);
         }
         const memoryUpdates = [];
+        const sbPro = getSupabaseAdmin();
+        const supaCtrlActive = await isSupabaseControlPlaneActive().catch(() => false);
         for (const [cName, cAlerts] of byClient.entries()) {
-          const cSheetId = clientsObj[cName]?.clientSheetId;
-          if (!cSheetId) continue;
-          const maxRow = Math.max(...cAlerts.map(x => Number(x.confirmedRow || x.metadata?.confirmedRow) || 2), 10) + 5;
-          const amRes = await sheets.spreadsheets.values.get({
-            spreadsheetId: cSheetId,
-            range: `Confirmed!AM1:AM${maxRow}`,
-            valueRenderOption: "UNFORMATTED_VALUE"
-          });
-          const amCol = amRes.data?.values || [];
-          for (const ca of cAlerts) {
-            let rIdx = (Number(ca.confirmedRow || ca.metadata?.confirmedRow) || 2) - 1;
-            while (rIdx > 1 && (amCol[rIdx]?.[0] === undefined || amCol[rIdx]?.[0] === "")) {
-              rIdx--;
+          const cMeta = clientsObj[cName];
+          const cSheetId = cMeta?.clientSheetId;
+          const useSupaEndDate = Boolean(sbPro && cMeta?.clientId && (supaCtrlActive || cMeta?.clientMode === "supabase"));
+          let relJobByRow = new Map();
+          let relJobById = new Map();
+          let amCol = null;
+          if (useSupaEndDate) {
+            const jobRows = await fetchAllPagedRows(() =>
+              sbPro
+                .from("pulse_jobs")
+                .select("id, sheet_row_num, end_date")
+                .eq("client_id", cMeta.clientId)
+                .eq("tab_type", "confirmed")
+                .order("id", { ascending: true })
+            ).catch(() => []);
+            if (Array.isArray(jobRows) && jobRows.length > 0) {
+              for (const jr of jobRows) {
+                if (jr?.id) relJobById.set(jr.id, jr);
+                if (jr?.sheet_row_num != null) relJobByRow.set(Number(jr.sheet_row_num), jr);
+              }
             }
-            const rawEnd = amCol[rIdx]?.[0];
+          }
+          if (!useSupaEndDate || (relJobByRow.size === 0 && relJobById.size === 0)) {
+            if (!cSheetId) continue;
+            const maxRow = Math.max(...cAlerts.map(x => Number(x.confirmedRow || x.metadata?.confirmedRow) || 2), 10) + 5;
+            const amRes = await sheets.spreadsheets.values.get({
+              spreadsheetId: cSheetId,
+              range: `Confirmed!AM1:AM${maxRow}`,
+              valueRenderOption: "UNFORMATTED_VALUE"
+            });
+            amCol = amRes.data?.values || [];
+          }
+          for (const ca of cAlerts) {
+            let rawEnd = null;
+            const jobUuidCand = ca.jobUuid || ca.metadata?.jobUuid || null;
+            const confRowNum = Number(ca.confirmedRow || ca.metadata?.confirmedRow) || 2;
+            if (relJobById.size > 0 || relJobByRow.size > 0) {
+              const matchedJob = (jobUuidCand && relJobById.get(jobUuidCand)) || relJobByRow.get(confRowNum) || null;
+              rawEnd = matchedJob?.end_date || null;
+            } else if (amCol) {
+              let rIdx = confRowNum - 1;
+              while (rIdx > 1 && (amCol[rIdx]?.[0] === undefined || amCol[rIdx]?.[0] === "")) {
+                rIdx--;
+              }
+              rawEnd = amCol[rIdx]?.[0];
+            }
             if (rawEnd) {
               const fixedEnd = toSheetDateFormat(rawEnd);
               if (fixedEnd) {

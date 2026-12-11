@@ -11,6 +11,7 @@ import { resolveLiveSessionUser, createSignedOAuthState, getTrustedClientIp, che
 import { getSheetsClient } from "../../../../services/sheetsClient.js";
 import { isUserAuthorizedForClient, isReadOnlySession, assertSetupClientSheetBinding, matchesClientName } from "../../../../services/userPermissions.js";
 import { sanitizeRedirectUrl, resolveCanonicalOAuthHost, assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../../utils/helpers.js";
+import { resolveSupabaseSheetContext, isVirtualSupabaseSheetId } from "../../../../services/masterEngineService.js";
 
 export default async function handler(req, res) {
   if (req.method !== "GET" && req.method !== "POST") {
@@ -70,6 +71,19 @@ export default async function handler(req, res) {
     resolvedClientUuid = bindAuth.clientId || reqClientId || "";
     resolvedMasterSheetId = resolvedMasterSheetId || bindAuth.masterSheetId || "";
     resolvedClientSheetId = resolvedClientSheetId || bindAuth.clientSheetId || "";
+  }
+  if ((!resolvedMasterSheetId || isVirtualSupabaseSheetId(resolvedMasterSheetId)) && (resolvedClientName || reqClientId)) {
+    const sbCtx = await resolveSupabaseSheetContext({
+      clientName: resolvedClientName,
+      clientId: reqClientId || "",
+      spreadsheetId: resolvedMasterSheetId || resolvedClientSheetId || "",
+    }).catch(() => null);
+    if (sbCtx) {
+      resolvedClientName = resolvedClientName || sbCtx.clientName || "";
+      resolvedClientUuid = resolvedClientUuid || sbCtx.clientId || "";
+      if (sbCtx.masterSheetId) resolvedMasterSheetId = sbCtx.masterSheetId;
+      if (!resolvedClientSheetId && sbCtx.clientSheetId) resolvedClientSheetId = sbCtx.clientSheetId;
+    }
   }
 
   const sanitizedRedirectBack = sanitizeRedirectUrl(redirectBack, "/pma");

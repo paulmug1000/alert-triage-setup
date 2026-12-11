@@ -1051,6 +1051,15 @@ export default function PortalJobsView({
     return formatMoney(val, 2, currencySymbol, thousandsSeparator);
   };
 
+  const serializeAmountForSave = (val) => {
+    if (val === undefined || val === null) return "";
+    const s = String(val).trim();
+    if (!s || s === "—" || s === "-") return "";
+    if (s.startsWith("=")) return "";
+    const num = Math.round((parseMoney(s, thousandsSeparator) || 0) * 100) / 100;
+    return Number.isFinite(num) ? String(num) : "";
+  };
+
   const normalizeAmount = (val) => {
     if (!val && val !== 0) return "";
     const s = String(val).trim();
@@ -1959,7 +1968,7 @@ export default function PortalJobsView({
     }
 
     // Over-allocation & under-allocation checks
-    const parsedRev = parseMoney(editingJob.revenue);
+    const parsedRev = parseMoney(editingJob.revenue, thousandsSeparator);
     const jobRevenue = isNaN(parsedRev) ? 0 : parsedRev;
     const isConfirmedForRech = editingJob.type === "Confirmed";
     const rechActiveOnSave = isConfirmedForRech && !isConvertingExistingToVar && isRechargedActiveForJob(editingJob);
@@ -1968,7 +1977,7 @@ export default function PortalJobsView({
     const totalBillable = jobRevenue + jobRecharged;
 
     const isRetainerJob = String(editingJob?.projectRetainer || "").toLowerCase() === "retainer";
-    const parsedDc = parseMoney(editingJob.directCosts);
+    const parsedDc = parseMoney(editingJob.directCosts, thousandsSeparator);
     const jobDirectCosts = isNaN(parsedDc) ? 0 : parsedDc;
     const rawLikelihoodStr = String(editingJob?.likelihood || "").trim();
     const parsedLikelihoodNum = parseFloat(rawLikelihoodStr.replace(/[%,\s]/g, ""));
@@ -2022,8 +2031,8 @@ export default function PortalJobsView({
               leadSource: editingJob.leadSource,
               productLine: editingJob.productLine,
               vat: editingJob.vat,
-              baseRevenue: normalizeAmount(editingJob.revenue) || editingJob.revenue,
-              baseDirectCosts: normalizeAmount(editingJob.directCosts) || editingJob.directCosts,
+              baseRevenue: serializeAmountForSave(editingJob.revenue) || serializeAmountForSave(editingJob.jobRevenue),
+              baseDirectCosts: serializeAmountForSave(editingJob.directCosts),
               startDate: editingJob.startDate,
               endDate: resolvedEndDateForConvert,
               noEndDate: Boolean(editingJob.noEndDate),
@@ -2066,7 +2075,7 @@ export default function PortalJobsView({
     let nonAutoInvoicesTotal = 0;
     let autoInvoicesTotal = 0;
     (editingJob.invoices || []).forEach((inv) => {
-      const amt = parseMoney(inv.amount);
+      const amt = parseMoney(inv.amount, thousandsSeparator);
       const safeAmt = isNaN(amt) ? 0 : amt;
       if (isPortalAutoInv(inv)) autoInvoicesTotal += safeAmt;
       else nonAutoInvoicesTotal += safeAmt;
@@ -2114,7 +2123,7 @@ export default function PortalJobsView({
     let nonAutoExpensesTotal = 0;
     let autoExpensesTotal = 0;
     (editingJob.directExpenses || []).forEach((exp) => {
-      const amt = parseMoney(exp.amount);
+      const amt = parseMoney(exp.amount, thousandsSeparator);
       const safeAmt = isNaN(amt) ? 0 : amt;
       if (isPortalAutoExp(exp)) autoExpensesTotal += safeAmt;
       else nonAutoExpensesTotal += safeAmt;
@@ -2195,8 +2204,14 @@ export default function PortalJobsView({
 
     const sanitizedInvoicesForSave = (editingJob.invoices || []).map((inv) => ({
       ...inv,
-      ofWhichRechgd: rechActiveOnSave ? (inv.ofWhichRechgd || "") : "",
+      amount: serializeAmountForSave(inv.amount),
+      ofWhichRechgd: rechActiveOnSave ? serializeAmountForSave(inv.ofWhichRechgd) : "",
       costMonth: rechActiveOnSave && (parseMoney(inv.ofWhichRechgd, thousandsSeparator) || 0) > 0 ? (inv.costMonth || "") : "",
+    }));
+
+    const sanitizedExpensesForSave = (editingJob.directExpenses || []).map((exp) => ({
+      ...exp,
+      amount: serializeAmountForSave(exp.amount),
     }));
 
     const normalizedLikelihoodForSave = isTargetConfirmedJob
@@ -2206,10 +2221,14 @@ export default function PortalJobsView({
     const jobToSave = {
       ...editingJob,
       likelihood: normalizedLikelihoodForSave,
-      revenue: normalizeAmount(editingJob.revenue) || editingJob.revenue,
-      directCosts: normalizeAmount(editingJob.directCosts) || editingJob.directCosts,
-      rechargedExpenses: rechActiveOnSave ? (editingJob.rechargedExpenses || "") : "",
+      revenue: serializeAmountForSave(editingJob.revenue),
+      directCosts: serializeAmountForSave(editingJob.directCosts),
+      ...(editingJob.jobRevenue !== undefined ? { jobRevenue: serializeAmountForSave(editingJob.jobRevenue) } : {}),
+      ...(editingJob.contractorCosts !== undefined ? { contractorCosts: serializeAmountForSave(editingJob.contractorCosts) } : {}),
+      ...(editingJob.externalCosts !== undefined ? { externalCosts: serializeAmountForSave(editingJob.externalCosts) } : {}),
+      rechargedExpenses: rechActiveOnSave ? serializeAmountForSave(editingJob.rechargedExpenses) : "",
       invoices: sanitizedInvoicesForSave,
+      directExpenses: sanitizedExpensesForSave,
       endDate: resolvedEndDateForSave,
       noEndDate: Boolean(isRetainerSaving && editingJob.noEndDate),
       ...(isRetainerSaving && editingJob.isVariableRetainer
@@ -2251,8 +2270,8 @@ export default function PortalJobsView({
 
       // Optimistically update local job state immediately so new/promoted job is visible with zero delay
       const savedJob = { ...jobToSave };
-      const parsedRev = parseMoney(savedJob.revenue);
-      const parsedDc = parseMoney(savedJob.directCosts);
+      const parsedRev = parseMoney(savedJob.revenue, thousandsSeparator);
+      const parsedDc = parseMoney(savedJob.directCosts, thousandsSeparator);
       const targetType = isTargetConfirmedJob ? "Confirmed" : "Pipeline";
       const canonicalId = resData.rowNumber ? `${targetType.toLowerCase()}-${resData.rowNumber}` : savedJob.id;
       savedJob.id = canonicalId;
@@ -3389,7 +3408,7 @@ export default function PortalJobsView({
                   {/* Row 1: Client Name (25%) | Job Name (75%) */}
                   <div className="modal-form-row modal-form-row-1" style={{ display: "grid", gridTemplateColumns: "1fr 3fr", gap: "0.75rem" }}>
                     <div title={getFieldLockTitle("client")}>
-                      <label style={formLabelStyle}>Client Name *</label>
+                      <label style={formLabelStyle}>Client name *</label>
                       <input
                         type="text"
                         required
@@ -3401,7 +3420,7 @@ export default function PortalJobsView({
                       />
                     </div>
                     <div title={getFieldLockTitle("jobName")}>
-                      <label style={formLabelStyle}>Job Name *</label>
+                      <label style={formLabelStyle}>Job name *</label>
                       <input
                         type="text"
                         required
@@ -3661,7 +3680,7 @@ export default function PortalJobsView({
                       />
                     </div>
                     <div title={getFieldLockTitle("projectCode")}>
-                      <label style={formLabelStyle}>Project Code</label>
+                      <label style={formLabelStyle}>Project code</label>
                       <input
                         type="text"
                         value={editingJob.projectCode || ""}
@@ -4090,7 +4109,7 @@ export default function PortalJobsView({
                   {/* Row 4: Start Date | End Date | Product Line | Lead Source */}
                   <div className="modal-form-row modal-form-row-4" style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: "0.75rem" }}>
                     <div title={getFieldLockTitle("startDate")}>
-                      <label style={formLabelStyle}>Start Date *</label>
+                      <label style={formLabelStyle}>Start date *</label>
                       <DateInput
                         outputFormat="iso"
                         required
@@ -4106,7 +4125,7 @@ export default function PortalJobsView({
                     </div>
                     <div title={getFieldLockTitle("endDate")}>
                       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "4px" }}>
-                        <label style={{ ...formLabelStyle, marginBottom: 0 }}>End Date *</label>
+                        <label style={{ ...formLabelStyle, marginBottom: 0 }}>End date *</label>
                         {String(editingJob.projectRetainer || "").toLowerCase() === "retainer" && (
                           <label
                             style={{
@@ -4165,7 +4184,7 @@ export default function PortalJobsView({
                       )}
                     </div>
                     <div title={getFieldLockTitle("prodLine")}>
-                      <label style={formLabelStyle}>Product Line</label>
+                      <label style={formLabelStyle}>Product line</label>
                       <select
                         value={editingJob.productLine || ""}
                         disabled={isEditFieldLocked("prodLine")}
@@ -4182,7 +4201,7 @@ export default function PortalJobsView({
                       </select>
                     </div>
                     <div title={getFieldLockTitle("leadSrc")}>
-                      <label style={formLabelStyle}>Lead Source</label>
+                      <label style={formLabelStyle}>Lead source</label>
                       <select
                         value={editingJob.leadSource || ""}
                         disabled={isEditFieldLocked("leadSrc")}
@@ -4577,13 +4596,13 @@ export default function PortalJobsView({
                                 }}
                               >
                                 <div>
-                                  <span style={{ color: "#64748b" }}>Job Revenue:</span>{" "}
+                                  <span style={{ color: "#64748b" }}>Job revenue:</span>{" "}
                                   <strong style={{ color: "#1e293b" }}>
                                     {currencySymbol}{formatSummaryNum(totRev)}
                                   </strong>
                                 </div>
                                 <div>
-                                  <span style={{ color: "#64748b" }}>Locked Assigned:</span>{" "}
+                                  <span style={{ color: "#64748b" }}>Locked assigned:</span>{" "}
                                   <strong style={{ color: "#0047AB" }}>
                                     {currencySymbol}{formatSummaryNum(lockedSum)}
                                   </strong>

@@ -7,6 +7,7 @@ import { getAllClients, DEFAULT_AC_SHEET_ID } from "./workspaces.js";
 import { postGasWebAppLocked } from "../utils/helpers.js";
 import { resolveSupabaseSheetContext, resolveClientSheetIdFromMaster } from "./masterEngineService.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
+import { invalidatePmaClientCache } from "./cacheService.js";
 import { addZeroBudgetCategoriesDirect } from "./relationalViewsService.js";
 import { syncVirtualMgmtRepGridNative } from "./masterSyncEngine.js";
 import {
@@ -1121,7 +1122,7 @@ export async function handleEomRunReportingAction(req, res, sheets) {
 
     // ── STAGE 1: PREPARE_MASTER ────────────────────────────────────────────────
     if (step === "PREPARE_MASTER") {
-      let primaryMgmtGrid = null;
+      const clientGrids = [];
       for (let i = 0; i < clients.length; i++) {
         const c = clients[i];
         const computed = await computeNativeMgmtRepForClient({
@@ -1132,24 +1133,33 @@ export async function handleEomRunReportingAction(req, res, sheets) {
           reportMonthKey: effectiveReportMonth,
           persistToSupabase: true,
         });
-        if (i === 0 && computed?.mgmtGrid) {
-          primaryMgmtGrid = computed.mgmtGrid;
+        if (computed?.mgmtGrid) {
+          clientGrids.push(computed.mgmtGrid);
         }
       }
 
       let activeChartRefs = chartRefsList;
-      if (primaryMgmtGrid && chartRefsList.length > 0) {
+      if (clientGrids.length > 0 && chartRefsList.length > 0) {
         const templateStyles = await loadMgmtRepTemplateStyles();
-        const styledTables = buildNativeStyledTables(primaryMgmtGrid, chartRefsList, templateStyles);
-        const filtered = styledTables
-          .filter((tbl) => tbl.rows.some((r) => r.some((cell) => String(cell.text || "").trim() !== "")))
-          .map((tbl) => ({
-            code: tbl.code,
-            range: tbl.rangeA1,
-            label: tbl.label,
-            rowCount: tbl.rowCount,
-            colCount: tbl.colCount,
-          }));
+        const mergedByCode = new Map();
+        for (const grid of clientGrids) {
+          const styledTables = buildNativeStyledTables(grid, chartRefsList, templateStyles);
+          for (const tbl of styledTables) {
+            const hasContent = tbl.rows.some((r) => r.some((cell) => String(cell.text || "").trim() !== ""));
+            if (hasContent && !mergedByCode.has(tbl.code)) {
+              mergedByCode.set(tbl.code, {
+                code: tbl.code,
+                range: tbl.rangeA1,
+                label: tbl.label,
+                rowCount: tbl.rowCount,
+                colCount: tbl.colCount,
+              });
+            }
+          }
+        }
+        const filtered = chartRefsList
+          .map((ref) => mergedByCode.get(ref.code))
+          .filter(Boolean);
         if (filtered.length > 0) {
           activeChartRefs = filtered;
         }
@@ -2527,6 +2537,11 @@ export async function handleEomAddZeroBudgetCategory(req, res, sheets) {
 
     // Re-read MgmtRep!A371:F493 so VLOOKUP in Col C picks up the new £0 budget categories
     const supaCtx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: mId });
+    await invalidatePmaClientCache(
+      targetBudgetSheetId || supaCtx?.clientSheetId || "",
+      mId || supaCtx?.masterSheetId || "",
+      ["budget", "expenses", "views", "dashboard"]
+    ).catch(() => { });
     if (supaCtx && supaCtx.masterMode === "supabase") {
       await syncVirtualMgmtRepGridNative(sheets, supaCtx.clientName, reportMonthKey || null, null);
     }

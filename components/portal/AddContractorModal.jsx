@@ -206,15 +206,15 @@ export default function AddContractorModal({ clientId, clientName, onClose, onSu
             {/* VAT Status & Work Type */}
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
               <div>
-                <label style={labelStyle}>VAT Status</label>
+                <label style={labelStyle}>VAT status</label>
                 <select value={vat} onChange={(e) => setVat(e.target.value)} style={selectStyle}>
-                  <option value="Yes">VAT Registered (Yes)</option>
-                  <option value="No">No VAT (No)</option>
+                  <option value="Yes">VAT registered (yes)</option>
+                  <option value="No">No VAT (no)</option>
                 </select>
               </div>
 
               <div>
-                <label style={labelStyle}>Work Type</label>
+                <label style={labelStyle}>Work type</label>
                 <select value={workType} onChange={(e) => setWorkType(e.target.value)} style={selectStyle}>
                   <option value="delivery">Delivery (100%)</option>
                   <option value="non-delivery">Non-delivery (0%)</option>
@@ -225,7 +225,7 @@ export default function AddContractorModal({ clientId, clientName, onClose, onSu
             {/* Invoicing Timing & Payment Timing */}
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
               <div>
-                <label style={labelStyle}>Expected Invoice Timing</label>
+                <label style={labelStyle}>Expected invoice timing</label>
                 <select
                   value={invoiceTiming}
                   onChange={(e) => setInvoiceTiming(e.target.value)}
@@ -237,7 +237,7 @@ export default function AddContractorModal({ clientId, clientName, onClose, onSu
               </div>
 
               <div>
-                <label style={labelStyle}>Expected Payment Timing</label>
+                <label style={labelStyle}>Expected payment timing</label>
                 <select
                   value={paymentTiming}
                   onChange={(e) => setPaymentTiming(e.target.value)}

@@ -19,6 +19,10 @@ function redactNestedConfigForUser_(cfg) {
   const out = { ...cfg };
   delete out.masterSheetId;
   delete out.clientSheetId;
+  if (out.keyInfoSettings && typeof out.keyInfoSettings === "object") {
+    const { masterDeploymentUrl: _mdu, ...cleanKeyInfo } = out.keyInfoSettings;
+    out.keyInfoSettings = cleanKeyInfo;
+  }
   if (out.integrations && typeof out.integrations === "object") {
     out.integrations = { ...out.integrations };
     if (out.integrations.xero && typeof out.integrations.xero === "object") {

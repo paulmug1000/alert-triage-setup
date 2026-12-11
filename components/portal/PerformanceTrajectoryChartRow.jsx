@@ -58,8 +58,10 @@ export default function PerformanceTrajectoryChartRow({
     lastActualIdx = months.length - 1;
   }
 
+  const showGrossProfit = Array.isArray(grossProfit) && grossProfit.length > 0;
+
   // Min / Max calculation with sensible whole-number Y scale ticks
-  const allVals = [...revenue, ...grossProfit, ...operatingProfit].filter(
+  const allVals = [...revenue, ...(showGrossProfit ? grossProfit : []), ...operatingProfit].filter(
     (v) => typeof v === "number" && !isNaN(v)
   );
   const rawMax = Math.max(...allVals, 10000);
@@ -467,7 +469,7 @@ export default function PerformanceTrajectoryChartRow({
                   )}
 
                   {/* Gross Profit Curves: Solid for Actuals, Dashed for Forecast */}
-                  {gpSegments.actual && (
+                  {showGrossProfit && gpSegments.actual && (
                     <path
                       d={gpSegments.actual}
                       fill="none"
@@ -478,7 +480,7 @@ export default function PerformanceTrajectoryChartRow({
                       vectorEffect="non-scaling-stroke"
                     />
                   )}
-                  {gpSegments.forecast && (
+                  {showGrossProfit && gpSegments.forecast && (
                     <path
                       d={gpSegments.forecast}
                       fill="none"
@@ -538,7 +540,7 @@ export default function PerformanceTrajectoryChartRow({
                     );
                   })}
 
-                  {gpPts.map((pt, i) => {
+                  {showGrossProfit && gpPts.map((pt, i) => {
                     const isAct = i <= lastActualIdx;
                     const isHov = i === hoveredIdx;
                     return (
@@ -680,15 +682,17 @@ export default function PerformanceTrajectoryChartRow({
                         </span>
                       </div>
 
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px" }}>
-                        <div style={{ display: "flex", alignItems: "center", gap: "5px" }}>
-                          <span style={{ width: "8px", height: "8px", borderRadius: "50%", background: "#e69138" }} />
-                          <span style={{ color: "#475569" }}>Gross profit:</span>
+                      {showGrossProfit && (
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px" }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: "5px" }}>
+                            <span style={{ width: "8px", height: "8px", borderRadius: "50%", background: "#e69138" }} />
+                            <span style={{ color: "#475569" }}>Gross profit:</span>
+                          </div>
+                          <span style={{ fontWeight: 700, color: "#e69138", fontVariantNumeric: "tabular-nums" }}>
+                            {formatFullMoney(hoveredGp)}
+                          </span>
                         </div>
-                        <span style={{ fontWeight: 700, color: "#e69138", fontVariantNumeric: "tabular-nums" }}>
-                          {formatFullMoney(hoveredGp)}
-                        </span>
-                      </div>
+                      )}
 
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px" }}>
                         <div style={{ display: "flex", alignItems: "center", gap: "5px" }}>
@@ -729,18 +733,20 @@ export default function PerformanceTrajectoryChartRow({
                   />
                   <span style={{ color: "#334155", fontWeight: 600 }}>{revenueLabel}</span>
                 </div>
-                <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                  <span
-                    style={{
-                      width: "9px",
-                      height: "9px",
-                      borderRadius: "50%",
-                      background: "#e69138",
-                      display: "inline-block",
-                    }}
-                  />
-                  <span style={{ color: "#334155", fontWeight: 600 }}>Gross profit</span>
-                </div>
+                {showGrossProfit && (
+                  <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                    <span
+                      style={{
+                        width: "9px",
+                        height: "9px",
+                        borderRadius: "50%",
+                        background: "#e69138",
+                        display: "inline-block",
+                      }}
+                    />
+                    <span style={{ color: "#334155", fontWeight: 600 }}>Gross profit</span>
+                  </div>
+                )}
                 <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
                   <span
                     style={{

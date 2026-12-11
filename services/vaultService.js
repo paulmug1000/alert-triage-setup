@@ -388,6 +388,10 @@ async function resolveExplicitSharedXeroTenant_({ record, clientKey, masterSheet
             .eq("client_name", targetName)
             .limit(1)
             .maybeSingle();
+          // Never auto-reconnect a client that explicitly disconnected Xero (while preserving active shared grants)
+          if (!record && tkiRow?.key_info_extra?.xeroDisconnected === true) {
+            return null;
+          }
           const extraTenantId = String(tkiRow?.key_info_extra?.xeroTenantId || "").trim();
           if (UUID_REGEX.test(extraTenantId)) {
             x2Val = extraTenantId;

@@ -7,7 +7,7 @@ import PulseNoteTrigger from "./PulseNoteTrigger";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { buildScreenNoteKey } from "../../utils/pulseNotesKeys";
 import { getMarginThresholdColor } from "../../utils/marginThresholds";
-import { getDeepDiveType, buildDeepDiveData, DeepDiveEngine, formatMoney, formatCurrencyString, isNBToFindLabel, hasNBToFindInPerformance } from "../../services/deepDiveHelper";
+import { getDeepDiveType, buildDeepDiveData, DeepDiveEngine, formatMoney, parseMoney, formatCurrencyString, isNBToFindLabel, hasNBToFindInPerformance } from "../../services/deepDiveHelper";
 import { downloadCsv } from "../../utils/helpers";
 import { readPortalSearchParams, syncPortalViewParams, parseMonthLabelToYm } from "../../utils/portalUrlState";
 import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
@@ -488,8 +488,8 @@ export default function MonthView({
                 }}
                 dangerouslySetInnerHTML={{
                   __html: escapeHtml(headerSummaryText)
-                    .replace(/([+-]?[£$€¥]\s*\d[\d,]*(?:\.\d+)?)/g, "<strong style='font-weight: 700; color: #0047AB; font-size: 1.15em; white-space: nowrap;'>$1</strong>")
-                    .replace(/([ \t]+)(\(?\s*[-+]?\d[\d,]*(?:\.\d+)?%\s*\)?)/g, "&nbsp;<span style='white-space: nowrap;'>$2</span>")
+                    .replace(/([+-]?[£$€¥]\s*\d[\d.,]*\d|[+-]?[£$€¥]\s*\d)/g, "<strong style='font-weight: 700; color: #0047AB; font-size: 1.15em; white-space: nowrap;'>$1</strong>")
+                    .replace(/([ \t]+)(\(?\s*[-+]?\d[\d.,]*%\s*\)?)/g, "&nbsp;<span style='white-space: nowrap;'>$2</span>")
                     .replace(/\n/g, "<br />"),
                 }}
               />
@@ -2049,9 +2049,13 @@ function computeGlanceMetrics({
   const parseNum = (val) => {
     if (typeof val === "number" && !isNaN(val)) return val;
     if (!val) return 0;
-    const clean = String(val).replace(/[£$€,\s%]/g, "").trim();
-    const n = parseFloat(clean);
-    return isNaN(n) ? 0 : n;
+    const s = String(val).trim();
+    if (s.includes("%")) {
+      const clean = s.replace(/[%\s]/g, "").replace(",", ".");
+      const n = parseFloat(clean);
+      return isNaN(n) ? 0 : n;
+    }
+    return parseMoney(s, thousandsSeparator);
   };
 
   const resolveMarginFromRow = (margRow, m, profit, rev) => {
@@ -2197,7 +2201,7 @@ function computeGlanceMetrics({
   // Trim leading months where revenue is zero so ALL charts start at the first month with non-zero revenue
   const fullSlice = timeline.slice(0, targetIdx + 1);
   const firstNonZeroRevIdx = fullSlice.findIndex((p) => {
-    const rev = typeof p.rev === "number" ? p.rev : parseFloat(String(p.rev || 0).replace(/[£$€,\s]/g, "")) || 0;
+    const rev = typeof p.rev === "number" ? p.rev : parseMoney(p.rev || 0, thousandsSeparator);
     return Math.abs(rev) > 0;
   });
   const startIdx = firstNonZeroRevIdx !== -1 ? firstNonZeroRevIdx : 0;

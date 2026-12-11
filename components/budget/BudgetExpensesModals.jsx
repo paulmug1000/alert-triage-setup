@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from "react";
 import Spinner from "../Spinner";
 import { roundToIncrement, formatCleanFyLabel } from "../../utils/budgetCalcHelper";
+import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
 
 function parseLocalNum(val) {
   if (val === null || val === undefined || val === "") return 0;
@@ -130,6 +131,7 @@ export function PullCurrentExpensesModal({
   currencySymbol = "£",
   formatMoney,
   onApplied,
+  isSysAdmin = false,
 }) {
   const [loading, setLoading] = useState(false);
   const [applying, setApplying] = useState(false);
@@ -169,7 +171,8 @@ export function PullCurrentExpensesModal({
         setSelectedNames(new Set((d.items || []).map((it) => it.name)));
       })
       .catch((err) => {
-        if (!cancelled) setError(err.message || "Failed to load actual expenses");
+        const msg = err.message || "Failed to load actual expenses";
+        if (!cancelled) setError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -177,7 +180,7 @@ export function PullCurrentExpensesModal({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, selectedClient, selectedFyIdx]);
+  }, [isOpen, selectedClient, selectedFyIdx, isSysAdmin]);
 
   const visibleItems = useMemo(() => {
     const items = preview?.items || [];
@@ -245,7 +248,8 @@ export function PullCurrentExpensesModal({
       onApplied?.(data);
       onClose();
     } catch (err) {
-      setError(err.message || "Failed to copy expenses to budget");
+      const msg = err.message || "Failed to copy expenses to budget";
+      setError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
     } finally {
       setApplying(false);
     }
@@ -601,6 +605,7 @@ export function PullPrevFyActualsModal({
   currencySymbol = "£",
   formatMoney,
   onApplied,
+  isSysAdmin = false,
 }) {
   const [loading, setLoading] = useState(false);
   const [applying, setApplying] = useState(false);
@@ -643,7 +648,8 @@ export function PullPrevFyActualsModal({
         setSelectedNames(new Set((d.categories || []).map((c) => c.name)));
       })
       .catch((err) => {
-        if (!cancelled) setError(err.message || "Failed to load previous year expenses");
+        const msg = err.message || "Failed to load previous year expenses";
+        if (!cancelled) setError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -651,7 +657,7 @@ export function PullPrevFyActualsModal({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, selectedClient, selectedFyIdx]);
+  }, [isOpen, selectedClient, selectedFyIdx, isSysAdmin]);
 
   const effectiveDivisor = useMemo(() => {
     if (!preview) return 12;
@@ -720,7 +726,8 @@ export function PullPrevFyActualsModal({
       onApplied?.(data);
       onClose();
     } catch (err) {
-      setError(err.message || "Failed to apply previous year averages");
+      const msg = err.message || "Failed to apply previous year averages";
+      setError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
     } finally {
       setApplying(false);
     }

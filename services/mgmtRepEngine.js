@@ -893,6 +893,7 @@ export async function computeNativeMgmtRepForClient({
   let relJobRecognitions = null;
   let relJobsBundle = null;
   let relTki = null;
+  let relSheetFyStart = "";
 
   if (useRelational && ctx?.clientId) {
     const [
@@ -986,6 +987,7 @@ export async function computeNativeMgmtRepForClient({
     relTki = tki;
     relJobsBundle = jobsBundle;
     if (tki) {
+      relSheetFyStart = tkiMod.resolveSheetFyStartDate(tki) || "";
       masterGrids.KeyInfo = tkiMod.patchMasterGridsFromTenantKeyInfo(tki, {}).masterKeyInfoGrid;
     }
 
@@ -999,8 +1001,27 @@ export async function computeNativeMgmtRepForClient({
     const rawDash = buildStatementRawGrid_(stmtDashRows, 150, 67, { statementKind: "dashboard" });
     const rawCash = buildStatementRawGrid_(cashRows, 80, 71, { statementKind: "cash" });
 
-    const ymLookups = tki ? layoutMod.buildClientHeaderYmLookups(tki) : null;
     const nbData = nbRowRes?.data || {};
+    const ymLookups = layoutMod.buildClientHeaderYmLookups({
+      rollups: {
+        _outgoingsRollups: nbData?.outgoings_rollups,
+        _budgetRollups: nbData?.budget_rollups,
+      },
+    });
+    if (ymLookups && tki) {
+      const fallbackCal = tki.bridgeFyCalendar || tki.fyCalendar;
+      const fallbackMonths = Array.isArray(fallbackCal?.months) ? fallbackCal.months : [];
+      for (const tabLook of [ymLookups.Outgoings, ymLookups.Budget]) {
+        if (!tabLook || tabLook.colToYm.size > 0) continue;
+        for (let m = 0; m < Math.min(36, fallbackMonths.length); m++) {
+          const ym = String(fallbackMonths[m]?.ym || "").trim();
+          if (!/^\d{4}-\d{2}$/.test(ym)) continue;
+          const col0 = m < 12 ? 6 + m : m < 24 ? 21 + (m - 12) : 36 + (m - 24);
+          tabLook.colToYm.set(col0, ym);
+          if (!tabLook.ymToCol.has(ym)) tabLook.ymToCol.set(ym, col0);
+        }
+      }
+    }
     const applySparse = (targetGrid, rowsObj) => {
       if (!rowsObj || typeof rowsObj !== "object") return;
       for (const [rKey, rowMap] of Object.entries(rowsObj)) {
@@ -1340,7 +1361,11 @@ export async function computeNativeMgmtRepForClient({
   };
 
   // 4. Resolve KeyInfo parameters & Target Report Month
-  const fyStartYm = parseMonthInfo(getCell(keyInfoGrid, 2, 2)) || { year: 2025, month: 1 };
+  const fyStartYm =
+    parseMonthInfo(relSheetFyStart) ||
+    parseMonthInfo(dashGrid?.[0]?.[6]) ||
+    parseMonthInfo(getCell(keyInfoGrid, 2, 2)) ||
+    { year: 2025, month: 1 };
   const revOrIncRaw = String(getCell(keyInfoGrid, 15, 2) || "Revenue").trim();
   const isIncomeMode = revOrIncRaw.toLowerCase() === "income";
   const revOrIncLabel = isIncomeMode ? "Income" : "Revenue";
@@ -2664,7 +2689,11 @@ function isDefaultOverheadRowChecked_({ isTotalRow, isDelivery, actVal, budVal }
         tenantKeyInfo: relTki || {},
         tabType: "pipeline",
       });
-      const fyCal = computeFyCalendar(relTki?.fy_start_date || masterGrids.KeyInfo?.[1]?.[1]);
+      const fyCal =
+        relTki?.fyCalendar ||
+        computeFyCalendar(relTki?.fy_start_date || masterGrids.KeyInfo?.[1]?.[1], {
+          fyCount: Math.max(3, Number(relTki?.fy_count) || 3),
+        });
       const bd = computeMonthlyClientBreakdown({
         confirmedVectors: confVecs,
         pipelineVectors: pipeVecs,

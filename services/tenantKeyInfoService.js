@@ -2265,11 +2265,17 @@ export async function persistMasterAccountingOrgIdDirect(
       : {};
   let touched = false;
   if (xeroTenantId !== undefined) {
-    nextExtra.xeroTenantId = String(xeroTenantId ?? "").trim();
+    const cleanXeroId = String(xeroTenantId ?? "").trim();
+    nextExtra.xeroTenantId = cleanXeroId;
+    if (!cleanXeroId) nextExtra.xeroDisconnected = true;
+    else delete nextExtra.xeroDisconnected;
     touched = true;
   }
   if (qbRealmId !== undefined) {
-    nextExtra.qbRealmId = String(qbRealmId ?? "").trim();
+    const cleanQbId = String(qbRealmId ?? "").trim();
+    nextExtra.qbRealmId = cleanQbId;
+    if (!cleanQbId) nextExtra.qbDisconnected = true;
+    else delete nextExtra.qbDisconnected;
     touched = true;
   }
 

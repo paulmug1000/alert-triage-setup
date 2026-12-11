@@ -297,7 +297,7 @@ export default function BudgetVarianceView({
       const p = parseFloat(clean);
       return isNaN(p) ? 0 : (p / 100) * (isParenNeg ? -1 : 1);
     }
-    return universalParseMoney(val);
+    return universalParseMoney(val, thousandsSeparator);
   };
 
   const formatMoney = (val) => {
@@ -480,11 +480,11 @@ export default function BudgetVarianceView({
       : getAct("other expenses - delivery");
 
     const staffNonDel = isBud
-      ? getBud("staff_costs_non_delivery", 39, "staff costs - non-delivery")
-      : getAct("staff costs - non-delivery");
+      ? getBud("staff_costs_non_delivery", 39, "staff costs")
+      : getAct("staff costs");
     const expNonDel = isBud
-      ? getBud("other_expenses_non_delivery", 40, "other expenses - non-delivery")
-      : getAct("other expenses - non-delivery");
+      ? getBud("other_expenses_non_delivery", 40, "other expenses")
+      : getAct("other expenses");
 
     const totalRev = conf.map((v, i) => v + pipe[i] + nb[i]);
     const totalCoS = isStaffRedacted
@@ -497,11 +497,11 @@ export default function BudgetVarianceView({
       : totalRev.map((v, i) => v - totalCoS[i]);
 
     const totalOverheads = isStaffRedacted
-      ? (isBud ? getBud("total_overheads", 42, "total overheads") : getAct("total overheads"))
+      ? (isBud ? getBud("total_overheads", 42, isNoGrossProfitMode ? "total outgoings" : "total overheads") : getAct(isNoGrossProfitMode ? "total outgoings" : "total overheads"))
       : staffNonDel.map((v, i) => v + expNonDel[i]);
     const opProfit = isStaffRedacted
       ? (isBud ? getBud("operating_profit", 46, "operating profit", ["%", "margin"]) : getAct("operating profit", ["%", "margin"]))
-      : gp.map((v, i) => v - totalOverheads[i]);
+      : (isNoGrossProfitMode ? totalRev.map((v, i) => v - totalOverheads[i]) : gp.map((v, i) => v - totalOverheads[i]));
 
     const gpMargin = totalRev.map((r, i) => (r ? gp[i] / r : 0));
     const overheadsPct = totalRev.map((r, i) => (r ? totalOverheads[i] / r : 0));
@@ -522,6 +522,15 @@ export default function BudgetVarianceView({
       staffToIncPct,
     };
   };
+
+  const isNoGrossProfitMode = Boolean(
+    keyData?.outgoingsMeta?.useGrossProfitMethod === false ||
+    String(keyData?.outgoingsMeta?.useGrossProfitMethod || "").trim().toLowerCase() === "no" ||
+    data?.breakdown?.useGpMethod === false ||
+    data?.years?.[selectedYearIdx]?.rows?.some((r) => String(r?.label || "").toLowerCase().trim() === "total outgoings") ||
+    activeYear?.rows?.some((r) => String(r?.label || "").toLowerCase().trim() === "total outgoings") ||
+    rawVals?.some((r) => String(r?.[0] || "").toLowerCase().trim() === "total outgoings")
+  );
 
   const budMetrics = mapMetrics(getBud, true);
   const actMetrics = mapMetrics(getAct, false);
@@ -662,7 +671,7 @@ export default function BudgetVarianceView({
     let accentBar = null;
     const l = String(label || "").toLowerCase();
     if (l.includes("gross profit margin") || l.includes("gross profit %")) accentBar = "#e69138";
-    else if (l.includes("overheads as %") || l.includes("overheads %")) accentBar = "#45818e";
+    else if (l.includes("overheads as %") || l.includes("overheads %") || l.includes("outgoings as %") || l.includes("outgoings %")) accentBar = "#45818e";
     else if (l.includes("operating profit %")) accentBar = "#1155cc";
     else if (l.includes("staff costs to") || l.includes("staff ratio")) accentBar = "#64748b";
 
@@ -678,7 +687,7 @@ export default function BudgetVarianceView({
       accentBar,
       isBold: isBigTotal || isBold,
       hideVariance,
-      bg: isBigTotal ? (label.includes("Total revenue") || label.includes("Total income") ? "#9900ff" : label.includes("Gross") ? "#e69138" : label.includes("overheads") ? "#45818e" : "#1155cc") : "#ffffff",
+      bg: isBigTotal ? (label.includes("Total revenue") || label.includes("Total income") ? "#9900ff" : label.includes("Gross") ? "#e69138" : (l.includes("overheads") || l.includes("outgoings")) ? "#45818e" : "#1155cc") : "#ffffff",
       color: isBigTotal ? "#ffffff" : "#0047AB",
       height: isBigTotal ? 32 : (isMargin ? 21 : 25),
       fontSize: isBigTotal ? 13 : (isMargin ? 11 : 11.5),
@@ -700,28 +709,39 @@ export default function BudgetVarianceView({
   addDataRow(isRevMode ? "Total revenue" : "Total income", "totalRev", true, true, false, false);
   addSpacer(20);
 
-  addSectionHeader("Costs of sale");
-  addDataRow("Staff costs - delivery", "staffDel", true, false, false, true, false, isStaffRedacted, isStaffRedacted);
-  if (isRevMode && directCostsMode === "Pass-through") {
-    addDataRow("Pass-through costs", "dirCosts", true, false, false, true);
-  }
-  addDataRow("Other expenses - delivery", "expDel", true, false, false, true);
-  addSpacer(4);
-  addDataRow("Total costs of sale", "totalCoS", true, false, false, true, true);
-  addSpacer(12);
-  addDataRow("Gross profit", "gp", true, true, false, false);
-  addSpacer(10);
-  addDataRow("Gross profit margin %", "gpMargin", false, false, true, false);
-  addSpacer(16);
+  if (!isNoGrossProfitMode) {
+    addSectionHeader("Costs of sale");
+    addDataRow("Staff costs - delivery", "staffDel", true, false, false, true, false, isStaffRedacted, isStaffRedacted);
+    if (isRevMode && directCostsMode === "Pass-through") {
+      addDataRow("Pass-through costs", "dirCosts", true, false, false, true);
+    }
+    addDataRow("Other expenses - delivery", "expDel", true, false, false, true);
+    addSpacer(4);
+    addDataRow("Total costs of sale", "totalCoS", true, false, false, true, true);
+    addSpacer(12);
+    addDataRow("Gross profit", "gp", true, true, false, false);
+    addSpacer(10);
+    addDataRow("Gross profit margin %", "gpMargin", false, false, true, false);
+    addSpacer(16);
 
-  addSectionHeader("Overheads");
-  addDataRow("Staff costs - non-delivery", "staffNonDel", true, false, false, true, false, isStaffRedacted, isStaffRedacted);
-  addDataRow("Other expenses - non-delivery", "expNonDel", true, false, false, true);
-  addSpacer(20);
-  addDataRow("Total overheads", "totalOverheads", true, true, false, true);
-  addSpacer(12);
-  addDataRow(isRevMode ? "Overheads as % of revenue" : "Overheads as % of income", "overheadsPct", false, false, true, true);
-  addSpacer(20);
+    addSectionHeader("Overheads");
+    addDataRow("Staff costs - non-delivery", "staffNonDel", true, false, false, true, false, isStaffRedacted, isStaffRedacted);
+    addDataRow("Other expenses - non-delivery", "expNonDel", true, false, false, true);
+    addSpacer(20);
+    addDataRow("Total overheads", "totalOverheads", true, true, false, true);
+    addSpacer(12);
+    addDataRow(isRevMode ? "Overheads as % of revenue" : "Overheads as % of income", "overheadsPct", false, false, true, true);
+    addSpacer(20);
+  } else {
+    addSectionHeader("Outgoings");
+    addDataRow("Staff costs", "staffNonDel", true, false, false, true, false, isStaffRedacted, isStaffRedacted);
+    addDataRow("Other expenses", "expNonDel", true, false, false, true);
+    addSpacer(20);
+    addDataRow("Total outgoings", "totalOverheads", true, true, false, true);
+    addSpacer(12);
+    addDataRow(isRevMode ? "Outgoings as % of revenue" : "Outgoings as % of income", "overheadsPct", false, false, true, true);
+    addSpacer(20);
+  }
 
   addDataRow("Operating profit", "opProfit", true, true, false, false);
   addSpacer(12);

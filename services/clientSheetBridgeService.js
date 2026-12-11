@@ -42,7 +42,7 @@ import {
   parseNotesByRowCol_,
 } from "./relationalJobsService.js";
 import { verifyRelationalInputsParity } from "./relationalInputsService.js";
-import { isJobCostingStyle, mapWithConcurrency, toSheetDateFormat } from "../utils/helpers.js";
+import { isActiveClientRow, isJobCostingStyle, mapWithConcurrency, toSheetDateFormat } from "../utils/helpers.js";
 import { BRIDGE_RELATIONAL_SYNC_TABLES } from "./relationalDomainTables.js";
 import {
   formulaRefsExternalOrCustomTab_,
@@ -5084,6 +5084,7 @@ export async function checkAndSyncClientSheetBridge(
         lastError: "",
         lastSummary: summaryText,
         ...(shouldApplyInboundNow ? { lastInboundAt: nowIso } : {}),
+        ...(wantsOutbound && effectiveMode === "live" ? { lastOutboundCheckedAt: nowIso } : {}),
         ...(wantsOutbound && effectiveMode === "live" && hasOutboundWork
           ? { lastOutboundAt: nowIso, lastPulseWrittenVersion: finalDriveVersion }
           : {}),
@@ -5336,13 +5337,13 @@ export async function runScheduledSheetBridgeSweep() {
 
   const { data: clients, error } = await supabase
     .from("clients")
-    .select("client_name, status, client_sheet_id, metadata")
-    .eq("status", "live");
+    .select("client_name, status, client_sheet_id, metadata");
   if (error || !Array.isArray(clients) || clients.length === 0) {
     return { checked: 0, synced: 0 };
   }
 
   const activeBridgeClients = clients.filter((c) => {
+    if (!isActiveClientRow(c)) return false;
     const mode = String(c.metadata?.sheet_bridge_mode || "off").toLowerCase();
     return (
       (mode === "dry_run" || mode === "live") &&
@@ -5362,6 +5363,9 @@ export async function runScheduledSheetBridgeSweep() {
       return Boolean(res?.inboundChanged || res?.outboundChanged);
     } catch (err) {
       errors.push({ clientName: c.client_name, error: err.message });
+      await updateClientBridgeState_(supabase, c.client_name, {
+        lastError: String(err?.message || err).slice(0, 300),
+      }).catch(() => {});
       return false;
     }
   });
@@ -6161,6 +6165,12 @@ export function computeSheetBridgePendingSync_({
   if (lastError) return false;
 
   const lastOutboundMs = parseBridgeTimestampMs_(bridgeState?.lastOutboundAt);
+  const lastOutboundCheckedMs = parseBridgeTimestampMs_(bridgeState?.lastOutboundCheckedAt);
+  const effectiveOutboundMs =
+    Math.max(
+      Number.isFinite(lastOutboundMs) ? lastOutboundMs : 0,
+      Number.isFinite(lastOutboundCheckedMs) ? lastOutboundCheckedMs : 0
+    ) || NaN;
   const inFlightMs = parseBridgeTimestampMs_(scheduleRow?.flags?.in_flight_since);
   const inFlightActive =
     Number.isFinite(inFlightMs) && nowMs - inFlightMs >= 0 && nowMs - inFlightMs <= 10 * 60_000;
@@ -6174,13 +6184,13 @@ export function computeSheetBridgePendingSync_({
     latestSyncMs > 0 &&
     nowMs - latestSyncMs >= 0 &&
     nowMs - latestSyncMs <= 3 * 60_000 &&
-    (!Number.isFinite(lastOutboundMs) || lastOutboundMs < latestSyncMs);
+    (!Number.isFinite(effectiveOutboundMs) || effectiveOutboundMs < latestSyncMs);
 
   const sourceNewerThanOutbound =
     Number.isFinite(latestSourceMs) &&
     latestSourceMs > 0 &&
     nowMs - latestSourceMs <= 25 * 60_000 &&
-    (!Number.isFinite(lastOutboundMs) || latestSourceMs > lastOutboundMs + 10_000);
+    (!Number.isFinite(effectiveOutboundMs) || latestSourceMs > effectiveOutboundMs + 10_000);
 
   return Boolean(inFlightActive || recentSyncPendingBridge || sourceNewerThanOutbound);
 }

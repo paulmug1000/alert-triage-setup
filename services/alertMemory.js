@@ -558,7 +558,7 @@ export async function readAlertMemory(sheets, automationCommanderSheetId, option
 export function getHandledFingerprintHashes_(memoryRows) {
   return new Set(
     memoryRows
-      .filter(r => r.status === "ignored" || r.status === "task" || r.status === "superseded" || r.status === "accepted" || r.status === "pending_automation")
+      .filter(r => r.status === "ignored" || r.status === "task" || r.status === "task_resolved" || r.status === "superseded" || r.status === "accepted" || r.status === "pending_automation")
       .map(r => r.fingerprintHash)
       .filter(Boolean)
   );
@@ -573,7 +573,7 @@ export function findMemoryRow(memoryRows, fingerprintHash) {
   if (matches.length === 0) return null;
   if (matches.length === 1) return matches[0];
   const priority = (status) => {
-    if (status === "ignored" || status === "accepted" || status === "task" || status === "pending_automation") return 3;
+    if (status === "ignored" || status === "accepted" || status === "task" || status === "task_resolved" || status === "pending_automation") return 3;
     if (status === "cached") return 2;
     return 1;
   };
@@ -897,7 +897,7 @@ export async function appendAlertMemoryRow(sheets, automationCommanderSheetId, p
   if ((targetStatus === "cached" || targetStatus === "pending_automation") && fingerprintHash) {
     const handledMap = await readHandledAlertHashes(sheets, automationCommanderSheetId, false);
     const existingHandled = handledMap[fingerprintHash];
-    if (existingHandled === "accepted" || existingHandled === "ignored" || existingHandled === "task") {
+    if (existingHandled === "accepted" || existingHandled === "ignored" || existingHandled === "task" || existingHandled === "task_resolved") {
       console.log(`  🛡️ [appendAlertMemoryRow] Skipping append for ${fingerprintHash} — already handled with status "${existingHandled}"`);
       return {
         ...payload,
@@ -1016,7 +1016,7 @@ export async function appendAlertMemoryRowsBatch(sheets, automationCommanderShee
     const st = item.status || "cached";
     if ((st === "cached" || st === "pending_automation") && item.fingerprintHash) {
       const existingHandled = handledMap[item.fingerprintHash];
-      if (existingHandled === "accepted" || existingHandled === "ignored" || existingHandled === "task") {
+      if (existingHandled === "accepted" || existingHandled === "ignored" || existingHandled === "task" || existingHandled === "task_resolved") {
         console.log(`  🛡️ [appendAlertMemoryRowsBatch] Skipping append for ${item.fingerprintHash} — already handled with status "${existingHandled}"`);
         return false;
       }
@@ -1039,7 +1039,7 @@ export async function appendAlertMemoryRowsBatch(sheets, automationCommanderShee
               .from("alert_memory")
               .select("fingerprint_hash, status")
               .in("fingerprint_hash", chunk)
-              .in("status", ["accepted", "ignored", "task"]);
+              .in("status", ["accepted", "ignored", "task", "task_resolved"]);
             if (Array.isArray(chunkRows) && chunkRows.length > 0) {
               existingRows.push(...chunkRows);
             }
@@ -1184,7 +1184,7 @@ export async function updateAlertMemoryRow(sheets, automationCommanderSheetId, r
   if (preserveHandledStatus && (effectiveStatus === "cached" || effectiveStatus === "pending_automation") && cleanUpdates.fingerprintHash) {
     const handledMap = await readHandledAlertHashes(sheets, automationCommanderSheetId, false);
     const existingHandled = handledMap[cleanUpdates.fingerprintHash] || (_previousFingerprintHash ? handledMap[_previousFingerprintHash] : undefined);
-    if (existingHandled === "accepted" || existingHandled === "ignored" || existingHandled === "task") {
+    if (existingHandled === "accepted" || existingHandled === "ignored" || existingHandled === "task" || existingHandled === "task_resolved") {
       console.log(`  🛡️ [updateAlertMemoryRow] Preserving handled status "${existingHandled}" for ${cleanUpdates.fingerprintHash} (row ${rowIndex}) instead of overwriting to "${effectiveStatus}"`);
       effectiveStatus = existingHandled;
     }
@@ -1328,7 +1328,7 @@ export async function updateAlertMemoryRowsBatch(sheets, automationCommanderShee
     let effectiveStatus = cleanUpdates.status;
     if ((preserveHandledStatus || effectiveStatus === "cached" || effectiveStatus === "pending_automation") && cleanUpdates.fingerprintHash) {
       const existingHandled = handledMap[cleanUpdates.fingerprintHash] || (_previousFingerprintHash ? handledMap[_previousFingerprintHash] : undefined);
-      if ((effectiveStatus === "cached" || effectiveStatus === "pending_automation") && (existingHandled === "accepted" || existingHandled === "ignored" || existingHandled === "task")) {
+      if ((effectiveStatus === "cached" || effectiveStatus === "pending_automation") && (existingHandled === "accepted" || existingHandled === "ignored" || existingHandled === "task" || existingHandled === "task_resolved")) {
         console.log(`  🛡️ [updateAlertMemoryRowsBatch] Preserving handled status "${existingHandled}" for ${cleanUpdates.fingerprintHash} (row ${rowIndex}) instead of overwriting to "${effectiveStatus}"`);
         effectiveStatus = existingHandled;
       }

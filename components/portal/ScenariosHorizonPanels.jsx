@@ -727,6 +727,23 @@ export function ScenariosMultiYearSummaryPanel({
 }) {
   const fmtMoney = (v) => universalFormatMoney(v, 0, currencySymbol, thousandsSeparator);
 
+  const hasGrossProfit = useMemo(() => {
+    const forecastYr = years.find((yr, idx) => !isHistoricalYearObj(yr, idx));
+    const rows = forecastYr?.rows || [];
+    if (rows.some((r) => String(r?.label || "").toLowerCase().trim() === "total outgoings")) return false;
+    return rows.some((r) => {
+      const l = String(r?.label || "").toLowerCase().trim();
+      return l === "gross profit";
+    });
+  }, [years]);
+
+  const isIncomeMode = useMemo(() => {
+    const forecastYr = years.find((yr, idx) => !isHistoricalYearObj(yr, idx));
+    return Boolean(
+      forecastYr?.rows?.some((r) => String(r?.label || "").toLowerCase().includes("total income") || String(r?.label || "").toLowerCase().includes("confirmed income"))
+    );
+  }, [years]);
+
   const forecastCols = useMemo(() => {
     const out = [];
     years.forEach((baseYr, yIdx) => {
@@ -738,13 +755,14 @@ export function ScenariosMultiYearSummaryPanel({
         yIdx,
         fyLabel: baseYr.fyLabel || baseYr.displayTitle,
         rangeLabel: baseYr.headerMonths?.length >= 12 ? `${baseYr.headerMonths[0]} – ${baseYr.headerMonths[11]}` : "",
+        mutRows: Array.isArray(mutYr?.rows) ? mutYr.rows : [],
         baseRev: parseMoney(getYearRowVal_(baseYr, ["total revenue", "total income"]), thousandsSeparator),
         scenRev: parseMoney(getYearRowVal_(mutYr, ["total revenue", "total income"]), thousandsSeparator),
         baseGp: parseMoney(getYearRowVal_(baseYr, ["gross profit"]), thousandsSeparator),
         scenGp: parseMoney(getYearRowVal_(mutYr, ["gross profit"]), thousandsSeparator),
         scenGpPct: getYearRowVal_(mutYr, ["gross profit margin", "gross profit %"]) || "0%",
-        baseOh: parseMoney(getYearRowVal_(baseYr, ["total overheads"]), thousandsSeparator),
-        scenOh: parseMoney(getYearRowVal_(mutYr, ["total overheads"]), thousandsSeparator),
+        baseOh: parseMoney(getYearRowVal_(baseYr, hasGrossProfit ? ["total overheads"] : ["total outgoings", "total overheads"]), thousandsSeparator),
+        scenOh: parseMoney(getYearRowVal_(mutYr, hasGrossProfit ? ["total overheads"] : ["total outgoings", "total overheads"]), thousandsSeparator),
         baseOp: parseMoney(getYearRowVal_(baseYr, ["operating profit"]), thousandsSeparator),
         scenOp: parseMoney(getYearRowVal_(mutYr, ["operating profit"]), thousandsSeparator),
         scenOpPct: getYearRowVal_(mutYr, ["operating profit %", "operating profit margin"]) || "0%",
@@ -753,12 +771,14 @@ export function ScenariosMultiYearSummaryPanel({
       });
     });
     return out;
-  }, [years, mutatedYearsByIdx, cashRunway, thousandsSeparator]);
+  }, [years, mutatedYearsByIdx, cashRunway, thousandsSeparator, hasGrossProfit]);
 
   const metrics = [
-    { key: "Rev", label: "Revenue", baseKey: "baseRev", scenKey: "scenRev", bold: true },
-    { key: "Gp", label: "Gross profit", baseKey: "baseGp", scenKey: "scenGp", subPctKey: "scenGpPct", bold: true },
-    { key: "Oh", label: "Total overheads", baseKey: "baseOh", scenKey: "scenOh", invertDelta: true },
+    { key: "Rev", label: isIncomeMode ? "Income" : "Revenue", baseKey: "baseRev", scenKey: "scenRev", bold: true },
+    ...(hasGrossProfit
+      ? [{ key: "Gp", label: "Gross profit", baseKey: "baseGp", scenKey: "scenGp", subPctKey: "scenGpPct", bold: true }]
+      : []),
+    { key: "Oh", label: hasGrossProfit ? "Total overheads" : "Total outgoings", baseKey: "baseOh", scenKey: "scenOh", invertDelta: true },
     { key: "Op", label: "Operating profit", baseKey: "baseOp", scenKey: "scenOp", subPctKey: "scenOpPct", bold: true },
     ...(!isSenior
       ? [{ key: "Cash", label: "Closing bank balance", baseKey: "baseCloseCash", scenKey: "scenCloseCash", bold: true }]
@@ -807,7 +827,7 @@ export function ScenariosMultiYearSummaryPanel({
                         sourceBadge: cleanScenName ? `Scenario: ${cleanScenName}` : "Scenario",
                         scenarioKey: `${scenarioSignature}_summary`,
                         scenarioName: cleanScenName,
-                        label: m.label === "Revenue" ? "Total revenue" : m.label,
+                        label: (m.label === "Revenue" || m.label === "Income") ? (isIncomeMode ? "Total income" : "Total revenue") : m.label,
                         isCash: m.key === "Cash",
                         fyLabel: c.fyLabel,
                         periodLabel: `${c.fyLabel} total`,
@@ -820,6 +840,17 @@ export function ScenariosMultiYearSummaryPanel({
                         currencySymbol,
                         thousandsSeparator,
                         isSenior,
+                        ...(m.key !== "Cash"
+                          ? {
+                              isIncomeMode,
+                              rowsForComposite: c.mutRows,
+                              readCompositeRowValue: (r) => {
+                                if (!r || r.totalVal === "—") return 0;
+                                if (typeof r.totalMath === "number" && Number.isFinite(r.totalMath)) return r.totalMath;
+                                return r.totalVal ? parseMoney(r.totalVal, thousandsSeparator) : 0;
+                              },
+                            }
+                          : {}),
                       })
                     : null;
                   const sumOrder = sumSnap ? compareApi.getSelectionOrder(sumSnap.id) : 0;
@@ -1074,7 +1105,7 @@ export function ScenariosCashRunwayPanel({
           <div style={{ overflowX: "auto" }}>
             <svg viewBox={`0 0 ${svgGeom.w} ${svgGeom.h}`} style={{ width: "100%", height: "250px", display: "block" }}>
               <line x1={svgGeom.padL} x2={svgGeom.w - svgGeom.padR} y1={svgGeom.zeroY} y2={svgGeom.zeroY} stroke="#ef4444" strokeDasharray="4 4" strokeWidth="1.2" />
-              <text x={svgGeom.padL - 8} y={svgGeom.zeroY + 4} textAnchor="end" fontSize="10" fill="#dc2626">£0</text>
+              <text x={svgGeom.padL - 8} y={svgGeom.zeroY + 4} textAnchor="end" fontSize="10" fill="#dc2626">{currencySymbol}0</text>
               <text x={svgGeom.padL - 8} y={24} textAnchor="end" fontSize="10" fill="#64748b">{fmtMoney(svgGeom.maxV)}</text>
               <text x={svgGeom.padL - 8} y={svgGeom.h - 34} textAnchor="end" fontSize="10" fill="#64748b">{fmtMoney(svgGeom.minV)}</text>
 

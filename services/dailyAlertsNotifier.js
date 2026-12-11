@@ -17,6 +17,7 @@ import {
   sanitizeSpreadsheetTerms,
 } from "../utils/helpers.js";
 import { logPmaActivity } from "./pmaLogger.js";
+import { getExcludedClientNamesSet, AUTOLOG_TYPE_PATTERNS } from "./triageShared.js";
 import { getOpenClientNotesForDigest } from "./pulseNotesService.js";
 import { verifyBridgedClientsParity } from "./clientSheetBridgeService.js";
 import { verifyRelationalJobsParity, verifyRelationalJobsReadParity } from "./relationalJobsService.js";
@@ -67,6 +68,93 @@ export function getFormattedDigestDate(d = new Date()) {
     day: "numeric",
     month: "long"
   }).format(d);
+}
+
+export function normalizeDigestAppBaseUrl_(rawUrl) {
+  const fallback = "https://app.pulsedashboard.co.uk";
+  const trimmed = String(rawUrl || "").trim();
+  if (!trimmed) return fallback;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return fallback;
+    const cleanPath = parsed.pathname.replace(/\/+$/, "").replace(/\/pma$/i, "");
+    return `${parsed.origin}${cleanPath}`;
+  } catch {
+    return fallback;
+  }
+}
+
+export function filterAlertMemoryRowsForDigestFallback(memoryRows = [], excludedClientNamesSet = new Set()) {
+  const candidates = [];
+  for (const r of memoryRows || []) {
+    if (!r || r.status !== "cached") continue;
+    const cNameNorm = String(r.clientName || "").trim().toLowerCase();
+    if (cNameNorm && excludedClientNamesSet.has(cNameNorm)) continue;
+
+    let effCategory = r.category || "discrepancy";
+    if (Object.prototype.hasOwnProperty.call(AUTOLOG_TYPE_PATTERNS, r.alertType)) {
+      effCategory = "info";
+    }
+    if (effCategory === "discrepancy" && !r.cachedOptionsJSON) continue;
+
+    const summaryStr = String(r.alertSummary || "");
+    if (r.alertType === "expenseUnreconGaps" && (summaryStr.includes("Manual Gap") || summaryStr.includes("Placeholder Gap"))) {
+      continue;
+    }
+    if (
+      r.alertType === "crmCopiedConfChecked" &&
+      (summaryStr.includes("Skipped Copy: Job with Project Code") || summaryStr.includes("already exists in Confirmed"))
+    ) {
+      continue;
+    }
+
+    let snap = {};
+    try {
+      snap = r.dataSnapshot ? JSON.parse(r.dataSnapshot) : {};
+    } catch {
+      snap = {};
+    }
+    if (
+      r.alertType === "crmPipeAppDiscr" ||
+      r.alertType === "crmPipeDashDiscr" ||
+      snap?.alertType === "crmPipeAppDiscr" ||
+      snap?.alertType === "crmPipeDashDiscr"
+    ) {
+      const sd = Array.isArray(snap?.data?.sheetData) ? snap.data.sheetData : [];
+      const shtLikely = String(sd[7] ?? "").trim();
+      const shtCopied = String(sd[8] ?? sd[10] ?? "").trim().toLowerCase();
+      if (shtLikely === "0" || shtLikely === "0%" || shtCopied === "yes" || shtCopied === "true") {
+        continue;
+      }
+    }
+
+    const stableJobKey = String(snap?.stableJobKey || snap?.metadata?.stableJobKey || "").trim();
+    const isAdminOnly = Boolean(snap?.isAdminOnly || ADMIN_ONLY_ALERT_TYPES.has(r.alertType));
+    candidates.push({
+      clientName: r.clientName,
+      alertType: r.alertType,
+      summary: r.alertSummary,
+      status: r.status,
+      category: effCategory,
+      isAdminOnly,
+      stableJobKey,
+      dataSnapshot: r.dataSnapshot || "",
+    });
+  }
+
+  const completedRevenueKeys = new Set(
+    candidates
+      .filter((a) => a.alertType === "uninvoiced_revenue" && a.clientName && a.stableJobKey)
+      .map((a) => `${String(a.clientName).trim().toLowerCase()}:::${a.stableJobKey}`)
+  );
+  if (completedRevenueKeys.size === 0) return candidates;
+  return candidates.filter((a) => {
+    if (a.alertType === "uninvoiced_new_job" && a.clientName && a.stableJobKey) {
+      const key = `${String(a.clientName).trim().toLowerCase()}:::${a.stableJobKey}`;
+      if (completedRevenueKeys.has(key)) return false;
+    }
+    return true;
+  });
 }
 
 function escapeHtml(str) {
@@ -226,7 +314,7 @@ function buildDigestHtml({ user, formattedDate, totalAlerts, clientSummaries, ap
 
         <!-- Call to Action -->
         <div style="text-align:center;margin:28px 0 16px 0;">
-          <a href="${appUrl}/pma" target="_blank" style="background:#0066cc;color:#ffffff;text-decoration:none;font-weight:600;font-size:14px;padding:12px 28px;border-radius:6px;display:inline-block;box-shadow:0 2px 4px rgba(0,102,204,0.2);">
+          <a href="${escapeHtml(appUrl)}/pma" target="_blank" style="background:#0066cc;color:#ffffff;text-decoration:none;font-weight:600;font-size:14px;padding:12px 28px;border-radius:6px;display:inline-block;box-shadow:0 2px 4px rgba(0,102,204,0.2);">
             Open Pulse Management Area &rarr;
           </a>
         </div>
@@ -358,47 +446,31 @@ export async function sendDailyAlertsSummary(sheetsOrOptions, maybeAcId) {
     const supabaseActive = await isSupabaseControlPlaneActive().catch(() => false);
     if (supabaseActive || (sheets && acId)) {
       await ensureAlertMemoryTab(sheets, acId);
-      const memoryRows = await readAlertMemory(sheets, acId);
-      allAlerts = (memoryRows || [])
-        .filter(r => r.status === "cached")
-        .map(r => ({
-          clientName: r.clientName,
-          alertType: r.alertType,
-          summary: r.alertSummary,
-          status: r.status,
-          category: r.category
-        }));
+      const [memoryRows, excludedFallbackSet] = await Promise.all([
+        readAlertMemory(sheets, acId),
+        getExcludedClientNamesSet({ bypassCache: true }).catch(() => new Set()),
+      ]);
+      allAlerts = filterAlertMemoryRowsForDigestFallback(memoryRows, excludedFallbackSet);
       console.log(`  Loaded ${allAlerts.length} active alerts directly from AlertMemory.`);
     }
   }
 
-  // Filter out alerts belonging to inactive/archived/suspended clients
-  try {
-    const sb = getSupabaseAdmin();
-    if (sb && allAlerts.length > 0) {
-      const { data: statusRows } = await sb
-        .from("clients")
-        .select("client_name, status, metadata");
-      const excluded = new Set(
-        (statusRows || [])
-          .filter((c) => {
-            const eff = String(c?.metadata?.statusOverride || c?.status || "live").trim().toLowerCase();
-            return c.client_name && (eff === "inactive" || eff === "archived" || eff === "suspended");
-          })
-          .map((c) => String(c.client_name).trim().toLowerCase())
-      );
+  // Filter out alerts belonging to setup/inactive/archived/suspended clients
+  if (allAlerts.length > 0) {
+    try {
+      const excluded = await getExcludedClientNamesSet({ bypassCache: true });
       if (excluded.size > 0) {
         allAlerts = allAlerts.filter((a) => !excluded.has(String(a?.clientName || "").trim().toLowerCase()));
       }
+    } catch (statusErr) {
+      console.warn("  Excluded client status filter warning:", statusErr.message);
     }
-  } catch (statusErr) {
-    console.warn("  Supabase client status filter warning:", statusErr.message);
   }
 
   // 3. Setup Email Transport
   const emailUser = process.env.PMA_EMAIL_USER || "pulse@pulsedashboard.co.uk";
   const emailPass = process.env.PMA_EMAIL_APP_PASSWORD;
-  const appUrl = process.env.APP_BASE_URL || "https://app.pulsedashboard.co.uk";
+  const appUrl = normalizeDigestAppBaseUrl_(process.env.APP_BASE_URL);
 
   if (!emailPass) {
     console.warn("⚠️ PMA_EMAIL_APP_PASSWORD is not set. Emails will be skipped or simulated in development.");
@@ -2312,7 +2384,7 @@ function buildParityAlertHtml_({ flaggedClients, checkedAt, clientsChecked, appU
         </p>
         ${clientCards}
         <div style="text-align:center;margin:24px 0 10px 0;">
-          <a href="${appUrl}/pma" target="_blank" style="background:#0066cc;color:#ffffff;text-decoration:none;font-weight:600;font-size:14px;padding:11px 24px;border-radius:6px;display:inline-block;">
+          <a href="${escapeHtml(appUrl)}/pma" target="_blank" style="background:#0066cc;color:#ffffff;text-decoration:none;font-weight:600;font-size:14px;padding:11px 24px;border-radius:6px;display:inline-block;">
             Open Pulse Management Area
           </a>
         </div>
@@ -2730,7 +2802,7 @@ export async function checkAndNotifyClientParity({
     if (newlyFlagged.length > 0) {
       const emailUser = process.env.PMA_EMAIL_USER || "pulse@pulsedashboard.co.uk";
       const emailPass = process.env.PMA_EMAIL_APP_PASSWORD;
-      const appUrl = process.env.APP_BASE_URL || "https://app.pulsedashboard.co.uk";
+      const appUrl = normalizeDigestAppBaseUrl_(process.env.APP_BASE_URL);
       const recipient = recipientOverride || process.env.DAILY_ALERTS_RECIPIENT || "paul@gothrive.uk";
 
       emailSubject = `Pulse parity check: disparities detected (${newlyFlagged.length} client${newlyFlagged.length === 1 ? "" : "s"})`;

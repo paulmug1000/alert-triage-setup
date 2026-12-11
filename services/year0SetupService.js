@@ -30,9 +30,11 @@ import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import {
   DEFAULT_KPI_COLOUR_RULES,
   kpiColourRulesTo18SlotArray,
+  invalidateTenantKeyInfoCache,
   loadTenantKeyInfo,
   patchMasterGridsFromTenantKeyInfo,
 } from "./tenantKeyInfoService.js";
+import { syncTenantPlCategoriesFromDb_ } from "./nativeAccountingPullService.js";
 import {
   invalidateClientRelationalMasterCache,
   parsePLTabGrid,
@@ -915,6 +917,12 @@ export async function pullYear0PL({ clientName, masterSheetId }) {
       existingYear0Rows: y0Rows,
       year0PlHeaders: matrix[0] || [],
     });
+
+    await syncTenantPlCategoriesFromDb_(sbCtx, {
+      headerLabel: matrix[0]?.[0] || "Description",
+      logLabel: "pullYear0PL",
+    });
+    invalidateTenantKeyInfoCache(resolvedName, sbCtx.clientId);
 
     await recalculateClientPureRelational({
       clientId: sbCtx.clientId,

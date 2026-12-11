@@ -87,13 +87,13 @@ function isFormulaStr_(val) {
   return typeof val === "string" && val.startsWith("=");
 }
 
-export function parseNumericOrDefault_(val, fallback = 0) {
-  const n = parseAccountingFloat(val, { stripPercent: false, strict: true });
+export function parseNumericOrDefault_(val, fallback = 0, thousandsSeparator = null) {
+  const n = parseAccountingFloat(val, { stripPercent: false, strict: true, thousandsSeparator });
   return n !== null ? n : fallback;
 }
 
-export function parseNullableNumeric_(val) {
-  return parseAccountingFloat(val, { stripPercent: true, strict: true });
+export function parseNullableNumeric_(val, thousandsSeparator = null) {
+  return parseAccountingFloat(val, { stripPercent: true, strict: true, thousandsSeparator });
 }
 
 export function parseNullableLikelihood_(val) {
@@ -168,7 +168,7 @@ export function formatExcelSerialOrDateText_(val) {
   return String(val ?? "").trim();
 }
 
-export function applyNormalizedCellWrite_(targetObj, formulaObj, key, tabName, r0, c0, rawInput, { preserveFormulaEscape = false } = {}) {
+export function applyNormalizedCellWrite_(targetObj, formulaObj, key, tabName, r0, c0, rawInput, { preserveFormulaEscape = false, thousandsSeparator = null } = {}) {
   const strRaw = rawInput === null || rawInput === undefined ? "" : rawInput;
   const isEscapedText = typeof strRaw === "string" && strRaw.startsWith("'");
   if (!isEscapedText && typeof strRaw === "string" && strRaw.trim().startsWith("=")) {
@@ -188,7 +188,7 @@ export function applyNormalizedCellWrite_(targetObj, formulaObj, key, tabName, r
   }
   delete formulaObj[key];
   delete formulaObj[`fg:${key}`];
-  const stored = normalizeCellForStorage("client", tabName, r0, c0, strRaw, "USER_ENTERED", null, null);
+  const stored = normalizeCellForStorage("client", tabName, r0, c0, strRaw, "USER_ENTERED", null, null, false, thousandsSeparator);
   let finalVal =
     stored === null || stored === undefined
       ? ""

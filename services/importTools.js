@@ -7,8 +7,9 @@ import { DEFAULT_AC_SHEET_ID, isUserAuthorizedForClient, resolveClientNameByShee
 import { sanitizeSpreadsheetTerms } from "../utils/helpers.js";
 import { getAllClients } from "./workspaces.js";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
-import { flushImmediateAndScheduleBackgroundClientRecomputes, resolveSupabaseSheetContext } from "./masterEngineService.js";
+import { flushImmediateAndScheduleBackgroundClientRecomputes, resolveSupabaseSheetContext, isVirtualSupabaseSheetId } from "./masterEngineService.js";
 import { invalidateClientRelationalMasterCache } from "./relationalMasterService.js";
+import { invalidateMgmtRepCache } from "./mgmtRepEngine.js";
 import { computeAndPersistNativeMasterComparisons, loadPersistedOrEvaluateMasterComparisonTab } from "./nativeMasterComparisonService.js";
 import { importPayrollMonthDirect } from "./relationalViewsService.js";
 import { loadClientProfitShareContextForMonth } from "./profitShareContextHelper.js";
@@ -142,10 +143,18 @@ async function scoreClientsByEmployeeOverlap_(sheets, allClients, extractedEmplo
       const sb = getSupabaseAdmin();
       const clientNames = allClients.map((c) => c.clientName).filter(Boolean);
       if (sb && clientNames.length > 0) {
-        const { data: empRows } = await sb
-          .from("pulse_employees")
-          .select("client_name, employee_name")
-          .in("client_name", clientNames);
+        const empRows = [];
+        for (let from = 0; ; from += 1000) {
+          const { data: page, error: eErr } = await sb
+            .from("pulse_employees")
+            .select("client_name, employee_name")
+            .in("client_name", clientNames)
+            .order("id", { ascending: true })
+            .range(from, from + 999);
+          if (eErr || !Array.isArray(page) || page.length === 0) break;
+          empRows.push(...page);
+          if (page.length < 1000) break;
+        }
         const byClient = new Map();
         for (const row of empRows || []) {
           const cn = String(row.client_name || "").trim();
@@ -225,7 +234,7 @@ async function scoreClientsByEmployeeOverlap_(sheets, allClients, extractedEmplo
     await Promise.all(
       batch.map(async (client) => {
         const sheetId = client[sheetIdField];
-        if (!sheetId) return;
+        if (!sheetId || isVirtualSupabaseSheetId(sheetId)) return;
         try {
           const resp = await withRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: sheetId, range }));
           const sheetNames = (resp.data.values || []).map(r => normalizeForMatch_(r[0])).filter(Boolean);
@@ -614,12 +623,22 @@ async function writePayrollDataToSheet_(sheets, clientSheetId, extractedData, ta
     ? `${monthMeta.year}-${String(monthMeta.monthIdx + 1).padStart(2, "0")}`
     : monthStrToEomKey_(targetMonthStr);
 
-  const blockingForecastEmployees = forecastOnlyEmployees.map(emp => ({
-    ...emp,
-    colStartLetter: startColLetter,
-    monthLabel: targetMonthStr,
-    monthKey: targetMonthKey || "",
-  }));
+  const blockingForecastEmployees = forecastOnlyEmployees.map(emp => {
+    if (isAdmin) {
+      return {
+        ...emp,
+        colStartLetter: startColLetter,
+        monthLabel: targetMonthStr,
+        monthKey: targetMonthKey || "",
+      };
+    }
+    const { sheetRow: _dropSheetRow, ...safeEmp } = emp || {};
+    return {
+      ...safeEmp,
+      monthLabel: targetMonthStr,
+      monthKey: targetMonthKey || "",
+    };
+  });
   const blockingNames = new Set(blockingForecastEmployees.map(e => e.name));
   const inactiveMissingFromDoc = missingFromDoc.filter(n => !blockingNames.has(n));
 
@@ -677,7 +696,7 @@ async function writePayrollDataToSheet_(sheets, clientSheetId, extractedData, ta
   };
 }
 
-export async function writeTimeDataToSheet_(sheets, masterSheetId, extractedData, targetMonthStr, allEmployeeNames, clientName = "") {
+export async function writeTimeDataToSheet_(sheets, masterSheetId, extractedData, targetMonthStr, allEmployeeNames, clientName = "", { targetMonthKey = "" } = {}) {
   const supaCtx = await resolveSupabaseSheetContext({ spreadsheetId: masterSheetId, clientName }).catch(() => null);
   const isNativeTime = Boolean(supaCtx?.clientId && supaCtx?.masterComputeMode === "native" && isSupabaseConfigured());
 
@@ -743,26 +762,48 @@ export async function writeTimeDataToSheet_(sheets, masterSheetId, extractedData
       if (sNm && !byName.has(sNm)) byName.set(sNm, r);
     }
     const nowIso = new Date().toISOString();
+    const semanticTargetYm = targetMonthKey || monthStrToEomKey_(targetMonthStr) || "";
+    const hasValidSemanticYm = /^\d{4}-\d{2}$/.test(String(semanticTargetYm));
+    const insertedStaffRows = [];
     await Promise.all(
       nativeUpdates.map(async (u) => {
         const rec = byRow.get(u.sheetRow) || byName.get(String(u.staffName || "").trim().toLowerCase());
-        if (!rec?.id) return;
+        const nextRaw = Array.isArray(rec?.raw_row) ? [...rec.raw_row] : [u.staffName || "", 1, 0, "", true];
+        while (nextRaw.length <= startColIdx0 + 1) nextRaw.push("");
+        nextRaw[startColIdx0] = u.vals[0];
+        nextRaw[startColIdx0 + 1] = u.vals[1];
+
+        const baseOv =
+          rec?.monthly_overrides && typeof rec.monthly_overrides === "object"
+            ? { ...rec.monthly_overrides }
+            : {};
+        baseOv[String(startColIdx0)] = u.vals[0];
+        baseOv[String(startColIdx0 + 1)] = u.vals[1];
+        if (hasValidSemanticYm) {
+          baseOv[`ym:${semanticTargetYm}:billable`] = u.vals[0];
+          baseOv[`ym:${semanticTargetYm}:total`] = u.vals[1];
+        }
+
+        if (!rec?.id) {
+          insertedStaffRows.push({
+            client_id: supaCtx.clientId,
+            client_name: supaCtx.clientName || clientName || "",
+            entry_kind: "staff_config",
+            sheet_row_num: u.sheetRow,
+            staff_name: u.staffName || "",
+            is_included: true,
+            raw_row: nextRaw,
+            ...(s4Status?.timeOverridesReady ? { monthly_overrides: baseOv } : {}),
+            synced_at: nowIso,
+          });
+          return;
+        }
         const patch = { synced_at: nowIso };
-        const nextRaw = Array.isArray(rec.raw_row) ? [...rec.raw_row] : [];
         if (nextRaw.length > 0 || !s4Status?.timeOverridesReady) {
-          while (nextRaw.length <= startColIdx0 + 1) nextRaw.push("");
-          nextRaw[startColIdx0] = u.vals[0];
-          nextRaw[startColIdx0 + 1] = u.vals[1];
           patch.raw_row = nextRaw;
         }
         if (s4Status?.timeOverridesReady) {
-          const nextOv =
-            rec.monthly_overrides && typeof rec.monthly_overrides === "object"
-              ? { ...rec.monthly_overrides }
-              : {};
-          nextOv[String(startColIdx0)] = u.vals[0];
-          nextOv[String(startColIdx0 + 1)] = u.vals[1];
-          patch.monthly_overrides = nextOv;
+          patch.monthly_overrides = baseOv;
         }
         const { error: uErr } = await sb
           .from("time_entries_raw")
@@ -773,7 +814,15 @@ export async function writeTimeDataToSheet_(sheets, masterSheetId, extractedData
         updateCount++;
       })
     );
+    if (insertedStaffRows.length > 0) {
+      const { error: insErr } = await sb
+        .from("time_entries_raw")
+        .upsert(insertedStaffRows, { onConflict: "client_id,entry_kind,sheet_row_num" });
+      if (insErr) throw new Error(`Failed inserting native TimeComp rows: ${insErr.message}`);
+      updateCount += insertedStaffRows.length;
+    }
     invalidateClientRelationalMasterCache(supaCtx.clientName);
+    invalidateMgmtRepCache(supaCtx.clientName);
     await computeAndPersistNativeMasterComparisons(supaCtx, { domains: ["time"], source: "time_import" });
   } else if (writeData.length > 0) {
     await withRetry(() => sheets.spreadsheets.values.batchUpdate({ spreadsheetId: masterSheetId, requestBody: { data: writeData, valueInputOption: "USER_ENTERED" } }));
@@ -1492,6 +1541,25 @@ export async function handleProcessTimeDocument(req, res, sheets) {
     if (supaCtx?.clientId && supaCtx?.masterComputeMode === "native" && isSupabaseConfigured()) {
       const tcGrid = await loadPersistedOrEvaluateMasterComparisonTab(supaCtx, "TimeComp");
       allEmployeeNames = (Array.isArray(tcGrid) ? tcGrid.slice(11, 62) : []).map((r) => String(r?.[0] || "").trim());
+      if (allEmployeeNames.filter(Boolean).length === 0) {
+        const sbEmp = getSupabaseAdmin();
+        if (sbEmp) {
+          const { data: fallbackEmps } = await sbEmp
+            .from("pulse_employees")
+            .select("employee_name, sheet_row_num")
+            .eq("client_id", supaCtx.clientId)
+            .order("sheet_row_num", { ascending: true })
+            .order("id", { ascending: true });
+          const seen = new Set();
+          allEmployeeNames = [];
+          for (const emp of fallbackEmps || []) {
+            const nm = String(emp?.employee_name || "").trim();
+            if (!nm || seen.has(nm.toLowerCase())) continue;
+            seen.add(nm.toLowerCase());
+            allEmployeeNames.push(nm);
+          }
+        }
+      }
     } else {
       const empResp = await withRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: timeMasterSheetId, range: "TimeComp!A12:A62" }));
       allEmployeeNames = (empResp.data.values || []).map(r => String(r[0] || "").trim());
@@ -1533,15 +1601,21 @@ Return ONLY valid JSON: { "period": "MMM YYYY", "employees": [{ "originalName": 
     });
 
     const rawText = aiRes.text || "";
-    const cleanText = rawText.replace(new RegExp("```json", "g"), "").replace(new RegExp("```", "g"), "").trim();
-    let extractedData;
-    try { extractedData = JSON.parse(cleanText.slice(cleanText.indexOf("{"), cleanText.lastIndexOf("}") + 1)); } catch (e) {
+    const extractedData = extractJsonObjectFromModelText(rawText);
+    if (!extractedData || typeof extractedData !== "object") {
       return res.status(500).json({ success: false, error: "AI generated malformed JSON" });
     }
 
     const resolvedClientName = timeClientName || targetClient || "";
-    const writeResult = await writeTimeDataToSheet_(sheets, timeMasterSheetId, extractedData, targetMonthStr, allEmployeeNames, resolvedClientName);
-    await redisClient.del(scopedKey).catch(() => { });
+    const writeResult = await writeTimeDataToSheet_(
+      sheets,
+      timeMasterSheetId,
+      extractedData,
+      targetMonthStr,
+      allEmployeeNames,
+      resolvedClientName,
+      { targetMonthKey: resolvedTargetMonthKey }
+    );
 
     if (writeResult.writeSuccess && automationCommanderSheetId) {
       const timeWorkMonthKey = eomTargetMonthToWorkMonth_(resolvedTargetMonthKey || monthStrToEomKey_(targetMonthStr));
@@ -1549,7 +1623,8 @@ Return ONLY valid JSON: { "period": "MMM YYYY", "employees": [{ "originalName": 
     }
     return res.status(200).json({ success: true, status: "COMPLETE", extractedData, targetMonthKey: resolvedTargetMonthKey, ...writeResult });
   } catch (err) {
-    if (scopedKey) await redisClient.del(scopedKey).catch(() => { });
     return res.status(500).json({ success: false, error: sessionUser?.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Request failed.") });
+  } finally {
+    if (scopedKey) await redisClient.del(scopedKey).catch(() => { });
   }
 }

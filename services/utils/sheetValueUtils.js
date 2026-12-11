@@ -688,7 +688,8 @@ export function normalizeCellForStorage(
   valueInputOption = "USER_ENTERED",
   fullGrid = null,
   notesGrid = null,
-  isTextFormatted = false
+  isTextFormatted = false,
+  thousandsSeparator = null
 ) {
   if (val === null || val === undefined) return "";
   if (val instanceof Date) {
@@ -728,12 +729,12 @@ export function normalizeCellForStorage(
     }
 
     // Check if it's a plain number (avoid coercing 0-prefixed codes like "0012" or phone numbers)
-    if (/^[+-]?(0|[1-9]\d*)(\.\d+)?$/.test(trimmed)) {
+    if (thousandsSeparator !== "." && /^[+-]?(0|[1-9]\d*)(\.\d+)?$/.test(trimmed)) {
       const n = Number(trimmed);
       if (Number.isFinite(n)) return n === 0 ? 0 : n;
     }
-    // Check if it's a currency-prefixed, signed, comma-grouped, leading-decimal, or accounting-parenthesized number
-    const formattedNum = parseFormattedNumericInput(trimmed, { allowPlain: true, allowParens: true });
+    // Check if it's a currency-prefixed, signed, comma/dot-grouped, leading-decimal, or accounting-parenthesized number
+    const formattedNum = parseFormattedNumericInput(trimmed, { allowPlain: true, allowParens: true, thousandsSeparator });
     if (formattedNum !== null) return formattedNum;
     // Check if it's a percentage in a percentage column
     if (/^[+-]?\d+(\.\d+)?%$/.test(trimmed)) {

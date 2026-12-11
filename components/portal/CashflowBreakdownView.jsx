@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from "react";
+import React, { useState, useMemo, useEffect, useCallback } from "react";
 import Spinner from "../Spinner";
 import { BreakdownViewSkeleton } from "../Skeleton";
 import PortalErrorCard from "./PortalErrorCard";
@@ -39,11 +39,11 @@ export default function CashflowBreakdownView({
     return data?.allMonths && data.allMonths.length > 0 ? data.allMonths : (data?.rollingMonths || []);
   }, [data?.allMonths, data?.rollingMonths]);
 
-  const getRowValue = (row, idx) => {
+  const getRowValue = useCallback((row, idx) => {
     if (!row) return 0;
     const val = row.allValues ? row.allValues[idx] : row.rollingValues?.[idx];
-    return parseMoney(val);
-  };
+    return parseMoney(val, thousandsSeparator);
+  }, [thousandsSeparator]);
 
   const getRowNote = (row, idx) => {
     if (!row) return "";
@@ -278,7 +278,7 @@ export default function CashflowBreakdownView({
     if (activeCategory === "cashTaxes") return sumRows(["corporation tax", "corporation tax adjustment", "vat", "vat adjustment"], ["corp_tax", "corp_tax_adjustment", "vat", "vat_adjustment"]);
     if (activeCategory === "cashOther") return sumRows(["non-operating income", "non-operating expenses", "other cash movements", "other adjustments"], ["non_op_income", "non_op_income_adjustment", "non_op_expenses", "non_op_expenses_adjustment", "other_cash_movements", "other_cash_adjustments"]);
     return null;
-  }, [data, activeCategory, selectedMonthIdx, availableMonths]);
+  }, [data, activeCategory, selectedMonthIdx, availableMonths, getRowValue]);
 
   // Invoices Sent Data (Confirmed & Pipeline lists)
   const invoicesSentData = useMemo(() => {
@@ -395,7 +395,7 @@ export default function CashflowBreakdownView({
           if (yearToRead >= 1 && (item.allocations?.[yearToRead] || item.rawAllocations?.[yearToRead])) {
             const allocs = item.allocations?.[yearToRead] || [];
             const rawVal = allocs[colToRead];
-            let amt = parseMoney(rawVal);
+            let amt = parseMoney(rawVal, thousandsSeparator);
             if (Math.abs(amt) > 0.01) {
               if (item.vat === "Yes") {
                 amt *= effVatMult;
@@ -430,7 +430,7 @@ export default function CashflowBreakdownView({
           if (targetArray && yIdx >= 0 && yIdx < targetArray.length) {
             const cosRow = targetArray[yIdx];
             if (cosRow && colToRead >= 0 && colToRead < cosRow.length) {
-              let cosAmount = parseMoney(cosRow[colToRead]);
+              let cosAmount = parseMoney(cosRow[colToRead], thousandsSeparator);
               if (Math.abs(cosAmount) > 0.01) {
                 if (vatStatus === "Yes") {
                   cosAmount *= 1 + (Number(keyData?.taxMeta?.vatRate ?? keyData?.vatRate) || 0.2);
@@ -523,7 +523,7 @@ export default function CashflowBreakdownView({
     }
 
     return [];
-  }, [activeCategory, allJobs, targetDate, keyData, selectedMonthIdx, data, isSenior, isNotesMode]);
+  }, [activeCategory, allJobs, targetDate, keyData, selectedMonthIdx, data, isSenior, isNotesMode, getRowValue, thousandsSeparator]);
 
   // Sum of computed items
   const computedSum = useMemo(() => {

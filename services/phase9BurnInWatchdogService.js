@@ -265,7 +265,12 @@ export async function runLiveGoogleSheetsParityCheck({
     }
     const isTestClient = /^apptest$/i.test(String(c.client_name || "").trim());
     const bridgeState = c?.metadata?.sheet_bridge_state || {};
-    const lastOutboundMs = bridgeState?.lastOutboundAt ? Date.parse(bridgeState.lastOutboundAt) : 0;
+    const lastOutboundAtMs = bridgeState?.lastOutboundAt ? Date.parse(bridgeState.lastOutboundAt) : 0;
+    const lastOutboundCheckedMs = bridgeState?.lastOutboundCheckedAt ? Date.parse(bridgeState.lastOutboundCheckedAt) : 0;
+    const lastOutboundMs = Math.max(
+      Number.isFinite(lastOutboundAtMs) ? lastOutboundAtMs : 0,
+      Number.isFinite(lastOutboundCheckedMs) ? lastOutboundCheckedMs : 0
+    );
 
     try {
       const ctx = await resolveSupabaseSheetContext({ clientName: c.client_name });
@@ -298,8 +303,10 @@ export async function runLiveGoogleSheetsParityCheck({
           : { data: { valueRanges: [] } };
 
       const nowMs = Date.now();
+      const hasBridgeError = Boolean(String(bridgeState?.lastError || "").trim());
       const bridgePendingSync = Boolean(
-        Number.isFinite(latestSourceMs) &&
+        !hasBridgeError &&
+          Number.isFinite(latestSourceMs) &&
           latestSourceMs > 0 &&
           nowMs - latestSourceMs <= 25 * 60_000 &&
           (!Number.isFinite(lastOutboundMs) || latestSourceMs > lastOutboundMs + 60_000)
@@ -459,9 +466,21 @@ export async function collectAndPersistPhase9BurnInTelemetry({
 
   const nowIso = new Date().toISOString();
   const ukDateStr = getLondonDateStr_();
+  let retryCountToday = 0;
+  try {
+    const { data: prevBurnRow } = await supabase
+      .from("system_config")
+      .select("value")
+      .eq("key", PHASE9_BURNIN_TELEMETRY_KEY)
+      .maybeSingle();
+    if (prevBurnRow?.value?.ukDateStr === ukDateStr && Number(prevBurnRow?.value?.liveSheets?.pendingBridgeClientsCount || 0) > 0) {
+      retryCountToday = (Number(prevBurnRow?.value?.retryCountToday) || 0) + 1;
+    }
+  } catch (_) { }
   const telemetry = {
     checkedAt: nowIso,
     ukDateStr,
+    retryCountToday,
     durationMs: Date.now() - t0,
     liveSheets: liveSheets
       ? {

@@ -353,7 +353,7 @@ test("cross-view Forecast vs Budget and mismatched-metric ratio comparisons work
   assert.match(mixed.narrative, /65\.0%/);
 });
 
-test("Senior (Restricted) redaction masks payroll and dividend sub-drivers on Total overheads and Operating profit", () => {
+test("Senior (Restricted) redaction masks payroll and dividend lines into restricted buckets while keeping visible revenue and expense drivers", () => {
   const keyData = makeSampleKeyData();
 
   const ovhMay = createFigureSnapshot({
@@ -365,10 +365,12 @@ test("Senior (Restricted) redaction masks payroll and dividend sub-drivers on To
     rawValue: 12000,
     isSenior: true,
     keyData,
+    monthIdx: 1,
+    targetDate: new Date(2026, 4, 1),
     subLines: [
-      { key: "staff_non_del", label: "Staff costs - non-delivery", amount: 9000 },
-      { key: "exp_non_del", label: "Other expenses - non-delivery", amount: 1000 },
-      { key: "dividends", label: "Dividends as salary", amount: 2000 },
+      { key: "staff_non_del", label: "Staff costs - non-delivery", amount: 9000, ddType: "staffNonDel" },
+      { key: "exp_non_del", label: "Other expenses - non-delivery", amount: 1000, ddType: "expNonDel" },
+      { key: "dividends", label: "Dividends as salary", amount: 2000, ddType: "dividends" },
     ],
   });
   const ovhJun = createFigureSnapshot({
@@ -380,39 +382,57 @@ test("Senior (Restricted) redaction masks payroll and dividend sub-drivers on To
     rawValue: 14500,
     isSenior: true,
     keyData,
+    monthIdx: 2,
+    targetDate: new Date(2026, 5, 1),
     subLines: [
-      { key: "staff_non_del", label: "Staff costs - non-delivery", amount: 9000 },
-      { key: "exp_non_del", label: "Other expenses - non-delivery", amount: 3500 },
-      { key: "dividends", label: "Dividends as salary", amount: 2000 },
+      { key: "staff_non_del", label: "Staff costs - non-delivery", amount: 9000, ddType: "staffNonDel" },
+      { key: "exp_non_del", label: "Other expenses - non-delivery", amount: 3500, ddType: "expNonDel" },
+      { key: "dividends", label: "Dividends as salary", amount: 2000, ddType: "dividends" },
     ],
   });
 
-  // Total overheads must not expose subLines or entity items to Senior users
-  assert.equal(ovhMay.subLines.length, 0);
-  assert.equal(ovhMay.entities.length, 0);
+  // Salaries and dividends must NEVER appear in subLines or entities for Senior users
+  assert.equal(ovhMay.subLines.some((s) => s.key === "staff_non_del" || s.key === "dividends"), false);
+  assert.ok(ovhMay.subLines.some((s) => s.key === "restricted_overheads" && s.amount === 11000 && s.isRestrictedBucket === true));
+  assert.ok(ovhMay.subLines.some((s) => s.key === "exp_non_del" && s.amount === 1000));
+  assert.equal(ovhJun.entities.some((e) => e.name === "Alice Smith" || e.name === "Director dividend"), false);
+  assert.ok(ovhJun.entities.some((e) => e.name === "Software" && e.amount === 3500));
 
   const res = analyzeFigureComparison([ovhMay, ovhJun], { isSenior: true });
-  assert.equal(res.drivers.blockSensitiveDrivers, true);
-  assert.equal(res.drivers.subLineDiffs.length, 0);
-  assert.equal(res.drivers.added.length, 0);
-  assert.equal(res.drivers.changed.length, 0);
+  assert.equal(res.drivers.bridgeMode, "pnl_line_composite");
+  assert.equal(res.drivers.subLineDiffs.some((s) => s.key === "staff_non_del" || s.key === "dividends"), false);
+  assert.ok(res.drivers.changed.some((x) => x.name === "Software" && x.delta === 2500));
+  assert.match(res.narrative, /Other expenses - non-delivery rose by £2,500/);
   assert.match(res.narrative, /hidden for your access level/i);
+  assert.doesNotMatch(res.narrative, /Alice Smith|Director dividend|\b9,000\b|\b2,000\b/);
 
-  // buildCompositeRowDeepDiveData for Operating profit under Senior stops at major visible lines
+  // Operating profit under Senior must expand leaf revenue & expense accordions while keeping restricted buckets non-accordion
   const opDd = buildCompositeRowDeepDiveData({
     metricKey: "op_profit",
     rowLabel: "Operating profit",
     periodLabel: "Jun 26",
-    cellVal: 45000,
+    cellVal: 57500,
     subLines: [
-      { key: "gross_profit", label: "Gross profit", amount: 59500 },
-      { key: "total_overheads", label: "Less: Total overheads", amount: -14500 },
+      { key: "confirmed_revenue", label: "Confirmed revenue", amount: 68000, sign: 1, ddType: "confRev" },
+      { key: "staff_non_del", label: "Less: Staff costs - non-delivery", amount: -9000, sign: -1, ddType: "staffNonDel" },
+      { key: "exp_non_del", label: "Less: Other expenses - non-delivery", amount: -3500, sign: -1, ddType: "expNonDel" },
+      { key: "dividends", label: "Less: Dividends as salary", amount: -2000, sign: -1, ddType: "dividends" },
     ],
     keyData,
+    yearIndex: 1,
+    monthIndex: 2,
+    targetDate: new Date(2026, 5, 1),
     isSenior: true,
   });
-  assert.equal(opDd.sections.length, 2);
-  assert.equal(opDd.sections.every((s) => s.isAccordion === false), true);
+  const restrictedSec = opDd.sections.find((s) => s.key === "restricted_overheads");
+  assert.ok(restrictedSec);
+  assert.equal(restrictedSec.amount, -11000);
+  assert.equal(restrictedSec.isAccordion, false);
+  assert.equal(restrictedSec.items.length, 0);
+  const revSec = opDd.sections.find((s) => s.key === "confirmed_revenue");
+  assert.ok(revSec && revSec.isAccordion === true && revSec.items.length > 0);
+  const expSec = opDd.sections.find((s) => s.key === "exp_non_del");
+  assert.ok(expSec && expSec.isAccordion === true && expSec.items.some((it) => it.name === "Software" && it.amount === -3500));
 });
 
 test("buildQuickComparePresets generates Previous period, Prior year, and Budget presets", () => {
@@ -977,4 +997,291 @@ test("cross-series Excl vs Incl Closing balance decomposes cumulative pipeline i
   assert.ok(taxSec);
   assert.equal(taxSec.items.some((it) => String(it.name || "").includes("Manual adjustment")), false);
   assert.ok(taxSec.items.some((it) => it.name === "VAT" && it.amount === -9800));
+});
+
+function buildPnlSampleRows(valuesMap) {
+  return [
+    { label: "Confirmed revenue", value: valuesMap.conf || 0 },
+    { label: "Pipeline revenue", value: valuesMap.pipe || 0 },
+    { label: "Total revenue", value: (valuesMap.conf || 0) + (valuesMap.pipe || 0) },
+    { label: "Staff costs - delivery", value: valuesMap.staffDel || 0 },
+    { label: "Other expenses - delivery", value: valuesMap.expDel || 0 },
+    { label: "Total costs of sale", value: (valuesMap.staffDel || 0) + (valuesMap.expDel || 0) },
+    { label: "Gross profit", value: valuesMap.gp || 0 },
+    { label: "Staff costs - non-delivery", value: valuesMap.staffNonDel || 0 },
+    { label: "Other expenses - non-delivery", value: valuesMap.expNonDel || 0 },
+    { label: "Dividends as salary", value: valuesMap.div || 0 },
+    { label: "Total overheads", value: (valuesMap.staffNonDel || 0) + (valuesMap.expNonDel || 0) + (valuesMap.div || 0) },
+    { label: "Operating profit", value: valuesMap.op || 0 },
+  ];
+}
+
+test("2-figure Operating profit comparison builds leaf P&L bridge and never cites Gross profit or Total overheads as drivers", () => {
+  const keyData = makeSampleKeyData();
+  const mayRows = buildPnlSampleRows({
+    conf: 58000,
+    pipe: 6000,
+    staffDel: 7000,
+    gp: 57000,
+    staffNonDel: 3000,
+    expNonDel: 1000,
+    div: 2000,
+    op: 51000,
+  });
+  const junRows = buildPnlSampleRows({
+    conf: 68000,
+    pipe: 6000,
+    staffDel: 7000,
+    gp: 67000,
+    staffNonDel: 3000,
+    expNonDel: 3500,
+    div: 2000,
+    op: 58500,
+  });
+
+  const mayOp = createFigureSnapshot({
+    sourceType: "performance_fy",
+    label: "Operating profit",
+    fyLabel: "FY27",
+    periodLabel: "May 26",
+    periodKey: "FY27::m_1",
+    rawValue: 51000,
+    periodStatus: "actual",
+    yearIdx: 1,
+    monthIdx: 1,
+    keyData,
+    targetDate: new Date(2026, 4, 1),
+    rowsForComposite: mayRows,
+    readCompositeRowValue: (r) => r.value,
+  });
+  const junOp = createFigureSnapshot({
+    sourceType: "performance_fy",
+    label: "Operating profit",
+    fyLabel: "FY27",
+    periodLabel: "Jun 26",
+    periodKey: "FY27::m_2",
+    rawValue: 58500,
+    periodStatus: "forecast",
+    yearIdx: 1,
+    monthIdx: 2,
+    keyData,
+    targetDate: new Date(2026, 5, 1),
+    rowsForComposite: junRows,
+    readCompositeRowValue: (r) => r.value,
+  });
+
+  const res = analyzeFigureComparison([mayOp, junOp]);
+  assert.equal(res.drivers.bridgeMode, "pnl_profit_bridge");
+  assert.equal(res.delta, 7500);
+  assert.ok(res.drivers.pnlGroups.some((g) => g.groupKey === "revenue" && g.movers.some((m) => m.client === "Acme Co" && m.delta === 18000)));
+  assert.ok(res.drivers.pnlGroups.some((g) => g.groupKey === "overheads" && g.movers.some((m) => m.name === "Software" && m.lineDelta === 2500 && m.delta === -2500)));
+
+  // Never cite Gross profit or Total overheads as drivers
+  assert.doesNotMatch(res.narrative, /Gross profit|Total overheads|Total revenue|Total costs of sale/i);
+  assert.match(res.narrative, /Confirmed revenue rose by £10,000/);
+  assert.match(res.narrative, /higher Software \(\+£2,500 overhead\)/);
+  assert.doesNotMatch(res.narrative, /Software \(-£2,500\)/);
+  assert.equal(FORBIDDEN_SPREADSHEET_WORDS_RE.test(res.narrative), false);
+
+  const clip = formatComparisonSummaryText(res);
+  assert.match(clip, /Operating profit bridge:/);
+  assert.equal(FORBIDDEN_SPREADSHEET_WORDS_RE.test(clip), false);
+});
+
+test("2-figure Gross profit and Total overheads comparisons separate revenue/cos movers and keep cost polarity accurate", () => {
+  const keyData = makeSampleKeyData();
+  const mayRows = buildPnlSampleRows({
+    conf: 58000,
+    pipe: 6000,
+    staffDel: 7000,
+    gp: 57000,
+    staffNonDel: 3000,
+    expNonDel: 1000,
+    div: 2000,
+    op: 51000,
+  });
+  const junRows = buildPnlSampleRows({
+    conf: 68000,
+    pipe: 6000,
+    staffDel: 7000,
+    gp: 67000,
+    staffNonDel: 3000,
+    expNonDel: 3500,
+    div: 2000,
+    op: 58500,
+  });
+
+  const mayGp = createFigureSnapshot({
+    sourceType: "performance_fy",
+    label: "Gross profit",
+    fyLabel: "FY27",
+    periodLabel: "May 26",
+    periodKey: "FY27::m_1",
+    rawValue: 57000,
+    yearIdx: 1,
+    monthIdx: 1,
+    keyData,
+    targetDate: new Date(2026, 4, 1),
+    rowsForComposite: mayRows,
+    readCompositeRowValue: (r) => r.value,
+  });
+  const junGp = createFigureSnapshot({
+    sourceType: "performance_fy",
+    label: "Gross profit",
+    fyLabel: "FY27",
+    periodLabel: "Jun 26",
+    periodKey: "FY27::m_2",
+    rawValue: 67000,
+    yearIdx: 1,
+    monthIdx: 2,
+    keyData,
+    targetDate: new Date(2026, 5, 1),
+    rowsForComposite: junRows,
+    readCompositeRowValue: (r) => r.value,
+  });
+
+  const gpRes = analyzeFigureComparison([mayGp, junGp]);
+  assert.equal(gpRes.drivers.bridgeMode, "pnl_profit_bridge");
+  assert.equal(gpRes.delta, 10000);
+  assert.doesNotMatch(gpRes.narrative, /Total revenue|Total costs of sale/i);
+  assert.match(gpRes.narrative, /Confirmed revenue rose by £10,000/);
+
+  const mayOvh = createFigureSnapshot({
+    sourceType: "performance_fy",
+    label: "Total overheads",
+    fyLabel: "FY27",
+    periodLabel: "May 26",
+    periodKey: "FY27::m_1",
+    rawValue: 6000,
+    yearIdx: 1,
+    monthIdx: 1,
+    keyData,
+    targetDate: new Date(2026, 4, 1),
+    rowsForComposite: mayRows,
+    readCompositeRowValue: (r) => r.value,
+  });
+  const junOvh = createFigureSnapshot({
+    sourceType: "performance_fy",
+    label: "Total overheads",
+    fyLabel: "FY27",
+    periodLabel: "Jun 26",
+    periodKey: "FY27::m_2",
+    rawValue: 8500,
+    yearIdx: 1,
+    monthIdx: 2,
+    keyData,
+    targetDate: new Date(2026, 5, 1),
+    rowsForComposite: junRows,
+    readCompositeRowValue: (r) => r.value,
+  });
+
+  const ovhRes = analyzeFigureComparison([mayOvh, junOvh]);
+  assert.equal(ovhRes.drivers.bridgeMode, "pnl_line_composite");
+  assert.equal(ovhRes.isFavorable, false);
+  assert.match(ovhRes.narrative, /Other expenses - non-delivery rose by £2,500/);
+  assert.match(ovhRes.narrative, /Software \(\+£2,500\)/);
+  assert.equal(FORBIDDEN_SPREADSHEET_WORDS_RE.test(ovhRes.narrative), false);
+});
+
+test("Budget Operating profit applies negative sign to cost items and excludes unitemised revenue targets from item movers", () => {
+  const budgetBreakdown = {
+    useGpMethod: true,
+    salaries: [
+      {
+        name: "Alice Smith",
+        delPct: 0,
+        months: [3000, 3000, ...new Array(10).fill(0)],
+      },
+    ],
+    expenses: [
+      {
+        name: "Software",
+        delPct: 0,
+        months: [1000, 4000, ...new Array(10).fill(0)],
+      },
+    ],
+  };
+
+  const makeBudgetSnap = (mIdx, label, rev, exp, op) =>
+    createFigureSnapshot({
+      sourceType: "budget",
+      sourceBadge: "Budget",
+      label: "Operating profit",
+      fyLabel: "FY27",
+      periodLabel: label,
+      periodKey: `FY27::m_${mIdx}`,
+      rawValue: op,
+      periodStatus: "budget",
+      yearIdx: 0,
+      monthIdx: mIdx,
+      budgetBreakdown,
+      rowsForComposite: [
+        { label: "Confirmed revenue", ddType: "confRev", data: [rev, rev] },
+        { label: "Staff costs - non-delivery", ddType: "staffNonDel", data: [3000, 3000] },
+        { label: "Other expenses - non-delivery", ddType: "expNonDel", data: [exp, exp] },
+        { label: "Operating profit", data: [op, op] },
+      ],
+      readCompositeRowValue: (r) => r.data[0],
+    });
+
+  const apr = makeBudgetSnap(0, "Apr 26", 50000, 1000, 46000);
+  const may = makeBudgetSnap(1, "May 26", 62000, 4000, 55000);
+  const res = analyzeFigureComparison([apr, may]);
+
+  assert.equal(res.drivers.bridgeMode, "pnl_profit_bridge");
+  // Software rose by £3,000 -> profit impact MUST be -3000 (not +3000!)
+  const sw = res.drivers.changed.find((x) => x.name === "Software");
+  assert.ok(sw);
+  assert.equal(sw.lineDelta, 3000);
+  assert.equal(sw.delta, -3000);
+
+  // Unitemised Budget Confirmed revenue stays in pnlGroups lines and must NOT appear in entity movers
+  assert.equal(res.drivers.added.some((x) => x.name === "Confirmed revenue"), false);
+  assert.equal(res.drivers.changed.some((x) => x.name === "Confirmed revenue"), false);
+  assert.ok(res.drivers.unitemizedLineLabels.includes("Confirmed revenue"));
+  assert.match(res.narrative, /Confirmed revenue rose by £12,000/);
+  assert.match(res.narrative, /higher Software \(\+£3,000 overhead\)/);
+  assert.match(res.narrative, /tracked at line level/i);
+});
+
+test("3+ figure Operating profit selection produces causal summary, P&L line trends, swings with zero-absent min, and split contributors", () => {
+  const keyData = makeSampleKeyData();
+  const makeOpMonth = (mIdx, label, vals) =>
+    createFigureSnapshot({
+      sourceType: "performance_fy",
+      label: "Operating profit",
+      fyLabel: "FY27",
+      periodLabel: label,
+      periodKey: `FY27::m_${mIdx}`,
+      rawValue: vals.op,
+      periodStatus: "forecast",
+      yearIdx: 1,
+      monthIdx: mIdx,
+      keyData,
+      targetDate: new Date(2026, 3 + mIdx, 1),
+      rowsForComposite: buildPnlSampleRows(vals),
+      readCompositeRowValue: (r) => r.value,
+    });
+
+  // Apr (m=0), May (m=1), Jun (m=2), Jul (m=3) where Jul returns to same profit as Apr to exercise trough->peak causal fallback too!
+  const apr = makeOpMonth(0, "Apr 26", { conf: 50000, pipe: 0, staffDel: 7000, gp: 43000, staffNonDel: 3000, expNonDel: 1000, div: 2000, op: 37000 });
+  const may = makeOpMonth(1, "May 26", { conf: 58000, pipe: 6000, staffDel: 7000, gp: 57000, staffNonDel: 3000, expNonDel: 1000, div: 2000, op: 51000 });
+  const jun = makeOpMonth(2, "Jun 26", { conf: 68000, pipe: 6000, staffDel: 7000, gp: 67000, staffNonDel: 3000, expNonDel: 3500, div: 2000, op: 58500 });
+  const jul = makeOpMonth(3, "Jul 26", { conf: 50000, pipe: 0, staffDel: 7000, gp: 43000, staffNonDel: 3000, expNonDel: 1000, div: 2000, op: 37000 });
+
+  const multiRes = analyzeFigureComparison([apr, may, jun, jul]);
+  assert.equal(multiRes.mode, "multi_same_metric");
+  assert.doesNotMatch(multiRes.narrative, /Gross profit|Total overheads/i);
+  assert.match(multiRes.narrative, /Apr 26 to Jun 26 spread reflected/i);
+  assert.ok(multiRes.multiSubLineSummary.some((s) => s.key === "confirmed_revenue"));
+  assert.ok(multiRes.biggestSwings.some((s) => s.client === "Acme Co" && s.rawMin === 0 && s.rawMax === 18000 && s.spread === 18000));
+  assert.equal(multiRes.topContributors.length, 0);
+  assert.ok(multiRes.topRevenueContributors.some((c) => c.client === "Alpha Ltd" && c.rawTotal === 200000));
+  assert.ok(multiRes.topCostContributors.some((c) => c.name === "Software" && c.total === 6500));
+  assert.equal(multiRes.stepTransitions.every((st) => !st.subLineDiffs.some((sl) => /Gross profit|Total overheads/i.test(sl.label))), true);
+
+  const clip = formatComparisonSummaryText(multiRes);
+  assert.match(clip, /P&L line trends:/);
+  assert.match(clip, /Biggest swings across periods:/);
+  assert.equal(FORBIDDEN_SPREADSHEET_WORDS_RE.test(clip), false);
 });

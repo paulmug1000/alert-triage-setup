@@ -31,10 +31,20 @@ export default function PerformanceBreakdownView({
 }) {
   const years = useMemo(() => data?.years || [], [data?.years]);
 
-  // Flatten all months from years into a single chronological list with FY totals
+  // Flatten all non-Year-0 months from years into a single chronological list with FY totals
   const periodOptions = useMemo(() => {
     const list = [];
     years.forEach((yr, yIdx) => {
+      const isYear0Row = Boolean(
+        yr?.id === "hist" ||
+        yr?.id === "year0" ||
+        yr?.yearIndex === 0 ||
+        String(yr?.name || "").toLowerCase().includes("historical") ||
+        String(yr?.name || "").toLowerCase().includes("year 0") ||
+        String(yr?.fyLabel || "").toLowerCase().includes("year 0") ||
+        (yIdx === 0 && (!yr?.yearIndex || yr.yearIndex === 0) && yr?.id !== "year1")
+      );
+      if (isYear0Row) return;
       const months = yr.headerMonths || [];
       months.forEach((mStr, mIdx) => {
         // Parse date for comparison
@@ -152,7 +162,10 @@ export default function PerformanceBreakdownView({
     if (!showDirectCostsOption && breakdownType === "dirCosts") {
       setBreakdownType("confRev");
     }
-  }, [showDirectCostsOption, breakdownType]);
+    if (isSenior && (breakdownType === "staffDel" || breakdownType === "staffNonDel")) {
+      setBreakdownType("confRev");
+    }
+  }, [showDirectCostsOption, isSenior, breakdownType]);
 
   useEffect(() => {
     if (!dataReady || urlHydratedKey === hydrateKey) return;
@@ -162,8 +175,7 @@ export default function PerformanceBreakdownView({
       "confRev",
       "pipeRev",
       ...(showDirectCostsOption ? ["dirCosts"] : []),
-      "staffDel",
-      "staffNonDel",
+      ...(!isSenior ? ["staffDel", "staffNonDel"] : []),
       "expDel",
       "expNonDel",
     ];
@@ -208,7 +220,7 @@ export default function PerformanceBreakdownView({
     }
 
     setUrlHydratedKey(hydrateKey);
-  }, [dataReady, urlHydratedKey, hydrateKey, popstateTick, showDirectCostsOption, periodOptions, years, defaultPeriodKey, selectedPeriodKey]);
+  }, [dataReady, urlHydratedKey, hydrateKey, popstateTick, showDirectCostsOption, isSenior, periodOptions, years, defaultPeriodKey, selectedPeriodKey]);
 
   useEffect(() => {
     if (!dataReady || urlHydratedKey !== hydrateKey) return;
@@ -425,8 +437,8 @@ export default function PerformanceBreakdownView({
           <option value="confRev">{isIncomeMode ? "Confirmed income" : "Confirmed revenue"}</option>
           <option value="pipeRev">{isIncomeMode ? "Pipeline income" : "Pipeline revenue"}</option>
           {showDirectCostsOption && <option value="dirCosts">{directCostsLabel}</option>}
-          <option value="staffDel">Delivery staff costs</option>
-          <option value="staffNonDel">Non-delivery staff costs</option>
+          {!isSenior && <option value="staffDel">Delivery staff costs</option>}
+          {!isSenior && <option value="staffNonDel">Non-delivery staff costs</option>}
           <option value="expDel">Delivery expenses</option>
           <option value="expNonDel">Non-delivery expenses</option>
         </select>

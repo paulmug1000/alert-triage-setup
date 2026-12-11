@@ -408,7 +408,8 @@ test("Cat53.4: Security, cache version, and UI contracts for Pulse & PMA Budget 
   const portalDdMatches = [...portalBudgetSrc.matchAll(/addDataRow\([^;]+?"(staffDel|expDel|staffNonDel|expNonDel)"/g)].map(
     (m) => m[1]
   );
-  assert.deepEqual(portalDdMatches, ["staffDel", "expDel", "staffNonDel", "expNonDel"]);
+  assert.deepEqual([...new Set(portalDdMatches)], ["staffDel", "expDel", "staffNonDel", "expNonDel"]);
+  assert.equal(portalDdMatches.length, 6);
   const emptyIdx = portalBudgetSrc.indexOf("data.hasBudget === false");
   const skelIdx = portalBudgetSrc.indexOf("return <BudgetSkeleton />;");
   assert.ok(emptyIdx !== -1 && skelIdx !== -1 && emptyIdx < skelIdx);

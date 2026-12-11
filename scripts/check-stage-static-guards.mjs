@@ -478,7 +478,62 @@ function scanSupabaseChains(src, relPath, { schema, enforcePaginationAndColumns 
         }
       } else if (step.name === "upsert" || step.name === "insert" || step.name === "update") {
         const args = splitTopLevelJsArgs(step.rawArgs);
-        for (const k of extractInlineObjectKeys(args[0])) {
+        const directKeys = extractInlineObjectKeys(args[0]);
+        let resolvedKeys = directKeys;
+        if (resolvedKeys.length === 0) {
+          const argTrim = String(args[0] || "").trim();
+          if (/^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(argTrim)) {
+            const lookbackStart = Math.max(0, step.startIdx - 4000);
+            const prefixWindow = src.slice(lookbackStart, step.startIdx);
+            const fnAssignRe = new RegExp(`(?:const|let|var)\\s+${argTrim}\\s*=\\s*(?:await\\s+)?([a-zA-Z_$][a-zA-Z0-9_$]*)\\s*\\(`, "g");
+            let lastFnMatch = null;
+            let fm;
+            while ((fm = fnAssignRe.exec(prefixWindow)) !== null) lastFnMatch = fm;
+            if (lastFnMatch) {
+              const helperName = lastFnMatch[1];
+              const helperDefRe = new RegExp(`(?:async\\s+)?function\\s+${helperName}\\s*\\(`);
+              const hd = helperDefRe.exec(src);
+              if (hd) {
+                const bodyOpenIdx = src.indexOf("{", hd.index + hd[0].length);
+                if (bodyOpenIdx !== -1) {
+                  let bDepth = 0;
+                  let bodyEndIdx = bodyOpenIdx;
+                  for (let p = bodyOpenIdx; p < Math.min(src.length, bodyOpenIdx + 8000); p++) {
+                    if (src[p] === "{") bDepth++;
+                    else if (src[p] === "}") {
+                      bDepth--;
+                      if (bDepth === 0) {
+                        bodyEndIdx = p + 1;
+                        break;
+                      }
+                    }
+                  }
+                  const helperBody = src.slice(bodyOpenIdx, bodyEndIdx);
+                  const retVarM = helperBody.match(/return\s+([a-zA-Z_$][a-zA-Z0-9_$]*)\s*;/);
+                  if (retVarM) {
+                    const rv = retVarM[1];
+                    const objRe = new RegExp(`(?:const|let|var)\\s+${rv}\\s*=\\s*(\\{[\\s\\S]*?\\})\\s*;`);
+                    const om = helperBody.match(objRe);
+                    if (om) {
+                      resolvedKeys = [...extractInlineObjectKeys(om[1])];
+                      const assignPropRe = new RegExp(`\\b${rv}\\.([a-z_][a-z0-9_]*)\\s*=`, "g");
+                      let pm;
+                      while ((pm = assignPropRe.exec(helperBody)) !== null) {
+                        if (!resolvedKeys.includes(pm[1].toLowerCase())) resolvedKeys.push(pm[1].toLowerCase());
+                      }
+                    }
+                  } else {
+                    const retObjM = helperBody.match(/return\s+(\{[\s\S]*?\})\s*;/);
+                    if (retObjM) {
+                      resolvedKeys = extractInlineObjectKeys(retObjM[1]);
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+        for (const k of resolvedKeys) {
           if (!tableCols.has(k)) {
             violations.push({
               rule: "UNKNOWN_COLUMN",

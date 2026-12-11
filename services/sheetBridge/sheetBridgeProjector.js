@@ -819,6 +819,7 @@ export async function projectRelationalTabsForBridge(
             baseNotesGrid: finalNotes,
             preferComputedFormulaValues: true,
             strictYmWindow,
+            materializeImportrangeForBridge: true,
           });
           finalVals = projected.valuesGrid;
           if (!valuesOnly) finalForms = projected.formulasGrid;

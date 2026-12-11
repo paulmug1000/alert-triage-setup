@@ -7,6 +7,7 @@ import { memoryCache, invalidatePmaClientCache, del2TierCache } from "../../../s
 import { logPulseActivity } from "../../../services/pulseLogger.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 import { flushImmediateAndScheduleBackgroundClientRecomputes } from "../../../services/masterEngineService.js";
+import { loadTenantKeyInfo } from "../../../services/tenantKeyInfoService.js";
 import {
   createOutgoingsVendorDirect,
   createOutgoingExpenseCategoryDirect,
@@ -204,6 +205,9 @@ export default async function handler(req, res) {
     });
 
     const isDeliveryBool = pctClean === "100%" || (parseFloat(pctClean) || 0) > 0;
+    const tkiOut = auth?.clientId ? await loadTenantKeyInfo(auth.clientId).catch(() => null) : null;
+    const rawSym = String(tkiOut?.currency_symbol || "£").trim();
+    const zeroStr = `${rawSym === "EUR" ? "€" : rawSym === "USD" ? "$" : rawSym === "GBP" ? "£" : rawSym || "£"}0`;
 
     return res.status(200).json({
       success: true,
@@ -220,12 +224,12 @@ export default async function handler(req, res) {
         deliveryPct: pctClean,
         isDelivery: isDeliveryBool,
         allocations: {
-          1: new Array(12).fill("£0"),
-          2: new Array(12).fill("£0"),
-          3: new Array(12).fill("£0"),
+          1: new Array(12).fill(zeroStr),
+          2: new Array(12).fill(zeroStr),
+          3: new Array(12).fill(zeroStr),
         },
         totals: { 1: 0, 2: 0, 3: 0 },
-        monthlyAllocations: new Array(12).fill("£0"),
+        monthlyAllocations: new Array(12).fill(zeroStr),
         totalAnnual: 0,
       },
     });

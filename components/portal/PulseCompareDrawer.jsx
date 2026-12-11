@@ -115,6 +115,15 @@ export default function PulseCompareDrawer({
     );
   };
 
+  const getDeltaColor = (delta, pol = analysis?.polarity || "favorable_up") => {
+    const num = Number(delta) || 0;
+    if (Math.abs(num) < 0.005) return "#64748b";
+    if (pol === "cost_positive") {
+      return num > 0 ? "#b91c1c" : "#15803d";
+    }
+    return num > 0 ? "#15803d" : "#b91c1c";
+  };
+
   const renderEntityPrimaryLine = (it) => {
     if (it?.client && it?.jobName) {
       return (
@@ -137,7 +146,7 @@ export default function PulseCompareDrawer({
     return sec;
   };
 
-  const renderDriverSection = (title, items, renderItem, emptyHide = true) => {
+  const renderDriverSection = (title, items, renderItem, emptyHide = true, footerNote = "", rightBadge = null) => {
     const filtered = items.filter(filterDriverItem);
     if (emptyHide && filtered.length === 0) return null;
     return (
@@ -153,12 +162,22 @@ export default function PulseCompareDrawer({
             color: "#0047AB",
             display: "flex",
             justifyContent: "space-between",
+            alignItems: "center",
+            gap: "8px",
           }}
         >
           <span>{title}</span>
-          <span style={{ color: "#64748b", fontWeight: 600 }}>{filtered.length}</span>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: "8px", color: "#64748b", fontWeight: 600 }}>
+            {rightBadge}
+            <span>{filtered.length}</span>
+          </span>
         </div>
         <div>{filtered.map((it, idx) => renderItem(it, idx, idx === filtered.length - 1))}</div>
+        {footerNote && (
+          <div style={{ padding: "7px 12px", background: "#fafcff", borderTop: "1px solid #f1f5f9", fontSize: "11px", color: "#64748b" }}>
+            {footerNote}
+          </div>
+        )}
       </div>
     );
   };
@@ -421,14 +440,28 @@ export default function PulseCompareDrawer({
                   </div>
                   <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "8px 10px" }}>
                     <div style={{ fontSize: "10.5px", fontWeight: 600, color: "#64748b" }}>Highest</div>
-                    <div style={{ fontSize: "13px", fontWeight: 700, color: "#15803d", fontVariantNumeric: "tabular-nums" }}>
+                    <div
+                      style={{
+                        fontSize: "13px",
+                        fontWeight: 700,
+                        color: analysis.polarity === "cost_positive" ? "#b91c1c" : "#15803d",
+                        fontVariantNumeric: "tabular-nums",
+                      }}
+                    >
                       {analysis.maxSnap?.displayValue}
                     </div>
                     <div style={{ fontSize: "10px", color: "#64748b" }}>{analysis.maxSnap?.periodLabel}</div>
                   </div>
                   <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "8px 10px" }}>
                     <div style={{ fontSize: "10.5px", fontWeight: 600, color: "#64748b" }}>Lowest</div>
-                    <div style={{ fontSize: "13px", fontWeight: 700, color: "#b91c1c", fontVariantNumeric: "tabular-nums" }}>
+                    <div
+                      style={{
+                        fontSize: "13px",
+                        fontWeight: 700,
+                        color: analysis.polarity === "cost_positive" ? "#15803d" : "#b91c1c",
+                        fontVariantNumeric: "tabular-nums",
+                      }}
+                    >
                       {analysis.minSnap?.displayValue}
                     </div>
                     <div style={{ fontSize: "10px", color: "#64748b" }}>{analysis.minSnap?.periodLabel}</div>
@@ -706,12 +739,290 @@ export default function PulseCompareDrawer({
             </>
           )}
 
-          {analysis.mode === "pair_same_metric" && analysis.drivers && analysis.drivers.bridgeMode !== "cash_balance_window" && (
+          {analysis.mode === "pair_same_metric" && analysis.drivers && analysis.drivers.bridgeMode === "pnl_profit_bridge" && (
+            <>
+              {(analysis.drivers.pnlGroups || []).length > 0 && (
+                <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", flexShrink: 0 }}>
+                  <div
+                    style={{
+                      padding: "8px 12px",
+                      background: "#f8fafc",
+                      borderBottom: "1px solid #e2e8f0",
+                      borderRadius: "8px 8px 0 0",
+                      fontSize: "12px",
+                      fontWeight: 700,
+                      color: "#0047AB",
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                    }}
+                  >
+                    <span>
+                      {analysis.metricKey === "gross_profit" ? "Gross profit bridge" : "Operating profit bridge"}
+                    </span>
+                    <span
+                      style={{
+                        fontSize: "11px",
+                        fontWeight: 700,
+                        color: getDeltaColor(analysis.delta, "favorable_up"),
+                        fontVariantNumeric: "tabular-nums",
+                      }}
+                    >
+                      {fmtSigned(analysis.delta)}
+                    </span>
+                  </div>
+                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                    <thead>
+                      <tr style={{ borderBottom: "1px solid #e2e8f0", color: "#64748b", fontSize: "11px" }}>
+                        <th style={{ padding: "6px 12px", textAlign: "left", fontWeight: 600 }}>Line</th>
+                        <th style={{ padding: "6px 8px", textAlign: "right", fontWeight: 600 }}>{selectedFigures[0].periodLabel}</th>
+                        <th style={{ padding: "6px 8px", textAlign: "right", fontWeight: 600 }}>{selectedFigures[1].periodLabel}</th>
+                        <th style={{ padding: "6px 12px", textAlign: "right", fontWeight: 600 }}>Profit impact</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(analysis.drivers.pnlGroups || []).map((grp) => (
+                        <React.Fragment key={grp.groupKey}>
+                          <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0" }}>
+                            <td style={{ padding: "5px 12px", fontWeight: 700, fontSize: "11px", color: "#334155" }}>
+                              {grp.groupLabel}
+                            </td>
+                            <td style={{ padding: "5px 8px", textAlign: "right", fontSize: "11px", fontWeight: 600, color: "#475569", fontVariantNumeric: "tabular-nums" }}>
+                              {fmtVal(grp.lineAmountA)}
+                            </td>
+                            <td style={{ padding: "5px 8px", textAlign: "right", fontSize: "11px", fontWeight: 600, color: "#475569", fontVariantNumeric: "tabular-nums" }}>
+                              {fmtVal(grp.lineAmountB)}
+                            </td>
+                            <td
+                              style={{
+                                padding: "5px 12px",
+                                textAlign: "right",
+                                fontSize: "11px",
+                                fontWeight: 700,
+                                color: getDeltaColor(grp.profitDelta, "favorable_up"),
+                                fontVariantNumeric: "tabular-nums",
+                              }}
+                            >
+                              {fmtSigned(grp.profitDelta)}
+                            </td>
+                          </tr>
+                          {grp.lines.map((sl) => (
+                            <tr key={sl.key} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                              <td style={{ padding: "6px 12px 6px 20px", fontWeight: 500, color: sl.isRestrictedBucket ? "#64748b" : "#0f172a", fontStyle: sl.isRestrictedBucket ? "italic" : "normal" }}>
+                                {sl.label}
+                              </td>
+                              <td style={{ padding: "6px 8px", textAlign: "right", color: "#475569", fontVariantNumeric: "tabular-nums" }}>
+                                {fmtVal(sl.lineAmountA)}
+                              </td>
+                              <td style={{ padding: "6px 8px", textAlign: "right", color: "#475569", fontVariantNumeric: "tabular-nums" }}>
+                                {fmtVal(sl.lineAmountB)}
+                              </td>
+                              <td
+                                style={{
+                                  padding: "6px 12px",
+                                  textAlign: "right",
+                                  fontWeight: 700,
+                                  color: getDeltaColor(sl.delta, "favorable_up"),
+                                  whiteSpace: "nowrap",
+                                  fontVariantNumeric: "tabular-nums",
+                                }}
+                              >
+                                {fmtSigned(sl.delta)}
+                              </td>
+                            </tr>
+                          ))}
+                        </React.Fragment>
+                      ))}
+                      <tr style={{ background: "#f8fafc", borderTop: "1px solid #cbd5e1" }}>
+                        <td style={{ padding: "8px 12px", fontWeight: 700, color: "#0047AB" }} colSpan={3}>
+                          Net {analysis.metricLabel.toLowerCase()} change
+                        </td>
+                        <td
+                          style={{
+                            padding: "8px 12px",
+                            textAlign: "right",
+                            fontWeight: 800,
+                            color: getDeltaColor(analysis.delta, "favorable_up"),
+                            fontVariantNumeric: "tabular-nums",
+                          }}
+                        >
+                          {fmtSigned(analysis.delta)}
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                  {analysis.drivers.unitemizedNote && (
+                    <div style={{ padding: "7px 12px", borderTop: "1px solid #f1f5f9", fontSize: "11px", color: "#64748b" }}>
+                      {analysis.drivers.unitemizedNote}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {(analysis.drivers.pnlGroups || []).reduce((acc, g) => acc + (g.movers?.length || 0), 0) > 8 && (
+                <input
+                  type="text"
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  placeholder="Filter drivers..."
+                  style={{
+                    width: "100%",
+                    boxSizing: "border-box",
+                    padding: "7px 10px",
+                    borderRadius: "6px",
+                    border: "1px solid #cbd5e1",
+                    fontSize: "12.5px",
+                    background: "#ffffff",
+                  }}
+                />
+              )}
+
+              {(analysis.drivers.pnlGroups || []).map((grp) => {
+                const unitemizedFooter =
+                  grp.unitemizedLineLabels?.length > 0 && grp.movers.length > 0
+                    ? `${grp.unitemizedLineLabels.join(", ")} tracked at line level without itemised entries.`
+                    : "";
+                const isCostGroup = grp.groupKey === "cos" || grp.groupKey === "overheads";
+                return (
+                  <React.Fragment key={grp.groupKey}>
+                    {renderDriverSection(
+                      grp.moversTitle,
+                      grp.movers || [],
+                      (it, idx, isLast) => {
+                        const statusDesc =
+                          it.changeStatus === "added"
+                            ? `Added in ${selectedFigures[1].periodLabel}${isCostGroup ? ` (${fmtVal(it.lineAmountB)} cost)` : ""}`
+                            : it.changeStatus === "removed"
+                              ? `Ended after ${selectedFigures[0].periodLabel}${isCostGroup ? ` (${fmtVal(it.lineAmountA)} cost)` : ""}`
+                              : `${fmtVal(it.lineAmountA)} → ${fmtVal(it.lineAmountB)}${isCostGroup ? ` (${fmtSigned(it.lineDelta)} cost)` : ""}`;
+                        const subMeta = [
+                          statusDesc,
+                          getRoleTag(it),
+                          it.lineLabel && it.lineLabel.toLowerCase() !== String(it.sectionTitle || "").toLowerCase() ? it.lineLabel : "",
+                          getDistinctSectionTitle(it),
+                          it.subLabel,
+                          it.changeStatus === "added" ? it.detailB : it.changeStatus === "removed" ? it.detailA : "",
+                        ]
+                          .filter(Boolean)
+                          .join(" · ");
+                        return (
+                          <div
+                            key={(it.entityKey || it.name) + idx}
+                            style={{
+                              padding: "8px 12px",
+                              borderBottom: isLast ? "none" : "1px solid #f1f5f9",
+                              display: "flex",
+                              justifyContent: "space-between",
+                              alignItems: "flex-start",
+                              gap: "12px",
+                              fontSize: "12.5px",
+                            }}
+                          >
+                            <div style={{ minWidth: 0 }}>
+                              <div>{renderEntityPrimaryLine(it)}</div>
+                              {subMeta && (
+                                <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px", fontVariantNumeric: "tabular-nums" }}>
+                                  {subMeta}
+                                </div>
+                              )}
+                            </div>
+                            <div
+                              style={{
+                                fontWeight: 700,
+                                color: getDeltaColor(it.delta, "favorable_up"),
+                                whiteSpace: "nowrap",
+                                fontVariantNumeric: "tabular-nums",
+                              }}
+                            >
+                              {fmtSigned(it.delta)}
+                            </div>
+                          </div>
+                        );
+                      },
+                      true,
+                      unitemizedFooter,
+                      <span style={{ fontSize: "10.5px", fontWeight: 500, color: "#64748b" }}>Profit impact</span>
+                    )}
+                  </React.Fragment>
+                );
+              })}
+
+              {analysis.drivers.unchanged.length > 0 && (
+                <div style={{ border: "1px solid #e2e8f0", borderRadius: "8px", background: "#ffffff", flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    onClick={() => setUnchangedOpen((prev) => !prev)}
+                    style={{
+                      width: "100%",
+                      padding: "8px 12px",
+                      background: "#f8fafc",
+                      border: "none",
+                      borderRadius: unchangedOpen ? "8px 8px 0 0" : "8px",
+                      cursor: "pointer",
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      fontSize: "12px",
+                      fontWeight: 600,
+                      color: "#475569",
+                      fontFamily: "inherit",
+                    }}
+                  >
+                    <span>
+                      {unchangedOpen ? "▾" : "▸"} Unchanged baseline ({analysis.drivers.unchanged.length}{" "}
+                      {analysis.drivers.unchanged.length === 1 ? "item" : "items"})
+                    </span>
+                    <span style={{ fontVariantNumeric: "tabular-nums" }}>
+                      {fmtVal(analysis.drivers.unchangedTotal)}
+                    </span>
+                  </button>
+                  {unchangedOpen && (
+                    <div style={{ borderTop: "1px solid #e2e8f0" }}>
+                      {analysis.drivers.unchanged.map((it, idx) => (
+                        <div
+                          key={(it.entityKey || it.name) + idx}
+                          style={{
+                            padding: "7px 12px",
+                            borderBottom: idx === analysis.drivers.unchanged.length - 1 ? "none" : "1px solid #f1f5f9",
+                            display: "flex",
+                            justifyContent: "space-between",
+                            gap: "10px",
+                            fontSize: "12px",
+                            color: "#475569",
+                          }}
+                        >
+                          <span style={{ minWidth: 0 }}>
+                            {renderEntityPrimaryLine(it)}
+                            {getRoleTag(it) ? ` (${getRoleTag(it).toLowerCase()})` : ""}
+                            {it.lineLabel ? ` · ${it.lineLabel}` : ""}
+                          </span>
+                          <span style={{ fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
+                            {fmtVal(it.lineAmountB ?? it.amountB)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+
+          {analysis.mode === "pair_same_metric" &&
+            analysis.drivers &&
+            analysis.drivers.bridgeMode !== "cash_balance_window" &&
+            analysis.drivers.bridgeMode !== "pnl_profit_bridge" && (
             <>
               {analysis.drivers.subLineDiffs.length > 0 && (
                 <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", flexShrink: 0 }}>
                   <div style={{ padding: "8px 12px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0", borderRadius: "8px 8px 0 0", fontSize: "12px", fontWeight: 700, color: "#0047AB" }}>
-                    Line breakdown
+                    {analysis.metricKey === "total_overheads"
+                      ? "Overheads breakdown"
+                      : analysis.metricKey === "total_cos"
+                        ? "Costs of sale breakdown"
+                        : analysis.metricKey === "total_revenue"
+                          ? "Revenue breakdown"
+                          : "Line breakdown"}
                   </div>
                   <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
                     <thead>
@@ -725,10 +1036,12 @@ export default function PulseCompareDrawer({
                     <tbody>
                       {analysis.drivers.subLineDiffs.map((sl) => (
                         <tr key={sl.key} style={{ borderBottom: "1px solid #f1f5f9" }}>
-                          <td style={{ padding: "7px 12px", fontWeight: 500, color: "#0f172a" }}>{sl.label}</td>
+                          <td style={{ padding: "7px 12px", fontWeight: 500, color: sl.isRestrictedBucket ? "#64748b" : "#0f172a", fontStyle: sl.isRestrictedBucket ? "italic" : "normal" }}>
+                            {sl.label}
+                          </td>
                           <td style={{ padding: "7px 8px", textAlign: "right", color: "#475569", fontVariantNumeric: "tabular-nums" }}>{fmtVal(sl.amountA)}</td>
                           <td style={{ padding: "7px 8px", textAlign: "right", color: "#475569", fontVariantNumeric: "tabular-nums" }}>{fmtVal(sl.amountB)}</td>
-                          <td style={{ padding: "7px 12px", textAlign: "right", fontWeight: 700, color: sl.delta > 0 ? "#0047AB" : sl.delta < 0 ? "#b91c1c" : "#64748b", fontVariantNumeric: "tabular-nums" }}>
+                          <td style={{ padding: "7px 12px", textAlign: "right", fontWeight: 700, color: getDeltaColor(sl.delta), fontVariantNumeric: "tabular-nums" }}>
                             {fmtSigned(sl.delta)}
                           </td>
                         </tr>
@@ -790,7 +1103,7 @@ export default function PulseCompareDrawer({
                           </div>
                         )}
                       </div>
-                      <div style={{ fontWeight: 700, color: "#15803d", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
+                      <div style={{ fontWeight: 700, color: getDeltaColor(it.amountB), whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
                         {fmtSigned(it.amountB)}
                       </div>
                     </div>
@@ -832,7 +1145,7 @@ export default function PulseCompareDrawer({
                       <div
                         style={{
                           fontWeight: 700,
-                          color: it.delta >= 0 ? "#0047AB" : "#b91c1c",
+                          color: getDeltaColor(it.delta),
                           whiteSpace: "nowrap",
                           fontVariantNumeric: "tabular-nums",
                         }}
@@ -877,7 +1190,7 @@ export default function PulseCompareDrawer({
                           </div>
                         )}
                       </div>
-                      <div style={{ fontWeight: 700, color: "#b91c1c", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
+                      <div style={{ fontWeight: 700, color: getDeltaColor(-it.amountA), whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
                         {fmtSigned(-it.amountA)}
                       </div>
                     </div>
@@ -943,9 +1256,59 @@ export default function PulseCompareDrawer({
             </>
           )}
 
-          {/* 5. Multi-period Step-by-Step Transitions & Top Contributors */}
+          {/* 5. Multi-period Line Trends, Step-by-Step Transitions, Biggest Swings & Contributors */}
           {analysis.mode === "multi_same_metric" && (
             <>
+              {(analysis.multiSubLineSummary || []).length > 0 && (
+                <div style={{ border: "1px solid #e2e8f0", borderRadius: "8px", background: "#ffffff", flexShrink: 0 }}>
+                  <div style={{ padding: "8px 12px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0", borderRadius: "8px 8px 0 0", fontSize: "12px", fontWeight: 700, color: "#0047AB" }}>
+                    {analysis.metricKey === "gross_profit" || analysis.metricKey === "op_profit"
+                      ? "P&L line trends"
+                      : "Line breakdown across periods"}
+                  </div>
+                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                    <thead>
+                      <tr style={{ borderBottom: "1px solid #e2e8f0", color: "#64748b", fontSize: "11px" }}>
+                        <th style={{ padding: "6px 12px", textAlign: "left", fontWeight: 600 }}>Line</th>
+                        <th style={{ padding: "6px 8px", textAlign: "right", fontWeight: 600 }}>Average</th>
+                        <th style={{ padding: "6px 12px", textAlign: "right", fontWeight: 600 }}>
+                          {selectedFigures[0].periodLabel} → {selectedFigures[selectedFigures.length - 1].periodLabel}
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {analysis.multiSubLineSummary.map((sl) => {
+                        const isProfitLine = sl.profitFirstToLastDelta !== null;
+                        const deltaToColor = isProfitLine ? sl.profitFirstToLastDelta : sl.lineFirstToLastDelta;
+                        const polForLine = isProfitLine ? "favorable_up" : analysis.polarity;
+                        return (
+                          <tr key={sl.key} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                            <td style={{ padding: "7px 12px", fontWeight: 500, color: sl.isRestrictedBucket ? "#64748b" : "#0f172a", fontStyle: sl.isRestrictedBucket ? "italic" : "normal" }}>
+                              {sl.label}
+                            </td>
+                            <td style={{ padding: "7px 8px", textAlign: "right", color: "#475569", fontVariantNumeric: "tabular-nums" }}>
+                              {fmtVal(sl.averageLineAmount)}
+                            </td>
+                            <td
+                              style={{
+                                padding: "7px 12px",
+                                textAlign: "right",
+                                fontWeight: 700,
+                                color: getDeltaColor(deltaToColor, polForLine),
+                                whiteSpace: "nowrap",
+                                fontVariantNumeric: "tabular-nums",
+                              }}
+                            >
+                              {fmtSigned(sl.lineFirstToLastDelta)}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
               <div style={{ border: "1px solid #e2e8f0", borderRadius: "8px", background: "#ffffff", flexShrink: 0 }}>
                 <div style={{ padding: "8px 12px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0", borderRadius: "8px 8px 0 0", fontSize: "12px", fontWeight: 700, color: "#0047AB" }}>
                   Step-by-step movements
@@ -953,6 +1316,7 @@ export default function PulseCompareDrawer({
                 {analysis.stepTransitions.map((st, idx) => {
                   const isStepOpen = Boolean(openSteps[idx]);
                   const hasDetail = st.topMovers.length > 0 || st.subLineDiffs.length > 0;
+                  const isStepProfitBridge = st.bridgeMode === "pnl_profit_bridge";
                   return (
                     <div key={idx} style={{ borderBottom: idx === analysis.stepTransitions.length - 1 ? "none" : "1px solid #f1f5f9" }}>
                       <button
@@ -991,13 +1355,51 @@ export default function PulseCompareDrawer({
                         </span>
                       </button>
                       {isStepOpen && hasDetail && (
-                        <div style={{ padding: "4px 12px 10px 24px", background: "#f8fafc", borderTop: "1px solid #f1f5f9", display: "flex", flexDirection: "column", gap: "4px" }}>
-                          {(st.topMovers.length > 0 ? st.topMovers : st.subLineDiffs.map((s) => ({ name: s.label, delta: s.delta }))).map((m, mIdx) => (
-                            <div key={mIdx} style={{ display: "flex", justifyContent: "space-between", fontSize: "11.5px", color: "#334155" }}>
-                              <span>{m.name}</span>
-                              <span style={{ fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>{fmtSigned(m.delta)}</span>
+                        <div style={{ padding: "6px 12px 10px 22px", background: "#f8fafc", borderTop: "1px solid #f1f5f9", display: "flex", flexDirection: "column", gap: "5px" }}>
+                          {st.subLineDiffs.length > 0 && st.topMovers.length > 0 && (
+                            <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", paddingBottom: "4px", borderBottom: "1px dashed #e2e8f0" }}>
+                              {st.subLineDiffs.slice(0, 3).map((sl, sIdx) => (
+                                <span
+                                  key={sIdx}
+                                  style={{
+                                    fontSize: "10.5px",
+                                    padding: "2px 6px",
+                                    borderRadius: "4px",
+                                    background: "#ffffff",
+                                    border: "1px solid #e2e8f0",
+                                    color: "#334155",
+                                    fontVariantNumeric: "tabular-nums",
+                                  }}
+                                >
+                                  {sl.label}:{" "}
+                                  <strong style={{ color: getDeltaColor(sl.delta, isStepProfitBridge ? "favorable_up" : analysis.polarity) }}>
+                                    {fmtSigned(sl.lineDelta ?? sl.delta)}
+                                  </strong>
+                                </span>
+                              ))}
                             </div>
-                          ))}
+                          )}
+                          {(st.topMovers.length > 0 ? st.topMovers : st.subLineDiffs.map((s) => ({ name: s.label, delta: s.delta, lineDelta: s.lineDelta ?? s.delta }))).map((m, mIdx) => {
+                            const isCostProfitItem = isStepProfitBridge && (m.pnlGroup === "cos" || m.pnlGroup === "overheads");
+                            return (
+                              <div key={mIdx} style={{ display: "flex", justifyContent: "space-between", gap: "10px", fontSize: "11.5px", color: "#334155" }}>
+                                <span style={{ minWidth: 0 }}>
+                                  {m.name}
+                                  {isCostProfitItem && Number.isFinite(m.lineDelta) ? ` (${fmtSigned(m.lineDelta)} cost)` : ""}
+                                </span>
+                                <span
+                                  style={{
+                                    fontWeight: 600,
+                                    color: getDeltaColor(m.delta, isStepProfitBridge ? "favorable_up" : analysis.polarity),
+                                    fontVariantNumeric: "tabular-nums",
+                                    whiteSpace: "nowrap",
+                                  }}
+                                >
+                                  {fmtSigned(m.delta)}
+                                </span>
+                              </div>
+                            );
+                          })}
                         </div>
                       )}
                     </div>
@@ -1005,10 +1407,107 @@ export default function PulseCompareDrawer({
                 })}
               </div>
 
+              {(analysis.biggestSwings || []).length > 0 && (
+                <div style={{ border: "1px solid #e2e8f0", borderRadius: "8px", background: "#ffffff", flexShrink: 0 }}>
+                  <div style={{ padding: "8px 12px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0", borderRadius: "8px 8px 0 0", fontSize: "12px", fontWeight: 700, color: "#0047AB" }}>
+                    Biggest swings across periods
+                  </div>
+                  {analysis.biggestSwings.map((sw, idx) => (
+                    <div
+                      key={(sw.summaryLabel || sw.name) + idx}
+                      style={{
+                        padding: "7px 12px",
+                        borderBottom: idx === analysis.biggestSwings.length - 1 ? "none" : "1px solid #f1f5f9",
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "flex-start",
+                        gap: "10px",
+                        fontSize: "12px",
+                      }}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <div>
+                          {renderEntityPrimaryLine(sw)}
+                          {getRoleTag(sw) ? ` (${getRoleTag(sw).toLowerCase()})` : ""}
+                        </div>
+                        <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px", fontVariantNumeric: "tabular-nums" }}>
+                          {fmtVal(sw.rawMin)} → {fmtVal(sw.rawMax)}
+                          {sw.lineLabel ? ` · ${sw.lineLabel}` : ""}
+                        </div>
+                      </div>
+                      <span style={{ fontWeight: 700, color: "#0f172a", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
+                        {fmtVal(sw.spread)} swing
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {(analysis.topRevenueContributors || []).length > 0 && (
+                <div style={{ border: "1px solid #e2e8f0", borderRadius: "8px", background: "#ffffff", flexShrink: 0 }}>
+                  <div style={{ padding: "8px 12px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0", borderRadius: "8px 8px 0 0", fontSize: "12px", fontWeight: 700, color: "#0047AB" }}>
+                    Top revenue contributors
+                  </div>
+                  {analysis.topRevenueContributors.map((c, idx) => (
+                    <div
+                      key={idx}
+                      style={{
+                        padding: "7px 12px",
+                        borderBottom: idx === analysis.topRevenueContributors.length - 1 ? "none" : "1px solid #f1f5f9",
+                        display: "flex",
+                        justifyContent: "space-between",
+                        gap: "10px",
+                        fontSize: "12px",
+                      }}
+                    >
+                      <span style={{ minWidth: 0 }}>
+                        {renderEntityPrimaryLine(c)}
+                        {c.lineLabel ? ` · ${c.lineLabel}` : ""}
+                      </span>
+                      <span style={{ fontWeight: 700, color: "#15803d", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
+                        {fmtVal(c.rawTotal)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {(analysis.topCostContributors || []).length > 0 && (
+                <div style={{ border: "1px solid #e2e8f0", borderRadius: "8px", background: "#ffffff", flexShrink: 0 }}>
+                  <div style={{ padding: "8px 12px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0", borderRadius: "8px 8px 0 0", fontSize: "12px", fontWeight: 700, color: "#0047AB" }}>
+                    Top cost & overhead contributors
+                  </div>
+                  {analysis.topCostContributors.map((c, idx) => (
+                    <div
+                      key={idx}
+                      style={{
+                        padding: "7px 12px",
+                        borderBottom: idx === analysis.topCostContributors.length - 1 ? "none" : "1px solid #f1f5f9",
+                        display: "flex",
+                        justifyContent: "space-between",
+                        gap: "10px",
+                        fontSize: "12px",
+                      }}
+                    >
+                      <span style={{ minWidth: 0 }}>
+                        {renderEntityPrimaryLine(c)}
+                        {getRoleTag(c) ? ` (${getRoleTag(c).toLowerCase()})` : ""}
+                        {c.lineLabel ? ` · ${c.lineLabel}` : ""}
+                      </span>
+                      <span style={{ fontWeight: 700, color: "#0047AB", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
+                        {fmtVal(c.total)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
               {analysis.topContributors.length > 0 && (
                 <div style={{ border: "1px solid #e2e8f0", borderRadius: "8px", background: "#ffffff", flexShrink: 0 }}>
                   <div style={{ padding: "8px 12px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0", borderRadius: "8px 8px 0 0", fontSize: "12px", fontWeight: 700, color: "#0047AB" }}>
-                    Top contributors across selection
+                    {analysis.metricKey === "total_overheads"
+                      ? "Top overhead contributors"
+                      : "Top contributors across selection"}
                   </div>
                   {analysis.topContributors.map((c, idx) => (
                     <div

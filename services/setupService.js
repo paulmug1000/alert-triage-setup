@@ -614,22 +614,21 @@ export async function saveClientSetupConfig({
 
   // 3. Update setup status in Supabase client_setup_state
   try {
-    if (!record.setupMode) {
-      await updateClientSetupOverviewRow(null, {
-        clientName,
-        status: "LIVE",
-        progressPercent: 100,
-        completedAt: now
-      });
-    } else {
-      await updateClientSetupOverviewRow(null, {
-        clientName,
-        status: "IN_PROGRESS"
-      });
-    }
+    await updateClientSetupOverviewRow(null, {
+      clientName,
+      status: !record.setupMode ? "LIVE" : "IN_PROGRESS",
+      ...(!record.setupMode ? { progressPercent: 100, completedAt: now } : {}),
+      accountingTool: record.accountingTool || "None",
+      crmTool: record.crmTool || "None",
+      crmDrives: record.crmDrives || "NA",
+    });
   } catch (overviewErr) {
     console.warn("ClientSetupOverview sync notice:", overviewErr.message);
   }
+
+  import("./clientSheetBridgeService.js")
+    .then(({ scheduleOutboundSheetBridgeSync }) => scheduleOutboundSheetBridgeSync(clientName, ["KeyInfo"]))
+    .catch(() => {});
 
   return await getClientSetupConfig({ clientName, masterSheetId });
 }
@@ -1490,10 +1489,12 @@ export async function getAllClientsSetupOverview(sheets, sessionUser, allOutgoin
 
   if (sb) {
     try {
-      const [{ data: stateRows }, { data: dbClients }] = await Promise.all([
+      const [{ data: stateRows }, { data: dbClients }, { data: tkiRows }] = await Promise.all([
         sb.from("client_setup_state").select("client_name, normalized_key, setup_status, accounting_tool, crm_tool, overview_data"),
         sb.from("clients").select("id, client_name, normalized_key, status, client_sheet_url, drive_folder_id, metadata"),
+        sb.from("tenant_key_info").select("client_id, accounting_tool, crm_tool"),
       ]);
+      const tkiByClientId = new Map((tkiRows || []).filter((t) => t?.client_id).map((t) => [t.client_id, t]));
       for (const c of (dbClients || [])) {
         if (c.normalized_key) clientMetaMap.set(c.normalized_key, c);
         if (c.client_name) clientMetaMap.set(c.client_name.trim().toLowerCase(), c);
@@ -1503,6 +1504,7 @@ export async function getAllClientsSetupOverview(sheets, sessionUser, allOutgoin
         if (!name) continue;
         const ov = (s.overview_data && typeof s.overview_data === "object") ? s.overview_data : {};
         const cRow = clientMetaMap.get(s.normalized_key) || clientMetaMap.get(name.toLowerCase()) || {};
+        const tkiRow = cRow?.id ? tkiByClientId.get(cRow.id) : null;
         overviewMap.set(name.toLowerCase(), {
           clientName: name,
           status: String(s.setup_status || ov.status || "LIVE").trim(),
@@ -1515,9 +1517,29 @@ export async function getAllClientsSetupOverview(sheets, sessionUser, allOutgoin
           clientSheetUrl: ov.clientSheetUrl || cRow.client_sheet_url || "",
           masterSheetUrl: "",
           reconSheetUrl: "",
-          backupSheetUrl: "",
-          accountingTool: s.accounting_tool || "",
-          crmTool: s.crm_tool || "",
+          accountingTool: s.accounting_tool || tkiRow?.accounting_tool || cRow?.metadata?.accountingTool || "",
+          crmTool: s.crm_tool || tkiRow?.crm_tool || cRow?.metadata?.crmTool || "",
+        });
+      }
+      // Fallback for clients with tenant_key_info / clients.metadata entries missing from client_setup_state
+      for (const cRow of (dbClients || [])) {
+        const name = String(cRow?.client_name || "").trim();
+        if (!name || overviewMap.has(name.toLowerCase())) continue;
+        const tkiRow = cRow?.id ? tkiByClientId.get(cRow.id) : null;
+        overviewMap.set(name.toLowerCase(), {
+          clientName: name,
+          status: cRow?.metadata?.setupMode ? "IN_PROGRESS" : "LIVE",
+          progressPercent: cRow?.metadata?.setupMode ? 15 : 100,
+          completedTasks: cRow?.metadata?.setupMode ? 5 : 34,
+          totalTasks: 34,
+          startedAt: "",
+          completedAt: "",
+          driveFolderUrl: cRow.drive_folder_id ? `https://drive.google.com/drive/folders/${cRow.drive_folder_id}` : "",
+          clientSheetUrl: cRow.client_sheet_url || "",
+          masterSheetUrl: "",
+          reconSheetUrl: "",
+          accountingTool: tkiRow?.accounting_tool || cRow?.metadata?.accountingTool || "",
+          crmTool: tkiRow?.crm_tool || cRow?.metadata?.crmTool || "",
         });
       }
     } catch (sbErr) {
@@ -1943,7 +1965,7 @@ export async function updateClientChecklistTask(sheets, { clientName, taskId, is
 /**
  * Updates status, progress percent, completed tasks, or completedAt in Supabase client_setup_state (and AC in legacy mode).
  */
-export async function updateClientSetupOverviewRow(sheets, { clientName, status, progressPercent, completedTasks, completedAt }) {
+export async function updateClientSetupOverviewRow(sheets, { clientName, status, progressPercent, completedTasks, completedAt, accountingTool, crmTool, crmDrives }) {
   if (!clientName) return;
   if (isSupabaseConfigured()) {
     try {
@@ -1960,10 +1982,13 @@ export async function updateClientSetupOverviewRow(sheets, { clientName, status,
       if (progressPercent !== undefined) overviewData.progressPercent = progressPercent;
       if (completedTasks !== undefined) overviewData.completedTasks = completedTasks;
       if (completedAt !== undefined) overviewData.completedAt = completedAt;
+      if (crmDrives !== undefined) overviewData.crmDrives = crmDrives;
       const upsertPayload = {
         client_name: clientName,
         normalized_key: norm,
         overview_data: overviewData,
+        ...(accountingTool !== undefined ? { accounting_tool: accountingTool } : {}),
+        ...(crmTool !== undefined ? { crm_tool: crmTool } : {}),
       };
       if (status !== undefined) {
         upsertPayload.setup_status = status;
@@ -2801,7 +2826,7 @@ export async function provisionNewClientSystem({
   const clientUrl = needsClientSheet ? (clientCopy.data.webViewLink || `https://docs.google.com/spreadsheets/d/${clientSheetId}/edit`) : "";
   const masterUrl = "";
   const reconUrl = "";
-  const backupUrl = "";
+  const sheetSyncedAt = now;
 
   // 4. Grant Editor Permissions on created paired Client Google Sheet (when enabled)
   const createdFileIds = [clientCopy?.data?.id].filter(Boolean);
@@ -2924,8 +2949,7 @@ export async function provisionNewClientSystem({
     clientUrl,
     masterUrl,
     reconUrl,
-    backupUrl,
-    sheetSyncedAt: now,
+    sheetSyncedAt: sheetSyncedAt,
     updatedAt: now,
     updatedBy: userEmail
   };
@@ -3008,7 +3032,6 @@ export async function provisionNewClientSystem({
           clientSheetUrl: clientUrl,
           masterSheetUrl: masterUrl,
           reconSheetUrl: reconUrl,
-          backupSheetUrl: backupUrl,
           startedAt: now,
         },
       }, { onConflict: "normalized_key" });
@@ -3055,7 +3078,6 @@ export async function provisionNewClientSystem({
     clientUrl,
     masterUrl,
     reconUrl,
-    backupUrl,
     clientSheetId,
     masterSheetId,
     reconSheetId

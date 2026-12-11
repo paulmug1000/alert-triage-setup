@@ -218,6 +218,38 @@ export function applyFormulaPreservingUpdates_({ updates, liveFormulasByCell = {
 /**
  * Pure protected-column guard matching `triageEngine.js` Branches 5 and 6 verbatim.
  */
+export function parseRecommendedActionCellUpdates_(recommendedActions = []) {
+  const parsed = [];
+  if (!Array.isArray(recommendedActions)) return parsed;
+  const pushUnique = (cell, value) => {
+    const cleanCell = String(cell || "").trim().toUpperCase();
+    if (!cleanCell || value === undefined || parsed.some((x) => x.cell === cleanCell)) return;
+    parsed.push({ cell: cleanCell, value });
+  };
+  for (const actionString of recommendedActions) {
+    const line = String(actionString || "");
+    if (!/\bwrite\b/i.test(line)) continue;
+    const regex = /\bwrite\s+(?:"([^"]*)"|'([^']*)'|([^\s"',()][^"']*?))\s+to\s+([A-Z]{1,3}\d+)(?=\s*(?:[,()]|$))/gi;
+    let match;
+    while ((match = regex.exec(line)) !== null) {
+      const cell = match[4];
+      if (match[1] !== undefined) {
+        pushUnique(cell, match[1].trim());
+        continue;
+      }
+      if (match[2] !== undefined) {
+        pushUnique(cell, match[2].trim());
+        continue;
+      }
+      const rawUnquoted = String(match[3] ?? "").trim();
+      if (/\bto\s+[A-Z]{1,3}\d+/i.test(rawUnquoted)) continue;
+      if (/[A-Z]{1,3}\d+/.test(rawUnquoted) && rawUnquoted.includes(",")) continue;
+      pushUnique(cell, rawUnquoted);
+    }
+  }
+  return parsed;
+}
+
 export function isProtectedTriageJobCol_(colLetters, writeTab, isJobCostingTab) {
   const colIdx0 = String(colLetters || "").toUpperCase().split("").reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0) - 1;
   const revFormulaProtected = colIdx0 >= (writeTab === "Confirmed" ? 62 : 60) && colIdx0 <= 74;
@@ -232,7 +264,8 @@ export function isProtectedTriageJobCol_(colLetters, writeTab, isJobCostingTab) 
       colIdx0 === 32 ||
       colIdx0 === 33 ||
       colIdx0 === 37 ||
-      colIdx0 === 38
+      colIdx0 === 38 ||
+      (writeTab === "Pipeline" && colIdx0 === 39)
     );
   }
   return (colIdx0 >= 5 && colIdx0 <= 29 && !(writeTab === "Confirmed" && colIdx0 === 17)) || colIdx0 === 31;
@@ -413,6 +446,45 @@ export async function deleteExtraJobAndAdjustInvoiceDirect({
     ? Array.from({ length: childCount + 1 }, (_, i) => extraRowNum + i)
     : [];
 
+  const { data: extraExps, error: fetchExtraExpsErr } = await supabase
+    .from("pulse_job_expenses")
+    .select("*")
+    .eq("client_id", sbCtx.clientId)
+    .eq("job_id", extraJob.id);
+  if (fetchExtraExpsErr) throw new Error(`Failed loading extra job expenses: ${fetchExtraExpsErr.message}`);
+
+  const unassignedInvoices = [];
+  for (const inv of (invoices || []).filter((i) => i.job_id === extraJob.id)) {
+    const ref = String(inv.invoice_ref || "").trim();
+    const st = String(inv.status || "").trim();
+    if (ref && !isPlaceholderInvoice(ref, st)) {
+      unassignedInvoices.push({
+        invoiceNo: ref,
+        amount: parseNumericOrDefault_(inv.amount, 0),
+        sentDate: inv.send_date || "",
+        status: st,
+        slotNum: Number(inv.slot_index || 0) + 1,
+        rowNum: Number.isInteger(extraRowNum) && extraRowNum >= 2 ? extraRowNum + Number(inv.row_offset || 0) : null,
+      });
+    }
+  }
+  const unassignedExpenses = [];
+  for (const exp of extraExps || []) {
+    const extId = String(exp.external_app_id || "").trim();
+    const desc = String(exp.description || "").trim();
+    const st = String(exp.status || "").trim();
+    if (extId && !isPlaceholderExpense(extId, desc, st)) {
+      unassignedExpenses.push({
+        appId: extId,
+        description: desc,
+        amount: parseNumericOrDefault_(exp.amount, 0),
+        status: st,
+        slotNum: Number(exp.slot_index || 0) + 1,
+        rowNum: Number.isInteger(extraRowNum) && extraRowNum >= 2 ? extraRowNum + Number(exp.row_offset || 0) : null,
+      });
+    }
+  }
+
   const { error: delMap1Err } = await supabase.from("pulse_sheet_bridge_layout_map").delete().eq("client_id", sbCtx.clientId).eq("tab_name", "Confirmed").eq("entity_id", extraJob.id);
   if (delMap1Err) throw new Error(`Failed deleting extra job bridge layout: ${delMap1Err.message}`);
   const { error: delMap2Err } = await supabase.from("pulse_sheet_bridge_layout_map").delete().eq("client_id", sbCtx.clientId).eq("tab_name", "Confirmed").eq("parent_entity_id", extraJob.id);
@@ -543,6 +615,8 @@ export async function deleteExtraJobAndAdjustInvoiceDirect({
     verifiedAmtCell,
     newAmountNum,
     extraJobName: extraJob.job_name || delExtra?.jobName || "",
+    unassignedInvoices,
+    unassignedExpenses,
     clientName: sbCtx.clientName,
     clientSheetId: sbCtx.clientSheetId || "",
     masterSheetId: sbCtx.masterSheetId,
@@ -604,7 +678,14 @@ export async function createTriageJobDirect({
       headerRow = buildCanonicalJobTabHeaderRow(writeTab, { isJobCosting: jcFlag });
     }
   }
-  if (headerRow.length === 0) return { handled: false };
+  if (headerRow.length === 0) {
+    return {
+      handled: true,
+      success: false,
+      statusCode: 400,
+      error: `Could not resolve ${writeTab} columns for client "${sbCtx.clientName || ""}".`,
+    };
+  }
   const isJobCosting = isJobCostingStyle({ headers: headerRow });
 
   const daysVal = (v) => {
@@ -860,7 +941,12 @@ export async function createTriageJobDirect({
 
   const jobModel = parsedModel.jobs?.[0];
   if (!jobModel) {
-    return { handled: false };
+    return {
+      handled: true,
+      success: false,
+      statusCode: 400,
+      error: `Could not construct job record for ${writeTab}.`,
+    };
   }
 
   const jobInvs = Array.isArray(jobModel.invoices)
@@ -1046,38 +1132,29 @@ export async function applyTriageCellUpdatesDirect({
   keepJobRevenue = false,
 }) {
   const cellUpdates = [];
-  if (Array.isArray(option?.recommendedActions)) {
-    for (const actionString of option.recommendedActions) {
-      if (String(actionString || "").toLowerCase().includes("write")) {
-        const regex = /write\s+(.+?)\s+to\s+([A-Z]{1,3}\d+)(?:\s*[,(]|$)/gi;
-        let match;
-        while ((match = regex.exec(actionString)) !== null) {
-          let value = match[1].trim();
-          const cell = match[2];
-          const isQuoted = (value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"));
-          if (!isQuoted && /\bto\s+[A-Z]{1,3}\d+/i.test(value)) continue;
-          if (!isQuoted && /[A-Z]{1,3}\d+/.test(value) && value.includes(",")) continue;
-          value = value.replace(/^["']|["']$/g, "").trim();
-          if (cell && value !== undefined) cellUpdates.push({ cell, value });
-        }
+  if (Array.isArray(option?.cellUpdates) && option.cellUpdates.length > 0) {
+    for (const u of option.cellUpdates) {
+      if (u && u.cell && !cellUpdates.some((x) => x.cell === String(u.cell).toUpperCase())) {
+        cellUpdates.push({
+          cell: String(u.cell).toUpperCase(),
+          value: u.value,
+          ...(u.note !== undefined ? { note: u.note } : {}),
+        });
       }
     }
   }
   if (option?.vatUpdate && Array.isArray(option.vatUpdate.cells)) {
     for (const cell of option.vatUpdate.cells) {
-      if (!cellUpdates.some((u) => u.cell === cell)) {
-        cellUpdates.push({ cell, value: option.vatUpdate.newValue });
+      const upperCell = String(cell || "").trim().toUpperCase();
+      if (upperCell && !cellUpdates.some((u) => u.cell === upperCell)) {
+        cellUpdates.push({ cell: upperCell, value: option.vatUpdate.newValue });
       }
     }
   }
-  if (Array.isArray(option?.cellUpdates)) {
-    for (const u of option.cellUpdates) {
-      if (u && u.cell && !cellUpdates.some((x) => x.cell === u.cell)) {
-        cellUpdates.push({
-          cell: u.cell,
-          value: u.value,
-          ...(u.note !== undefined ? { note: u.note } : {}),
-        });
+  if (!Array.isArray(option?.cellUpdates) || option.cellUpdates.length === 0) {
+    for (const u of parseRecommendedActionCellUpdates_(option?.recommendedActions)) {
+      if (!cellUpdates.some((x) => x.cell === u.cell)) {
+        cellUpdates.push(u);
       }
     }
   }
@@ -1281,7 +1358,12 @@ export async function applyTriageCellUpdatesDirect({
       let existing = (u.outgoingItemUuid && ogById.get(u.outgoingItemUuid)) || ogByRow.get(rowNum);
       const outgSection = resolveOutgSection_(rowNum);
       if (!existing?.id && (!isPureOrRelInputs || !outgSection)) {
-        return { handled: false };
+        return {
+          handled: true,
+          success: false,
+          statusCode: 409,
+          error: `Outgoings target row ${rowNum} could not be resolved. Please refresh and try again.`,
+        };
       }
 
       const stateKey = existing?.id || `new:${rowNum}`;
@@ -1769,7 +1851,14 @@ export async function applyTriageCellUpdatesDirect({
     const m = String(u.cell || "").match(/^([A-Z]{1,3})(\d+)$/);
     const rn = parseInt(m[2], 10);
     const owner = findOwningJob(rn);
-    if (!owner?.id) return { handled: false };
+    if (!owner?.id) {
+      return {
+        handled: true,
+        success: false,
+        statusCode: 409,
+        error: `Job for row ${rn} could not be found in ${writeTab}. Please refresh and try again.`,
+      };
+    }
     if (!updatesByJobId.has(owner.id)) updatesByJobId.set(owner.id, { job: owner, updates: [] });
     updatesByJobId.get(owner.id).updates.push({ ...u, colLetters: m[1].toUpperCase(), origRow: rn });
   }

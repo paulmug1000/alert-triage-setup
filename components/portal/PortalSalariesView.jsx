@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect } from "react";
 import Spinner from "../Spinner";
 import DateInput from "../DateInput";
+import PortalErrorCard from "./PortalErrorCard";
 import { PortalTableSkeleton } from "../Skeleton";
 import { formatMoney, parseMoney } from "../../services/deepDiveHelper";
 import { downloadCsv, sanitizeSpreadsheetTerms } from "../../utils/helpers";
@@ -167,6 +168,7 @@ export default function PortalSalariesView({
   error,
   onRefresh,
   isReadOnly = false,
+  isAdmin = false,
 }) {
   const salariesData = data?.salaries;
 
@@ -325,7 +327,16 @@ export default function PortalSalariesView({
     });
   };
 
-  const handleSaveData = async () => {
+  const serializeSalaryForSave = (val) => {
+    if (val === undefined || val === null) return "";
+    const s = String(val).trim();
+    if (!s || s === "—" || s === "-") return "";
+    if (isAdmin && s.startsWith("=")) return s;
+    const num = Math.round((parseMoney(s, thousandsSeparator) || 0) * 100) / 100;
+    return Number.isFinite(num) ? String(num) : "";
+  };
+
+  const handleSaveData = async (confirmFormulaOverride = false) => {
     if (isReadOnly) return;
     setIsSaving(true);
     setSaveError(null);
@@ -363,7 +374,7 @@ export default function PortalSalariesView({
         const preparedEdits = [
           edits[0] || "",
           edits[1] || "",
-          edits[2] || "",
+          serializeSalaryForSave(edits[2]),
           edits[3] || "1.00",
           finalStart,
           finalEnd,
@@ -372,9 +383,11 @@ export default function PortalSalariesView({
           edits[8] === "Yes" ? "Yes" : "No",
         ];
 
-        const hasChanged = preparedEdits.some(
-          (v, idx) => String(v || "").trim() !== String(emp.cells[idx] || "").trim()
-        );
+        const origPreparedSalary = serializeSalaryForSave(emp.cells[2]);
+        const hasChanged = preparedEdits.some((v, idx) => {
+          const origV = idx === 2 ? origPreparedSalary : emp.cells[idx];
+          return String(v || "").trim() !== String(origV || "").trim();
+        });
 
         if (hasChanged) {
           entityWrites.push({
@@ -403,10 +416,27 @@ export default function PortalSalariesView({
             clientName,
             section: "salaries",
             entityWrites,
+            ...(confirmFormulaOverride === true ? { confirmFormulaOverride: true } : {}),
           }),
         });
 
         const resData = await res.json().catch(() => ({}));
+        if (
+          res.status === 409 &&
+          (resData?.requiresFormulaOverride || resData?.formulaOverrideWarning) &&
+          confirmFormulaOverride !== true
+        ) {
+          const rawMsg =
+            resData?.error ||
+            resData?.formulaOverrideWarning ||
+            "This change will overwrite an automatically linked value. Do you want to continue?";
+          const promptMsg = isAdmin ? rawMsg : sanitizeSpreadsheetTerms(rawMsg);
+          if (typeof window !== "undefined" && window.confirm(promptMsg)) {
+            return await handleSaveData(true);
+          }
+          setIsSaving(false);
+          return;
+        }
         if (!res.ok || !resData.success) {
           throw new Error(resData.error || "Failed to save salaries data");
         }
@@ -452,33 +482,11 @@ export default function PortalSalariesView({
 
   if (error && !salariesData) {
     return (
-      <div
-        style={{
-          background: "#fef2f2",
-          border: "1px solid #fecaca",
-          borderRadius: "8px",
-          padding: "1.5rem",
-          color: "#991b1b",
-          margin: "1rem 0",
-        }}
-      >
-        <h4 style={{ margin: "0 0 6px 0", fontWeight: 700 }}>Unable to load salaries data</h4>
-        <p style={{ margin: "0 0 12px 0", fontSize: "14px" }}>{error}</p>
-        <button
-          onClick={onRefresh}
-          style={{
-            padding: "6px 14px",
-            background: "#dc2626",
-            color: "#ffffff",
-            border: "none",
-            borderRadius: "6px",
-            cursor: "pointer",
-            fontWeight: 600,
-          }}
-        >
-          Try Again
-        </button>
-      </div>
+      <PortalErrorCard
+        title="Unable to load salaries data"
+        error={isAdmin ? error : sanitizeSpreadsheetTerms(error)}
+        onRetry={onRefresh}
+      />
     );
   }
 
@@ -573,7 +581,7 @@ export default function PortalSalariesView({
 
               <button
                 type="button"
-                onClick={handleSaveData}
+                onClick={() => handleSaveData(false)}
                 disabled={isSaving}
                 style={{
                   background: "#16a34a",

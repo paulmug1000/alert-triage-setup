@@ -2898,7 +2898,7 @@ export async function autoReconcileClientBankTransactions({
       return {
         success: true,
         clientName: resolvedClient,
-        message: "No completed (CR2 / is_complete) monthly tabs found to reconcile",
+        message: "No completed reconciliation periods found to reconcile.",
         reconciledMonths: []
       };
     }
@@ -2955,7 +2955,7 @@ export async function autoReconcileClientBankTransactions({
     return {
       success: true,
       clientName: resolvedClient,
-      message: "No completed (CR2 / is_complete) monthly tabs found to reconcile",
+      message: "No completed reconciliation periods found to reconcile.",
       reconciledMonths: []
     };
   }

@@ -633,7 +633,16 @@ export default function PortalOutgoingsView({
     startInlineContractorCellEdit,
   ]);
 
-  const handleSaveData = async () => {
+  const serializeOutgoingAmountForSave = (val) => {
+    if (val === undefined || val === null) return "";
+    const s = String(val).trim();
+    if (!s || s === "—" || s === "-") return "";
+    if (isAdmin && s.startsWith("=")) return s;
+    const num = Math.round((parseMoney(s, thousandsSeparator) || 0) * 100) / 100;
+    return Number.isFinite(num) ? String(num) : "";
+  };
+
+  const handleSaveData = async (confirmFormulaOverride = false) => {
     if (isReadOnly) return;
     setIsSaving(true);
     setSaveError(null);
@@ -753,9 +762,15 @@ export default function PortalOutgoingsView({
                 : false;
             if (isLocked) return;
             const origVal = origAlloc[idx] !== undefined ? origAlloc[idx] : `${currencySymbol}0`;
-            if (v !== origVal) {
+            const isFormulaOverride = Boolean(isAdmin && String(v ?? "").trim().startsWith("="));
+            const newNum = isFormulaOverride ? NaN : Math.round((parseMoney(v, thousandsSeparator) || 0) * 100) / 100;
+            const origNum = Math.round((parseMoney(origVal, thousandsSeparator) || 0) * 100) / 100;
+            const changed = isFormulaOverride
+              ? String(v ?? "").trim() !== String(origVal ?? "").trim()
+              : (v !== origVal && Math.abs(newNum - origNum) >= 0.005);
+            if (changed) {
               const ym = monthYmsForYr[idx] || resolvePortalHeaderYm(monthHeadersForYr[idx]);
-              if (ym) ymChanges[ym] = v;
+              if (ym) ymChanges[ym] = serializeOutgoingAmountForSave(v);
             }
           });
         }
@@ -793,10 +808,27 @@ export default function PortalOutgoingsView({
             clientName,
             section: "outgoings",
             entityWrites,
+            ...(confirmFormulaOverride === true ? { confirmFormulaOverride: true } : {}),
           }),
         });
 
         const resData = await res.json().catch(() => ({}));
+        if (
+          res.status === 409 &&
+          (resData?.requiresFormulaOverride || resData?.formulaOverrideWarning) &&
+          confirmFormulaOverride !== true
+        ) {
+          const rawMsg =
+            resData?.error ||
+            resData?.formulaOverrideWarning ||
+            "This change will overwrite an automatically linked value. Do you want to continue?";
+          const promptMsg = isAdmin ? rawMsg : sanitizeSpreadsheetTerms(rawMsg);
+          if (typeof window !== "undefined" && window.confirm(promptMsg)) {
+            return await handleSaveData(true);
+          }
+          setIsSaving(false);
+          return;
+        }
         if (!res.ok || !resData.success) {
           throw new Error(resData.error || "Failed to save outgoings data");
         }
@@ -883,7 +915,7 @@ export default function PortalOutgoingsView({
           const itemKey = getOutgoingItemKey(item, idx);
           const origAllocs = item.allocations?.[selectedYear] || item.monthlyAllocations || [];
           const currentAllocs = isEditing ? editValues[itemKey] || origAllocs : origAllocs;
-          const liveTotal = currentAllocs.reduce((sum, v) => sum + parseMoney(v), 0);
+          const liveTotal = currentAllocs.reduce((sum, v) => sum + parseMoney(v, thousandsSeparator), 0);
           return [
             item.name || "",
             ...monthHeaders.map((_, mIdx) => currentAllocs[mIdx] || `${currencySymbol}0`),
@@ -897,7 +929,7 @@ export default function PortalOutgoingsView({
             const itemKey = getOutgoingItemKey(item, idx);
             const origAllocs = item.allocations?.[selectedYear] || item.monthlyAllocations || [];
             const val = isEditing ? (editValues[itemKey]?.[mIdx] ?? origAllocs[mIdx]) : origAllocs[mIdx];
-            return sum + parseMoney(val);
+            return sum + parseMoney(val, thousandsSeparator);
           }, 0);
           return formatGBP(colSum);
         });
@@ -906,7 +938,7 @@ export default function PortalOutgoingsView({
           const itemKey = getOutgoingItemKey(item, idx);
           const origAllocs = item.allocations?.[selectedYear] || item.monthlyAllocations || [];
           const cur = isEditing ? editValues[itemKey] || origAllocs : origAllocs;
-          return sum + cur.reduce((rSum, v) => rSum + parseMoney(v), 0);
+          return sum + cur.reduce((rSum, v) => rSum + parseMoney(v, thousandsSeparator), 0);
         }, 0);
 
         return [
@@ -960,7 +992,7 @@ export default function PortalOutgoingsView({
           const itemKey = getOutgoingItemKey(item, idx);
           const origAllocs = item.allocations?.[selectedYear] || item.monthlyAllocations || [];
           const val = isEditing ? (editValues[itemKey]?.[mIdx] ?? origAllocs[mIdx]) : origAllocs[mIdx];
-          return sum + parseMoney(val);
+          return sum + parseMoney(val, thousandsSeparator);
         }, 0);
         return formatGBP(colSum);
       });
@@ -968,7 +1000,7 @@ export default function PortalOutgoingsView({
         const itemKey = getOutgoingItemKey(item, idx);
         const origAllocs = item.allocations?.[selectedYear] || item.monthlyAllocations || [];
         const cur = isEditing ? editValues[itemKey] || origAllocs : origAllocs;
-        return sum + cur.reduce((rSum, v) => rSum + parseMoney(v), 0);
+        return sum + cur.reduce((rSum, v) => rSum + parseMoney(v, thousandsSeparator), 0);
       }, 0);
 
       rowsData.push(["Total", ...totalCols, formatGBP(grandTotal)]);
@@ -993,7 +1025,7 @@ export default function PortalOutgoingsView({
       const optAllocs = optimisticAllocs[selectedYear]?.[itemKey];
       const origAllocs = optAllocs || item.allocations?.[selectedYear] || item.monthlyAllocations || [];
       const currentAllocs = isEditing ? editValues[itemKey] || origAllocs : origAllocs;
-      const rowSum = currentAllocs.reduce((rSum, v) => rSum + parseMoney(v), 0);
+      const rowSum = currentAllocs.reduce((rSum, v) => rSum + parseMoney(v, thousandsSeparator), 0);
       return sum + rowSum;
     }, 0);
 
@@ -1127,7 +1159,7 @@ export default function PortalOutgoingsView({
                   const origAllocs = optAllocs || item.allocations?.[selectedYear] || item.monthlyAllocations || [];
                   const currentAllocs = isEditing ? editValues[itemKey] || origAllocs : origAllocs;
 
-                  const liveTotal = currentAllocs.reduce((sum, v) => sum + parseMoney(v), 0);
+                  const liveTotal = currentAllocs.reduce((sum, v) => sum + parseMoney(v, thousandsSeparator), 0);
 
                   const delPct = isEditing
                     ? (editDeliveryPcts[itemKey] ?? optimisticDeliveryPcts[itemKey] ?? item.deliveryPct ?? "0%")
@@ -1705,7 +1737,7 @@ export default function PortalOutgoingsView({
                       const optAllocs = optimisticAllocs[selectedYear]?.[itemKey];
                       const origAllocs = optAllocs || item.allocations?.[selectedYear] || item.monthlyAllocations || [];
                       const val = isEditing ? (editValues[itemKey]?.[mIdx] ?? origAllocs[mIdx]) : origAllocs[mIdx];
-                      return sum + parseMoney(val);
+                      return sum + parseMoney(val, thousandsSeparator);
                     }, 0);
 
                     return (
@@ -1892,7 +1924,7 @@ export default function PortalOutgoingsView({
 
               <button
                 type="button"
-                onClick={handleSaveData}
+                onClick={() => handleSaveData(false)}
                 disabled={isSaving}
                 style={{
                   background: "#16a34a",

@@ -1226,8 +1226,14 @@ export default function CashflowReconTab({
           colIdx: targetEdit.colIdx,
           value: cleanVal,
           clientName: selectedClient,
-          ...(noteChanged && reconData?.cashTabSheetId !== undefined && reconData?.cashTabSheetId !== null
-            ? { note: finalNote, cashTabSheetId: reconData.cashTabSheetId, colIdx: targetEdit.colIdx }
+          ...(noteChanged
+            ? {
+                note: finalNote,
+                colIdx: targetEdit.colIdx,
+                ...(reconData?.cashTabSheetId !== undefined && reconData?.cashTabSheetId !== null
+                  ? { cashTabSheetId: reconData.cashTabSheetId }
+                  : {}),
+              }
             : {}),
         })
       }).then(r => r.json());
@@ -1771,10 +1777,12 @@ export default function CashflowReconTab({
         ...(formulaSpec ? { formulaSpec } : {}),
         clientName: selectedClient
       };
-      if (note !== undefined && reconData?.cashTabSheetId !== undefined && resolvedColIdx !== undefined) {
+      if (note !== undefined && resolvedColIdx !== undefined) {
         payload.note = note;
-        payload.cashTabSheetId = reconData.cashTabSheetId;
         payload.colIdx = resolvedColIdx;
+        if (reconData?.cashTabSheetId !== undefined && reconData?.cashTabSheetId !== null) {
+          payload.cashTabSheetId = reconData.cashTabSheetId;
+        }
       }
 
       const resp = await fetch("/api/triage", {

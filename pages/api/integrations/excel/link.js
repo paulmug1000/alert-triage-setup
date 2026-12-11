@@ -134,23 +134,35 @@ export default async function handler(req, res) {
       keyHeaders
     });
 
+    // Re-fetch latest grant after linkExcelToClient so persisted azureClientSecret/tokens aren't overwritten with stale memory
+    const latestGrant =
+      (await getIntegrationTokens({
+        clientKey,
+        masterSheetId: resolvedMasterSheetId,
+        tool: "excel",
+        bypassL1: true,
+      }).catch(() => null)) || existingGrant;
+
     // Update Vault metadata or create connected status record
-    if (existingGrant) {
+    if (latestGrant) {
+      const preservedMeta = latestGrant.metadata || {};
       await saveIntegrationTokens({
         clientKey,
-        clientName: existingGrant.clientName || clientKey,
-        masterSheetId: resolvedMasterSheetId || existingGrant.masterSheetId,
+        clientName: latestGrant.clientName || clientKey,
+        masterSheetId: resolvedMasterSheetId || latestGrant.masterSheetId,
         tool: "excel",
-        tokens: existingGrant.tokens,
+        tokens: latestGrant.tokens,
         metadata: {
-          ...(existingGrant.metadata || {}),
+          ...preservedMeta,
           sheetName,
           driveId: linkResult.driveId || driveId,
           fileId: linkResult.fileId || fileId,
           rangeAddress,
           headerRowNum,
           keyHeaders,
-          accountName: existingGrant.metadata?.userEmail ? `Microsoft 365 (${existingGrant.metadata.userEmail})` : `Worksheet: ${sheetName}`
+          ...(preservedMeta.azureTenantId ? { azureTenantId: preservedMeta.azureTenantId } : {}),
+          ...(preservedMeta.azureClientId ? { azureClientId: preservedMeta.azureClientId } : {}),
+          accountName: preservedMeta.userEmail ? `Microsoft 365 (${preservedMeta.userEmail})` : `Worksheet: ${sheetName}`
         }
       });
     } else {

@@ -15,6 +15,8 @@ import { resolveLiveSessionUser, getTrustedClientIp, checkRateLimit } from "../.
 import { getSheetsClient } from "../../../../services/sheetsClient.js";
 import { isUserAuthorizedForClient, isReadOnlySession, assertSetupClientSheetBinding, matchesClientName, canAccessPma } from "../../../../services/userPermissions.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../../utils/helpers.js";
+import { resolveSupabaseSheetContext } from "../../../../services/masterEngineService.js";
+import { persistMasterAccountingOrgIdDirect } from "../../../../services/tenantKeyInfoService.js";
 
 export default async function handler(req, res) {
   if (req.method !== "POST") {
@@ -123,12 +125,19 @@ export default async function handler(req, res) {
       }
     }
 
-    // 2. Delete from Central Vault
+    // 2. Delete from Central Vault and clear persisted Xero tenant ID
     await deleteIntegrationTokens({
       clientKey: targetClient,
       masterSheetId,
       tool: "xero"
     });
+    const sbCtx = await resolveSupabaseSheetContext({
+      clientName: targetClient,
+      spreadsheetId: masterSheetId,
+    }).catch(() => null);
+    if (sbCtx?.clientId) {
+      await persistMasterAccountingOrgIdDirect(sbCtx, { xeroTenantId: "" }).catch(() => {});
+    }
 
     console.log(`🔌 Xero integration disconnected for client: ${targetClient || masterSheetId}`);
 

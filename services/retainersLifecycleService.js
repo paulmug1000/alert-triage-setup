@@ -2068,6 +2068,12 @@ export async function handleDeleteRetainer(req, res, sheets) {
         expectedJobName: jobName || "",
         allowFixedRetainerWithGuard: true,
       });
+      if (directFixedRes?.statusCode && !directFixedRes?.success) {
+        return res.status(directFixedRes.statusCode).json({
+          success: false,
+          error: directFixedRes.error || "Could not delete retainer.",
+        });
+      }
       if (directFixedRes?.handled) {
         await flushAndInvalidateRetainerCache_(
           sheets,

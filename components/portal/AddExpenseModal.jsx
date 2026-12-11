@@ -189,7 +189,7 @@ export default function AddExpenseModal({ clientId, clientName, onClose, onSucce
             {/* Category Name */}
             <div>
               <label style={labelStyle}>
-                Category Name <span style={{ color: "#ef4444" }}>*</span>
+                Category name <span style={{ color: "#ef4444" }}>*</span>
               </label>
               <input
                 type="text"
@@ -203,7 +203,7 @@ export default function AddExpenseModal({ clientId, clientName, onClose, onSucce
 
             {/* Delivery vs Non-delivery */}
             <div>
-              <label style={labelStyle}>Expense Type</label>
+              <label style={labelStyle}>Expense type</label>
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
                 <label
                   style={{

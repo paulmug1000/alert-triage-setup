@@ -1083,16 +1083,21 @@ export default function OutgoingsView({
     proceedWithAutoExpensePlacement(job, toPlace, targetRowNum);
   };
 
+  const getContractorRowKey = (c) => (c?.outgoingItemUuid ? `uuid:${c.outgoingItemUuid}` : `row:${c?.sheetRow}`);
+
   const updateCell = async (contractor, colLetter, newBlocks, newTopNote) => {
     const existingTopNote = contractor.cells[colLetter]?.topNote || "";
     const topNoteToSave = newTopNote !== undefined ? newTopNote : existingTopNote;
+    const contractorKey = getContractorRowKey(contractor);
+    const monthObj = (outgoingsData?.months || []).find((m) => m.colLetter === colLetter) || null;
+    const periodYm = String(monthObj?.isoMonth || "").trim();
     const prevContractors = outgoingsData?.contractors;
     setOutgoingsData(prev => {
       if (!prev) return prev;
       return {
         ...prev,
         contractors: prev.contractors.map(c =>
-          c.sheetRow === contractor.sheetRow
+          getContractorRowKey(c) === contractorKey
             ? {
                 ...c,
                 cells: {
@@ -1104,7 +1109,7 @@ export default function OutgoingsView({
         ),
       };
     });
-    const cellKey = `${contractor.sheetRow}-${colLetter}`;
+    const cellKey = `${contractor.outgoingItemUuid || contractor.sheetRow}-${colLetter}`;
     setSavingContractorCellKey(cellKey);
     try {
       const reqPayload = {
@@ -1114,7 +1119,9 @@ export default function OutgoingsView({
         clientName: outgoingsClient?.clientName || outgoingsClient?.name || "",
         contractorName: contractor?.name || "",
         sheetRow: contractor.sheetRow,
+        ...(contractor?.outgoingItemUuid ? { outgoingItemUuid: contractor.outgoingItemUuid } : {}),
         colLetter,
+        ...(periodYm ? { periodYm } : {}),
         topNote: topNoteToSave,
       };
       if (newBlocks !== undefined) {
@@ -1167,11 +1174,14 @@ export default function OutgoingsView({
   const updateCellsBatch = async (contractor, cellUpdates = []) => {
     if (!contractor || !Array.isArray(cellUpdates) || cellUpdates.length === 0) return true;
     const targetClientId = outgoingsClient?.clientId;
+    const contractorKey = getContractorRowKey(contractor);
     const prevContractors = outgoingsData?.contractors;
     const normalized = cellUpdates.map(u => {
       const existingTopNote = contractor.cells?.[u.colLetter]?.topNote || "";
+      const mObj = (outgoingsData?.months || []).find((m) => m.colLetter === u.colLetter) || null;
       return {
         colLetter: u.colLetter,
+        periodYm: String(u.periodYm || mObj?.isoMonth || "").trim(),
         blocks: u.blocks,
         topNote: u.topNote !== undefined ? u.topNote : existingTopNote,
       };
@@ -1181,7 +1191,7 @@ export default function OutgoingsView({
       return {
         ...prev,
         contractors: prev.contractors.map(c => {
-          if (c.sheetRow !== contractor.sheetRow) return c;
+          if (getContractorRowKey(c) !== contractorKey) return c;
           const nextCells = { ...c.cells };
           normalized.forEach(u => {
             nextCells[u.colLetter] = buildOptimisticContractorCellState(nextCells[u.colLetter], u.blocks, u.topNote);
@@ -1190,7 +1200,7 @@ export default function OutgoingsView({
         }),
       };
     });
-    const firstKey = `${contractor.sheetRow}-${normalized[0].colLetter}`;
+    const firstKey = `${contractor.outgoingItemUuid || contractor.sheetRow}-${normalized[0].colLetter}`;
     setSavingContractorCellKey(firstKey);
     try {
       const res = await fetch("/api/triage", {
@@ -1203,7 +1213,9 @@ export default function OutgoingsView({
           clientName: outgoingsClient?.clientName || outgoingsClient?.name || "",
           updates: normalized.map(u => ({
             sheetRow: contractor.sheetRow,
+            ...(contractor?.outgoingItemUuid ? { outgoingItemUuid: contractor.outgoingItemUuid } : {}),
             colLetter: u.colLetter,
+            ...(u.periodYm ? { periodYm: u.periodYm } : {}),
             contractorName: contractor?.name || "",
             blocks: u.blocks,
             topNote: u.topNote,
@@ -1643,7 +1655,10 @@ export default function OutgoingsView({
 
   const contractorRowIndexMap = useMemo(() => {
     const map = new Map();
-    filteredContractors.forEach((c, idx) => map.set(c.sheetRow, idx));
+    filteredContractors.forEach((c, idx) => {
+      map.set(getContractorRowKey(c), idx);
+      if (c.sheetRow != null) map.set(c.sheetRow, idx);
+    });
     return map;
   }, [filteredContractors]);
 
@@ -1740,7 +1755,7 @@ export default function OutgoingsView({
   const queueContractorBatchSave = useCallback((updates = [], immediate = false) => {
     if (!updates.length) return;
     updates.forEach(up => {
-      pendingContractorUpdatesRef.current.set(`${up.sheetRow}_${up.colLetter}`, up);
+      pendingContractorUpdatesRef.current.set(`${up.outgoingItemUuid || up.sheetRow}_${up.colLetter}`, up);
     });
 
     setContractorSaveStatus("saving");
@@ -1767,18 +1782,23 @@ export default function OutgoingsView({
     const queuedUpdates = [];
     const nextContractors = prevData.contractors.map(c => ({ ...c }));
     const contractorIdxByRow = new Map();
-    nextContractors.forEach((c, idx) => contractorIdxByRow.set(c.sheetRow, idx));
+    nextContractors.forEach((c, idx) => {
+      contractorIdxByRow.set(getContractorRowKey(c), idx);
+      if (c.sheetRow != null) contractorIdxByRow.set(c.sheetRow, idx);
+    });
 
-    changes.forEach(({ sheetRow, colLetter, targetBlocks, targetTopNote }) => {
-      const idx = contractorIdxByRow.get(sheetRow);
+    changes.forEach(({ sheetRow, outgoingItemUuid, colLetter, targetBlocks, targetTopNote }) => {
+      const targetKey = outgoingItemUuid ? `uuid:${outgoingItemUuid}` : `row:${sheetRow}`;
+      const idx = contractorIdxByRow.get(targetKey) ?? contractorIdxByRow.get(sheetRow);
       if (idx === undefined) return;
       const contractor = nextContractors[idx];
+      const monthObj = (prevData.months || []).find(m => m.colLetter === colLetter);
+      const periodYm = String(monthObj?.isoMonth || "").trim();
       const existingCell = contractor.cells?.[colLetter] || { blocks: [], topNote: "" };
       const oldBlocksRaw = (existingCell.blocks || []).filter(b => !String(b.appId || "").startsWith("UNRECON-GAP"));
       const oldNumericVal = getContractorCellNumericValue(existingCell);
       let oldBlocks = oldBlocksRaw;
       if (oldBlocksRaw.length === 0 && oldNumericVal > 0.001) {
-        const monthObj = (prevData.months || []).find(m => m.colLetter === colLetter);
         const undoPlaceholder = monthObj ? createContractorPlaceholderBlock(contractor, monthObj, oldNumericVal) : null;
         if (undoPlaceholder) oldBlocks = [undoPlaceholder];
       }
@@ -1796,7 +1816,8 @@ export default function OutgoingsView({
       };
 
       undoRecord.push({
-        sheetRow,
+        sheetRow: contractor.sheetRow,
+        outgoingItemUuid: contractor.outgoingItemUuid || null,
         colLetter,
         oldBlocks,
         newBlocks: finalBlocks,
@@ -1805,8 +1826,10 @@ export default function OutgoingsView({
       });
 
       queuedUpdates.push({
-        sheetRow,
+        sheetRow: contractor.sheetRow,
+        ...(contractor.outgoingItemUuid ? { outgoingItemUuid: contractor.outgoingItemUuid } : {}),
         colLetter,
+        ...(periodYm ? { periodYm } : {}),
         contractorName: contractor.name || "",
         blocks: finalBlocks,
         topNote: finalTopNote,

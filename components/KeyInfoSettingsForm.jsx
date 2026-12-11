@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from "react";
 import Spinner from "./Spinner";
-import { AUTOMATION_FREQUENCY_OPTIONS } from "../utils/helpers";
+import { AUTOMATION_FREQUENCY_OPTIONS, sanitizeSpreadsheetTerms } from "../utils/helpers";
 import InvoiceNumberFormattingControl from "./setup/InvoiceNumberFormattingControl";
+import { useOptionalAppGlobals } from "../hooks/useAppGlobals";
 
 const VAT_QUARTERS_OPTIONS = [
   "Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec",
@@ -18,6 +19,7 @@ function deriveVatMonthsFromQuarters(vatQuarters) {
 }
 
 export default function KeyInfoSettingsForm({ clientId, clientName, onSaved, isAdmin = false }) {
+  const appGlobals = useOptionalAppGlobals();
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState(null);
@@ -129,6 +131,7 @@ export default function KeyInfoSettingsForm({ clientId, clientName, onSaved, isA
 
       const data = await res.json();
       if (data.success) {
+        appGlobals?.invalidateCachedClientData?.(clientId);
         setFeedback({ type: "success", message: isAdmin ? "KeyInfo financial parameters saved to Master Sheet successfully." : "Financial settings saved successfully." });
         if (onSaved) onSaved(data.settings);
       } else {
@@ -136,7 +139,8 @@ export default function KeyInfoSettingsForm({ clientId, clientName, onSaved, isA
       }
     } catch (err) {
       console.error("Save KeyInfo error:", err);
-      setFeedback({ type: "error", message: err.message });
+      const msg = err.message || "Failed to save settings.";
+      setFeedback({ type: "error", message: isAdmin ? msg : sanitizeSpreadsheetTerms(msg) });
     } finally {
       setSaving(false);
     }

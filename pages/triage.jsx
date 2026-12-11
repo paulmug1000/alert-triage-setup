@@ -1196,6 +1196,7 @@ function TriageSystemContent({
       params.set("nav", normalizedNav);
       if (normalizedNav === "setup" || normalizedNav === "year0") {
         urlClient = managedName || setupClientName;
+        if (normalizedNav === "setup" && setupEditingProcess && isAdmin) params.set("action", "edit-process");
       } else if (normalizedNav === "settings") {
         urlClient = managedName || settingsClientName;
         if (settingsSection && settingsSection !== "main") params.set("section", settingsSection);
@@ -1211,9 +1212,6 @@ function TriageSystemContent({
       } else if (normalizedNav === "tools") {
         urlClient = managedName;
         if (eomSubView && eomSubView !== "overview") params.set("subview", eomSubView);
-      } else if (normalizedNav === "setup") {
-        urlClient = managedName || setupClientName;
-        if (setupEditingProcess && isAdmin) params.set("action", "edit-process");
       } else if (EDIT_NAV_KEYS.has(normalizedNav)) {
         urlClient = managedName || stickyEditName;
       } else {

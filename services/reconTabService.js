@@ -352,7 +352,9 @@ export async function autoProvisionAllReconTabs({
       if (res.created) {
         await logPmaActivity({
           clientName,
+          category: "CASH_RECON",
           action: "auto_create_recon_tab",
+          summary: `Provisioned monthly reconciliation period ${monthInfo.targetCode}`,
           details: `Provisioned monthly recon tab '${monthInfo.targetCode}' in Recon Sheet`,
           status: "success",
           source: "cron"

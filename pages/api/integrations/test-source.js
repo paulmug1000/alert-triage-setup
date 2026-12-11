@@ -76,6 +76,7 @@ export default async function handler(req, res) {
     return res.status(403).json({ success: false, error: "Access denied to this client." });
   }
 
+  const effectiveClientKey = authorizedClientName || clientKey;
   const toolClean = String(tool || "").trim().toLowerCase();
   const sbCtx = await resolveSupabaseSheetContext({
     clientName: authorizedClientName || clientKey,
@@ -137,8 +138,8 @@ export default async function handler(req, res) {
 
       // Obtain OAuth token from Vault if connected via Google Sign-In / Picker (drive.file)
       let gsAccessToken = null;
-      if (clientKey || masterSheetId) {
-        const grant = await getIntegrationTokens({ clientKey, masterSheetId, tool: "googlesheet" }).catch(() => null);
+      if (effectiveClientKey || masterSheetId) {
+        const grant = await getIntegrationTokens({ clientKey: effectiveClientKey, masterSheetId, tool: "googlesheet" }).catch(() => null);
         if (grant?.reconnectRequired) {
           return res.status(200).json({
             success: false,
@@ -151,7 +152,7 @@ export default async function handler(req, res) {
           if (isExpiring && grant.tokens.refreshToken) {
             try {
               const refreshed = await refreshStoredIntegrationToken({
-                clientKey: grant.clientKey || clientKey,
+                clientKey: grant.clientKey || effectiveClientKey,
                 masterSheetId,
                 tool: "googlesheet",
                 refreshFn: (latest) => refreshGoogleSheetTokens(latest.tokens.refreshToken)
@@ -182,7 +183,7 @@ export default async function handler(req, res) {
           sheetId: targetSheetId,
           accessToken: gsAccessToken,
           tabName: tabName || null,
-          clientKey,
+          clientKey: effectiveClientKey,
           isAdmin: Boolean(sessionUser.isAdmin),
           allowServiceAccountFallback: false
         });
@@ -261,8 +262,8 @@ export default async function handler(req, res) {
       // Step 1: Obtain Microsoft OAuth token (refresh if expired/expiring, or fallback to Azure App Credentials in Vault / KeyInfo)
       let accessToken = null;
       let vaultAzureSecret = "";
-      if (clientKey || masterSheetId) {
-        const grant = await getIntegrationTokens({ clientKey, masterSheetId, tool: "excel" }).catch(() => null);
+      if (effectiveClientKey || masterSheetId) {
+        const grant = await getIntegrationTokens({ clientKey: effectiveClientKey, masterSheetId, tool: "excel" }).catch(() => null);
         vaultAzureSecret = String(grant?.tokens?.azureClientSecret || "").trim();
         if (grant?.reconnectRequired) {
           return res.status(200).json({
@@ -276,7 +277,7 @@ export default async function handler(req, res) {
           if (isExpiring && grant.tokens.refreshToken) {
             try {
               const refreshed = await refreshStoredIntegrationToken({
-                clientKey: grant.clientKey || clientKey,
+                clientKey: grant.clientKey || effectiveClientKey,
                 masterSheetId,
                 tool: "excel",
                 refreshFn: (latest) =>

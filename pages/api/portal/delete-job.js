@@ -115,6 +115,13 @@ export default async function handler(req, res) {
           error: isPortalAdmin ? rawBlocked : sanitizeSpreadsheetTerms(rawBlocked),
         });
       }
+      if (directDel?.statusCode && !directDel?.success) {
+        const rawErr = directDel.error || "Could not delete job.";
+        return res.status(directDel.statusCode).json({
+          success: false,
+          error: isPortalAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr),
+        });
+      }
       if (directDel?.handled) {
         directHandled = true;
         const delCacheKey = `deleted_job_rows:${clientSheetId}:${expectedTabCanonical.toLowerCase()}`;

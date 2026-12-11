@@ -16,6 +16,9 @@ import {
 import { useAuth } from "../hooks/useAuth";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useFocusRevalidate } from "../hooks/useFocusRevalidate";
+import { sanitizeSpreadsheetTerms } from "../utils/helpers";
+
+const getExpRowKey = (e) => (e?.outgoingItemUuid ? `uuid:${e.outgoingItemUuid}` : `row:${e?.sheetRow}`);
 
 const parseNum = (val) => {
   if (val === null || val === undefined || val === "") return 0;
@@ -877,7 +880,10 @@ export default function ExpensesView({
 
   const rowIndexMap = useMemo(() => {
     const map = new Map();
-    visibleRows.forEach((exp, idx) => map.set(exp.sheetRow, idx));
+    visibleRows.forEach((exp, idx) => {
+      map.set(getExpRowKey(exp), idx);
+      if (exp.sheetRow != null) map.set(exp.sheetRow, idx);
+    });
     return map;
   }, [visibleRows]);
 
@@ -916,7 +922,8 @@ export default function ExpensesView({
     } catch (err) {
       console.error("Failed to fetch budget expenses:", err);
       if (budgetReqSeqRef.current === reqSeq && getClientId(selectedClientRef.current) === cid) {
-        setBudgetError(err.message || "Failed to load budget expenses");
+        const msg = err.message || "Failed to load budget expenses";
+        setBudgetError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
       }
       return null;
     } finally {
@@ -924,7 +931,7 @@ export default function ExpensesView({
         setBudgetLoading(false);
       }
     }
-  }, [budgetExpensesData, getClientId]);
+  }, [budgetExpensesData, getClientId, isSysAdmin]);
 
   // ── BATCH SAVE ENGINE (DEBOUNCED OR IMMEDIATE) ─────────────────────────────
   const triggerBatchSave = useCallback(async ({ confirmFormulaOverride = false } = {}) => {
@@ -999,7 +1006,8 @@ export default function ExpensesView({
       console.error("Batch save error:", err);
       if (activeClientIdRef.current === cid) {
         setSaveStatus("error");
-        setError(err.message || "Failed to save expense changes");
+        const msg = err.message || "Failed to save expense changes";
+        setError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
       }
     } finally {
       inFlightSavesRef.current = Math.max(0, inFlightSavesRef.current - 1);
@@ -1014,14 +1022,14 @@ export default function ExpensesView({
         setSaveStatus((prev) => (prev === "saved" ? "idle" : prev));
       }, 2500);
     }
-  }, [fetchExpenses, getClientId]);
+  }, [fetchExpenses, getClientId, isSysAdmin]);
 
   const queueBatchSave = useCallback((cellUpdates = [], noteUpdates = [], immediate = false) => {
     cellUpdates.forEach((up) => {
-      pendingUpdatesRef.current.set(`${up.sheetRow}_${up.colLetter}`, up);
+      pendingUpdatesRef.current.set(`${up.outgoingItemUuid || up.sheetRow}_${up.colLetter}`, up);
     });
     noteUpdates.forEach((nu) => {
-      pendingNotesRef.current.set(`${nu.sheetRow}_${nu.colLetter}`, nu);
+      pendingNotesRef.current.set(`${nu.outgoingItemUuid || nu.sheetRow}_${nu.colLetter}`, nu);
     });
 
     if (cellUpdates.length === 0 && noteUpdates.length === 0) return;
@@ -1056,18 +1064,25 @@ export default function ExpensesView({
     // Clone expenses array and track per-row / per-section numeric deltas
     const nextExpenses = prevData.expenses.map((exp) => ({ ...exp }));
     const expByRow = new Map();
-    nextExpenses.forEach((exp, idx) => expByRow.set(exp.sheetRow, { exp, idx }));
+    nextExpenses.forEach((exp, idx) => {
+      expByRow.set(getExpRowKey(exp), { exp, idx });
+      if (exp.sheetRow != null) expByRow.set(exp.sheetRow, { exp, idx });
+    });
 
-    const fyTotalDeltas = new Map(); // `${sheetRow}_${fyId}` -> delta
+    const fyTotalDeltas = new Map(); // `${rowKey}::${fyId}` -> delta
     const sectionMonthDeltas = new Map(); // `${fyId}_${sectionKey}_${monthIdx}` -> delta
     const sectionFyDeltas = new Map(); // `${fyId}_${sectionKey}` -> delta
 
-    changes.forEach(({ sheetRow, colLetter, fyId = fallbackFyId, value, note }) => {
+    changes.forEach(({ sheetRow, outgoingItemUuid, colLetter, fyId = fallbackFyId, value, note }) => {
       if (!fyId) return;
-      const found = expByRow.get(sheetRow);
+      const targetKey = outgoingItemUuid ? `uuid:${outgoingItemUuid}` : `row:${sheetRow}`;
+      const found = expByRow.get(targetKey) || expByRow.get(sheetRow);
       if (!found) return;
       const { exp, idx } = found;
-      if (exp.isSystemRow || exp.sheetRow < 126 || exp.sheetRow > 224) return;
+      const hasValidBounds =
+        (exp.sheetRow >= 126 && exp.sheetRow <= 224) ||
+        (exp.sheetRow == null && Boolean(exp.outgoingItemUuid));
+      if (exp.isSystemRow || !hasValidBounds) return;
 
       const fyEntry = exp.fyData?.[fyId];
       if (!fyEntry || !Array.isArray(fyEntry.months)) return;
@@ -1111,11 +1126,13 @@ export default function ExpensesView({
           },
         },
       };
-      expByRow.set(sheetRow, { exp: nextExpenses[idx], idx });
+      const resolvedRowKey = getExpRowKey(nextExpenses[idx]);
+      expByRow.set(resolvedRowKey, { exp: nextExpenses[idx], idx });
+      if (exp.sheetRow != null) expByRow.set(exp.sheetRow, { exp: nextExpenses[idx], idx });
 
       if (value !== undefined && !valueUnchanged) {
         queuedValues.push({
-          sheetRow,
+          sheetRow: exp.sheetRow,
           ...(exp.outgoingItemUuid ? { outgoingItemUuid: exp.outgoingItemUuid } : {}),
           colLetter,
           ...(currentMonth.isoMonth ? { monthKey: currentMonth.isoMonth } : {}),
@@ -1123,7 +1140,7 @@ export default function ExpensesView({
         });
         const delta = parseNum(updatedValue) - parseNum(oldValue);
         if (delta !== 0) {
-          const rowKey = `${sheetRow}_${fyId}`;
+          const rowKey = `${resolvedRowKey}::${fyId}`;
           fyTotalDeltas.set(rowKey, (fyTotalDeltas.get(rowKey) || 0) + delta);
 
           const sectionKey = exp.isDelivery ? "delivery" : "nonDelivery";
@@ -1136,7 +1153,7 @@ export default function ExpensesView({
 
       if (note !== undefined && updatedNote !== oldNote) {
         queuedNotes.push({
-          sheetRow,
+          sheetRow: exp.sheetRow,
           ...(exp.outgoingItemUuid ? { outgoingItemUuid: exp.outgoingItemUuid } : {}),
           colLetter,
           ...(currentMonth.isoMonth ? { monthKey: currentMonth.isoMonth } : {}),
@@ -1145,7 +1162,8 @@ export default function ExpensesView({
       }
 
       undoRecord.push({
-        sheetRow,
+        sheetRow: exp.sheetRow,
+        outgoingItemUuid: exp.outgoingItemUuid || null,
         colLetter,
         fyId,
         oldValue,
@@ -1159,9 +1177,8 @@ export default function ExpensesView({
 
     // Apply row FY total deltas
     fyTotalDeltas.forEach((delta, key) => {
-      const [rowStr, fyId] = key.split("_");
-      const rowNumber = parseInt(rowStr, 10);
-      const found = expByRow.get(rowNumber);
+      const [rowKeyPart, fyId] = key.split("::");
+      const found = expByRow.get(rowKeyPart);
       if (!found) return;
       const { exp, idx } = found;
       const fyEntry = exp.fyData?.[fyId];
@@ -1178,7 +1195,8 @@ export default function ExpensesView({
           },
         },
       };
-      expByRow.set(rowNumber, { exp: nextExpenses[idx], idx });
+      expByRow.set(getExpRowKey(nextExpenses[idx]), { exp: nextExpenses[idx], idx });
+      if (exp.sheetRow != null) expByRow.set(exp.sheetRow, { exp: nextExpenses[idx], idx });
     });
 
     // Apply section totals deltas
@@ -1245,6 +1263,7 @@ export default function ExpensesView({
 
     const reverseChanges = lastAction.map((item) => ({
       sheetRow: item.sheetRow,
+      outgoingItemUuid: item.outgoingItemUuid || null,
       colLetter: item.colLetter,
       fyId: item.fyId,
       value: item.oldValue,
@@ -1262,6 +1281,7 @@ export default function ExpensesView({
 
     const applyAgain = actionToRedo.map((item) => ({
       sheetRow: item.sheetRow,
+      outgoingItemUuid: item.outgoingItemUuid || null,
       colLetter: item.colLetter,
       fyId: item.fyId,
       value: item.newValue,
@@ -1273,9 +1293,11 @@ export default function ExpensesView({
   }, [redoStack, isAdmin, applyCellChanges]);
 
   // ── COPY & PASTE HELPERS ───────────────────────────────────────────────────
-  const getCellDetails = useCallback((sheetRow, colLetter, fyId = currentFy?.id) => {
+  const getCellDetails = useCallback((sheetRow, colLetter, fyId = currentFy?.id, outgoingItemUuid = null) => {
     if (!fyId) return null;
-    const exp = (expensesDataRef.current?.expenses || []).find((e) => e.sheetRow === sheetRow);
+    const exp = (expensesDataRef.current?.expenses || []).find((e) =>
+      outgoingItemUuid && e.outgoingItemUuid ? e.outgoingItemUuid === outgoingItemUuid : e.sheetRow === sheetRow
+    );
     const month = exp?.fyData?.[fyId]?.months?.find((m) => m.colLetter === colLetter);
     if (!exp || !month) return null;
     return { exp, month };
@@ -1283,7 +1305,7 @@ export default function ExpensesView({
 
   const handleCopyCell = useCallback((target = activeCell, writeSystemClipboard = true) => {
     if (!target || !currentFy) return false;
-    const details = getCellDetails(target.sheetRow, target.colLetter, currentFy.id);
+    const details = getCellDetails(target.sheetRow, target.colLetter, currentFy.id, target.outgoingItemUuid);
     if (!details) return false;
     const val = details.month.value || "£0";
     const note = details.month.note || "";
@@ -1296,6 +1318,7 @@ export default function ExpensesView({
     internalClipboardRef.current = clipEntry;
     setCopiedCell({
       sheetRow: target.sheetRow,
+      outgoingItemUuid: target.outgoingItemUuid || null,
       colLetter: target.colLetter,
       value: val,
       note,
@@ -1313,7 +1336,7 @@ export default function ExpensesView({
 
   const applyPasteToActiveCell = useCallback((clipText = "", fromButton = false) => {
     if (!isAdmin || !activeCell || !currentFy) return;
-    const details = getCellDetails(activeCell.sheetRow, activeCell.colLetter, currentFy.id);
+    const details = getCellDetails(activeCell.sheetRow, activeCell.colLetter, currentFy.id, activeCell.outgoingItemUuid);
     if (!details) return;
 
     const internal = internalClipboardRef.current;
@@ -1337,6 +1360,7 @@ export default function ExpensesView({
       }
       applyCellChanges([{
         sheetRow: activeCell.sheetRow,
+        outgoingItemUuid: details.exp.outgoingItemUuid || activeCell.outgoingItemUuid || null,
         colLetter: activeCell.colLetter,
         fyId: currentFy.id,
         value: internal.value,
@@ -1348,7 +1372,7 @@ export default function ExpensesView({
     if (!trimmedClip) return;
 
     // Support pasting 1x1 or multi-cell TSV text from external spreadsheets
-    const startRowIdx = rowIndexMap.get(activeCell.sheetRow);
+    const startRowIdx = rowIndexMap.get(activeCell.outgoingItemUuid ? `uuid:${activeCell.outgoingItemUuid}` : `row:${activeCell.sheetRow}`) ?? rowIndexMap.get(activeCell.sheetRow);
     const startMonthIdx = monthIndexMap.get(activeCell.colLetter);
     if (startRowIdx === undefined || startMonthIdx === undefined) return;
 
@@ -1370,6 +1394,7 @@ export default function ExpensesView({
         }
         changes.push({
           sheetRow: targetRow.sheetRow,
+          outgoingItemUuid: targetRow.outgoingItemUuid || null,
           colLetter: targetMonth.colLetter,
           fyId: currentFy.id,
           value: grid[rOff][cOff].trim(),
@@ -1463,7 +1488,7 @@ export default function ExpensesView({
       }
 
       if (!activeCell || !currentFy) return;
-      const curRowIdx = rowIndexMap.get(activeCell.sheetRow);
+      const curRowIdx = rowIndexMap.get(getExpRowKey(activeCell)) ?? rowIndexMap.get(activeCell.sheetRow);
       const curMonthIdx = monthIndexMap.get(activeCell.colLetter);
 
       // Copy fallback if copy event isn't triggered (or ensures state updates immediately)
@@ -1516,7 +1541,7 @@ export default function ExpensesView({
       }
 
       if (!isAdmin) return;
-      const details = getCellDetails(activeCell.sheetRow, activeCell.colLetter, currentFy.id);
+      const details = getCellDetails(activeCell.sheetRow, activeCell.colLetter, currentFy.id, activeCell.outgoingItemUuid);
       if (!details) return;
       const canEdit = !details.exp.isSystemRow && !details.month.isReconciled;
 
@@ -1526,6 +1551,7 @@ export default function ExpensesView({
         setContextMenu(null);
         setEditingCell({
           sheetRow: details.exp.sheetRow,
+          outgoingItemUuid: details.exp.outgoingItemUuid || null,
           colLetter: details.month.colLetter,
           label: details.month.monthLabel,
           value: details.month.value,
@@ -1543,6 +1569,7 @@ export default function ExpensesView({
         e.preventDefault();
         applyCellChanges([{
           sheetRow: details.exp.sheetRow,
+          outgoingItemUuid: details.exp.outgoingItemUuid || null,
           colLetter: details.month.colLetter,
           fyId: currentFy.id,
           value: "£0",
@@ -1556,6 +1583,7 @@ export default function ExpensesView({
         setContextMenu(null);
         setEditingCell({
           sheetRow: details.exp.sheetRow,
+          outgoingItemUuid: details.exp.outgoingItemUuid || null,
           colLetter: details.month.colLetter,
           label: details.month.monthLabel,
           value: details.month.value,
@@ -2267,6 +2295,7 @@ export default function ExpensesView({
             if (!targetRow || targetRow.isSystemRow) continue;
             changes.push({
               sheetRow: targetRow.sheetRow,
+              outgoingItemUuid: targetRow.outgoingItemUuid || null,
               colLetter: targetMonth.colLetter,
               fyId: currentFy.id,
               value: srcValue,
@@ -2288,8 +2317,9 @@ export default function ExpensesView({
   // ── HANDLER: TOGGLE VAT (Col B) ──────────────────────────────────────────
   const handleToggleVat = async (exp, newVat) => {
     if (!selectedClient || !isAdmin) return;
+    const expKey = getExpRowKey(exp);
     setSaving(true);
-    setSavingRowAction(`vat-${exp.sheetRow}`);
+    setSavingRowAction(`vat-${expKey}`);
     setError(null);
     try {
       const res = await fetch("/api/pma/expenses", {
@@ -2313,7 +2343,7 @@ export default function ExpensesView({
         return {
           ...prev,
           expenses: prev.expenses.map((e) =>
-            e.sheetRow === exp.sheetRow ? { ...e, vat: newVat } : e
+            getExpRowKey(e) === expKey ? { ...e, vat: newVat } : e
           ),
         };
       });
@@ -2323,7 +2353,8 @@ export default function ExpensesView({
       fetchExpenses(selectedClient, true, true, mutationSeqRef.current);
     } catch (err) {
       console.error("Update VAT error:", err);
-      setError(err.message || "Failed to update VAT");
+      const msg = err.message || "Failed to update VAT";
+      setError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
     } finally {
       setSaving(false);
       setSavingRowAction(null);
@@ -2333,8 +2364,9 @@ export default function ExpensesView({
   // ── HANDLER: MOVE EXPENSE (Delivery vs Non-Delivery) ─────────────────────
   const handleMoveDelivery = async (exp, targetIsDelivery) => {
     if (!selectedClient || !isAdmin) return;
+    const expKey = getExpRowKey(exp);
     setSaving(true);
-    setSavingRowAction(`move-${exp.sheetRow}`);
+    setSavingRowAction(`move-${expKey}`);
     setError(null);
     try {
       const res = await fetch("/api/pma/expenses", {
@@ -2356,7 +2388,7 @@ export default function ExpensesView({
         return {
           ...prev,
           expenses: prev.expenses.map((e) =>
-            e.sheetRow === exp.sheetRow
+            getExpRowKey(e) === expKey
               ? {
                 ...e,
                 deliveryPct: targetIsDelivery ? "100%" : "0%",
@@ -2372,7 +2404,8 @@ export default function ExpensesView({
       fetchExpenses(selectedClient, true, true, mutationSeqRef.current);
     } catch (err) {
       console.error("Move expense error:", err);
-      setError(err.message || "Failed to move expense");
+      const msg = err.message || "Failed to move expense";
+      setError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
     } finally {
       setSaving(false);
       setSavingRowAction(null);
@@ -2384,6 +2417,7 @@ export default function ExpensesView({
   // ── HANDLER: SAVE CATEGORY NAME ──────────────────────────────────────────
   const handleSaveCategoryName = async () => {
     if (!selectedClient || !editingCategory || !isAdmin) return;
+    const editExpKey = getExpRowKey(editingCategory);
     setSaving(true);
     setError(null);
     try {
@@ -2408,7 +2442,7 @@ export default function ExpensesView({
         return {
           ...prev,
           expenses: prev.expenses.map((e) =>
-            e.sheetRow === editingCategory.sheetRow
+            getExpRowKey(e) === editExpKey
               ? { ...e, category: categoryNameInput.trim() }
               : e
           ),
@@ -2421,7 +2455,8 @@ export default function ExpensesView({
       fetchExpenses(selectedClient, true, true, mutationSeqRef.current);
     } catch (err) {
       console.error("Save category name error:", err);
-      setError(err.message || "Failed to update category name");
+      const msg = err.message || "Failed to update category name";
+      setError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
     } finally {
       setSaving(false);
     }
@@ -2434,6 +2469,7 @@ export default function ExpensesView({
     const changed = applyCellChanges(
       [{
         sheetRow: editingCell.sheetRow,
+        outgoingItemUuid: editingCell.outgoingItemUuid || null,
         colLetter: editingCell.colLetter,
         fyId: currentFy.id,
         value: cellInputValue,
@@ -2477,7 +2513,8 @@ export default function ExpensesView({
       fetchExpenses(selectedClient, true, true, mutationSeqRef.current);
     } catch (err) {
       console.error("Add expense error:", err);
-      setError(err.message || "Failed to add expense");
+      const msg = err.message || "Failed to add expense";
+      setError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
     } finally {
       setSaving(false);
     }
@@ -2513,11 +2550,11 @@ export default function ExpensesView({
     const fyTotal = exp.fyData?.[currentFy?.id]?.total || "£0";
     const isSystemRow = Boolean(exp.isSystemRow);
     const canDragRow = isAdmin && !isSystemRow;
-    const rowIdx = rowIndexMap.get(exp.sheetRow);
+    const rowIdx = rowIndexMap.get(getExpRowKey(exp)) ?? rowIndexMap.get(exp.sheetRow);
 
     return (
       <tr
-        key={exp.sheetRow}
+        key={getExpRowKey(exp)}
         draggable={canDragRow}
         onDragStart={(e) => {
           if (!canDragRow || isDraggingFillRef.current || dragOriginWasMonthCellRef.current) {
@@ -2716,6 +2753,7 @@ export default function ExpensesView({
             if (!canEditCell) return;
             setEditingCell({
               sheetRow: exp.sheetRow,
+              outgoingItemUuid: exp.outgoingItemUuid || null,
               colLetter: m.colLetter,
               label: m.monthLabel,
               value: m.value,
@@ -2761,7 +2799,7 @@ export default function ExpensesView({
                 e.preventDefault();
                 setColumnMenu(null);
                 setActivePopover(null);
-                setActiveCell({ sheetRow: exp.sheetRow, colLetter: m.colLetter });
+                setActiveCell({ sheetRow: exp.sheetRow, outgoingItemUuid: exp.outgoingItemUuid || null, colLetter: m.colLetter });
                 const menuW = 220;
                 const menuH = canViewBreakdown ? 200 : 165;
                 const x = typeof window !== "undefined" ? Math.min(e.clientX, window.innerWidth - menuW - 8) : e.clientX;
@@ -2770,6 +2808,7 @@ export default function ExpensesView({
                   x,
                   y,
                   sheetRow: exp.sheetRow,
+                  outgoingItemUuid: exp.outgoingItemUuid || null,
                   colLetter: m.colLetter,
                   monthLabel: m.monthLabel,
                   monthIdx,
@@ -4448,6 +4487,7 @@ export default function ExpensesView({
               setContextMenu(null);
               setEditingCell({
                 sheetRow: target.sheetRow,
+                outgoingItemUuid: target.outgoingItemUuid || null,
                 colLetter: target.colLetter,
                 label: target.monthLabel,
                 value: target.value,
@@ -4486,6 +4526,7 @@ export default function ExpensesView({
               setContextMenu(null);
               applyCellChanges([{
                 sheetRow: target.sheetRow,
+                outgoingItemUuid: target.outgoingItemUuid || null,
                 colLetter: target.colLetter,
                 fyId: currentFy.id,
                 value: formatMoneyRounded(0, currencySymbol),

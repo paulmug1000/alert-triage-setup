@@ -219,11 +219,19 @@ function parseVatQuarterEndMonths_(vatQuartersStr = "") {
   return new Set([3, 6, 9, 12]);
 }
 
-function readCashRowVal_(row, mIdx) {
+function isRowRedactedAtMonth_(yearObj, rowIdx, mIdx) {
+  const row = yearObj?.rows?.[rowIdx];
+  if (!row || row.label === "Hide") return false;
+  const mv = row.monthlyValues?.[mIdx];
+  const mm = row.monthlyMath?.[mIdx];
+  return mv === "—" || (mm === null && (mv === undefined || mv === "" || mv === "—"));
+}
+
+function readCashRowVal_(row, mIdx, thousandsSep = ",") {
   if (!row) return 0;
   const raw = row.allRawValues?.[mIdx];
   if (typeof raw === "number" && Number.isFinite(raw)) return raw;
-  return parseMoney(row.allValues?.[mIdx]);
+  return parseMoney(row.allValues?.[mIdx], thousandsSep);
 }
 
 function findCashRowByPrefix_(rows = [], labels = []) {
@@ -241,6 +249,7 @@ function findCashRowByPrefix_(rows = [], labels = []) {
 export function computeScenarioCashRunway({
   years = [],
   mutatedYearsByIdx = {},
+  effectiveAdjsByYear = null,
   cashData = null,
   keyData = null,
   recurringAdjustments = [],
@@ -284,9 +293,9 @@ export function computeScenarioCashRunway({
   let lastKnownClosing = 0;
   for (let i = 0; i < cashMonthLabels.length; i++) {
     const ym = normalizeHeaderMonthToYm(cashMonthLabels[i]);
-    const closing = readCashRowVal_(closeRow, i);
-    const opening = readCashRowVal_(openRow, i);
-    const net = readCashRowVal_(netRow, i);
+    const closing = readCashRowVal_(closeRow, i, thousandsSeparator);
+    const opening = readCashRowVal_(openRow, i, thousandsSeparator);
+    const net = readCashRowVal_(netRow, i, thousandsSeparator);
     if (ym) {
       cashByYm.set(ym, { opening, net, closing });
     }
@@ -305,6 +314,10 @@ export function computeScenarioCashRunway({
   const entries = [];
   for (let fySeq = 0; fySeq < forecastYears.length; fySeq++) {
     const { yr, yIdx } = forecastYears[fySeq];
+    const isNoGpYear = Boolean(
+      yr?.rows?.some((r) => String(r?.label || "").toLowerCase().trim() === "total outgoings")
+    );
+    const effYrAdj = effectiveAdjsByYear?.[yIdx] || null;
     for (let m = 0; m < 12; m++) {
       const label = String(yr?.headerMonths?.[m] || `M${m + 1}`).trim();
       const ym = normalizeHeaderMonthToYm(label);
@@ -316,19 +329,63 @@ export function computeScenarioCashRunway({
       const mutRev = getRowMonthNum_(mutYr, 8, m, thousandsSeparator);
       const deltaRevTotal = isActual ? 0 : mutRev - baseRev;
 
-      const baseDelStaff = getRowMonthNum_(yr, 11, m, thousandsSeparator);
-      const mutDelStaff = getRowMonthNum_(mutYr, 11, m, thousandsSeparator);
-      const baseNonDelStaff = getRowMonthNum_(yr, 22, m, thousandsSeparator);
-      const mutNonDelStaff = getRowMonthNum_(mutYr, 22, m, thousandsSeparator);
-      const deltaStaff = isActual ? 0 : (mutDelStaff - baseDelStaff) + (mutNonDelStaff - baseNonDelStaff);
+      let deltaStaff = 0;
+      let deltaExpExStaff = 0;
 
-      const baseCosTotal = getRowMonthNum_(yr, 15, m, thousandsSeparator);
-      const mutCosTotal = getRowMonthNum_(mutMutSafe_(mutYr, yr), 15, m, thousandsSeparator);
-      const baseCosNonStaff = baseCosTotal - baseDelStaff;
-      const mutCosNonStaff = mutCosTotal - mutDelStaff;
-      const baseNonDelExp = getRowMonthNum_(yr, 23, m, thousandsSeparator);
-      const mutNonDelExp = getRowMonthNum_(mutYr, 23, m, thousandsSeparator);
-      const deltaExpExStaff = isActual ? 0 : (mutCosNonStaff - baseCosNonStaff) + (mutNonDelExp - baseNonDelExp);
+      if (!isActual) {
+        if (isNoGpYear) {
+          const staffMasked = isRowRedactedAtMonth_(yr, 22, m) || isRowRedactedAtMonth_(mutYr, 22, m);
+          const baseOtherExp = getRowMonthNum_(yr, 23, m, thousandsSeparator);
+          const mutOtherExp = getRowMonthNum_(mutYr, 23, m, thousandsSeparator);
+          const dOtherExp = mutOtherExp - baseOtherExp;
+          if (staffMasked) {
+            const adjNonDel = Number(effYrAdj?.nonDelStaff?.[m]) || Number(mutYr?.scenarioMeta?.adjNonDelStaff?.[m]) || 0;
+            const adjDel = Number(effYrAdj?.delStaff?.[m]) || Number(mutYr?.scenarioMeta?.adjDelStaff?.[m]) || 0;
+            const baseOut = getRowMonthNum_(yr, 25, m, thousandsSeparator);
+            const mutOut = getRowMonthNum_(mutYr, 25, m, thousandsSeparator);
+            const dTotalOut = mutOut - baseOut;
+            // Under Non-GP mode, Staff costs (row 22) + Other expenses (row 23) = Total outgoings (row 25).
+            deltaStaff = Math.abs(dTotalOut - dOtherExp) > 0.001 ? (dTotalOut - dOtherExp) : (adjNonDel + adjDel);
+            deltaExpExStaff = dOtherExp;
+          } else {
+            const baseStaff = getRowMonthNum_(yr, 22, m, thousandsSeparator);
+            const mutStaff = getRowMonthNum_(mutYr, 22, m, thousandsSeparator);
+            deltaStaff = mutStaff - baseStaff;
+            deltaExpExStaff = dOtherExp;
+          }
+        } else {
+          const delMasked = isRowRedactedAtMonth_(yr, 11, m) || isRowRedactedAtMonth_(mutYr, 11, m);
+          const nonDelMasked = isRowRedactedAtMonth_(yr, 22, m) || isRowRedactedAtMonth_(mutYr, 22, m);
+          const baseCosTotal = getRowMonthNum_(yr, 15, m, thousandsSeparator);
+          const mutCosTotal = getRowMonthNum_(mutMutSafe_(mutYr, yr), 15, m, thousandsSeparator);
+          const baseOverheadsTotal = getRowMonthNum_(yr, 25, m, thousandsSeparator);
+          const mutOverheadsTotal = getRowMonthNum_(mutMutSafe_(mutYr, yr), 25, m, thousandsSeparator);
+          const baseNonDelExp = getRowMonthNum_(yr, 23, m, thousandsSeparator);
+          const mutNonDelExp = getRowMonthNum_(mutYr, 23, m, thousandsSeparator);
+
+          const delStaffDelta = delMasked
+            ? (Number(effYrAdj?.delStaff?.[m]) || Number(mutYr?.scenarioMeta?.adjDelStaff?.[m]) || 0)
+            : (getRowMonthNum_(mutYr, 11, m, thousandsSeparator) - getRowMonthNum_(yr, 11, m, thousandsSeparator));
+
+          const nonDelStaffDelta = nonDelMasked
+            ? (Number(effYrAdj?.nonDelStaff?.[m]) || Number(mutYr?.scenarioMeta?.adjNonDelStaff?.[m]) || 0)
+            : (getRowMonthNum_(mutYr, 22, m, thousandsSeparator) - getRowMonthNum_(yr, 22, m, thousandsSeparator));
+
+          deltaStaff = delStaffDelta + nonDelStaffDelta;
+
+          const baseDelStaff = delMasked ? 0 : getRowMonthNum_(yr, 11, m, thousandsSeparator);
+          const mutDelStaff = delMasked ? 0 : getRowMonthNum_(mutYr, 11, m, thousandsSeparator);
+          const dCosNonStaff = delMasked
+            ? (mutCosTotal - baseCosTotal) - delStaffDelta
+            : (mutCosTotal - mutDelStaff) - (baseCosTotal - baseDelStaff);
+
+          const dOverheadsNonStaff = nonDelMasked
+            ? (mutOverheadsTotal - baseOverheadsTotal) - nonDelStaffDelta
+            : (mutNonDelExp - baseNonDelExp);
+
+          deltaExpExStaff = dCosNonStaff + dOverheadsNonStaff;
+        }
+      }
 
       const baseOp = getRowMonthNum_(yr, 29, m, thousandsSeparator);
       const mutOp = getRowMonthNum_(mutYr, 29, m, thousandsSeparator);
@@ -345,6 +402,7 @@ export function computeScenarioCashRunway({
         isActual,
         baseRev,
         mutRev,
+        baseOp,
         deltaRevTotal,
         deltaStaff,
         deltaExpExStaff,
@@ -420,11 +478,15 @@ export function computeScenarioCashRunway({
   for (let fy = 0; fy < forecastYears.length; fy++) {
     const fyStart = fy * 12;
     const fyEnd = Math.min(T - 1, fyStart + 11);
+    let fyBaseOp = 0;
     let fyOpDelta = 0;
     for (let t = fyStart; t <= fyEnd; t++) {
+      fyBaseOp += entries[t].baseOp || 0;
       fyOpDelta += entries[t].deltaOp;
     }
-    const ctDelta = fyOpDelta > 0 ? fyOpDelta * corpTaxRate : fyOpDelta * corpTaxRate;
+    const baseCt = Math.max(0, fyBaseOp * corpTaxRate);
+    const scenCt = Math.max(0, (fyBaseOp + fyOpDelta) * corpTaxRate);
+    const ctDelta = scenCt - baseCt;
     const ctPayIdx = fyEnd + corpTaxPayOffset;
     if (ctPayIdx < T && !entries[ctPayIdx].isActual && Math.abs(ctDelta) > 0.001) {
       corpTaxCashDelta[ctPayIdx] -= ctDelta;

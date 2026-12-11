@@ -219,7 +219,7 @@ export default function RetainersView({
     <div className="pma-page-container" style={{ width: "100%", maxWidth: "100%", margin: "0 auto", padding: "20px 32px 60px", boxSizing: "border-box" }}>
       {retainersEditJob && (
         <RetainersEditModal
-          key={retainersEditJob.parentRowNum}
+          key={retainersEditJob.retainerSeriesId || retainersEditJob.jobUuid || retainersEditJob.parentRowNum}
           job={retainersEditJob}
           clientName={retainersClient?.clientName}
           clientId={retainersClient?.clientId}
@@ -228,7 +228,8 @@ export default function RetainersView({
             if (retainersClient?.clientId) {
               invalidateCachedClientData?.(retainersClient.clientId);
             }
-            setRetainersJobs(prev => prev && prev.map(j => j.parentRowNum !== retainersEditJob.parentRowNum ? j : {
+            const editedKey = retainersEditJob.retainerSeriesId || retainersEditJob.jobUuid || retainersEditJob.parentRowNum;
+            setRetainersJobs(prev => prev && prev.map(j => (j.retainerSeriesId || j.jobUuid || j.parentRowNum) !== editedKey ? j : {
               ...j, jobName: newJobName,
               rows: j.rows.map(r => ({ ...r, jobName: newJobName })),
             }));
@@ -583,7 +584,8 @@ export default function RetainersView({
                 </thead>
                 <tbody>
                   {filteredAndSortedJobs.map((job, jobIdx) => {
-                    const isExpanded = expandedRetainerJobs.has(job.parentRowNum);
+                    const jobExpandKey = job.retainerSeriesId || job.jobUuid || job.parentRowNum || job.rows?.[0]?.rowNum;
+                    const isExpanded = expandedRetainerJobs.has(jobExpandKey);
                     const isVarRet = Boolean(job.isVariableRetainer);
                     const jr = job.rows?.[0] || {};
                     const invoiceItems = (isExpanded && !isVarRet) ? groupSlotItemsForDisplay(getRetainerJobInvoiceItems(job), "invoice") : [];
@@ -592,14 +594,14 @@ export default function RetainersView({
                     const toggleExpand = () => {
                       setExpandedRetainerJobs(prev => {
                         const next = new Set(prev);
-                        if (next.has(job.parentRowNum)) next.delete(job.parentRowNum);
-                        else next.add(job.parentRowNum);
+                        if (next.has(jobExpandKey)) next.delete(jobExpandKey);
+                        else next.add(jobExpandKey);
                         return next;
                       });
                     };
 
                     return (
-                      <React.Fragment key={job.parentRowNum || jr.rowNum}>
+                      <React.Fragment key={jobExpandKey}>
                         <tr
                           onClick={toggleExpand}
                           style={{
@@ -760,14 +762,16 @@ export default function RetainersView({
                                                         onClick={(e) => {
                                                           e.stopPropagation();
                                                           setInvoicesEditSlot({
-                                                            rowNum: mr.rowNum,
+                                                            rowNum: s.rowNum || mr.rowNum,
                                                             slotNum: s.slotNum,
                                                             slot: s,
+                                                            jobUuid: mr.jobUuid || null,
+                                                            invoiceUuid: s.invoiceUuid || null,
                                                             jobClient: mr.client || job.client,
                                                             jobName: mr.jobName || job.jobName,
                                                             slotLabel: s.ref ? `#${s.ref}` : "Placeholder",
                                                             tabName: "Confirmed",
-                                                            job,
+                                                            job: mrJobObj,
                                                           });
                                                         }}
                                                         style={{
@@ -903,6 +907,8 @@ export default function RetainersView({
                                                 rowNum: targetSlotItem.rowNum,
                                                 slotNum: targetSlotItem.slotNum,
                                                 slot: targetSlotItem.slot,
+                                                jobUuid: job.jobUuid || null,
+                                                invoiceUuid: targetSlotItem.slot?.invoiceUuid || null,
                                                 jobClient: targetSlotItem.row?.client || jr.client || job.client,
                                                 jobName: targetSlotItem.row?.jobName || jr.jobName || job.jobName,
                                                 slotLabel: item.label,
@@ -1017,6 +1023,8 @@ export default function RetainersView({
                                               rowNum: item.rowNum,
                                               slotNum: item.slotNum,
                                               slot,
+                                              jobUuid: job.jobUuid || null,
+                                              invoiceUuid: slot?.invoiceUuid || null,
                                               jobClient: item.row?.client || jr.client || job.client,
                                               jobName: item.row?.jobName || jr.jobName || job.jobName,
                                               slotLabel: slot.ref ? `#${slot.ref}` : (isPlaceholder ? "Placeholder" : (isSysAdmin ? `Slot ${item.slotNum}` : `Invoice ${item.slotNum}`)),

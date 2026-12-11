@@ -17,6 +17,34 @@ import { getClientSetupConfig, saveClientSetupConfig } from "../../../services/s
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { assertTrustedOrigin } from "../../../utils/helpers.js";
 
+function redactSetupConfigForNonAdmin_(config, isAdmin) {
+  if (isAdmin || !config || typeof config !== "object") return config;
+  const copy = { ...config };
+  delete copy.masterSheetId;
+  delete copy.clientSheetId;
+  delete copy.lastError;
+  if (copy.integrations && typeof copy.integrations === "object") {
+    const nextInts = { ...copy.integrations };
+    for (const [k, v] of Object.entries(nextInts)) {
+      if (!v || typeof v !== "object") continue;
+      const { availableTenants: _at, suggestedTenant: _st, lastError: _le, metadata: iMeta, ...iRest } = v;
+      const nextMeta = iMeta && typeof iMeta === "object"
+        ? (({ availableTenants: _mat, suggestedTenant: _mst, azureTenantId: _azT, azureClientId: _azC, lastError: _mle, ...mRest }) => mRest)(iMeta)
+        : iMeta;
+      nextInts[k] = { ...iRest, ...(nextMeta !== undefined ? { metadata: nextMeta } : {}) };
+    }
+    copy.integrations = nextInts;
+  }
+  if (copy.accountingStatus && typeof copy.accountingStatus === "object") {
+    const { availableTenants: _aat, suggestedTenant: _ast, lastError: _ale, metadata: aMeta, ...aRest } = copy.accountingStatus;
+    const nextMeta = aMeta && typeof aMeta === "object"
+      ? (({ availableTenants: _maat, suggestedTenant: _mast, azureTenantId: _aazT, azureClientId: _aazC, lastError: _amle, ...mRest }) => mRest)(aMeta)
+      : aMeta;
+    copy.accountingStatus = { ...aRest, ...(nextMeta !== undefined ? { metadata: nextMeta } : {}) };
+  }
+  return copy;
+}
+
 export default async function handler(req, res) {
   const sessionUser = await resolveLiveSessionUser(req, res);
   if (!sessionUser) {
@@ -64,29 +92,8 @@ export default async function handler(req, res) {
       let config = rawConfig && typeof rawConfig === "object"
         ? { ...rawConfig, clientId: resolvedClientId || rawConfig.clientId || "" }
         : rawConfig;
-      if (!sessionUser.isAdmin && config && typeof config === "object") {
-        delete config.masterSheetId;
-        delete config.clientSheetId;
-        if (config.integrations?.xero) {
-          config.integrations = { ...config.integrations, xero: { ...config.integrations.xero } };
-          delete config.integrations.xero.availableTenants;
-          delete config.integrations.xero.suggestedTenant;
-          if (config.integrations.xero.metadata) {
-            config.integrations.xero.metadata = { ...config.integrations.xero.metadata };
-            delete config.integrations.xero.metadata.availableTenants;
-            delete config.integrations.xero.metadata.suggestedTenant;
-          }
-        }
-        if (config.accountingStatus) {
-          config.accountingStatus = { ...config.accountingStatus };
-          delete config.accountingStatus.availableTenants;
-          delete config.accountingStatus.suggestedTenant;
-          if (config.accountingStatus.metadata) {
-            config.accountingStatus.metadata = { ...config.accountingStatus.metadata };
-            delete config.accountingStatus.metadata.availableTenants;
-            delete config.accountingStatus.metadata.suggestedTenant;
-          }
-        }
+      if (!sessionUser.isAdmin) {
+        config = redactSetupConfigForNonAdmin_(config, false);
       }
       return res.status(200).json({ success: true, config });
     } catch (err) {
@@ -150,29 +157,8 @@ export default async function handler(req, res) {
       let updatedConfig = rawUpdatedConfig && typeof rawUpdatedConfig === "object"
         ? { ...rawUpdatedConfig, clientId: resolvedPostClientId || rawUpdatedConfig.clientId || "" }
         : rawUpdatedConfig;
-      if (!sessionUser.isAdmin && updatedConfig && typeof updatedConfig === "object") {
-        delete updatedConfig.masterSheetId;
-        delete updatedConfig.clientSheetId;
-        if (updatedConfig.integrations?.xero) {
-          updatedConfig.integrations = { ...updatedConfig.integrations, xero: { ...updatedConfig.integrations.xero } };
-          delete updatedConfig.integrations.xero.availableTenants;
-          delete updatedConfig.integrations.xero.suggestedTenant;
-          if (updatedConfig.integrations.xero.metadata) {
-            updatedConfig.integrations.xero.metadata = { ...updatedConfig.integrations.xero.metadata };
-            delete updatedConfig.integrations.xero.metadata.availableTenants;
-            delete updatedConfig.integrations.xero.metadata.suggestedTenant;
-          }
-        }
-        if (updatedConfig.accountingStatus) {
-          updatedConfig.accountingStatus = { ...updatedConfig.accountingStatus };
-          delete updatedConfig.accountingStatus.availableTenants;
-          delete updatedConfig.accountingStatus.suggestedTenant;
-          if (updatedConfig.accountingStatus.metadata) {
-            updatedConfig.accountingStatus.metadata = { ...updatedConfig.accountingStatus.metadata };
-            delete updatedConfig.accountingStatus.metadata.availableTenants;
-            delete updatedConfig.accountingStatus.metadata.suggestedTenant;
-          }
-        }
+      if (!sessionUser.isAdmin) {
+        updatedConfig = redactSetupConfigForNonAdmin_(updatedConfig, false);
       }
 
       return res.status(200).json({ success: true, config: updatedConfig });

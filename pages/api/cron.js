@@ -761,6 +761,7 @@ export default async function handler(req, res) {
         if (ukHourBurnIn >= 4 || forceAll) {
           const sbBurnIn = getSupabaseAdmin();
           let alreadyRanToday = false;
+          let allowPendingRetry = false;
           if (!forceAll && sbBurnIn) {
             const { data: burnInRow } = await sbBurnIn
               .from("system_config")
@@ -768,14 +769,23 @@ export default async function handler(req, res) {
               .eq("key", PHASE9_BURNIN_TELEMETRY_KEY)
               .maybeSingle();
             if (burnInRow?.value?.ukDateStr === ukDateBurnInStr) {
-              alreadyRanToday = true;
+              const pendingCount = Number(burnInRow?.value?.liveSheets?.pendingBridgeClientsCount || 0);
+              const retriesToday = Number(burnInRow?.value?.retryCountToday || 0);
+              const checkedAtMs = Date.parse(burnInRow?.value?.checkedAt || "") || 0;
+              if (pendingCount > 0 && retriesToday < 4 && Date.now() - checkedAtMs >= 30 * 60 * 1000) {
+                allowPendingRetry = true;
+              } else {
+                alreadyRanToday = true;
+              }
             }
           }
           if (!alreadyRanToday) {
             await ensureRedisConnected().catch(() => { });
             let burnInLockAcquired = true;
             if (redisClient?.isOpen && !forceAll) {
-              const lastRunRedis = await redisClient.get(PHASE9_BURNIN_CRON_LAST_KEY).catch(() => null);
+              const lastRunRedis = allowPendingRetry
+                ? null
+                : await redisClient.get(PHASE9_BURNIN_CRON_LAST_KEY).catch(() => null);
               if (lastRunRedis) {
                 burnInLockAcquired = false;
               } else {

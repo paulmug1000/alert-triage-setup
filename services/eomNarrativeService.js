@@ -908,7 +908,7 @@ export async function fetchOverheadTransactionContext_(sheets, {
         }
         if (targetColIdx === -1 && tki) {
           const dual = computeDualFyCalendars(tki);
-          const monthsList = dual?.pulseFyCalendar?.months || dual?.bridgeFyCalendar?.months || [];
+          const monthsList = dual?.bridgeFyCalendar?.months || dual?.pulseFyCalendar?.months || [];
           const mIdx = monthsList.findIndex((m) => m?.ym === reportMonthKey);
           if (mIdx >= 0 && mIdx < 36) {
             targetColIdx = mIdx < 12 ? 6 + mIdx : mIdx < 24 ? 21 + (mIdx - 12) : 36 + (mIdx - 24);

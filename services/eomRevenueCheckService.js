@@ -601,7 +601,11 @@ export async function extractRevenueItemsFromMasterSheet_(sheets, masterSheetId,
           tenantKeyInfo: tki || {},
           tabType: "pipeline",
         });
-        const fyCal = computeFyCalendar(tki?.fy_start_date);
+        const fyCal =
+          tki?.fyCalendar ||
+          computeFyCalendar(tki?.fy_start_date, {
+            fyCount: Math.max(3, Number(tki?.fy_count) || 3),
+          });
         const bd = computeMonthlyClientBreakdown({
           confirmedVectors: confVecs,
           pipelineVectors: pipeVecs,

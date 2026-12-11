@@ -3087,6 +3087,16 @@ export async function seedNewClientTemplatesToSupabase(
         },
         client_key_info_notes: {},
         financial_tab_meta: getCanonicalFinancialTabMeta(nowIso),
+        time_comp_controls: (() => {
+          const headerRows = Array.from({ length: 11 }, () => []);
+          headerRows[7] = ["Employee", "FTE", "Target %", "Days", "Incl?"];
+          for (let k = 0; k < 36; k++) {
+            const c0 = 12 + k * 13;
+            while (headerRows[7].length <= c0) headerRows[7].push("");
+            headerRows[7][c0] = "Billable hrs logged";
+          }
+          return { rowCount: 62, headerRows, extraRowsAfter62: [] };
+        })(),
       },
       { supabase, clientName }
     ),

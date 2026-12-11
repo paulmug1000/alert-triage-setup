@@ -848,7 +848,9 @@ test("Cat9.4: deleteJobDirect & deleteVariableRetainerSeriesDirect enforce tab/c
     expectedEndClientName: "Alpha Ltd",
     expectedJobName: "Fixed Monthly",
   });
-  assert.equal(childGuardRes.handled, false, "Child-row guard returns handled: false instead of deleting parent");
+  assert.equal(childGuardRes.handled, true, "Child-row guard fails closed instead of falling back to retired Sheets");
+  assert.notEqual(childGuardRes.deleted, true, "Child-row guard must not delete parent job");
+  assert.equal(childGuardRes.statusCode, 409);
   assert.equal(supabase.__getRows("pulse_jobs").some((j) => j.id === fixedJobId), true);
 
   // 3. deleteVariableRetainerSeriesDirect must refuse when targeted at a "fixed" retainer series

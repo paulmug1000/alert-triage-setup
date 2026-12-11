@@ -25,6 +25,8 @@ export default function OutgoingsDetailModal({
   const [appIdVal, setAppIdVal] = useState("UNRECON-GAP");
   const [resolvedColLetter, setResolvedColLetter] = useState("");
   const [resolvedSheetRow, setResolvedSheetRow] = useState(null);
+  const [resolvedOutgoingItemUuid, setResolvedOutgoingItemUuid] = useState(target?.outgoingItemUuid || null);
+  const [resolvedMonthInfo, setResolvedMonthInfo] = useState(null);
   const [existingBlocks, setExistingBlocks] = useState([]);
   const [loadingCellData, setLoadingCellData] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -236,7 +238,11 @@ export default function OutgoingsDetailModal({
         const targetContractor = String(target.contractor || "").trim().toLowerCase();
 
         let matchedContractor = null;
-        if (initialRow) {
+        const targetRowHint = target.outgoingItemUuid;
+        if (targetRowHint) {
+          matchedContractor = allRows.find(c => c.outgoingItemUuid && c.outgoingItemUuid === targetRowHint);
+        }
+        if (!matchedContractor && initialRow) {
           matchedContractor = allRows.find(c => c.sheetRow === initialRow);
         }
         if (!matchedContractor && targetContractor) {
@@ -253,7 +259,8 @@ export default function OutgoingsDetailModal({
         const targetAmountNum = parseFloat(String(target.amount || "").replace(/[£$€,\s]/g, ""));
 
         if (matchedContractor) {
-          setResolvedSheetRow(matchedContractor.sheetRow);
+          setResolvedSheetRow(matchedContractor.sheetRow ?? null);
+          setResolvedOutgoingItemUuid(matchedContractor.outgoingItemUuid || target.outgoingItemUuid || null);
 
           // If col was not resolved yet, search cells in matchedContractor for a matching block
           if (!col && matchedContractor.cells) {
@@ -273,6 +280,7 @@ export default function OutgoingsDetailModal({
               }
             }
           }
+          if (matchedMonth) setResolvedMonthInfo(matchedMonth);
 
           // 3. Inspect cell in contractor row
           const estDefaults = computeDefaultDatesForMonth(
@@ -365,11 +373,13 @@ export default function OutgoingsDetailModal({
 
   const colLetter = resolvedColLetter;
   const sheetRow = resolvedSheetRow || (target.rowNum ? parseInt(target.rowNum, 10) : null);
+  const outgoingItemUuid = resolvedOutgoingItemUuid || target.outgoingItemUuid || null;
+  const resolvedPeriodYm = String(resolvedMonthInfo?.isoMonth || target.periodYm || target.monthKey || "").trim();
   const cellCoordDisplay = colLetter && sheetRow ? `Cell ${colLetter}${sheetRow}` : (target.cellCoord || (sheetRow ? `Row ${sheetRow}` : ""));
 
   const effectiveAppId = String(appIdVal || target.appId || "").trim();
   const canViewDetails = Boolean(effectiveAppId && !isPlaceholderExpense(effectiveAppId));
-  const canSave = Boolean(resolvedClientInfo.clientId && colLetter && sheetRow);
+  const canSave = Boolean(resolvedClientInfo.clientId && (colLetter || resolvedPeriodYm) && (sheetRow || outgoingItemUuid));
 
   const handleSaveOutgoings = async () => {
     if (!canSave) return;
@@ -428,9 +438,11 @@ export default function OutgoingsDetailModal({
           clientId: resolvedClientInfo.clientId,
           clientName: resolvedClientInfo.client?.clientName || target.client?.clientName || target.clientName || "",
           contractorName: target.contractor || description,
-          cellRef: `${colLetter}${sheetRow}`,
-          colLetter,
-          sheetRow,
+          ...(sheetRow && colLetter ? { cellRef: `${colLetter}${sheetRow}` } : {}),
+          ...(colLetter ? { colLetter } : {}),
+          ...(resolvedPeriodYm ? { periodYm: resolvedPeriodYm } : {}),
+          ...(sheetRow ? { sheetRow } : {}),
+          ...(outgoingItemUuid ? { outgoingItemUuid } : {}),
           cellTotal: newCellTotal,
           blocks
         })
@@ -486,9 +498,11 @@ export default function OutgoingsDetailModal({
           clientId: resolvedClientInfo.clientId,
           clientName: resolvedClientInfo.client?.clientName || target.client?.clientName || target.clientName || "",
           contractorName: target.contractor || description,
-          cellRef: `${colLetter}${sheetRow}`,
-          colLetter,
-          sheetRow,
+          ...(sheetRow && colLetter ? { cellRef: `${colLetter}${sheetRow}` } : {}),
+          ...(colLetter ? { colLetter } : {}),
+          ...(resolvedPeriodYm ? { periodYm: resolvedPeriodYm } : {}),
+          ...(sheetRow ? { sheetRow } : {}),
+          ...(outgoingItemUuid ? { outgoingItemUuid } : {}),
           cellTotal: newCellTotal,
           blocks: updatedBlocks,
           ...(updatedBlocks.length === 0 ? { topNote: "" } : {})

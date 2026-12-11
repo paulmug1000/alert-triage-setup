@@ -5,10 +5,11 @@ import { assertClientPortalLive } from "../../../services/setupService.js";
 import { redisClient } from "../../../services/redisClient.js";
 import { memoryCache, invalidatePmaClientCache, del2TierCache } from "../../../services/cacheService.js";
 import { logPulseActivity } from "../../../services/pulseLogger.js";
-import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
+import { assertTrustedOrigin, sanitizeSpreadsheetTerms, normalizeLocalizedNumericString_ } from "../../../utils/helpers.js";
 import { flushImmediateAndScheduleBackgroundClientRecomputes } from "../../../services/masterEngineService.js";
 import { fetchOutgoingsReconciledColLetters } from "../../../services/expensesService.js";
 import { saveTableDataDirect } from "../../../services/relationalWorkspaceService.js";
+import { loadTenantKeyInfo } from "../../../services/tenantKeyInfoService.js";
 
 function colIdxToLetter_(idx) {
   let c = Number(idx) + 1;
@@ -122,9 +123,25 @@ export default async function handler(req, res) {
         ? await fetchOutgoingsReconciledColLetters(verifiedClientName, cleanClientSheetId)
         : new Set();
 
+    const tkiPortal = auth?.clientId ? await loadTenantKeyInfo(auth.clientId).catch(() => null) : null;
+    const tenantThousandsSep =
+      tkiPortal?.thousands_separator || (String(tkiPortal?.currency_symbol || "").trim() === "€" ? "." : ",");
+
     function sanitizeCell(v) {
       if (Array.isArray(v)) return v.map(sanitizeCell);
-      return sanitizeFormulaInput(v);
+      return sanitizeFormulaInput(v, tenantThousandsSep);
+    }
+
+    function normalizeCellForSave(v) {
+      if (Array.isArray(v)) return v.map(normalizeCellForSave);
+      if (typeof v === "string" && tenantThousandsSep === ".") {
+        const s = v.trim();
+        if (s && !s.startsWith("=") && !s.startsWith("'")) {
+          const conv = normalizeLocalizedNumericString_(s, tenantThousandsSep);
+          return sanitizeFormulaInput(conv, tenantThousandsSep);
+        }
+      }
+      return sanitizeCell(v);
     }
 
     // Prepare batch update data with formula injection neutralization and strict cell range validation
@@ -247,7 +264,7 @@ export default async function handler(req, res) {
       const boundedStartCol = colIdxToLetter_(minColIdx);
       const boundedEndCol = colIdxToLetter_(maxColIdx);
       const fullRange = `${canonicalSheetName}!${boundedStartCol}${minRow}:${boundedEndCol}${maxRow}`;
-      const sanitizedRows = normalizedRows.map((row) => row.map(sanitizeCell));
+      const sanitizedRows = normalizedRows.map((row) => row.map(normalizeCellForSave));
       const sheetRowsForUserEntered = sanitizedRows.map((row, rOffset) =>
         row.map((cell, cOffset) => {
           const absR = minRow + rOffset;
@@ -279,6 +296,7 @@ export default async function handler(req, res) {
           cellWrites: directCellWrites,
           confirmFormulaOverride: Boolean(req.body?.confirmFormulaOverride),
           isSysAdmin: Boolean(sessionUser?.isAdmin),
+          thousandsSeparator: tenantThousandsSep,
         })
       : { handled: true };
     if (directRes?.requiresFormulaOverride || directRes?.success === false) {
@@ -328,7 +346,7 @@ export default async function handler(req, res) {
             if (!sessionUser.isAdmin && reconciledYms.has(cleanKey)) {
               return res.status(403).json({ success: false, error: "Cannot modify expenses for a reconciled month." });
             }
-            safeMonthly[cleanKey] = sanitizeCell(rawV);
+            safeMonthly[cleanKey] = normalizeCellForSave(rawV);
           }
           if (isSenior && (ew?.isDividend || ew?.deliveryPct !== undefined)) {
             return res.status(403).json({ success: false, error: "Forbidden: Senior users cannot modify salaries or dividends." });
@@ -343,6 +361,7 @@ export default async function handler(req, res) {
               ...(Object.keys(safeMonthly).length > 0 ? { monthlyAmounts: safeMonthly } : {}),
               confirmFormulaOverride: Boolean(req.body?.confirmFormulaOverride),
               isSysAdmin: Boolean(sessionUser?.isAdmin),
+              thousandsSeparator: tenantThousandsSep,
             });
             if (divRes?.requiresFormulaOverride || divRes?.success === false) {
               return res.status(divRes.statusCode || 409).json(divRes);
@@ -358,6 +377,7 @@ export default async function handler(req, res) {
               reconciledMonths: reconciledYms,
               confirmFormulaOverride: Boolean(req.body?.confirmFormulaOverride),
               isSysAdmin: Boolean(sessionUser?.isAdmin),
+              thousandsSeparator: tenantThousandsSep,
             });
             if (expRes?.requiresFormulaOverride || expRes?.success === false) {
               return res.status(expRes.statusCode || 409).json(expRes);
@@ -376,8 +396,8 @@ export default async function handler(req, res) {
           const cleanEmp = {
             name: sanitizeCell(rawEmp?.name ?? ""),
             role: sanitizeCell(rawEmp?.role ?? ""),
-            fteSalary: sanitizeCell(rawEmp?.fteSalary ?? ""),
-            fte: sanitizeCell(rawEmp?.fte ?? ""),
+            fteSalary: normalizeCellForSave(rawEmp?.fteSalary ?? ""),
+            fte: normalizeCellForSave(rawEmp?.fte ?? ""),
             startDate: sanitizeCell(rawEmp?.startDate ?? ""),
             endDate: sanitizeCell(rawEmp?.endDate ?? ""),
             deliveryPct: sanitizeCell(rawEmp?.deliveryPct ?? ""),
@@ -390,6 +410,7 @@ export default async function handler(req, res) {
             clientName: verifiedClientName,
             employeeUuid: empUuid,
             employeeData: cleanEmp,
+            thousandsSeparator: tenantThousandsSep,
           });
           if (!empRes?.handled) {
             return res.status(400).json({ success: false, error: "Salaries entityWrites requires relational storage." });
@@ -425,7 +446,7 @@ export default async function handler(req, res) {
             for (const [ym, rawV] of Object.entries(sourceMap || {})) {
               const cleanYm = String(ym || "").trim();
               if (!/^\d{4}-\d{2}$/.test(cleanYm)) continue;
-              safeMonthly[cleanYm] = sanitizeCell(rawV);
+              safeMonthly[cleanYm] = normalizeCellForSave(rawV);
             }
             if (Object.keys(safeMonthly).length > 0) {
               const nbRes = await saveNBToFindMonthlyValues({

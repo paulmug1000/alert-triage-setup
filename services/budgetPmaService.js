@@ -17,7 +17,7 @@ import crypto from "node:crypto";
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { extractSheetIdFromUrl } from "./sheetUtils.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
-import { memoryCache } from "./cacheService.js";
+import { memoryCache, invalidatePmaClientCache } from "./cacheService.js";
 import { redisClient } from "./redisClient.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import {
@@ -164,6 +164,7 @@ function invalidateLocalBudgetViewCaches(cleanClientId, cleanMasterId) {
       redisClient.del(`pma_expenses_budget_${id}`).catch(() => {});
     }
   }
+  invalidatePmaClientCache(cleanClientId || "", cleanMasterId || null, ["budget", "views", "nbtofind", "expenses", "cash"]).catch(() => {});
 }
 
 async function rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId) {

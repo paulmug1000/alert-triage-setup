@@ -1909,10 +1909,11 @@ export async function applySalaryForecastResolution_({
       amounts: [0, 0, 0, 0, 0, 0, 0],
       sessionUser,
     });
+    const isAdminSalZero = Boolean(sessionUser?.isAdmin || sessionUser?.role === "Admin");
     return {
       success: true,
       resolutionAction,
-      message: `Zeroed out ${monthLabel || "month"} actuals${!Number.isNaN(rowNum) ? ` for row ${rowNum}` : employeeName ? ` for ${employeeName}` : ""}.`,
+      message: `Zeroed out ${monthLabel || "month"} actuals${isAdminSalZero && !Number.isNaN(rowNum) ? ` for row ${rowNum}` : employeeName ? ` for ${employeeName}` : ""}.`,
     };
   }
 

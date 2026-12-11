@@ -135,11 +135,30 @@ export default async function handler(req, res) {
         { name: "nonOpExpenseItems", val: nonOpExpenseItems, max: 200 },
         { name: "contractors", val: contractors, max: 300 },
         { name: "salaryEmployees", val: salaryEmployees, max: 300 },
-        { name: "dividends", val: dividends, max: 100 },
       ];
       for (const { name, val, max } of boundedArrays) {
         if (val !== undefined && (!Array.isArray(val) || val.length > max)) {
           return res.status(400).json({ success: false, error: `${name} must be an array of at most ${max} items.` });
+        }
+      }
+      if (dividends !== undefined) {
+        if (!dividends || typeof dividends !== "object" || Array.isArray(dividends)) {
+          return res.status(400).json({ success: false, error: "dividends must be a valid object." });
+        }
+        if (dividends.monthlyByKey !== undefined) {
+          if (!dividends.monthlyByKey || typeof dividends.monthlyByKey !== "object" || Array.isArray(dividends.monthlyByKey)) {
+            return res.status(400).json({ success: false, error: "dividends.monthlyByKey must be an object." });
+          }
+          const divKeys = Object.keys(dividends.monthlyByKey);
+          if (divKeys.length > 60) {
+            return res.status(400).json({ success: false, error: "dividends.monthlyByKey may contain at most 60 months." });
+          }
+          for (const k of divKeys) {
+            const v = dividends.monthlyByKey[k];
+            if (typeof k !== "string" || k.length > 24 || (v !== null && v !== undefined && typeof v !== "number" && typeof v !== "string")) {
+              return res.status(400).json({ success: false, error: "dividends.monthlyByKey contains an invalid entry." });
+            }
+          }
         }
       }
       const result = await pushStarterPlSetup({

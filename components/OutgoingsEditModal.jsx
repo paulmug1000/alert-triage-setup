@@ -209,9 +209,11 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
   const [savedMsg, setSavedMsg] = useState("");
   const [splitAmts, setSplitAmts] = useState({});
   const [viewingDetailsBlock, setViewingDetailsBlock] = useState(editCellData?.initialViewingBlock || null);
+  const [syncCellToEntries, setSyncCellToEntries] = useState(false);
 
   useEffect(() => {
     setViewingDetailsBlock(editCellData?.initialViewingBlock || null);
+    setSyncCellToEntries(false);
   }, [editCellData]);
 
   useEffect(() => {
@@ -326,7 +328,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
       dirtyRef.current = true;
     }
 
-    if (!dirtyRef.current) { onClose(); return; }
+    if (!dirtyRef.current && !syncCellToEntries) { onClose(); return; }
     const isTopNoteOnlyOnValueOnlyCell =
       currentBlocks.length === 0 &&
       initialBlocksCount === 0 &&
@@ -389,6 +391,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
         setEditError("Failed to save split changes. Please try again.");
       } else {
         setSplitAmts(prev => ({ ...prev, [`${blockIdx}_${targetCol}`]: "" }));
+        setSyncCellToEntries(false);
         setSavedMsg("Split saved ✓");
       }
     } finally {
@@ -433,6 +436,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
         setBlocks(prevBlocks);
         setEditError("Failed to move item. Please try again.");
       } else {
+        setSyncCellToEntries(false);
         setSavedMsg("Moved ✓");
       }
     } finally {
@@ -627,6 +631,36 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
             blocks.reduce((s, b) => s + (parseFloat(String(b.amount ?? "").replace(/[£$€,\s]/g, "")) || 0), 0) * 100
           ) / 100;
           if (Math.abs(initialCellValue - blocksTotal) <= mismatchTolerance) return null;
+          const fmtGBP = (n) => n.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+          if (syncCellToEntries) {
+            return (
+              <div style={{ marginBottom: "14px", padding: "10px 14px", background: "#f0fdf4", borderRadius: "8px", border: "1px solid #86efac", fontSize: "12px", color: "#166534", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", flexWrap: "wrap" }}>
+                <div style={{ fontWeight: 600 }}>
+                  {isAdmin
+                    ? `Outgoings cell value will be updated from £${fmtGBP(initialCellValue)} to £${fmtGBP(blocksTotal)} when you save.`
+                    : `Forecast total will be updated from £${fmtGBP(initialCellValue)} to £${fmtGBP(blocksTotal)} when you save.`}
+                </div>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => setSyncCellToEntries(false)}
+                  style={{
+                    padding: "4px 10px",
+                    background: "#ffffff",
+                    color: "#166534",
+                    border: "1px solid #86efac",
+                    borderRadius: "5px",
+                    fontSize: "11.5px",
+                    fontWeight: 600,
+                    cursor: saving ? "default" : "pointer",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  Undo
+                </button>
+              </div>
+            );
+          }
           const lockedTotal = Math.round(
             blocks.reduce((s, b) => {
               const stLower = String(b.status || "").trim().toLowerCase();
@@ -637,64 +671,103 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
             }, 0) * 100
           ) / 100;
           const canSyncToCell = initialCellValue >= lockedTotal - 0.005;
+          const targetRemainder = Math.round((initialCellValue - lockedTotal) * 100) / 100;
+          const hasLockedBlocks = lockedTotal > 0.005;
+          const hasEditablePlaceholder = blocks.some((b) => {
+            const stLower = String(b.status || "").trim().toLowerCase();
+            const isPaidB = stLower === "paid" || stLower.includes("part-paid (paid)");
+            const isRealB = Boolean(b.appId && String(b.appId).trim() !== "" && !isPlaceholderExpense(b.appId));
+            return !isRealB && !isPaidB;
+          });
+          const syncPlaceholderLabel = hasLockedBlocks
+            ? (targetRemainder > 0.005
+              ? (hasEditablePlaceholder
+                ? `Adjust placeholder to £${fmtGBP(targetRemainder)} (match £${fmtGBP(initialCellValue)})`
+                : `Add £${fmtGBP(targetRemainder)} placeholder to match £${fmtGBP(initialCellValue)}`)
+              : `Remove placeholder to match £${fmtGBP(initialCellValue)}`)
+            : `Sync placeholder to £${fmtGBP(initialCellValue)}`;
           return (
             <div style={{ marginBottom: "14px", padding: "10px 14px", background: "#fffbeb", borderRadius: "8px", border: "1px solid #f59e0b", fontSize: "12px", color: "#92400e" }}>
               <div style={{ fontWeight: 700, marginBottom: "4px" }}>
                 {isAdmin
-                  ? `Amount mismatch: Outgoings cell value is £${initialCellValue.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} while itemised entries total £${blocksTotal.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}.`
-                  : `Amount mismatch: Forecast total is £${initialCellValue.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} while itemised entries total £${blocksTotal.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}.`}
+                  ? `Amount mismatch: Outgoings cell value is £${fmtGBP(initialCellValue)} while itemised entries total £${fmtGBP(blocksTotal)}.`
+                  : `Amount mismatch: Forecast total is £${fmtGBP(initialCellValue)} while itemised entries total £${fmtGBP(blocksTotal)}.`}
               </div>
-              {canSyncToCell && (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", marginTop: "8px" }}>
                 <button
                   type="button"
+                  disabled={saving}
                   onClick={() => {
-                    const targetRemainder = Math.round((initialCellValue - lockedTotal) * 100) / 100;
-                    const lockedList = [];
-                    let firstEditable = null;
-                    for (const b of blocks) {
-                      const stLower = String(b.status || "").trim().toLowerCase();
-                      const isPaidB = stLower === "paid" || stLower.includes("part-paid (paid)");
-                      const isRealB = Boolean(b.appId && String(b.appId).trim() !== "" && !isPlaceholderExpense(b.appId));
-                      if (isRealB || isPaidB) {
-                        lockedList.push(b);
-                      } else if (!firstEditable) {
-                        firstEditable = b;
-                      }
-                    }
-                    let nextBlocks = [...lockedList];
-                    if (targetRemainder > 0.005) {
-                      if (firstEditable) {
-                        nextBlocks.push({ ...firstEditable, amount: targetRemainder });
-                      } else {
-                        nextBlocks.push({
-                          appId: generatePlaceholderId(contractor.name, dateStr),
-                          amount: targetRemainder,
-                          status: "",
-                          recDate: defaultRecDate,
-                          payDate: defaultPayDate,
-                          description: `Placeholder Entry - ${contractor.name || "Contractor"}`,
-                        });
-                      }
-                    }
-                    dirtyRef.current = true;
                     setEditError("");
-                    setBlocks(nextBlocks);
+                    setSyncCellToEntries(true);
                   }}
                   style={{
-                    marginTop: "6px",
                     padding: "5px 11px",
-                    background: "#d97706",
+                    background: "#0066cc",
                     color: "#ffffff",
                     border: "none",
                     borderRadius: "5px",
                     fontSize: "11.5px",
                     fontWeight: 600,
-                    cursor: "pointer",
+                    cursor: saving ? "default" : "pointer",
                   }}
                 >
-                  Sync placeholder to £{initialCellValue.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  {isAdmin
+                    ? `Update cell value to £${fmtGBP(blocksTotal)}`
+                    : `Update forecast total to £${fmtGBP(blocksTotal)}`}
                 </button>
-              )}
+                {canSyncToCell && (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => {
+                      const lockedList = [];
+                      let firstEditable = null;
+                      for (const b of blocks) {
+                        const stLower = String(b.status || "").trim().toLowerCase();
+                        const isPaidB = stLower === "paid" || stLower.includes("part-paid (paid)");
+                        const isRealB = Boolean(b.appId && String(b.appId).trim() !== "" && !isPlaceholderExpense(b.appId));
+                        if (isRealB || isPaidB) {
+                          lockedList.push(b);
+                        } else if (!firstEditable) {
+                          firstEditable = b;
+                        }
+                      }
+                      let nextBlocks = [...lockedList];
+                      if (targetRemainder > 0.005) {
+                        if (firstEditable) {
+                          nextBlocks.push({ ...firstEditable, amount: targetRemainder });
+                        } else {
+                          nextBlocks.push({
+                            appId: generatePlaceholderId(contractor.name, dateStr),
+                            amount: targetRemainder,
+                            status: "",
+                            recDate: defaultRecDate,
+                            payDate: defaultPayDate,
+                            description: `Placeholder Entry - ${contractor.name || "Contractor"}`,
+                          });
+                        }
+                      }
+                      dirtyRef.current = true;
+                      setEditError("");
+                      setSyncCellToEntries(false);
+                      setBlocks(nextBlocks);
+                    }}
+                    style={{
+                      padding: "5px 11px",
+                      background: "#ffffff",
+                      color: "#92400e",
+                      border: "1px solid #d97706",
+                      borderRadius: "5px",
+                      fontSize: "11.5px",
+                      fontWeight: 600,
+                      cursor: saving ? "default" : "pointer",
+                    }}
+                  >
+                    {syncPlaceholderLabel}
+                  </button>
+                )}
+              </div>
             </div>
           );
         })()}
@@ -1200,7 +1273,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
               {savedMsg && <span style={{ fontSize: "13px", color: "#2e7d32", fontWeight: "600", marginRight: "auto" }}>{savedMsg}</span>}
               <button onClick={() => onClose()}
                 style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "13px" }}>
-                {dirtyRef.current || newAmount.trim() ? "Cancel" : "Close"}
+                {dirtyRef.current || syncCellToEntries || newAmount.trim() ? "Cancel" : "Close"}
               </button>
               <button onClick={save} disabled={saving}
                 style={{ padding: "8px 22px", background: saving ? "#4caf50" : "#0066cc", color: "#fff", border: "none", borderRadius: "6px", cursor: saving ? "default" : "pointer", fontSize: "13px", fontWeight: "600", opacity: saving ? 0.8 : 1, display: "inline-flex", alignItems: "center", gap: "6px" }}>

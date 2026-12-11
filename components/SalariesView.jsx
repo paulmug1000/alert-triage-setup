@@ -10,6 +10,7 @@ import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useFocusRevalidate } from "../hooks/useFocusRevalidate";
 import PmaClientNoteBadge from "./PmaClientNoteBadge";
 import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
+import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 import {
   aggregateSelectedMonths,
   computeDividendsSelectedTotals,
@@ -3530,7 +3531,8 @@ export default function SalariesView({
                         setPsReleaseEditorOpenYm("");
                         await fetchSalaries(selectedClient, true, true);
                       } catch (err) {
-                        setPsReleaseError(err.message || "Failed to update profit share accrual release");
+                        const msg = err.message || "Failed to update profit share accrual release";
+                        setPsReleaseError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
                       } finally {
                         setSavingPsRelease(false);
                       }

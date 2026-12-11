@@ -2591,8 +2591,8 @@ export function buildDeepDiveData({
       .map((d) => {
         const allocs = d.rawAllocations?.[yearIndex] || d.allocations?.[yearIndex] || d.rawMonthlyAllocations || d.monthlyAllocations || [];
         const amt = isFYTotal
-          ? d.totals?.[yearIndex] || 0
-          : parseMoney(allocs[monthIndex] || "0");
+          ? parseMoney(d.totals?.[yearIndex] || 0, keyData?.thousandsSeparator)
+          : parseMoney(allocs[monthIndex] || "0", keyData?.thousandsSeparator);
         return {
           name: d.name,
           amount: Math.round(amt * 100) / 100,
@@ -3524,8 +3524,8 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
         deltaDC = 0;
       }
 
-      let adjDelStaffRaw = isSeniorRestricted ? 0 : (adjs.delStaff[m] || 0);
-      let adjNonDelStaffRaw = isSeniorRestricted ? 0 : (adjs.nonDelStaff[m] || 0);
+      let adjDelStaffRaw = Number(adjs.delStaff?.[m]) || 0;
+      let adjNonDelStaffRaw = Number(adjs.nonDelStaff?.[m]) || 0;
       let exactAdjDelExp = adjs.delExp[m] || 0;
       let exactAdjNonDelExp = adjs.nonDelExp[m] || 0;
       adjDelExp = Math.round(exactAdjDelExp);
@@ -3721,12 +3721,24 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
       adjNonDelExp = sumDeltaNonDelExp;
     }
 
+    const setRowCellVal = (rIdx, formattedVal, mathVal) => {
+      if (!rows[rIdx]) return;
+      if (isTotalCol) {
+        rows[rIdx].totalVal = formattedVal;
+        rows[rIdx].totalMath = mathVal;
+      } else {
+        if (!Array.isArray(rows[rIdx].monthlyValues)) rows[rIdx].monthlyValues = new Array(12).fill("");
+        rows[rIdx].monthlyValues[m] = formattedVal;
+        if (!Array.isArray(rows[rIdx].monthlyMath)) rows[rIdx].monthlyMath = new Array(12).fill(null);
+        rows[rIdx].monthlyMath[m] = mathVal;
+      }
+    };
+
     const colSelector = isTotalCol ? null : m;
     const applyDelta = (rIdx, delta) => {
       if (rows[rIdx] && rows[rIdx].label !== "Hide") {
         if ((isSeniorRestricted && (rIdx === 11 || rIdx === 22)) || isSourceRowRedacted(rIdx, colSelector)) {
-          if (isTotalCol) rows[rIdx].totalVal = "—";
-          else rows[rIdx].monthlyValues[m] = "—";
+          setRowCellVal(rIdx, "—", null);
           return;
         }
         const visualBaseline = getVisualVal(rIdx);
@@ -3742,11 +3754,7 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
           }
         }
         const newVal = formatCurrency(valToFormat);
-        if (isTotalCol) {
-          rows[rIdx].totalVal = newVal;
-        } else {
-          rows[rIdx].monthlyValues[m] = newVal;
-        }
+        setRowCellVal(rIdx, newVal, valToFormat);
       }
     };
 
@@ -3760,6 +3768,8 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
     // Recalculate Margins
     const getNewVal = (rIdx) => {
       if (!rows[rIdx] || rows[rIdx].label === "Hide") return 0;
+      const rawMath = isTotalCol ? rows[rIdx].totalMath : rows[rIdx].monthlyMath?.[m];
+      if (typeof rawMath === "number" && Number.isFinite(rawMath)) return rawMath;
       return parseMoney(isTotalCol ? rows[rIdx].totalVal : rows[rIdx].monthlyValues[m], ccySep);
     };
 
@@ -3774,18 +3784,15 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
       if (rows[31] && rows[31].label !== "Hide") {
         const newOp = getNewVal(29);
         const opSign = newTotalRev < 0 && newOp < 0 ? -1 : 1;
-        const pct = formatPercent(newTotalRev ? (newOp / newTotalRev) * opSign : 0);
-        if (isTotalCol) rows[31].totalVal = pct;
-        else rows[31].monthlyValues[m] = pct;
+        const pctRatio = newTotalRev ? (newOp / newTotalRev) * opSign : 0;
+        setRowCellVal(31, formatPercent(pctRatio), pctRatio);
       }
       if (rows[33] && rows[33].label !== "Hide") {
         if (isSeniorRestricted || isSourceRowRedacted(33, colSelector) || isSourceRowRedacted(22, colSelector)) {
-          if (isTotalCol) rows[33].totalVal = "—";
-          else rows[33].monthlyValues[m] = "—";
+          setRowCellVal(33, "—", null);
         } else {
-          const pct = formatPercent(newTotalRev ? getNewVal(22) / newTotalRev : 0);
-          if (isTotalCol) rows[33].totalVal = pct;
-          else rows[33].monthlyValues[m] = pct;
+          const pctRatio = newTotalRev ? getNewVal(22) / newTotalRev : 0;
+          setRowCellVal(33, formatPercent(pctRatio), pctRatio);
         }
       }
     } else {
@@ -3816,30 +3823,25 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
       const newTotalRev = getNewVal(8);
 
       if (rows[19] && rows[19].label !== "Hide") {
-        const pct = formatPercent(newTotalRev ? getNewVal(17) / newTotalRev : 0);
-        if (isTotalCol) rows[19].totalVal = pct;
-        else rows[19].monthlyValues[m] = pct;
+        const pctRatio = newTotalRev ? getNewVal(17) / newTotalRev : 0;
+        setRowCellVal(19, formatPercent(pctRatio), pctRatio);
       }
       if (rows[27] && rows[27].label !== "Hide") {
-        const pct = formatPercent(newTotalRev ? getNewVal(25) / newTotalRev : 0);
-        if (isTotalCol) rows[27].totalVal = pct;
-        else rows[27].monthlyValues[m] = pct;
+        const pctRatio = newTotalRev ? getNewVal(25) / newTotalRev : 0;
+        setRowCellVal(27, formatPercent(pctRatio), pctRatio);
       }
       if (rows[31] && rows[31].label !== "Hide") {
         const newOp = getNewVal(29);
         const opSign = newTotalRev < 0 && newOp < 0 ? -1 : 1;
-        const pct = formatPercent(newTotalRev ? (newOp / newTotalRev) * opSign : 0);
-        if (isTotalCol) rows[31].totalVal = pct;
-        else rows[31].monthlyValues[m] = pct;
+        const pctRatio = newTotalRev ? (newOp / newTotalRev) * opSign : 0;
+        setRowCellVal(31, formatPercent(pctRatio), pctRatio);
       }
       if (rows[33] && rows[33].label !== "Hide") {
         if (isSeniorRestricted || isSourceRowRedacted(33, colSelector) || isSourceRowRedacted(11, colSelector) || isSourceRowRedacted(22, colSelector)) {
-          if (isTotalCol) rows[33].totalVal = "—";
-          else rows[33].monthlyValues[m] = "—";
+          setRowCellVal(33, "—", null);
         } else {
-          const pct = formatPercent(newTotalRev ? (getNewVal(22) + getNewVal(11)) / newTotalRev : 0);
-          if (isTotalCol) rows[33].totalVal = pct;
-          else rows[33].monthlyValues[m] = pct;
+          const pctRatio = newTotalRev ? (getNewVal(22) + getNewVal(11)) / newTotalRev : 0;
+          setRowCellVal(33, formatPercent(pctRatio), pctRatio);
         }
       }
     }

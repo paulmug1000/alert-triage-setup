@@ -1572,6 +1572,7 @@ export async function handleEomSaveCashBalance(req, res, sheets) {
           sheetRow: targetRow,
           colIdx: targetColIdx0,
           colLetter: targetColLetter,
+          periodYm: String(cashTargetMonthKey || "").trim(),
           value: formula,
         }],
         isAdmin: true,
@@ -1696,9 +1697,10 @@ export async function handleEomAutofetchCashBalances(req, res, sheets) {
           continue;
         }
 
-        const sheetToBind = clientSheetId || masterSheetId;
-        if (sheetToBind) {
-          const auth = await verifyUserAuthorizedForSheet(sessionUser, sheetToBind, cName, sheets);
+        const idsToBind = [clientSheetId, masterSheetId].filter(Boolean);
+        let bindingFailed = false;
+        for (const sheetIdToBind of idsToBind) {
+          const auth = await verifyUserAuthorizedForSheet(sessionUser, sheetIdToBind, cName, sheets);
           if (!auth.authorized) {
             results[curIdx] = {
               clientName: cName,
@@ -1712,9 +1714,11 @@ export async function handleEomAutofetchCashBalances(req, res, sheets) {
               suggestedTotal: 0,
               note: "Forbidden workspace binding.",
             };
-            continue;
+            bindingFailed = true;
+            break;
           }
         }
+        if (bindingFailed) continue;
 
         try {
           results[curIdx] = await fetchAccountingBankBalancesForMonth({
@@ -1763,114 +1767,24 @@ export async function handleEomCreateDashboardBackup(req, res, sheets) {
     }
   }
   try {
-    const routing = await resolveClientRoutingRow_(sheets, automationCommanderSheetId, backupClientName);
-    const backupSheetId = routing?.backupSheetId || "";
     const clientCtx = await resolveSupabaseSheetContext({ spreadsheetId: clientSheetId, clientName: backupClientName }).catch(() => null);
-    const isVirtualClient = Boolean(
-      clientCtx?.clientMode === "supabase" ||
-      clientCtx?.phase9CalcMode === "pure_relational" ||
-      clientCtx?.gridStorageRetired
-    );
-
-    if (!backupSheetId || clientCtx?.phase9CalcMode === "pure_relational" || clientCtx?.gridStorageRetired) {
-      if (!isVirtualClient) {
-        return res.status(400).json({ success: false, error: "No backup destination is configured for this client." });
-      }
-      const { createClientSnapshot } = await import("./supabaseBackupService.js");
-      const snap = await createClientSnapshot({
-        clientName: clientCtx?.clientName || backupClientName,
-        triggerType: "manual",
-        label: `EOM backup (${backupWorkMonthKey})`,
-        createdBy: sessionUser?.email || "EOM",
-      });
-      await autoCompleteLinkedEomTask_(sheets, automationCommanderSheetId, backupClientName, "create_backup", backupWorkMonthKey);
-      logPmaActivity(sheets, {
-        automationCommanderSheetId,
-        clientName: backupClientName,
-        category: "EOM",
-        action: "Dashboard Backup Created",
-        summary: `Created cloud workspace backup snapshot for ${backupClientName}`,
-        details: { clientName: backupClientName, cloudSnapshot: true, snapshotId: snap?.id || null }
-      }).catch(e => console.error("PMA log failed:", e));
-      return res.status(200).json({ success: true, cloudSnapshot: true, snapshotId: snap?.id || null });
-    }
-
-    const sheetsApi = sheets || (await getSheetsClient());
-    const now = new Date();
-    const yy = String(now.getFullYear()).slice(2);
-    const mm = String(now.getMonth() + 1).padStart(2, "0");
-    const dd = String(now.getDate()).padStart(2, "0");
-    const tabName = `${yy}${mm}${dd}`;
-
-    const backupMeta = await withRetry(() => sheetsApi.spreadsheets.get({ spreadsheetId: backupSheetId, fields: "sheets.properties" }));
-    const existingSheet = backupMeta.data.sheets.find(s => s.properties.title === tabName);
-    if (existingSheet) {
-      await withRetry(() => sheetsApi.spreadsheets.batchUpdate({
-        spreadsheetId: backupSheetId,
-        requestBody: { requests: [{ deleteSheet: { sheetId: existingSheet.properties.sheetId } }] }
-      }));
-    }
-
-    if (isVirtualClient) {
-      await withRetry(() => sheetsApi.spreadsheets.batchUpdate({
-        spreadsheetId: backupSheetId,
-        requestBody: {
-          requests: [{ addSheet: { properties: { title: tabName, index: 0 } } }]
-        }
-      }));
-    } else {
-      const sourceMeta = await withRetry(() => sheetsApi.spreadsheets.get({ spreadsheetId: clientSheetId, fields: "sheets.properties" }));
-      const sourceSheet = sourceMeta.data.sheets.find(s => s.properties.title === "Dashboard");
-      if (!sourceSheet) return res.status(400).json({ success: false, error: "Client dashboard configuration not found." });
-      const sourceSheetId = sourceSheet.properties.sheetId;
-
-      const copyResp = await withRetry(() => sheetsApi.spreadsheets.sheets.copyTo({
-        spreadsheetId: clientSheetId, sheetId: sourceSheetId, requestBody: { destinationSpreadsheetId: backupSheetId }
-      }));
-      const newSheetId = copyResp.data.sheetId;
-
-      await withRetry(() => sheetsApi.spreadsheets.batchUpdate({
-        spreadsheetId: backupSheetId,
-        requestBody: {
-          requests: [{ updateSheetProperties: { properties: { sheetId: newSheetId, title: tabName, index: 0 }, fields: "title,index" } }]
-        }
-      }));
-    }
-
-    let sourceData = [];
-    if (clientCtx?.phase9CalcMode === "pure_relational") {
-      const { loadRelationalFinancialGrids } = await import("./relationalFinancialViewHelper.js");
-      const relFin = await loadRelationalFinancialGrids(clientCtx, ["Dashboard"], { includeFormulas: false });
-      sourceData = relFin?.tabs?.Dashboard?.values_grid || [];
-    } else {
-      const sourceDataResp = await withRetry(() => sheets.spreadsheets.values.get({
-        spreadsheetId: clientSheetId, range: "Dashboard!A1:ZZ", valueRenderOption: "UNFORMATTED_VALUE", dateTimeRenderOption: "SERIAL_NUMBER"
-      }));
-      sourceData = sourceDataResp.data.values || [];
-    }
-
-    if (sourceData.length > 0) {
-      if (!isVirtualClient) {
-        await withRetry(() => sheets.spreadsheets.values.clear({ spreadsheetId: backupSheetId, range: `'${tabName}'!A1:ZZ` }));
-      }
-      const bkpCols = Math.max(1, ...sourceData.map((r) => (Array.isArray(r) ? r.length : 1)));
-      await withRetry(() => sheets.spreadsheets.values.update({
-        spreadsheetId: backupSheetId, range: `'${tabName}'!A1:${colIndexToLetter(bkpCols)}${sourceData.length}`, valueInputOption: "RAW", requestBody: { values: sourceData }
-      }));
-    }
-
+    const { createClientSnapshot } = await import("./supabaseBackupService.js");
+    const snap = await createClientSnapshot({
+      clientName: clientCtx?.clientName || backupClientName,
+      triggerType: "manual",
+      label: `EOM backup (${backupWorkMonthKey})`,
+      createdBy: sessionUser?.email || "EOM",
+    });
     await autoCompleteLinkedEomTask_(sheets, automationCommanderSheetId, backupClientName, "create_backup", backupWorkMonthKey);
-
     logPmaActivity(sheets, {
       automationCommanderSheetId,
       clientName: backupClientName,
       category: "EOM",
       action: "Dashboard Backup Created",
-      summary: `Created dashboard backup sheet '${tabName}' for ${backupClientName}`,
-      details: { clientName: backupClientName, tabName }
+      summary: `Created workspace backup snapshot for ${backupClientName}`,
+      details: { clientName: backupClientName, cloudSnapshot: true, snapshotId: snap?.id || null }
     }).catch(e => console.error("PMA log failed:", e));
-
-    return res.status(200).json({ success: true, tabName });
+    return res.status(200).json({ success: true, cloudSnapshot: true, snapshotId: snap?.id || null });
   } catch (err) {
     return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
@@ -1935,6 +1849,8 @@ export async function handleEomMarkMonthActual(req, res, sheets) {
         clientName: perfClientName,
         rowNum: 2,
         colIdx: targetColIdx0,
+        fieldKey: "forecast_actual",
+        periodYm: String(targetMonthKey || "").trim(),
         value: "Actual",
         confirmFormulaOverride,
         isSysAdmin,

@@ -95,7 +95,39 @@ async function main() {
     const clientSheetId =
       String(row.client_sheet_id || "").trim() ||
       (row.normalized_key ? `sb-client-${row.normalized_key}` : "");
+    const isRetiredGrid =
+      row.metadata?.grid_storage_retired === true ||
+      row.metadata?.phase9_calc_mode === "pure_relational";
     try {
+      if (isRetiredGrid) {
+        const [relA, relB] = await Promise.all([
+          getClientSettings({
+            clientName: name,
+            masterSheetId,
+            clientSheetId,
+            bypassCache: true,
+            forceMode: "relational",
+          }),
+          getClientSettings({
+            clientName: name,
+            masterSheetId,
+            clientSheetId,
+            bypassCache: true,
+            forceMode: "relational",
+          }),
+        ]);
+        const diffs = findDiffs(relA, relB);
+        const hasValidSettings = Boolean(relA && typeof relA === "object" && relA.accounting && relA.customisation);
+        if (diffs.length === 0 && hasValidSettings) {
+          passCount++;
+          console.log(`PASS  | ${name.padEnd(28)} | 0 diffs (pure_relational determinism)`);
+          continue;
+        }
+        failCount++;
+        console.log(`FAIL  | ${name.padEnd(28)} | determinism check failed (${diffs.length} diffs)`);
+        continue;
+      }
+
       const [gridRes, relRes] = await Promise.all([
         getClientSettings({
           clientName: name,

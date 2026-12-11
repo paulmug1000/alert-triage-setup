@@ -102,32 +102,6 @@ export default function PortalNBToFindView({
     return nbData?.headers?.[selectedYear] || nbData?.headers?.[1] || [];
   }, [nbData, selectedYear]);
 
-  // Row 18: "New business to find" figures from NBtoFind tab
-  const monthlyAllocations = useMemo(() => {
-    return nbData?.allocations?.[selectedYear] || nbData?.monthlyAllocations || [];
-  }, [nbData, selectedYear]);
-
-  const numAllocations = useMemo(() => {
-    return monthlyAllocations.map((v) => parseMoney(v));
-  }, [monthlyAllocations]);
-
-  const totalTarget = useMemo(() => {
-    return numAllocations.reduce((acc, v) => acc + v, 0);
-  }, [numAllocations]);
-
-  // Row 23: "NB to find direct costs" figures from NBtoFind tab (only in Revenue mode)
-  const monthlyDirectCosts = useMemo(() => {
-    return nbData?.directCosts?.[selectedYear] || nbData?.monthlyDirectCosts || [];
-  }, [nbData, selectedYear]);
-
-  const numDirectCosts = useMemo(() => {
-    return monthlyDirectCosts.map((v) => parseMoney(v));
-  }, [monthlyDirectCosts]);
-
-  const totalDirectCosts = useMemo(() => {
-    return numDirectCosts.reduce((acc, v) => acc + v, 0);
-  }, [numDirectCosts]);
-
   const rawSymbol =
     (propCurrencySymbol && propCurrencySymbol !== "£" ? propCurrencySymbol : null) ||
     data?.currencySymbol ||
@@ -142,6 +116,32 @@ export default function PortalNBToFindView({
     data?.clientInfo?.thousandsSeparator ||
     propThousandsSeparator ||
     (currencySymbol === "€" ? "." : ",");
+
+  // Row 18: "New business to find" figures from NBtoFind tab
+  const monthlyAllocations = useMemo(() => {
+    return nbData?.allocations?.[selectedYear] || nbData?.monthlyAllocations || [];
+  }, [nbData, selectedYear]);
+
+  const numAllocations = useMemo(() => {
+    return monthlyAllocations.map((v) => parseMoney(v, thousandsSeparator));
+  }, [monthlyAllocations, thousandsSeparator]);
+
+  const totalTarget = useMemo(() => {
+    return numAllocations.reduce((acc, v) => acc + v, 0);
+  }, [numAllocations]);
+
+  // Row 23: "NB to find direct costs" figures from NBtoFind tab (only in Revenue mode)
+  const monthlyDirectCosts = useMemo(() => {
+    return nbData?.directCosts?.[selectedYear] || nbData?.monthlyDirectCosts || [];
+  }, [nbData, selectedYear]);
+
+  const numDirectCosts = useMemo(() => {
+    return monthlyDirectCosts.map((v) => parseMoney(v, thousandsSeparator));
+  }, [monthlyDirectCosts, thousandsSeparator]);
+
+  const totalDirectCosts = useMemo(() => {
+    return numDirectCosts.reduce((acc, v) => acc + v, 0);
+  }, [numDirectCosts]);
 
   const formatGBP = (val) => {
     return formatMoney(val, 0, currencySymbol, thousandsSeparator);

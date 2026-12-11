@@ -203,7 +203,8 @@ export async function handleUpdateOutgoingsVendor(req, res, sheets) {
     return res.status(400).json({ success: false, error: "Missing clientSheetId or sheetRow" });
   }
 
-  let rowNum = parseInt(sheetRow, 10);
+  let rowNum = sheetRow !== null && sheetRow !== undefined && sheetRow !== "" ? parseInt(sheetRow, 10) : NaN;
+  let resolvedUnpinnedUuid = false;
   if (outgoingItemUuid) {
     try {
       const anchor = await resolveAuthoritativeInputAnchor({
@@ -214,12 +215,15 @@ export async function handleUpdateOutgoingsVendor(req, res, sheets) {
         expectedSection: "contractor",
         fallbackRowNum: rowNum,
       });
-      if (anchor.rowNum) rowNum = anchor.rowNum;
+      if (anchor?.rowNum) rowNum = anchor.rowNum;
+      else if (anchor?.resolved && anchor.outgoingItemUuid && anchor.rowNum == null) {
+        resolvedUnpinnedUuid = true;
+      }
     } catch (anchorErr) {
       return res.status(anchorErr.statusCode || 409).json({ success: false, error: anchorErr.message });
     }
   }
-  if (isNaN(rowNum) || rowNum < 13 || rowNum > 110) {
+  if (!resolvedUnpinnedUuid && (isNaN(rowNum) || rowNum < 13 || rowNum > 110)) {
     return res.status(400).json({ success: false, error: "Invalid row for Outgoings contractor" });
   }
 
@@ -228,7 +232,7 @@ export async function handleUpdateOutgoingsVendor(req, res, sheets) {
     const directVendorUpd = await updateOutgoingsVendorDirect({
       clientSheetId: sheetIdClean,
       clientName: req.body?.clientName || "",
-      sheetRow: rowNum,
+      sheetRow: Number.isInteger(rowNum) ? rowNum : null,
       outgoingItemUuid,
       vendorName,
       vatFlag,
@@ -473,6 +477,61 @@ export async function handleGetOutgoings(req, res, sheets) {
           deliveryPct,
           cells,
         });
+      }
+
+      if (usedRelReads && Array.isArray(relLookup?.outgoingItems)) {
+        const seenConUuids = new Set(contractors.map((c) => c.outgoingItemUuid).filter(Boolean));
+        const entriesByConId = new Map();
+        for (const ce of relLookup?.contractorEntries || []) {
+          if (!ce?.outgoing_item_id) continue;
+          const list = entriesByConId.get(ce.outgoing_item_id) || [];
+          list.push(ce);
+          entriesByConId.set(ce.outgoing_item_id, list);
+        }
+        for (const oe of relLookup.outgoingItems) {
+          if (String(oe?.section || "").trim().toLowerCase() !== "contractor") continue;
+          if (oe?.sheet_row_num !== null && oe?.sheet_row_num !== undefined) continue;
+          if (oe?.id && seenConUuids.has(oe.id)) continue;
+          const uName = String(oe?.name || "").trim();
+          if (!uName || uName.toLowerCase() === "contractors" || uName.startsWith("Total") || uName.startsWith("=")) continue;
+          const oeEntries = entriesByConId.get(oe.id) || [];
+          const ymAmts = oe?.monthly_ym_amounts && typeof oe.monthly_ym_amounts === "object" ? oe.monthly_ym_amounts : {};
+          const uCells = {};
+          for (const month of months) {
+            const isoYm = String(month.isoMonth || "").trim();
+            const rawAmt = isoYm && ymAmts[isoYm] !== undefined ? ymAmts[isoYm] : "";
+            const numV = rawAmt !== "" && rawAmt !== null && rawAmt !== undefined ? Number(String(rawAmt).replace(/[£$€,\s]/g, "")) : NaN;
+            const numericValue = Number.isFinite(numV) ? Math.round(numV * 100) / 100 : null;
+            const mEntries = oeEntries.filter((e) => (isoYm && e.period_ym === isoYm) || e.sheet_col_letter === month.colLetter);
+            const blocks = mEntries.map((e) => ({
+              appId: e.external_app_id || "UNRECON-GAP",
+              amount: Number(e.amount) || 0,
+              description: e.description || "",
+              recDate: e.received_date || "",
+              payDate: e.payment_date || "",
+              status: e.status || "pending",
+              entryUuid: e.id || null,
+            }));
+            const topNote = String((isoYm && oe?.field_notes?.[`ym:${isoYm}`]) || oe?.field_notes?.[month.colLetter] || "").trim();
+            uCells[month.colLetter] = {
+              value: numericValue !== null ? `£${numericValue.toLocaleString("en-GB")}` : "",
+              numericValue,
+              note: topNote,
+              topNote,
+              blocks,
+            };
+          }
+          contractors.push({
+            sheetRow: null,
+            outgoingItemUuid: oe.id || null,
+            name: uName,
+            vatFlag: String(oe.vat_applicable || "").trim(),
+            invTiming: String(oe.invoice_timing || "").trim(),
+            payTiming: String(oe.payment_timing || "").trim(),
+            deliveryPct: oe.delivery_pct !== null && oe.delivery_pct !== undefined ? String(oe.delivery_pct) : "",
+            cells: uCells,
+          });
+        }
       }
 
       const extraOutgoingsRows = [];

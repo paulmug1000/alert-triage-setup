@@ -33,6 +33,7 @@ import {
   resolveClientSheetIdFromMaster,
   resolveSupabaseSheetContext,
   commitDirectRelationalProjectionToEngine_,
+  isVirtualSupabaseSheetId,
 } from "./masterEngineService.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
@@ -1394,6 +1395,17 @@ export async function saveInitialTaxSetupData({
       return created;
     };
 
+    // Zero out inactive stagger columns (G:J -> fy1_months[0..3], raw_row[6..9]) before writing active slots
+    for (const rNum of [32, 33, 34, 35]) {
+      const vr = ensureVatRow(rNum);
+      for (let colOff = 0; colOff < 4; colOff++) {
+        vr.fy1_months[colOff] = 0;
+        vr.raw_row[6 + colOff] = 0;
+      }
+      vatByRow.set(rNum, vr);
+    }
+
+    const activeSlotFormulasByCol = new Map();
     const savedVatSummary = [];
     for (const slot of vatSlots || []) {
       const slotKey = String(slot?.slotKey || "").trim().toLowerCase();
@@ -1411,10 +1423,11 @@ export async function saveInitialTaxSetupData({
         vr.raw_row[6 + colOffset] = effVal;
         vatByRow.set(rNum, vr);
       }
+      activeSlotFormulasByCol.set(vatCol, `=if(KeyInfo!$F$6=${f6Num},${vatSigned},0)`);
       savedVatSummary.push(`${authSpec?.paymentMonthShort || slot.paymentMonthShort || vatCol}: ${round2(parseYear0Number(slot.amount))}`);
     }
 
-    if (savedVatSummary.length > 0) {
+    {
       const vatPayload = [32, 33, 34, 35].map((rNum) => {
         const vr = vatByRow.get(rNum);
         const rowOut = {
@@ -1442,6 +1455,24 @@ export async function saveInitialTaxSetupData({
     }
 
     await commitDirectRelationalProjectionToEngine_(sbCtx, ["Cash", "VAT"]);
+    if (sbCtx.sheetBridgeMode === "live" && sbCtx.clientSheetId && !isVirtualSupabaseSheetId(sbCtx.clientSheetId)) {
+      try {
+        const bridgeSheets = await getSheetsClient();
+        const vatRowCells = ["G", "H", "I", "J"].map((colLetter) => activeSlotFormulasByCol.get(colLetter) ?? 0);
+        await withRetry(() =>
+          bridgeSheets.spreadsheets.values.update({
+            spreadsheetId: sbCtx.clientSheetId,
+            range: "VAT!G32:J35",
+            valueInputOption: "USER_ENTERED",
+            requestBody: {
+              values: [vatRowCells, vatRowCells, vatRowCells, vatRowCells],
+            },
+          })
+        );
+      } catch (bridgeVatErr) {
+        console.warn("[taxSetupService] Live Sheet Bridge VAT!G32:J35 sync warning:", bridgeVatErr?.message || bridgeVatErr);
+      }
+    }
     // Best-effort: mirror initial tax estimates into `pulse_tax_bills` when Migration 0044 is active
     try {
       const { checkTaxBillsSchemaStatus } = await import("./taxBillsSchemaStatus.js");

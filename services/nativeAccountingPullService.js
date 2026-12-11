@@ -65,6 +65,7 @@ import {
 } from "./nativeConnectorUtils.js";
 import {
   derivePlCategoriesFromLines,
+  invalidateTenantKeyInfoCache,
   loadTenantKeyInfo,
   persistMasterAccountingOrgIdDirect,
   upsertTenantKeyInfo,
@@ -3434,7 +3435,7 @@ async function persistPlGridToRelationalTable_(ctx, sourceTab, nextGrid) {
   invalidateClientRelationalMasterCache(ctx.clientName);
 }
 
-async function syncTenantPlCategoriesFromDb_(ctx, { headerLabel = "Description", logLabel = "syncTenantPlCategoriesFromDb_" } = {}) {
+export async function syncTenantPlCategoriesFromDb_(ctx, { headerLabel = "Description", logLabel = "syncTenantPlCategoriesFromDb_" } = {}) {
   if (!ctx?.clientId) return [];
   const supabase = getSupabaseAdmin();
   if (!supabase) return [];
@@ -3458,6 +3459,7 @@ async function syncTenantPlCategoriesFromDb_(ctx, { headerLabel = "Description",
     if (isSame) return plCategories;
 
     await upsertTenantKeyInfo(ctx, { pl_categories: plCategories }, { supabase });
+    invalidateTenantKeyInfoCache(ctx.clientName, ctx.clientId);
     await import("./clientSettingsService.js")
       .then(({ invalidateClientSettingsOnlyCache }) =>
         invalidateClientSettingsOnlyCache(ctx.clientName, { includeCrmPreview: false })

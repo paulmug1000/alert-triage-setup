@@ -34,7 +34,8 @@ import { refreshXeroTokens } from "./xeroService.js";
 import { refreshQBTokens, assertValidQBRealmId } from "./quickbooksService.js";
 import { saveClientSettings } from "./clientSettingsService.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
-import { loadTenantKeyInfo, computeRemainingPlCategories } from "./tenantKeyInfoService.js";
+import { loadTenantKeyInfo, computeRemainingPlCategories, invalidateTenantKeyInfoCache } from "./tenantKeyInfoService.js";
+import { syncTenantPlCategoriesFromDb_ } from "./nativeAccountingPullService.js";
 
 const MONTH_NAMES_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -448,11 +449,11 @@ export async function suggestAccountingSettings({ clientName, masterSheetId, isA
     try {
       const tki = await loadTenantKeyInfo(supaCtx.clientId);
       if (tki) {
-        if (tki.fy_start_date) currentKeyInfo["Start date"] = String(tki.fy_start_date).trim();
-        if (tki.vat_quarters) currentKeyInfo["VAT quarters"] = String(tki.vat_quarters).trim();
-        if (tki.vat_payment_scheme) currentKeyInfo["VAT payment scheme"] = String(tki.vat_payment_scheme).trim();
-        if (tki.paye_cycle) currentKeyInfo["PAYE cycle"] = String(tki.paye_cycle).trim();
-        if (tki.primary_currency) currentKeyInfo["Primary currency"] = String(tki.primary_currency).trim();
+        if (tki.fy_start_date) currentKeyInfo["Pulse tracker start date:"] = String(tki.fy_start_date).trim();
+        if (tki.vat_quarters) currentKeyInfo["VAT quarters:"] = String(tki.vat_quarters).trim();
+        if (tki.vat_payment_scheme) currentKeyInfo["VAT payment scheme:"] = String(tki.vat_payment_scheme).trim();
+        if (tki.paye_cycle) currentKeyInfo["PAYE cycle:"] = String(tki.paye_cycle).trim();
+        if (tki.primary_currency) currentKeyInfo["Primary currency:"] = String(tki.primary_currency).trim();
       }
     } catch (err) {
       console.warn("⚠️ Could not read relational KeyInfo settings:", err.message);
@@ -706,11 +707,11 @@ export async function suggestAccountingSettings({ clientName, masterSheetId, isA
     financialYearEndMonth,
     financialYearEndDay,
     currentKeyInfoValues: {
-      startDate: currentKeyInfo["Pulse tracker start date:"] || currentKeyInfo["Tracker start date:"] || "",
-      vatQuarters: currentKeyInfo["VAT quarters:"] || "",
-      vatScheme: currentKeyInfo["VAT payment scheme:"] || "",
-      payeCycle: currentKeyInfo["PAYE cycle:"] || "",
-      primaryCurrency: currentKeyInfo["Primary currency:"] || "GBP"
+      startDate: currentKeyInfo["Pulse tracker start date:"] || currentKeyInfo["Tracker start date:"] || currentKeyInfo["Start date"] || "",
+      vatQuarters: currentKeyInfo["VAT quarters:"] || currentKeyInfo["VAT quarters"] || "",
+      vatScheme: currentKeyInfo["VAT payment scheme:"] || currentKeyInfo["VAT payment scheme"] || "",
+      payeCycle: currentKeyInfo["PAYE cycle:"] || currentKeyInfo["PAYE cycle"] || "",
+      primaryCurrency: currentKeyInfo["Primary currency:"] || currentKeyInfo["Primary currency"] || "GBP"
     },
     suggestions: {
       startDate: suggestedStartDate,
@@ -1208,6 +1209,15 @@ export async function applyCategoryMappings({ clientName, masterSheetId, mapping
       }
     }
   });
+
+  const supaCtx = await resolveSupabaseSheetContext({
+    clientName,
+    spreadsheetId: cleanMasterId,
+  }).catch(() => null);
+  if (supaCtx?.clientId) {
+    await syncTenantPlCategoriesFromDb_(supaCtx, { logLabel: "applyCategoryMappings" }).catch(() => {});
+    invalidateTenantKeyInfoCache(supaCtx.clientName || clientName, supaCtx.clientId);
+  }
 
   return { success: true, message: "Category mapping rules successfully applied to Pulse." };
 }

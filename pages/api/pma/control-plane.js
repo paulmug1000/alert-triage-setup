@@ -68,13 +68,11 @@ function buildClientRegistryPayload_(raw = {}, { isUpdate = false } = {}) {
   const clientSheetUrl = String(raw.client_sheet_url || "").trim();
   const masterSheetUrl = String(raw.master_sheet_url || "").trim();
   const reconSheetUrl = String(raw.recon_sheet_url || "").trim();
-  const backupSheetUrl = String(raw.backup_sheet_url || "").trim();
 
   const payload = {
     client_name: clientName,
     normalized_key: normalizedKey,
     status,
-    webapp_version: String(raw.webapp_version || "").trim(),
     client_sheet_url: clientSheetUrl,
     client_sheet_id: extractSheetIdFromUrl(clientSheetUrl) || String(raw.client_sheet_id || "").trim(),
     master_sheet_id: extractSheetIdFromUrl(masterSheetUrl) || String(raw.master_sheet_id || "").trim(),

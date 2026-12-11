@@ -428,10 +428,36 @@ export default function CrossCheckView({
         { key: "closing_bank_balance", domain: "balance_sheet", label: "Closing bank balance (Pulse vs balance sheet)", displayMode: "variance", help: "Actual closing bank balance in Pulse vs included bank accounts on Balance Sheet." },
         { key: "dividends_and_drawings", domain: "balance_sheet", label: "Dividends (Pulse vs equity movement)", displayMode: "variance", help: "Pulse Dividends vs Equity Dividend account movement (click to inspect DLA too)." },
         { key: "trade_debtors_ar", domain: "balance_sheet", label: "Trade debtors / AR (unpaid invoices vs BS)", displayMode: "variance", help: "Unpaid gross invoices issued up to month-end vs Balance Sheet Accounts Receivable." },
-        { key: "vat_position", domain: "balance_sheet", label: "Balance sheet VAT liability (anchor)", displayMode: "accounting", help: "Month-end VAT creditor/debtor balance on Balance Sheet alongside Pulse VAT status." },
-      ],
-    },
+      {
+        key: "vat_position",
+        domain: "balance_sheet",
+        label: "Balance sheet VAT liability (anchor)",
+        displayMode: "accounting",
+        help: "Month-end VAT creditor/debtor balance on Balance Sheet alongside Pulse VAT status.",
+      },
+    ],
+  },
   ];
+
+  const findMatrixRowDef = (key) => {
+    for (const sec of MATRIX_SECTIONS) {
+      const found = sec.rows.find((r) => r.key === key);
+      if (found) return found;
+    }
+    return null;
+  };
+
+  const stickyCol1Style = (overrides = {}) => ({
+    position: "sticky",
+    left: 0,
+    zIndex: 2,
+    background: "#ffffff",
+    minWidth: "280px",
+    width: "300px",
+    borderRight: "1px solid #e2e8f0",
+    boxShadow: "2px 0 4px rgba(15, 23, 42, 0.06)",
+    ...overrides,
+  });
 
   // ============================================================================
   // RENDER: FLEET OVERVIEW
@@ -796,22 +822,20 @@ export default function CrossCheckView({
           </div>
 
           {/* Closed-Month Matrix */}
-          <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", overflowX: "auto", marginBottom: "20px" }}>
-            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+          <div style={{ position: "relative", background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", overflowX: "auto", marginBottom: "20px" }}>
+            <table style={{ width: "100%", borderCollapse: "separate", borderSpacing: 0, fontSize: "12px" }}>
               <thead>
-                <tr style={{ background: "#f8fafc", borderBottom: "2px solid #cbd5e1" }}>
+                <tr style={{ background: "#f8fafc" }}>
                   <th
-                    style={{
-                      position: "sticky",
-                      left: 0,
-                      zIndex: 2,
+                    style={stickyCol1Style({
+                      zIndex: 4,
                       background: "#f8fafc",
                       padding: "10px 14px",
                       textAlign: "left",
-                      minWidth: "280px",
                       color: "#0f172a",
-                      borderRight: "1px solid #e2e8f0",
-                    }}
+                      borderRight: "1px solid #cbd5e1",
+                      borderBottom: "2px solid #cbd5e1",
+                    })}
                   >
                     Cross-check line (click any cell to inspect)
                   </th>
@@ -826,7 +850,7 @@ export default function CrossCheckView({
                           minWidth: "104px",
                           color: isHl ? "#0047AB" : "#334155",
                           background: isHl ? "#eff6ff" : "#f8fafc",
-                          borderBottom: isHl ? "2px solid #0047AB" : undefined,
+                          borderBottom: isHl ? "2px solid #0047AB" : "2px solid #cbd5e1",
                           whiteSpace: "nowrap",
                         }}
                       >
@@ -844,7 +868,9 @@ export default function CrossCheckView({
                       minWidth: "120px",
                       background: "#f1f5f9",
                       borderLeft: "1px solid #cbd5e1",
+                      borderBottom: "2px solid #cbd5e1",
                       color: "#0f172a",
+                      whiteSpace: "nowrap",
                     }}
                   >
                     Closed period total
@@ -854,20 +880,35 @@ export default function CrossCheckView({
               <tbody>
                 {MATRIX_SECTIONS.map((sec) => (
                   <React.Fragment key={sec.title}>
-                    <tr style={{ background: "#f1f5f9", borderTop: "1px solid #cbd5e1", borderBottom: "1px solid #e2e8f0" }}>
+                    <tr style={{ background: "#f1f5f9" }}>
                       <td
-                        colSpan={months.length + 2}
-                        style={{
+                        style={stickyCol1Style({
+                          zIndex: 3,
+                          background: "#f1f5f9",
                           padding: "8px 14px",
                           fontWeight: 700,
                           color: "#1e293b",
                           fontSize: "12px",
+                          borderTop: "1px solid #cbd5e1",
+                          borderBottom: "1px solid #cbd5e1",
+                          borderRight: "1px solid #cbd5e1",
+                        })}
+                      >
+                        {sec.title}
+                      </td>
+                      <td
+                        colSpan={months.length + 1}
+                        style={{
+                          background: "#f1f5f9",
+                          padding: "8px 12px",
+                          fontWeight: 400,
+                          color: "#64748b",
+                          fontSize: "12px",
+                          borderTop: "1px solid #cbd5e1",
+                          borderBottom: "1px solid #cbd5e1",
                         }}
                       >
-                        {sec.title}{" "}
-                        <span style={{ fontWeight: 400, color: "#64748b", marginLeft: "8px" }}>
-                          {sec.subtitle}
-                        </span>
+                        {sec.subtitle}
                       </td>
                     </tr>
                     {sec.rows.map((rowDef) => {
@@ -910,19 +951,15 @@ export default function CrossCheckView({
                       })();
 
                       return (
-                        <tr key={rowDef.key} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                        <tr key={rowDef.key}>
                           <td
                             title={rowDef.help}
-                            style={{
-                              position: "sticky",
-                              left: 0,
-                              zIndex: 1,
-                              background: "#ffffff",
+                            style={stickyCol1Style({
                               padding: "8px 14px",
-                              borderRight: "1px solid #e2e8f0",
+                              borderBottom: "1px solid #f1f5f9",
                               fontWeight: rowDef.bold ? 700 : 500,
                               color: "#0f172a",
-                            }}
+                            })}
                           >
                             {rowDef.label}
                           </td>
@@ -958,6 +995,8 @@ export default function CrossCheckView({
                                   color: st.color,
                                   fontWeight: rowDef.bold || c.status === "unexplained_variance" || c.status === "drifted_since_signoff" ? 700 : 500,
                                   fontVariantNumeric: "tabular-nums",
+                                  borderBottom: "1px solid #f1f5f9",
+                                  borderRight: "1px solid #f8fafc",
                                   outline: isHl ? "1px solid #93c5fd" : undefined,
                                 }}
                               >
@@ -977,6 +1016,7 @@ export default function CrossCheckView({
                               textAlign: "right",
                               background: "#f8fafc",
                               borderLeft: "1px solid #cbd5e1",
+                              borderBottom: "1px solid #f1f5f9",
                               fontWeight: 700,
                               fontVariantNumeric: "tabular-nums",
                               color: "#0f172a",
@@ -1083,65 +1123,93 @@ export default function CrossCheckView({
               <span>Handled differently by design (corporation tax, depreciation, non-operating &amp; DLA)</span>
             </button>
             {showStructuralFooter && (
-              <div style={{ marginTop: "12px", overflowX: "auto" }}>
-                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+              <div style={{ position: "relative", marginTop: "12px", overflowX: "auto" }}>
+                <table style={{ width: "100%", borderCollapse: "separate", borderSpacing: 0, fontSize: "12px" }}>
                   <thead>
-                    <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0" }}>
-                      <th style={{ padding: "7px 10px", textAlign: "left" }}>Item</th>
+                    <tr style={{ background: "#f8fafc" }}>
+                      <th
+                        style={stickyCol1Style({
+                          zIndex: 3,
+                          background: "#f8fafc",
+                          padding: "7px 14px",
+                          textAlign: "left",
+                          borderBottom: "1px solid #cbd5e1",
+                          borderRight: "1px solid #cbd5e1",
+                        })}
+                      >
+                        Item
+                      </th>
                       {months.map((m) => (
-                        <th key={m.ym} style={{ padding: "7px 10px", textAlign: "right" }}>{m.label}</th>
+                        <th
+                          key={m.ym}
+                          style={{
+                            padding: "7px 10px",
+                            textAlign: "right",
+                            minWidth: "104px",
+                            whiteSpace: "nowrap",
+                            background: "#f8fafc",
+                            borderBottom: "1px solid #cbd5e1",
+                          }}
+                        >
+                          {m.label}
+                        </th>
                       ))}
                     </tr>
                   </thead>
                   <tbody>
-                    <tr style={{ borderBottom: "1px solid #f1f5f9" }}>
-                      <td style={{ padding: "7px 10px", fontWeight: 600 }}>Pulse estimated corporation tax</td>
-                      {months.map((m) => (
-                        <td key={m.ym} style={{ padding: "7px 10px", textAlign: "right" }}>
-                          {fmtMoney(m.handledDifferently?.corpTax?.pulseEstimate, currency)}
+                    {[
+                      {
+                        label: "Pulse estimated corporation tax",
+                        bold: true,
+                        getVal: (m) => m.handledDifferently?.corpTax?.pulseEstimate,
+                      },
+                      {
+                        label: "Accounting P&L corporation tax",
+                        getVal: (m) => m.handledDifferently?.corpTax?.accountingPl,
+                      },
+                      {
+                        label: "Balance sheet corporation tax liability",
+                        getVal: (m) => m.handledDifferently?.corpTax?.bsLiability,
+                      },
+                      {
+                        label: "Pulse scheduled depreciation (Outgoings)",
+                        getVal: (m) => m.handledDifferently?.depreciation?.pulseAmount,
+                      },
+                      {
+                        label: "Accounting depreciation (ignored in Pulse P&L)",
+                        getVal: (m) => m.handledDifferently?.depreciation?.accountingPl,
+                      },
+                      {
+                        label: "Director loan / drawings monthly movement (BS)",
+                        getVal: (m) => m.handledDifferently?.dlaMovement?.periodMovement,
+                      },
+                    ].map((fRow) => (
+                      <tr key={fRow.label}>
+                        <td
+                          style={stickyCol1Style({
+                            padding: "7px 14px",
+                            fontWeight: fRow.bold ? 600 : 400,
+                            borderBottom: "1px solid #f1f5f9",
+                            color: "#0f172a",
+                          })}
+                        >
+                          {fRow.label}
                         </td>
-                      ))}
-                    </tr>
-                    <tr style={{ borderBottom: "1px solid #f1f5f9" }}>
-                      <td style={{ padding: "7px 10px" }}>Accounting P&amp;L corporation tax</td>
-                      {months.map((m) => (
-                        <td key={m.ym} style={{ padding: "7px 10px", textAlign: "right" }}>
-                          {fmtMoney(m.handledDifferently?.corpTax?.accountingPl, currency)}
-                        </td>
-                      ))}
-                    </tr>
-                    <tr style={{ borderBottom: "1px solid #f1f5f9" }}>
-                      <td style={{ padding: "7px 10px" }}>Balance sheet corporation tax liability</td>
-                      {months.map((m) => (
-                        <td key={m.ym} style={{ padding: "7px 10px", textAlign: "right" }}>
-                          {fmtMoney(m.handledDifferently?.corpTax?.bsLiability, currency)}
-                        </td>
-                      ))}
-                    </tr>
-                    <tr style={{ borderBottom: "1px solid #f1f5f9" }}>
-                      <td style={{ padding: "7px 10px" }}>Pulse scheduled depreciation (Outgoings)</td>
-                      {months.map((m) => (
-                        <td key={m.ym} style={{ padding: "7px 10px", textAlign: "right" }}>
-                          {fmtMoney(m.handledDifferently?.depreciation?.pulseAmount, currency)}
-                        </td>
-                      ))}
-                    </tr>
-                    <tr style={{ borderBottom: "1px solid #f1f5f9" }}>
-                      <td style={{ padding: "7px 10px" }}>Accounting depreciation (ignored in Pulse P&amp;L)</td>
-                      {months.map((m) => (
-                        <td key={m.ym} style={{ padding: "7px 10px", textAlign: "right" }}>
-                          {fmtMoney(m.handledDifferently?.depreciation?.accountingPl, currency)}
-                        </td>
-                      ))}
-                    </tr>
-                    <tr style={{ borderBottom: "1px solid #f1f5f9" }}>
-                      <td style={{ padding: "7px 10px" }}>Director loan / drawings monthly movement (BS)</td>
-                      {months.map((m) => (
-                        <td key={m.ym} style={{ padding: "7px 10px", textAlign: "right" }}>
-                          {fmtMoney(m.handledDifferently?.dlaMovement?.periodMovement, currency)}
-                        </td>
-                      ))}
-                    </tr>
+                        {months.map((m) => (
+                          <td
+                            key={m.ym}
+                            style={{
+                              padding: "7px 10px",
+                              textAlign: "right",
+                              borderBottom: "1px solid #f1f5f9",
+                              fontVariantNumeric: "tabular-nums",
+                            }}
+                          >
+                            {fmtMoney(fRow.getVal(m), currency)}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
               </div>
@@ -1223,6 +1291,165 @@ export default function CrossCheckView({
                 </div>
 
                 {/* Contextual drilldowns */}
+                {activeDrill.rowDef.key === "operating_profit_residual" && activeDrill.monthObj?.hasPl && (() => {
+                  const cells = activeDrill.monthObj.cells || {};
+                  const invRevVar = Number(cells.invoiced_vs_acct_revenue?.variance || 0);
+                  const payeVar = Number(cells.staff_costs?.variance || 0);
+                  const ohVar = Number(cells.overheads_expenses?.variance || 0);
+                  const residualVar = Number(activeDrill.cell?.variance || 0);
+                  const otherDiff = Math.round((residualVar - (invRevVar - payeVar - ohVar)) * 100) / 100;
+                  const driverRows = [
+                    {
+                      key: "invoiced_vs_acct_revenue",
+                      label: "Invoiced revenue vs accounting P&L income",
+                      lineVar: invRevVar,
+                      profitImpact: invRevVar,
+                    },
+                    {
+                      key: "staff_costs",
+                      label: "PAYE payroll (Pulse − accounting P&L)",
+                      lineVar: payeVar,
+                      profitImpact: -payeVar,
+                    },
+                    {
+                      key: "overheads_expenses",
+                      label: "Overheads & expenses (Pulse − accounting P&L)",
+                      lineVar: ohVar,
+                      profitImpact: -ohVar,
+                    },
+                  ];
+                  const unmappedList = activeDrill.drilldown?.unmappedAccounts || [];
+                  return (
+                    <div style={{ marginBottom: "16px" }}>
+                      <div style={{ fontSize: "12px", fontWeight: 700, marginBottom: "4px", color: "#0f172a" }}>
+                        What drives this variance in {activeDrill.monthObj.label}
+                      </div>
+                      <div style={{ fontSize: "11px", color: "#64748b", marginBottom: "8px" }}>
+                        Higher Pulse revenue or lower Pulse payroll/overheads vs accounting creates a positive (+) operating profit variance.
+                      </div>
+                      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                        <thead>
+                          <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0" }}>
+                            <th style={{ padding: "6px", textAlign: "left" }}>Driver</th>
+                            <th style={{ padding: "6px", textAlign: "right" }}>Line variance</th>
+                            <th style={{ padding: "6px", textAlign: "right" }}>Impact on profit</th>
+                            <th style={{ padding: "6px", textAlign: "right" }}>Action</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {driverRows.map((dr) => {
+                            const targetDef = findMatrixRowDef(dr.key);
+                            return (
+                              <tr key={dr.key} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                                <td style={{ padding: "6px" }}>{dr.label}</td>
+                                <td style={{ padding: "6px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                                  {fmtMoney(dr.lineVar, currency)}
+                                </td>
+                                <td
+                                  style={{
+                                    padding: "6px",
+                                    textAlign: "right",
+                                    fontWeight: 600,
+                                    fontVariantNumeric: "tabular-nums",
+                                    color: Math.abs(dr.profitImpact) > 1 ? "#b91c1c" : "#047857",
+                                  }}
+                                >
+                                  {fmtMoney(dr.profitImpact, currency)}
+                                </td>
+                                <td style={{ padding: "6px", textAlign: "right" }}>
+                                  {targetDef && (
+                                    <button
+                                      type="button"
+                                      onClick={() => openCellDrill(targetDef, activeDrill.monthObj)}
+                                      style={{
+                                        padding: "3px 8px",
+                                        fontSize: "11px",
+                                        fontWeight: 600,
+                                        background: "#eff6ff",
+                                        color: "#0047AB",
+                                        border: "1px solid #bfdbfe",
+                                        borderRadius: "4px",
+                                        cursor: "pointer",
+                                      }}
+                                    >
+                                      Inspect
+                                    </button>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                          {Math.abs(otherDiff) > 0.02 && (
+                            <tr style={{ borderBottom: "1px solid #f1f5f9" }}>
+                              <td style={{ padding: "6px", color: "#475569" }}>Other / profit share / rounding</td>
+                              <td style={{ padding: "6px", textAlign: "right", color: "#94a3b8" }}>—</td>
+                              <td style={{ padding: "6px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                                {fmtMoney(otherDiff, currency)}
+                              </td>
+                              <td style={{ padding: "6px", textAlign: "right", color: "#94a3b8" }}>—</td>
+                            </tr>
+                          )}
+                          <tr style={{ background: "#f8fafc", borderTop: "1px solid #cbd5e1", fontWeight: 700 }}>
+                            <td style={{ padding: "7px 6px" }}>Unexplained operating profit variance</td>
+                            <td style={{ padding: "7px 6px" }} />
+                            <td
+                              style={{
+                                padding: "7px 6px",
+                                textAlign: "right",
+                                fontVariantNumeric: "tabular-nums",
+                                color: Math.abs(residualVar) > 1 ? "#b91c1c" : "#047857",
+                              }}
+                            >
+                              {fmtMoney(residualVar, currency)}
+                            </td>
+                            <td style={{ padding: "7px 6px" }} />
+                          </tr>
+                        </tbody>
+                      </table>
+                      {unmappedList.length > 0 && (
+                        <div
+                          style={{
+                            marginTop: "8px",
+                            padding: "8px 10px",
+                            background: "#fffbeb",
+                            border: "1px solid #fde68a",
+                            borderRadius: "6px",
+                            fontSize: "12px",
+                            color: "#92400e",
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            gap: "8px",
+                            flexWrap: "wrap",
+                          }}
+                        >
+                          <span>
+                            {unmappedList.length} unmapped Income / Cost of sales account{unmappedList.length === 1 ? "" : "s"} in this month may cause mirror mismatches between Direct costs and Overheads.
+                          </span>
+                          {findMatrixRowDef("unmapped_accounts") && (
+                            <button
+                              type="button"
+                              onClick={() => openCellDrill(findMatrixRowDef("unmapped_accounts"), activeDrill.monthObj)}
+                              style={{
+                                padding: "3px 8px",
+                                fontSize: "11px",
+                                fontWeight: 600,
+                                background: "#ffffff",
+                                color: "#92400e",
+                                border: "1px solid #f59e0b",
+                                borderRadius: "4px",
+                                cursor: "pointer",
+                              }}
+                            >
+                              Inspect unmapped
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
                 {activeDrill.rowDef.key === "rev_phasing_bridge" && activeDrill.drilldown?.revPhasingJobs?.length > 0 && (
                   <div style={{ marginBottom: "16px" }}>
                     <div style={{ fontSize: "12px", fontWeight: 700, marginBottom: "6px" }}>Jobs driving revenue phasing in {activeDrill.monthObj.label}</div>

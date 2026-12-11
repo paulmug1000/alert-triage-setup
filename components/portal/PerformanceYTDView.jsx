@@ -246,16 +246,16 @@ export default function PerformanceYTDView({
     });
   }, [dataReady, urlHydratedKey, hydrateKey, activeYear, endMonthIdx]);
 
-  // Parse numerical money string (e.g. "£45,270" -> 45270)
+  // Parse numerical money string (e.g. "£45,270", "€45.270,50" -> 45270.5)
   const parseNum = (val) => {
     if (typeof val === "number") return val;
     if (!val) return 0;
     const str = String(val).trim();
     if (str.includes("%")) {
-      const clean = str.replace("%", "").trim();
+      const clean = str.replace(/%/g, "").replace(",", ".").trim();
       return (parseFloat(clean) || 0) / 100;
     }
-    return parseMoney(val);
+    return parseMoney(val, thousandsSeparator);
   };
 
   const formatMoney = (val) => {
@@ -280,7 +280,7 @@ export default function PerformanceYTDView({
     if (l === "gross profit") {
       return { bg: "#e69138", color: "#ffffff", bold: true, isMajor: true };
     }
-    if (l === "total overheads") {
+    if (l === "total overheads" || l === "total outgoings") {
       return { bg: "#45818e", color: "#ffffff", bold: true, isMajor: true };
     }
     if (l === "operating profit") {
@@ -329,13 +329,18 @@ export default function PerformanceYTDView({
 
   // Calculate YTD row totals
   const ytdRows = (activeYear.rows || []).map((row) => {
-    const label = row.label;
-    const isPct = label.includes("%") || label.toLowerCase().includes("ratio");
+    const label = String(row.label || "");
+    const lowerLabel = label.toLowerCase();
+    const isPct = label.includes("%") || lowerLabel.includes("ratio") || lowerLabel.includes("margin");
     const monthVals = (row.monthlyValues || []).slice(0, endMonthIdx);
 
     let ytdTotalVal = 0;
     if (!isPct) {
-      ytdTotalVal = monthVals.reduce((acc, v) => acc + parseNum(v), 0);
+      ytdTotalVal = monthVals.reduce((acc, v, mIdx) => {
+        const rawM = row.monthlyMath?.[mIdx];
+        if (typeof rawM === "number" && Number.isFinite(rawM)) return acc + rawM;
+        return acc + parseNum(v);
+      }, 0);
     }
 
     return {
@@ -379,7 +384,7 @@ export default function PerformanceYTDView({
     }) ||
     findYtdRow(["total income", "total revenue", "total turnover", "revenue", "income"]);
   const ytdGpRow = findYtdRow(["gross profit"]);
-  const ytdOverheadsRow = findYtdRow(["total overheads", "overheads"]);
+  const ytdOverheadsRow = findYtdRow(["total outgoings", "total overheads", "overheads"]);
   const ytdOpRow = findYtdRow(["operating profit"]);
   const ytdStaffDelRow = findYtdRow(["staff costs - delivery", "delivery staff"]);
   const ytdStaffNonDelRow = findYtdRow(["staff costs - non-delivery", "overhead staff"]);
@@ -553,7 +558,7 @@ export default function PerformanceYTDView({
     const ddType = getDeepDiveType(rowLabel);
     const norm = normalizeComparisonMetric(rowLabel);
     const isComposite = COMPOSITE_METRIC_KEYS.has(norm.metricKey);
-    if ((!ddType && !isComposite) || !val || val === "—" || val === "" || Math.abs(parseMoney(val)) < 0.001) return;
+    if ((!ddType && !isComposite) || !val || val === "—" || val === "" || Math.abs(parseMoney(val, thousandsSeparator)) < 0.001) return;
 
     const rect = e.currentTarget.getBoundingClientRect();
     const isYTDTotal = mIdx === -1;
@@ -1593,7 +1598,7 @@ export default function PerformanceYTDView({
         months={displayedMonths}
         statuses={(activeYear.statusValues || activeYear.monthStatuses || []).slice(0, displayedMonths.length)}
         revenue={chartRevVals}
-        grossProfit={chartGpVals}
+        grossProfit={isNoGrossProfitMode ? [] : chartGpVals}
         operatingProfit={chartOpVals}
         revenueLabel={revenueLabel}
         currencySymbol={currencySymbol}

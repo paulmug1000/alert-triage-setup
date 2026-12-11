@@ -211,6 +211,7 @@ export async function saveNBToFindMonthlyValuesDirect({
   cellNotes,
   confirmFormulaOverride = false,
   isSysAdmin = false,
+  thousandsSeparator = null,
 }) {
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "inputs")) return { handled: false };
@@ -230,14 +231,19 @@ export async function saveNBToFindMonthlyValuesDirect({
   }
 
   const supabase = getSupabaseAdmin();
-  let [{ data: existing, error: fetchErr }, ymLookups] = await Promise.all([
+  let [{ data: existing, error: fetchErr }, ymLookups, tkiNb] = await Promise.all([
     supabase
       .from("pulse_nb_to_find")
       .select("*")
       .eq("client_id", sbCtx.clientId)
       .maybeSingle(),
     loadClientYmLookups_(sbCtx, supabase).catch(() => null),
+    thousandsSeparator ? Promise.resolve(null) : loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
   ]);
+  const effNbSep =
+    thousandsSeparator ||
+    tkiNb?.thousands_separator ||
+    (String(tkiNb?.currency_symbol || "").trim() === "€" ? "." : null);
   if (fetchErr) throw new Error(`Failed loading NBtoFind record: ${fetchErr.message}`);
   if (!existing?.id) {
     existing = await ensureNbToFindRowDirect_(supabase, sbCtx);
@@ -311,13 +317,15 @@ export async function saveNBToFindMonthlyValuesDirect({
       const cleanVal =
         rowNum === 25
           ? (String(val ?? "").trim().toLowerCase() === "no" ? "No" : "Yes")
-          : sanitizeFormulaInput(String(val ?? "").trim());
+          : sanitizeFormulaInput(String(val ?? "").trim(), effNbSep);
       if (Number.isNaN(colIdx) || !NBTF_MONTHLY_COL_SET.has(colIdx)) {
         const cleanYm = String(colOrYm || "").trim();
         if (/^\d{4}-\d{2}$/.test(cleanYm) && !nbtfYmToCol.has(cleanYm)) {
           const tmpObj = {};
           const tmpF = {};
-          const res = applyNormalizedCellWrite_(tmpObj, tmpF, cleanYm, "NBtoFind", r0, 0, cleanVal);
+          const res = applyNormalizedCellWrite_(tmpObj, tmpF, cleanYm, "NBtoFind", r0, 0, cleanVal, {
+            thousandsSeparator: effNbSep,
+          });
           if (res.value === "" && !res.formula) delete outOfWinNbYmMaps[rowNum][cleanYm];
           else outOfWinNbYmMaps[rowNum][cleanYm] = res.value;
           const semPrefix = rowNum === 3 ? "manual_revenue_targets" : rowNum === 5 ? "manual_direct_costs" : rowNum === 10 ? "total_income_targets" : "use_nb_flags";
@@ -328,7 +336,9 @@ export async function saveNBToFindMonthlyValuesDirect({
         }
         continue;
       }
-      const res = applyNormalizedCellWrite_(rawCells, customFormulas, `${r0}:${colIdx}`, "NBtoFind", r0, colIdx, cleanVal);
+      const res = applyNormalizedCellWrite_(rawCells, customFormulas, `${r0}:${colIdx}`, "NBtoFind", r0, colIdx, cleanVal, {
+        thousandsSeparator: effNbSep,
+      });
       const targetMonthlyObj =
         rowNum === 3 ? revTargets : rowNum === 5 ? manualDc : rowNum === 10 ? incTargets : useNbFlags;
       if (res.value === "" && !res.formula) delete targetMonthlyObj[String(colIdx)];

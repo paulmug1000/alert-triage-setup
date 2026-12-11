@@ -6,7 +6,8 @@ export default function Index() {
   const router = useRouter();
 
   useEffect(() => {
-    router.replace("/pma");
+    const qs = typeof window !== "undefined" ? (window.location.search || "") : "";
+    router.replace(`/pma${qs}`);
   }, [router]);
 
   return (
@@ -39,9 +40,12 @@ export async function getServerSideProps(context) {
     };
   }
 
+  const resolvedUrl = String(context?.resolvedUrl || "");
+  const qIdx = resolvedUrl.indexOf("?");
+  const qs = qIdx >= 0 ? resolvedUrl.slice(qIdx) : "";
   return {
     redirect: {
-      destination: "/pma",
+      destination: `/pma${qs}`,
       permanent: false,
     },
   };

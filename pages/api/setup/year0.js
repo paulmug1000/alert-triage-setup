@@ -42,7 +42,7 @@ function redactYear0ForRole(payload, isAdmin) {
   };
   if (!payload.breakdown || typeof payload.breakdown !== "object") return payload;
   const nextBreakdown = { ...payload.breakdown };
-  for (const k of ["revenue", "cosStaff", "otherCos", "nonCosStaff", "overheads"]) {
+  for (const k of ["revenue", "cosStaff", "otherCos", "nonCosStaff", "overheads", "corpTax"]) {
     if (Array.isArray(nextBreakdown[k])) {
       nextBreakdown[k] = nextBreakdown[k].map(redactLine);
     }

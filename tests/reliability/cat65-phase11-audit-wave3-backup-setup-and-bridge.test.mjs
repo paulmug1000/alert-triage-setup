@@ -26,7 +26,7 @@ describe("Cat65 — Phase 11 Forensic Audit Wave 3 (Backup, Setup, Tools & Sheet
     assert.ok(tblNames.has("pulse_scenarios"));
 
     const backupSrc = fs.readFileSync(path.join(REPO_ROOT, "services/supabaseBackupService.js"), "utf8");
-    assert.ok(backupSrc.includes('"bridge_fy_start_date"'));
+    assert.ok(backupSrc.includes('"sheet_fy_start_date"'));
     assert.ok(backupSrc.includes('"pulse_master_sync_configs"'));
     assert.ok(backupSrc.includes("hasMatchingClientId"));
     assert.ok(backupSrc.includes("recalculateClientPureRelational"));

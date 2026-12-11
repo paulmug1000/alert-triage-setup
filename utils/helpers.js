@@ -1240,6 +1240,52 @@ export function filterClientsForUser(allClients, user) {
   });
 }
 
+export function normalizeLocalizedNumericString_(trimmed, thousandsSeparator = null) {
+  if (typeof trimmed !== "string") return "";
+  let s = trimmed.trim();
+  if (!s) return "";
+  if (thousandsSeparator !== ".") return s;
+  const isParen = /^\([^)]+\)$/.test(s);
+  const inner = isParen ? s.slice(1, -1).trim() : s;
+  const hasComma = inner.includes(",");
+  const hasDot = inner.includes(".");
+  if (hasComma && hasDot) {
+    if (inner.lastIndexOf(",") > inner.lastIndexOf(".")) {
+      const conv = inner.replace(/\./g, "").replace(",", ".");
+      return isParen ? `(${conv})` : conv;
+    }
+    return s;
+  }
+  if (hasComma) {
+    const commaCount = (inner.match(/,/g) || []).length;
+    if (commaCount === 1) {
+      const parts = inner.split(",");
+      const digitsAfter = parts[1]?.replace(/[^0-9]/g, "") || "";
+      if (digitsAfter.length === 1 || digitsAfter.length === 2 || parts[0].replace(/[^0-9]/g, "").length > 0) {
+        const conv = inner.replace(",", ".");
+        return isParen ? `(${conv})` : conv;
+      }
+    }
+    const conv = inner.replace(/,/g, "");
+    return isParen ? `(${conv})` : conv;
+  }
+  if (hasDot) {
+    const dotCount = (inner.match(/\./g) || []).length;
+    if (dotCount > 1) {
+      const conv = inner.replace(/\./g, "");
+      return isParen ? `(${conv})` : conv;
+    }
+    const lastDot = inner.lastIndexOf(".");
+    const beforeDotDigits = inner.slice(0, lastDot).replace(/[^0-9]/g, "");
+    const afterDotDigits = inner.slice(lastDot + 1).replace(/[^0-9]/g, "");
+    if (afterDotDigits.length === 3 && /^[1-9]\d{0,2}$/.test(beforeDotDigits)) {
+      const conv = inner.replace(/\./g, "");
+      return isParen ? `(${conv})` : conv;
+    }
+  }
+  return s;
+}
+
 const FORMATTED_NUM_MANTISSA =
   "(?:0(?:\\.\\d+)?|[1-9]\\d{0,2}(?:,\\d{3})+(?:\\.\\d+)?|[1-9]\\d*(?:\\.\\d+)?|\\.\\d+)";
 const FORMATTED_PAREN_NUM_RE = new RegExp(
@@ -1256,11 +1302,12 @@ const FORMATTED_PLAIN_NUM_RE = /^([+-])?(?:0(?:\.\d+)?|[1-9]\d*(?:\.\d+)?|\.\d+)
  * or signed numeric strings into a finite JS number (or null if invalid).
  * Rejects leading-zero codes (e.g. "0012"), double signs, formulas, and text.
  */
-export function parseFormattedNumericInput(val, { allowPlain = false, allowParens = true } = {}) {
+export function parseFormattedNumericInput(val, { allowPlain = false, allowParens = true, thousandsSeparator = null } = {}) {
   if (typeof val === "number") return Number.isFinite(val) ? (val === 0 ? 0 : val) : null;
   if (typeof val !== "string") return null;
-  const trimmed = val.trim();
-  if (!trimmed || trimmed.startsWith("'") || trimmed.startsWith("=")) return null;
+  const rawTrimmed = val.trim();
+  if (!rawTrimmed || rawTrimmed.startsWith("'") || rawTrimmed.startsWith("=")) return null;
+  const trimmed = normalizeLocalizedNumericString_(rawTrimmed, thousandsSeparator);
 
   if (allowParens && FORMATTED_PAREN_NUM_RE.test(trimmed)) {
     const cleaned = trimmed.replace(/[()£$€,\s]/g, "");
@@ -1304,11 +1351,12 @@ export function parseFormattedNumericInput(val, { allowPlain = false, allowParen
  * Parses numeric strings with optional currency symbols (£/$/€), comma grouping,
  * percentages, and accounting parentheses (e.g. "(£500)" -> -500).
  */
-export function parseAccountingFloat(val, { stripPercent = false, strict = false } = {}) {
+export function parseAccountingFloat(val, { stripPercent = false, strict = false, thousandsSeparator = null } = {}) {
   if (typeof val === "number") return Number.isFinite(val) ? val : null;
   if (val === null || val === undefined || val === "" || typeof val === "boolean") return null;
-  const s = String(val).trim();
-  if (!s || s === "-" || s.startsWith("#") || s.startsWith("=")) return null;
+  const rawS = String(val).trim();
+  if (!rawS || rawS === "-" || rawS.startsWith("#") || rawS.startsWith("=")) return null;
+  const s = normalizeLocalizedNumericString_(rawS, thousandsSeparator);
   const isParen = /^\([^)]+\)$/.test(s);
   const inner = isParen ? s.slice(1, -1).trim() : s;
   if (isParen && inner.includes("-")) return null;
@@ -1322,20 +1370,59 @@ export function parseAccountingFloat(val, { stripPercent = false, strict = false
 }
 
 /**
+ * Normalizes localized currency/numeric strings (e.g. "€1.250,50", "€10.000") on a
+ * job payload into canonical dot-decimal finite numbers/strings before save processing.
+ */
+export function normalizeJobMoneyFieldsForSave(job, thousandsSeparator = null) {
+  if (!job || typeof job !== "object" || thousandsSeparator !== ".") return job;
+  const normScalar = (v) => {
+    if (v === undefined || v === null || v === "" || typeof v === "number") return v;
+    const s = String(v).trim();
+    if (!s || s.startsWith("=")) return v;
+    const n = parseAccountingFloat(s, { stripPercent: false, strict: true, thousandsSeparator });
+    return n !== null && Number.isFinite(n) ? n : v;
+  };
+  const next = { ...job };
+  for (const k of ["revenue", "directCosts", "jobRevenue", "contractorCosts", "externalCosts", "rechargedExpenses"]) {
+    if (k in next) next[k] = normScalar(next[k]);
+  }
+  if (Array.isArray(next.invoices)) {
+    next.invoices = next.invoices.map((inv) =>
+      inv && typeof inv === "object"
+        ? { ...inv, amount: normScalar(inv.amount), ofWhichRechgd: normScalar(inv.ofWhichRechgd) }
+        : inv
+    );
+  }
+  if (Array.isArray(next.directExpenses)) {
+    next.directExpenses = next.directExpenses.map((exp) =>
+      exp && typeof exp === "object" ? { ...exp, amount: normScalar(exp.amount) } : exp
+    );
+  }
+  if (Array.isArray(next.varMonthForecasts)) {
+    next.varMonthForecasts = next.varMonthForecasts.map((mf) =>
+      mf && typeof mf === "object"
+        ? { ...mf, revenue: normScalar(mf.revenue), directCosts: normScalar(mf.directCosts) }
+        : mf
+    );
+  }
+  return next;
+}
+
+/**
  * Sanitize user inputs to prevent CSV / Spreadsheet formula injection (CWE-1236).
  * Neutralizes strings starting with =, +, -, @ by prefixing with a single quote ',
  * unless the string is a valid finite numeric value.
  */
-export function sanitizeFormulaInput(val) {
+export function sanitizeFormulaInput(val, thousandsSeparator = null) {
   if (typeof val !== "string") return val;
   const trimmed = val.trim();
   if (!trimmed) return val;
   // If it's a valid finite number, it is safe (e.g. "-500", "+25.5")
   if (!isNaN(Number(trimmed))) return val;
-  // If it's a signed currency/comma-formatted number (e.g. "-£974", "-1,500", "+£500"),
+  // If it's a signed currency/comma-formatted number (e.g. "-£974", "-1,500", "+£500", "-€1.250,50"),
   // normalize to a clean finite numeric string instead of escaping as forced text.
   if (/^[+-]/.test(trimmed)) {
-    const parsed = parseFormattedNumericInput(trimmed, { allowPlain: true, allowParens: false });
+    const parsed = parseFormattedNumericInput(trimmed, { allowPlain: true, allowParens: false, thousandsSeparator });
     if (parsed !== null) return String(parsed);
   }
   // If it starts with formula trigger characters (including after leading whitespace or quotes), neutralize it
@@ -3264,9 +3351,14 @@ export function isPipelineJobSuppressed(likelihood, copiedToConf) {
 export function sanitizeRedirectUrl(url, defaultTarget = "/pma") {
   if (!url || typeof url !== "string") return defaultTarget;
   const trimmed = url.trim();
+  const normalizeRootToPma_ = (pathStr) => {
+    if (pathStr === "/") return "/pma";
+    if (pathStr.startsWith("/?")) return `/pma${pathStr.slice(1)}`;
+    return pathStr;
+  };
   // Valid relative internal path: starts with / and not // or /\
   if (trimmed.startsWith("/") && !trimmed.startsWith("//") && !trimmed.startsWith("/\\")) {
-    return trimmed;
+    return normalizeRootToPma_(trimmed);
   }
   // Explicit trusted domains
   try {
@@ -3284,7 +3376,10 @@ export function sanitizeRedirectUrl(url, defaultTarget = "/pma") {
       trustedHosts.push("localhost", "127.0.0.1");
     }
     if (trustedHosts.includes(parsed.hostname)) {
-      return trimmed;
+      if (parsed.pathname === "/") {
+        parsed.pathname = "/pma";
+      }
+      return parsed.toString();
     }
   } catch (_) { }
   return defaultTarget;

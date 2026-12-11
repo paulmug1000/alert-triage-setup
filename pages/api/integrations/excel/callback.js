@@ -13,6 +13,7 @@ import { saveIntegrationTokens, getIntegrationTokens } from "../../../../service
 import { verifySignedOAuthState, safeCompareSecret, verifyCallbackSessionInitiator, getTrustedClientIp, checkRateLimit } from "../../../../services/authService.js";
 import { notifyStaffOnClientConnection } from "../../../../services/connectionNotifier.js";
 import { sanitizeRedirectUrl, resolveCanonicalOAuthHost, sanitizeSpreadsheetTerms } from "../../../../utils/helpers.js";
+import { resolveSupabaseSheetContext, isVirtualSupabaseSheetId } from "../../../../services/masterEngineService.js";
 
 function parseCookies(cookieHeader) {
   if (!cookieHeader) return {};
@@ -156,7 +157,17 @@ export default async function handler(req, res) {
 
     // 6. Encrypt and store tokens in Central Vault ONLY after file access is verified (preserving existing link metadata on reconnect)
     const prevMeta = existingGrant?.metadata || {};
-    const resolvedMasterId = masterSheetId || existingGrant?.masterSheetId || "";
+    let resolvedMasterId = masterSheetId || existingGrant?.masterSheetId || "";
+    if ((!resolvedMasterId || isVirtualSupabaseSheetId(resolvedMasterId)) && (clientName || clientKey)) {
+      const sbCtx = await resolveSupabaseSheetContext({
+        clientName: clientName || clientKey,
+        clientId: statePayload?.clientId || "",
+        spreadsheetId: resolvedMasterId || statePayload?.clientSheetId || "",
+      }).catch(() => null);
+      if (sbCtx?.masterSheetId) {
+        resolvedMasterId = sbCtx.masterSheetId;
+      }
+    }
     const mergedTokens = {
       ...tokens,
       refreshToken: tokens.refreshToken || existingGrant?.tokens?.refreshToken || ""

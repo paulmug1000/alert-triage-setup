@@ -6,7 +6,8 @@ export default function AlertsPage() {
   const router = useRouter();
 
   useEffect(() => {
-    router.replace("/pma/alerts");
+    const qs = typeof window !== "undefined" ? (window.location.search || "") : "";
+    router.replace(`/pma/alerts${qs}`);
   }, [router]);
 
   return (
@@ -18,10 +19,13 @@ export default function AlertsPage() {
   );
 }
 
-export async function getServerSideProps() {
+export async function getServerSideProps(context) {
+  const resolvedUrl = String(context?.resolvedUrl || "");
+  const qIdx = resolvedUrl.indexOf("?");
+  const qs = qIdx >= 0 ? resolvedUrl.slice(qIdx) : "";
   return {
     redirect: {
-      destination: "/pma/alerts",
+      destination: `/pma/alerts${qs}`,
       permanent: false,
     },
   };

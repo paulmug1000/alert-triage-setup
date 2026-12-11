@@ -2154,8 +2154,14 @@ export async function saveCashflowReconCellsDirect({
   });
 
   let cashRec = projRes?.grids?.Cash || null;
-  if (!cashRec && !isPureEntityRecon) {
-    cashRec = (await getLiveClientTabGrid_(sbCtx, "Cash", { includeNotes: true }))?.data || null;
+  if (!cashRec) {
+    if (!isPureEntityRecon) {
+      cashRec = (await getLiveClientTabGrid_(sbCtx, "Cash", { includeNotes: true }))?.data || null;
+    } else {
+      const { loadRelationalFinancialGrids } = await import("./relationalFinancialViewHelper.js");
+      const relFin = await loadRelationalFinancialGrids(sbCtx, ["Cash"], { includeFormulas: false }).catch(() => null);
+      cashRec = relFin?.tabs?.Cash || null;
+    }
   }
   const cashVals = cashRec?.values || cashRec?.values_grid;
   const cashNotes = cashRec?.notes || cashRec?.notes_grid || {};
@@ -2165,11 +2171,26 @@ export async function saveCashflowReconCellsDirect({
     const r0 = u0.rowNum - 1;
     const c0 = u0.colIdx;
     const rawVal = cashVals?.[r0]?.[c0];
-    if (rawVal !== undefined) {
+    if (rawVal !== undefined && !(typeof rawVal === "string" && rawVal.trim().startsWith("="))) {
       firstFormattedValue = formatCellForDisplay("client", "Cash", r0, c0, rawVal, cashVals, cashNotes) || rawVal;
     }
-  } else if (updates.length > 0) {
-    firstFormattedValue = updates[0]?.value ?? "";
+  }
+  if (!firstFormattedValue && updates.length > 0) {
+    const rawCandidate = updates[0]?.value ?? "";
+    if (typeof rawCandidate === "string" && rawCandidate.trim().startsWith("=")) {
+      const ev = evaluateSafeArithmetic(rawCandidate);
+      if (typeof ev === "number" && Number.isFinite(ev)) {
+        const rounded = Math.round(ev * 100) / 100;
+        const u0 = resolvedUpdateCoords[0];
+        firstFormattedValue = (cashVals && u0)
+          ? (formatCellForDisplay("client", "Cash", u0.rowNum - 1, u0.colIdx, rounded, cashVals, cashNotes) || String(rounded))
+          : String(rounded);
+      } else {
+        firstFormattedValue = isAdmin ? rawCandidate : "";
+      }
+    } else {
+      firstFormattedValue = rawCandidate;
+    }
   }
 
   return {

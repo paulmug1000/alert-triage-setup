@@ -176,10 +176,13 @@ function buildClosedMonthYmsList_(count = 12, nowDate = new Date()) {
   return out;
 }
 
-function parseAccountConfigMatcher_(tki = {}) {
+export function parseAccountConfigMatcher_(tki = {}) {
   const details = Array.isArray(tki?.bank_account_details) ? tki.bank_account_details : [];
   const tracked = Array.isArray(tki?.tracked_bank_accounts) ? tki.tracked_bank_accounts : [];
-  const excluded = Array.isArray(tki?.excluded_bank_accounts) ? tki.excluded_bank_accounts : [];
+  const excluded = [
+    ...(Array.isArray(tki?.tracked_non_cash_accounts) ? tki.tracked_non_cash_accounts : []),
+    ...(Array.isArray(tki?.excluded_bank_accounts) ? tki.excluded_bank_accounts : []),
+  ];
 
   const hasExplicitIncludes =
     details.some((d) => d && d.included !== false) || tracked.length > 0;
@@ -205,6 +208,11 @@ function parseAccountConfigMatcher_(tki = {}) {
     if (nm) includedNames.add(nm);
   }
   for (const ex of excluded) {
+    if (!ex) continue;
+    if (typeof ex !== "string") {
+      const id = String(ex.id || ex.accountId || "").trim().toLowerCase();
+      if (id) excludedIds.add(id);
+    }
     const nm = normalizeNameKey_(typeof ex === "string" ? ex : ex?.name || ex?.accountName);
     if (nm) excludedNames.add(nm);
   }
@@ -891,6 +899,28 @@ async function resolveAccountingAuthForBs_(ctx, tki, tool, tokenOverride = null)
 /**
  * Pulls monthly Balance Sheet snapshots from Xero or QuickBooks for closed historical months.
  */
+/**
+ * Splits a sorted YYYY-MM list into strictly contiguous runs bounded by maxChunkSize.
+ */
+export function chunkContiguousMonths_(sortedYms = [], maxChunkSize = 12) {
+  const chunks = [];
+  let curChunk = [];
+  let prevIdx = null;
+  for (const ym of sortedYms || []) {
+    const m = /^(\d{4})-(\d{2})$/.exec(String(ym || "").trim());
+    if (!m) continue;
+    const idx = parseInt(m[1], 10) * 12 + (parseInt(m[2], 10) - 1);
+    if (curChunk.length > 0 && (idx - prevIdx !== 1 || curChunk.length >= maxChunkSize)) {
+      chunks.push(curChunk);
+      curChunk = [];
+    }
+    curChunk.push(m[0]);
+    prevIdx = idx;
+  }
+  if (curChunk.length > 0) chunks.push(curChunk);
+  return chunks;
+}
+
 export async function pullNativeBalanceSheetSnapshots(ctx, options = {}) {
   const {
     tokenOverride = null,
@@ -959,11 +989,8 @@ export async function pullNativeBalanceSheetSnapshots(ctx, options = {}) {
       ? [...new Set(targetMonths.filter((m) => /^\d{4}-\d{2}$/.test(String(m))))].sort()
       : buildClosedMonthYmsList_(includeYear0 ? 24 : 12, nowDate);
 
-  // Split into contiguous chunks of <= 12 months so Xero `periods=11` / QBO monthly report stay bounded
-  const chunks = [];
-  for (let i = 0; i < allMonths.length; i += 12) {
-    chunks.push(allMonths.slice(i, i + 12));
-  }
+  // Split into strictly contiguous chunks of <= 12 months so Xero `periods` / QBO monthly columns align 1:1
+  const chunks = chunkContiguousMonths_(allMonths, 12);
 
   const doFetch = fetchImpl || fetch;
   let accountsJson = null;

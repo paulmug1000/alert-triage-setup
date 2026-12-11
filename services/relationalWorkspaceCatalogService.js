@@ -3148,7 +3148,13 @@ export async function deleteJobDirect({
         return Number.isInteger(sr) && sr >= 2 && cc > 0 && parsedRow > sr && parsedRow <= sr + cc;
       });
       if (parentOfChild) {
-        return { handled: false };
+        return {
+          handled: true,
+          notFound: true,
+          statusCode: 409,
+          success: false,
+          error: "Target row belongs to a child row of another job. Please refresh and try again.",
+        };
       }
     }
     if (cleanExpectedCode) {
@@ -3166,7 +3172,15 @@ export async function deleteJobDirect({
   if (!job?.id && rowMismatchCandidate?.id) {
     throw Object.assign(new Error("Job data has changed since it was opened. Please refresh and try again."), { statusCode: 409 });
   }
-  if (!job?.id) return { handled: false };
+  if (!job?.id) {
+    return {
+      handled: true,
+      notFound: true,
+      statusCode: 404,
+      success: false,
+      error: `Job "${expectedJobName || "record"}" was not found in ${effectiveTab} — it may have already been removed.`,
+    };
+  }
   const varTagRaw = job.uneven_split || job.raw_scalars?.["30"] || job.job_name;
   if (!allowSingleVariableRetainerRow && parseVariableRetainerTag(varTagRaw)) {
     return { handled: false };
@@ -3655,6 +3669,7 @@ export async function saveTableDataDirect({
   entityWrites = [],
   confirmFormulaOverride = false,
   isSysAdmin = false,
+  thousandsSeparator = null,
 }) {
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "inputs")) return { handled: false };
@@ -3665,7 +3680,14 @@ export async function saveTableDataDirect({
   }
 
   const supabase = getSupabaseAdmin();
-  const ymLookups = await loadClientYmLookups_(sbCtx, supabase).catch(() => null);
+  const [ymLookups, tkiTable] = await Promise.all([
+    loadClientYmLookups_(sbCtx, supabase).catch(() => null),
+    thousandsSeparator ? Promise.resolve(null) : loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
+  ]);
+  const effTableSep =
+    thousandsSeparator ||
+    tkiTable?.thousands_separator ||
+    (String(tkiTable?.currency_symbol || "").trim() === "€" ? "." : null);
   const affectedTabs = [];
   let entityWriteCount = 0;
 
@@ -3784,12 +3806,16 @@ export async function saveTableDataDirect({
               }
               delete nextFf[`ym:${k}`];
             } else if (Number.isInteger(cIdx)) {
-              applyNormalizedCellWrite_(nextCols, customFormulas, String(cIdx), "Salaries", effRow0, cIdx, sanVal);
+              applyNormalizedCellWrite_(nextCols, customFormulas, String(cIdx), "Salaries", effRow0, cIdx, sanVal, {
+                thousandsSeparator: effTableSep,
+              });
               nextYm[k] = nextCols[String(cIdx)] ?? sanVal;
             } else {
               const tV = {};
               const tF = {};
-              applyNormalizedCellWrite_(tV, tF, k, "Salaries", effRow0, 11, sanVal);
+              applyNormalizedCellWrite_(tV, tF, k, "Salaries", effRow0, 11, sanVal, {
+                thousandsSeparator: effTableSep,
+              });
               if (Object.prototype.hasOwnProperty.call(tV, k) && tV[k] !== "") nextYm[k] = tV[k];
               else delete nextYm[k];
               if (tF[k]) nextFf[`ym:${k}`] = tF[k];
@@ -3838,7 +3864,9 @@ export async function saveTableDataDirect({
               }
               delete nextFf[`ym:${ym}`];
             } else if (Number.isInteger(cIdx)) {
-              applyNormalizedCellWrite_(nextCols, customFormulas, String(cIdx), "Outgoings", effRow0, cIdx, sanVal);
+              applyNormalizedCellWrite_(nextCols, customFormulas, String(cIdx), "Outgoings", effRow0, cIdx, sanVal, {
+                thousandsSeparator: effTableSep,
+              });
               if (Object.prototype.hasOwnProperty.call(nextCols, String(cIdx)) && nextCols[String(cIdx)] !== "") {
                 nextYm[ym] = nextCols[String(cIdx)];
               } else {
@@ -3847,7 +3875,9 @@ export async function saveTableDataDirect({
             } else {
               const tV = {};
               const tF = {};
-              applyNormalizedCellWrite_(tV, tF, ym, "Outgoings", effRow0, 6, sanVal);
+              applyNormalizedCellWrite_(tV, tF, ym, "Outgoings", effRow0, 6, sanVal, {
+                thousandsSeparator: effTableSep,
+              });
               if (Object.prototype.hasOwnProperty.call(tV, ym) && tV[ym] !== "") nextYm[ym] = tV[ym];
               else delete nextYm[ym];
               if (tF[ym]) nextFf[`ym:${ym}`] = tF[ym];
@@ -3906,7 +3936,9 @@ export async function saveTableDataDirect({
             }
             delete nextFf[semFKey];
           } else if (Number.isInteger(cIdx)) {
-            const norm = applyNormalizedCellWrite_({}, customFormulas, `${r0}:${cIdx}`, "NBtoFind", r0, cIdx, sanVal);
+            const norm = applyNormalizedCellWrite_({}, customFormulas, `${r0}:${cIdx}`, "NBtoFind", r0, cIdx, sanVal, {
+              thousandsSeparator: effTableSep,
+            });
             if (norm.value === "" && !norm.formula) {
               delete nextColObj[String(cIdx)];
               delete nextYmObj[ym];
@@ -3917,7 +3949,9 @@ export async function saveTableDataDirect({
           } else {
             const tV = {};
             const tF = {};
-            applyNormalizedCellWrite_(tV, tF, ym, "NBtoFind", r0, 6, sanVal);
+            applyNormalizedCellWrite_(tV, tF, ym, "NBtoFind", r0, 6, sanVal, {
+              thousandsSeparator: effTableSep,
+            });
             if (Object.prototype.hasOwnProperty.call(tV, ym) && tV[ym] !== "") nextYmObj[ym] = tV[ym];
             else delete nextYmObj[ym];
             if (tF[ym]) nextFf[semFKey] = tF[ym];
@@ -4030,12 +4064,14 @@ export async function saveTableDataDirect({
         const rowOffset = r - w.minRow;
         for (let c = w.minColIdx; c <= w.maxColIdx; c++) {
           const val = w.values?.[rowOffset]?.[c - w.minColIdx] ?? "";
-          const norm = applyNormalizedCellWrite_(rawScalars, customFormulas, String(c), "Salaries", r - 1, c, val);
+          const norm = applyNormalizedCellWrite_(rawScalars, customFormulas, String(c), "Salaries", r - 1, c, val, {
+            thousandsSeparator: effTableSep,
+          });
           const sv = norm.value;
           if (c === 0) emp.employee_name = String(sv ?? "").trim();
           else if (c === 1) emp.role_title = String(sv ?? "").trim();
-          else if (c === 2) emp.fte_salary = parseNullableNumeric_(sv) ?? 0;
-          else if (c === 3) emp.fte = parseNullableNumeric_(sv) ?? 1;
+          else if (c === 2) emp.fte_salary = parseNullableNumeric_(sv, effTableSep) ?? 0;
+          else if (c === 3) emp.fte = parseNullableNumeric_(sv, effTableSep) ?? 1;
           else if (c === 4) emp.start_date = formatTableDateCellText_(sv);
           else if (c === 5) emp.end_date = formatTableDateCellText_(sv);
           else if (c === 6) emp.delivery_pct = parseDeliveryFraction_(sv, 0);
@@ -4186,7 +4222,9 @@ export async function saveTableDataDirect({
         for (let c = w.minColIdx; c <= w.maxColIdx; c++) {
           const val = w.values?.[rowOffset]?.[c - w.minColIdx] ?? "";
           if (c >= 0 && c <= 5) {
-            const norm = applyNormalizedCellWrite_(rawScalars, customFormulas, String(c), "Outgoings", r - 1, c, val);
+            const norm = applyNormalizedCellWrite_(rawScalars, customFormulas, String(c), "Outgoings", r - 1, c, val, {
+              thousandsSeparator: effTableSep,
+            });
             const sv = norm.value;
             if (c === 0) {
               item.name = String(sv ?? "").trim();
@@ -4199,7 +4237,9 @@ export async function saveTableDataDirect({
               item.delivery_pct = parseDeliveryFraction_(sv, rowSec === "contractor" ? 1 : 0);
             }
           } else if (OUTGOINGS_MONTHLY_COL_SET.has(c)) {
-            applyNormalizedCellWrite_(monthlyAmounts, customFormulas, String(c), "Outgoings", r - 1, c, val);
+            applyNormalizedCellWrite_(monthlyAmounts, customFormulas, String(c), "Outgoings", r - 1, c, val, {
+              thousandsSeparator: effTableSep,
+            });
           }
         }
         const inWindowYm = convertColMapToYmMap(monthlyAmounts, ymLookups?.Outgoings?.colToYm);
@@ -4335,7 +4375,9 @@ export async function saveTableDataDirect({
         const rowOffset = r - w.minRow;
         for (let c = w.minColIdx; c <= w.maxColIdx; c++) {
           const val = w.values?.[rowOffset]?.[c - w.minColIdx] ?? "";
-          const norm = applyNormalizedCellWrite_(rawCells, customFormulas, `${r0}:${c}`, "NBtoFind", r0, c, val);
+          const norm = applyNormalizedCellWrite_(rawCells, customFormulas, `${r0}:${c}`, "NBtoFind", r0, c, val, {
+            thousandsSeparator: effTableSep,
+          });
           if (r === 9 && c === 0) useTargets = String(norm.value ?? "").trim().toLowerCase() === "yes" ? "Yes" : "No";
           if (r === 12 && c === 0) useBudget = String(norm.value ?? "").trim().toLowerCase() === "yes" ? "Yes" : "No";
           if (r === 21 && c === 0) dcPct = formatTablePctCellText_(norm.value, "0%");

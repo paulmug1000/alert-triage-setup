@@ -1,0 +1,267 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+
+const REPO_ROOT = path.resolve(import.meta.dirname, "..", "..");
+
+function stubRedisBeforeDynamicImports() {
+  if (!global._redisClient) {
+    global._redisClient = {
+      isOpen: false,
+      on() {},
+      connect: async () => {},
+      get: async () => null,
+      set: async () => "OK",
+      del: async () => 0,
+    };
+  }
+}
+
+test("Cat76 Wave5: control-plane dropped column removed & static guard traces helper payloads", () => {
+  const cpSrc = fs.readFileSync(path.join(REPO_ROOT, "pages/api/pma/control-plane.js"), "utf8");
+  assert.doesNotMatch(cpSrc, /webapp_version\s*:/);
+  assert.doesNotMatch(cpSrc, /backupSheetUrl/);
+
+  const guardSrc = fs.readFileSync(path.join(REPO_ROOT, "scripts/check-stage-static-guards.mjs"), "utf8");
+  assert.match(guardSrc, /lastFnMatch = null/);
+  assert.match(guardSrc, /helperBody/);
+});
+
+test("Cat76 Wave5: Chained Backup -> Mutate -> Restore (client & cross-client UUID remap) and Rename contracts", async () => {
+  stubRedisBeforeDynamicImports();
+  const { RELATIONAL_BACKUP_TABLES, restoreClientSnapshot } = await import(
+    "../../services/supabaseBackupService.js"
+  );
+  const { replaceSnapshotClientName_ } = await import("../../services/tenantRenameService.js");
+
+  assert.equal(typeof restoreClientSnapshot, "function");
+  assert.ok(RELATIONAL_BACKUP_TABLES.some((t) => t.table === "pulse_crm_overrides" && t.domain === "master"));
+  const baselineEntry = RELATIONAL_BACKUP_TABLES.find((t) => t.table === "pulse_sheet_bridge_baselines");
+  assert.equal(baselineEntry?.domain, "client");
+
+  const backupSrc = fs.readFileSync(path.join(REPO_ROOT, "services/supabaseBackupService.js"), "utf8");
+  assert.doesNotMatch(backupSrc, /"bridge_fy_start_date"/);
+  for (const field of ['"sheet_fy_start_date"', '"fy_count"', '"extended_fy_meta"']) {
+    assert.ok(backupSrc.includes(field), `ALLOWED_TENANT_KEY_INFO_FIELDS missing ${field}`);
+  }
+  for (const fk of ['"crm_deal_id"', '"parent_entity_id"', '"matched_entity_id"', "managed_tax_bill_ids", "clean.accounting_id", "clean.scenario_id"]) {
+    assert.ok(backupSrc.includes(fk), `FK remap missing ${fk}`);
+  }
+  assert.match(backupSrc, /preservedDiscrepanciesClientFks/);
+  assert.match(backupSrc, /preservedCrmOverridesJobFks/);
+  assert.match(backupSrc, /if \(table === "pulse_sheet_bridge_baselines" && !isSameClientTarget\) continue;/);
+  assert.match(backupSrc, /invalidateTenantKeyInfoCache/);
+  assert.match(backupSrc, /invalidateTasksCache/);
+  assert.match(backupSrc, /invalidateClientActivityCache/);
+
+  // Tenant rename deep snapshot rewriting (taskKey + nested JSON-encoded alertData)
+  const sampleTaskSnap = JSON.stringify({
+    clientName: "Old Agency Ltd",
+    taskKey: "Old Agency Ltd||missing_invoice||INV-101",
+    alertData: JSON.stringify({
+      clientName: "Old Agency Ltd",
+      client_name: "Old Agency Ltd",
+      invoiceNo: "INV-101",
+    }),
+  });
+  const renamed = replaceSnapshotClientName_(sampleTaskSnap, "Old Agency Ltd", "New Agency Ltd");
+  assert.equal(renamed.changed, true);
+  const parsedOut = JSON.parse(renamed.value);
+  assert.equal(parsedOut.clientName, "New Agency Ltd");
+  assert.equal(parsedOut.taskKey, "New Agency Ltd||missing_invoice||INV-101");
+  const parsedInner = JSON.parse(parsedOut.alertData);
+  assert.equal(parsedInner.clientName, "New Agency Ltd");
+  assert.equal(parsedInner.client_name, "New Agency Ltd");
+
+  const renameSrc = fs.readFileSync(path.join(REPO_ROOT, "services/tenantRenameService.js"), "utf8");
+  assert.match(renameSrc, /pulse_tax_bills/);
+  assert.match(renameSrc, /pulse_crm_overrides/);
+  assert.match(renameSrc, /patch\.task_key =/);
+  assert.match(renameSrc, /invalidateTasksCache/);
+  assert.match(renameSrc, /invalidateClientActivityCache/);
+  assert.match(renameSrc, /invalidateTenantKeyInfoCache/);
+});
+
+test("Cat76 Wave5: Chained Sheet <-> Bridge <-> Pure Calc <-> Watchdog Pending-Sync & Drift Detection", async () => {
+  stubRedisBeforeDynamicImports();
+  const { computeSheetBridgePendingSync_ } = await import("../../services/clientSheetBridgeService.js");
+  const { projectCashAdjustmentsToGrid } = await import("../../services/relationalInputsService.js");
+  const { getSystemHealthSummary } = await import("../../services/systemHealthWatchdog.js");
+
+  const nowMs = Date.parse("2026-12-11T12:00:00Z");
+
+  // Case A: Outbound check ran cleanly AFTER latestSourceMs (no editable cell diff needed) -> clears PENDING_BRIDGE
+  assert.equal(
+    computeSheetBridgePendingSync_({
+      nowMs,
+      bridgeState: {
+        lastOutboundAt: "2026-12-11T11:30:00Z",
+        lastOutboundCheckedAt: "2026-12-11T11:58:00Z",
+        lastError: "",
+      },
+      latestSourceMs: Date.parse("2026-12-11T11:55:00Z"),
+    }),
+    false
+  );
+
+  // Case B: No outbound check since latest source write (within 25m) -> pendingSync = true
+  assert.equal(
+    computeSheetBridgePendingSync_({
+      nowMs,
+      bridgeState: {
+        lastOutboundAt: "2026-12-11T11:30:00Z",
+        lastOutboundCheckedAt: "2026-12-11T11:35:00Z",
+        lastError: "",
+      },
+      latestSourceMs: Date.parse("2026-12-11T11:55:00Z"),
+    }),
+    true
+  );
+
+  // Case C: Non-empty lastError never masks as PENDING_BRIDGE
+  assert.equal(
+    computeSheetBridgePendingSync_({
+      nowMs,
+      bridgeState: {
+        lastOutboundAt: "2026-12-11T11:30:00Z",
+        lastError: "Bridge write timeout",
+      },
+      latestSourceMs: Date.parse("2026-12-11T11:55:00Z"),
+    }),
+    false
+  );
+
+  // Round-trip outbound Cash bridge formula materialization preserves local expression without IMPORTRANGE
+  const grid = Array.from({ length: 76 }, () => new Array(37).fill(""));
+  grid[0][1] = "Nov 2026";
+  grid[6][0] = "Customer receipts / timing";
+  grid[15][1] = 250;
+  const projected = projectCashAdjustmentsToGrid({
+    adjustments: [
+      {
+        sheet_row_num: 7,
+        sheet_col_idx: 1,
+        period_ym: "2026-11",
+        section_key: "primary",
+        semantic_line_key: "Customer receipts / timing",
+        raw_value: 750,
+        numeric_value: 750,
+        formula: '=IMPORTRANGE(KeyInfo!$G$1, "\'2611\'!X4")-B16',
+      },
+    ],
+    baseValuesGrid: grid,
+    materializeImportrangeForBridge: true,
+  });
+  assert.equal(projected.formulasGrid[6][1], "=1000-B16");
+
+  // Watchdog Check #5 mismatch + Bridge lastSuccessAt staleness + telemetryErrors + null watermarks
+  const makeQueryChain = (rows) => ({
+    select() { return this; },
+    in() { return this; },
+    eq() { return this; },
+    gte() { return this; },
+    order() { return this; },
+    limit() { return Promise.resolve({ data: rows, error: null }); },
+    maybeSingle() { return Promise.resolve({ data: rows[0] || null, error: null }); },
+    then(resolve) { return Promise.resolve({ data: rows, error: null }).then(resolve); },
+  });
+  const staleIso = new Date(Date.now() - 36 * 3600 * 1000).toISOString();
+  const mockSb = {
+    from(tbl) {
+      if (tbl === "system_config") {
+        return makeQueryChain([
+          {
+            key: "client_parity_monitor_state",
+            value: { lastCheckedAt: new Date().toISOString(), mismatchClientsCount: 2, clients: { "Acme Co": { diff: 1 } } },
+          },
+          { key: "supabase_cron_clock", value: { lastWebhookReceivedAt: null } },
+          {
+            key: "system_integrity_telemetry",
+            value: {
+              checkedAt: null,
+              telemetryErrors: [{ clientName: "Acme Co", check: "ghost_formula_slots", error: "timeout" }],
+              stuckRepackClients: [{ clientName: "Acme Co", hrsPending: 8 }],
+            },
+          },
+        ]);
+      }
+      if (tbl === "clients") {
+        return makeQueryChain([
+          {
+            id: "c-acme",
+            client_name: "Acme Co",
+            status: "live",
+            client_sheet_id: "1RealGoogleSheetId12345",
+            metadata: {
+              sheet_bridge_mode: "live",
+              sheet_bridge_state: { lastSuccessAt: staleIso },
+            },
+          },
+        ]);
+      }
+      return makeQueryChain([]);
+    },
+  };
+
+  const health = await getSystemHealthSummary({ bypassCache: true, sb: mockSb });
+  const issueIds = new Set((health?.issues || []).map((i) => i.id));
+  assert.ok(issueIds.has("parity_monitor_mismatch"), "Check #5 must surface active parity mismatches");
+  assert.ok(issueIds.has("cron_heartbeat"), "Null lastWebhookReceivedAt must alert");
+  assert.ok(issueIds.has("integrity_monitor_stale"), "Null integrity checkedAt must alert");
+  assert.ok(issueIds.has("integrity_telemetry_errors"), "Sub-check telemetry errors must alert");
+  assert.ok(issueIds.has("bridge_alignment_drift"), "Stale live bridge lastSuccessAt & stuck repack must alert");
+});
+
+test("Cat76 Wave5: PMA UI contracts (Budget, Expenses, Retainers, Outgoings), Rule 10, Rule 13 & Cache invalidation", () => {
+  const pullEmpSrc = fs.readFileSync(path.join(REPO_ROOT, "components/budget/BudgetSalaryModals.jsx"), "utf8");
+  assert.match(pullEmpSrc, /getPullEmployeeMatchKey/);
+  assert.match(pullEmpSrc, /budgetItemUuid:\s*m\.budgetItemUuid\s*\|\|\s*null/);
+  assert.match(pullEmpSrc, /sanitizeSpreadsheetTerms/);
+
+  const expViewSrc = fs.readFileSync(path.join(REPO_ROOT, "components/ExpensesView.jsx"), "utf8");
+  assert.match(expViewSrc, /getExpRowKey/);
+  assert.match(expViewSrc, /exp\.sheetRow == null && Boolean\(exp\.outgoingItemUuid\)/);
+  assert.match(expViewSrc, /sanitizeSpreadsheetTerms/);
+
+  const retViewSrc = fs.readFileSync(path.join(REPO_ROOT, "components/RetainersView.jsx"), "utf8");
+  assert.match(retViewSrc, /jobUuid:\s*mr\.jobUuid\s*\|\|\s*null/);
+  assert.match(retViewSrc, /job:\s*mrJobObj/);
+  assert.match(retViewSrc, /job\.retainerSeriesId \|\| job\.jobUuid/);
+
+  const outSvcSrc = fs.readFileSync(path.join(REPO_ROOT, "services/workspacesOutgoingsService.js"), "utf8");
+  assert.match(outSvcSrc, /resolvedUnpinnedUuid/);
+  assert.match(outSvcSrc, /String\(oe\?\.section \|\| ""\)\.trim\(\)\.toLowerCase\(\) !== "contractor"/);
+
+  const outViewSrc = fs.readFileSync(path.join(REPO_ROOT, "components/OutgoingsView.jsx"), "utf8");
+  assert.match(outViewSrc, /getContractorRowKey/);
+  assert.match(outViewSrc, /outgoingItemUuid:\s*contractor/);
+
+  const outModalSrc = fs.readFileSync(path.join(REPO_ROOT, "components/OutgoingsDetailModal.jsx"), "utf8");
+  assert.match(outModalSrc, /resolvedOutgoingItemUuid/);
+  assert.match(outModalSrc, /\(sheetRow \|\| outgoingItemUuid\)/);
+
+  const csViewSrc = fs.readFileSync(path.join(REPO_ROOT, "components/ClientSettingsView.jsx"), "utf8");
+  assert.match(csViewSrc, /effectiveIsAdmin && showCellRefs && \(\s*<div[\s\S]*?JnlAppList!F2/);
+  assert.match(csViewSrc, /appGlobals\?\.invalidateCachedClientData/);
+  assert.match(csViewSrc, /sanitizeSpreadsheetTerms/);
+
+  const assignSrc = fs.readFileSync(path.join(REPO_ROOT, "components/AssignAccountingItemsModal.jsx"), "utf8");
+  assert.match(assignSrc, /outgoings_inbox/);
+  assert.match(assignSrc, /addAssignedAppId/);
+
+  const budgetSvcSrc = fs.readFileSync(path.join(REPO_ROOT, "services/budgetPmaService.js"), "utf8");
+  assert.match(budgetSvcSrc, /invalidatePmaClientCache\(cleanClientId \|\| ""/);
+
+  const jobReadSrc = fs.readFileSync(path.join(REPO_ROOT, "services/relationalJobReadService.js"), "utf8");
+  assert.match(jobReadSrc, /if \(rec\.relJob\?\.id && nextRec\.relJob\?\.id && nextRec\.relJob\.id !== rec\.relJob\.id\) break;/);
+
+  const triagePageSrc = fs.readFileSync(path.join(REPO_ROOT, "pages/triage.jsx"), "utf8");
+  assert.match(triagePageSrc, /if \(normalizedNav === "setup" && setupEditingProcess && isAdmin\) params\.set\("action", "edit-process"\);/);
+  assert.doesNotMatch(triagePageSrc, /else if \(normalizedNav === "setup"\)/);
+
+  for (const r10File of ["pages/index.js", "pages/alerts.jsx"]) {
+    const rSrc = fs.readFileSync(path.join(REPO_ROOT, r10File), "utf8");
+    assert.match(rSrc, /resolvedUrl\.indexOf\("\?"\)/);
+  }
+});

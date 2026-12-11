@@ -852,7 +852,7 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
   const client = sb || getSupabaseAdmin();
   if (!client) return null;
 
-  const [clientsRes, setupRes, controlsRes] = await Promise.all([
+  const [clientsRes, setupRes, controlsRes, prevTelemetryRes, repackBaselinesRes] = await Promise.all([
     client.from("clients").select("id, client_name, status, client_sheet_id, metadata"),
     client.from("client_setup_state").select("client_name, setup_status"),
     (async () => {
@@ -866,7 +866,37 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
         return { data: null };
       }
     })(),
+    (async () => {
+      try {
+        return await client
+          .from("system_config")
+          .select("value")
+          .eq("key", INTEGRITY_TELEMETRY_KEY)
+          .maybeSingle();
+      } catch (_) {
+        return { data: null };
+      }
+    })(),
+    (async () => {
+      try {
+        return {
+          data: await fetchPagedWatchdogRows_(
+            client,
+            "pulse_sheet_bridge_layout_map",
+            "client_id, needs_repack, updated_at",
+            (q) => q.eq("needs_repack", true)
+          ),
+        };
+      } catch (_) {
+        return { data: [] };
+      }
+    })(),
   ]);
+  const prevTelemetry =
+    prevTelemetryRes?.data?.value && typeof prevTelemetryRes.data.value === "object"
+      ? prevTelemetryRes.data.value
+      : {};
+  const telemetryErrors = [];
   const integrityGlobalControls = normalizeGlobalExecutionControls(controlsRes?.data?.value);
   if (clientsRes?.error) {
     throw new Error(`clients query failed: ${clientsRes.error.message}`);
@@ -884,6 +914,21 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
     const key = String(c.client_name || "").trim().toLowerCase();
     return Boolean(key) && !isClientRecordInSetupMode(c, setupByName.get(key));
   });
+
+  const clientNameById = new Map(activeClients.map((c) => [c.id, String(c.client_name || "").trim()]));
+  const stuckRepackClients = [];
+  const STUCK_REPACK_THRESHOLD_MS = 6 * 3600 * 1000;
+  for (const rb of repackBaselinesRes?.data || []) {
+    const rName = clientNameById.get(rb?.client_id);
+    if (!rName || rb?.needs_repack !== true) continue;
+    const updMs = parseTimestampMs_(rb?.updated_at);
+    if (updMs > 0 && Date.now() - updMs > STUCK_REPACK_THRESHOLD_MS) {
+      stuckRepackClients.push({
+        clientName: rName,
+        hrsPending: Math.round((Date.now() - updMs) / 3600000),
+      });
+    }
+  }
 
   const bloatedClients = [];
   const driftClients = [];
@@ -1168,7 +1213,16 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
           samples: [...sampleSet],
         });
       }
-    } catch (_) { }
+    } catch (subErr) {
+      telemetryErrors.push({
+        clientName: cName,
+        check: "ghost_formula_slots",
+        error: String(subErr?.message || subErr).slice(0, 200),
+      });
+      const prevClientIssues = (Array.isArray(prevTelemetry?.ghostSlotIssues) ? prevTelemetry.ghostSlotIssues : [])
+        .filter((x) => x?.clientName === cName);
+      ghostSlotIssues.push(...prevClientIssues);
+    }
 
     // 3 & 4. Critical Formula Errors Across Live Relational Statement & Rollup Tables
     try {
@@ -1580,7 +1634,27 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
             if (capOverflow) bridgeCapacityOverflowClients.push(capOverflow);
           }
         }
-    } catch (_) { }
+    } catch (subErr) {
+      telemetryErrors.push({
+        clientName: cName,
+        check: "statement_errors_and_capacity",
+        error: String(subErr?.message || subErr).slice(0, 200),
+      });
+      for (const prevErr of Array.isArray(prevTelemetry?.criticalErrorClients) ? prevTelemetry.criticalErrorClients : []) {
+        if (prevErr?.clientName === cName && !errorClientsMap.has(cName)) {
+          errorClientsMap.set(cName, prevErr);
+        }
+      }
+      for (const prevWiped of Array.isArray(prevTelemetry?.wipedFormulaIssues) ? prevTelemetry.wipedFormulaIssues : []) {
+        if (prevWiped?.clientName === cName) wipedFormulaIssues.push(prevWiped);
+      }
+      for (const prevS5 of Array.isArray(prevTelemetry?.stage5HealthIssues) ? prevTelemetry.stage5HealthIssues : []) {
+        if (prevS5?.clientName === cName) stage5HealthIssues.push(prevS5);
+      }
+      for (const prevCap of Array.isArray(prevTelemetry?.bridgeCapacityOverflowClients) ? prevTelemetry.bridgeCapacityOverflowClients : []) {
+        if (prevCap?.clientName === cName) bridgeCapacityOverflowClients.push(prevCap);
+      }
+    }
 
     // Relational KeyInfo presence check (`master_key_info_grid` retired)
   }
@@ -1598,6 +1672,8 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
     crmBurstClients,
     stage5HealthIssues,
     bridgeCapacityOverflowClients,
+    stuckRepackClients,
+    telemetryErrors,
   };
 
   await client.from("system_config").upsert({
@@ -1676,14 +1752,14 @@ export async function recordSweepRunTelemetry({
  * Evaluates live pipeline health from Redis & Supabase without modifying any state
  * or sending emails. Safe to call on PMA Home load (cached 25s).
  */
-export async function getSystemHealthSummary({ bypassCache = false } = {}) {
+export async function getSystemHealthSummary({ bypassCache = false, sb: sbOverride = null } = {}) {
   const now = Date.now();
-  if (!bypassCache && _healthSummaryCache.value && _healthSummaryCache.expiresAt > now) {
+  if (!bypassCache && !sbOverride && _healthSummaryCache.value && _healthSummaryCache.expiresAt > now) {
     return _healthSummaryCache.value;
   }
 
-  const sb = getSupabaseAdmin();
-  await ensureRedisConnected().catch(() => { });
+  const sb = sbOverride || getSupabaseAdmin();
+  if (!sbOverride) await ensureRedisConnected().catch(() => { });
 
   const [preRawRes, statusRawRes, sysCfgRes, clientsRes, setupRes, schedRes, masterCfgRes, execLogRes, api500State] = await Promise.all([
     redisClient?.isOpen ? redisClient.get(PRECOMPUTED_KEY).catch(() => null) : Promise.resolve(null),
@@ -1705,12 +1781,12 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
           GLOBAL_EXECUTION_CONTROLS_KEY,
         ])
       : Promise.resolve({ data: [] }),
-    sb ? sb.from("clients").select("id, client_name, status, metadata") : Promise.resolve({ data: [] }),
+    sb ? sb.from("clients").select("id, client_name, status, client_sheet_id, metadata") : Promise.resolve({ data: [] }),
     sb ? sb.from("client_setup_state").select("client_name, setup_status") : Promise.resolve({ data: [] }),
     sb
       ? sb
         .from("sync_schedules")
-        .select("client_name, automation_enabled, inv_freq, crm_freq, exp_freq, last_inv_run, last_crm_run, last_exp_run, flags")
+        .select("client_name, automation_enabled, inv_freq, crm_freq, exp_freq, last_inv_run, last_crm_run, last_exp_run, flags, updated_at")
       : Promise.resolve({ data: [] }),
     sb ? sb.from("tenant_key_info").select("client_name, automation_config") : Promise.resolve({ data: [] }),
     sb
@@ -1907,7 +1983,13 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
         const parsedFreq = parseScheduleIntervalMs_(freqVal);
         if (!parsedFreq) continue;
         const lastMs = parseTimestampMs_(lastIso);
-        if (!lastMs) continue;
+        if (!lastMs) {
+          const updatedMs = parseTimestampMs_(s?.updated_at);
+          if (updatedMs > 0 && now - updatedMs > 24 * 3600 * 1000) {
+            overdueSyncs.push(`${name} (${label}, never ran)`);
+          }
+          continue;
+        }
         const effectiveLastMs = automationsResumedMs > lastMs ? automationsResumedMs : lastMs;
         const ageMs = now - effectiveLastMs;
         const maxAllowedMs = parsedFreq.isDaily
@@ -1954,7 +2036,16 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
   const cronClock = sysMap.get("supabase_cron_clock") || null;
   const lastWebhookAt = cronClock?.lastWebhookReceivedAt || null;
   const lastWebhookMs = parseTimestampMs_(lastWebhookAt);
-  if (lastWebhookMs > 0 && (now - lastWebhookMs) > 75 * 60 * 1000) {
+  if (cronClock && !lastWebhookMs) {
+    issues.push({
+      id: "cron_heartbeat",
+      severity: "warning",
+      immediateEmail: true,
+      needsEmail: true,
+      title: "Scheduled cron heartbeat missing",
+      detail: "Cron telemetry record exists but lastWebhookReceivedAt is missing.",
+    });
+  } else if (lastWebhookMs > 0 && (now - lastWebhookMs) > 75 * 60 * 1000) {
     const minsAgo = Math.round((now - lastWebhookMs) / 60000);
     issues.push({
       id: "cron_heartbeat",
@@ -1966,14 +2057,15 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
     });
   }
 
-  // 5. Hourly parity monitor freshness & run telemetry
+  // 5. Hourly parity monitor freshness, run telemetry & active mismatches
   const parityState = sysMap.get("client_parity_monitor_state") || null;
   const parityTelemetry = sysMap.get(PARITY_TELEMETRY_KEY) || null;
   const lastParityCheckAt = parityState?.lastCheckedAt || null;
   const lastParityMs = parseTimestampMs_(lastParityCheckAt);
   const attemptMs = parseTimestampMs_(parityTelemetry?.lastAttemptStartedAt);
   const attemptAgeMins = attemptMs > 0 ? Math.max(0, Math.round((now - attemptMs) / 60000)) : null;
-  const isOverdue = lastParityMs > 0 && (now - lastParityMs) > 180 * 60 * 1000;
+  const hasNullParityWatermark = Boolean(parityState && !lastParityMs && !parityTelemetry);
+  const isOverdue = hasNullParityWatermark || (lastParityMs > 0 && (now - lastParityMs) > 180 * 60 * 1000);
   const lastRunFailed =
     parityTelemetry?.lastStatus === "error" && (!lastParityMs || attemptMs >= lastParityMs);
   const lastRunStalled =
@@ -2009,6 +2101,31 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
     });
   }
 
+  const parityMismatchClientsObj =
+    parityState?.clients && typeof parityState.clients === "object" && !Array.isArray(parityState.clients)
+      ? parityState.clients
+      : {};
+  const parityMismatchClientKeys = Object.keys(parityMismatchClientsObj).filter(
+    (k) => !isTestWatchdogClient_(k)
+  );
+  const parityMismatchCount = Math.max(
+    Number(parityState?.mismatchClientsCount) || 0,
+    parityMismatchClientKeys.length
+  );
+  if (parityMismatchCount > 0) {
+    issues.push({
+      id: "parity_monitor_mismatch",
+      severity: "warning",
+      immediateEmail: true,
+      needsEmail: true,
+      title: `Hourly parity monitor detected drift across ${parityMismatchCount} client(s)`,
+      detail:
+        parityMismatchClientKeys.length > 0
+          ? `Clients with parity mismatches: ${parityMismatchClientKeys.slice(0, 6).join(", ")}${parityMismatchClientKeys.length > 6 ? ` (+${parityMismatchClientKeys.length - 6} more)` : ""}.`
+          : `Reported mismatchClientsCount=${parityMismatchCount}.`,
+    });
+  }
+
   // 6. Daily 05:00 UK digest & daily backup snapshot
   const uk = getUkClockParts_(new Date(now));
   const dailyEmailState = sysMap.get("daily_alerts_email_state") || null;
@@ -2039,14 +2156,30 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
   const breakerTelemetry = sysMap.get(CIRCUIT_BREAKER_TELEMETRY_KEY) || null;
   const integrityCheckedMs = parseTimestampMs_(integrityTelemetry?.checkedAt);
   const integrityAgeMs = integrityCheckedMs > 0 ? now - integrityCheckedMs : Infinity;
-  if (integrityTelemetry && integrityCheckedMs > 0 && integrityAgeMs > INTEGRITY_TELEMETRY_MAX_AGE_MS) {
+  if (integrityTelemetry && (!integrityCheckedMs || integrityAgeMs > INTEGRITY_TELEMETRY_MAX_AGE_MS)) {
     issues.push({
       id: "integrity_monitor_stale",
       severity: "warning",
       immediateEmail: true,
       needsEmail: true,
       title: "Hourly database integrity check is overdue",
-      detail: `Last database integrity telemetry was recorded ${Math.round(integrityAgeMs / 60000)} minutes ago (expected hourly, threshold 180 minutes).`,
+      detail: integrityCheckedMs > 0
+        ? `Last database integrity telemetry was recorded ${Math.round(integrityAgeMs / 60000)} minutes ago (expected hourly, threshold 180 minutes).`
+        : "Database integrity telemetry record is missing its checkedAt timestamp.",
+    });
+  }
+  const telemetryErrorsList = Array.isArray(integrityTelemetry?.telemetryErrors) ? integrityTelemetry.telemetryErrors : [];
+  if (telemetryErrorsList.length > 0) {
+    issues.push({
+      id: "integrity_telemetry_errors",
+      severity: "warning",
+      immediateEmail: false,
+      needsEmail: true,
+      title: `Integrity telemetry sub-check recorded ${telemetryErrorsList.length} error(s)`,
+      detail: telemetryErrorsList
+        .slice(0, 4)
+        .map((e) => `${e.clientName || "Global"} (${e.check}: ${e.error})`)
+        .join("; "),
     });
   }
 
@@ -2073,18 +2206,44 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
 
   // 8. Row-alignment drift, orphan child rows & Drive version lag
   const driftClients = Array.isArray(integrityTelemetry?.driftClients) ? integrityTelemetry.driftClients : [];
+  const stuckRepackClients = Array.isArray(integrityTelemetry?.stuckRepackClients) ? integrityTelemetry.stuckRepackClients : [];
   const liveBridgeErrors = [];
   let hasNonTransientBridgeError = false;
   for (const c of clientsRes?.data || []) {
     const key = String(c?.client_name || "").trim().toLowerCase();
-    if (!key || !liveClientNames.has(key)) continue;
-    const lastErr = String(c?.metadata?.sheet_bridge_state?.lastError || "").trim();
+    if (!key || !liveClientNames.has(key) || isTestWatchdogClient_(c?.client_name)) continue;
+    const bridgeState = c?.metadata?.sheet_bridge_state || {};
+    const lastErr = String(bridgeState?.lastError || "").trim();
     if (lastErr) {
       liveBridgeErrors.push(`${c.client_name}: ${lastErr.slice(0, 120)}`);
       if (!isTransientBridgeNetworkError_(lastErr)) {
         hasNonTransientBridgeError = true;
       }
     }
+    const bridgeMode = String(c?.metadata?.sheet_bridge_mode || "off").trim().toLowerCase();
+    const hasLiveGoogleBridge =
+      bridgeMode === "live" &&
+      c?.client_sheet_id &&
+      !isVirtualSupabaseSheetId(c.client_sheet_id);
+    if (hasLiveGoogleBridge) {
+      const lastSuccessMs = parseTimestampMs_(bridgeState?.lastSuccessAt);
+      const hasExplicitNullSuccess =
+        Object.prototype.hasOwnProperty.call(bridgeState, "lastSuccessAt") ||
+        Boolean(bridgeState?.lastOutboundAt || bridgeState?.lastInboundAt || bridgeState?.lastOutboundCheckedAt);
+      if (!lastSuccessMs && hasExplicitNullSuccess) {
+        liveBridgeErrors.push(`${c.client_name}: live Google Sheet bridge has never recorded lastSuccessAt`);
+        hasNonTransientBridgeError = true;
+      } else if (lastSuccessMs > 0 && now - lastSuccessMs > 24 * 3600 * 1000) {
+        const hrsStale = Math.round((now - lastSuccessMs) / 3600000);
+        liveBridgeErrors.push(`${c.client_name}: live Google Sheet bridge stale (${hrsStale}h since lastSuccessAt)`);
+        hasNonTransientBridgeError = true;
+      }
+    }
+  }
+  for (const sr of stuckRepackClients) {
+    if (!sr?.clientName || isTestWatchdogClient_(sr.clientName)) continue;
+    liveBridgeErrors.push(`${sr.clientName}: bridge repack pending for ${sr.hrsPending ?? "?"}h (needs_repack=true)`);
+    hasNonTransientBridgeError = true;
   }
   if (driftClients.length > 0 || liveBridgeErrors.length > 0) {
     const hasCritDrift =
@@ -2259,15 +2418,17 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
     });
   }
   const burnInCheckedMs = parseTimestampMs_(burnInTelemetry?.checkedAt);
-  if (burnInTelemetry && burnInCheckedMs > 0 && now - burnInCheckedMs > 30 * 3600 * 1000) {
-    const hrsAgo = Math.round((now - burnInCheckedMs) / 3600000);
+  if (burnInTelemetry && (!burnInCheckedMs || now - burnInCheckedMs > 30 * 3600 * 1000)) {
+    const hrsAgo = burnInCheckedMs > 0 ? Math.round((now - burnInCheckedMs) / 3600000) : null;
     issues.push({
       id: "phase9_burnin_monitor_stale",
       severity: "warning",
       immediateEmail: true,
       needsEmail: true,
       title: "Daily Google Sheet parity check is overdue",
-      detail: `Last live Google Sheet parity telemetry was recorded ${hrsAgo} hours ago (expected every 24 hours).`,
+      detail: hrsAgo !== null
+        ? `Last live Google Sheet parity telemetry was recorded ${hrsAgo} hours ago (expected every 24 hours).`
+        : "Daily Google Sheet parity telemetry is missing its checkedAt timestamp.",
     });
   }
 

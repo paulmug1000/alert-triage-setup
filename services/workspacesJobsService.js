@@ -4621,6 +4621,13 @@ export async function handleDeleteDirectJob(req, res, sheets) {
         error: isSysAdminDel ? rawBlocked : sanitizeSpreadsheetTerms(rawBlocked),
       });
     }
+    if (directDel?.statusCode && !directDel?.success) {
+      const rawErr = directDel.error || "Could not delete job.";
+      return res.status(directDel.statusCode).json({
+        success: false,
+        error: isSysAdminDel ? rawErr : sanitizeSpreadsheetTerms(rawErr),
+      });
+    }
     if (directDel?.handled) {
       const delCacheKey = `deleted_job_rows:${sheetIdClean}:${targetTab.toLowerCase()}`;
       const prevDel = memoryCache.get(delCacheKey) || [];

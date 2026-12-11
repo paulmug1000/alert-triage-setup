@@ -118,26 +118,33 @@ export default async function handler(req, res) {
               delete copy.rowNumber;
               delete copy.clientSheetId;
               delete copy.masterSheetId;
-              if (copy.integrations?.xero) {
-                const { availableTenants: _at, suggestedTenant: _st, metadata: xMeta, ...xRest } = copy.integrations.xero;
-                copy.integrations = {
-                  ...copy.integrations,
-                  xero: {
-                    ...xRest,
-                    availableTenants: [],
-                    metadata: xMeta
-                      ? (({ availableTenants: _mat, suggestedTenant: _mst, ...mRest }) => ({ ...mRest, availableTenants: [] }))(xMeta)
-                      : xMeta
-                  }
-                };
+              delete copy.lastError;
+              if (copy.integrations && typeof copy.integrations === "object") {
+                const nextInts = { ...copy.integrations };
+                for (const [tKey, tVal] of Object.entries(nextInts)) {
+                  if (!tVal || typeof tVal !== "object") continue;
+                  const { availableTenants: _at, suggestedTenant: _st, lastError: _le, metadata: tMeta, ...tRest } = tVal;
+                  const nextMeta = tMeta && typeof tMeta === "object"
+                    ? (({ availableTenants: _mat, suggestedTenant: _mst, azureTenantId: _azT, azureClientId: _azC, lastError: _mle, ...mRest }) => ({
+                        ...mRest,
+                        ...(tKey === "xero" ? { availableTenants: [] } : {}),
+                      }))(tMeta)
+                    : tMeta;
+                  nextInts[tKey] = {
+                    ...tRest,
+                    ...(tKey === "xero" ? { availableTenants: [] } : {}),
+                    ...(nextMeta !== undefined ? { metadata: nextMeta } : {}),
+                  };
+                }
+                copy.integrations = nextInts;
               }
               if (copy.accountingStatus) {
-                const { availableTenants: _aat, suggestedTenant: _ast, metadata: aMeta, ...aRest } = copy.accountingStatus;
+                const { availableTenants: _aat, suggestedTenant: _ast, lastError: _ale, metadata: aMeta, ...aRest } = copy.accountingStatus;
                 copy.accountingStatus = {
                   ...aRest,
                   availableTenants: [],
                   metadata: aMeta
-                    ? (({ availableTenants: _maat, suggestedTenant: _mast, ...mRest }) => ({ ...mRest, availableTenants: [] }))(aMeta)
+                    ? (({ availableTenants: _maat, suggestedTenant: _mast, azureTenantId: _aazT, azureClientId: _aazC, lastError: _amle, ...mRest }) => ({ ...mRest, availableTenants: [] }))(aMeta)
                     : aMeta
                 };
               }
@@ -170,10 +177,10 @@ export default async function handler(req, res) {
         }
         if (cachedData.sharedXero?.reconnectRequired) attentionCount++;
 
-        const scopedSharedXero = cachedData.sharedXero
+        const scopedSharedXero = sessionUser.isAdmin && cachedData.sharedXero
           ? {
             ...cachedData.sharedXero,
-            availableTenants: sessionUser.isAdmin ? (cachedData.sharedXero.availableTenants || []) : []
+            availableTenants: cachedData.sharedXero.availableTenants || [],
           }
           : null;
 
@@ -496,29 +503,36 @@ export default async function handler(req, res) {
           delete copy.rowNumber;
           delete copy.clientSheetId;
           delete copy.masterSheetId;
+          delete copy.lastError;
           if (typeof copy.error === "string") {
             copy.error = "Failed to load configuration.";
           }
-          if (copy.integrations?.xero) {
-            const { availableTenants: _at, suggestedTenant: _st, metadata: xMeta, ...xRest } = copy.integrations.xero;
-            copy.integrations = {
-              ...copy.integrations,
-              xero: {
-                ...xRest,
-                availableTenants: [],
-                metadata: xMeta
-                  ? (({ availableTenants: _mat, suggestedTenant: _mst, ...mRest }) => ({ ...mRest, availableTenants: [] }))(xMeta)
-                  : xMeta
-              }
-            };
+          if (copy.integrations && typeof copy.integrations === "object") {
+            const nextInts = { ...copy.integrations };
+            for (const [tKey, tVal] of Object.entries(nextInts)) {
+              if (!tVal || typeof tVal !== "object") continue;
+              const { availableTenants: _at, suggestedTenant: _st, lastError: _le, metadata: tMeta, ...tRest } = tVal;
+              const nextMeta = tMeta && typeof tMeta === "object"
+                ? (({ availableTenants: _mat, suggestedTenant: _mst, azureTenantId: _azT, azureClientId: _azC, lastError: _mle, ...mRest }) => ({
+                    ...mRest,
+                    ...(tKey === "xero" ? { availableTenants: [] } : {}),
+                  }))(tMeta)
+                : tMeta;
+              nextInts[tKey] = {
+                ...tRest,
+                ...(tKey === "xero" ? { availableTenants: [] } : {}),
+                ...(nextMeta !== undefined ? { metadata: nextMeta } : {}),
+              };
+            }
+            copy.integrations = nextInts;
           }
           if (copy.accountingStatus) {
-            const { availableTenants: _aat, suggestedTenant: _ast, metadata: aMeta, ...aRest } = copy.accountingStatus;
+            const { availableTenants: _aat, suggestedTenant: _ast, lastError: _ale, metadata: aMeta, ...aRest } = copy.accountingStatus;
             copy.accountingStatus = {
               ...aRest,
               availableTenants: [],
               metadata: aMeta
-                ? (({ availableTenants: _maat, suggestedTenant: _mast, ...mRest }) => ({ ...mRest, availableTenants: [] }))(aMeta)
+                ? (({ availableTenants: _maat, suggestedTenant: _mast, azureTenantId: _aazT, azureClientId: _aazC, lastError: _amle, ...mRest }) => ({ ...mRest, availableTenants: [] }))(aMeta)
                 : aMeta
             };
           }
@@ -542,7 +556,7 @@ export default async function handler(req, res) {
       return res.status(200).json({
         success: true,
         allClients: scopedClientConfigs,
-        sharedXero: scopedSharedXero,
+        sharedXero: sessionUser.isAdmin ? scopedSharedXero : null,
         attentionCount
       });
     } catch (err) {
@@ -613,20 +627,23 @@ export default async function handler(req, res) {
     const allowPmaDetails = Boolean(sessionUser.isAdmin || canAccessPma(sessionUser));
 
     for (const tool of tools) {
-      const status = await getIntegrationStatus({
+      const rawStatus = await getIntegrationStatus({
         clientKey: clientKey || clientName,
         masterSheetId,
         tool
       });
+      const status = rawStatus && typeof rawStatus === "object" ? { ...rawStatus } : rawStatus;
       if (!sessionUser.isAdmin && status && typeof status === "object") {
         delete status.availableTenants;
         delete status.suggestedTenant;
+        delete status.lastError;
         if (status.metadata && typeof status.metadata === "object") {
           status.metadata = { ...status.metadata };
           delete status.metadata.availableTenants;
           delete status.metadata.suggestedTenant;
           delete status.metadata.azureTenantId;
           delete status.metadata.azureClientId;
+          delete status.metadata.lastError;
           if (!allowPmaDetails) {
             delete status.metadata.url;
             delete status.metadata.driveId;
@@ -640,14 +657,14 @@ export default async function handler(req, res) {
       statuses[tool] = status;
     }
 
-    const sharedXeroRaw = allowPmaDetails ? await getSharedXeroGrant() : null;
+    const sharedXeroRaw = sessionUser.isAdmin && allowPmaDetails ? await getSharedXeroGrant() : null;
     const sharedXero = sharedXeroRaw ? {
       connected: sharedXeroRaw.status === "connected",
       status: sharedXeroRaw.status,
       reconnectRequired: sharedXeroRaw.status === "reconnect_required",
       hasAttachmentScope: hasXeroAttachmentScope(sharedXeroRaw.scope || sharedXeroRaw.tokens?.scope || ""),
       expiresAt: sharedXeroRaw.expiresAt,
-      availableTenants: sessionUser.isAdmin ? (sharedXeroRaw.availableTenants || []) : [],
+      availableTenants: sharedXeroRaw.availableTenants || [],
       tenantCount: (sharedXeroRaw.availableTenants || []).length,
       lastRefreshedAt: sharedXeroRaw.lastRefreshedAt,
       updatedAt: sharedXeroRaw.updatedAt

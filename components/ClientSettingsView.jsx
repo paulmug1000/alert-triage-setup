@@ -5,7 +5,8 @@ import DeferredSearchInput from "./DeferredSearchInput";
 import EditClientSelector from "./EditClientSelector";
 import AdminSettingNoteTooltip from "./AdminSettingNoteTooltip";
 import { MASTER_SHEET_SETTING_NOTES } from "../config/masterSheetSettingNotes";
-import { AUTOMATION_FREQUENCY_OPTIONS } from "../utils/helpers";
+import { AUTOMATION_FREQUENCY_OPTIONS, sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { useOptionalAppGlobals } from "../hooks/useAppGlobals";
 import InvoiceNumberFormattingControl from "./setup/InvoiceNumberFormattingControl";
 import AutomationSettingsPanel from "./AutomationSettingsPanel";
 import AdminSheetWindowCard from "./AdminSheetWindowCard";
@@ -821,6 +822,7 @@ export default function ClientSettingsView({
   onClientsChanged
 }) {
   const router = useRouter();
+  const appGlobals = useOptionalAppGlobals();
   const effectiveIsAdmin = Boolean(isAdmin || user?.isAdmin || user?.role === "Admin");
   const isSysAdmin = Boolean(!user?.isReadOnly && effectiveIsAdmin);
 
@@ -1292,18 +1294,20 @@ export default function ClientSettingsView({
           };
         });
       } else {
-        setCrmPreviewError(data.error || "Failed to load CRM preview data.");
+        const msg = data.error || "Failed to load CRM preview data.";
+        setCrmPreviewError(effectiveIsAdmin ? msg : sanitizeSpreadsheetTerms(msg));
       }
     } catch (err) {
       if (activeClientObjRef.current?.clientName === targetClientName) {
-        setCrmPreviewError("Error loading CRM preview: " + err.message);
+        const msg = "Error loading CRM preview: " + err.message;
+        setCrmPreviewError(effectiveIsAdmin ? msg : sanitizeSpreadsheetTerms(msg));
       }
     } finally {
       if (activeClientObjRef.current?.clientName === targetClientName) {
         setCrmPreviewLoading(false);
       }
     }
-  }, []);
+  }, [effectiveIsAdmin]);
 
   // Fetch settings from API
   const fetchSettings = useCallback(async (bypassCache = false) => {
@@ -1357,14 +1361,16 @@ export default function ClientSettingsView({
           fetchCrmPreview(true);
         }
       } else {
-        setErrorMsg(data.error || "Failed to load client settings.");
+        const msg = data.error || "Failed to load client settings.";
+        setErrorMsg(effectiveIsAdmin ? msg : sanitizeSpreadsheetTerms(msg));
       }
     } catch (err) {
-      setErrorMsg("Error: " + err.message);
+      const msg = "Error: " + err.message;
+      setErrorMsg(effectiveIsAdmin ? msg : sanitizeSpreadsheetTerms(msg));
     } finally {
       setLoading(false);
     }
-  }, [fetchCrmPreview]);
+  }, [fetchCrmPreview, effectiveIsAdmin]);
 
   // Initial load on client change - only load when client is actively selected and not yet loaded
   useEffect(() => {
@@ -1473,6 +1479,7 @@ export default function ClientSettingsView({
 
       const data = await res.json();
       if (data.success) {
+        appGlobals?.invalidateCachedClientData?.(activeClientObj?.clientId);
         setSaveSuccessMsg(effectiveIsAdmin ? "✓ All settings saved successfully to sheets and cache" : "All settings saved successfully");
         setIsDirty(false);
         setInitialSettingsSnapshot(JSON.stringify(cleanSettings));
@@ -1481,12 +1488,12 @@ export default function ClientSettingsView({
         return true;
       } else {
         const msg = data.error || "Failed to save settings.";
-        setErrorMsg(msg);
+        setErrorMsg(effectiveIsAdmin ? msg : sanitizeSpreadsheetTerms(msg));
         return false;
       }
     } catch (err) {
       const msg = "Save error: " + err.message;
-      setErrorMsg(msg);
+      setErrorMsg(effectiveIsAdmin ? msg : sanitizeSpreadsheetTerms(msg));
       return false;
     } finally {
       setSaving(false);
@@ -1711,10 +1718,12 @@ export default function ClientSettingsView({
         setBankSearchQuery("");
         setShowBankModal(true);
       } else {
-        setBankAccountsError(data.error || "Failed to fetch bank accounts from accounting tool.");
+        const msg = data.error || "Failed to fetch bank accounts from accounting tool.";
+        setBankAccountsError(effectiveIsAdmin ? msg : sanitizeSpreadsheetTerms(msg));
       }
     } catch (err) {
-      setBankAccountsError("Error: " + err.message);
+      const msg = "Error: " + err.message;
+      setBankAccountsError(effectiveIsAdmin ? msg : sanitizeSpreadsheetTerms(msg));
     } finally {
       setFetchingBankAccounts(false);
     }
@@ -5022,9 +5031,11 @@ export default function ClientSettingsView({
                             </option>
                           ))}
                         </select>
-                        <div style={{ fontSize: "11px", color: "#64748B", marginTop: "6px" }}>
-                          Stored in Master Sheet cell <code style={{ background: "#F1F5F9", padding: "1px 4px", borderRadius: "4px" }}>JnlAppList!F2</code>
-                        </div>
+                        {effectiveIsAdmin && showCellRefs && (
+                          <div style={{ fontSize: "11px", color: "#64748B", marginTop: "6px" }}>
+                            Stored in Master Sheet cell <code style={{ background: "#F1F5F9", padding: "1px 4px", borderRadius: "4px" }}>JnlAppList!F2</code>
+                          </div>
+                        )}
                       </div>
                     </div>
                   )}

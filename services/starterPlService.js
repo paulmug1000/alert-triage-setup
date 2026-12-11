@@ -57,6 +57,7 @@ import {
   parsePLTabGrid,
   syncMasterIngestionRowsAdaptive_,
 } from "./relationalMasterService.js";
+import { syncTenantPlCategoriesFromDb_ } from "./nativeAccountingPullService.js";
 import {
   preloadClientRelationalInputsBundle,
   reconcileClientOperatingInputsFromGrids,
@@ -927,6 +928,7 @@ export async function pullAndBuildStarterPlData({ clientName, masterSheetId }) {
     ignore: [],
   };
   let overheadsCats = [];
+  let mappedLowerSet = new Set();
   let y0CosDiv = new Array(12).fill(0);
   let y0NonDiv = new Array(12).fill(0);
   let outgoingsHdrs = [];
@@ -980,14 +982,8 @@ export async function pullAndBuildStarterPlData({ clientName, masterSheetId }) {
       nonOpExpenses: cleanArr(accMap.nonOperatingExpenses),
       ignore: cleanArr(accMap.ignore),
     };
-    const allMappedLower = new Set(Object.values(mappedSections).flat().map((x) => x.toLowerCase()));
-    const beList = Array.isArray(tki?.pl_categories)
-      ? tki.pl_categories.map((v) => String(v || "").trim()).filter(Boolean)
-      : [];
-    for (const cat of beList) {
-      if (!allMappedLower.has(cat.toLowerCase()) && !overheadsCats.includes(cat)) {
-        overheadsCats.push(cat);
-      }
+    if (usePureRel) {
+      mappedLowerSet = new Set(Object.values(mappedSections).flat().map((x) => x.toLowerCase()));
     }
 
     const y0RowsByIdx = new Map((y0Res?.error ? [] : y0Res?.data || []).map((r) => [Number(r.row_index), r]));
@@ -1291,6 +1287,21 @@ export async function pullAndBuildStarterPlData({ clientName, masterSheetId }) {
         { pl_headers: matrix[0] || [] },
         { supabase, clientName: resolvedName }
       );
+      const syncedPlCats = await syncTenantPlCategoriesFromDb_(sbCtx, {
+        headerLabel: matrix[0]?.[0] || "Description",
+        logLabel: "pullAndBuildStarterPlData",
+      });
+      invalidateTenantKeyInfoCache(resolvedName, sbCtx.clientId);
+      const freshTki = await loadTenantKeyInfo(sbCtx.clientId, { bypassCache: true, supabase }).catch(() => null);
+      const latestPlCats = Array.isArray(freshTki?.pl_categories) && freshTki.pl_categories.length > 0
+        ? freshTki.pl_categories
+        : (Array.isArray(syncedPlCats) ? syncedPlCats : []);
+      for (const rawCat of latestPlCats) {
+        const cat = String(rawCat || "").trim();
+        if (cat && !mappedLowerSet.has(cat.toLowerCase()) && !overheadsCats.includes(cat)) {
+          overheadsCats.push(cat);
+        }
+      }
       invalidateClientRelationalMasterCache(resolvedName);
       await import("./nativeMasterComparisonService.js")
         .then(async ({ invalidateClientNativeMasterCompCache, computeAndPersistNativeMasterComparisons }) => {
@@ -1316,6 +1327,22 @@ export async function pullAndBuildStarterPlData({ clientName, masterSheetId }) {
           requestBody: { values: matrix },
         })
       );
+    }
+    if (usePureRel && overheadsCats.length === 0) {
+      const tkiFallbackCats = await syncTenantPlCategoriesFromDb_(sbCtx, {
+        headerLabel: "Description",
+        logLabel: "pullAndBuildStarterPlData(fallback)",
+      }).catch(() => []);
+      const freshTki = await loadTenantKeyInfo(sbCtx.clientId, { bypassCache: true }).catch(() => null);
+      const catsToLoad = Array.isArray(freshTki?.pl_categories) && freshTki.pl_categories.length > 0
+        ? freshTki.pl_categories
+        : tkiFallbackCats;
+      for (const rawCat of catsToLoad || []) {
+        const cat = String(rawCat || "").trim();
+        if (cat && !mappedLowerSet.has(cat.toLowerCase()) && !overheadsCats.includes(cat)) {
+          overheadsCats.push(cat);
+        }
+      }
     }
   }
 
@@ -2496,7 +2523,7 @@ export async function assignStarterPlCategoryMapping({
       accounting_category_mappings: nextMap,
     }, { supabase });
 
-    invalidateTenantKeyInfoCache(sbCtx.clientId);
+    invalidateTenantKeyInfoCache(resolvedName, sbCtx.clientId);
     invalidateClientRelationalMasterCache(resolvedName);
     await recalculateClientPureRelational({
       clientId: sbCtx.clientId,

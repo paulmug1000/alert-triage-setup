@@ -720,6 +720,7 @@ export default function ScenariosView({
       computeScenarioCashRunway({
         years,
         mutatedYearsByIdx,
+        effectiveAdjsByYear,
         cashData,
         keyData,
         recurringAdjustments,
@@ -727,7 +728,7 @@ export default function ScenariosView({
         includePipeline: includePipelineInCash,
         thousandsSeparator,
       }),
-    [years, mutatedYearsByIdx, cashData, keyData, recurringAdjustments, revCashLagMonths, includePipelineInCash, thousandsSeparator]
+    [years, mutatedYearsByIdx, effectiveAdjsByYear, cashData, keyData, recurringAdjustments, revCashLagMonths, includePipelineInCash, thousandsSeparator]
   );
 
   const mutatedRows = mutatedYearData?.rows || activeYear?.rows || [];
@@ -1025,13 +1026,13 @@ export default function ScenariosView({
     if (l === "gross profit") {
       return { bg: "#e69138", color: "#ffffff", bold: true, isMajor: true };
     }
-    if (l === "total overheads") {
+    if (l === "total overheads" || l === "total outgoings") {
       return { bg: "#45818e", color: "#ffffff", bold: true, isMajor: true };
     }
     if (l === "operating profit") {
       return { bg: "#1155cc", color: "#ffffff", bold: true, isMajor: true };
     }
-    if (["income", "revenue", "costs of sale", "cost of sales", "overheads"].includes(l)) {
+    if (["income", "revenue", "costs of sale", "cost of sales", "overheads", "outgoings"].includes(l)) {
       return { bg: "#ffffff", color: "#0047AB", bold: true, isHeader: true };
     }
     if (l === "total costs of sale" || l === "total cost of sales") {
@@ -1040,7 +1041,7 @@ export default function ScenariosView({
     if (l.includes("gross profit margin") || l.includes("gross profit %")) {
       return { bg: "#ffffff", color: "#0047AB", bold: false, isMajor: false, isMarginRow: true, accentBar: "#e69138" };
     }
-    if (l.includes("overheads as %") || l.includes("overheads %")) {
+    if (l.includes("overheads as %") || l.includes("overheads %") || l.includes("outgoings as %") || l.includes("outgoings %")) {
       return { bg: "#ffffff", color: "#0047AB", bold: false, isMajor: false, isMarginRow: true, accentBar: "#45818e" };
     }
     if (l.includes("operating profit %") || l.includes("operating profit margin")) {

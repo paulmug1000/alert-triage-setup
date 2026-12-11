@@ -108,6 +108,12 @@ import {
 } from "./triageShared.js";
 import { handleAnalyzeAlert } from "./triageAnalyzerService.js";
 import { handleAnalyzeNoActionFlag, NO_ACTION_ANALYSIS_VERSION } from "./triageNoActionService.js";
+import {
+  ensureSweepScheduleTab,
+  readSweepSchedule_,
+  isCategoryDue_,
+  markCategoryChecked_,
+} from "./systemConfig.js";
 
 function normOutgoingsMonthKey_(mStr) {
   const m = String(mStr || "").trim().match(/^([A-Za-z]{3})[\s\-]*(\d{2,4})$/);
@@ -4319,6 +4325,18 @@ export async function handleRunFlagSweep(req, res, sheets) {
                   console.log(`  🔄 REVIVED auto-resolved task for ${item.clientName}: ${summary}`);
                   raisedDetail.push({ clientName: item.clientName, flagKey: item.alertType, status: "task_reopened" });
                   continue;
+                } else {
+                  // Preserve manually resolved task status & metadata (taskKey, resolvedAt, taskNotes, etc.)
+                  await updateAlertMemoryRow(sheets, acIdSweep, exRow.rowIndex, {
+                    ...exRow,
+                    _previousFingerprintHash: exRow.fingerprintHash,
+                    fingerprintHash: alert._fingerprint || exRow.fingerprintHash,
+                    status: "task_resolved",
+                    lastRechecked: detectedAtIso,
+                  });
+                  exRow.status = "task_resolved";
+                  exRow.lastRechecked = detectedAtIso;
+                  continue;
                 }
               }
 
@@ -5258,80 +5276,5 @@ export async function handleBuildCachedAlertOptions(req, res, sheets) {
       });
     }
     return res.status(500).json({ success: false, error: err.message });
-  }
-}
-
-// ============================================================================
-// SWEEP & LOGGING HELPER FUNCTIONS
-// ============================================================================
-
-const SWEEP_SCHEDULE_TAB = "SweepSchedule";
-
-const SWEEP_SCHEDULE_DEFAULTS = { actionable: 30, info: 60, proactive: 1440 };
-
-async function ensureSweepScheduleTab(sheets, automationCommanderSheetId) {
-  return;
-}
-
-// Returns { actionable: { rowIndex, frequencyMinutes, lastCheckedAt }, info: {...}, proactive: {...} }
-// Missing categories (e.g. a row deleted by hand) fall back to defaults with
-// no rowIndex - isCategoryDue_ below treats that as "always due" rather than
-// throwing, and the caller can decide whether to also re-create the row.
-async function readSweepSchedule_(sheets, automationCommanderSheetId) {
-  const resp = await sheets.spreadsheets.values.get({
-    spreadsheetId: automationCommanderSheetId,
-    range: `${SWEEP_SCHEDULE_TAB}!A2:C10`,
-  });
-  const rows = resp.data.values || [];
-  const schedule = {};
-  rows.forEach((row, i) => {
-    const category = String(row[0] || "").trim().toLowerCase();
-    if (!category) return;
-    schedule[category] = {
-      rowIndex: i + 2,
-      frequencyMinutes: parseInt(row[1], 10) || SWEEP_SCHEDULE_DEFAULTS[category] || 30,
-      lastCheckedAt: row[2] || "",
-    };
-  });
-  for (const category of Object.keys(SWEEP_SCHEDULE_DEFAULTS)) {
-    if (!schedule[category]) {
-      schedule[category] = { rowIndex: null, frequencyMinutes: SWEEP_SCHEDULE_DEFAULTS[category], lastCheckedAt: "" };
-    }
-  }
-  return schedule;
-}
-
-// True if this category's configured interval has elapsed since it was last
-// checked (or has never been checked at all). A missing/unparseable
-// lastCheckedAt is treated as "always due" - safer than silently never
-// running a category because of a malformed timestamp.
-function isCategoryDue_(categoryEntry) {
-  if (!categoryEntry.lastCheckedAt) return true;
-  const last = new Date(categoryEntry.lastCheckedAt);
-  if (isNaN(last.getTime())) return true;
-  const elapsedMinutes = (Date.now() - last.getTime()) / 60000;
-  return elapsedMinutes >= categoryEntry.frequencyMinutes;
-}
-
-// Updates lastCheckedAt for one category - creates the row if it doesn't
-// exist yet (e.g. schedule tab was just created, or a row was deleted by
-// hand), rather than silently failing to persist the timestamp.
-async function markCategoryChecked_(sheets, automationCommanderSheetId, category, schedule) {
-  const nowISO = new Date().toISOString();
-  const entry = schedule[category];
-  if (entry && entry.rowIndex) {
-    await withRetry(() => sheets.spreadsheets.values.update({
-      spreadsheetId: automationCommanderSheetId,
-      range: `${SWEEP_SCHEDULE_TAB}!C${entry.rowIndex}`,
-      valueInputOption: "RAW",
-      requestBody: { values: [[nowISO]] },
-    }));
-  } else {
-    await withRetry(() => sheets.spreadsheets.values.append({
-      spreadsheetId: automationCommanderSheetId,
-      range: `${SWEEP_SCHEDULE_TAB}!A:C`,
-      valueInputOption: "RAW",
-      requestBody: { values: [[category, (entry && entry.frequencyMinutes) || SWEEP_SCHEDULE_DEFAULTS[category] || 30, nowISO]] },
-    }));
   }
 }

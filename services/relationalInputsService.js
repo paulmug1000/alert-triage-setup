@@ -2044,7 +2044,16 @@ export function projectCashAdjustmentsToGrid({
   baseNotesGrid = {},
   preferComputedFormulaValues = false,
   strictYmWindow = false,
+  materializeImportrangeForBridge = false,
 }) {
+  const colLettersToIdx0_ = (letters) => {
+    const clean = String(letters || "").replace(/\$/g, "").trim().toUpperCase();
+    let idx1 = 0;
+    for (let i = 0; i < clean.length; i++) {
+      idx1 = idx1 * 26 + (clean.charCodeAt(i) - 64);
+    }
+    return idx1 - 1;
+  };
   const valuesGrid = (Array.isArray(baseValuesGrid) ? baseValuesGrid : []).map((r) => (Array.isArray(r) ? [...r] : []));
   const formulasGrid = (Array.isArray(baseFormulasGrid) && baseFormulasGrid.length ? baseFormulasGrid : valuesGrid).map((r) =>
     Array.isArray(r) ? [...r] : []
@@ -2117,7 +2126,39 @@ export function projectCashAdjustmentsToGrid({
           preferComputedFormulaValues && fStr && isNonEmptyCell_(origBaseVal)
             ? origBaseVal
             : rawVal;
-        writeCellToProjectedGrid_(valuesGrid, formulasGrid, notesGrid, r0, c, effectiveVal, fStr, undefined, adj.cell_note || "");
+        let outVal = effectiveVal;
+        let outFormula = fStr;
+        if (materializeImportrangeForBridge && fStr && /IMPORTRANGE/i.test(fStr)) {
+          let effNum = isNonEmptyCell_(effectiveVal) ? parseNumericOrDefault_(effectiveVal, NaN) : NaN;
+          if (!Number.isFinite(effNum) && isNonEmptyCell_(adj.numeric_value)) {
+            effNum = parseNumericOrDefault_(adj.numeric_value, NaN);
+          }
+          const offsetMatch = String(fStr)
+            .trim()
+            .match(/^=\s*IMPORTRANGE\([^)]*\)\s*-\s*(\$?([A-Z]{1,2})\$?([0-9]+))$/i);
+          if (offsetMatch && Number.isFinite(effNum)) {
+            const cellRef = offsetMatch[1];
+            const refC0 = colLettersToIdx0_(offsetMatch[2]);
+            const refR0 = parseInt(offsetMatch[3], 10) - 1;
+            const refRaw = baseValuesGrid?.[refR0]?.[refC0] ?? valuesGrid?.[refR0]?.[refC0];
+            const refNum =
+              refRaw === "" || refRaw === null || refRaw === undefined
+                ? 0
+                : parseNumericOrDefault_(refRaw, NaN);
+            if (Number.isFinite(refNum)) {
+              let resolvedRecon = Math.round((effNum + refNum) * 100) / 100;
+              if (Object.is(resolvedRecon, -0)) resolvedRecon = 0;
+              outFormula = `=${resolvedRecon}-${cellRef}`;
+            } else {
+              outVal = effNum;
+              outFormula = undefined;
+            }
+          } else if (Number.isFinite(effNum)) {
+            outVal = effNum;
+            outFormula = undefined;
+          }
+        }
+        writeCellToProjectedGrid_(valuesGrid, formulasGrid, notesGrid, r0, c, outVal, outFormula, undefined, adj.cell_note || "");
       } else {
         if (preferComputedFormulaValues && (adj.raw_value === "" || origBaseVal === "")) {
           if (CASH_FORMULA_CORE_EDITABLE_ROWS.has(rowNum)) {

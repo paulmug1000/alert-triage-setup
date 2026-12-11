@@ -373,6 +373,12 @@ export default async function handler(req, res) {
       delete copy.requestedRowNum;
       delete copy.targetAdjustmentRow;
       delete copy.cashTabSheetId;
+      if (typeof copy.formattedValue === "string" && copy.formattedValue.trim().startsWith("=")) {
+        copy.formattedValue = "";
+      }
+      if (typeof copy.nextValue === "string" && copy.nextValue.trim().startsWith("=")) {
+        delete copy.nextValue;
+      }
       if (Array.isArray(copy.availableReconTabs)) {
         copy.availableReconTabs = copy.availableReconTabs.filter((t) => /^\d{4}$/.test(String(t || "").trim()));
       }
@@ -430,6 +436,10 @@ export default async function handler(req, res) {
         if (Array.isArray(data.proactiveAlerts)) {
           data.proactiveAlerts = sanitizeTriageAlertCollectionForNonAdmin_(data.proactiveAlerts);
         }
+        if (data.alert && typeof data.alert === "object") {
+          const scrubbedSingle = sanitizeTriageAlertCollectionForNonAdmin_([data.alert])[0];
+          if (scrubbedSingle) data.alert = scrubbedSingle;
+        }
         if (Array.isArray(data.clientsWithFlags)) {
           data.clientsWithFlags = sanitizeClientsWithFlagsForNonAdmin_(data.clientsWithFlags);
         }
@@ -441,19 +451,19 @@ export default async function handler(req, res) {
         const fallbackClientUuid = isUuidString(String(req.body?.clientId || "").trim()) ? String(req.body.clientId).trim() : "";
         const fallbackClientName = req.body?.clientName || "";
         let invPromise;
-        if (rawCId || rawMId) {
+        if (rawCId) {
           // invalidatePmaClientCache runs L1 memoryCache.del synchronously before its first await
           invPromise = invalidatePmaClientCache(rawCId, rawMId, scopeList).catch((err) => {
             console.warn(`[PMA Invalidation] Error for ${action}:`, err?.message);
           });
-        } else if (fallbackClientUuid || fallbackClientName) {
+        } else if (rawMId || fallbackClientUuid || fallbackClientName) {
           invPromise = (async () => {
             const supaCtx = await resolveSupabaseSheetContext(
-              fallbackClientUuid ? { clientId: fallbackClientUuid } : { clientName: fallbackClientName }
+              fallbackClientUuid
+                ? { clientId: fallbackClientUuid }
+                : (fallbackClientName ? { clientName: fallbackClientName } : { spreadsheetId: rawMId })
             ).catch(() => null);
-            if (supaCtx && (supaCtx.clientSheetId || supaCtx.masterSheetId)) {
-              await invalidatePmaClientCache(supaCtx.clientSheetId || "", supaCtx.masterSheetId || "", scopeList);
-            }
+            await invalidatePmaClientCache(supaCtx?.clientSheetId || "", rawMId || supaCtx?.masterSheetId || "", scopeList);
           })().catch((err) => {
             console.warn(`[PMA Invalidation] Error for ${action}:`, err?.message);
           });
@@ -1306,7 +1316,7 @@ export default async function handler(req, res) {
         if (!(await checkTriageClientAuth(sheets, sessionUser, clientName, [clientSheetId, clientId]))) {
           return res.status(403).json({ success: false, error: "Access denied to this client" });
         }
-        const result = await updateCashAdjustment({
+        const rawResult = await updateCashAdjustment({
           clientSheetId: clientSheetId || (clientId ? `ws_${clientId}` : ""),
           colLetter,
           sheetRow,
@@ -1317,11 +1327,9 @@ export default async function handler(req, res) {
           colIdx,
           clientName,
           automationCommanderSheetId,
-          isAdmin: Boolean(sessionUser?.isAdmin || isSystemAuthorized)
+          isAdmin: callerIsAdmin
         });
-        if (!sessionUser?.isAdmin && !isSystemAuthorized && result?.cellRef) {
-          delete result.cellRef;
-        }
+        const result = callerIsAdmin ? rawResult : redactNonAdminReconPayload_(rawResult);
         return res.status(200).json(result);
       } catch (err) {
         console.error("❌ update_cash_adjustment error:", err);

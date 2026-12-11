@@ -467,6 +467,7 @@ export async function saveEmployeeDataDirect({
   sheetRow,
   employeeUuid = null,
   employeeData,
+  thousandsSeparator = null,
 }) {
   const sbCtx = await resolveDirectWriteContext_({
     spreadsheetId: clientSheetId || masterSheetId,
@@ -527,6 +528,13 @@ export async function saveEmployeeDataDirect({
   }
 
   const ymLookups = await loadClientYmLookups_(sbCtx, supabase);
+  const tkiSepInfo = thousandsSeparator
+    ? null
+    : await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null);
+  const effThousandsSep =
+    thousandsSeparator ||
+    tkiSepInfo?.thousands_separator ||
+    (String(tkiSepInfo?.currency_symbol || "").trim() === "€" ? "." : null);
   let salLookup = ymLookups.Salaries;
   const rawScalars = existing?.raw_scalars && typeof existing.raw_scalars === "object" ? { ...existing.raw_scalars } : {};
   const { customFormulas, cellNotes } = hydrateEntityFormulasAndNotes_(existing, {
@@ -543,18 +551,21 @@ export async function saveEmployeeDataDirect({
     return s;
   };
   const colInputs = [
-    formatTextForSheetUserEntered(sanitizeFormulaInput(employeeData.name || "")),
-    formatTextForSheetUserEntered(sanitizeFormulaInput(employeeData.role || "")),
-    sanitizeFormulaInput(employeeData.fteSalary ?? ""),
-    sanitizeFormulaInput(employeeData.fte ?? ""),
-    sanitizeFormulaInput(employeeData.startDate ?? ""),
-    sanitizeFormulaInput(employeeData.endDate ?? ""),
-    sanitizeFormulaInput(normalizePctInput_(employeeData.deliveryPct ?? "")),
-    sanitizeFormulaInput(employeeData.studentLoan ?? ""),
-    sanitizeFormulaInput(normalizePctInput_(employeeData.pension ?? "")),
+    formatTextForSheetUserEntered(sanitizeFormulaInput(employeeData.name || "", effThousandsSep)),
+    formatTextForSheetUserEntered(sanitizeFormulaInput(employeeData.role || "", effThousandsSep)),
+    sanitizeFormulaInput(employeeData.fteSalary ?? "", effThousandsSep),
+    sanitizeFormulaInput(employeeData.fte ?? "", effThousandsSep),
+    sanitizeFormulaInput(employeeData.startDate ?? "", effThousandsSep),
+    sanitizeFormulaInput(employeeData.endDate ?? "", effThousandsSep),
+    sanitizeFormulaInput(normalizePctInput_(employeeData.deliveryPct ?? ""), effThousandsSep),
+    sanitizeFormulaInput(employeeData.studentLoan ?? "", effThousandsSep),
+    sanitizeFormulaInput(normalizePctInput_(employeeData.pension ?? ""), effThousandsSep),
   ];
   for (let c = 0; c <= 8; c++) {
-    applyNormalizedCellWrite_(rawScalars, customFormulas, String(c), "Salaries", r0, c, colInputs[c], { preserveFormulaEscape: true });
+    applyNormalizedCellWrite_(rawScalars, customFormulas, String(c), "Salaries", r0, c, colInputs[c], {
+      preserveFormulaEscape: true,
+      thousandsSeparator: effThousandsSep,
+    });
     if (c === 0 || c === 1) {
       delete customFormulas[String(c)];
       delete customFormulas[`fg:${c}`];
@@ -654,8 +665,8 @@ export async function saveEmployeeDataDirect({
     sheet_row_num: effectiveSheetRow,
     employee_name: normalizedName,
     role_title: normalizedRole,
-    fte_salary: parseNumericOrDefault_(rawScalars["2"] ?? employeeData.fteSalary, 0),
-    fte: parseNumericOrDefault_(rawScalars["3"] ?? employeeData.fte, 1),
+    fte_salary: parseNumericOrDefault_(rawScalars["2"] ?? employeeData.fteSalary, 0, effThousandsSep),
+    fte: parseNumericOrDefault_(rawScalars["3"] ?? employeeData.fte, 1, effThousandsSep),
     start_date: formatExcelSerialOrDateText_(rawScalars["4"] ?? employeeData.startDate),
     end_date: formatExcelSerialOrDateText_(rawScalars["5"] ?? employeeData.endDate),
     delivery_pct: parseDeliveryFraction_(rawScalars["6"] ?? employeeData.deliveryPct, 0),
@@ -1507,6 +1518,7 @@ export async function saveDividendsDataDirect({
   confirmFormulaOverride = false,
   isSysAdmin = false,
   returnGrid = undefined,
+  thousandsSeparator = null,
 }) {
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "inputs")) return { handled: false };
@@ -1519,12 +1531,17 @@ export async function saveDividendsDataDirect({
   }
 
   const supabase = getSupabaseAdmin();
-  const [ymLookups, directResp] = await Promise.all([
+  const [ymLookups, directResp, tkiDiv] = await Promise.all([
     loadClientYmLookups_(sbCtx, supabase),
     cleanUuid
       ? supabase.from("pulse_outgoing_items").select("*").eq("client_id", sbCtx.clientId).eq("id", cleanUuid).maybeSingle()
       : Promise.resolve({ data: null, error: null }),
+    thousandsSeparator ? Promise.resolve(null) : loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
   ]);
+  const effDivSep =
+    thousandsSeparator ||
+    tkiDiv?.thousands_separator ||
+    (String(tkiDiv?.currency_symbol || "").trim() === "€" ? "." : null);
   if (directResp.error) throw new Error(`Failed loading dividend item ${cleanUuid}: ${directResp.error.message}`);
   if (cleanUuid && !directResp.data) {
     const err = new Error("This item was modified or removed in another session. Please refresh and try again.");
@@ -1668,7 +1685,9 @@ export async function saveDividendsDataDirect({
       if (val === undefined) continue;
       const colIdx = resolveMonthlyColIdx_(colOrYm, ymLookups.Outgoings.ymToCol);
       if (Number.isNaN(colIdx) || !OUTGOINGS_MONTHLY_COL_SET.has(colIdx)) continue;
-      applyNormalizedCellWrite_(monthlyMap, customFormulas, String(colIdx), "Outgoings", r0, colIdx, sanitizeFormulaInput(val));
+      applyNormalizedCellWrite_(monthlyMap, customFormulas, String(colIdx), "Outgoings", r0, colIdx, sanitizeFormulaInput(val, effDivSep), {
+        thousandsSeparator: effDivSep,
+      });
     }
   }
 
@@ -1692,7 +1711,9 @@ export async function saveDividendsDataDirect({
   for (const [ymKey, ymVal] of Object.entries(outOfWindowYmUpdates)) {
     const tempValMap = {};
     const tempFormulaMap = {};
-    applyNormalizedCellWrite_(tempValMap, tempFormulaMap, ymKey, "Outgoings", r0, 6, ymVal);
+    applyNormalizedCellWrite_(tempValMap, tempFormulaMap, ymKey, "Outgoings", r0, 6, ymVal, {
+      thousandsSeparator: effDivSep,
+    });
     if (Object.prototype.hasOwnProperty.call(tempValMap, ymKey) && tempValMap[ymKey] !== "") {
       mergedMonthlyYm[ymKey] = tempValMap[ymKey];
     } else {
@@ -2355,6 +2376,7 @@ export async function saveExpenseAmountDirect({
   reconciledMonths = new Set(),
   confirmFormulaOverride = false,
   isSysAdmin = false,
+  thousandsSeparator = null,
 }) {
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "inputs")) return { handled: false };
@@ -2381,12 +2403,17 @@ export async function saveExpenseAmountDirect({
   let notesCount = 0;
 
   const supabase = getSupabaseAdmin();
-  const [ymLookups, directResp] = await Promise.all([
+  const [ymLookups, directResp, tkiExp] = await Promise.all([
     loadClientYmLookups_(sbCtx, supabase),
     anchor?.resolved && anchor.entityUuid && UUID_REGEX.test(anchor.entityUuid)
       ? supabase.from("pulse_outgoing_items").select("*").eq("client_id", sbCtx.clientId).eq("id", anchor.entityUuid).maybeSingle()
       : Promise.resolve({ data: null, error: null }),
+    thousandsSeparator ? Promise.resolve(null) : loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
   ]);
+  const effExpSep =
+    thousandsSeparator ||
+    tkiExp?.thousands_separator ||
+    (String(tkiExp?.currency_symbol || "").trim() === "€" ? "." : null);
   if (directResp.error) throw new Error(`Failed loading expense item ${anchor.entityUuid}: ${directResp.error.message}`);
 
   const checkReconciledKey = (colOrYm) => {
@@ -2479,13 +2506,15 @@ export async function saveExpenseAmountDirect({
   if (monthlyAmounts && typeof monthlyAmounts === "object") {
     for (const [colOrYm, val] of Object.entries(monthlyAmounts)) {
       const colIdx = resolveMonthlyColIdx_(colOrYm, ymLookups.Outgoings.ymToCol);
-      const cleanStr = sanitizeFormulaInput(String(val ?? "").trim());
+      const cleanStr = sanitizeFormulaInput(String(val ?? "").trim(), effExpSep);
       if (Number.isNaN(colIdx) || !OUTGOINGS_MONTHLY_COL_SET.has(colIdx)) {
         const cleanYm = String(colOrYm || "").trim();
         if (/^\d{4}-\d{2}$/.test(cleanYm) && !ymLookups.Outgoings.ymToCol.has(cleanYm)) {
           const tmpObj = {};
           const tmpF = {};
-          const res = applyNormalizedCellWrite_(tmpObj, tmpF, cleanYm, "Outgoings", r0, 0, cleanStr);
+          const res = applyNormalizedCellWrite_(tmpObj, tmpF, cleanYm, "Outgoings", r0, 0, cleanStr, {
+            thousandsSeparator: effExpSep,
+          });
           if (res.value === "" && !res.formula) delete outOfWinYmAmounts[cleanYm];
           else outOfWinYmAmounts[cleanYm] = res.value;
           if (res.formula) outOfWinFieldFormulas[`ym:${cleanYm}`] = res.formula;
@@ -2494,7 +2523,9 @@ export async function saveExpenseAmountDirect({
         }
         continue;
       }
-      applyNormalizedCellWrite_(monthlyMap, customFormulas, String(colIdx), "Outgoings", r0, colIdx, cleanStr);
+      applyNormalizedCellWrite_(monthlyMap, customFormulas, String(colIdx), "Outgoings", r0, colIdx, cleanStr, {
+        thousandsSeparator: effExpSep,
+      });
       updatedCount++;
     }
   }

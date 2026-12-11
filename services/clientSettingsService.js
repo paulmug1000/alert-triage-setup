@@ -59,8 +59,11 @@ import {
   parseNumberLoose,
   parsePercentOrDecimal,
   upsertTenantKeyInfo,
+  computeDualFyCalendars,
 } from "./tenantKeyInfoService.js";
 import { recalculateClientPureRelational } from "./calcEngine/pureRelationalCalcEngine.js";
+import { invalidateClientYmLookupsCache } from "./relationalWorkspaceInputsService.js";
+import { reprojectTenantBridgeInputsForCalendarChange } from "./sheetBridge/sheetBridgeWindowService.js";
 import { invalidateClientRelationalFinancialsCache } from "./relationalFinancialsService.js";
 import {
   invalidateClientRelationalMasterCache,
@@ -220,6 +223,8 @@ function sanitizeCachedSettings_(parsed) {
       ...clone.pulse,
       showLeadSourceAnalysis:
         String(fallbackLeadSource || "No").trim().toLowerCase() === "yes" ? "Yes" : "No",
+      showExpansionBreakdowns:
+        String(clone.pulse.showExpansionBreakdowns ?? "").trim().toLowerCase() === "no" ? "No" : "Yes",
     };
   }
   if (clone.main && typeof clone.main === "object" && "showLeadSourceAnalysis" in clone.main) {
@@ -846,6 +851,8 @@ function buildSettingsObjectFromRelational_({
       showTrendlines: String(pFlags.showTrendlines || "Yes").trim(),
       showLeadSourceAnalysis:
         String(pFlags.showLeadSourceAnalysis || "No").trim().toLowerCase() === "yes" ? "Yes" : "No",
+      showExpansionBreakdowns:
+        String(pFlags.showExpansionBreakdowns ?? "").trim().toLowerCase() === "no" ? "No" : "Yes",
     },
   };
 }
@@ -948,7 +955,6 @@ export async function getClientSettings({
   const sbCtx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: masterSheetId }).catch(() => null);
   const useRelational =
     forceMode !== "grid" &&
-    !includeCrmPreview &&
     (forceMode === "relational" ||
       Boolean(
         sbCtx?.clientId &&
@@ -961,7 +967,7 @@ export async function getClientSettings({
   if (useRelational && sbCtx?.clientId) {
     const sb = getSupabaseAdmin();
     if (sb) {
-      const [tki, syncCfg, outgRes] = await Promise.all([
+      const [tki, syncCfg, outgRes, crmPrevGrids] = await Promise.all([
         loadTenantKeyInfo(sbCtx.clientId, { bypassCache: true, supabase: sb }).catch(() => null),
         loadTenantConnectorConfig(sbCtx, { supabase: sb }).catch(() => null),
         sb
@@ -970,10 +976,13 @@ export async function getClientSettings({
           .eq("client_id", sbCtx.clientId)
           .eq("sheet_row_num", 112)
           .maybeSingle(),
+        includeCrmPreview
+          ? loadRelationalCrmPreviewGrids_(sbCtx).catch(() => null)
+          : Promise.resolve(null),
       ]);
 
       if (tki) {
-        const settings = buildSettingsObjectFromRelational_({
+        let settings = buildSettingsObjectFromRelational_({
           clientName,
           masterSheetId,
           clientSheetId: clientSheetId || sbCtx.clientSheetId || "",
@@ -982,7 +991,23 @@ export async function getClientSettings({
           outgRow112: outgRes?.data || null,
           nowIso: new Date().toISOString(),
         });
-        if (!forceMode) {
+        if (includeCrmPreview) {
+          const dfcGrid = crmPrevGrids?.dfcGrid || [];
+          const crmListGrid = crmPrevGrids?.crmListGrid || [];
+          settings = {
+            ...settings,
+            crm: {
+              ...settings.crm,
+              availableCrmHeaders: (dfcGrid[0] || []).map((h) => String(h || "").trim()).filter(Boolean),
+              rawCrmRows: dfcGrid.slice(1),
+              previewMappedJobs: sliceNonEmptyCrmColumns_(crmListGrid, 3, 0, 12),
+              previewConfirmedJobs: sliceNonEmptyCrmColumns_(crmListGrid, 3, 103, 115),
+              previewPipelineJobs: sliceNonEmptyCrmColumns_(crmListGrid, 3, 124, 136),
+              crmPreviewLoaded: Boolean(crmPrevGrids),
+            },
+          };
+        }
+        if (!forceMode && !includeCrmPreview) {
           storeClientSettingsInCacheAndSetup_({
             settings,
             redisKey,
@@ -1559,7 +1584,9 @@ export async function getClientSettings({
       showLast12MonthsChart: String(sheetPulseVals[4] || pulseDbFlags?.showLast12MonthsChart || "Yes").trim(), // B147
       showTrendlines: String(sheetPulseVals[5] || pulseDbFlags?.showTrendlines || "Yes").trim(),           // B148
       showLeadSourceAnalysis:
-        String(pulseDbFlags?.showLeadSourceAnalysis || "No").trim().toLowerCase() === "yes" ? "Yes" : "No"
+        String(pulseDbFlags?.showLeadSourceAnalysis || "No").trim().toLowerCase() === "yes" ? "Yes" : "No",
+      showExpansionBreakdowns:
+        String(pulseDbFlags?.showExpansionBreakdowns ?? "").trim().toLowerCase() === "no" ? "No" : "Yes"
     }
   };
 
@@ -1737,35 +1764,27 @@ export async function invalidateClientSettingsCaches_({
   invalidateClientRelationalMasterCache(clientName);
 
   const cleanClientId = clientSheetId ? unwrapSheetId(clientSheetId) : "";
+  const portalTargetIds = Array.from(new Set([clientSheetId, cleanClientId].filter(Boolean)));
+  const portalCacheKeys = portalTargetIds.flatMap((id) => [
+    `pulse:portal:payload:${id}`,
+    `pulse:portal:performance:${id}`,
+    `pulse:portal:cash:${id}`,
+    `pulse:portal:leadsource:${id}`,
+    `pulse:portal:keydata:${id}:all`,
+  ]);
+  for (const key of portalCacheKeys) {
+    memoryCache.del(key);
+  }
   const invalidationOps = [];
   if (redisClient?.isOpen) {
-    const keysToDelete = [redisKey];
+    const keysToDelete = [redisKey, ...portalCacheKeys];
     if (shouldInvalidateCrmPreview) {
       keysToDelete.push(crmPreviewKey);
     }
-    if (clientSheetId) {
-      memoryCache.del(`pulse:portal:leadsource:${clientSheetId}`);
-      keysToDelete.push(
-        `pulse:portal:payload:${clientSheetId}`,
-        `pulse:portal:performance:${clientSheetId}`,
-        `pulse:portal:cash:${clientSheetId}`,
-        `pulse:portal:leadsource:${clientSheetId}`
-      );
-      if (cleanClientId && cleanClientId !== clientSheetId) {
-        memoryCache.del(`pulse:portal:leadsource:${cleanClientId}`);
-        keysToDelete.push(
-          `pulse:portal:payload:${cleanClientId}`,
-          `pulse:portal:performance:${cleanClientId}`,
-          `pulse:portal:cash:${cleanClientId}`,
-          `pulse:portal:leadsource:${cleanClientId}`
-        );
-      }
-    }
     invalidationOps.push(redisClient.del(keysToDelete).catch(() => { }));
   }
-  if (cleanClientId || clientSheetId) {
-    memoryCache.del(`pulse:portal:leadsource:${cleanClientId || clientSheetId}`);
-    clearPortalFeatureFlagsMemoryCache(cleanClientId || clientSheetId);
+  for (const id of portalTargetIds) {
+    clearPortalFeatureFlagsMemoryCache(id);
   }
   if (clientSheetId) {
     invalidationOps.push(del2TierCache(`pma_expenses_${cleanClientId}`).catch(() => { }));
@@ -2448,6 +2467,12 @@ async function saveClientSettingsRelational_({
             String(settings.pulse.showLeadSourceAnalysis ?? "").trim().toLowerCase() === "yes" ? "Yes" : "No",
         }
         : {}),
+      ...(settings.pulse.showExpansionBreakdowns !== undefined
+        ? {
+          showExpansionBreakdowns:
+            String(settings.pulse.showExpansionBreakdowns ?? "").trim().toLowerCase() === "no" ? "No" : "Yes",
+        }
+        : {}),
     };
   }
 
@@ -2461,6 +2486,20 @@ async function saveClientSettingsRelational_({
     fyStartSerial: tki.key_info_extra?.fyStartSerial ?? null,
   });
 
+  const prevFyStart = String(tki.fy_start_date || "").trim();
+  const fyStartChanged = Boolean(fyStartDate && prevFyStart && prevFyStart !== fyStartDate);
+  const prevDual = fyStartChanged ? computeDualFyCalendars(tki) : null;
+  let nextSheetFyStartDate = tki.sheet_fy_start_date;
+  if (fyStartChanged) {
+    const prevOffsetYears = Number(prevDual?.bridgeOffsetYears || 0);
+    if (prevOffsetYears > 0 && derived?.fyStartIso) {
+      const shiftedY = Number(derived.fyStartIso.slice(0, 4)) + prevOffsetYears;
+      nextSheetFyStartDate = `${shiftedY}${derived.fyStartIso.slice(4)}`;
+    } else {
+      nextSheetFyStartDate = derived.fyStartIso || fyStartDate;
+    }
+  }
+
   const existingExtra = tki.key_info_extra && typeof tki.key_info_extra === "object" ? tki.key_info_extra : {};
   const nextTki = {
     ...tki,
@@ -2468,6 +2507,7 @@ async function saveClientSettingsRelational_({
     client_name: resolvedName,
     normalized_key: sbCtx.normalizedKey || tki.normalized_key,
     fy_start_date: fyStartDate,
+    sheet_fy_start_date: nextSheetFyStartDate,
     corp_tax_deadline: derived.corp_tax_deadline,
     vat_quarters: vatQuarters,
     vat_payment_months: derived.vat_payment_months,
@@ -2532,6 +2572,19 @@ async function saveClientSettingsRelational_({
   };
 
   await upsertTenantKeyInfo(sbCtx, nextTki, { supabase: sb });
+  if (fyStartChanged) {
+    const newDual = computeDualFyCalendars(nextTki);
+    if (prevDual?.bridgeFyCalendar && newDual?.bridgeFyCalendar) {
+      await reprojectTenantBridgeInputsForCalendarChange({
+        supabase: sb,
+        ctx: sbCtx,
+        oldBridgeCal: prevDual.bridgeFyCalendar,
+        newBridgeCal: newDual.bridgeFyCalendar,
+        dy: 0,
+      });
+    }
+    invalidateClientYmLookupsCache(sbCtx.clientId);
+  }
 
   const nowIso = new Date().toISOString();
   const persistOps = [];
@@ -2574,6 +2627,44 @@ async function saveClientSettingsRelational_({
             field_notes: {},
           });
         if (outgInsErr) throw new Error(`Failed inserting Outgoings row 112: ${outgInsErr.message}`);
+      }
+
+      if (Number(makingUpCosPct) > 0) {
+        const { data: row111Existing, error: row111ReadErr } = await sb
+          .from("pulse_outgoing_items")
+          .select("id")
+          .eq("client_id", sbCtx.clientId)
+          .eq("sheet_row_num", 111)
+          .maybeSingle();
+        if (row111ReadErr) throw new Error(`Failed checking Outgoings row 111: ${row111ReadErr.message}`);
+        if (!row111Existing?.id) {
+          const pctLabel = Math.round(Number(makingUpCosPct) * 100000) / 1000;
+          const { error: row111InsErr } = await sb
+            .from("pulse_outgoing_items")
+            .insert({
+              client_id: sbCtx.clientId,
+              client_name: resolvedName,
+              section: "making_up_cos",
+              sort_order: 111,
+              sheet_row_num: 111,
+              name: `Making up CoS to ${pctLabel}%`,
+              vat_applicable: "Yes",
+              invoice_timing: "Curr",
+              payment_timing: "Next",
+              delivery_pct: 1,
+              is_hidden: false,
+              is_system_row: true,
+              monthly_amounts: {},
+              monthly_ym_amounts: {},
+              fy_totals: {},
+              raw_scalars: {},
+              custom_formulas: {},
+              cell_notes: {},
+              field_formulas: {},
+              field_notes: {},
+            });
+          if (row111InsErr) throw new Error(`Failed inserting Outgoings row 111: ${row111InsErr.message}`);
+        }
       }
     })());
   }
@@ -2747,6 +2838,14 @@ async function saveClientSettingsRelational_({
 
   let didPureRelRecalc = false;
   if (needsCalcRecompute && sbCtx.phase9CalcMode === "pure_relational") {
+    if (
+      jobs.standardChargeOutRate !== undefined ||
+      jobs.contractorDayRate !== undefined ||
+      jobs.jobCostingStyle !== undefined
+    ) {
+      const { syncRelationalJobCustomFormulasDirect_ } = await import("./relationalJobFormulaSyncService.js");
+      await syncRelationalJobCustomFormulasDirect_(sbCtx, ["Confirmed", "Pipeline"]);
+    }
     await recalculateClientPureRelational({
       clientId: sbCtx.clientId,
       clientName: resolvedName,
@@ -2797,11 +2896,21 @@ async function saveClientSettingsRelational_({
   if (sbCtx.sheetBridgeMode === "live") {
     const dirtyTabs = new Set(["KeyInfo"]);
     if (hasMakingUpCos) dirtyTabs.add("Outgoings");
-    if (didPureRelRecalc) {
-      dirtyTabs.add("Performance");
-      dirtyTabs.add("Dashboard");
-      dirtyTabs.add("Cash");
-      dirtyTabs.add("VAT");
+    if (didPureRelRecalc || fyStartChanged || settings.main || hasNonKpiCustomisation) {
+      for (const t of [
+        "Salaries",
+        "Outgoings",
+        "Budget",
+        "NBtoFind",
+        "Year0Data",
+        "GPbyPL",
+        "Performance",
+        "Dashboard",
+        "Cash",
+        "VAT",
+      ]) {
+        dirtyTabs.add(t);
+      }
     }
     const { scheduleOutboundSheetBridgeSync } = await import("./clientSheetBridgeService.js");
     scheduleOutboundSheetBridgeSync(resolvedName, Array.from(dirtyTabs));
@@ -3394,6 +3503,12 @@ export async function saveClientSettings({
         ? {
           showLeadSourceAnalysis:
             String(settings.pulse.showLeadSourceAnalysis ?? "").trim().toLowerCase() === "yes" ? "Yes" : "No",
+        }
+        : {}),
+      ...(settings.pulse.showExpansionBreakdowns !== undefined
+        ? {
+          showExpansionBreakdowns:
+            String(settings.pulse.showExpansionBreakdowns ?? "").trim().toLowerCase() === "no" ? "No" : "Yes",
         }
         : {}),
     };

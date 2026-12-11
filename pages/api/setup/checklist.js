@@ -104,6 +104,7 @@ function sanitizeChecklistStateForUser(state, sessionUser) {
     masterSheetId: _masterSheetId,
     clientSheetId: _clientSheetId,
     reconSheetId: _reconSheetId,
+    deploymentUrl: _deploymentUrl,
     config: rawConfig,
     ...safeState
   } = state;

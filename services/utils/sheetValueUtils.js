@@ -461,7 +461,7 @@ export function formatCellForDisplay(sheetRole, tabName, row0, col0, val, fullGr
         col0 === 39) ||
       ((tabName === "Outgoings" || tabName === "Budget") && row0 >= 11 && col0 === 4 && val <= 1) ||
       (tabName === "Outgoings" && row0 === 111 && col0 === 0) ||
-      (tabName === "Budget" && row0 === 142 && col0 === 0) ||
+      (tabName === "Budget" && row0 === 141 && col0 === 1) ||
       (tabName === "NBtoFind" && row0 === 20 && col0 === 0)
     ) {
       return `${Math.round(val * 100)}%`;

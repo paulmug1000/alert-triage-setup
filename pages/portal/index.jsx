@@ -24,6 +24,9 @@ import {
   ALL_VIEW_STATE_PARAM_KEYS,
 } from "../../utils/portalUrlState";
 
+const PORTAL_FETCH_TIMEOUT_MS = process.env.NODE_ENV === "development" ? 60000 : 15000;
+const PORTAL_KEYDATA_TIMEOUT_MS = process.env.NODE_ENV === "development" ? 60000 : 20000;
+
 const PerformanceFYView = dynamic(() => import("../../components/portal/PerformanceFYView"), {
   loading: () => <PerformanceSkeleton isYtd={false} />,
 });
@@ -324,7 +327,7 @@ export default function PortalPage({
       setPayloadError(null);
     }
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 15000);
+    const timeoutId = setTimeout(() => controller.abort(), PORTAL_FETCH_TIMEOUT_MS);
     try {
       const url = `/api/portal/payload?clientId=${encodeURIComponent(client.clientId)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true${isSilent ? "&autoRefresh=true" : ""}&_t=${Date.now()}` : ""}`;
       const res = await fetch(url, { signal: controller.signal });
@@ -339,6 +342,7 @@ export default function PortalPage({
       if (data.success && data.payload) {
         setPayload(data.payload);
         if (data.performanceData) {
+          setPerfError(null);
           setPerformanceData({ ...data.performanceData, clientId: client.clientId });
         }
       } else if (!isSilent) {
@@ -438,7 +442,7 @@ export default function PortalPage({
       setPerfError(null);
     }
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 15000);
+    const timeoutId = setTimeout(() => controller.abort(), PORTAL_FETCH_TIMEOUT_MS);
     try {
       const url = `/api/portal/performance?clientId=${encodeURIComponent(client.clientId)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true${isSilent ? "&autoRefresh=true" : ""}&_t=${Date.now()}` : ""}`;
       const res = await fetch(url, { signal: controller.signal });
@@ -472,10 +476,11 @@ export default function PortalPage({
     }
   }, []);
 
-  // Fetch performance data when switching to a performance view or budget view (for actuals), or home view (if payload didn't bundle it)
+  // Fetch performance data when switching to a performance view or budget view (for actuals), or home view (if payload didn't bundle it).
+  // Wait for any in-flight payload request first because /api/portal/payload bundles performanceData in 1 round-trip.
   useEffect(() => {
     if (["dashboard", "ytd", "perfBreakdown", "scenarios", "viewBudget", "budgetVariance"].includes(activeView) && selectedClient?.clientId) {
-      if (!performanceData && !loadingPerformance && !perfError) {
+      if (!loadingPayload && !inFlightPayloadRef.current && !performanceData && !loadingPerformance && !perfError) {
         fetchPerformance(selectedClient, false);
       }
     } else if (activeView === "month" && selectedClient?.clientId) {
@@ -500,7 +505,7 @@ export default function PortalPage({
       setCashError(null);
     }
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 15000);
+    const timeoutId = setTimeout(() => controller.abort(), PORTAL_FETCH_TIMEOUT_MS);
     try {
       const url = `/api/portal/cash?clientId=${encodeURIComponent(client.clientId)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true${isSilent ? "&autoRefresh=true" : ""}&_t=${Date.now()}` : ""}`;
       const res = await fetch(url, { signal: controller.signal });
@@ -562,7 +567,7 @@ export default function PortalPage({
       setKeyDataError(null);
     }
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 20000);
+    const timeoutId = setTimeout(() => controller.abort(), PORTAL_KEYDATA_TIMEOUT_MS);
     try {
       const url = `/api/portal/key-data?clientId=${encodeURIComponent(client.clientId)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true${isSilent ? "&autoRefresh=true" : ""}&_t=${Date.now()}` : ""}`;
       const res = await fetch(url, { signal: controller.signal });
@@ -602,17 +607,41 @@ export default function PortalPage({
     }
   }, []);
 
-  // Fetch key data when switching to any key data view
+  // Fetch key data when switching to a dedicated key data view, or defer silently until primary view tables have painted
   useEffect(() => {
+    if (!selectedClient?.clientId) return;
     if (
-      ["jobs", "contractors", "expenses", "salaries", "dividends", "nbtofind", "cashBreakdown", "scenarios", "perfBreakdown"].includes(activeView) &&
-      selectedClient?.clientId
+      ["jobs", "contractors", "expenses", "salaries", "dividends", "nbtofind", "cashBreakdown", "scenarios", "perfBreakdown"].includes(activeView)
     ) {
       if (!keyData && !loadingKeyData && !keyDataError) {
         fetchKeyData(selectedClient, false);
       }
+      return;
     }
-  }, [activeView, selectedClient, keyData, loadingKeyData, keyDataError, fetchKeyData]);
+
+    const readyForSilentKeyData =
+      (["dashboard", "ytd"].includes(activeView) && Boolean(performanceData) && !loadingPerformance && !loadingPayload) ||
+      (activeView === "cash" && Boolean(cashflowData) && !loadingCashflow) ||
+      (activeView === "budgetVariance" && Boolean(performanceData && budgetData) && !loadingPerformance && !loadingBudget);
+
+    if (readyForSilentKeyData && !keyData && !loadingKeyData && !keyDataError) {
+      fetchKeyData(selectedClient, false, true);
+    }
+  }, [
+    activeView,
+    selectedClient,
+    performanceData,
+    loadingPerformance,
+    loadingPayload,
+    cashflowData,
+    loadingCashflow,
+    budgetData,
+    loadingBudget,
+    keyData,
+    loadingKeyData,
+    keyDataError,
+    fetchKeyData,
+  ]);
 
   const handleRefreshPayload = () => {
     if (selectedClient) {
@@ -623,8 +652,13 @@ export default function PortalPage({
 
   const handleRefreshPerformance = () => {
     if (selectedClient) {
-      fetchPerformance(selectedClient, true);
-      fetchKeyData(selectedClient, true);
+      const clientSnapshot = selectedClient;
+      fetchPerformance(clientSnapshot, true);
+      setTimeout(() => {
+        if (activeClientIdRef.current === clientSnapshot.clientId) {
+          fetchKeyData(clientSnapshot, true, true);
+        }
+      }, 150);
     }
   };
 
@@ -666,7 +700,7 @@ export default function PortalPage({
       setBudgetError(null);
     }
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 15000);
+    const timeoutId = setTimeout(() => controller.abort(), PORTAL_FETCH_TIMEOUT_MS);
     try {
       const url = `/api/portal/budget?clientId=${encodeURIComponent(client.clientId)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true${isSilent ? "&autoRefresh=true" : ""}&_t=${Date.now()}` : ""}`;
       const res = await fetch(url, { signal: controller.signal });
@@ -714,10 +748,12 @@ export default function PortalPage({
   // For Scenarios, we ensure both performance and key data are loaded
   useEffect(() => {
     if (activeView === "scenarios" && selectedClient?.clientId) {
-      if (!performanceData && !loadingPerformance && !perfError) fetchPerformance(selectedClient, false);
+      if (!loadingPayload && !inFlightPayloadRef.current && !performanceData && !loadingPerformance && !perfError) {
+        fetchPerformance(selectedClient, false);
+      }
       if (!keyData && !loadingKeyData && !keyDataError) fetchKeyData(selectedClient, false);
     }
-  }, [activeView, selectedClient, performanceData, loadingPerformance, perfError, keyData, loadingKeyData, keyDataError, fetchPerformance, fetchKeyData]);
+  }, [activeView, selectedClient, loadingPayload, performanceData, loadingPerformance, perfError, keyData, loadingKeyData, keyDataError, fetchPerformance, fetchKeyData]);
 
   const fetchLeadSourceAnalysis = useCallback(async (client, bypassCache = false, isSilent = false) => {
     if (!client || !client.clientId) return;
@@ -729,7 +765,7 @@ export default function PortalPage({
       setLeadSourceError(null);
     }
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 15000);
+    const timeoutId = setTimeout(() => controller.abort(), PORTAL_FETCH_TIMEOUT_MS);
     try {
       const url = `/api/portal/lead-source-analysis?clientId=${encodeURIComponent(client.clientId)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true${isSilent ? "&autoRefresh=true" : ""}&_t=${Date.now()}` : ""}`;
       const res = await fetch(url, { signal: controller.signal });
@@ -1406,6 +1442,12 @@ export default function PortalPage({
   const hasLeadSourceAnalysis = payload
     ? Boolean(payload.clientInfo?.hasLeadSourceAnalysis ?? payload.hasLeadSourceAnalysis)
     : false;
+  const showExpansionBreakdowns =
+    (payload?.clientInfo?.showExpansionBreakdowns ??
+      payload?.showExpansionBreakdowns ??
+      performanceData?.showExpansionBreakdowns ??
+      cashflowData?.showExpansionBreakdowns ??
+      keyData?.showExpansionBreakdowns) !== false;
 
   const rawSymbol =
     payload?.clientInfo?.currencySymbol ||
@@ -1677,6 +1719,7 @@ export default function PortalPage({
                   error={perfError}
                   onRefresh={handleRefreshPerformance}
                   isSenior={isSeniorRestricted}
+                  showExpansionBreakdowns={showExpansionBreakdowns}
                 />
               )}
 
@@ -1692,6 +1735,7 @@ export default function PortalPage({
                   error={perfError}
                   onRefresh={handleRefreshPerformance}
                   isSenior={isSeniorRestricted}
+                  showExpansionBreakdowns={showExpansionBreakdowns}
                 />
               )}
 
@@ -1722,6 +1766,7 @@ export default function PortalPage({
                   error={cashError}
                   onRefresh={handleRefreshCashflow}
                   isSenior={isSeniorRestricted}
+                  showExpansionBreakdowns={showExpansionBreakdowns}
                 />
               )}
 
@@ -1850,6 +1895,7 @@ export default function PortalPage({
                   error={budgetError || perfError}
                   onRefresh={handleRefreshBudget}
                   isSenior={isSeniorRestricted}
+                  showExpansionBreakdowns={showExpansionBreakdowns}
                 />
               )}
 
@@ -1866,6 +1912,7 @@ export default function PortalPage({
                   error={budgetError || perfError}
                   onRefresh={handleRefreshBudget}
                   isSenior={isSeniorRestricted}
+                  showExpansionBreakdowns={showExpansionBreakdowns}
                 />
               )}
 
@@ -1892,6 +1939,7 @@ export default function PortalPage({
                   isSenior={isSeniorRestricted}
                   canManagePrivacy={isAdminOrManager}
                   currentUserEmail={user?.email || ""}
+                  showExpansionBreakdowns={showExpansionBreakdowns}
                 />
               )}
 

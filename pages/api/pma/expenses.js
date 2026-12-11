@@ -249,20 +249,39 @@ export default async function handler(req, res) {
       if (action === "save_batch") {
         const updates = Array.isArray(req.body?.updates) ? req.body.updates : [];
         const cellNotes = Array.isArray(req.body?.cellNotes) ? req.body.cellNotes : [];
+        const newCategories = Array.isArray(req.body?.newCategories) ? req.body.newCategories : [];
         if (updates.length > 1500 || cellNotes.length > 1500) {
           return res.status(400).json({ success: false, error: "Batch update size exceeds maximum limit (1500)." });
+        }
+        if (newCategories.length > 99) {
+          return res.status(400).json({ success: false, error: "Cannot create more than 99 expense categories in one request." });
+        }
+        for (const nc of newCategories) {
+          if (
+            (Array.isArray(nc?.monthlyEntries) && nc.monthlyEntries.length > 36) ||
+            (nc?.monthlyAmounts && typeof nc.monthlyAmounts === "object" && Object.keys(nc.monthlyAmounts).length > 36)
+          ) {
+            return res.status(400).json({ success: false, error: "Monthly entries per category cannot exceed 36." });
+          }
         }
         const result = await saveExpenseBatch({
           clientName: clientName || "Client",
           clientSheetId,
           updates,
           cellNotes,
+          newCategories,
           userEmail: sessionUser.email,
           confirmFormulaOverride: Boolean(req.body?.confirmFormulaOverride),
           isSysAdmin: Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin")),
         });
         if (result?.requiresFormulaOverride) {
           return res.status(result.statusCode || 409).json(result);
+        }
+        if (!sessionUser.isAdmin && Array.isArray(result?.createdCategories)) {
+          return res.status(200).json({
+            ...result,
+            createdCategories: result.createdCategories.map(({ sheetRow: _sr, ...rest }) => rest),
+          });
         }
         return res.status(200).json(result);
       }

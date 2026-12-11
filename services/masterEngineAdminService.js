@@ -2181,7 +2181,7 @@ async function loadRelationalTabForInspector_(
     }
     if (tabName === "GasScriptProps") {
       if (supabase && ctx.clientId) {
-        const cfg = await loadTenantConnectorConfig(supabase, ctx.clientId).catch(() => null);
+        const cfg = await loadTenantConnectorConfig(ctx.clientId, { supabase }).catch(() => null);
         const sp = cfg?.script_properties && typeof cfg.script_properties === "object" ? cfg.script_properties : {};
         return wrapGrid([["Key", "Value"], ...Object.entries(sp).map(([k, v]) => [k, String(v ?? "")])]);
       }
@@ -2715,7 +2715,7 @@ export async function updateVirtualTabCellsFromInspector({
       }
       const supabase = getSupabaseAdmin();
       if (supabase) {
-        await patchTenantConnectorConfig(supabase, ctx, { script_properties: spMap });
+        await patchTenantConnectorConfig(ctx, { script_properties: spMap }, { supabase });
       }
     } else {
       await syncPhase4MasterIngestionIfEnabled_(ctx, [tabName]);
@@ -2989,6 +2989,7 @@ export async function seedNewClientTemplatesToSupabase(
         showCashflowChart: "Yes",
         showLast12MonthsChart: "Yes",
         showTrendlines: "Yes",
+        showExpansionBreakdowns: "Yes",
       },
       start_month_pattern: {
         fyStartPatternA: derived.fyStartPatternA ?? null,

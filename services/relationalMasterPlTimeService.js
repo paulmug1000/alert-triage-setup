@@ -372,47 +372,61 @@ export async function evaluateRelationalPLCompDirect(
   if (!plAdds && supabase) {
     const { checkStage4SchemaStatus } = await import("./stage4SchemaStatus.js");
     const s4 = await checkStage4SchemaStatus({ supabase });
-    const [rCfg, adjRes] = await Promise.all([
+    const loadAllPlAdjustments = async () => {
+      if (!s4?.reconNormalizedReady) return [];
+      const out = [];
+      for (let from = 0; ; from += 1000) {
+        const { data, error } = await supabase
+          .from("pulse_pl_adjustments")
+          .select("month_key, period_ym, line_order, account_name, amount, raw_amount")
+          .eq("client_id", ctx.clientId)
+          .order("line_order", { ascending: true })
+          .order("id", { ascending: true })
+          .range(from, from + 999);
+        if (error) throw new Error(`pulse_pl_adjustments query failed: ${error.message}`);
+        if (!Array.isArray(data) || data.length === 0) break;
+        out.push(...data);
+        if (data.length < 1000) break;
+      }
+      return out;
+    };
+    const [rCfg, adjRows, periodRows] = await Promise.all([
       loadTenantReconMeta(ctx, { supabase }).catch(() => ({})),
-      s4?.reconNormalizedReady
-        ? supabase
-            .from("pulse_pl_adjustments")
-            .select("month_key, period_ym, line_order, account_name, amount, raw_amount")
+      loadAllPlAdjustments(),
+      (async () => {
+        try {
+          const { data } = await supabase
+            .from("bank_recon_periods")
+            .select("month_key, col_count, pl_adds_json")
             .eq("client_id", ctx.clientId)
-            .order("line_order", { ascending: true })
-        : Promise.resolve({ data: [] }),
+            .order("month_key", { ascending: true })
+            .limit(200);
+          return Array.isArray(data) ? data : [];
+        } catch {
+          return [];
+        }
+      })(),
     ]);
-    const adjRows = Array.isArray(adjRes?.data) ? adjRes.data : [];
+    const { rebuildReconPlAddsGridFromPeriods, buildPlAddsGridFromAdjustments, hasValidPlAddsHeaderRow } = await import("./relationalReconService.js");
     if (adjRows.length > 0) {
-      const { buildPlAddsGridFromAdjustments } = await import("./relationalReconService.js");
       const built = buildPlAddsGridFromAdjustments({
         plAdjustments: adjRows,
         plAddsGridFallback: Array.isArray(rCfg?.pl_adds_grid) ? rCfg.pl_adds_grid : [],
         dataGrid: Array.isArray(rCfg?.data_grid) ? rCfg.data_grid : [],
+        periods: periodRows,
       });
       if (built.length > 0) plAdds = built;
     }
     if (!plAdds) {
-      const { hasValidPlAddsHeaderRow, rebuildReconPlAddsGridFromPeriods } = await import("./relationalReconService.js");
-      if (Array.isArray(rCfg?.pl_adds_grid) && hasValidPlAddsHeaderRow(rCfg.pl_adds_grid)) {
-        plAdds = compactGrid2D(rCfg.pl_adds_grid);
-      } else {
-        const { data: periodRows } = await supabase
-          .from("bank_recon_periods")
-          .select("month_key, col_count, pl_adds_json")
-          .eq("client_id", ctx.clientId)
-          .order("month_key", { ascending: true })
-          .limit(200);
+      if (periodRows.length > 0) {
         const rebuilt = rebuildReconPlAddsGridFromPeriods({
           plAddsGrid: Array.isArray(rCfg?.pl_adds_grid) ? rCfg.pl_adds_grid : [],
           dataGrid: Array.isArray(rCfg?.data_grid) ? rCfg.data_grid : [],
-          periods: Array.isArray(periodRows) ? periodRows : [],
+          periods: periodRows,
         });
-        if (rebuilt.length > 0) {
-          plAdds = rebuilt;
-        } else if (Array.isArray(rCfg?.pl_adds_grid) && rCfg.pl_adds_grid.length > 0) {
-          plAdds = compactGrid2D(rCfg.pl_adds_grid);
-        }
+        plAdds = rebuilt.length > 0 ? rebuilt : [];
+      } else if (Array.isArray(rCfg?.pl_adds_grid) && (hasValidPlAddsHeaderRow(rCfg.pl_adds_grid) || rCfg.pl_adds_grid.length > 0)) {
+        plAdds = compactGrid2D(rCfg.pl_adds_grid);
       }
     }
   }

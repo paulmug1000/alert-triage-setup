@@ -24,7 +24,8 @@
 
 import { loadPureAutomatorRepo, syncProjectChildRowExtraFields } from "./relationalAutomatorRepo.js";
 import { resolvePureAutomatorConfig } from "./pureAutomatorConfigHelpers.js";
-import { acquireSequenceLock, releaseSequenceLock } from "./sequenceLockService.js";
+import { acquireSequenceLock, persistRollingExecHistory, releaseSequenceLock } from "./sequenceLockService.js";
+import { auditRetainerInvoicesOnRepo_, detectCollapsedRepoInvoiceInputs_ } from "./pureInvoiceAutomatorService.js";
 import { buildMasterComparisonSeedGridsFromBundle, synthesizeDirectCostRow } from "../relationalMasterService.js";
 import {
   evaluateRelationalDirDomain,
@@ -329,7 +330,7 @@ function getAllActiveOutgoingItems_(repo) {
     .filter((it) => {
       if (!it || it.section === "system" || it.section === "dividend") return false;
       const rowNum = Number(it.sheet_row_num) || 0;
-      if (rowNum === 112 || rowNum === 225 || rowNum === 226) return false;
+      if (rowNum === 112 || rowNum === 225 || rowNum === 226 || rowNum === 238) return false;
       const markerD = String(it.payment_timing || it.raw_scalars?.["3"] || "").trim().toUpperCase();
       if (markerD === "ZERO? -->") return false;
       const nameL = String(it.name || "").trim().toLowerCase();
@@ -1543,6 +1544,8 @@ function buildJnlLookupMaps_(repo) {
   const idxDesc = headers.findIndex((h) => h.includes("description") || h.includes("desc"));
   const idxStatus = headers.findIndex((h) => h === "status");
   const idxRef = headers.findIndex((h) => h === "reference" || h.includes("ref"));
+  const idxRate = headers.findIndex((h) => h.includes("rate") || h.includes("exchangerate"));
+  const isQbTool = /quickbooks/i.test(String(repo.tenantKeyInfo?.accounting_tool || ""));
 
   const partPaidMap = new Map();
   const fullyPaidMap = new Map();
@@ -1557,10 +1560,17 @@ function buildJnlLookupMaps_(repo) {
     const txnId = String((hasCell(idxId) ? row[idxId] : null) ?? rec.external_id ?? rec.transaction_id ?? "").trim();
     if (!txnId) continue;
 
-    const rawDue = hasCell(idxDue) ? parseMoneyLocal_(row[idxDue]) : parseMoneyLocal_(rec.amount_due);
-    const rawPaid = hasCell(idxPaid) ? parseMoneyLocal_(row[idxPaid]) : parseMoneyLocal_(rec.amount_paid);
-    const rawNet = hasCell(idxNet) ? parseMoneyLocal_(row[idxNet]) : parseMoneyLocal_(rec.net_amount ?? rec.amount);
-    const rawGross = hasCell(idxGross) ? parseMoneyLocal_(row[idxGross]) || rawNet : parseMoneyLocal_(rec.gross_amount ?? rec.gross) || rawNet;
+    const rawRateVal = hasCell(idxRate)
+      ? parseMoneyLocal_(row[idxRate])
+      : parseMoneyLocal_(rec.currency_rate ?? rec.exchange_rate);
+    const rate = rawRateVal > 0 ? rawRateVal : 1;
+    const toHome = (v) => round2_(isQbTool && rate !== 1 ? parseMoneyLocal_(v) * rate : parseMoneyLocal_(v));
+
+    const rawDue = toHome(hasCell(idxDue) ? row[idxDue] : rec.amount_due);
+    const rawPaid = toHome(hasCell(idxPaid) ? row[idxPaid] : rec.amount_paid);
+    const rawNet = toHome(hasCell(idxNet) ? row[idxNet] : (rec.net_amount ?? rec.amount));
+    const rawGross =
+      toHome(hasCell(idxGross) ? row[idxGross] : (rec.gross_amount ?? rec.gross)) || rawNet;
     const status = String((hasCell(idxStatus) ? row[idxStatus] : rec.status) || "").trim().toUpperCase();
     const recDate = hasCell(idxDate) ? row[idxDate] : (rec.txn_date ?? rec.tx_date);
     const payDate = hasCell(idxPayDate) ? row[idxPayDate] : rec.paid_date;
@@ -1780,32 +1790,97 @@ function processPartPaidExpensesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
   }
 
   // PART 2: CONFIRMED DIRECT COSTS
+  const partPaidLocsByTxn = new Map();
   for (const job of repo.confirmedJobs) {
     const exps = repo.getExpensesForJob(job.id);
-    for (const [txnId, exp] of partPaidMap.entries()) {
-      const matching = exps.filter((e) => String(e.external_app_id || "").trim() === txnId);
-      if (matching.length === 0) continue;
-      const primary = matching.find((e) => !String(e.status || "").toLowerCase().includes("balance")) || matching[0];
-      if (String(primary.status || "") === "Part-paid (paid)" && Math.abs(parseMoneyLocal_(primary.amount) - exp.paidNet) < 0.05) {
+    for (const e of exps) {
+      const txnId = String(e.external_app_id || "").trim();
+      if (!txnId || !partPaidMap.has(txnId)) continue;
+      if (!partPaidLocsByTxn.has(txnId)) partPaidLocsByTxn.set(txnId, []);
+      partPaidLocsByTxn.get(txnId).push({ job, expRow: e });
+    }
+  }
+
+  for (const [txnId, locs] of partPaidLocsByTxn.entries()) {
+    const exp = partPaidMap.get(txnId);
+    if (!exp || locs.length === 0) continue;
+
+    const locsByJob = new Map();
+    for (const l of locs) {
+      if (!locsByJob.has(l.job.id)) locsByJob.set(l.job.id, []);
+      locsByJob.get(l.job.id).push(l.expRow);
+    }
+    const distinctJobIds = [...locsByJob.keys()];
+    const isMultipleJobs = distinctJobIds.length > 1;
+    const jobShareById = new Map();
+    if (isMultipleJobs) {
+      const jobBaseSumById = new Map();
+      let totalJobsAmt = 0;
+      for (const [jId, jExps] of locsByJob.entries()) {
+        const nonBalSum = jExps
+          .filter((e) => !String(e.status || "").toLowerCase().includes("balance"))
+          .reduce((s, e) => s + Math.max(0, parseMoneyLocal_(e.amount)), 0);
+        const totalSum =
+          nonBalSum > 0.01
+            ? nonBalSum
+            : jExps.reduce((s, e) => s + Math.max(0, parseMoneyLocal_(e.amount)), 0);
+        jobBaseSumById.set(jId, totalSum);
+        totalJobsAmt += totalSum;
+      }
+      for (const jId of distinctJobIds) {
+        const share =
+          totalJobsAmt > 0.01
+            ? (jobBaseSumById.get(jId) || 0) / totalJobsAmt
+            : 1 / distinctJobIds.length;
+        jobShareById.set(jId, share);
+      }
+    } else {
+      jobShareById.set(distinctJobIds[0], 1);
+    }
+
+    for (const [jId, matching] of locsByJob.entries()) {
+      const job = locs.find((l) => l.job.id === jId)?.job;
+      if (!job) continue;
+      const jobShare = jobShareById.get(jId) ?? 1;
+      const targetPaidNet = isMultipleJobs ? round2_(exp.paidNet * jobShare) : round2_(exp.paidNet);
+      const targetDueNet = isMultipleJobs ? round2_(exp.dueNet * jobShare) : round2_(exp.dueNet);
+
+      const primary =
+        matching.find((e) => !String(e.status || "").toLowerCase().includes("balance")) || matching[0];
+      const existingBal = matching.find(
+        (e) => e.id !== primary.id && String(e.status || "").toLowerCase().includes("balance")
+      );
+      const recD = parseDateAnyLocal_(exp.recDate || primary.received_date);
+      const payD = parseDateAnyLocal_(exp.payDate);
+      const paidDays =
+        recD && payD
+          ? Math.max(0, Math.round((payD.getTime() - recD.getTime()) / 86400000))
+          : Number(primary.days_to_pay) || 0;
+      const dueD = parseDateAnyLocal_(exp.dueDate);
+      const balDays =
+        recD && dueD ? Math.max(0, Math.round((dueD.getTime() - recD.getTime()) / 86400000)) : 0;
+
+      if (
+        String(primary.status || "") === "Part-paid (paid)" &&
+        Math.abs(parseMoneyLocal_(primary.amount) - targetPaidNet) < 0.05 &&
+        existingBal &&
+        String(existingBal.status || "") === "Part-paid (balance)" &&
+        Math.abs(parseMoneyLocal_(existingBal.amount) - targetDueNet) < 0.05 &&
+        Number(existingBal.days_to_pay) === balDays
+      ) {
         continue;
       }
 
-      const recD = parseDateAnyLocal_(exp.recDate || primary.received_date);
-      const payD = parseDateAnyLocal_(exp.payDate);
-      const paidDays = recD && payD ? Math.max(0, Math.round((payD.getTime() - recD.getTime()) / 86400000)) : Number(primary.days_to_pay) || 0;
-      primary.amount = round2_(exp.paidNet);
+      primary.amount = targetPaidNet;
       clearExpenseAmountFormulas_(primary);
       primary.status = "Part-paid (paid)";
       primary.days_to_pay = paidDays;
       repo.syncExpenseRawCells(primary);
       repo.upsertExpense(primary);
 
-      const dueD = parseDateAnyLocal_(exp.dueDate);
-      const balDays = recD && dueD ? Math.max(0, Math.round((dueD.getTime() - recD.getTime()) / 86400000)) : 0;
-      const existingBal = matching.find((e) => e.id !== primary.id && String(e.status || "").toLowerCase().includes("balance"));
       if (existingBal) {
         existingBal.description = exp.desc;
-        existingBal.amount = round2_(exp.dueNet);
+        existingBal.amount = targetDueNet;
         clearExpenseAmountFormulas_(existingBal);
         existingBal.vat_applicable = primary.vat_applicable || "Yes";
         existingBal.received_date = primary.received_date;
@@ -1825,7 +1900,7 @@ function processPartPaidExpensesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
           slot_index: null,
           slot_order: (Number(primary.slot_order) || 0) + 1,
           description: exp.desc,
-          amount: round2_(exp.dueNet),
+          amount: targetDueNet,
           vat_applicable: primary.vat_applicable || "Yes",
           received_date: primary.received_date,
           days_to_pay: balDays,
@@ -1847,7 +1922,10 @@ function processPartPaidExpensesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
         tabName: "Confirmed",
         job,
         retainerPeriods: repo.getPeriodsForJob(job.id),
-        seriesRecord: (job.retainer_series_id || job.series_id) ? repo.seriesById.get(job.retainer_series_id || job.series_id) : null,
+        seriesRecord:
+          job.retainer_series_id || job.series_id
+            ? repo.seriesById.get(job.retainer_series_id || job.series_id)
+            : null,
         invoices: repo.getInvoicesForJob(job.id),
         expenses: repo.getExpensesForJob(job.id),
         kinds: ["expense"],
@@ -1863,8 +1941,14 @@ function processPartPaidExpensesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
       }
       repo.markJobTabDirty("Confirmed");
       totalUpdated++;
-      logDetails.push(`[Confirmed] Applied part-payment split for ${job.customer_name} | ${job.job_name} (${exp.ref || txnId})`);
+      logDetails.push(
+        `[Confirmed] Applied part-payment split for ${job.customer_name} | ${job.job_name} (${exp.ref || txnId})`
+      );
     }
+  }
+
+  for (const job of repo.confirmedJobs) {
+    const exps = repo.getExpensesForJob(job.id);
 
     for (const [txnId, fullExp] of fullyPaidMap.entries()) {
       const matching = exps.filter((e) => String(e.external_app_id || "").trim() === txnId);
@@ -2708,11 +2792,16 @@ export async function runPurePushExpDetailsDirect(ctx, { sheets = null, dryRun =
     : await resolveExpCtxAndGrids_(ctx);
 
   const res = pushMatchedDirectCostsOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate, autoTick: false, useExistingManualTicks: true });
-  await repo.commit({
-    comparisonDomains: ["dir"],
-    masterConfigGridPatches: !dryRun && res.hadClearedManualTicks && res.dirCompSeed ? { DirComp: res.dirCompSeed } : null,
-    dryRun,
-  });
+  if (!repoOverride) {
+    await repo.commit({
+      comparisonDomains: ["dir"],
+      masterConfigGridPatches: !dryRun && res.hadClearedManualTicks && res.dirCompSeed ? { DirComp: res.dirCompSeed } : null,
+      dryRun,
+    });
+    if (!dryRun && ctx?.clientSheetId) {
+      await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["jobs", "outgoings", "cash", "views"]).catch(() => {});
+    }
+  }
   return res;
 }
 
@@ -2724,7 +2813,12 @@ export async function runPureAuditAllOutgoingsGapsDirect(ctx, { sheets = null, d
   const dca = makeMatrixAccessor_(alertGrid);
   const res = auditAllOutgoingsGapsOnRepo(repo, { alertGrid, keyInfoGrid, nowDate, pushDays: stalePushDays });
   dca.setCell("BD2", res.strictCount || 0);
-  await repo.commit({ comparisonDomains: ["dir"], dryRun });
+  if (!repoOverride) {
+    await repo.commit({ comparisonDomains: ["dir"], dryRun });
+    if (!dryRun && ctx?.clientSheetId) {
+      await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["jobs", "outgoings", "cash", "views"]).catch(() => {});
+    }
+  }
   return res;
 }
 
@@ -2734,7 +2828,12 @@ export async function runPureUpdatePartPaidExpensesDirect(ctx, { sheets = null, 
     : await resolveExpCtxAndGrids_(ctx);
 
   const res = processPartPaidExpensesOnRepo_(repo, { keyInfoGrid, nowDate });
-  await repo.commit({ comparisonDomains: ["dir"], dryRun });
+  if (!repoOverride) {
+    await repo.commit({ comparisonDomains: ["dir"], dryRun });
+    if (!dryRun && ctx?.clientSheetId) {
+      await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["jobs", "outgoings", "cash", "views"]).catch(() => {});
+    }
+  }
   return res;
 }
 
@@ -2744,7 +2843,12 @@ export async function runPureRollForwardStaleConfirmedExpensesDirect(ctx, { shee
     : await resolveExpCtxAndGrids_(ctx);
 
   const res = updateStaleExpensesInConfirmedOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate, pushDays: stalePushDays });
-  await repo.commit({ comparisonDomains: ["dir"], dryRun });
+  if (!repoOverride) {
+    await repo.commit({ comparisonDomains: ["dir"], dryRun });
+    if (!dryRun && ctx?.clientSheetId) {
+      await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["jobs", "outgoings", "cash", "views"]).catch(() => {});
+    }
+  }
   return res;
 }
 
@@ -2754,7 +2858,12 @@ export async function runPureRollForwardOverdueOutgoingsExpensesDirect(ctx, { sh
     : await resolveExpCtxAndGrids_(ctx);
 
   const res = updateOverdueExpensesInOutgoingsOnRepo_(repo, { keyInfoGrid, nowDate });
-  await repo.commit({ comparisonDomains: ["dir"], dryRun });
+  if (!repoOverride) {
+    await repo.commit({ comparisonDomains: ["dir"], dryRun });
+    if (!dryRun && ctx?.clientSheetId) {
+      await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["jobs", "outgoings", "cash", "views"]).catch(() => {});
+    }
+  }
   return res;
 }
 
@@ -2804,7 +2913,9 @@ export async function runPureExpenseSequenceDirect(
   let summaryText = "";
   let hasExpErrors = false;
   let firstError = "";
-  let expPullResult = null;
+  let expPullResult = skipPull || repoOverride ? null : { newExpenses: [], updatedExpenses: [], totalFetched: 0 };
+  let expPullConnErr = "";
+  let retFixCount = 0;
   let processedExpenseIds = [];
   let hadPreReloadEntityMutations = false;
   const preReloadDirtyBridgeTabs = new Set();
@@ -2812,6 +2923,33 @@ export async function runPureExpenseSequenceDirect(
 
   try {
     await progress("Starting expense sequence...");
+
+    // Step 1: Retainer Audit Pre-Check (without touching AQ2)
+    if (String(dca.getCell("B48") || "").trim() === "Yes") {
+      await progress("Auditing retainer schedules prior to expense audit...");
+      const colCheck = detectCollapsedRepoInvoiceInputs_(repo, {
+        checkConfirmed: true,
+        checkPipeline: false,
+        clientName: ctx?.clientName || "",
+      });
+      if (colCheck.collapsed) {
+        const retErrMsg = `Error: Retainer Audit - ${colCheck.reason}`;
+        logs.push(retErrMsg);
+        hasExpErrors = true;
+        if (!firstError) firstError = retErrMsg;
+      } else {
+        const retRes = auditRetainerInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate });
+        if ((retRes.count || 0) > 0) {
+          retFixCount = retRes.count;
+          updateCount += retFixCount;
+          msg += ` | Ret: ${retFixCount}`;
+          logs.push(
+            `[Retainers] Built/Updated ${retFixCount} child row(s) prior to Expense Audit:\n` +
+              (retRes.logs || []).join("\n")
+          );
+        }
+      }
+    }
 
     // Step 2: Pre-Match Gaps
     await progress("Auditing pre-match expense gaps in Outgoings...");
@@ -2826,7 +2964,10 @@ export async function runPureExpenseSequenceDirect(
       hasExpErrors = true;
       if (!firstError) firstError = `Error: Audit Expense Gaps - ${gaps1.error}`;
     } else if (gaps1.count > 0) {
-      logs.push(`Pre-Match Expense Gaps: ${gaps1.count} (${gaps1.strictCount || 0} strict).`);
+      logs.push(
+        `Pre-Match Expense Gaps: ${gaps1.count} (${gaps1.strictCount || 0} strict).` +
+          (gaps1.logs?.length ? `\n${gaps1.logs.join("\n")}` : "")
+      );
     }
 
     // Step 3: Accounting Direct Costs Download + Breakdown (when !skipPull && !repoOverride)
@@ -2862,6 +3003,9 @@ export async function runPureExpenseSequenceDirect(
           expPullResult = {
             newExpenses: pullRes.newExpenses || [],
             updatedExpenses: pullRes.updatedExpenses || [],
+            totalFetched:
+              pullRes.totalFetched ||
+              (Array.isArray(pullRes.allExpenseData) ? pullRes.allExpenseData.length : 0),
           };
           if (Array.isArray(pullRes.allExpenseData)) {
             const bdRes = await syncExpenseTransactionBreakdownDirect(ctx, {
@@ -2888,15 +3032,10 @@ export async function runPureExpenseSequenceDirect(
             dca.setCell("G4", nowDate);
           }
         } else {
-          const pullErrMsg = pullRes?.lastError || pullRes?.error || "Expenses download returned unsuccessful status.";
-          logs.push(`Error: Expenses Download - ${pullErrMsg}`);
-          hasExpErrors = true;
-          if (!firstError) firstError = `Error: Expenses Download - ${pullErrMsg}`;
+          expPullConnErr = pullRes?.lastError || pullRes?.error || "Expenses download returned unsuccessful status.";
         }
       } catch (pullErr) {
-        logs.push(`Error: Expenses Download - ${pullErr.message}`);
-        hasExpErrors = true;
-        if (!firstError) firstError = `Error: Expenses Download - ${pullErr.message}`;
+        expPullConnErr = pullErr?.message || String(pullErr);
       }
     }
 
@@ -2936,7 +3075,12 @@ export async function runPureExpenseSequenceDirect(
       nowDate,
       pushDays: staleExpensePushDays,
     });
-    if (gaps2.count > 0) logs.push(`Post-Match Expense Gaps: ${gaps2.count} (${gaps2.strictCount || 0} strict).`);
+    if (gaps2.count > 0) {
+      logs.push(
+        `Post-Match Expense Gaps: ${gaps2.count} (${gaps2.strictCount || 0} strict).` +
+          (gaps2.logs?.length ? `\n${gaps2.logs.join("\n")}` : "")
+      );
+    }
     dca.setCell("BD2", (gaps1.strictCount || 0) + (gaps2.strictCount || 0));
 
     // Step 9: Stale Confirmed & Overdue Outgoings
@@ -2967,7 +3111,12 @@ export async function runPureExpenseSequenceDirect(
         nowDate,
         pushDays: staleExpensePushDays,
       });
-      if (finalGaps.count > 0) updateCount += finalGaps.count;
+      if (finalGaps.count > 0) {
+        updateCount += finalGaps.count;
+        if (finalGaps.logs?.length) {
+          logs.push(`Final Post-Match Expense Gaps: ${finalGaps.count}\n${finalGaps.logs.join("\n")}`);
+        }
+      }
     }
 
     // Step 14: Final Report View B102 -> BA2 / BB2
@@ -2981,7 +3130,35 @@ export async function runPureExpenseSequenceDirect(
     dca.setCell("BA2", finalEval.dashCount);
     dca.setCell("BB2", finalEval.appCount);
 
+    // Prepend [Expenses Download] section cleanly
+    if (expPullConnErr) {
+      const pullErrMsg = `Error: Expenses Download - ${expPullConnErr}`;
+      logs.unshift(pullErrMsg);
+      hasExpErrors = true;
+      if (!firstError) firstError = pullErrMsg;
+    } else if (expPullResult && !skipPull && !repoOverride) {
+      const pullSection = [];
+      const newExps = expPullResult.newExpenses || [];
+      const updatedExps = expPullResult.updatedExpenses || [];
+      if (newExps.length > 0) {
+        let text = `• New Expenses (${newExps.length}):\n` + newExps.slice(0, 20).map((s) => `  - ${s}`).join("\n");
+        if (newExps.length > 20) text += `\n  ...and ${newExps.length - 20} more`;
+        pullSection.push(text);
+      }
+      if (updatedExps.length > 0) {
+        let text = `• Updated Expenses (${updatedExps.length}):\n` + updatedExps.slice(0, 20).map((s) => `  - ${s}`).join("\n");
+        if (updatedExps.length > 20) text += `\n  ...and ${updatedExps.length - 20} more`;
+        pullSection.push(text);
+      }
+      logs.unshift(
+        pullSection.length > 0
+          ? `[Expenses Download]\n` + pullSection.join("\n\n")
+          : `[Expenses Download]\n• No new or updated expenses.`
+      );
+    }
+
     const hasRealChanges =
+      retFixCount > 0 ||
       pushCount > 0 ||
       prePartPaid.count > 0 ||
       postPartPaid.count > 0 ||
@@ -2997,6 +3174,7 @@ export async function runPureExpenseSequenceDirect(
       summaryText = hasRealChanges ? "Adjustments made with errors." : firstError || "Error during run";
     } else if (!hasRealChanges) {
       summaryText = "No changes required.";
+      logs.push("No new expenses matched or created.");
     } else {
       summaryText = "Adjustments made to expenses.";
     }
@@ -3040,6 +3218,7 @@ export async function runPureExpenseSequenceDirect(
       });
     } finally {
       if (!dryRun && ctx?.clientId) {
+        await persistRollingExecHistory(ctx, "expense", rolling.historyJson, { nowDate }).catch(() => {});
         await releaseSequenceLock(ctx, "expense", nowDate).catch(() => { });
       }
     }
@@ -3080,6 +3259,9 @@ export async function runPureExpenseSequenceDirect(
     clientName: ctx.clientName,
     userEmail,
     updateCount,
+    directCostsPulled:
+      expPullResult?.totalFetched ||
+      (Array.isArray(repo?.masterBundle?.accountingDirectCosts) ? repo.masterBundle.accountingDirectCosts.length : 0),
     summary: summaryText,
     logs,
     hadError: hasExpErrors,

@@ -377,17 +377,26 @@ export async function fetchXeroAccountTransactions({ accessToken, tenantId, acco
   };
 
   const results = [];
+  const XERO_PAGE_SIZE = 100;
+  const MAX_XERO_PAGES = 20;
+  const seenSourceIds = new Set();
 
-  // 1. Fetch direct Spend/Receive Bank Transactions
+  // 1. Fetch direct Spend/Receive Bank Transactions (paginated so Xero returns full LineItems)
   try {
-    const btUrl = `https://api.xero.com/api.xro/2.0/BankTransactions?where=BankAccount.AccountID%3D%3Dguid(%22${cleanAccountId}%22)%20AND%20${encodeURIComponent(dateClause)}`;
-    const btRes = await fetchXeroWithRetry_(btUrl, { method: "GET", headers }, "Xero BankTransactions");
-    if (btRes.ok) {
+    for (let page = 1; page <= MAX_XERO_PAGES; page++) {
+      const btUrl = `https://api.xero.com/api.xro/2.0/BankTransactions?where=BankAccount.AccountID%3D%3Dguid(%22${cleanAccountId}%22)%20AND%20${encodeURIComponent(dateClause)}&page=${page}`;
+      const btRes = await fetchXeroWithRetry_(btUrl, { method: "GET", headers }, `Xero BankTransactions (page ${page})`);
+      if (!btRes.ok) break;
       const btData = await btRes.json();
-      (btData?.BankTransactions || []).forEach(tx => {
+      const batch = btData?.BankTransactions || [];
+      batch.forEach(tx => {
         if (tx.Status === "DELETED") return;
         // Skip transfer transactions: they are retrieved with full from/to account context by BankTransfers below
         if (String(tx.Type || "").toUpperCase().includes("TRANSFER")) return;
+        if (tx.BankTransactionID) {
+          if (seenSourceIds.has(tx.BankTransactionID)) return;
+          seenSourceIds.add(tx.BankTransactionID);
+        }
 
         const rawDate = parseXeroDate(tx.Date, tx.DateString);
         const isSpend = String(tx.Type || "").toUpperCase().startsWith("SPEND");
@@ -397,7 +406,16 @@ export async function fetchXeroAccountTransactions({ accessToken, tenantId, acco
           total = Math.round((total / fxRate) * 100) / 100;
         }
         const contactName = tx.Contact?.Name || "";
-        const lineDesc = (tx.LineItems || []).map(li => li.Description).filter(Boolean).join("; ") || tx.Reference || "";
+        const dedupedDescs = [];
+        const seenDescs = new Set();
+        for (const li of tx.LineItems || []) {
+          const d = String(li?.Description || "").trim();
+          if (d && !seenDescs.has(d)) {
+            seenDescs.add(d);
+            dedupedDescs.push(d);
+          }
+        }
+        const lineDesc = dedupedDescs.join("; ") || String(tx.Reference || "").trim() || "";
         const accountCode = tx.LineItems?.[0]?.AccountCode || "";
 
         results.push({
@@ -414,6 +432,7 @@ export async function fetchXeroAccountTransactions({ accessToken, tenantId, acco
           isReconciled: true
         });
       });
+      if (batch.length < XERO_PAGE_SIZE) break;
     }
   } catch (err) {
     console.warn("⚠️ Error fetching Xero BankTransactions:", err.message);
@@ -421,12 +440,18 @@ export async function fetchXeroAccountTransactions({ accessToken, tenantId, acco
 
   // 2. Fetch Invoice & Bill Payments (and Credit Note / Overpayment / Prepayment Refunds) tied to this Bank Account
   try {
-    const payUrl = `https://api.xero.com/api.xro/2.0/Payments?where=Account.AccountID%3D%3Dguid(%22${cleanAccountId}%22)%20AND%20${encodeURIComponent(dateClause)}`;
-    const payRes = await fetchXeroWithRetry_(payUrl, { method: "GET", headers }, "Xero Payments");
-    if (payRes.ok) {
+    for (let page = 1; page <= MAX_XERO_PAGES; page++) {
+      const payUrl = `https://api.xero.com/api.xro/2.0/Payments?where=Account.AccountID%3D%3Dguid(%22${cleanAccountId}%22)%20AND%20${encodeURIComponent(dateClause)}&page=${page}`;
+      const payRes = await fetchXeroWithRetry_(payUrl, { method: "GET", headers }, `Xero Payments (page ${page})`);
+      if (!payRes.ok) break;
       const payData = await payRes.json();
-      (payData?.Payments || []).forEach(p => {
+      const batch = payData?.Payments || [];
+      batch.forEach(p => {
         if (p.Status === "DELETED") return;
+        if (p.PaymentID) {
+          if (seenSourceIds.has(p.PaymentID)) return;
+          seenSourceIds.add(p.PaymentID);
+        }
         const rawDate = parseXeroDate(p.Date, p.DateString);
         const payType = String(p.PaymentType || "").toUpperCase();
         // Money IN: customer invoice payments AND refunds received on supplier credit notes/overpayments/prepayments.
@@ -498,6 +523,7 @@ export async function fetchXeroAccountTransactions({ accessToken, tenantId, acco
           suggestedCategory: isCustomerInvoicePayment ? "Revenue" : (isSupplierRefund ? "Outgoings" : null)
         });
       });
+      if (batch.length < XERO_PAGE_SIZE) break;
     }
   } catch (err) {
     console.warn("⚠️ Error fetching Xero Payments:", err.message);

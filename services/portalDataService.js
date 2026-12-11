@@ -373,6 +373,8 @@ export function buildPortalPayloadFromGrids({
     normalizeYesNoFlag(featureFlags?.showBudget, "Yes").toLowerCase() === "yes";
   const hasLeadSourceAnalysis =
     normalizeYesNoFlag(featureFlags?.showLeadSourceAnalysis, "No").toLowerCase() === "yes";
+  const showExpansionBreakdowns =
+    normalizeYesNoFlag(featureFlags?.showExpansionBreakdowns, "Yes").toLowerCase() !== "no";
   const hasNBToFind = detectHasNBToFindFromGrids({
     dashDisp,
     dashMath,
@@ -584,6 +586,7 @@ export function buildPortalPayloadFromGrids({
     hasBudget,
     hasCash,
     hasLeadSourceAnalysis,
+    showExpansionBreakdowns,
     hasNBToFind,
     mode,
     directCostsMode,
@@ -602,6 +605,7 @@ export function buildPortalPayloadFromGrids({
       hasBudget,
       hasCash,
       hasLeadSourceAnalysis,
+      showExpansionBreakdowns,
       hasNBToFind,
       mode,
       directCostsMode,
@@ -685,6 +689,8 @@ export function buildPortalPerformanceFromGrids({
   const version = featureFlags?.version || keyInfoData[0]?.[0] || "";
   const showExtraRows =
     normalizeYesNoFlag(featureFlags?.showStaffCostsRatio, "Yes") === "Yes";
+  const showExpansionBreakdowns =
+    normalizeYesNoFlag(featureFlags?.showExpansionBreakdowns, "Yes").toLowerCase() !== "no";
   const hasNBToFind = detectHasNBToFindFromGrids({
     dashDisp,
     dashMath,
@@ -863,6 +869,7 @@ export function buildPortalPerformanceFromGrids({
     directCostsMode,
     version,
     showExtraRows,
+    showExpansionBreakdowns,
     hasNBToFind,
     numRows,
     currentYearIdx,
@@ -1029,6 +1036,10 @@ export async function fetchAndBuildPortalHomeAndPerformance(
         relPortalFlags?.showLeadSourceAnalysis ?? dbFallbackFlags?.showLeadSourceAnalysis,
         "No"
       ),
+      showExpansionBreakdowns: normalizeYesNoFlag(
+        relPortalFlags?.showExpansionBreakdowns ?? dbFallbackFlags?.showExpansionBreakdowns,
+        "Yes"
+      ),
     };
 
     const builtFromSeries = loadedSeries
@@ -1157,6 +1168,10 @@ export async function warmPortalHomeFromVirtualGrids({
     showLeadSourceAnalysis: normalizeYesNoFlag(
       dbFallbackFlags?.showLeadSourceAnalysis,
       "No"
+    ),
+    showExpansionBreakdowns: normalizeYesNoFlag(
+      dbFallbackFlags?.showExpansionBreakdowns,
+      "Yes"
     ),
   };
 

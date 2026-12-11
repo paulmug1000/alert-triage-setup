@@ -1767,3 +1767,433 @@ test("fetchClientReconciledBankTransactions returns descending date order matchi
     else process.env.INTEGRATION_ENCRYPTION_KEY = prevEncKey;
   }
 });
+
+test("Xero pagination & LineItems extraction: fetchClientReconciledBankTransactions passes page=1..N, preserves LineItems particulars and GL accountCode", async () => {
+  const fixture = buildPureRelationalPhase9TenantFixture({ includeTabHeaders: true });
+  invalidateSheetContextCache();
+  invalidateClientRelationalReconCache();
+  resetOfflineHarness({
+    supabaseSeed: fixture.tables,
+    supabaseOptions: { strictSchema: true },
+    sheetsOptions: { emulateUserEnteredCoercion: true },
+  });
+
+  const { saveIntegrationTokens } = await import("../../services/vaultService.js");
+  const prevEncKey = process.env.INTEGRATION_ENCRYPTION_KEY;
+  const origFetch = globalThis.fetch;
+
+  try {
+    process.env.INTEGRATION_ENCRYPTION_KEY = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    await saveIntegrationTokens({
+      clientKey: fixture.clientName,
+      clientName: fixture.clientName,
+      masterSheetId: fixture.masterSheetId,
+      tool: "xero",
+      tokens: { accessToken: "tok-test", refreshToken: "ref-test", expiresIn: 1800 },
+      metadata: { tenantId: "xero-tenant-1", tenantName: "Mock Org" },
+    });
+
+    const bankAccId = "00000000-0000-4000-8000-000000000222";
+    const requestedUrls = [];
+    const makeJsonRes = (body) => ({
+      ok: true,
+      status: 200,
+      headers: new Headers({ "content-type": "application/json" }),
+      json: async () => body,
+      text: async () => JSON.stringify(body),
+    });
+
+    globalThis.fetch = async (url) => {
+      const u = String(url || "");
+      requestedUrls.push(u);
+      if (u.includes("/Accounts")) {
+        return makeJsonRes({
+          Accounts: [{ AccountID: bankAccId, Name: "Main Bank", Code: "700", Type: "BANK", Status: "ACTIVE" }],
+        });
+      }
+      if (u.includes("/BankTransactions")) {
+        assert.match(u, /[?&]page=\d+/);
+        const pageNum = Number(u.match(/[?&]page=(\d+)/)?.[1] || 1);
+        if (pageNum === 1) {
+          const page1Batch = Array.from({ length: 100 }, (_, i) => {
+            if (i === 0) {
+              return {
+                BankTransactionID: "bt-ringgo",
+                Type: "SPEND",
+                DateString: "2026-09-16T00:00:00",
+                Total: 20.1,
+                IsReconciled: true,
+                BankAccount: { AccountID: bankAccId, Name: "Main Bank" },
+                Contact: { Name: "Ringgo" },
+                Reference: "",
+                LineItems: [{ Description: "Parking - No Documentation", AccountCode: "493" }],
+              };
+            }
+            if (i === 1) {
+              return {
+                BankTransactionID: "bt-xero",
+                Type: "SPEND",
+                DateString: "2026-09-28T00:00:00",
+                Total: 87.6,
+                IsReconciled: true,
+                BankAccount: { AccountID: bankAccId, Name: "Main Bank" },
+                Contact: { Name: "Xero" },
+                Reference: "",
+                LineItems: [
+                  { Description: "Thomas Wright. Monthly Subscription, Ignite", AccountCode: "835" },
+                  { Description: "Rascal Ventures. Monthly Subscription, Grow", AccountCode: "463" },
+                  { Description: "Rascal Ventures. Monthly Subscription, Grow", AccountCode: "463" },
+                ],
+              };
+            }
+            return {
+              BankTransactionID: `bt-fill-${i}`,
+              Type: "SPEND",
+              DateString: "2026-09-10T00:00:00",
+              Total: 5.0 + i,
+              IsReconciled: true,
+              BankAccount: { AccountID: bankAccId, Name: "Main Bank" },
+              Contact: { Name: `Vendor ${i}` },
+              Reference: `REF-${i}`,
+              LineItems: [{ Description: `Line ${i}`, AccountCode: "400" }],
+            };
+          });
+          return makeJsonRes({ BankTransactions: page1Batch });
+        }
+        return makeJsonRes({
+          BankTransactions: [
+            {
+              BankTransactionID: "bt-page2",
+              Type: "SPEND",
+              DateString: "2026-09-29T00:00:00",
+              Total: 19.99,
+              IsReconciled: true,
+              BankAccount: { AccountID: bankAccId, Name: "Main Bank" },
+              Contact: { Name: "Page Two Supplier" },
+              Reference: "P2",
+              LineItems: [{ Description: "Second page item", AccountCode: "463" }],
+            },
+          ],
+        });
+      }
+      if (u.includes("/Payments")) {
+        assert.match(u, /[?&]page=\d+/);
+        return makeJsonRes({ Payments: [] });
+      }
+      if (u.includes("/BankTransfers")) {
+        assert.equal(/[?&]page=/.test(u), false, "BankTransfers URL must not include page=");
+        return makeJsonRes({ BankTransfers: [] });
+      }
+      throw new Error(`Unexpected fetch URL: ${u}`);
+    };
+
+    const res = await fetchClientReconciledBankTransactions({
+      clientName: fixture.clientName,
+      masterSheetId: fixture.masterSheetId,
+      reconSheetId: fixture.reconSheetId,
+      monthKey: "2026-09",
+    });
+
+    assert.equal(res.success, true);
+    assert.equal(res.transactions.length, 101);
+    assert.ok(requestedUrls.some((u) => u.includes("/BankTransactions") && u.includes("page=1")));
+    assert.ok(requestedUrls.some((u) => u.includes("/BankTransactions") && u.includes("page=2")));
+    assert.ok(requestedUrls.some((u) => u.includes("/Payments") && u.includes("page=1")));
+    assert.equal(requestedUrls.some((u) => u.includes("/Payments") && u.includes("page=2")), false);
+
+    const ringgo = res.transactions.find((t) => t.sourceId === "bt-ringgo");
+    const xero = res.transactions.find((t) => t.sourceId === "bt-xero");
+    const pageTwo = res.transactions.find((t) => t.sourceId === "bt-page2");
+    assert.equal(ringgo?.particulars, "Parking - No Documentation");
+    assert.equal(ringgo?.accountCode, "493");
+    assert.equal(ringgo?.bankAccountCode, "700");
+    assert.equal(
+      xero?.particulars,
+      "Thomas Wright. Monthly Subscription, Ignite; Rascal Ventures. Monthly Subscription, Grow"
+    );
+    assert.equal(xero?.accountCode, "835");
+    assert.equal(xero?.bankAccountCode, "700");
+    assert.equal(pageTwo?.particulars, "Second page item");
+  } finally {
+    globalThis.fetch = origFetch;
+    if (prevEncKey === undefined) delete process.env.INTEGRATION_ENCRYPTION_KEY;
+    else process.env.INTEGRATION_ENCRYPTION_KEY = prevEncKey;
+  }
+});
+
+test("Recon Regression #6: performTransactionsUpdate preserves same-day order, isNew highlights across runs, and Pass 2 particulars enrichment", () => {
+  const incomingBase = [
+    {
+      sourceId: "bt-xero-28",
+      date: "2026-09-28",
+      accountName: "Main Bank",
+      payee: "Xero",
+      particulars: "Thomas Wright. Monthly Subscription, Ignite; Rascal Ventures. Monthly Subscription, Grow",
+      reference: "",
+      outAmount: 87.6,
+      inAmount: 0,
+      category: "Outgoings",
+    },
+    {
+      sourceId: "pay-miro-28",
+      date: "2026-09-28",
+      accountName: "Main Bank",
+      payee: "RealtimeBoard Inc. dba Miro",
+      particulars: "Bill CFBF1A71-0028 payment",
+      reference: "CFBF1A71-0028",
+      outAmount: 18.18,
+      inAmount: 0,
+      category: "Outgoings",
+    },
+    {
+      sourceId: "bt-ringgo-16",
+      date: "2026-09-16",
+      accountName: "Main Bank",
+      payee: "Ringgo",
+      particulars: "Parking - No Documentation",
+      reference: "",
+      outAmount: 20.1,
+      inAmount: 0,
+      category: "Outgoings",
+    },
+  ];
+
+  // Run 1: Miro already reconciled; Xero matches unreconciled item on 28-Sep-26; Ringgo still unreconciled
+  const run1 = performTransactionsUpdate({
+    currentBankTxns: [
+      {
+        rowNum: 3,
+        date: "28-Sep-26",
+        accountName: "Main Bank",
+        payee: "RealtimeBoard Inc. dba Miro",
+        particulars: "Bill CFBF1A71-0028 payment",
+        reference: "CFBF1A71-0028",
+        outAmount: "18.18",
+        inAmount: "",
+        category: "Outgoings",
+        isNew: false,
+      },
+    ],
+    currentUnreconItems: [
+      {
+        rowNum: 4,
+        date: "28-Sep-26",
+        accountName: "",
+        payee: "Xero",
+        particulars: "Direct Debit KPM9KUVLBWHIYTPVID",
+        amount: 87.6,
+        outAmount: 87.6,
+        inAmount: 0,
+        isNegative: true,
+        category: "Subscriptions",
+      },
+      {
+        rowNum: 5,
+        date: "16-Sep-26",
+        accountName: "",
+        payee: "South Western Railway",
+        particulars: "Master Card RINGO ECOM",
+        amount: 20.1,
+        outAmount: 20.1,
+        inAmount: 0,
+        isNegative: true,
+        category: "Travel - National",
+      },
+    ],
+    incomingApiTxns: incomingBase.slice(0, 2),
+    defaultAccount: "Main Bank",
+  });
+
+  assert.equal(run1.matchedFromUnreconCount, 1);
+  assert.equal(run1.nextUnreconItems.length, 1);
+  assert.equal(run1.nextBankTxns.length, 2);
+  assert.equal(run1.nextBankTxns[0].payee, "Xero");
+  assert.equal(run1.nextBankTxns[0].isNew, true);
+  assert.equal(run1.nextBankTxns[1].payee, "RealtimeBoard Inc. dba Miro");
+  assert.equal(run1.nextBankTxns[1].isNew, false);
+
+  // Run 2: identical incomingApiTxns with persisted rows -> same-day order unchanged, isNew preserved, didPersistedBankTxnsChange === false
+  const persistedRowsRun1 = run1.nextBankTxns.map((t) => [
+    t.date,
+    t.date,
+    t.accountName,
+    t.payee,
+    t.particulars,
+    t.reference,
+    "",
+    "",
+    String(t.outAmount || ""),
+    String(t.inAmount || ""),
+    "", "", "", "", "", "",
+    t.category,
+  ]);
+  const run2 = performTransactionsUpdate({
+    currentBankTxns: run1.nextBankTxns.map((t, idx) => ({ ...t, rowNum: idx + 3 })),
+    currentUnreconItems: run1.nextUnreconItems,
+    incomingApiTxns: incomingBase.slice(0, 2),
+    defaultAccount: "Main Bank",
+  });
+
+  assert.equal(run2.matchedFromUnreconCount, 0);
+  assert.equal(run2.updatedCount, 0);
+  assert.equal(run2.nextBankTxns[0].payee, "Xero");
+  assert.equal(run2.nextBankTxns[0].isNew, true);
+  assert.equal(run2.nextBankTxns[1].payee, "RealtimeBoard Inc. dba Miro");
+  assert.equal(run2.nextBankTxns[1].isNew, false);
+  assert.equal(
+    didPersistedBankTxnsChange(persistedRowsRun1, run2.nextBankTxns, { existingNewRowNums: new Set([3]) }),
+    false
+  );
+
+  // Run 3: Ringgo clears -> BOTH Xero (unreviewed) and Ringgo (newly cleared) have isNew: true
+  const run3 = performTransactionsUpdate({
+    currentBankTxns: run2.nextBankTxns.map((t, idx) => ({ ...t, rowNum: idx + 3 })),
+    currentUnreconItems: run2.nextUnreconItems,
+    incomingApiTxns: incomingBase,
+    defaultAccount: "Main Bank",
+  });
+
+  assert.equal(run3.matchedFromUnreconCount, 1);
+  assert.equal(run3.nextUnreconItems.length, 0);
+  assert.equal(run3.nextBankTxns.find((t) => t.payee === "Xero")?.isNew, true);
+  assert.equal(run3.nextBankTxns.find((t) => t.payee === "Ringgo")?.isNew, true);
+  assert.equal(run3.nextBankTxns.find((t) => t.payee === "RealtimeBoard Inc. dba Miro")?.isNew, false);
+
+  // Pass 2 enrichment: existing row with particulars === payee matches enriched incoming particulars without losing Column Q category
+  const enrichRun = performTransactionsUpdate({
+    currentBankTxns: [
+      {
+        rowNum: 3,
+        date: "28-Sep-26",
+        accountName: "Main Bank",
+        payee: "Xero",
+        particulars: "Xero",
+        reference: "",
+        outAmount: "87.60",
+        inAmount: "",
+        category: "Outgoings",
+        isNew: false,
+      },
+    ],
+    currentUnreconItems: [],
+    incomingApiTxns: [
+      {
+        ...incomingBase[0],
+        category: "Other",
+      },
+    ],
+    defaultAccount: "Main Bank",
+  });
+
+  assert.equal(enrichRun.newAddedCount, 0);
+  assert.equal(enrichRun.deletedCount, 0);
+  assert.equal(enrichRun.updatedCount, 1);
+  assert.equal(enrichRun.nextBankTxns.length, 1);
+  assert.equal(
+    enrichRun.nextBankTxns[0].particulars,
+    "Thomas Wright. Monthly Subscription, Ignite; Rascal Ventures. Monthly Subscription, Grow"
+  );
+  assert.equal(enrichRun.nextBankTxns[0].category, "Outgoings");
+  assert.equal(enrichRun.nextBankTxns[0].isNew, false);
+});
+
+test("Recon Regression #7: autoReconcileClientBankTransactions preserves is_new highlights until dismissed", async () => {
+  const fixture = buildPureRelationalPhase9TenantFixture({ includeTabHeaders: true });
+  fixture.tables.bank_recon_periods[0] = {
+    ...fixture.tables.bank_recon_periods[0],
+    is_complete: true,
+    raw_cr2: { value: true },
+  };
+  // Start with Stationery Shop as is_new: false so only the newly cleared Courier Ltd has is_new: true
+  const seedRec = fixture.tables.bank_recon_items.find(
+    (it) => it.month_key === "2611" && it.item_type === "reconciled"
+  );
+  if (seedRec) seedRec.is_new = false;
+
+  invalidateSheetContextCache();
+  invalidateClientRelationalReconCache();
+  const { rawSheets, supabase } = resetOfflineHarness({
+    supabaseSeed: fixture.tables,
+    supabaseOptions: { strictSchema: true },
+    sheetsOptions: { emulateUserEnteredCoercion: true },
+  });
+  rawSheets.__failNext({ method: "*", error: new Error("FATAL: Google Sheets called during relational auto-reconcile test") });
+
+  const fetchApiTransactionsFn = async ({ monthKey }) => ({
+    success: true,
+    hasTrackedAccounts: true,
+    trackedAccountNames: ["Main Bank"],
+    trackedNonCashAccountNames: [],
+    transactions: monthKey === "2026-11" ? [
+      {
+        date: "2026-11-20",
+        accountName: "Main Bank",
+        payee: "Courier Ltd",
+        particulars: "Delivery",
+        reference: "DEL-1",
+        outAmount: 120,
+        inAmount: 0,
+      },
+      {
+        date: "2026-11-12",
+        accountName: "Main Bank",
+        payee: "Stationery Shop",
+        particulars: "Paper & ink",
+        reference: "REF-1",
+        outAmount: 500,
+        inAmount: 0,
+      },
+    ] : [],
+    nonCashTransactions: [],
+  });
+
+  // 1. First run clears Courier Ltd -> is_new: true persisted in bank_recon_items and __bg_colors
+  const res1 = await autoReconcileClientBankTransactions({
+    clientName: fixture.clientName,
+    masterSheetId: fixture.masterSheetId,
+    reconSheetId: fixture.reconSheetId,
+    fetchApiTransactionsFn,
+  });
+  assert.equal(res1.success, true);
+  assert.equal(res1.reconciledMonths[0]?.matchedFromUnreconCount, 1);
+
+  const itemsAfter1 = supabase.__getRows("bank_recon_items").filter((it) => it.month_key === "2611");
+  const courierRowAfter1 = itemsAfter1.find((it) => it.item_type === "reconciled" && it.payee === "Courier Ltd");
+  assert.equal(courierRowAfter1?.is_new, true);
+  const periodAfter1 = supabase.__getRows("bank_recon_periods").find((p) => p.month_key === "2611");
+  const expectedR0 = Number(courierRowAfter1.row_index) - 1;
+  assert.ok(periodAfter1?.notes_grid?.__bg_colors?.[`${expectedR0}:1`], "Expected green background color persisted");
+
+  // 2. Second run with identical API response skips unchanged and preserves is_new: true
+  const res2 = await autoReconcileClientBankTransactions({
+    clientName: fixture.clientName,
+    masterSheetId: fixture.masterSheetId,
+    reconSheetId: fixture.reconSheetId,
+    fetchApiTransactionsFn,
+  });
+  assert.equal(res2.success, true);
+  assert.equal(res2.reconciledMonths[0]?.skippedUnchanged, true);
+  const courierRowAfter2 = supabase.__getRows("bank_recon_items").find(
+    (it) => it.month_key === "2611" && it.item_type === "reconciled" && it.payee === "Courier Ltd"
+  );
+  assert.equal(courierRowAfter2?.is_new, true);
+
+  // 3. Dismiss highlights -> third run skips unchanged with is_new: false
+  await dismissNewBankTransactions({
+    reconSheetId: fixture.reconSheetId,
+    tabName: "2611",
+    clientName: fixture.clientName,
+  });
+  const res3 = await autoReconcileClientBankTransactions({
+    clientName: fixture.clientName,
+    masterSheetId: fixture.masterSheetId,
+    reconSheetId: fixture.reconSheetId,
+    fetchApiTransactionsFn,
+  });
+  assert.equal(res3.success, true);
+  assert.equal(res3.reconciledMonths[0]?.skippedUnchanged, true);
+  const courierRowAfter3 = supabase.__getRows("bank_recon_items").find(
+    (it) => it.month_key === "2611" && it.item_type === "reconciled" && it.payee === "Courier Ltd"
+  );
+  assert.equal(courierRowAfter3?.is_new, false);
+});

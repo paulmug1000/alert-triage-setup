@@ -41,9 +41,14 @@ import {
   MONTHLY_48_COLS,
   OUTGOINGS_TOTAL_COLS,
   convertColMapToYmMap,
+  convertYmMapToColMap,
   convertSalariesColMapToSemanticMap,
+  convertSalariesSemanticMapToColMap,
+  splitEntityFormulasAndNotes,
   buildClientHeaderYmLookups,
 } from "../phase8BridgeLayoutService.js";
+import { compileA1FormulaToSemantic } from "../semanticFormulaService.js";
+import { isCanonicalCashBlueprintFormula } from "../calcEngine/statementsCalc.js";
 import {
   checkAndSyncClientSheetBridge,
   pushSupabaseClientToSheet,
@@ -549,106 +554,19 @@ export async function executeRollClientSheetWindow({
   const openingCashCarryValue = cashCarry.primaryValue;
   const secondaryOpeningCarry = cashCarry.secondaryValue;
 
-  // 3. Backfill YYYY-MM maps across operating inputs so old-window cells remain permanently addressable
-  const { stdColToYm, salColToKey } = buildOldBridgeColToYm_(oldBridgeCal);
-  const nowIso = new Date().toISOString();
-
-  for (const item of inputs.outgoingItems || []) {
-    if (!item?.id) continue;
-    const fromCol = convertColMapToYmMap(item.monthly_amounts || {}, stdColToYm);
-    const prevYm = item.monthly_ym_amounts && typeof item.monthly_ym_amounts === "object" ? item.monthly_ym_amounts : {};
-    const mergedYm = { ...fromCol, ...prevYm };
-    if (Object.keys(mergedYm).length > Object.keys(prevYm).length) {
-      const { error: uErr } = await supabase
-        .from("pulse_outgoing_items")
-        .update({ monthly_ym_amounts: mergedYm, updated_at: nowIso })
-        .eq("id", item.id)
-        .eq("client_id", ctx.clientId);
-      if (uErr) throw new Error(`Failed backfilling outgoing item YYYY-MM: ${uErr.message}`);
-    }
-  }
-
-  for (const bItem of inputs.budgetItems || []) {
-    if (!bItem?.id) continue;
-    const fromCol = convertColMapToYmMap(bItem.monthly_values || {}, stdColToYm);
-    const prevYm = bItem.monthly_ym_values && typeof bItem.monthly_ym_values === "object" ? bItem.monthly_ym_values : {};
-    const mergedYm = { ...fromCol, ...prevYm };
-    if (Object.keys(mergedYm).length > Object.keys(prevYm).length) {
-      const { error: uErr } = await supabase
-        .from("pulse_budget_items")
-        .update({ monthly_ym_values: mergedYm, updated_at: nowIso })
-        .eq("id", bItem.id)
-        .eq("client_id", ctx.clientId);
-      if (uErr) throw new Error(`Failed backfilling budget item YYYY-MM: ${uErr.message}`);
-    }
-  }
-
-  for (const emp of inputs.employees || []) {
-    if (!emp?.id) continue;
-    const fromCol = convertSalariesColMapToSemanticMap(emp.monthly_overrides || {}, { colToKey: salColToKey });
-    const prevYm = emp.monthly_ym_overrides && typeof emp.monthly_ym_overrides === "object" ? emp.monthly_ym_overrides : {};
-    const mergedYm = { ...fromCol, ...prevYm };
-    if (Object.keys(mergedYm).length > Object.keys(prevYm).length) {
-      const { error: uErr } = await supabase
-        .from("pulse_employees")
-        .update({ monthly_ym_overrides: mergedYm, updated_at: nowIso })
-        .eq("id", emp.id)
-        .eq("client_id", ctx.clientId);
-      if (uErr) throw new Error(`Failed backfilling employee YYYY-MM: ${uErr.message}`);
-    }
-  }
-
-  for (const entry of inputs.contractorEntries || []) {
-    if (!entry?.id) continue;
-    const existingYm = String(entry.period_ym || "").trim();
-    const resolvedYm = /^\d{4}-\d{2}$/.test(existingYm)
-      ? existingYm
-      : oldBridgeCal.months[MONTHLY_48_COLS.indexOf(Number(entry.sheet_col_idx))]?.ym || "";
-    if (!resolvedYm) continue;
-    const newColIdx = newBridgeCal.monthByYm.has(resolvedYm)
-      ? MONTHLY_48_COLS[newBridgeCal.monthByYm.get(resolvedYm).index]
-      : null;
-    if (resolvedYm !== existingYm || newColIdx !== entry.sheet_col_idx) {
-      const { error: uErr } = await supabase
-        .from("pulse_contractor_entries")
-        .update({ period_ym: resolvedYm, sheet_col_idx: newColIdx, updated_at: nowIso })
-        .eq("id", entry.id)
-        .eq("client_id", ctx.clientId);
-      if (uErr) throw new Error(`Failed re-indexing contractor entry YYYY-MM: ${uErr.message}`);
-    }
-  }
-
-  // Re-index Cash adjustments by YYYY-MM (`sheet_col_idx = 1..36` in window, `null` out of window)
-  for (const adj of inputs.cashAdjustments || []) {
-    if (!adj?.id) continue;
-    const existingYm = String(adj.period_ym || "").trim();
-    const resolvedYm = /^\d{4}-\d{2}$/.test(existingYm)
-      ? existingYm
-      : oldBridgeCal.months[(Number(adj.sheet_col_idx) || 0) - 1]?.ym || "";
-    if (!resolvedYm) continue;
-    const inTarget = newBridgeCal.monthByYm.get(resolvedYm);
-    const nextColIdx = inTarget ? inTarget.index + 1 : null;
-    let nextFormula = adj.formula || "";
-    if (nextFormula && nextFormula.trim().startsWith("=")) {
-      const shifted = shiftSheetMonthlyFormulaForWindow(nextFormula, "Cash", dy);
-      if (shifted.inWindow) nextFormula = shifted.shiftedFormula;
-    }
-    if (resolvedYm !== existingYm || nextColIdx !== adj.sheet_col_idx || nextFormula !== (adj.formula || "")) {
-      const { error: uErr } = await supabase
-        .from("pulse_cash_adjustments")
-        .update({
-          period_ym: resolvedYm,
-          sheet_col_idx: nextColIdx,
-          formula: nextFormula,
-          updated_at: nowIso,
-        })
-        .eq("id", adj.id)
-        .eq("client_id", ctx.clientId);
-      if (uErr) throw new Error(`Failed re-indexing cash adjustment YYYY-MM: ${uErr.message}`);
-    }
-  }
+  // 3. Backfill YYYY-MM maps, shift monthly formulas, and re-project positional maps onto the rolled Bridge window
+  const rollingInputs = { ...inputs, cashAdjustments: inputs.cashAdjustments, existingCashRows: inputs.existingCashRows };
+  await reprojectTenantBridgeInputsForCalendarChange({
+    supabase,
+    ctx,
+    oldBridgeCal,
+    newBridgeCal,
+    dy,
+    inputs: rollingInputs,
+  });
 
   // 4. Carry forward opening cash (`Cash!R4` and, when different & forecast, `Cash!R45`) for first month of rolled Bridge window
+  const nowIso = new Date().toISOString();
   const newWinStartYm = newBridgeCal.months[0]?.ym;
   if (nextOffset > 0 && newWinStartYm) {
     const existingR4Adj = (inputs.cashAdjustments || []).find((a) => Number(a?.sheet_row_num) === 4);
@@ -716,8 +634,12 @@ export async function executeRollClientSheetWindow({
     clientName: ctx.clientName,
     persist: true,
     rollingHorizon: true,
+    forceRefreshHeaders: true,
   });
   await Promise.allSettled([
+    import("../relationalWorkspaceInputsService.js").then(({ invalidateClientYmLookupsCache }) =>
+      invalidateClientYmLookupsCache(ctx.clientId)
+    ),
     import("../masterEngineService.js").then(({ invalidateMasterEngineCache }) =>
       invalidateMasterEngineCache(ctx.clientName, "client", null, { invalidateSheetContext: false })
     ),
@@ -741,12 +663,13 @@ export async function executeRollClientSheetWindow({
     outboundPush = await pushSupabaseClientToSheet(ctx.clientName);
   }
 
-  await logPmaActivity(
-    actorEmail || "system",
-    "sheet_bridge_window_roll",
-    ctx.clientName,
-    `Rolled Sheet Bridge window ${dy > 0 ? `+${dy}` : dy} year (${oldBridgeCal.fyStartIso} -> ${newBridgeCal.fyStartIso})`
-  ).catch(() => { });
+  await logPmaActivity({
+    userEmail: actorEmail || "system",
+    category: "SHEET_BRIDGE",
+    action: "SHEET_BRIDGE_WINDOW_ROLL",
+    clientName: ctx.clientName,
+    summary: `Rolled Sheet Bridge window ${dy > 0 ? `+${dy}` : dy} year (${oldBridgeCal.fyStartIso} -> ${newBridgeCal.fyStartIso})`,
+  }).catch(() => { });
 
   return {
     ok: true,
@@ -763,4 +686,262 @@ export async function executeRollClientSheetWindow({
     inboundPreFlush: inboundPreFlush ? { synced: !inboundPreFlush.skipped } : null,
     outboundPushed: Boolean(outboundPush?.ok || outboundPush?.pushed || outboundPush),
   };
+}
+
+export async function reprojectTenantBridgeInputsForCalendarChange({
+  supabase,
+  ctx,
+  oldBridgeCal,
+  newBridgeCal,
+  dy = 0,
+  inputs = null,
+} = {}) {
+  const loadedInputs = inputs || (await loadPureRelationalInputs(supabase, ctx.clientId));
+  const { stdColToYm, salColToKey } = buildOldBridgeColToYm_(oldBridgeCal);
+  const { stdColToYm: newStdColToYm, salColToKey: newSalColToKey } = buildOldBridgeColToYm_(newBridgeCal);
+  const newStdYmToCol = new Map([...newStdColToYm.entries()].map(([c, ym]) => [ym, c]));
+  const newSalKeyToCol = new Map([...newSalColToKey.entries()].map(([c, k]) => [k, c]));
+  const newSalLookup = { keyToCol: newSalKeyToCol };
+  const shiftFormulaMap_ = (mapObj, tabName) => {
+    const out = {};
+    if (!mapObj || typeof mapObj !== "object") return out;
+    for (const [k, v] of Object.entries(mapObj)) {
+      if (PROTOTYPE_KEYS.has(k)) continue;
+      if (dy && typeof v === "string" && v.trim().startsWith("=")) {
+        const res = shiftSheetMonthlyFormulaForWindow(v, tabName, dy);
+        out[k] = res.shiftedFormula;
+      } else {
+        out[k] = v;
+      }
+    }
+    return out;
+  };
+  const nowIso = new Date().toISOString();
+
+  for (const item of loadedInputs.outgoingItems || []) {
+    if (!item?.id) continue;
+    const fromCol = convertColMapToYmMap(item.monthly_amounts || {}, stdColToYm);
+    const prevYm = item.monthly_ym_amounts && typeof item.monthly_ym_amounts === "object" ? item.monthly_ym_amounts : {};
+    const mergedYm = { ...fromCol, ...prevYm };
+    const split = splitEntityFormulasAndNotes({ entityType: "outgoing_item", record: item, tabName: "Outgoings", colToYm: stdColToYm });
+    const prevFf = item.field_formulas && typeof item.field_formulas === "object" ? item.field_formulas : {};
+    const prevFn = item.field_notes && typeof item.field_notes === "object" ? item.field_notes : {};
+    const nextFf = shiftFormulaMap_({ ...split.fieldFormulas, ...prevFf }, "Outgoings");
+    const nextFn = { ...split.fieldNotes, ...prevFn };
+    const nextMonthlyAmounts = convertYmMapToColMap(mergedYm, newStdYmToCol);
+    const prevCustomF = item.custom_formulas && typeof item.custom_formulas === "object" ? item.custom_formulas : {};
+    const nextCustomF = shiftFormulaMap_(prevCustomF, "Outgoings");
+    if (
+      Object.keys(mergedYm).length > Object.keys(prevYm).length ||
+      JSON.stringify(nextMonthlyAmounts) !== JSON.stringify(item.monthly_amounts || {}) ||
+      JSON.stringify(nextFf) !== JSON.stringify(prevFf) ||
+      JSON.stringify(nextFn) !== JSON.stringify(prevFn) ||
+      JSON.stringify(nextCustomF) !== JSON.stringify(prevCustomF)
+    ) {
+      const { error: uErr } = await supabase
+        .from("pulse_outgoing_items")
+        .update({
+          monthly_ym_amounts: mergedYm,
+          monthly_amounts: nextMonthlyAmounts,
+          field_formulas: nextFf,
+          field_notes: nextFn,
+          custom_formulas: nextCustomF,
+          updated_at: nowIso,
+        })
+        .eq("id", item.id)
+        .eq("client_id", ctx.clientId);
+      if (uErr) throw new Error(`Failed backfilling outgoing item YYYY-MM: ${uErr.message}`);
+    }
+  }
+
+  for (const bItem of loadedInputs.budgetItems || []) {
+    if (!bItem?.id) continue;
+    const fromCol = convertColMapToYmMap(bItem.monthly_values || {}, stdColToYm);
+    const prevYm = bItem.monthly_ym_values && typeof bItem.monthly_ym_values === "object" ? bItem.monthly_ym_values : {};
+    const mergedYm = { ...fromCol, ...prevYm };
+    const split = splitEntityFormulasAndNotes({ entityType: "budget_item", record: bItem, tabName: "Budget", colToYm: stdColToYm });
+    const prevFf = bItem.field_formulas && typeof bItem.field_formulas === "object" ? bItem.field_formulas : {};
+    const prevFn = bItem.field_notes && typeof bItem.field_notes === "object" ? bItem.field_notes : {};
+    const nextFf = shiftFormulaMap_({ ...split.fieldFormulas, ...prevFf }, "Budget");
+    const nextFn = { ...split.fieldNotes, ...prevFn };
+    const nextMonthlyValues = convertYmMapToColMap(mergedYm, newStdYmToCol);
+    const prevCustomF = bItem.custom_formulas && typeof bItem.custom_formulas === "object" ? bItem.custom_formulas : {};
+    const nextCustomF = shiftFormulaMap_(prevCustomF, "Budget");
+    if (
+      Object.keys(mergedYm).length > Object.keys(prevYm).length ||
+      JSON.stringify(nextMonthlyValues) !== JSON.stringify(bItem.monthly_values || {}) ||
+      JSON.stringify(nextFf) !== JSON.stringify(prevFf) ||
+      JSON.stringify(nextFn) !== JSON.stringify(prevFn) ||
+      JSON.stringify(nextCustomF) !== JSON.stringify(prevCustomF)
+    ) {
+      const { error: uErr } = await supabase
+        .from("pulse_budget_items")
+        .update({
+          monthly_ym_values: mergedYm,
+          monthly_values: nextMonthlyValues,
+          field_formulas: nextFf,
+          field_notes: nextFn,
+          custom_formulas: nextCustomF,
+          updated_at: nowIso,
+        })
+        .eq("id", bItem.id)
+        .eq("client_id", ctx.clientId);
+      if (uErr) throw new Error(`Failed backfilling budget item YYYY-MM: ${uErr.message}`);
+    }
+  }
+
+  for (const emp of loadedInputs.employees || []) {
+    if (!emp?.id) continue;
+    const fromCol = convertSalariesColMapToSemanticMap(emp.monthly_overrides || {}, { colToKey: salColToKey });
+    const prevYm = emp.monthly_ym_overrides && typeof emp.monthly_ym_overrides === "object" ? emp.monthly_ym_overrides : {};
+    const mergedYm = { ...fromCol, ...prevYm };
+    const split = splitEntityFormulasAndNotes({ entityType: "employee", record: emp, tabName: "Salaries", colToYm: stdColToYm });
+    const prevFf = emp.field_formulas && typeof emp.field_formulas === "object" ? emp.field_formulas : {};
+    const prevFn = emp.field_notes && typeof emp.field_notes === "object" ? emp.field_notes : {};
+    const nextFf = shiftFormulaMap_({ ...split.fieldFormulas, ...prevFf }, "Salaries");
+    const nextFn = { ...split.fieldNotes, ...prevFn };
+    const nextMonthlyOverrides = convertSalariesSemanticMapToColMap(mergedYm, newSalLookup);
+    const prevCustomF = emp.custom_formulas && typeof emp.custom_formulas === "object" ? emp.custom_formulas : {};
+    const nextCustomF = shiftFormulaMap_(prevCustomF, "Salaries");
+    if (
+      Object.keys(mergedYm).length > Object.keys(prevYm).length ||
+      JSON.stringify(nextMonthlyOverrides) !== JSON.stringify(emp.monthly_overrides || {}) ||
+      JSON.stringify(nextFf) !== JSON.stringify(prevFf) ||
+      JSON.stringify(nextFn) !== JSON.stringify(prevFn) ||
+      JSON.stringify(nextCustomF) !== JSON.stringify(prevCustomF)
+    ) {
+      const { error: uErr } = await supabase
+        .from("pulse_employees")
+        .update({
+          monthly_ym_overrides: mergedYm,
+          monthly_overrides: nextMonthlyOverrides,
+          field_formulas: nextFf,
+          field_notes: nextFn,
+          custom_formulas: nextCustomF,
+          updated_at: nowIso,
+        })
+        .eq("id", emp.id)
+        .eq("client_id", ctx.clientId);
+      if (uErr) throw new Error(`Failed backfilling employee YYYY-MM: ${uErr.message}`);
+    }
+  }
+
+  if (loadedInputs.nbToFindRow?.id) {
+    const nb = loadedInputs.nbToFindRow;
+    const mergeNbYm_ = (legKey, ymKey) => ({
+      ...convertColMapToYmMap(nb[legKey] || {}, stdColToYm),
+      ...(nb[ymKey] && typeof nb[ymKey] === "object" ? nb[ymKey] : {}),
+    });
+    const ymManualRev = mergeNbYm_("manual_revenue_targets", "ym_manual_revenue_targets");
+    const ymManualDc = mergeNbYm_("manual_direct_costs", "ym_manual_direct_costs");
+    const ymTotalInc = mergeNbYm_("total_income_targets", "ym_total_income_targets");
+    const ymBudget = mergeNbYm_("budget_targets", "ym_budget_targets");
+    const ymUseNb = mergeNbYm_("use_nb_flags", "ym_use_nb_flags");
+    const nbSplit = splitEntityFormulasAndNotes({ entityType: "nb_to_find", record: nb, tabName: "NBtoFind", colToYm: stdColToYm });
+    const prevNbFf = nb.field_formulas && typeof nb.field_formulas === "object" ? nb.field_formulas : {};
+    const prevNbFn = nb.field_notes && typeof nb.field_notes === "object" ? nb.field_notes : {};
+    const nextNbFf = shiftFormulaMap_({ ...nbSplit.fieldFormulas, ...prevNbFf }, "NBtoFind");
+    const nextNbFn = { ...nbSplit.fieldNotes, ...prevNbFn };
+    const nextNbCustomF = shiftFormulaMap_(nb.custom_formulas || {}, "NBtoFind");
+    const nbPatch = {
+      ym_manual_revenue_targets: ymManualRev,
+      ym_manual_direct_costs: ymManualDc,
+      ym_total_income_targets: ymTotalInc,
+      ym_budget_targets: ymBudget,
+      ym_use_nb_flags: ymUseNb,
+      manual_revenue_targets: convertYmMapToColMap(ymManualRev, newStdYmToCol),
+      manual_direct_costs: convertYmMapToColMap(ymManualDc, newStdYmToCol),
+      total_income_targets: convertYmMapToColMap(ymTotalInc, newStdYmToCol),
+      budget_targets: convertYmMapToColMap(ymBudget, newStdYmToCol),
+      use_nb_flags: convertYmMapToColMap(ymUseNb, newStdYmToCol),
+      field_formulas: nextNbFf,
+      field_notes: nextNbFn,
+      custom_formulas: nextNbCustomF,
+      updated_at: nowIso,
+    };
+    const { error: nbErr } = await supabase
+      .from("pulse_nb_to_find")
+      .update(nbPatch)
+      .eq("id", nb.id)
+      .eq("client_id", ctx.clientId);
+    if (nbErr) throw new Error(`Failed backfilling NBtoFind YYYY-MM: ${nbErr.message}`);
+  }
+
+  for (const entry of loadedInputs.contractorEntries || []) {
+    if (!entry?.id) continue;
+    const existingYm = String(entry.period_ym || "").trim();
+    const resolvedYm = /^\d{4}-\d{2}$/.test(existingYm)
+      ? existingYm
+      : oldBridgeCal.months[MONTHLY_48_COLS.indexOf(Number(entry.sheet_col_idx))]?.ym || "";
+    if (!resolvedYm) continue;
+    const newColIdx = newBridgeCal.monthByYm.has(resolvedYm)
+      ? MONTHLY_48_COLS[newBridgeCal.monthByYm.get(resolvedYm).index]
+      : null;
+    if (resolvedYm !== existingYm || newColIdx !== entry.sheet_col_idx) {
+      const { error: uErr } = await supabase
+        .from("pulse_contractor_entries")
+        .update({ period_ym: resolvedYm, sheet_col_idx: newColIdx, updated_at: nowIso })
+        .eq("id", entry.id)
+        .eq("client_id", ctx.clientId);
+      if (uErr) throw new Error(`Failed re-indexing contractor entry YYYY-MM: ${uErr.message}`);
+    }
+  }
+
+  // Re-index Cash adjustments by YYYY-MM (`sheet_col_idx = 1..36` in window, `null` out of window)
+  for (const adj of loadedInputs.cashAdjustments || []) {
+    if (!adj?.id) continue;
+    const existingYm = String(adj.period_ym || "").trim();
+    const resolvedYm = /^\d{4}-\d{2}$/.test(existingYm)
+      ? existingYm
+      : oldBridgeCal.months[(Number(adj.sheet_col_idx) || 0) - 1]?.ym || "";
+    if (!resolvedYm) continue;
+    const inTarget = newBridgeCal.monthByYm.get(resolvedYm);
+    const nextColIdx = inTarget ? inTarget.index + 1 : null;
+    let nextFormula = adj.formula || "";
+    let nextSemFormula = adj.semantic_formula || "";
+    if (nextFormula && nextFormula.trim().startsWith("=")) {
+      if (dy) {
+        const shifted = shiftSheetMonthlyFormulaForWindow(nextFormula, "Cash", dy);
+        if (shifted.inWindow) nextFormula = shifted.shiftedFormula;
+      }
+      if (inTarget && !isCanonicalCashBlueprintFormula(nextFormula, adj.sheet_row_num)) {
+        const comp = compileA1FormulaToSemantic(nextFormula, {
+          contextTab: "Cash",
+          fyCalendar: newBridgeCal,
+          rowIndex1: Number(adj.sheet_row_num) || null,
+          colIndex0: nextColIdx,
+        });
+        if (
+          comp.ok &&
+          comp.semanticFormula &&
+          comp.semanticFormula.startsWith("=") &&
+          comp.kind !== "literal" &&
+          comp.kind !== "standard_template" &&
+          Array.isArray(comp.unresolvedRefs) &&
+          comp.unresolvedRefs.length === 0
+        ) {
+          nextSemFormula = comp.semanticFormula;
+        }
+      }
+    }
+    if (
+      resolvedYm !== existingYm ||
+      nextColIdx !== adj.sheet_col_idx ||
+      nextFormula !== (adj.formula || "") ||
+      nextSemFormula !== (adj.semantic_formula || "")
+    ) {
+      const { error: uErr } = await supabase
+        .from("pulse_cash_adjustments")
+        .update({
+          period_ym: resolvedYm,
+          sheet_col_idx: nextColIdx,
+          formula: nextFormula,
+          semantic_formula: nextSemFormula,
+          updated_at: nowIso,
+        })
+        .eq("id", adj.id)
+        .eq("client_id", ctx.clientId);
+      if (uErr) throw new Error(`Failed re-indexing cash adjustment YYYY-MM: ${uErr.message}`);
+    }
+  }
 }

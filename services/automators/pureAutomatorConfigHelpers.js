@@ -42,6 +42,23 @@ export function resolvePureAutomatorConfig(
     }
   }
 
+  // Seed rolling 7-day BM2:BM4 execution history from sync_schedules.flags.rolling_exec_history
+  const histMap = repo?.scheduleFlags?.rolling_exec_history;
+  if (histMap && typeof histMap === "object") {
+    const bmSlots = [
+      ["invoice", 1], // BM2
+      ["crm", 2],     // BM3
+      ["expense", 3], // BM4
+    ];
+    for (const [key, r0] of bmSlots) {
+      const val = histMap[key];
+      if (!val) continue;
+      while (effectiveDca.length <= r0) effectiveDca.push([]);
+      while (effectiveDca[r0].length <= 64) effectiveDca[r0].push("");
+      if (!effectiveDca[r0][64]) effectiveDca[r0][64] = val;
+    }
+  }
+
   const autoCfg = tki?.automation_config || {};
   const invCfg = autoCfg.invoices || {};
   const expCfg = autoCfg.expenses || {};

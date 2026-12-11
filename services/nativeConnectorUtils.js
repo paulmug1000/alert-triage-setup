@@ -347,7 +347,7 @@ export async function fetchQuickBooksWithRetry_(
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     lastErr = null;
     try {
-      lastResp = await connectorFetch(url, { ...options, fetchImpl });
+      lastResp = await connectorFetch(url, { ...options, fetchImpl: fetchImpl ?? options.fetchImpl ?? null });
       const code = lastResp.status;
       if (code !== 429 && code !== 500 && code !== 502 && code !== 503 && code !== 504) {
         return lastResp;
@@ -401,6 +401,44 @@ export async function fetchXeroWithRetry_(
     console.warn(`[${label}] HTTP ${code} rate-limited/transient (attempt ${attempt + 1}/${maxRetries}). Waiting ${waitMs}ms before retry...`);
     await sleep(waitMs);
   }
+  return lastResp;
+}
+
+export async function fetchConnectorWithRetry_(
+  url,
+  options = {},
+  { label = "CRM Connector API", maxRetries = 3, fetchImpl = null, sleepImpl = null } = {}
+) {
+  const sleep = typeof sleepImpl === "function" ? sleepImpl : defaultSleepMs;
+  let lastResp = null;
+  let lastErr = null;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    lastErr = null;
+    try {
+      lastResp = await connectorFetch(url, { ...options, fetchImpl: fetchImpl ?? options.fetchImpl ?? null });
+      const code = lastResp.status;
+      if (code !== 429 && code !== 502 && code !== 503 && code !== 504) {
+        return lastResp;
+      }
+      if (attempt === maxRetries) return lastResp;
+      let waitMs = Math.min(60000, 1500 * Math.pow(2, attempt) + Math.floor(Math.random() * 500));
+      try {
+        const retryAfterSec = parseFloat(String(lastResp.headers?.["retry-after"] || "").trim());
+        if (Number.isFinite(retryAfterSec) && retryAfterSec > 0) {
+          waitMs = Math.min(60000, Math.max(1000, Math.round(retryAfterSec * 1000) + 500));
+        }
+      } catch { }
+      console.warn(`[${label}] HTTP ${code} rate-limited/transient (attempt ${attempt + 1}/${maxRetries}). Waiting ${waitMs}ms...`);
+      await sleep(waitMs);
+    } catch (err) {
+      lastErr = err;
+      if (attempt === maxRetries) throw err;
+      const waitMs = Math.min(30000, 1000 * Math.pow(2, attempt) + Math.floor(Math.random() * 300));
+      console.warn(`[${label}] Network error (${err?.message || err}); retry ${attempt + 1}/${maxRetries} in ${waitMs}ms...`);
+      await sleep(waitMs);
+    }
+  }
+  if (lastErr) throw lastErr;
   return lastResp;
 }
 

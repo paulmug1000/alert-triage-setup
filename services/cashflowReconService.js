@@ -40,6 +40,8 @@ import { hydrateLiveReconPeriodGrid } from "./relationalReconLiveService.js";
 import { loadPersistedOrEvaluateMasterComparisonTab } from "./nativeMasterComparisonService.js";
 import { resolveTargetBankTxnRow, sanitizeExpectedBankTxn } from "./reconTransactionsMerge.js";
 import { parseContractorDescription } from "../utils/cashflowComparisonHelpers.js";
+import { matchStaffPayrollToBankTxns, buildSalariesVarianceNote } from "../utils/salariesReconHelpers.js";
+import { loadClientProfitShareContextForMonth } from "./profitShareContextHelper.js";
 import { loadQuarantinedPLCategoriesForClient } from "./plQuarantineService.js";
 import {
   buildExcludedPlCategoryKeys,
@@ -162,10 +164,10 @@ export function sanitizeCashAdjustmentInput(val) {
     let stripped = str.slice(1);
     // Strip allowed function names
     stripped = stripped.replace(/\b(SUM|ROUND|ABS|MIN|MAX|AVERAGE|SUBTOTAL|IF|INT)\s*\(/gi, "(");
-    // Validate that any cell coordinate only references valid Cash tab columns (B..AK) and rows (1..76)
+    // Validate that any cell coordinate only references valid Cash tab columns (B..AK) and rows (1..80)
     const cellTokens = stripped.match(/\$?[A-Z]+\$?[0-9]+/gi) || [];
     for (const tok of cellTokens) {
-      if (!/^\$?(?:[B-Z]|A[A-K])\$?(?:[1-9]|[1-6][0-9]|7[0-6])$/i.test(tok)) {
+      if (!/^\$?(?:[B-Z]|A[A-K])\$?(?:[1-9]|[1-7][0-9]|80)$/i.test(tok)) {
         return `'${str}`;
       }
     }
@@ -443,7 +445,7 @@ export async function getCashflowReconData({
       })()
       : withRetry(() => sheets.spreadsheets.get({
         spreadsheetId: cleanClientSheetId,
-        ranges: ["Cash!A1:AK45", "KeyInfo!B10"],
+        ranges: ["Cash!A1:AK80", "KeyInfo!B10"],
         fields: FIELDS,
       })),
     useRelReconReads && sbCtx?.clientId
@@ -536,7 +538,7 @@ export async function getCashflowReconData({
     rowData = cashRec
       ? buildFinancialSheetRowData(cashRec, "Cash", {
         startRow0: 0,
-        endRow0: 44,
+        endRow0: 79,
         startCol0: 0,
         endCol0: 36,
         includeFormulas: true,
@@ -1499,7 +1501,40 @@ export async function getCashflowReconData({
     reconError = "No Recon Sheet configured in AutoUpdates for this client";
   }
 
-  // 9. Build detailed person-by-person payroll breakdown and intelligent variance explanation note
+  // 9. Build profit share context, person-by-person payroll breakdown and intelligent variance explanation note
+  const resolvedTargetMonthKey = `${targetYear}-${String(targetMonth + 1).padStart(2, "0")}`;
+  let salariesProfitShare = {
+    forecastAmount: 0,
+    releasedAmount: 0,
+    priorFyAccruedTotal: 0,
+    sourceFyLabel: "",
+    profitSharePct: 0,
+    paymentRule: "None",
+    isScheduledPayoutMonth: false,
+    isSettledViaPayroll: false,
+    deliveryRatio: null,
+  };
+  try {
+    const psCtx = sbCtx?.clientId
+      ? await loadClientProfitShareContextForMonth(sbCtx, resolvedTargetMonthKey).catch(() => null)
+      : null;
+    if (psCtx?.month) {
+      salariesProfitShare = {
+        forecastAmount: psCtx.month.forecastCashAddition ?? 0,
+        releasedAmount: psCtx.month.releasedInMonth ?? 0,
+        priorFyAccruedTotal: psCtx.month.priorFyAccruedTotal ?? 0,
+        sourceFyLabel: psCtx.month.sourceFyLabel || "",
+        profitSharePct: psCtx.config?.pct || 0,
+        paymentRule: psCtx.config?.paymentRule || "None",
+        isScheduledPayoutMonth: Boolean(psCtx.month.isScheduledPayoutMonth),
+        isSettledViaPayroll: Boolean(psCtx.month.isSettledViaPayroll),
+        deliveryRatio: psCtx.month.priorFyDeliveryRatio ?? null,
+      };
+    }
+  } catch (psErr) {
+    console.warn("Could not resolve salaries profit share context:", psErr.message);
+  }
+
   let staffPayrollBreakdown = [];
   let generatedSalariesNote = "";
   try {
@@ -1510,6 +1545,7 @@ export async function getCashflowReconData({
       bankTransactions,
       cashflowComparisons,
       preloadedSalRes: prefetchedSalRes,
+      salariesProfitShare,
     });
     staffPayrollBreakdown = payrollResult.staff || [];
     generatedSalariesNote = payrollResult.generatedNote || "";
@@ -1517,7 +1553,6 @@ export async function getCashflowReconData({
     console.warn("Could not build staff payroll breakdown:", payErr.message);
   }
 
-  const resolvedTargetMonthKey = `${targetYear}-${String(targetMonth + 1).padStart(2, "0")}`;
   const quarantinedCategories = await loadQuarantinedPLCategoriesForClient({
     sbCtx,
     clientName: sbCtx?.clientName || clientName,
@@ -1554,6 +1589,7 @@ export async function getCashflowReconData({
     directCostsBreakdown,
     unreconciledItems,
     staffPayrollBreakdown,
+    salariesProfitShare,
     generatedSalariesNote,
     plAdds,
     plAccountOptions: plAccountOptions || [],
@@ -1641,6 +1677,7 @@ async function buildStaffPayrollBreakdown_({
   bankTransactions,
   cashflowComparisons,
   preloadedSalRes = null,
+  salariesProfitShare = null,
 }) {
   try {
     const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -1720,215 +1757,27 @@ async function buildStaffPayrollBreakdown_({
       }
     }
 
-    // Filter bank transactions for Salaries category
-    const bankSalTxs = (bankTransactions || [])
-      .filter(tx => {
-        const cat = String(tx.category || "").trim().toLowerCase();
-        return cat === "salaries" || cat.includes("salar") || cat.includes("wages") || cat.includes("payroll");
-      })
-      .map(tx => ({
-        id: `tx_${tx.rowNum}`,
-        rowNum: tx.rowNum,
-        date: tx.date,
-        payee: tx.payee || "",
-        desc: tx.particulars || "",
-        outAmt: Math.abs(cleanNum(tx.outAmount || tx.amount || 0)),
-        matched: false,
-        matchedStaff: null,
-        matchType: null
-      }));
-
-    const normName = (s) => String(s || "").toLowerCase().replace(/[^a-z]/g, "");
-
-    // PASS 1: Direct Name Matching
-    bankSalTxs.forEach(tx => {
-      if (tx.matched) return;
-      const txText = `${tx.payee} ${tx.desc}`.toLowerCase();
-      staff.forEach(s => {
-        if (s.matched) return;
-        const parts = s.name.split(",").map(p => p.trim());
-        const surname = parts[0] || "";
-        const firstname = parts[1] || "";
-        const fullName = `${firstname} ${surname}`.trim();
-
-        const normFull = normName(fullName);
-        const normSur = normName(surname);
-        const normFirst = normName(firstname);
-        const textClean = normName(txText);
-
-        if (normFull && textClean.includes(normFull)) {
-          tx.matched = true;
-          tx.matchedStaff = s.name;
-          tx.matchType = "exact_name";
-          s.matched = true;
-          s.bankItems.push(tx);
-        } else if (normSur.length >= 4 && normFirst.length >= 3 && textClean.includes(normSur) && textClean.includes(normFirst)) {
-          tx.matched = true;
-          tx.matchedStaff = s.name;
-          tx.matchType = "name_parts";
-          s.matched = true;
-          s.bankItems.push(tx);
-        }
-      });
-    });
-
-    // PASS 2: Exact Net Amount Match with First Initial Check (e.g. Cross, Jennifer vs J. Mulholland)
-    bankSalTxs.forEach(tx => {
-      if (tx.matched) return;
-      const txText = `${tx.payee} ${tx.desc}`.toLowerCase();
-      staff.forEach(s => {
-        if (s.matched) return;
-        if (Math.abs(s.expectedNet - tx.outAmt) <= 0.01) {
-          const parts = s.name.split(",").map(p => p.trim());
-          const firstname = parts[1] || parts[0];
-          const firstInitial = (firstname[0] || "").toLowerCase();
-          const escapedInitial = firstInitial ? firstInitial.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") : "";
-          const hasInitial = escapedInitial
-            ? new RegExp(`\\b${escapedInitial}[.\\s]`, "i").test(txText)
-            : false;
-          if (hasInitial) {
-            tx.matched = true;
-            tx.matchedStaff = s.name;
-            tx.matchType = "amount_and_initial";
-            s.matched = true;
-            s.bankItems.push(tx);
-          }
-        }
-      });
-    });
-
-    // PASS 3: Proximity Amount Match for Generic Bank Lines (e.g. "Reconcile Net Pay Summary")
-    bankSalTxs.forEach(tx => {
-      if (tx.matched) return;
-      const txText = `${tx.payee} ${tx.desc}`.toLowerCase();
-      const isGeneric = txText.includes("reconcile") || txText.includes("net pay") || txText.includes("summary") || txText.includes("payroll");
-      if (isGeneric) {
-        staff.forEach(s => {
-          if (s.matched) return;
-          if (Math.abs(s.expectedNet - tx.outAmt) <= 1.00) {
-            tx.matched = true;
-            tx.matchedStaff = s.name;
-            tx.matchType = "amount_generic_line";
-            s.matched = true;
-            s.bankItems.push(tx);
-          }
-        });
-      }
-    });
-
-    // PASS 4: EoR / Contractor (e.g. Rhys Krohn vs Leap29)
-    bankSalTxs.forEach(tx => {
-      if (tx.matched) return;
-      const txText = `${tx.payee} ${tx.desc}`.toLowerCase();
-      staff.forEach(s => {
-        if (s.name.toLowerCase().includes("eor") || s.name.toLowerCase().includes("rhys")) {
-          if (txText.includes("rhys") || txText.includes("leap29")) {
-            tx.matched = true;
-            tx.matchedStaff = s.name;
-            tx.matchType = "eor_partner";
-            s.matched = true;
-            s.bankItems.push(tx);
-          }
-        }
-      });
-    });
-
-    // Finalize staff item metrics
-    staff.forEach(s => {
-      const bankTotal = s.bankItems.reduce((acc, t) => acc + t.outAmt, 0);
-      s.bankPaid = Math.round(bankTotal * 100) / 100;
-      s.diff = Math.round((s.bankPaid - s.expectedNet) * 100) / 100;
-      if (s.bankItems.length > 0) {
-        const primaryTx = s.bankItems[0];
-        s.bankDesc = [primaryTx.payee, primaryTx.desc].filter(Boolean).join(" - ");
-        if (s.bankItems.length > 1) s.bankDesc += ` (+${s.bankItems.length - 1} more)`;
-        s.matchReason = primaryTx.matchType;
-        if (Math.abs(s.diff) <= 0.01) {
-          s.status = "matched";
-        } else if (s.name.toLowerCase().includes("eor")) {
-          s.status = "eor";
-        } else {
-          s.status = "variance";
-        }
-      } else {
-        s.status = "unpaid";
-        s.bankDesc = "No bank payment detected";
-      }
-    });
-
-    const unmatchedBank = bankSalTxs.filter(t => !t.matched);
-
-    // Build intelligent financial explanation note
-    const matchedCount = staff.filter(s => s.status === "matched").length;
-    const varianceItems = staff.filter(s => s.status === "variance");
-    const eorItems = staff.filter(s => s.status === "eor");
-    const unpaidItems = staff.filter(s => s.status === "unpaid" && s.expectedNet > 0);
-
-    const wagesComp = (cashflowComparisons || []).find(c => {
-      const l = (c.label || "").toLowerCase();
-      return l.includes("payroll") || (l.includes("salar") && !l.includes("total"));
-    });
-    const payeComp = (cashflowComparisons || []).find(c => (c.label || "").toLowerCase().includes("paye"));
-    const pensionComp = (cashflowComparisons || []).find(c => (c.label || "").toLowerCase().includes("pension"));
-
-    const noteParts = [];
-
-    // Net payroll part
-    const wagesDiffNum = parseFloat(String(wagesComp?.diff || "0").replace(/[£,\s]/g, "")) || 0;
-    const wagesSign = wagesDiffNum > 0 ? "+" : "-";
-    const wagesDiffStr = `${wagesSign}£${Math.abs(wagesDiffNum).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-
-    let wageNote = `Net payroll (${wagesDiffStr}): ${matchedCount} staff matched to the penny`;
-    if (varianceItems.length > 0) {
-      const vDetails = varianceItems.map(v => `${v.name.split(",")[0]} (${v.diff > 0 ? "+" : "-"}£${Math.abs(v.diff).toFixed(2)})`).join(", ");
-      wageNote += `; variances on ${vDetails}`;
-    }
-    if (eorItems.length > 0) {
-      const eorDetails = eorItems.map(e => `${e.name.replace(/\s*\(via EoR\)/i, "")} via EoR partner (£${e.bankPaid.toFixed(2)})`).join(", ");
-      wageNote += `; ${eorDetails}`;
-    }
-    if (unpaidItems.length > 0) {
-      const uDetails = unpaidItems.map(u => `${u.name.split(",")[0]} (£${u.expectedNet.toFixed(2)} expected)`).join(", ");
-      wageNote += `; no salary payment detected for ${uDetails}`;
-    }
-    if (unmatchedBank.length > 0) {
-      const unrecSum = unmatchedBank.reduce((sum, u) => sum + u.outAmt, 0);
-      wageNote += `; £${unrecSum.toFixed(2)} unmatched bank payments (${unmatchedBank.map(u => u.payee || u.desc).join(", ")})`;
-    }
-    noteParts.push(wageNote + ".");
-
-    // PAYE part
-    if (payeComp) {
-      const payeDiffNum = parseFloat(String(payeComp.diff || "0").replace(/[£,\s]/g, "")) || 0;
-      if (Math.abs(payeDiffNum) <= 0.01) {
-        noteParts.push("PAYE: exact match.");
-      } else {
-        const payeSign = payeDiffNum > 0 ? "+" : "-";
-        const actualStr = payeComp.bankRecon || payeComp.outAmount || "£0.00";
-        const forecastStr = payeComp.cashflow || "£0.00";
-        noteParts.push(`PAYE: HMRC payment ${payeSign}£${Math.abs(payeDiffNum).toFixed(2)} vs forecast (${actualStr} actual vs ${forecastStr} forecast).`);
-      }
-    }
-
-    // Pension part
-    if (pensionComp) {
-      const pensionDiffNum = parseFloat(String(pensionComp.diff || "0").replace(/[£,\s]/g, "")) || 0;
-      if (Math.abs(pensionDiffNum) <= 0.01) {
-        noteParts.push("Pension: exact match.");
-      } else {
-        const penSign = pensionDiffNum > 0 ? "+" : "-";
-        noteParts.push(`Pension: ${penSign}£${Math.abs(pensionDiffNum).toFixed(2)} variance against forecast.`);
-      }
-    }
-
-    const generatedNote = noteParts.join(" ");
-
-    return {
-      staff,
+    const {
+      staff: matchedStaff,
       unmatchedBank,
       matchedCount,
-      totalExpectedNet: Math.round(staff.reduce((acc, s) => acc + s.expectedNet, 0) * 100) / 100,
-      totalBankPaid: Math.round(staff.reduce((acc, s) => acc + s.bankPaid, 0) * 100) / 100,
+      totalExpectedNet,
+      totalBankPaid,
+    } = matchStaffPayrollToBankTxns(staff, bankTransactions || []);
+
+    const generatedNote = buildSalariesVarianceNote({
+      staff: matchedStaff,
+      unmatchedBank,
+      cashflowComparisons,
+      salariesProfitShare,
+    });
+
+    return {
+      staff: matchedStaff,
+      unmatchedBank,
+      matchedCount,
+      totalExpectedNet,
+      totalBankPaid,
       generatedNote
     };
   } catch (err) {

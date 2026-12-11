@@ -297,7 +297,7 @@ export default function CashflowBreakdownView({
     if (activeCategory === "cashSalaries") {
       let results = [];
       if (keyData?.salaries?.deepDive && keyData?.salaries?.monthHeaders) {
-        results = CashDeepDiveEngine.getSalariesCash(targetDate, keyData.salaries);
+        results = CashDeepDiveEngine.getSalariesCash(targetDate, keyData.salaries, keyData);
       }
 
       // If deepDive is empty or not yet loaded, fall back to the Cash sheet salaries outgoing row
@@ -391,13 +391,14 @@ export default function CashflowBreakdownView({
             }
           }
 
+          const effVatMult = 1 + (Number(keyData?.taxMeta?.vatRate ?? keyData?.vatRate) || 0.2);
           if (yearToRead >= 1 && (item.allocations?.[yearToRead] || item.rawAllocations?.[yearToRead])) {
             const allocs = item.allocations?.[yearToRead] || [];
             const rawVal = allocs[colToRead];
             let amt = parseMoney(rawVal);
             if (Math.abs(amt) > 0.01) {
               if (item.vat === "Yes") {
-                amt *= 1.2;
+                amt *= effVatMult;
               }
               amt = -Math.abs(amt);
               results.push({
@@ -432,7 +433,7 @@ export default function CashflowBreakdownView({
               let cosAmount = parseMoney(cosRow[colToRead]);
               if (Math.abs(cosAmount) > 0.01) {
                 if (vatStatus === "Yes") {
-                  cosAmount *= 1.2;
+                  cosAmount *= 1 + (Number(keyData?.taxMeta?.vatRate ?? keyData?.vatRate) || 0.2);
                 }
                 cosAmount = -Math.abs(cosAmount);
                 results.push({

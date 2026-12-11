@@ -1,0 +1,629 @@
+import React from "react";
+import Spinner from "../Spinner";
+import { formatMoney as universalFormatMoney } from "../../services/deepDiveHelper";
+
+/**
+ * Subtle inline expansion triangle rendered inside the existing left gutter
+ * of the sticky label cell so collapsed tables look 100% unchanged.
+ */
+export function SubtleExpansionArrow({
+  isExpanded = false,
+  onToggle,
+  isMajor = false,
+  leftPx = null,
+  label = "section",
+}) {
+  const resolvedLeft = leftPx !== null && leftPx !== undefined ? leftPx : isMajor ? "2px" : "4px";
+  return (
+    <button
+      type="button"
+      className={`pulse-exp-arrow-btn${isExpanded ? " is-open" : ""}${isMajor ? " is-major" : ""}`}
+      aria-expanded={Boolean(isExpanded)}
+      aria-label={`${isExpanded ? "Collapse" : "Expand"} ${label}`}
+      title={`${isExpanded ? "Collapse" : "Expand"} ${label}`}
+      onClick={(e) => {
+        e.stopPropagation();
+        onToggle?.();
+      }}
+      style={{
+        position: "absolute",
+        top: 0,
+        bottom: 0,
+        left: 0,
+        width: isMajor ? "13px" : "16px",
+        padding: 0,
+        paddingLeft: resolvedLeft,
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "flex-start",
+        background: "transparent",
+        border: "none",
+        cursor: "pointer",
+        color: "inherit",
+        opacity: isExpanded ? 0.88 : isMajor ? 0.55 : 0.34,
+        transition: "opacity 0.15s ease",
+      }}
+    >
+      <svg
+        width="6.5"
+        height="6.5"
+        viewBox="0 0 10 10"
+        style={{
+          display: "block",
+          flexShrink: 0,
+          transition: "transform 0.15s ease",
+          transform: isExpanded ? "rotate(90deg)" : "rotate(0deg)",
+          transformOrigin: "center center",
+        }}
+      >
+        <polygon points="2,1.2 8.8,5 2,8.8" fill="currentColor" />
+      </svg>
+      <style jsx>{`
+        .pulse-exp-arrow-btn:hover {
+          opacity: 0.95 !important;
+        }
+      `}</style>
+    </button>
+  );
+}
+
+function collectVisibleNodes(nodes = [], openMap = {}) {
+  const flat = [];
+  for (const node of nodes) {
+    flat.push(node);
+    if (node.children?.length && openMap[node.key]) {
+      flat.push(...collectVisibleNodes(node.children, openMap));
+    }
+  }
+  return flat;
+}
+
+/**
+ * Renders Level 1 / 2 / 3 expanded sub-rows aligned with the parent table's columns.
+ */
+export function PerformanceExpandedRows({
+  nodes = [],
+  openMap = {},
+  onToggleNode,
+  monthStatuses = [],
+  colCount = 12,
+  colSpans = null,
+  hasTotalCol = true,
+  isAllActual = false,
+  currencySymbol = "£",
+  thousandsSeparator = ",",
+  isLoading = false,
+  onCellPopoverClick = null,
+  firstColClassName = "",
+  firstColBaseStyle = {},
+  baseIndentPx = 22,
+  cellPadding = "3.5px 4px",
+  totalCellPadding = "3.5px 10px",
+  alignSummaryCenter = false,
+  emptyMessage = "No breakdown items in this period.",
+}) {
+  if (isLoading) {
+    return (
+      <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", height: "24px" }}>
+        <td
+          className={firstColClassName || undefined}
+          style={{
+            padding: "4px 10px",
+            paddingLeft: `${baseIndentPx}px`,
+            position: "sticky",
+            left: 0,
+            background: "#f8fafc",
+            zIndex: 2,
+            fontSize: "11px",
+            color: "#0047AB",
+            opacity: 0.78,
+            fontStyle: "italic",
+            boxShadow: "2px 0 3px rgba(0,0,0,0.02)",
+            ...firstColBaseStyle,
+          }}
+        >
+          <span style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+            <Spinner size={11} color="#0047AB" />
+            <span>Loading breakdown...</span>
+          </span>
+        </td>
+        {Array.from({ length: colCount }).map((_, mIdx) => {
+          const st = String(monthStatuses[mIdx] || "").trim().toLowerCase();
+          const isAct = isAllActual || st === "actual";
+          const span = Array.isArray(colSpans) ? colSpans[mIdx] || 1 : 1;
+          return (
+            <td
+              key={mIdx}
+              colSpan={span > 1 ? span : undefined}
+              style={{
+                padding: 0,
+                background: isAct ? "#f4f7fa" : "#ffffff",
+                borderLeft: span > 1 ? "1px solid #e2e8f0" : "none",
+              }}
+            />
+          );
+        })}
+        {hasTotalCol && (
+          <td
+            style={{
+              padding: 0,
+              background: "rgba(0, 71, 171, 0.04)",
+              borderLeft: "1px solid #cbd5e1",
+            }}
+          />
+        )}
+      </tr>
+    );
+  }
+
+  const visibleNodes = collectVisibleNodes(nodes, openMap);
+
+  if (visibleNodes.length === 0) {
+    return (
+      <tr style={{ background: "#fafcff", borderBottom: "1px solid #e2e8f0", height: "24px" }}>
+        <td
+          className={firstColClassName || undefined}
+          style={{
+            padding: "4px 10px",
+            paddingLeft: `${baseIndentPx}px`,
+            position: "sticky",
+            left: 0,
+            background: "#fafcff",
+            zIndex: 2,
+            fontSize: "11px",
+            color: "#0047AB",
+            opacity: 0.7,
+            fontStyle: "italic",
+            boxShadow: "2px 0 3px rgba(0,0,0,0.02)",
+            ...firstColBaseStyle,
+          }}
+        >
+          {emptyMessage}
+        </td>
+        {Array.from({ length: colCount }).map((_, mIdx) => {
+          const st = String(monthStatuses[mIdx] || "").trim().toLowerCase();
+          const isAct = isAllActual || st === "actual";
+          const span = Array.isArray(colSpans) ? colSpans[mIdx] || 1 : 1;
+          return (
+            <td
+              key={mIdx}
+              colSpan={span > 1 ? span : undefined}
+              style={{
+                padding: 0,
+                background: isAct ? "#f4f7fa" : "#ffffff",
+                borderLeft: span > 1 ? "1px solid #e2e8f0" : "none",
+              }}
+            />
+          );
+        })}
+        {hasTotalCol && (
+          <td
+            style={{
+              padding: 0,
+              background: "rgba(0, 71, 171, 0.04)",
+              borderLeft: "1px solid #cbd5e1",
+            }}
+          />
+        )}
+      </tr>
+    );
+  }
+
+  return (
+    <>
+      {visibleNodes.map((node) => {
+        const depth = node.depth || 1;
+        const hasChildren = Boolean(node.hasChildren || (Array.isArray(node.children) && node.children.length > 0));
+        const isOpen = Boolean(openMap[node.key]);
+        const isAdj = Boolean(node.isAdjustment);
+        const isDimGroup = Boolean(node.isDimensionGroup);
+        const isDimEmpty = Boolean(node.isDimensionEmpty);
+        const hideCellNumbers = isDimGroup || isDimEmpty;
+        const indentPx = baseIndentPx + (depth - 1) * 12;
+        const rowBg = depth === 1 ? "#f8fafc" : depth === 2 ? "#fafcff" : "#ffffff";
+        const labelColor = "#0047AB";
+        const fontSize = depth === 1 ? "11px" : depth === 2 ? "10.5px" : "10px";
+        const fontWeight = (depth === 1 && !isAdj) || (depth === 2 && hasChildren && !isAdj) ? 500 : 400;
+        const arrowLeftPx = `${Math.max(4, indentPx - 12)}px`;
+        const fullTitle = node.subLabel ? `${node.label} (${node.subLabel})` : node.label;
+
+        return (
+          <tr
+            key={node.key}
+            style={{
+              height: depth >= 3 ? "21px" : "23px",
+              background: rowBg,
+              borderBottom: "1px solid #f1f5f9",
+            }}
+          >
+            <td
+              className={firstColClassName || undefined}
+              onClick={hasChildren ? () => onToggleNode?.(node.key) : undefined}
+              title={fullTitle}
+              style={{
+                padding: depth >= 3 ? "2.5px 8px" : "3.5px 8px",
+                paddingLeft: `${indentPx}px`,
+                position: "sticky",
+                left: 0,
+                background: rowBg,
+                zIndex: 2,
+                color: labelColor,
+                opacity: isDimEmpty ? 0.72 : 1,
+                fontSize,
+                fontWeight,
+                fontStyle: isAdj ? "italic" : "normal",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+                cursor: hasChildren ? "pointer" : "default",
+                boxShadow: "2px 0 3px rgba(0,0,0,0.02)",
+                ...firstColBaseStyle,
+              }}
+            >
+              {hasChildren && (
+                <SubtleExpansionArrow
+                  isExpanded={isOpen}
+                  onToggle={() => onToggleNode?.(node.key)}
+                  leftPx={arrowLeftPx}
+                  label={node.label}
+                />
+              )}
+              <span>{node.label}</span>
+              {node.subLabel && (
+                <span
+                  style={{
+                    marginLeft: "5px",
+                    fontSize: "9.5px",
+                    color: "rgba(0, 71, 171, 0.68)",
+                    fontWeight: 400,
+                  }}
+                >
+                  {node.subLabel}
+                </span>
+              )}
+            </td>
+
+            {Array.from({ length: colCount }).map((_, mIdx) => {
+              const rawVal = Number(node.monthlyValues?.[mIdx]) || 0;
+              const st = String(monthStatuses[mIdx] || "").trim().toLowerCase();
+              const isAct = isAllActual || st === "actual";
+              const colBg = isAct ? "#f4f7fa" : depth === 1 ? "#fcfdff" : "#ffffff";
+              const span = Array.isArray(colSpans) ? colSpans[mIdx] || 1 : 1;
+              const isNonZero = Math.abs(rawVal) >= 0.005;
+              const displayVal = hideCellNumbers
+                ? ""
+                : !isNonZero && node.isTransaction
+                  ? ""
+                  : universalFormatMoney(rawVal, 0, currencySymbol, thousandsSeparator);
+              const exactTitle =
+                !hideCellNumbers && isNonZero
+                  ? universalFormatMoney(rawVal, 2, currencySymbol, thousandsSeparator)
+                  : undefined;
+              const canClick = Boolean(!hideCellNumbers && onCellPopoverClick && isNonZero);
+
+              return (
+                <td
+                  key={mIdx}
+                  colSpan={span > 1 ? span : undefined}
+                  title={exactTitle}
+                  onClick={canClick ? (e) => onCellPopoverClick(e, node, mIdx, rawVal) : undefined}
+                  style={{
+                    padding: cellPadding,
+                    textAlign: alignSummaryCenter && span > 1 ? "center" : "right",
+                    background: colBg,
+                    color: !isNonZero ? "rgba(0, 71, 171, 0.55)" : "#0047AB",
+                    fontSize,
+                    fontWeight: (depth === 1 || (depth === 2 && hasChildren)) && isNonZero && !isAdj ? 500 : 400,
+                    fontStyle: isAdj ? "italic" : "normal",
+                    borderLeft: span > 1 ? "1px solid #e2e8f0" : "none",
+                    whiteSpace: "nowrap",
+                    fontVariantNumeric: "tabular-nums",
+                    cursor: canClick ? "pointer" : "default",
+                  }}
+                >
+                  {displayVal}
+                </td>
+              );
+            })}
+
+            {hasTotalCol && (
+              <td
+                title={
+                  !hideCellNumbers && Math.abs(Number(node.totalValue) || 0) >= 0.005
+                    ? universalFormatMoney(node.totalValue, 2, currencySymbol, thousandsSeparator)
+                    : undefined
+                }
+                onClick={
+                  !hideCellNumbers && onCellPopoverClick && Math.abs(Number(node.totalValue) || 0) >= 0.005
+                    ? (e) => onCellPopoverClick(e, node, -1, node.totalValue)
+                    : undefined
+                }
+                style={{
+                  padding: totalCellPadding,
+                  textAlign: "right",
+                  background: "rgba(0, 71, 171, 0.04)",
+                  borderLeft: "1px solid #cbd5e1",
+                  color: "#0047AB",
+                  fontSize,
+                  fontWeight: (depth === 1 || (depth === 2 && hasChildren)) && !isAdj ? 600 : 500,
+                  fontStyle: isAdj ? "italic" : "normal",
+                  whiteSpace: "nowrap",
+                  fontVariantNumeric: "tabular-nums",
+                  cursor:
+                    !hideCellNumbers && onCellPopoverClick && Math.abs(Number(node.totalValue) || 0) >= 0.005
+                      ? "pointer"
+                      : "default",
+                }}
+              >
+                {hideCellNumbers ? "" : universalFormatMoney(node.totalValue, 0, currencySymbol, thousandsSeparator)}
+              </td>
+            )}
+          </tr>
+        );
+      })}
+    </>
+  );
+}
+
+/**
+ * Renders expanded sub-rows inside BudgetVarianceView across `month`, `ytd`, and `fy` modes.
+ */
+export function VarianceExpandedRows({
+  nodes = [],
+  openMap = {},
+  onToggleNode,
+  viewMode = "ytd",
+  limit = 12,
+  getMonthIsAct,
+  colPercents = {},
+  currencySymbol = "£",
+  thousandsSeparator = ",",
+  getVarCells,
+  isLoading = false,
+}) {
+  const fmt = (v) => universalFormatMoney(v, 0, currencySymbol, thousandsSeparator);
+
+  if (isLoading) {
+    return (
+      <tr style={{ background: "#f8fafc", borderBottom: "1px solid #f1f5f9", height: "23px" }}>
+        <td
+          style={{
+            padding: "3.5px 10px",
+            paddingLeft: "24px",
+            position: "sticky",
+            left: 0,
+            background: "#f8fafc",
+            zIndex: 2,
+            fontSize: "10.5px",
+            color: "#0047AB",
+            opacity: 0.78,
+            fontStyle: "italic",
+            boxShadow: "2px 0 3px rgba(0,0,0,0.02)",
+          }}
+        >
+          <span style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+            <Spinner size={11} color="#0047AB" />
+            <span>Loading breakdown...</span>
+          </span>
+        </td>
+        {viewMode === "month" ? (
+          <>
+            <td style={{ padding: 0, background: "#f4f7fa" }} />
+            <td style={{ width: colPercents.gap1, background: "#ffffff", padding: 0 }} />
+            <td style={{ padding: 0, background: "#ffffff" }} />
+            <td style={{ width: colPercents.gap2, background: "#ffffff", padding: 0 }} />
+            <td style={{ padding: 0, background: "#ffffff" }} />
+            <td style={{ padding: 0, background: "#ffffff" }} />
+          </>
+        ) : (
+          <>
+            {Array.from({ length: limit }).map((_, m) => (
+              <td key={m} style={{ padding: 0, background: getMonthIsAct?.(m) ? "#f4f7fa" : "#ffffff" }} />
+            ))}
+            <td style={{ width: colPercents.gap, background: "#ffffff", padding: 0 }} />
+            <td style={{ padding: 0, background: "#f4f7fa" }} />
+            <td style={{ width: colPercents.gap, background: "#ffffff", padding: 0 }} />
+            <td style={{ padding: 0, background: "#ffffff" }} />
+            <td style={{ width: colPercents.gap, background: "#ffffff", padding: 0 }} />
+            <td style={{ padding: 0, background: "#ffffff" }} />
+            <td style={{ padding: 0, background: "#ffffff" }} />
+          </>
+        )}
+      </tr>
+    );
+  }
+
+  const visibleNodes = collectVisibleNodes(nodes, openMap);
+  if (visibleNodes.length === 0) return null;
+
+  return (
+    <>
+      {visibleNodes.map((node) => {
+        const depth = node.depth || 1;
+        const hasChildren = Boolean(node.hasChildren || (Array.isArray(node.children) && node.children.length > 0));
+        const isOpen = Boolean(openMap[node.key]);
+        const isAdj = Boolean(node.isAdjustment);
+        const isDimGroup = Boolean(node.isDimensionGroup);
+        const isDimEmpty = Boolean(node.isDimensionEmpty);
+        const hideCellNumbers = isDimGroup || isDimEmpty;
+        const indentPx = 24 + (depth - 1) * 12;
+        const rowBg = depth === 1 ? "#f8fafc" : depth === 2 ? "#fafcff" : "#ffffff";
+        const labelColor = "#0047AB";
+        const fontSize = viewMode === "fy" ? (depth === 1 ? 10 : 9.5) : depth === 1 ? 11 : 10.5;
+        const arrowLeftPx = `${Math.max(4, indentPx - 12)}px`;
+        const showBud = !hideCellNumbers && node.budTotal !== null && node.budTotal !== undefined;
+        const varCells =
+          showBud && !node.hideVariance && typeof getVarCells === "function"
+            ? getVarCells(node.actTotal, node.budTotal, node.isCost, false, false, rowBg)
+            : [
+                { v: "", bg: rowBg, color: rowBg },
+                { v: "", bg: rowBg, color: rowBg },
+              ];
+
+        return (
+          <tr
+            key={node.key}
+            style={{
+              height: depth >= 3 ? "21px" : "23px",
+              background: rowBg,
+              borderBottom: "1px solid #f1f5f9",
+            }}
+          >
+            <td
+              onClick={hasChildren ? () => onToggleNode?.(node.key) : undefined}
+              title={node.subLabel ? `${node.label} (${node.subLabel})` : node.label}
+              style={{
+                padding: "3.5px 8px",
+                paddingLeft: `${indentPx}px`,
+                textAlign: "left",
+                color: labelColor,
+                opacity: isDimEmpty ? 0.72 : 1,
+                fontWeight: (depth === 1 && !isAdj) || (depth === 2 && hasChildren && !isAdj) ? 500 : 400,
+                fontStyle: isAdj ? "italic" : "normal",
+                fontSize,
+                position: "sticky",
+                left: 0,
+                background: rowBg,
+                zIndex: 2,
+                whiteSpace: "nowrap",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                cursor: hasChildren ? "pointer" : "default",
+                boxShadow: "2px 0 3px rgba(0,0,0,0.02)",
+              }}
+            >
+              {hasChildren && (
+                <SubtleExpansionArrow
+                  isExpanded={isOpen}
+                  onToggle={() => onToggleNode?.(node.key)}
+                  leftPx={arrowLeftPx}
+                  label={node.label}
+                />
+              )}
+              <span>{node.label}</span>
+              {node.subLabel && (
+                <span style={{ marginLeft: "5px", fontSize: "9.5px", color: "rgba(0, 71, 171, 0.68)" }}>
+                  {node.subLabel}
+                </span>
+              )}
+            </td>
+
+            {viewMode !== "month" && (
+              <>
+                {Array.from({ length: limit }).map((_, m) => {
+                  const val = Number(node.actMonthlyValues?.[m]) || 0;
+                  const isAct = Boolean(getMonthIsAct?.(m));
+                  const isNonZero = Math.abs(val) >= 0.005;
+                  return (
+                    <td
+                      key={m}
+                      title={!hideCellNumbers && isNonZero ? universalFormatMoney(val, 2, currencySymbol, thousandsSeparator) : undefined}
+                      style={{
+                        padding: viewMode === "fy" ? "3.5px 2px" : "3.5px 4px",
+                        textAlign: "right",
+                        background: isAct ? "#f4f7fa" : "#ffffff",
+                        color: !isNonZero ? "rgba(0, 71, 171, 0.55)" : "#0047AB",
+                        fontSize,
+                        fontStyle: isAdj ? "italic" : "normal",
+                        whiteSpace: "nowrap",
+                        fontVariantNumeric: "tabular-nums",
+                      }}
+                    >
+                      {hideCellNumbers ? "" : !isNonZero && node.isTransaction ? "" : fmt(val)}
+                    </td>
+                  );
+                })}
+                <td style={{ width: colPercents.gap, background: rowBg, padding: 0 }} />
+              </>
+            )}
+
+            {/* Actual / Period Total */}
+            <td
+              style={{
+                padding: viewMode === "fy" ? "3.5px 3px" : "3.5px 6px",
+                textAlign: "right",
+                background: "#f4f7fa",
+                color: "#0047AB",
+                fontWeight: (depth === 1 || (depth === 2 && hasChildren)) && !isAdj ? 600 : 400,
+                fontStyle: isAdj ? "italic" : "normal",
+                fontSize,
+                whiteSpace: "nowrap",
+                fontVariantNumeric: "tabular-nums",
+              }}
+            >
+              {hideCellNumbers ? "" : fmt(node.actTotal)}
+            </td>
+
+            <td style={{ width: viewMode === "month" ? colPercents.gap1 : colPercents.gap, background: rowBg, padding: 0 }} />
+
+            {/* Budget Total */}
+            <td
+              style={{
+                padding: viewMode === "fy" ? "3.5px 3px" : "3.5px 6px",
+                textAlign: "right",
+                background: "#ffffff",
+                color: "#0047AB",
+                fontStyle: "italic",
+                fontSize,
+                whiteSpace: "nowrap",
+                fontVariantNumeric: "tabular-nums",
+              }}
+            >
+              {showBud ? fmt(node.budTotal) : ""}
+            </td>
+
+            {viewMode === "month" ? (
+              <td style={{ width: colPercents.gap2, background: rowBg, padding: 0 }} />
+            ) : (
+              <td style={{ width: colPercents.gap, background: rowBg, padding: 0 }} />
+            )}
+
+            {/* Var (£) */}
+            <td style={{ padding: "2px 3px", textAlign: "right", background: rowBg, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
+              {varCells[0]?.v ? (
+                <div
+                  style={{
+                    display: "inline-block",
+                    width: "100%",
+                    padding: "1px 4px",
+                    borderRadius: "4px",
+                    background: varCells[0].bg,
+                    color: varCells[0].color,
+                    fontWeight: 600,
+                    fontStyle: "italic",
+                    fontSize,
+                    boxSizing: "border-box",
+                  }}
+                >
+                  {varCells[0].v}
+                </div>
+              ) : null}
+            </td>
+
+            {/* Var (%) */}
+            <td style={{ padding: "2px 3px", textAlign: "right", background: rowBg, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
+              {varCells[1]?.v ? (
+                <div
+                  style={{
+                    display: "inline-block",
+                    width: "100%",
+                    padding: "1px 4px",
+                    borderRadius: "4px",
+                    background: varCells[1].bg,
+                    color: varCells[1].color,
+                    fontWeight: 600,
+                    fontStyle: "italic",
+                    fontSize,
+                    boxSizing: "border-box",
+                  }}
+                >
+                  {varCells[1].v}
+                </div>
+              ) : null}
+            </td>
+          </tr>
+        );
+      })}
+    </>
+  );
+}

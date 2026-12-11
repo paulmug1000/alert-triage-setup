@@ -3,6 +3,16 @@ import { BudgetSkeleton } from "../Skeleton";
 import PortalErrorCard from "./PortalErrorCard";
 import { getMarginThresholdColor } from "../../utils/marginThresholds";
 import { formatMoney as universalFormatMoney, parseMoney as universalParseMoney, hasNBToFindInPerformance, hasNBToFindInBudget } from "../../services/deepDiveHelper";
+import {
+  getAvailableGroupDimensions,
+  buildDimensionFolderNodes,
+  buildBudgetVarianceExpansionNodes,
+  flattenExpandedNodesForCsv,
+} from "../../services/performanceExpansionHelper";
+import {
+  SubtleExpansionArrow,
+  VarianceExpandedRows,
+} from "./PerformanceExpandedRows";
 import { downloadCsv } from "../../utils/helpers";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
@@ -30,11 +40,25 @@ export default function BudgetVarianceView({
   error,
   onRefresh,
   isSenior = false,
+  showExpansionBreakdowns = true,
 }) {
+  const expansionsEnabled = Boolean(
+    showExpansionBreakdowns &&
+      allFYData?.showExpansionBreakdowns !== false &&
+      data?.showExpansionBreakdowns !== false &&
+      keyData?.showExpansionBreakdowns !== false
+  );
   const [viewMode, setViewMode] = useState("ytd"); // 'month' | 'ytd' | 'fy'
   const [userMonthIdx, setUserMonthIdx] = useState(null);
   const [userYearIdx, setUserYearIdx] = useState(null);
+  const [expandedRows, setExpandedRows] = useState({});
+  const [expandedSubNodes, setExpandedSubNodes] = useState({});
   const { openNotes, getEntitySummary } = usePulseNotes();
+
+  useEffect(() => {
+    setExpandedRows({});
+    setExpandedSubNodes({});
+  }, [userYearIdx, clientName]);
 
   const years = useMemo(() => allFYData?.years || [], [allFYData?.years]);
   const maxBudgetYearIdx = Math.max(0, (data?.years?.length || (years.length > 1 ? years.length - 1 : 3)) - 1);
@@ -795,6 +819,64 @@ export default function BudgetVarianceView({
     fontFamily: "var(--font-pulse-sans)",
   };
 
+  const isGroupingVarianceMetric = (metricKey) =>
+    ["conf", "pipe", "totalRev", "dirCosts"].includes(metricKey);
+
+  const canExpandVarianceRow = (r) => {
+    if (!expansionsEnabled || !r || r.type !== "data" || r.isRedacted) return false;
+    if (!["conf", "pipe", "totalRev", "dirCosts", "staffDel", "staffNonDel", "expDel", "expNonDel"].includes(r.metricKey)) {
+      return false;
+    }
+    if (isStaffRedacted && (r.metricKey === "staffDel" || r.metricKey === "staffNonDel")) {
+      return false;
+    }
+    return true;
+  };
+
+  const getVarianceRowExpNodes = (r) => {
+    if (!canExpandVarianceRow(r)) return [];
+    const buildForGroupBy = (dimId) =>
+      buildBudgetVarianceExpansionNodes({
+        metricKey: r.metricKey,
+        groupBy: dimId,
+        viewMode,
+        limit,
+        selectedMonthIdx,
+        selectedYearIdx,
+        headerMonths: months,
+        actParentMonthly: actMetrics[r.metricKey] || [],
+        budParentMonthly: budMetrics[r.metricKey] || [],
+        actConfMonthly: actMetrics.conf,
+        actPipeMonthly: actMetrics.pipe,
+        actNbMonthly: actMetrics.nb,
+        budConfMonthly: budMetrics.conf,
+        budPipeMonthly: budMetrics.pipe,
+        budNbMonthly: budMetrics.nb,
+        keyData,
+        budgetBreakdown: data?.breakdown || null,
+        isIncomeMode: !isRevMode,
+        directCostsMode,
+        isRestricted: isStaffRedacted,
+      });
+
+    if (isGroupingVarianceMetric(r.metricKey)) {
+      const jobsScope = r.metricKey === "conf" ? "confirmed" : r.metricKey === "pipe" ? "pipeline" : "all";
+      const dims = getAvailableGroupDimensions(keyData, {
+        includeLineOption: r.metricKey === "totalRev",
+        includeLikelihoodOption: r.metricKey === "pipe",
+        jobsScope,
+      });
+      return buildDimensionFolderNodes({
+        prefix: `bv:${r.metricKey}:${selectedYearIdx}`,
+        dimensions: dims,
+        openMap: expandedSubNodes,
+        isVariance: true,
+        buildChildrenForDim: buildForGroupBy,
+      });
+    }
+    return buildForGroupBy(null);
+  };
+
   const handleDownloadCSV = () => {
     const dateStr = new Date().toISOString().split("T")[0];
     const yearLabel = activeFyLabel.replace(/\s+/g, "_");
@@ -815,6 +897,36 @@ export default function BudgetVarianceView({
           exportRows.push([r.label, rowDisp.actDisplay, "", rowDisp.budDisplay, "", rowDisp.varCells[0]?.v || "", rowDisp.varCells[1]?.v || ""]);
         } else {
           exportRows.push([r.label, ...rowDisp.monthlyDisplays, rowDisp.actSumDisplay, "", rowDisp.budSumDisplay, "", rowDisp.varCells[0]?.v || "", rowDisp.varCells[1]?.v || ""]);
+        }
+        if (canExpandVarianceRow(r) && expandedRows[r.metricKey]) {
+          const expNodes = getVarianceRowExpNodes(r);
+          flattenExpandedNodesForCsv(expNodes, expandedSubNodes, (node) => {
+            const indent = "  ".repeat(node.depth || 1);
+            const lbl = node.subLabel ? `${indent}${node.label} (${node.subLabel})` : `${indent}${node.label}`;
+            if (node.isDimensionGroup || node.isDimensionEmpty) {
+              return viewMode === "month"
+                ? [lbl, "", "", "", "", "", ""]
+                : [lbl, ...Array(limit).fill(""), "", "", "", "", "", ""];
+            }
+            const showBud = node.budTotal !== null && node.budTotal !== undefined;
+            const vc =
+              showBud && !node.hideVariance
+                ? getVarCells(node.actTotal, node.budTotal, node.isCost, false, false, "#ffffff")
+                : [{ v: "" }, { v: "" }];
+            if (viewMode === "month") {
+              return [lbl, formatMoney(node.actTotal), "", showBud ? formatMoney(node.budTotal) : "", "", vc[0]?.v || "", vc[1]?.v || ""];
+            }
+            return [
+              lbl,
+              ...(node.actMonthlyValues || []).map((v) => formatMoney(v)),
+              formatMoney(node.actTotal),
+              "",
+              showBud ? formatMoney(node.budTotal) : "",
+              "",
+              vc[0]?.v || "",
+              vc[1]?.v || "",
+            ];
+          }).forEach((csvRow) => exportRows.push(csvRow));
         }
       }
     });
@@ -1245,43 +1357,59 @@ export default function BudgetVarianceView({
                   const borderBottom = isBigTotal ? "2px solid #cbd5e1" : "1px solid #f1f5f9";
 
                   const rowDisp = computeRowDisplay(r);
+                  const canExpand = canExpandVarianceRow(r);
+                  const isRowExpanded = Boolean(canExpand && expandedRows[r.metricKey]);
+                  const toggleRow = () =>
+                    setExpandedRows((prev) => ({ ...prev, [r.metricKey]: !prev[r.metricKey] }));
+                  const expNodes = isRowExpanded ? getVarianceRowExpNodes(r) : [];
 
                   if (viewMode === "month") {
                     const cellBg = rowDisp.actMarginBg;
                     const varCells = rowDisp.varCells;
 
                     return (
-                      <tr
-                        key={rIdx}
-                        style={{
-                          height: rowHeight,
-                          background: isBigTotal ? rowBg : "#ffffff",
-                          borderBottom,
-                          fontWeight: isBold ? 700 : 400,
-                        }}
-                      >
-                        <td
+                      <React.Fragment key={rIdx}>
+                        <tr
                           style={{
-                            padding: isMargin ? "2px 10px" : "4.5px 10px",
-                            paddingLeft: isMargin ? "20px" : isBigTotal ? "10px" : "16px",
-                            textAlign: "left",
-                            color: isBigTotal ? "#ffffff" : rowColor,
-                            fontWeight: isBold ? 700 : 400,
-                            fontStyle: isMargin ? "italic" : "normal",
-                            fontSize: fontSize,
-                            position: "sticky",
-                            left: 0,
+                            height: rowHeight,
                             background: isBigTotal ? rowBg : "#ffffff",
-                            borderLeft: isMargin && r.accentBar ? `4px solid ${r.accentBar}` : "none",
-                            zIndex: 2,
-                            whiteSpace: "nowrap",
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            boxShadow: "2px 0 3px rgba(0,0,0,0.02)",
+                            borderBottom,
+                            fontWeight: isBold ? 700 : 400,
                           }}
                         >
-                          {r.label}
-                        </td>
+                          <td
+                            onClick={canExpand ? toggleRow : undefined}
+                            style={{
+                              padding: isMargin ? "2px 10px" : "4.5px 10px",
+                              paddingLeft: isMargin ? "20px" : isBigTotal ? "10px" : "16px",
+                              textAlign: "left",
+                              color: isBigTotal ? "#ffffff" : rowColor,
+                              fontWeight: isBold ? 700 : 400,
+                              fontStyle: isMargin ? "italic" : "normal",
+                              fontSize: fontSize,
+                              position: "sticky",
+                              left: 0,
+                              background: isBigTotal ? rowBg : "#ffffff",
+                              borderLeft: isMargin && r.accentBar ? `4px solid ${r.accentBar}` : "none",
+                              zIndex: 2,
+                              whiteSpace: "nowrap",
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              cursor: canExpand ? "pointer" : "default",
+                              boxShadow: "2px 0 3px rgba(0,0,0,0.02)",
+                            }}
+                          >
+                            {canExpand && (
+                              <SubtleExpansionArrow
+                                isExpanded={isRowExpanded}
+                                onToggle={toggleRow}
+                                isMajor={isBigTotal}
+                                leftPx="2px"
+                                label={r.label}
+                              />
+                            )}
+                            {r.label}
+                          </td>
 
                         {/* Actual Cell */}
                         <td
@@ -1395,11 +1523,27 @@ export default function BudgetVarianceView({
                                 boxSizing: "border-box",
                               }}
                             >
-                              {varCells[1].v}
-                            </div>
-                          ) : null}
-                        </td>
-                      </tr>
+                                {varCells[1].v}
+                              </div>
+                            ) : null}
+                          </td>
+                        </tr>
+                        {isRowExpanded && (
+                          <VarianceExpandedRows
+                            nodes={expNodes}
+                            openMap={expandedSubNodes}
+                            onToggleNode={(nKey) => setExpandedSubNodes((prev) => ({ ...prev, [nKey]: !prev[nKey] }))}
+                            viewMode="month"
+                            limit={1}
+                            getMonthIsAct={getMonthIsAct}
+                            colPercents={colPercents}
+                            currencySymbol={currencySymbol}
+                            thousandsSeparator={thousandsSeparator}
+                            getVarCells={getVarCells}
+                            isLoading={!keyData && !data?.breakdown}
+                          />
+                        )}
+                      </React.Fragment>
                     );
                   }
 
@@ -1408,38 +1552,49 @@ export default function BudgetVarianceView({
                   const actTotalBg = rowDisp.actTotalMarginBg;
 
                   return (
-                    <tr
-                      key={rIdx}
-                      style={{
-                        height: rowHeight,
-                        background: isBigTotal ? rowBg : "#ffffff",
-                        borderBottom,
-                        fontWeight: isBold ? 700 : 400,
-                      }}
-                    >
-                      <td
+                    <React.Fragment key={rIdx}>
+                      <tr
                         style={{
-                          padding: isMargin ? "2px 10px" : viewMode === "fy" ? (isBigTotal ? "4px 6px" : "4px 8px") : (isBigTotal ? "4.5px 8px" : "4.5px 10px"),
-                          paddingLeft: isMargin ? "20px" : isBigTotal ? "10px" : "16px",
-                          textAlign: "left",
-                          color: isBigTotal ? "#ffffff" : rowColor,
-                          fontWeight: isBold ? 700 : 400,
-                          fontStyle: isMargin ? "italic" : "normal",
-                          fontSize: fontSize,
-                          position: "sticky",
-                          left: 0,
+                          height: rowHeight,
                           background: isBigTotal ? rowBg : "#ffffff",
-                          borderLeft: isMargin && r.accentBar ? `4px solid ${r.accentBar}` : "none",
-                          zIndex: 2,
-                          whiteSpace: "nowrap",
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          boxShadow: "2px 0 3px rgba(0,0,0,0.02)",
+                          borderBottom,
+                          fontWeight: isBold ? 700 : 400,
                         }}
-                        title={r.label}
                       >
-                        {r.label}
-                      </td>
+                        <td
+                          onClick={canExpand ? toggleRow : undefined}
+                          style={{
+                            padding: isMargin ? "2px 10px" : viewMode === "fy" ? (isBigTotal ? "4px 6px" : "4px 8px") : (isBigTotal ? "4.5px 8px" : "4.5px 10px"),
+                            paddingLeft: isMargin ? "20px" : isBigTotal ? "10px" : "16px",
+                            textAlign: "left",
+                            color: isBigTotal ? "#ffffff" : rowColor,
+                            fontWeight: isBold ? 700 : 400,
+                            fontStyle: isMargin ? "italic" : "normal",
+                            fontSize: fontSize,
+                            position: "sticky",
+                            left: 0,
+                            background: isBigTotal ? rowBg : "#ffffff",
+                            borderLeft: isMargin && r.accentBar ? `4px solid ${r.accentBar}` : "none",
+                            zIndex: 2,
+                            whiteSpace: "nowrap",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            cursor: canExpand ? "pointer" : "default",
+                            boxShadow: "2px 0 3px rgba(0,0,0,0.02)",
+                          }}
+                          title={r.label}
+                        >
+                          {canExpand && (
+                            <SubtleExpansionArrow
+                              isExpanded={isRowExpanded}
+                              onToggle={toggleRow}
+                              isMajor={isBigTotal}
+                              leftPx="2px"
+                              label={r.label}
+                            />
+                          )}
+                          {r.label}
+                        </td>
 
                       {/* Monthly actuals */}
                       {Array.from({ length: limit }).map((_, m) => {
@@ -1640,11 +1795,27 @@ export default function BudgetVarianceView({
                               boxSizing: "border-box",
                             }}
                           >
-                            {varCells[1].v}
-                          </div>
-                        ) : null}
-                      </td>
-                    </tr>
+                              {varCells[1].v}
+                            </div>
+                          ) : null}
+                        </td>
+                      </tr>
+                      {isRowExpanded && (
+                        <VarianceExpandedRows
+                          nodes={expNodes}
+                          openMap={expandedSubNodes}
+                          onToggleNode={(nKey) => setExpandedSubNodes((prev) => ({ ...prev, [nKey]: !prev[nKey] }))}
+                          viewMode={viewMode}
+                          limit={limit}
+                          getMonthIsAct={getMonthIsAct}
+                          colPercents={colPercents}
+                          currencySymbol={currencySymbol}
+                          thousandsSeparator={thousandsSeparator}
+                          getVarCells={getVarCells}
+                          isLoading={!keyData && !data?.breakdown}
+                        />
+                      )}
+                    </React.Fragment>
                   );
                 })}
               </tbody>

@@ -44,6 +44,8 @@ import { loadRelationalFinancialGrids } from "./relationalFinancialViewHelper.js
 import {
   hydrateEntityFormulasAndNotes_,
   isDirectRelationalWriteEnabled,
+  mergePreservedOutOfWindowYmMap_,
+  resolveSemanticMonthlyColMap_,
 } from "./relationalWorkspaceService.js";
 import {
   buildClientHeaderYmLookups,
@@ -584,7 +586,7 @@ export async function saveBudgetSetupData({
       if (!Object.prototype.hasOwnProperty.call(nextRawScalars, "0") && rawResolvedName) {
         nextRawScalars["0"] = sanitizeFormulaInput(String(rawResolvedName));
       }
-      const nextMonthly = { ...(ex?.monthly_values || {}) };
+      const nextMonthly = resolveSemanticMonthlyColMap_(ex, "monthly_ym_values", "monthly_values", ymLookup.ymToCol);
       const { customFormulas: nextFormulas, cellNotes: nextNotes } = hydrateEntityFormulasAndNotes_(ex, {
         entityType: "budget_item",
         ymLookup,
@@ -607,7 +609,12 @@ export async function saveBudgetSetupData({
       }
       const split = splitEntityFormulasAndNotes({
         entityType: "budget_item",
-        record: { custom_formulas: nextFormulas, cell_notes: nextNotes },
+        record: {
+          custom_formulas: nextFormulas,
+          cell_notes: nextNotes,
+          field_formulas: ex?.field_formulas,
+          field_notes: ex?.field_notes,
+        },
         tabName: "Budget",
         colToYm: ymLookup.colToYm,
       });
@@ -624,7 +631,11 @@ export async function saveBudgetSetupData({
         delivery_pct: deliveryPct,
         making_up_cos_pct: makingUpCosPctVal,
         monthly_values: nextMonthly,
-        monthly_ym_values: convertColMapToYmMap(nextMonthly, ymLookup.colToYm),
+        monthly_ym_values: mergePreservedOutOfWindowYmMap_(
+          ex?.monthly_ym_values,
+          convertColMapToYmMap(nextMonthly, ymLookup.colToYm),
+          ymLookup.ymToCol
+        ),
         fy_totals: ex?.fy_totals || {},
         raw_scalars: nextRawScalars,
         custom_formulas: nextFormulas,

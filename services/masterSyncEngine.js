@@ -1384,6 +1384,23 @@ export async function runNativeMasterSync({
       schedulePatch.exp_status = String(expSeqRes.dcaGrid?.[3]?.[28] || `Synced (${expSeqRes.directCostsPulled || 0} bills)`);
     }
     if (hasSchedRow) {
+      // Re-read fresh flags right before patching so sequence_locks / rolling_exec_history writes from concurrent domains are preserved
+      try {
+        const { data: freshSchedRow } = await supabase
+          .from("sync_schedules")
+          .select("flags")
+          .eq("client_name", ctx.clientName)
+          .maybeSingle();
+        if (freshSchedRow?.flags && typeof freshSchedRow.flags === "object") {
+          schedulePatch.flags = {
+            ...freshSchedRow.flags,
+            ...schedulePatch.flags,
+            sequence_locks: freshSchedRow.flags.sequence_locks || schedulePatch.flags.sequence_locks,
+            rolling_exec_history:
+              freshSchedRow.flags.rolling_exec_history || schedulePatch.flags.rolling_exec_history,
+          };
+        }
+      } catch (_) {}
       await supabase
         .from("sync_schedules")
         .update(schedulePatch)

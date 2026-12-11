@@ -4,6 +4,18 @@ import { CashflowSkeleton } from "../Skeleton";
 import DeepDivePopover from "./DeepDivePopover";
 import PortalErrorCard from "./PortalErrorCard";
 import { getDeepDiveType, buildDeepDiveData, DeepDiveEngine, formatMoney as universalFormatMoney, parseMoney as universalParseMoney } from "../../services/deepDiveHelper";
+import {
+  getAvailableGroupDimensions,
+  isGroupingExpansionType,
+  buildDimensionFolderNodes,
+  buildCashflowExpansionNodes,
+  flattenExpandedNodesForCsv,
+  buildNodeCellPopoverData,
+} from "../../services/performanceExpansionHelper";
+import {
+  SubtleExpansionArrow,
+  PerformanceExpandedRows,
+} from "./PerformanceExpandedRows";
 import { downloadCsv } from "../../utils/helpers";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
@@ -21,12 +33,25 @@ export default function CashflowView({
   error,
   onRefresh,
   isSenior = false,
+  showExpansionBreakdowns = true,
 }) {
+  const expansionsEnabled = Boolean(
+    showExpansionBreakdowns &&
+      data?.showExpansionBreakdowns !== false &&
+      keyData?.showExpansionBreakdowns !== false
+  );
   const [exclOpen, setExclOpen] = useState(false);
   const [inclOpen, setInclOpen] = useState(false);
   const [activePopover, setActivePopover] = useState(null);
   const [hoveredPoint, setHoveredPoint] = useState(null);
+  const [expandedRows, setExpandedRows] = useState({});
+  const [expandedSubNodes, setExpandedSubNodes] = useState({});
   const { openNotes, getEntitySummary } = usePulseNotes();
+
+  useEffect(() => {
+    setExpandedRows({});
+    setExpandedSubNodes({});
+  }, [clientName]);
   const popstateTick = usePortalPopstateTick();
   const hydrateKey = String(popstateTick);
   const [urlHydratedKey, setUrlHydratedKey] = useState("");
@@ -237,6 +262,86 @@ export default function CashflowView({
   };
 
 
+  const KEY_DATA_CASH_TYPES = [
+    "cashConfInflow",
+    "cashPipeInflow",
+    "dirCash_excl",
+    "cashDirCosts",
+    "cashSalaries",
+    "conCash_excl",
+    "cashContractors",
+    "cashOutgoings",
+  ];
+
+  const getCashRowExpNodes = (detail, sectionKey, detailKey) => {
+    if (!detail?.ddType) return [];
+    const parentValues = Array.from({ length: rollingMonths.length }, (_, m) => {
+      const rv = detail.rawValues?.[m];
+      return typeof rv === "number" && Number.isFinite(rv) ? rv : parseMoney(detail.values?.[m]);
+    });
+    const buildForGroupBy = (dimId) =>
+      buildCashflowExpansionNodes({
+        ddType: detail.ddType,
+        groupBy: dimId,
+        rollingMonths,
+        parentValues,
+        getBreakdown: detail.getBreakdown,
+        getNote: detail.getNote,
+        keyData,
+        isRestricted: isSenior,
+        sectionKey,
+      });
+
+    if (isGroupingExpansionType(detail.ddType)) {
+      const jobsScope =
+        detail.ddType === "cashConfInflow" || detail.ddType === "dirCash_excl"
+          ? "confirmed"
+          : detail.ddType === "cashPipeInflow"
+            ? "pipeline"
+            : "all";
+      const dims = getAvailableGroupDimensions(keyData, {
+        includeLineOption: false,
+        includeLikelihoodOption: detail.ddType === "cashPipeInflow",
+        jobsScope,
+      });
+      return buildDimensionFolderNodes({
+        prefix: `cf:${detailKey}`,
+        dimensions: dims,
+        openMap: expandedSubNodes,
+        buildChildrenForDim: buildForGroupBy,
+      });
+    }
+    return buildForGroupBy(null);
+  };
+
+  const canExpandCashDetail = (detail, sectionKey, detailKey) => {
+    if (!expansionsEnabled || !detail?.ddType) return false;
+    if (detail.ddType === "cashSalaries" && isSenior) return false;
+    if (KEY_DATA_CASH_TYPES.includes(detail.ddType)) return true;
+    return getCashRowExpNodes(detail, sectionKey, detailKey).length > 0;
+  };
+
+  const handleExpandedCashCellClick = (e, node, mIdx, rawVal) => {
+    const periodLabel = rollingMonths[mIdx] || `Month ${mIdx + 1}`;
+    const ddData = buildNodeCellPopoverData({
+      node,
+      mIdx,
+      periodLabel,
+      cellVal: rawVal,
+    });
+    if (!ddData) return;
+    setActivePopover({
+      isOpen: true,
+      targetRect: e.currentTarget.getBoundingClientRect(),
+      title: ddData.title,
+      period: ddData.period,
+      total: ddData.total,
+      items: ddData.items || [],
+      sections: ddData.sections || null,
+      isLoading: false,
+    });
+  };
+
   // CSV export function
   const handleDownloadCsv = () => {
     const exportRows = [["Category / Line Item", ...rollingMonths]];
@@ -245,12 +350,28 @@ export default function CashflowView({
       exportRows.push([label, ...vals.map((v) => (v === undefined || v === null ? "" : String(v)))]);
     };
 
+    const appendExpandedCashCsv = (detail, sectionKey, detailKey) => {
+      if (!canExpandCashDetail(detail, sectionKey, detailKey) || !expandedRows[detailKey]) return;
+      const expNodes = getCashRowExpNodes(detail, sectionKey, detailKey);
+      flattenExpandedNodesForCsv(expNodes, expandedSubNodes, (node) => {
+        const indent = `  ${"  ".repeat(node.depth || 1)}`;
+        const lbl = node.subLabel ? `${indent}${node.label} (${node.subLabel})` : `${indent}${node.label}`;
+        if (node.isDimensionGroup || node.isDimensionEmpty) {
+          return [lbl, ...Array(rollingMonths.length).fill("")];
+        }
+        return [lbl, ...(node.monthlyValues || []).map((v) => formatMoney(v))];
+      }).forEach((csvRow) => exportRows.push(csvRow));
+    };
+
     // Excluding pipeline
     exportRows.push(["Excluding pipeline"]);
     addCsvRow("Opening balance", exclOpening);
     addCsvRow("Net cash movement", exclNet);
-    exclDetails.forEach((d) => {
-      if (!isRowEmpty(d.values)) addCsvRow(`  ${d.label}`, d.values);
+    exclDetails.forEach((d, dIdx) => {
+      if (!isRowEmpty(d.values)) {
+        addCsvRow(`  ${d.label}`, d.values);
+        if (exclOpen) appendExpandedCashCsv(d, "excl", `excl:${dIdx}:${d.ddType || d.label}`);
+      }
     });
     addCsvRow("Closing balance", exclClosing);
 
@@ -261,8 +382,11 @@ export default function CashflowView({
     exportRows.push(["Including pipeline"]);
     addCsvRow("Opening balance", inclOpening);
     addCsvRow("Net cash movement", inclNet);
-    inclDetails.forEach((d) => {
-      if (!isRowEmpty(d.values)) addCsvRow(`  ${d.label}`, d.values);
+    inclDetails.forEach((d, dIdx) => {
+      if (!isRowEmpty(d.values)) {
+        addCsvRow(`  ${d.label}`, d.values);
+        if (inclOpen) appendExpandedCashCsv(d, "incl", `incl:${dIdx}:${d.ddType || d.label}`);
+      }
     });
     addCsvRow("Closing balance", inclClosing);
 
@@ -875,48 +999,88 @@ export default function CashflowView({
                   {exclOpen &&
                     exclDetails.map((detail, dIdx) => {
                       if (isRowEmpty(detail.values)) return null;
+                      const detailKey = `excl:${dIdx}:${detail.ddType || detail.label}`;
+                      const canExpand = canExpandCashDetail(detail, "excl", detailKey);
+                      const isDetailExpanded = Boolean(canExpand && expandedRows[detailKey]);
+                      const toggleDetail = () =>
+                        setExpandedRows((prev) => ({ ...prev, [detailKey]: !prev[detailKey] }));
+                      const expNodes = isDetailExpanded ? getCashRowExpNodes(detail, "excl", detailKey) : [];
 
                       return (
-                        <tr
-                          key={dIdx}
-                          style={{ background: "#ffffff", borderBottom: "1px solid #f1f5f9" }}
-                          onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = "#fafcff")}
-                          onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = "#ffffff")}
-                        >
-                          <td
-                            style={{
-                              ...stickyColStyle,
-                              background: "inherit",
-                              paddingLeft: "34px",
-                              color: "#475569",
-                              fontSize: "12px",
-                              fontWeight: 400,
-                            }}
+                        <React.Fragment key={dIdx}>
+                          <tr
+                            style={{ background: "#ffffff", borderBottom: "1px solid #f1f5f9" }}
+                            onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = "#fafcff")}
+                            onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = "#ffffff")}
                           >
-                            {detail.label}
-                          </td>
-                          {detail.values.map((val, mIdx) => {
-                            const isClickable = Boolean(detail.ddType && val && val !== "—" && Math.abs(parseMoney(val)) >= 0.001);
+                            <td
+                              onClick={canExpand ? toggleDetail : undefined}
+                              style={{
+                                ...stickyColStyle,
+                                background: "inherit",
+                                paddingLeft: "34px",
+                                color: "#475569",
+                                fontSize: "12px",
+                                fontWeight: 400,
+                                cursor: canExpand ? "pointer" : "default",
+                              }}
+                            >
+                              {canExpand && (
+                                <SubtleExpansionArrow
+                                  isExpanded={isDetailExpanded}
+                                  onToggle={toggleDetail}
+                                  leftPx="19px"
+                                  label={detail.label}
+                                />
+                              )}
+                              {detail.label}
+                            </td>
+                            {detail.values.map((val, mIdx) => {
+                              const isClickable = Boolean(detail.ddType && val && val !== "—" && Math.abs(parseMoney(val)) >= 0.001);
 
-                            return (
-                              <td
-                                key={mIdx}
-                                onClick={(e) => isClickable && handleCellClick(e, detail.label, val, mIdx, detail.ddType, detail.getNote ? detail.getNote(mIdx) : "", detail.getBreakdown ? detail.getBreakdown(mIdx) : null, detail.rawValues?.[mIdx])}
-                                style={{
-                                  ...dataCellStyle,
-                                  background: "inherit",
-                                  color: isClickable ? "#0047AB" : "#475569",
-                                  fontSize: "12px",
-                                  cursor: isClickable ? "pointer" : "default",
-                                  textDecoration: isClickable ? "underline dashed #0047AB 1px" : "none",
-                                  textUnderlineOffset: isClickable ? "2px" : "initial",
-                                }}
-                              >
-                                {val}
-                              </td>
-                            );
-                          })}
-                        </tr>
+                              return (
+                                <td
+                                  key={mIdx}
+                                  onClick={(e) => isClickable && handleCellClick(e, detail.label, val, mIdx, detail.ddType, detail.getNote ? detail.getNote(mIdx) : "", detail.getBreakdown ? detail.getBreakdown(mIdx) : null, detail.rawValues?.[mIdx])}
+                                  style={{
+                                    ...dataCellStyle,
+                                    background: "inherit",
+                                    color: isClickable ? "#0047AB" : "#475569",
+                                    fontSize: "12px",
+                                    cursor: isClickable ? "pointer" : "default",
+                                    textDecoration: isClickable ? "underline dashed #0047AB 1px" : "none",
+                                    textUnderlineOffset: isClickable ? "2px" : "initial",
+                                  }}
+                                >
+                                  {val}
+                                </td>
+                              );
+                            })}
+                          </tr>
+                          {isDetailExpanded && (
+                            <PerformanceExpandedRows
+                              nodes={expNodes}
+                              openMap={expandedSubNodes}
+                              onToggleNode={(nKey) => setExpandedSubNodes((prev) => ({ ...prev, [nKey]: !prev[nKey] }))}
+                              colCount={rollingMonths.length}
+                              hasTotalCol={false}
+                              isAllActual={false}
+                              currencySymbol={currencySymbol}
+                              thousandsSeparator={thousandsSeparator}
+                              isLoading={KEY_DATA_CASH_TYPES.includes(detail.ddType) && !keyData}
+                              onCellPopoverClick={handleExpandedCashCellClick}
+                              firstColBaseStyle={{
+                                width: "190px",
+                                minWidth: "190px",
+                                maxWidth: "190px",
+                                boxSizing: "border-box",
+                                borderRight: "2px solid #cbd5e1",
+                              }}
+                              baseIndentPx={46}
+                              cellPadding="5px 6px"
+                            />
+                          )}
+                        </React.Fragment>
                       );
                     })}
 
@@ -1051,48 +1215,88 @@ export default function CashflowView({
                   {inclOpen &&
                     inclDetails.map((detail, dIdx) => {
                       if (isRowEmpty(detail.values)) return null;
+                      const detailKey = `incl:${dIdx}:${detail.ddType || detail.label}`;
+                      const canExpand = canExpandCashDetail(detail, "incl", detailKey);
+                      const isDetailExpanded = Boolean(canExpand && expandedRows[detailKey]);
+                      const toggleDetail = () =>
+                        setExpandedRows((prev) => ({ ...prev, [detailKey]: !prev[detailKey] }));
+                      const expNodes = isDetailExpanded ? getCashRowExpNodes(detail, "incl", detailKey) : [];
 
                       return (
-                        <tr
-                          key={dIdx}
-                          style={{ background: "#ffffff", borderBottom: "1px solid #f1f5f9" }}
-                          onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = "#fafcff")}
-                          onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = "#ffffff")}
-                        >
-                          <td
-                            style={{
-                              ...stickyColStyle,
-                              background: "inherit",
-                              paddingLeft: "34px",
-                              color: "#334155",
-                              fontSize: "12px",
-                              fontWeight: 400,
-                            }}
+                        <React.Fragment key={dIdx}>
+                          <tr
+                            style={{ background: "#ffffff", borderBottom: "1px solid #f1f5f9" }}
+                            onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = "#fafcff")}
+                            onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = "#ffffff")}
                           >
-                            {detail.label}
-                          </td>
-                          {detail.values.map((val, mIdx) => {
-                            const isClickable = Boolean(detail.ddType && val && val !== "—" && Math.abs(parseMoney(val)) >= 0.001);
+                            <td
+                              onClick={canExpand ? toggleDetail : undefined}
+                              style={{
+                                ...stickyColStyle,
+                                background: "inherit",
+                                paddingLeft: "34px",
+                                color: "#334155",
+                                fontSize: "12px",
+                                fontWeight: 400,
+                                cursor: canExpand ? "pointer" : "default",
+                              }}
+                            >
+                              {canExpand && (
+                                <SubtleExpansionArrow
+                                  isExpanded={isDetailExpanded}
+                                  onToggle={toggleDetail}
+                                  leftPx="19px"
+                                  label={detail.label}
+                                />
+                              )}
+                              {detail.label}
+                            </td>
+                            {detail.values.map((val, mIdx) => {
+                              const isClickable = Boolean(detail.ddType && val && val !== "—" && Math.abs(parseMoney(val)) >= 0.001);
 
-                            return (
-                              <td
-                                key={mIdx}
-                                onClick={(e) => isClickable && handleCellClick(e, detail.label, val, mIdx, detail.ddType, detail.getNote ? detail.getNote(mIdx) : "", detail.getBreakdown ? detail.getBreakdown(mIdx) : null, detail.rawValues?.[mIdx])}
-                                style={{
-                                  ...dataCellStyle,
-                                  background: "inherit",
-                                  color: isClickable ? "#0047AB" : "#475569",
-                                  fontSize: "12px",
-                                  cursor: isClickable ? "pointer" : "default",
-                                  textDecoration: isClickable ? "underline dashed #0047AB 1px" : "none",
-                                  textUnderlineOffset: isClickable ? "2px" : "initial",
-                                }}
-                              >
-                                {val}
-                              </td>
-                            );
-                          })}
-                        </tr>
+                              return (
+                                <td
+                                  key={mIdx}
+                                  onClick={(e) => isClickable && handleCellClick(e, detail.label, val, mIdx, detail.ddType, detail.getNote ? detail.getNote(mIdx) : "", detail.getBreakdown ? detail.getBreakdown(mIdx) : null, detail.rawValues?.[mIdx])}
+                                  style={{
+                                    ...dataCellStyle,
+                                    background: "inherit",
+                                    color: isClickable ? "#0047AB" : "#475569",
+                                    fontSize: "12px",
+                                    cursor: isClickable ? "pointer" : "default",
+                                    textDecoration: isClickable ? "underline dashed #0047AB 1px" : "none",
+                                    textUnderlineOffset: isClickable ? "2px" : "initial",
+                                  }}
+                                >
+                                  {val}
+                                </td>
+                              );
+                            })}
+                          </tr>
+                          {isDetailExpanded && (
+                            <PerformanceExpandedRows
+                              nodes={expNodes}
+                              openMap={expandedSubNodes}
+                              onToggleNode={(nKey) => setExpandedSubNodes((prev) => ({ ...prev, [nKey]: !prev[nKey] }))}
+                              colCount={rollingMonths.length}
+                              hasTotalCol={false}
+                              isAllActual={false}
+                              currencySymbol={currencySymbol}
+                              thousandsSeparator={thousandsSeparator}
+                              isLoading={KEY_DATA_CASH_TYPES.includes(detail.ddType) && !keyData}
+                              onCellPopoverClick={handleExpandedCashCellClick}
+                              firstColBaseStyle={{
+                                width: "190px",
+                                minWidth: "190px",
+                                maxWidth: "190px",
+                                boxSizing: "border-box",
+                                borderRight: "2px solid #cbd5e1",
+                              }}
+                              baseIndentPx={46}
+                              cellPadding="5px 6px"
+                            />
+                          )}
+                        </React.Fragment>
                       );
                     })}
 

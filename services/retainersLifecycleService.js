@@ -620,7 +620,10 @@ export async function handleCreateRetainerJob(req, res, sheets) {
     });
     if (directFixed?.handled) {
       if (!directFixed.success) {
-        return res.status(directFixed.statusCode || 400).json({ success: false, error: directFixed.error || "Failed to create retainer job" });
+        const sessionUserErr = req._liveSessionUser || req.sessionUser || getSessionUser(req);
+        const isAdminErr = !sessionUserErr?.isReadOnly && Boolean(sessionUserErr?.isAdmin || sessionUserErr?.role === "Admin");
+        const rawErr = directFixed.error || "Failed to create retainer job";
+        return res.status(directFixed.statusCode || 400).json({ success: false, error: isAdminErr ? rawErr : sanitizeSpreadsheetTerms(rawErr) });
       }
       const tenantClient = directFixed.clientName || req.body.clientName || "";
       memoryCache.del(`deleted_job_rows:${sheetIdClean}:confirmed`);
@@ -741,7 +744,9 @@ export async function handleCreateRetainerJob(req, res, sheets) {
     });
   } catch (err) {
     console.error("❌ create_retainer_job error:", err);
-    return res.status(500).json({ success: false, error: err.message });
+    const sessionUserErr = req._liveSessionUser || req.sessionUser || getSessionUser(req);
+    const isAdminErr = !sessionUserErr?.isReadOnly && Boolean(sessionUserErr?.isAdmin || sessionUserErr?.role === "Admin");
+    return res.status(500).json({ success: false, error: isAdminErr ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed to create retainer job") });
   }
 }
 
@@ -760,6 +765,29 @@ export async function handleTidyUpRetainers(req, res, sheets) {
       spreadsheetId: sheetIdClean,
       clientName: req.body.clientName || "",
     }).catch(() => null);
+    if (tidySbCtx?.clientId && tidySbCtx?.clientMode === "supabase" && tidySbCtx?.jobsMode === "relational") {
+      const { tidyUpRetainersDirect } = await import("./relationalRetainersService.js");
+      const directTidy = await tidyUpRetainersDirect({
+        clientSheetId: sheetIdClean,
+        clientName: req.body.clientName || "",
+        masterSheetId: masterSheetId || "",
+      });
+      if (directTidy?.handled) {
+        await flushAndInvalidateRetainerCache_(
+          sheets,
+          sheetIdClean,
+          masterSheetId || directTidy.masterSheetId,
+          ["retainers", "jobs", "invoices", "outgoings", "cash", "views"],
+          directTidy.clientName || req.body.clientName || ""
+        ).catch(() => { });
+        return res.status(200).json({
+          success: true,
+          message: directTidy.message,
+          skippedBridgeOff: Boolean(directTidy.skippedBridgeOff),
+          updatedCount: directTidy.updatedCount || 0,
+        });
+      }
+    }
     if (
       tidySbCtx?.phase8Mode === "pure_relational" ||
       tidySbCtx?.phase9CalcMode === "pure_relational" ||
@@ -2416,10 +2444,11 @@ export async function handleUpdateVariableRetainerBase(req, res, sheets) {
     });
     if (directBase?.handled) {
       if (!directBase.success) {
+        const rawErr = directBase.error || "Failed updating variable retainer base";
         return res.status(directBase.statusCode || 400).json({
           success: false,
           ...(directBase.blocked ? { blocked: true } : {}),
-          error: directBase.error || "Failed updating variable retainer base",
+          error: callerIsAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr),
         });
       }
       await flushAndInvalidateRetainerCache_(
@@ -2749,22 +2778,26 @@ export async function handleUpdateVariableRetainerBase(req, res, sheets) {
     });
   } catch (err) {
     console.error("❌ update_variable_retainer_base error:", err);
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: callerIsAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed updating variable retainer") });
   }
 }
 
 export async function handleUpdateVariableRetainerMonth(req, res, sheets) {
   const { clientSheetId, masterSheetId, rowNum, revenue, directCosts, resetToBase = false, jobUuid, retainerSeriesId, retainerPeriodId } = req.body;
   let rNum = parseInt(rowNum, 10);
+  const isSysAdminMsg = Boolean(
+    !req._liveSessionUser?.isReadOnly && (req._liveSessionUser?.isAdmin || req._liveSessionUser?.role === "Admin")
+  );
   if (!clientSheetId || (!jobUuid && !retainerSeriesId && !retainerPeriodId && (!rNum || rNum < 2))) {
-    return res.status(400).json({ success: false, error: "Missing or invalid clientSheetId / rowNum" });
+    return res.status(400).json({
+      success: false,
+      error: isSysAdminMsg ? "Missing or invalid clientSheetId / rowNum" : "Missing or invalid job details",
+    });
   }
 
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
-    const isSysAdmin = Boolean(
-      !req._liveSessionUser?.isReadOnly && (req._liveSessionUser?.isAdmin || req._liveSessionUser?.role === "Admin")
-    );
+    const isSysAdmin = isSysAdminMsg;
     const confirmFormulaOverride = req.body?.confirmFormulaOverride === true;
     const directMonth = await updateVariableRetainerMonthDirect({
       clientSheetId: sheetIdClean,
@@ -2782,6 +2815,7 @@ export async function handleUpdateVariableRetainerMonth(req, res, sheets) {
     });
     if (directMonth?.handled) {
       if (!directMonth.success) {
+        const rawErr = directMonth.error || "Failed updating variable retainer month";
         return res.status(directMonth.statusCode || 400).json({
           success: false,
           ...(directMonth.requiresFormulaOverride
@@ -2790,7 +2824,7 @@ export async function handleUpdateVariableRetainerMonth(req, res, sheets) {
               formulaConflicts: directMonth.formulaConflicts || [],
             }
             : {}),
-          error: directMonth.error || "Failed updating variable retainer month",
+          error: isSysAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr),
         });
       }
       await flushAndInvalidateRetainerCache_(sheets, sheetIdClean, masterSheetId || directMonth.masterSheetId, ["retainers", "jobs", "invoices", "outgoings", "cash", "views"], directMonth.clientName || req.body?.clientName || "").catch(() => { });
@@ -2955,7 +2989,13 @@ export async function handleUpdateVariableRetainerMonth(req, res, sheets) {
     });
   } catch (err) {
     console.error("❌ update_variable_retainer_month error:", err);
-    return res.status(500).json({ success: false, error: err.message });
+    const isSysAdminErr = Boolean(
+      !req._liveSessionUser?.isReadOnly && (req._liveSessionUser?.isAdmin || req._liveSessionUser?.role === "Admin")
+    );
+    return res.status(500).json({
+      success: false,
+      error: isSysAdminErr ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed updating variable retainer month"),
+    });
   }
 }
 
@@ -3073,7 +3113,7 @@ export async function handleSaveVariableRetainerSeries_(req, res, sheets, { veri
 
     const parsedSendDay = parseInt(job.sendDay, 10);
     const newSendDay = (!isNaN(parsedSendDay) && parsedSendDay >= 1 && parsedSendDay <= 31)
-      ? Math.min(28, parsedSendDay)
+      ? Math.min(31, parsedSendDay)
       : (targetSeries.sendDay || 28);
     const parsedDefDays = parseInt(String(tolerance?.defaultDaysToPay ?? "").replace(/[^\d.-]/g, ""), 10);
     const defaultDaysToPay = !isNaN(parsedDefDays) && parsedDefDays >= 0 && parsedDefDays <= 365 ? parsedDefDays : 30;

@@ -315,7 +315,7 @@ export default async function handler(req, res) {
       isReadOnly: Boolean(sessionUser.isReadOnly),
       l1TtlSecs: KEYDATA_CACHE_TTL_SECS,
       redisTtlSecs: KEYDATA_REDIS_TTL_SECS,
-      isValidPayload: (p) => Boolean(p && p._horizonV === 3 && p.outgoingsMeta),
+      isValidPayload: (p) => Boolean(p && (p._horizonV === 3 || p._horizonV === 4) && p._salCashV === 2 && p.outgoingsMeta),
       fetchFreshFn: () =>
         buildPortalKeyDataPayload({
           sheets,
@@ -627,6 +627,17 @@ export async function buildPortalKeyDataPayload({
       salariesRows = sliceRelationalTabValues(salState, "Salaries", { startRow0: 0, endRow0: 99, startCol0: 0, endCol0: 8, formatted: true });
       salariesHeadersRow = sliceRelationalTabValues(salState, "Salaries", { startRow0: 0, endRow0: 0, startCol0: 0, endCol0: 262, formatted: true })?.[0] || [];
       salariesDeepDiveRows = sliceRelationalTabValues(salState, "Salaries", { startRow0: 303, endRow0: 367, startCol0: 0, endCol0: 262, formatted: true });
+      const liveSalCashRows = sliceRelationalTabValues(salState, "Salaries", { startRow0: 72, endRow0: 74, startCol0: 0, endCol0: 262, formatted: true });
+      for (let idx = 0; idx < 3; idx++) {
+        const liveRow = liveSalCashRows?.[idx];
+        const hasLiveRow = Array.isArray(liveRow) && liveRow.slice(11).some((v) => v !== undefined && v !== null && String(v).trim() !== "");
+        if (!hasLiveRow) continue;
+        const targetIdx = 56 + idx;
+        if (!Array.isArray(salariesDeepDiveRows[targetIdx])) salariesDeepDiveRows[targetIdx] = [];
+        for (let c = 11; c < liveRow.length; c++) {
+          salariesDeepDiveRows[targetIdx][c] = liveRow[c] ?? "";
+        }
+      }
     }
     if (hasOutgoings) {
       const outState = reconstructRelationalTabFromBundle(relInputsBundle, "Outgoings");
@@ -722,6 +733,10 @@ export async function buildPortalKeyDataPayload({
         [String(preloadedKiCtx?.standardChargeOutRate || 0)],
         [String(preloadedKiCtx?.contractorDayRate || 0)],
       ];
+  const effVatRate =
+    Number.isFinite(Number(preloadedKiCtx?.vatRate)) && Number(preloadedKiCtx.vatRate) >= 0
+      ? Number(preloadedKiCtx.vatRate)
+      : 0.2;
 
   // Automatic overflow fetch if Confirmed or Pipeline has active job data reaching the initial cap (grid mode only)
   const overflowPromises = [];
@@ -920,7 +935,7 @@ export async function buildPortalKeyDataPayload({
       .filter((e) => e && (e.sheet_row_num === null || e.sheet_row_num === undefined) && !seenEmpIds.has(e.id))
       .sort((a, b) => (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0));
     for (const emp of overflowEmployees) {
-      const name = String(emp.name || "").trim();
+      const name = String(emp.employee_name || emp.name || "").trim();
       if (!name) continue;
       const fteSalaryNum = parseMoney(emp.fte_salary ?? emp.raw_scalars?.["2"] ?? 0);
       const fteSalary = formatMoney(fteSalaryNum, 0, currencySymbol, thousandsSeparator);
@@ -932,7 +947,7 @@ export async function buildPortalKeyDataPayload({
       const fteNum = parseFloat(String(fte)) || 1.0;
       const actualAnnualCost = Math.round(fteSalaryNum * fteNum);
       const isDelivery = deliveryPct === "100%" || (parseFloat(deliveryPct) || 0) > 0;
-      const studentLoan = String(emp.student_loan ?? emp.raw_scalars?.["7"] ?? "No").trim() || "No";
+      const studentLoan = String(emp.student_loan_plan ?? emp.student_loan ?? emp.raw_scalars?.["7"] ?? "No").trim() || "No";
       const pension = String(emp.pension ?? emp.raw_scalars?.["8"] ?? "No").trim() || "No";
       salariesList.push({
         id: emp.id,
@@ -951,7 +966,7 @@ export async function buildPortalKeyDataPayload({
         isDelivery,
         studentLoan,
         pension,
-        pensionPct: studentLoan || "0%",
+        pensionPct: emp.pension_pct ?? emp.raw_scalars?.["8"] ?? "0%",
       });
     }
   }
@@ -1289,7 +1304,7 @@ export async function buildPortalKeyDataPayload({
                     itemDesc = "Placeholder Entry";
                   }
 
-                  const vatAmount = isVat ? Math.round(b.netAmount * 0.20 * 100) / 100 : 0;
+                  const vatAmount = isVat ? Math.round(b.netAmount * effVatRate * 100) / 100 : 0;
                   const grossAmount = Math.round((b.netAmount + vatAmount) * 100) / 100;
 
                   contractorTransactions.push({
@@ -1364,21 +1379,49 @@ export async function buildPortalKeyDataPayload({
       }
       const rawDesc = String(ent.description || "").trim();
       const st = String(ent.status || "").trim();
-      const isActualOrPaid = !isPlaceholderExpense(ent.app_id, rawDesc, st) || st.toLowerCase() === "paid" || st.toLowerCase().includes("part-paid (paid)");
+      const isActualOrPaid = !isPlaceholderExpense(ent.external_app_id ?? ent.app_id, rawDesc, st) || st.toLowerCase() === "paid" || st.toLowerCase().includes("part-paid (paid)");
       if (isActualOrPaid) {
         contractorLockedMap[c.outgoingItemUuid][loc.yr][loc.idx] = true;
       }
+      const netAmt = Number(ent.amount) || 0;
+      const appId = ent.external_app_id ?? ent.app_id ?? "";
+      const recDate = ent.received_date ?? ent.rec_date ?? "";
+      const payDate = ent.payment_date ?? ent.pay_date ?? "";
+      const isItemVat = String(c.vat || "").toLowerCase() === "yes";
+      const vatAmt = isItemVat ? Math.round(netAmt * effVatRate * 100) / 100 : 0;
+      const grossAmt = Math.round((netAmt + vatAmt) * 100) / 100;
       contractorBlocksMap[c.outgoingItemUuid][loc.yr][loc.idx].push({
-        appId: ent.app_id || "",
+        appId,
         contractorEntryUuid: ent.id || null,
-        amount: Number(ent.amount) || 0,
+        amount: netAmt,
         status: st,
-        recDate: ent.rec_date || "",
-        payDate: ent.pay_date || "",
+        recDate,
+        payDate,
         description: rawDesc,
-        vat: String(c.vat || "").toLowerCase() === "yes" ? "Yes" : "No",
+        vat: isItemVat ? "Yes" : "No",
         periodYm: ym,
       });
+      if (isNotesMode) {
+        contractorTransactions.push({
+          appId,
+          contractorEntryUuid: ent.id || null,
+          vendor: c.name,
+          itemDesc: rawDesc || "Contractor entry",
+          rawDesc,
+          contractorName: c.name,
+          netAmount: netAmt,
+          vatAmount: vatAmt,
+          grossAmount: grossAmt,
+          amount: -Math.abs(grossAmt),
+          vatSetting: isItemVat ? "Yes" : "No",
+          status: st,
+          recDate,
+          payDate,
+          rowNumber: null,
+          outgoingItemUuid: c.outgoingItemUuid,
+          periodYm: ym,
+        });
+      }
     }
   }
 
@@ -1511,7 +1554,7 @@ export async function buildPortalKeyDataPayload({
             if (isCreditCard) return;
 
             if (amt > 0 && cat) {
-              const vatAmt = vatApplies ? Math.round(amt * (20 / 120) * 100) / 100 : 0;
+              const vatAmt = vatApplies ? Math.round(amt * (effVatRate / (1 + effVatRate)) * 100) / 100 : 0;
               const netAmt = Math.round((amt - vatAmt) * 100) / 100;
               unreconciledItems.push({
                 d: String(dateVal || ""),
@@ -1792,6 +1835,10 @@ export async function buildPortalKeyDataPayload({
     makingUpCosHardZero: [],
     profitShareBaseDel: [],
     profitShareBaseNonDel: [],
+    profitShareCash: [],
+    profitShareReleaseDel: [],
+    profitShareReleaseNonDel: [],
+    profitShareReleaseTotal: [],
     contractorSource: contractorSource || "Cell Values",
     isNotesMode,
     contractorTransactions,
@@ -1799,6 +1846,7 @@ export async function buildPortalKeyDataPayload({
     makingUpCosTiming: "Curr",
     profitSharePct,
     profitShareSwitch,
+    profitSharePayment: profitShareSwitch,
     mode,
     directCostsMode,
   };
@@ -1821,6 +1869,10 @@ export async function buildPortalKeyDataPayload({
   for (let yi = 0; yi < yearBlocks.length; yi++) {
     const blk = yearBlocks[yi];
     const sDel = [], sNonDel = [], sDelRatio = [], dcContr = [], mCos = [], mCosConf = [], mCosHz = [], psDel = [], psNonDel = [];
+    const psRelTot = [], psRelDel = [], psRelNonDel = [], psCash = [];
+    const prevFyDelSum = yi > 0 ? (outgoingsMeta.profitShareBaseDel[yi - 1] || []).reduce((a, b) => a + b, 0) : 0;
+    const prevFyNonDelSum = yi > 0 ? (outgoingsMeta.profitShareBaseNonDel[yi - 1] || []).reduce((a, b) => a + b, 0) : 0;
+    const prevFyTot = prevFyDelSum + prevFyNonDelSum;
     for (let j = 0; j < blk.count; j++) {
       const cIdx = blk.start + j;
       const sDelVal = getOutgoingsNum(5, cIdx);
@@ -1835,6 +1887,20 @@ export async function buildPortalKeyDataPayload({
       mCosHz.push(indicator === "ZERO");
       psDel.push(getOutgoingsNum(234, cIdx));
       psNonDel.push(getOutgoingsNum(235, cIdx));
+      const relVal = getOutgoingsNum(237, cIdx);
+      psRelTot.push(relVal);
+      if (Math.abs(relVal) > 1e-9) {
+        const dRatio = Math.abs(prevFyTot) > 1e-9
+          ? Math.max(0, Math.min(1, prevFyDelSum / prevFyTot))
+          : (sDelVal + sNonDelVal > 0 ? Math.max(0, Math.min(1, sDelVal / (sDelVal + sNonDelVal))) : 1);
+        const rDel = relVal * dRatio;
+        psRelDel.push(rDel);
+        psRelNonDel.push(relVal - rDel);
+      } else {
+        psRelDel.push(0);
+        psRelNonDel.push(0);
+      }
+      psCash.push(0);
     }
     outgoingsMeta.salariesDel.push(sDel);
     outgoingsMeta.salariesNonDel.push(sNonDel);
@@ -1845,11 +1911,22 @@ export async function buildPortalKeyDataPayload({
     outgoingsMeta.makingUpCosHardZero.push(mCosHz);
     outgoingsMeta.profitShareBaseDel.push(psDel);
     outgoingsMeta.profitShareBaseNonDel.push(psNonDel);
+    outgoingsMeta.profitShareReleaseTotal.push(psRelTot);
+    outgoingsMeta.profitShareReleaseDel.push(psRelDel);
+    outgoingsMeta.profitShareReleaseNonDel.push(psRelNonDel);
+    outgoingsMeta.profitShareCash.push(psCash);
   }
+
+  const showExpansionBreakdowns =
+    String(preloadedKiCtx?.portalFeatureFlags?.showExpansionBreakdowns || "Yes")
+      .trim()
+      .toLowerCase() !== "no";
 
   const keyDataPayload = {
     _horizonV: 3,
+    _salCashV: 2,
     _cachedAt: new Date().toISOString(),
+    showExpansionBreakdowns,
     outgoingsMeta,
     jobs: {
       all: allJobs,

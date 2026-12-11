@@ -455,37 +455,58 @@ export async function allocateSheetRowsAtomic(ctx, tabType, count = 1, minRow = 
   const supabase = getSupabaseAdmin();
   if (!supabase) throw new Error("Supabase is not configured.");
 
-  let error = null;
-  if (count <= 200) {
-    const rpcRes = await supabase.rpc("pulse_allocate_sheet_rows", {
-      p_client_id: ctx.clientId,
-      p_tab_type: String(tabType || "").toLowerCase(),
-      p_count: count,
-      p_min_row: minRow,
-      p_max_row: maxRow,
-    });
-    error = rpcRes.error;
-    if (!error && Array.isArray(rpcRes.data) && rpcRes.data.length === count) {
-      return rpcRes.data.map(Number);
+  const normTab = String(tabType || "").toLowerCase();
+  const isJobTab = normTab === "confirmed" || normTab === "pipeline";
+  let layoutOccupied = null;
+  if (isJobTab) {
+    const layoutTab = normTab === "pipeline" ? "Pipeline" : "Confirmed";
+    const layoutRows = [];
+    for (let from = 0; ; from += 1000) {
+      const { data: lPage, error: lErr } = await supabase
+        .from("pulse_sheet_bridge_layout_map")
+        .select("sheet_row_num, child_row_count")
+        .eq("client_id", ctx.clientId)
+        .eq("tab_name", layoutTab)
+        .eq("entity_type", "job")
+        .order("id", { ascending: true })
+        .range(from, from + 999);
+      if (lErr) break;
+      if (Array.isArray(lPage) && lPage.length > 0) layoutRows.push(...lPage);
+      if (!Array.isArray(lPage) || lPage.length < 1000) break;
     }
-  } else {
-    const rpcRes = await supabase.rpc("pulse_allocate_sheet_rows", {
-      p_client_id: ctx.clientId,
-      p_tab_type: String(tabType || "").toLowerCase(),
-      p_count: count,
-      p_min_row: minRow,
-      p_max_row: maxRow,
-    });
-    error = rpcRes.error;
-    if (!error && Array.isArray(rpcRes.data) && rpcRes.data.length === count) {
-      return rpcRes.data.map(Number);
+    if (layoutRows.length > 0) {
+      layoutOccupied = new Set();
+      for (const lr of layoutRows) {
+        const start = Number(lr.sheet_row_num);
+        const cnt = Math.max(0, Number(lr.child_row_count) || 0);
+        if (Number.isInteger(start) && start >= minRow) {
+          for (let i = 0; i <= cnt; i++) layoutOccupied.add(start + i);
+        }
+      }
     }
   }
 
-  // Fallback JS scan if function not yet deployed (pre-0024)
-  const normTab = String(tabType || "").toLowerCase();
-  const occupied = new Set();
-  if (normTab === "confirmed" || normTab === "pipeline") {
+  let error = null;
+  const rpcRes = await supabase.rpc("pulse_allocate_sheet_rows", {
+    p_client_id: ctx.clientId,
+    p_tab_type: normTab,
+    p_count: count,
+    p_min_row: minRow,
+    p_max_row: maxRow,
+  });
+  error = rpcRes.error;
+  if (!error && Array.isArray(rpcRes.data) && rpcRes.data.length === count) {
+    const candidateRows = rpcRes.data.map(Number);
+    const hasLayoutCollision =
+      layoutOccupied && candidateRows.some((rn) => layoutOccupied.has(rn));
+    if (!hasLayoutCollision) {
+      return candidateRows;
+    }
+  }
+
+  // Fallback JS scan if function not yet deployed (pre-0024) or layout pin collided
+  const occupied = new Set(layoutOccupied || []);
+  if (isJobTab) {
     const rows = [];
     const PAGE_SIZE = 1000;
     for (let from = 0; ; from += PAGE_SIZE) {
@@ -628,6 +649,35 @@ export const mergePreservedOutOfWindowYmMap_ = (existingYmMap, newInWindowYmMap,
     for (const [ym, v] of Object.entries(newInWindowYmMap)) {
       if (ym === "__proto__" || ym === "constructor" || ym === "prototype") continue;
       out[ym] = v;
+    }
+  }
+  return out;
+};
+
+export const mergePreservedOutOfWindowSalariesYmMap_ = (
+  existingYmOverrides,
+  nextWindowYmOverrides,
+  inWindowBaseYmToCol
+) => {
+  const out = {};
+  const isYmInWindow = (ym) => {
+    if (!inWindowBaseYmToCol) return false;
+    if (inWindowBaseYmToCol instanceof Map || inWindowBaseYmToCol instanceof Set) return inWindowBaseYmToCol.has(ym);
+    return Object.prototype.hasOwnProperty.call(inWindowBaseYmToCol, ym);
+  };
+  if (existingYmOverrides && typeof existingYmOverrides === "object") {
+    for (const [k, v] of Object.entries(existingYmOverrides)) {
+      if (PROTOTYPE_KEYS.has(k)) continue;
+      const ymPrefix = k.includes(":") ? k.slice(0, k.indexOf(":")) : "";
+      if (/^\d{4}-\d{2}$/.test(ymPrefix) && !isYmInWindow(ymPrefix)) {
+        out[k] = v;
+      }
+    }
+  }
+  if (nextWindowYmOverrides && typeof nextWindowYmOverrides === "object") {
+    for (const [k, v] of Object.entries(nextWindowYmOverrides)) {
+      if (PROTOTYPE_KEYS.has(k)) continue;
+      out[k] = v;
     }
   }
   return out;

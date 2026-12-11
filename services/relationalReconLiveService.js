@@ -439,12 +439,14 @@ export function hydrateLiveReconPeriodGrid({
   // 2. Read live bank actuals from U3:X16
   const actuals = readActualsByCategoryFromU3X16_(valuesGrid);
 
-  // 3. Resolve live FY calendar (falling back to Cash!B1 if tenant_key_info missing)
+  // 3. Resolve live Bridge FY calendar (falling back to Cash!B1 if tenant_key_info missing)
   const fyStartInput =
+    tenantKeyInfo?.bridgeFyCalendar?.fyStartIso ??
+    tenantKeyInfo?.sheet_fy_start_date ??
     tenantKeyInfo?.fy_start_date ??
     (Array.isArray(cashValuesGrid) && cashValuesGrid[0]?.[1] ? cashValuesGrid[0][1] : null);
-  let fyCalendar = null;
-  if (fyStartInput) {
+  let fyCalendar = tenantKeyInfo?.bridgeFyCalendar || null;
+  if (!fyCalendar && fyStartInput) {
     try {
       fyCalendar = computeFyCalendar(fyStartInput);
     } catch {

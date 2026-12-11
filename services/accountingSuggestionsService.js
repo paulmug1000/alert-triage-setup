@@ -435,8 +435,8 @@ export async function suggestAccountingSettings({ clientName, masterSheetId, isA
   const unwrappedId = masterSheetId ? unwrapSheetId(String(masterSheetId).trim()) : "";
   const cleanMasterId = unwrappedId ? (extractSheetIdFromUrl(unwrappedId) || unwrappedId) : "";
 
-  const auth = await resolveAccountingToolAuth(clientName, cleanMasterId);
   const supaCtx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: cleanMasterId }).catch(() => null);
+  const auth = await resolveAccountingToolAuth(clientName, cleanMasterId || supaCtx?.masterSheetId || "");
   const isPureRel = Boolean(
     supaCtx?.clientId &&
     (supaCtx.masterMode === "supabase" || supaCtx.gridStorageRetired || supaCtx.phase9CalcMode === "pure_relational")

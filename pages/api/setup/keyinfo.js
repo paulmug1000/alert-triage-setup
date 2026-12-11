@@ -32,8 +32,8 @@ export default async function handler(req, res) {
   if (req.method === "GET") {
     const reqClientId = String(req.query.clientId || "").trim();
     let { masterSheetId = "", clientName = "" } = req.query;
-    if (!reqClientId && !masterSheetId) {
-      return res.status(400).json({ success: false, error: "Missing clientId or masterSheetId" });
+    if (!reqClientId && !masterSheetId && !clientName) {
+      return res.status(400).json({ success: false, error: "Missing clientId, clientName, or masterSheetId" });
     }
 
     const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
@@ -44,7 +44,7 @@ export default async function handler(req, res) {
     if (!bindAuth.authorized) {
       return res.status(bindAuth.status || 403).json({ success: false, error: bindAuth.error || "Access denied to this client." });
     }
-    masterSheetId = masterSheetId || bindAuth.masterSheetId || "";
+    masterSheetId = masterSheetId || bindAuth.masterSheetId || (bindAuth.clientId ? `ws_${bindAuth.clientId}` : "");
     clientName = bindAuth.clientName || clientName;
 
     try {
@@ -63,8 +63,8 @@ export default async function handler(req, res) {
     }
     const reqClientId = String(req.body?.clientId || "").trim();
     let { masterSheetId = "", clientName = "", settings } = req.body || {};
-    if ((!reqClientId && !masterSheetId) || !settings) {
-      return res.status(400).json({ success: false, error: "Missing clientId/masterSheetId or settings." });
+    if ((!reqClientId && !masterSheetId && !clientName) || !settings) {
+      return res.status(400).json({ success: false, error: "Missing clientId/clientName/masterSheetId or settings." });
     }
 
     const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
@@ -75,7 +75,7 @@ export default async function handler(req, res) {
     if (!bindAuth.authorized) {
       return res.status(bindAuth.status || 403).json({ success: false, error: bindAuth.error || "Access denied to this client." });
     }
-    masterSheetId = masterSheetId || bindAuth.masterSheetId || "";
+    masterSheetId = masterSheetId || bindAuth.masterSheetId || (bindAuth.clientId ? `ws_${bindAuth.clientId}` : "");
     clientName = bindAuth.clientName || clientName;
 
     try {

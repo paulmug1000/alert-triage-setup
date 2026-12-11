@@ -61,14 +61,22 @@ function collectYmsFromRangeList_(roleHires = [], extraYms = []) {
   const ymSet = new Set(extraYms.filter((y) => YM_RE.test(String(y || ""))));
   let minYm = "";
   let maxYm = "";
+  let hasOpenEnd = false;
   for (const h of roleHires || []) {
     const s = String(h?.startYm || "").trim();
     const e = String(h?.endYm || "").trim();
     if (YM_RE.test(s)) {
       if (!minYm || s < minYm) minYm = s;
       if (!maxYm || s > maxYm) maxYm = s;
+      if (!YM_RE.test(e)) hasOpenEnd = true;
     }
     if (YM_RE.test(e) && (!maxYm || e > maxYm)) maxYm = e;
+  }
+  if (minYm && hasOpenEnd) {
+    const [sy, sm] = minYm.split("-").map(Number);
+    const openEndDate = new Date(Date.UTC(sy, sm - 1 + 119, 1));
+    const openEndYm = `${openEndDate.getUTCFullYear()}-${String(openEndDate.getUTCMonth() + 1).padStart(2, "0")}`;
+    if (!maxYm || openEndYm > maxYm) maxYm = openEndYm;
   }
   if (minYm && maxYm) {
     const [sy, sm] = minYm.split("-").map(Number);
@@ -95,15 +103,45 @@ export function redactScenarioRowForUser(row, sessionUser, { knownYms = [] } = {
 
   const cfg = cloned.config && typeof cloned.config === "object" ? { ...cloned.config } : {};
   const hires = Array.isArray(cfg.roleHires) ? cfg.roleHires : [];
-  const allYms = collectYmsFromRangeList_(hires, knownYms);
+  const allRecurring = Array.isArray(cfg.recurringAdjustments) ? cfg.recurringAdjustments : [];
+  const staffRecurring = allRecurring.filter(
+    (r) => r && r.enabled !== false && (r.category === "delStaff" || r.category === "nonDelStaff")
+  );
+  const allYms = collectYmsFromRangeList_([...hires, ...staffRecurring], knownYms);
   const precompiledStaffDeltaByYm = precompileRoleHiresByYm(hires, allYms);
 
-  // Also include any raw per-FY salary adjustments as aggregated YM deltas if horizonYms match,
-  // while stripping raw per-month adjs.delStaff / adjs.nonDelStaff and individual annualSalary fields.
+  for (const ym of allYms) {
+    let recDel = 0;
+    let recNonDel = 0;
+    for (const r of staffRecurring) {
+      const s = String(r.startYm || "").trim();
+      const e = String(r.endYm || "").trim();
+      if (s && ym < s) continue;
+      if (e && ym > e) continue;
+      const amt = Number(r.monthlyAmount) || 0;
+      if (r.category === "delStaff") recDel += amt;
+      else if (r.category === "nonDelStaff") recNonDel += amt;
+    }
+    if (Math.abs(recDel) > 0.001 || Math.abs(recNonDel) > 0.001) {
+      const prev = precompiledStaffDeltaByYm[ym] || { delStaff: 0, nonDelStaff: 0 };
+      precompiledStaffDeltaByYm[ym] = {
+        delStaff: Math.round((Number(prev.delStaff || 0) + recDel) * 100) / 100,
+        nonDelStaff: Math.round((Number(prev.nonDelStaff || 0) + recNonDel) * 100) / 100,
+      };
+    }
+  }
+
+  // Also include any raw per-FY salary adjustments while stripping raw per-month arrays
   const cleanAdjsByYear = {};
+  const byYearStaff = {};
   if (cfg.adjsByYear && typeof cfg.adjsByYear === "object") {
     for (const [yKey, yAdj] of Object.entries(cfg.adjsByYear)) {
       if (PROTOTYPE_KEYS.has(yKey) || !yAdj || typeof yAdj !== "object") continue;
+      const delVec = Array.from({ length: 12 }, (_, m) => Number(yAdj.delStaff?.[m]) || 0);
+      const nonDelVec = Array.from({ length: 12 }, (_, m) => Number(yAdj.nonDelStaff?.[m]) || 0);
+      if (delVec.some((v) => Math.abs(v) > 0.001) || nonDelVec.some((v) => Math.abs(v) > 0.001)) {
+        byYearStaff[yKey] = { delStaff: delVec, nonDelStaff: nonDelVec };
+      }
       cleanAdjsByYear[yKey] = {
         ...yAdj,
         delStaff: new Array(12).fill(0),
@@ -111,10 +149,11 @@ export function redactScenarioRowForUser(row, sessionUser, { knownYms = [] } = {
       };
     }
   }
+  if (Object.keys(byYearStaff).length > 0) {
+    precompiledStaffDeltaByYm.__byYear = byYearStaff;
+  }
 
-  const cleanRec = Array.isArray(cfg.recurringAdjustments)
-    ? cfg.recurringAdjustments.filter((r) => r && r.category !== "delStaff" && r.category !== "nonDelStaff")
-    : [];
+  const cleanRec = allRecurring.filter((r) => r && r.category !== "delStaff" && r.category !== "nonDelStaff");
 
   return {
     ...cloned,
@@ -309,26 +348,36 @@ export async function saveClientScenario({
       : existing?.config || sanitizeScenarioConfigInput({});
 
   // If a Senior (Restricted) user updates an existing shared scenario, preserve hidden
-  // roleHires and per-FY staff adjustments so restricted saves never wipe stored staffing plans.
+  // roleHires, hidden staff recurringAdjustments, and ALL per-FY staff adjustments.
   if (existing && isSenior && payload?.config !== undefined) {
     const prevCfg = existing.config && typeof existing.config === "object" ? existing.config : {};
+    const prevAdjs = prevCfg.adjsByYear && typeof prevCfg.adjsByYear === "object" ? prevCfg.adjsByYear : {};
+    const nextAdjs = nextConfig.adjsByYear && typeof nextConfig.adjsByYear === "object" ? nextConfig.adjsByYear : {};
+    const allYearKeys = new Set([...Object.keys(prevAdjs), ...Object.keys(nextAdjs)].filter((k) => !PROTOTYPE_KEYS.has(k)));
+    const mergedAdjsByYear = {};
+    for (const yk of allYearKeys) {
+      const yAdj = nextAdjs[yk] || {};
+      const pAdj = prevAdjs[yk] || {};
+      mergedAdjsByYear[yk] = {
+        nbChecked: Array.isArray(yAdj.nbChecked) ? yAdj.nbChecked : Array.isArray(pAdj.nbChecked) ? pAdj.nbChecked : new Array(12).fill(true),
+        rev: Array.isArray(yAdj.rev) ? yAdj.rev : new Array(12).fill(0),
+        delExp: Array.isArray(yAdj.delExp) ? yAdj.delExp : new Array(12).fill(0),
+        nonDelExp: Array.isArray(yAdj.nonDelExp) ? yAdj.nonDelExp : new Array(12).fill(0),
+        delStaff: Array.isArray(pAdj.delStaff) ? pAdj.delStaff : new Array(12).fill(0),
+        nonDelStaff: Array.isArray(pAdj.nonDelStaff) ? pAdj.nonDelStaff : new Array(12).fill(0),
+      };
+    }
+    const prevStaffRecurring = Array.isArray(prevCfg.recurringAdjustments)
+      ? prevCfg.recurringAdjustments.filter((r) => r && (r.category === "delStaff" || r.category === "nonDelStaff"))
+      : [];
+    const nextNonStaffRecurring = Array.isArray(nextConfig.recurringAdjustments)
+      ? nextConfig.recurringAdjustments.filter((r) => r && r.category !== "delStaff" && r.category !== "nonDelStaff")
+      : [];
     nextConfig = {
       ...nextConfig,
       roleHires: Array.isArray(prevCfg.roleHires) ? prevCfg.roleHires : nextConfig.roleHires,
-      adjsByYear: Object.fromEntries(
-        Object.entries(nextConfig.adjsByYear || {}).map(([yk, yAdj]) => [
-          yk,
-          {
-            ...yAdj,
-            delStaff: Array.isArray(prevCfg.adjsByYear?.[yk]?.delStaff)
-              ? prevCfg.adjsByYear[yk].delStaff
-              : new Array(12).fill(0),
-            nonDelStaff: Array.isArray(prevCfg.adjsByYear?.[yk]?.nonDelStaff)
-              ? prevCfg.adjsByYear[yk].nonDelStaff
-              : new Array(12).fill(0),
-          },
-        ])
-      ),
+      recurringAdjustments: [...nextNonStaffRecurring, ...prevStaffRecurring],
+      adjsByYear: mergedAdjsByYear,
     };
   }
 

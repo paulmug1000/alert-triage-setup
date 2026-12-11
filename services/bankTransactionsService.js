@@ -79,25 +79,39 @@ function refsEqualRecon_(txRef, sheetRef) {
   return false;
 }
 
+function isGreenShadedReconRgb_(rgb) {
+  if (!rgb || typeof rgb !== "object") return false;
+  const r = rgb.red ?? 0;
+  const g = rgb.green ?? 0;
+  const b = rgb.blue ?? 0;
+  return g > 0.85 && r < 0.92 && b < 0.92 && g > r && g > b;
+}
+
 /**
  * Compares existing sheet rows (`A3:Q200`) against the serialized values that
  * `syncReconBankTransactions` would write, so unchanged historical months skip
  * redundant Google Sheet + Postgres Recon writes and Master comparison rebuilds.
  */
-export function didPersistedBankTxnsChange(rawTxRows = [], nextBankTxns = []) {
+export function didPersistedBankTxnsChange(rawTxRows = [], nextBankTxns = [], options = {}) {
   const bankOnlyNext = (nextBankTxns || []).filter(
     (tx) => tx && tx.isReconciled !== false && !tx.unreconRowNum && tx.source !== "unreconciled_pasted"
   );
-  if (bankOnlyNext.some((tx) => Boolean(tx.isNew))) return true;
+  const existingNewRowNums = options?.existingNewRowNums instanceof Set ? options.existingNewRowNums : null;
 
-  const existingRows = (rawTxRows || []).filter(
-    (r) => Array.isArray(r) && (r[1] || r[0] || r[3] || r[4] || r[8] || r[9])
-  );
-  if (bankOnlyNext.length !== existingRows.length) return true;
+  const existingEntries = [];
+  (rawTxRows || []).forEach((r, idx) => {
+    if (Array.isArray(r) && (r[1] || r[0] || r[3] || r[4] || r[8] || r[9])) {
+      existingEntries.push({ row: r, rowNum: idx + 3 });
+    }
+  });
+  if (bankOnlyNext.length !== existingEntries.length) return true;
 
   for (let i = 0; i < bankOnlyNext.length; i++) {
     const tx = bankOnlyNext[i];
-    const r = existingRows[i];
+    const { row: r, rowNum } = existingEntries[i];
+    const prevIsNew = existingNewRowNums ? existingNewRowNums.has(rowNum) : false;
+    if (Boolean(tx.isNew) !== prevIsNew) return true;
+
     const nextInCents = toReconCents_(tx.inAmount);
     const nextCat = String(
       tx.category || tx.suggestedCategory || (nextInCents > 0 ? "Revenue" : "Outgoings")
@@ -488,7 +502,8 @@ export async function fetchClientReconciledBankTransactions({
         transactions.push({
           ...tx,
           accountName: acc.name,
-          accountCode: acc.code,
+          bankAccountCode: acc.code,
+          accountCode: tx.accountCode || acc.code,
           isReconciled: true,
           isNonCash: false,
           source: "xero"
@@ -511,7 +526,8 @@ export async function fetchClientReconciledBankTransactions({
         nonCashTransactions.push({
           ...tx,
           accountName: acc.name,
-          accountCode: acc.code,
+          bankAccountCode: acc.code,
+          accountCode: tx.accountCode || acc.code,
           isReconciled: true,
           isNonCash: true,
           source: "xero"
@@ -2957,6 +2973,7 @@ export async function autoReconcileClientBankTransactions({
     let rawUnrecon = [];
     let trackedBankAccounts = sharedReconcileContext.loopTrackedAccounts;
     let da1Raw = "";
+    const existingNewRowNums = new Set();
 
     if (useRelationalRecon && reconBundle && reconHelpers) {
       const tabRec = reconHelpers.reconstructRelationalReconTabFromBundle(reconBundle, tabName);
@@ -2969,6 +2986,25 @@ export async function autoReconcileClientBankTransactions({
       da1Raw = tabRec
         ? String(reconHelpers.sliceReconTabValues(tabRec, tabName, { startRow0: 0, endRow0: 0, startCol0: 104, endCol0: 104, formatted: true })?.[0]?.[0] || "").trim()
         : "";
+      for (const it of reconBundle.itemsByMonth?.get(tabName) || []) {
+        if (it?.item_type === "reconciled" && Boolean(it?.is_new)) {
+          const rNum = Number(it.row_index);
+          if (Number.isInteger(rNum) && rNum >= 3) {
+            existingNewRowNums.add(rNum);
+          }
+        }
+      }
+      const bgColors = tabRec?.notes_grid?.__bg_colors;
+      if (bgColors && typeof bgColors === "object") {
+        for (const [k, v] of Object.entries(bgColors)) {
+          const m = /^(\d+):1$/.exec(k);
+          if (!m) continue;
+          const r0 = Number(m[1]);
+          if (r0 >= 2 && isGreenShadedReconRgb_(v)) {
+            existingNewRowNums.add(r0 + 1);
+          }
+        }
+      }
       if (!Array.isArray(trackedBankAccounts)) {
         let relCash = [];
         try {
@@ -3048,7 +3084,8 @@ export async function autoReconcileClientBankTransactions({
         outAmount: outAmt,
         inAmount: inAmt,
         category,
-        suggestedCategory: category
+        suggestedCategory: category,
+        isNew: existingNewRowNums.has(i + 3)
       };
     }).filter(t => t.date || t.payee || t.outAmount || t.inAmount);
 
@@ -3152,16 +3189,20 @@ export async function autoReconcileClientBankTransactions({
       continue;
     }
 
-    const hasCounterMutation = Boolean(
+    const hasBankCounterMutation = Boolean(
       updateResult.matchedFromUnreconCount > 0 ||
-      updateResult.matchedNonCashCount > 0 ||
       updateResult.newAddedCount > 0 ||
       updateResult.updatedCount > 0 ||
       updateResult.deletedCount > 0 ||
       (updateResult.fallbackAddedTxns && updateResult.fallbackAddedTxns.length > 0)
     );
-    const bankChanged = hasCounterMutation || didPersistedBankTxnsChange(rawTx, updateResult.nextBankTxns);
-    const unreconChanged = hasCounterMutation || didPersistedUnreconItemsChange(rawUnrecon, updateResult.nextUnreconItems, isQbDa1);
+    const hasUnreconCounterMutation = Boolean(
+      updateResult.matchedFromUnreconCount > 0 ||
+      updateResult.matchedNonCashCount > 0 ||
+      (updateResult.fallbackAddedTxns && updateResult.fallbackAddedTxns.length > 0)
+    );
+    const bankChanged = hasBankCounterMutation || didPersistedBankTxnsChange(rawTx, updateResult.nextBankTxns, { existingNewRowNums });
+    const unreconChanged = hasUnreconCounterMutation || didPersistedUnreconItemsChange(rawUnrecon, updateResult.nextUnreconItems, isQbDa1);
 
     if (!bankChanged && !unreconChanged) {
       results.push({

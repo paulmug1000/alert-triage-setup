@@ -31,6 +31,7 @@ import {
   formatVariableRetainerTag,
   resolveEditableJobSheetMeta,
   normalizeClientJobCreationOrigin,
+  sanitizeSpreadsheetTerms,
 } from "../utils/helpers.js";
 import {
   sanitizeFormulaInput,
@@ -67,6 +68,8 @@ import {
   createJobFromInvoiceDirect,
   markPipelineAlreadyConfirmedDirect,
   hasLockedInvoiceChangesForCrmDirect_,
+  reconcileAndPersistJobSlotsDirect_,
+  remapNormResForResponse_,
 } from "./relationalWorkspaceService.js";
 import {
   canUseRelationalFinancialViewReads,
@@ -451,7 +454,12 @@ export async function handleGetDirectCostsJobs(req, res, sheets) {
             }),
             preloadClientRelationalJobsBundle(sbCtx, { includeConfirmed: true, includePipeline: false }),
           ]);
-          if (relBundle?.tabHeaders?.Confirmed) {
+          const isPureRel =
+            sbCtx.phase8Mode === "pure_relational" ||
+            sbCtx.phase9CalcMode === "pure_relational" ||
+            sbCtx.storageMode === "pure_relational" ||
+            Boolean(sbCtx.gridStorageRetired);
+          if (relBundle && (relBundle.tabHeaders?.Confirmed || isPureRel || (relBundle.jobsByTab?.Confirmed?.length > 0))) {
             preloadedBundle = relBundle;
             sharedKiMeta = sharedKi;
             directCostsMode = sharedKi.directCostsMode || "Contractors";
@@ -692,7 +700,12 @@ export async function handleGetInvoiceJobs(req, res, sheets) {
             }),
             preloadClientRelationalJobsBundle(sbCtx, { includeConfirmed: true, includePipeline: false }),
           ]);
-          if (relBundle?.tabHeaders?.Confirmed) {
+          const isPureRel =
+            sbCtx.phase8Mode === "pure_relational" ||
+            sbCtx.phase9CalcMode === "pure_relational" ||
+            sbCtx.storageMode === "pure_relational" ||
+            Boolean(sbCtx.gridStorageRetired);
+          if (relBundle && (relBundle.tabHeaders?.Confirmed || isPureRel || (relBundle.jobsByTab?.Confirmed?.length > 0))) {
             shared = sharedKi;
             preloadedBundle = relBundle;
             if (effectiveStage1Mode === "pure_entity") {
@@ -952,10 +965,17 @@ export async function handleGetAllClientJobs(req, res, sheets) {
             }),
           ]);
           shared = sharedKi;
+          const isPureRel =
+            sbCtx.phase8Mode === "pure_relational" ||
+            sbCtx.phase9CalcMode === "pure_relational" ||
+            sbCtx.storageMode === "pure_relational" ||
+            Boolean(sbCtx.gridStorageRetired);
+          const hasRelConf = Boolean(relBundle && (relBundle.tabHeaders?.Confirmed || isPureRel || (relBundle.jobsByTab?.Confirmed?.length > 0)));
+          const hasRelPipe = Boolean(relBundle && (relBundle.tabHeaders?.Pipeline || isPureRel || (relBundle.jobsByTab?.Pipeline?.length > 0)));
           const hasRequiredTabHeaders = Boolean(
             relBundle &&
-            (tabName === "Pipeline" || Boolean(relBundle.tabHeaders?.Confirmed)) &&
-            (tabName === "Confirmed" || Boolean(relBundle.tabHeaders?.Pipeline))
+            (tabName === "Pipeline" || hasRelConf) &&
+            (tabName === "Confirmed" || hasRelPipe)
           );
           if (hasRequiredTabHeaders) {
             usedRelationalReadPath = true;
@@ -1171,7 +1191,7 @@ export async function handleGetAllClientJobs(req, res, sheets) {
         const parseTabJobs = (rows, currentTab) => {
           const deletedEntriesSet = currentTab === "Pipeline" ? deletedPipeEntries : deletedConfEntries;
           const tabJobs = [];
-          let ri = currentTab === "Pipeline" ? 5 : 1;
+          let ri = currentTab === "Pipeline" && !usedRelationalReadPath ? 5 : 1;
           while (ri < rows.length) {
             const row = rows[ri] || [];
             const parentRowNum = ri + 1;
@@ -2067,7 +2087,7 @@ export async function handleUpdateJobFields(req, res, sheets) {
     const hasSplitWrite = normalizedUpdates.some(
       (u) => u._coord.colLetters === "AE" && String(u.value || "").trim().toLowerCase().startsWith("[split]")
     );
-    const touchesRevOrDc = normalizedUpdates.some((u) => u._coord.colLetters === "AG" || u._coord.colLetters === "AH");
+    const touchesRevOrDc = normalizedUpdates.some((u) => ["AG", "AH", "I", "K"].includes(u._coord.colLetters));
     if (touchesRevOrDc || hasSplitWrite) {
       const sbCtx = await resolveSupabaseSheetContext({
         spreadsheetId: sheetIdClean,
@@ -2082,13 +2102,13 @@ export async function handleUpdateJobFields(req, res, sheets) {
           rowNum: checkRow,
         }).catch(() => null);
         if (extLinks) {
-          if (extLinks.revenue && normalizedUpdates.some((u) => u._coord.colLetters === "AG")) {
+          if (extLinks.revenue && normalizedUpdates.some((u) => u._coord.colLetters === "AG" || u._coord.colLetters === "I")) {
             return res.status(400).json({
               success: false,
               error: "Revenue is synced with a Google Sheet. Update or remove the link to edit it manually.",
             });
           }
-          if (extLinks.directCosts && normalizedUpdates.some((u) => u._coord.colLetters === "AH")) {
+          if (extLinks.directCosts && normalizedUpdates.some((u) => u._coord.colLetters === "AH" || u._coord.colLetters === "K")) {
             return res.status(400).json({
               success: false,
               error: "Direct costs is synced with a Google Sheet. Update or remove the link to edit it manually.",
@@ -4501,6 +4521,11 @@ export async function handleDeleteDirectJob(req, res, sheets) {
   const minJobRow = 2;
   const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
 
+  const isSysAdminDel = Boolean(
+    !req._liveSessionUser?.isReadOnly && (req._liveSessionUser?.isAdmin || req._liveSessionUser?.role === "Admin")
+  );
+  const allowAdminCrmOverride = Boolean(isSysAdminDel && req.body?.crmOverride === true);
+
   try {
     const directDel = await deleteJobDirect({
       clientSheetId: sheetIdClean,
@@ -4508,10 +4533,17 @@ export async function handleDeleteDirectJob(req, res, sheets) {
       targetTab,
       jobUuid: jobUuid || null,
       rowNum: Array.isArray(rowNums) && rowNums.length > 0 ? rowNums[0] : null,
-      checkCrmGuard: false,
+      checkCrmGuard: !allowAdminCrmOverride,
       expectedEndClientName: endClientName || "",
       expectedJobName: jobName || "",
     });
+    if (directDel?.blockedByCrmGuard) {
+      const rawBlocked = directDel.error || "Cannot delete a CRM-linked job directly.";
+      return res.status(directDel.statusCode || 409).json({
+        success: false,
+        error: isSysAdminDel ? rawBlocked : sanitizeSpreadsheetTerms(rawBlocked),
+      });
+    }
     if (directDel?.handled) {
       const delCacheKey = `deleted_job_rows:${sheetIdClean}:${targetTab.toLowerCase()}`;
       const prevDel = memoryCache.get(delCacheKey) || [];
@@ -4785,7 +4817,10 @@ export async function handleDeleteDirectJob(req, res, sheets) {
     return res.status(200).json({ success: true, unassignedInvoices });
   } catch (err) {
     console.error("❌ handleDeleteDirectJob error:", err);
-    return res.status(err?.statusCode || 500).json({ success: false, error: err.message });
+    return res.status(err?.statusCode || 500).json({
+      success: false,
+      error: isSysAdminDel ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed deleting job."),
+    });
   }
 }
 
@@ -5168,7 +5203,7 @@ export async function handleTidyJobLayout(req, res, sheets) {
       const { data: tabJobs, error: jobsErr } = await fetchAllPagedRows(() =>
         supabase
           .from("pulse_jobs")
-          .select("id, sheet_row_num, customer_name, job_name")
+          .select("id, sheet_row_num, customer_name, job_name, job_type, uneven_split")
           .eq("client_id", tidySbCtx.clientId)
           .eq("tab_type", tabType)
           .order("id", { ascending: true })
@@ -5199,6 +5234,58 @@ export async function handleTidyJobLayout(req, res, sheets) {
         return res.status(404).json({ success: false, error: "Could not locate this job in Pulse." });
       }
 
+      let normalizedInvoiceSlots = [];
+      let normalizedExpenseSlots = [];
+      let invoicePlaceholderAdjustment = null;
+      let expensePlaceholderAdjustment = null;
+      let clearedEmptyChildRows = [];
+      let didSlotNormChange = false;
+
+      const isFixedRet =
+        targetTab === "Confirmed" &&
+        String(matchedJob.job_type || "").trim().toLowerCase().includes("retainer") &&
+        !parseVariableRetainerTag(matchedJob.uneven_split);
+      if (!isFixedRet) {
+        const { data: fullMatchedJob } = await supabase
+          .from("pulse_jobs")
+          .select("*")
+          .eq("id", matchedJob.id)
+          .eq("client_id", tidySbCtx.clientId)
+          .maybeSingle();
+        if (fullMatchedJob?.id) {
+          const slotReconc = await reconcileAndPersistJobSlotsDirect_({
+            sbCtx: tidySbCtx.sheetBridgeMode === "live" ? { ...tidySbCtx, _suppressBridgeOutbound: true } : tidySbCtx,
+            supabase,
+            tabName: targetTab,
+            job: fullMatchedJob,
+            normalizeKind: "both",
+            repackSlots: true,
+            skipCommit: true,
+            mutateProjectedGridFn: async () => ({ pruneEmptyChildRows: true }),
+          }).catch(() => null);
+          if (slotReconc?.handled) {
+            const pRowResp = Number(slotReconc.job?.sheet_row_num) || seedRow || 2;
+            const invNormR = slotReconc.normRes?.byKind?.invoice
+              ? remapNormResForResponse_(slotReconc.normRes.byKind.invoice, pRowResp, 2)
+              : null;
+            const expNormR = slotReconc.normRes?.byKind?.expense
+              ? remapNormResForResponse_(slotReconc.normRes.byKind.expense, pRowResp, 2)
+              : null;
+            normalizedInvoiceSlots = invNormR?.normalizedSlots || [];
+            normalizedExpenseSlots = expNormR?.normalizedSlots || [];
+            invoicePlaceholderAdjustment = invNormR?.placeholderAdjustment || null;
+            expensePlaceholderAdjustment = expNormR?.placeholderAdjustment || null;
+            clearedEmptyChildRows = slotReconc.normRes?.clearedEmptyChildRows || [];
+            didSlotNormChange = Boolean(
+              (slotReconc.normRes?.relocations || []).length > 0 ||
+                invoicePlaceholderAdjustment ||
+                expensePlaceholderAdjustment ||
+                clearedEmptyChildRows.length > 0
+            );
+          }
+        }
+      }
+
       const repackRes = await repackClientBridgeLayoutMap(
         tidySbCtx.sheetBridgeMode === "live" ? { ...tidySbCtx, _suppressBridgeOutbound: true } : tidySbCtx,
         {
@@ -5207,7 +5294,7 @@ export async function handleTidyJobLayout(req, res, sheets) {
           recompute: true,
         }
       );
-      const changed = Number(repackRes?.repackedJobs || 0) > 0;
+      const changed = Number(repackRes?.repackedJobs || 0) > 0 || didSlotNormChange;
       if (tidySbCtx.sheetBridgeMode === "live" && changed) {
         await pushSupabaseClientToSheet(tidySbCtx.clientName);
       }
@@ -5244,9 +5331,11 @@ export async function handleTidyJobLayout(req, res, sheets) {
         success: true,
         changed,
         summary,
-        normalizedInvoiceSlots: [],
-        normalizedExpenseSlots: [],
-        clearedEmptyChildRows: [],
+        normalizedInvoiceSlots,
+        normalizedExpenseSlots,
+        invoicePlaceholderAdjustment,
+        expensePlaceholderAdjustment,
+        clearedEmptyChildRows,
       });
     }
 

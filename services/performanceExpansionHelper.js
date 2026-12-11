@@ -1,0 +1,2757 @@
+/**
+ * performanceExpansionHelper.js
+ * Pure multi-period inline expansion & drill-down engine for Pulse Portal tables.
+ * Reuses DeepDiveEngine, CashDeepDiveEngine, PulseMath, and parseMoney from deepDiveHelper.js.
+ */
+
+import {
+  DeepDiveEngine,
+  CashDeepDiveEngine,
+  parseMoney,
+  getSortedYearNums_,
+} from "./deepDiveHelper.js";
+
+export const REVENUE_GROUP_DIMENSIONS = Object.freeze([
+  { id: "jobType", label: "Job type" },
+  { id: "client", label: "Client" },
+  { id: "job", label: "Job" },
+  { id: "productLine", label: "Product line" },
+  { id: "leadSource", label: "Lead source" },
+]);
+
+export const PIPELINE_LIKELIHOOD_BUCKETS = Object.freeze([
+  "0-24%",
+  "25-49%",
+  "50-74%",
+  "75%+",
+]);
+
+const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+const sumArr = (arr = []) => arr.reduce((s, v) => s + (Number(v) || 0), 0);
+const hasNonZero = (arr = [], eps = 0.005) => arr.some((v) => Math.abs(Number(v) || 0) >= eps);
+const isUnassignedLabel = (lbl) => String(lbl || "").trim().toLowerCase() === "unassigned";
+
+function compareAlphaWithUnassignedLast(aLabel, bLabel) {
+  const aUn = isUnassignedLabel(aLabel);
+  const bUn = isUnassignedLabel(bLabel);
+  if (aUn !== bUn) return aUn ? 1 : -1;
+  return String(aLabel || "").localeCompare(String(bLabel || ""), undefined, {
+    sensitivity: "base",
+    numeric: true,
+  });
+}
+
+export function parseJobLikelihoodPct(rawLikelihood) {
+  if (rawLikelihood === null || rawLikelihood === undefined || rawLikelihood === "") return 50;
+  if (typeof rawLikelihood === "number") {
+    if (!Number.isFinite(rawLikelihood)) return 50;
+    const pct = rawLikelihood > 0 && rawLikelihood <= 1 ? rawLikelihood * 100 : rawLikelihood;
+    return Math.max(0, Math.min(100, pct));
+  }
+  const s = String(rawLikelihood).trim();
+  if (!s) return 50;
+  const hasPct = s.includes("%");
+  const num = parseFloat(s.replace(/[%,\s]/g, ""));
+  if (!Number.isFinite(num)) return 50;
+  const pct = !hasPct && num > 0 && num <= 1 ? num * 100 : num;
+  return Math.max(0, Math.min(100, pct));
+}
+
+export function resolveLikelihoodBucketLabel(rawLikelihood) {
+  const pct = parseJobLikelihoodPct(rawLikelihood);
+  if (pct < 25) return "0-24%";
+  if (pct < 50) return "25-49%";
+  if (pct < 75) return "50-74%";
+  return "75%+";
+}
+
+export function getDefaultGroupByForExpansion(expType = "", availableDims = null) {
+  if (Array.isArray(availableDims) && availableDims.length > 0) {
+    if (availableDims.some((d) => d.id === "jobType")) return "jobType";
+    return availableDims[0].id;
+  }
+  if (
+    expType === "confRev" ||
+    expType === "pipeRev" ||
+    expType === "totalRev" ||
+    expType === "totalRevSummary" ||
+    expType === "conf" ||
+    expType === "pipe" ||
+    expType === "cashConfInflow" ||
+    expType === "cashPipeInflow"
+  ) {
+    return "jobType";
+  }
+  return "client";
+}
+
+function isJobRetainerRecord(job) {
+  if (!job) return false;
+  if (job.isRetainer === true) return true;
+  const raw = String(job.projectRetainer || job.jobType || "").trim().toLowerCase();
+  if (raw.includes("retainer")) return true;
+  const t = String(job.type || "").trim().toLowerCase();
+  return t.includes("retainer");
+}
+
+const normCategory = (s) => String(s || "").replace(/^\d+\s*[-–]\s*/, "").trim().toLowerCase();
+const normNameKey = (s) =>
+  String(s || "")
+    .replace(/^\d+\s*[-–]\s*/, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+
+/**
+ * Resolves a job's productLine value against the tenant's configured product_lines list.
+ * When `strictUsedCheck` is true, lone unconfigured `"PL1"` with an empty configured list
+ * is treated as unused default so the Product line pill stays hidden.
+ */
+export function resolveJobProductLineLabel(
+  rawPl,
+  configuredProductLines = [],
+  { strictUsedCheck = false } = {}
+) {
+  const s = String(rawPl || "").trim();
+  if (!s) return "";
+  const cfg = Array.isArray(configuredProductLines)
+    ? configuredProductLines.map((x) => String(x || "").trim()).filter(Boolean)
+    : [];
+  const plMatch = /^PL(\d+)$/i.exec(s);
+  if (plMatch) {
+    const idx = Number(plMatch[1]) - 1;
+    if (idx >= 0 && idx < cfg.length && cfg[idx]) {
+      return cfg[idx];
+    }
+    if (strictUsedCheck && cfg.length === 0) {
+      return "";
+    }
+    return cfg.length > 0 ? s : (strictUsedCheck ? "" : s);
+  }
+  return s;
+}
+
+/**
+ * Returns the category grouping dimensions relevant for the current client.
+ * `Job type` is shown only when the scope contains both Project and Retainer jobs.
+ * `Product line` and `Lead source` are included only when actually used by the client.
+ */
+export function getAvailableGroupDimensions(
+  keyData,
+  { includeLineOption = false, includeLikelihoodOption = false, jobsScope = "all" } = {}
+) {
+  const allJobs = keyData?.jobs?.all || [
+    ...(keyData?.jobs?.confirmed || []),
+    ...(keyData?.jobs?.pipeline || []),
+  ];
+  let scopedJobs = allJobs;
+  if (jobsScope === "confirmed") {
+    const filtered = keyData?.jobs?.confirmed?.length
+      ? keyData.jobs.confirmed
+      : allJobs.filter((j) => String(j?.type || "").toLowerCase() === "confirmed");
+    if (filtered.length > 0) scopedJobs = filtered;
+  } else if (jobsScope === "pipeline") {
+    const filtered = keyData?.jobs?.pipeline?.length
+      ? keyData.jobs.pipeline
+      : allJobs.filter((j) => String(j?.type || "").toLowerCase() === "pipeline");
+    if (filtered.length > 0) scopedJobs = filtered;
+  }
+
+  let hasRetainer = false;
+  let hasProject = false;
+  for (const j of scopedJobs) {
+    if (isJobRetainerRecord(j)) hasRetainer = true;
+    else hasProject = true;
+    if (hasRetainer && hasProject) break;
+  }
+  const hasMixedJobTypes = hasRetainer && hasProject;
+
+  const configuredPls = keyData?.formOptions?.productLines || keyData?.productLines || [];
+
+  const hasProductLines =
+    configuredPls.length > 0 ||
+    allJobs.some((j) => resolveJobProductLineLabel(j?.productLine, configuredPls, { strictUsedCheck: true }) !== "");
+  const hasLeadSources = allJobs.some((j) => String(j?.leadSource || "").trim() !== "");
+
+  const dims = [];
+  if (hasMixedJobTypes) {
+    dims.push({ id: "jobType", label: "Job type" });
+  }
+  dims.push(
+    { id: "client", label: "Client" },
+    { id: "job", label: "Job" }
+  );
+  if (includeLikelihoodOption) {
+    dims.push({ id: "likelihood", label: "% likelihood" });
+  }
+  if (hasProductLines) {
+    dims.push({ id: "productLine", label: "Product line" });
+  }
+  if (hasLeadSources) {
+    dims.push({ id: "leadSource", label: "Lead source" });
+  }
+  if (includeLineOption) {
+    dims.push({ id: "line", label: "Category" });
+  }
+  return dims;
+}
+
+/**
+ * Wraps grouping dimensions as lazy Level 1 folder nodes whose children expand on click.
+ */
+export function buildDimensionFolderNodes({
+  prefix,
+  dimensions = [],
+  openMap = {},
+  buildChildrenForDim,
+  isVariance = false,
+}) {
+  if (!Array.isArray(dimensions) || dimensions.length === 0) return [];
+  return dimensions.map((dim) => {
+    const dimKey = `${prefix}:dim:${dim.id}`;
+    const isExpanded = Boolean(openMap?.[dimKey]);
+    let children = [];
+    if (isExpanded && typeof buildChildrenForDim === "function") {
+      const raw = buildChildrenForDim(dim.id) || [];
+      children =
+        raw.length > 0
+          ? raw.map((c) => shiftDepth(c, 1))
+          : [
+              {
+                key: `${dimKey}:empty`,
+                label: "No breakdown items in this period",
+                depth: 2,
+                isDimensionEmpty: true,
+                isAdjustment: true,
+                monthlyValues: [],
+                totalValue: 0,
+                ...(isVariance
+                  ? { actMonthlyValues: [], actTotal: 0, budTotal: null, hideVariance: true }
+                  : {}),
+                children: [],
+              },
+            ];
+    }
+    return {
+      key: dimKey,
+      label: dim.label,
+      dimId: dim.id,
+      depth: 1,
+      isDimensionGroup: true,
+      hasChildren: true,
+      monthlyValues: [],
+      totalValue: 0,
+      ...(isVariance
+        ? { actMonthlyValues: [], actTotal: 0, budTotal: null, hideVariance: true }
+        : {}),
+      children,
+    };
+  });
+}
+
+/**
+ * Maps a performance table row label to its inline expansion type, or null if non-expandable.
+ */
+export function getPerformanceRowExpansionType(
+  rowLabel = "",
+  { isNoGrossProfitMode = false, isRestricted = false, isRowRedacted = false } = {}
+) {
+  if (isRowRedacted) return null;
+  const l = String(rowLabel || "").toLowerCase().trim();
+  if (!l || l === "hide") return null;
+
+  if (
+    l.includes("margin") ||
+    l.includes("ratio") ||
+    l.includes("%") ||
+    l === "gross profit" ||
+    l === "operating profit" ||
+    l === "total overheads" ||
+    l === "total costs of sale" ||
+    l === "total cost of sales" ||
+    l === "total outgoings"
+  ) {
+    return null;
+  }
+
+  if (l === "total revenue" || l === "total income" || l === "total turnover") return "totalRev";
+  if (l.includes("confirmed revenue") || l.includes("confirmed income")) return "confRev";
+  if (l.includes("pipeline revenue") || l.includes("pipeline income")) return "pipeRev";
+  if (l.includes("pass-through costs") || l === "direct costs" || l === "direct cost") return "dirCosts";
+
+  if (l.includes("staff costs - delivery") || l.includes("delivery staff")) {
+    return isRestricted ? null : "staffDel";
+  }
+  if (l.includes("staff costs - non-delivery") || l.includes("non-delivery staff")) {
+    return isRestricted ? null : "staffNonDel";
+  }
+  if (isNoGrossProfitMode && l === "staff costs") {
+    return isRestricted ? null : "staffCombined";
+  }
+
+  if (l.includes("other expenses - delivery") || l.includes("delivery expenses")) return "expDel";
+  if (l.includes("other expenses - non-delivery") || l.includes("non-delivery expenses")) return "expNonDel";
+  if (isNoGrossProfitMode && l === "other expenses") return "expCombined";
+
+  return null;
+}
+
+export function isGroupingExpansionType(expType) {
+  return (
+    expType === "confRev" ||
+    expType === "pipeRev" ||
+    expType === "totalRev" ||
+    expType === "totalRevSummary" ||
+    expType === "dirCosts" ||
+    expType === "dirCash_excl" ||
+    expType === "cashDirCosts" ||
+    expType === "cashConfInflow" ||
+    expType === "cashPipeInflow"
+  );
+}
+
+function resolveMonthDates(headerMonths = [], yearIdx = 1) {
+  const firstHdr = headerMonths?.[0];
+  const fyStart = DeepDiveEngine.parseHeaderDate(firstHdr) || new Date(2025 + Math.max(0, yearIdx - 1), 3, 1);
+  return (headerMonths || []).map((mStr, idx) => {
+    const parsed = mStr ? DeepDiveEngine.parseHeaderDate(mStr) : null;
+    return parsed || new Date(fyStart.getFullYear(), fyStart.getMonth() + idx, 1);
+  });
+}
+
+function getEffectiveClientConfig(keyData, isIncomeMode = false) {
+  const effectiveIncomeMode =
+    Boolean(isIncomeMode) ||
+    String(keyData?.outgoingsMeta?.mode || "").toLowerCase() === "income";
+  const rawDirectCostsMode =
+    keyData?.outgoingsMeta?.directCostsMode ||
+    keyData?.directCostsMode ||
+    keyData?.nbtofind?.directCostsMode ||
+    "Contractors";
+  const directCostsMode = effectiveIncomeMode
+    ? "Pass-through"
+    : String(rawDirectCostsMode).trim() === "Pass-through"
+      ? "Pass-through"
+      : "Contractors";
+  const effectiveSplitEnabled =
+    keyData?.splitEnabled !== undefined
+      ? Boolean(keyData.splitEnabled)
+      : keyData?.formOptions?.splitEnabled !== undefined
+        ? Boolean(keyData.formOptions.splitEnabled)
+        : true;
+  const rawTenantVat = keyData?.vatRate ?? keyData?.keyInfo?.vatRate;
+  const tenantVatRate = (() => {
+    if (rawTenantVat === undefined || rawTenantVat === null || rawTenantVat === "") return 0.2;
+    const n = parseFloat(String(rawTenantVat).replace(/[^0-9.-]/g, ""));
+    if (!Number.isFinite(n) || n < 0) return 0.2;
+    return n > 1 ? n / 100 : n;
+  })();
+  return { effectiveIncomeMode, directCostsMode, effectiveSplitEnabled, tenantVatRate };
+}
+
+function getNbDirectCostsForMonth(currDate, fallbackYearIdx, fallbackColIdx, keyData, isIncomeMode, isScenarioView, scenariosConfig) {
+  if (isIncomeMode || !keyData?.nbtofind?.directCosts) return 0;
+  let foundY = fallbackYearIdx;
+  let foundC = fallbackColIdx;
+  const hdrSource = keyData.nbtofind?.headers || keyData.outgoings?.headers;
+  if (hdrSource) {
+    for (const y of getSortedYearNums_(hdrSource)) {
+      const hdrs = hdrSource[y] || [];
+      for (let c = 0; c < hdrs.length; c++) {
+        const hd = DeepDiveEngine.parseHeaderDate(hdrs[c]);
+        if (hd && hd.getFullYear() === currDate.getFullYear() && hd.getMonth() === currDate.getMonth()) {
+          foundY = y;
+          foundC = c;
+          break;
+        }
+      }
+    }
+  }
+  if (isScenarioView && scenariosConfig?.adjs?.nbChecked && scenariosConfig.adjs.nbChecked[foundC] === false) {
+    return 0;
+  }
+  const dcArr = keyData.nbtofind.directCosts[foundY] || keyData.nbtofind.directCosts[`y${foundY}`] || [];
+  return round2(parseMoney(dcArr[foundC] || 0));
+}
+
+function appendMonthlyAdjustmentNodes({
+  nodes,
+  prefix,
+  monthCount,
+  parentMonthlyValues = [],
+  parentTotalValue = 0,
+  manualAdjValues = null,
+  manualLabel = "Manual scenario adjustment",
+  isScenarioView = false,
+  hasScenarioMeta = false,
+}) {
+  if (Array.isArray(manualAdjValues) && hasNonZero(manualAdjValues, 0.01)) {
+    const cleanAdj = manualAdjValues.slice(0, monthCount).map((v) => round2(v));
+    nodes.push({
+      key: `${prefix}:manualAdj`,
+      label: manualLabel,
+      depth: 1,
+      monthlyValues: cleanAdj,
+      totalValue: round2(sumArr(cleanAdj)),
+      isAdjustment: true,
+      children: [],
+    });
+  }
+
+  const level1Sums = new Array(monthCount).fill(0);
+  for (const n of nodes) {
+    for (let m = 0; m < monthCount; m++) {
+      level1Sums[m] += Number(n.monthlyValues?.[m]) || 0;
+    }
+  }
+
+  const parentNums = Array.from({ length: monthCount }, (_, m) => Number(parentMonthlyValues?.[m]) || 0);
+  const driftMonthly = parentNums.map((pv, m) => round2(pv - level1Sums[m]));
+  const totalParent = Number.isFinite(Number(parentTotalValue)) && parentTotalValue !== null
+    ? Number(parentTotalValue)
+    : sumArr(parentNums);
+  const driftTotal = round2(totalParent - sumArr(level1Sums));
+
+  const needsDrift =
+    driftMonthly.some((d) => Math.abs(d) > 2) || Math.abs(driftTotal) > 2;
+  if (needsDrift) {
+    nodes.push({
+      key: `${prefix}:roundingAdj`,
+      label: isScenarioView && !hasScenarioMeta ? "Manual scenario adjustment" : "Rounding adjustment",
+      depth: 1,
+      monthlyValues: driftMonthly,
+      totalValue: round2(sumArr(driftMonthly)),
+      isAdjustment: true,
+      children: [],
+    });
+  }
+}
+
+function buildGroupedJobNodes({
+  prefix,
+  monthCount,
+  monthlyJobLists,
+  groupBy = "jobType",
+  configuredProductLines = [],
+  extraJobSeries = [],
+  isPipelineMixed = false,
+}) {
+  const jobMap = new Map();
+
+  for (let m = 0; m < monthCount; m++) {
+    for (const item of monthlyJobLists[m] || []) {
+      const key = `${item.jobKey || `${item.client}|${item.name}`}|${item.status || ""}`;
+      let rec = jobMap.get(key);
+      if (!rec) {
+        const isPipe = String(item.status || "").toLowerCase() === "pipeline" || Boolean(item.isPipeline);
+        const typeLabel = item.isRetainer || String(item.type || "").toLowerCase().includes("retainer")
+          ? "Retainer"
+          : "Project";
+        const plLabel = resolveJobProductLineLabel(item.productLine, configuredProductLines);
+        const lsLabel = String(item.leadSource || "").trim();
+        const rawLik = item.likelihood || (isPipe ? "50%" : "100%");
+        rec = {
+          key,
+          client: String(item.client || "General").trim() || "General",
+          name: String(item.name || "Unnamed job").trim(),
+          typeLabel,
+          productLine: plLabel || "Unassigned",
+          leadSource: lsLabel || "Unassigned",
+          isPipeline: isPipe,
+          likelihood: rawLik,
+          likelihoodBucket: resolveLikelihoodBucketLabel(rawLik),
+          monthlyValues: new Array(monthCount).fill(0),
+        };
+        jobMap.set(key, rec);
+      }
+      rec.monthlyValues[m] = round2(rec.monthlyValues[m] + (Number(item.amount) || 0));
+    }
+  }
+
+  const activeJobs = Array.from(jobMap.values())
+    .map((r) => ({ ...r, totalValue: round2(sumArr(r.monthlyValues)) }))
+    .filter((r) => hasNonZero(r.monthlyValues));
+
+  if (groupBy === "job") {
+    const nodes = activeJobs
+      .map((j, idx) => {
+        const statusTag = isPipelineMixed ? `${j.isPipeline ? `Pipeline (${j.likelihood})` : "Confirmed"} · ` : (j.isPipeline ? `${j.likelihood} · ` : "");
+        return {
+          key: `${prefix}:job:${idx}:${j.key}`,
+          label: `${j.client} – ${j.name}`,
+          subLabel: `${statusTag}${j.typeLabel}`,
+          depth: 1,
+          monthlyValues: j.monthlyValues,
+          totalValue: j.totalValue,
+          children: [],
+        };
+      })
+      .sort((a, b) => compareAlphaWithUnassignedLast(a.label, b.label));
+    for (const ex of extraJobSeries) {
+      if (hasNonZero(ex.monthlyValues)) {
+        nodes.push({ ...ex, depth: 1, children: [] });
+      }
+    }
+    return nodes;
+  }
+
+  const getGroupValue = (j) => {
+    if (groupBy === "jobType") return j.typeLabel;
+    if (groupBy === "likelihood") return j.likelihoodBucket;
+    if (groupBy === "productLine") return j.productLine;
+    if (groupBy === "leadSource") return j.leadSource;
+    return j.client;
+  };
+
+  const groupsMap = new Map();
+  for (const j of activeJobs) {
+    const grp = getGroupValue(j) || "Unassigned";
+    let g = groupsMap.get(grp);
+    if (!g) {
+      g = {
+        label: grp,
+        monthlyValues: new Array(monthCount).fill(0),
+        jobs: [],
+      };
+      groupsMap.set(grp, g);
+    }
+    for (let m = 0; m < monthCount; m++) {
+      g.monthlyValues[m] = round2(g.monthlyValues[m] + j.monthlyValues[m]);
+    }
+    g.jobs.push(j);
+  }
+
+  const nodes = Array.from(groupsMap.values())
+    .map((g, gIdx) => {
+      const grpTotal = round2(sumArr(g.monthlyValues));
+      const children = g.jobs
+        .map((j, jIdx) => {
+          const childLabel = groupBy === "client" ? j.name : `${j.client} – ${j.name}`;
+          const statusPrefix = isPipelineMixed
+            ? `${j.isPipeline ? `Pipeline (${j.likelihood})` : "Confirmed"} · `
+            : j.isPipeline && groupBy !== "likelihood"
+              ? `${j.likelihood} · `
+              : j.isPipeline && groupBy === "likelihood"
+                ? `${j.likelihood} · `
+                : "";
+          const childSub = groupBy === "jobType" ? (j.isPipeline ? `${j.likelihood} likelihood` : "") : `${statusPrefix}${j.typeLabel}`;
+          return {
+            key: `${prefix}:grp:${gIdx}:${g.label}:job:${jIdx}:${j.key}`,
+            label: childLabel,
+            subLabel: childSub || undefined,
+            depth: 2,
+            monthlyValues: j.monthlyValues,
+            totalValue: j.totalValue,
+            children: [],
+          };
+        })
+        .sort((a, b) => compareAlphaWithUnassignedLast(a.label, b.label));
+
+      return {
+        key: `${prefix}:grp:${gIdx}:${g.label}`,
+        label: g.label,
+        depth: 1,
+        monthlyValues: g.monthlyValues,
+        totalValue: grpTotal,
+        children,
+      };
+    })
+    .sort((a, b) => {
+      if (groupBy === "likelihood") {
+        const ia = PIPELINE_LIKELIHOOD_BUCKETS.indexOf(a.label);
+        const ib = PIPELINE_LIKELIHOOD_BUCKETS.indexOf(b.label);
+        if (ia !== -1 || ib !== -1) {
+          return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
+        }
+      }
+      return compareAlphaWithUnassignedLast(a.label, b.label);
+    });
+
+  for (const ex of extraJobSeries) {
+    if (hasNonZero(ex.monthlyValues)) {
+      nodes.push({ ...ex, depth: 1, children: ex.children || [] });
+    }
+  }
+
+  return nodes;
+}
+
+function buildExpenseCategoryAndSupplierNodes({
+  prefix,
+  isDel,
+  includeAllDelivery = false,
+  monthDates,
+  yearIdx,
+  keyData,
+  isIncomeMode,
+  directCostsMode,
+  isScenarioView,
+  scenariosConfig,
+  parentMonthlyValues,
+  parentTotalValue,
+}) {
+  const monthCount = monthDates.length;
+  const outgHeaderYmMap = CashDeepDiveEngine.getOutgoingsHeaderYmMap(keyData?.outgoings?.headers);
+  const allOutgoingsExpenses = keyData?.outgoings?.expenses || [];
+  const expenses = includeAllDelivery
+    ? allOutgoingsExpenses
+    : allOutgoingsExpenses.filter((e) => (isDel ? e.isDelivery : !e.isDelivery));
+  const txnsByMonth = keyData?.outgoings?.transactionsByMonth || {};
+
+  const allExpMap = new Map();
+  allOutgoingsExpenses.forEach((e) => {
+    allExpMap.set(normCategory(e.name), e);
+  });
+
+  const nodes = [];
+
+  expenses.forEach((e, eIdx) => {
+    const eNorm = normCategory(e.name);
+    const catMonthly = new Array(monthCount).fill(0);
+    const supplierMap = new Map();
+
+    for (let m = 0; m < monthCount; m++) {
+      const currDate = monthDates[m];
+      let foundY = yearIdx;
+      let foundC = currDate.getMonth();
+      const eHit = outgHeaderYmMap.get(`${currDate.getFullYear()}-${currDate.getMonth()}`);
+      if (eHit) {
+        foundY = eHit.y;
+        foundC = eHit.c;
+      }
+
+      const allocs =
+        e.rawAllocations?.[foundY] ||
+        e.allocations?.[foundY] ||
+        e.rawMonthlyAllocations ||
+        e.monthlyAllocations ||
+        [];
+      let monthAllocAmt = parseMoney(allocs[foundC] || 0);
+
+      const mList = txnsByMonth[foundY]?.[foundC] || [];
+      let matchedInMonth = false;
+      let txnMonthSum = 0;
+      const monthTxns = [];
+
+      mList.forEach((t) => {
+        if (normCategory(t.c) === eNorm) {
+          matchedInMonth = true;
+          const tAmt = t.n !== undefined ? Number(t.n) : Number(t.g || 0);
+          const cleanAmt = Number.isFinite(tAmt) ? tAmt : 0;
+          txnMonthSum += cleanAmt;
+          monthTxns.push({
+            date: t.d || "",
+            supplier: String(t.s || "").trim() || "Unspecified supplier",
+            ref: String(t.r || "").trim(),
+            amount: round2(cleanAmt),
+            isUnreconciled: Boolean(t.u),
+          });
+        }
+      });
+
+      if (
+        matchedInMonth &&
+        Math.abs(monthAllocAmt - Math.round(monthAllocAmt)) < 0.001 &&
+        Math.abs(txnMonthSum - monthAllocAmt) <= 1 &&
+        Math.abs(txnMonthSum - Math.round(txnMonthSum)) >= 0.001
+      ) {
+        monthAllocAmt = round2(txnMonthSum);
+      }
+
+      const isMonthReconciled =
+        Boolean(keyData?.outgoings?.reconciledMonths?.[foundY]?.[foundC]) || mList.length > 0;
+      const isRechForecast = eNorm === "recharged expenses (forecast)";
+      const isRechRecovery = eNorm === "recharged expenses recovery";
+      if (
+        !matchedInMonth &&
+        Math.abs(monthAllocAmt) >= 0.01 &&
+        ((eNorm.includes("depreciation") && isMonthReconciled) || isRechForecast || isRechRecovery)
+      ) {
+        const lastDayOfMonth = new Date(currDate.getFullYear(), currDate.getMonth() + 1, 0);
+        const synthSupplier = isRechForecast
+          ? "Recharged expenses forecast (from Confirmed jobs)"
+          : isRechRecovery
+            ? "Recharged expenses offset (contra recovery)"
+            : "Depreciation (from P&L)";
+        monthTxns.push({
+          date: DeepDiveEngine.formatShortDate(lastDayOfMonth),
+          supplier: synthSupplier,
+          ref: isRechForecast || isRechRecovery ? "System" : "P&L",
+          amount: round2(monthAllocAmt),
+          isUnreconciled: false,
+        });
+      }
+
+      catMonthly[m] = round2(monthAllocAmt);
+
+      for (const tx of monthTxns) {
+        let sup = supplierMap.get(tx.supplier);
+        if (!sup) {
+          sup = {
+            supplier: tx.supplier,
+            monthlyValues: new Array(monthCount).fill(0),
+            txns: [],
+          };
+          supplierMap.set(tx.supplier, sup);
+        }
+        sup.monthlyValues[m] = round2(sup.monthlyValues[m] + tx.amount);
+        sup.txns.push({ ...tx, monthIdx: m });
+      }
+    }
+
+    const catTotal = round2(sumArr(catMonthly));
+    if (!hasNonZero(catMonthly) && supplierMap.size === 0) return;
+
+    const children = [];
+    if (supplierMap.size > 0) {
+      const supSums = new Array(monthCount).fill(0);
+      const sortedSups = Array.from(supplierMap.values())
+        .map((s) => ({ ...s, totalValue: round2(sumArr(s.monthlyValues)) }))
+        .filter((s) => hasNonZero(s.monthlyValues) || s.txns.length > 0)
+        .sort((a, b) => Math.abs(b.totalValue) - Math.abs(a.totalValue) || a.supplier.localeCompare(b.supplier));
+
+      sortedSups.forEach((s, sIdx) => {
+        for (let m = 0; m < monthCount; m++) {
+          supSums[m] = round2(supSums[m] + s.monthlyValues[m]);
+        }
+        const txnChildren = s.txns.map((tx, tIdx) => {
+          const mv = new Array(monthCount).fill(0);
+          mv[tx.monthIdx] = tx.amount;
+          const lbl = tx.ref ? `${tx.date || "Txn"} · ${tx.ref}` : (tx.date || "Transaction");
+          return {
+            key: `${prefix}:cat:${eIdx}:sup:${sIdx}:txn:${tIdx}`,
+            label: lbl,
+            subLabel: tx.isUnreconciled ? "Pending" : undefined,
+            depth: 3,
+            monthlyValues: mv,
+            totalValue: tx.amount,
+            isTransaction: true,
+            children: [],
+          };
+        });
+
+        children.push({
+          key: `${prefix}:cat:${eIdx}:sup:${sIdx}:${s.supplier}`,
+          label: s.supplier,
+          depth: 2,
+          monthlyValues: s.monthlyValues,
+          totalValue: s.totalValue,
+          children: txnChildren,
+        });
+      });
+
+      const remMonthly = catMonthly.map((cv, m) => round2(cv - supSums[m]));
+      if (hasNonZero(remMonthly, 0.01)) {
+        children.push({
+          key: `${prefix}:cat:${eIdx}:forecast_rem`,
+          label: "Forecast / unallocated",
+          depth: 2,
+          monthlyValues: remMonthly,
+          totalValue: round2(sumArr(remMonthly)),
+          isAdjustment: true,
+          children: [],
+        });
+      }
+    }
+
+    nodes.push({
+      key: `${prefix}:cat:${eIdx}:${e.name}`,
+      label: e.name,
+      depth: 1,
+      monthlyValues: catMonthly,
+      totalValue: catTotal,
+      children,
+    });
+  });
+
+  // Unmapped categories in transactionsByMonth
+  const unmappedCatMap = new Map();
+  for (let m = 0; m < monthCount; m++) {
+    const currDate = monthDates[m];
+    let foundY = yearIdx;
+    let foundC = currDate.getMonth();
+    const uHit = outgHeaderYmMap.get(`${currDate.getFullYear()}-${currDate.getMonth()}`);
+    if (uHit) {
+      foundY = uHit.y;
+      foundC = uHit.c;
+    }
+    const mList = txnsByMonth[foundY]?.[foundC] || [];
+    mList.forEach((t) => {
+      const norm = normCategory(t.c);
+      if (norm && !allExpMap.has(norm)) {
+        const isNonExpense =
+          norm.includes("pension") ||
+          norm.includes("salary") ||
+          norm.includes("salaries") ||
+          norm.includes("wages") ||
+          norm.includes("paye") ||
+          norm.includes("nic") ||
+          norm.includes("national insurance") ||
+          norm.includes("director") ||
+          norm.includes("dividend") ||
+          norm.includes("corporation tax") ||
+          norm.includes("tax") ||
+          norm.includes("vat") ||
+          norm.includes("loan") ||
+          norm.includes("bank") ||
+          norm.includes("capital");
+        if (isNonExpense) return;
+        const isCatDel =
+          norm.includes("cost of sale") ||
+          norm.includes("direct expense") ||
+          norm.includes("direct cost");
+        if (includeAllDelivery || isCatDel === isDel) {
+          let entry = unmappedCatMap.get(norm);
+          if (!entry) {
+            entry = { name: t.c, monthlyValues: new Array(monthCount).fill(0), supplierMap: new Map() };
+            unmappedCatMap.set(norm, entry);
+          }
+          const tAmt = round2(t.n !== undefined ? Number(t.n) : Number(t.g || 0));
+          entry.monthlyValues[m] = round2(entry.monthlyValues[m] + tAmt);
+          const supName = String(t.s || "").trim() || "Unspecified supplier";
+          let sup = entry.supplierMap.get(supName);
+          if (!sup) {
+            sup = { supplier: supName, monthlyValues: new Array(monthCount).fill(0), txns: [] };
+            entry.supplierMap.set(supName, sup);
+          }
+          sup.monthlyValues[m] = round2(sup.monthlyValues[m] + tAmt);
+          sup.txns.push({
+            date: t.d || "",
+            ref: String(t.r || "").trim(),
+            amount: tAmt,
+            isUnreconciled: Boolean(t.u),
+            monthIdx: m,
+          });
+        }
+      }
+    });
+  }
+
+  let uIdx = 0;
+  unmappedCatMap.forEach((entry) => {
+    if (!hasNonZero(entry.monthlyValues)) return;
+    const catIdx = expenses.length + uIdx++;
+    const children = [];
+    Array.from(entry.supplierMap.values()).forEach((sup, sIdx) => {
+      const sTot = round2(sumArr(sup.monthlyValues));
+      if (!hasNonZero(sup.monthlyValues) && sup.txns.length === 0) return;
+      children.push({
+        key: `${prefix}:ucat:${catIdx}:sup:${sIdx}:${sup.supplier}`,
+        label: sup.supplier,
+        depth: 2,
+        monthlyValues: sup.monthlyValues,
+        totalValue: sTot,
+        children: sup.txns.map((tx, tIdx) => {
+          const mv = new Array(monthCount).fill(0);
+          mv[tx.monthIdx] = tx.amount;
+          return {
+            key: `${prefix}:ucat:${catIdx}:sup:${sIdx}:txn:${tIdx}`,
+            label: tx.ref ? `${tx.date || "Txn"} · ${tx.ref}` : (tx.date || "Transaction"),
+            subLabel: tx.isUnreconciled ? "Pending" : undefined,
+            depth: 3,
+            monthlyValues: mv,
+            totalValue: tx.amount,
+            isTransaction: true,
+            children: [],
+          };
+        }),
+      });
+    });
+    nodes.push({
+      key: `${prefix}:ucat:${catIdx}:${entry.name}`,
+      label: entry.name,
+      depth: 1,
+      monthlyValues: entry.monthlyValues,
+      totalValue: round2(sumArr(entry.monthlyValues)),
+      children,
+    });
+  });
+
+  nodes.sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" }));
+
+  let manualAdjValues = null;
+  if (isScenarioView && scenariosConfig?.scenarioMeta) {
+    const sm = scenariosConfig.scenarioMeta;
+    if (includeAllDelivery) {
+      manualAdjValues = Array.from({ length: monthCount }, (_, m) =>
+        (Number(sm.adjDelExp?.[m]) || 0) + (Number(sm.adjNonDelExp?.[m]) || 0)
+      );
+    } else {
+      const arr = isDel ? sm.adjDelExp : sm.adjNonDelExp;
+      if (Array.isArray(arr)) {
+        manualAdjValues = arr.slice(0, monthCount).map((v) => Number(v) || 0);
+      }
+    }
+  }
+
+  // In no-GP mode, Pass-through direct costs may also sit inside Other expenses
+  if (includeAllDelivery && !isIncomeMode && directCostsMode !== "Contractors") {
+    const allJobs = keyData?.jobs?.all || [
+      ...(keyData?.jobs?.confirmed || []),
+      ...(keyData?.jobs?.pipeline || []),
+    ];
+    const dcMonthly = new Array(monthCount).fill(0);
+    for (let m = 0; m < monthCount; m++) {
+      const items = DeepDiveEngine.getJobsForMonth(
+        allJobs,
+        monthDates[m],
+        "dirCosts",
+        false,
+        isScenarioView,
+        scenariosConfig,
+        true
+      );
+      dcMonthly[m] = round2(
+        items.reduce((s, x) => s + (Number(x.amount) || 0), 0) +
+          getNbDirectCostsForMonth(monthDates[m], yearIdx, m, keyData, false, isScenarioView, scenariosConfig)
+      );
+    }
+    if (hasNonZero(dcMonthly)) {
+      nodes.push({
+        key: `${prefix}:dirCostsIncluded`,
+        label: "Pass-through costs",
+        depth: 1,
+        monthlyValues: dcMonthly,
+        totalValue: round2(sumArr(dcMonthly)),
+        children: [],
+      });
+    }
+  }
+
+  appendMonthlyAdjustmentNodes({
+    nodes,
+    prefix,
+    monthCount,
+    parentMonthlyValues,
+    parentTotalValue,
+    manualAdjValues,
+    isScenarioView,
+    hasScenarioMeta: Boolean(scenariosConfig?.scenarioMeta),
+  });
+
+  return nodes;
+}
+
+function buildStaffNodes({
+  prefix,
+  isDel,
+  includeBoth = false,
+  monthDates,
+  yearIdx,
+  keyData,
+  isIncomeMode,
+  directCostsMode,
+  isRestricted,
+  isScenarioView,
+  scenariosConfig,
+  parentMonthlyValues,
+  parentTotalValue,
+}) {
+  if (isRestricted) return [];
+  const monthCount = monthDates.length;
+  const outgHeaderYmMap = CashDeepDiveEngine.getOutgoingsHeaderYmMap(keyData?.outgoings?.headers);
+  const modes = includeBoth ? [true, false] : [Boolean(isDel)];
+
+  const salEmpMap = new Map();
+  const salMonthly = new Array(monthCount).fill(0);
+  const allowanceMonthly = new Array(monthCount).fill(0);
+
+  for (let m = 0; m < monthCount; m++) {
+    const currDate = monthDates[m];
+    let calcMonthSum = 0;
+    for (const delFlag of modes) {
+      const emps = DeepDiveEngine.getSalariesForMonth(keyData?.salaries, currDate, delFlag);
+      for (const emp of emps) {
+        const key = `${emp.name}|${emp.role || ""}`;
+        let rec = salEmpMap.get(key);
+        if (!rec) {
+          rec = {
+            name: emp.name,
+            role: emp.role || "",
+            monthlyValues: new Array(monthCount).fill(0),
+          };
+          salEmpMap.set(key, rec);
+        }
+        const amt = Number(emp.amount) || 0;
+        rec.monthlyValues[m] = round2(rec.monthlyValues[m] + amt);
+        calcMonthSum += amt;
+      }
+    }
+
+    let foundYIdx = -1;
+    let foundMIdx = -1;
+    if (keyData?.outgoings?.headers && keyData?.outgoingsMeta) {
+      const hHit = outgHeaderYmMap.get(`${currDate.getFullYear()}-${currDate.getMonth()}`);
+      if (hHit) {
+        foundYIdx = hHit.y - 1;
+        foundMIdx = hHit.c;
+      }
+    } else if (yearIdx >= 1) {
+      foundYIdx = yearIdx - 1;
+      foundMIdx = m % 12;
+    }
+
+    let actualSal = 0;
+    if (foundYIdx !== -1 && foundMIdx !== -1) {
+      for (const delFlag of modes) {
+        const arr = delFlag ? keyData?.outgoingsMeta?.salariesDel?.[foundYIdx] : keyData?.outgoingsMeta?.salariesNonDel?.[foundYIdx];
+        const relArr = delFlag ? keyData?.outgoingsMeta?.profitShareReleaseDel?.[foundYIdx] : keyData?.outgoingsMeta?.profitShareReleaseNonDel?.[foundYIdx];
+        if (arr) actualSal += parseMoney(arr[foundMIdx] || 0);
+        if (relArr) actualSal += parseMoney(relArr[foundMIdx] || 0);
+      }
+    }
+    const diff = round2(actualSal - calcMonthSum);
+    if (Math.abs(diff) > 2) {
+      allowanceMonthly[m] = diff;
+      salMonthly[m] = round2(calcMonthSum + diff);
+    } else {
+      salMonthly[m] = round2(calcMonthSum);
+    }
+  }
+
+  const salaryChildren = Array.from(salEmpMap.values())
+    .map((e, idx) => ({
+      key: `${prefix}:sal:emp:${idx}:${e.name}`,
+      label: e.role ? `${e.name} – ${e.role}` : e.name,
+      depth: 2,
+      monthlyValues: e.monthlyValues,
+      totalValue: round2(sumArr(e.monthlyValues)),
+      children: [],
+    }))
+    .filter((n) => hasNonZero(n.monthlyValues))
+    .sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" }));
+
+  if (hasNonZero(allowanceMonthly, 2)) {
+    salaryChildren.push({
+      key: `${prefix}:sal:allowance`,
+      label: "Employment allowance",
+      depth: 2,
+      monthlyValues: allowanceMonthly,
+      totalValue: round2(sumArr(allowanceMonthly)),
+      children: [],
+    });
+  }
+
+  // Dividends as salary
+  const divItems = [];
+  (keyData?.outgoings?.dividends || []).forEach((d, idx) => {
+    let delPct = 0.5;
+    if (d.deliveryPct !== undefined && String(d.deliveryPct).trim() !== "") {
+      delPct = parseMoney(d.deliveryPct);
+      if (String(d.deliveryPct).includes("%") || delPct > 1) delPct /= 100;
+    }
+    const pct = includeBoth ? 1 : isDel ? delPct : 1 - delPct;
+    if (pct <= 0.001) return;
+    const mv = new Array(monthCount).fill(0);
+    for (let m = 0; m < monthCount; m++) {
+      const currDate = monthDates[m];
+      let foundY = yearIdx;
+      let foundC = currDate.getMonth();
+      const dHit = outgHeaderYmMap.get(`${currDate.getFullYear()}-${currDate.getMonth()}`);
+      if (dHit) {
+        foundY = dHit.y;
+        foundC = dHit.c;
+      }
+      const allocs = d.rawAllocations?.[foundY] || d.allocations?.[foundY] || d.rawMonthlyAllocations || d.monthlyAllocations || [];
+      mv[m] = round2(parseMoney(allocs[foundC] || 0) * pct);
+    }
+    if (hasNonZero(mv)) {
+      divItems.push({
+        key: `${prefix}:div:${idx}:${d.name || "div"}`,
+        label: d.name || "Dividends as salary",
+        depth: 2,
+        monthlyValues: mv,
+        totalValue: round2(sumArr(mv)),
+        children: [],
+      });
+    }
+  });
+  const divMonthly = new Array(monthCount).fill(0);
+  for (const di of divItems) {
+    for (let m = 0; m < monthCount; m++) divMonthly[m] = round2(divMonthly[m] + di.monthlyValues[m]);
+  }
+
+  // Contractors + Job direct costs (when in Contractors mode)
+  const contractorChildren = [];
+  (keyData?.outgoings?.contractors || []).forEach((c, idx) => {
+    let delPct = 1.0;
+    if (c.deliveryPct !== undefined && String(c.deliveryPct).trim() !== "") {
+      delPct = parseMoney(c.deliveryPct);
+      if (String(c.deliveryPct).includes("%") || delPct > 1) delPct /= 100;
+    }
+    const pct = includeBoth ? 1 : isDel ? delPct : 1 - delPct;
+    if (pct <= 0.001) return;
+    const mv = new Array(monthCount).fill(0);
+    for (let m = 0; m < monthCount; m++) {
+      const currDate = monthDates[m];
+      let foundY = yearIdx;
+      let foundC = currDate.getMonth();
+      const cHit = outgHeaderYmMap.get(`${currDate.getFullYear()}-${currDate.getMonth()}`);
+      if (cHit) {
+        foundY = cHit.y;
+        foundC = cHit.c;
+      }
+      const allocs = c.rawAllocations?.[foundY] || c.allocations?.[foundY] || c.rawMonthlyAllocations || c.monthlyAllocations || [];
+      mv[m] = round2(parseMoney(allocs[foundC] || 0) * pct);
+    }
+    if (hasNonZero(mv)) {
+      contractorChildren.push({
+        key: `${prefix}:con:${idx}:${c.name}`,
+        label: c.name,
+        depth: 2,
+        monthlyValues: mv,
+        totalValue: round2(sumArr(mv)),
+        children: [],
+      });
+    }
+  });
+
+  if ((isDel || includeBoth) && !isIncomeMode && directCostsMode === "Contractors") {
+    const allJobs = keyData?.jobs?.all || [
+      ...(keyData?.jobs?.confirmed || []),
+      ...(keyData?.jobs?.pipeline || []),
+    ];
+    const dcJobMap = new Map();
+    const nbDcMonthly = new Array(monthCount).fill(0);
+    for (let m = 0; m < monthCount; m++) {
+      const currDate = monthDates[m];
+      const dcItems = DeepDiveEngine.getJobsForMonth(
+        allJobs,
+        currDate,
+        "dirCosts",
+        false,
+        isScenarioView,
+        scenariosConfig,
+        true
+      );
+      for (const j of dcItems) {
+        const key = `${j.jobKey || `${j.client}|${j.name}`}|${j.status || ""}`;
+        let rec = dcJobMap.get(key);
+        if (!rec) {
+          rec = {
+            label: j.client ? `${j.client} – ${j.name}` : j.name,
+            subLabel: j.status === "pipeline" ? `${j.likelihood || "50%"} likelihood` : undefined,
+            monthlyValues: new Array(monthCount).fill(0),
+          };
+          dcJobMap.set(key, rec);
+        }
+        rec.monthlyValues[m] = round2(rec.monthlyValues[m] + (Number(j.amount) || 0));
+      }
+      nbDcMonthly[m] = getNbDirectCostsForMonth(currDate, yearIdx, m, keyData, false, isScenarioView, scenariosConfig);
+    }
+    let dcIdx = 0;
+    dcJobMap.forEach((rec) => {
+      if (hasNonZero(rec.monthlyValues)) {
+        contractorChildren.push({
+          key: `${prefix}:con_dc:${dcIdx++}:${rec.label}`,
+          label: rec.label,
+          subLabel: rec.subLabel,
+          depth: 2,
+          monthlyValues: rec.monthlyValues,
+          totalValue: round2(sumArr(rec.monthlyValues)),
+          children: [],
+        });
+      }
+    });
+    if (hasNonZero(nbDcMonthly)) {
+      contractorChildren.push({
+        key: `${prefix}:con_nb_dc`,
+        label: "New business to find",
+        subLabel: "Direct costs",
+        depth: 2,
+        monthlyValues: nbDcMonthly,
+        totalValue: round2(sumArr(nbDcMonthly)),
+        children: [],
+      });
+    }
+  }
+
+  const conMonthly = new Array(monthCount).fill(0);
+  for (const ch of contractorChildren) {
+    for (let m = 0; m < monthCount; m++) conMonthly[m] = round2(conMonthly[m] + ch.monthlyValues[m]);
+  }
+
+  // Making up CoS, Profit share & Profit share accrual release
+  const cosMonthly = new Array(monthCount).fill(0);
+  const psMonthly = new Array(monthCount).fill(0);
+  const psReleaseMonthly = new Array(monthCount).fill(0);
+  let manualAdjValues = isScenarioView && scenariosConfig?.scenarioMeta ? new Array(monthCount).fill(0) : null;
+
+  for (let m = 0; m < monthCount; m++) {
+    const currDate = monthDates[m];
+    let foundYIdx = -1;
+    let foundMIdx = -1;
+    if (keyData?.outgoings?.headers) {
+      const mHit = outgHeaderYmMap.get(`${currDate.getFullYear()}-${currDate.getMonth()}`);
+      if (mHit) {
+        foundYIdx = mHit.y - 1;
+        foundMIdx = mHit.c;
+      }
+    } else if (yearIdx >= 1) {
+      foundYIdx = yearIdx - 1;
+      foundMIdx = m % 12;
+    }
+
+    if (foundYIdx !== -1 && foundMIdx !== -1) {
+      if (isScenarioView && scenariosConfig?.scenarioMeta) {
+        const sm = scenariosConfig.scenarioMeta;
+        if (isDel || includeBoth) {
+          cosMonthly[m] = round2(
+            sm.mCos?.[foundMIdx] !== undefined
+              ? sm.mCos[foundMIdx]
+              : parseMoney(keyData?.outgoingsMeta?.makingUpCosBase?.[foundYIdx]?.[foundMIdx] || 0)
+          );
+        }
+        let ps = 0;
+        if (isDel || includeBoth) {
+          ps += sm.psDel?.[foundMIdx] !== undefined
+            ? sm.psDel[foundMIdx]
+            : parseMoney(keyData?.outgoingsMeta?.profitShareBaseDel?.[foundYIdx]?.[foundMIdx] || 0);
+        }
+        if (!isDel || includeBoth) {
+          ps += sm.psNonDel?.[foundMIdx] !== undefined
+            ? sm.psNonDel[foundMIdx]
+            : parseMoney(keyData?.outgoingsMeta?.profitShareBaseNonDel?.[foundYIdx]?.[foundMIdx] || 0);
+        }
+        psMonthly[m] = round2(ps);
+        if (manualAdjValues) {
+          let adj = 0;
+          if (isDel || includeBoth) adj += Number(sm.adjDelStaff?.[foundMIdx]) || 0;
+          if (!isDel || includeBoth) adj += Number(sm.adjNonDelStaff?.[foundMIdx]) || 0;
+          manualAdjValues[m] = round2(adj);
+        }
+      } else {
+        if ((isDel || includeBoth) && keyData?.outgoingsMeta?.makingUpCosBase?.[foundYIdx]) {
+          cosMonthly[m] = round2(parseMoney(keyData.outgoingsMeta.makingUpCosBase[foundYIdx][foundMIdx] || 0));
+        }
+        let ps = 0;
+        if ((isDel || includeBoth) && keyData?.outgoingsMeta?.profitShareBaseDel?.[foundYIdx]) {
+          ps += parseMoney(keyData.outgoingsMeta.profitShareBaseDel[foundYIdx][foundMIdx] || 0);
+        }
+        if ((!isDel || includeBoth) && keyData?.outgoingsMeta?.profitShareBaseNonDel?.[foundYIdx]) {
+          ps += parseMoney(keyData.outgoingsMeta.profitShareBaseNonDel[foundYIdx][foundMIdx] || 0);
+        }
+        psMonthly[m] = round2(ps);
+      }
+
+      let psRel = 0;
+      if ((isDel || includeBoth) && keyData?.outgoingsMeta?.profitShareReleaseDel?.[foundYIdx]) {
+        psRel += parseMoney(keyData.outgoingsMeta.profitShareReleaseDel[foundYIdx][foundMIdx] || 0);
+      }
+      if ((!isDel || includeBoth) && keyData?.outgoingsMeta?.profitShareReleaseNonDel?.[foundYIdx]) {
+        psRel += parseMoney(keyData.outgoingsMeta.profitShareReleaseNonDel[foundYIdx][foundMIdx] || 0);
+      }
+      psReleaseMonthly[m] = round2(-psRel);
+    }
+  }
+
+  const nodes = [];
+  if (hasNonZero(salMonthly) || salaryChildren.length > 0) {
+    nodes.push({
+      key: `${prefix}:salaries`,
+      label: "Salaries",
+      depth: 1,
+      monthlyValues: salMonthly,
+      totalValue: round2(sumArr(salMonthly)),
+      children: salaryChildren,
+    });
+  }
+  if (hasNonZero(divMonthly)) {
+    nodes.push({
+      key: `${prefix}:dividends`,
+      label: "Dividends as salary",
+      depth: 1,
+      monthlyValues: divMonthly,
+      totalValue: round2(sumArr(divMonthly)),
+      children: divItems.length > 1 ? divItems : [],
+    });
+  }
+  if (hasNonZero(conMonthly) || contractorChildren.length > 0) {
+    nodes.push({
+      key: `${prefix}:contractors`,
+      label: "Contractors",
+      depth: 1,
+      monthlyValues: conMonthly,
+      totalValue: round2(sumArr(conMonthly)),
+      children: contractorChildren,
+    });
+  }
+  if (hasNonZero(cosMonthly)) {
+    nodes.push({
+      key: `${prefix}:makingUpCos`,
+      label: "Making up CoS",
+      depth: 1,
+      monthlyValues: cosMonthly,
+      totalValue: round2(sumArr(cosMonthly)),
+      children: [],
+    });
+  }
+  if (hasNonZero(psMonthly)) {
+    nodes.push({
+      key: `${prefix}:profitShare`,
+      label: "Profit share",
+      depth: 1,
+      monthlyValues: psMonthly,
+      totalValue: round2(sumArr(psMonthly)),
+      children: [],
+    });
+  }
+  if (hasNonZero(psReleaseMonthly)) {
+    nodes.push({
+      key: `${prefix}:profitShareRelease`,
+      label: "Profit share accrual release",
+      depth: 1,
+      monthlyValues: psReleaseMonthly,
+      totalValue: round2(sumArr(psReleaseMonthly)),
+      children: [],
+    });
+  }
+
+  appendMonthlyAdjustmentNodes({
+    nodes,
+    prefix,
+    monthCount,
+    parentMonthlyValues,
+    parentTotalValue,
+    manualAdjValues,
+    isScenarioView,
+    hasScenarioMeta: Boolean(scenariosConfig?.scenarioMeta),
+  });
+
+  return nodes;
+}
+
+/**
+ * Builds Level 1 / 2 / 3 expansion nodes for FY, YTD, and Scenarios P&L tables.
+ */
+export function buildPerformanceExpansionNodes({
+  expType,
+  groupBy = null,
+  headerMonths = [],
+  parentMonthlyValues = [],
+  parentTotalValue = 0,
+  yearIdx = 1,
+  keyData,
+  isIncomeMode = false,
+  directCostsMode = null,
+  isRestricted = false,
+  isScenarioView = false,
+  scenariosConfig = null,
+  nbMonthlyValues = null,
+  confMonthlyValues = null,
+  pipeMonthlyValues = null,
+} = {}) {
+  if (!keyData || yearIdx === 0 || !expType || !Array.isArray(headerMonths) || headerMonths.length === 0) {
+    return [];
+  }
+
+  const resolvedGroupBy = groupBy || getDefaultGroupByForExpansion(expType);
+  const monthDates = resolveMonthDates(headerMonths, yearIdx);
+  const monthCount = monthDates.length;
+  const cfg = getEffectiveClientConfig(keyData, isIncomeMode);
+  const effectiveDcMode = directCostsMode || cfg.directCostsMode;
+  const configuredPls = keyData?.formOptions?.productLines || keyData?.productLines || [];
+  const allJobs = keyData?.jobs?.all || [
+    ...(keyData?.jobs?.confirmed || []),
+    ...(keyData?.jobs?.pipeline || []),
+  ];
+  const prefix = `${expType}:${yearIdx}`;
+
+  if (expType === "confRev" || expType === "pipeRev") {
+    const monthlyJobLists = monthDates.map((d) =>
+      DeepDiveEngine.getJobsForMonth(
+        allJobs,
+        d,
+        expType,
+        cfg.effectiveIncomeMode,
+        isScenarioView,
+        scenariosConfig,
+        cfg.effectiveSplitEnabled
+      )
+    );
+    const nodes = buildGroupedJobNodes({
+      prefix: `${prefix}:${resolvedGroupBy}`,
+      monthCount,
+      monthlyJobLists,
+      groupBy: resolvedGroupBy,
+      configuredProductLines: configuredPls,
+    });
+    const manualAdj =
+      expType === "confRev" && isScenarioView && scenariosConfig?.scenarioMeta?.adjRev
+        ? scenariosConfig.scenarioMeta.adjRev.slice(0, monthCount).map((v) => Number(v) || 0)
+        : null;
+    appendMonthlyAdjustmentNodes({
+      nodes,
+      prefix,
+      monthCount,
+      parentMonthlyValues,
+      parentTotalValue,
+      manualAdjValues: manualAdj,
+      isScenarioView,
+      hasScenarioMeta: Boolean(scenariosConfig?.scenarioMeta),
+    });
+    return nodes;
+  }
+
+  if (expType === "totalRev" || expType === "totalRevSummary") {
+    const confLists = monthDates.map((d) =>
+      DeepDiveEngine.getJobsForMonth(
+        allJobs,
+        d,
+        "confRev",
+        cfg.effectiveIncomeMode,
+        isScenarioView,
+        scenariosConfig,
+        cfg.effectiveSplitEnabled
+      )
+    );
+    const pipeLists = monthDates.map((d) =>
+      DeepDiveEngine.getJobsForMonth(
+        allJobs,
+        d,
+        "pipeRev",
+        cfg.effectiveIncomeMode,
+        isScenarioView,
+        scenariosConfig,
+        cfg.effectiveSplitEnabled
+      )
+    );
+
+    const nbClean = Array.isArray(nbMonthlyValues)
+      ? nbMonthlyValues.slice(0, monthCount).map((v) => round2(parseMoney(v)))
+      : new Array(monthCount).fill(0);
+    const manualAdj =
+      isScenarioView && scenariosConfig?.scenarioMeta?.adjRev
+        ? scenariosConfig.scenarioMeta.adjRev.slice(0, monthCount).map((v) => Number(v) || 0)
+        : null;
+
+    if (resolvedGroupBy === "line") {
+      const nodes = [];
+      const confParent = Array.isArray(confMonthlyValues)
+        ? confMonthlyValues.slice(0, monthCount).map((v) => round2(parseMoney(v)))
+        : confLists.map((l) => round2(l.reduce((s, x) => s + (Number(x.amount) || 0), 0)));
+      const pipeParent = Array.isArray(pipeMonthlyValues)
+        ? pipeMonthlyValues.slice(0, monthCount).map((v) => round2(parseMoney(v)))
+        : pipeLists.map((l) => round2(l.reduce((s, x) => s + (Number(x.amount) || 0), 0)));
+
+      if (hasNonZero(confParent) || confLists.some((l) => l.length > 0)) {
+        const confChildren = buildGroupedJobNodes({
+          prefix: `${prefix}:line:conf`,
+          monthCount,
+          monthlyJobLists: confLists,
+          groupBy: "client",
+          configuredProductLines: configuredPls,
+        }).map((n) => ({ ...n, depth: 2, children: [] }));
+        nodes.push({
+          key: `${prefix}:line:confRev`,
+          label: cfg.effectiveIncomeMode ? "Confirmed income" : "Confirmed revenue",
+          depth: 1,
+          monthlyValues: confParent,
+          totalValue: round2(sumArr(confParent)),
+          children: confChildren,
+        });
+      }
+      if (hasNonZero(pipeParent) || pipeLists.some((l) => l.length > 0)) {
+        const pipeChildren = buildGroupedJobNodes({
+          prefix: `${prefix}:line:pipe`,
+          monthCount,
+          monthlyJobLists: pipeLists,
+          groupBy: "client",
+          configuredProductLines: configuredPls,
+        }).map((n) => ({ ...n, depth: 2, children: [] }));
+        nodes.push({
+          key: `${prefix}:line:pipeRev`,
+          label: cfg.effectiveIncomeMode ? "Pipeline income" : "Pipeline revenue",
+          depth: 1,
+          monthlyValues: pipeParent,
+          totalValue: round2(sumArr(pipeParent)),
+          children: pipeChildren,
+        });
+      }
+      if (hasNonZero(nbClean)) {
+        nodes.push({
+          key: `${prefix}:line:nbToFind`,
+          label: "New business to find",
+          depth: 1,
+          monthlyValues: nbClean,
+          totalValue: round2(sumArr(nbClean)),
+          children: [],
+        });
+      }
+      appendMonthlyAdjustmentNodes({
+        nodes,
+        prefix,
+        monthCount,
+        parentMonthlyValues,
+        parentTotalValue,
+        manualAdjValues: manualAdj,
+        isScenarioView,
+        hasScenarioMeta: Boolean(scenariosConfig?.scenarioMeta),
+      });
+      return nodes;
+    }
+
+    const combinedLists = monthDates.map((_, m) => [...confLists[m], ...pipeLists[m]]);
+    const extraJobSeries = hasNonZero(nbClean)
+      ? [{ key: `${prefix}:nbToFind`, label: "New business to find", monthlyValues: nbClean, totalValue: round2(sumArr(nbClean)) }]
+      : [];
+    const nodes = buildGroupedJobNodes({
+      prefix: `${prefix}:${resolvedGroupBy}`,
+      monthCount,
+      monthlyJobLists: combinedLists,
+      groupBy: resolvedGroupBy,
+      configuredProductLines: configuredPls,
+      extraJobSeries,
+      isPipelineMixed: true,
+    });
+    appendMonthlyAdjustmentNodes({
+      nodes,
+      prefix,
+      monthCount,
+      parentMonthlyValues,
+      parentTotalValue,
+      manualAdjValues: manualAdj,
+      isScenarioView,
+      hasScenarioMeta: Boolean(scenariosConfig?.scenarioMeta),
+    });
+    return nodes;
+  }
+
+  if (expType === "dirCosts") {
+    const monthlyJobLists = monthDates.map((d) =>
+      DeepDiveEngine.getJobsForMonth(
+        allJobs,
+        d,
+        "dirCosts",
+        cfg.effectiveIncomeMode,
+        isScenarioView,
+        scenariosConfig,
+        cfg.effectiveSplitEnabled
+      )
+    );
+    const nbDcArr = monthDates.map((d, m) =>
+      getNbDirectCostsForMonth(d, yearIdx, m, keyData, cfg.effectiveIncomeMode, isScenarioView, scenariosConfig)
+    );
+    const extraJobSeries = hasNonZero(nbDcArr)
+      ? [{
+          key: `${prefix}:nbDirCosts`,
+          label: "New business to find",
+          subLabel: effectiveDcMode === "Pass-through" ? "Pass-through costs" : "Direct costs",
+          monthlyValues: nbDcArr,
+          totalValue: round2(sumArr(nbDcArr)),
+        }]
+      : [];
+    const nodes = buildGroupedJobNodes({
+      prefix: `${prefix}:${resolvedGroupBy}`,
+      monthCount,
+      monthlyJobLists,
+      groupBy: resolvedGroupBy,
+      configuredProductLines: configuredPls,
+      extraJobSeries,
+      isPipelineMixed: true,
+    });
+    appendMonthlyAdjustmentNodes({
+      nodes,
+      prefix,
+      monthCount,
+      parentMonthlyValues,
+      parentTotalValue,
+      isScenarioView,
+      hasScenarioMeta: Boolean(scenariosConfig?.scenarioMeta),
+    });
+    return nodes;
+  }
+
+  if (expType === "staffDel" || expType === "staffNonDel" || expType === "staffCombined") {
+    return buildStaffNodes({
+      prefix,
+      isDel: expType === "staffDel",
+      includeBoth: expType === "staffCombined",
+      monthDates,
+      yearIdx,
+      keyData,
+      isIncomeMode: cfg.effectiveIncomeMode,
+      directCostsMode: effectiveDcMode,
+      isRestricted,
+      isScenarioView,
+      scenariosConfig,
+      parentMonthlyValues,
+      parentTotalValue,
+    });
+  }
+
+  if (expType === "expDel" || expType === "expNonDel" || expType === "expCombined") {
+    return buildExpenseCategoryAndSupplierNodes({
+      prefix,
+      isDel: expType === "expDel",
+      includeAllDelivery: expType === "expCombined",
+      monthDates,
+      yearIdx,
+      keyData,
+      isIncomeMode: cfg.effectiveIncomeMode,
+      directCostsMode: effectiveDcMode,
+      isScenarioView,
+      scenariosConfig,
+      parentMonthlyValues,
+      parentTotalValue,
+    });
+  }
+
+  return [];
+}
+
+/**
+ * Buckets 12-month expansion nodes into Quarters (Q1–Q4) or Halves (H1–H2).
+ */
+export function bucketExpansionNodesByPeriods(nodes = [], periods = []) {
+  if (!Array.isArray(nodes) || !Array.isArray(periods) || periods.length === 0) return [];
+  const out = [];
+  for (const node of nodes) {
+    const periodValues = periods.map((p) => {
+      let s = 0;
+      for (let m = p.startIdx; m <= p.endIdx; m++) {
+        s += Number(node.monthlyValues?.[m]) || 0;
+      }
+      return round2(s);
+    });
+    const bucketedChildren = node.children?.length
+      ? bucketExpansionNodesByPeriods(node.children, periods)
+      : [];
+    if (!hasNonZero(periodValues) && bucketedChildren.length === 0) continue;
+    out.push({
+      ...node,
+      monthlyValues: periodValues,
+      totalValue: round2(sumArr(periodValues)),
+      children: bucketedChildren,
+    });
+  }
+  return out;
+}
+
+/**
+ * Builds Quarters / Halves expansion nodes for `totalRev`, `totalCos`, `totalOverheads`.
+ */
+export function buildSummarySectionExpansionNodes({
+  summaryKey,
+  groupBy = null,
+  periods = [],
+  headerMonths = [],
+  yearIdx = 1,
+  keyData,
+  isIncomeMode = false,
+  directCostsMode = null,
+  isRestricted = false,
+  subRows = [],
+  parentPeriodValues = [],
+}) {
+  if (!keyData || yearIdx === 0 || !Array.isArray(periods) || periods.length === 0) return [];
+  if ((summaryKey === "totalCos" || summaryKey === "totalOverheads") && isRestricted) {
+    return [];
+  }
+
+  const resolvedGroupBy = groupBy || getDefaultGroupByForExpansion(summaryKey === "totalRev" ? "totalRevSummary" : summaryKey);
+
+  const getRowMonthly = (r) =>
+    headerMonths.map((_, m) => {
+      if (typeof r?.monthlyMath?.[m] === "number" && Number.isFinite(r.monthlyMath[m])) return r.monthlyMath[m];
+      return parseMoney(r?.monthlyValues?.[m]);
+    });
+
+  if (summaryKey === "totalRev") {
+    const confRow = subRows.find((r) => String(r?.label || "").toLowerCase().includes("confirmed"));
+    const pipeRow = subRows.find((r) => String(r?.label || "").toLowerCase().includes("pipeline"));
+    const nbRow = subRows.find((r) => String(r?.label || "").toLowerCase().includes("new business"));
+    const confM = confRow ? getRowMonthly(confRow) : new Array(headerMonths.length).fill(0);
+    const pipeM = pipeRow ? getRowMonthly(pipeRow) : new Array(headerMonths.length).fill(0);
+    const nbM = nbRow ? getRowMonthly(nbRow) : new Array(headerMonths.length).fill(0);
+    const parent12 = headerMonths.map((_, m) => round2(confM[m] + pipeM[m] + nbM[m]));
+
+    const monthlyNodes = buildPerformanceExpansionNodes({
+      expType: "totalRevSummary",
+      groupBy: resolvedGroupBy,
+      headerMonths,
+      parentMonthlyValues: parent12,
+      parentTotalValue: sumArr(parent12),
+      yearIdx,
+      keyData,
+      isIncomeMode,
+      directCostsMode,
+      isRestricted,
+      nbMonthlyValues: nbM,
+      confMonthlyValues: confM,
+      pipeMonthlyValues: pipeM,
+    });
+    return bucketExpansionNodesByPeriods(monthlyNodes, periods);
+  }
+
+  if (summaryKey === "totalCos" || summaryKey === "totalOverheads") {
+    const nodes = [];
+    for (const sr of subRows) {
+      const mVals = getRowMonthly(sr);
+      const expType = getPerformanceRowExpansionType(sr.label, { isRestricted });
+      const childrenMonthly = expType
+        ? buildPerformanceExpansionNodes({
+            expType,
+            groupBy: "client",
+            headerMonths,
+            parentMonthlyValues: mVals,
+            parentTotalValue: sumArr(mVals),
+            yearIdx,
+            keyData,
+            isIncomeMode,
+            directCostsMode,
+            isRestricted,
+          })
+        : [];
+      const bucketed = bucketExpansionNodesByPeriods(
+        [{ key: `sum:${summaryKey}:${sr.label}`, label: sr.label, depth: 1, monthlyValues: mVals, children: childrenMonthly.map((c) => shiftDepth(c, 1)) }],
+        periods
+      );
+      if (bucketed.length > 0) nodes.push(bucketed[0]);
+    }
+    return nodes;
+  }
+
+  return [];
+}
+
+function shiftDepth(node, delta) {
+  return {
+    ...node,
+    depth: (node.depth || 1) + delta,
+    children: Array.isArray(node.children) ? node.children.map((c) => shiftDepth(c, delta)) : [],
+  };
+}
+
+/**
+ * Builds 12-month + Total expansion nodes for BudgetView from `data.breakdown`.
+ */
+export function buildBudgetExpansionNodes({
+  ddType,
+  selectedYearIdx = 0,
+  parentMonthlyValues = [],
+  parentTotalValue = 0,
+  breakdown = null,
+  isRestricted = false,
+} = {}) {
+  if (!breakdown || !ddType) return [];
+  const monthCount = 12;
+  const startM = Math.max(0, Number(selectedYearIdx) || 0) * 12;
+  const clamp01 = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0;
+  };
+  const slice12 = (arr) =>
+    Array.from({ length: monthCount }, (_, m) => {
+      const n = Number(arr?.[startM + m]);
+      return Number.isFinite(n) ? n : 0;
+    });
+  const useGpMethod = breakdown?.useGpMethod !== false;
+  const prefix = `bud:${ddType}:${selectedYearIdx}`;
+
+  if (ddType === "staffDel" || ddType === "staffNonDel") {
+    if (isRestricted) return [];
+    const isDel = ddType === "staffDel";
+    const pctFor = (delPct) => {
+      if (!useGpMethod) return isDel ? 0 : 1;
+      const p = clamp01(delPct);
+      return isDel ? p : 1 - p;
+    };
+
+    const salChildren = (breakdown.salaries || [])
+      .map((s, idx) => {
+        const pct = pctFor(s?.delPct ?? 0);
+        const mv = slice12(s?.months).map((v) => round2(v * pct));
+        return {
+          key: `${prefix}:sal:${idx}:${s?.name || "emp"}`,
+          label: String(s?.name || "").trim() || "Unnamed employee",
+          depth: 2,
+          monthlyValues: mv,
+          totalValue: round2(sumArr(mv)),
+          children: [],
+        };
+      })
+      .filter((x) => hasNonZero(x.monthlyValues))
+      .sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" }));
+
+    const salMonthly = Array.from({ length: monthCount }, (_, m) =>
+      round2(salChildren.reduce((s, c) => s + c.monthlyValues[m], 0))
+    );
+
+    let divMonthly = new Array(monthCount).fill(0);
+    if (breakdown.dividends) {
+      const divPct = pctFor(breakdown.dividends.delPct ?? 0.5);
+      divMonthly = slice12(breakdown.dividends.months).map((v) => round2(v * divPct));
+    }
+
+    const conChildren = (breakdown.contractors || [])
+      .map((c, idx) => {
+        const pct = pctFor(c?.delPct ?? 1);
+        const mv = slice12(c?.months).map((v) => round2(v * pct));
+        return {
+          key: `${prefix}:con:${idx}:${c?.name || "con"}`,
+          label: String(c?.name || "").trim() || "Unnamed contractor",
+          depth: 2,
+          monthlyValues: mv,
+          totalValue: round2(sumArr(mv)),
+          children: [],
+        };
+      })
+      .filter((x) => hasNonZero(x.monthlyValues))
+      .sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" }));
+
+    if (isDel && useGpMethod && Array.isArray(breakdown.directCosts)) {
+      breakdown.directCosts.forEach((dc, idx) => {
+        const mv = slice12(dc?.months).map((v) => round2(v));
+        if (hasNonZero(mv)) {
+          conChildren.push({
+            key: `${prefix}:con_dc:${idx}:${dc?.name || "dc"}`,
+            label: String(dc?.name || "").trim() || "Other direct costs",
+            subLabel: dc?.detail || undefined,
+            depth: 2,
+            monthlyValues: mv,
+            totalValue: round2(sumArr(mv)),
+            children: [],
+          });
+        }
+      });
+    }
+
+    const conMonthly = Array.from({ length: monthCount }, (_, m) =>
+      round2(conChildren.reduce((s, c) => s + c.monthlyValues[m], 0))
+    );
+
+    let cosMonthly = new Array(monthCount).fill(0);
+    if (breakdown.makingUpCos) {
+      const cosPct = pctFor(breakdown.makingUpCos.delPct ?? 1);
+      cosMonthly = slice12(breakdown.makingUpCos.months).map((v) => round2(v * cosPct));
+    }
+
+    let psMonthly = new Array(monthCount).fill(0);
+    if (breakdown.profitShare) {
+      psMonthly = !useGpMethod && !isDel
+        ? Array.from({ length: monthCount }, (_, m) => round2(slice12(breakdown.profitShare.del)[m] + slice12(breakdown.profitShare.nonDel)[m]))
+        : slice12(isDel ? breakdown.profitShare.del : breakdown.profitShare.nonDel).map((v) => round2(v));
+    }
+
+    const nodes = [];
+    if (hasNonZero(salMonthly)) {
+      nodes.push({ key: `${prefix}:salaries`, label: "Salaries", depth: 1, monthlyValues: salMonthly, totalValue: round2(sumArr(salMonthly)), children: salChildren });
+    }
+    if (hasNonZero(divMonthly)) {
+      nodes.push({ key: `${prefix}:dividends`, label: "Dividends as salary", depth: 1, monthlyValues: divMonthly, totalValue: round2(sumArr(divMonthly)), children: [] });
+    }
+    if (hasNonZero(conMonthly)) {
+      nodes.push({ key: `${prefix}:contractors`, label: "Contractors", depth: 1, monthlyValues: conMonthly, totalValue: round2(sumArr(conMonthly)), children: conChildren });
+    }
+    if (hasNonZero(cosMonthly)) {
+      nodes.push({ key: `${prefix}:makingUpCos`, label: "Making up CoS", depth: 1, monthlyValues: cosMonthly, totalValue: round2(sumArr(cosMonthly)), children: [] });
+    }
+    if (hasNonZero(psMonthly)) {
+      nodes.push({ key: `${prefix}:profitShare`, label: "Profit share", depth: 1, monthlyValues: psMonthly, totalValue: round2(sumArr(psMonthly)), children: [] });
+    }
+
+    appendMonthlyAdjustmentNodes({
+      nodes,
+      prefix,
+      monthCount,
+      parentMonthlyValues,
+      parentTotalValue,
+    });
+    return nodes;
+  }
+
+  if (ddType === "expDel" || ddType === "expNonDel") {
+    const isDel = ddType === "expDel";
+    const pctFor = (delPct) => {
+      if (!useGpMethod) return isDel ? 0 : 1;
+      const p = clamp01(delPct);
+      return isDel ? p : 1 - p;
+    };
+
+    const nodes = (breakdown.expenses || [])
+      .map((e, idx) => {
+        const pct = pctFor(e?.delPct ?? 0);
+        const mv = slice12(e?.months).map((v) => round2(v * pct));
+        return {
+          key: `${prefix}:exp:${idx}:${e?.name || "exp"}`,
+          label: String(e?.name || "").trim() || "Unnamed expense",
+          depth: 1,
+          monthlyValues: mv,
+          totalValue: round2(sumArr(mv)),
+          children: [],
+        };
+      })
+      .filter((x) => hasNonZero(x.monthlyValues));
+
+    if (!useGpMethod && !isDel && !breakdown.isIncomeMode && breakdown.directCostsMode !== "Contractors" && Array.isArray(breakdown.directCosts)) {
+      breakdown.directCosts.forEach((dc, idx) => {
+        const mv = slice12(dc?.months).map((v) => round2(v));
+        if (hasNonZero(mv)) {
+          nodes.push({
+            key: `${prefix}:exp_dc:${idx}:${dc?.name || "dc"}`,
+            label: String(dc?.name || "").trim() || "Other direct costs",
+            subLabel: dc?.detail || undefined,
+            depth: 1,
+            monthlyValues: mv,
+            totalValue: round2(sumArr(mv)),
+            children: [],
+          });
+        }
+      });
+    }
+
+    nodes.sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" }));
+    appendMonthlyAdjustmentNodes({
+      nodes,
+      prefix,
+      monthCount,
+      parentMonthlyValues,
+      parentTotalValue,
+    });
+    return nodes;
+  }
+
+  return [];
+}
+
+/**
+ * Aligns Actual and Budget trees by normalized label for BudgetVarianceView across month / ytd / fy.
+ */
+export function buildBudgetVarianceExpansionNodes({
+  metricKey,
+  groupBy = null,
+  viewMode = "ytd",
+  limit = 12,
+  selectedMonthIdx = 0,
+  selectedYearIdx = 0,
+  headerMonths = [],
+  actParentMonthly = [],
+  budParentMonthly = [],
+  actConfMonthly = [],
+  actPipeMonthly = [],
+  actNbMonthly = [],
+  budConfMonthly = [],
+  budPipeMonthly = [],
+  budNbMonthly = [],
+  keyData,
+  budgetBreakdown = null,
+  isIncomeMode = false,
+  directCostsMode = "Contractors",
+  isRestricted = false,
+} = {}) {
+  const resolvedGroupBy = groupBy || getDefaultGroupByForExpansion(metricKey);
+  const fullMonthCount = Math.max(12, headerMonths.length || 12);
+  const fullHeaders = Array.from({ length: fullMonthCount }, (_, m) => headerMonths[m] || `M${m + 1}`);
+  const toViewSlice = (arr12) => {
+    if (viewMode === "month") return [round2(Number(arr12?.[selectedMonthIdx]) || 0)];
+    return Array.from({ length: limit }, (_, m) => round2(Number(arr12?.[m]) || 0));
+  };
+  const sumPeriodSlice = (arr12) => {
+    if (viewMode === "month") return round2(Number(arr12?.[selectedMonthIdx]) || 0);
+    let s = 0;
+    for (let m = 0; m < limit; m++) s += Number(arr12?.[m]) || 0;
+    return round2(s);
+  };
+
+  const actExpTypeMap = {
+    conf: "confRev",
+    pipe: "pipeRev",
+    totalRev: "totalRevSummary",
+    dirCosts: "dirCosts",
+    staffDel: "staffDel",
+    staffNonDel: "staffNonDel",
+    expDel: "expDel",
+    expNonDel: "expNonDel",
+  };
+  const expType = actExpTypeMap[metricKey];
+  if (!expType) return [];
+  if ((metricKey === "staffDel" || metricKey === "staffNonDel") && isRestricted) return [];
+
+  const actYearIdx = selectedYearIdx + 1; // performanceData year 0 = hist, year 1.. = bud 0..
+  const actNodes12 = keyData
+    ? buildPerformanceExpansionNodes({
+        expType,
+        groupBy: resolvedGroupBy,
+        headerMonths: fullHeaders,
+        parentMonthlyValues: actParentMonthly,
+        parentTotalValue: sumArr(actParentMonthly),
+        yearIdx: actYearIdx,
+        keyData,
+        isIncomeMode,
+        directCostsMode,
+        isRestricted,
+        nbMonthlyValues: actNbMonthly,
+        confMonthlyValues: actConfMonthly,
+        pipeMonthlyValues: actPipeMonthly,
+      })
+    : [];
+
+  const isCost = ["dirCosts", "staffDel", "staffNonDel", "expDel", "expNonDel"].includes(metricKey);
+
+  // Revenue / Direct costs: Actual breakdown, plus Budget matching when totalRev grouped by line
+  if (metricKey === "conf" || metricKey === "pipe" || metricKey === "totalRev" || metricKey === "dirCosts") {
+    const budLineMap = new Map();
+    if (metricKey === "totalRev" && resolvedGroupBy === "line") {
+      budLineMap.set(normNameKey(isIncomeMode ? "Confirmed income" : "Confirmed revenue"), budConfMonthly);
+      budLineMap.set(normNameKey(isIncomeMode ? "Pipeline income" : "Pipeline revenue"), budPipeMonthly);
+      budLineMap.set(normNameKey("New business to find"), budNbMonthly);
+    }
+
+    const mapActualOnlyNode = (node) => {
+      const actSlice = toViewSlice(node.monthlyValues);
+      const actTotal = sumPeriodSlice(node.monthlyValues);
+      const budArr = node.depth === 1 ? budLineMap.get(normNameKey(node.label)) : null;
+      const budTotal = budArr ? sumPeriodSlice(budArr) : null;
+      const children = (node.children || []).map(mapActualOnlyNode).filter((c) => hasNonZero(c.actMonthlyValues) || Math.abs(c.actTotal) >= 0.005);
+      return {
+        key: node.key,
+        label: node.label,
+        subLabel: node.subLabel,
+        depth: node.depth,
+        isAdjustment: Boolean(node.isAdjustment),
+        actMonthlyValues: actSlice,
+        actTotal,
+        budTotal,
+        isCost,
+        hideVariance: budTotal === null || metricKey === "conf" || metricKey === "pipe",
+        children,
+      };
+    };
+
+    return actNodes12
+      .map(mapActualOnlyNode)
+      .filter((n) => hasNonZero(n.actMonthlyValues) || Math.abs(n.actTotal) >= 0.005 || (n.budTotal !== null && Math.abs(n.budTotal) >= 0.005) || n.children.length > 0);
+  }
+
+  // Staff & Expenses: merge Actual + Budget trees by normalized label
+  const budNodes12 = budgetBreakdown
+    ? buildBudgetExpansionNodes({
+        ddType: metricKey,
+        selectedYearIdx,
+        parentMonthlyValues: budParentMonthly,
+        parentTotalValue: sumArr(budParentMonthly),
+        breakdown: budgetBreakdown,
+        isRestricted,
+      })
+    : [];
+
+  const mergeTrees = (actList = [], budList = [], depth = 1, keyPrefix = "bv") => {
+    const mergedMap = new Map();
+
+    const ensureEntry = (rawLabel, isAdj = false) => {
+      const nk = normNameKey(rawLabel);
+      let entry = mergedMap.get(nk);
+      if (!entry) {
+        entry = {
+          key: `${keyPrefix}:d${depth}:${nk}`,
+          label: rawLabel,
+          subLabel: undefined,
+          depth,
+          isAdjustment: isAdj,
+          actMonthly12: new Array(fullMonthCount).fill(0),
+          budMonthly12: new Array(fullMonthCount).fill(0),
+          actChildren: [],
+          budChildren: [],
+          hasActualNode: false,
+          hasBudgetNode: false,
+        };
+        mergedMap.set(nk, entry);
+      }
+      return entry;
+    };
+
+    for (const a of actList) {
+      const e = ensureEntry(a.label, Boolean(a.isAdjustment));
+      e.hasActualNode = true;
+      if (a.subLabel) e.subLabel = a.subLabel;
+      for (let m = 0; m < fullMonthCount; m++) {
+        e.actMonthly12[m] = round2(e.actMonthly12[m] + (Number(a.monthlyValues?.[m]) || 0));
+      }
+      if (a.children?.length) e.actChildren.push(...a.children);
+    }
+
+    for (const b of budList) {
+      const e = ensureEntry(b.label, Boolean(b.isAdjustment));
+      e.hasBudgetNode = true;
+      for (let m = 0; m < fullMonthCount; m++) {
+        e.budMonthly12[m] = round2(e.budMonthly12[m] + (Number(b.monthlyValues?.[m]) || 0));
+      }
+      if (b.children?.length) e.budChildren.push(...b.children);
+    }
+
+    const result = [];
+    mergedMap.forEach((e) => {
+      const actSlice = toViewSlice(e.actMonthly12);
+      const actTotal = sumPeriodSlice(e.actMonthly12);
+      const budTotal = sumPeriodSlice(e.budMonthly12);
+
+      let children = [];
+      if (depth === 1 && (metricKey === "expDel" || metricKey === "expNonDel")) {
+        // Under Expense Categories, children are Actual Level 2 Suppliers -> Level 3 Transactions
+        const mapExpSub = (node) => ({
+          key: node.key,
+          label: node.label,
+          subLabel: node.subLabel,
+          depth: node.depth,
+          isAdjustment: Boolean(node.isAdjustment),
+          actMonthlyValues: toViewSlice(node.monthlyValues),
+          actTotal: sumPeriodSlice(node.monthlyValues),
+          budTotal: null,
+          isCost: true,
+          hideVariance: true,
+          children: (node.children || []).map(mapExpSub).filter((c) => hasNonZero(c.actMonthlyValues) || Math.abs(c.actTotal) >= 0.005),
+        });
+        children = e.actChildren.map(mapExpSub).filter((c) => hasNonZero(c.actMonthlyValues) || Math.abs(c.actTotal) >= 0.005 || c.children.length > 0);
+      } else if (e.actChildren.length > 0 || e.budChildren.length > 0) {
+        children = mergeTrees(e.actChildren, e.budChildren, depth + 1, e.key);
+      }
+
+      if (
+        !hasNonZero(actSlice) &&
+        Math.abs(actTotal) < 0.005 &&
+        Math.abs(budTotal) < 0.005 &&
+        children.length === 0
+      ) {
+        return;
+      }
+
+      result.push({
+        key: e.key,
+        label: e.label,
+        subLabel: e.subLabel,
+        depth,
+        isAdjustment: e.isAdjustment,
+        actMonthlyValues: actSlice,
+        actTotal,
+        budTotal,
+        isCost,
+        hideVariance: Boolean(e.isAdjustment),
+        children,
+      });
+    });
+
+    // Keep standard ordering: non-adjustments sorted alphabetically (or by name), adjustments at bottom
+    result.sort((a, b) => {
+      if (Boolean(a.isAdjustment) !== Boolean(b.isAdjustment)) return a.isAdjustment ? 1 : -1;
+      return compareAlphaWithUnassignedLast(a.label, b.label);
+    });
+    return result;
+  };
+
+  return mergeTrees(actNodes12, budNodes12, 1, `bv:${metricKey}`);
+}
+
+function buildCashSalariesBreakdownNodes({
+  prefix,
+  monthDates = [],
+  parentValues = [],
+  salariesData = null,
+  keyData = null,
+}) {
+  const monthCount = monthDates.length;
+  if (!salariesData?.deepDive || !salariesData?.monthHeaders) return [];
+
+  const staffByRow = {};
+  (salariesData.staff || []).forEach((s) => {
+    if (s?.rowNumber) staffByRow[s.rowNumber - 4] = s;
+  });
+
+  const colIdxByYm = new Map();
+  for (let i = 11; i < salariesData.monthHeaders.length; i += 7) {
+    const hd = DeepDiveEngine.parseHeaderDate(salariesData.monthHeaders[i]);
+    if (hd) colIdxByYm.set(`${hd.getFullYear()}-${hd.getMonth()}`, i);
+  }
+
+  const maxEmpRows = Math.min(50, salariesData.deepDive.length);
+  const netParent = new Array(monthCount).fill(0);
+  const hmrcParent = new Array(monthCount).fill(0);
+  const pensionParent = new Array(monthCount).fill(0);
+
+  const netEmpMap = new Map();
+  const hmrcEmpMap = new Map();
+  const penEmpMap = new Map();
+
+  const netManualAdj = new Array(monthCount).fill(0);
+  const hmrcEaAdj = new Array(monthCount).fill(0);
+  const hmrcManualAdj = new Array(monthCount).fill(0);
+  const penManualAdj = new Array(monthCount).fill(0);
+
+  const ensureEmp = (map, key, label) => {
+    let rec = map.get(key);
+    if (!rec) {
+      rec = { key, label, monthlyValues: new Array(monthCount).fill(0) };
+      map.set(key, rec);
+    }
+    return rec;
+  };
+
+  for (let m = 0; m < monthCount; m++) {
+    const currDate = monthDates[m];
+    const colIdx = colIdxByYm.get(`${currDate.getFullYear()}-${currDate.getMonth()}`) ?? -1;
+    if (colIdx === -1) continue;
+
+    const rawNet = salariesData.deepDive[56]?.[colIdx];
+    const rawHmrc = salariesData.deepDive[57]?.[colIdx];
+    const rawPen = salariesData.deepDive[58]?.[colIdx];
+
+    const netTotal = rawNet !== undefined && rawNet !== "" ? -Math.abs(parseMoney(rawNet)) : 0;
+    const hmrcTotal = rawHmrc !== undefined && rawHmrc !== "" ? -Math.abs(parseMoney(rawHmrc)) : 0;
+    const penTotal = rawPen !== undefined && rawPen !== "" ? -Math.abs(parseMoney(rawPen)) : 0;
+
+    netParent[m] = round2(netTotal);
+    hmrcParent[m] = round2(hmrcTotal);
+    pensionParent[m] = round2(penTotal);
+
+    // Determine HMRC source month columns (Monthly = colIdx - 7; Quarterly Apr/Jul/Oct/Jan = -21, -14, -7)
+    let hmrcSrcCols = [];
+    if (Math.abs(hmrcTotal) > 0.01 && colIdx - 7 >= 11) {
+      const m0 = currDate.getMonth();
+      const isQtrMonth = m0 === 0 || m0 === 3 || m0 === 6 || m0 === 9;
+      const isQuarterly =
+        isQtrMonth &&
+        colIdx - 21 >= 11 &&
+        Math.abs(parseMoney(salariesData.deepDive[57]?.[colIdx - 7])) < 0.01 &&
+        Math.abs(parseMoney(salariesData.deepDive[57]?.[colIdx - 14])) < 0.01 &&
+        (Math.abs(parseMoney(salariesData.deepDive[51]?.[colIdx - 14])) > 0.01 ||
+          Math.abs(parseMoney(salariesData.deepDive[51]?.[colIdx - 21])) > 0.01);
+      hmrcSrcCols = isQuarterly ? [colIdx - 21, colIdx - 14, colIdx - 7] : [colIdx - 7];
+    }
+
+    let sumEmpNet = 0;
+    let sumEmpHmrc = 0;
+    let sumErNicHmrc = 0;
+    let sumEmpPen = 0;
+
+    for (let i = 0; i < maxEmpRows; i++) {
+      const row = salariesData.deepDive[i];
+      if (!row) continue;
+      const staffObj = staffByRow[i];
+      const name = String((staffObj && staffObj.name) || row[0] || "").trim();
+      if (!name) continue;
+      const role = String((staffObj && staffObj.role) || row[1] || "").trim();
+      const label = role ? `${name} – ${role}` : name;
+      const empKey = `${i}:${name}|${role}`;
+
+      if (Math.abs(netTotal) > 0.01) {
+        const sal = parseMoney(row[colIdx]);
+        const eeNic = parseMoney(row[colIdx + 1]);
+        const stuLoan = parseMoney(row[colIdx + 3]);
+        const eePen = parseMoney(row[colIdx + 4]);
+        const erPen = parseMoney(row[colIdx + 5]);
+        const paye = parseMoney(row[colIdx + 6]);
+        // Month 0 vs Month 1+ matches salariesCalc.js R73 verbatim
+        const empNet =
+          colIdx === 11
+            ? sal - eeNic - erPen - paye
+            : sal - eeNic - stuLoan - eePen - paye;
+        if (Math.abs(empNet) >= 0.01) {
+          const val = round2(-Math.abs(empNet));
+          ensureEmp(netEmpMap, empKey, label).monthlyValues[m] = round2(
+            ensureEmp(netEmpMap, empKey, label).monthlyValues[m] + val
+          );
+          sumEmpNet += val;
+        }
+      }
+
+      if (hmrcSrcCols.length > 0) {
+        let empHmrcGross = 0;
+        let empErNic = 0;
+        for (const sc of hmrcSrcCols) {
+          const eeNic = parseMoney(row[sc + 1]);
+          const erNic = parseMoney(row[sc + 2]);
+          const stuLoan = parseMoney(row[sc + 3]);
+          const paye = parseMoney(row[sc + 6]);
+          empHmrcGross += eeNic + erNic + stuLoan + paye;
+          empErNic += erNic;
+        }
+        if (Math.abs(empHmrcGross) >= 0.01) {
+          const val = round2(-Math.abs(empHmrcGross));
+          ensureEmp(hmrcEmpMap, empKey, label).monthlyValues[m] = round2(
+            ensureEmp(hmrcEmpMap, empKey, label).monthlyValues[m] + val
+          );
+          sumEmpHmrc += val;
+          sumErNicHmrc += empErNic;
+        }
+      }
+
+      if (Math.abs(penTotal) > 0.01 && colIdx - 7 >= 11) {
+        const pc = colIdx - 7;
+        const empPen = parseMoney(row[pc + 4]) + parseMoney(row[pc + 5]);
+        if (Math.abs(empPen) >= 0.01) {
+          const val = round2(-Math.abs(empPen));
+          ensureEmp(penEmpMap, empKey, label).monthlyValues[m] = round2(
+            ensureEmp(penEmpMap, empKey, label).monthlyValues[m] + val
+          );
+          sumEmpPen += val;
+        }
+      }
+    }
+
+    if (Math.abs(netTotal) > 0.01) {
+      const diffNet = round2(netTotal - sumEmpNet);
+      if (Math.abs(diffNet) > 2) netManualAdj[m] = diffNet;
+    }
+
+    if (Math.abs(hmrcTotal) > 0.01) {
+      const diffHmrc = round2(hmrcTotal - sumEmpHmrc);
+      if (diffHmrc > 2 && sumErNicHmrc > 0.01) {
+        const eaCredit = round2(Math.min(diffHmrc, sumErNicHmrc));
+        hmrcEaAdj[m] = eaCredit;
+        const rem = round2(diffHmrc - eaCredit);
+        if (Math.abs(rem) > 2) hmrcManualAdj[m] = rem;
+      } else if (Math.abs(diffHmrc) > 2) {
+        hmrcManualAdj[m] = diffHmrc;
+      }
+    }
+
+    if (Math.abs(penTotal) > 0.01) {
+      const diffPen = round2(penTotal - sumEmpPen);
+      if (Math.abs(diffPen) > 2) penManualAdj[m] = diffPen;
+    }
+  }
+
+  const buildEmpChildren = (subPrefix, empMap, { eaArr = null, adjArr = null } = {}) => {
+    const ch = Array.from(empMap.values())
+      .filter((r) => hasNonZero(r.monthlyValues))
+      .sort((a, b) => compareAlphaWithUnassignedLast(a.label, b.label))
+      .map((r, idx) => ({
+        key: `${subPrefix}:emp:${idx}:${r.key}`,
+        label: r.label,
+        depth: 2,
+        monthlyValues: r.monthlyValues,
+        totalValue: round2(sumArr(r.monthlyValues)),
+        children: [],
+      }));
+    if (eaArr && hasNonZero(eaArr, 2)) {
+      ch.push({
+        key: `${subPrefix}:ea`,
+        label: "Employment allowance",
+        depth: 2,
+        monthlyValues: eaArr,
+        totalValue: round2(sumArr(eaArr)),
+        children: [],
+      });
+    }
+    if (adjArr && hasNonZero(adjArr, 2)) {
+      ch.push({
+        key: `${subPrefix}:adj`,
+        label: "Manual adjustment",
+        depth: 2,
+        monthlyValues: adjArr,
+        totalValue: round2(sumArr(adjArr)),
+        isAdjustment: true,
+        children: [],
+      });
+    }
+    return ch;
+  };
+
+  const nodes = [];
+  if (hasNonZero(netParent)) {
+    nodes.push({
+      key: `${prefix}:sal:netPayroll`,
+      label: "Net Payroll",
+      depth: 1,
+      monthlyValues: netParent,
+      totalValue: round2(sumArr(netParent)),
+      children: buildEmpChildren(`${prefix}:sal:net`, netEmpMap, { adjArr: netManualAdj }),
+    });
+  }
+  if (hasNonZero(hmrcParent)) {
+    nodes.push({
+      key: `${prefix}:sal:hmrc`,
+      label: "HMRC (PAYE & NICs)",
+      depth: 1,
+      monthlyValues: hmrcParent,
+      totalValue: round2(sumArr(hmrcParent)),
+      children: buildEmpChildren(`${prefix}:sal:hmrc`, hmrcEmpMap, { eaArr: hmrcEaAdj, adjArr: hmrcManualAdj }),
+    });
+  }
+  if (hasNonZero(pensionParent)) {
+    nodes.push({
+      key: `${prefix}:sal:pension`,
+      label: "Pension",
+      depth: 1,
+      monthlyValues: pensionParent,
+      totalValue: round2(sumArr(pensionParent)),
+      children: buildEmpChildren(`${prefix}:sal:pen`, penEmpMap, { adjArr: penManualAdj }),
+    });
+  }
+
+  if (keyData?.outgoingsMeta?.profitShareCash && keyData?.outgoings?.headers) {
+    const outgYmMap = CashDeepDiveEngine.getOutgoingsHeaderYmMap(keyData.outgoings.headers);
+    const psCashMonthly = monthDates.map((d) => {
+      const hit = outgYmMap.get(`${d.getFullYear()}-${d.getMonth()}`);
+      if (!hit) return 0;
+      const psCash = parseMoney(keyData.outgoingsMeta.profitShareCash?.[hit.y - 1]?.[hit.c] || 0);
+      return Math.abs(psCash) >= 0.01 ? round2(-psCash) : 0;
+    });
+    if (hasNonZero(psCashMonthly)) {
+      nodes.push({
+        key: `${prefix}:sal:profitSharePayment`,
+        label: "Profit share payment",
+        depth: 1,
+        monthlyValues: psCashMonthly,
+        totalValue: round2(sumArr(psCashMonthly)),
+        children: [],
+      });
+    }
+  }
+
+  appendMonthlyAdjustmentNodes({
+    nodes,
+    prefix,
+    monthCount,
+    parentMonthlyValues: parentValues,
+    parentTotalValue: sumArr(parentValues),
+  });
+  return nodes;
+}
+
+/**
+ * Builds multi-month expansion nodes for CashflowView across `rollingMonths`.
+ */
+export function buildCashflowExpansionNodes({
+  ddType,
+  groupBy = null,
+  rollingMonths = [],
+  parentValues = [],
+  getBreakdown = null,
+  getNote = null,
+  keyData,
+  isRestricted = false,
+  sectionKey = "excl",
+} = {}) {
+  if (!ddType || !Array.isArray(rollingMonths) || rollingMonths.length === 0) return [];
+  if (ddType === "cashSalaries" && isRestricted) return [];
+
+  const resolvedGroupBy = groupBy || getDefaultGroupByForExpansion(ddType);
+
+  const KEY_DATA_TYPES = [
+    "cashConfInflow",
+    "cashPipeInflow",
+    "dirCash_excl",
+    "cashDirCosts",
+    "cashSalaries",
+    "conCash_excl",
+    "cashContractors",
+    "cashOutgoings",
+  ];
+  if (KEY_DATA_TYPES.includes(ddType) && !keyData) return [];
+
+  const monthCount = rollingMonths.length;
+  const monthDates = rollingMonths.map((m) => DeepDiveEngine.parseHeaderDate(m) || new Date());
+  const { tenantVatRate } = getEffectiveClientConfig(keyData, false);
+  const allJobs = keyData?.jobs?.all || [
+    ...(keyData?.jobs?.confirmed || []),
+    ...(keyData?.jobs?.pipeline || []),
+  ];
+  const configuredPls = keyData?.formOptions?.productLines || keyData?.productLines || [];
+  const prefix = `cf:${sectionKey}:${ddType}`;
+
+  // 1. Confirmed / Pipeline Cash Incoming (supports Group by)
+  if (ddType === "cashConfInflow" || ddType === "cashPipeInflow") {
+    const monthlyJobLists = monthDates.map((d) =>
+      CashDeepDiveEngine.getJobCash(allJobs, d, ddType, tenantVatRate).map((j) => ({
+        ...j,
+        type: j.jobType || j.type || "Project",
+        isRetainer: String(j.jobType || j.type || "").toLowerCase().includes("retainer"),
+        status: j.isPipeline ? "pipeline" : "confirmed",
+      }))
+    );
+    const nodes = buildGroupedJobNodes({
+      prefix: `${prefix}:${resolvedGroupBy}`,
+      monthCount,
+      monthlyJobLists,
+      groupBy: resolvedGroupBy,
+      configuredProductLines: configuredPls,
+    });
+    appendMonthlyAdjustmentNodes({
+      nodes,
+      prefix,
+      monthCount,
+      parentMonthlyValues: parentValues,
+      parentTotalValue: sumArr(parentValues),
+      manualLabel: "Manual adjustment",
+    });
+    return nodes;
+  }
+
+  // 2. Direct / Pass-through Costs Outgoing
+  if (ddType === "dirCash_excl" || ddType === "cashDirCosts") {
+    const monthlyJobLists = monthDates.map((d) =>
+      CashDeepDiveEngine.getJobCash(allJobs, d, ddType, tenantVatRate).map((j) => ({
+        ...j,
+        type: j.jobType || j.type || "Project",
+        isRetainer: String(j.jobType || j.type || "").toLowerCase().includes("retainer"),
+        status: j.isPipeline ? "pipeline" : "confirmed",
+      }))
+    );
+    const nodes = buildGroupedJobNodes({
+      prefix: `${prefix}:${resolvedGroupBy}`,
+      monthCount,
+      monthlyJobLists,
+      groupBy: resolvedGroupBy,
+      configuredProductLines: configuredPls,
+      isPipelineMixed: ddType === "cashDirCosts",
+    });
+    appendMonthlyAdjustmentNodes({
+      nodes,
+      prefix,
+      monthCount,
+      parentMonthlyValues: parentValues,
+      parentTotalValue: sumArr(parentValues),
+    });
+    return nodes;
+  }
+
+  // 3. Salaries Cash Outgoing (Net Payroll, HMRC, Pension -> Individual Employees)
+  if (ddType === "cashSalaries") {
+    return buildCashSalariesBreakdownNodes({
+      prefix,
+      monthDates,
+      parentValues,
+      salariesData: keyData.salaries,
+      keyData,
+    });
+  }
+
+  // 4. Contractors Outgoing
+  if (ddType === "conCash_excl" || ddType === "cashContractors") {
+    const conType = ddType === "conCash_excl" ? "conCash_excl" : "conCash_incl";
+    const vendorMap = new Map();
+    for (let m = 0; m < monthCount; m++) {
+      const list = CashDeepDiveEngine.getOutgoingsCash(monthDates[m], conType, keyData, tenantVatRate);
+      for (const item of list) {
+        const name = String(item.vendor || item.name || "Contractor").trim();
+        let rec = vendorMap.get(name);
+        if (!rec) {
+          rec = { label: name, monthlyValues: new Array(monthCount).fill(0) };
+          vendorMap.set(name, rec);
+        }
+        rec.monthlyValues[m] = round2(rec.monthlyValues[m] + (Number(item.amount) || 0));
+      }
+    }
+    const nodes = Array.from(vendorMap.values())
+      .filter((n) => hasNonZero(n.monthlyValues))
+      .sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" }))
+      .map((n, idx) => ({
+        key: `${prefix}:con:${idx}:${n.label}`,
+        label: n.label,
+        depth: 1,
+        monthlyValues: n.monthlyValues,
+        totalValue: round2(sumArr(n.monthlyValues)),
+        children: [],
+      }));
+    appendMonthlyAdjustmentNodes({
+      nodes,
+      prefix,
+      monthCount,
+      parentMonthlyValues: parentValues,
+      parentTotalValue: sumArr(parentValues),
+    });
+    return nodes;
+  }
+
+  // 5. Other Expenses Outgoing (Category -> Option A Supplier -> Dated cash transaction)
+  if (ddType === "cashOutgoings") {
+    const catMap = new Map();
+    for (let m = 0; m < monthCount; m++) {
+      const list = CashDeepDiveEngine.getOutgoingsCash(monthDates[m], "expCash", keyData, tenantVatRate);
+      for (const item of list) {
+        const catName = String(item.name || "General Expenses").trim();
+        let cat = catMap.get(catName);
+        if (!cat) {
+          cat = { label: catName, monthlyValues: new Array(monthCount).fill(0), supplierMap: new Map() };
+          catMap.set(catName, cat);
+        }
+        cat.monthlyValues[m] = round2(cat.monthlyValues[m] + (Number(item.amount) || 0));
+        if (Array.isArray(item.transactions)) {
+          for (const tx of item.transactions) {
+            const supName = String(tx.supplier || "").trim() || "Unspecified supplier";
+            let sup = cat.supplierMap.get(supName);
+            if (!sup) {
+              sup = { supplier: supName, monthlyValues: new Array(monthCount).fill(0), txns: [] };
+              cat.supplierMap.set(supName, sup);
+            }
+            const tAmt = round2(Number(tx.amount) || 0);
+            sup.monthlyValues[m] = round2(sup.monthlyValues[m] + tAmt);
+            sup.txns.push({
+              date: tx.paidDate || tx.date || "",
+              ref: String(tx.ref || "").trim(),
+              amount: tAmt,
+              isUnreconciled: Boolean(tx.isUnreconciled),
+              monthIdx: m,
+            });
+          }
+        }
+      }
+    }
+
+    const nodes = Array.from(catMap.values())
+      .filter((c) => hasNonZero(c.monthlyValues))
+      .sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" }))
+      .map((cat, cIdx) => {
+        const children = [];
+        if (cat.supplierMap.size > 0) {
+          const supSums = new Array(monthCount).fill(0);
+          Array.from(cat.supplierMap.values())
+            .filter((s) => hasNonZero(s.monthlyValues) || s.txns.length > 0)
+            .sort((a, b) => Math.abs(sumArr(b.monthlyValues)) - Math.abs(sumArr(a.monthlyValues)))
+            .forEach((sup, sIdx) => {
+              for (let m = 0; m < monthCount; m++) supSums[m] = round2(supSums[m] + sup.monthlyValues[m]);
+              children.push({
+                key: `${prefix}:cat:${cIdx}:sup:${sIdx}:${sup.supplier}`,
+                label: sup.supplier,
+                depth: 2,
+                monthlyValues: sup.monthlyValues,
+                totalValue: round2(sumArr(sup.monthlyValues)),
+                children: sup.txns.map((tx, tIdx) => {
+                  const mv = new Array(monthCount).fill(0);
+                  mv[tx.monthIdx] = tx.amount;
+                  return {
+                    key: `${prefix}:cat:${cIdx}:sup:${sIdx}:txn:${tIdx}`,
+                    label: tx.ref ? `${tx.date || "Txn"} · ${tx.ref}` : (tx.date || "Transaction"),
+                    subLabel: tx.isUnreconciled ? "Pending" : undefined,
+                    depth: 3,
+                    monthlyValues: mv,
+                    totalValue: tx.amount,
+                    isTransaction: true,
+                    children: [],
+                  };
+                }),
+              });
+            });
+          const rem = cat.monthlyValues.map((cv, m) => round2(cv - supSums[m]));
+          if (hasNonZero(rem, 0.01)) {
+            children.push({
+              key: `${prefix}:cat:${cIdx}:forecast_rem`,
+              label: "Forecast / unallocated",
+              depth: 2,
+              monthlyValues: rem,
+              totalValue: round2(sumArr(rem)),
+              isAdjustment: true,
+              children: [],
+            });
+          }
+        }
+        return {
+          key: `${prefix}:cat:${cIdx}:${cat.label}`,
+          label: cat.label,
+          depth: 1,
+          monthlyValues: cat.monthlyValues,
+          totalValue: round2(sumArr(cat.monthlyValues)),
+          children,
+        };
+      });
+
+    appendMonthlyAdjustmentNodes({
+      nodes,
+      prefix,
+      monthCount,
+      parentMonthlyValues: parentValues,
+      parentTotalValue: sumArr(parentValues),
+    });
+    return nodes;
+  }
+
+  // 6. Flat cash rows (Tax payments, Dividends as salary, Non-op income/expenses, Other movements)
+  if (typeof getBreakdown === "function") {
+    const baseMap = new Map();
+    const adjMonthly = new Array(monthCount).fill(0);
+    for (let m = 0; m < monthCount; m++) {
+      const fb = getBreakdown(m);
+      for (const bi of fb?.baseItems || []) {
+        let rec = baseMap.get(bi.title);
+        if (!rec) {
+          rec = { label: bi.title, monthlyValues: new Array(monthCount).fill(0) };
+          baseMap.set(bi.title, rec);
+        }
+        rec.monthlyValues[m] = round2(rec.monthlyValues[m] + (Number(bi.amount) || 0));
+      }
+      adjMonthly[m] = round2(Number(fb?.adjTotal) || 0);
+    }
+    const nodes = Array.from(baseMap.values())
+      .filter((n) => hasNonZero(n.monthlyValues))
+      .map((n, idx) => ({
+        key: `${prefix}:base:${idx}:${n.label}`,
+        label: n.label,
+        depth: 1,
+        monthlyValues: n.monthlyValues,
+        totalValue: round2(sumArr(n.monthlyValues)),
+        children: [],
+      }));
+    if (hasNonZero(adjMonthly, 0.01)) {
+      const firstNote = typeof getNote === "function"
+        ? rollingMonths.map((_, m) => getNote(m)).find((x) => Boolean(x)) || ""
+        : "";
+      nodes.push({
+        key: `${prefix}:adj`,
+        label: firstNote ? `Manual adjustment (${firstNote})` : "Manual adjustment",
+        depth: 1,
+        monthlyValues: adjMonthly,
+        totalValue: round2(sumArr(adjMonthly)),
+        isAdjustment: true,
+        children: [],
+      });
+    }
+    // Only return breakdown if there are >1 sub-rows or an explicit adjustment/split (e.g. Corp tax + VAT)
+    if (nodes.length > 1 || (nodes.length === 1 && (nodes[0].isAdjustment || ddType === "cashTaxes"))) {
+      return nodes;
+    }
+  }
+
+  return [];
+}
+
+/**
+ * Recursively emits CSV rows for any currently expanded nodes.
+ */
+export function flattenExpandedNodesForCsv(nodes = [], openMap = {}, formatRowFn) {
+  const rows = [];
+  if (!Array.isArray(nodes)) return rows;
+  for (const node of nodes) {
+    rows.push(formatRowFn(node));
+    if (node.children?.length && openMap?.[node.key]) {
+      rows.push(...flattenExpandedNodesForCsv(node.children, openMap, formatRowFn));
+    }
+  }
+  return rows;
+}
+
+/**
+ * Builds a DeepDivePopover payload when clicking a monthly or total cell on an expanded sub-row.
+ */
+export function buildNodeCellPopoverData({ node, mIdx = 0, periodLabel = "", cellVal = 0 }) {
+  if (!node) return null;
+  const isTotal = mIdx === -1;
+  const children = Array.isArray(node.children) ? node.children : [];
+  const items = [];
+
+  for (const ch of children) {
+    const amt = isTotal ? Number(ch.totalValue) || 0 : Number(ch.monthlyValues?.[mIdx]) || 0;
+    if (Math.abs(amt) < 0.005) continue;
+    items.push({
+      name: ch.label,
+      detail: ch.subLabel || "",
+      amount: round2(amt),
+    });
+  }
+
+  if (items.length === 0) {
+    items.push({
+      name: node.label,
+      detail: node.subLabel || "",
+      amount: round2(Number(cellVal) || 0),
+    });
+  }
+
+  return {
+    title: node.label,
+    period: periodLabel,
+    total: round2(Number(cellVal) || 0),
+    items,
+    sections: null,
+  };
+}

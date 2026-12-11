@@ -383,3 +383,546 @@ test("Cat55-3: Full offline /api/pma/expenses Copy-from-budget roundtrip persist
     resetOfflineHarness();
   }
 });
+
+test("Cat55-4: computeBulkCopyPlan plans missing budget-only categories, VAT overrides, duplicate summing, scope filtering, and slot shortfalls", () => {
+  const { computeBulkCopyPlan } = loadExpensesViewHelpers();
+
+  const monthCols = Array.from({ length: 12 }, (_, idx) => {
+    const colIdx = 21 + idx;
+    let t = colIdx + 1;
+    let letter = "";
+    while (t > 0) {
+      const rem = (t - 1) % 26;
+      letter = String.fromCharCode(65 + rem) + letter;
+      t = Math.floor((t - 1) / 26);
+    }
+    const mm = String(idx + 1).padStart(2, "0");
+    return { colLetter: letter, label: `M${idx + 1} 27`, isoMonth: `2027-${mm}`, isReconciled: false };
+  });
+
+  const expensesData = {
+    fyConfigs: [{ id: "fy2", label: "FY27 total", monthCols }],
+    expenses: [
+      {
+        sheetRow: 126,
+        category: "Accountancy",
+        isDelivery: false,
+        isPopulated: true,
+        isSystemRow: false,
+        fyData: {
+          fy2: {
+            months: monthCols.map((m) => ({ colLetter: m.colLetter, isoMonth: m.isoMonth, value: "£1,500" })),
+          },
+        },
+      },
+    ],
+  };
+
+  const budgetExpensesData = {
+    hasBudget: true,
+    fyConfigs: [{ id: "fy2", label: "FY27 total", monthCols: monthCols.map(({ isoMonth, label }) => ({ isoMonth, label })) }],
+    expenses: [
+      {
+        category: "Accountancy",
+        deliveryPct: "0%",
+        isDelivery: false,
+        fyData: {
+          fy2: {
+            months: monthCols.map((m) => ({ isoMonth: m.isoMonth, amount: 1500, value: "1500" })),
+          },
+        },
+      },
+      {
+        category: "Contingency",
+        deliveryPct: "0%",
+        isDelivery: false,
+        fyData: {
+          fy2: {
+            months: monthCols.map((m) => ({ isoMonth: m.isoMonth, amount: 600, value: "600" })),
+          },
+        },
+      },
+      {
+        category: "Contingency",
+        deliveryPct: "0%",
+        isDelivery: false,
+        fyData: {
+          fy2: {
+            months: monthCols.map((m) => ({ isoMonth: m.isoMonth, amount: 400, value: "400" })),
+          },
+        },
+      },
+      {
+        category: "Subcontractor Buffer",
+        deliveryPct: "100%",
+        isDelivery: true,
+        fyData: {
+          fy2: {
+            months: monthCols.map((m, i) => ({ isoMonth: m.isoMonth, amount: i === 0 ? 500 : 0, value: i === 0 ? "500" : "0" })),
+          },
+        },
+      },
+    ],
+    unnamedExpenses: [],
+  };
+
+  const targetMonthIndices = Array.from({ length: 12 }, (_, i) => i);
+
+  // 1. Default createMissingCategories: false skips Contingency & Subcontractor Buffer
+  const planNoCreate = computeBulkCopyPlan({
+    expensesData,
+    budgetExpensesData,
+    sourceMode: "budget",
+    targetFyIdx: 0,
+    targetMonthIndices,
+    categoryScope: "all",
+    overwriteMode: "overwrite",
+    currencySymbol: "£",
+    createMissingCategories: false,
+  });
+  assert.equal(planNoCreate.changedCount, 0);
+  assert.equal(planNoCreate.categoriesToCreate.length, 0);
+  assert.equal(planNoCreate.skippedBudgetOnlyItems.length, 2);
+  assert.equal(planNoCreate.skippedBudgetOnlyTotal, 12500);
+  assert.equal(planNoCreate.selectedSourceTotal, 18000);
+  assert.equal(planNoCreate.budgetFullSelectedTotal, 30500);
+
+  // 2. createMissingCategories: true sums duplicate Contingency rows (600+400=1000/mo = 12000) and applies VAT override
+  const planCreate = computeBulkCopyPlan({
+    expensesData,
+    budgetExpensesData,
+    sourceMode: "budget",
+    targetFyIdx: 0,
+    targetMonthIndices,
+    categoryScope: "all",
+    overwriteMode: "overwrite",
+    currencySymbol: "£",
+    createMissingCategories: true,
+    newCategoryVatMap: { "contingency__0": "Yes" },
+  });
+  assert.equal(planCreate.changedCount, 0);
+  assert.equal(planCreate.categoriesToCreate.length, 2);
+  const contItem = planCreate.categoriesToCreate.find((x) => x.category === "Contingency");
+  assert.ok(contItem);
+  assert.equal(contItem.total, 12000);
+  assert.equal(contItem.changedMonthCount, 12);
+  assert.equal(contItem.vat, "Yes");
+  assert.equal(contItem.deliveryPct, "0%");
+  assert.equal(planCreate.categoriesToCreateTotal, 12500);
+  assert.equal(planCreate.categoriesToCreateCellCount, 13);
+  assert.equal(planCreate.selectedSourceTotal, 30500);
+  assert.equal(planCreate.projectedFyTotal, 30500);
+  assert.equal(planCreate.budgetFullSelectedTotal, 30500);
+  assert.equal(planCreate.targetMonthCount, 12);
+
+  // 3. Scope filter ("delivery") excludes non-delivery Contingency
+  const planDeliveryOnly = computeBulkCopyPlan({
+    expensesData,
+    budgetExpensesData,
+    sourceMode: "budget",
+    targetFyIdx: 0,
+    targetMonthIndices,
+    categoryScope: "delivery",
+    overwriteMode: "overwrite",
+    currencySymbol: "£",
+    createMissingCategories: true,
+  });
+  assert.deepEqual(
+    planDeliveryOnly.categoriesToCreate.map((x) => x.category),
+    ["Subcontractor Buffer"]
+  );
+  assert.equal(planDeliveryOnly.categoriesToCreateTotal, 500);
+
+  // 4. Slot shortfall when only 1 empty slot remains out of rows 126..224
+  const nearlyFullRows = [];
+  for (let r = 126; r <= 223; r++) {
+    nearlyFullRows.push({
+      sheetRow: r,
+      category: r === 126 ? "Accountancy" : `Existing ${r}`,
+      isDelivery: false,
+      isPopulated: true,
+      isSystemRow: false,
+      fyData: { fy2: { months: monthCols.map((m) => ({ colLetter: m.colLetter, isoMonth: m.isoMonth, value: "£0" })) } },
+    });
+  }
+  const planShortfall = computeBulkCopyPlan({
+    expensesData: { fyConfigs: expensesData.fyConfigs, expenses: nearlyFullRows },
+    budgetExpensesData,
+    sourceMode: "budget",
+    targetFyIdx: 0,
+    targetMonthIndices,
+    categoryScope: "all",
+    overwriteMode: "overwrite",
+    currencySymbol: "£",
+    createMissingCategories: true,
+  });
+  assert.equal(planShortfall.availableEmptySlots, 1);
+  assert.equal(planShortfall.categoriesToCreate.length, 1);
+  assert.equal(planShortfall.missingSlotsShortfall, 1);
+  assert.equal(planShortfall.skippedBudgetOnlyItems.length, 1);
+  assert.equal(planShortfall.skippedBudgetOnlyTotal, 500);
+});
+
+test("Cat55-5: Offline /api/pma/expenses save_batch creates missing budget-only categories cleanly, guards formula conflicts/recon/duplicates, and redacts non-admin sheetRow", async () => {
+  const clientId = makeSyntheticUuid(55501);
+  const f = buildPureRelationalPhase9TenantFixture({
+    clientId,
+    clientName: "Cat55 Create Missing Tenant",
+    clientSheetId: "sb-client-cat55-5",
+    masterSheetId: "sb-master-cat55-5",
+    reconSheetId: "sb-recon-cat55-5",
+  });
+  f.tables.clients[0].metadata.sheet_bridge_mode = "live";
+
+  const MONTHS = [];
+  const SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  for (let i = 0; i < 36; i++) {
+    const dt = new Date(Date.UTC(2025, 1 + i, 1));
+    MONTHS.push(`${SHORT[dt.getUTCMonth()]} ${String(dt.getUTCFullYear()).slice(-2)}`);
+  }
+  const colPositions = [
+    ...Array.from({ length: 12 }, (_, i) => 6 + i),
+    ...Array.from({ length: 12 }, (_, i) => 21 + i),
+    ...Array.from({ length: 12 }, (_, i) => 36 + i),
+  ];
+  const headerRow = { "0": "Category", "1": "VAT?", "4": "Del", "19": "FY26 total", "34": "FY27 total", "49": "FY28 total" };
+  colPositions.forEach((c, idx) => {
+    headerRow[String(c)] = MONTHS[idx];
+  });
+
+  f.tables.tenant_key_info[0].fy_start_date = "2025-02-01";
+  f.tables.pulse_nb_to_find[0].outgoings_rollups = { rowCount: 305, rows: { "0": { ...headerRow } } };
+  f.tables.pulse_nb_to_find[0].budget_rollups = { rowCount: 260, rows: { "0": { ...headerRow } } };
+
+  // Reconcile 2026-02 (col 21) so we can verify reconciled-month rejection in newCategories
+  f.tables.bank_recon_periods = [
+    {
+      client_id: clientId,
+      client_name: f.clientName,
+      month_key: "2602",
+      is_complete: true,
+      completion_value: "TRUE",
+      raw_cr2: { value: true },
+    },
+  ];
+
+  const outBase = f.tables.pulse_outgoing_items[0];
+  f.tables.pulse_outgoing_items = [
+    {
+      ...outBase,
+      id: makeSyntheticUuid(55511),
+      sheet_row_num: 126,
+      sort_order: 126,
+      name: "Accountancy",
+      monthly_amounts: { "22": 1500 },
+      monthly_ym_amounts: { "2026-03": 1500 },
+      custom_formulas: { "22": "=CustomSchedule!W154" },
+      field_formulas: { "ym:2026-03": "=CustomSchedule!W154" },
+      raw_scalars: { "0": "Accountancy", "1": "Yes", "4": 0 },
+    },
+    // Dirty blank-name slot at row 127 that must be skipped while row 128 is clean
+    {
+      ...outBase,
+      id: makeSyntheticUuid(55512),
+      sheet_row_num: 127,
+      sort_order: 127,
+      name: "",
+      monthly_amounts: { "22": 999 },
+      monthly_ym_amounts: { "2026-03": 999 },
+      cell_notes: { "22": "Stale dirty note" },
+      field_notes: { "ym:2026-03": "Stale dirty note" },
+      raw_scalars: { "0": "", "1": "No", "4": 0 },
+    },
+  ];
+
+  f.tables.users = [
+    { email: "admin@cat55-5.test", role: "Admin", is_active: true },
+    { email: "manager@cat55-5.test", role: "ClientManager", is_active: true, assigned_clients: [f.clientName] },
+  ];
+
+  resetOfflineHarness({
+    supabaseSeed: f.tables,
+    supabaseOptions: { strictSchema: true },
+  });
+  memoryCache.clear();
+  invalidateMasterEngineCache();
+  invalidateMasterCoreCache();
+  invalidateSheetContextCache();
+  invalidateTenantKeyInfoCache();
+
+  try {
+    const loginAdmin = createMockReqRes({ method: "GET" }).res;
+    await createSessionForVerifiedEmail("admin@cat55-5.test", loginAdmin, "Google");
+    const adminCookie = (Array.isArray(loginAdmin.getHeader("Set-Cookie"))
+      ? loginAdmin.getHeader("Set-Cookie")[0]
+      : loginAdmin.getHeader("Set-Cookie") || ""
+    ).split(";")[0];
+    const adminHeaders = {
+      cookie: adminCookie,
+      origin: "https://app.pulsedashboard.co.uk",
+      host: "app.pulsedashboard.co.uk",
+    };
+
+    const loginMgr = createMockReqRes({ method: "GET" }).res;
+    await createSessionForVerifiedEmail("manager@cat55-5.test", loginMgr, "Google");
+    const mgrCookie = (Array.isArray(loginMgr.getHeader("Set-Cookie"))
+      ? loginMgr.getHeader("Set-Cookie")[0]
+      : loginMgr.getHeader("Set-Cookie") || ""
+    ).split(";")[0];
+    const mgrHeaders = {
+      cookie: mgrCookie,
+      origin: "https://app.pulsedashboard.co.uk",
+      host: "app.pulsedashboard.co.uk",
+    };
+
+    // 1. Formula conflict on existing row 126 must return 409 BEFORE inserting any newCategories
+    const pConflict = createMockReqRes({
+      method: "POST",
+      headers: adminHeaders,
+      body: {
+        action: "save_batch",
+        clientName: f.clientName,
+        clientId,
+        updates: [
+          {
+            sheetRow: 126,
+            outgoingItemUuid: makeSyntheticUuid(55511),
+            colLetter: "W",
+            monthKey: "2026-03",
+            value: "£1,800",
+          },
+        ],
+        cellNotes: [],
+        newCategories: [
+          {
+            category: "Contingency",
+            vat: "No",
+            deliveryPct: "0%",
+            monthlyEntries: [{ colLetter: "W", monthKey: "2026-03", value: "£1,000" }],
+          },
+        ],
+      },
+    });
+    await expensesHandler(pConflict.req, pConflict.res);
+    assert.equal(pConflict.res.statusCode, 409);
+    assert.equal(pConflict.res.body.requiresFormulaOverride, true);
+
+    const gAfterConflict = createMockReqRes({
+      method: "GET",
+      query: { clientName: f.clientName, clientId, bypassCache: "true" },
+      headers: adminHeaders,
+    });
+    await expensesHandler(gAfterConflict.req, gAfterConflict.res);
+    assert.equal(
+      gAfterConflict.res.body.expenses.some((e) => e.category === "Contingency"),
+      false,
+      "Contingency must NOT be created when 409 formula conflict aborts save_batch"
+    );
+
+    // 2. Reconciled month in newCategories must be rejected before writing
+    const pRecon = createMockReqRes({
+      method: "POST",
+      headers: adminHeaders,
+      body: {
+        action: "save_batch",
+        clientName: f.clientName,
+        clientId,
+        updates: [],
+        cellNotes: [],
+        newCategories: [
+          {
+            category: "Contingency",
+            vat: "No",
+            deliveryPct: "0%",
+            monthlyEntries: [{ colLetter: "V", monthKey: "2026-02", value: "£1,000" }],
+          },
+        ],
+      },
+    });
+    await expensesHandler(pRecon.req, pRecon.res);
+    assert.ok(pRecon.res.statusCode >= 400);
+
+    // 3. Create Contingency with updates: [] (clean slot 128 chosen, dirty slot 127 skipped)
+    const pCreateOnly = createMockReqRes({
+      method: "POST",
+      headers: adminHeaders,
+      body: {
+        action: "save_batch",
+        clientName: f.clientName,
+        clientId,
+        updates: [],
+        cellNotes: [],
+        newCategories: [
+          {
+            category: "Contingency",
+            vat: "Yes",
+            deliveryPct: "0%",
+            monthlyEntries: [
+              { colLetter: "W", monthKey: "2026-03", value: "£1,000" },
+              { colLetter: "X", monthKey: "2026-04", value: "£1,000" },
+            ],
+          },
+        ],
+      },
+    });
+    await expensesHandler(pCreateOnly.req, pCreateOnly.res);
+    assert.equal(pCreateOnly.res.statusCode, 200);
+    assert.equal(pCreateOnly.res.body.success, true);
+    assert.equal(pCreateOnly.res.body.createdCategoriesCount, 1);
+    assert.equal(pCreateOnly.res.body.savedValuesCount, 2);
+    assert.equal(pCreateOnly.res.body.createdCategories[0].sheetRow, 128, "Must skip dirty slot 127 and pick clean slot 128");
+    assert.equal(pCreateOnly.res.body.createdCategories[0].vat, "Yes");
+
+    const gAfterCreate = createMockReqRes({
+      method: "GET",
+      query: { clientName: f.clientName, clientId, bypassCache: "true" },
+      headers: adminHeaders,
+    });
+    await expensesHandler(gAfterCreate.req, gAfterCreate.res);
+    assert.equal(gAfterCreate.res.statusCode, 200);
+    const contRow = gAfterCreate.res.body.expenses.find((e) => e.category === "Contingency");
+    assert.ok(contRow);
+    assert.equal(contRow.sheetRow, 128);
+    assert.equal(contRow.vat, "Yes");
+    assert.match(contRow.fyData.fy2.months[1].value, /^£1,000(\.00)?$/);
+    assert.match(contRow.fyData.fy2.months[2].value, /^£1,000(\.00)?$/);
+
+    // 4. Re-submitting same category name routes monthly amounts to existing row instead of duplicating
+    const pDupCheck = createMockReqRes({
+      method: "POST",
+      headers: adminHeaders,
+      body: {
+        action: "save_batch",
+        clientName: f.clientName,
+        clientId,
+        updates: [],
+        cellNotes: [],
+        newCategories: [
+          {
+            category: "Contingency",
+            vat: "Yes",
+            deliveryPct: "0%",
+            monthlyEntries: [{ colLetter: "Y", monthKey: "2026-05", value: "£1,200" }],
+          },
+        ],
+      },
+    });
+    await expensesHandler(pDupCheck.req, pDupCheck.res);
+    assert.equal(pDupCheck.res.statusCode, 200);
+    assert.equal(pDupCheck.res.body.createdCategoriesCount, 0);
+    assert.equal(pDupCheck.res.body.savedValuesCount, 1);
+
+    // 5. Non-admin session must have sheetRow stripped from createdCategories
+    const pMgrCreate = createMockReqRes({
+      method: "POST",
+      headers: mgrHeaders,
+      body: {
+        action: "save_batch",
+        clientName: f.clientName,
+        clientId,
+        updates: [],
+        cellNotes: [],
+        newCategories: [
+          {
+            category: "Manager Added Cat",
+            vat: "No",
+            deliveryPct: "100%",
+            monthlyEntries: [{ colLetter: "W", monthKey: "2026-03", value: "£250" }],
+          },
+        ],
+      },
+    });
+    await expensesHandler(pMgrCreate.req, pMgrCreate.res);
+    assert.equal(pMgrCreate.res.statusCode, 200);
+    assert.equal(pMgrCreate.res.body.createdCategoriesCount, 1);
+    assert.equal(
+      "sheetRow" in pMgrCreate.res.body.createdCategories[0],
+      false,
+      "Non-admin response must redact sheetRow from createdCategories"
+    );
+
+    // 6. When clean slots are exhausted, dirty slot 127 is reused and its stale values/notes are cleared
+    const occupiedTables = {
+      ...f.tables,
+      pulse_outgoing_items: Array.from({ length: 99 }, (_, i) => {
+        const rn = 126 + i;
+        if (rn === 127) {
+          return f.tables.pulse_outgoing_items[1];
+        }
+        return {
+          ...outBase,
+          id: makeSyntheticUuid(55600 + rn),
+          sheet_row_num: rn,
+          sort_order: rn,
+          name: `Occupied ${rn}`,
+          monthly_amounts: {},
+          monthly_ym_amounts: {},
+          raw_scalars: { "0": `Occupied ${rn}`, "1": "No", "4": 0 },
+        };
+      }),
+    };
+    resetOfflineHarness({
+      supabaseSeed: occupiedTables,
+      supabaseOptions: { strictSchema: true },
+    });
+    memoryCache.clear();
+    invalidateMasterEngineCache();
+    invalidateMasterCoreCache();
+    invalidateSheetContextCache();
+    invalidateTenantKeyInfoCache();
+
+    const pDirtyReuse = createMockReqRes({
+      method: "POST",
+      headers: adminHeaders,
+      body: {
+        action: "save_batch",
+        clientName: f.clientName,
+        clientId,
+        updates: [],
+        cellNotes: [],
+        newCategories: [
+          {
+            category: "Reused Slot Cat",
+            vat: "No",
+            deliveryPct: "0%",
+            monthlyEntries: [{ colLetter: "X", monthKey: "2026-04", value: "£500" }],
+          },
+        ],
+      },
+    });
+    await expensesHandler(pDirtyReuse.req, pDirtyReuse.res);
+    assert.equal(pDirtyReuse.res.statusCode, 200);
+    assert.equal(pDirtyReuse.res.body.createdCategories[0].sheetRow, 127);
+
+    const gAfterDirtyReuse = createMockReqRes({
+      method: "GET",
+      query: { clientName: f.clientName, clientId, bypassCache: "true" },
+      headers: adminHeaders,
+    });
+    await expensesHandler(gAfterDirtyReuse.req, gAfterDirtyReuse.res);
+    const reusedRow = gAfterDirtyReuse.res.body.expenses.find((e) => e.sheetRow === 127);
+    assert.equal(reusedRow?.category, "Reused Slot Cat");
+    assert.equal(reusedRow?.fyData?.fy2?.months?.[1]?.value, "£0");
+    assert.equal(reusedRow?.fyData?.fy2?.months?.[1]?.note || "", "");
+    assert.match(reusedRow?.fyData?.fy2?.months?.[2]?.value, /^£500(\.00)?$/);
+  } finally {
+    memoryCache.clear();
+    invalidateMasterEngineCache();
+    invalidateMasterCoreCache();
+    invalidateSheetContextCache();
+    invalidateTenantKeyInfoCache();
+    resetOfflineHarness();
+  }
+});
+
+test("Cat55-6: Source guards verify missing budget category creation UI, uncollapsed warnings, and non-admin redaction", () => {
+  const expViewSrc = readRel("components/ExpensesView.jsx");
+  assert.ok(expViewSrc.includes("createMissingCategories"), "ExpensesView must support createMissingCategories");
+  assert.ok(expViewSrc.includes("budgetFullSelectedTotal"), "ExpensesView must surface full budget total comparison");
+  assert.ok(expViewSrc.includes("executeBudgetCopyWithNewCategories"), "ExpensesView must batch-save created categories");
+  assert.ok(expViewSrc.includes("Create {copyModalPlan.budgetOnlyItems.length} missing budget"), "ExpensesView must surface missing budget categories prominently");
+
+  const apiSrc = readRel("pages/api/pma/expenses.js");
+  assert.ok(apiSrc.includes("newCategories"), "API /api/pma/expenses save_batch must accept newCategories");
+  assert.ok(apiSrc.includes("createdCategories.map(({ sheetRow: _sr"), "API must strip sheetRow from createdCategories for non-admins");
+});

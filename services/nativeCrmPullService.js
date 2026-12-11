@@ -29,7 +29,7 @@ import {
   assertValidMondayBoardId,
   assertValidMondayCursor,
   assertValidGraphSegment,
-  connectorFetch,
+  fetchConnectorWithRetry_,
   applySlotReuseDeltaGrid,
   readKeyInfoCellRaw,
   loadConnectorContextState,
@@ -464,10 +464,11 @@ async function fetchHubSpotCrm_({ accessToken, fetchImpl, sleepImpl, timeZone })
     "Content-Type": "application/json",
   };
 
-  const propRes = await connectorFetch("https://api.hubapi.com/crm/v3/properties/deals", {
-    headers,
-    fetchImpl,
-  });
+  const propRes = await fetchConnectorWithRetry_(
+    "https://api.hubapi.com/crm/v3/properties/deals",
+    { headers },
+    { label: "HubSpot Properties", fetchImpl }
+  );
   if (!propRes.ok) {
     throw new Error(`Error fetching Deal Properties: ${propRes.text || propRes.status}`);
   }
@@ -485,17 +486,20 @@ async function fetchHubSpotCrm_({ accessToken, fetchImpl, sleepImpl, timeZone })
   let after = 0;
   let hasMore = true;
   while (hasMore) {
-    const searchRes = await connectorFetch("https://api.hubapi.com/crm/v3/objects/deals/search", {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        filterGroups: [],
-        properties: allPropertyNames,
-        limit: 100,
-        after,
-      }),
-      fetchImpl,
-    });
+    const searchRes = await fetchConnectorWithRetry_(
+      "https://api.hubapi.com/crm/v3/objects/deals/search",
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          filterGroups: [],
+          properties: allPropertyNames,
+          limit: 100,
+          after,
+        }),
+      },
+      { label: "HubSpot Deals", fetchImpl, sleepImpl: sleeper }
+    );
     if (!searchRes.ok) {
       throw new Error(`HubSpot API Error: ${searchRes.json?.message || searchRes.text || searchRes.status}`);
     }
@@ -587,10 +591,11 @@ async function fetchPipedriveCrm_({ accessToken, fetchImpl, sleepImpl, timeZone 
   const sleeper = typeof sleepImpl === "function" ? sleepImpl : defaultSleepMs;
   const headers = { Authorization: `Bearer ${accessToken}` };
 
-  const fieldsRes = await connectorFetch("https://api.pipedrive.com/v1/dealFields", {
-    headers,
-    fetchImpl,
-  });
+  const fieldsRes = await fetchConnectorWithRetry_(
+    "https://api.pipedrive.com/v1/dealFields",
+    { headers },
+    { label: "Pipedrive DealFields", fetchImpl, sleepImpl: sleeper }
+  );
   if (!fieldsRes.ok) {
     throw new Error(`Error fetching Deal Fields: ${fieldsRes.text || fieldsRes.status}`);
   }
@@ -604,9 +609,10 @@ async function fetchPipedriveCrm_({ accessToken, fetchImpl, sleepImpl, timeZone 
   const limit = 100;
   let hasMore = true;
   while (hasMore) {
-    const res = await connectorFetch(
+    const res = await fetchConnectorWithRetry_(
       `https://api.pipedrive.com/v1/deals?start=${start}&limit=${limit}`,
-      { headers, fetchImpl }
+      { headers },
+      { label: "Pipedrive Deals", fetchImpl, sleepImpl: sleeper }
     );
     if (!res.ok) {
       throw new Error(`Pipedrive API Error: ${res.json?.error || res.text || res.status}`);
@@ -722,15 +728,18 @@ async function fetchPipedriveCrm_({ accessToken, fetchImpl, sleepImpl, timeZone 
 // ============================================================================
 
 async function makeMondayGraphQLRequest_({ accessToken, query, fetchImpl }) {
-  const res = await connectorFetch("https://api.monday.com/v2", {
-    method: "POST",
-    headers: {
-      Authorization: accessToken,
-      "Content-Type": "application/json",
+  const res = await fetchConnectorWithRetry_(
+    "https://api.monday.com/v2",
+    {
+      method: "POST",
+      headers: {
+        Authorization: accessToken,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ query }),
     },
-    body: JSON.stringify({ query }),
-    fetchImpl,
-  });
+    { label: "Monday GraphQL", fetchImpl }
+  );
   if (res.json?.errors) {
     throw new Error(`Monday GraphQL Error: ${JSON.stringify(res.json.errors)}`);
   }
@@ -886,10 +895,11 @@ async function fetchClickUpCrm_({ accessToken, keyInfoGrid, fetchImpl, sleepImpl
   let hasMore = true;
   while (hasMore) {
     const viewUrl = `https://api.clickup.com/api/v2/view/${encodeURIComponent(viewId)}/task?page=${page}&include_custom_fields=true`;
-    const res = await connectorFetch(viewUrl, {
-      headers: { Authorization: accessToken },
-      fetchImpl,
-    });
+    const res = await fetchConnectorWithRetry_(
+      viewUrl,
+      { headers: { Authorization: accessToken } },
+      { label: "ClickUp View", fetchImpl, sleepImpl: sleeper }
+    );
     if (!res.ok) {
       throw new Error(`ClickUp API Error: ${res.json?.err || res.text} (Code: ${res.json?.ECODE || res.status})`);
     }
@@ -990,10 +1000,11 @@ async function fetchCloseCrm_({ accessToken, fetchImpl, sleepImpl, timeZone }) {
   const sleeper = typeof sleepImpl === "function" ? sleepImpl : defaultSleepMs;
   const headers = { Authorization: `Bearer ${accessToken}` };
 
-  const cfRes = await connectorFetch("https://api.close.com/api/v1/custom_field/opportunity/", {
-    headers,
-    fetchImpl,
-  });
+  const cfRes = await fetchConnectorWithRetry_(
+    "https://api.close.com/api/v1/custom_field/opportunity/",
+    { headers },
+    { label: "Close Fields", fetchImpl, sleepImpl: sleeper }
+  );
   if (!cfRes.ok) {
     throw new Error(`Close API Error: ${cfRes.json?.error || cfRes.text || cfRes.status}`);
   }
@@ -1006,9 +1017,10 @@ async function fetchCloseCrm_({ accessToken, fetchImpl, sleepImpl, timeZone }) {
   let skip = 0;
   const limit = 100;
   while (hasMore) {
-    const oppRes = await connectorFetch(
+    const oppRes = await fetchConnectorWithRetry_(
       `https://api.close.com/api/v1/opportunity/?_skip=${skip}&_limit=${limit}`,
-      { headers, fetchImpl }
+      { headers },
+      { label: "Close Opportunities", fetchImpl, sleepImpl: sleeper }
     );
     if (!oppRes.ok) {
       throw new Error(`Close API Error: ${oppRes.json?.error || oppRes.text || oppRes.status}`);
@@ -1116,7 +1128,11 @@ async function fetchCapsuleCrm_({ accessToken, fetchImpl, sleepImpl, timeZone })
   let hasMore = true;
   while (hasMore) {
     const url = `https://api.capsulecrm.com/api/v2/opportunities?embed=party,milestone,fields&page=${page}&perPage=${perPage}`;
-    const res = await connectorFetch(url, { headers, fetchImpl });
+    const res = await fetchConnectorWithRetry_(
+      url,
+      { headers },
+      { label: "Capsule Opportunities", fetchImpl, sleepImpl: sleeper }
+    );
     if (!res.ok) {
       throw new Error(`Capsule API Error: ${res.json?.message || res.text || res.status}`);
     }
@@ -1678,10 +1694,11 @@ async function fetchExternalGoogleSheetCrm_({
 
   // Metadata preflight (matches 6_Routing_Logic.gs:359-380)
   const metaUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(targetSheetId)}?fields=sheets.properties.title`;
-  const metaRes = await connectorFetch(metaUrl, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-    fetchImpl,
-  });
+  const metaRes = await fetchConnectorWithRetry_(
+    metaUrl,
+    { headers: { Authorization: `Bearer ${accessToken}` } },
+    { label: "External Sheet Metadata", fetchImpl }
+  );
   if (!metaRes.ok) {
     throw new Error(`Access denied (HTTP ${metaRes.status}) while verifying target Google Sheet metadata via OAuth.`);
   }
@@ -1693,10 +1710,11 @@ async function fetchExternalGoogleSheetCrm_({
   }
 
   const apiUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(targetSheetId)}/values/${encodeURIComponent(tabName)}?valueRenderOption=FORMATTED_VALUE`;
-  const res = await connectorFetch(apiUrl, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-    fetchImpl,
-  });
+  const res = await fetchConnectorWithRetry_(
+    apiUrl,
+    { headers: { Authorization: `Bearer ${accessToken}` } },
+    { label: "External Sheet Values", fetchImpl }
+  );
   if (!res.ok) {
     throw new Error(`Google Sheets REST API fetch failed (HTTP ${res.status}) for the configured external sheet.`);
   }
@@ -1847,14 +1865,17 @@ async function fetchExternalExcelCrm_({ accessToken, keyInfoGrid, existingBridge
   const url =
     `https://graph.microsoft.com/v1.0/drives/${encodeURIComponent(driveId)}` +
     `/items/${encodeURIComponent(fileId)}/workbook/worksheets/${encodeURIComponent(sheetName)}/usedRange?t=${cacheBuster}`;
-  const res = await connectorFetch(url, {
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      "Cache-Control": "no-cache, no-store, must-revalidate",
-      Pragma: "no-cache",
+  const res = await fetchConnectorWithRetry_(
+    url,
+    {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Cache-Control": "no-cache, no-store, must-revalidate",
+        Pragma: "no-cache",
+      },
     },
-    fetchImpl,
-  });
+    { label: "External Excel Values", fetchImpl }
+  );
   if (res.json?.error) {
     throw new Error(`Graph API Error: ${res.json.error.message || JSON.stringify(res.json.error)}`);
   }
@@ -2567,6 +2588,8 @@ export async function saveExternalCrmGrid(supabase, ctx, sourceKind, grid = []) 
   const headers = Array.isArray(rows[0]) ? rows[0].map((h) => String(h ?? "").trim()) : [];
   const nowIso = new Date().toISOString();
 
+  const sysIdIdx = headers.findIndex((h) => String(h || "").trim().toLowerCase() === "system id (do not edit)");
+
   const payload = rows.map((r, rowOrder) => {
     const vals = Array.isArray(r) ? [...r] : [];
     const isHeader = rowOrder === 0;
@@ -2582,13 +2605,17 @@ export async function saveExternalCrmGrid(supabase, ctx, sourceKind, grid = []) 
     const firstVal = !isHeader && vals.length > 0 && (typeof vals[0] === "string" || typeof vals[0] === "number")
       ? String(vals[0]).trim().slice(0, 255)
       : "";
+    const sysIdVal =
+      !isHeader && sysIdIdx >= 0 && vals[sysIdIdx] !== undefined && vals[sysIdIdx] !== null && String(vals[sysIdIdx]).trim() !== ""
+        ? String(vals[sysIdIdx]).trim().slice(0, 255)
+        : firstVal;
     return {
       client_id: ctx.clientId,
       client_name: ctx.clientName || "",
       source_kind: sourceKind,
       row_order: rowOrder,
       is_header: isHeader,
-      external_row_id: firstVal,
+      external_row_id: sysIdVal,
       row_values: vals,
       row_object: { ...obj },
       updated_at: nowIso,

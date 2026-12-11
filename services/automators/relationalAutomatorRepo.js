@@ -68,7 +68,7 @@ import {
 } from "../nativeMasterComparisonService.js";
 import { insertAutomationLogEntries } from "../nativeSyncOrchestratorService.js";
 import { invalidateMasterEngineCache } from "../masterEngineCore.js";
-import { checkStage3SchemaStatus } from "../stage3SchemaStatus.js";
+import { checkStage3SchemaStatus, serializeOutgoingPeriodTransactionsJson } from "../stage3SchemaStatus.js";
 
 if (typeof window !== "undefined") {
   throw new Error("services/automators/relationalAutomatorRepo.js is server-only.");
@@ -411,8 +411,10 @@ function cleanContractorEntryPayload_(e, clientId, clientName) {
     outgoing_item_id: e.outgoing_item_id || null,
     accounting_direct_cost_id: e.accounting_direct_cost_id || null,
     entry_type: ["bill", "placeholder", "note"].includes(String(e.entry_type)) ? String(e.entry_type) : "bill",
-    sheet_row_num: Number(e.sheet_row_num) || 13,
-    sheet_col_idx: Number(e.sheet_col_idx) || 6,
+    sheet_row_num:
+      e.sheet_row_num != null && Number(e.sheet_row_num) > 0 ? Number(e.sheet_row_num) : null,
+    sheet_col_idx:
+      e.sheet_col_idx != null && Number(e.sheet_col_idx) >= 0 ? Number(e.sheet_col_idx) : null,
     fy_index: Number(e.fy_index) || 1,
     month_index: Number(e.month_index) || 0,
     period_ym: String(e.period_ym ?? ""),
@@ -558,6 +560,8 @@ export async function loadPureAutomatorRepo(
     masterBundleOverride = null,
     tenantKeyInfoOverride = null,
     pureCalcInputsOverride = null,
+    skipBridgeInboundCheck = false,
+    forceBridgeInbound = false,
   } = {}
 ) {
   const supabase = supabaseOverride || getSupabaseAdmin();
@@ -567,6 +571,23 @@ export async function loadPureAutomatorRepo(
   const clientId = ctx?.clientId;
   const clientName = String(ctx?.clientName || "").trim();
   if (!clientId) throw new Error(`Missing clientId for automator repo ("${clientName}").`);
+
+  if (
+    source === "db" &&
+    !skipBridgeInboundCheck &&
+    !jobsBundleOverride &&
+    !inputsBundleOverride &&
+    String(ctx?.sheetBridgeMode || "").toLowerCase() === "live" &&
+    ctx?.clientSheetId &&
+    !String(ctx.clientSheetId).startsWith("sb-")
+  ) {
+    const { checkAndSyncClientSheetBridge } = await import("../clientSheetBridgeService.js");
+    await checkAndSyncClientSheetBridge(clientName, {
+      direction: forceBridgeInbound ? "inbound" : "inbound_check",
+    }).catch((err) => {
+      console.warn(`[loadPureAutomatorRepo] Bridge inbound sync check warning (${clientName}):`, err?.message);
+    });
+  }
 
   const normalizedMasterTables = Array.isArray(includeMasterTables)
     ? [...new Set(
@@ -584,7 +605,7 @@ export async function loadPureAutomatorRepo(
     : [];
 
   const needJobs = Boolean(includeConfirmed || includePipeline);
-  const [tenantKeyInfoRes, jobsBundle, inputsBundle, masterBundle, initialCalcInputs] = await Promise.all([
+  const [tenantKeyInfoRes, jobsBundle, inputsBundle, masterBundle, initialCalcInputs, scheduleFlags] = await Promise.all([
     tenantKeyInfoOverride
       ? Promise.resolve(tenantKeyInfoOverride)
       : loadTenantKeyInfo(clientId, { supabase }).catch(() => null),
@@ -616,6 +637,19 @@ export async function loadPureAutomatorRepo(
       : includeOutgoings
         ? loadPureRelationalInputs(supabase, clientId).catch(() => null)
         : Promise.resolve(null),
+    (async () => {
+      if (!supabase || !clientId) return {};
+      try {
+        const { data } = await supabase
+          .from("sync_schedules")
+          .select("flags")
+          .eq("client_id", clientId)
+          .maybeSingle();
+        return data?.flags && typeof data.flags === "object" ? data.flags : {};
+      } catch {
+        return {};
+      }
+    })(),
   ]);
 
   const tenantKeyInfo = tenantKeyInfoRes || {};
@@ -689,6 +723,7 @@ export async function loadPureAutomatorRepo(
     })));
   const pendingVatActualsByYm = new Map();
   const pendingTxnsByYm = new Map();
+  const deletedJobSeriesIds = new Set();
   let nbToFindRow = inputsBundle?.nbRecord
     ? cloneObj_(inputsBundle.nbRecord)
     : initialCalcInputs?.nbToFindRow
@@ -763,6 +798,7 @@ export async function loadPureAutomatorRepo(
     stage3SchemaStatus,
     masterBundle,
     inputsBundle,
+    scheduleFlags,
 
     stagePeriodActualRowFromMatrix(r0, rowMap = {}, { parseOutgoingPeriodTransactionsJson } = {}) {
       if (!stage3SchemaStatus.periodActualsReady) return;
@@ -904,6 +940,7 @@ export async function loadPureAutomatorRepo(
     removeJob(jobId) {
       const existing = jobsById.get(jobId);
       if (!existing) return;
+      if (existing.retainer_series_id) deletedJobSeriesIds.add(existing.retainer_series_id);
       jobsById.delete(jobId);
       const list = existing.tab_type === "pipeline" ? pipelineJobs : confirmedJobs;
       const idx = list.findIndex((x) => x.id === jobId);
@@ -1284,12 +1321,13 @@ export async function loadPureAutomatorRepo(
           }
 
           const matchesCell = (e) =>
-            (e.outgoing_item_id === item.id && String(e.period_ym || "").trim() === ym) ||
-            (rowNum !== null &&
-              colIdx != null &&
-              Number(e.sheet_row_num) === rowNum &&
-              Number(e.sheet_col_idx) === colIdx &&
-              (!e.period_ym || String(e.period_ym).trim() === ym));
+            e.outgoing_item_id && item?.id
+              ? e.outgoing_item_id === item.id && String(e.period_ym || "").trim() === ym
+              : rowNum !== null &&
+                colIdx != null &&
+                Number(e.sheet_row_num) === rowNum &&
+                Number(e.sheet_col_idx) === colIdx &&
+                (!e.period_ym || String(e.period_ym).trim() === ym);
 
           // Existing entries for this cell in order for UUID preservation (Cat5 F5.6)
           const existingCellEntries = contractorEntries.filter(matchesCell);
@@ -1305,8 +1343,11 @@ export async function loadPureAutomatorRepo(
           const parsedChunks = parseOutgoingsNoteStrToChunks_(noteStr);
           if (parsedChunks.length === 0) continue;
 
-          const effectiveColIdx = colIdx != null ? colIdx : (existingCellEntries[0]?.sheet_col_idx ?? 6);
-          const { fyIndex, monthIndex } = parseMonthColFyInfo_(effectiveColIdx);
+          const effectiveColIdx = colIdx != null ? colIdx : (existingCellEntries[0]?.sheet_col_idx ?? null);
+          const { fyIndex, monthIndex } =
+            effectiveColIdx != null
+              ? parseMonthColFyInfo_(effectiveColIdx)
+              : { fyIndex: 1, monthIndex: Math.max(0, (parseInt(String(ym).slice(5, 7), 10) || 1) - 1) };
 
           for (const ce of parsedChunks) {
             const extK = String(ce.external_app_id || "").trim().toLowerCase();
@@ -1368,7 +1409,7 @@ export async function loadPureAutomatorRepo(
               outgoing_item_id: item.id,
               accounting_direct_cost_id: preservedCostFk,
               entry_type: ce.entry_type,
-              sheet_row_num: rowNum ?? 13,
+              sheet_row_num: rowNum ?? null,
               sheet_col_idx: effectiveColIdx,
               fy_index: fyIndex,
               month_index: monthIndex,
@@ -1458,14 +1499,30 @@ export async function loadPureAutomatorRepo(
       dryRun = false,
     } = {}) {
       // Diff series, jobs, periods, invoices, expenses, outgoingItems, contractorEntries
+      const survivingSeriesIds = new Set(
+        [...jobsById.values()].map((j) => j?.retainer_series_id).filter(Boolean)
+      );
+      const orphanedSeriesIds = new Set(
+        [...deletedJobSeriesIds].filter((sId) => sId && !survivingSeriesIds.has(sId))
+      );
+
       const seriesUpserts = [];
       const currentSeriesIds = new Set();
       for (const s of seriesById.values()) {
+        if (orphanedSeriesIds.has(s.id)) {
+          seriesById.delete(s.id);
+          continue;
+        }
         currentSeriesIds.add(s.id);
         const cleaned = cleanSeriesRowPayload_(s, clientId, clientName);
         if (baselineSeries.get(s.id) !== stableJson_(cleaned)) seriesUpserts.push(cleaned);
       }
-      const seriesDeletes = [...baselineSeries.keys()].filter((id) => !currentSeriesIds.has(id));
+      const seriesDeletes = [
+        ...new Set([
+          ...[...baselineSeries.keys()].filter((id) => !currentSeriesIds.has(id)),
+          ...orphanedSeriesIds,
+        ]),
+      ];
 
       const jobUpserts = [];
       const currentJobIds = new Set();
@@ -1630,6 +1687,34 @@ export async function loadPureAutomatorRepo(
       await chunkedUpsert("pulse_outgoing_items", outUpserts);
       await chunkedUpsert("pulse_contractor_entries", ceUpserts);
 
+      if (stage3SchemaStatus.periodActualsReady && (pendingVatActualsByYm.size > 0 || pendingTxnsByYm.size > 0)) {
+        const rollupRows = nbToFindRow?.outgoings_rollups?.rows;
+        if (rollupRows && typeof rollupRows === "object") {
+          for (const [ym, vr] of pendingVatActualsByYm.entries()) {
+            if (!vr?._deleted) continue;
+            const cIdx = ymToCol.get(ym);
+            if (cIdx == null) continue;
+            const ck = String(cIdx);
+            for (const rKey of ["299", "303", "304"]) {
+              if (rollupRows[rKey] && Object.prototype.hasOwnProperty.call(rollupRows[rKey], ck)) {
+                delete rollupRows[rKey][ck];
+                nbOutgoingsRollupsDirty = true;
+              }
+            }
+          }
+          for (const [ym, txList] of pendingTxnsByYm.entries()) {
+            if (Array.isArray(txList) && txList.length > 0) continue;
+            const cIdx = ymToCol.get(ym);
+            if (cIdx == null) continue;
+            const ck = String(cIdx);
+            if (rollupRows["299"] && Object.prototype.hasOwnProperty.call(rollupRows["299"], ck)) {
+              delete rollupRows["299"][ck];
+              nbOutgoingsRollupsDirty = true;
+            }
+          }
+        }
+      }
+
       if (nbOutgoingsRollupsDirty && nbToFindRow?.id) {
         const cleanedReconciledRollups =
           nbToFindRow.reconciled_rollups && typeof nbToFindRow.reconciled_rollups === "object"
@@ -1698,38 +1783,77 @@ export async function loadPureAutomatorRepo(
           if (error) throw new Error(`pulse_vat_period_actuals delete failed: ${error.message}`);
         }
         if (pendingTxnsByYm.size > 0) {
-          const txYms = [...pendingTxnsByYm.keys()];
-          const { error: delTxErr } = await supabase
-            .from("pulse_outgoing_period_transactions")
-            .delete()
-            .eq("client_id", clientId)
-            .in("period_ym", txYms);
-          if (delTxErr) throw new Error(`pulse_outgoing_period_transactions delete failed: ${delTxErr.message}`);
-          const txInserts = [];
-          for (const [ym, list] of pendingTxnsByYm.entries()) {
-            (list || []).forEach((t, idx) => {
-              txInserts.push({
-                client_id: clientId,
-                client_name: clientName,
-                period_ym: ym,
-                txn_index: idx,
-                txn_date: String(t.d || ""),
-                category: String(t.c || ""),
-                supplier_desc: String(t.s || ""),
-                reference: String(t.r || ""),
-                net_amount: Number(t.n) || 0,
-                vat_amount: Number(t.v) || 0,
-                gross_amount: Number(t.g) || 0,
-                paid_date: String(t.p || ""),
-                is_unreconciled: Boolean(t.u),
-              });
-            });
+          const existingTxnsByYm = new Map();
+          for (const t of outgoingPeriodTransactions || []) {
+            const pYm = String(t?.period_ym || "").trim();
+            if (!pYm) continue;
+            if (!existingTxnsByYm.has(pYm)) existingTxnsByYm.set(pYm, []);
+            existingTxnsByYm.get(pYm).push(t);
           }
-          for (let i = 0; i < txInserts.length; i += COMMIT_CHUNK_SIZE) {
-            const { error } = await supabase
+          for (const list of existingTxnsByYm.values()) {
+            list.sort((a, b) => Number(a?.txn_index ?? 0) - Number(b?.txn_index ?? 0));
+          }
+
+          const changedTxYms = [];
+          for (const [ym, list] of pendingTxnsByYm.entries()) {
+            const nextList = Array.isArray(list) ? list : [];
+            const prevRows = existingTxnsByYm.get(ym) || [];
+            const prevSerialized = prevRows.length > 0
+              ? serializeOutgoingPeriodTransactionsJson(
+                  prevRows.map((t) => ({
+                    d: String(t.txn_date || ""),
+                    c: String(t.category || ""),
+                    s: String(t.supplier_desc || ""),
+                    r: String(t.reference || ""),
+                    n: Number(t.net_amount) || 0,
+                    v: Number(t.vat_amount) || 0,
+                    g: Number(t.gross_amount) || 0,
+                    p: String(t.paid_date || ""),
+                    u: Boolean(t.is_unreconciled),
+                  }))
+                )
+              : "";
+            const nextSerialized = nextList.length > 0 ? serializeOutgoingPeriodTransactionsJson(nextList) : "";
+            if (prevRows.length === 0 && nextList.length === 0) continue;
+            if (prevSerialized !== nextSerialized || prevRows.length !== nextList.length) {
+              changedTxYms.push(ym);
+            }
+          }
+
+          if (changedTxYms.length > 0) {
+            const { error: delTxErr } = await supabase
               .from("pulse_outgoing_period_transactions")
-              .insert(txInserts.slice(i, i + COMMIT_CHUNK_SIZE));
-            if (error) throw new Error(`pulse_outgoing_period_transactions insert failed: ${error.message}`);
+              .delete()
+              .eq("client_id", clientId)
+              .in("period_ym", changedTxYms);
+            if (delTxErr) throw new Error(`pulse_outgoing_period_transactions delete failed: ${delTxErr.message}`);
+            const txInserts = [];
+            for (const ym of changedTxYms) {
+              const list = pendingTxnsByYm.get(ym) || [];
+              list.forEach((t, idx) => {
+                txInserts.push({
+                  client_id: clientId,
+                  client_name: clientName,
+                  period_ym: ym,
+                  txn_index: idx,
+                  txn_date: String(t.d || ""),
+                  category: String(t.c || ""),
+                  supplier_desc: String(t.s || ""),
+                  reference: String(t.r || ""),
+                  net_amount: Number(t.n) || 0,
+                  vat_amount: Number(t.v) || 0,
+                  gross_amount: Number(t.g) || 0,
+                  paid_date: String(t.p || ""),
+                  is_unreconciled: Boolean(t.u),
+                });
+              });
+            }
+            for (let i = 0; i < txInserts.length; i += COMMIT_CHUNK_SIZE) {
+              const { error } = await supabase
+                .from("pulse_outgoing_period_transactions")
+                .insert(txInserts.slice(i, i + COMMIT_CHUNK_SIZE));
+              if (error) throw new Error(`pulse_outgoing_period_transactions insert failed: ${error.message}`);
+            }
           }
         }
         pendingVatActualsByYm.clear();

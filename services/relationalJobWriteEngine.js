@@ -60,6 +60,7 @@ import {
 import {
   DANGEROUS_FORMULA_FN_RE,
   UUID_REGEX,
+  isClientSheetBridgeOff,
   parseValidSheetRow_,
   shiftFormulaRowsForIsolatedJob_,
   shiftIsolatedGridFormulas_,
@@ -433,6 +434,67 @@ export function syncAndEvaluatePureJobFormulas_({
     slotIndex: Number(exp.slot_index) || 0,
   }));
 
+  const peerByRow1 = new Map();
+  const invIdByRowAndSlot = new Map();
+  for (const pl of invPlacements) {
+    if (!invIdByRowAndSlot.has(pl.rowNum)) invIdByRowAndSlot.set(pl.rowNum, new Map());
+    if (pl.invoice?.id) invIdByRowAndSlot.get(pl.rowNum).set(pl.slotIndex, pl.invoice.id);
+  }
+  const expIdByRowAndSlot = new Map();
+  for (const pl of expPlacements) {
+    if (!expIdByRowAndSlot.has(pl.rowNum)) expIdByRowAndSlot.set(pl.rowNum, new Map());
+    if (pl.expense?.id) expIdByRowAndSlot.get(pl.rowNum).set(pl.slotIndex, pl.expense.id);
+  }
+  peerByRow1.set(realParentRow1, {
+    entityType: "job",
+    jobId: cloned.job?.id || null,
+    isJobCosting: isJc,
+    invIdBySlot: invIdByRowAndSlot.get(realParentRow1) || new Map(),
+    expIdBySlot: expIdByRowAndSlot.get(realParentRow1) || new Map(),
+  });
+  let maxChildOffForPeer = Math.max(0, Number(cloned.job?.sheet_child_row_count) || 0);
+  const periodOffById = new Map();
+  for (const pl of invPlacements) {
+    if (pl.invoice?.retainer_period_id && !periodOffById.has(pl.invoice.retainer_period_id)) {
+      periodOffById.set(pl.invoice.retainer_period_id, pl.rowOffset);
+    }
+    if (pl.rowOffset > maxChildOffForPeer) maxChildOffForPeer = pl.rowOffset;
+  }
+  for (const pl of expPlacements) {
+    if (pl.expense?.retainer_period_id && !periodOffById.has(pl.expense.retainer_period_id)) {
+      periodOffById.set(pl.expense.retainer_period_id, pl.rowOffset);
+    }
+    if (pl.rowOffset > maxChildOffForPeer) maxChildOffForPeer = pl.rowOffset;
+  }
+  for (const p of cloned.retainerPeriods || []) {
+    const pIdx = Number(p.period_index);
+    const pOff = (p.id && periodOffById.get(p.id)) ?? (Number.isInteger(pIdx) ? pIdx + 1 : 1);
+    if (pOff > maxChildOffForPeer) maxChildOffForPeer = pOff;
+    const pRow1 = realParentRow1 + pOff;
+    if (!peerByRow1.has(pRow1)) {
+      peerByRow1.set(pRow1, {
+        entityType: "retainer_period",
+        jobId: cloned.job?.id || null,
+        periodId: p.id || null,
+        isJobCosting: isJc,
+        invIdBySlot: invIdByRowAndSlot.get(pRow1) || new Map(),
+        expIdBySlot: expIdByRowAndSlot.get(pRow1) || new Map(),
+      });
+    }
+  }
+  for (let off = 1; off <= maxChildOffForPeer; off++) {
+    const cRow1 = realParentRow1 + off;
+    if (!peerByRow1.has(cRow1)) {
+      peerByRow1.set(cRow1, {
+        entityType: "child_row",
+        jobId: cloned.job?.id || null,
+        isJobCosting: isJc,
+        invIdBySlot: invIdByRowAndSlot.get(cRow1) || new Map(),
+        expIdBySlot: expIdByRowAndSlot.get(cRow1) || new Map(),
+      });
+    }
+  }
+
   // Rebuild `job.semantic_formulas` strictly from active formulas + preserved `_exact`/`_computed` metadata
   const prevJobSf = cloned.job.semantic_formulas || {};
   const nextJobSf = {};
@@ -450,6 +512,7 @@ export function syncAndEvaluatePureJobFormulas_({
       parentRow1: realParentRow1,
       invPlacements,
       expPlacements,
+      peerByRow1,
     });
     if (comp.ok && (comp.kind === "semantic" || comp.kind === "literal")) {
       nextJobSf[fName] = comp.semanticFormula;
@@ -488,6 +551,7 @@ export function syncAndEvaluatePureJobFormulas_({
         parentRow1: realParentRow1 + off,
         invPlacements,
         expPlacements,
+        peerByRow1,
       });
       if (comp.ok && (comp.kind === "semantic" || comp.kind === "literal")) {
         activeChildSf[k] = comp.semanticFormula;
@@ -522,6 +586,7 @@ export function syncAndEvaluatePureJobFormulas_({
         slotIndex: Number(inv.slot_index) || 0,
         invPlacements,
         expPlacements,
+        peerByRow1,
       });
       if (comp.ok && (comp.kind === "semantic" || comp.kind === "literal")) {
         nextSf[fName] = comp.semanticFormula;
@@ -541,6 +606,7 @@ export function syncAndEvaluatePureJobFormulas_({
         slotIndex: Number(inv.slot_index) || 0,
         invPlacements,
         expPlacements,
+        peerByRow1,
       });
       if (comp.ok && (comp.kind === "semantic" || comp.kind === "literal")) {
         nextSf[fName] = comp.semanticFormula;
@@ -566,6 +632,7 @@ export function syncAndEvaluatePureJobFormulas_({
         slotIndex: Number(exp.slot_index) || 0,
         invPlacements,
         expPlacements,
+        peerByRow1,
       });
       if (comp.ok && (comp.kind === "semantic" || comp.kind === "literal")) {
         nextSf[fName] = comp.semanticFormula;
@@ -585,6 +652,7 @@ export function syncAndEvaluatePureJobFormulas_({
         slotIndex: Number(exp.slot_index) || 0,
         invPlacements,
         expPlacements,
+        peerByRow1,
       });
       if (comp.ok && (comp.kind === "semantic" || comp.kind === "literal")) {
         nextSf[fName] = comp.semanticFormula;
@@ -613,30 +681,79 @@ export function syncAndEvaluatePureJobFormulas_({
     tenantKeyInfo,
   });
 
-  // Evaluate any child-row formula (`off >= 1`) into `extra_fields`
+  // Evaluate any child-row formula (`off >= 1`) into `extra_fields` (multi-pass fixed point)
   const evaluatedJob = evalRes.job;
   const childSfMap = evaluatedJob.semantic_formulas?._child;
   if (childSfMap && typeof childSfMap === "object") {
     const nextExtra = { ...(evaluatedJob.extra_fields || {}) };
-    for (const [k, semExpr] of Object.entries(childSfMap)) {
-      if (PROTOTYPE_KEYS.has(k) || typeof semExpr !== "string" || !semExpr.trim().startsWith("=")) continue;
-      const colon = k.indexOf(":");
-      const col = colon > 0 ? parseInt(k.slice(colon + 1), 10) : -1;
-      const fName = jobColToField[col] || "";
-      const cRes = evaluateSemanticFormula(semExpr, (refKey) => {
-        const parts = String(refKey || "").split(".");
-        if (parts.some((p) => PROTOTYPE_KEYS.has(p))) return 0;
-        if (parts[0] === "keyinfo" && parts.length === 2) return tenantKeyInfo?.[parts[1]] ?? "";
-        if (parts[0] === "job" && parts.length === 2) {
-          return evaluatedJob?.[parts[1]] ?? evaluatedJob?.raw_scalars?.[String(jobFieldToCol[parts[1]])] ?? "";
+    const evalInvById = new Map((evalRes.invoices || []).filter((x) => x?.id).map((x) => [x.id, x]));
+    const evalInvByOrd = new Map(
+      (evalRes.invoices || []).map((x, idx) => [Number.isInteger(Number(x.slot_order)) ? Number(x.slot_order) : idx, x])
+    );
+    const evalExpById = new Map((evalRes.expenses || []).filter((x) => x?.id).map((x) => [x.id, x]));
+    const evalExpByOrd = new Map(
+      (evalRes.expenses || []).map((x, idx) => [Number.isInteger(Number(x.slot_order)) ? Number(x.slot_order) : idx, x])
+    );
+    const periodById = new Map((evalRes.retainerPeriods || cloned.retainerPeriods || []).filter((p) => p?.id).map((p) => [p.id, p]));
+    const childEntries = Object.entries(childSfMap).filter(
+      ([k, semExpr]) => !PROTOTYPE_KEYS.has(k) && typeof semExpr === "string" && semExpr.trim().startsWith("=")
+    );
+    for (let pass = 0; pass < 4 && childEntries.length > 0; pass++) {
+      let changedInPass = false;
+      for (const [k, semExpr] of childEntries) {
+        const colon = k.indexOf(":");
+        const off = colon > 0 ? parseInt(k.slice(0, colon), 10) : -1;
+        const col = colon > 0 ? parseInt(k.slice(colon + 1), 10) : -1;
+        const fName = jobColToField[col] || "";
+        const cRes = evaluateSemanticFormula(semExpr, (refKey) => {
+          const parts = String(refKey || "").split(".");
+          if (parts.some((p) => PROTOTYPE_KEYS.has(p))) return 0;
+          if (parts[0] === "keyinfo" && parts.length === 2) return tenantKeyInfo?.[parts[1]] ?? "";
+          if (parts[0] === "job" && parts.length === 2) {
+            const refCol = jobFieldToCol[parts[1]];
+            if (Number.isInteger(off) && off >= 1 && Number.isInteger(refCol) && Object.prototype.hasOwnProperty.call(nextExtra, `${off}:${refCol}`)) {
+              return nextExtra[`${off}:${refCol}`];
+            }
+            if (Number.isInteger(refCol) && (refCol === 0 || refCol === 1 || refCol === 34)) {
+              return evaluatedJob?.[parts[1]] ?? "";
+            }
+            return !evaluatedJob?.id
+              ? evaluatedJob?.[parts[1]] ?? evaluatedJob?.raw_scalars?.[String(refCol)] ?? ""
+              : "";
+          }
+          if (parts[0] === "job_ref" && parts.length === 3) {
+            if (!evaluatedJob?.id || parts[1] === evaluatedJob.id) {
+              const refCol = jobFieldToCol[parts[2]];
+              return evaluatedJob?.[parts[2]] ?? evaluatedJob?.raw_scalars?.[String(refCol)] ?? "";
+            }
+            return "";
+          }
+          if (parts[0] === "period_ref" && parts.length === 3) {
+            const pr = periodById.get(parts[1]);
+            const refCol = jobFieldToCol[parts[2]];
+            return pr?.[parts[2]] ?? (Number.isInteger(refCol) ? pr?.metadata?.childCols?.[String(refCol)] : undefined) ?? "";
+          }
+          if (parts[0] === "inv" && parts.length === 3) return evalInvByOrd.get(Number(parts[1]))?.[parts[2]] ?? "";
+          if (parts[0] === "inv_ref" && parts.length === 3) return evalInvById.get(parts[1])?.[parts[2]] ?? "";
+          if (parts[0] === "exp" && parts.length === 3) return evalExpByOrd.get(Number(parts[1]))?.[parts[2]] ?? "";
+          if (parts[0] === "exp_ref" && parts.length === 3) return evalExpById.get(parts[1])?.[parts[2]] ?? "";
+          return "";
+        });
+        if (cRes.ok && !isSheetErrorVal_(cRes.value)) {
+          const val = /date/i.test(fName) && typeof cRes.value === "number" ? toSheetDateFormat(cRes.value) : cRes.value;
+          const prevV = nextExtra[k];
+          if (val === "" || val === null || val === undefined) {
+            if (Object.prototype.hasOwnProperty.call(nextExtra, k)) {
+              delete nextExtra[k];
+              changedInPass = true;
+            }
+          } else if (prevV !== val) {
+            nextExtra[k] = val;
+            changedInPass = true;
+          }
         }
-        return "";
-      });
-      if (cRes.ok && !isSheetErrorVal_(cRes.value)) {
-        const val = /date/i.test(fName) && typeof cRes.value === "number" ? toSheetDateFormat(cRes.value) : cRes.value;
-        if (val === "" || val === null || val === undefined) delete nextExtra[k];
-        else nextExtra[k] = val;
       }
+      if (!changedInPass) break;
     }
     evaluatedJob.extra_fields = nextExtra;
   }
@@ -1367,10 +1484,28 @@ export async function reconcileJobPureEntityAdapter_({
   const isolatedPeriodCount = existingRetPeriods.length;
   const maxItemOff = Math.max(
     0,
+    Number(job.sheet_child_row_count) || 0,
+    Number(bridgeLayoutByEntityKey?.get(`job:${job.id}`)?.child_row_count) || 0,
     ...existingInvs.map((i) => Math.max(0, Number(i.row_offset) || 0)),
     ...existingExps.map((e) => Math.max(0, Number(e.row_offset) || 0))
   );
   const maxExistingOffset = Math.max(isolatedPeriodCount, maxItemOff);
+
+  const jobPinRow = parseValidSheetRow_(bridgeLayoutByEntityKey?.get(`job:${job.id}`)?.sheet_row_num);
+  const realParentRow = jobPinRow ?? parseValidSheetRow_(job.sheet_row_num) ?? 2;
+  const isoRowDelta = realParentRow - 2;
+
+  let isolatedBridgeLayoutByEntityKey = null;
+  if (bridgeLayoutByEntityKey instanceof Map && bridgeLayoutByEntityKey.size > 0) {
+    isolatedBridgeLayoutByEntityKey = new Map();
+    for (const [ek, pin] of bridgeLayoutByEntityKey.entries()) {
+      const pRow = parseValidSheetRow_(pin?.sheet_row_num);
+      const shiftedRow = pRow !== null ? pRow - isoRowDelta : null;
+      if (shiftedRow !== null && shiftedRow >= 2) {
+        isolatedBridgeLayoutByEntityKey.set(ek, { ...pin, sheet_row_num: shiftedRow });
+      }
+    }
+  }
 
   const projected = projectPhase8ModelToTabGrid({
     tabName,
@@ -1379,7 +1514,7 @@ export async function reconcileJobPureEntityAdapter_({
     expensesByJobId: new Map([[job.id, existingExps]]),
     retainerPeriodsByJobId: new Map([[job.id, existingRetPeriods]]),
     seriesById: seriesRow ? new Map([[seriesRow.id, seriesRow]]) : null,
-    bridgeLayoutByEntityKey: null,
+    bridgeLayoutByEntityKey: isolatedBridgeLayoutByEntityKey,
     baseValuesGrid: [headerRow],
     baseFormulasGrid: [headerRow],
     baseNotesGrid: {},
@@ -1388,9 +1523,6 @@ export async function reconcileJobPureEntityAdapter_({
   const valuesGrid = projected.valuesGrid.map((r) => (Array.isArray(r) ? [...r] : []));
   const formulasGrid = projected.formulasGrid.map((r) => (Array.isArray(r) ? [...r] : []));
   const notesGrid = { ...(projected.notesGrid || {}) };
-  const jobPinRow = parseValidSheetRow_(bridgeLayoutByEntityKey?.get(`job:${job.id}`)?.sheet_row_num);
-  const realParentRow = jobPinRow ?? parseValidSheetRow_(job.sheet_row_num) ?? 2;
-  const isoRowDelta = realParentRow - 2;
 
   const ensureRowLen = (r0) => {
     while (valuesGrid.length <= r0) valuesGrid.push([]);
@@ -1562,18 +1694,23 @@ export async function reconcileJobPureEntityAdapter_({
         if (cand && !used.has(cand.id)) match = cand;
       }
       if (match) used.add(match.id);
+      const phMismatch = match && Boolean(match.is_placeholder) !== Boolean(pItem.is_placeholder);
+      const matchKey = match ? String(match[keyField] || "").trim().toLowerCase() : "";
+      const identityChanged = Boolean(match && (phMismatch || (matchKey && kLow && matchKey !== kLow)));
+      const matchedPeriodId =
+        Number(pItem.row_offset) >= 1
+          ? match?.retainer_period_id ||
+            existingRetPeriods.find((p) => Number(p.period_index) === Number(pItem.row_offset) - 1)?.id ||
+            null
+          : null;
       return {
         ...pItem,
         id: match?.id || `tmp-${keyField}-${idx}`,
-        retainer_period_id:
-          match?.retainer_period_id ||
-          (Number(pItem.row_offset) >= 1
-            ? existingRetPeriods.find((p) => Number(p.period_index) === Number(pItem.row_offset) - 1)?.id || null
-            : null),
-        accounting_invoice_id: match?.accounting_invoice_id ?? null,
-        accounting_direct_cost_id: match?.accounting_direct_cost_id ?? null,
-        description: pItem.description || match?.description || "",
-        semantic_formulas: match?.semantic_formulas ? safeJsonClone_(match.semantic_formulas) : {},
+        retainer_period_id: matchedPeriodId,
+        accounting_invoice_id: identityChanged ? null : (match?.accounting_invoice_id ?? null),
+        accounting_direct_cost_id: identityChanged ? null : (match?.accounting_direct_cost_id ?? null),
+        description: identityChanged ? (pItem.description || "") : (pItem.description || match?.description || ""),
+        semantic_formulas: !identityChanged && match?.semantic_formulas ? safeJsonClone_(match.semantic_formulas) : {},
       };
     });
   };
@@ -1666,10 +1803,22 @@ export async function reconcileJobPureEntityAdapter_({
     ...finalExps.map((e) => Math.max(0, Number(e.row_offset) || 0))
   );
   if (existingRetPeriods.length === 0) {
-    for (const ek of Object.keys(evalRes.job.extra_fields || {})) {
-      const m = /^(\d+):/.exec(ek);
-      if (m && parseInt(m[1], 10) > newMaxChildOff) {
-        delete evalRes.job.extra_fields[ek];
+    const pruneOffKeys_ = (obj, re) => {
+      if (!obj || typeof obj !== "object") return;
+      for (const ek of Object.keys(obj)) {
+        const m = re.exec(ek);
+        if (m && parseInt(m[1], 10) > newMaxChildOff) {
+          delete obj[ek];
+        }
+      }
+    };
+    pruneOffKeys_(evalRes.job.extra_fields, /^(\d+):/);
+    pruneOffKeys_(evalRes.job.cell_notes, /^(\d+):/);
+    pruneOffKeys_(evalRes.job.custom_formulas, /^(?:fg:)?(\d+):/);
+    if (evalRes.job.semantic_formulas?._child && typeof evalRes.job.semantic_formulas._child === "object") {
+      pruneOffKeys_(evalRes.job.semantic_formulas._child, /^(\d+):/);
+      if (Object.keys(evalRes.job.semantic_formulas._child).length === 0) {
+        delete evalRes.job.semantic_formulas._child;
       }
     }
   }
@@ -1725,6 +1874,28 @@ export async function reconcileJobPureEntityAdapter_({
     skipBridgeSync,
     notesDidChange,
   });
+
+  if (mutRes && typeof mutRes === "object" && Object.prototype.hasOwnProperty.call(mutRes, "valuesGridRef")) {
+    const postJob = persisted.job || evalRes.job;
+    const postIsoJob = {
+      ...postJob,
+      sheet_row_num: 2,
+      sheet_child_row_count: newMaxChildOff,
+    };
+    const postProj = projectPhase8ModelToTabGrid({
+      tabName,
+      jobs: [postIsoJob],
+      invoicesByJobId: new Map([[postIsoJob.id, persisted.persistedInvs || finalInvs]]),
+      expensesByJobId: new Map([[postIsoJob.id, persisted.persistedExps || finalExps]]),
+      retainerPeriodsByJobId: new Map([[postIsoJob.id, existingRetPeriods]]),
+      seriesById: seriesRow ? new Map([[seriesRow.id, seriesRow]]) : null,
+      bridgeLayoutByEntityKey: null,
+      baseValuesGrid: [headerRow],
+      baseFormulasGrid: [headerRow],
+      baseNotesGrid: {},
+    });
+    mutRes.valuesGridRef = postProj.valuesGrid.map((r) => (Array.isArray(r) ? [...r] : []));
+  }
 
   return {
     handled: true,
@@ -1908,14 +2079,32 @@ export async function persistIsolatedJobPureEntityAdapter_({
   });
 
   const tabType = tabName === "Pipeline" ? "pipeline" : "confirmed";
+  const bridgeOff = isClientSheetBridgeOff(sbCtx);
+  let resolvedSortOrder = existingJob?.sort_order ?? null;
+  if (resolvedSortOrder === null || resolvedSortOrder === undefined) {
+    if (bridgeOff) {
+      const { data: maxSortRow } = await supabase
+        .from("pulse_jobs")
+        .select("sort_order")
+        .eq("client_id", sbCtx.clientId)
+        .eq("tab_type", tabType)
+        .order("sort_order", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      resolvedSortOrder = (Number(maxSortRow?.sort_order) || 0) + 1;
+    } else {
+      resolvedSortOrder = realParentRowNum * 100;
+    }
+  }
+
   const jobPayload = {
     client_id: sbCtx.clientId,
     client_name: sbCtx.clientName,
     tab_type: tabType,
     retainer_series_id: retainerSeriesId ?? existingJob?.retainer_series_id ?? evalRes.job.retainer_series_id ?? null,
     retainer_period_ym: evalRes.job.retainer_period_ym || existingJob?.retainer_period_ym || "",
-    sort_order: existingJob?.sort_order ?? realParentRowNum * 100,
-    sheet_row_num: realParentRowNum,
+    sort_order: resolvedSortOrder,
+    sheet_row_num: bridgeOff ? (existingJob ? existingJob.sheet_row_num : null) : realParentRowNum,
     sheet_child_row_count: Math.max(0, mixedRows.length - 1),
     customer_name: evalRes.job.customer_name || "",
     job_name: evalRes.job.job_name || "",
@@ -1966,6 +2155,7 @@ export async function persistIsolatedJobPureEntityAdapter_({
       .single();
     if (error) throw new Error(`Failed updating ${tabName} job ${existingJob.id}: ${error.message}`);
     savedJobRow = data;
+    await syncRetainerSeriesAndPeriodsOnJobSave_(supabase, sbCtx, existingJob, jobPayload, existingRetPeriods);
   } else {
     const { data, error } = await supabase.from("pulse_jobs").insert(jobPayload).select("*").single();
     if (error) throw new Error(`Failed inserting ${tabName} job at row ${realParentRowNum}: ${error.message}`);
@@ -1977,11 +2167,31 @@ export async function persistIsolatedJobPureEntityAdapter_({
   const invUpserts = [];
   const invInserts = [];
   const keptInvIds = new Set();
+  const existingInvById = new Map(existingInvs.filter((e) => e?.id).map((e) => [e.id, e]));
 
   evalRes.invoices.forEach((inv, idx) => {
     const splitInv = splitEntityFormulasAndNotes({ entityType: "job_invoice", record: inv, tabName });
     const refLow = String(inv.invoice_ref || "").trim().toLowerCase();
-    const accInvId = !inv.is_placeholder && refLow ? invFkByRef.get(refLow) || null : null;
+    const matchedPre = typeof inv.id === "string" && UUID_REGEX.test(inv.id) ? existingInvById.get(inv.id) || null : null;
+    const stInvLow = String(inv.status || "").trim().toLowerCase();
+    const isRealInvNoRef = Boolean(
+      !refLow &&
+        matchedPre &&
+        !matchedPre.is_placeholder &&
+        (stInvLow.includes("sent") || stInvLow.includes("paid"))
+    );
+    const effectiveInvIsPlaceholder = isRealInvNoRef ? false : Boolean(inv.is_placeholder);
+    const accInvId = !effectiveInvIsPlaceholder
+      ? refLow
+        ? invFkByRef.get(refLow) ??
+          (matchedPre && String(matchedPre.invoice_ref || "").trim().toLowerCase() === refLow
+            ? matchedPre.accounting_invoice_id
+            : null) ??
+          null
+        : matchedPre && !matchedPre.is_placeholder
+          ? matchedPre.accounting_invoice_id ?? null
+          : null
+      : null;
     const payload = {
       job_id: jobId,
       client_id: sbCtx.clientId,
@@ -1999,7 +2209,7 @@ export async function persistIsolatedJobPureEntityAdapter_({
       status: inv.status || "",
       cost_month: inv.cost_month || "",
       description: inv.description || "",
-      is_placeholder: Boolean(inv.is_placeholder),
+      is_placeholder: effectiveInvIsPlaceholder,
       raw_cells: Array.isArray(inv.raw_cells) ? inv.raw_cells : [],
       custom_formulas: inv.custom_formulas || {},
       field_formulas: splitInv.fieldFormulas,
@@ -2039,11 +2249,31 @@ export async function persistIsolatedJobPureEntityAdapter_({
   const expUpserts = [];
   const expInserts = [];
   const keptExpIds = new Set();
+  const existingExpById = new Map(existingExps.filter((e) => e?.id).map((e) => [e.id, e]));
 
   evalRes.expenses.forEach((exp, idx) => {
     const splitExp = splitEntityFormulasAndNotes({ entityType: "job_expense", record: exp, tabName });
     const extLow = String(exp.external_app_id || "").trim().toLowerCase();
-    const accDcId = !exp.is_placeholder && extLow ? expFkByExtId.get(extLow) || null : null;
+    const matchedPre = typeof exp.id === "string" && UUID_REGEX.test(exp.id) ? existingExpById.get(exp.id) || null : null;
+    const stExpLow = String(exp.status || "").trim().toLowerCase();
+    const isRealExpNoId = Boolean(
+      !extLow &&
+        matchedPre &&
+        !matchedPre.is_placeholder &&
+        (stExpLow.includes("received") || stExpLow.includes("paid") || stExpLow.includes("approved") || stExpLow.includes("bill"))
+    );
+    const effectiveExpIsPlaceholder = isRealExpNoId ? false : Boolean(exp.is_placeholder);
+    const accDcId = !effectiveExpIsPlaceholder
+      ? extLow
+        ? expFkByExtId.get(extLow) ??
+          (matchedPre && String(matchedPre.external_app_id || "").trim().toLowerCase() === extLow
+            ? matchedPre.accounting_direct_cost_id
+            : null) ??
+          null
+        : matchedPre && !matchedPre.is_placeholder
+          ? matchedPre.accounting_direct_cost_id ?? null
+          : null
+      : null;
     const payload = {
       job_id: jobId,
       client_id: sbCtx.clientId,
@@ -2060,7 +2290,7 @@ export async function persistIsolatedJobPureEntityAdapter_({
       days_to_pay: exp.days_to_pay ?? 30,
       status: exp.status || "",
       external_app_id: exp.external_app_id || "",
-      is_placeholder: Boolean(exp.is_placeholder),
+      is_placeholder: effectiveExpIsPlaceholder,
       raw_cells: Array.isArray(exp.raw_cells) ? exp.raw_cells : [],
       custom_formulas: exp.custom_formulas || {},
       field_formulas: splitExp.fieldFormulas,

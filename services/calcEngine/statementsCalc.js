@@ -1355,6 +1355,10 @@ export function computeCash({
 } = {}) {
   const months = fyCalendar?.months || [];
   const totalMonths = months.length || 36;
+  const winOff = Math.max(0, Math.trunc(Number(windowOffsetMonths) || 0));
+  const bridgeCalForCompile = fyCalendar
+    ? (winOff > 0 && Array.isArray(fyCalendar.months) ? { ...fyCalendar, months: fyCalendar.months.slice(winOff, winOff + 36) } : fyCalendar)
+    : null;
   const ymToMonthIdx = new Map(months.map((m, idx) => [m.ym, idx]));
 
   const taxMethod = String(tenantKeyInfo.tax_payment_method || "Standard").trim();
@@ -1416,9 +1420,17 @@ export function computeCash({
           return tenantKeyInfo?.[metricKey] ?? null;
         }
         if (ns === "outgoings" && metricKey && !PROTOTYPE_KEYS.has(metricKey)) {
-          const outRowKey = OUTGOINGS_SEMANTIC_ROW_MAP_[metricKey] || (/^R\d+$/.test(metricKey) ? metricKey : null);
+          const rowNumMatch = /^row_(\d+)$/i.exec(metricKey);
+          const outRowKey = OUTGOINGS_SEMANTIC_ROW_MAP_[metricKey] || (/^R\d+$/.test(metricKey) ? metricKey : rowNumMatch ? `R${rowNumMatch[1]}` : null);
           if (outRowKey && Array.isArray(outgRows[outRowKey])) {
             return toNumOrZero(outgRows[outRowKey][mTarget]);
+          }
+          if (rowNumMatch) {
+            const rn = Number(rowNumMatch[1]);
+            const byRowArr = outgRows.rowValuesBySheetNum?.get(rn);
+            if (Array.isArray(byRowArr)) {
+              return toNumOrZero(byRowArr[mTarget]);
+            }
           }
         }
         if (ns === "performance" && metricKey && !PROTOTYPE_KEYS.has(metricKey)) {
@@ -1501,12 +1513,13 @@ export function computeCash({
     if (f.startsWith("=")) {
       const arith = evalSafeArithmeticFormula_(f);
       if (arith !== null) return { ok: true, value: arith };
-      if (/IMPORTRANGE/i.test(f) && reconGrids && fyCalendar) {
+      const compileCol0 = m - winOff + 1;
+      if (/IMPORTRANGE/i.test(f) && reconGrids && bridgeCalForCompile && m >= winOff && compileCol0 <= 36) {
         const compIr = compileA1FormulaToSemantic(f, {
           contextTab: "Cash",
-          fyCalendar,
+          fyCalendar: bridgeCalForCompile,
           rowIndex1: rowNum || null,
-          colIndex0: m + 1,
+          colIndex0: compileCol0,
         });
         if (
           compIr.ok &&
@@ -1521,35 +1534,51 @@ export function computeCash({
           }
         }
       }
-      // Prefer full-precision raw_value over 2dp-rounded numeric_value when custom/IMPORTRANGE formula exists
+      const tryCompileAndEvalNonImport_ = () => {
+        if (!f.toUpperCase().includes("IMPORTRANGE") && bridgeCalForCompile && m >= winOff && compileCol0 <= 36) {
+          const comp = compileA1FormulaToSemantic(f, {
+            contextTab: "Cash",
+            fyCalendar: bridgeCalForCompile,
+            rowIndex1: rowNum || null,
+            colIndex0: compileCol0,
+          });
+          if (
+            comp.ok &&
+            comp.semanticFormula &&
+            comp.semanticFormula.startsWith("=") &&
+            comp.kind !== "literal" &&
+            comp.kind !== "standard_template" &&
+            comp.kind !== "importrange" &&
+            Array.isArray(comp.unresolvedRefs) &&
+            comp.unresolvedRefs.length === 0
+          ) {
+            const evFallback = evalCashSemanticExpr_(comp.semanticFormula, m);
+            if (evFallback.ok && Number.isFinite(evFallback.value)) {
+              return { ok: true, value: evFallback.value };
+            }
+          }
+        }
+        return null;
+      };
+      const hasCachedNumeric =
+        !isBlankCell_(entry.raw_value) ||
+        (typeof entry.numeric_value === "number" && Number.isFinite(entry.numeric_value));
+      const preferLiveCompileBeforeCached =
+        winOff > 0 || /[A-Za-z0-9_]+!/.test(f) || !hasCachedNumeric;
+      if (preferLiveCompileBeforeCached) {
+        const liveRes = tryCompileAndEvalNonImport_();
+        if (liveRes) return liveRes;
+      }
+      // Prefer cached raw_value / numeric_value when unrolled same-tab formula lacks semantic_formula or IMPORTRANGE reconGrids unavailable
       if (!isBlankCell_(entry.raw_value)) {
         return { ok: true, value: toNumOrZero(entry.raw_value) };
       }
       if (typeof entry.numeric_value === "number" && Number.isFinite(entry.numeric_value)) {
         return { ok: true, value: entry.numeric_value };
       }
-      if (!f.toUpperCase().includes("IMPORTRANGE") && fyCalendar) {
-        const comp = compileA1FormulaToSemantic(f, {
-          contextTab: "Cash",
-          fyCalendar,
-          rowIndex1: rowNum || null,
-          colIndex0: m + 1,
-        });
-        if (
-          comp.ok &&
-          comp.semanticFormula &&
-          comp.semanticFormula.startsWith("=") &&
-          comp.kind !== "literal" &&
-          comp.kind !== "standard_template" &&
-          comp.kind !== "importrange" &&
-          Array.isArray(comp.unresolvedRefs) &&
-          comp.unresolvedRefs.length === 0
-        ) {
-          const evFallback = evalCashSemanticExpr_(comp.semanticFormula, m);
-          if (evFallback.ok && Number.isFinite(evFallback.value)) {
-            return { ok: true, value: evFallback.value };
-          }
-        }
+      if (!preferLiveCompileBeforeCached) {
+        const liveRes = tryCompileAndEvalNonImport_();
+        if (liveRes) return liveRes;
       }
       return { ok: false };
     }
@@ -1599,8 +1628,15 @@ export function computeCash({
 
     // Primary Opening Balance `R4`
     let r4 = 0;
-    if (m === 0) {
-      r4 = resolveOverride(4, 0, 0);
+    const isWindowStartR4 = m === 0 || (winOff > 0 && m === winOff && adjMap.has(`4:${m}`));
+    if (isWindowStartR4) {
+      const prevActual0 = m === 0 ? "" : rowArrays.get(36)[m - 1];
+      const defaultR4 = m === 0
+        ? 0
+        : prevActual0 !== "" && prevActual0 !== null && prevActual0 !== undefined
+          ? toNumOrZero(prevActual0)
+          : toNumOrZero(rowArrays.get(34)[m - 1]);
+      r4 = resolveOverride(4, m, defaultR4);
     } else {
       const prevActual = rowArrays.get(36)[m - 1];
       r4 = prevActual !== "" && prevActual !== null && prevActual !== undefined ? toNumOrZero(prevActual) : toNumOrZero(rowArrays.get(34)[m - 1]);
@@ -1719,7 +1755,7 @@ export function computeCash({
       26: -toNumOrZero(outgoingsResult?.R293?.[m]),
     };
     const primCandidates = [...new Set([
-      ...(m === 0 ? [4] : []),
+      ...(isWindowStartR4 ? [4] : []),
       6, 8, 10, 12, 14, 16, 19, 21, 24, 26,
       7, 9, 11, 13, 15, 17, 20, 22, 25, 27, 29, 30,
       ...extraPrimaryRowNums,
@@ -1732,7 +1768,7 @@ export function computeCash({
         if (!f.startsWith("=") || isCanonicalCashBlueprintFormula(f, rn)) continue;
         const nextVal = resolveOverride(rn, m, Object.prototype.hasOwnProperty.call(primDefMap, rn) ? primDefMap[rn] : 0);
         rowArrays.get(rn)[m] = nextVal;
-        if (rn === 4 && m === 0) r4 = nextVal;
+        if (rn === 4 && isWindowStartR4) r4 = nextVal;
         if (Object.prototype.hasOwnProperty.call(primSet, rn)) primSet[rn] = nextVal;
       }
     }
@@ -1753,11 +1789,13 @@ export function computeCash({
 
     // Secondary Opening Balance `R45`
     let r45 = 0;
+    const isWindowStartR45 = m === 0 || (winOff > 0 && m === winOff);
     if (m === 0) {
-      r45 = r4;
+      r45 = resolveOverride(45, 0, r4);
     } else {
       const prevActual = rowArrays.get(36)[m - 1];
-      r45 = prevActual !== "" && prevActual !== null && prevActual !== undefined ? toNumOrZero(prevActual) : toNumOrZero(rowArrays.get(76)[m - 1]);
+      const defaultR45 = prevActual !== "" && prevActual !== null && prevActual !== undefined ? toNumOrZero(prevActual) : toNumOrZero(rowArrays.get(76)[m - 1]);
+      r45 = isWindowStartR45 ? resolveOverride(45, m, defaultR45) : defaultR45;
     }
     rowArrays.get(45)[m] = r45;
 
@@ -1855,7 +1893,7 @@ export function computeCash({
       72: rowArrays.get(30)[m],
     };
     const secCandidates = [...new Set([
-      ...(m === 0 ? [45] : []),
+      ...(isWindowStartR45 ? [45] : []),
       47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59,
       61, 62, 63, 64, 66, 67, 68, 69, 71, 72,
       ...extraSecondaryRowNums,
@@ -1868,7 +1906,7 @@ export function computeCash({
         if (!f.startsWith("=") || isCanonicalCashBlueprintFormula(f, rn)) continue;
         const nextVal = resolveOverride(rn, m, Object.prototype.hasOwnProperty.call(secDefMap, rn) ? secDefMap[rn] : 0);
         rowArrays.get(rn)[m] = nextVal;
-        if (rn === 45 && m === 0) r45 = nextVal;
+        if (rn === 45 && isWindowStartR45) r45 = nextVal;
         if (Object.prototype.hasOwnProperty.call(secSet, rn)) secSet[rn] = nextVal;
       }
     }

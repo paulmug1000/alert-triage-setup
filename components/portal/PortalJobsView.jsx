@@ -1314,6 +1314,7 @@ export default function PortalJobsView({
         const dcN = mr.costsNum ?? (parseMoney(mr.directCosts, thousandsSeparator) || 0);
         return {
           rowNumber: mr.rowNumber,
+          jobUuid: mr.jobUuid || null,
           monthKey: mKey,
           monthLabel: mLabel,
           revenue: String(revN),
@@ -7176,32 +7177,38 @@ export default function PortalJobsView({
             onCatalogUpdated={(type, nextCatalog) =>
               setPrefetchedCatalogByType((prev) => ({ ...prev, [type]: nextCatalog }))
             }
-            targetJob={{
-              client: editingJob.client || "",
-              jobName: editingJob.jobName || "",
-              projectCode: editingJob.projectCode || "",
-              ...(editingJob.jobUuid ? { jobUuid: editingJob.jobUuid } : {}),
-              isRetainer: Boolean(String(editingJob.projectRetainer || "").toLowerCase().includes("retainer") && !editingJob.isVariableRetainerSeries),
-              startDate: editingJob.startDate || "",
-              endDate: editingJob.endDate || "",
-              revenue: assignTargetMonth ? assignTargetMonth.revenue : editingJob.revenue,
-              rechargedExpenses: editingJob.rechargedExpenses,
-              directCosts: assignTargetMonth ? assignTargetMonth.directCosts : editingJob.directCosts,
-              isJobCosting: Boolean(editingJob.isJobCosting || isClientJobCosting),
-              rowNum: targetRowNum,
-              currentRealInvoiced: scopedInvoices.reduce((sum, inv) => {
-                if (inv.ref && !isPlaceholderInvoice(inv.ref, inv.status)) {
-                  return sum + (parseMoney(inv.amount, thousandsSeparator) || 0);
-                }
-                return sum;
-              }, 0),
-              currentRealDirectCosts: scopedExpenses.reduce((sum, exp) => {
-                if (!isPlaceholderExpense(exp.appId, exp.desc, exp.status) && exp.appId) {
-                  return sum + (parseMoney(exp.amount, thousandsSeparator) || 0);
-                }
-                return sum;
-              }, 0),
-            }}
+            targetJob={(() => {
+              const resolvedTargetJobUuid =
+                editingJob.isVariableRetainerSeries && assignTargetMonth?.jobUuid
+                  ? assignTargetMonth.jobUuid
+                  : editingJob.jobUuid;
+              return {
+                client: editingJob.client || "",
+                jobName: editingJob.jobName || "",
+                projectCode: editingJob.projectCode || "",
+                ...(resolvedTargetJobUuid ? { jobUuid: resolvedTargetJobUuid } : {}),
+                isRetainer: Boolean(String(editingJob.projectRetainer || "").toLowerCase().includes("retainer") && !editingJob.isVariableRetainerSeries),
+                startDate: editingJob.startDate || "",
+                endDate: editingJob.endDate || "",
+                revenue: assignTargetMonth ? assignTargetMonth.revenue : editingJob.revenue,
+                rechargedExpenses: editingJob.rechargedExpenses,
+                directCosts: assignTargetMonth ? assignTargetMonth.directCosts : editingJob.directCosts,
+                isJobCosting: Boolean(editingJob.isJobCosting || isClientJobCosting),
+                rowNum: targetRowNum,
+                currentRealInvoiced: scopedInvoices.reduce((sum, inv) => {
+                  if (inv.ref && !isPlaceholderInvoice(inv.ref, inv.status)) {
+                    return sum + (parseMoney(inv.amount, thousandsSeparator) || 0);
+                  }
+                  return sum;
+                }, 0),
+                currentRealDirectCosts: scopedExpenses.reduce((sum, exp) => {
+                  if (!isPlaceholderExpense(exp.appId, exp.desc, exp.status) && exp.appId) {
+                    return sum + (parseMoney(exp.amount, thousandsSeparator) || 0);
+                  }
+                  return sum;
+                }, 0),
+              };
+            })()}
             onCompleted={(res) => {
               setPrefetchedCatalogByType({ invoice: null, directCost: null });
               setEditingJob((prev) => {

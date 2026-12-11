@@ -6777,6 +6777,15 @@ export default function ClientSettingsView({
                       null,
                       "setting-pulse-showLeadSourceAnalysis"
                     )}
+
+                    {renderToggle(
+                      "Show expansion breakdowns?",
+                      settings.pulse?.showExpansionBreakdowns !== "No",
+                      (v) => updateSettingsField(prev => ({ ...prev, pulse: { ...prev.pulse, showExpansionBreakdowns: v ? "Yes" : "No" } })),
+                      "Allows users to expand performance, budget, variance, and cashflow table rows into detailed breakdowns.",
+                      null,
+                      "setting-pulse-showExpansionBreakdowns"
+                    )}
                   </div>
                 </div>
               )}

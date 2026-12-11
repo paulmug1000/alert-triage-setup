@@ -16,7 +16,7 @@ import { buildCashSemanticKeys_ } from "./relationalInputsService.js";
 import { convertColMapToYmMap, splitEntityFormulasAndNotes, syncJobBridgeLayoutAfterDirectWrite } from "./phase8BridgeLayoutService.js";
 import { commitDirectRelationalProjectionToEngine_, resolveStage2WriteMode_ } from "./masterEngineService.js";
 import { loadTenantFinancialTabMeta, patchTenantFinancialTabMeta } from "./stage6SchemaStatus.js";
-import { loadTenantKeyInfo, computeFyCalendar, MONTHLY_36_BAND_COLS } from "./tenantKeyInfoService.js";
+import { loadTenantKeyInfo, computeFyCalendar, computeDualFyCalendars, MONTHLY_36_BAND_COLS } from "./tenantKeyInfoService.js";
 import { detectNonJobExternalFormulaConflicts_, recordNonJobFormulaOverrides_ } from "./formulaOverrideHelper.js";
 import {
   DANGEROUS_FORMULA_FN_RE,
@@ -321,8 +321,9 @@ export async function saveNBToFindMonthlyValuesDirect({
           if (res.value === "" && !res.formula) delete outOfWinNbYmMaps[rowNum][cleanYm];
           else outOfWinNbYmMaps[rowNum][cleanYm] = res.value;
           const semPrefix = rowNum === 3 ? "manual_revenue_targets" : rowNum === 5 ? "manual_direct_costs" : rowNum === 10 ? "total_income_targets" : "use_nb_flags";
-          if (res.formula) outOfWinFieldFormulas[`${semPrefix}:ym:${cleanYm}`] = res.formula;
-          else delete outOfWinFieldFormulas[`${semPrefix}:ym:${cleanYm}`];
+          if (res.formula) outOfWinFieldFormulas[`${semPrefix}:${cleanYm}`] = res.formula;
+          else delete outOfWinFieldFormulas[`${semPrefix}:${cleanYm}`];
+          delete outOfWinFieldFormulas[`${semPrefix}:ym:${cleanYm}`];
           updated++;
         }
         continue;
@@ -344,8 +345,9 @@ export async function saveNBToFindMonthlyValuesDirect({
         const cleanYm = String(colOrYm || "").trim();
         if (/^\d{4}-\d{2}$/.test(cleanYm) && !nbtfYmToCol.has(cleanYm)) {
           const semPrefix = rowNum === 3 ? "manual_revenue_targets" : rowNum === 5 ? "manual_direct_costs" : rowNum === 10 ? "total_income_targets" : "use_nb_flags";
-          if (cleanNote) outOfWinFieldNotes[`${semPrefix}:ym:${cleanYm}`] = cleanNote;
-          else delete outOfWinFieldNotes[`${semPrefix}:ym:${cleanYm}`];
+          if (cleanNote) outOfWinFieldNotes[`${semPrefix}:${cleanYm}`] = cleanNote;
+          else delete outOfWinFieldNotes[`${semPrefix}:${cleanYm}`];
+          delete outOfWinFieldNotes[`${semPrefix}:ym:${cleanYm}`];
           notesUpdated++;
         }
         continue;
@@ -450,7 +452,7 @@ export async function createCashAdjustmentBatchWriter_({
   if (!fyCalendar && sbCtx?.clientId) {
     try {
       const tki = await loadTenantKeyInfo(sbCtx.clientId, { supabase });
-      fyCalendar = tki?.fyCalendar || (tki?.fy_start_date ? computeFyCalendar(tki.fy_start_date) : null);
+      fyCalendar = tki?.bridgeFyCalendar || tki?.fyCalendar || (tki?.fy_start_date ? computeFyCalendar(tki.sheet_fy_start_date || tki.fy_start_date) : null);
     } catch {
       fyCalendar = null;
     }
@@ -459,7 +461,7 @@ export async function createCashAdjustmentBatchWriter_({
   const compileCashSemanticFormula = (formulaStr, rowNum, colIdx) => {
     if (!cashSemanticReady) return "";
     const f = String(formulaStr || "").trim();
-    if (!f.startsWith("=") || f.toUpperCase().includes("IMPORTRANGE") || isCanonicalCashBlueprintFormula(f, rowNum) || !fyCalendar) {
+    if (!f.startsWith("=") || isCanonicalCashBlueprintFormula(f, rowNum) || !fyCalendar) {
       return "";
     }
     const comp = compileA1FormulaToSemantic(f, {
@@ -474,7 +476,6 @@ export async function createCashAdjustmentBatchWriter_({
       comp.semanticFormula.startsWith("=") &&
       comp.kind !== "literal" &&
       comp.kind !== "standard_template" &&
-      comp.kind !== "importrange" &&
       Array.isArray(comp.unresolvedRefs) &&
       comp.unresolvedRefs.length === 0
     ) {
@@ -637,7 +638,7 @@ export async function saveCashBatchDirect({
   const cashVGrid = Array.isArray(bpResp?.data?.values_grid) ? bpResp.data.values_grid : [];
   const headerRow = Array.isArray(cashVGrid[0]) ? cashVGrid[0] : [];
   const headerColMap = parseMonthlyHeaderColMap_(headerRow);
-  const tkiCal = tkiCash?.fyCalendar || (tkiCash?.fy_start_date ? computeFyCalendar(tkiCash.fy_start_date, { forwardYearsAfterCurrent: 6 }) : null);
+  const tkiCal = tkiCash?.bridgeFyCalendar || tkiCash?.fyCalendar || (tkiCash?.fy_start_date ? computeFyCalendar(tkiCash.sheet_fy_start_date || tkiCash.fy_start_date, { forwardYearsAfterCurrent: 6 }) : null);
   if (headerColMap.byMonthKey.size === 0 && tkiCal?.months?.length) {
     for (let i = 0; i < tkiCal.months.length && i < 240; i++) {
       if (tkiCal.months[i]?.ym) headerColMap.byMonthKey.set(tkiCal.months[i].ym, 1 + i);
@@ -872,7 +873,7 @@ export async function saveCashBankBreakdownDirect({
   const cashVGrid = Array.isArray(cashBpResp?.data?.values_grid) ? cashBpResp.data.values_grid : [];
   const hdrRow = Array.isArray(cashVGrid[0]) ? cashVGrid[0] : [];
   const { byMonthKey } = parseMonthlyHeaderColMap_(hdrRow);
-  const brkCal = tkiBrk?.fyCalendar || (tkiBrk?.fy_start_date ? computeFyCalendar(tkiBrk.fy_start_date) : null);
+  const brkCal = tkiBrk?.bridgeFyCalendar || tkiBrk?.fyCalendar || (tkiBrk?.fy_start_date ? computeFyCalendar(tkiBrk.sheet_fy_start_date || tkiBrk.fy_start_date) : null);
   if (byMonthKey.size === 0 && brkCal?.months?.length) {
     for (let i = 0; i < brkCal.months.length && i < 36; i++) {
       if (brkCal.months[i]?.ym) byMonthKey.set(brkCal.months[i].ym, 1 + i);
@@ -1029,7 +1030,7 @@ export async function saveCashCellNoteDirect({
         }
       }
       if (!Number.isInteger(finalColIdx) && effectiveMonthKey) {
-        const noteCal = tkiNote?.fyCalendar || (tkiNote?.fy_start_date ? computeFyCalendar(tkiNote.fy_start_date) : null);
+        const noteCal = tkiNote?.bridgeFyCalendar || tkiNote?.fyCalendar || (tkiNote?.fy_start_date ? computeFyCalendar(tkiNote.sheet_fy_start_date || tkiNote.fy_start_date) : null);
         const mIdx = (noteCal?.months || []).findIndex((m) => m?.ym === String(effectiveMonthKey).trim());
         if (mIdx >= 0 && mIdx < 36) finalColIdx = 1 + mIdx;
       }
@@ -1073,8 +1074,8 @@ export async function saveCashCellNoteDirect({
   if (!Number.isInteger(finalColIdx) || finalColIdx < 1 || finalColIdx > 40) {
     throw new Error("Notes can only be added between Column B and Column AO (column index 1 to 40).");
   }
-  // `pulse_cash_adjustments` covers rows 1..76, cols 1..36; fallback to grid if outside
-  if (rowNum > 76 || finalColIdx > 36) return { handled: false };
+  // `pulse_cash_adjustments` covers rows 1..80, cols 1..36; fallback to grid if outside
+  if (rowNum > 80 || finalColIdx > 36) return { handled: false };
 
   const finalColLetter = colIdxToLetter_(finalColIdx);
   const cleanNote = String(note ?? "");
@@ -1252,9 +1253,10 @@ export async function updatePerformanceInputCellDirect({
   }
 
   let targetCol = NaN;
+  let tkiPerf = null;
   if (periodYm && supabase) {
-    const tkiPerf = await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null);
-    const cal = tkiPerf?.fyCalendar || (tkiPerf?.fy_start_date ? computeFyCalendar(tkiPerf.fy_start_date) : null);
+    tkiPerf = await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null);
+    const cal = tkiPerf?.bridgeFyCalendar || tkiPerf?.fyCalendar || (tkiPerf?.fy_start_date ? computeFyCalendar(tkiPerf.sheet_fy_start_date || tkiPerf.fy_start_date) : null);
     const mIdx = (cal?.months || []).findIndex((m) => m?.ym === String(periodYm).trim());
     if (mIdx >= 0 && mIdx < 12) targetCol = 6 + mIdx;
     else if (mIdx >= 12 && mIdx < 24) targetCol = 21 + (mIdx - 12);
@@ -1375,7 +1377,7 @@ export async function updatePerformanceInputCellDirect({
     };
     const { data: existingStmt, error: stFetchErr } = await supabase
       .from("pulse_financial_statements")
-      .select("id, section, line_label, raw_row")
+      .select("id, section, line_label, raw_row, fy_months_by_index")
       .eq("client_id", sbCtx.clientId)
       .eq("statement_type", "performance")
       .eq("row_index", targetRow)
@@ -1392,6 +1394,20 @@ export async function updatePerformanceInputCellDirect({
       updatedRow[targetCol] = valuesGrid[r0][targetCol];
     }
 
+    const perfTki = tkiPerf || (await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null));
+    const perfDual = perfTki && (perfTki.fy_start_date || perfTki.sheet_fy_start_date) ? computeDualFyCalendars(perfTki) : null;
+    const perfFyOffset = Number.isInteger(perfDual?.bridgeOffsetYears) ? Math.max(0, perfDual.bridgeOffsetYears) : 0;
+    const nextFyByIndex =
+      existingStmt?.fy_months_by_index && typeof existingStmt.fy_months_by_index === "object" && !Array.isArray(existingStmt.fy_months_by_index)
+        ? { ...existingStmt.fy_months_by_index }
+        : {};
+    const fy1Slice = sliceFixed(updatedRow, 6, 12);
+    const fy2Slice = sliceFixed(updatedRow, 21, 12);
+    const fy3Slice = sliceFixed(updatedRow, 36, 12);
+    nextFyByIndex[String(perfFyOffset)] = fy1Slice;
+    nextFyByIndex[String(perfFyOffset + 1)] = fy2Slice;
+    nextFyByIndex[String(perfFyOffset + 2)] = fy3Slice;
+
     const DEFAULT_PERF_ROW_META = {
       2: { section: "header", line_label: "Forecast / Actual" },
       55: { section: "tax", line_label: "Corporation tax rate (cashflow)" },
@@ -1406,12 +1422,13 @@ export async function updatePerformanceInputCellDirect({
       row_index: targetRow,
       section: existingStmt?.section || defaultMeta.section,
       line_label: existingStmt?.line_label || String(updatedRow[0] || defaultMeta.line_label).trim(),
-      fy1_months: sliceFixed(updatedRow, 6, 12),
+      fy1_months: fy1Slice,
       fy1_total: parseTotalOrNull(updatedRow, 18, 19),
-      fy2_months: sliceFixed(updatedRow, 21, 12),
+      fy2_months: fy2Slice,
       fy2_total: parseTotalOrNull(updatedRow, 33, 34),
-      fy3_months: sliceFixed(updatedRow, 36, 12),
+      fy3_months: fy3Slice,
       fy3_total: parseTotalOrNull(updatedRow, 48, 49),
+      fy_months_by_index: nextFyByIndex,
       raw_row: updatedRow,
       updated_at: nowIso,
     };

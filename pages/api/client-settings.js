@@ -18,7 +18,7 @@ import {
 import { getSheetsClient } from "../../services/sheetsClient.js";
 import { isSupabaseControlPlaneActive } from "../../services/supabaseClient.js";
 import { installSheetIdBoundary } from "../../services/sheetTokenService.js";
-import { assertTrustedOrigin } from "../../utils/helpers.js";
+import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../utils/helpers.js";
 import { flushImmediateAndScheduleBackgroundClientRecomputes } from "../../services/masterEngineService.js";
 import {
   getClientSettings,
@@ -87,14 +87,16 @@ export default async function handler(req, res) {
   // 3. GET: Fetch settings or lazy CRM preview
   if (req.method === "GET") {
     const clientName = bindAuth.clientName || req.query.clientName || "";
-    const masterSheetId = req.query.masterSheetId || bindAuth.masterSheetId || "";
-    const clientSheetId = req.query.clientSheetId || bindAuth.clientSheetId || "";
+    const masterSheetId = req.query.masterSheetId || bindAuth.masterSheetId || (bindAuth.clientId ? `ws_${bindAuth.clientId}` : "");
+    const clientSheetId = req.query.clientSheetId || bindAuth.clientSheetId || (bindAuth.clientId ? `ws_${bindAuth.clientId}` : "");
     const { bypassCache, mode } = req.query;
 
     if (!clientName || !masterSheetId) {
       return res.status(400).json({
         success: false,
-        error: "Missing required clientId, clientName or masterSheetId parameter."
+        error: sessionUser.isAdmin
+          ? "Missing required clientId, clientName or masterSheetId parameter."
+          : "Missing required client identifier.",
       });
     }
 
@@ -155,7 +157,7 @@ export default async function handler(req, res) {
       console.error("GET /api/client-settings error:", err);
       return res.status(500).json({
         success: false,
-        error: sessionUser.isAdmin ? err.message : "Failed to load settings."
+        error: sessionUser.isAdmin ? err.message : sanitizeSpreadsheetTerms("Failed to load settings.")
       });
     }
   }
@@ -176,13 +178,15 @@ export default async function handler(req, res) {
       action
     } = req.body;
     const clientName = bindAuth.clientName || req.body?.clientName || "";
-    const masterSheetId = req.body?.masterSheetId || bindAuth.masterSheetId || "";
-    const clientSheetId = req.body?.clientSheetId || bindAuth.clientSheetId || "";
+    const masterSheetId = req.body?.masterSheetId || bindAuth.masterSheetId || (bindAuth.clientId ? `ws_${bindAuth.clientId}` : "");
+    const clientSheetId = req.body?.clientSheetId || bindAuth.clientSheetId || (bindAuth.clientId ? `ws_${bindAuth.clientId}` : "");
 
     if (!clientName || !masterSheetId || (!settings && !action)) {
       return res.status(400).json({
         success: false,
-        error: "Missing required clientId, clientName, masterSheetId, or settings payload."
+        error: sessionUser.isAdmin
+          ? "Missing required clientId, clientName, masterSheetId, or settings payload."
+          : "Missing required client identifier or settings payload.",
       });
     }
 
@@ -308,7 +312,7 @@ export default async function handler(req, res) {
         });
       }
     } finally {
-      await flushImmediateAndScheduleBackgroundClientRecomputes(sheetsForAuth, targetClient || "").catch(() => { });
+      await flushImmediateAndScheduleBackgroundClientRecomputes(sheetsForAuth, clientName || targetClient || "").catch(() => { });
     }
   }
 

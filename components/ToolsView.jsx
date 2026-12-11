@@ -238,6 +238,8 @@ export default function ToolsView({
     updateToolsFile,
     processOneToolsFile,
     resolvePayrollForecastEmployee,
+    applyPayrollProfitShareRelease,
+    dismissPayrollProfitSharePrompt,
     toolsFileStats
   } = useTools({
     allOutgoingsClients,
@@ -249,6 +251,9 @@ export default function ToolsView({
   const [forecastStartDates, setForecastStartDates] = useState({});
   const [resolvingForecastKey, setResolvingForecastKey] = useState(null);
   const [forecastResolveErrors, setForecastResolveErrors] = useState({});
+  const [psReleaseInputs, setPsReleaseInputs] = useState({});
+  const [applyingPsReleaseId, setApplyingPsReleaseId] = useState(null);
+  const [psReleaseErrors, setPsReleaseErrors] = useState({});
 
   const categoryLabels = {
     grossPay: "Gross pay", eeNic: "Ee NIC", erNic: "Er NIC",
@@ -2929,6 +2934,79 @@ export default function ToolsView({
                           </div>
                         )}
 
+                        {f.result.profitSharePrompt && !f.result.profitSharePrompt.dismissed && (() => {
+                          const psp = f.result.profitSharePrompt;
+                          const isApplied = (Number(psp.releasedInMonth) || 0) > 0;
+                          const rawInput = psReleaseInputs[f.id] !== undefined
+                            ? psReleaseInputs[f.id]
+                            : String(psp.releasedInMonth > 0 ? psp.releasedInMonth : (psp.suggestedReleaseAmount || 0));
+                          const isBusy = applyingPsReleaseId === f.id;
+                          const errText = psReleaseErrors[f.id];
+                          const runPsRelease = async ({ clear = false } = {}) => {
+                            setApplyingPsReleaseId(f.id);
+                            setPsReleaseErrors(prev => ({ ...prev, [f.id]: "" }));
+                            try {
+                              await applyPayrollProfitShareRelease(f.id, rawInput, { clear });
+                            } catch (err) {
+                              setPsReleaseErrors(prev => ({ ...prev, [f.id]: err.message || "Failed to update." }));
+                            } finally {
+                              setApplyingPsReleaseId(null);
+                            }
+                          };
+                          return (
+                            <div style={{ marginBottom: "14px", background: isApplied ? "#f0fdf4" : "#eef2ff", border: `1px solid ${isApplied ? "#bbf7d0" : "#c7d2fe"}`, borderRadius: "8px", padding: "11px 14px" }}>
+                              <div style={{ fontSize: "13px", fontWeight: "700", color: isApplied ? "#166534" : "#3730a3", marginBottom: "4px" }}>
+                                {isApplied ? "Profit share accrual release applied" : "Profit share payout month detected"}
+                              </div>
+                              <div style={{ fontSize: "12px", color: "#334155", lineHeight: "1.45", marginBottom: "9px" }}>
+                                This is a scheduled profit share payout month for <strong>{f.client}</strong>. Accrued {psp.sourceFyLabel || "prior year"} profit share is{" "}
+                                <strong>{fmtCurrency(psp.priorFyAccruedTotal)}</strong>. If this payroll includes actual profit share bonus payments, apply an accrual release so P&amp;L profit and cashflow are not double-counted.
+                              </div>
+                              <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                                <div style={{ display: "inline-flex", alignItems: "center", border: "1px solid #cbd5e1", borderRadius: "5px", background: "#ffffff", overflow: "hidden" }}>
+                                  <span style={{ padding: "4px 8px", fontSize: "12px", fontWeight: "600", color: "#64748b", background: "#f8fafc", borderRight: "1px solid #e2e8f0" }}>£</span>
+                                  <input
+                                    type="number"
+                                    step="0.01"
+                                    min="0"
+                                    value={rawInput}
+                                    disabled={isBusy}
+                                    onChange={(e) => setPsReleaseInputs(prev => ({ ...prev, [f.id]: e.target.value }))}
+                                    style={{ width: "120px", padding: "4px 8px", border: "none", fontSize: "12px", fontWeight: "600", color: "#0f172a", outline: "none" }}
+                                  />
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => runPsRelease({ clear: false })}
+                                  style={{ padding: "5px 12px", background: "#2563eb", color: "#fff", border: "none", borderRadius: "5px", cursor: isBusy ? "default" : "pointer", fontSize: "12px", fontWeight: "600", opacity: isBusy ? 0.65 : 1 }}
+                                >
+                                  {isBusy ? "Saving..." : (isApplied ? "Update release" : "Apply accrual release")}
+                                </button>
+                                {isApplied && (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => runPsRelease({ clear: true })}
+                                    style={{ padding: "5px 10px", background: "#fff", color: "#b91c1c", border: "1px solid #fca5a5", borderRadius: "5px", cursor: isBusy ? "default" : "pointer", fontSize: "12px", fontWeight: "600" }}
+                                  >
+                                    Remove
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => dismissPayrollProfitSharePrompt(f.id)}
+                                  style={{ padding: "5px 10px", background: "#fff", color: "#475569", border: "1px solid #cbd5e1", borderRadius: "5px", cursor: isBusy ? "default" : "pointer", fontSize: "12px", fontWeight: "600" }}
+                                >
+                                  Skip
+                                </button>
+                                {errText && <span style={{ fontSize: "12px", color: "#dc2626", fontWeight: "600" }}>{errText}</span>}
+                              </div>
+                            </div>
+                          );
+                        })()}
+
                         {blockingWarnings.length > 0 && (
                           <div style={{ marginBottom: "14px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "8px", padding: "10px 14px" }}>
                             <div style={{ fontSize: "13px", fontWeight: "700", color: "#991b1b", marginBottom: "6px" }}>
@@ -2961,8 +3039,9 @@ export default function ToolsView({
                               Employees missing from payroll document but still counted in {f.result.targetMonthStr} forecast ({f.result.blockingForecastEmployees.length})
                             </div>
                             <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-                              {f.result.blockingForecastEmployees.map((emp) => {
-                                const empKey = `${f.id}:${emp.sheetRow}`;
+                              {f.result.blockingForecastEmployees.map((emp, idx) => {
+                                const empIdKey = emp.employeeUuid || emp.sheetRow || emp.name || `emp-${idx}`;
+                                const empKey = `${f.id}:${empIdKey}`;
                                 const isBusy = resolvingForecastKey === empKey;
                                 const chosenStart = forecastStartDates[empKey] ?? emp.suggestedNextStartIso ?? "";
                                 const errText = forecastResolveErrors[empKey];
@@ -2978,7 +3057,7 @@ export default function ToolsView({
                                   }
                                 };
                                 return (
-                                  <div key={emp.sheetRow} style={{ background: "#fff", border: "1px solid #fca5a5", borderRadius: "6px", padding: "10px 12px" }}>
+                                  <div key={empIdKey} style={{ background: "#fff", border: "1px solid #fca5a5", borderRadius: "6px", padding: "10px 12px" }}>
                                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "10px", flexWrap: "wrap", marginBottom: "6px" }}>
                                       <div>
                                         <span style={{ fontSize: "13px", fontWeight: "700", color: "#0f172a" }}>{emp.name}</span>

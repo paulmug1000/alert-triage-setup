@@ -5,6 +5,12 @@ import PortalErrorCard from "./PortalErrorCard";
 import DeepDivePopover from "./DeepDivePopover";
 import { getMarginThresholdColor } from "../../utils/marginThresholds";
 import { formatMoney as universalFormatMoney, parseMoney, hasNBToFindInPerformance, hasNBToFindInBudget, buildBudgetDeepDiveData } from "../../services/deepDiveHelper";
+import {
+  buildBudgetExpansionNodes,
+  flattenExpandedNodesForCsv,
+  buildNodeCellPopoverData,
+} from "../../services/performanceExpansionHelper";
+import { SubtleExpansionArrow, PerformanceExpandedRows } from "./PerformanceExpandedRows";
 import { downloadCsv } from "../../utils/helpers";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
@@ -28,7 +34,14 @@ export default function BudgetView({
   error,
   onRefresh,
   isSenior = false,
+  showExpansionBreakdowns = true,
 }) {
+  const expansionsEnabled = Boolean(
+    showExpansionBreakdowns &&
+      allFYData?.showExpansionBreakdowns !== false &&
+      data?.showExpansionBreakdowns !== false &&
+      keyData?.showExpansionBreakdowns !== false
+  );
   const defaultYearIdx = useMemo(() => {
     if (allFYData?.currentYearIdx !== undefined && allFYData.currentYearIdx > 0) {
       return Math.max(0, allFYData.currentYearIdx - 1);
@@ -43,9 +56,13 @@ export default function BudgetView({
   const selectedYearIdx = userYearIdx !== null ? userYearIdx : defaultYearIdx;
   const { openNotes, getEntitySummary } = usePulseNotes();
   const [activePopover, setActivePopover] = useState(null);
+  const [expandedRows, setExpandedRows] = useState({});
+  const [expandedSubNodes, setExpandedSubNodes] = useState({});
 
   useEffect(() => {
     setActivePopover(null);
+    setExpandedRows({});
+    setExpandedSubNodes({});
   }, [selectedYearIdx, clientName]);
 
   useEffect(() => {
@@ -516,6 +533,36 @@ export default function BudgetView({
     fontFamily: "var(--font-pulse-sans)",
   };
 
+  const getBudgetRowExpNodes = (r) => {
+    if (!expansionsEnabled || !r?.ddType || r.isRedacted || !data?.breakdown) return [];
+    const isStaffType = r.ddType === "staffDel" || r.ddType === "staffNonDel";
+    const isRestricted = Boolean(isStaffRedacted && isStaffType);
+    return buildBudgetExpansionNodes({
+      ddType: r.ddType,
+      selectedYearIdx,
+      parentMonthlyValues: (r.data || []).slice(0, 12),
+      parentTotalValue: r.data?.[12] ?? 0,
+      breakdown: data.breakdown,
+      isRestricted,
+    });
+  };
+
+  const handleExpandedCellPopover = (e, node, mIdx, rawVal, periodLabel) => {
+    const ddData = buildNodeCellPopoverData({ node, mIdx, periodLabel, cellVal: rawVal });
+    if (!ddData) return;
+    setActivePopover({
+      isOpen: true,
+      targetRect: e.currentTarget.getBoundingClientRect(),
+      title: ddData.title,
+      period: ddData.period,
+      total: ddData.total,
+      items: ddData.items || [],
+      sections: null,
+      isLoading: false,
+      _clickParams: null,
+    });
+  };
+
   const handleDownloadCSV = () => {
     const dateStr = new Date().toISOString().split("T")[0];
     const yearLabel = activeFyLabel.replace(/\s+/g, "_");
@@ -523,7 +570,7 @@ export default function BudgetView({
     exportRows.push([`Budget overview: ${activeFyLabel}`]);
     exportRows.push([]);
     exportRows.push(["Metric", ...monthHeaders, "", "Total"]);
-    tableRows.forEach((r) => {
+    tableRows.forEach((r, rIdx) => {
       if (r.type === "section") {
         exportRows.push([r.label]);
       } else if (r.type !== "spacer") {
@@ -537,6 +584,18 @@ export default function BudgetView({
         });
         const totalVal = r.isCurrency ? formatMoney(r.data[12]) : formatPct(r.data[12]);
         exportRows.push([r.label, ...rowVals, "", totalVal]);
+
+        const expKey = `${rIdx}:${r.ddType || ""}`;
+        if (expansionsEnabled && r.ddType && expandedRows[expKey]) {
+          const nodes = getBudgetRowExpNodes(r);
+          const subCsvRows = flattenExpandedNodesForCsv(nodes, expandedSubNodes, (node) => [
+            `${"  ".repeat(node.depth || 1)}${node.label}${node.subLabel ? ` (${node.subLabel})` : ""}`,
+            ...(node.monthlyValues || []).map((v) => formatMoney(v)),
+            "",
+            formatMoney(node.totalValue),
+          ]);
+          exportRows.push(...subCsvRows);
+        }
       }
     });
 
@@ -841,10 +900,18 @@ export default function BudgetView({
                   const rowHeight = isBigTotal ? "32px" : isMargin ? "21px" : "25px";
                   const fontSize = isBigTotal ? "13px" : isMargin ? "11px" : "11.5px";
                   const borderBottom = isBigTotal ? "2px solid #cbd5e1" : "1px solid #f1f5f9";
+                  const canExpand = Boolean(expansionsEnabled && r.ddType && !r.isRedacted && data?.breakdown);
+                  const expKey = `${rIdx}:${r.ddType || ""}`;
+                  const isRowExpanded = Boolean(canExpand && expandedRows[expKey]);
+                  const toggleBudgetRow = () => {
+                    if (!canExpand) return;
+                    setExpandedRows((prev) => ({ ...prev, [expKey]: !prev[expKey] }));
+                  };
+                  const expNodes = isRowExpanded ? getBudgetRowExpNodes(r) : [];
 
                   return (
+                    <React.Fragment key={rIdx}>
                     <tr
-                      key={rIdx}
                       style={{
                         height: rowHeight,
                         background: isBigTotal ? rowBg : "#ffffff",
@@ -854,6 +921,7 @@ export default function BudgetView({
                     >
                       {/* Line item label (Col A) */}
                       <td
+                        onClick={canExpand ? toggleBudgetRow : undefined}
                         style={{
                           padding: isMargin ? "2px 10px" : "4.5px 10px",
                           paddingLeft: isMargin ? "20px" : isBigTotal ? "10px" : "16px",
@@ -870,10 +938,19 @@ export default function BudgetView({
                           whiteSpace: "nowrap",
                           overflow: "hidden",
                           textOverflow: "ellipsis",
+                          cursor: canExpand ? "pointer" : "default",
                           boxShadow: "2px 0 3px rgba(0,0,0,0.02)",
                         }}
                         title={r.label}
                       >
+                        {canExpand && (
+                          <SubtleExpansionArrow
+                            isExpanded={isRowExpanded}
+                            onToggle={toggleBudgetRow}
+                            isMajor={Boolean(isBigTotal)}
+                            label={r.label}
+                          />
+                        )}
                         {r.label}
                       </td>
 
@@ -1061,6 +1138,29 @@ export default function BudgetView({
                         );
                       })()}
                     </tr>
+                    {isRowExpanded && (
+                      <PerformanceExpandedRows
+                        nodes={expNodes}
+                        openMap={expandedSubNodes}
+                        onToggleNode={(nKey) =>
+                          setExpandedSubNodes((prev) => ({ ...prev, [nKey]: !prev[nKey] }))
+                        }
+                        monthStatuses={[]}
+                        colCount={12}
+                        hasTotalCol={true}
+                        currencySymbol={currencySymbol}
+                        thousandsSeparator={thousandsSeparator}
+                        isLoading={Boolean(isLoading && !data?.breakdown)}
+                        onCellPopoverClick={(e, node, mIdx, rawVal) => {
+                          const pLbl =
+                            mIdx === -1
+                              ? `${activeFyLabel} total`
+                              : monthHeaders[mIdx] || `Month ${mIdx + 1}`;
+                          handleExpandedCellPopover(e, node, mIdx, rawVal, pLbl);
+                        }}
+                      />
+                    )}
+                    </React.Fragment>
                   );
                 })}
               </tbody>

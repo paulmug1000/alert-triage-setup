@@ -1452,10 +1452,13 @@ export async function applyPullLatestEmployees({
 
   for (const upd of updates || []) {
     const rn = parseInt(upd?.sheetRow, 10);
-    if (!Number.isInteger(rn) || rn < 58 || rn > 112 || removeSet.has(rn)) continue;
-    const ex = byRow.get(rn);
-    if (!ex) continue;
-    const patch = applySalaryFields(ex, rn, upd);
+    const ex =
+      (upd?.budgetItemUuid ? byId.get(String(upd.budgetItemUuid).trim()) : null) ||
+      (Number.isInteger(rn) && rn >= 58 && rn <= 112 ? byRow.get(rn) : null);
+    if (!ex || toDeleteSet.has(ex.id)) continue;
+    const effRn = Number.isInteger(Number(ex.sheet_row_num)) ? Number(ex.sheet_row_num) : null;
+    if (effRn !== null && removeSet.has(effRn)) continue;
+    const patch = applySalaryFields(ex, effRn, upd);
     toUpdate.push({ id: ex.id, patch });
   }
 
@@ -1900,7 +1903,7 @@ export async function previewPullPrevFyActualExpenses({
     const startOutgCol = prevFyIdx === 0 ? 6 : 21;
     for (const exp of outgRes.data || []) {
       const rn = Number(exp.sheet_row_num);
-      if (exp.is_hidden || exp.is_system_row || rn === 225 || rn === 226) continue;
+      if (exp.is_hidden || exp.is_system_row || rn === 225 || rn === 226 || rn === 238) continue;
       const name = String(exp.name || "").trim();
       const norm = normalizeBudgetCategoryName(name);
       if (!name || /^recharged expenses/i.test(name) || name.toLowerCase() === "hide") continue;

@@ -809,7 +809,7 @@ test("Cat23A.18 (A3-H7): pullBudgetSetupData falls back to master_starter_pl_gri
   assert.equal(res.fy1Months?.[2]?.isHistorical, false);
 });
 
-test("Cat23A.19 (B2-H4): applyNarrativeToSlidesNative_ preserves native square bullets in-place, repairs #161b2e from donor & inherits font", async () => {
+test("Cat23A.19 (B2-H4): applyNarrativeToSlidesNative_ preserves native square bullets & existing box geometry in-place, repairs #161b2e & uses donor only when box missing", async () => {
   const f = buildPureRelationalPhase9TenantFixture({ clientId: makeSyntheticUuid(231901) });
   f.tables.clients[0].metadata = { mgmtReportsFolderUrl: "https://drive.google.com/drive/folders/folderB2H4" };
   f.tables.users = [
@@ -865,7 +865,7 @@ test("Cat23A.19 (B2-H4): applyNarrativeToSlidesNative_ preserves native square b
         return {
           data: {
             slides: [
-              // Slide 1: Corrupted #161b2e box + corrupted slide number box -> repaired from donor!
+              // Slide 1: Existing box with legacy #161b2e color + corrupted slide number box -> repaired IN-PLACE without moving!
               {
                 objectId: "curS1",
                 pageElements: [
@@ -923,6 +923,11 @@ test("Cat23A.19 (B2-H4): applyNarrativeToSlidesNative_ preserves native square b
                   },
                 ],
               },
+              // Slide 3: No existing narrative box -> uses donor geometry when creating a fresh box
+              {
+                objectId: "curS3",
+                pageElements: [],
+              },
             ],
           },
         };
@@ -948,19 +953,24 @@ test("Cat23A.19 (B2-H4): applyNarrativeToSlidesNative_ preserves native square b
         slideUpdates: [
           { slideNumber: 1, newText: "• Repaired narrative line.", isTakeawaysSlide: false },
           { slideNumber: 2, newText: "• Preserved native square bullet.\n• The flag: Watch margin.", isTakeawaysSlide: false },
+          { slideNumber: 3, newText: "• Fresh box on empty slide.", isTakeawaysSlide: false },
         ],
       },
     });
     await handleEomApplyNarrativeToDeck(req, res, null);
     assert.equal(res.statusCode, 200);
-    // Slide 1 repaired from donor & deleted legacy box + fixed slide number color
-    assert.ok(batchReqs.some((r) => r.deleteObject?.objectId === "corruptBox1"));
-    assert.ok(batchReqs.some((r) => r.createShape?.elementProperties?.transform?.translateX === 6500000));
+    // Slide 1: corruptBox1 repaired IN-PLACE (never deleted or moved to donor translateX: 6500000) & slide number color repaired
+    assert.equal(batchReqs.some((r) => r.deleteObject?.objectId === "corruptBox1"), false);
+    assert.ok(batchReqs.some((r) => r.updateTextStyle?.objectId === "corruptBox1" && r.updateTextStyle?.style?.foregroundColor?.opaqueColor?.themeColor === "DARK1"));
+    assert.ok(batchReqs.some((r) => r.updateShapeProperties?.objectId === "corruptBox1" && r.updateShapeProperties?.shapeProperties?.autofit?.autofitType === "NONE"));
+    assert.ok(batchReqs.some((r) => r.updatePageElementTransform?.objectId === "corruptBox1" && r.updatePageElementTransform?.applyMode === "ABSOLUTE" && r.updatePageElementTransform?.transform?.translateX === 5000000 && r.updatePageElementTransform?.transform?.translateY === 1200000));
     assert.ok(batchReqs.some((r) => r.updateTextStyle?.objectId === "curSlideNum1"));
-    // Slide 2 preserved native bullets in-place (NO deleteParagraphBullets / createParagraphBullets on intactDetailBox2) & inherited Kumbh Sans 10pt
+    // Slide 2: preserved native bullets in-place (NO deleteParagraphBullets / createParagraphBullets on intactDetailBox2) & inherited Kumbh Sans 10pt
     assert.equal(batchReqs.some((r) => r.deleteParagraphBullets?.objectId === "intactDetailBox2"), false);
     assert.equal(batchReqs.some((r) => r.createParagraphBullets?.objectId === "intactDetailBox2"), false);
     assert.ok(batchReqs.some((r) => r.updateTextStyle?.objectId === "intactDetailBox2" && r.updateTextStyle?.style?.fontFamily === "Kumbh Sans" && r.updateTextStyle?.style?.fontSize?.magnitude === 10));
+    // Slide 3: no existing box -> donor geometry used for createShape
+    assert.ok(batchReqs.some((r) => r.createShape?.elementProperties?.pageObjectId === "curS3" && r.createShape?.elementProperties?.transform?.translateX === 6500000));
   } finally {
     if (prevSecret === undefined) delete process.env.REPORTING_WEBAPP_SECRET;
     else process.env.REPORTING_WEBAPP_SECRET = prevSecret;

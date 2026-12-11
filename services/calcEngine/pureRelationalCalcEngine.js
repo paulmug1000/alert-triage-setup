@@ -128,7 +128,7 @@ const CASH_ROW_LABELS = Object.freeze({
   76: "Closing bank balance",
 });
 
-const DAG_VECTORS_VERSION = 1;
+const DAG_VECTORS_VERSION = 2;
 const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 function isBlankMetricCell_(v) {
@@ -399,10 +399,12 @@ function extractNFromStmtRow_(row, fyCount = 3, windowOffsetMonths = 0) {
   const out = blanksN(totalMonths);
   if (!row) return out;
   const byIdx = row.fy_months_by_index;
-  if (byIdx && typeof byIdx === "object") {
+  const byIdxCoveredBands = new Set();
+  if (byIdx && typeof byIdx === "object" && !Array.isArray(byIdx)) {
     for (let fy = 0; fy < count; fy++) {
       const arr = byIdx[String(fy)];
       if (!Array.isArray(arr)) continue;
+      if (arr.length > 0) byIdxCoveredBands.add(fy);
       for (let i = 0; i < 12; i++) {
         const mIdx = fy * 12 + i;
         if (mIdx >= totalMonths) continue;
@@ -411,8 +413,10 @@ function extractNFromStmtRow_(row, fyCount = 3, windowOffsetMonths = 0) {
       }
     }
   }
+  const winFyOff = Math.max(0, Math.floor((Number(windowOffsetMonths) || 0) / 12));
   const bands = [row.fy1_months, row.fy2_months, row.fy3_months];
   for (let fy = 0; fy < 3; fy++) {
+    if (winFyOff > 0 && byIdxCoveredBands.has(winFyOff + fy)) continue;
     const arr = Array.isArray(bands[fy]) ? bands[fy] : [];
     for (let i = 0; i < 12; i++) {
       const mIdx = windowOffsetMonths + fy * 12 + i;
@@ -597,15 +601,19 @@ function extractPerfMeta_(perfRows = [], fyCount = 3, windowOffsetMonths = 0, { 
     const siRates = statementInputs?.taxRatesByFy?.[siKey];
     if (!rec && !siRates) return new Array(count).fill(fallback);
     const out = new Array(count).fill(null);
-    if (rec?.fy_months_by_index && typeof rec.fy_months_by_index === "object") {
+    const byIdxCovered = new Set();
+    if (rec?.fy_months_by_index && typeof rec.fy_months_by_index === "object" && !Array.isArray(rec.fy_months_by_index)) {
       for (let fy = 0; fy < count; fy++) {
-        const raw = rec.fy_months_by_index[String(fy)]?.[0];
+        const arr = rec.fy_months_by_index[String(fy)];
+        if (Array.isArray(arr) && arr.length > 0) byIdxCovered.add(fy);
+        const raw = arr?.[0];
         if (raw !== "" && raw !== null && raw !== undefined) out[fy] = toNumOrZero(raw);
       }
     }
     const winBands = [rec?.fy1_months, rec?.fy2_months, rec?.fy3_months];
     for (let i = 0; i < 3; i++) {
       const fyIdx = winFyOffset + i;
+      if (winFyOffset > 0 && byIdxCovered.has(fyIdx)) continue;
       if (fyIdx < count) {
         const raw = winBands[i]?.[0];
         if (raw !== "" && raw !== null && raw !== undefined) out[fyIdx] = toNumOrZero(raw);
@@ -676,10 +684,12 @@ function extractDashboardMeta_(dashRows = [], outgoingItems = [], fyCount = 3, w
     const toggle = byR.get(startR);
     const pipelToggleByFy = new Array(count).fill(null);
     const nbToggleByFy = new Array(count).fill(null);
-    if (toggle?.fy_months_by_index && typeof toggle.fy_months_by_index === "object") {
+    const byIdxCovered = new Set();
+    if (toggle?.fy_months_by_index && typeof toggle.fy_months_by_index === "object" && !Array.isArray(toggle.fy_months_by_index)) {
       for (let fy = 0; fy < count; fy++) {
         const arr = toggle.fy_months_by_index[String(fy)];
         if (Array.isArray(arr)) {
+          if (arr.length > 0) byIdxCovered.add(fy);
           if (arr[0] != null) pipelToggleByFy[fy] = String(arr[0]);
           if (arr[1] != null) nbToggleByFy[fy] = String(arr[1]);
         }
@@ -688,6 +698,7 @@ function extractDashboardMeta_(dashRows = [], outgoingItems = [], fyCount = 3, w
     const winBands = [toggle?.fy1_months, toggle?.fy2_months, toggle?.fy3_months];
     for (let i = 0; i < 3; i++) {
       const fyIdx = winFyOffset + i;
+      if (winFyOffset > 0 && byIdxCovered.has(fyIdx)) continue;
       if (fyIdx < count) {
         if (winBands[i]?.[0] != null) pipelToggleByFy[fyIdx] = String(winBands[i][0]);
         if (winBands[i]?.[1] != null) nbToggleByFy[fyIdx] = String(winBands[i][1]);
@@ -787,10 +798,12 @@ function extractNFromCashRow_(row, totalMonths = 36, windowOffsetMonths = 0) {
   const out = blanksN(len);
   if (!row) return out;
   const byIdx = row.fy_months_by_index;
+  const byIdxCoveredBands = new Set();
   if (byIdx && typeof byIdx === "object" && !Array.isArray(byIdx)) {
     for (let fy = 0; fy < fyCount; fy++) {
       const arr = byIdx[String(fy)];
       if (!Array.isArray(arr)) continue;
+      if (arr.length > 0) byIdxCoveredBands.add(fy);
       for (let i = 0; i < 12; i++) {
         const mIdx = fy * 12 + i;
         if (mIdx >= len) continue;
@@ -799,12 +812,15 @@ function extractNFromCashRow_(row, totalMonths = 36, windowOffsetMonths = 0) {
       }
     }
   }
+  const winFyOff = Math.max(0, Math.floor((Number(windowOffsetMonths) || 0) / 12));
   const src = Array.isArray(row.monthly_values)
     ? row.monthly_values
     : Array.isArray(row.raw_row)
       ? row.raw_row.slice(1, 37)
       : [];
   for (let i = 0; i < Math.min(36, src.length); i++) {
+    const winFyIdx = winFyOff + Math.floor(i / 12);
+    if (winFyOff > 0 && byIdxCoveredBands.has(winFyIdx)) continue;
     const mIdx = windowOffsetMonths + i;
     if (mIdx < 0 || mIdx >= len) continue;
     const v = src[i];
@@ -953,6 +969,35 @@ function hasBudgetFormulaInNb_(nbToFindRow) {
   return false;
 }
 
+const DAG_DOMAIN_ALIASES = Object.freeze({
+  jobs: ["confirmed", "pipeline"],
+  nbtofind: ["nb_to_find"],
+  vat_actuals: ["outgoings"],
+  recon: ["cash"],
+  cashflow: ["cash"],
+  gpbypl: ["gp_by_pl"],
+  perf: ["performance"],
+  dash: ["dashboard"],
+  sal: ["salaries"],
+  outg: ["outgoings"],
+  bud: ["budget"],
+});
+
+const KNOWN_CANONICAL_DAG_DOMAINS = new Set([
+  "confirmed",
+  "pipeline",
+  "salaries",
+  "budget",
+  "nb_to_find",
+  "outgoings",
+  "performance",
+  "vat",
+  "dashboard",
+  "gp_by_pl",
+  "cash",
+  "year0",
+]);
+
 export function expandDirtyDagClosure_(dirtyDomains = null, { nbToFindRow = null } = {}) {
   const full = {
     isFull: true,
@@ -971,8 +1016,22 @@ export function expandDirtyDagClosure_(dirtyDomains = null, { nbToFindRow = null
     runYear0: true,
   };
   if (!Array.isArray(dirtyDomains) || dirtyDomains.length === 0) return full;
-  const set = new Set(dirtyDomains.map((d) => String(d || "").trim().toLowerCase()).filter(Boolean));
-  if (set.size === 0 || set.has("full") || set.has("keyinfo")) return full;
+  const rawTokens = dirtyDomains.map((d) => String(d || "").trim().toLowerCase()).filter(Boolean);
+  if (rawTokens.length === 0) return full;
+
+  const set = new Set();
+  for (const tok of rawTokens) {
+    if (tok === "full" || tok === "keyinfo") return full;
+    if (Object.prototype.hasOwnProperty.call(DAG_DOMAIN_ALIASES, tok)) {
+      for (const mapped of DAG_DOMAIN_ALIASES[tok]) set.add(mapped);
+    } else if (KNOWN_CANONICAL_DAG_DOMAINS.has(tok)) {
+      set.add(tok);
+    } else {
+      // Never silently drop unknown tokens mixed alongside known domains
+      return full;
+    }
+  }
+  if (set.size === 0) return full;
 
   const c = {
     isFull: false,
@@ -1181,7 +1240,7 @@ export async function loadPureRelationalInputs(supabase, clientId, { dirtyDomain
         const needCash = closure.runCash;
         const needYear0 = closure.runYear0;
 
-        const stage3Status = needOutgoings
+        const stage3Status = (needOutgoings || needVat)
           ? await checkStage3SchemaStatus({ supabase }).catch(() => ({
               periodActualsReady: false,
               cashflowHorizonReady: false,
@@ -1223,7 +1282,7 @@ export async function loadPureRelationalInputs(supabase, clientId, { dirtyDomain
           needVat ? fetchPaginatedByClientId_(supabase, "pulse_vat_schedules", clientId) : Promise.resolve([]),
           needCash ? fetchPaginatedByClientId_(supabase, "pulse_cashflow_lines", clientId) : Promise.resolve([]),
           needYear0 ? fetchPaginatedByClientId_(supabase, "pulse_year0_lines", clientId) : Promise.resolve([]),
-          needOutgoings && stage3Status.periodActualsReady
+          (needOutgoings || needVat) && stage3Status.periodActualsReady
             ? fetchPaginatedByClientId_(supabase, "pulse_vat_period_actuals", clientId)
             : Promise.resolve([]),
           needOutgoings && stage3Status.periodActualsReady
@@ -1473,7 +1532,23 @@ export function runPureRelationalCalculation(inputs, options = {}) {
   );
   const closure = canHydrateDag ? requestedClosure : expandDirtyDagClosure_(null);
 
-  let confirmedVectors = dv?.confirmedVectors || null;
+  const hydrateJobVectors_ = (vecs) =>
+    Array.isArray(vecs)
+      ? vecs.map((v) => {
+          if (!v || typeof v !== "object") return v;
+          const hydratedMap =
+            v.splitMap instanceof Map
+              ? v.splitMap
+              : v.splitMapObj && typeof v.splitMapObj === "object"
+                ? new Map(Object.entries(v.splitMapObj))
+                : v.splitMap && typeof v.splitMap === "object"
+                  ? new Map(Object.entries(v.splitMap))
+                  : new Map();
+          return { ...v, splitMap: hydratedMap };
+        })
+      : null;
+
+  let confirmedVectors = hydrateJobVectors_(dv?.confirmedVectors);
   if (closure.runConfirmed || !confirmedVectors) {
     confirmedVectors = computeJobVectors({
       jobs,
@@ -1485,7 +1560,7 @@ export function runPureRelationalCalculation(inputs, options = {}) {
     });
   }
 
-  let pipelineVectors = dv?.pipelineVectors || null;
+  let pipelineVectors = hydrateJobVectors_(dv?.pipelineVectors);
   if (closure.runPipeline || !pipelineVectors) {
     pipelineVectors = computeJobVectors({
       jobs,
@@ -1540,6 +1615,15 @@ export function runPureRelationalCalculation(inputs, options = {}) {
     });
   }
 
+  const hydrateNumArrayMap_ = (obj, numericKeys = false) => {
+    if (!obj || typeof obj !== "object") return new Map();
+    return new Map(
+      Object.entries(obj)
+        .filter(([k]) => !PROTOTYPE_KEYS.has(k))
+        .map(([k, v]) => [numericKeys ? Number(k) : k, v])
+    );
+  };
+
   let budgetResult = dv?.budgetResult || null;
   if (closure.runBudget || !budgetResult) {
     budgetResult = computeBudgetModel({
@@ -1551,6 +1635,26 @@ export function runPureRelationalCalculation(inputs, options = {}) {
         ? nbToFindRow.budget_rollups.salaryIncreaseRules
         : [],
     });
+  } else {
+    budgetResult = {
+      ...dv.budgetResult,
+      salaryItemMonthlyByRow:
+        dv.budgetResult.salaryItemMonthlyByRow instanceof Map
+          ? dv.budgetResult.salaryItemMonthlyByRow
+          : hydrateNumArrayMap_(dv.budgetResult.salaryItemMonthlyByRowObj, true),
+      salaryItemMonthlyById:
+        dv.budgetResult.salaryItemMonthlyById instanceof Map
+          ? dv.budgetResult.salaryItemMonthlyById
+          : hydrateNumArrayMap_(dv.budgetResult.salaryItemMonthlyByIdObj, false),
+      salaryItemCostPmByRow:
+        dv.budgetResult.salaryItemCostPmByRow instanceof Map
+          ? dv.budgetResult.salaryItemCostPmByRow
+          : hydrateNumArrayMap_(dv.budgetResult.salaryItemCostPmByRowObj, true),
+      salaryItemCostPmById:
+        dv.budgetResult.salaryItemCostPmById instanceof Map
+          ? dv.budgetResult.salaryItemCostPmById
+          : hydrateNumArrayMap_(dv.budgetResult.salaryItemCostPmByIdObj, false),
+    };
   }
 
   let nbToFindResult = dv?.nbToFindResult || null;
@@ -1601,10 +1705,36 @@ export function runPureRelationalCalculation(inputs, options = {}) {
   if (!closure.runOutgoings && dv?.outgoingsResult) {
     outgoingsResult = {
       ...dv.outgoingsResult,
-      rowValuesBySheetNum: new Map(
-        Object.entries(dv.outgoingsResult.rowValuesBySheetNumObj || {}).map(([k, v]) => [Number(k), v])
-      ),
+      rowValuesBySheetNum:
+        dv.outgoingsResult.rowValuesBySheetNum instanceof Map
+          ? dv.outgoingsResult.rowValuesBySheetNum
+          : new Map(
+              Object.entries(dv.outgoingsResult.rowValuesBySheetNumObj || {}).map(([k, v]) => [Number(k), v])
+            ),
+      rowValuesByItemId:
+        dv.outgoingsResult.rowValuesByItemId instanceof Map
+          ? dv.outgoingsResult.rowValuesByItemId
+          : new Map(
+              Object.entries(dv.outgoingsResult.rowValuesByItemIdObj || {}).filter(([k]) => !PROTOTYPE_KEYS.has(k))
+            ),
     };
+    if (closure.runVat && Array.isArray(vatPeriodActuals) && fyCalendar?.monthByYm) {
+      const nextR304 = blanksN(totalMonths);
+      const nextR305 = blanksN(totalMonths);
+      for (const vr of vatPeriodActuals) {
+        const ym = String(vr?.period_ym || "").trim();
+        const mIdx = ym ? fyCalendar.monthByYm.get(ym)?.index : undefined;
+        if (!Number.isInteger(mIdx) || mIdx < 0 || mIdx >= totalMonths) continue;
+        if (vr.cash_vat_actual !== null && vr.cash_vat_actual !== undefined && vr.cash_vat_actual !== "") {
+          nextR304[mIdx] = toNumOrZero(vr.cash_vat_actual);
+        }
+        if (vr.accrual_vat_actual !== null && vr.accrual_vat_actual !== undefined && vr.accrual_vat_actual !== "") {
+          nextR305[mIdx] = toNumOrZero(vr.accrual_vat_actual);
+        }
+      }
+      outgoingsResult.R304 = nextR304;
+      outgoingsResult.R305 = nextR305;
+    }
   } else {
     outgoingsResult = computeOutgoingsRollups({
       outgoingItems,
@@ -1667,7 +1797,15 @@ export function runPureRelationalCalculation(inputs, options = {}) {
     });
   }
 
-  let cashStaticMeta = dv?.cashStaticMeta || null;
+  let cashStaticMeta = dv?.cashStaticMeta
+    ? {
+        ...dv.cashStaticMeta,
+        clearedCells:
+          dv.cashStaticMeta.clearedCells instanceof Set
+            ? dv.cashStaticMeta.clearedCells
+            : new Set(Array.isArray(dv.cashStaticMeta.clearedCellsArr) ? dv.cashStaticMeta.clearedCellsArr : []),
+      }
+    : null;
   let cashResult = dv?.cashResult || null;
   if (closure.runCash || !cashResult) {
     cashStaticMeta =
@@ -1726,6 +1864,31 @@ export function runPureRelationalCalculation(inputs, options = {}) {
 // PERSISTENCE BUILDERS (Normalized SQL Tables)
 // ============================================================================
 
+function parseRollupHeaderStartYm_(val) {
+  if (val === undefined || val === null || val === "") return "";
+  if (typeof val === "number" && Number.isFinite(val) && val > 25000 && val < 90000) {
+    return computeFyCalendar(val, { fyCount: 1 })?.months?.[0]?.ym || "";
+  }
+  const s = String(val).trim();
+  if (!s) return "";
+  if (/^\d{4}-\d{2}/.test(s)) return s.slice(0, 7);
+  if (/^\d{4,5}(?:\.\d+)?$/.test(s)) {
+    const n = Number(s);
+    if (n > 25000 && n < 90000) return computeFyCalendar(n, { fyCount: 1 })?.months?.[0]?.ym || "";
+  }
+  const m = /^([A-Za-z]{3})[a-z]*[\s\-']+(\d{2,4})$/.exec(s);
+  if (m) {
+    const mons = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+    const mi = mons.indexOf(m[1].toLowerCase());
+    if (mi >= 0) {
+      let yr = parseInt(m[2], 10);
+      if (yr < 100) yr += 2000;
+      return `${yr}-${String(mi + 1).padStart(2, "0")}`;
+    }
+  }
+  return "";
+}
+
 async function upsertInChunks_(supabase, table, rows, onConflict, { concurrency = 3 } = {}) {
   if (!Array.isArray(rows) || rows.length === 0) return;
   const CHUNK_SIZE = 300;
@@ -1744,6 +1907,55 @@ async function upsertInChunks_(supabase, table, rows, onConflict, { concurrency 
   }
 }
 
+function refreshRow1MonthHeaders_(prevRow, bridgeMonths, allFyMonths, fyCount, persistAllFys, nowIso, { clientId, clientName, statementType = null, scheme = null } = {}) {
+  if (!Array.isArray(bridgeMonths) || bridgeMonths.length < 36) return null;
+  const pickCell = (prevCell, mObj) => {
+    if (!mObj) return prevCell ?? "";
+    if (typeof prevCell === "number" && Number.isFinite(prevCell)) return mObj.startSerial ?? mObj.label ?? "";
+    return mObj.label || "";
+  };
+  const fy1 = bridgeMonths.slice(0, 12).map((m, i) => pickCell(prevRow?.fy1_months?.[i], m));
+  const fy2 = bridgeMonths.slice(12, 24).map((m, i) => pickCell(prevRow?.fy2_months?.[i], m));
+  const fy3 = bridgeMonths.slice(24, 36).map((m, i) => pickCell(prevRow?.fy3_months?.[i], m));
+  const rawRow = Array.isArray(prevRow?.raw_row) ? [...prevRow.raw_row] : new Array(50).fill("");
+  while (rawRow.length < 50) rawRow.push("");
+  for (let i = 0; i < 12; i++) {
+    rawRow[6 + i] = fy1[i] ?? "";
+    rawRow[21 + i] = fy2[i] ?? "";
+    rawRow[36 + i] = fy3[i] ?? "";
+  }
+  const payload = {
+    client_id: clientId,
+    client_name: clientName,
+    ...(statementType ? { statement_type: statementType, section: prevRow?.section || "" } : {}),
+    ...(scheme !== null ? { scheme: prevRow?.scheme || scheme } : {}),
+    row_index: 1,
+    line_label: prevRow?.line_label || "",
+    fy1_months: fy1,
+    ...(statementType ? { fy1_total: prevRow?.fy1_total ?? null } : {}),
+    fy2_months: fy2,
+    ...(statementType ? { fy2_total: prevRow?.fy2_total ?? null } : {}),
+    fy3_months: fy3,
+    ...(statementType ? { fy3_total: prevRow?.fy3_total ?? null } : {}),
+    raw_row: rawRow,
+    updated_at: nowIso,
+  };
+  if (persistAllFys && Array.isArray(allFyMonths)) {
+    const fyMonthsByIndex = {};
+    for (let fy = 0; fy < fyCount; fy++) {
+      const prevBand = prevRow?.fy_months_by_index?.[String(fy)];
+      fyMonthsByIndex[String(fy)] = Array.from({ length: 12 }, (_, i) => {
+        const mObj = allFyMonths[fy * 12 + i];
+        const prevC = Array.isArray(prevBand) ? prevBand[i] : prevRow?.fy1_months?.[i];
+        return pickCell(prevC, mObj);
+      });
+    }
+    payload.fy_months_by_index = fyMonthsByIndex;
+    if (statementType) payload.fy_totals_by_index = prevRow?.fy_totals_by_index || {};
+  }
+  return payload;
+}
+
 function buildStatementUpsertRows_(
   clientId,
   clientName,
@@ -1752,7 +1964,7 @@ function buildStatementUpsertRows_(
   computedRows,
   computedFyTotals,
   nowIso,
-  { fyCount = 3, windowOffsetMonths = 0, persistAllFys = false } = {}
+  { fyCount = 3, windowOffsetMonths = 0, persistAllFys = false, bridgeMonths = null, allFyMonths = null } = {}
 ) {
   const hasExisting = Array.isArray(existingRows) && existingRows.length > 0;
   const seedExisting = hasExisting
@@ -1888,11 +2100,22 @@ function buildStatementUpsertRows_(
   }
 
   // Emit static header/divider skeleton rows when initializing a freshly onboarded client
-  if (!hasExisting) {
+    if (!hasExisting) {
     for (const prev of seedExisting) {
       const rNum = Number(prev.row_index);
       if (!Number.isInteger(rNum) || rNum <= 0 || processedRowNums.has(rNum)) continue;
       processedRowNums.add(rNum);
+      if (rNum === 1 && Array.isArray(bridgeMonths) && bridgeMonths.length >= 36) {
+        const hdr = refreshRow1MonthHeaders_(prev, bridgeMonths, allFyMonths, fyCount, persistAllFys, nowIso, {
+          clientId,
+          clientName,
+          statementType,
+        });
+        if (hdr) {
+          out.push(hdr);
+          continue;
+        }
+      }
       const rowPayload = {
         client_id: clientId,
         client_name: clientName,
@@ -1919,6 +2142,17 @@ function buildStatementUpsertRows_(
       }
       out.push(rowPayload);
     }
+  } else if (!processedRowNums.has(1) && existingByRow.has(1) && Array.isArray(bridgeMonths) && bridgeMonths.length >= 36) {
+    const prevR1 = existingByRow.get(1);
+    const hasMonthHdr = Array.isArray(prevR1?.fy1_months) && prevR1.fy1_months.some((v) => v !== "" && v !== null && v !== undefined);
+    if (hasMonthHdr || statementType === "performance" || statementType === "gp_by_pl") {
+      const hdr = refreshRow1MonthHeaders_(prevR1, bridgeMonths, allFyMonths, fyCount, persistAllFys, nowIso, {
+        clientId,
+        clientName,
+        statementType,
+      });
+      if (hdr) out.push(hdr);
+    }
   }
 
   return out;
@@ -1937,16 +2171,69 @@ function buildYear0Yms_(fyStartIso) {
   return Array.from({ length: 12 }, (_, m) => addMonthsIsoYm_(startYm, m - 12));
 }
 
-function serializeDomainVectorsForDag_({ inputs, result }) {
-  const outg = result?.outgoingsResult || {};
-  const rowValuesBySheetNumObj = {};
-  if (outg.rowValuesBySheetNum instanceof Map) {
-    for (const [k, v] of outg.rowValuesBySheetNum.entries()) {
-      rowValuesBySheetNumObj[String(k)] = v;
+export function serializeDomainVectorsForDag_({ inputs, result }) {
+  const serializeVectors_ = (vecs) =>
+    (vecs || []).map((v) => {
+      if (!v || typeof v !== "object") return v;
+      const splitMapObj =
+        v.splitMap instanceof Map
+          ? Object.fromEntries(v.splitMap.entries())
+          : v.splitMapObj && typeof v.splitMapObj === "object"
+            ? v.splitMapObj
+            : v.splitMap && typeof v.splitMap === "object"
+              ? v.splitMap
+              : {};
+      const clone = { ...v, splitMapObj };
+      delete clone.splitMap;
+      return clone;
+    });
+
+  const mapToPlain_ = (mp) => {
+    if (!(mp instanceof Map)) return {};
+    const out = {};
+    for (const [k, v] of mp.entries()) {
+      const ks = String(k);
+      if (!PROTOTYPE_KEYS.has(ks)) out[ks] = v;
     }
-  }
-  const serializedOutg = { ...outg, rowValuesBySheetNumObj };
+    return out;
+  };
+
+  const outg = result?.outgoingsResult || {};
+  const rowValuesBySheetNumObj = mapToPlain_(outg.rowValuesBySheetNum);
+  const rowValuesByItemIdObj = mapToPlain_(outg.rowValuesByItemId);
+  const serializedOutg = { ...outg, rowValuesBySheetNumObj, rowValuesByItemIdObj };
   delete serializedOutg.rowValuesBySheetNum;
+  delete serializedOutg.rowValuesByItemId;
+
+  let serializedBudget = result?.budgetResult || null;
+  if (serializedBudget && typeof serializedBudget === "object") {
+    serializedBudget = {
+      ...serializedBudget,
+      salaryItemMonthlyByRowObj: mapToPlain_(serializedBudget.salaryItemMonthlyByRow),
+      salaryItemMonthlyByIdObj: mapToPlain_(serializedBudget.salaryItemMonthlyById),
+      salaryItemCostPmByRowObj: mapToPlain_(serializedBudget.salaryItemCostPmByRow),
+      salaryItemCostPmByIdObj: mapToPlain_(serializedBudget.salaryItemCostPmById),
+    };
+    delete serializedBudget.salaryItemMonthlyByRow;
+    delete serializedBudget.salaryItemMonthlyById;
+    delete serializedBudget.salaryItemCostPmByRow;
+    delete serializedBudget.salaryItemCostPmById;
+  }
+
+  let serializedCashMeta = result?.meta?.cashStaticMeta || null;
+  if (serializedCashMeta && typeof serializedCashMeta === "object") {
+    serializedCashMeta = {
+      ...serializedCashMeta,
+      clearedCellsArr:
+        serializedCashMeta.clearedCells instanceof Set
+          ? [...serializedCashMeta.clearedCells]
+          : Array.isArray(serializedCashMeta.clearedCellsArr)
+            ? serializedCashMeta.clearedCellsArr
+            : [],
+    };
+    delete serializedCashMeta.clearedCells;
+  }
+
   return {
     v: DAG_VECTORS_VERSION,
     totalMonths: result?.fyCalendar?.months?.length || 36,
@@ -1954,13 +2241,13 @@ function serializeDomainVectorsForDag_({ inputs, result }) {
     windowOffsetMonths: (Number(result?.bridgeOffsetYears) || 0) * 12,
     allowRunRateContinuation: Boolean(result?.allowRunRateContinuation),
     sheetBridgeMode: String(inputs?.clientRow?.metadata?.sheet_bridge_mode || "").trim().toLowerCase(),
-    confirmedVectors: result?.confirmedVectors || [],
-    pipelineVectors: result?.pipelineVectors || [],
+    confirmedVectors: serializeVectors_(result?.confirmedVectors),
+    pipelineVectors: serializeVectors_(result?.pipelineVectors),
     calcsRollups: result?.calcsRollups || [],
     monthlyClientBreakdown: result?.monthlyClientBreakdown || [],
     recoveryRow226ByMonth: result?.recoveryRow226ByMonth || [],
     salariesResult: result?.salariesResult || null,
-    budgetResult: result?.budgetResult || null,
+    budgetResult: serializedBudget,
     nbToFindResult: result?.nbToFindResult || null,
     outgoingsResult: serializedOutg,
     performanceResult: result?.performanceResult || null,
@@ -1969,7 +2256,7 @@ function serializeDomainVectorsForDag_({ inputs, result }) {
     vatResult: result?.vatResult || null,
     cashResult: result?.cashResult || null,
     year0Result: result?.year0Result || null,
-    cashStaticMeta: result?.meta?.cashStaticMeta || null,
+    cashStaticMeta: serializedCashMeta,
   };
 }
 
@@ -2608,6 +2895,7 @@ export async function recalculateClientPureRelational({
   useStoredRollupDate = false,
   salariesSummaryOverrides = null,
   rollingHorizon = undefined,
+  forceRefreshHeaders = false,
   fyCount = null,
   forwardYearsAfterCurrent = 4,
   dirtyDomains = null,
@@ -2742,6 +3030,8 @@ export async function recalculateClientPureRelational({
     fyCount: totalFyCount,
     windowOffsetMonths: wStart,
     persistAllFys: Boolean(horizonStatus?.statementsHorizonReady),
+    bridgeMonths,
+    allFyMonths: result.fyCalendar?.months || [],
   };
   const stmtUpserts = [];
   if (closure.isFull || closure.runPerf) {
@@ -2790,11 +3080,16 @@ export async function recalculateClientPureRelational({
   // 3. VAT rows
   const vatUpserts = [];
   if (closure.isFull || closure.runVat) {
-    const hasExistingVat = Array.isArray(inputs.existingVatRows) && inputs.existingVatRows.length > 0;
-    const effectiveVatRows = hasExistingVat
-      ? inputs.existingVatRows
-      : buildCanonicalVatSkeletonRows({ clientId, clientName: resolvedName, nowIso });
-    const vatByRow = new Map(effectiveVatRows.map((r) => [Number(r.row_index), r]));
+    const skeletonVatRows = buildCanonicalVatSkeletonRows({ clientId, clientName: resolvedName, nowIso });
+    const existingVatRowNums = new Set();
+    const vatByRow = new Map(skeletonVatRows.map((r) => [Number(r.row_index), r]));
+    for (const r of inputs.existingVatRows || []) {
+      const idx = Number(r?.row_index);
+      if (Number.isInteger(idx)) {
+        vatByRow.set(idx, r);
+        existingVatRowNums.add(idx);
+      }
+    }
     const processedVatRows = new Set();
     const sumVat12_ = (slice) => slice.reduce((acc, v) => acc + toNumOrZero(v), 0);
     for (const [rKey, arrN] of Object.entries(result.vatResult.rows)) {
@@ -2836,31 +3131,49 @@ export async function recalculateClientPureRelational({
       }
       vatUpserts.push(vatRow);
     }
-    if (!hasExistingVat) {
-      for (const prev of effectiveVatRows) {
-        const rNum = Number(prev.row_index);
-        if (processedVatRows.has(rNum)) continue;
-        const vatRow = {
-          client_id: clientId,
-          client_name: resolvedName,
-          row_index: rNum,
-          scheme: prev.scheme || "",
-          line_label: prev.line_label || "",
-          fy1_months: Array.isArray(prev.fy1_months) ? prev.fy1_months : new Array(12).fill(""),
-          fy2_months: Array.isArray(prev.fy2_months) ? prev.fy2_months : new Array(12).fill(""),
-          fy3_months: Array.isArray(prev.fy3_months) ? prev.fy3_months : new Array(12).fill(""),
-          raw_row: Array.isArray(prev.raw_row) ? prev.raw_row : new Array(50).fill(""),
-          updated_at: nowIso,
-        };
-        if (horizonStatus?.vatHorizonReady) {
-          const fyMonthsByIndex = {};
-          for (let fy = 0; fy < totalFyCount; fy++) {
-            fyMonthsByIndex[String(fy)] = new Array(12).fill("");
-          }
-          vatRow.fy_months_by_index = fyMonthsByIndex;
+    for (const prev of skeletonVatRows) {
+      const rNum = Number(prev.row_index);
+      if (processedVatRows.has(rNum) || existingVatRowNums.has(rNum)) continue;
+      if (rNum === 1 && Array.isArray(bridgeMonths) && bridgeMonths.length >= 36) {
+        const hdr = refreshRow1MonthHeaders_(prev, bridgeMonths, result.fyCalendar?.months || [], totalFyCount, Boolean(horizonStatus?.vatHorizonReady), nowIso, {
+          clientId,
+          clientName: resolvedName,
+          scheme: "header",
+        });
+        if (hdr) {
+          vatUpserts.push(hdr);
+          processedVatRows.add(1);
+          continue;
         }
-        vatUpserts.push(vatRow);
       }
+      const vatRow = {
+        client_id: clientId,
+        client_name: resolvedName,
+        row_index: rNum,
+        scheme: prev.scheme || "",
+        line_label: prev.line_label || "",
+        fy1_months: Array.isArray(prev.fy1_months) ? prev.fy1_months : new Array(12).fill(""),
+        fy2_months: Array.isArray(prev.fy2_months) ? prev.fy2_months : new Array(12).fill(""),
+        fy3_months: Array.isArray(prev.fy3_months) ? prev.fy3_months : new Array(12).fill(""),
+        raw_row: Array.isArray(prev.raw_row) ? prev.raw_row : new Array(50).fill(""),
+        updated_at: nowIso,
+      };
+      if (horizonStatus?.vatHorizonReady) {
+        const fyMonthsByIndex = {};
+        for (let fy = 0; fy < totalFyCount; fy++) {
+          fyMonthsByIndex[String(fy)] = new Array(12).fill("");
+        }
+        vatRow.fy_months_by_index = fyMonthsByIndex;
+      }
+      vatUpserts.push(vatRow);
+    }
+    if (!processedVatRows.has(1) && vatByRow.has(1) && existingVatRowNums.has(1) && Array.isArray(bridgeMonths) && bridgeMonths.length >= 36) {
+      const hdr = refreshRow1MonthHeaders_(vatByRow.get(1), bridgeMonths, result.fyCalendar?.months || [], totalFyCount, Boolean(horizonStatus?.vatHorizonReady), nowIso, {
+        clientId,
+        clientName: resolvedName,
+        scheme: "header",
+      });
+      if (hdr) vatUpserts.push(hdr);
     }
   }
 
@@ -2878,8 +3191,8 @@ export async function recalculateClientPureRelational({
         row_index: 1,
         section: prevHdr?.section || "header",
         line_label: prevHdr?.line_label || "Cashflow",
-        monthly_values: Array.isArray(prevHdr?.monthly_values) && prevHdr.monthly_values.length >= 36 ? prevHdr.monthly_values : hdrMonths,
-        raw_row: Array.isArray(prevHdr?.raw_row) && prevHdr.raw_row.length >= 37 ? prevHdr.raw_row : ["Cashflow", ...hdrMonths],
+        monthly_values: hdrMonths,
+        raw_row: [prevHdr?.raw_row?.[0] || prevHdr?.line_label || "Cashflow", ...hdrMonths],
         updated_at: nowIso,
       };
       if (stage3Status.cashflowHorizonReady) {
@@ -3106,6 +3419,7 @@ export async function recalculateClientPureRelational({
   const needNbRollup = closure.isFull || closure.runNb;
   const needNbTableWrite = needSalRollup || needOutgRollup || needBudRollup || needNbRollup;
 
+  const allowHeaderRefresh = Boolean(forceRefreshHeaders || wStart > 0);
   let salRollupPatch = nbPrev?.salaries_rollups ?? { rowCount: 368, rows: {} };
   if (needSalRollup) {
     salRollupPatch =
@@ -3114,12 +3428,17 @@ export async function recalculateClientPureRelational({
         : { rowCount: 368, rows: {} };
     if (!salRollupPatch.rows || typeof salRollupPatch.rows !== "object") salRollupPatch.rows = {};
     salRollupPatch.rowCount = Math.max(368, Number(salRollupPatch.rowCount) || 368);
-    if (!salRollupPatch.rows["0"] || Object.keys(salRollupPatch.rows["0"]).length <= 2) {
-      const salHdr = { ...(salRollupPatch.rows["0"] || {}), "0": "Name", "1": "Role" };
-      for (let bm = 0; bm < 36; bm++) {
-        if (bridgeMonths[bm]?.label) salHdr[String(11 + bm * 7)] = bridgeMonths[bm].label;
+    {
+      const salHdr = salRollupPatch.rows["0"];
+      const salMinCol = Object.keys(salHdr || {}).map(Number).filter((n) => Number.isInteger(n) && n >= 11).sort((a, b) => a - b)[0];
+      const salFirstYm = salMinCol !== undefined ? parseRollupHeaderStartYm_(salHdr[String(salMinCol)]) : "";
+      if (!salHdr || Object.keys(salHdr).length <= 2 || (allowHeaderRefresh && (!salFirstYm || salFirstYm !== bridgeMonths[0]?.ym))) {
+        const nextSalHdr = { ...(salHdr || {}), "0": salHdr?.["0"] || "Name", "1": salHdr?.["1"] || "Role" };
+        for (let bm = 0; bm < 36; bm++) {
+          if (bridgeMonths[bm]?.label) nextSalHdr[String(11 + bm * 7)] = bridgeMonths[bm].label;
+        }
+        salRollupPatch.rows["0"] = nextSalHdr;
       }
-      salRollupPatch.rows["0"] = salHdr;
     }
     const salSummaryMap = [
       ["59", "grossStaffCost", true],
@@ -3135,6 +3454,9 @@ export async function recalculateClientPureRelational({
       ["73", "hmrcCash", false],
       ["74", "pensionCash", false],
       ["76", "totalSalariesCash", false],
+      ["359", "netPayCash", false],
+      ["360", "hmrcCash", false],
+      ["361", "pensionCash", false],
     ];
     for (let bm = 0; bm < 36; bm++) {
       const m = wStart + bm;
@@ -3178,12 +3500,17 @@ export async function recalculateClientPureRelational({
         : { rowCount: 305, rows: {} };
     if (!outgRollupPatch.rows || typeof outgRollupPatch.rows !== "object") outgRollupPatch.rows = {};
     outgRollupPatch.rowCount = Math.max(305, Number(outgRollupPatch.rowCount) || 305);
-    if (!outgRollupPatch.rows["0"] || Object.keys(outgRollupPatch.rows["0"]).length <= 2) {
-      const outHdr = { ...(outgRollupPatch.rows["0"] || {}), "0": "Category", "19": "FY1", "34": "FY2", "49": "FY3" };
-      for (let bm = 0; bm < 36; bm++) {
-        if (bridgeMonths[bm]?.label) outHdr[String(colIdxForMonth36(bm))] = bridgeMonths[bm].label;
+    {
+      const outHdr = outgRollupPatch.rows["0"];
+      const outMinCol = Object.keys(outHdr || {}).map(Number).filter((n) => Number.isInteger(n) && n >= 6).sort((a, b) => a - b)[0];
+      const outFirstYm = outMinCol !== undefined ? parseRollupHeaderStartYm_(outHdr[String(outMinCol)]) : "";
+      if (!outHdr || Object.keys(outHdr).length <= 2 || (allowHeaderRefresh && (!outFirstYm || outFirstYm !== bridgeMonths[0]?.ym))) {
+        const nextOutHdr = { ...(outHdr || {}), "0": outHdr?.["0"] || "Category", "19": "FY1", "34": "FY2", "49": "FY3" };
+        for (let bm = 0; bm < 36; bm++) {
+          if (bridgeMonths[bm]?.label) nextOutHdr[String(colIdxForMonth36(bm))] = bridgeMonths[bm].label;
+        }
+        outgRollupPatch.rows["0"] = nextOutHdr;
       }
-      outgRollupPatch.rows["0"] = outHdr;
     }
     const outgRes = result.outgoingsResult || {};
     for (const [key, arrN] of Object.entries(outgRes)) {
@@ -3192,6 +3519,10 @@ export async function recalculateClientPureRelational({
       const rNum = Number(key.slice(1));
       if (!Number.isInteger(rNum) || rNum <= 0) continue;
       const r0Str = String(rNum - 1);
+      const hasAnyVal = arr36.some((v) => v !== "" && v !== null && v !== undefined);
+      if (!hasAnyVal && (!outgRollupPatch.rows[r0Str] || typeof outgRollupPatch.rows[r0Str] !== "object")) {
+        continue;
+      }
       if (!outgRollupPatch.rows[r0Str] || typeof outgRollupPatch.rows[r0Str] !== "object") {
         outgRollupPatch.rows[r0Str] = {};
       }
@@ -3256,12 +3587,17 @@ export async function recalculateClientPureRelational({
         : { rowCount: 260, rows: {} };
     if (!budgetRollupPatch.rows || typeof budgetRollupPatch.rows !== "object") budgetRollupPatch.rows = {};
     budgetRollupPatch.rowCount = Math.max(260, Number(budgetRollupPatch.rowCount) || 260);
-    if (!budgetRollupPatch.rows["0"] || Object.keys(budgetRollupPatch.rows["0"]).length <= 2) {
-      const budHdr = { ...(budgetRollupPatch.rows["0"] || {}), "0": "Budget", "19": "FY1", "34": "FY2", "49": "FY3" };
-      for (let bm = 0; bm < 36; bm++) {
-        if (bridgeMonths[bm]?.label) budHdr[String(colIdxForMonth36(bm))] = bridgeMonths[bm].label;
+    {
+      const budHdr = budgetRollupPatch.rows["0"];
+      const budMinCol = Object.keys(budHdr || {}).map(Number).filter((n) => Number.isInteger(n) && n >= 6).sort((a, b) => a - b)[0];
+      const budFirstYm = budMinCol !== undefined ? parseRollupHeaderStartYm_(budHdr[String(budMinCol)]) : "";
+      if (!budHdr || Object.keys(budHdr).length <= 2 || (allowHeaderRefresh && (!budFirstYm || budFirstYm !== bridgeMonths[0]?.ym))) {
+        const nextBudHdr = { ...(budHdr || {}), "0": budHdr?.["0"] || "Budget", "19": "FY1", "34": "FY2", "49": "FY3" };
+        for (let bm = 0; bm < 36; bm++) {
+          if (bridgeMonths[bm]?.label) nextBudHdr[String(colIdxForMonth36(bm))] = bridgeMonths[bm].label;
+        }
+        budgetRollupPatch.rows["0"] = nextBudHdr;
       }
-      budgetRollupPatch.rows["0"] = budHdr;
     }
     if (!budgetRollupPatch.rows["1"] || Object.keys(budgetRollupPatch.rows["1"]).length === 0) {
       const budStatus = {};
@@ -3421,12 +3757,17 @@ export async function recalculateClientPureRelational({
       ...prevNbMeta,
       rowCount: Math.max(25, Number(prevNbMeta.rowCount) || 25),
     };
-    if (!reconciledRollupPatch["0"] || Object.keys(reconciledRollupPatch["0"]).length <= 2) {
-      const nbHdr = { ...(reconciledRollupPatch["0"] || {}), "0": "NB to find", "19": "FY1", "34": "FY2", "49": "FY3" };
-      for (let bm = 0; bm < 36; bm++) {
-        if (bridgeMonths[bm]?.label) nbHdr[String(colIdxForMonth36(bm))] = bridgeMonths[bm].label;
+    {
+      const nbHdr = reconciledRollupPatch["0"];
+      const nbMinCol = Object.keys(nbHdr || {}).map(Number).filter((n) => Number.isInteger(n) && n >= 6).sort((a, b) => a - b)[0];
+      const nbFirstYm = nbMinCol !== undefined ? parseRollupHeaderStartYm_(nbHdr[String(nbMinCol)]) : "";
+      if (!nbHdr || Object.keys(nbHdr).length <= 2 || (allowHeaderRefresh && (!nbFirstYm || nbFirstYm !== bridgeMonths[0]?.ym))) {
+        const nextNbHdr = { ...(nbHdr || {}), "0": nbHdr?.["0"] || "NB to find", "19": "FY1", "34": "FY2", "49": "FY3" };
+        for (let bm = 0; bm < 36; bm++) {
+          if (bridgeMonths[bm]?.label) nextNbHdr[String(colIdxForMonth36(bm))] = bridgeMonths[bm].label;
+        }
+        reconciledRollupPatch["0"] = nextNbHdr;
       }
-      reconciledRollupPatch["0"] = nbHdr;
     }
     if (!reconciledRollupPatch["7"]?.["0"]) reconciledRollupPatch["7"] = { ...(reconciledRollupPatch["7"] || {}), "0": "Use targets?" };
     if (!reconciledRollupPatch["8"]?.["0"]) reconciledRollupPatch["8"] = { ...(reconciledRollupPatch["8"] || {}), "0": nbPrev?.use_targets || "No" };
@@ -3618,11 +3959,55 @@ export async function recalculateClientPureRelational({
   // 8. Sync calculated system Outgoings rows (`111` Making up CoS, `225` Recharged forecast, `226` Recharged recovery)
   let systemOutgoingRowsUpdated = 0;
   const sysOutUpdates = [];
+  const sysOutInserts = [];
   const a112Num = Number(result.outgoingsResult?.a112) || 0;
   for (const sysRowNum of closure.isFull || closure.runOutgoings ? [111, 225, 226] : []) {
     const item = (inputs.outgoingItems || []).find((it) => Number(it?.sheet_row_num) === sysRowNum);
     const arrN = result.outgoingsResult?.[`R${sysRowNum}`];
-    if (!item?.id || !Array.isArray(arrN) || arrN.length < wStart + 36) continue;
+    if (!Array.isArray(arrN) || arrN.length < wStart + 36) continue;
+    if (!item?.id) {
+      if (sysRowNum === 111 && a112Num > 0) {
+        const nextColMap = {};
+        const nextYmMap = {};
+        for (let m = 0; m < fyMonths.length; m++) {
+          const ymStr = fyMonths[m]?.ym || "";
+          if (!ymStr) continue;
+          const v = arrN[m];
+          if (v !== "" && v !== null && v !== undefined) nextYmMap[ymStr] = Number(v);
+        }
+        for (let bm = 0; bm < 36; bm++) {
+          const v = arrN[wStart + bm];
+          if (v !== "" && v !== null && v !== undefined) nextColMap[String(colIdxForMonth36(bm))] = Number(v);
+        }
+        const pctDisplay = Math.round(a112Num * 100 * 1000) / 1000;
+        const targetName = `Making up CoS to ${pctDisplay}%`;
+        const insRow111 = {
+          client_id: clientId,
+          client_name: clientName || "",
+          section: "making_up_cos",
+          sort_order: 111,
+          sheet_row_num: 111,
+          name: targetName,
+          vat_applicable: "Yes",
+          invoice_timing: "Curr",
+          payment_timing: "Next",
+          delivery_pct: 1,
+          is_hidden: false,
+          is_system_row: true,
+          monthly_amounts: nextColMap,
+          monthly_ym_amounts: nextYmMap,
+          fy_totals: {},
+          raw_scalars: { "0": targetName, "1": "Yes", "2": "Curr", "3": "Next", "4": 1 },
+          custom_formulas: {},
+          cell_notes: {},
+          field_formulas: {},
+          field_notes: {},
+          updated_at: nowIso,
+        };
+        sysOutInserts.push(insRow111);
+      }
+      continue;
+    }
     const prevColMap = item.monthly_amounts && typeof item.monthly_amounts === "object" ? item.monthly_amounts : {};
     const prevYmMap = item.monthly_ym_amounts && typeof item.monthly_ym_amounts === "object" ? item.monthly_ym_amounts : {};
     const nextColMap = { ...prevColMap };
@@ -3751,6 +4136,17 @@ export async function recalculateClientPureRelational({
       });
     }
   }
+  if (sysOutInserts.length > 0) {
+    const { data: insertedSys, error: insSysErr } = await supabase
+      .from("pulse_outgoing_items")
+      .insert(sysOutInserts)
+      .select("*");
+    if (insSysErr) throw new Error(`pulse_outgoing_items system row insert failed: ${insSysErr.message}`);
+    if (Array.isArray(insertedSys)) {
+      inputs.outgoingItems = [...(inputs.outgoingItems || []), ...insertedSys];
+      systemOutgoingRowsUpdated += insertedSys.length;
+    }
+  }
   if (sysOutUpdates.length > 0) {
     const sysRes = await Promise.all(
       sysOutUpdates.map((u) => {
@@ -3764,7 +4160,7 @@ export async function recalculateClientPureRelational({
     );
     const sysErr = sysRes.find((r) => r.error)?.error;
     if (sysErr) throw new Error(`pulse_outgoing_items system row update failed: ${sysErr.message}`);
-    systemOutgoingRowsUpdated = sysOutUpdates.length;
+    systemOutgoingRowsUpdated += sysOutUpdates.length;
   }
 
   // Keep `pulse_outgoing_items.fy_totals` in sync (Bridge 3-FY window, matching Outgoings =SUM bands)
@@ -3845,17 +4241,20 @@ export async function recalculateClientPureRelational({
       { invalidateTenantKeyInfoCache },
       { invalidateMasterEngineCache },
       { invalidateClientMetricSeriesCache },
+      { invalidateClientYmLookupsCache },
     ] = await Promise.all([
       import("../relationalFinancialsService.js"),
       import("../tenantKeyInfoService.js"),
       import("../masterEngineCore.js"),
       import("../metricSeriesService.js").catch(() => ({ invalidateClientMetricSeriesCache: () => {} })),
+      import("../relationalWorkspaceInputsService.js").catch(() => ({ invalidateClientYmLookupsCache: () => {} })),
     ]);
     invalidateClientRelationalFinancialsCache(resolvedName);
     invalidateTenantKeyInfoCache(resolvedName);
     invalidateMasterEngineCache(resolvedName);
     invalidateClientMetricSeriesCache(clientId);
     invalidateClientMetricSeriesCache(resolvedName);
+    invalidateClientYmLookupsCache(clientId);
   } catch { }
 
   return {

@@ -18,6 +18,7 @@
 
 import { loadPureAutomatorRepo } from "./relationalAutomatorRepo.js";
 import { resolvePureAutomatorConfig } from "./pureAutomatorConfigHelpers.js";
+import { acquireSequenceLock, releaseSequenceLock } from "./sequenceLockService.js";
 import { getSupabaseAdmin } from "../supabaseClient.js";
 import { loadTenantKeyInfo } from "../tenantKeyInfoService.js";
 import { loadTenantConnectorConfig } from "../stage6SchemaStatus.js";
@@ -65,7 +66,7 @@ const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const MONTHLY_COLS = new Set(Array.from({ length: 36 }, (_, m) => colIdxForMonth36(m)));
 const MANAGED_MONTHLY_AND_META_COLS = new Set([0, 1, 2, 3, 4, 5, ...MONTHLY_COLS]);
 
-function buildOutgoingsMatricesFromRepo_(repo) {
+export function buildOutgoingsMatricesFromRepo_(repo) {
   const outR =
     repo.nbToFindRow?.outgoings_rollups && typeof repo.nbToFindRow.outgoings_rollups === "object"
       ? repo.nbToFindRow.outgoings_rollups
@@ -172,8 +173,8 @@ function buildOutgoingsMatricesFromRepo_(repo) {
       const c0 = repo.getColIdxForYm(ym);
       if (c0 == null || c0 < 0) continue;
       ensureRow(299);
-      values[299][c0] = "";
-      formulas[299][c0] = "";
+      values[299][c0] = "[]";
+      formulas[299][c0] = "[]";
     }
   }
 
@@ -246,18 +247,26 @@ function buildOutgoingsMatricesFromRepo_(repo) {
     contractor: [13, 110],
     making_up_cos: [111, 111],
     dividend: [118, 119],
-    expense: [126, 224],
+    expense: [126, 223],
     non_op_income: [262, 271],
     non_op_expense: [282, 291],
   };
   for (const it of unpinnedItems) {
     const sec = String(it?.section || "expense").trim().toLowerCase();
-    const [rMin, rMax] = sectionRanges[sec] || [126, 224];
+    const isDepExp = sec === "expense" && /^depreciation\s+expense$/i.test(String(it?.name || "").trim());
     let freeRow = -1;
-    for (let cand = rMin; cand <= rMax; cand++) {
-      if (!itemsByRowNum.has(cand)) {
-        freeRow = cand;
-        break;
+    if (isDepExp && !itemsByRowNum.has(224)) {
+      freeRow = 224;
+    } else {
+      const [rMin, rMax] = sectionRanges[sec] || [126, 223];
+      for (let cand = rMin; cand <= rMax; cand++) {
+        if (!itemsByRowNum.has(cand)) {
+          freeRow = cand;
+          break;
+        }
+      }
+      if (freeRow === -1 && sec === "expense" && !itemsByRowNum.has(224)) {
+        freeRow = 224;
       }
     }
     if (freeRow !== -1) {
@@ -355,7 +364,7 @@ function applyOutgoingsMatrixDiffsToRepo_(repo, { nextValues, nextFormulas, item
   }
 
   for (const rowNum of targetRows) {
-    if (rowNum === 225 || rowNum === 226) continue;
+    if (rowNum === 225 || rowNum === 226 || rowNum === 238) continue;
     const r0 = rowNum - 1;
     const vRow = nextValues[r0] || [];
     const fRow = nextFormulas[r0] || [];
@@ -602,6 +611,11 @@ export async function pushOutgoingsPureEntity(
     plCompGridOverride = null,
   } = {}
 ) {
+  const shouldLock = !dryRun && !repoOverride && Boolean(ctx?.clientId);
+  if (shouldLock) {
+    await acquireSequenceLock(ctx, "outgoings").catch(() => {});
+  }
+  try {
   const repo =
     repoOverride ||
     (await loadPureAutomatorRepo(ctx, {
@@ -679,7 +693,7 @@ export async function pushOutgoingsPureEntity(
 
   if (!dryRun && !repoOverride) {
     await repo.commit({
-      comparisonDomains: ["dir"],
+      comparisonDomains: ["dir", "pl"],
       dirtyBridgeTabs: hasEdits ? ["Outgoings"] : [],
       skipRecompute: !hasEdits,
       dryRun: false,
@@ -694,6 +708,11 @@ export async function pushOutgoingsPureEntity(
     changedSectionsCount: evalRes.updatedSectionRanges.length,
     newRowsCount: evalRes.newRows.length,
   };
+  } finally {
+    if (shouldLock) {
+      await releaseSequenceLock(ctx, "outgoings").catch(() => {});
+    }
+  }
 }
 
 /**
@@ -704,12 +723,18 @@ export async function pullOutgoingsNotesPureEntity(
   ctx,
   { dryRun = false, skipComparisonRecompute = false, repoOverride = null } = {}
 ) {
+  const shouldLock = !dryRun && !repoOverride && Boolean(ctx?.clientId);
+  if (shouldLock) {
+    await acquireSequenceLock(ctx, "outgoings").catch(() => {});
+  }
+  try {
   const repo =
     repoOverride ||
     (await loadPureAutomatorRepo(ctx, {
       includeConfirmed: false,
       includePipeline: false,
       includeOutgoings: true,
+      forceBridgeInbound: !dryRun,
     }));
 
   const { slotByItemId } = buildOutgoingsMatricesFromRepo_(repo);
@@ -722,13 +747,18 @@ export async function pullOutgoingsNotesPureEntity(
     await repo.commit({
       skipRecompute: false,
       skipComparisonRecompute,
-      comparisonDomains: skipComparisonRecompute ? [] : ["dir"],
+      comparisonDomains: skipComparisonRecompute ? [] : ["dir", "pl"],
       dirtyBridgeTabs: ["OutgNotes"],
       dryRun: false,
     });
   }
 
   return { success: true, notesCount: nonEmptyCount };
+  } finally {
+    if (shouldLock) {
+      await releaseSequenceLock(ctx, "outgoings").catch(() => {});
+    }
+  }
 }
 
 /**
@@ -751,6 +781,11 @@ export async function syncExpenseTransactionBreakdownPureEntity(
     targetMonthKey = "",
   } = {}
 ) {
+  const shouldLock = !dryRun && !repoOverride && Boolean(ctx?.clientId);
+  if (shouldLock) {
+    await acquireSequenceLock(ctx, "outgoings", nowDate).catch(() => {});
+  }
+  try {
   const repo =
     repoOverride ||
     (await loadPureAutomatorRepo(ctx, {
@@ -770,18 +805,17 @@ export async function syncExpenseTransactionBreakdownPureEntity(
   const rawBaseTabs = buildBaseRawMasterTabsFromBundle(repo.masterBundle);
   const plFromAppGrid = rawBaseTabs?.PLFromApp || [];
 
-  let expenseRows =
-    Array.isArray(injectedExpenseRows) && injectedExpenseRows.length > 0 ? injectedExpenseRows : null;
-  if (!expenseRows && !dryRun) {
+  let expenseRows = Array.isArray(injectedExpenseRows) ? injectedExpenseRows : null;
+  if (expenseRows === null && !dryRun) {
     const fetchAllRes = await fetchNativeAllCostTransactions(ctx, {
       nowDate,
       ...(rawKeyInfoOverride ? { keyInfoOverride: rawKeyInfoOverride } : {}),
     });
-    if (fetchAllRes.success && fetchAllRes.rows.length > 0) {
+    if (fetchAllRes?.success && Array.isArray(fetchAllRes.rows)) {
       expenseRows = fetchAllRes.rows;
     }
   }
-  if (!expenseRows) {
+  if (expenseRows === null) {
     expenseRows = (rawBaseTabs?.JnlsFromApp || []).slice(1);
   }
 
@@ -1127,7 +1161,7 @@ export async function syncExpenseTransactionBreakdownPureEntity(
     await repo.commit({
       skipRecompute: !hasOutgMut,
       skipComparisonRecompute,
-      comparisonDomains: skipComparisonRecompute ? [] : ["dir"],
+      comparisonDomains: skipComparisonRecompute ? [] : ["dir", "pl"],
       dirtyBridgeTabs: hasOutgMut ? ["Outgoings"] : [],
       automationLogs,
       dryRun: false,
@@ -1177,4 +1211,9 @@ export async function syncExpenseTransactionBreakdownPureEntity(
     quarantinedCategories,
     newlyQuarantinedCount: (evalRes.quarantined || []).length,
   };
+  } finally {
+    if (shouldLock) {
+      await releaseSequenceLock(ctx, "outgoings", nowDate).catch(() => {});
+    }
+  }
 }

@@ -187,6 +187,9 @@ export function isPaymentProcessorText(str) {
 
 export function isUnreconCompatibleWithTx_(un, tx, isNonCashPass = null) {
   const txIsNonCash = isNonCashPass !== null ? Boolean(isNonCashPass) : Boolean(tx?.isNonCash);
+  if (typeof un?.isNonCash === "boolean" && txIsNonCash !== un.isNonCash) {
+    return false;
+  }
   if (un?.isNonCash === true && !txIsNonCash) {
     return false;
   }
@@ -637,8 +640,14 @@ export function performTransactionsUpdate({
       const apiTxt = cleanStr(apiRawTxt);
       const exTxt = cleanStr(exRawTxt);
       const isProcessor = isPaymentProcessorText(apiRawTxt) || isPaymentProcessorText(exRawTxt);
+      const apiPayeeClean = cleanStr(apiTx.payee || "");
+      const exPayeeClean = cleanStr(ex.payee || "");
+      const hasPayeeMatch = Boolean(
+        apiPayeeClean && exPayeeClean &&
+        (apiPayeeClean === exPayeeClean || apiPayeeClean.includes(exPayeeClean) || exPayeeClean.includes(apiPayeeClean))
+      );
 
-      if (apiTxt && exTxt && (apiTxt.includes(exTxt) || exTxt.includes(apiTxt))) {
+      if ((apiTxt && exTxt && (apiTxt.includes(exTxt) || exTxt.includes(apiTxt))) || hasPayeeMatch) {
         score += 30;
       } else if (isProcessor && dateMatched) {
         // Payment processor alias bonus: When one side is a payment processor (GoCardless/Stripe/etc)
@@ -729,6 +738,10 @@ export function performTransactionsUpdate({
     }
   });
 
+  const apiResultsByIdx = new Array(incomingApiTxns.length);
+  const unreconMatchedApiIndices = new Set();
+  const newlyAddedApiIndices = new Set();
+
   // Step 1: Process matched pairs (Update fields, STRICTLY keep existing Column Q category)
   matchedIncomingIndices.forEach(apiIdx => {
     const apiTx = incomingApiTxns[apiIdx];
@@ -771,24 +784,27 @@ export function performTransactionsUpdate({
       const apiIn = parseAmount(apiTx.inAmount);
       const exPayee = String(exTx.payee || "").trim();
       const apiPayee = String(apiTx.payee || "").trim();
+      const exParticulars = String(exTx.particulars || "").trim();
+      const apiParticulars = String(apiTx.particulars || "").trim();
       const exDateNorm = normalizeDateStr(exTx.date);
       const apiDateNorm = normalizeDateStr(apiTx.date);
       if (
         Math.abs(exOut - apiOut) > 0.005 ||
         Math.abs(exIn - apiIn) > 0.005 ||
         exPayee !== apiPayee ||
+        exParticulars !== apiParticulars ||
         exDateNorm !== apiDateNorm
       ) {
         updatedCount++;
       }
     }
 
-    const idxInNext = nextBankTxns.length;
+    const effectiveIsNew = Boolean(wasUnreconciled || exTx?.isNew);
     if (wasUnreconciled) {
-      alreadyUnreconMatchedBankIndices.add(idxInNext);
+      unreconMatchedApiIndices.add(apiIdx);
     }
 
-    nextBankTxns.push({
+    apiResultsByIdx[apiIdx] = {
       ...(exTx || {}),
       ...apiTx,
       id: exTx?.id || apiTx.id,
@@ -797,9 +813,9 @@ export function performTransactionsUpdate({
       suggestedCategory: assignedCategory,
       accountName: apiTx.accountName || exTx?.accountName || defaultAccount,
       isReconciled: true,
-      isNew: wasUnreconciled, // Shaded green ONLY if it was previously unreconciled
+      isNew: effectiveIsNew, // Shaded green if newly reconciled or unreviewed
       source: apiTx.source || "quickbooks"
-    });
+    };
   });
 
   // Step 2: Unmatched incoming API transactions
@@ -834,13 +850,12 @@ export function performTransactionsUpdate({
       source: apiTx.source || "quickbooks"
     };
 
-    const idxInNext = nextBankTxns.length;
-    newlyAddedBankIndices.add(idxInNext);
+    newlyAddedApiIndices.add(apiIdx);
     if (matchedUn) {
-      alreadyUnreconMatchedBankIndices.add(idxInNext);
+      unreconMatchedApiIndices.add(apiIdx);
     }
 
-    nextBankTxns.push(newTx);
+    apiResultsByIdx[apiIdx] = newTx;
     if (matchedUn) {
       fallbackAddedTxns.push({
         ...newTx,
@@ -851,6 +866,20 @@ export function performTransactionsUpdate({
       });
     }
   });
+
+  // Assemble nextBankTxns in unified incomingApiTxns index order so Step 1 & Step 2 items keep deterministic same-day positions across runs
+  for (let apiIdx = 0; apiIdx < incomingApiTxns.length; apiIdx++) {
+    const built = apiResultsByIdx[apiIdx];
+    if (!built) continue;
+    const idxInNext = nextBankTxns.length;
+    if (unreconMatchedApiIndices.has(apiIdx)) {
+      alreadyUnreconMatchedBankIndices.add(idxInNext);
+    }
+    if (newlyAddedApiIndices.has(apiIdx)) {
+      newlyAddedBankIndices.add(idxInNext);
+    }
+    nextBankTxns.push(built);
+  }
 
   // Step 2c: Reverse 1-to-N split match (1 lump-sum unreconciled item reconciled across 2+ bank transactions)
   if (unreconPool.length > 0 && nextBankTxns.length >= 2) {

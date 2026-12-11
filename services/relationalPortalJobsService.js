@@ -860,6 +860,7 @@ export async function savePortalJobDirect({
   job,
   canEnterFormulas = false,
   isAdmin = false,
+  crmOverride = false,
   deferComparisonRecompute = false,
 }) {
   if (!clientSheetId || !job) return { handled: false };
@@ -1003,7 +1004,7 @@ export async function savePortalJobDirect({
       ? toSheetDateFormat(new Date())
       : null;
 
-  // CRM guard on manual Pipeline -> Confirmed promotion only (matches legacy save-job.js)
+  // CRM & actual-items guard on Confirmed <-> Pipeline transitions
   if (wasPipeline && isTargetConfirmed) {
     let code = String(job.projectCode || "").trim();
     if (!code && sourceJob?.project_code) code = String(sourceJob.project_code).trim();
@@ -1021,6 +1022,26 @@ export async function savePortalJobDirect({
           success: false,
           error: `Cannot manually promote a CRM pipeline deal. Please update the deal status directly in ${getCrmDisplayName(crmTool)}.`,
         };
+      }
+    }
+  } else if (wasConfirmed && !isTargetConfirmed && sourceJob?.id) {
+    const code = String(sourceJob.project_code || job.projectCode || "").trim();
+    if (code) {
+      const { crmTool, crmDrives } = isStage2Pure
+        ? {
+            crmTool: String(tkiDirect?.crm_tool || "None").trim() || "None",
+            crmDrives: String(tkiDirect?.crm_drives || "NA").trim() || "NA",
+          }
+        : readCrmConfigFromKeyInfoGrid_(keyInfoGrid);
+      if (hasActiveCrmIntegration(crmTool) && isCrmDrivenTab("confirmed", crmDrives)) {
+        if (!(isAdmin && crmOverride)) {
+          return {
+            handled: true,
+            statusCode: 400,
+            success: false,
+            error: `Cannot manually move a CRM-synced job back to pipeline. Please update the deal status directly in ${getCrmDisplayName(crmTool)}.`,
+          };
+        }
       }
     }
   }
@@ -1045,7 +1066,7 @@ export async function savePortalJobDirect({
       baseFormulasGrid: [sourceHeaderRow],
       baseNotesGrid: {},
     });
-    if (!isSheetChange && srcProj?.notesGrid && typeof srcProj.notesGrid === "object") {
+    if (srcProj?.notesGrid && typeof srcProj.notesGrid === "object") {
       existingSourceNotesGrid = { ...srcProj.notesGrid };
     }
     const maxCols = Math.max(108, sourceHeaderRow.length);
@@ -1149,10 +1170,44 @@ export async function savePortalJobDirect({
     }
     let didInvalidateCache = false;
     if (isSheetChange && sourceJob?.id) {
-      if (varRes.createdJobIds?.[0]) {
-        await relinkPulseNotesJobIdDirect_(supabase, sbCtx, sourceJob.id, varRes.targetActualJobId || varRes.createdJobIds[0]);
+      const targetNoteJobId = varRes.targetActualJobId || varRes.createdJobIds?.[0] || null;
+      if (targetNoteJobId) {
+        await relinkPulseNotesJobIdDirect_(supabase, sbCtx, sourceJob.id, targetNoteJobId);
       }
+      await relinkNotesForJobChange({
+        clientName: sbCtx.clientName || workingJob.client || "",
+        oldJobKey: buildJobNoteKey({
+          client: sourceJob.customer_name || workingJob.client || "",
+          jobName: sourceJob.job_name || workingJob.jobName || "",
+          projectCode: sourceJob.project_code || "",
+          rowNumber: Number(sourceJob.sheet_row_num) || 2,
+        }),
+        newJobKey: buildJobNoteKey({
+          client: workingJob.client || "",
+          jobName: seriesTag?.seriesName || workingJob.jobName || "",
+          projectCode: workingJob.projectCode || "",
+          rowNumber: varRes.firstRowNum || 2,
+        }),
+        newJobLabel: buildJobNoteLabel({
+          client: workingJob.client || "",
+          jobName: seriesTag?.seriesName || workingJob.jobName || "",
+        }),
+      }).catch(() => { });
       const oldSeriesId = sourceJob.retainer_series_id;
+      await Promise.all([
+        supabase
+          .from("pulse_sheet_bridge_layout_map")
+          .delete()
+          .eq("client_id", sbCtx.clientId)
+          .eq("tab_name", expectedSourceTab)
+          .eq("entity_id", sourceJob.id),
+        supabase
+          .from("pulse_sheet_bridge_layout_map")
+          .delete()
+          .eq("client_id", sbCtx.clientId)
+          .eq("tab_name", expectedSourceTab)
+          .eq("parent_entity_id", sourceJob.id),
+      ]);
       await supabase.from("pulse_jobs").delete().eq("id", sourceJob.id).eq("client_id", sbCtx.clientId);
       await cleanupOrphanFixedSeriesIfUnusedDirect_(supabase, sbCtx, oldSeriesId);
       await repackClientBridgeLayoutMap(sbCtx, { tabNames: [expectedSourceTab], recompute: false, forceForOffBridge: true });
@@ -1633,10 +1688,11 @@ export async function savePortalJobDirect({
       : null;
   let targetParentRow = !isSheetChange && existingValidSourceRow ? existingValidSourceRow : null;
   if (!targetParentRow) {
+    const minTabRow = targetTabType === "pipeline" ? 6 : 2;
     if (isClientSheetBridgeOff(sbCtx)) {
-      targetParentRow = 2;
+      targetParentRow = minTabRow;
     } else {
-      const allocated = await allocateSheetRowsAtomic(sbCtx, targetTabType, 1 + totalChildRowsNeeded, 2, 50000);
+      const allocated = await allocateSheetRowsAtomic(sbCtx, targetTabType, 1 + totalChildRowsNeeded, minTabRow, 50000);
       targetParentRow = allocated[0];
     }
   }
@@ -1767,7 +1823,7 @@ export async function savePortalJobDirect({
     headerRow: targetHeaderRow,
     mixedRows,
     retainerSeriesId: !isSheetChange && sourceJob ? sourceJob.retainer_series_id : null,
-    preservedNotesGrid: !isSheetChange ? existingSourceNotesGrid : {},
+    preservedNotesGrid: existingSourceNotesGrid,
     preservedExtraFields: sourceJob?.extra_fields || null,
     addedMetaOverride,
   });
@@ -1900,6 +1956,21 @@ export async function savePortalJobDirect({
     }
     if (Array.isArray(portalScheduleRes?.addedChildRows) && portalScheduleRes.addedChildRows.length > 0) {
       actualChildRows = [...actualChildRows, ...portalScheduleRes.addedChildRows.map((cr) => cr.rowNum).filter(Boolean)];
+    }
+    if (isFixedRetainer) {
+      const [freshJobRes, freshInvRes, freshExpRes] = await Promise.all([
+        supabase.from("pulse_jobs").select("*").eq("id", savedJobId).eq("client_id", sbCtx.clientId).maybeSingle(),
+        supabase.from("pulse_job_invoices").select("*").eq("job_id", savedJobId).eq("client_id", sbCtx.clientId),
+        supabase.from("pulse_job_expenses").select("*").eq("job_id", savedJobId).eq("client_id", sbCtx.clientId),
+      ]);
+      if (freshJobRes?.data?.id) {
+        await syncFixedRetainerPeriodsAndSeriesDirect_(supabase, sbCtx, {
+          tabName: sheetName,
+          job: freshJobRes.data,
+          invoices: freshInvRes?.data || persistRes.persistedInvs || [],
+          expenses: freshExpRes?.data || persistRes.persistedExps || [],
+        });
+      }
     }
   } else {
     if (isFixedRetainer) {
@@ -2188,6 +2259,25 @@ export async function confirmPortalJobDirect({
           sendDate: inv.send_date,
           days: inv.days_to_pay,
           status: st,
+          ofWhichRechgd: inv.of_which_recharged || 0,
+          costMonth: inv.cost_month || "",
+        });
+      }
+    }
+    const initialExpenses = [];
+    for (const exp of pipeExps) {
+      const txId = String(exp.external_app_id || "").trim();
+      const desc = String(exp.description || "").trim();
+      const st = String(exp.status || "").trim();
+      if (!exp.is_placeholder && (txId || desc) && !isPlaceholderExpense(txId, desc, st)) {
+        initialExpenses.push({
+          desc,
+          amount: exp.amount,
+          vat: exp.vat_applicable || "No",
+          date: exp.received_date || "",
+          daysToPay: exp.days_to_pay ?? 30,
+          status: st,
+          transactionId: txId,
         });
       }
     }
@@ -2207,6 +2297,7 @@ export async function confirmPortalJobDirect({
       noEndDate: varRetMeta.noEndDate,
       invoiceSendDay: varRetMeta.sendDay,
       initialInvoices,
+      initialExpenses,
       setDateConf: true,
       preservedExtraFields: pipeJob.extra_fields || null,
       useJobCostingCols: isJobCosting,
@@ -2222,6 +2313,21 @@ export async function confirmPortalJobDirect({
     }
     await markPipelineCopiedHelper_();
     await commitDirectRelationalProjectionToEngine_(sbCtx, ["Pipeline"]);
+    const targetVarNoteJobId = varRes.targetActualJobId || varRes.createdJobIds?.[0] || null;
+    if (targetVarNoteJobId) {
+      await relinkPulseNotesJobIdDirect_(supabase, sbCtx, pipeJob.id, targetVarNoteJobId);
+    }
+    relinkNotesForJobChange({
+      clientName: sbCtx.clientName || parentClient || "",
+      oldJobKey: buildJobNoteKey({ client: parentClient, jobName: parentJobName, projectCode: parentProjectCode, rowNumber: pRow }),
+      newJobKey: buildJobNoteKey({
+        client: parentClient,
+        jobName: varRetMeta.seriesName || parentJobName,
+        projectCode: parentProjectCode,
+        rowNumber: varRes.firstRowNum || pRow,
+      }),
+      newJobLabel: buildJobNoteLabel({ client: parentClient, jobName: varRetMeta.seriesName || parentJobName }),
+    }).catch(() => { });
     return {
       handled: true,
       success: true,
@@ -2340,6 +2446,7 @@ export async function confirmPortalJobDirect({
     existingJob: null,
     headerRow: confHeaderRow,
     mixedRows,
+    preservedNotesGrid: pipeProj?.notesGrid && typeof pipeProj.notesGrid === "object" ? pipeProj.notesGrid : {},
     preservedExtraFields: pipeJob.extra_fields || null,
     addedMetaOverride: buildJobAddedMeta("promoted"),
   });
@@ -2698,9 +2805,9 @@ export async function unconfirmPortalJobDirect({
   let targetPipelineRow = existingPipeJob && existingPipeJob.sheet_row_num != null ? Number(existingPipeJob.sheet_row_num) : null;
   if (!targetPipelineRow) {
     if (isClientSheetBridgeOff(sbCtx)) {
-      targetPipelineRow = 2;
+      targetPipelineRow = 6;
     } else {
-      const allocated = await allocateSheetRowsAtomic(sbCtx, "pipeline", 1 + confirmedChildRowsData.length, 2, 50000);
+      const allocated = await allocateSheetRowsAtomic(sbCtx, "pipeline", 1 + confirmedChildRowsData.length, 6, 50000);
       targetPipelineRow = allocated[0];
     }
   }
@@ -2817,8 +2924,11 @@ export async function unconfirmPortalJobDirect({
     existingJob: existingPipeJob || null,
     headerRow: pipeHeaderRow,
     mixedRows,
-    preservedNotesGrid: isExistingJob ? existingPipeNotesGrid : {},
-    preservedExtraFields: confJob.extra_fields || existingPipeJob?.extra_fields || null,
+    preservedNotesGrid: {
+      ...(confProj?.notesGrid && typeof confProj.notesGrid === "object" ? confProj.notesGrid : {}),
+      ...(isExistingJob ? existingPipeNotesGrid : {}),
+    },
+    preservedExtraFields: mergePreservedJobExtraFields_(existingPipeJob?.extra_fields || {}, confJob.extra_fields || {}),
     addedMetaOverride: buildJobAddedMeta("unconfirmed"),
   });
 

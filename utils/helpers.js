@@ -546,9 +546,14 @@ export function hasActiveCrmIntegration(crmTool) {
 
 export function isCrmDrivenTab(currentTab, crmDrives) {
   const tab = String(currentTab || "").trim().toLowerCase();
-  const drives = String(crmDrives || "").trim().toLowerCase();
+  const drives = String(crmDrives || "")
+    .trim()
+    .toLowerCase()
+    .replace(/\s*&\s*/g, "and")
+    .replace(/\s+/g, "");
   if (drives === "pipeandconf") return true;
   if (drives === "pipeline" && tab === "pipeline") return true;
+  if (drives === "confirmed" && tab === "confirmed") return true;
   return false;
 }
 
@@ -952,6 +957,141 @@ export function sanitizeSpreadsheetTerms(text) {
     .replace(/\b(?:spreadsheet|workbook)s?\b/gi, "Pulse")
     .replace(/\s{2,}/g, " ")
     .trim();
+}
+
+const HELPER_UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Clones and scrubs human-readable triage option fields for non-admin users (Rule 13),
+ * leaving machine execution fields (recommendedActions, cellUpdates, tabName, jobRow, jobUuid) intact.
+ */
+export function sanitizeTriageOptionsForNonAdmin_(options) {
+  if (!Array.isArray(options)) return options;
+  return options.map((opt) => {
+    if (!opt || typeof opt !== "object") return opt;
+    const copy = { ...opt };
+    for (const k of ["title", "explanation", "warning", "actionButtonText"]) {
+      if (typeof copy[k] === "string" && copy[k]) {
+        copy[k] = sanitizeSpreadsheetTerms(copy[k]);
+      }
+    }
+    if (copy.diagnosis && typeof copy.diagnosis === "object") {
+      copy.diagnosis = {
+        ...copy.diagnosis,
+        ...(typeof copy.diagnosis.summary === "string" ? { summary: sanitizeSpreadsheetTerms(copy.diagnosis.summary) } : {}),
+        ...(typeof copy.diagnosis.details === "string" ? { details: sanitizeSpreadsheetTerms(copy.diagnosis.details) } : {}),
+      };
+    }
+    if (copy.matchAnalysis && typeof copy.matchAnalysis === "object") {
+      copy.matchAnalysis = {
+        ...copy.matchAnalysis,
+        ...(typeof copy.matchAnalysis.reasonForChoice === "string"
+          ? { reasonForChoice: sanitizeSpreadsheetTerms(copy.matchAnalysis.reasonForChoice) }
+          : {}),
+        ...(typeof copy.matchAnalysis.discrepancyExplanation === "string"
+          ? { discrepancyExplanation: sanitizeSpreadsheetTerms(copy.matchAnalysis.discrepancyExplanation) }
+          : {}),
+      };
+    }
+    if (copy.matchingDetails && typeof copy.matchingDetails === "object") {
+      copy.matchingDetails = {
+        ...copy.matchingDetails,
+        ...(typeof copy.matchingDetails.reason === "string" ? { reason: sanitizeSpreadsheetTerms(copy.matchingDetails.reason) } : {}),
+        ...(typeof copy.matchingDetails.explanation === "string" ? { explanation: sanitizeSpreadsheetTerms(copy.matchingDetails.explanation) } : {}),
+      };
+    }
+    return copy;
+  });
+}
+
+/**
+ * Clones and scrubs no-action analysis results for non-admin users without mutating cached objects.
+ */
+export function sanitizeNoActionResultForNonAdmin_(result) {
+  if (!result || typeof result !== "object") return result;
+  const scrubItem = (item) => {
+    if (!item || typeof item !== "object") return typeof item === "string" ? sanitizeSpreadsheetTerms(item) : item;
+    const next = { ...item };
+    for (const k of ["summary", "message", "detail", "heading", "reason", "title"]) {
+      if (typeof next[k] === "string" && next[k]) {
+        next[k] = sanitizeSpreadsheetTerms(next[k]);
+      }
+    }
+    if (Array.isArray(next.issues)) {
+      next.issues = next.issues.map(scrubItem);
+    }
+    return next;
+  };
+  const copy = scrubItem(result);
+  if (Array.isArray(copy.results)) {
+    copy.results = copy.results.map(scrubItem);
+  }
+  return copy;
+}
+
+export function sanitizeNoActionResultsMapForNonAdmin_(resultsMap) {
+  if (!resultsMap || typeof resultsMap !== "object") return resultsMap;
+  const out = {};
+  for (const [k, v] of Object.entries(resultsMap)) {
+    out[k] = sanitizeNoActionResultForNonAdmin_(v);
+  }
+  return out;
+}
+
+/**
+ * Clones alert arrays and removes sheet IDs + spreadsheet terminology for non-admin responses (Rule 13 & Rule 15).
+ */
+export function sanitizeTriageAlertCollectionForNonAdmin_(alerts) {
+  if (!Array.isArray(alerts)) return alerts;
+  return alerts.map((a) => {
+    if (!a || typeof a !== "object") return a;
+    const copy = { ...a };
+    delete copy.clientSheetId;
+    delete copy.masterSheetId;
+    delete copy.masterId;
+    delete copy.reconId;
+    if (copy.clientId && !HELPER_UUID_REGEX.test(String(copy.clientId).trim())) {
+      if (copy.pulseClientId) copy.clientId = copy.pulseClientId;
+      else delete copy.clientId;
+    }
+    for (const k of ["heading", "detail", "message"]) {
+      if (typeof copy[k] === "string" && copy[k]) {
+        copy[k] = sanitizeSpreadsheetTerms(copy[k]);
+      }
+    }
+    if (typeof copy.summary === "string" && copy.summary) {
+      copy.summary = sanitizeSpreadsheetTerms(copy.summary);
+    } else if (copy.summary && typeof copy.summary === "object") {
+      copy.summary = {
+        ...copy.summary,
+        ...(typeof copy.summary.summary === "string" ? { summary: sanitizeSpreadsheetTerms(copy.summary.summary) } : {}),
+        ...(typeof copy.summary.detail === "string" ? { detail: sanitizeSpreadsheetTerms(copy.summary.detail) } : {}),
+        ...(typeof copy.summary.heading === "string" ? { heading: sanitizeSpreadsheetTerms(copy.summary.heading) } : {}),
+      };
+    }
+    if (copy.analysisResult && typeof copy.analysisResult === "object") {
+      copy.analysisResult = sanitizeNoActionResultForNonAdmin_(copy.analysisResult);
+    }
+    return copy;
+  });
+}
+
+/**
+ * Clones clientsWithFlags entries and omits sheet IDs for non-admin sessions.
+ */
+export function sanitizeClientsWithFlagsForNonAdmin_(clients) {
+  if (!Array.isArray(clients)) return clients;
+  return clients.map((c) => {
+    if (!c || typeof c !== "object") return c;
+    const copy = { ...c };
+    delete copy.clientSheetId;
+    delete copy.masterSheetId;
+    delete copy.masterId;
+    if (copy.clientId && !HELPER_UUID_REGEX.test(String(copy.clientId).trim())) {
+      delete copy.clientId;
+    }
+    return copy;
+  });
 }
 
 export const getFlagName = (flagKey, alertOrSubType = null) => {

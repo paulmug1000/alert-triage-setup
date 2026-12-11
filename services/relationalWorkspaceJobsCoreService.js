@@ -26,7 +26,10 @@ import {
   isCrmDrivenTab,
   getCrmDisplayName,
   stripCurrency,
+  formatInvoiceNumber,
 } from "../utils/helpers.js";
+import { relinkNotesForJobChange } from "./pulseNotesService.js";
+import { buildJobNoteKey, buildJobNoteLabel } from "../utils/pulseNotesKeys.js";
 import {
   resolveAuthoritativeJobAnchor,
   parseTabGridToRelationalModel,
@@ -389,6 +392,50 @@ export async function updateJobFieldDirect({
     return { handled: false };
   }
 
+  const extLinks = job.extra_fields?._externalLinks || null;
+  if (rowOffset === 0 && extLinks) {
+    if (extLinks.revenue && (targetCol === "AG" || targetCol === "I")) {
+      return {
+        handled: true,
+        statusCode: 400,
+        success: false,
+        error: "Revenue is synced with an external link. Update or remove the link to edit it manually.",
+      };
+    }
+    if (extLinks.directCosts && (targetCol === "AH" || targetCol === "K")) {
+      return {
+        handled: true,
+        statusCode: 400,
+        success: false,
+        error: "Direct costs is synced with an external link. Update or remove the link to edit it manually.",
+      };
+    }
+    if (
+      targetCol === "AE" &&
+      String(safeValue || "").trim().toLowerCase().startsWith("[split]") &&
+      (extLinks.revenue || extLinks.directCosts)
+    ) {
+      return {
+        handled: true,
+        statusCode: 400,
+        success: false,
+        error: "Remove external revenue or direct cost links before enabling an uneven revenue split.",
+      };
+    }
+  }
+
+  if (rowOffset === 0 && targetCol === "AE" && String(safeValue || "").trim().toLowerCase().startsWith("[split]")) {
+    const tkiSplit = await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null);
+    if (String(tkiSplit?.uneven_split || "").trim().toLowerCase() !== "yes") {
+      return {
+        handled: true,
+        statusCode: 400,
+        success: false,
+        error: "Uneven revenue splits are not enabled for this client.",
+      };
+    }
+  }
+
   const isJobCostingCtx = Boolean(job?.is_job_costing || sbCtx?.metadata?.jobCosting);
   const { conflicts: formulaConflicts, overridesToRecord } = detectJobFormulaConflicts_({
     job,
@@ -413,6 +460,7 @@ export async function updateJobFieldDirect({
 
   // Validate date order directly on parent/child dates
   const isFormulaDateStr_ = (v) => typeof v === "string" && v.trim().startsWith("=");
+  const isRetainerForDate = String(job.job_type || job.raw_scalars?.["35"] || "").trim().toLowerCase().includes("retainer");
   if (["AL", "AM", "F", "G"].includes(targetCol) && !isFormulaDateStr_(safeValue) && rowOffset === 0) {
     const existingStart = String(
       (job.raw_scalars?.["37"] ?? "") !== "" ? job.raw_scalars["37"] : (job.start_date || job.jc_start_date || "")
@@ -424,7 +472,7 @@ export async function updateJobFieldDirect({
     const effEnd = targetCol === "AM" || targetCol === "G" ? safeValue : existingEnd;
     if (!isFormulaDateStr_(effStart) && !isFormulaDateStr_(effEnd)) {
       const dateCheck = validateDateRange(effStart, effEnd, {
-        allowNoEndDate: isNoEndDateSentinel(effEnd),
+        allowNoEndDate: isRetainerForDate && isNoEndDateSentinel(effEnd),
         requireStart: false,
         requireEnd: false,
       });
@@ -491,6 +539,19 @@ export async function updateJobFieldDirect({
     if (rowOffset === 0 && (targetCol === "A" || targetCol === "B" || targetCol === "AI" || targetCol === "C" || targetCol === "E" || targetCol === "AK")) {
       await syncRetainerPeriodMetadataOnParentEdit_(supabase, sbCtx, job.id, applied.patch);
       await syncRetainerSeriesOnParentEdit_(supabase, sbCtx, job, applied.patch);
+      if (targetCol === "A" || targetCol === "B" || targetCol === "C") {
+        const nextClient = applied.patch.customer_name ?? job.customer_name ?? "";
+        const nextJobName = applied.patch.job_name ?? job.job_name ?? "";
+        const nextCode = applied.patch.project_code ?? job.project_code ?? "";
+        const oldKey = buildJobNoteKey({ client: job.customer_name || "", jobName: job.job_name || "", projectCode: job.project_code || "", rowNumber: parentRow ?? 2 });
+        const newKey = buildJobNoteKey({ client: nextClient, jobName: nextJobName, projectCode: nextCode, rowNumber: parentRow ?? 2 });
+        relinkNotesForJobChange({
+          clientName: sbCtx.clientName,
+          oldJobKey: oldKey,
+          newJobKey: newKey,
+          newJobLabel: buildJobNoteLabel({ client: nextClient, jobName: nextJobName }),
+        }).catch(() => { });
+      }
     }
 
     await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName, jobId: job.id, repackSlots: false });
@@ -632,7 +693,10 @@ export async function updateJobFieldDirect({
         formulasRow: preEditFormulasRow,
         isJobCosting,
       });
-      const writeVal = writeCol === "AN" || writeCol === "J" ? normalizeLikelihoodInput(safeValue) : safeValue;
+      let writeVal = writeCol === "AN" || writeCol === "J" ? normalizeLikelihoodInput(safeValue) : safeValue;
+      if ((writeCol === "AM" || writeCol === "G") && isRetainerForDate && isNoEndDateSentinel(writeVal)) {
+        writeVal = NO_END_DATE_SHEET_VALUE;
+      }
       const hadExistingExplicitContractor =
         String(preEditValuesRow[10] ?? "").trim() !== "" &&
         !(typeof preEditFormulasRow[10] === "string" && preEditFormulasRow[10].trim().startsWith("="));
@@ -684,6 +748,19 @@ export async function updateJobFieldDirect({
     reconcRes.job?.sheet_row_num !== null && reconcRes.job?.sheet_row_num !== undefined && Number(reconcRes.job.sheet_row_num) >= 2
       ? Number(reconcRes.job.sheet_row_num)
       : (effectiveParentRow ?? 2);
+  if (rowOffset === 0 && (targetCol === "A" || targetCol === "B" || targetCol === "C")) {
+    const nextClient = reconcRes.job?.customer_name || job.customer_name || "";
+    const nextJobName = reconcRes.job?.job_name || job.job_name || "";
+    const nextCode = reconcRes.job?.project_code || job.project_code || "";
+    const oldKey = buildJobNoteKey({ client: job.customer_name || "", jobName: job.job_name || "", projectCode: job.project_code || "", rowNumber: parentRow ?? respParentRow });
+    const newKey = buildJobNoteKey({ client: nextClient, jobName: nextJobName, projectCode: nextCode, rowNumber: respParentRow });
+    relinkNotesForJobChange({
+      clientName: sbCtx.clientName,
+      oldJobKey: oldKey,
+      newJobKey: newKey,
+      newJobLabel: buildJobNoteLabel({ client: nextClient, jobName: nextJobName }),
+    }).catch(() => { });
+  }
   const invNorm = reconcRes.normRes?.byKind?.invoice
     ? remapNormResForResponse_(reconcRes.normRes.byKind.invoice, respParentRow, 2)
     : null;
@@ -768,6 +845,48 @@ export async function updateJobFieldsDirect({
     for (const u of workingUpdates) {
       u._coord.rowNum += shiftDelta;
       u._coord.cellRef = `${u._coord.colLetters}${u._coord.rowNum}`;
+    }
+  }
+
+  const extLinksBatch = job.extra_fields?._externalLinks || null;
+  if (extLinksBatch) {
+    if (extLinksBatch.revenue && workingUpdates.some((u) => ["AG", "I"].includes(u?._coord?.colLetters))) {
+      return {
+        handled: true,
+        statusCode: 400,
+        success: false,
+        error: "Revenue is synced with an external link. Update or remove the link to edit it manually.",
+      };
+    }
+    if (extLinksBatch.directCosts && workingUpdates.some((u) => ["AH", "K"].includes(u?._coord?.colLetters))) {
+      return {
+        handled: true,
+        statusCode: 400,
+        success: false,
+        error: "Direct costs is synced with an external link. Update or remove the link to edit it manually.",
+      };
+    }
+    if (
+      workingUpdates.some((u) => u?._coord?.colLetters === "AE" && String(u.value || "").trim().toLowerCase().startsWith("[split]")) &&
+      (extLinksBatch.revenue || extLinksBatch.directCosts)
+    ) {
+      return {
+        handled: true,
+        statusCode: 400,
+        success: false,
+        error: "Remove external revenue or direct cost links before enabling an uneven revenue split.",
+      };
+    }
+  }
+  if (workingUpdates.some((u) => u?._coord?.colLetters === "AE" && String(u.value || "").trim().toLowerCase().startsWith("[split]"))) {
+    const tkiSplitBatch = await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null);
+    if (String(tkiSplitBatch?.uneven_split || "").trim().toLowerCase() !== "yes") {
+      return {
+        handled: true,
+        statusCode: 400,
+        success: false,
+        error: "Uneven revenue splits are not enabled for this client.",
+      };
     }
   }
 
@@ -1030,6 +1149,23 @@ export async function updateJobFieldsDirect({
 
     await syncRetainerPeriodMetadataOnParentEdit_(supabase, sbCtx, job.id, mergedPatch);
     await syncRetainerSeriesOnParentEdit_(supabase, sbCtx, job, mergedPatch);
+    if (
+      Object.prototype.hasOwnProperty.call(mergedPatch, "customer_name") ||
+      Object.prototype.hasOwnProperty.call(mergedPatch, "job_name") ||
+      Object.prototype.hasOwnProperty.call(mergedPatch, "project_code")
+    ) {
+      const nextClient = mergedPatch.customer_name ?? mutableJob.customer_name ?? "";
+      const nextJobName = mergedPatch.job_name ?? mutableJob.job_name ?? "";
+      const nextCode = mergedPatch.project_code ?? mutableJob.project_code ?? "";
+      const oldKey = buildJobNoteKey({ client: job.customer_name || "", jobName: job.job_name || "", projectCode: job.project_code || "", rowNumber: realParentRow ?? 2 });
+      const newKey = buildJobNoteKey({ client: nextClient, jobName: nextJobName, projectCode: nextCode, rowNumber: realParentRow ?? 2 });
+      relinkNotesForJobChange({
+        clientName: sbCtx.clientName,
+        oldJobKey: oldKey,
+        newJobKey: newKey,
+        newJobLabel: buildJobNoteLabel({ client: nextClient, jobName: nextJobName }),
+      }).catch(() => { });
+    }
     await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName, jobId: job.id, repackSlots: false });
     await commitDirectRelationalProjectionToEngine_(sbCtx, [tabName]);
     return {
@@ -1494,6 +1630,22 @@ export async function updateJobFieldsDirect({
   }
 
   const respParentRow = parseValidSheetRow_(reconcRes.job?.sheet_row_num) ?? realParentRow ?? 2;
+  if (
+    reconcRes.mutRes?.touched &&
+    (reconcRes.mutRes.touched.a || reconcRes.mutRes.touched.b || workingUpdates.some((u) => u?._coord?.colLetters === "C"))
+  ) {
+    const nextClient = reconcRes.job?.customer_name || effectiveClient;
+    const nextJobName = reconcRes.job?.job_name || effectiveJobName;
+    const nextCode = reconcRes.job?.project_code ?? job.project_code ?? "";
+    const oldKey = buildJobNoteKey({ client: job.customer_name || "", jobName: job.job_name || "", projectCode: job.project_code || "", rowNumber: realParentRow ?? respParentRow });
+    const newKey = buildJobNoteKey({ client: nextClient, jobName: nextJobName, projectCode: nextCode, rowNumber: respParentRow });
+    relinkNotesForJobChange({
+      clientName: sbCtx.clientName,
+      oldJobKey: oldKey,
+      newJobKey: newKey,
+      newJobLabel: buildJobNoteLabel({ client: nextClient, jobName: nextJobName }),
+    }).catch(() => { });
+  }
   const invNorm = reconcRes.normRes?.byKind?.invoice
     ? remapNormResForResponse_(reconcRes.normRes.byKind.invoice, respParentRow, 2)
     : null;
@@ -1702,13 +1854,7 @@ export async function resolveSlotFkMapsDirect_(supabase, clientId, { invoiceRefs
               invFkByRef.set(rawKey, r.id);
             }
             if (invFormatRule && rawInvNo) {
-              let fmtKey = rawKey;
-              if (invFormatRule === "strippre") {
-                fmtKey = rawInvNo.replace(/^[^-]+-/, "").toLowerCase();
-              } else if (invFormatRule === "right3" || invFormatRule === "right4" || invFormatRule === "right5") {
-                const n = parseInt(invFormatRule.replace("right", ""), 10);
-                if (n > 0 && rawInvNo.length >= n) fmtKey = rawInvNo.slice(-n).toLowerCase();
-              }
+              const fmtKey = String(formatInvoiceNumber(rawInvNo, invFormatRule) || "").trim().toLowerCase();
               if (fmtKey && cleanRefSet.has(fmtKey) && !invFkByRef.has(fmtKey)) {
                 invFkByRef.set(fmtKey, r.id);
               }
@@ -2386,7 +2532,9 @@ export async function reconcileAndPersistJobSlotsDirect_({
   ) {
     await Promise.all(
       existingRetPeriods.map((rp) => {
-        const nextChildCols = { ...(rp.metadata?.childCols || {}), "34": jobUpdatePayload.vat_applicable };
+        const nextChildCols = { ...(rp.metadata?.childCols || {}) };
+        if (jobUpdatePayload.vat_applicable) nextChildCols["34"] = jobUpdatePayload.vat_applicable;
+        else delete nextChildCols["34"];
         return supabase
           .from("pulse_retainer_periods")
           .update({
@@ -2724,8 +2872,8 @@ export async function addNewJobDirect({
   const resolvedEndDate = isRetainerJob
     ? ((jobData.endDate && !jobData.noEndDate && !isNoEndDateSentinel(jobData.endDate)) ? toSheetDateFormat(jobData.endDate) : NO_END_DATE_SHEET_VALUE)
     : (isNoEndDateSentinel(jobData.endDate) ? NO_END_DATE_SHEET_VALUE : toSheetDateFormat(jobData.endDate));
-  const parsedRev = parseFloat(jobData.jobRevenue ?? jobData.revenue) || 0;
-  const parsedDir = parseFloat(jobData.directCosts) || 0;
+  let parsedRev = parseFloat(jobData.jobRevenue ?? jobData.revenue) || 0;
+  let parsedDir = parseFloat(jobData.directCosts) || 0;
   const parsedRechgd = isConfTarget ? Math.round((parseFloat(jobData.rechargedExpenses) || 0) * 100) / 100 : 0;
   const hasExplicitLikelihood =
     effectiveTab === "Pipeline" &&
@@ -2736,6 +2884,85 @@ export async function addNewJobDirect({
     effectiveTab === "Pipeline"
       ? (hasExplicitLikelihood ? (normalizeLikelihoodInput(jobData.likelihood) || "") : "")
       : "100%";
+
+  const tkiForJc = tkiDirect || (isJobCosting ? await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null) : null);
+  let preEvalJcJob = null;
+  if (isJobCosting) {
+    const preRawScalars = {};
+    const preTmpF = {};
+    const preScalarEntries = [
+      [5, resolvedStartStr],
+      [6, resolvedEndDate],
+      [8, parsedRev],
+    ];
+    if (jobData.fixedVariable !== undefined) preScalarEntries.push([7, sanitizeFormulaInput(jobData.fixedVariable || "")]);
+    const preHasExplicitContractor =
+      (jobData.contractorCosts !== undefined && String(jobData.contractorCosts).trim() !== "") ||
+      (jobData.contractorCosts === undefined && parsedDir > 0);
+    if (preHasExplicitContractor) {
+      const cValPre = jobData.contractorCosts !== undefined ? (parseFloat(jobData.contractorCosts) || 0) : parsedDir;
+      preScalarEntries.push([10, cValPre]);
+    }
+    if (jobData.externalCosts !== undefined && String(jobData.externalCosts).trim() !== "") {
+      preScalarEntries.push([16, parseFloat(jobData.externalCosts) || 0]);
+    }
+    if (jobData.propSuccFeePct !== undefined && String(jobData.propSuccFeePct).trim() !== "") {
+      let pValPre = parseFloat(String(jobData.propSuccFeePct).replace(/%/g, ""));
+      if (!Number.isNaN(pValPre)) {
+        if (pValPre > 1) pValPre = pValPre / 100;
+        preScalarEntries.push([19, pValPre]);
+      }
+    }
+    if (jobData.propSuccFeeRec !== undefined && String(jobData.propSuccFeeRec).trim() !== "") {
+      let rValPre = parseFloat(String(jobData.propSuccFeeRec).replace(/%/g, ""));
+      if (!Number.isNaN(rValPre)) {
+        if (rValPre > 1) rValPre = rValPre / 100;
+        preScalarEntries.push([21, rValPre]);
+      }
+    }
+    const preJcFormulas = getJobCostingRowFormulasLetterMap(effectiveTab, 2, {
+      hasExplicitContractorCosts: preHasExplicitContractor,
+    });
+    for (const [fCol, fStr] of Object.entries(preJcFormulas)) {
+      preScalarEntries.push([colLetterToNum(fCol) - 1, fStr]);
+    }
+    const prePrefixedF = {};
+    for (const [cIdx, val] of preScalarEntries) {
+      applyNormalizedCellWrite_(preRawScalars, preTmpF, String(cIdx), effectiveTab, 1, cIdx, val);
+    }
+    for (const [fk, fv] of Object.entries(preTmpF)) {
+      if (!fk || fk.startsWith("fg:")) continue;
+      prePrefixedF[fk.includes(":") ? fk : `0:${fk}`] = fv;
+    }
+    const preJobSplit = splitEntityFormulasAndNotes({
+      entityType: "job",
+      record: { custom_formulas: prePrefixedF, cell_notes: {} },
+      tabName: effectiveTab,
+    });
+    const preEval = syncAndEvaluatePureJobFormulas_({
+      tabName: effectiveTab,
+      job: {
+        is_job_costing: true,
+        start_date: resolvedStartStr,
+        end_date: resolvedEndDate,
+        jc_start_date: resolvedStartStr,
+        jc_end_date: resolvedEndDate,
+        jc_job_revenue: parsedRev,
+        jc_contractor_costs: preHasExplicitContractor ? (jobData.contractorCosts !== undefined ? (parseFloat(jobData.contractorCosts) || 0) : parsedDir) : null,
+        jc_external_costs: jobData.externalCosts !== undefined && String(jobData.externalCosts).trim() !== "" ? (parseFloat(jobData.externalCosts) || 0) : null,
+        raw_scalars: preRawScalars,
+        custom_formulas: prePrefixedF,
+        field_formulas: preJobSplit.fieldFormulas,
+      },
+      tenantKeyInfo: tkiForJc || {},
+      realParentRow1: 2,
+    });
+    preEvalJcJob = preEval?.job || null;
+    if (preEvalJcJob) {
+      if (typeof preEvalJcJob.revenue === "number" && Number.isFinite(preEvalJcJob.revenue)) parsedRev = preEvalJcJob.revenue;
+      if (typeof preEvalJcJob.direct_costs === "number" && Number.isFinite(preEvalJcJob.direct_costs)) parsedDir = preEvalJcJob.direct_costs;
+    }
+  }
 
   const invArrRaw = Array.isArray(jobData?.invoices) ? jobData.invoices : [];
   const finalInvoicesList = [];
@@ -2874,11 +3101,12 @@ export async function addNewJobDirect({
 
   const tabType = effectiveTab === "Pipeline" ? "pipeline" : "confirmed";
   const bridgeOff = isClientSheetBridgeOff(sbCtx);
+  const minTabRow = tabType === "pipeline" ? 6 : 2;
   let allocatedRows;
   if (bridgeOff) {
-    allocatedRows = [2];
+    allocatedRows = [minTabRow];
   } else {
-    allocatedRows = await allocateSheetRowsAtomic(sbCtx, tabType, 1 + childRowCount, 2, 50000);
+    allocatedRows = await allocateSheetRowsAtomic(sbCtx, tabType, 1 + childRowCount, minTabRow, 50000);
   }
   const targetRow = allocatedRows[0];
   const r0Parent = targetRow - 1;
@@ -2923,15 +3151,21 @@ export async function addNewJobDirect({
   if (rawSplitInput) {
     scalarEntries.push([30, rawSplitInput]);
   }
+  const formattedLikeColJ = isJobCosting && effectiveTab === "Pipeline" && formattedLikelihood &&
+    isJobCostingColJLikelihoodFormula(bp?.formulas_grid?.[1]?.[39] || "");
   if (effectiveTab === "Pipeline" && formattedLikelihood) {
-    scalarEntries.push([39, formattedLikelihood]);
+    if (formattedLikeColJ) {
+      scalarEntries.push([9, formattedLikelihood], [39, `=J${targetRow}`]);
+    } else {
+      scalarEntries.push([39, formattedLikelihood]);
+    }
   }
 
   let jcStart = "";
   let jcEnd = "";
   let jcFixedVar = "";
   let jcRev = null;
-  let jcLikel = null;
+  let jcLikel = formattedLikeColJ ? parseNullableLikelihood_(formattedLikelihood) : null;
   let jcContractor = null;
   let jcExt = null;
   let jcPct = null;
@@ -2941,8 +3175,12 @@ export async function addNewJobDirect({
   if (isJobCosting) {
     jcStart = resolvedStartStr;
     jcEnd = resolvedEndDate;
-    jcRev = parsedRev;
-    scalarEntries.push([5, resolvedStartStr], [6, resolvedEndDate], [8, parsedRev]);
+    jcRev = parseFloat(jobData.jobRevenue ?? jobData.revenue) || 0;
+    scalarEntries.push([5, resolvedStartStr], [6, resolvedEndDate], [8, jcRev]);
+    if (effectiveTab === "Pipeline" && formattedLikelihood && jcLikel === null) {
+      jcLikel = parseNullableLikelihood_(formattedLikelihood);
+      scalarEntries.push([9, formattedLikelihood]);
+    }
     if (jobData.fixedVariable !== undefined) {
       jcFixedVar = sanitizeFormulaInput(jobData.fixedVariable || "");
       scalarEntries.push([7, jcFixedVar]);
@@ -3022,6 +3260,49 @@ export async function addNewJobDirect({
     tabName: effectiveTab,
   });
 
+  const finalEvalRes = isJobCosting || isStage2Pure
+    ? syncAndEvaluatePureJobFormulas_({
+        tabName: effectiveTab,
+        job: {
+          is_job_costing: isJobCosting,
+          customer_name: String(jobData.client || "").trim(),
+          job_name: String(jobData.jobName || "").trim(),
+          project_code: String(jobData.projectCode || "").trim(),
+          date_confirmed: formattedDateConf,
+          vat_applicable: formattedVat,
+          job_type: formattedType,
+          start_date: resolvedStartStr,
+          end_date: resolvedEndDate,
+          revenue: parsedRev,
+          direct_costs: parsedDir,
+          recharged_expenses: parsedRechgd,
+          jc_start_date: jcStart,
+          jc_end_date: jcEnd,
+          jc_fixed_variable: jcFixedVar,
+          jc_job_revenue: jcRev,
+          jc_likelihood_input: jcLikel,
+          jc_contractor_costs: jcContractor,
+          jc_external_costs: jcExt,
+          jc_prop_succ_fee_pct: jcPct,
+          jc_prop_succ_fee_rec: jcRec,
+          jc_inv_no: jcInvNo,
+          raw_scalars: rawScalars,
+          custom_formulas: prefixedF,
+          field_formulas: jobSplit.fieldFormulas,
+        },
+        tenantKeyInfo: tkiForJc || tkiDirect || {},
+        realParentRow1: targetRow,
+      })
+    : null;
+  const evalJobOut = finalEvalRes?.job || null;
+  if (evalJobOut) {
+    if (typeof evalJobOut.revenue === "number" && Number.isFinite(evalJobOut.revenue)) parsedRev = evalJobOut.revenue;
+    if (typeof evalJobOut.direct_costs === "number" && Number.isFinite(evalJobOut.direct_costs)) parsedDir = evalJobOut.direct_costs;
+    if (evalJobOut.jc_contractor_costs !== undefined && evalJobOut.jc_contractor_costs !== null) {
+      jcContractor = evalJobOut.jc_contractor_costs;
+    }
+  }
+
   const jobPayload = {
     client_id: sbCtx.clientId,
     client_name: sbCtx.clientName,
@@ -3044,9 +3325,9 @@ export async function addNewJobDirect({
     vat_applicable: formattedVat,
     job_type: formattedType,
     product_line: formattedProdLine,
-    start_date: resolvedStartStr,
-    end_date: resolvedEndDate,
-    no_end_date: isNoEndDateSentinel(resolvedEndDate),
+    start_date: evalJobOut?.start_date || resolvedStartStr,
+    end_date: evalJobOut?.end_date || resolvedEndDate,
+    no_end_date: isNoEndDateSentinel(evalJobOut?.end_date || resolvedEndDate),
     likelihood_pct: effectiveTab === "Pipeline" ? (formattedLikelihood ? parseNullableLikelihood_(formattedLikelihood) : null) : null,
     copied_to_confirmed: "",
     is_job_costing: isJobCosting,
@@ -3060,24 +3341,10 @@ export async function addNewJobDirect({
     jc_prop_succ_fee_pct: jcPct,
     jc_prop_succ_fee_rec: jcRec,
     jc_inv_no: jcInvNo,
-    raw_scalars: rawScalars,
+    raw_scalars: evalJobOut?.raw_scalars || rawScalars,
     custom_formulas: prefixedF,
     field_formulas: jobSplit.fieldFormulas,
-    ...(isStage2Pure
-      ? {
-          semantic_formulas: syncAndEvaluatePureJobFormulas_({
-            tabName: effectiveTab,
-            job: {
-              is_job_costing: isJobCosting,
-              raw_scalars: rawScalars,
-              custom_formulas: prefixedF,
-              field_formulas: jobSplit.fieldFormulas,
-            },
-            tenantKeyInfo: tkiDirect || {},
-            realParentRow1: targetRow,
-          }).job.semantic_formulas,
-        }
-      : {}),
+    ...(isStage2Pure && evalJobOut ? { semantic_formulas: evalJobOut.semantic_formulas } : {}),
     extra_fields: extraFields,
     cell_notes: {},
     field_notes: jobSplit.fieldNotes,
@@ -3466,7 +3733,7 @@ export async function updateInvoiceSlotDirect({
         handled: true,
         success: true,
         alreadyDeleted: true,
-        message: "Invoice reference was not found on the Confirmed tab. It appears to have already been removed.",
+        message: "Invoice reference was not found on this job. It appears to have already been removed.",
       };
     }
   }

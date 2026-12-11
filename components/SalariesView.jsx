@@ -401,6 +401,11 @@ export default function SalariesView({
   const [dividendPctInput, setDividendPctInput] = useState(() => salariesData?.dividends?.fyConfigs?.[salariesData?.dividends?.defaultFyIndex ?? 0]?.row118?.deliveryPct || "0%");
   const [hoveredDividendCell, setHoveredDividendCell] = useState(null); // { sheetRow, colIdx }
   const [zeroingRow, setZeroingRow] = useState(null);
+  const [psReleaseInput, setPsReleaseInput] = useState("");
+  const [savingPsRelease, setSavingPsRelease] = useState(false);
+  const [psReleaseError, setPsReleaseError] = useState("");
+  const [psReleaseSuccess, setPsReleaseSuccess] = useState("");
+  const [psReleaseEditorOpenYm, setPsReleaseEditorOpenYm] = useState("");
   const [dividendDragState, setDividendDragState] = useState(null); // { sheetRow, startIdx, currentIdx, sourceValue, colLetters }
   const [dividendSaveStatus, setDividendSaveStatus] = useState("idle"); // "idle" | "saving" | "saved" | "error"
   const [dividendSaveError, setDividendSaveError] = useState("");
@@ -3439,6 +3444,217 @@ export default function SalariesView({
                       <div style={{ fontSize: "16px", fontWeight: 800, color: "#15803d" }}>{displayedPeriod.summary.totalLeavingBankMonth}</div>
                     </div>
                   </div>
+
+                  {/* Profit Share Accrual Release Panel (Single-Month View) */}
+                  {!isMultiMonth && currentMonth?.isoMonth && (() => {
+                    const psConfig = salariesData?.profitShareConfig;
+                    const monthPs = currentMonth?.profitShare || null;
+                    if (!psConfig?.enabled && !(monthPs?.releasedInMonth > 0)) return null;
+                    const hasReleased = (Number(monthPs?.releasedInMonth) || 0) > 0;
+                    const hasSuggested = Boolean(monthPs?.isScheduledPayoutMonth && (Number(monthPs?.priorFyAccruedTotal) || 0) > 0);
+                    const isPanelExpanded = hasReleased || hasSuggested || psReleaseEditorOpenYm === currentMonth.isoMonth;
+                    if (!isPanelExpanded) {
+                      return (
+                        <div style={{ marginTop: "10px", display: "flex", justifyContent: "flex-end" }}>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPsReleaseError("");
+                              setPsReleaseSuccess("");
+                              setPsReleaseInput(
+                                monthPs?.suggestedReleaseAmount > 0 ? String(monthPs.suggestedReleaseAmount) : ""
+                              );
+                              setPsReleaseEditorOpenYm(currentMonth.isoMonth);
+                            }}
+                            style={{
+                              padding: "4px 10px",
+                              background: "#ffffff",
+                              border: "1px solid #cbd5e1",
+                              borderRadius: "6px",
+                              fontSize: "11.5px",
+                              fontWeight: 600,
+                              color: "#475569",
+                              cursor: "pointer",
+                            }}
+                          >
+                            + Add profit share accrual release
+                          </button>
+                        </div>
+                      );
+                    }
+                    const delPctDisp =
+                      monthPs?.priorFyDeliveryRatio !== null && monthPs?.priorFyDeliveryRatio !== undefined
+                        ? Math.round(monthPs.priorFyDeliveryRatio * 100)
+                        : null;
+                    const canEditRelease = Boolean(!user?.isReadOnly && isAdmin);
+                    const defaultDisplayVal =
+                      monthPs?.releasedInMonth > 0
+                        ? String(monthPs.releasedInMonth)
+                        : monthPs?.suggestedReleaseAmount > 0
+                          ? String(monthPs.suggestedReleaseAmount)
+                          : "";
+                    const inputVal = psReleaseEditorOpenYm === `${currentMonth.isoMonth}:edited` ? psReleaseInput : (psReleaseEditorOpenYm === currentMonth.isoMonth ? (psReleaseInput || defaultDisplayVal) : defaultDisplayVal);
+
+                    const submitPsRelease = async ({ clear = false } = {}) => {
+                      if (!canEditRelease || !selectedClient || !selectedClientKey) return;
+                      setPsReleaseError("");
+                      setPsReleaseSuccess("");
+                      let parsedAmt = 0;
+                      if (!clear) {
+                        const clean = String(inputVal || "").replace(/[£$€,\s]/g, "").trim();
+                        parsedAmt = Number(clean);
+                        if (!clean || !Number.isFinite(parsedAmt) || parsedAmt < 0 || parsedAmt > 10_000_000) {
+                          setPsReleaseError("Enter a valid release amount.");
+                          return;
+                        }
+                      }
+                      setSavingPsRelease(true);
+                      try {
+                        const res = await fetch("/api/pma/salaries", {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({
+                            action: "save_profit_share_release",
+                            clientId: selectedClientKey,
+                            clientName: selectedClient.clientName,
+                            monthKey: currentMonth.isoMonth,
+                            amount: parsedAmt,
+                            clear: Boolean(clear),
+                          }),
+                        });
+                        const json = await res.json();
+                        if (!res.ok || !json.success) {
+                          throw new Error(json.error || "Failed to update profit share accrual release");
+                        }
+                        setPsReleaseSuccess(clear ? "Cleared profit share accrual release." : `Saved ${formatSignedCurrency(json.amount, monthCurrencySym)} release.`);
+                        setPsReleaseEditorOpenYm("");
+                        await fetchSalaries(selectedClient, true, true);
+                      } catch (err) {
+                        setPsReleaseError(err.message || "Failed to update profit share accrual release");
+                      } finally {
+                        setSavingPsRelease(false);
+                      }
+                    };
+
+                    return (
+                      <div
+                        style={{
+                          marginTop: "12px",
+                          background: hasReleased ? "#f0fdf4" : "#eef2ff",
+                          border: `1px solid ${hasReleased ? "#bbf7d0" : "#c7d2fe"}`,
+                          borderRadius: "8px",
+                          padding: "11px 14px",
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: "8px",
+                        }}
+                      >
+                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                            <span style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a" }}>
+                              Profit share accrual release
+                            </span>
+                            <span
+                              style={{
+                                padding: "2px 7px",
+                                borderRadius: "10px",
+                                fontSize: "10px",
+                                fontWeight: 700,
+                                background: hasReleased ? "#dcfce7" : "#dbeafe",
+                                color: hasReleased ? "#166534" : "#1e40af",
+                              }}
+                            >
+                              {hasReleased ? "Active" : "Payout month"}
+                            </span>
+                            {monthPs?.sourceFyLabel && (monthPs?.priorFyAccruedTotal || 0) > 0 && (
+                              <span style={{ fontSize: "11.5px", color: "#334155" }}>
+                                {monthPs.sourceFyLabel} accrued profit share: <strong>{formatSignedCurrency(monthPs.priorFyAccruedTotal, monthCurrencySym)}</strong>
+                                {monthPs.remainingToRelease > 0 && hasReleased
+                                  ? ` (${formatSignedCurrency(monthPs.remainingToRelease, monthCurrencySym)} remaining)`
+                                  : ""}
+                              </span>
+                            )}
+                          </div>
+                          {!hasReleased && !hasSuggested && (
+                            <button
+                              type="button"
+                              onClick={() => setPsReleaseEditorOpenYm("")}
+                              style={{ border: "none", background: "none", fontSize: "11px", color: "#64748b", cursor: "pointer", fontWeight: 600 }}
+                            >
+                              Hide
+                            </button>
+                          )}
+                        </div>
+                        <div style={{ fontSize: "11.5px", color: "#475569", lineHeight: "1.4" }}>
+                          When actual bonus payments are imported into payroll for this month, releasing the prior year&apos;s profit share accrual offsets P&amp;L staff costs
+                          {delPctDisp !== null ? ` (split ${delPctDisp}% delivery / ${100 - delPctDisp}% non-delivery)` : ""} and prevents cashflow from double-counting the bonus payout.
+                        </div>
+                        {canEditRelease && (
+                          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                            <div style={{ display: "inline-flex", alignItems: "center", border: "1px solid #cbd5e1", borderRadius: "6px", background: "#ffffff", overflow: "hidden" }}>
+                              <span style={{ padding: "5px 8px", fontSize: "12px", fontWeight: 600, color: "#64748b", background: "#f8fafc", borderRight: "1px solid #e2e8f0" }}>
+                                {monthCurrencySym}
+                              </span>
+                              <input
+                                type="number"
+                                step="0.01"
+                                min="0"
+                                value={inputVal}
+                                disabled={savingPsRelease}
+                                onChange={(e) => {
+                                  setPsReleaseEditorOpenYm(`${currentMonth.isoMonth}:edited`);
+                                  setPsReleaseInput(e.target.value);
+                                }}
+                                style={{ width: "125px", padding: "5px 8px", border: "none", fontSize: "12px", fontWeight: 600, color: "#0f172a", outline: "none" }}
+                                placeholder="0.00"
+                              />
+                            </div>
+                            <button
+                              type="button"
+                              disabled={savingPsRelease}
+                              onClick={() => submitPsRelease({ clear: false })}
+                              style={{
+                                padding: "5px 12px",
+                                background: "#2563eb",
+                                color: "#ffffff",
+                                border: "none",
+                                borderRadius: "6px",
+                                fontSize: "12px",
+                                fontWeight: 600,
+                                cursor: savingPsRelease ? "not-allowed" : "pointer",
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: "5px",
+                              }}
+                            >
+                              {savingPsRelease ? <><Spinner size={11} color="#fff" /> Saving...</> : (hasReleased ? "Update release" : "Save release")}
+                            </button>
+                            {hasReleased && (
+                              <button
+                                type="button"
+                                disabled={savingPsRelease}
+                                onClick={() => submitPsRelease({ clear: true })}
+                                style={{
+                                  padding: "5px 10px",
+                                  background: "#ffffff",
+                                  color: "#b91c1c",
+                                  border: "1px solid #fca5a5",
+                                  borderRadius: "6px",
+                                  fontSize: "12px",
+                                  fontWeight: 600,
+                                  cursor: savingPsRelease ? "not-allowed" : "pointer",
+                                }}
+                              >
+                                Clear
+                              </button>
+                            )}
+                            {psReleaseSuccess && <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#166534" }}>{psReleaseSuccess}</span>}
+                            {psReleaseError && <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#dc2626" }}>{psReleaseError}</span>}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
             </div>

@@ -20,7 +20,7 @@
  */
 
 import { loadPureAutomatorRepo } from "./relationalAutomatorRepo.js";
-import { acquireSequenceLock, releaseSequenceLock } from "./sequenceLockService.js";
+import { acquireSequenceLock, persistRollingExecHistory, releaseSequenceLock } from "./sequenceLockService.js";
 import { auditInvoiceGapsOnRepo } from "./pureInvoiceAutomatorService.js";
 import { auditAllOutgoingsGapsOnRepo } from "./pureExpenseAutomatorService.js";
 import {
@@ -350,6 +350,62 @@ function writeJobColFromCrmCell_(repo, job, col0, rawVal, { isTextCol = false } 
   const sanitized = sanitizeSheetCell_(isTextCol && typeof rawVal === "number" ? String(rawVal) : rawVal);
   const meta = JOB_COL_META[col0];
   if (!job.raw_scalars || typeof job.raw_scalars !== "object") job.raw_scalars = {};
+  if (!String(sanitized ?? "").trim().startsWith("=")) {
+    const colStr = String(col0);
+    const rcKey = `0:${col0}`;
+    const fieldKey = meta?.field;
+    let hadFormula = false;
+    if (job.custom_formulas && typeof job.custom_formulas === "object") {
+      if (Object.prototype.hasOwnProperty.call(job.custom_formulas, colStr)) {
+        delete job.custom_formulas[colStr];
+        hadFormula = true;
+      }
+      if (Object.prototype.hasOwnProperty.call(job.custom_formulas, rcKey)) {
+        delete job.custom_formulas[rcKey];
+        hadFormula = true;
+      }
+    }
+    if (fieldKey && job.field_formulas && typeof job.field_formulas === "object") {
+      if (Object.prototype.hasOwnProperty.call(job.field_formulas, fieldKey)) {
+        delete job.field_formulas[fieldKey];
+        hadFormula = true;
+      }
+    }
+    if (fieldKey && job.semantic_formulas && typeof job.semantic_formulas === "object") {
+      if (Object.prototype.hasOwnProperty.call(job.semantic_formulas, fieldKey)) {
+        delete job.semantic_formulas[fieldKey];
+        hadFormula = true;
+      }
+      if (job.semantic_formulas._exact && Object.prototype.hasOwnProperty.call(job.semantic_formulas._exact, fieldKey)) {
+        delete job.semantic_formulas._exact[fieldKey];
+      }
+      if (job.semantic_formulas._computed && Object.prototype.hasOwnProperty.call(job.semantic_formulas._computed, fieldKey)) {
+        delete job.semantic_formulas._computed[fieldKey];
+      }
+    }
+    const tabKey = job.tab_type === "pipeline" ? "Pipeline" : "Confirmed";
+    const layoutEntry = repo?.bridgeLayoutByTab?.[tabKey]?.get?.(`job:${job.id}`);
+    if (layoutEntry?.sheet_cell_formulas && typeof layoutEntry.sheet_cell_formulas === "object") {
+      if (Object.prototype.hasOwnProperty.call(layoutEntry.sheet_cell_formulas, colStr)) {
+        delete layoutEntry.sheet_cell_formulas[colStr];
+        hadFormula = true;
+      }
+      if (Object.prototype.hasOwnProperty.call(layoutEntry.sheet_cell_formulas, rcKey)) {
+        delete layoutEntry.sheet_cell_formulas[rcKey];
+        hadFormula = true;
+      }
+    }
+    if (hadFormula && String(repo?.ctx?.sheetBridgeMode || "").toLowerCase() === "live") {
+      if (!job.extra_fields || typeof job.extra_fields !== "object") job.extra_fields = {};
+      if (!job.extra_fields._formulaOverrides || typeof job.extra_fields._formulaOverrides !== "object") {
+        job.extra_fields._formulaOverrides = {};
+      }
+      job.extra_fields._formulaOverrides[rcKey] = {
+        overriddenAt: new Date().toISOString(),
+        source: "crm_sync",
+      };
+    }
+  }
 
   if (!meta) {
     job.raw_scalars[String(col0)] = sanitized ?? "";
@@ -808,13 +864,33 @@ function copyPipelineJobToConfirmedPure_({
         pipelineExpenses && ((parseFloat(pipelineExpenses.exp1.amt) || 0) > 0 || pipelineExpenses.exp1.desc)
       );
 
+      const normClientVr = String(details.client || "").trim().toLowerCase();
+      const normCodeVr = String(details.projCode || "").trim().toLowerCase();
+      const startDateIsoVr = formatShortDateLocal_(startDateVR);
+      const baseVrSeriesKey = `vr::${normClientVr}::${cleanSeriesName.toLowerCase()}${normCodeVr ? `::${normCodeVr}` : ""}`;
+      let vrSeriesId = repo.newUuid();
+      let vrSeriesKey = baseVrSeriesKey;
+      const existingVrWithKey = [...repo.seriesById.values()].find(
+        (s) => s?.tab_type === "confirmed" && String(s.series_key || "") === vrSeriesKey
+      );
+      if (existingVrWithKey) {
+        const isSameContract =
+          String(existingVrWithKey.project_code || "").trim().toLowerCase() === normCodeVr &&
+          String(existingVrWithKey.start_date || "") === startDateIsoVr;
+        if (isSameContract) {
+          vrSeriesId = existingVrWithKey.id;
+        } else {
+          vrSeriesKey = `${baseVrSeriesKey}::${vrSeriesId.slice(0, 8)}`;
+        }
+      }
+
       const seriesRec = {
-        id: repo.newUuid(),
+        id: vrSeriesId,
         client_id: repo.clientId,
         client_name: repo.clientName,
         tab_type: "confirmed",
         series_type: "variable",
-        series_key: `vr::${String(details.client || "").trim().toLowerCase()}::${cleanSeriesName.toLowerCase()}`,
+        series_key: vrSeriesKey,
         customer_name: String(details.client || ""),
         series_name: cleanSeriesName,
         project_code: String(details.projCode || ""),
@@ -976,13 +1052,25 @@ function copyPipelineJobToConfirmedPure_({
     const rowsToCreate = Math.min(totalMonthsActual, 18);
 
     if (totalMonthsActual >= 1 && startDate && !Number.isNaN(startDate.getTime())) {
+      const rowAnchor = parentJob.sheet_row_num ? `r${parentJob.sheet_row_num}` : `id-${parentJob.id}`;
+      const normFrClient = String(details.client || "").trim().toLowerCase();
+      const normFrJob = String(details.jobName || "").trim().toLowerCase();
+      const normFrCode = String(details.projCode || "").trim().toLowerCase();
+      let frSeriesId = repo.newUuid();
+      let frSeriesKey = `fr::${rowAnchor}::${normFrClient}::${normFrJob}${normFrCode ? `::${normFrCode}` : ""}`;
+      const frCollision = [...repo.seriesById.values()].find(
+        (s) => s?.tab_type === "confirmed" && String(s.series_key || "") === frSeriesKey
+      );
+      if (frCollision) {
+        frSeriesKey = `${frSeriesKey}::${frSeriesId.slice(0, 8)}`;
+      }
       const seriesRec = {
-        id: repo.newUuid(),
+        id: frSeriesId,
         client_id: repo.clientId,
         client_name: repo.clientName,
         tab_type: "confirmed",
         series_type: "fixed",
-        series_key: `fr::r${parentJob.sheet_row_num}::${String(details.client || "").trim().toLowerCase()}::${String(details.jobName || "").trim().toLowerCase()}`,
+        series_key: frSeriesKey,
         customer_name: String(details.client || ""),
         series_name: String(details.jobName || ""),
         project_code: String(details.projCode || ""),
@@ -1218,8 +1306,9 @@ function updateCheckedRowsOnRepo_({
     readPosIntOpt(tkiInvCfg?.defaultRetainerInvoiceDate, readPosIntOpt(alertAcc.getA1("B51"), 0)) ?? 0;
   const defaultDays =
     readNonNegIntOpt(tkiInvCfg?.defaultDaysToPay, readNonNegIntOpt(alertAcc.getA1("B52"), 30)) ?? 30;
-  const pipelineMode = kiAcc.getA1("Q9") || "";
-  const copyToConfFlag = alertAcc.getA1("B82") || "No";
+  const pipelineMode = repo.tenantKeyInfo?.crm_drives ?? kiAcc.getA1("Q9") ?? "";
+  const copyToConfFlag =
+    repo.tenantKeyInfo?.automation_config?.crm?.pipelineAddJobsToConf ?? alertAcc.getA1("B82") ?? "No";
 
   const isLeft = side === "left";
   const COLUMN_CONFIG = isLeft
@@ -1283,6 +1372,9 @@ function updateCheckedRowsOnRepo_({
   const modeCleanGuard = String(pipelineMode || "").trim().toLowerCase();
 
   if (expectedStageName && sourceSheetName !== expectedStageName) return result;
+  if (sourceSheetName === "Pipeline" && modeCleanGuard !== "pipeline" && modeCleanGuard !== "pipeandconf") {
+    return result;
+  }
   if (sourceSheetName === "Confirmed" && modeCleanGuard !== "pipeandconf" && modeCleanGuard !== "confirmed") {
     return result;
   }
@@ -1341,6 +1433,7 @@ function updateCheckedRowsOnRepo_({
 
   const { placed, maxRow } = getTabRowPlacement_(repo, sourceSheetName);
   const placedByCode = new Map();
+  const placedListByCode = new Map();
   const placedByRowNum = new Map();
   let activeSourceCount = 0;
   for (const pj of placed) {
@@ -1349,11 +1442,14 @@ function updateCheckedRowsOnRepo_({
     if (codeU) {
       activeSourceCount++;
       if (!placedByCode.has(codeU)) placedByCode.set(codeU, pj);
+      if (!placedListByCode.has(codeU)) placedListByCode.set(codeU, []);
+      placedListByCode.get(codeU).push(pj);
     }
   }
 
-  let nextAvailableRow = isLeft ? Math.max(3, maxRow + 1) : (maxRow + 1);
-  if (nextAvailableRow < 2) nextAvailableRow = 2;
+  const minStartRow = sourceSheetName === "Pipeline" ? 6 : (isLeft ? 3 : 2);
+  let nextAvailableRow = Math.max(minStartRow, maxRow + 1);
+  if (nextAvailableRow < minStartRow) nextAvailableRow = minStartRow;
 
   // Build blank-code pipeline candidates identically to `buildBlankCodePipelineCandidates_`
   const blankCodeCandidates = [];
@@ -1452,10 +1548,38 @@ function updateCheckedRowsOnRepo_({
     let wasUpdated = false;
 
     if (sourceSheetName === "Confirmed" && sourceValue === "DELETE") {
-      const targetPlaced = placedByCode.get(uniqueIdToFind);
+      const candList = placedListByCode.get(uniqueIdToFind) || [];
+      let targetIdx = -1;
+      if (candList.length === 1) {
+        targetIdx = 0;
+      } else if (candList.length > 1) {
+        const rowJobStr = jobCol > 0 ? String(row[jobCol - 1] ?? "").trim().toLowerCase() : "";
+        const rawSD = startDateCol > 0 ? row[startDateCol - 1] : "";
+        const parsedSD = parseDateAny_(rawSD);
+        const rowStartStr = (parsedSD ? toSheetDateFormat(parsedSD) : formatShortDateLocal_(rawSD)).toLowerCase();
+        targetIdx = candList.findIndex((p) => {
+          const jName = String(p.job?.job_name || "").trim().toLowerCase();
+          const jSd = String(p.job?.start_date || "").trim().toLowerCase();
+          return (!rowJobStr || jName === rowJobStr) && (!rowStartStr || jSd === rowStartStr);
+        });
+        if (targetIdx === -1 && rowStartStr) {
+          targetIdx = candList.findIndex((p) => String(p.job?.start_date || "").trim().toLowerCase() === rowStartStr);
+        }
+        if (targetIdx === -1 && rowJobStr) {
+          targetIdx = candList.findIndex((p) => String(p.job?.job_name || "").trim().toLowerCase() === rowJobStr);
+        }
+        if (targetIdx === -1) targetIdx = 0;
+      }
+      const targetPlaced = targetIdx >= 0 ? candList[targetIdx] : null;
       if (targetPlaced) {
         repo.removeJob(targetPlaced.job.id);
-        placedByCode.delete(uniqueIdToFind);
+        candList.splice(targetIdx, 1);
+        if (candList.length === 0) {
+          placedListByCode.delete(uniqueIdToFind);
+          placedByCode.delete(uniqueIdToFind);
+        } else {
+          placedByCode.set(uniqueIdToFind, candList[0]);
+        }
         result.deletedJobs.push(uniqueIdToFind);
         result.logs.push(
           isLeft
@@ -1940,7 +2064,7 @@ function processInstantConfirmedJobsPure_({
   const confCodes = new Set(repo.confirmedJobs.map((j) => String(j.project_code || "").trim().toUpperCase()).filter(Boolean));
 
   const { placed: pipePlaced, maxRow: pipeMaxRow } = getTabRowPlacement_(repo, "Pipeline");
-  let nextAvailableRow = Math.max(3, pipeMaxRow + 1);
+  let nextAvailableRow = Math.max(6, pipeMaxRow + 1);
   let createdJobsCount = 0;
 
   const instantBlankCodeCandidates = [];
@@ -2250,7 +2374,22 @@ async function processCrmWorkflowPure_({
   const kiAcc = makeGridAdapter_(keyInfoGrid);
   const alertAcc = makeGridAdapter_(alertGrid);
   const tkiCrmCfg = repo.tenantKeyInfo?.automation_config?.crm || null;
-  const configuredCrmMode = String(repo.tenantKeyInfo?.crm_drives || kiAcc.getA1("Q9") || "").trim().toLowerCase();
+  const configuredCrmMode = String(repo.tenantKeyInfo?.crm_drives ?? kiAcc.getA1("Q9") ?? "").trim().toLowerCase();
+  if (stageName === "Pipeline" && configuredCrmMode !== "pipeline" && configuredCrmMode !== "pipeandconf") {
+    return {
+      updated: 0,
+      dashDisc: 0,
+      appDisc: 0,
+      jobsToCheck: [],
+      revertedJobs: [],
+      deletedJobs: [],
+      skippedRows: 0,
+      logs: [],
+      needsGapAudit: false,
+      lastCrmCompGrid: null,
+      lastCrmListGrid: null,
+    };
+  }
   if (stageName === "Confirmed" && configuredCrmMode !== "pipeandconf" && configuredCrmMode !== "confirmed") {
     return {
       updated: 0,
@@ -2267,10 +2406,13 @@ async function processCrmWorkflowPure_({
     };
   }
 
-  const valB55 =
-    readNonNegIntOpt(tkiCrmCfg?.monthsToCompare, readNonNegIntOpt(alertAcc.getA1("B55"), null)) ?? alertAcc.getA1("B55");
-  const valB56 =
-    readNonNegIntOpt(tkiCrmCfg?.monthsForOthers, readNonNegIntOpt(alertAcc.getA1("B56"), null)) ?? alertAcc.getA1("B56");
+  const resolveLookbackOpt_ = (tkiVal, alertFallback) => {
+    const rawTki = String(tkiVal ?? "").trim();
+    if (rawTki.toLowerCase() === "all") return "All";
+    return readNonNegIntOpt(rawTki, readNonNegIntOpt(alertFallback, null)) ?? alertFallback;
+  };
+  const valB55 = resolveLookbackOpt_(tkiCrmCfg?.monthsToCompare, alertAcc.getA1("B55"));
+  const valB56 = resolveLookbackOpt_(tkiCrmCfg?.monthsForOthers, alertAcc.getA1("B56"));
   const CONFIG_RANGES = {
     Pipeline: { Dashboard: "A59:B66", App: "A72:B79" },
     Confirmed: { Dashboard: "D59:E66", App: "D72:E79" },
@@ -2573,7 +2715,8 @@ export async function runPureCrmSequenceDirect(
       }).catch(() => {});
     }
 
-    const crmMode = String(kiAcc.getA1("Q9") || "").trim();
+    const crmMode = String(repo.tenantKeyInfo?.crm_drives ?? kiAcc.getA1("Q9") ?? "").trim();
+    const crmModeNorm = crmMode.toLowerCase();
 
     // PRE-PULL SNAPSHOT
     const prePullRawTabs = buildBaseRawMasterTabsFromBundle(masterBundle, new Set(["DataFromCRM"]));
@@ -2768,19 +2911,33 @@ export async function runPureCrmSequenceDirect(
       const preConfirmedSnap = snapshotEntityJobsForCrmBreaker(repo.confirmedJobs, "confirmed");
       const prePipelineSnap = snapshotEntityJobsForCrmBreaker(repo.pipelineJobs, "pipeline");
 
-      await progress("Reconciling pipeline jobs against CRM...");
-      const pipeStats = await processCrmWorkflowPure_({
-        repo,
-        alertGrid,
-        keyInfoGrid,
-        stageName: "Pipeline",
-        evalCrmCompFn,
-        nowDate,
-        pausedConfirmedCodes: crmSanitizerContext.pausedConfirmedCodes,
-      });
-      if (pipeStats.hasError || pipeStats.error) {
-        hasCrmErrors = true;
-        if (!firstCrmError) firstCrmError = `Error: CRM Workflow - ${pipeStats.error}`;
+      let pipeStats = {
+        updated: 0,
+        dashDisc: 0,
+        appDisc: 0,
+        jobsToCheck: [],
+        revertedJobs: [],
+        deletedJobs: [],
+        skippedRows: 0,
+        logs: [],
+        needsGapAudit: false,
+        needsInvoiceGapAudit: false,
+      };
+      if (crmModeNorm === "pipeline" || crmModeNorm === "pipeandconf") {
+        await progress("Reconciling pipeline jobs against CRM...");
+        pipeStats = await processCrmWorkflowPure_({
+          repo,
+          alertGrid,
+          keyInfoGrid,
+          stageName: "Pipeline",
+          evalCrmCompFn,
+          nowDate,
+          pausedConfirmedCodes: crmSanitizerContext.pausedConfirmedCodes,
+        });
+        if (pipeStats.hasError || pipeStats.error) {
+          hasCrmErrors = true;
+          if (!firstCrmError) firstCrmError = `Error: CRM Workflow - ${pipeStats.error}`;
+        }
       }
 
       let confStats = {
@@ -2795,7 +2952,7 @@ export async function runPureCrmSequenceDirect(
         needsGapAudit: false,
         needsInvoiceGapAudit: false,
       };
-      if (crmMode === "PipeAndConf") {
+      if (crmModeNorm === "pipeandconf" || crmModeNorm === "confirmed") {
         await progress("Reconciling confirmed jobs against CRM...");
         confStats = await processCrmWorkflowPure_({
           repo,
@@ -2814,13 +2971,22 @@ export async function runPureCrmSequenceDirect(
 
       massDeleteAborted = Boolean(pipeStats.massDeleteBlocked || confStats.massDeleteBlocked);
 
-      const copyToConfFlag = String(alertAcc.getA1("B82")).trim().toUpperCase();
+      const copyToConfFlag = String(
+        repo.tenantKeyInfo?.automation_config?.crm?.pipelineAddJobsToConf ?? alertAcc.getA1("B82") ?? "No"
+      )
+        .trim()
+        .toUpperCase();
       let instantStats = { needsGapAudit: false, logs: [] };
       try {
-        if (!massDeleteAborted && crmMode === "Pipeline" && copyToConfFlag === "YES") {
+        if (!massDeleteAborted && crmModeNorm === "pipeline" && copyToConfFlag === "YES") {
+          const rawInstLookback = String(repo.tenantKeyInfo?.automation_config?.crm?.monthsToCompare ?? "").trim();
+          const instLookback =
+            rawInstLookback.toLowerCase() === "all"
+              ? "All"
+              : (readNonNegIntOpt(rawInstLookback, readNonNegIntOpt(alertAcc.getA1("B55"), null)) ?? alertAcc.getA1("B55"));
           await progress("Processing instant 100% confirmed jobs...");
           const evalInst = evalCrmCompFn({
-            lookbackA2: alertAcc.getA1("B55"),
+            lookbackA2: instLookback,
             stageB2: "Pipeline",
             e2Value: true,
           });
@@ -3136,6 +3302,7 @@ export async function runPureCrmSequenceDirect(
 
     if (!dryRun) {
       if (ctx?.clientId) {
+        await persistRollingExecHistory(ctx, "crm", rolling.historyJson, { nowDate }).catch(() => {});
         await releaseSequenceLock(ctx, "crm", nowDate).catch(() => { });
       }
       await syncMasterContextGridsToConfig(ctx, {

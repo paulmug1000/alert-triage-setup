@@ -389,7 +389,10 @@ export async function projectRelationalTabsForBridge(
     }
 
     if (tabName === "Salaries" && inputsBundle) {
-      const recon = reconstructRelationalTabFromBundle(inputsBundle, "Salaries");
+      const recon = reconstructRelationalTabFromBundle(inputsBundle, "Salaries", {
+        ymLookupsOverride: inputsYmLookups,
+        strictYmWindow,
+      });
       const baseVals = clone2D_(recon?.valuesGrid || []);
       if (bridgeOffsetYears > 0) stampBridgeHeaders_(baseVals, "Salaries");
       const baseNotes = { ...(recon?.notesGrid || {}) };
@@ -405,7 +408,9 @@ export async function projectRelationalTabsForBridge(
       if (inputsBundle?.rollups?._salariesRollups?.rows) {
         for (const k of Object.keys(inputsBundle.rollups._salariesRollups.rows)) {
           const r0 = Number(k);
-          if (Number.isInteger(r0) && (r0 < 3 || r0 > 52)) salAuthStaticRows0.add(r0);
+          if (Number.isInteger(r0) && (r0 < 3 || r0 > 52) && !(bridgeOffsetYears > 0 && r0 === 0)) {
+            salAuthStaticRows0.add(r0);
+          }
         }
       }
       const finalVals =
@@ -441,7 +446,10 @@ export async function projectRelationalTabsForBridge(
     }
 
     if (tabName === "Outgoings" && inputsBundle) {
-      const recon = reconstructRelationalTabFromBundle(inputsBundle, "Outgoings");
+      const recon = reconstructRelationalTabFromBundle(inputsBundle, "Outgoings", {
+        ymLookupsOverride: inputsYmLookups,
+        strictYmWindow,
+      });
       const baseVals = clone2D_(recon?.valuesGrid || []);
       while (baseVals.length < 226) baseVals.push([]);
       if (bridgeOffsetYears > 0) stampBridgeHeaders_(baseVals, "Outgoings");
@@ -466,7 +474,8 @@ export async function projectRelationalTabsForBridge(
           const r0 = Number(k);
           if (
             Number.isInteger(r0) &&
-            (r0 < 12 || r0 === 110 || (r0 >= 112 && r0 <= 116) || (r0 >= 119 && r0 <= 122) || r0 >= 226)
+            !(bridgeOffsetYears > 0 && r0 === 0) &&
+            (r0 < 12 || r0 === 110 || (r0 >= 112 && r0 <= 116) || (r0 >= 119 && r0 <= 122) || (r0 >= 226 && r0 !== 237))
           ) {
             outAuthStaticRows0.add(r0);
           }
@@ -531,7 +540,10 @@ export async function projectRelationalTabsForBridge(
     }
 
     if (tabName === "NBtoFind" && inputsBundle) {
-      const recon = reconstructRelationalTabFromBundle(inputsBundle, "NBtoFind");
+      const recon = reconstructRelationalTabFromBundle(inputsBundle, "NBtoFind", {
+        ymLookupsOverride: inputsYmLookups,
+        strictYmWindow,
+      });
       const baseVals = clone2D_(recon?.valuesGrid || []);
       if (bridgeOffsetYears > 0) stampBridgeHeaders_(baseVals, "NBtoFind");
       const baseNotes = { ...(recon?.notesGrid || {}) };
@@ -547,7 +559,9 @@ export async function projectRelationalTabsForBridge(
       if (inputsBundle?.nbRecord?.reconciled_rollups) {
         for (const k of Object.keys(inputsBundle.nbRecord.reconciled_rollups)) {
           const r0 = Number(k);
-          if (Number.isInteger(r0) && r0 >= 0) nbAuthStaticRows0.add(r0);
+          if (Number.isInteger(r0) && r0 >= 0 && !(bridgeOffsetYears > 0 && r0 === 0)) {
+            nbAuthStaticRows0.add(r0);
+          }
         }
       }
       const finalVals =
@@ -585,7 +599,10 @@ export async function projectRelationalTabsForBridge(
     if (tabName === "Budget" && inputsBundle) {
       const budItems = inputsBundle.budgetItems || [];
       const occupied = new Set(budItems.map((it) => Number(it.sheet_row_num)).filter(Number.isInteger));
-      const recon = reconstructRelationalTabFromBundle(inputsBundle, "Budget");
+      const recon = reconstructRelationalTabFromBundle(inputsBundle, "Budget", {
+        ymLookupsOverride: inputsYmLookups,
+        strictYmWindow,
+      });
       const cleanBaseVals = clone2D_(recon?.valuesGrid || []);
       const cleanBaseForms = clone2D_(recon?.valuesGrid || []);
       const cleanBaseNotes = { ...(recon?.notesGrid || {}) };
@@ -626,7 +643,9 @@ export async function projectRelationalTabsForBridge(
           (rn >= 149 && rn <= 251);
         for (const k of Object.keys(inputsBundle.rollups._budgetRollups.rows)) {
           const r0 = Number(k);
-          if (Number.isInteger(r0) && r0 >= 0 && !isBudgetInputRow1(r0 + 1)) budAuthStaticRows0.add(r0);
+          if (Number.isInteger(r0) && r0 >= 0 && !isBudgetInputRow1(r0 + 1) && !(bridgeOffsetYears > 0 && r0 === 0)) {
+            budAuthStaticRows0.add(r0);
+          }
         }
       }
       const finalVals =
@@ -658,7 +677,11 @@ export async function projectRelationalTabsForBridge(
           for (let i = 0; i < blk.count; i++) monthly36Cols.push(blk.start + i);
         }
         for (const bi of budItems) {
-          const rn = Number(bi?.sheet_row_num);
+          const pinnedRn = bi?.sheet_row_num != null ? Number(bi.sheet_row_num) : NaN;
+          const rn =
+            bi?.sheet_row_num != null && Number.isInteger(pinnedRn)
+              ? pinnedRn
+              : projected.placedRowByItemId?.get(bi?.id);
           if (!Number.isInteger(rn) || rn < 58 || rn > 112) continue;
           const r0 = rn - 1;
           const mv = bi?.monthly_values && typeof bi.monthly_values === "object" ? bi.monthly_values : {};
@@ -800,6 +823,23 @@ export async function projectRelationalTabsForBridge(
           finalVals = projected.valuesGrid;
           if (!valuesOnly) finalForms = projected.formulasGrid;
           finalNotes = projected.notesGrid;
+        }
+        if (tabName === "Performance" && !valuesOnly) {
+          const perfMetaFormulas = finBundle?.config?.tab_meta?.Performance?.formulas_grid;
+          if (Array.isArray(perfMetaFormulas) && perfMetaFormulas.length > 0) {
+            for (const rowNum of [2, 8, 9, 16, 17, 24, 25, 32, 42, 55, 72]) {
+              const r0 = rowNum - 1;
+              const metaRow = perfMetaFormulas[r0];
+              if (!Array.isArray(metaRow)) continue;
+              while (finalForms.length <= r0) finalForms.push([]);
+              for (let c0 = 0; c0 < metaRow.length; c0++) {
+                const fStr = typeof metaRow[c0] === "string" && metaRow[c0].trim().startsWith("=") ? metaRow[c0] : "";
+                if (!fStr) continue;
+                while (finalForms[r0].length <= c0) finalForms[r0].push("");
+                finalForms[r0][c0] = fStr;
+              }
+            }
+          }
         }
         outByTab[tabName] = {
           sheet_role: "client",

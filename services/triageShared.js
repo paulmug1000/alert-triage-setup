@@ -14,6 +14,8 @@ import {
   isNoEndDateSentinel,
   parseVariableRetainerTag,
   computeInclusiveRetainerMonths,
+  sanitizeTriageAlertCollectionForNonAdmin_,
+  sanitizeNoActionResultsMapForNonAdmin_,
 } from "../utils/helpers.js";
 import { getSessionUser } from "./authService.js";
 import {
@@ -1472,7 +1474,7 @@ export async function handleGetPrecomputed(req, res, sheets) {
       sessionId,
       totalAlerts: scopedAlerts.length,
       noActionCount: scopedNoAction.length,
-      proactiveAlerts: scopedProactive,
+      proactiveAlerts: isAdminSession ? scopedProactive : sanitizeTriageAlertCollectionForNonAdmin_(scopedProactive),
       clientsWithFlags: clientsWithUpdatedCounts.map(c => ({
         ...(c.clientId ? { clientId: c.clientId } : {}),
         clientName: c.clientName,
@@ -1494,7 +1496,9 @@ export async function handleGetPrecomputed(req, res, sheets) {
       computedAt: data.computedAt,
       computedMinutesAgo: Math.round(ageMs / 60000),
       isStale,
-      noActionAnalysisResults: aggregatedNoActionResults,
+      noActionAnalysisResults: isAdminSession
+        ? aggregatedNoActionResults
+        : sanitizeNoActionResultsMapForNonAdmin_(aggregatedNoActionResults),
       ...(isAdminSession && systemHealth ? { systemHealth } : {}),
       _timing: { totalMs, tRedis, tMem, tFilt, tCm },
     });

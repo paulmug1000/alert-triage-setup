@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo, useRef } from "react"
 import dynamic from "next/dynamic";
 import Spinner from "./Spinner";
 import TaxTransferBreakdownDrawer from "./TaxTransferBreakdownDrawer";
+import SalariesBreakdownDrawer from "./SalariesBreakdownDrawer";
 import { useAuth } from "../hooks/useAuth";
 import { buildAlignedComparison, summarizeSettlementVariances, buildCombinedTaxBreakdown, formatTaxTotalTooltip } from "../utils/cashflowComparisonHelpers";
 import EditClientSelector from "./EditClientSelector";
@@ -160,11 +161,16 @@ export default function CashflowReconTab({
   const [staffBreakdownOpen, setStaffBreakdownOpen] = useState(false);
   const [taxDrawerOpen, setTaxDrawerOpen] = useState(false);
   const [taxTxnsListOpen, setTaxTxnsListOpen] = useState(false);
-  const [copiedNote, setCopiedNote] = useState(false);
   const [applyingSalariesNote, setApplyingSalariesNote] = useState(false);
 
-  const handleApplySalariesNote = async () => {
-    if (!reconData?.generatedSalariesNote || !currentClientInfo) return;
+  useEffect(() => {
+    setSalariesDrawerOpen(false);
+    setStaffBreakdownOpen(false);
+  }, [selectedClient, reconData?.reconTabName, reconData?.targetMonthKey]);
+
+  const handleApplySalariesNote = async (noteOverride = null) => {
+    const noteToSave = typeof noteOverride === "string" && noteOverride.trim() ? noteOverride : reconData?.generatedSalariesNote;
+    if (!noteToSave || !currentClientInfo) return;
     const salariesRowObj = (reconData?.rows || []).find(r => r.mappedItemType === "salaries");
     const targetAdjKey = getReconTargetAdjRowKey(salariesRowObj) || cashRowNumToKey(9);
     const targetAdjRow = salariesRowObj?.targetAdjustmentRow ?? null;
@@ -182,7 +188,7 @@ export default function CashflowReconTab({
           rowKey: targetAdjKey,
           ...(targetAdjRow ? { sheetRow: targetAdjRow } : {}),
           colIdx: targetCol.colIdx,
-          note: reconData.generatedSalariesNote,
+          note: noteToSave,
           clientName: selectedClient
         })
       });
@@ -196,7 +202,7 @@ export default function CashflowReconTab({
           if (getReconRowKey(r) !== targetAdjKey) return r;
           const newCells = r.cells.map(c => {
             if (c.colIdx !== targetCol.colIdx) return c;
-            return { ...c, note: reconData.generatedSalariesNote };
+            return { ...c, note: noteToSave };
           });
           return { ...r, cells: newCells };
         });
@@ -2335,77 +2341,6 @@ export default function CashflowReconTab({
     return elements;
   }, [reconData, isCombinedTransferMode]);
 
-  // Salaries Breakdown Elements (Wages, PAYE/HMRC, Pension) for Option B expandable drawer
-  const salariesBreakdown = useMemo(() => {
-    const comps = reconData?.cashflowComparisons || [];
-
-    const wagesItem = comps.find(c => {
-      const l = (c.label || "").toLowerCase();
-      return l.includes("payroll") || (l.includes("salar") && !l.includes("total"));
-    });
-    const payeItem = comps.find(c => (c.label || "").toLowerCase().includes("paye"));
-    const pensionItem = comps.find(c => (c.label || "").toLowerCase().includes("pension"));
-
-    const parseOrZero = (str) => {
-      if (!str && str !== 0) return 0;
-      if (typeof str === "number") return isNaN(str) ? 0 : str;
-      const clean = String(str).replace(/[£,\s]/g, "");
-      const n = parseFloat(clean);
-      return isNaN(n) ? 0 : n;
-    };
-
-    const wagesPulse = parseOrZero(wagesItem?.cashflow);
-    const payePulse = parseOrZero(payeItem?.cashflow);
-    const pensionPulse = parseOrZero(pensionItem?.cashflow);
-
-    const wagesTx = Math.abs(parseOrZero(wagesItem?.bankRecon || wagesItem?.outAmount));
-    const payeTx = Math.abs(parseOrZero(payeItem?.bankRecon || payeItem?.outAmount));
-    const pensionTx = Math.abs(parseOrZero(pensionItem?.bankRecon || pensionItem?.outAmount));
-
-    const wagesDiff = wagesTx - wagesPulse;
-    const payeDiff = payeTx - payePulse;
-    const pensionDiff = pensionTx - pensionPulse;
-
-    const totalPulse = wagesPulse + payePulse + pensionPulse;
-    const totalTx = wagesTx + payeTx + pensionTx;
-    const totalDiff = totalTx - totalPulse;
-
-    return [
-      {
-        key: "wages",
-        label: "Wages / Net payroll",
-        subLabel: "Staff bank payments",
-        pulse: wagesPulse,
-        tx: wagesTx,
-        diff: wagesDiff
-      },
-      {
-        key: "paye",
-        label: "PAYE / HMRC",
-        subLabel: "PAYE & National Insurance (NICs)",
-        pulse: payePulse,
-        tx: payeTx,
-        diff: payeDiff
-      },
-      {
-        key: "pension",
-        label: "Pension",
-        subLabel: "Pension provider contributions",
-        pulse: pensionPulse,
-        tx: pensionTx,
-        diff: pensionDiff
-      },
-      {
-        key: "total",
-        label: "Total salaries",
-        isTotal: true,
-        pulse: totalPulse,
-        tx: totalTx,
-        diff: totalDiff
-      }
-    ];
-  }, [reconData?.cashflowComparisons]);
-
   // Dynamic grid column coordinates for modern card view
   const { gridTemplateColumns, colPositions, totalColPosition, txColPosition, spacerBeforeTarget, spacerAfterTarget } = useMemo(() => {
     if (!reconData?.selectedCols || reconData.selectedCols.length === 0) {
@@ -3050,6 +2985,7 @@ export default function CashflowReconTab({
             applyingReconRow={applyingReconRow}
             resolvingCellKey={resolvingCellKey}
             matchingActuals={matchingActuals}
+            isRefreshing={Boolean(loading || isRefreshing)}
           />
 
           {/* 3-Month Rolling Cashflow Modal */}
@@ -3894,6 +3830,12 @@ export default function CashflowReconTab({
                               }
 
                               if (elem.type === "compound") {
+                                const modalTargetCIdx = (reconData?.selectedCols || []).findIndex(c => c.type === "target");
+                                const modalTargetBaseCell = modalTargetCIdx >= 0 ? elem.baseRow?.cells?.[modalTargetCIdx] : null;
+                                const modalTargetAdjCell = modalTargetCIdx >= 0 ? elem.adjRow?.cells?.[modalTargetCIdx] : null;
+                                const modalTargetBaseVal = (modalTargetBaseCell?.numVal !== undefined && modalTargetBaseCell?.numVal !== null) ? modalTargetBaseCell.numVal : parseAmount(modalTargetBaseCell?.v);
+                                const modalTargetAdjVal = (modalTargetAdjCell?.numVal !== undefined && modalTargetAdjCell?.numVal !== null) ? modalTargetAdjCell.numVal : parseAmount(modalTargetAdjCell?.v);
+                                const modalTargetTotalVal = modalTargetBaseVal + modalTargetAdjVal;
                                 return (
                                   <div
                                     key={elem.id}
@@ -3930,10 +3872,51 @@ export default function CashflowReconTab({
                                         display: "flex",
                                         alignItems: "center",
                                         justifyContent: "space-between",
-                                        gap: "6px"
+                                        gap: "6px",
+                                        flexWrap: "wrap"
                                       }}
                                     >
                                       <span>{elem.title}</span>
+                                      {elem.mappedItemType === "salaries" && Math.abs(Number(reconData?.salariesProfitShare?.forecastAmount) || 0) >= 0.01 && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setSalariesDrawerOpen(true)}
+                                          title="Includes forecast profit share payment — click to inspect breakdown"
+                                          style={{
+                                            padding: "2px 7px",
+                                            background: "#eef2ff",
+                                            color: "#3730a3",
+                                            border: "1px solid #c7d2fe",
+                                            borderRadius: "4px",
+                                            fontSize: "10px",
+                                            fontWeight: "600",
+                                            cursor: "pointer",
+                                            whiteSpace: "nowrap"
+                                          }}
+                                        >
+                                          Incl. {formatGBP(reconData.salariesProfitShare.forecastAmount)} profit share
+                                        </button>
+                                      )}
+                                      {elem.mappedItemType === "salaries" && Math.abs(Number(reconData?.salariesProfitShare?.forecastAmount) || 0) < 0.01 && (Number(reconData?.salariesProfitShare?.releasedAmount) || 0) > 0 && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setSalariesDrawerOpen(true)}
+                                          title="Profit share settled via payroll with accrual release — click to inspect breakdown"
+                                          style={{
+                                            padding: "2px 7px",
+                                            background: "#ecfdf5",
+                                            color: "#065f46",
+                                            border: "1px solid #a7f3d0",
+                                            borderRadius: "4px",
+                                            fontSize: "10px",
+                                            fontWeight: "600",
+                                            cursor: "pointer",
+                                            whiteSpace: "nowrap"
+                                          }}
+                                        >
+                                          {reconData.salariesProfitShare.sourceFyLabel || "Profit share"} settled via payroll
+                                        </button>
+                                      )}
                                       {elem.mappedItemType === "salaries" && (
                                         <button
                                           type="button"
@@ -3952,7 +3935,7 @@ export default function CashflowReconTab({
                                             gap: "4px",
                                             transition: "all 0.15s ease"
                                           }}
-                                          title={salariesDrawerOpen ? "Hide salaries element breakdown" : "Show salaries element breakdown (Wages, PAYE/HMRC, Pension)"}
+                                          title={salariesDrawerOpen ? "Hide salaries element breakdown" : "Show salaries element breakdown (Wages, PAYE/HMRC, Pension, Profit share)"}
                                         >
                                           <span>Breakdown</span>
                                           <span style={{ fontSize: "9px" }}>{salariesDrawerOpen ? "▲" : "▼"}</span>
@@ -4096,6 +4079,11 @@ export default function CashflowReconTab({
                                               }}
                                             >
                                               <span
+                                                data-sum-currency="£"
+                                                data-sum-thousands=","
+                                                data-sum-decimals="2"
+                                                data-sum-key={`recon_3m:${elem.id}:pulse_total`}
+                                                data-sum-value={totalVal}
                                                 style={{
                                                   fontSize: "12px",
                                                   fontWeight: "700",
@@ -4133,6 +4121,11 @@ export default function CashflowReconTab({
                                               >
                                                 {isAvailable ? (
                                                   <span
+                                                    data-sum-currency="£"
+                                                    data-sum-thousands=","
+                                                    data-sum-decimals="2"
+                                                    data-sum-key={`recon_3m:${elem.id}:tx_total`}
+                                                    data-sum-value={txVal}
                                                     style={{
                                                       padding: "4px 10px",
                                                       borderRadius: "14px",
@@ -4322,278 +4315,26 @@ export default function CashflowReconTab({
                                       );
                                     })}
 
-                                    {/* Expandable Salaries Breakdown Drawer (Option B) */}
-                                    {elem.mappedItemType === "salaries" && salariesDrawerOpen && salariesBreakdown && (
-                                      <div
-                                        style={{
-                                          gridColumn: "1 / -1",
-                                          gridRow: "3",
-                                          borderTop: "1px solid #e2e8f0",
-                                          background: "#f8fafc",
-                                          padding: "12px 18px"
-                                        }}
-                                      >
-                                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "8px" }}>
-                                          <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                                            <span style={{ fontSize: "12px", fontWeight: "700", color: "#0f172a" }}>
-                                              Salaries element breakdown
-                                            </span>
-                                            <span style={{ fontSize: "11px", color: "#64748b" }}>
-                                              (Wages, PAYE/HMRC, Pension)
-                                            </span>
-                                          </div>
-                                          <button
-                                            type="button"
-                                            onClick={() => setSalariesDrawerOpen(false)}
-                                            style={{
-                                              border: "none",
-                                              background: "none",
-                                              fontSize: "11px",
-                                              color: "#64748b",
-                                              cursor: "pointer",
-                                              fontWeight: "600"
-                                            }}
-                                          >
-                                            Close ✕
-                                          </button>
-                                        </div>
-
-                                        <div style={{
-                                          background: "#ffffff",
-                                          borderRadius: "8px",
-                                          border: "1px solid #e2e8f0",
-                                          overflow: "hidden"
-                                        }}>
-                                          <table data-sum-currency="£" data-sum-thousands="," data-sum-decimals="2" style={{ width: "100%", borderCollapse: "collapse", fontSize: "11.5px" }}>
-                                            <thead>
-                                              <tr style={{ background: "#f1f5f9", borderBottom: "1px solid #e2e8f0" }}>
-                                                <th style={{ textAlign: "left", padding: "6px 12px", fontWeight: "600", color: "#475569" }}>Element</th>
-                                                <th style={{ textAlign: "right", padding: "6px 12px", fontWeight: "600", color: "#475569" }}>Pulse forecast</th>
-                                                <th style={{ textAlign: "right", padding: "6px 12px", fontWeight: "600", color: "#475569" }}>Bank transaction</th>
-                                                <th style={{ textAlign: "right", padding: "6px 12px", fontWeight: "600", color: "#475569" }}>Difference</th>
-                                                <th style={{ textAlign: "center", padding: "6px 12px", fontWeight: "600", color: "#475569" }}>Status</th>
-                                              </tr>
-                                            </thead>
-                                            <tbody>
-                                              {salariesBreakdown.map((item) => {
-                                                const isMatch = Math.abs(item.diff) < 0.05;
-                                                const isZeroBoth = item.pulse === 0 && item.tx === 0;
-                                                return (
-                                                  <tr
-                                                    key={item.key}
-                                                    style={{
-                                                      borderBottom: item.isTotal ? "none" : "1px solid #f1f5f9",
-                                                      background: item.isTotal ? "#f8fafc" : "#ffffff",
-                                                      fontWeight: item.isTotal ? "700" : "400"
-                                                    }}
-                                                  >
-                                                    <td style={{ padding: "7px 12px", color: "#0f172a" }}>
-                                                      <div>{item.label}</div>
-                                                      {item.subLabel && <div style={{ fontSize: "10px", color: "#94a3b8" }}>{item.subLabel}</div>}
-                                                    </td>
-                                                    <td data-sum-key={`recon_sal:${item.key}:pulse`} data-sum-value={item.pulse} style={{ padding: "7px 12px", textAlign: "right", fontVariantNumeric: "tabular-nums", color: "#1e293b" }}>
-                                                      {formatGBP(item.pulse)}
-                                                    </td>
-                                                    <td data-sum-key={`recon_sal:${item.key}:tx`} data-sum-value={item.tx} style={{ padding: "7px 12px", textAlign: "right", fontVariantNumeric: "tabular-nums", color: "#1e293b" }}>
-                                                      {formatGBP(item.tx)}
-                                                    </td>
-                                                    <td
-                                                      data-sum-key={`recon_sal:${item.key}:diff`}
-                                                      data-sum-value={item.diff}
-                                                      style={{
-                                                        padding: "7px 12px",
-                                                        textAlign: "right",
-                                                        fontVariantNumeric: "tabular-nums",
-                                                        fontWeight: "600",
-                                                        color: isMatch || isZeroBoth ? "#16a34a" : (item.diff < 0 ? "#dc2626" : "#2563eb")
-                                                      }}
-                                                    >
-                                                      {formatGBP(item.diff)}
-                                                    </td>
-                                                    <td style={{ padding: "7px 12px", textAlign: "center" }}>
-                                                      {item.isTotal ? (
-                                                        <span style={{
-                                                          padding: "2px 8px",
-                                                          borderRadius: "10px",
-                                                          fontSize: "10.5px",
-                                                          fontWeight: "700",
-                                                          background: isMatch ? "#dcfce7" : "#fee2e2",
-                                                          color: isMatch ? "#166534" : "#991b1b"
-                                                        }}>
-                                                          {isMatch ? "Matched" : "Variance"}
-                                                        </span>
-                                                      ) : (
-                                                        <span style={{
-                                                          padding: "2px 8px",
-                                                          borderRadius: "10px",
-                                                          fontSize: "10px",
-                                                          fontWeight: "600",
-                                                          background: isMatch ? "#dcfce7" : (item.tx === 0 && item.pulse > 0 ? "#fef3c7" : "#fee2e2"),
-                                                          color: isMatch ? "#166534" : (item.tx === 0 && item.pulse > 0 ? "#92400e" : "#991b1b")
-                                                        }}>
-                                                          {isMatch ? "Matched" : (item.tx === 0 && item.pulse > 0 ? "Pending / unpaid" : "Mismatch")}
-                                                        </span>
-                                                      )}
-                                                    </td>
-                                                  </tr>
-                                                );
-                                              })}
-                                            </tbody>
-                                          </table>
-                                        </div>
-
-                                        {/* Person-by-Person Staff Payroll Breakdown */}
-                                        <div style={{ marginTop: "12px", borderTop: "1px solid #e2e8f0", paddingTop: "10px" }}>
-                                          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "8px" }}>
-                                            <button
-                                              type="button"
-                                              onClick={() => setStaffBreakdownOpen(prev => !prev)}
-                                              style={{
-                                                border: "none",
-                                                background: "none",
-                                                color: "#2563eb",
-                                                fontSize: "11.5px",
-                                                fontWeight: "600",
-                                                cursor: "pointer",
-                                                display: "inline-flex",
-                                                alignItems: "center",
-                                                gap: "4px",
-                                                padding: "0"
-                                              }}
-                                            >
-                                              <span>{staffBreakdownOpen ? "▴ Hide staff payroll breakdown" : `▾ View staff payroll breakdown (${(reconData?.staffPayrollBreakdown || []).length} staff)`}</span>
-                                            </button>
-                                          </div>
-
-                                          {staffBreakdownOpen && (
-                                            <div style={{ background: "#ffffff", borderRadius: "6px", border: "1px solid #e2e8f0", overflow: "hidden", marginBottom: "12px" }}>
-                                              <table data-sum-currency="£" data-sum-thousands="," data-sum-decimals="2" style={{ width: "100%", borderCollapse: "collapse", fontSize: "11px" }}>
-                                                <thead>
-                                                  <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0" }}>
-                                                    <th style={{ textAlign: "left", padding: "6px 10px", fontWeight: "600", color: "#475569" }}>Staff member</th>
-                                                    <th style={{ textAlign: "right", padding: "6px 10px", fontWeight: "600", color: "#475569" }}>Expected net pay</th>
-                                                    <th style={{ textAlign: "right", padding: "6px 10px", fontWeight: "600", color: "#475569" }}>Bank paid</th>
-                                                    <th style={{ textAlign: "right", padding: "6px 10px", fontWeight: "600", color: "#475569" }}>Difference</th>
-                                                    <th style={{ textAlign: "center", padding: "6px 10px", fontWeight: "600", color: "#475569" }}>Status</th>
-                                                  </tr>
-                                                </thead>
-                                                <tbody>
-                                                  {(reconData?.staffPayrollBreakdown || []).map((s, idx) => {
-                                                    const isMatch = s.status === "matched" || Math.abs(s.diff) < 0.05;
-                                                    return (
-                                                      <tr key={idx} style={{ borderBottom: "1px solid #f1f5f9" }}>
-                                                        <td style={{ padding: "6px 10px", color: "#0f172a" }}>
-                                                          <div style={{ fontWeight: "500" }}>{s.name}</div>
-                                                          {s.bankDesc && s.bankDesc !== "No bank payment detected" && (
-                                                            <div style={{ fontSize: "10px", color: "#64748b" }}>Bank: {s.bankDesc}</div>
-                                                          )}
-                                                        </td>
-                                                        <td
-                                                          data-sum-key={`recon_staff:${idx}:exp`}
-                                                          data-sum-value={s.expectedNet}
-                                                          style={{ padding: "6px 10px", textAlign: "right", fontVariantNumeric: "tabular-nums", color: "#334155" }}
-                                                          title={`Gross: £${s.gross.toFixed(2)} - PAYE: £${s.paye.toFixed(2)} - Ee NICs: £${s.eeNics.toFixed(2)} - Pension: £${s.eePension.toFixed(2)} - Student Loan: £${s.studLoan.toFixed(2)}`}
-                                                        >
-                                                          {formatGBP(s.expectedNet)}
-                                                        </td>
-                                                        <td data-sum-key={`recon_staff:${idx}:bank`} data-sum-value={s.bankPaid} style={{ padding: "6px 10px", textAlign: "right", fontVariantNumeric: "tabular-nums", color: "#334155" }}>
-                                                          {formatGBP(s.bankPaid)}
-                                                        </td>
-                                                        <td
-                                                          data-sum-key={`recon_staff:${idx}:diff`}
-                                                          data-sum-value={s.diff}
-                                                          style={{
-                                                            padding: "6px 10px",
-                                                            textAlign: "right",
-                                                            fontVariantNumeric: "tabular-nums",
-                                                            fontWeight: "600",
-                                                            color: isMatch ? "#16a34a" : (s.diff < 0 ? "#dc2626" : "#2563eb")
-                                                          }}
-                                                        >
-                                                          {formatGBP(s.diff)}
-                                                        </td>
-                                                        <td style={{ padding: "6px 10px", textAlign: "center" }}>
-                                                          <span style={{
-                                                            padding: "2px 7px",
-                                                            borderRadius: "10px",
-                                                            fontSize: "10px",
-                                                            fontWeight: "600",
-                                                            background: isMatch ? "#f0fdf4" : s.status === "eor" ? "#fdf4ff" : s.status === "unpaid" ? "#f1f5f9" : "#fff7ed",
-                                                            color: isMatch ? "#16a34a" : s.status === "eor" ? "#9333ea" : s.status === "unpaid" ? "#64748b" : "#c2410c",
-                                                            border: `1px solid ${isMatch ? "#bbf7d0" : s.status === "eor" ? "#f5d0fe" : s.status === "unpaid" ? "#e2e8f0" : "#fed7aa"}`
-                                                          }}>
-                                                            {s.status === "matched" ? "Matched" : s.status === "eor" ? "EoR partner" : s.status === "unpaid" ? "Unpaid" : `Variance (${s.diff > 0 ? "+" : ""}${s.diff.toFixed(2)})`}
-                                                          </span>
-                                                        </td>
-                                                      </tr>
-                                                    );
-                                                  })}
-                                                </tbody>
-                                              </table>
-                                            </div>
-                                          )}
-                                        </div>
-
-                                        {/* Auto-Generated Salaries Explanation Card */}
-                                        {reconData?.generatedSalariesNote && (
-                                          <div style={{
-                                            marginTop: "10px",
-                                            padding: "10px 12px",
-                                            background: "#f8fafc",
-                                            border: "1px solid #e2e8f0",
-                                            borderRadius: "6px",
-                                            fontSize: "11px"
-                                          }}>
-                                            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "6px" }}>
-                                              <div style={{ fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "6px" }}>
-                                                <span>Salaries variance explanation note</span>
-                                              </div>
-                                              <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                                                <button
-                                                  type="button"
-                                                  onClick={() => {
-                                                    navigator.clipboard.writeText(reconData.generatedSalariesNote);
-                                                    setCopiedNote(true);
-                                                    setTimeout(() => setCopiedNote(false), 2000);
-                                                  }}
-                                                  style={{
-                                                    padding: "3px 8px",
-                                                    background: "#ffffff",
-                                                    border: "1px solid #cbd5e1",
-                                                    borderRadius: "4px",
-                                                    fontSize: "10.5px",
-                                                    fontWeight: "500",
-                                                    color: "#475569",
-                                                    cursor: "pointer"
-                                                  }}
-                                                >
-                                                  {copiedNote ? "Copied" : "Copy note"}
-                                                </button>
-                                                <button
-                                                  type="button"
-                                                  onClick={handleApplySalariesNote}
-                                                  disabled={applyingSalariesNote}
-                                                  style={{
-                                                    padding: "3px 8px",
-                                                    background: "#2563eb",
-                                                    border: "1px solid #1d4ed8",
-                                                    borderRadius: "4px",
-                                                    fontSize: "10.5px",
-                                                    fontWeight: "500",
-                                                    color: "#ffffff",
-                                                    cursor: applyingSalariesNote ? "not-allowed" : "pointer"
-                                                  }}
-                                                >
-                                                  {applyingSalariesNote ? "Applying…" : "Apply to adjustment note"}
-                                                </button>
-                                              </div>
-                                            </div>
-                                            <div style={{ color: "#475569", lineHeight: "1.45" }}>
-                                              {reconData.generatedSalariesNote}
-                                            </div>
-                                          </div>
-                                        )}
-                                      </div>
+                                    {/* Expandable Salaries Breakdown Drawer */}
+                                    {elem.mappedItemType === "salaries" && salariesDrawerOpen && (
+                                      <SalariesBreakdownDrawer
+                                        cashflowComparisons={reconData?.cashflowComparisons || []}
+                                        salariesProfitShare={reconData?.salariesProfitShare || null}
+                                        salariesBaseVal={modalTargetBaseVal}
+                                        salariesAdjVal={modalTargetAdjVal}
+                                        salariesPulseTotalVal={modalTargetTotalVal}
+                                        staffPayrollBreakdown={reconData?.staffPayrollBreakdown || []}
+                                        generatedSalariesNote={reconData?.generatedSalariesNote || ""}
+                                        isLoading={Boolean(loading || isRefreshing)}
+                                        isReadOnly={isReadOnly}
+                                        staffBreakdownOpen={staffBreakdownOpen}
+                                        onToggleStaffBreakdown={() => setStaffBreakdownOpen(prev => !prev)}
+                                        onClose={() => setSalariesDrawerOpen(false)}
+                                        onApplySalariesNote={handleApplySalariesNote}
+                                        applyingSalariesNote={applyingSalariesNote}
+                                        compact={false}
+                                        showSumAttrs={true}
+                                      />
                                     )}
                                   </div>
                                 );

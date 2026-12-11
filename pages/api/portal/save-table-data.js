@@ -277,8 +277,13 @@ export default async function handler(req, res) {
           clientSheetId: cleanClientSheetId,
           clientName: verifiedClientName,
           cellWrites: directCellWrites,
+          confirmFormulaOverride: Boolean(req.body?.confirmFormulaOverride),
+          isSysAdmin: Boolean(sessionUser?.isAdmin),
         })
       : { handled: true };
+    if (directRes?.requiresFormulaOverride || directRes?.success === false) {
+      return res.status(directRes.statusCode || 409).json(directRes);
+    }
 
     let entityWriteCount = 0;
     if (hasEntityWrites) {
@@ -329,25 +334,34 @@ export default async function handler(req, res) {
             return res.status(403).json({ success: false, error: "Forbidden: Senior users cannot modify salaries or dividends." });
           }
           if (ew?.isDividend || ew?.deliveryPct !== undefined) {
-            await saveDividendsDataDirect({
+            const divRes = await saveDividendsDataDirect({
               clientSheetId: cleanClientSheetId,
               clientName: verifiedClientName,
               outgoingItemUuid: cleanUuid,
+              ...(ew.dividendSlot !== undefined ? { dividendSlot: ew.dividendSlot } : {}),
               ...(ew.deliveryPct !== undefined ? { deliveryPct: sanitizeCell(ew.deliveryPct) } : {}),
               ...(Object.keys(safeMonthly).length > 0 ? { monthlyAmounts: safeMonthly } : {}),
+              confirmFormulaOverride: Boolean(req.body?.confirmFormulaOverride),
               isSysAdmin: Boolean(sessionUser?.isAdmin),
             });
+            if (divRes?.requiresFormulaOverride || divRes?.success === false) {
+              return res.status(divRes.statusCode || 409).json(divRes);
+            }
             entityWriteCount += Math.max(1, Object.keys(safeMonthly).length + (ew.deliveryPct !== undefined ? 1 : 0));
           } else if (Object.keys(safeMonthly).length > 0) {
-            await saveExpenseAmountDirect({
+            const expRes = await saveExpenseAmountDirect({
               clientSheetId: cleanClientSheetId,
               clientName: verifiedClientName,
               outgoingItemUuid: cleanUuid,
               monthlyAmounts: safeMonthly,
               reconciledColLetters,
               reconciledMonths: reconciledYms,
+              confirmFormulaOverride: Boolean(req.body?.confirmFormulaOverride),
               isSysAdmin: Boolean(sessionUser?.isAdmin),
             });
+            if (expRes?.requiresFormulaOverride || expRes?.success === false) {
+              return res.status(expRes.statusCode || 409).json(expRes);
+            }
             entityWriteCount += Object.keys(safeMonthly).length;
           }
         }
@@ -414,14 +428,18 @@ export default async function handler(req, res) {
               safeMonthly[cleanYm] = sanitizeCell(rawV);
             }
             if (Object.keys(safeMonthly).length > 0) {
-              await saveNBToFindMonthlyValues({
+              const nbRes = await saveNBToFindMonthlyValues({
                 clientName: verifiedClientName,
                 clientSheetId: cleanClientSheetId,
                 fieldKey: String(ew.fieldKey).trim(),
                 monthlyValues: safeMonthly,
                 userEmail: sessionUser.email || sessionUser.name,
+                confirmFormulaOverride: Boolean(req.body?.confirmFormulaOverride),
                 isSysAdmin: Boolean(sessionUser?.isAdmin),
               });
+              if (nbRes?.requiresFormulaOverride || nbRes?.success === false) {
+                return res.status(nbRes.statusCode || 409).json(nbRes);
+              }
               entityWriteCount += Object.keys(safeMonthly).length;
             }
           }

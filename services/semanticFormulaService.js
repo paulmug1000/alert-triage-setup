@@ -1040,9 +1040,23 @@ function isEvalTruthy_(v) {
 }
 
 function compareValues_(a, b) {
-  const isBlankA = a === null || a === undefined || a === "";
-  const isBlankB = b === null || b === undefined || b === "";
+  const isNullishA = a === null || a === undefined;
+  const isNullishB = b === null || b === undefined;
+  const isBlankA = isNullishA || a === "";
+  const isBlankB = isNullishB || b === "";
   if (isBlankA && isBlankB) return 0;
+  if (isNullishA && typeof b === "number") {
+    return 0 === b ? 0 : 0 < b ? -1 : 1;
+  }
+  if (isNullishB && typeof a === "number") {
+    return a === 0 ? 0 : a < 0 ? -1 : 1;
+  }
+  if (isNullishA && typeof b === "boolean") {
+    return b === false ? 0 : -1;
+  }
+  if (isNullishB && typeof a === "boolean") {
+    return a === false ? 0 : 1;
+  }
   if (isBlankA || isBlankB) {
     return String(a ?? "").toLowerCase().localeCompare(String(b ?? "").toLowerCase());
   }
@@ -1120,14 +1134,14 @@ export function evaluateSemanticFormula(expr, resolveMetricFn = null, options = 
           if (!sub.ok) throw Object.assign(new Error(sub.error), { code: sub.error });
           return sub.value;
         }
-        return resolved.value ?? 0;
+        return resolved.value === undefined ? null : resolved.value;
       }
       if (typeof resolved === "string" && resolved.trim().startsWith("=")) {
         const sub = evaluateSemanticFormula(resolved, resolveMetricFn, { visiting });
         if (!sub.ok) throw Object.assign(new Error(sub.error), { code: sub.error });
         return sub.value;
       }
-      return resolved ?? 0;
+      return resolved === undefined ? null : resolved;
     } finally {
       visiting.delete(refKey);
     }
@@ -1141,14 +1155,32 @@ export function evaluateSemanticFormula(expr, resolveMetricFn = null, options = 
       case "AVERAGE":
       case "AVG": {
         if (argNodes.length === 0) return 0;
-        const total = argNodes.reduce((sum, n) => sum + toEvalNum_(evalArg(n)), 0);
-        return total / argNodes.length;
+        const vals = [];
+        for (const n of argNodes) {
+          const v = evalArg(n);
+          if (v === null || v === undefined || v === "") continue;
+          vals.push(toEvalNum_(v));
+        }
+        if (vals.length === 0) return 0;
+        const total = vals.reduce((sum, x) => sum + x, 0);
+        return total / vals.length;
       }
       case "ROUND": {
         const num = toEvalNum_(argNodes[0] ? evalArg(argNodes[0]) : 0);
         const digits = Math.trunc(toEvalNum_(argNodes[1] ? evalArg(argNodes[1]) : 0));
+        if (!Number.isFinite(num) || num === 0) return 0;
+        const sign = num < 0 ? -1 : 1;
+        const absNum = Math.abs(num);
+        if (Math.abs(digits) <= 12) {
+          const shifted = Number(`${absNum}e${digits}`);
+          if (Number.isFinite(shifted)) {
+            const rounded = Number(`${Math.round(shifted)}e${-digits}`);
+            if (Number.isFinite(rounded)) return rounded === 0 ? 0 : sign * rounded;
+          }
+        }
         const factor = Math.pow(10, digits);
-        return Math.round(num * factor) / factor;
+        if (!Number.isFinite(factor) || factor === 0) return num;
+        return sign * (Math.round(absNum * factor) / factor);
       }
       case "ROUNDUP": {
         const num = toEvalNum_(argNodes[0] ? evalArg(argNodes[0]) : 0);
@@ -1300,11 +1332,11 @@ export function evaluateSemanticFormula(expr, resolveMetricFn = null, options = 
   };
 
   const parsePow = (depth) => {
-    const left = parseUnary(depth + 1);
-    if (peek()?.type === "OP" && peek().value === "^") {
+    let left = parseUnary(depth + 1);
+    while (peek()?.type === "OP" && peek().value === "^") {
       next();
       const right = parseUnary(depth + 1);
-      return { type: "BIN", op: "^", left, right };
+      left = { type: "BIN", op: "^", left, right };
     }
     return left;
   };
@@ -1357,9 +1389,18 @@ export function evaluateSemanticFormula(expr, resolveMetricFn = null, options = 
       const args = [];
       if (peek()?.type !== ")") {
         while (true) {
-          args.push(parseCompare(depth + 1));
+          const nextTok = peek();
+          if (nextTok?.type === "," || nextTok?.type === ")") {
+            args.push({ type: "LIT", value: null });
+          } else {
+            args.push(parseCompare(depth + 1));
+          }
           if (peek()?.type === ",") {
             next();
+            if (peek()?.type === ")") {
+              args.push({ type: "LIT", value: null });
+              break;
+            }
             continue;
           }
           break;
@@ -1422,7 +1463,8 @@ export function evaluateSemanticFormula(expr, resolveMetricFn = null, options = 
     if (pos < tokens.length) {
       return { ok: false, error: `TRAILING_TOKEN:${tokens[pos]?.type}`, value: null };
     }
-    const val = evalAst(ast, 0);
+    const rawVal = evalAst(ast, 0);
+    const val = rawVal === null || rawVal === undefined ? 0 : rawVal;
     return {
       ok: true,
       value: typeof val === "number" ? (Object.is(val, -0) ? 0 : val) : val,

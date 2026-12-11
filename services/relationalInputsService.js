@@ -614,8 +614,26 @@ export function projectEmployeesToSalariesGrid({
     }
   }
 
+  const usedEmpRows = new Set();
+  for (const e of employees || []) {
+    const rn = Number(e?.sheet_row_num);
+    if (e?.sheet_row_num != null && Number.isInteger(rn) && rn >= 4 && rn <= 53) usedEmpRows.add(rn);
+  }
+  const allocateEmpRow_ = (emp) => {
+    const pinned = Number(emp?.sheet_row_num);
+    if (emp?.sheet_row_num != null && Number.isInteger(pinned) && pinned >= 4 && pinned <= 53) return pinned;
+    for (let cand = 4; cand <= 53; cand++) {
+      if (!usedEmpRows.has(cand)) {
+        usedEmpRows.add(cand);
+        return cand;
+      }
+    }
+    return null;
+  };
+
   for (const emp of employees || []) {
-    const r0 = Number(emp.sheet_row_num) - 1;
+    const rowNum = allocateEmpRow_(emp);
+    const r0 = rowNum !== null ? rowNum - 1 : -1;
     if (!Number.isInteger(r0) || r0 < 3 || r0 > 52) continue;
 
     const rawScalars = emp.raw_scalars && typeof emp.raw_scalars === "object" ? emp.raw_scalars : {};
@@ -639,11 +657,7 @@ export function projectEmployeesToSalariesGrid({
     });
 
     const hasNonMetaScalars = Object.keys(rawScalars).some((k) => !k.startsWith("_"));
-    const useScalarFallback =
-      !hasNonMetaScalars &&
-      Object.keys(monthlyOverrides).length === 0 &&
-      Object.keys(customFormulas).length === 0 &&
-      Object.keys(cellNotes).length === 0;
+    const useScalarFallback = !hasNonMetaScalars;
 
     const scalarFallback = {
       0: emp.employee_name || "",
@@ -712,7 +726,7 @@ function resolveOutgoingsSection_(rowNum) {
   if (rowNum === 111 || rowNum === 112) return "making_up_cos";
   if (rowNum === 118 || rowNum === 119) return "dividend";
   if (rowNum >= 126 && rowNum <= 224) return "expense";
-  if (rowNum === 225 || rowNum === 226) return "system";
+  if (rowNum === 225 || rowNum === 226 || rowNum === 238) return "system";
   if (rowNum >= 262 && rowNum <= 271) return "non_op_income";
   if (rowNum >= 282 && rowNum <= 291) return "non_op_expense";
   return null;
@@ -894,7 +908,7 @@ export function parseOutgoingsTabToItems({
   const items = [];
 
   for (let r0 = 12; r0 <= 290; r0++) {
-    if (r0 > 225 && r0 < 261) continue;
+    if (r0 > 225 && r0 < 261 && r0 !== 237) continue;
     if (r0 > 270 && r0 < 281) continue;
     const rowNum = r0 + 1;
     const section = resolveOutgoingsSection_(rowNum);
@@ -985,7 +999,7 @@ export function parseOutgoingsTabToItems({
       payment_timing: String(vRow[3] ?? "").trim() || "Curr",
       delivery_pct: parseDeliveryFraction_(vRow[4], section === "contractor" ? 1 : 0),
       is_hidden: name.toLowerCase() === "hide",
-      is_system_row: rowNum === 111 || rowNum === 225 || rowNum === 226,
+      is_system_row: rowNum === 111 || rowNum === 225 || rowNum === 226 || rowNum === 238,
       monthly_amounts: monthlyAmounts,
       fy_totals: fyTotals,
       raw_scalars: rawScalars,
@@ -1017,11 +1031,45 @@ export function projectOutgoingItemsToGrid({
   }
   const outLookup = ymLookups?.Outgoings || buildHeaderYmLookupFromGrid_("Outgoings", valuesGrid);
 
-  const occupiedRows = new Set(items.map((it) => Number(it.sheet_row_num)).filter(Number.isInteger));
+  const occupiedRows = new Set();
+  const placedRowByItemId = new Map();
+  for (const it of items || []) {
+    const rn = Number(it?.sheet_row_num);
+    if (it?.sheet_row_num != null && Number.isInteger(rn) && rn >= 13 && rn <= 291) {
+      occupiedRows.add(rn);
+      if (it.id) placedRowByItemId.set(it.id, rn);
+    }
+  }
+  const claimFreeOutRow_ = (minR, maxR) => {
+    for (let r = minR; r <= maxR; r++) {
+      if (!occupiedRows.has(r)) {
+        occupiedRows.add(r);
+        return r;
+      }
+    }
+    return null;
+  };
+  for (const it of items || []) {
+    if (!it || placedRowByItemId.has(it.id)) continue;
+    const rn = Number(it.sheet_row_num);
+    if (it.sheet_row_num != null && Number.isInteger(rn) && rn >= 13 && rn <= 291) continue;
+    const sec = String(it.section || "").trim().toLowerCase();
+    let assigned = null;
+    if (sec === "contractor" || sec === "contractors") assigned = claimFreeOutRow_(13, 110);
+    else if (sec === "making_up_cos") assigned = claimFreeOutRow_(112, 112);
+    else if (sec === "dividend" || sec === "dividends") assigned = claimFreeOutRow_(118, 118) ?? claimFreeOutRow_(119, 119);
+    else if (sec === "expense" || sec === "expenses") {
+      assigned = /^depreciation expense$/i.test(String(it.name || "").trim())
+        ? claimFreeOutRow_(224, 224) ?? claimFreeOutRow_(126, 223)
+        : claimFreeOutRow_(126, 223) ?? claimFreeOutRow_(224, 224);
+    } else if (sec === "non_op_income") assigned = claimFreeOutRow_(262, 271);
+    else if (sec === "non_op_expense") assigned = claimFreeOutRow_(282, 291);
+    if (assigned !== null && it.id) placedRowByItemId.set(it.id, assigned);
+  }
 
   // Clear editable bands on all managed Outgoings rows, restoring blank template Col E defaults for empty rows
   for (let r0 = 12; r0 <= 290; r0++) {
-    if (r0 > 225 && r0 < 261) continue;
+    if (r0 > 225 && r0 < 261 && r0 !== 237) continue;
     if (r0 > 270 && r0 < 281) continue;
     const rowNum = r0 + 1;
     const section = resolveOutgoingsSection_(rowNum);
@@ -1053,7 +1101,11 @@ export function projectOutgoingItemsToGrid({
   }
 
   for (const it of items || []) {
-    const rowNum = Number(it.sheet_row_num);
+    const pinnedRn = it?.sheet_row_num != null ? Number(it.sheet_row_num) : NaN;
+    const rowNum =
+      it?.sheet_row_num != null && Number.isInteger(pinnedRn)
+        ? pinnedRn
+        : (it?.id && placedRowByItemId.has(it.id) ? placedRowByItemId.get(it.id) : NaN);
     const r0 = rowNum - 1;
     const isAllowedProjectedRow =
       Boolean(resolveOutgoingsSection_(rowNum)) ||
@@ -1081,11 +1133,7 @@ export function projectOutgoingItemsToGrid({
       strictYmWindow,
     });
 
-    const useScalarFallback =
-      Object.keys(rawScalars).length === 0 &&
-      Object.keys(monthlyAmounts).length === 0 &&
-      Object.keys(customFormulas).length === 0 &&
-      Object.keys(cellNotes).length === 0;
+    const useScalarFallback = !Object.keys(rawScalars).some((k) => !k.startsWith("_"));
 
     const scalarFallback = {
       0: it.name || "",
@@ -1128,7 +1176,7 @@ export function projectOutgoingItemsToGrid({
 
   for (let r = 0; r < valuesGrid.length; r++) valuesGrid[r] = trimTrailingEmptyGridCells_(valuesGrid[r]);
   for (let r = 0; r < formulasGrid.length; r++) formulasGrid[r] = trimTrailingEmptyGridCells_(formulasGrid[r]);
-  return { valuesGrid, formulasGrid, notesGrid };
+  return { valuesGrid, formulasGrid, notesGrid, placedRowByItemId };
 }
 
 // ============================================================================
@@ -1284,9 +1332,31 @@ export function projectContractorEntriesToOutgNotesGrid({
   }
 
   const rowByItemId = outgoingRowById instanceof Map ? new Map(outgoingRowById) : new Map();
+  const usedContrRows = new Set(rowByItemId.values());
   for (const it of outgoingItems || []) {
-    if (it?.id && Number.isInteger(Number(it.sheet_row_num))) {
-      rowByItemId.set(it.id, Number(it.sheet_row_num));
+    const rn = Number(it?.sheet_row_num);
+    if (it?.id && it?.sheet_row_num != null && Number.isInteger(rn) && rn >= 13 && rn <= 111) {
+      rowByItemId.set(it.id, rn);
+      usedContrRows.add(rn);
+    }
+  }
+  for (const it of outgoingItems || []) {
+    if (!it?.id || rowByItemId.has(it.id)) continue;
+    const sec = String(it.section || "").trim().toLowerCase();
+    if (sec !== "contractor" && sec !== "making_up_cos") continue;
+    if (sec === "making_up_cos") {
+      if (!usedContrRows.has(111)) {
+        usedContrRows.add(111);
+        rowByItemId.set(it.id, 111);
+      }
+      continue;
+    }
+    for (let r = 13; r <= 110; r++) {
+      if (!usedContrRows.has(r)) {
+        usedContrRows.add(r);
+        rowByItemId.set(it.id, r);
+        break;
+      }
     }
   }
   const ymToCol = ymLookups?.Outgoings?.ymToCol || buildHeaderYmLookupFromGrid_("OutgNotes", valuesGrid).ymToCol;
@@ -1755,7 +1825,51 @@ export function projectBudgetItemsToGrid({
   }
   const budLookup = ymLookups?.Budget || buildHeaderYmLookupFromGrid_("Budget", valuesGrid);
 
-  const occupiedRows = new Set(items.map((it) => Number(it.sheet_row_num)).filter(Number.isInteger));
+  const occupiedRows = new Set();
+  const placedRowByItemId = new Map();
+  for (const it of items || []) {
+    const rn = Number(it?.sheet_row_num);
+    if (it?.sheet_row_num != null && Number.isInteger(rn) && BUDGET_SECTION_BY_ROW.has(rn)) {
+      occupiedRows.add(rn);
+      if (it.id) placedRowByItemId.set(it.id, rn);
+    }
+  }
+  const claimFreeBudRow_ = (minR, maxR) => {
+    for (let r = minR; r <= maxR; r++) {
+      if (!occupiedRows.has(r) && BUDGET_SECTION_BY_ROW.has(r)) {
+        occupiedRows.add(r);
+        return r;
+      }
+    }
+    return null;
+  };
+  const BUDGET_UNPINNED_BOUNDS = {
+    revenue: [8, 9],
+    revenue_retainer: [5, 9],
+    revenue_project: [5, 9],
+    direct_cost: [13, 17],
+    direct_costs: [13, 17],
+    income: [24, 25],
+    manual_income: [24, 25],
+    salary: [58, 112],
+    dividend: [119, 119],
+    dividends: [118, 120],
+    contractor: [126, 141],
+    contractors: [126, 141],
+    making_up_cos: [142, 142],
+    expense: [149, 251],
+    expenses: [149, 251],
+  };
+  for (const it of items || []) {
+    if (!it || placedRowByItemId.has(it.id)) continue;
+    const rn = Number(it.sheet_row_num);
+    if (it.sheet_row_num != null && Number.isInteger(rn) && BUDGET_SECTION_BY_ROW.has(rn)) continue;
+    const sec = String(it.section || "").trim().toLowerCase();
+    const bounds = BUDGET_UNPINNED_BOUNDS[sec];
+    if (!bounds) continue;
+    const assigned = claimFreeBudRow_(bounds[0], bounds[1]);
+    if (assigned !== null && it.id) placedRowByItemId.set(it.id, assigned);
+  }
   for (const rowNum of occupiedRows) {
     const r0 = rowNum - 1;
     if (!BUDGET_SECTION_BY_ROW.has(rowNum)) continue;
@@ -1778,7 +1892,11 @@ export function projectBudgetItemsToGrid({
   }
 
   for (const it of items || []) {
-    const rowNum = Number(it.sheet_row_num);
+    const pinnedRn = it?.sheet_row_num != null ? Number(it.sheet_row_num) : NaN;
+    const rowNum =
+      it?.sheet_row_num != null && Number.isInteger(pinnedRn)
+        ? pinnedRn
+        : (it?.id && placedRowByItemId.has(it.id) ? placedRowByItemId.get(it.id) : NaN);
     const r0 = rowNum - 1;
     if (!BUDGET_SECTION_BY_ROW.has(rowNum)) continue;
 
@@ -1802,11 +1920,7 @@ export function projectBudgetItemsToGrid({
       strictYmWindow,
     });
 
-    const useScalarFallback =
-      Object.keys(rawScalars).length === 0 &&
-      Object.keys(monthlyValues).length === 0 &&
-      Object.keys(customFormulas).length === 0 &&
-      Object.keys(cellNotes).length === 0;
+    const useScalarFallback = !Object.keys(rawScalars).some((k) => !k.startsWith("_"));
 
     const scalarFallback = {
       0: it.name || "",
@@ -1850,7 +1964,7 @@ export function projectBudgetItemsToGrid({
 
   for (let r = 0; r < valuesGrid.length; r++) valuesGrid[r] = trimTrailingEmptyGridCells_(valuesGrid[r]);
   for (let r = 0; r < formulasGrid.length; r++) formulasGrid[r] = trimTrailingEmptyGridCells_(formulasGrid[r]);
-  return { valuesGrid, formulasGrid, notesGrid };
+  return { valuesGrid, formulasGrid, notesGrid, placedRowByItemId };
 }
 
 // ============================================================================
@@ -3014,7 +3128,17 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
       }
     }
 
-    const obsIds = existingEntries.filter((e) => !usedIds.has(e.id)).map((e) => e.id);
+    const inWindowOutYms = new Set(outgNotesLookups?.Outgoings?.ymToCol?.keys?.() || []);
+    const obsIds = existingEntries
+      .filter((e) => {
+        if (usedIds.has(e.id)) return false;
+        const pYm = String(e.period_ym || "").trim();
+        if (/^\d{4}-\d{2}$/.test(pYm) && inWindowOutYms.size > 0 && !inWindowOutYms.has(pYm)) {
+          return false;
+        }
+        return true;
+      })
+      .map((e) => e.id);
     for (let i = 0; i < obsIds.length; i += 200) {
       const { error } = await supabase.from("pulse_contractor_entries").delete().in("id", obsIds.slice(i, i + 200));
       if (error) throw new Error(`Failed deleting pulse_contractor_entries: ${error.message}`);
@@ -3278,7 +3402,8 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
       if (!fyCalendar && ctx.clientId) {
         try {
           const tki = await loadTenantKeyInfo(ctx.clientId, { supabase });
-          if (tki?.fy_start_date) fyCalendar = computeFyCalendar(tki.fy_start_date);
+          const calStart = tki?.sheet_fy_start_date || tki?.fy_start_date;
+          if (calStart) fyCalendar = computeFyCalendar(calStart);
         } catch {
           fyCalendar = null;
         }
@@ -3294,7 +3419,7 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
         const f = String(adj.formula || "").trim();
         const rn = Number(adj.sheet_row_num);
         let semanticFormula = "";
-        if (f.startsWith("=") && !f.toUpperCase().includes("IMPORTRANGE") && !isCanonicalCashBlueprintFormula(f, rn) && fyCalendar) {
+        if (f.startsWith("=") && !isCanonicalCashBlueprintFormula(f, rn) && fyCalendar) {
           const comp = compileA1FormulaToSemantic(f, {
             contextTab: "Cash",
             fyCalendar,
@@ -3374,7 +3499,17 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
         }
       }
       const cashToInsert = [...cashToInsertByKey.values()];
-      const obsIds = existingCash.filter((r) => !usedIds.has(r.id)).map((r) => r.id);
+      const inWindowCashYms = new Set((fyCalendar?.months || []).slice(0, 36).map((m) => m?.ym).filter(Boolean));
+      const obsIds = existingCash
+        .filter((r) => {
+          if (usedIds.has(r.id)) return false;
+          const pYm = String(r.period_ym || "").trim();
+          if (/^\d{4}-\d{2}$/.test(pYm) && inWindowCashYms.size > 0 && !inWindowCashYms.has(pYm)) {
+            return false;
+          }
+          return true;
+        })
+        .map((r) => r.id);
       for (let i = 0; i < obsIds.length; i += 200) {
         const { error } = await supabase
           .from("pulse_cash_adjustments")

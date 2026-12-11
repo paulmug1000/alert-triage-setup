@@ -10,14 +10,12 @@ import { getSupabaseAdmin } from "./supabaseClient.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import { loadTenantKeyInfo, computeDualFyCalendars } from "./tenantKeyInfoService.js";
+import { stripChartSpeakerNoteCodes } from "../config/mgmtRepChartCodes.js";
 import {
-  DEFAULT_REPORTING_WEBAPP_URL,
   ensureEomReportingTabs_,
   getEomReportingControlState,
   saveEomReportingControlState,
-  isValidGoogleScriptUrl,
   resolveLockedReportingWebAppUrl,
-  postGasWebAppLocked_,
   assertPresentationOwnedByClient_,
 } from "./eomTools.js";
 
@@ -305,7 +303,7 @@ export function parsePptxBuffer(pptxBuffer, options = { includeImages: true }) {
         if (text) noteParts.push(text);
       }
       speakerNotes = noteParts.join("\n").trim();
-      const codeMatch = speakerNotes.match(/\[[A-Za-z0-9_]+\]/);
+      const codeMatch = stripChartSpeakerNoteCodes(speakerNotes).match(/\[[A-Za-z0-9_]+\]/);
       if (codeMatch) {
         chartCode = codeMatch[0];
       }
@@ -441,8 +439,8 @@ export function parsePptxBuffer(pptxBuffer, options = { includeImages: true }) {
         }
       }
 
-      // Skip tiny badges or shapes narrower than 95pt (1206500 EMU) or shorter than 35pt (444500 EMU) unless it's a title
-      if (y >= 700000 && (cx < 1206500 || cy < 444500)) {
+      // Skip tiny badges or shapes narrower than 95pt (1206500 EMU) or shorter than 20pt (254000 EMU) unless it's a title
+      if (y >= 700000 && (cx < 1206500 || cy < 254000)) {
         continue;
       }
 
@@ -2510,6 +2508,42 @@ const isLegacyCorruptedRgbColor_ = (fgColor) => {
   return Math.abs(r - 0x16) <= 2 && Math.abs(g - 0x1b) <= 2 && Math.abs(b - 0x2e) <= 2;
 };
 
+const buildNormalizedAbsoluteTransform_ = (rawTransform) => {
+  if (!rawTransform || typeof rawTransform !== "object") return null;
+  const scaleX = rawTransform.scaleX === undefined ? 1 : Number(rawTransform.scaleX);
+  const scaleY = rawTransform.scaleY === undefined ? 1 : Number(rawTransform.scaleY);
+  const shearX = rawTransform.shearX === undefined ? 0 : Number(rawTransform.shearX);
+  const shearY = rawTransform.shearY === undefined ? 0 : Number(rawTransform.shearY);
+  const translateX = Number(rawTransform.translateX ?? 0);
+  const translateY = Number(rawTransform.translateY ?? 0);
+  if (
+    !Number.isFinite(scaleX) || !Number.isFinite(scaleY) ||
+    !Number.isFinite(shearX) || !Number.isFinite(shearY) ||
+    !Number.isFinite(translateX) || !Number.isFinite(translateY)
+  ) {
+    return null;
+  }
+  if (Math.abs(scaleX * scaleY - shearX * shearY) < 1e-9) return null;
+  return {
+    scaleX,
+    scaleY,
+    shearX,
+    shearY,
+    translateX,
+    translateY,
+    unit: rawTransform.unit || "EMU",
+  };
+};
+
+const extractGoogleObjectIdFromShapeName_ = (shapeName) => {
+  const s = String(shapeName || "").trim();
+  if (!s) return "";
+  const m = s.match(/^Google Shape;\d+;([^":\s]+)$/i);
+  if (m) return m[1];
+  if (!/[\s;]/.test(s)) return s;
+  return "";
+};
+
 const inspectSlideElements_ = (slide) => {
   let existingFlagId = null;
   let slideNumShape = null;
@@ -2525,8 +2559,10 @@ const inspectSlideElements_ = (slide) => {
     const topPt = (pe.transform?.translateY || 0) / 12700;
 
     if (pe.image || pe.sheetsChart) {
-      const rightEdge = leftPt + widthPt;
-      if (rightEdge > maxImgRightPt) maxImgRightPt = rightEdge;
+      if (widthPt > 120 && heightPt > 60 && topPt >= 45) {
+        const rightEdge = leftPt + widthPt;
+        if (rightEdge > maxImgRightPt) maxImgRightPt = rightEdge;
+      }
     }
 
     const textElements = pe.shape?.text?.textElements;
@@ -2604,7 +2640,7 @@ const inspectSlideElements_ = (slide) => {
       }
       continue;
     }
-    if (topPt < 45 || widthPt < 95 || heightPt < 35) continue;
+    if (topPt < 45 || widthPt < 95 || heightPt < 20) continue;
 
     candidates.push({
       objectId: pe.objectId,
@@ -2628,6 +2664,7 @@ const inspectSlideElements_ = (slide) => {
   candidates.sort((a, b) => b.textLen - a.textLen || b.area - a.area);
   return {
     narrativeShape: candidates[0] || null,
+    candidates,
     existingFlagId,
     slideNumShape,
     maxImgRightPt,
@@ -2748,11 +2785,13 @@ async function applyNarrativeToSlidesNative_(presentationId, slideUpdates = [], 
       continue;
     }
 
-    let targetShape = inspected.narrativeShape;
-    const needsCleanTemplate = isShapeCorruptedByLegacyNative_(targetShape, inspected.maxImgRightPt, isTakeawaysSlide);
+    const requestedObjId = extractGoogleObjectIdFromShapeName_(update.shapeName);
+    let targetShape =
+      (requestedObjId && (inspected.candidates || []).find((c) => c.objectId === requestedObjId)) ||
+      inspected.narrativeShape;
     let templateDonorShape = null;
 
-    if (needsCleanTemplate) {
+    if (!targetShape) {
       if (donorSlides && donorSlides.length > 0) {
         let donorInfo =
           sIdx >= 0 && sIdx < donorSlides.length ? inspectSlideElements_(donorSlides[sIdx]) : { narrativeShape: null };
@@ -2784,19 +2823,11 @@ async function applyNarrativeToSlidesNative_(presentationId, slideUpdates = [], 
           }
         }
       }
-      if (targetShape && templateDonorShape) {
-        requests.push({ deleteObject: { objectId: targetShape.objectId } });
-        targetShape = null;
-      } else if (!targetShape || targetShape.hasLegacyColor || (!isTakeawaysSlide && inspected.maxImgRightPt > 450 && targetShape.leftPt < 480)) {
-        if (targetShape) {
-          requests.push({ deleteObject: { objectId: targetShape.objectId } });
-          targetShape = null;
-        }
-      }
     }
 
     let targetShapeId = targetShape?.objectId || null;
     let isFreshBox = false;
+    const preservedTransform = targetShapeId ? buildNormalizedAbsoluteTransform_(targetShape?.transform) : null;
     if (!targetShapeId) {
       isFreshBox = true;
       targetShapeId = `pulse_nar_${slideNumber}_${Date.now().toString(36).slice(-4)}`;
@@ -2823,6 +2854,14 @@ async function applyNarrativeToSlidesNative_(presentationId, slideUpdates = [], 
         },
       });
     }
+
+    requests.push({
+      updateShapeProperties: {
+        objectId: targetShapeId,
+        shapeProperties: { autofit: { autofitType: "NONE" } },
+        fields: "autofit.autofitType",
+      },
+    });
 
     const rawLinesList = rawNewText
       .replace(/\r\n/g, "\n")
@@ -2961,6 +3000,16 @@ async function applyNarrativeToSlidesNative_(presentationId, slideUpdates = [], 
               },
             }
           );
+        }
+
+        if (preservedTransform) {
+          requests.push({
+            updatePageElementTransform: {
+              objectId: targetShapeId,
+              applyMode: "ABSOLUTE",
+              transform: preservedTransform,
+            },
+          });
         }
 
         slideResults.push({ slideNumber, pageId, updated: true });
@@ -3118,6 +3167,16 @@ async function applyNarrativeToSlidesNative_(presentationId, slideUpdates = [], 
       cursor += line.length + 1;
     }
 
+    if (preservedTransform) {
+      requests.push({
+        updatePageElementTransform: {
+          objectId: targetShapeId,
+          applyMode: "ABSOLUTE",
+          transform: preservedTransform,
+        },
+      });
+    }
+
     slideResults.push({ slideNumber, pageId, updated: true });
   }
 
@@ -3173,12 +3232,6 @@ export async function handleEomApplyNarrativeToDeck(req, res, sheets) {
     });
   }
 
-  const targetWebAppUrl = resolveLockedReportingWebAppUrl(webAppUrl);
-
-  const candidateSecrets = [
-    (process.env.REPORTING_WEBAPP_SECRET || "").trim(),
-  ].filter(Boolean);
-
   try {
     const ownCheck = await assertPresentationOwnedByClient_({
       sheets,
@@ -3190,68 +3243,20 @@ export async function handleEomApplyNarrativeToDeck(req, res, sheets) {
     }
     const verifiedPresId = ownCheck.presentationId;
 
-    let gasData = null;
-    let gasForbidden = false;
-    let gasForbiddenMsg = "";
-
-    if (isValidGoogleScriptUrl(targetWebAppUrl) && candidateSecrets.length > 0) {
-      for (const secret of candidateSecrets) {
-        try {
-          const gasResp = await postGasWebAppLocked_(targetWebAppUrl, {
-            action: "APPLY_NARRATIVE",
-            secret,
-            clientName,
-            presentationId: verifiedPresId,
-            donorPresentationId: donorPresentationId || "",
-            slideUpdates: slideUpdates.map(u => ({
-              slideNumber: Number(u.slideNumber),
-              shapeName: u.shapeName || "",
-              newText: sanitizeNarrativePunctuation_(String(u.newText || "")),
-              hasFlag: typeof u.hasFlag === "boolean" ? u.hasFlag : undefined,
-              isTakeawaysSlide: Boolean(u.isTakeawaysSlide)
-            }))
-          });
-          const gasText = await gasResp.text();
-          try {
-            gasData = JSON.parse(gasText);
-          } catch (_) { }
-          if (
-            gasResp.status === 401 ||
-            gasResp.status === 403 ||
-            /unauthorized|forbidden/i.test(String(gasData?.error || ""))
-          ) {
-            gasForbidden = true;
-            gasForbiddenMsg = String(gasData?.error || "Forbidden.");
-            break;
-          }
-          if (!gasData || gasData.success || !String(gasData.error || "").includes("Invalid secret token")) {
-            break;
-          }
-        } catch (_) { }
+    let verifiedDonorId = "";
+    if (donorPresentationId) {
+      const donorOwnCheck = await assertPresentationOwnedByClient_({
+        sheets,
+        clientName,
+        presentationId: donorPresentationId,
+      }).catch(() => ({ ok: false }));
+      if (donorOwnCheck?.ok && donorOwnCheck.presentationId) {
+        verifiedDonorId = donorOwnCheck.presentationId;
       }
     }
-
-    if (gasForbidden) {
-      return res.status(403).json({ success: false, error: gasForbiddenMsg || "Forbidden." });
-    }
-
-    // If GAS Web App is unconfigured/unavailable (and did not reject with 401/403), execute 100% natively via Google Slides API
-    if (!gasData || !gasData.success) {
-      let verifiedDonorId = "";
-      if (donorPresentationId) {
-        const donorOwnCheck = await assertPresentationOwnedByClient_({
-          sheets,
-          clientName,
-          presentationId: donorPresentationId,
-        }).catch(() => ({ ok: false }));
-        if (donorOwnCheck?.ok && donorOwnCheck.presentationId) {
-          verifiedDonorId = donorOwnCheck.presentationId;
-        }
-      }
-      gasData = await applyNarrativeToSlidesNative_(verifiedPresId, slideUpdates, {
-        donorPresentationId: verifiedDonorId,
-      });
-    }
+    const gasData = await applyNarrativeToSlidesNative_(verifiedPresId, slideUpdates, {
+      donorPresentationId: verifiedDonorId,
+    });
 
     // Persist applied status in EomNarrativeDrafts and EomReportingConfig!I
     const existing = await readSavedNarrativeDrafts_(sheets, clientName, reportMonthKey);

@@ -66,7 +66,8 @@ export default function EditableSheetEditor({
   const [formulaOverridePrompt, setFormulaOverridePrompt] = useState(null);
 
   const cacheRef = useRef({});
-  const clientKey = client?.clientSheetId || "";
+  const clientKey = client?.clientSheetId || (client?.clientId ? `ws_${client.clientId}` : "") || "";
+  const clientId = client?.clientId || "";
   const masterKey = client?.masterSheetId || "";
 
   const fetchData = useCallback(async (tab = "budget", forceRefresh = false) => {
@@ -85,6 +86,7 @@ export default function EditableSheetEditor({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "get_client_view_data",
+          ...(clientId ? { clientId } : {}),
           clientSheetId: clientKey,
           masterSheetId: masterKey,
           tab,
@@ -117,16 +119,15 @@ export default function EditableSheetEditor({
     } finally {
       setLoading(false);
     }
-  }, [clientKey, masterKey]);
+  }, [clientKey, masterKey, clientId]);
 
   useEffect(() => {
     fetchData("budget");
   }, [fetchData]);
 
   const handleUpdateCell = async (tabName, sheetRow, colIdx, newValue, confirmFormulaOverride = false) => {
-    if (!client || !client.clientSheetId) return;
+    if (!client || (!client.clientSheetId && !client.clientId)) return;
     const isConfirmedOverride = confirmFormulaOverride === true;
-    const clientKey = client.clientSheetId;
     const colLetter = colIndexToLetter(colIdx + 1);
 
     let displayVal = newValue;
@@ -182,6 +183,7 @@ export default function EditableSheetEditor({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "update_view_cell",
+          ...(client?.clientId ? { clientId: client.clientId } : {}),
           clientSheetId: clientKey,
           masterSheetId: masterKey,
           tab: "budget",

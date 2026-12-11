@@ -1288,7 +1288,7 @@ export async function checkPipelineConfirmedOverlap_(clientName, clientSheetId, 
       const pClient = String(pr[0] || "").trim();
       const pJob = String(pr[1] || "").trim();
       const pCode = String(pr[2] || "").trim();
-      const pLikelihood = String(pr[39] || "").trim();
+      const pLikelihood = String(pr[39] ?? "").trim();
       const pCopied = String(pr[107] || "").trim();
       if (!pClient && !pJob && !pCode) continue;
 
@@ -1314,7 +1314,10 @@ export async function checkPipelineConfirmedOverlap_(clientName, clientSheetId, 
 
       if (!pipeMatch) continue;
 
-      const likelihoodIs0 = (pipeMatch.likelihood === "0%" || pipeMatch.likelihood === "0");
+      const matchLikelihood = String(pipeMatch.likelihood ?? "").trim();
+      const pLikeNum = matchLikelihood !== "" ? Number(matchLikelihood.replace(/%/g, "")) : NaN;
+      const likelihoodIs0 =
+        matchLikelihood === "0%" || matchLikelihood === "0" || (Number.isFinite(pLikeNum) && pLikeNum === 0);
       const copiedIsYes = (pipeMatch.copiedToConf.toLowerCase() === "yes");
       if (likelihoodIs0 || copiedIsYes) continue;
 
@@ -3262,7 +3265,7 @@ async function applyOutgoingsRowFormatting_(sheets, clientSheetId, targetSheetRo
 
 export async function pushCategoryPLAmountsToOutgoings_(sheets, masterSheetId, clientSheetId, categoryName, targetSheetRow, options = {}) {
   if (!masterSheetId || !clientSheetId || !categoryName || !targetSheetRow) return false;
-  if (Number(targetSheetRow) === 225 || Number(targetSheetRow) === 226) return false;
+  if (Number(targetSheetRow) === 225 || Number(targetSheetRow) === 226 || Number(targetSheetRow) === 238) return false;
   const normClean = categoryName.replace(/^\d+\s*[-–]\s*/, "").trim().toLowerCase();
   if (normClean === "recharged expenses (forecast)" || normClean === "recharged expenses recovery") return false;
 
@@ -4850,7 +4853,16 @@ export async function checkPartPaidBalances_(clientName, clientSheetId, masterSh
             let periodYm = "";
             const relOutgoingItems = sharedData?.outgoingItems || sharedData?.relationalBundle?.outgoingItems || null;
             if (Array.isArray(relOutgoingItems)) {
-              const matchedOutg = relOutgoingItems.find((it) => Number(it.sheet_row_num) === rIdx + 1);
+              const normContr = String(contractor || "").trim().toLowerCase();
+              const matchedOutg =
+                relOutgoingItems.find((it) => it?.sheet_row_num != null && Number(it.sheet_row_num) === rIdx + 1) ||
+                (normContr
+                  ? relOutgoingItems.find(
+                      (it) =>
+                        ["contractor", "expense"].includes(String(it?.section || "").toLowerCase()) &&
+                        String(it?.name || "").trim().toLowerCase() === normContr
+                    )
+                  : null);
               if (matchedOutg?.id) outgoingItemUuid = matchedOutg.id;
             }
             const hdrCell = outgoingsData?.[0]?.values?.[cIdx]?.formattedValue || "";

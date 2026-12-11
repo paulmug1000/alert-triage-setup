@@ -412,9 +412,11 @@ export function buildInvCompLeftRows({
     const T = getVal(idxT2);
 
     const rate = isBlankCell(M) ? 1 : (toNumOrNull(M) || 1);
-    const C = isBlankCell(R) ? "" : gsRound(toNumOrZero(R) / rate, 2);
-    const D = isBlankCell(S) ? "" : gsRound(toNumOrZero(S) / rate, 2);
-    const E = isBlankCell(T) ? "" : gsRound(toNumOrZero(T) / rate, 2);
+    const isQbSystem = gsEq(accountingSystem, "QuickBooks");
+    const convInvHome = (v) => gsRound(isQbSystem ? toNumOrZero(v) * rate : toNumOrZero(v) / rate, 2);
+    const C = isBlankCell(R) ? "" : convInvHome(R);
+    const D = isBlankCell(S) ? "" : convInvHome(S);
+    const E = isBlankCell(T) ? "" : convInvHome(T);
     const F = formatInvNumber_(N, f1Format);
     const I = parsePaidDateCell_(O, accountingSystem);
     const J = normalizeAppInvoiceStatus_(P, Q, accountingSystem);
@@ -2030,14 +2032,22 @@ export function evaluateRelationalDirDomain({
     if (isBlankCell(AB)) continue;
 
     const rate = isBlankCell(AM) ? 1 : (toNumOrNull(AM) || 1);
-    const C = isBlankCell(AD) ? "" : gsRound(toNumOrZero(AD) / rate, 2);
+    const dirTool = String(
+      entityInputs?.tenantKeyInfo?.accounting_tool ||
+        masterBundle?.tenantKeyInfo?.accounting_tool ||
+        getCell(keyInfoGrid, 3, 16) ||
+        ""
+    ).trim();
+    const isQbDir = /quickbooks/i.test(dirTool) && !gsEq(f2Mode, "Xero conv");
+    const convDirCost = (v) => gsRound(isQbDir ? toNumOrZero(v) * rate : toNumOrZero(v), 2);
+    const C = isBlankCell(AD) ? "" : convDirCost(AD);
     let F = "";
     if (gsEq(f2Mode, "Actual")) F = AG;
     else if (gsEq(f2Mode, "Xero conv")) F = gsEq(AG, "PAID") ? "Paid" : gsEq(AG, "AUTHORISED") ? "Received" : "";
     else F = gsEq(AG, "PAID") ? "Paid" : gsEq(AG, "UNPAID") ? "Received" : "";
 
-    const I = isBlankCell(AJ) ? "" : gsRound(toNumOrZero(AJ) / rate, 2);
-    const J = isBlankCell(AK) ? "" : gsRound(toNumOrZero(AK) / rate, 2);
+    const I = isBlankCell(AJ) ? "" : convDirCost(AJ);
+    const J = isBlankCell(AK) ? "" : convDirCost(AK);
 
     jnlAoObjs.push({
       cells: [AB, AC, C, AE, AF, F, String(AH ?? ""), AI, I, J, AL, AM, AN, AO, AP],

@@ -774,11 +774,11 @@ export default function PortalOutgoingsView({
           }
         }
 
-        if (item.outgoingItemUuid && (Object.keys(ymChanges).length > 0 || changedPct !== undefined)) {
+        if ((item.outgoingItemUuid || category === "dividends") && (Object.keys(ymChanges).length > 0 || changedPct !== undefined)) {
           entityWrites.push({
-            outgoingItemUuid: item.outgoingItemUuid,
+            outgoingItemUuid: item.outgoingItemUuid || "",
             monthlyYmValues: ymChanges,
-            ...(category === "dividends" ? { isDividend: true } : {}),
+            ...(category === "dividends" ? { isDividend: true, dividendSlot: itemIdx + 1 } : {}),
             ...(changedPct !== undefined ? { deliveryPct: changedPct } : {}),
           });
         }

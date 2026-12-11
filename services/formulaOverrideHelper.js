@@ -11,6 +11,7 @@ import {
   parseSheetDate,
   isNoEndDateSentinel,
   normalizeLikelihoodInput,
+  sanitizeSpreadsheetTerms,
 } from "../utils/helpers.js";
 
 const CORE_CLIENT_TAB_SET_EXTRA = ["REF", "AppData", "FormCheck"];
@@ -514,6 +515,19 @@ export function detectJobFormulaConflicts_({ job, tabName = "Confirmed", updates
  * Builds the standardized HTTP 409 payload when an edit would overwrite one or
  * more formula cells. Enforces strict non-admin zero-spreadsheet redaction.
  */
+function sanitizeNonAdminFormulaFieldLabel_(rawLabel = "") {
+  const s = String(rawLabel || "")
+    .replace(/\s*\([A-Z]{1,3}\)\s*$/g, "")
+    .replace(/\b(Cash|Budget|NB\s*to\s*find|NBtoFind|Outgoings|Performance|Salaries|Salary|Contractor)\s+row\s+\d+\b/gi, (m, tab) => {
+      const tLow = String(tab).toLowerCase();
+      if (tLow === "salary" || tLow === "salaries") return "Salary entry";
+      if (tLow === "contractor") return "Contractor entry";
+      return "This entry";
+    })
+    .trim();
+  return sanitizeSpreadsheetTerms(s) || "This field";
+}
+
 export function buildFormulaOverrideWarningResponse({ conflicts = [], isSysAdmin = false }) {
   const safeConflicts = (Array.isArray(conflicts) ? conflicts : []).map((c) => {
     if (isSysAdmin) {
@@ -525,7 +539,7 @@ export function buildFormulaOverrideWarningResponse({ conflicts = [], isSysAdmin
       };
     }
     return {
-      fieldName: c.fieldName,
+      fieldName: sanitizeNonAdminFormulaFieldLabel_(c.fieldName),
       isExternalOrCustomTab: Boolean(c.isExternalOrCustomTab),
     };
   });
@@ -560,8 +574,9 @@ export function buildFormulaOverrideWarningResponse({ conflicts = [], isSysAdmin
     statusCode: 409,
     success: false,
     requiresFormulaOverride: true,
+    error: isSysAdmin ? error : sanitizeSpreadsheetTerms(error),
     formulaConflicts: safeConflicts,
-    error,
+    conflicts: safeConflicts,
   };
 }
 

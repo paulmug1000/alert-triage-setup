@@ -696,6 +696,104 @@ export function resolveLiveJobCalcsRow(liveLookup, jobId, off, periodIdForOff = 
   return liveLookup.byJobOffset?.get(`${jobId}:${off}`) || null;
 }
 
+function isCustomNonDefaultRollupFormula_(formulaStr, kind) {
+  if (typeof formulaStr !== "string" || !formulaStr.trim().startsWith("=")) return false;
+  const f = formulaStr.trim().toUpperCase();
+  if (kind === "bw") {
+    return !(f.includes("SUMIFS(AP:AP") || (f.includes("IF(") && f.includes("AJ")));
+  }
+  if (kind === "dc") {
+    return !(f.includes("SUMIFS(BY:BY") || (f.includes("IF(") && f.includes("AJ")));
+  }
+  return true;
+}
+
+export function computeLiveJobParentAndChildRollupCols({
+  job,
+  tabName = "Confirmed",
+  off = 0,
+  rawScalars = {},
+  scalarFallback = {},
+  mappedInvMeta = [],
+  mappedExpMeta = [],
+  headerRow = [],
+} = {}) {
+  const out = {};
+  const customF = job?.custom_formulas && typeof job.custom_formulas === "object" ? job.custom_formulas : {};
+  if (off > 0) {
+    if (!isCustomNonDefaultRollupFormula_(customF[`${off}:74`], "bw")) out[74] = "-";
+    if (!isCustomNonDefaultRollupFormula_(customF[`${off}:106`], "dc")) out[106] = "-";
+    return out;
+  }
+
+  const cust = String(rawScalars["0"] ?? scalarFallback[0] ?? job?.customer_name ?? "").trim();
+  const jName = String(rawScalars["1"] ?? scalarFallback[1] ?? job?.job_name ?? "").trim();
+  if (!cust || !jName) {
+    if (!isCustomNonDefaultRollupFormula_(customF["74"] ?? customF["0:74"], "bw")) out[74] = "-";
+    if (!isCustomNonDefaultRollupFormula_(customF["106"] ?? customF["0:106"], "dc")) out[106] = "-";
+    return out;
+  }
+
+  const startVal = rawScalars["37"] ?? scalarFallback[37] ?? job?.start_date ?? "";
+  const hasStart = String(startVal ?? "").trim() !== "";
+  const jobTypeStr = String(rawScalars["35"] ?? scalarFallback[35] ?? job?.job_type ?? "").trim();
+  const revNum = parseNumericOrDefault_(rawScalars["32"] ?? scalarFallback[32] ?? job?.revenue, 0);
+  const dcNum = parseNumericOrDefault_(rawScalars["33"] ?? scalarFallback[33] ?? job?.direct_costs, 0);
+  const rechNum =
+    tabName === "Confirmed"
+      ? parseNumericOrDefault_(rawScalars["17"] ?? scalarFallback[17] ?? job?.recharged_expenses, 0)
+      : 0;
+
+  let sumInv = 0;
+  for (const m of mappedInvMeta || []) {
+    const it = m?.item;
+    if (!it) continue;
+    const rawAmt = Array.isArray(it.raw_cells) && it.raw_cells.length > 0 ? it.raw_cells[0] : it.amount;
+    sumInv += parseNumericOrDefault_(rawAmt, 0);
+  }
+  let sumExp = 0;
+  for (const m of mappedExpMeta || []) {
+    const it = m?.item;
+    if (!it) continue;
+    const rawAmt = Array.isArray(it.raw_cells) && it.raw_cells.length > 1 ? it.raw_cells[1] : it.amount;
+    sumExp += parseNumericOrDefault_(rawAmt, 0);
+  }
+
+  if (!isCustomNonDefaultRollupFormula_(customF["74"] ?? customF["0:74"], "bw")) {
+    if (!hasStart && revNum === 0 && (tabName !== "Confirmed" || rechNum === 0)) {
+      out[74] = "-";
+    } else if (jobTypeStr !== "Project") {
+      out[74] = "NA";
+    } else {
+      out[74] = Math.round(((revNum + rechNum) - sumInv) * 100) / 100;
+    }
+  }
+  if (!isCustomNonDefaultRollupFormula_(customF["106"] ?? customF["0:106"], "dc")) {
+    if (!hasStart && dcNum === 0) {
+      out[106] = "-";
+    } else if (jobTypeStr !== "Project") {
+      out[106] = "NA";
+    } else {
+      out[106] = Math.round((dcNum - sumExp) * 100) / 100;
+    }
+  }
+
+  const hdrLimit = Math.min(Array.isArray(headerRow) ? headerRow.length : 0, 108);
+  for (let c = 0; c < hdrLimit; c++) {
+    const hLow = String(headerRow[c] || "").trim().toLowerCase();
+    if (!hLow) continue;
+    const hasCustom = isFormulaStr_(customF[String(c)] ?? customF[`0:${c}`]);
+    if (hasCustom) continue;
+    if (hLow === "gross profit") {
+      out[c] = !hasStart && revNum === 0 && dcNum === 0 ? "-" : Math.round((revNum - dcNum) * 100) / 100;
+    } else if (hLow === "margin" || hLow === "gross profit margin") {
+      out[c] = revNum !== 0 ? `${Math.round(((revNum - dcNum) / revNum) * 100)}%` : "-";
+    }
+  }
+
+  return out;
+}
+
 function captureNonSlotRowIntoJob_(vRow, fRow, rowNotes, job, { tabName, rowOffset, calcsRow = null, dateCellsMap = null, r0 = 0 }) {
   const revCalcStart = tabName === "Confirmed" ? 62 : 60;
   const captureCols = [];
@@ -4887,6 +4985,23 @@ export function buildRelationalFormattedTabRowsFromBundle(
             }
           }
         }
+      }
+
+      const liveRollupCols = computeLiveJobParentAndChildRollupCols({
+        job,
+        tabName,
+        off,
+        rawScalars,
+        scalarFallback,
+        mappedInvMeta,
+        mappedExpMeta,
+        headerRow,
+      });
+      for (const [ck, cv] of Object.entries(liveRollupCols)) {
+        const c = parseInt(ck, 10);
+        if (!Number.isInteger(c)) continue;
+        if (Number.isInteger(maxColLimit) && c > maxColLimit) continue;
+        rawRow[c] = cv;
       }
 
       // 5. Format row identically to sheets.spreadsheets.values.batchGet(FORMATTED_VALUE)

@@ -354,20 +354,20 @@ export function synthesizeAccountingInvoiceRow(rec, headers = []) {
     put(findCol(["draftamount"], 7), rec.draft_amount ?? 0);
   } else {
     put(findCol(["invoiceid", "id"], 0), rec.external_id ?? "");
-    put(findCol(["contactname", "client", "customer"], 1), rec.contact_name ?? "");
+    put(findCol(["contactname", "clientname", "client", "customer"], 1), rec.contact_name ?? "");
     put(findCol(["invoicenumber", "invoiceno", "docnumber"], 2), rec.invoice_number ?? "");
-    put(findCol(["reference", "ref"], 3), rec.reference || rec.description || "");
+    put(findCol(["reference", "ref", "description", "desc"], 3), rec.reference || rec.description || "");
     put(findCol(["type", "invoicetype"], 4), rec.invoice_type || "ACCREC");
-    put(findCol(["date", "issuedate", "txndate"], 5), rec.issue_date ?? "");
+    put(findCol(["date", "issuedate", "sentdate", "txndate"], 5), rec.issue_date ?? "");
     put(findCol(["duedate"], 6), rec.due_date ?? "");
     put(findCol(["status"], 7), rec.status ?? "");
     put(findCol(["amountdue", "balance"], 8), rec.amount_due ?? 0);
     put(findCol(["amountpaid"], 9), rec.amount_paid ?? 0);
     put(findCol(["total", "gross", "totalamt", "totalincltax"], 10), rec.total ?? 0);
-    put(findCol(["fullypaidondate", "paiddate", "fullypaidon", "datepaid"], 11), rec.fully_paid_date ?? "");
+    put(findCol(["fullypaidondate", "fullypaiddate", "paiddate", "fullypaidon", "datepaid"], 11), rec.fully_paid_date ?? "");
     put(findCol(["senttocontact"], 12), rec.sent_to_contact ?? "");
-    put(findCol(["subtotal", "net", "totalexcltax"], 13), rec.sub_total ?? 0);
-    put(findCol(["totaltax", "taxtotal", "vat"], 14), rec.tax_total ?? 0);
+    put(findCol(["subtotal", "subtotalexclvat", "net", "totalexcltax"], 13), rec.sub_total ?? 0);
+    put(findCol(["totaltax", "totaltaxvat", "taxtotal", "vat"], 14), rec.tax_total ?? 0);
     put(findCol(["currencycode", "currency"], 15), rec.currency_code || "GBP");
     put(findCol(["currencyrate", "rate", "exchangerate"], 16), rec.currency_rate ?? 1);
     put(findCol(["rechargedamount"], 17), rec.recharged_amount ?? 0);
@@ -726,20 +726,20 @@ export async function syncMasterIngestionRowsAdaptive_(
 export function parseInvFromAppGrid({ clientId, clientName, grid = [] }) {
   const headers = Array.isArray(grid[0]) ? trimTrailingEmptyCells_(grid[0]) : [];
   const cId = findColByHeader_(headers, ["invoiceid", "id"], 0);
-  const cContact = findColByHeader_(headers, ["contactname", "client", "customer"], 1);
-  const cInvNo = findColByHeader_(headers, ["invoicenumber", "invoiceno"], 2);
-  const cRef = findColByHeader_(headers, ["reference", "ref"], 3);
+  const cContact = findColByHeader_(headers, ["contactname", "clientname", "client", "customer"], 1);
+  const cInvNo = findColByHeader_(headers, ["invoicenumber", "invoiceno", "docnumber"], 2);
+  const cRef = findColByHeader_(headers, ["reference", "ref", "description", "desc"], 3);
   const cType = findColByHeader_(headers, ["type", "invoicetype"], 4);
-  const cDate = findColByHeader_(headers, ["date", "issuedate"], 5);
+  const cDate = findColByHeader_(headers, ["date", "issuedate", "sentdate", "txndate"], 5);
   const cDue = findColByHeader_(headers, ["duedate"], 6);
   const cStatus = findColByHeader_(headers, ["status"], 7);
-  const cAmtDue = findColByHeader_(headers, ["amountdue"], 8);
+  const cAmtDue = findColByHeader_(headers, ["amountdue", "balance"], 8);
   const cAmtPaid = findColByHeader_(headers, ["amountpaid"], 9);
-  const cTotal = findColByHeader_(headers, ["total", "gross"], 10);
-  const cPaidDate = findColByHeader_(headers, ["fullypaidondate", "paiddate"], 11);
+  const cTotal = findColByHeader_(headers, ["total", "gross", "totalamt", "totalincltax"], 10);
+  const cPaidDate = findColByHeader_(headers, ["fullypaidondate", "fullypaiddate", "paiddate", "fullypaidon", "datepaid"], 11);
   const cSent = findColByHeader_(headers, ["senttocontact"], 12);
-  const cSub = findColByHeader_(headers, ["subtotal", "net"], 13);
-  const cTax = findColByHeader_(headers, ["totaltax", "taxtotal", "vat"], 14);
+  const cSub = findColByHeader_(headers, ["subtotal", "subtotalexclvat", "net", "totalexcltax"], 13);
+  const cTax = findColByHeader_(headers, ["totaltax", "totaltaxvat", "taxtotal", "vat"], 14);
   const cCurr = findColByHeader_(headers, ["currencycode", "currency"], 15);
   const cRate = findColByHeader_(headers, ["currencyrate", "rate"], 16);
   const cRech = findColByHeader_(headers, ["rechargedamount"], 17);
@@ -1028,7 +1028,12 @@ export function projectPLLinesToGrid({
   minRows = 0,
 }) {
   const filtered = (records || []).filter((r) => (r.source_tab || "PLFromApp") === sourceTab);
-  return projectRawRowsToGrid_({ headers, records: filtered, minRows });
+  return projectRawRowsToGrid_({
+    headers,
+    records: filtered,
+    minRows,
+    synthesizeRow: (row) => synthesizePlLineRow(row),
+  });
 }
 
 // ============================================================================

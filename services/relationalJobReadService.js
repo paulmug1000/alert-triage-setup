@@ -25,6 +25,7 @@ import {
   LIVE_VECTOR_CALCS_COL_SET,
   buildLiveJobCalcsLookupFromBundle,
   resolveLiveJobCalcsRow,
+  computeLiveJobParentAndChildRollupCols,
   getInvoiceSlotDefs_,
   getExpenseSlotDefs_,
   extractJobAddedMeta,
@@ -34,7 +35,7 @@ import {
   preloadClientRelationalInputsBundle,
 } from "./relationalInputsService.js";
 import { buildClientHeaderYmLookups } from "./phase8BridgeLayoutService.js";
-import { preloadClientRelationalMasterBundle } from "./relationalMasterService.js";
+import { preloadClientRelationalMasterBundle, synthesizeAccountingInvoiceRow } from "./relationalMasterService.js";
 import { evaluateRelationalDomainPayload } from "./relationalComparisonEngine.js";
 import {
   loadTenantKeyInfo,
@@ -319,6 +320,7 @@ export function buildTypedJobReadRecordsFromBundle(
     retainerPeriodsByJobId: bundle.retainerPeriodsByJobId,
     seriesById: bundle.relLookup?.seriesById,
     bridgeLayoutByEntityKey: bridgeLayoutMap,
+    tabName,
   });
 
   const rowRecords = [];
@@ -598,6 +600,24 @@ export function buildTypedJobReadRecordsFromBundle(
             if (isNonEmptyCell_(cv)) rawCellsMap[c] = cv;
           }
         }
+      }
+
+      const liveRollupCols = computeLiveJobParentAndChildRollupCols({
+        job,
+        tabName,
+        off,
+        rawScalars,
+        scalarFallback,
+        mappedInvMeta,
+        mappedExpMeta,
+        headerRow,
+      });
+      for (const [ck, cv] of Object.entries(liveRollupCols)) {
+        const c = parseInt(ck, 10);
+        if (!Number.isInteger(c)) continue;
+        if (Number.isInteger(maxColLimit) && c > maxColLimit) continue;
+        if (isNonEmptyCell_(cv)) rawCellsMap[c] = cv;
+        else delete rawCellsMap[c];
       }
 
       // 5. Format populated sparse fields identically to FORMATTED_VALUE
@@ -1434,11 +1454,7 @@ export function buildAllClientJobsDirectFromBundle(
     });
 
     const tabJobs = [];
-    // Keep exact legacy Pipeline horizon (`ri = 5` -> 1-based row 6) when reading compat rows,
-    // UNLESS a pure_relational unpinned job landed on rows 2..5 (zero rows existed < 6 in legacy blueprints).
-    const startRowNum = currentTab === "Pipeline" ? 6 : 2;
-    // Wait: if any Pipeline record in pure_relational has sheet_row_num === null and was placed at cursorRow=2..5,
-    // preserve exact parity with `buildRelationalFormattedTabRowsFromBundle` -> `parseTabJobs` (`ri = 5`, rowNum >= 6).
+    const startRowNum = 2;
     let ri = startRowNum;
     while (ri <= maxRowNum) {
       const rec = rowsByNum.get(ri);
@@ -2015,61 +2031,6 @@ function matchCatalogJobRecord_(jobs, targetJob) {
   return null;
 }
 
-const LEGAL_SUFFIX_RE = /\b(ltd|limited|inc|incorporated|llp|llc|plc|gmbh|pty|co|company|group|uk)\b/g;
-function normalizeEntityName_(raw) {
-  return String(raw || "")
-    .toLowerCase()
-    .replace(/&/g, " and ")
-    .replace(LEGAL_SUFFIX_RE, " ")
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim();
-}
-
-function tokenOverlap_(a, b) {
-  const ta = normalizeEntityName_(a).split(/\s+/).filter((t) => t.length >= 2);
-  const tb = new Set(normalizeEntityName_(b).split(/\s+/).filter((t) => t.length >= 2));
-  if (ta.length === 0 || tb.size === 0) return 0;
-  let hits = 0;
-  for (const t of ta) if (tb.has(t)) hits++;
-  return hits / Math.max(ta.length, tb.size);
-}
-
-function scoreAccountingItemMatchLocal_(item, targetJob, itemType) {
-  if (!targetJob) return { score: 0, isLikelyMatch: false };
-  let score = 0;
-  const targetClient = normalizeStr_(targetJob.client);
-  const targetJobName = normalizeStr_(targetJob.jobName);
-  const targetCode = normalizeKey_(targetJob.projectCode);
-  const itemText = `${item.client || ""} ${item.job || ""} ${item.reference || ""} ${item.description || ""} ${item.contactName || ""}`.toLowerCase();
-
-  if (targetCode && !["", "-", "n/a", "none", "—"].includes(targetCode) && itemText.includes(targetCode)) score += 60;
-  if (itemType === "invoice" && targetClient) {
-    const ov = tokenOverlap_(item.client, targetClient);
-    if (ov >= 0.8) score += 50;
-    else if (ov >= 0.4) score += 30;
-  }
-  if (targetJobName) {
-    const textForJob = `${item.job || ""} ${item.reference || ""} ${item.description || ""}`;
-    const ov = tokenOverlap_(textForJob, targetJobName);
-    if (ov >= 0.6) score += 35;
-    else if (ov >= 0.25) score += 18;
-  }
-  if (targetClient && itemType === "directCost") {
-    const ov = tokenOverlap_(itemText, targetClient);
-    if (ov >= 0.5) score += 20;
-  }
-  const targetAmt =
-    itemType === "invoice"
-      ? parseMoneySimple_(targetJob.expectedAmount || targetJob.revenue)
-      : parseMoneySimple_(targetJob.expectedAmount || targetJob.directCosts);
-  if (targetAmt > 0 && item.amount > 0) {
-    const rel = Math.abs(targetAmt - item.amount) / Math.max(targetAmt, item.amount);
-    if (rel < 0.02) score += 25;
-    else if (rel < 0.15) score += 10;
-  }
-  return { score, isLikelyMatch: score >= 35 };
-}
-
 /**
  * Pure relational replacement for `getAccountingCatalog` (`accountingCatalogService.js`)
  * using SQL bundles + `evaluateRelationalDomainPayload` directly without virtual sheet calls.
@@ -2080,6 +2041,7 @@ export async function loadAccountingCatalogDirect({
   targetJob = null,
   lookbackMonths = 3,
 } = {}) {
+  const { scoreAccountingItemMatch, buildExpenseDescription_ } = await import("./accountingCatalogService.js");
   if (!sbCtx?.clientId) throw new Error("Missing resolved Supabase client context.");
   const cleanLookback = ALLOWED_LOOKBACK_MONTHS.has(Number(lookbackMonths)) ? Number(lookbackMonths) : 3;
 
@@ -2289,9 +2251,11 @@ export async function loadAccountingCatalogDirect({
       .filter((rec) => (rec?.record_kind || "invoice") === "invoice")
       .sort((a, b) => (Number(a?.sort_order ?? a?.sheet_row_num ?? 0) || 0) - (Number(b?.sort_order ?? b?.sheet_row_num ?? 0) || 0));
     for (const rec of sortedInvRecs) {
-      const rNum = Number(rec.sort_order ?? rec.sheet_row_num ?? 0) || 0;
-      if (rNum > 5290) continue;
-      if (Array.isArray(rec.raw_row) && rec.raw_row.length > 0) invFromAppRows.push(rec.raw_row);
+      const row =
+        Array.isArray(rec.raw_row) && rec.raw_row.length > 0
+          ? rec.raw_row
+          : synthesizeAccountingInvoiceRow(rec, invHeaders);
+      if (row.length > 0) invFromAppRows.push(row);
     }
     const metaIndex = buildInvFromAppMetaMap(invFromAppRows, invFormatRule);
 
@@ -2382,7 +2346,7 @@ export async function loadAccountingCatalogDirect({
         continue;
       }
       if (item.dateTs && item.dateTs < cutoffMs) continue;
-      const { score, isLikelyMatch } = scoreAccountingItemMatchLocal_(item, resolvedTargetJob, "invoice");
+      const { score, isLikelyMatch } = scoreAccountingItemMatch(item, resolvedTargetJob, "invoice");
       if (otherPlacements.length > 0) {
         const primaryJob = otherPlacements[0].job;
         assignedToOtherJobs.push({
@@ -2472,45 +2436,84 @@ export async function loadAccountingCatalogDirect({
     const itemByRow = new Map();
     for (const it of inputsBundle?.outgoingItems || []) {
       if (it?.id) itemById.set(it.id, it);
-      if (Number.isInteger(Number(it?.sheet_row_num))) itemByRow.set(Number(it.sheet_row_num), it);
+      const hasValidRow = it?.sheet_row_num != null && it?.sheet_row_num !== "" && Number.isInteger(Number(it.sheet_row_num));
+      const sheetRow = hasValidRow ? Number(it.sheet_row_num) : null;
+      if (sheetRow !== null) itemByRow.set(sheetRow, it);
       if (hasNormalizedContractorEntries) continue;
-      const notesObj = it?.cell_notes && typeof it.cell_notes === "object" ? it.cell_notes : {};
-      const sheetRow = Number(it?.sheet_row_num) || 0;
-      if (sheetRow >= 13 && sheetRow <= 110) {
+      const itemSecLow = String(it?.section || "").trim().toLowerCase();
+      if ((sheetRow !== null && sheetRow >= 13 && sheetRow <= 110) || (sheetRow === null && itemSecLow === "contractor")) {
         const cName = normalizeStr_(it.name || it.raw_scalars?.["0"]) || "Contractor";
+        const notesObj = it?.cell_notes && typeof it.cell_notes === "object" ? it.cell_notes : {};
+        const seenAppMonth = new Set();
         for (const [colKey, noteVal] of Object.entries(notesObj)) {
           const cIdx = Number(colKey);
           if (!Number.isInteger(cIdx)) continue;
+          const mLabel = outColToLabel.get(cIdx) || "";
           for (const blk of parseOutgoingsNoteBlocksLocal_(noteVal)) {
             const idKey = normalizeKey_(blk.appId);
             if (!idKey) continue;
+            seenAppMonth.add(`${idKey}::${mLabel}`);
             if (!outgoingsByAppId.has(idKey)) outgoingsByAppId.set(idKey, []);
             outgoingsByAppId.get(idKey).push({
               contractorName: cName,
-              monthLabel: outColToLabel.get(cIdx) || "",
+              monthLabel: mLabel,
+            });
+          }
+        }
+        const fieldNotesObj = it?.field_notes && typeof it.field_notes === "object" ? it.field_notes : {};
+        for (const [fKey, noteVal] of Object.entries(fieldNotesObj)) {
+          if (!fKey.startsWith("ym:")) continue;
+          const ym = fKey.slice(3).trim();
+          const mLabel = ym ? formatCatalogMonthHeader_(ym) : "";
+          for (const blk of parseOutgoingsNoteBlocksLocal_(noteVal)) {
+            const idKey = normalizeKey_(blk.appId);
+            if (!idKey) continue;
+            const dedKey = `${idKey}::${mLabel}`;
+            if (seenAppMonth.has(dedKey)) continue;
+            seenAppMonth.add(dedKey);
+            if (!outgoingsByAppId.has(idKey)) outgoingsByAppId.set(idKey, []);
+            outgoingsByAppId.get(idKey).push({
+              contractorName: cName,
+              monthLabel: mLabel,
             });
           }
         }
       }
     }
     for (const ce of contractorEntries) {
+      const hasCeRow = ce?.sheet_row_num != null && ce?.sheet_row_num !== "" && Number.isInteger(Number(ce.sheet_row_num));
+      const ceRow = hasCeRow ? Number(ce.sheet_row_num) : null;
       const parentItem =
         (ce.outgoing_item_id && itemById.get(ce.outgoing_item_id)) ||
-        (Number.isInteger(Number(ce.sheet_row_num)) && itemByRow.get(Number(ce.sheet_row_num))) ||
+        (ceRow !== null && itemByRow.get(ceRow)) ||
         null;
+      const parentSecLow = String(parentItem?.section || "").trim().toLowerCase();
+      if (ceRow === 111 || parentSecLow === "making_up_cos") continue;
       const cName = normalizeStr_(parentItem?.name || parentItem?.raw_scalars?.["0"]) || "Contractor";
       const ym = normalizeStr_(ce.period_ym);
       const mLabel = ym
         ? formatCatalogMonthHeader_(ym)
         : outColToLabel.get(Number(ce.sheet_col_idx)) || "";
-      for (const blk of parseOutgoingsNoteBlocksLocal_(ce.raw_block)) {
-        const idKey = normalizeKey_(blk.appId);
-        if (!idKey) continue;
-        if (!outgoingsByAppId.has(idKey)) outgoingsByAppId.set(idKey, []);
-        outgoingsByAppId.get(idKey).push({
-          contractorName: cName,
-          monthLabel: mLabel,
-        });
+      const blks = parseOutgoingsNoteBlocksLocal_(ce.raw_block);
+      if (blks.length > 0) {
+        for (const blk of blks) {
+          const idKey = normalizeKey_(blk.appId);
+          if (!idKey) continue;
+          if (!outgoingsByAppId.has(idKey)) outgoingsByAppId.set(idKey, []);
+          outgoingsByAppId.get(idKey).push({
+            contractorName: cName,
+            monthLabel: mLabel,
+          });
+        }
+      } else if (ce.external_app_id) {
+        const idKey = normalizeKey_(ce.external_app_id);
+        if (idKey) {
+          if (!outgoingsByAppId.has(idKey)) outgoingsByAppId.set(idKey, []);
+          outgoingsByAppId.get(idKey).push({
+            contractorName: cName,
+            monthLabel: mLabel,
+          });
+        }
       }
     }
 
@@ -2568,14 +2571,7 @@ export async function loadAccountingCatalogDirect({
         directCostsMode
       );
 
-      let displayDesc = "";
-      if (contactName && description) {
-        displayDesc = description.toLowerCase().includes(contactName.toLowerCase())
-          ? description
-          : `${contactName} - ${description}`;
-      } else {
-        displayDesc = contactName || description || accountName || "";
-      }
+      const displayDesc = buildExpenseDescription_({ contactName, description, accountName });
 
       items.push({
         key,
@@ -2624,7 +2620,7 @@ export async function loadAccountingCatalogDirect({
         continue;
       }
       if (item.dateTs && item.dateTs < cutoffMs) continue;
-      const { score, isLikelyMatch } = scoreAccountingItemMatchLocal_(item, resolvedTargetJob, "directCost");
+      const { score, isLikelyMatch } = scoreAccountingItemMatch(item, resolvedTargetJob, "directCost");
       if (otherJobPlacements.length > 0) {
         const primaryJob = otherJobPlacements[0].job;
         assignedToOtherJobs.push({

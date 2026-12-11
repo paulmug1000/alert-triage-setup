@@ -136,16 +136,55 @@ const JOB_COMPILER_COLS_EXP = {
 };
 
 function mayNeedOrdinalSemanticRefresh_(existingSem) {
-  return !existingSem || /@\{(?:inv|exp)\.\d+\./.test(existingSem);
+  return Boolean(existingSem !== undefined) || !existingSem;
+}
+
+function hasUuidEntityRef_(sem) {
+  return /@\{(?:job_ref|period_ref|inv_ref|exp_ref)\.[0-9a-f-]{8,}\./i.test(String(sem || ""));
+}
+
+function maskEntityRefs_(sem) {
+  return String(sem || "")
+    .replace(/@\{(?:job_ref|period_ref|inv_ref|exp_ref)\.[0-9a-f-]{8,}\./gi, "@{REF.")
+    .replace(/@\{(?:inv|exp)\.\d+\./gi, "@{REF.");
 }
 
 function shouldAcceptCompiledSemantic_(existingSem, nextSem) {
   if (!nextSem) return false;
   if (!existingSem) return true;
   if (existingSem === nextSem) return false;
-  if (!/@\{(?:inv|exp)\.\d+\./.test(existingSem) || !/@\{(?:inv|exp)\.\d+\./.test(nextSem)) return false;
-  const mask = (s) => String(s).replace(/@\{(inv|exp)\.\d+\./g, "@{$1.#.");
-  return mask(existingSem) === mask(nextSem);
+  if (hasUuidEntityRef_(existingSem) && !hasUuidEntityRef_(nextSem) && maskEntityRefs_(existingSem) === maskEntityRefs_(nextSem)) {
+    return false;
+  }
+  return true;
+}
+
+function pruneStaleSemanticKeys_(sf, activeKeys, { pruneChildKeys = null } = {}) {
+  if (!sf || typeof sf !== "object") return sf;
+  for (const k of Object.keys(sf)) {
+    if (PROTOTYPE_KEYS.has(k) || k.startsWith("_")) continue;
+    if (!activeKeys.has(k)) delete sf[k];
+  }
+  if (sf._exact && typeof sf._exact === "object") {
+    for (const k of Object.keys(sf._exact)) {
+      if (PROTOTYPE_KEYS.has(k) || !activeKeys.has(k)) delete sf._exact[k];
+    }
+    if (Object.keys(sf._exact).length === 0) delete sf._exact;
+  }
+  if (sf._computed && typeof sf._computed === "object") {
+    for (const k of Object.keys(sf._computed)) {
+      if (PROTOTYPE_KEYS.has(k) || !activeKeys.has(k)) delete sf._computed[k];
+    }
+    if (Object.keys(sf._computed).length === 0) delete sf._computed;
+  }
+  if (pruneChildKeys && sf._child && typeof sf._child === "object") {
+    sf._child = { ...sf._child };
+    for (const ck of Object.keys(sf._child)) {
+      if (PROTOTYPE_KEYS.has(ck) || !pruneChildKeys.has(ck)) delete sf._child[ck];
+    }
+    if (Object.keys(sf._child).length === 0) delete sf._child;
+  }
+  return sf;
 }
 
 function buildPureEntityFormulaStatesForTab_({
@@ -268,8 +307,11 @@ function buildPureEntityFormulaStatesForTab_({
     }));
 
     // Auto-compile legacy `field_formulas` and `custom_formulas` (`0:col`), plus self-heal drifted ordinal `@{inv|exp.<N>}` refs
+    const activeJobTopFields = new Set();
+    const activeJobChildKeys = new Set();
     for (const [fName, expr] of Object.entries(job.field_formulas || {})) {
       if (PROTOTYPE_KEYS.has(fName) || fName.startsWith("_") || !isFormulaStr_(expr)) continue;
+      activeJobTopFields.add(fName);
       const prevSem = clonedJob.semantic_formulas[fName];
       if (mayNeedOrdinalSemanticRefresh_(prevSem)) {
         const comp = compileJobEntityA1FormulaToSemantic(expr, {
@@ -300,6 +342,7 @@ function buildPureEntityFormulaStatesForTab_({
       const fName = colToField[col];
       if (!fName || PROTOTYPE_KEYS.has(fName)) continue;
       if (off === 0) {
+        activeJobTopFields.add(fName);
         const prevSem = clonedJob.semantic_formulas[fName];
         if (mayNeedOrdinalSemanticRefresh_(prevSem)) {
           const comp = compileJobEntityA1FormulaToSemantic(expr, {
@@ -320,6 +363,7 @@ function buildPureEntityFormulaStatesForTab_({
           }
         }
       } else {
+        activeJobChildKeys.add(k);
         const prevChildSem = clonedJob.semantic_formulas?._child?.[k];
         if (mayNeedOrdinalSemanticRefresh_(prevChildSem)) {
           const comp = compileJobEntityA1FormulaToSemantic(expr, {
@@ -344,6 +388,7 @@ function buildPureEntityFormulaStatesForTab_({
         }
       }
     }
+    pruneStaleSemanticKeys_(clonedJob.semantic_formulas, activeJobTopFields, { pruneChildKeys: activeJobChildKeys });
 
     const jobInvByOrder = new Map();
     const clonedInvs = (pj.mappedInvMeta || []).map((m, idx) => {
@@ -356,9 +401,12 @@ function buildPureEntityFormulaStatesForTab_({
         semantic_formulas: inv.semantic_formulas && typeof inv.semantic_formulas === "object" ? { ...inv.semantic_formulas } : {},
       };
       if (cloned.semantic_formulas._exact) cloned.semantic_formulas._exact = { ...cloned.semantic_formulas._exact };
+      if (cloned.semantic_formulas._computed) cloned.semantic_formulas._computed = { ...cloned.semantic_formulas._computed };
       const r1 = pj.baseRow + (Number(m.rowOffset) || 0);
+      const activeInvFields = new Set();
       for (const [fName, expr] of Object.entries(inv.field_formulas || {})) {
         if (!PROTOTYPE_KEYS.has(fName) && !fName.startsWith("_") && isFormulaStr_(expr)) {
+          activeInvFields.add(fName);
           const prevSem = cloned.semantic_formulas[fName];
           if (!mayNeedOrdinalSemanticRefresh_(prevSem)) continue;
           const comp = compileJobEntityA1FormulaToSemantic(expr, {
@@ -385,6 +433,7 @@ function buildPureEntityFormulaStatesForTab_({
         if (PROTOTYPE_KEYS.has(k) || k.startsWith("fg:") || !isFormulaStr_(expr)) continue;
         const rel = parseInt(k, 10);
         const fName = INVOICE_REL_TO_FIELD.get(rel);
+        if (fName) activeInvFields.add(fName);
         const prevSem = fName ? cloned.semantic_formulas[fName] : undefined;
         if (!fName || !mayNeedOrdinalSemanticRefresh_(prevSem)) continue;
         const comp = compileJobEntityA1FormulaToSemantic(expr, {
@@ -406,6 +455,7 @@ function buildPureEntityFormulaStatesForTab_({
           cloned.semantic_formulas[fName] = comp.semanticFormula;
         }
       }
+      pruneStaleSemanticKeys_(cloned.semantic_formulas, activeInvFields);
       if (cloned.id) invsById.set(cloned.id, cloned);
       jobInvByOrder.set(ord, cloned);
       return { cloned, orig: inv, rowOffset: m.rowOffset, slotIndex: m.slotIndex };
@@ -422,9 +472,14 @@ function buildPureEntityFormulaStatesForTab_({
         semantic_formulas: exp.semantic_formulas && typeof exp.semantic_formulas === "object" ? { ...exp.semantic_formulas } : {},
       };
       if (cloned.semantic_formulas._exact) cloned.semantic_formulas._exact = { ...cloned.semantic_formulas._exact };
+      if (cloned.semantic_formulas._computed) cloned.semantic_formulas._computed = { ...cloned.semantic_formulas._computed };
       const r1 = pj.baseRow + (Number(m.rowOffset) || 0);
+      const activeExpFields = new Set();
       for (const [fName, expr] of Object.entries(exp.field_formulas || {})) {
         if (!PROTOTYPE_KEYS.has(fName) && !fName.startsWith("_") && isFormulaStr_(expr)) {
+          activeExpFields.add(fName);
+          if (fName === "received_date") activeExpFields.add("date");
+          if (fName === "date") activeExpFields.add("received_date");
           const prevSem = cloned.semantic_formulas[fName];
           if (!mayNeedOrdinalSemanticRefresh_(prevSem)) continue;
           const comp = compileJobEntityA1FormulaToSemantic(expr, {
@@ -451,6 +506,11 @@ function buildPureEntityFormulaStatesForTab_({
         if (PROTOTYPE_KEYS.has(k) || k.startsWith("fg:") || !isFormulaStr_(expr)) continue;
         const rel = parseInt(k, 10);
         const fName = EXPENSE_REL_TO_FIELD.get(rel);
+        if (fName) {
+          activeExpFields.add(fName);
+          if (fName === "received_date") activeExpFields.add("date");
+          if (fName === "date") activeExpFields.add("received_date");
+        }
         const prevSem = fName ? cloned.semantic_formulas[fName] : undefined;
         if (!fName || !mayNeedOrdinalSemanticRefresh_(prevSem)) continue;
         const comp = compileJobEntityA1FormulaToSemantic(expr, {
@@ -472,6 +532,7 @@ function buildPureEntityFormulaStatesForTab_({
           cloned.semantic_formulas[fName] = comp.semanticFormula;
         }
       }
+      pruneStaleSemanticKeys_(cloned.semantic_formulas, activeExpFields);
       if (cloned.id) expsById.set(cloned.id, cloned);
       jobExpByOrder.set(ord, cloned);
       return { cloned, orig: exp, rowOffset: m.rowOffset, slotIndex: m.slotIndex };

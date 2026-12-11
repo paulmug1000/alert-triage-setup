@@ -11,6 +11,7 @@ import { flushImmediateAndScheduleBackgroundClientRecomputes, resolveSupabaseShe
 import { invalidateClientRelationalMasterCache } from "./relationalMasterService.js";
 import { computeAndPersistNativeMasterComparisons, loadPersistedOrEvaluateMasterComparisonTab } from "./nativeMasterComparisonService.js";
 import { importPayrollMonthDirect } from "./relationalViewsService.js";
+import { loadClientProfitShareContextForMonth } from "./profitShareContextHelper.js";
 import {
   buildPayrollValidationReport,
   evaluatePayrollPreWriteChecks,
@@ -609,20 +610,21 @@ async function writePayrollDataToSheet_(sheets, clientSheetId, extractedData, ta
     excludeEmployeeNames: writtenEmployeeNames,
   });
 
+  const targetMonthKey = monthMeta
+    ? `${monthMeta.year}-${String(monthMeta.monthIdx + 1).padStart(2, "0")}`
+    : monthStrToEomKey_(targetMonthStr);
+
   const blockingForecastEmployees = forecastOnlyEmployees.map(emp => ({
     ...emp,
     colStartLetter: startColLetter,
     monthLabel: targetMonthStr,
+    monthKey: targetMonthKey || "",
   }));
   const blockingNames = new Set(blockingForecastEmployees.map(e => e.name));
   const inactiveMissingFromDoc = missingFromDoc.filter(n => !blockingNames.has(n));
 
   const salCtx = await resolveSupabaseSheetContext({ spreadsheetId: clientSheetId }).catch(() => null);
   await invalidateSalariesCache(salCtx?.masterSheetId || null, clientSheetId);
-
-  const targetMonthKey = monthMeta
-    ? `${monthMeta.year}-${String(monthMeta.monthIdx + 1).padStart(2, "0")}`
-    : monthStrToEomKey_(targetMonthStr);
 
   const priorMonthByEmployee = new Map();
   if (startColIdx0 >= 18) {
@@ -1246,6 +1248,31 @@ Return ONLY valid JSON matching the exact schema below:
 
     const targetMonthKey = writeResult.targetMonthKey || monthStrToEomKey_(targetMonthStr);
 
+    let profitSharePrompt = null;
+    if (writeResult.writeSuccess && payrollSupaCtx?.clientId && targetMonthKey) {
+      const psCtx = await loadClientProfitShareContextForMonth(payrollSupaCtx, targetMonthKey).catch(() => null);
+      if (
+        psCtx?.config?.enabled &&
+        psCtx?.month &&
+        ((psCtx.month.isScheduledPayoutMonth && (psCtx.month.priorFyAccruedTotal || 0) > 0) ||
+          (psCtx.month.releasedInMonth || 0) > 0)
+      ) {
+        profitSharePrompt = {
+          monthKey: targetMonthKey,
+          monthLabel: targetMonthStr,
+          sourceFyLabel: psCtx.month.sourceFyLabel || "",
+          priorFyAccruedTotal: psCtx.month.priorFyAccruedTotal || 0,
+          releasedInMonth: psCtx.month.releasedInMonth || 0,
+          totalReleasedForSourceFy: psCtx.month.totalReleasedForSourceFy || 0,
+          remainingToRelease: psCtx.month.remainingToRelease || 0,
+          suggestedReleaseAmount: psCtx.month.suggestedReleaseAmount || 0,
+          deliveryRatio: psCtx.month.priorFyDeliveryRatio ?? null,
+          isScheduledPayoutMonth: Boolean(psCtx.month.isScheduledPayoutMonth),
+          profitSharePct: psCtx.config.pct || 0,
+        };
+      }
+    }
+
     if (writeResult.writeSuccess && writeResult.updateCount > 0 && resolvedClientName && targetMonthKey) {
       await recordEomPayrollImport_(sheets, automationCommanderSheetId, resolvedClientName, targetMonthKey, {
         updateCount: writeResult.updateCount,
@@ -1261,6 +1288,7 @@ Return ONLY valid JSON matching the exact schema below:
         extractionRetried,
         extractionRetryImproved,
         extractedData,
+        profitSharePrompt,
         ...writeResult,
       });
     }
@@ -1278,6 +1306,7 @@ Return ONLY valid JSON matching the exact schema below:
       extractionRetried,
       extractionRetryImproved,
       extractedData,
+      profitSharePrompt,
       ...writeResult,
     });
   } catch (err) {

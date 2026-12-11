@@ -22,14 +22,17 @@ import {
   allocateSheetRowsAtomic,
   colIdxToLetter_,
   getLiveClientTabGrid_,
+  hydrateEntityFormulasAndNotes_,
   isDirectRelationalWriteEnabled,
   loadClientYmLookups_,
+  mergePreservedOutOfWindowYmMap_,
   OUTGOINGS_MONTHLY_COL_SET,
   parseHeaderYearMonth_,
   parseNumericOrDefault_,
   recomputeMakingUpCosNotesForCols_,
   reconcileAndPersistJobSlotsDirect_,
   resolveDirectWriteContext_,
+  resolveSemanticMonthlyColMap_,
   resolveSlotFkMapsDirect_,
   syncOutgoingsContractorEntriesForCells_,
 } from "./relationalWorkspaceService.js";
@@ -803,7 +806,8 @@ export async function createTriageJobDirect({
   }
 
   const maxOffset = safeCreateUpdates.reduce((m, u) => Math.max(m, u.offset || 0), 0);
-  const allocated = await allocateSheetRowsAtomic(sbCtx, tabType, 1 + maxOffset, 2, 5000);
+  const minTabRow = tabType === "pipeline" ? 6 : 2;
+  const allocated = await allocateSheetRowsAtomic(sbCtx, tabType, 1 + maxOffset, minTabRow, 5000);
   const newRow = allocated[0];
 
   const vValuesGrid = [headerRow];
@@ -1099,13 +1103,43 @@ export async function applyTriageCellUpdatesDirect({
         .from("pulse_outgoing_items")
         .select("*")
         .eq("client_id", sbCtx.clientId)
-        .gte("sheet_row_num", 13)
-        .lte("sheet_row_num", 238)
-        .order("sheet_row_num", { ascending: true }),
+        .order("sheet_row_num", { ascending: true })
+        .order("sort_order", { ascending: true })
+        .order("id", { ascending: true }),
       loadClientYmLookups_(sbCtx, supabase),
     ]);
     if (ogErr) throw new Error(`Failed loading Outgoings items: ${ogErr.message}`);
-    const ogByRow = new Map((ogItems || []).map((it) => [Number(it.sheet_row_num), it]));
+    const ogByRow = new Map();
+    const ogById = new Map();
+    const ogUnpinned = [];
+    for (const it of ogItems || []) {
+      if (it?.id) ogById.set(it.id, it);
+      const rn = it?.sheet_row_num !== null && it?.sheet_row_num !== undefined ? Number(it.sheet_row_num) : NaN;
+      if (Number.isInteger(rn) && rn >= 1 && rn <= 350) {
+        ogByRow.set(rn, it);
+      } else if (it?.sheet_row_num == null) {
+        ogUnpinned.push(it);
+      }
+    }
+    // Mirror deterministic synthetic slot assignment for unpinned items so row-based triage cells resolve accurately
+    const triageSectionRanges = {
+      contractor: [13, 110],
+      making_up_cos: [111, 111],
+      dividend: [118, 119],
+      expense: [126, 224],
+      non_op_income: [262, 272],
+      non_op_expense: [282, 292],
+    };
+    for (const it of ogUnpinned) {
+      const sec = String(it?.section || "expense").trim().toLowerCase();
+      const [rMin, rMax] = triageSectionRanges[sec] || [126, 224];
+      for (let cand = rMin; cand <= rMax; cand++) {
+        if (!ogByRow.has(cand)) {
+          ogByRow.set(cand, it);
+          break;
+        }
+      }
+    }
 
     if (cellUpdates.length === 0 && (option?.tabName === "Outgoings" || alert?.sheetName === "DirComp" || alert?.type === "expense")) {
       const isVatAction = (option?.title && /vat/i.test(option.title)) || (option?.recommendedActions || []).some((a) => /vat/i.test(a));
@@ -1113,41 +1147,64 @@ export async function applyTriageCellUpdatesDirect({
         const newVatVal = (option?.title && /to\s+["']?no["']?/i.test(option.title)) ? "No" : "Yes";
         const txId = String(alert?.data?.confirmed?.[0] || alert?.data?.accounting?.[6] || alert?.summary?.appId || alert?.summary?.transactionId || "").trim();
         const expectedVendor = String(option?.jobName || alert?.summary?.job || alert?.data?.confirmed?.[3] || "").trim().toLowerCase();
+        const directUuid = String(option?.outgoingItemUuid || alert?.outgoingItemUuid || alert?.metadata?.outgoingItemUuid || "").trim();
         let resolvedRow = -1;
-        if (txId) {
-          for (let r = 13; r <= 110; r++) {
-            const it = ogByRow.get(r);
+        let resolvedItem = (directUuid && ogById.get(directUuid)) || null;
+        if (!resolvedItem && txId) {
+          for (const it of ogItems || []) {
             const notesObj = it?.cell_notes && typeof it.cell_notes === "object" ? it.cell_notes : {};
-            if (Object.values(notesObj).some((n) => String(n || "").includes(txId))) {
-              resolvedRow = r;
+            const fNotesObj = it?.field_notes && typeof it.field_notes === "object" ? it.field_notes : {};
+            if (
+              Object.values(notesObj).some((n) => String(n || "").includes(txId)) ||
+              Object.values(fNotesObj).some((n) => String(n || "").includes(txId))
+            ) {
+              resolvedItem = it;
               break;
             }
           }
-          if (resolvedRow === -1) {
+          if (!resolvedItem) {
             const { data: ceMatch } = await supabase
               .from("pulse_contractor_entries")
-              .select("sheet_row_num")
+              .select("outgoing_item_id, sheet_row_num")
               .eq("client_id", sbCtx.clientId)
               .eq("external_app_id", txId)
               .limit(1)
               .maybeSingle();
-            if (ceMatch?.sheet_row_num >= 13 && ceMatch.sheet_row_num <= 110) {
+            if (ceMatch?.outgoing_item_id && ogById.has(ceMatch.outgoing_item_id)) {
+              resolvedItem = ogById.get(ceMatch.outgoing_item_id);
+            } else if (ceMatch?.sheet_row_num >= 13 && ceMatch.sheet_row_num <= 110) {
               resolvedRow = Number(ceMatch.sheet_row_num);
             }
           }
         }
-        if (resolvedRow === -1 && expectedVendor) {
+        if (!resolvedItem && resolvedRow === -1 && expectedVendor) {
           const cleanExp = expectedVendor.replace(/[^a-z0-9]/g, "");
-          for (let r = 13; r <= 110; r++) {
-            const it = ogByRow.get(r);
+          for (const it of ogItems || []) {
+            if (it.section && it.section !== "contractor" && it.section !== "expense") continue;
             const rowV = String(it?.name || it?.raw_scalars?.["0"] || "").toLowerCase().replace(/[^a-z0-9]/g, "");
             if (rowV && (rowV === cleanExp || rowV.includes(cleanExp) || cleanExp.includes(rowV))) {
-              resolvedRow = r;
+              resolvedItem = it;
               break;
             }
           }
         }
-        if (resolvedRow !== -1) {
+        if (resolvedItem) {
+          resolvedRow =
+            resolvedItem.sheet_row_num != null && Number.isInteger(Number(resolvedItem.sheet_row_num))
+              ? Number(resolvedItem.sheet_row_num)
+              : -1;
+          for (const [rKey, rVal] of ogByRow.entries()) {
+            if (rVal?.id === resolvedItem.id) {
+              resolvedRow = rKey;
+              break;
+            }
+          }
+          if (resolvedRow !== -1) {
+            cellUpdates.push({ cell: `B${resolvedRow}`, value: newVatVal, outgoingItemUuid: resolvedItem.id });
+          } else {
+            cellUpdates.push({ cell: "B13", value: newVatVal, outgoingItemUuid: resolvedItem.id });
+          }
+        } else if (resolvedRow !== -1) {
           cellUpdates.push({ cell: `B${resolvedRow}`, value: newVatVal });
         }
       }
@@ -1163,13 +1220,13 @@ export async function applyTriageCellUpdatesDirect({
 
     // Vendor row re-verification if row shifted
     const firstRowM = String(cellUpdates[0]?.cell || "").match(/^[A-Z]+(\d+)$/);
-    if (firstRowM) {
+    if (firstRowM && !cellUpdates[0]?.outgoingItemUuid) {
       const expectedRow = parseInt(firstRowM[1], 10);
       const expectedVendor = String(option?.jobName || option?.matchingDetails?.unmatchedJobSummary?.jobName || "").trim().toLowerCase();
       if (expectedVendor) {
         let foundRow = -1;
-        for (let r = 13; r <= 110; r++) {
-          const it = ogByRow.get(r);
+        for (const [r, it] of ogByRow.entries()) {
+          if (r < 13 || r > 110) continue;
           const v = String(it?.name || it?.raw_scalars?.["0"] || "").toLowerCase().trim();
           if (v && (v === expectedVendor || v.includes(expectedVendor) || expectedVendor.includes(v))) {
             foundRow = r;
@@ -1221,7 +1278,7 @@ export async function applyTriageCellUpdatesDirect({
       const colLetters = m[1].toUpperCase();
       const colIdx = colLetterToNum(colLetters) - 1;
       const rowNum = parseInt(m[2], 10);
-      let existing = ogByRow.get(rowNum);
+      let existing = (u.outgoingItemUuid && ogById.get(u.outgoingItemUuid)) || ogByRow.get(rowNum);
       const outgSection = resolveOutgSection_(rowNum);
       if (!existing?.id && (!isPureOrRelInputs || !outgSection)) {
         return { handled: false };
@@ -1245,13 +1302,17 @@ export async function applyTriageCellUpdatesDirect({
           custom_formulas: {},
           cell_notes: {},
         };
+        const hydrated = hydrateEntityFormulasAndNotes_(baseRec, {
+          entityType: "outgoing_item",
+          ymLookup: ymLookups.Outgoings,
+        });
         st = {
           isNew: !existing?.id,
           existing: baseRec,
           rawScalars: baseRec.raw_scalars && typeof baseRec.raw_scalars === "object" ? { ...baseRec.raw_scalars } : {},
-          monthlyAmounts: baseRec.monthly_amounts && typeof baseRec.monthly_amounts === "object" ? { ...baseRec.monthly_amounts } : {},
-          customFormulas: baseRec.custom_formulas && typeof baseRec.custom_formulas === "object" ? { ...baseRec.custom_formulas } : {},
-          cellNotes: baseRec.cell_notes && typeof baseRec.cell_notes === "object" ? { ...baseRec.cell_notes } : {},
+          monthlyAmounts: resolveSemanticMonthlyColMap_(baseRec, "monthly_ym_amounts", "monthly_amounts", ymLookups.Outgoings.ymToCol),
+          customFormulas: hydrated.customFormulas,
+          cellNotes: hydrated.cellNotes,
           patch: {},
           contractorCols: new Set(),
         };
@@ -1322,10 +1383,20 @@ export async function applyTriageCellUpdatesDirect({
     for (const st of touchedItemStates.values()) {
       const split = splitEntityFormulasAndNotes({
         entityType: "outgoing_item",
-        record: { custom_formulas: st.customFormulas, cell_notes: st.cellNotes },
+        record: {
+          custom_formulas: st.customFormulas,
+          cell_notes: st.cellNotes,
+          field_formulas: st.existing?.field_formulas,
+          field_notes: st.existing?.field_notes,
+        },
         tabName: "Outgoings",
         colToYm: ymLookups.Outgoings.colToYm,
       });
+      const mergedMonthlyYm = mergePreservedOutOfWindowYmMap_(
+        st.existing?.monthly_ym_amounts,
+        convertColMapToYmMap(st.monthlyAmounts, ymLookups.Outgoings.colToYm),
+        ymLookups.Outgoings.ymToCol
+      );
       let savedItemId = st.existing.id;
       if (st.isNew) {
         const { data: insRow, error: insErr } = await supabase
@@ -1344,7 +1415,7 @@ export async function applyTriageCellUpdatesDirect({
             is_hidden: st.patch.is_hidden ?? false,
             raw_scalars: st.rawScalars,
             monthly_amounts: st.monthlyAmounts,
-            monthly_ym_amounts: convertColMapToYmMap(st.monthlyAmounts, ymLookups.Outgoings.colToYm),
+            monthly_ym_amounts: mergedMonthlyYm,
             custom_formulas: st.customFormulas,
             cell_notes: st.cellNotes,
             field_formulas: split.fieldFormulas,
@@ -1361,7 +1432,7 @@ export async function applyTriageCellUpdatesDirect({
             ...st.patch,
             raw_scalars: st.rawScalars,
             monthly_amounts: st.monthlyAmounts,
-            monthly_ym_amounts: convertColMapToYmMap(st.monthlyAmounts, ymLookups.Outgoings.colToYm),
+            monthly_ym_amounts: mergedMonthlyYm,
             custom_formulas: st.customFormulas,
             cell_notes: st.cellNotes,
             field_formulas: split.fieldFormulas,

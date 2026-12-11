@@ -10,9 +10,18 @@ import {
 import { createHash } from "crypto";
 import { logPmaActivity } from "./pmaLogger.js";
 import { isSupabaseControlPlaneActive, getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
-import { getSessionUser } from "./authService.js";
+import { getSessionUser, resolveLiveSessionUser } from "./authService.js";
 import { isUserAuthorizedForClient, canAccessPma, canViewSalariesAndDividends, DEFAULT_AC_SHEET_ID } from "./userPermissions.js";
-import { matchesClientName, ADMIN_ONLY_ALERT_TYPES, toSheetDateFormat, KNOWN_PROACTIVE_ALERT_TYPES, isPlaceholderInvoice, isPlaceholderExpense } from "../utils/helpers.js";
+import {
+  matchesClientName,
+  ADMIN_ONLY_ALERT_TYPES,
+  toSheetDateFormat,
+  KNOWN_PROACTIVE_ALERT_TYPES,
+  isPlaceholderInvoice,
+  isPlaceholderExpense,
+  sanitizeTriageAlertCollectionForNonAdmin_,
+  sanitizeClientsWithFlagsForNonAdmin_,
+} from "../utils/helpers.js";
 import { getAllClients } from "./workspaces.js";
 import { invalidatePrecomputedMemoryCache, getExcludedClientNamesSet, writePrecomputedCache, bumpPrecomputedCacheVersion } from "./triageEngine.js";
 export { writePrecomputedCache };
@@ -231,7 +240,7 @@ export async function handleGetAlerts(req, res) {
       clientsWithFlags = (clientsWithFlags || []).filter(keepActiveClient);
     }
 
-    const sessionUser = getSessionUser(req);
+    const sessionUser = req._liveSessionUser || (await resolveLiveSessionUser(req, res));
     if (!sessionUser) {
       return res.status(401).json({ success: false, error: "Unauthorized: Active session required" });
     }
@@ -261,10 +270,30 @@ export async function handleGetAlerts(req, res) {
       });
     }
 
-    console.log(`✅ Retrieved ${(alerts || []).length} alerts from Redis for session ${sessionId}`);
+    const isAdminAlertsSession = Boolean(
+      sessionUser && !sessionUser.isReadOnly && (sessionUser.isAdmin || sessionUser.role === "Admin")
+    );
+    const outAlerts = isAdminAlertsSession
+      ? (alerts || [])
+      : sanitizeTriageAlertCollectionForNonAdmin_(alerts || []);
+    const outNoActionAlerts = isAdminAlertsSession
+      ? (noActionAlerts || [])
+      : sanitizeTriageAlertCollectionForNonAdmin_(noActionAlerts || []);
+    const outProactiveAlerts = isAdminAlertsSession
+      ? (proactiveAlerts || [])
+      : sanitizeTriageAlertCollectionForNonAdmin_(proactiveAlerts || []);
+    const outClientsWithFlags = isAdminAlertsSession
+      ? (clientsWithFlags || [])
+      : sanitizeClientsWithFlagsForNonAdmin_(clientsWithFlags || []);
+
+    console.log(`✅ Retrieved ${outAlerts.length} alerts from Redis for session ${sessionId}`);
     return res.status(200).json({
-      success: true, alerts: alerts || [], noActionAlerts: noActionAlerts || [], proactiveAlerts: proactiveAlerts || [],
-      clientsWithFlags: clientsWithFlags || [], resolvedNoActionFlags: resolvedNoActionFlags || [],
+      success: true,
+      alerts: outAlerts,
+      noActionAlerts: outNoActionAlerts,
+      proactiveAlerts: outProactiveAlerts,
+      clientsWithFlags: outClientsWithFlags,
+      resolvedNoActionFlags: resolvedNoActionFlags || [],
     });
   } catch (err) {
     return res.status(500).json({ success: false, error: err.message });
@@ -2433,7 +2462,7 @@ export async function handleGetIgnoredAlerts(req, res, sheets) {
         status: r.status,
       }));
 
-    const sessionUser = getSessionUser(req);
+    const sessionUser = req._liveSessionUser || (await resolveLiveSessionUser(req, res));
     if (!sessionUser) {
       return res.status(401).json({ success: false, error: "Unauthorized: Active session required" });
     }
@@ -2543,7 +2572,7 @@ export async function handleGetProactiveAlerts(req, res, sheets) {
       });
     }
 
-    const sessionUser = getSessionUser(req);
+    const sessionUser = req._liveSessionUser || (await resolveLiveSessionUser(req, res));
     if (!sessionUser) {
       return res.status(401).json({ success: false, error: "Unauthorized: Active session required" });
     }

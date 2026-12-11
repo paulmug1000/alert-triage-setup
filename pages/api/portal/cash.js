@@ -155,6 +155,7 @@ export async function buildPortalCashPayload({
   let rawRows = [];
   let b146Val = "";
   let b10Val = "";
+  let showExpVal = "";
   let usedRel = false;
   const horizonFyCount = 3;
 
@@ -185,6 +186,7 @@ export async function buildPortalCashPayload({
         : [];
       b146Val = String(kiCtx?.portalFeatureFlags?.showCashflowChart || "yes").trim().toLowerCase();
       b10Val = String(kiCtx?.taxPaymentMethod || "").trim().toLowerCase();
+      showExpVal = String(kiCtx?.portalFeatureFlags?.showExpansionBreakdowns || "yes").trim().toLowerCase();
     }
   }
 
@@ -212,7 +214,7 @@ export async function buildPortalCashPayload({
       b146Val = String(keyInfoSheets[0]?.data?.[0]?.rowData?.[0]?.values?.[0]?.formattedValue || "").trim().toLowerCase();
       b10Val = String(keyInfoSheets[0]?.data?.[1]?.rowData?.[0]?.values?.[0]?.formattedValue || "").trim().toLowerCase();
     }
-    if (!b146Val && isSupabaseConfigured()) {
+    if ((!b146Val || !showExpVal) && isSupabaseConfigured()) {
       try {
         const sb = getSupabaseAdmin();
         const targetName = sbCtx?.clientName || clientName;
@@ -222,9 +224,12 @@ export async function buildPortalCashPayload({
             .select("portal_feature_flags")
             .eq("client_name", targetName)
             .limit(1);
-          const flag = tki?.[0]?.portal_feature_flags?.showCashflowChart;
-          if (flag !== undefined && flag !== null && String(flag).trim() !== "") {
-            b146Val = String(flag).trim().toLowerCase();
+          const pFlags = tki?.[0]?.portal_feature_flags || {};
+          if (!b146Val && pFlags.showCashflowChart !== undefined && pFlags.showCashflowChart !== null && String(pFlags.showCashflowChart).trim() !== "") {
+            b146Val = String(pFlags.showCashflowChart).trim().toLowerCase();
+          }
+          if (!showExpVal && pFlags.showExpansionBreakdowns !== undefined && pFlags.showExpansionBreakdowns !== null && String(pFlags.showExpansionBreakdowns).trim() !== "") {
+            showExpVal = String(pFlags.showExpansionBreakdowns).trim().toLowerCase();
           }
         }
       } catch (_) { }
@@ -232,6 +237,7 @@ export async function buildPortalCashPayload({
   }
 
   const showChart = (b146Val || "yes") === "yes";
+  const showExpansionBreakdowns = (showExpVal || "yes") !== "no";
   const isTransfersMode = b10Val.includes("transfer");
 
   if (!rawRows.length) {
@@ -348,6 +354,7 @@ export async function buildPortalCashPayload({
     excludingPipeline: excludingPipelineRows,
     includingPipeline: includingPipelineRows,
     showChart,
+    showExpansionBreakdowns,
     isTransfersMode,
   };
 }

@@ -158,7 +158,17 @@ import {
   unwrapRequestSheetIds,
   installSheetIdBoundary
 } from "../../services/userPermissions";
-import { matchesClientName, sanitizeSpreadsheetTerms, assertTrustedOrigin, isValidGoogleScriptUrl, postGasWebAppLocked } from "../../utils/helpers";
+import {
+  matchesClientName,
+  sanitizeSpreadsheetTerms,
+  sanitizeTriageOptionsForNonAdmin_,
+  sanitizeNoActionResultsMapForNonAdmin_,
+  sanitizeTriageAlertCollectionForNonAdmin_,
+  sanitizeClientsWithFlagsForNonAdmin_,
+  assertTrustedOrigin,
+  isValidGoogleScriptUrl,
+  postGasWebAppLocked,
+} from "../../utils/helpers";
 
 async function checkTriageClientAuth(sheets, sessionUser, clientNameClaim, sheetIds = []) {
   if (!sessionUser) return false;
@@ -345,6 +355,8 @@ export default async function handler(req, res) {
       dismiss_new_bank_transactions: ["cash", "views"],
       ensure_recon_tab: ["cash", "views"],
       eom_pull_fresh_pl: ["outgoings", "expenses", "views"],
+      update_view_cell: ["budget", "outgoings", "salaries", "nbtofind", "cash", "views", "dashboard"],
+      spread_view_row: ["budget", "outgoings", "nbtofind", "views", "dashboard"],
     };
 
     const redactNonAdminReconPayload_ = (val) => {
@@ -358,6 +370,8 @@ export default async function handler(req, res) {
       delete copy.reconSheetId;
       delete copy.reconSheetUrl;
       delete copy.requestedRowNum;
+      delete copy.targetAdjustmentRow;
+      delete copy.cashTabSheetId;
       if (Array.isArray(copy.availableReconTabs)) {
         copy.availableReconTabs = copy.availableReconTabs.filter((t) => /^\d{4}$/.test(String(t || "").trim()));
       }
@@ -381,6 +395,7 @@ export default async function handler(req, res) {
             "system service"
           );
         };
+        data = { ...data };
         if (typeof data.error === "string") {
           data.error = scrubNonAdminText(data.error);
         }
@@ -393,8 +408,29 @@ export default async function handler(req, res) {
         if (typeof data.message === "string") {
           data.message = scrubNonAdminText(data.message);
         }
+        if (typeof data.generatedSalariesNote === "string") {
+          data.generatedSalariesNote = scrubNonAdminText(data.generatedSalariesNote);
+        }
         if (Array.isArray(data.warnings)) {
           data.warnings = data.warnings.map((w) => (typeof w === "string" ? scrubNonAdminText(w) : w));
+        }
+        if (Array.isArray(data.options)) {
+          data.options = sanitizeTriageOptionsForNonAdmin_(data.options);
+        }
+        if (data.noActionAnalysisResults && typeof data.noActionAnalysisResults === "object") {
+          data.noActionAnalysisResults = sanitizeNoActionResultsMapForNonAdmin_(data.noActionAnalysisResults);
+        }
+        if (Array.isArray(data.alerts)) {
+          data.alerts = sanitizeTriageAlertCollectionForNonAdmin_(data.alerts);
+        }
+        if (Array.isArray(data.noActionAlerts)) {
+          data.noActionAlerts = sanitizeTriageAlertCollectionForNonAdmin_(data.noActionAlerts);
+        }
+        if (Array.isArray(data.proactiveAlerts)) {
+          data.proactiveAlerts = sanitizeTriageAlertCollectionForNonAdmin_(data.proactiveAlerts);
+        }
+        if (Array.isArray(data.clientsWithFlags)) {
+          data.clientsWithFlags = sanitizeClientsWithFlagsForNonAdmin_(data.clientsWithFlags);
         }
       }
       if (data && data.success && !data.deferredSheetWrite && PMA_MUTATION_SCOPES[action]) {
@@ -431,6 +467,7 @@ export default async function handler(req, res) {
     // Enforce POST for all state-mutating actions
     const READ_ONLY_ACTIONS = new Set([
       "get_session",
+      "get_refresh_status",
       "get_alerts",
       "get_precomputed",
       "get_system_health",
@@ -881,7 +918,7 @@ export default async function handler(req, res) {
           for (const item of b.updates) {
             if (!item) continue;
             const updSheets = [item.clientSheetId, item.masterSheetId, item.masterId, item.reconId, item.clientId].filter(Boolean);
-            if ((!sessionUser.isAdmin && item.clientName) || updSheets.length > 0) {
+            if (Boolean(item.clientName) || updSheets.length > 0) {
               const updAllowed = await checkTriageClientAuth(
                 sheets,
                 sessionUser,
@@ -1264,12 +1301,12 @@ export default async function handler(req, res) {
       }
     } else if (action === "update_cash_adjustment") {
       try {
-        const { clientSheetId, colLetter, sheetRow, rowKey, value, formulaSpec, note, colIdx, clientName, automationCommanderSheetId } = req.body;
-        if (!(await checkTriageClientAuth(sheets, sessionUser, clientName, [clientSheetId]))) {
+        const { clientId, clientSheetId, colLetter, sheetRow, rowKey, value, formulaSpec, note, colIdx, clientName, automationCommanderSheetId } = req.body;
+        if (!(await checkTriageClientAuth(sheets, sessionUser, clientName, [clientSheetId, clientId]))) {
           return res.status(403).json({ success: false, error: "Access denied to this client" });
         }
         const result = await updateCashAdjustment({
-          clientSheetId,
+          clientSheetId: clientSheetId || (clientId ? `ws_${clientId}` : ""),
           colLetter,
           sheetRow,
           rowKey,
@@ -1291,12 +1328,12 @@ export default async function handler(req, res) {
       }
     } else if (action === "toggle_cash_cell_resolved") {
       try {
-        const { clientSheetId, sheetRow, rowKey, colIdx, colLetter, resolved, clientName, automationCommanderSheetId } = req.body;
-        if (!(await checkTriageClientAuth(sheets, sessionUser, clientName, [clientSheetId]))) {
+        const { clientId, clientSheetId, sheetRow, rowKey, colIdx, colLetter, resolved, clientName, automationCommanderSheetId } = req.body;
+        if (!(await checkTriageClientAuth(sheets, sessionUser, clientName, [clientSheetId, clientId]))) {
           return res.status(403).json({ success: false, error: "Access denied to this client" });
         }
         const result = await toggleCashCellResolved({
-          clientSheetId,
+          clientSheetId: clientSheetId || (clientId ? `ws_${clientId}` : ""),
           sheetRow,
           rowKey,
           colIdx,
@@ -1315,12 +1352,12 @@ export default async function handler(req, res) {
       }
     } else if (action === "update_cash_cell_note") {
       try {
-        const { clientSheetId, sheetRow, rowKey, colIdx, colLetter, note, clientName, automationCommanderSheetId } = req.body;
-        if (!(await checkTriageClientAuth(sheets, sessionUser, clientName, [clientSheetId]))) {
+        const { clientId, clientSheetId, sheetRow, rowKey, colIdx, colLetter, note, clientName, automationCommanderSheetId } = req.body;
+        if (!(await checkTriageClientAuth(sheets, sessionUser, clientName, [clientSheetId, clientId]))) {
           return res.status(403).json({ success: false, error: "Access denied to this client" });
         }
         const result = await updateCashCellNote({
-          clientSheetId,
+          clientSheetId: clientSheetId || (clientId ? `ws_${clientId}` : ""),
           sheetRow,
           rowKey,
           colIdx,

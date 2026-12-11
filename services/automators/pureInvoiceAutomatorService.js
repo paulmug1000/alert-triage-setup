@@ -25,7 +25,7 @@
 
 import { loadPureAutomatorRepo, syncProjectChildRowExtraFields } from "./relationalAutomatorRepo.js";
 import { resolvePureAutomatorConfig } from "./pureAutomatorConfigHelpers.js";
-import { acquireSequenceLock, releaseSequenceLock } from "./sequenceLockService.js";
+import { acquireSequenceLock, persistRollingExecHistory, releaseSequenceLock } from "./sequenceLockService.js";
 import { buildMasterComparisonSeedGridsFromBundle, synthesizeAccountingInvoiceRow } from "../relationalMasterService.js";
 import {
   evaluateRelationalInvDomain,
@@ -712,7 +712,7 @@ function rollVariableRetainerRunwaysOnRepo_(repo, { targetDay = 28, defaultDays 
   return totalCreated;
 }
 
-function auditRetainerInvoicesOnRepo_(repo, { alertGrid = [], keyInfoGrid = [], nowDate = new Date() } = {}) {
+export function auditRetainerInvoicesOnRepo_(repo, { alertGrid = [], keyInfoGrid = [], nowDate = new Date() } = {}) {
   const logs = [];
   let fixesApplied = 0;
   const dca = makeMatrixAccessor_(alertGrid);
@@ -1874,6 +1874,7 @@ function buildAccountingInvoicePaymentSummary_(repo) {
   const idxPaidDate = hMap["FullyPaidOnDate"] ?? hMap["Fully Paid On"] ?? hMap["Date Paid"] ?? -1;
   const idxDueDate = hMap["DueDate"] ?? hMap["Due Date"] ?? -1;
 
+  const isQbTool = /quickbooks/i.test(String(repo.tenantKeyInfo?.accounting_tool || ""));
   const grouped = Object.create(null);
   for (const rec of repo.masterBundle?.accountingInvoices || []) {
     if ((rec.record_kind || "invoice") !== "invoice") continue;
@@ -1889,18 +1890,19 @@ function buildAccountingInvoicePaymentSummary_(repo) {
     const hasCell = (idx) => idx >= 0 && row[idx] !== "" && row[idx] !== undefined && row[idx] !== null;
     const rateVal = hasCell(idxRate) ? parseMoneyLocal_(row[idxRate]) : Number(rec.currency_rate);
     const rate = rateVal > 0 ? rateVal : 1;
-    const netAmt = round2_(parseMoneyLocal_(hasCell(idxNet) ? row[idxNet] : (rec.sub_total ?? rec.subtotal ?? 0)) / rate);
-    const grossAmt = round2_(parseMoneyLocal_(hasCell(idxGross) ? row[idxGross] : (rec.total ?? 0)) / rate);
-    const amtPaid = round2_(parseMoneyLocal_(hasCell(idxAmtPaid) ? row[idxAmtPaid] : (rec.amount_paid ?? 0)) / rate);
+    const toHome = (rawV) => round2_(isQbTool ? parseMoneyLocal_(rawV) * rate : parseMoneyLocal_(rawV) / rate);
+    const netAmt = toHome(hasCell(idxNet) ? row[idxNet] : (rec.sub_total ?? rec.subtotal ?? 0));
+    const grossAmt = toHome(hasCell(idxGross) ? row[idxGross] : (rec.total ?? 0));
+    const amtPaid = toHome(hasCell(idxAmtPaid) ? row[idxAmtPaid] : (rec.amount_paid ?? 0));
     const amtDue =
       hasCell(idxAmtDue) || rec.amount_due !== undefined
-        ? round2_(parseMoneyLocal_(hasCell(idxAmtDue) ? row[idxAmtDue] : (rec.amount_due ?? 0)) / rate)
+        ? toHome(hasCell(idxAmtDue) ? row[idxAmtDue] : (rec.amount_due ?? 0))
         : round2_(grossAmt - amtPaid);
     const status = String((hasCell(idxStatus) ? row[idxStatus] : rec.status) || "").trim();
     const paymentsRaw = hasCell(idxPayments) ? row[idxPayments] : rec.payments || [];
     let payments = parsePaymentArrayLocal_(paymentsRaw).map((p) => ({
       date: parsePaymentDate_(p.Date || p.date || p.PaymentDate),
-      amount: round2_(parseMoneyLocal_(p.Amount || p.amount) / rate),
+      amount: toHome(p.Amount || p.amount),
     })).filter((p) => p.amount > 0.005);
 
     const paidDate = parsePaymentDate_(hasCell(idxPaidDate) ? row[idxPaidDate] : (rec.fully_paid_date ?? rec.paid_date));
@@ -1965,132 +1967,168 @@ function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
     if (locs.length === 0) continue;
 
     if (summary.isPartPaid && summary.payments.length > 0) {
-      const targetJob = locs[0].job;
-      const isMultipleJobs = new Set(locs.map((l) => l.job.id)).size > 1;
-      if (isMultipleJobs) continue;
+      const locsByJob = new Map();
+      for (const l of locs) {
+        if (!locsByJob.has(l.job.id)) locsByJob.set(l.job.id, []);
+        locsByJob.get(l.job.id).push(l);
+      }
+      const distinctJobIds = [...locsByJob.keys()];
+      const isMultipleJobs = distinctJobIds.length > 1;
 
       const gross = summary.grossTotal > 0.01 ? summary.grossTotal : summary.netTotal;
       const vatRatio = gross > 0.01 ? summary.netTotal / gross : 1;
-      const sortedPays = [...summary.payments].sort((a, b) => (a.date?.getTime() || 0) - (b.date?.getTime() || 0));
-      const baseInv = locs.find((l) => !String(l.inv.status || "").toLowerCase().includes("balance"))?.inv || locs[0].inv;
-      const sendDate = parseDateAny_(baseInv.send_date) || nowDate;
-      const origRech = parseMoneyLocal_(baseInv.of_which_recharged);
-      const origRechRatio = summary.netTotal > 0.01 && origRech > 0 ? Math.min(1, origRech / summary.netTotal) : 0;
+      const sortedPaysAll = [...summary.payments].sort((a, b) => (a.date?.getTime() || 0) - (b.date?.getTime() || 0));
 
-      const rawBaseDays = parseInt(baseInv.days_to_pay, 10);
-      const fallbackBaseDays = !Number.isNaN(rawBaseDays) && rawBaseDays >= 0 ? rawBaseDays : 30;
-
-      const targetChunks = [];
-      let allocatedNet = 0;
-      let allocatedRech = 0;
-      for (let pi = 0; pi < sortedPays.length; pi++) {
-        const pay = sortedPays[pi];
-        const netChunk = round2_(pay.amount * vatRatio);
-        allocatedNet += netChunk;
-        const rechChunk = origRech > 0 ? round2_(netChunk * origRechRatio) : 0;
-        allocatedRech += rechChunk;
-        const dDays = pay.date ? Math.max(0, calculateDaysBetween_(sendDate, pay.date)) : fallbackBaseDays;
-        targetChunks.push({
-          amount: netChunk,
-          of_which_recharged: rechChunk,
-          status: "Part-paid (received)",
-          days_to_pay: dDays,
-        });
-      }
-      const remNet = Math.max(0, round2_(summary.netTotal - allocatedNet));
-      if (remNet > 0.01) {
-        const existingBalInv = locs.find((l) => String(l.inv.status || "").toLowerCase().includes("balance"))?.inv;
-        const rawBalDays = existingBalInv ? parseInt(existingBalInv.days_to_pay, 10) : NaN;
-        const balDays =
-          !Number.isNaN(rawBalDays) && rawBalDays >= 0
-            ? rawBalDays
-            : summary.dueDate
-              ? Math.max(0, calculateDaysBetween_(sendDate, summary.dueDate))
-              : fallbackBaseDays;
-        targetChunks.push({
-          amount: remNet,
-          of_which_recharged: origRech > 0 ? Math.max(0, round2_(origRech - allocatedRech)) : 0,
-          status: "Part-paid (balance)",
-          days_to_pay: balDays,
-        });
-      }
-
-      // Check if existing locs already match targetChunks
-      const curSorted = locs
-        .map((l) => l.inv)
-        .sort((a, b) => (Number(a.row_offset) || 0) - (Number(b.row_offset) || 0) || (Number(a.slot_index) || 0) - (Number(b.slot_index) || 0));
-      const sameLen = curSorted.length === targetChunks.length;
-      const sameVals =
-        sameLen &&
-        curSorted.every((inv, idx) => {
-          const t = targetChunks[idx];
-          return (
-            Math.abs(parseMoneyLocal_(inv.amount) - t.amount) <= 0.02 &&
-            String(inv.status || "") === t.status &&
-            Number(inv.days_to_pay) === t.days_to_pay
-          );
-        });
-      if (sameVals) continue;
-
-      const baseSlotOrder = Number(baseInv.slot_order) || 0;
-      const firstInv = curSorted[0];
-      for (let idx = 0; idx < targetChunks.length; idx++) {
-        const chunk = targetChunks[idx];
-        const targetInv =
-          curSorted[idx] ||
-          {
-            ...firstInv,
-            id: repo.newUuid(),
-            row_offset: null,
-            slot_index: null,
-            slot_order: baseSlotOrder + idx,
-            field_notes: {},
-            cell_notes: {},
-          };
-        targetInv.amount = chunk.amount;
-        clearInvoiceAmountFormulas_(targetInv);
-        targetInv.status = chunk.status;
-        targetInv.days_to_pay = chunk.days_to_pay;
-        if (origRech > 0) targetInv.of_which_recharged = chunk.of_which_recharged;
-        else if (idx > 0) targetInv.of_which_recharged = 0;
-        repo.syncInvoiceRawCells(targetInv);
-        repo.upsertInvoice(targetInv);
-      }
-      for (let idx = targetChunks.length; idx < curSorted.length; idx++) {
-        repo.removeInvoice(targetJob.id, curSorted[idx].id);
-      }
-      const preNormList = [...repo.getInvoicesForJob(targetJob.id)];
-      const norm = normalizeJobItemsOrder({
-        tabName: "Confirmed",
-        job: targetJob,
-        retainerPeriods: repo.getPeriodsForJob(targetJob.id),
-        seriesRecord: (targetJob.retainer_series_id || targetJob.series_id) ? repo.seriesById.get(targetJob.retainer_series_id || targetJob.series_id) : null,
-        invoices: preNormList,
-        expenses: repo.getExpensesForJob(targetJob.id),
-        kinds: ["invoice"],
-      });
-      const keptNormIds = new Set(norm.invoices.map((ni) => ni.id));
-      for (const oldInv of preNormList) {
-        if (!keptNormIds.has(oldInv.id)) {
-          repo.removeInvoice(targetJob.id, oldInv.id);
+      const jobShareById = new Map();
+      if (isMultipleJobs) {
+        const jobBaseSumById = new Map();
+        let totalJobAmt = 0;
+        for (const [jId, jLocs] of locsByJob.entries()) {
+          const jBase = jLocs
+            .filter((l) => !String(l.inv.status || "").toLowerCase().includes("balance"))
+            .reduce((s, l) => s + Math.max(0, parseMoneyLocal_(l.inv.amount)), 0);
+          jobBaseSumById.set(jId, jBase);
+          totalJobAmt += jBase;
         }
-      }
-      const maxOff = norm.invoices.reduce((mx, i) => Math.max(mx, Number(i.row_offset) || 0), 0);
-      for (const ni of norm.invoices) {
-        repo.syncInvoiceRawCells(ni);
-        repo.upsertInvoice(ni);
-      }
-      if (maxOff > (Number(targetJob.sheet_child_row_count) || 0)) {
-        if (!isFixedRetainerJob_(repo, targetJob)) {
-          syncProjectChildRowExtraFields(targetJob, maxOff);
-        } else {
-          targetJob.sheet_child_row_count = maxOff;
+        for (const jId of distinctJobIds) {
+          const share = totalJobAmt > 0.01 ? (jobBaseSumById.get(jId) || 0) / totalJobAmt : 1 / distinctJobIds.length;
+          jobShareById.set(jId, share);
         }
-        repo.upsertJob("Confirmed", targetJob);
+      } else {
+        jobShareById.set(distinctJobIds[0], 1);
       }
-      repo.markJobTabDirty("Confirmed");
-      updateCount++;
-      logs.push(`[Confirmed] Split Part-Paid Invoice ${summary.formattedRef} on ${targetJob.customer_name} | ${targetJob.job_name} into ${targetChunks.length} tranche(s).`);
+
+      for (const [jId, jobLocs] of locsByJob.entries()) {
+        const targetJob = jobLocs[0].job;
+        const jobShare = jobShareById.get(jId) ?? 1;
+        const targetNetTotal = isMultipleJobs ? round2_(summary.netTotal * jobShare) : summary.netTotal;
+        const baseInv = jobLocs.find((l) => !String(l.inv.status || "").toLowerCase().includes("balance"))?.inv || jobLocs[0].inv;
+        const sendDate = parseDateAny_(baseInv.send_date) || nowDate;
+        const origRech = parseMoneyLocal_(baseInv.of_which_recharged);
+        const origRechRatio = targetNetTotal > 0.01 && origRech > 0 ? Math.min(1, origRech / targetNetTotal) : 0;
+
+        const rawBaseDays = parseInt(baseInv.days_to_pay, 10);
+        const fallbackBaseDays = !Number.isNaN(rawBaseDays) && rawBaseDays >= 0 ? rawBaseDays : 30;
+
+        const targetChunks = [];
+        let allocatedNet = 0;
+        let allocatedRech = 0;
+        for (let pi = 0; pi < sortedPaysAll.length; pi++) {
+          const pay = sortedPaysAll[pi];
+          const netChunk = round2_(pay.amount * vatRatio * jobShare);
+          allocatedNet += netChunk;
+          const rechChunk = origRech > 0 ? round2_(netChunk * origRechRatio) : 0;
+          allocatedRech += rechChunk;
+          const dDays = pay.date ? Math.max(0, calculateDaysBetween_(sendDate, pay.date)) : fallbackBaseDays;
+          targetChunks.push({
+            amount: netChunk,
+            of_which_recharged: rechChunk,
+            status: "Part-paid (received)",
+            days_to_pay: dDays,
+          });
+        }
+        const remNet = Math.max(0, round2_(targetNetTotal - allocatedNet));
+        if (remNet > 0.01) {
+          const existingBalInv = jobLocs.find((l) => String(l.inv.status || "").toLowerCase().includes("balance"))?.inv;
+          const rawBalDays = existingBalInv ? parseInt(existingBalInv.days_to_pay, 10) : NaN;
+          let computedBalDate = summary.dueDate;
+          if (computedBalDate && computedBalDate.getTime() <= nowDate.getTime()) {
+            computedBalDate =
+              nowDate.getDate() > 15
+                ? new Date(nowDate.getFullYear(), nowDate.getMonth() + 1, 5)
+                : new Date(nowDate.getFullYear(), nowDate.getMonth(), 5);
+          }
+          const balDays =
+            !Number.isNaN(rawBalDays) && rawBalDays >= 0
+              ? rawBalDays
+              : computedBalDate
+                ? Math.max(0, calculateDaysBetween_(sendDate, computedBalDate))
+                : fallbackBaseDays;
+          targetChunks.push({
+            amount: remNet,
+            of_which_recharged: origRech > 0 ? Math.max(0, round2_(origRech - allocatedRech)) : 0,
+            status: "Part-paid (balance)",
+            days_to_pay: balDays,
+          });
+        }
+
+        // Check if existing jobLocs already match targetChunks
+        const curSorted = jobLocs
+          .map((l) => l.inv)
+          .sort((a, b) => (Number(a.row_offset) || 0) - (Number(b.row_offset) || 0) || (Number(a.slot_index) || 0) - (Number(b.slot_index) || 0));
+        const sameLen = curSorted.length === targetChunks.length;
+        const sameVals =
+          sameLen &&
+          curSorted.every((inv, idx) => {
+            const t = targetChunks[idx];
+            return (
+              Math.abs(parseMoneyLocal_(inv.amount) - t.amount) <= 0.02 &&
+              String(inv.status || "") === t.status &&
+              Number(inv.days_to_pay) === t.days_to_pay
+            );
+          });
+        if (sameVals) continue;
+
+        const baseSlotOrder = Number(baseInv.slot_order) || 0;
+        const firstInv = curSorted[0];
+        for (let idx = 0; idx < targetChunks.length; idx++) {
+          const chunk = targetChunks[idx];
+          const targetInv =
+            curSorted[idx] ||
+            {
+              ...firstInv,
+              id: repo.newUuid(),
+              row_offset: null,
+              slot_index: null,
+              slot_order: baseSlotOrder + idx,
+              field_notes: {},
+              cell_notes: {},
+            };
+          targetInv.amount = chunk.amount;
+          clearInvoiceAmountFormulas_(targetInv);
+          targetInv.status = chunk.status;
+          targetInv.days_to_pay = chunk.days_to_pay;
+          if (origRech > 0) targetInv.of_which_recharged = chunk.of_which_recharged;
+          else if (idx > 0) targetInv.of_which_recharged = 0;
+          repo.syncInvoiceRawCells(targetInv);
+          repo.upsertInvoice(targetInv);
+        }
+        for (let idx = targetChunks.length; idx < curSorted.length; idx++) {
+          repo.removeInvoice(targetJob.id, curSorted[idx].id);
+        }
+        const preNormList = [...repo.getInvoicesForJob(targetJob.id)];
+        const norm = normalizeJobItemsOrder({
+          tabName: "Confirmed",
+          job: targetJob,
+          retainerPeriods: repo.getPeriodsForJob(targetJob.id),
+          seriesRecord: (targetJob.retainer_series_id || targetJob.series_id) ? repo.seriesById.get(targetJob.retainer_series_id || targetJob.series_id) : null,
+          invoices: preNormList,
+          expenses: repo.getExpensesForJob(targetJob.id),
+          kinds: ["invoice"],
+        });
+        const keptNormIds = new Set(norm.invoices.map((ni) => ni.id));
+        for (const oldInv of preNormList) {
+          if (!keptNormIds.has(oldInv.id)) {
+            repo.removeInvoice(targetJob.id, oldInv.id);
+          }
+        }
+        const maxOff = norm.invoices.reduce((mx, i) => Math.max(mx, Number(i.row_offset) || 0), 0);
+        for (const ni of norm.invoices) {
+          repo.syncInvoiceRawCells(ni);
+          repo.upsertInvoice(ni);
+        }
+        if (maxOff > (Number(targetJob.sheet_child_row_count) || 0)) {
+          if (!isFixedRetainerJob_(repo, targetJob)) {
+            syncProjectChildRowExtraFields(targetJob, maxOff);
+          } else {
+            targetJob.sheet_child_row_count = maxOff;
+          }
+          repo.upsertJob("Confirmed", targetJob);
+        }
+        repo.markJobTabDirty("Confirmed");
+        updateCount++;
+        logs.push(`[Confirmed] Split Part-Paid Invoice ${summary.formattedRef} on ${targetJob.customer_name} | ${targetJob.job_name} into ${targetChunks.length} tranche(s).`);
+      }
     } else if (summary.isPaid) {
       const balanceLocs = locs.filter((l) => String(l.inv.status || "").toLowerCase().includes("balance"));
       const anyPartPaid = locs.some((l) => String(l.inv.status || "").toLowerCase().includes("part-paid"));
@@ -2127,13 +2165,24 @@ function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
         }
       }
 
-      for (const nLoc of locs.filter((l) => !String(l.inv.status || "").toLowerCase().includes("balance"))) {
+      const nonBalLocs = locs.filter((l) => !String(l.inv.status || "").toLowerCase().includes("balance"));
+      const latestLoc =
+        nonBalLocs.length > 0
+          ? [...nonBalLocs].sort(
+              (a, b) =>
+                (Number(b.inv.row_offset) || 0) - (Number(a.inv.row_offset) || 0) ||
+                (Number(b.inv.slot_index) || 0) - (Number(a.inv.slot_index) || 0) ||
+                (Number(b.inv.slot_order) || 0) - (Number(a.inv.slot_order) || 0)
+            )[0]
+          : null;
+
+      for (const nLoc of nonBalLocs) {
         let nDirty = false;
         if (String(nLoc.inv.status || "") !== "Paid") {
           nLoc.inv.status = "Paid";
           nDirty = true;
         }
-        if (balanceLocs.length === 0 && summary.paidDate) {
+        if (balanceLocs.length === 0 && summary.paidDate && latestLoc && nLoc.inv.id === latestLoc.inv.id) {
           const sendD = parseDateAny_(nLoc.inv.send_date);
           if (sendD) {
             const finalDays = Math.max(0, calculateDaysBetween_(sendD, summary.paidDate));
@@ -2281,7 +2330,10 @@ function computeInvCompEvaluation_(repo, { alertGrid, keyInfoGrid, lookbackVal, 
       "Status mismatch?": cmp[12] === 1,
     };
 
-    let pushTicked = useExistingManualPushTicks ? Boolean(invCompSeed[5 + i]?.[pushColIdx]) : false;
+    const rawManualTick = invCompSeed[5 + i]?.[pushColIdx];
+    let pushTicked = useExistingManualPushTicks
+      ? rawManualTick === true || String(rawManualTick ?? "").trim().toUpperCase() === "TRUE"
+      : false;
     if (autoTick) {
       let isExcluded = false;
       for (const excHeader of settings.exclude) {
@@ -2331,7 +2383,7 @@ function computeInvCompEvaluation_(repo, { alertGrid, keyInfoGrid, lookbackVal, 
     });
   }
 
-  return { domainRes, invCompSeed, rows, dashDisc, appDisc, settings, missingAct, allowDupOverride, flagHeaderToCompareIdx };
+  return { domainRes, invCompSeed, pushColIdx, rows, dashDisc, appDisc, settings, missingAct, allowDupOverride, flagHeaderToCompareIdx };
 }
 
 function pushMatchedInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate = new Date(), autoTick = true, missingOnly = false, useExistingManualPushTicks = false } = {}) {
@@ -2399,8 +2451,17 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate = ne
     .trim()
     .toUpperCase();
 
+  let hadClearedManualTicks = false;
   for (const item of invEval.rows) {
     if (!item.pushTicked) continue;
+    if (
+      useExistingManualPushTicks &&
+      Array.isArray(invEval.invCompSeed?.[5 + item.rowIndex0]) &&
+      invEval.pushColIdx >= 0
+    ) {
+      invEval.invCompSeed[5 + item.rowIndex0][invEval.pushColIdx] = false;
+      hadClearedManualTicks = true;
+    }
     const base = item.base;
     const srcClient = String(base[0] ?? "").trim();
     const srcJob = String(base[1] ?? "").trim();
@@ -2704,6 +2765,8 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate = ne
     logs,
     dashDisc: invEval.dashDisc,
     appDisc: invEval.appDisc,
+    invCompSeed: invEval.invCompSeed,
+    hadClearedManualTicks,
   };
 }
 
@@ -2733,7 +2796,17 @@ export async function runPurePushInvDetailsDirect(ctx, { sheets = null, dryRun =
     autoTick: false,
     useExistingManualPushTicks: true,
   });
-  await repo.commit({ comparisonDomains: ["inv", "dir", "crm"], dryRun });
+  if (!repoOverride) {
+    await repo.commit({
+      comparisonDomains: ["inv", "dir", "crm"],
+      masterConfigGridPatches:
+        !dryRun && res.hadClearedManualTicks && res.invCompSeed ? { InvComp: res.invCompSeed } : null,
+      dryRun,
+    });
+    if (!dryRun && ctx?.clientSheetId) {
+      await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["jobs", "invoices", "retainers", "cash", "views"]).catch(() => {});
+    }
+  }
   return { count: res.count, processedInvoices: res.processedInvoices, logs: res.logs };
 }
 
@@ -2743,7 +2816,12 @@ export async function runPureUpdatePartPaidInvoicesDirect(ctx, { sheets = null, 
     : await resolveContextAndGrids_(ctx);
 
   const res = processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid, nowDate });
-  await repo.commit({ comparisonDomains: ["inv", "dir", "crm"], dryRun });
+  if (!repoOverride) {
+    await repo.commit({ comparisonDomains: ["inv", "dir", "crm"], dryRun });
+    if (!dryRun && ctx?.clientSheetId) {
+      await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["jobs", "invoices", "retainers", "cash", "views"]).catch(() => {});
+    }
+  }
   return res;
 }
 
@@ -2753,7 +2831,12 @@ export async function runPureRollForwardUnsentStaleInvoicesDirect(ctx, { sheets 
     : await resolveContextAndGrids_(ctx);
 
   const res = updateStaleUnsentInvoicesOnRepo_(repo, { keyInfoGrid, nowDate, pushDays: stalePushDays });
-  await repo.commit({ comparisonDomains: ["inv", "dir", "crm"], dryRun });
+  if (!repoOverride) {
+    await repo.commit({ comparisonDomains: ["inv", "dir", "crm"], dryRun });
+    if (!dryRun && ctx?.clientSheetId) {
+      await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["jobs", "invoices", "retainers", "cash", "views"]).catch(() => {});
+    }
+  }
   return res;
 }
 
@@ -2763,11 +2846,16 @@ export async function runPureRollForwardOverdueInvoicesDirect(ctx, { sheets = nu
     : await resolveContextAndGrids_(ctx);
 
   const res = updateOverdueInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate, pushDays: stalePushDays, enforceGate: false });
-  await repo.commit({ comparisonDomains: ["inv", "dir", "crm"], dryRun });
+  if (!repoOverride) {
+    await repo.commit({ comparisonDomains: ["inv", "dir", "crm"], dryRun });
+    if (!dryRun && ctx?.clientSheetId) {
+      await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["jobs", "invoices", "retainers", "cash", "views"]).catch(() => {});
+    }
+  }
   return res;
 }
 
-function detectCollapsedRepoInvoiceInputs_(
+export function detectCollapsedRepoInvoiceInputs_(
   repo,
   { checkConfirmed = true, checkPipeline = false, clientName = "" } = {}
 ) {
@@ -2797,8 +2885,10 @@ function detectCollapsedRepoInvoiceInputs_(
         String(job?.job_name ?? "").trim() !== "";
       if (!hasIdentity) continue;
 
-      const agRaw = job?.total_value ?? job?.raw_scalars?.["32"];
-      const agForm = String(job?.field_formulas?.total_value || job?.custom_formulas?.["32"] || "").trim();
+      const agRaw = job?.revenue ?? job?.total_value ?? job?.raw_scalars?.["32"];
+      const agForm = String(
+        job?.field_formulas?.revenue || job?.field_formulas?.total_value || job?.custom_formulas?.["32"] || ""
+      ).trim();
       const ifZeroMatch = /^=\s*IF\s*\(\s*\$?I\$?(\d+)\s*=\s*(?:0|""|'')\s*,\s*""\s*,/i.exec(agForm);
       const directIMatch = /^=\s*\$?I\$?(\d+)\s*$/i.exec(agForm);
       const refRow = ifZeroMatch ? Number(ifZeroMatch[1]) : directIMatch ? Number(directIMatch[1]) : 0;
@@ -2812,13 +2902,14 @@ function detectCollapsedRepoInvoiceInputs_(
         Math.abs(colINum) <= 0.01;
 
       if (
+        isSheetErrorToken_(job?.revenue) ||
         isSheetErrorToken_(job?.total_value) ||
         isSheetErrorToken_(job?.raw_scalars?.["32"]) ||
         (agForm.startsWith("=") &&
           (agRaw === "" || agRaw === null || agRaw === undefined) &&
           !isExpectedBlankAg)
       ) {
-        collapsedRefs.push(job?.sheet_row_num || job?.job_code || job?.job_name || "job");
+        collapsedRefs.push(job?.sheet_row_num || job?.project_code || job?.job_code || job?.job_name || "job");
         continue;
       }
 
@@ -2844,7 +2935,7 @@ function detectCollapsedRepoInvoiceInputs_(
           !Number.isFinite(amtNum) ||
           Math.abs(amtNum) <= 0.01
         ) {
-          collapsedRefs.push(job?.sheet_row_num || job?.job_code || job?.job_name || "job");
+          collapsedRefs.push(job?.sheet_row_num || job?.project_code || job?.job_code || job?.job_name || "job");
           break;
         }
       }
@@ -2880,7 +2971,12 @@ export async function runPureRetainerAuditDirect(ctx, { sheets = null, dryRun = 
   }
 
   const res = auditRetainerInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate });
-  await repo.commit({ comparisonDomains: ["inv", "dir", "crm"], dryRun });
+  if (!repoOverride) {
+    await repo.commit({ comparisonDomains: ["inv", "dir", "crm"], dryRun });
+    if (!dryRun && ctx?.clientSheetId) {
+      await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["jobs", "invoices", "retainers", "cash", "views"]).catch(() => {});
+    }
+  }
   return res;
 }
 
@@ -2904,7 +3000,12 @@ export async function runPureAuditInvoiceGapsDirect(ctx, { sheets = null, dryRun
   }
 
   const res = auditInvoiceGapsOnRepo(repo, { alertGrid, keyInfoGrid, nowDate, pushDays: stalePushDays });
-  await repo.commit({ comparisonDomains: ["inv", "dir", "crm"], dryRun });
+  if (!repoOverride) {
+    await repo.commit({ comparisonDomains: ["inv", "dir", "crm"], dryRun });
+    if (!dryRun && ctx?.clientSheetId) {
+      await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["jobs", "invoices", "retainers", "cash", "views"]).catch(() => {});
+    }
+  }
   return res;
 }
 
@@ -2927,7 +3028,8 @@ export async function runPureInvoiceSequenceDirect(
     }
   };
 
-  let invPullResult = { newInvoices: [], updatedInvoices: [], unchangedCount: 0, totalFetched: 0 };
+  let invPullResult = skipPull || repoOverride ? null : { newInvoices: [], updatedInvoices: [], unchangedCount: 0, totalFetched: 0 };
+  let pullConnErr = "";
   if (!skipPull && !repoOverride) {
     await progress("Pulling latest accounting invoices...");
     try {
@@ -2942,9 +3044,13 @@ export async function runPureInvoiceSequenceDirect(
           unchangedCount: pullRes.unchangedCount || 0,
           totalFetched: pullRes.totalFetched || 0,
         };
+      } else {
+        pullConnErr = pullRes?.lastError || pullRes?.error || "Invoice pull returned unsuccessful status.";
+        console.warn(`[Pure 3B] pullNativeAccountingInvoices failed for ${ctx.clientName}:`, pullConnErr);
       }
     } catch (pullErr) {
-      console.warn(`[Pure 3B] pullNativeAccountingInvoices warning for ${ctx.clientName}:`, pullErr.message);
+      pullConnErr = pullErr?.message || String(pullErr);
+      console.warn(`[Pure 3B] pullNativeAccountingInvoices warning for ${ctx.clientName}:`, pullConnErr);
     }
   }
 
@@ -3145,15 +3251,53 @@ export async function runPureInvoiceSequenceDirect(
     logs.push(`Error: Pure Invoice Sequence - ${firstError}`);
   }
 
+  // Step 8: Accounting Download log prepend (verbatim GAS / e095ef97 parity)
+  if (pullConnErr) {
+    logs.unshift(`Error: Accounting Download - ${pullConnErr}`);
+    hasInvErrors = true;
+    if (!firstError) firstError = `Error: Accounting Download - ${pullConnErr}`;
+  } else if (invPullResult) {
+    const pullSection = [];
+    const newInvs = invPullResult.newInvoices || [];
+    const updatedInvs = invPullResult.updatedInvoices || [];
+    if (newInvs.length > 0) {
+      let text = `• New Invoices (${newInvs.length}):\n` + newInvs.slice(0, 20).map((s) => `  - ${s}`).join("\n");
+      if (newInvs.length > 20) text += `\n  ...and ${newInvs.length - 20} more`;
+      pullSection.push(text);
+    }
+    if (updatedInvs.length > 0) {
+      let text = `• Updated Invoices (${updatedInvs.length}):\n` + updatedInvs.slice(0, 20).map((s) => `  - ${s}`).join("\n");
+      if (updatedInvs.length > 20) text += `\n  ...and ${updatedInvs.length - 20} more`;
+      pullSection.push(text);
+    }
+    logs.unshift(
+      pullSection.length > 0
+        ? `[Accounting Download]\n` + pullSection.join("\n\n")
+        : `[Accounting Download]\n• No new or updated invoices.`
+    );
+  }
+
+  const hasRealAdjustments =
+    updateCount > 0 ||
+    Boolean(invPullResult && ((invPullResult.newInvoices?.length || 0) > 0 || (invPullResult.updatedInvoices?.length || 0) > 0));
   const isSuccess = !hasInvErrors;
+  let summaryText;
+  if (hasInvErrors) {
+    msg = firstError || "Error during run";
+    summaryText = hasRealAdjustments ? "Adjustments made with errors." : firstError || "Error during run";
+  } else if (!hasRealAdjustments) {
+    summaryText = "No changes required.";
+    logs.push("No invoices matched, no gaps found, no dates updated.");
+  } else {
+    summaryText = "Adjustments made to Invoices.";
+  }
+
   const rawHistory = dca.getCell("BM2");
-  const rolling = computeUpdatedRollingLog_(rawHistory, updateCount, isSuccess, hasInvErrors ? firstError : msg, nowDate.getTime());
+  const rolling = computeUpdatedRollingLog_(rawHistory, updateCount, isSuccess, msg, nowDate.getTime());
   dca.setCell("BM2", rolling.historyJson);
   dca.setCell("AC2", rolling.summary);
   dca.setCell("AB2", nowDate);
   dca.setCell("B4", "NO");
-
-  const summaryText = `Pulled: ${invPullResult.newInvoices.length} new, ${invPullResult.updatedInvoices.length} updated | Pushed: ${updateCount} | Discrepancies: ${invStats.dashDisc} dash / ${invStats.appDisc} app${hasInvErrors ? ` | Err: ${firstError}` : ""}`;
 
   if (!evalOnly) {
     try {
@@ -3178,6 +3322,7 @@ export async function runPureInvoiceSequenceDirect(
       });
     } finally {
       if (!dryRun && ctx?.clientId) {
+        await persistRollingExecHistory(ctx, "invoice", rolling.historyJson, { nowDate }).catch(() => {});
         await releaseSequenceLock(ctx, "invoice", nowDate).catch(() => { });
       }
     }
@@ -3221,7 +3366,7 @@ export async function runPureInvoiceSequenceDirect(
     clientName: ctx.clientName,
     userEmail,
     updateCount,
-    invoicesPulled: invPullResult.totalFetched || (repo.masterBundle?.accountingInvoices || []).length,
+    invoicesPulled: invPullResult?.totalFetched || (repo.masterBundle?.accountingInvoices || []).length,
     summary: summaryText,
     logs,
     dashDisc: invStats.dashDisc,

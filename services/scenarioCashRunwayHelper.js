@@ -160,7 +160,12 @@ export function compileScenarioEffectiveAdjsByYear({
 
     const yms = Array.from({ length: 12 }, (_, m) => normalizeHeaderMonthToYm(yr?.headerMonths?.[m]));
 
+    const byYearPre = isSenior ? precompiledStaffDeltaByYm?.__byYear?.[yIdx] : null;
     for (let m = 0; m < 12; m++) {
+      if (byYearPre) {
+        eff.delStaff[m] += Number(byYearPre.delStaff?.[m]) || 0;
+        eff.nonDelStaff[m] += Number(byYearPre.nonDelStaff?.[m]) || 0;
+      }
       const ym = yms[m];
       if (!ym) continue;
 

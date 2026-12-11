@@ -27,6 +27,7 @@ import {
   normalizeReportLabel,
 } from "./mgmtRepChartRenderer.js";
 import { isNBToFindLabel } from "./deepDiveHelper.js";
+import { parseChartSpeakerNoteCodes } from "../config/mgmtRepChartCodes.js";
 import {
   hasTimeCompIncludeColumn_,
   isTimeCompStaffRowIncluded_,
@@ -1029,9 +1030,46 @@ export async function computeNativeMgmtRepForClient({
     const rawOut = Array.from({ length: 235 }, () => []);
     applySparse(rawOut, nbData?.outgoings_rollups?.rows);
     seedHeaderSerials(rawOut, ymLookups?.Outgoings?.colToYm);
+    const outOccupied = new Set();
+    const outPlaced = [];
+    const outUnpinned = [];
     for (const it of outgoingItems || []) {
-      const rowNum = Number(it.sheet_row_num);
-      const r0 = rowNum - 1;
+      const rn = it.sheet_row_num != null && it.sheet_row_num !== "" ? Number(it.sheet_row_num) : NaN;
+      if (Number.isInteger(rn) && rn >= 1 && rn <= 235) {
+        outOccupied.add(rn - 1);
+        outPlaced.push({ it, r0: rn - 1 });
+      } else if (it.sheet_row_num == null) {
+        outUnpinned.push(it);
+      }
+    }
+    const outSecRanges = {
+      contractor: [12, 109],
+      making_up_cos: [110, 110],
+      dividend: [117, 118],
+      expense: [125, 222],
+    };
+    for (const it of outUnpinned) {
+      const sec = String(it?.section || "expense").trim().toLowerCase();
+      const isDep = sec === "expense" && /^depreciation\s+expense$/i.test(String(it?.name || "").trim());
+      let slot = -1;
+      if (isDep && !outOccupied.has(223)) {
+        slot = 223;
+      } else {
+        const [rMin, rMax] = outSecRanges[sec] || [125, 222];
+        for (let cand = rMin; cand <= rMax; cand++) {
+          if (!outOccupied.has(cand)) {
+            slot = cand;
+            break;
+          }
+        }
+        if (slot === -1 && sec === "expense" && !outOccupied.has(223)) slot = 223;
+      }
+      if (slot !== -1) {
+        outOccupied.add(slot);
+        outPlaced.push({ it, r0: slot });
+      }
+    }
+    for (const { it, r0 } of outPlaced) {
       if (r0 < 0 || r0 >= 235) continue;
       const rs = it.raw_scalars && typeof it.raw_scalars === "object" ? it.raw_scalars : {};
       const semM = it.monthly_ym_amounts && Object.keys(it.monthly_ym_amounts).length > 0 && ymLookups?.Outgoings?.ymToCol
@@ -1077,9 +1115,40 @@ export async function computeNativeMgmtRepForClient({
     const rawBud = Array.from({ length: 325 }, () => []);
     applySparse(rawBud, nbData?.budget_rollups?.rows);
     seedHeaderSerials(rawBud, ymLookups?.Budget?.colToYm);
+    const budOccupied = new Set();
+    const budPlaced = [];
+    const budUnpinned = [];
     for (const it of budgetItems || []) {
-      const rowNum = Number(it.sheet_row_num);
-      const r0 = rowNum - 1;
+      const rn = it.sheet_row_num != null && it.sheet_row_num !== "" ? Number(it.sheet_row_num) : NaN;
+      if (Number.isInteger(rn) && rn >= 1 && rn <= 325) {
+        budOccupied.add(rn - 1);
+        budPlaced.push({ it, r0: rn - 1 });
+      } else if (it.sheet_row_num == null) {
+        budUnpinned.push(it);
+      }
+    }
+    const budSecRanges = {
+      salary: [57, 111],
+      contractor: [125, 140],
+      expenses: [148, 250],
+      expense: [148, 250],
+    };
+    for (const it of budUnpinned) {
+      const sec = String(it?.section || "expenses").trim().toLowerCase();
+      const [rMin, rMax] = budSecRanges[sec] || [148, 250];
+      let slot = -1;
+      for (let cand = rMin; cand <= rMax; cand++) {
+        if (!budOccupied.has(cand)) {
+          slot = cand;
+          break;
+        }
+      }
+      if (slot !== -1) {
+        budOccupied.add(slot);
+        budPlaced.push({ it, r0: slot });
+      }
+    }
+    for (const { it, r0 } of budPlaced) {
       if (r0 < 0 || r0 >= 325) continue;
       const rs = it.raw_scalars && typeof it.raw_scalars === "object" ? it.raw_scalars : {};
       const semM = it.monthly_ym_values && Object.keys(it.monthly_ym_values).length > 0 && ymLookups?.Budget?.ymToCol
@@ -3618,17 +3687,71 @@ function getSlideNotesAndText_(slide) {
   return {
     notesText,
     notesLower: notesText.toLowerCase(),
+    slideText,
     slideTextLower: slideText.toLowerCase(),
   };
+}
+
+function resolveSparklineGroupChartId_(isQuarterSnap, pe, slideChartElements = []) {
+  if (!Array.isArray(slideChartElements) || slideChartElements.length !== 5) return null;
+  const sortedByX = [...slideChartElements].sort(
+    (a, b) => (a.transform?.translateX ?? 0) - (b.transform?.translateX ?? 0)
+  );
+  const leftId = isQuarterSnap ? 531345867 : 1308389059;
+  if (sortedByX[0]?.objectId === pe.objectId) return leftId;
+
+  const midPair = sortedByX.slice(1, 3).sort(
+    (a, b) => (a.transform?.translateY ?? 0) - (b.transform?.translateY ?? 0)
+  );
+  if (midPair[0]?.objectId === pe.objectId) return isQuarterSnap ? 478763476 : 207153163;
+  if (midPair[1]?.objectId === pe.objectId) return isQuarterSnap ? 1246520464 : 223244050;
+
+  const rightPair = sortedByX.slice(3, 5).sort(
+    (a, b) => (a.transform?.translateY ?? 0) - (b.transform?.translateY ?? 0)
+  );
+  if (rightPair[0]?.objectId === pe.objectId) return isQuarterSnap ? 717707403 : 1552264321;
+  if (rightPair[1]?.objectId === pe.objectId) return isQuarterSnap ? 1026686269 : 135522675;
+  return null;
 }
 
 /**
  * Resolves a Google Slides chart element (either a linked sheetsChart or an already-replaced
  * PULSE_CHART image) to a canonical chartId present in `chartIdMap`.
- * Falls back to speaker notes, slide text, and element geometry so client decks created from
- * copied Master Sheets (which have unique Google Sheets chartIds) are still matched and replaced.
+ * Prioritizes explicit `[Chart:<Code>]` speaker notes tags, then existing `PULSE_CHART:` /
+ * canonical `sheetsChart.chartId`, and finally speaker-note/slide-title/geometry fallbacks.
  */
 export function resolveCanonicalChartIdForSlideElement(slide, pe, slideChartElements = [], chartIdMap = new Map()) {
+  if (!pe?.sheetsChart && !pe?.image) return null;
+  if (pe?.image && !/PULSE_CHART:/.test(String(pe.title || pe.description || ""))) return null;
+
+  const { notesText, notesLower, slideTextLower } = getSlideNotesAndText_(slide);
+
+  // 1. Explicit [Chart:...] speaker note tags override stale PULSE_CHART:<oldId> and copied sheetsChartIds
+  const explicitChartTags = parseChartSpeakerNoteCodes(notesText);
+  if (explicitChartTags.length > 0) {
+    const sparkTag = explicitChartTags.find(
+      (t) => t.sparklineGroup === "quarter" || t.sparklineGroup === "month"
+    );
+    if (sparkTag && slideChartElements.length === 5) {
+      return resolveSparklineGroupChartId_(sparkTag.sparklineGroup === "quarter", pe, slideChartElements);
+    }
+    const singleChartTags = explicitChartTags.filter((t) => Number.isFinite(t.chartId));
+    if (singleChartTags.length === 1) {
+      return singleChartTags[0].chartId;
+    }
+    if (singleChartTags.length > 1) {
+      const sortedEls = [...slideChartElements].sort((a, b) => {
+        const dx = (a.transform?.translateX ?? 0) - (b.transform?.translateX ?? 0);
+        if (dx !== 0) return dx;
+        return (a.transform?.translateY ?? 0) - (b.transform?.translateY ?? 0);
+      });
+      const idx = sortedEls.findIndex((el) => el.objectId === pe.objectId);
+      const chosen = singleChartTags[idx >= 0 && idx < singleChartTags.length ? idx : 0];
+      return chosen.chartId;
+    }
+  }
+
+  // 2. Existing PULSE_CHART:<id> image alt-text match
   if (pe?.image) {
     const alt = String(pe.title || pe.description || "");
     const m = alt.match(/PULSE_CHART:(\d+)/);
@@ -3637,39 +3760,21 @@ export function resolveCanonicalChartIdForSlideElement(slide, pe, slideChartElem
       if (chartIdMap.has(cid)) return cid;
     }
   }
+
+  // 3. Direct canonical sheetsChart.chartId match
   if (pe?.sheetsChart?.chartId) {
     const directId = Number(pe.sheetsChart.chartId);
     if (chartIdMap.has(directId)) return directId;
   }
-  if (!pe?.sheetsChart && !pe?.image) return null;
-  if (pe?.image && !/PULSE_CHART:/.test(String(pe.title || pe.description || ""))) return null;
 
-  const { notesLower, slideTextLower } = getSlideNotesAndText_(slide);
-
-  // 1. 5-sparkline Snapshot slides ([MonthSnapshot] / [QuarterSnapshot])
+  // 4. 5-sparkline Snapshot slides ([MonthSnapshot] / [QuarterSnapshot])
   const isQuarterSnap = notesLower.includes("[quartersnapshot]") || slideTextLower.includes("quarter snapshot");
   const isMonthSnap = notesLower.includes("[monthsnapshot]") || slideTextLower.includes("month snapshot");
   if ((isQuarterSnap || isMonthSnap) && slideChartElements.length === 5) {
-    const sortedByX = [...slideChartElements].sort(
-      (a, b) => (a.transform?.translateX ?? 0) - (b.transform?.translateX ?? 0)
-    );
-    const leftId = isQuarterSnap ? 531345867 : 1308389059;
-    if (sortedByX[0]?.objectId === pe.objectId) return leftId;
-
-    const midPair = sortedByX.slice(1, 3).sort(
-      (a, b) => (a.transform?.translateY ?? 0) - (b.transform?.translateY ?? 0)
-    );
-    if (midPair[0]?.objectId === pe.objectId) return isQuarterSnap ? 478763476 : 207153163;
-    if (midPair[1]?.objectId === pe.objectId) return isQuarterSnap ? 1246520464 : 223244050;
-
-    const rightPair = sortedByX.slice(3, 5).sort(
-      (a, b) => (a.transform?.translateY ?? 0) - (b.transform?.translateY ?? 0)
-    );
-    if (rightPair[0]?.objectId === pe.objectId) return isQuarterSnap ? 717707403 : 1552264321;
-    if (rightPair[1]?.objectId === pe.objectId) return isQuarterSnap ? 1026686269 : 135522675;
+    return resolveSparklineGroupChartId_(isQuarterSnap, pe, slideChartElements);
   }
 
-  // 2. Single-chart slides matched by speaker notes or slide title/text
+  // 5. Single-chart slides matched by speaker notes or slide title/text
   if (notesLower.includes("[cashflow]") || slideTextLower.includes("cashflow forecast")) {
     return 1922083043;
   }
@@ -3684,7 +3789,8 @@ export function resolveCanonicalChartIdForSlideElement(slide, pe, slideChartElem
   if (notesLower.includes("[targets]") || slideTextLower.includes("targets vs actual") || slideTextLower.includes("target vs actual")) {
     return 1834105746;
   }
-  if (slideTextLower.includes("ytd") && (slideTextLower.includes("breakdown") || slideTextLower.includes("by client"))) {
+  const hasYtdOrFyToken = slideTextLower.includes("ytd") || /\bfy\s*\d{2,4}\b/i.test(slideTextLower);
+  if (hasYtdOrFyToken && (slideTextLower.includes("breakdown") || slideTextLower.includes("by client"))) {
     if (
       slideTextLower.includes("over time") ||
       slideTextLower.includes("by month") ||
@@ -3692,12 +3798,24 @@ export function resolveCanonicalChartIdForSlideElement(slide, pe, slideChartElem
     ) {
       return 218419526;
     }
+    if (slideTextLower.includes("pie")) {
+      return 2003233270;
+    }
+    if (/(?:revenue|income)\s+breakdown\s+by\s+client/i.test(slideTextLower)) {
+      return 218419526;
+    }
+    const rawW = Number(pe?.size?.width?.magnitude || 0) * Math.abs(Number(pe?.transform?.scaleX) || 1);
+    const rawH = Number(pe?.size?.height?.magnitude || 0) * Math.abs(Number(pe?.transform?.scaleY) || 1);
+    if (rawW > 0 && rawH > 0 && rawW / rawH >= 1.78) {
+      return 218419526;
+    }
     return 2003233270;
   }
   if (
     (slideTextLower.includes("income by client") || slideTextLower.includes("revenue by client")) &&
     slideTextLower.includes("month") &&
-    !slideTextLower.includes("ytd")
+    !slideTextLower.includes("ytd") &&
+    !/\bfy\s*\d{2,4}\b/i.test(slideTextLower)
   ) {
     return 937912976;
   }
@@ -3917,6 +4035,33 @@ export function computeCroppedElementGeometry_(pe, pngWidth, pngHeight) {
   };
 }
 
+function buildNormalizedAbsoluteTransform_(rawTransform) {
+  if (!rawTransform || typeof rawTransform !== "object") return null;
+  const scaleX = rawTransform.scaleX === undefined ? 1 : Number(rawTransform.scaleX);
+  const scaleY = rawTransform.scaleY === undefined ? 1 : Number(rawTransform.scaleY);
+  const shearX = rawTransform.shearX === undefined ? 0 : Number(rawTransform.shearX);
+  const shearY = rawTransform.shearY === undefined ? 0 : Number(rawTransform.shearY);
+  const translateX = Number(rawTransform.translateX ?? 0);
+  const translateY = Number(rawTransform.translateY ?? 0);
+  if (
+    !Number.isFinite(scaleX) || !Number.isFinite(scaleY) ||
+    !Number.isFinite(shearX) || !Number.isFinite(shearY) ||
+    !Number.isFinite(translateX) || !Number.isFinite(translateY)
+  ) {
+    return null;
+  }
+  if (Math.abs(scaleX * scaleY - shearX * shearY) < 1e-9) return null;
+  return {
+    scaleX,
+    scaleY,
+    shearX,
+    shearY,
+    translateX,
+    translateY,
+    unit: rawTransform.unit || "EMU",
+  };
+}
+
 /**
  * Updates a Google Slides Management Report presentation 100% natively:
  * - Replaces {{Month Year}} / {{Previous Month Year}} placeholders (when mode === "GENERATE")
@@ -3980,6 +4125,7 @@ export async function updateGoogleSlidesPresentationNative({
 
   const opGroups = [];
   let chartsUpdated = 0;
+  const unmatchedCharts = [];
   const tablesUpdatedList = [];
   const uploadedChartPaths = [];
 
@@ -4042,7 +4188,60 @@ export async function updateGoogleSlidesPresentationNative({
           },
         }
       );
+      const rolloverSearchTokens = [
+        sourceMonthYearText,
+        sourceFileStr,
+        sourceCompactStr,
+        ...(sourceYm.year !== prevYm.year || sourceYm.month !== prevYm.month
+          ? [prevMonthYearText, prevFileStr, prevCompactStr]
+          : []),
+        "{{Month Year}}",
+        "{{Previous Month Year}}",
+      ]
+        .filter(Boolean)
+        .map((s) => s.toLowerCase());
+
+      const rolloverTextBoxes = [];
+      for (const slide of slides) {
+        for (const pe of slide?.pageElements || []) {
+          const textEls = pe?.shape?.text?.textElements;
+          if (!pe?.objectId || !Array.isArray(textEls)) continue;
+          const shapeTextLower = textEls
+            .map((te) => te.textRun?.content ?? te.autoText?.content ?? "")
+            .join("")
+            .toLowerCase();
+          if (!shapeTextLower) continue;
+          if (!rolloverSearchTokens.some((tok) => shapeTextLower.includes(tok))) continue;
+          const tx = buildNormalizedAbsoluteTransform_(pe.transform);
+          if (tx) {
+            rolloverTextBoxes.push({ objectId: pe.objectId, transform: tx });
+          }
+        }
+      }
+
+      if (rolloverTextBoxes.length > 0) {
+        opGroups.push(
+          rolloverTextBoxes.map((tb) => ({
+            updateShapeProperties: {
+              objectId: tb.objectId,
+              shapeProperties: { autofit: { autofitType: "NONE" } },
+              fields: "autofit.autofitType",
+            },
+          }))
+        );
+      }
       opGroups.push(rolloverReqs);
+      if (rolloverTextBoxes.length > 0) {
+        opGroups.push(
+          rolloverTextBoxes.map((tb) => ({
+            updatePageElementTransform: {
+              objectId: tb.objectId,
+              applyMode: "ABSOLUTE",
+              transform: tb.transform,
+            },
+          }))
+        );
+      }
     }
 
     // 2. Prepare chart PNG signed URLs for all chart elements present in the deck (keyed by chartId + crop)
@@ -4052,7 +4251,8 @@ export async function updateGoogleSlidesPresentationNative({
       await ensureChartStorageBucket_(sb);
       const neededRenderSpecs = new Map();
 
-      for (const slide of slides) {
+      for (let sIdx = 0; sIdx < slides.length; sIdx++) {
+        const slide = slides[sIdx];
         const slideChartElements = (slide.pageElements || []).filter(
           (el) => el.sheetsChart || (el.image && /PULSE_CHART:\d+/.test(String(el.title || el.description || "")))
         );
@@ -4060,8 +4260,11 @@ export async function updateGoogleSlidesPresentationNative({
           const cid = resolveCanonicalChartIdForSlideElement(slide, pe, slideChartElements, chartIdMap);
           if (cid && chartIdMap.has(cid)) {
             const altText = `${String(pe.title || "")} ${String(pe.description || "")}`;
-            const savedCrop = pe?.image ? parseSavedChartCrop_(altText) : null;
-            const liveCrop = pe?.image ? normalizeChartCrop_(pe.image?.imageProperties?.cropProperties) : null;
+            const prevCidMatch = altText.match(/PULSE_CHART:(\d+)/);
+            const prevCid = prevCidMatch ? Number(prevCidMatch[1]) : null;
+            const isSameChartType = prevCid === null || prevCid === cid;
+            const savedCrop = pe?.image && isSameChartType ? parseSavedChartCrop_(altText) : null;
+            const liveCrop = pe?.image && isSameChartType ? normalizeChartCrop_(pe.image?.imageProperties?.cropProperties) : null;
             const effectiveCrop = composeChartCrops_(savedCrop, liveCrop);
             const cropTag = formatChartCropTag_(effectiveCrop);
             const renderKey = `${cid}::${cropTag}`;
@@ -4079,6 +4282,19 @@ export async function updateGoogleSlidesPresentationNative({
                 idx: neededRenderSpecs.size,
               });
             }
+          } else {
+            const { slideText } = getSlideNotesAndText_(slide);
+            const firstLine =
+              String(slideText || "")
+                .split(/\r?\n/)
+                .map((l) => l.trim())
+                .find(Boolean) || "";
+            unmatchedCharts.push({
+              slideNumber: sIdx + 1,
+              slideTitle: firstLine ? firstLine.slice(0, 80) : `Slide ${sIdx + 1}`,
+              elementId: pe.objectId || "",
+              sheetsChartId: pe?.sheetsChart?.chartId ?? null,
+            });
           }
         }
       }
@@ -4273,10 +4489,13 @@ export async function updateGoogleSlidesPresentationNative({
             });
           });
 
+          const isSmallSummaryTable = slideCols >= 2 && slideCols < 6;
           const inheritRowSiblingFontSize =
-            slideCols >= 6 &&
+            (slideCols >= 6 || isSmallSummaryTable) &&
             matchedCodeLower !== "[monthsnapshot]" &&
             matchedCodeLower !== "[quartersnapshot]";
+          const fontScanStartCol = isSmallSummaryTable ? 0 : 1;
+          const fontScanEndCol = isSmallSummaryTable ? slideCols - 1 : slideCols - 3;
           const isMultiMonthFinancialTable =
             matchedCodeLower === "[perfytd]" ||
             matchedCodeLower === "[fyforecast]" ||
@@ -4340,7 +4559,7 @@ export async function updateGoogleSlidesPresentationNative({
           if (inheritRowSiblingFontSize) {
             for (let r = 0; r < slideRows; r++) {
               const freq = new Map();
-              for (let c = 1; c <= slideCols - 3; c++) {
+              for (let c = fontScanStartCol; c <= fontScanEndCol; c++) {
                 const cell = headCellMap.get(`${r}:${c}`);
                 if (!cell) continue;
                 const txt = (cell?.text?.textElements || [])
@@ -4467,8 +4686,8 @@ export async function updateGoogleSlidesPresentationNative({
                   const existingFontSize = getSlidesCellFontSizePt_(existingCell);
                   const shouldApplyRowRefFontSize = Boolean(
                     inheritRowSiblingFontSize &&
-                    c >= 1 &&
-                    c <= slideCols - 3 &&
+                    c >= fontScanStartCol &&
+                    c <= fontScanEndCol &&
                     rowRefFontSize !== null &&
                     (existingText.length === 0 || !existingFontSize || existingFontSize > rowRefFontSize + 0.5)
                   );
@@ -4629,6 +4848,25 @@ export async function updateGoogleSlidesPresentationNative({
             }
           }
 
+          const tblTx = buildNormalizedAbsoluteTransform_(tblEl.transform);
+          if (
+            tblTx &&
+            Math.abs(tblTx.scaleX - 1) < 1e-6 &&
+            Math.abs(tblTx.scaleY - 1) < 1e-6 &&
+            Math.abs(tblTx.shearX) < 1e-6 &&
+            Math.abs(tblTx.shearY) < 1e-6
+          ) {
+            opGroups.push([
+              {
+                updatePageElementTransform: {
+                  objectId: tblObjId,
+                  applyMode: "ABSOLUTE",
+                  transform: tblTx,
+                },
+              },
+            ]);
+          }
+
           tablesUpdatedList.push({
             code: matchedTableDef.code,
             slideNumber: sIdx + 1,
@@ -4664,6 +4902,7 @@ export async function updateGoogleSlidesPresentationNative({
       reportUrl: `https://docs.google.com/presentation/d/${cleanPresId}/edit`,
       reportName: presentation.title || "",
       chartsUpdated,
+      unmatchedCharts,
       tablesUpdated: tablesUpdatedList,
       tablesUpdatedCount: tablesUpdatedList.length,
       totalRequests,

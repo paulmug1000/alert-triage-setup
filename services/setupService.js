@@ -1708,7 +1708,7 @@ export async function getClientChecklistState(sheets, clientName, masterSheetId)
       const sb = getSupabaseAdmin();
       const { data } = await sb
         .from("clients")
-        .select("client_sheet_id, master_sheet_id, recon_sheet_id, client_script_id")
+        .select("client_sheet_id, master_sheet_id, recon_sheet_id, client_script_id, metadata")
         .eq("normalized_key", normalizeKey(clientName))
         .maybeSingle();
       clientRowMeta = data || null;
@@ -1721,7 +1721,11 @@ export async function getClientChecklistState(sheets, clientName, masterSheetId)
   const resolvedMasterSheetId = masterSheetId || clientRowMeta?.master_sheet_id || sheetCtx?.masterSheetId || config?.masterSheetId || "";
   const resolvedReconSheetId = clientRowMeta?.recon_sheet_id || sheetCtx?.reconSheetId || "";
 
-  const hasRealClientSheet = Boolean(resolvedClientSheetId && !isVirtualSupabaseSheetId(resolvedClientSheetId));
+  const hasRealClientSheet = Boolean(
+    resolvedClientSheetId &&
+    !isVirtualSupabaseSheetId(resolvedClientSheetId) &&
+    String(clientRowMeta?.metadata?.sheet_bridge_mode || sheetCtx?.sheetBridgeMode || "").trim().toLowerCase() !== "off"
+  );
   const hasRealMasterSheet = false;
   const hasRealReconSheet = false;
   const hasAnyGoogleSheet = hasRealClientSheet;

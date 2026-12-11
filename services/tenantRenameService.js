@@ -31,6 +31,7 @@ const CLIENT_NAME_ONLY_TABLES = [
   "bank_recon_periods",
   "bank_recon_items",
   "bank_recon_learning_map",
+  "ai_usage_logs",
 ];
 
 const SYSTEM_CONFIG_KEYS = [
@@ -689,12 +690,13 @@ async function rewriteTriageRedisAndBustCaches_({
       `pulse:all_clients:${canonicalAcId}`,
       `pulse:portal:allClients:${canonicalAcId}`,
       "pulse:integrations:status_all",
+      `salaries_data:${clientRow.id}`,
     ];
     if (clientRow.master_sheet_id) {
-      keysToDelete.push(`pulse:client_settings:${clientRow.master_sheet_id}`);
+      keysToDelete.push(`pulse:client_settings:${clientRow.master_sheet_id}`, `salaries_data:${clientRow.master_sheet_id}`);
     }
     if (clientRow.client_sheet_id) {
-      keysToDelete.push(`pulse:client_settings:${clientRow.client_sheet_id}`);
+      keysToDelete.push(`pulse:client_settings:${clientRow.client_sheet_id}`, `salaries_data:${clientRow.client_sheet_id}`);
     }
     if (process.env.AUTOMATION_COMMANDER_SHEET_ID) {
       keysToDelete.push(

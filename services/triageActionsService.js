@@ -565,6 +565,11 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
   const { alert, option, automationCommanderSheetId } = req.body;
   const updateJobRevenue = Boolean(req.body?.updateJobRevenue ?? option?.updateJobRevenue);
   const keepJobRevenue = Boolean(req.body?.keepJobRevenue ?? option?.keepJobRevenue);
+  const acceptCallerUser = req?._liveSessionUser || sessionUserArg || getSessionUser(req);
+  const isAdminAcceptCaller = Boolean(
+    req?.isSystemAuthorized ||
+    (acceptCallerUser && !acceptCallerUser.isReadOnly && (acceptCallerUser.isAdmin || acceptCallerUser.role === "Admin"))
+  );
 
   if (!alert || !option || !automationCommanderSheetId) {
     return res.status(400).json({
@@ -790,7 +795,13 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
           directDelRes.masterSheetId || alert.masterSheetId || alert.masterId || null,
           ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
         ).catch(() => { });
-        return res.status(200).json({ success: true, message: `Cleared ${rowsToClear.length} row(s) from ${tabName} tab`, cellsWritten: directDelRes.clearedRowsCount || rowsToClear.length });
+        return res.status(200).json({
+          success: true,
+          message: isAdminAcceptCaller
+            ? `Cleared ${rowsToClear.length} row(s) from ${tabName} tab`
+            : `Removed job from ${tabName}`,
+          cellsWritten: directDelRes.clearedRowsCount || rowsToClear.length,
+        });
       }
 
       const tabResp = await sheets.spreadsheets.values.get({
@@ -942,7 +953,13 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
         ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
       ).catch(() => { });
 
-      return res.status(200).json({ success: true, message: `Cleared ${rowsToClear.length} row(s) from ${tabName} tab`, cellsWritten: clearRanges.length });
+      return res.status(200).json({
+        success: true,
+        message: isAdminAcceptCaller
+          ? `Cleared ${rowsToClear.length} row(s) from ${tabName} tab`
+          : `Removed job from ${tabName}`,
+        cellsWritten: clearRanges.length,
+      });
     }
 
     // ── DELETE EXTRA JOB + ADJUST KEPT INVOICE AMOUNT ──────────────────────
@@ -999,9 +1016,10 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
           directDelUpd.masterSheetId || alert.masterSheetId || alert.masterId || null,
           ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
         ).catch(() => { });
+        const extraJobLabel = delExtra.jobName || (isAdminAcceptCaller && directDelUpd.rowsToClear?.[0] ? `Row ${directDelUpd.rowsToClear[0]}` : "duplicate job");
         return res.status(200).json({
           success: true,
-          message: `Deleted extra job "${delExtra.jobName || 'Row ' + directDelUpd.rowsToClear[0]}" and adjusted invoice #${keepInv.invoiceNo} to £${directDelUpd.newAmountNum.toFixed(2)}`,
+          message: `Deleted extra job "${extraJobLabel}" and adjusted invoice #${keepInv.invoiceNo} to £${directDelUpd.newAmountNum.toFixed(2)}`,
           cellsWritten: (directDelUpd.rowsToClear?.length || 1) + 1,
         });
       }
@@ -1166,9 +1184,10 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
         ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
       ).catch(() => { });
 
+      const extraJobLabel = delExtra.jobName || (isAdminAcceptCaller && rowsToClear?.[0] ? `Row ${rowsToClear[0]}` : "duplicate job");
       return res.status(200).json({
         success: true,
-        message: `Deleted extra job "${delExtra.jobName || 'Row ' + rowsToClear[0]}" and adjusted invoice #${keepInv.invoiceNo} to £${newAmountNum.toFixed(2)}`,
+        message: `Deleted extra job "${extraJobLabel}" and adjusted invoice #${keepInv.invoiceNo} to £${newAmountNum.toFixed(2)}`,
         cellsWritten: clearRanges.length + 1,
       });
     }

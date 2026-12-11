@@ -44,7 +44,12 @@ export default function ViewsScreen({
   const [selectedClient, setSelectedClient] = useState(() => {
     const target = managedClient || initialClient;
     if (target) {
-      return (allClients || []).find((c) => c.clientName?.toLowerCase() === target.clientName?.toLowerCase()) || target;
+      const showExpansionBreakdowns =
+    (perfData?.showExpansionBreakdowns ??
+      cashData?.showExpansionBreakdowns ??
+      keyData?.showExpansionBreakdowns) !== false;
+
+  return (allClients || []).find((c) => c.clientName?.toLowerCase() === target.clientName?.toLowerCase()) || target;
     }
     return null;
   });
@@ -468,6 +473,11 @@ export default function ViewsScreen({
           ? ((loadingBudget && !budgetData) || (loadingPerf && !perfData) || (loadingPayload && !payload))
           : ((loadingKeyData && !keyData) || (loadingPayload && !payload));
 
+  const showExpansionBreakdowns =
+    (perfData?.showExpansionBreakdowns ??
+      cashData?.showExpansionBreakdowns ??
+      keyData?.showExpansionBreakdowns) !== false;
+
   return (
     <div className="pma-page-container" style={{ width: "100%", maxWidth: "100%", margin: "0 auto", padding: "20px 32px 60px", boxSizing: "border-box", fontFamily: "var(--font-pulse-sans)" }}>
       {/* Top Header & Client Chooser Bar */}
@@ -561,6 +571,7 @@ export default function ViewsScreen({
                 error={perfError}
                 onRefresh={() => handleRefreshCurrentView("fyPerformance")}
                 isSenior={false}
+                showExpansionBreakdowns={showExpansionBreakdowns}
               />
             )}
 
@@ -576,6 +587,7 @@ export default function ViewsScreen({
                 error={cashError}
                 onRefresh={() => handleRefreshCurrentView("cashflow")}
                 isSenior={false}
+                showExpansionBreakdowns={showExpansionBreakdowns}
               />
             )}
 
@@ -625,6 +637,7 @@ export default function ViewsScreen({
                 isLoading={loadingBudget || loadingPerf || loadingKeyData || isRefreshing}
                 error={budgetError || perfError}
                 onRefresh={() => handleRefreshCurrentView("budgetOverview")}
+                showExpansionBreakdowns={showExpansionBreakdowns}
               />
             )}
 

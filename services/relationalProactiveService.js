@@ -24,7 +24,7 @@ import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import { DEFAULT_STALE_PUSH_DAYS, parseStalePushDays } from "../utils/helpers.js";
 import { buildInvCompLeftRows } from "./relationalComparisonEngine.js";
 import { loadPersistedOrEvaluateMasterComparisonTab } from "./nativeMasterComparisonService.js";
-import { projectPhase8ModelToTabGrid, buildCanonicalJobTabHeaderRow } from "./relationalJobsService.js";
+import { projectPhase8ModelToTabGrid, buildCanonicalJobTabHeaderRow, buildPhase8PlacedJobsList_ } from "./relationalJobsService.js";
 import {
   loadTenantKeyInfo,
   computeFyCalendar,
@@ -571,8 +571,33 @@ export function buildSalaryCheckData_({
   }
 
   const contractorsRows = Array.from({ length: 101 }, () => []);
+  const pinnedContrItems = [];
+  const unpinnedContrItems = [];
+  const occupiedContrIdx = new Set();
   for (const it of outgoingItems || []) {
-    const rIdx = Number(it.sheet_row_num) - 12;
+    const rIdx = it?.sheet_row_num !== null && it?.sheet_row_num !== undefined ? Number(it.sheet_row_num) - 12 : NaN;
+    if (Number.isInteger(rIdx) && rIdx >= 1 && rIdx < 101) {
+      occupiedContrIdx.add(rIdx);
+      pinnedContrItems.push({ it, rIdx });
+    } else if (it?.sheet_row_num == null && (String(it.section || "").toLowerCase() === "contractor" || String(it.section || "").toLowerCase() === "making_up_cos")) {
+      unpinnedContrItems.push(it);
+    }
+  }
+  const placedContr = [...pinnedContrItems];
+  for (const it of unpinnedContrItems) {
+    let freeIdx = -1;
+    for (let cand = 1; cand <= 98; cand++) {
+      if (!occupiedContrIdx.has(cand)) {
+        freeIdx = cand;
+        break;
+      }
+    }
+    if (freeIdx !== -1) {
+      occupiedContrIdx.add(freeIdx);
+      placedContr.push({ it, rIdx: freeIdx });
+    }
+  }
+  for (const { it, rIdx } of placedContr) {
     if (!Number.isInteger(rIdx) || rIdx < 0 || rIdx >= 101) continue;
     const rawScalars = it.raw_scalars && typeof it.raw_scalars === "object" ? it.raw_scalars : {};
     const semMonthly =
@@ -786,7 +811,7 @@ export async function preloadClientRelationalProactiveBundle(
       ? fetchAllPages_(() =>
         supabase
           .from("accounting_invoices")
-          .select("id, external_id, sort_order, sheet_row_num, record_kind, raw_row")
+          .select("id, external_id, sort_order, sheet_row_num, record_kind, invoice_type, contact_name, description, invoice_number, reference, amount_due, amount_paid, issue_date, due_date, status, sent_to_contact, fully_paid_date, total, sub_total, tax_total, currency_code, currency_rate, recharged_amount, line_items, raw_row")
           .eq("client_id", ctx.clientId)
           .eq("record_kind", "invoice")
           .order("sort_order", { ascending: true, nullsFirst: false })
@@ -975,14 +1000,21 @@ export async function preloadClientRelationalProactiveBundle(
     }
 
     const confJobs = (jobsRows || []).filter((j) => String(j.tab_type || "").toLowerCase() !== "pipeline");
-    for (const j of confJobs) {
-      const rNum = Number(j.sheet_row_num);
-      if (Number.isInteger(rNum) && rNum >= 2) {
-        confirmedJobsByRow.set(rNum, j);
-      } else if (j?.id) {
-        const pin = bridgeByTab.Confirmed.get(`job:${j.id}`);
-        const pinRow = Number(pin?.sheet_row_num);
-        if (Number.isInteger(pinRow) && pinRow >= 2) confirmedJobsByRow.set(pinRow, j);
+    const placedConf = buildPhase8PlacedJobsList_({
+      jobs: confJobs,
+      invoicesByJobId,
+      expensesByJobId,
+      retainerPeriodsByJobId,
+      seriesById,
+      bridgeLayoutByEntityKey: bridgeByTab.Confirmed,
+      tabName: "Confirmed",
+    });
+    for (const pj of placedConf) {
+      if (!pj?.job) continue;
+      const startR = pj.baseRow;
+      const endR = pj.baseRow + Math.max(0, Number(pj.maxChild) || 0);
+      for (let rn = startR; rn <= endR; rn++) {
+        if (!confirmedJobsByRow.has(rn)) confirmedJobsByRow.set(rn, pj.job);
       }
     }
     const pipeJobs = (jobsRows || []).filter((j) => String(j.tab_type || "").toLowerCase() === "pipeline");
@@ -1007,23 +1039,6 @@ export async function preloadClientRelationalProactiveBundle(
       seriesById,
       bridgeLayoutByEntityKey: bridgeByTab.Pipeline,
     });
-
-    // Hydrate confirmedJobsByRow for any pure-relational null-row jobs that have no layout pin yet
-    for (const j of confJobs) {
-      if (!j?.id) continue;
-      if (Number.isInteger(Number(j.sheet_row_num)) && Number(j.sheet_row_num) >= 2) continue;
-      if (bridgeByTab.Confirmed.has(`job:${j.id}`)) continue;
-      const cTarget = String(j.customer_name || j.raw_scalars?.["0"] || "").trim().toLowerCase();
-      const jTarget = String(j.job_name || j.raw_scalars?.["1"] || "").trim().toLowerCase();
-      for (let r0 = 1; r0 < confirmedData.length; r0++) {
-        if (confirmedJobsByRow.has(r0 + 1)) continue;
-        const r = confirmedData[r0] || [];
-        if (String(r[0] || "").trim().toLowerCase() === cTarget && String(r[1] || "").trim().toLowerCase() === jTarget) {
-          confirmedJobsByRow.set(r0 + 1, j);
-          break;
-        }
-      }
-    }
   }
 
   let ymLookups = null;

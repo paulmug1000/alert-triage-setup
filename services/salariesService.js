@@ -40,8 +40,10 @@ import {
   saveSalaryActualsBatchDirect,
   saveSalaryForecastOverrideDirect,
   saveDividendsDataDirect,
+  saveProfitShareReleaseDirect,
 } from "./relationalWorkspaceService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
+import { loadClientProfitShareContextForMonth } from "./profitShareContextHelper.js";
 
 export function colIdxToLetter(colIdx) {
   let temp = colIdx + 1;
@@ -839,6 +841,17 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
       });
     }
 
+    const psContext = sbCtx?.clientId
+      ? await loadClientProfitShareContextForMonth(sbCtx).catch(() => null)
+      : null;
+    if (psContext?.byMonth) {
+      for (const mEntry of months) {
+        if (mEntry?.isoMonth && psContext.byMonth[mEntry.isoMonth]) {
+          mEntry.profitShare = psContext.byMonth[mEntry.isoMonth];
+        }
+      }
+    }
+
     const result = {
       success: true,
       clientName,
@@ -848,6 +861,7 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
       employees,
       months,
       dividends: dividendsSection,
+      profitShareConfig: psContext?.config || { enabled: false, pct: 0, accrualRule: "None", paymentRule: "None" },
       inputsReadMode: usedRelReads ? "relational" : "grid",
     };
 
@@ -870,6 +884,7 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
         p.success &&
         Array.isArray(p.employees) &&
         Array.isArray(p.months) &&
+        Object.prototype.hasOwnProperty.call(p, "profitShareConfig") &&
         (p.months.length === 0 || (Boolean(p.months[0]?.netPaymentTotals) && Boolean(p.months[0]?.summaryNum)))
       ),
     fetchFreshFn,
@@ -889,23 +904,31 @@ export async function invalidateSalariesCache(
   const cacheKey = `salaries_data:${cleanClientId}`;
   try {
     let resolvedMasterId = masterSheetId || masterSheetIdFallback || null;
-    if (!skipRecomputeFlush) {
-      const sbCtx = await resolveSupabaseSheetContext({
-        spreadsheetId: clientSheetId || masterSheetId,
-      }).catch(() => null);
-      if (sbCtx?.clientName) {
-        await flushImmediateAndScheduleBackgroundClientRecomputes(null, sbCtx.clientName).catch(() => { });
-      }
-      if (!resolvedMasterId) resolvedMasterId = sbCtx?.masterSheetId || null;
+    const sbCtx = await resolveSupabaseSheetContext({
+      spreadsheetId: clientSheetId || masterSheetId,
+    }).catch(() => null);
+    if (!skipRecomputeFlush && sbCtx?.clientName) {
+      await flushImmediateAndScheduleBackgroundClientRecomputes(null, sbCtx.clientName).catch(() => { });
     }
-    memoryCache.del(cacheKey);
+    if (!resolvedMasterId) resolvedMasterId = sbCtx?.masterSheetId || null;
+
+    const candidateKeys = new Set([cacheKey]);
+    if (sbCtx?.clientId) {
+      candidateKeys.add(`salaries_data:${sbCtx.clientId}`);
+      candidateKeys.add(`salaries_data:ws_${sbCtx.clientId}`);
+    }
+    if (sbCtx?.clientSheetId) candidateKeys.add(`salaries_data:${sbCtx.clientSheetId}`);
+
+    for (const k of candidateKeys) {
+      memoryCache.del(k);
+    }
     if (redisClient && redisClient.isOpen) {
-      await redisClient.del(cacheKey);
+      await Promise.all([...candidateKeys].map((k) => redisClient.del(k).catch(() => { })));
     }
     await invalidatePmaClientCache(
-      clientSheetId || cleanClientId,
+      clientSheetId || sbCtx?.clientSheetId || cleanClientId,
       resolvedMasterId,
-      ["outgoings", "views", "cash"]
+      ["salaries", "outgoings", "views", "cash"]
     );
   } catch (e) {
     console.warn("Failed to invalidate salaries cache:", e?.message);
@@ -2000,4 +2023,52 @@ export async function applySalaryForecastResolution_({
   }
 
   throw new Error(`Unsupported resolutionAction: ${resolutionAction}`);
+}
+
+/**
+ * Persists or clears a month-level Profit share accrual release (Outgoings Row 238),
+ * invalidates Salaries/PMA caches, and logs activity.
+ */
+export async function saveProfitShareRelease({
+  masterSheetId = null,
+  clientSheetId,
+  clientName,
+  monthKey,
+  amount = 0,
+  clear = false,
+  sessionUser = null,
+}) {
+  if (!clientSheetId && !masterSheetId) {
+    throw new Error("clientSheetId or masterSheetId is required.");
+  }
+
+  const directRes = await saveProfitShareReleaseDirect({
+    clientSheetId: clientSheetId || masterSheetId,
+    masterSheetId,
+    clientName: clientName || "Client",
+    monthKey,
+    amount,
+    clear: Boolean(clear),
+  });
+  if (!directRes?.handled) {
+    throw new Error("Profit share accrual release requires relational inputs mode.");
+  }
+
+  await invalidateSalariesCache(masterSheetId, clientSheetId, { skipRecomputeFlush: true });
+  scheduleWaitUntil_(
+    () =>
+      logPmaActivity({
+        clientName: clientName || "Client",
+        category: "SALARIES",
+        userEmail: sessionUser?.email || "unknown",
+        action: "UPDATE_PROFIT_SHARE_RELEASE",
+        summary: directRes.cleared
+          ? `Cleared profit share accrual release for ${directRes.monthKey}`
+          : `Saved profit share accrual release (£${Number(directRes.amount || 0).toFixed(2)}) for ${directRes.monthKey}`,
+        details: `${directRes.message} (${clientName || "Client"})`,
+      }).catch(() => {}),
+    25
+  );
+
+  return directRes;
 }

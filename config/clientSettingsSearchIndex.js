@@ -779,6 +779,16 @@ export const CLIENT_SETTINGS_SEARCH_INDEX = [
     cellRef: "",
     adminOnly: true,
   },
+  {
+    id: "setting-pulse-showExpansionBreakdowns",
+    section: "pulse",
+    sectionLabel: "Pulse portal",
+    group: "Portal features",
+    label: "Show expansion breakdowns?",
+    keywords: "expansion breakdowns arrows drill down performance cashflow budget variance scenarios tables portal feature",
+    cellRef: "",
+    adminOnly: true,
+  },
 ];
 
 export function searchClientSettings(query, { isAdmin = false } = {}) {

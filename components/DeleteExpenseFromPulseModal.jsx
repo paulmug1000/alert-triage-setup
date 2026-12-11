@@ -157,6 +157,8 @@ export default function DeleteExpenseFromPulseModal({
               clientId: resolvedClientId,
               clientName: clientName || "",
               contractorName: effectiveCategory,
+              ...(liveCheck.outgoingItemUuid ? { outgoingItemUuid: liveCheck.outgoingItemUuid } : {}),
+              ...(liveCheck.periodYm ? { periodYm: liveCheck.periodYm } : {}),
               sheetRow: liveCheck.sheetRow,
               colLetter: liveCheck.colLetter,
               blocks: liveCheck.remainingBlocks || [],

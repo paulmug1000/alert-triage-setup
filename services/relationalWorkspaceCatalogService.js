@@ -20,12 +20,19 @@ import {
   isCrmDrivenTab,
   getCrmDisplayName,
   buildJobAddedMeta,
+  formatInvoiceNumber,
+  isJobCostingColJLikelihoodFormula,
 } from "../utils/helpers.js";
 import { verifyRelationalJobsParity } from "./relationalJobsService.js";
 import { verifyRelationalInputsParity } from "./relationalInputsService.js";
 import { buildCanonicalJobTabHeaderRow } from "./relationalJobsService.js";
 import { getToleranceValues, buildInvFromAppMetaMap, lookupInvFromAppMeta } from "./sharedHelpers.js";
-import { convertColMapToYmMap, splitEntityFormulasAndNotes, syncJobBridgeLayoutAfterDirectWrite } from "./phase8BridgeLayoutService.js";
+import {
+  convertColMapToYmMap,
+  convertSalariesColMapToSemanticMap,
+  splitEntityFormulasAndNotes,
+  syncJobBridgeLayoutAfterDirectWrite,
+} from "./phase8BridgeLayoutService.js";
 import {
   bumpCrossInstanceTabRevision_,
   commitDirectRelationalProjectionToEngine_,
@@ -47,7 +54,9 @@ import {
   colIdxToLetter_,
   formatTableDateCellText_,
   getLiveClientTabGrid_,
+  isClientSheetBridgeOff,
   isDirectRelationalWriteEnabled,
+  mergePreservedOutOfWindowSalariesYmMap_,
   mergePreservedOutOfWindowYmMap_,
   parseDeliveryFraction_,
   parseNullableNumeric_,
@@ -56,16 +65,21 @@ import {
   resolveDirectWriteContext_,
 } from "./relationalWorkspaceCore.js";
 import {
+  computeOutgoingFyTotals_,
+  hydrateEntityFormulasAndNotes_,
   loadClientYmLookups_,
   recomputeMakingUpCosNotesForCols_,
   resolveSemanticMonthlyColMap_,
+  resolveSemanticSalariesColMap_,
   syncOutgoingsContractorEntriesForCells_,
 } from "./relationalWorkspaceInputsService.js";
+import { detectNonJobExternalFormulaConflicts_, recordNonJobFormulaOverrides_ } from "./formulaOverrideHelper.js";
 import {
   applyA1BatchToVirtualGrid_,
   clearSlotNotesInVirtualGrid_,
   reconcileAndPersistJobSlotsDirect_,
   remapNormResForResponse_,
+  resolveCrmSyncLockStateDirect_,
   resolveJobAndSlotDirect_,
   resolveSlotFkMapsDirect_,
 } from "./relationalWorkspaceJobsCoreService.js";
@@ -889,7 +903,7 @@ export async function moveInvoiceToJobDirect({
             const st = String(srcAfter[col + 4] ?? "").trim();
             return a > 0 || rf !== "" || snt !== "" || st !== "";
           });
-          if (String(parentRow[35] ?? "").trim().toLowerCase().includes("retainer") && !stillHasInv) {
+          if (isFixedScheduleRetainer(parentRow) && !stillHasInv) {
             const retChildRows = group.allRowNums.filter((rn) => rn !== 2).map((rn) => ({ rowNum: rn, row: valuesGrid[rn - 1] || [] }));
             const restored = buildRetainerChildPlaceholderSlot({
               parentRow,
@@ -1576,9 +1590,26 @@ export async function createJobFromInvoiceDirect({
   const resolvedStartStr = toSheetDateFormat(startDate || invoice.sentDate);
   const resolvedEndStr = toSheetDateFormat(endDate || invoice.dueDate);
 
-  const allocatedRows = await allocateSheetRowsAtomic(sbCtx, "confirmed", 1, 2, 5000);
-  const newRow = allocatedRows[0];
-  const r0 = newRow - 1;
+  const bridgeOff = isClientSheetBridgeOff(sbCtx);
+  let newRow = null;
+  let nextSortOrder = 1;
+  if (bridgeOff) {
+    const { data: maxSortRow } = await supabase
+      .from("pulse_jobs")
+      .select("sort_order")
+      .eq("client_id", sbCtx.clientId)
+      .eq("tab_type", "confirmed")
+      .order("sort_order", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    nextSortOrder = (Number(maxSortRow?.sort_order) || 0) + 1;
+  } else {
+    const allocatedRows = await allocateSheetRowsAtomic(sbCtx, "confirmed", 1, 2, 50000);
+    newRow = allocatedRows[0];
+    nextSortOrder = newRow;
+  }
+  const effRow = bridgeOff ? 2 : newRow;
+  const r0 = effRow - 1;
 
   const cleanCust = sanitizeFormulaInput(String(invoice.client || "").trim());
   const cleanJob = sanitizeFormulaInput(String(jobName || invoice.job || "").trim());
@@ -1600,7 +1631,7 @@ export async function createJobFromInvoiceDirect({
   if (isJobCosting) {
     scalarEntries.push([5, resolvedStartStr], [6, resolvedEndStr], [8, parsedRev]);
     if (parsedDir > 0) scalarEntries.push([10, parsedDir]);
-    const jcFormulas = getJobCostingRowFormulasLetterMap("Confirmed", newRow, { hasExplicitContractorCosts: parsedDir > 0 });
+    const jcFormulas = getJobCostingRowFormulasLetterMap("Confirmed", effRow, { hasExplicitContractorCosts: parsedDir > 0 });
     for (const [fCol, fStr] of Object.entries(jcFormulas)) {
       scalarEntries.push([colLetterToNum(fCol) - 1, fStr]);
     }
@@ -1621,66 +1652,6 @@ export async function createJobFromInvoiceDirect({
     record: { custom_formulas: prefixedF, cell_notes: {} },
     tabName: "Confirmed",
   });
-
-  const { data: insertedJob, error: insJobErr } = await supabase
-    .from("pulse_jobs")
-    .insert({
-      client_id: sbCtx.clientId,
-      client_name: sbCtx.clientName,
-      tab_type: "confirmed",
-      retainer_series_id: null,
-      retainer_period_ym: "",
-      sort_order: newRow,
-      sheet_row_num: newRow,
-      sheet_child_row_count: 0,
-      customer_name: cleanCust,
-      job_name: cleanJob,
-      project_code: cleanCode,
-      lead_owner: "",
-      date_confirmed: todayFormatted,
-      lead_source: "",
-      uneven_split: "",
-      revenue: parsedRev,
-      direct_costs: parsedDir,
-      recharged_expenses: parsedRechgd,
-      vat_applicable: cleanVat,
-      job_type: cleanType,
-      product_line: "",
-      start_date: resolvedStartStr,
-      end_date: resolvedEndStr,
-      no_end_date: isNoEndDateSentinel(resolvedEndStr),
-      likelihood_pct: null,
-      copied_to_confirmed: "",
-      is_job_costing: isJobCosting,
-      jc_start_date: isJobCosting ? resolvedStartStr : "",
-      jc_end_date: isJobCosting ? resolvedEndStr : "",
-      jc_job_revenue: isJobCosting ? parsedRev : null,
-      jc_contractor_costs: isJobCosting && parsedDir > 0 ? parsedDir : null,
-      raw_scalars: rawScalars,
-      custom_formulas: prefixedF,
-      field_formulas: jobSplit.fieldFormulas,
-      ...(isStage2Pure
-        ? {
-            semantic_formulas: syncAndEvaluatePureJobFormulas_({
-              tabName: "Confirmed",
-              job: {
-                is_job_costing: isJobCosting,
-                raw_scalars: rawScalars,
-                custom_formulas: prefixedF,
-                field_formulas: jobSplit.fieldFormulas,
-              },
-              tenantKeyInfo: tkiDirect || {},
-              realParentRow1: newRow,
-            }).job.semantic_formulas,
-          }
-        : {}),
-      extra_fields: { _addedMeta: buildJobAddedMeta("invoice") },
-      cell_notes: {},
-      field_notes: jobSplit.fieldNotes,
-    })
-    .select("*")
-    .single();
-  if (insJobErr) throw new Error(`Failed inserting job from invoice: ${insJobErr.message}`);
 
   const invAmt = parseFloat(invoice.amount) || 0;
   const invRef = sanitizeFormulaInput(stripSheetTextEscape(invoice.invoiceNo || ""));
@@ -1706,11 +1677,7 @@ export async function createJobFromInvoiceDirect({
     tabName: "Confirmed",
   });
 
-  const { error: invErr } = await supabase.from("pulse_job_invoices").insert({
-    job_id: insertedJob.id,
-    client_id: sbCtx.clientId,
-    client_name: sbCtx.clientName,
-    accounting_invoice_id: !isPhInv && invRef ? (invFkByRef.get(invRef.toLowerCase()) || null) : null,
+  const baseInvForEval = {
     row_offset: 0,
     slot_index: 0,
     slot_order: 0,
@@ -1728,6 +1695,108 @@ export async function createJobFromInvoiceDirect({
     field_formulas: invSplit.fieldFormulas,
     cell_notes: {},
     field_notes: invSplit.fieldNotes,
+  };
+
+  const pureEvalResult = isStage2Pure
+    ? syncAndEvaluatePureJobFormulas_({
+        tabName: "Confirmed",
+        job: {
+          is_job_costing: isJobCosting,
+          customer_name: cleanCust,
+          job_name: cleanJob,
+          project_code: cleanCode,
+          date_confirmed: todayFormatted,
+          vat_applicable: cleanVat,
+          job_type: cleanType,
+          revenue: parsedRev,
+          direct_costs: parsedDir,
+          recharged_expenses: parsedRechgd,
+          start_date: resolvedStartStr,
+          end_date: resolvedEndStr,
+          jc_start_date: isJobCosting ? resolvedStartStr : "",
+          jc_end_date: isJobCosting ? resolvedEndStr : "",
+          jc_job_revenue: isJobCosting ? parsedRev : null,
+          jc_contractor_costs: isJobCosting && parsedDir > 0 ? parsedDir : null,
+          raw_scalars: rawScalars,
+          custom_formulas: prefixedF,
+          field_formulas: jobSplit.fieldFormulas,
+        },
+        invoices: [baseInvForEval],
+        tenantKeyInfo: tkiDirect || {},
+        realParentRow1: effRow,
+      })
+    : null;
+
+  const { data: insertedJob, error: insJobErr } = await supabase
+    .from("pulse_jobs")
+    .insert({
+      client_id: sbCtx.clientId,
+      client_name: sbCtx.clientName,
+      tab_type: "confirmed",
+      retainer_series_id: null,
+      retainer_period_ym: "",
+      sort_order: nextSortOrder,
+      sheet_row_num: bridgeOff ? null : newRow,
+      sheet_child_row_count: 0,
+      customer_name: cleanCust,
+      job_name: cleanJob,
+      project_code: cleanCode,
+      lead_owner: "",
+      date_confirmed: todayFormatted,
+      lead_source: "",
+      uneven_split: "",
+      revenue: pureEvalResult?.job?.revenue ?? parsedRev,
+      direct_costs: pureEvalResult?.job?.direct_costs ?? parsedDir,
+      recharged_expenses: pureEvalResult?.job?.recharged_expenses ?? parsedRechgd,
+      vat_applicable: cleanVat,
+      job_type: cleanType,
+      product_line: "",
+      start_date: resolvedStartStr,
+      end_date: resolvedEndStr,
+      no_end_date: isNoEndDateSentinel(resolvedEndStr),
+      likelihood_pct: null,
+      copied_to_confirmed: "",
+      is_job_costing: isJobCosting,
+      jc_start_date: isJobCosting ? resolvedStartStr : "",
+      jc_end_date: isJobCosting ? resolvedEndStr : "",
+      jc_job_revenue: isJobCosting ? parsedRev : null,
+      jc_contractor_costs: isJobCosting && parsedDir > 0 ? parsedDir : null,
+      raw_scalars: pureEvalResult?.job?.raw_scalars || rawScalars,
+      custom_formulas: prefixedF,
+      field_formulas: jobSplit.fieldFormulas,
+      ...(pureEvalResult ? { semantic_formulas: pureEvalResult.job.semantic_formulas } : {}),
+      extra_fields: { _addedMeta: buildJobAddedMeta("invoice") },
+      cell_notes: {},
+      field_notes: jobSplit.fieldNotes,
+    })
+    .select("*")
+    .single();
+  if (insJobErr) throw new Error(`Failed inserting job from invoice: ${insJobErr.message}`);
+
+  const evalInv = pureEvalResult?.invoices?.[0] || baseInvForEval;
+  const { error: invErr } = await supabase.from("pulse_job_invoices").insert({
+    job_id: insertedJob.id,
+    client_id: sbCtx.clientId,
+    client_name: sbCtx.clientName,
+    accounting_invoice_id: !isPhInv && invRef ? (invFkByRef.get(invRef.toLowerCase()) || null) : null,
+    row_offset: 0,
+    slot_index: 0,
+    slot_order: 0,
+    amount: evalInv.amount ?? invAmt,
+    of_which_recharged: evalInv.of_which_recharged ?? invRechgd,
+    invoice_ref: invRef,
+    send_date: invSent,
+    days_to_pay: evalInv.days_to_pay ?? finalDaysToPay,
+    status: invStatus,
+    cost_month: invCm,
+    description: "",
+    is_placeholder: isPhInv,
+    raw_cells: evalInv.raw_cells || rawCells,
+    custom_formulas: tmpInvF,
+    field_formulas: invSplit.fieldFormulas,
+    ...(evalInv.semantic_formulas ? { semantic_formulas: evalInv.semantic_formulas } : {}),
+    cell_notes: {},
+    field_notes: invSplit.fieldNotes,
   });
   if (invErr) throw new Error(`Failed inserting initial invoice on new job: ${invErr.message}`);
 
@@ -1737,7 +1806,7 @@ export async function createJobFromInvoiceDirect({
   return {
     handled: true,
     success: true,
-    newRowNum: newRow,
+    newRowNum: bridgeOff ? null : newRow,
     jobUuid: insertedJob.id,
     backgroundProvisioning: false,
     clientName: sbCtx.clientName,
@@ -1813,7 +1882,7 @@ export async function markPipelineAlreadyConfirmedDirect({
     job,
     normalizeKind: null,
     repackSlots: false,
-    mutateProjectedGridFn: async ({ headerRow, writeCell }) => {
+    mutateProjectedGridFn: async ({ headerRow, formulasGrid, writeCell }) => {
       const isJC = isJobCostingStyle({ headers: headerRow });
       let likelihoodColIdx = 39; // AN
       let copiedColIdx = 107; // DD
@@ -1828,7 +1897,11 @@ export async function markPipelineAlreadyConfirmedDirect({
       });
       if (cIdx !== -1) copiedColIdx = cIdx;
 
-      writeCell(1, likelihoodColIdx, "100%");
+      if (isJC && isJobCostingColJLikelihoodFormula(formulasGrid?.[1]?.[likelihoodColIdx] || job.custom_formulas?.["0:39"])) {
+        writeCell(1, 9, "100%");
+      } else {
+        writeCell(1, likelihoodColIdx, "100%");
+      }
       writeCell(1, copiedColIdx, "Yes");
 
       if (Array.isArray(updates) && updates.length > 0) {
@@ -1881,7 +1954,7 @@ async function loadAccountingInvoicesDirect_(sbCtx, supabase) {
   for (let from = 0; ; from += PAGE_SIZE) {
     const { data, error } = await supabase
       .from("accounting_invoices")
-      .select("external_id, invoice_number, contact_name, reference, description, invoice_type, issue_date, due_date, fully_paid_date, status, sub_total, tax_total, total, currency_code, currency_rate, recharged_amount, line_items")
+      .select("external_id, invoice_number, contact_name, reference, description, invoice_type, issue_date, due_date, fully_paid_date, status, sub_total, tax_total, total, currency_code, currency_rate, sent_to_contact, recharged_amount, line_items")
       .eq("client_id", sbCtx.clientId)
       .eq("record_kind", "invoice")
       .order("sort_order", { ascending: true })
@@ -1902,16 +1975,22 @@ async function loadAccountingInvoicesDirect_(sbCtx, supabase) {
   const ca1Val = String(headerRows?.[0]?.[78] ?? "").trim().toLowerCase(); // CA is col 78 (0-indexed)
   const excludeDeleted = ca1Val !== "no";
   const accountingTool = String(tki?.accounting_tool ?? "None").trim() || "None";
+  const isQb = /^quickbooks$/i.test(accountingTool);
 
   const invFromAppRows = [
-    ["InvoiceNumber", "ContactName", "Reference", "Description", "Total", "SubTotal", "TotalTax", "Type", "DateString", "DueDateString", "FullyPaidOnDate", "Status", "CurrencyCode", "CurrencyRate", "RechargedAmount", "LineItems"],
-    ...invRows.map((r) => [
-      r.invoice_number, r.contact_name, r.reference, r.description,
-      r.total, r.sub_total, r.tax_total, r.invoice_type,
-      r.issue_date, r.due_date, r.fully_paid_date, r.status,
-      r.currency_code, r.currency_rate, r.recharged_amount,
-      typeof r.line_items === "string" ? r.line_items : JSON.stringify(r.line_items || []),
-    ]),
+    ["InvoiceNumber", "ContactName", "Reference", "Description", "Total", "SubTotal", "TotalTax", "Type", "DateString", "DueDateString", "FullyPaidOnDate", "Status", "CurrencyCode", "CurrencyRate", "RechargedAmount", "LineBreakdown"],
+    ...invRows.map((r) => {
+      const rateRaw = parseFloat(r.currency_rate);
+      const rate = Number.isFinite(rateRaw) && rateRaw > 0 ? rateRaw : 1;
+      const effectiveMetaDivisor = isQb ? 1 / rate : rate;
+      return [
+        r.invoice_number, r.contact_name, r.reference, r.description,
+        r.total, r.sub_total, r.tax_total, r.invoice_type,
+        r.issue_date, r.due_date, r.fully_paid_date, r.status,
+        r.currency_code, effectiveMetaDivisor, r.recharged_amount,
+        typeof r.line_items === "string" ? r.line_items : JSON.stringify(r.line_items || []),
+      ];
+    }),
   ];
   const metaIndex = buildInvFromAppMetaMap(invFromAppRows, invFormatRule);
   const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
@@ -1925,21 +2004,14 @@ async function loadAccountingInvoicesDirect_(sbCtx, supabase) {
     if (excludeDeleted && (upperStatus === "VOIDED" || upperStatus === "DELETED")) continue;
 
     // Apply InvAppList!F1 format transform to match Confirmed slot references cleanly
-    const formattedInvNo = (() => {
-      const rule = invFormatRule.toLowerCase();
-      if (rule === "strippre") return rawInvNo.replace(/^[^-]+-/, "");
-      if (rule === "right3" || rule === "right4" || rule === "right5") {
-        const n = parseInt(rule.replace("right", ""), 10);
-        if (n > 0 && rawInvNo.length >= n) return rawInvNo.slice(-n);
-      }
-      return rawInvNo;
-    })();
+    const formattedInvNo = (invFormatRule ? formatInvoiceNumber(rawInvNo, invFormatRule) : rawInvNo) || rawInvNo;
 
     const rateRaw = parseFloat(r.currency_rate);
     const rate = Number.isFinite(rateRaw) && rateRaw > 0 ? rateRaw : 1;
-    const grossAmt = round2((parseFloat(r.total) || 0) / rate);
-    const exclAmt = round2((parseFloat(r.sub_total) || 0) / rate);
-    const vatAmt = round2((parseFloat(r.tax_total) || 0) / rate);
+    const conv = (v) => round2(isQb ? (parseFloat(v) || 0) * rate : (parseFloat(v) || 0) / rate);
+    const grossAmt = conv(r.total);
+    const exclAmt = conv(r.sub_total);
+    const vatAmt = conv(r.tax_total);
     const amount = exclAmt !== 0 ? exclAmt : grossAmt;
 
     const sentDateObj = parseSheetDate(r.issue_date);
@@ -1954,7 +2026,11 @@ async function loadAccountingInvoicesDirect_(sbCtx, supabase) {
       if (Number.isFinite(diff) && diff >= 0 && diff <= 365) daysToPay = diff;
     }
 
-    const status = canonicalizeInvoiceStatus(r.status) || "Sent";
+    const isUnsentXeroAuth =
+      /^xero$/i.test(accountingTool) &&
+      upperStatus === "AUTHORISED" &&
+      (r.sent_to_contact === false || String(r.sent_to_contact).toLowerCase() === "false");
+    const status = isUnsentXeroAuth ? "Draft" : (canonicalizeInvoiceStatus(r.status) || "Sent");
     const meta = lookupInvFromAppMeta(metaIndex, formattedInvNo) || lookupInvFromAppMeta(metaIndex, rawInvNo);
     const key = formattedInvNo.toLowerCase();
 
@@ -1962,7 +2038,9 @@ async function loadAccountingInvoicesDirect_(sbCtx, supabase) {
       key,
       itemType: "invoice",
       invoiceNo: formattedInvNo,
+      rawInvoiceNo: rawInvNo,
       client: String(r.contact_name || "").trim(),
+      sentToContact: String(r.sent_to_contact ?? "").replace(/^'/, "").trim(),
       job: String(r.reference || "").trim(),
       reference: String(r.reference || "").trim(),
       amount,
@@ -1974,9 +2052,10 @@ async function loadAccountingInvoicesDirect_(sbCtx, supabase) {
       daysToPay,
       status,
       currency: String(r.currency_code || "GBP").trim() || "GBP",
+      currencyRate: rate,
       dateTs: sentDateObj ? sentDateObj.getTime() : 0,
       monthKey: sentDateObj ? `${sentDateObj.getFullYear()}-${String(sentDateObj.getMonth() + 1).padStart(2, "0")}` : "",
-      detectedRechargedAmount: round2(meta?.rechargedAmountGbp ?? ((parseFloat(r.recharged_amount) || 0) / rate)),
+      detectedRechargedAmount: round2(meta?.rechargedAmountGbp ?? conv(r.recharged_amount)),
       lineItems: Array.isArray(meta?.lineItems) ? meta.lineItems : (Array.isArray(r.line_items) ? r.line_items : []),
     };
     if (!byKey.has(key)) {
@@ -2006,6 +2085,14 @@ async function loadAccountingDirectCostsDirect_(sbCtx, supabase, buildExpenseDes
     if (!Array.isArray(data) || data.length < PAGE_SIZE) break;
   }
 
+  const [cfg, tki] = await Promise.all([
+    loadTenantConnectorConfig(sbCtx, { supabase }).catch(() => null),
+    loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
+  ]);
+  const accountingTool = String(tki?.accounting_tool ?? "None").trim();
+  const f2Mode = String(cfg?.jnl_app_list_meta?.headerRows?.[1]?.[5] ?? "").trim().toLowerCase();
+  const isQbDir = /quickbooks/i.test(accountingTool) && f2Mode !== "xero conv";
+
   const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
   const items = [];
   const byKey = new Map();
@@ -2017,9 +2104,10 @@ async function loadAccountingDirectCostsDirect_(sbCtx, supabase, buildExpenseDes
 
     const rateRaw = parseFloat(r.currency_rate);
     const rate = Number.isFinite(rateRaw) && rateRaw > 0 ? rateRaw : 1;
-    const amount = round2((parseFloat(r.net_amount) || 0) / rate);
-    const vatAmount = round2((parseFloat(r.vat_amount) || 0) / rate);
-    const grossAmount = round2(((parseFloat(r.gross_amount) || 0) / rate) || amount + vatAmount);
+    const convDir = (v) => round2(isQbDir ? (parseFloat(v) || 0) * rate : (parseFloat(v) || 0));
+    const amount = convDir(r.net_amount);
+    const vatAmount = convDir(r.vat_amount);
+    const grossAmount = convDir(r.gross_amount) || round2(amount + vatAmount);
     const dateObj = parseSheetDate(r.txn_date);
     const rawLower = String(r.status || "").trim().toLowerCase();
     const status = canonicalizeExpenseStatus(r.status || "") || (rawLower === "draft" ? "Draft" : "Received");
@@ -2048,6 +2136,7 @@ async function loadAccountingDirectCostsDirect_(sbCtx, supabase, buildExpenseDes
       daysToPay: 30,
       status,
       currency: String(r.currency_code || "GBP").trim() || "GBP",
+      currencyRate: rate,
       dateTs: dateObj ? dateObj.getTime() : 0,
       monthKey: dateObj ? `${dateObj.getFullYear()}-${String(dateObj.getMonth() + 1).padStart(2, "0")}` : "",
       expenseCategoryType: r.cost_type || "contractor",
@@ -2063,18 +2152,31 @@ async function loadAccountingDirectCostsDirect_(sbCtx, supabase, buildExpenseDes
 
 async function scanOutgoingsContractorsMapDirect_(sbCtx, supabase, parseOutgNoteFn) {
   const outgoingsByAppId = new Map();
-  const { data: ogRows, error } = await supabase
-    .from("pulse_outgoing_items")
-    .select("*")
-    .eq("client_id", sbCtx.clientId)
-    .gte("sheet_row_num", 13)
-    .lte("sheet_row_num", 110)
-    .order("sheet_row_num", { ascending: true });
-  if (error) throw new Error(`Failed scanning Outgoings rows: ${error.message}`);
+  const PAGE_SIZE = 1000;
+  const ogRows = [];
+  for (let from = 0; ; from += PAGE_SIZE) {
+    const { data, error } = await supabase
+      .from("pulse_outgoing_items")
+      .select("*")
+      .eq("client_id", sbCtx.clientId)
+      .or("section.eq.contractor,and(sheet_row_num.gte.13,sheet_row_num.lte.110)")
+      .order("sheet_row_num", { ascending: true, nullsFirst: false })
+      .order("sort_order", { ascending: true })
+      .order("id", { ascending: true })
+      .range(from, from + PAGE_SIZE - 1);
+    if (error) throw new Error(`Failed scanning Outgoings rows: ${error.message}`);
+    if (Array.isArray(data) && data.length > 0) ogRows.push(...data);
+    if (!Array.isArray(data) || data.length < PAGE_SIZE) break;
+  }
 
   const { Outgoings: ogLookup } = await loadClientYmLookups_(sbCtx, supabase);
 
   for (const og of ogRows || []) {
+    if (og.sheet_row_num !== null && og.sheet_row_num !== undefined) {
+      const sr = Number(og.sheet_row_num);
+      const isContractorSec = String(og.section || "").trim().toLowerCase() === "contractor";
+      if (!isContractorSec && (!Number.isInteger(sr) || sr < 13 || sr > 110)) continue;
+    }
     const contractorName = String(og.name || "").trim() || "Contractor";
     const fieldNotes = og.field_notes && typeof og.field_notes === "object" ? og.field_notes : {};
     const cellNotes = og.cell_notes && typeof og.cell_notes === "object" ? og.cell_notes : {};
@@ -2090,7 +2192,7 @@ async function scanOutgoingsContractorsMapDirect_(sbCtx, supabase, parseOutgNote
         if (!outgoingsByAppId.has(idKey)) outgoingsByAppId.set(idKey, []);
         outgoingsByAppId.get(idKey).push({
           ogRow: og,
-          sheetRow: Number(og.sheet_row_num),
+          sheetRow: og.sheet_row_num !== null && og.sheet_row_num !== undefined ? Number(og.sheet_row_num) : null,
           colIdx,
           colLetter,
           ym,
@@ -2598,10 +2700,11 @@ export async function moveAccountingItemToJobDirect({
           const w = applySlotWriteToGroup_(group, itemType, vRow, vSlot, entry.trancheVals);
           if (w) applyA1BatchToVirtualGrid_(valuesGrid, formulasGrid, [w], "Confirmed");
         }
+        const formulaRowCase1 = isVariableRetainerRow(valuesGrid[1]) ? (formulasGrid[1] || null) : null;
         const { writes: budgetWrites, updatedRevenue, updatedDirectCosts } = buildRevenueOrBudgetWrites_(
           group,
           itemType,
-          { updateJobRevenue, newJobRevenue, updateJobBudget, newJobBudget }
+          { updateJobRevenue, newJobRevenue, updateJobBudget, newJobBudget, formulaRow: formulaRowCase1 }
         );
         if (budgetWrites.length > 0) {
           applyA1BatchToVirtualGrid_(valuesGrid, formulasGrid, budgetWrites, "Confirmed");
@@ -2652,7 +2755,7 @@ export async function moveAccountingItemToJobDirect({
     });
 
     await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], {
-      ...(tgtReconcRes.notesDidChange || srcReconcRes?.notesDidChange ? { notesChangedTabs: ["Confirmed"] } : {}),
+      ...(tgtReconcRes.notesDidChange || srcReconcRes?.notesDidChange ? { notesChangedTabs: ["Confirmed"], allowClearAllNotesTabs: ["Confirmed"] } : {}),
     });
 
     const realParent = parseValidSheetRow_(tgtReconcRes.job.sheet_row_num) ?? 2;
@@ -2728,10 +2831,11 @@ export async function moveAccountingItemToJobDirect({
         const w = applySlotWriteToGroup_(group, "directCost", vRow, vSlot, slotVals);
         if (w) applyA1BatchToVirtualGrid_(valuesGrid, formulasGrid, [w], "Confirmed");
 
+        const formulaRowCase2 = isVariableRetainerRow(valuesGrid[1]) ? (formulasGrid[1] || null) : null;
         const { writes: budgetWrites, updatedDirectCosts } = buildRevenueOrBudgetWrites_(
           group,
           "directCost",
-          { updateJobBudget, newJobBudget }
+          { updateJobBudget, newJobBudget, formulaRow: formulaRowCase2 }
         );
         if (budgetWrites.length > 0) {
           const isJC = isJobCostingStyle({ headers: headerRow });
@@ -2759,7 +2863,7 @@ export async function moveAccountingItemToJobDirect({
     // Step 2: Remove matching {App ID} blocks from Outgoings rows 13..110 + sync contractor_entries + Row 111 notes
     const cellMap = new Map();
     for (const m of outgoingsMatches) {
-      const ck = `${m.sheetRow}:${m.colIdx}`;
+      const ck = `${m.ogRow.id}:${m.colIdx}`;
       if (!cellMap.has(ck)) cellMap.set(ck, m);
     }
 
@@ -3040,6 +3144,16 @@ export async function deleteJobDirect({
         error: "Cannot delete a job linked to a CRM deal. Update or remove the deal in your CRM instead.",
       };
     }
+    const crmLock = await resolveCrmSyncLockStateDirect_(sbCtx, jobEffectiveTab, job);
+    if (crmLock.isCrmSynced) {
+      return {
+        handled: true,
+        blockedByCrmGuard: true,
+        statusCode: 409,
+        success: false,
+        error: `Cannot delete a job synced with ${getCrmDisplayName(crmLock.crmTool)}. Update or remove the deal in your CRM instead.`,
+      };
+    }
   }
 
   const [{ data: invRows }, { data: expRows }] = await Promise.all([
@@ -3068,6 +3182,19 @@ export async function deleteJobDirect({
         const errRow = validJobRow !== null ? validJobRow + Number(inv.row_offset || 0) : null;
         throw Object.assign(
           new Error(`Cannot delete retainer: Found real invoice "${ref || st}"${errRow !== null ? ` on row ${errRow}` : ""}`),
+          { statusCode: 400 }
+        );
+      }
+    }
+    for (const exp of expRows || []) {
+      const id = String(exp.external_app_id || "").trim();
+      const desc = String(exp.description || "").trim();
+      const st = String(exp.status || "").trim();
+      const stLower = st.toLowerCase();
+      if ((id && !isPlaceholderExpense(id, desc, st)) || stLower === "paid" || stLower === "received") {
+        const errRow = validJobRow !== null ? validJobRow + Number(exp.row_offset || 0) : null;
+        throw Object.assign(
+          new Error(`Cannot delete retainer: Found real expense "${desc || id}"${errRow !== null ? ` on row ${errRow}` : ""}`),
           { statusCode: 400 }
         );
       }
@@ -3197,6 +3324,7 @@ export async function deleteVariableRetainerSeriesDirect({
   rowNum = null,
   seriesName = "",
   endClientName = "",
+  checkCrmGuard = false,
 }) {
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "jobs")) return { handled: false };
@@ -3282,6 +3410,44 @@ export async function deleteVariableRetainerSeriesDirect({
 
   const seriesJobIds = seriesJobs.map((j) => j.id);
   const jobById = new Map(seriesJobs.map((j) => [j.id, j]));
+
+  if (checkCrmGuard) {
+    if (seriesJobs.some((j) => j.extra_fields?._externalLinks?.crmDealId)) {
+      return {
+        handled: true,
+        blockedByCrmGuard: true,
+        statusCode: 409,
+        success: false,
+        error: "Cannot delete a retainer synced from your CRM. Update or remove the deal in your CRM instead.",
+      };
+    }
+    const { data: linkedDeal } = await supabase
+      .from("crm_deals_raw")
+      .select("id")
+      .eq("client_id", sbCtx.clientId)
+      .in("matched_job_id", seriesJobIds)
+      .limit(1)
+      .maybeSingle();
+    if (linkedDeal?.id) {
+      return {
+        handled: true,
+        blockedByCrmGuard: true,
+        statusCode: 409,
+        success: false,
+        error: "Cannot delete a retainer linked to a CRM deal. Update or remove the deal in your CRM instead.",
+      };
+    }
+    const crmLock = await resolveCrmSyncLockStateDirect_(sbCtx, "Confirmed", seriesJobs[0]);
+    if (crmLock.isCrmSynced) {
+      return {
+        handled: true,
+        blockedByCrmGuard: true,
+        statusCode: 409,
+        success: false,
+        error: `Cannot delete a retainer synced with ${getCrmDisplayName(crmLock.crmTool)}. Update or remove the deal in your CRM instead.`,
+      };
+    }
+  }
 
   const [{ data: seriesInvs, error: invErr }, { data: seriesExps, error: expErr }] = await Promise.all([
     supabase.from("pulse_job_invoices").select("*").eq("client_id", sbCtx.clientId).in("job_id", seriesJobIds),
@@ -3428,6 +3594,8 @@ export async function saveTableDataDirect({
   clientName,
   cellWrites = [],
   entityWrites = [],
+  confirmFormulaOverride = false,
+  isSysAdmin = false,
 }) {
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "inputs")) return { handled: false };
@@ -3444,6 +3612,8 @@ export async function saveTableDataDirect({
 
   // Semantic-first entity writes (coordinate-free Salaries / Outgoings / NBtoFind mutations)
   if (hasEntityWrites) {
+    const preloadedEntities = [];
+    const entityConflictsByTab = { Salaries: [], Outgoings: [], NBtoFind: [] };
     for (const ew of entityWrites) {
       if (!ew || typeof ew !== "object") continue;
       if (ew.employeeUuid && UUID_REGEX.test(String(ew.employeeUuid))) {
@@ -3454,18 +3624,23 @@ export async function saveTableDataDirect({
           .eq("client_id", sbCtx.clientId)
           .maybeSingle();
         if (!emp?.id) continue;
-        const patch = { ...(ew.fields || {}) };
+        preloadedEntities.push({ kind: "employee", ew, rec: emp });
         if (ew.monthlyYmValues && typeof ew.monthlyYmValues === "object") {
-          const nextYm = { ...(emp.monthly_ym_overrides || {}) };
-          for (const [ym, val] of Object.entries(ew.monthlyYmValues)) {
-            if (!PROTOTYPE_KEYS.has(ym)) nextYm[ym] = val;
+          const { customFormulas } = hydrateEntityFormulasAndNotes_(emp, { entityType: "employee", ymLookup: ymLookups?.Salaries });
+          for (const [k, rawVal] of Object.entries(ew.monthlyYmValues)) {
+            if (PROTOTYPE_KEYS.has(k)) continue;
+            const cIdx = ymLookups?.Salaries?.keyToCol?.get(k);
+            entityConflictsByTab.Salaries.push({
+              rowNum: emp.sheet_row_num ?? 4,
+              colIdx0: Number.isInteger(cIdx) ? cIdx : -1,
+              colLetter: Number.isInteger(cIdx) ? colIdxToLetter_(cIdx) : k,
+              fieldName: `${emp.employee_name || "Employee"} (${k})`,
+              existingFormula: (Number.isInteger(cIdx) ? customFormulas[String(cIdx)] : "") || emp.field_formulas?.[`ym:${k}`] || "",
+              incomingVal: sanitizeFormulaInput(rawVal ?? ""),
+              existingVal: emp.monthly_ym_overrides?.[k] ?? "",
+            });
           }
-          patch.monthly_ym_overrides = nextYm;
         }
-        const { error } = await supabase.from("pulse_employees").update(patch).eq("id", emp.id).eq("client_id", sbCtx.clientId);
-        if (error) throw new Error(`Failed semantic employee write: ${error.message}`);
-        entityWriteCount++;
-        affectedTabs.push("Salaries");
       } else if (ew.outgoingItemUuid && UUID_REGEX.test(String(ew.outgoingItemUuid))) {
         const { data: og } = await supabase
           .from("pulse_outgoing_items")
@@ -3474,27 +3649,176 @@ export async function saveTableDataDirect({
           .eq("client_id", sbCtx.clientId)
           .maybeSingle();
         if (!og?.id) continue;
+        preloadedEntities.push({ kind: "outgoing_item", ew, rec: og });
+        if (ew.monthlyYmValues && typeof ew.monthlyYmValues === "object") {
+          const { customFormulas } = hydrateEntityFormulasAndNotes_(og, { entityType: "outgoing_item", ymLookup: ymLookups?.Outgoings });
+          for (const [ym, rawVal] of Object.entries(ew.monthlyYmValues)) {
+            if (PROTOTYPE_KEYS.has(ym)) continue;
+            const cIdx = ymLookups?.Outgoings?.ymToCol?.get(ym);
+            entityConflictsByTab.Outgoings.push({
+              rowNum: og.sheet_row_num ?? 126,
+              colIdx0: Number.isInteger(cIdx) ? cIdx : -1,
+              colLetter: Number.isInteger(cIdx) ? colIdxToLetter_(cIdx) : ym,
+              fieldName: `${og.name || "Outgoings"} (${ym})`,
+              existingFormula: (Number.isInteger(cIdx) ? customFormulas[String(cIdx)] : "") || og.field_formulas?.[`ym:${ym}`] || "",
+              incomingVal: sanitizeFormulaInput(rawVal ?? ""),
+              existingVal: og.monthly_ym_amounts?.[ym] ?? "",
+            });
+          }
+        }
+      } else if (ew.nbFieldKey && ew.monthlyYmValues && typeof ew.monthlyYmValues === "object") {
+        const { data: nbRec } = await supabase.from("pulse_nb_to_find").select("*").eq("client_id", sbCtx.clientId).maybeSingle();
+        if (!nbRec?.id) continue;
+        preloadedEntities.push({ kind: "nb_to_find", ew, rec: nbRec });
+        const semPrefix = `${ew.nbFieldKey}_ym`;
+        for (const [ym, rawVal] of Object.entries(ew.monthlyYmValues)) {
+          if (PROTOTYPE_KEYS.has(ym)) continue;
+          const cIdx = ymLookups?.NBtoFind?.ymToCol?.get(ym);
+          entityConflictsByTab.NBtoFind.push({
+            rowNum: 3,
+            colIdx0: Number.isInteger(cIdx) ? cIdx : -1,
+            colLetter: Number.isInteger(cIdx) ? colIdxToLetter_(cIdx) : ym,
+            fieldName: `NB to find (${ym})`,
+            existingFormula: nbRec.field_formulas?.[`${semPrefix}:${ym}`] || "",
+            incomingVal: sanitizeFormulaInput(rawVal ?? ""),
+            existingVal: nbRec[`ym_${ew.nbFieldKey}`]?.[ym] ?? "",
+          });
+        }
+      }
+    }
+
+    const pendingEntityOverrides = [];
+    for (const [tabName, edits] of Object.entries(entityConflictsByTab)) {
+      if (!edits.length) continue;
+      const { conflicts, overridesToRecord, warningResponse } = detectNonJobExternalFormulaConflicts_({
+        tabName,
+        edits,
+        isSysAdmin,
+      });
+      if (conflicts.length > 0 && !confirmFormulaOverride) {
+        return warningResponse;
+      }
+      if (conflicts.length > 0 && overridesToRecord.length > 0) {
+        pendingEntityOverrides.push({ tabName, overridesToRecord });
+      }
+    }
+
+    for (const { kind, ew, rec } of preloadedEntities) {
+      if (kind === "employee") {
+        const emp = rec;
         const patch = { ...(ew.fields || {}) };
         if (ew.monthlyYmValues && typeof ew.monthlyYmValues === "object") {
+          const { customFormulas, cellNotes } = hydrateEntityFormulasAndNotes_(emp, { entityType: "employee", ymLookup: ymLookups?.Salaries });
+          const nextYm = { ...(emp.monthly_ym_overrides || {}) };
+          const nextCols = resolveSemanticSalariesColMap_(emp, "monthly_ym_overrides", "monthly_overrides", ymLookups?.Salaries);
+          const nextFf = emp.field_formulas && typeof emp.field_formulas === "object" ? { ...emp.field_formulas } : {};
+          const effRow0 = Number.isInteger(Number(emp.sheet_row_num)) ? Number(emp.sheet_row_num) - 1 : 3;
+          for (const [k, rawVal] of Object.entries(ew.monthlyYmValues)) {
+            if (PROTOTYPE_KEYS.has(k)) continue;
+            const sanVal = sanitizeFormulaInput(rawVal ?? "");
+            const cIdx = ymLookups?.Salaries?.keyToCol?.get(k);
+            if (sanVal === "" || rawVal === null) {
+              delete nextYm[k];
+              if (Number.isInteger(cIdx)) {
+                delete nextCols[String(cIdx)];
+                delete customFormulas[String(cIdx)];
+              }
+              delete nextFf[`ym:${k}`];
+            } else if (Number.isInteger(cIdx)) {
+              applyNormalizedCellWrite_(nextCols, customFormulas, String(cIdx), "Salaries", effRow0, cIdx, sanVal);
+              nextYm[k] = nextCols[String(cIdx)] ?? sanVal;
+            } else {
+              const tV = {};
+              const tF = {};
+              applyNormalizedCellWrite_(tV, tF, k, "Salaries", effRow0, 11, sanVal);
+              if (Object.prototype.hasOwnProperty.call(tV, k) && tV[k] !== "") nextYm[k] = tV[k];
+              else delete nextYm[k];
+              if (tF[k]) nextFf[`ym:${k}`] = tF[k];
+              else delete nextFf[`ym:${k}`];
+            }
+          }
+          const split = splitEntityFormulasAndNotes({
+            entityType: "employee",
+            record: { custom_formulas: customFormulas, cell_notes: cellNotes, field_formulas: nextFf, field_notes: emp.field_notes },
+            tabName: "Salaries",
+            colToYm: ymLookups?.Salaries?.colToKey,
+          });
+          patch.monthly_overrides = nextCols;
+          patch.monthly_ym_overrides = mergePreservedOutOfWindowSalariesYmMap_(
+            nextYm,
+            convertSalariesColMapToSemanticMap(nextCols, ymLookups?.Salaries),
+            ymLookups?.Salaries?.baseYmToCol
+          );
+          patch.custom_formulas = customFormulas;
+          patch.cell_notes = cellNotes;
+          patch.field_formulas = split.fieldFormulas;
+          patch.field_notes = split.fieldNotes;
+        }
+        const { error } = await supabase.from("pulse_employees").update(patch).eq("id", emp.id).eq("client_id", sbCtx.clientId);
+        if (error) throw new Error(`Failed semantic employee write: ${error.message}`);
+        entityWriteCount++;
+        affectedTabs.push("Salaries");
+      } else if (kind === "outgoing_item") {
+        const og = rec;
+        const patch = { ...(ew.fields || {}) };
+        if (ew.monthlyYmValues && typeof ew.monthlyYmValues === "object") {
+          const { customFormulas, cellNotes } = hydrateEntityFormulasAndNotes_(og, { entityType: "outgoing_item", ymLookup: ymLookups?.Outgoings });
           const nextYm = { ...(og.monthly_ym_amounts || {}) };
-          for (const [ym, val] of Object.entries(ew.monthlyYmValues)) {
-            if (!PROTOTYPE_KEYS.has(ym)) nextYm[ym] = parseNullableNumeric_(val) ?? 0;
-          }
-          patch.monthly_ym_amounts = nextYm;
-          const nextCols = { ...(og.monthly_amounts || {}) };
-          for (const [ym, val] of Object.entries(ew.monthlyYmValues)) {
+          const nextCols = resolveSemanticMonthlyColMap_(og, "monthly_ym_amounts", "monthly_amounts", ymLookups?.Outgoings?.ymToCol);
+          const nextFf = og.field_formulas && typeof og.field_formulas === "object" ? { ...og.field_formulas } : {};
+          const effRow0 = Number.isInteger(Number(og.sheet_row_num)) ? Number(og.sheet_row_num) - 1 : 125;
+          for (const [ym, rawVal] of Object.entries(ew.monthlyYmValues)) {
+            if (PROTOTYPE_KEYS.has(ym)) continue;
+            const sanVal = sanitizeFormulaInput(rawVal ?? "");
             const cIdx = ymLookups?.Outgoings?.ymToCol?.get(ym);
-            if (Number.isInteger(cIdx)) nextCols[String(cIdx)] = parseNullableNumeric_(val) ?? 0;
+            if (sanVal === "" || rawVal === null) {
+              delete nextYm[ym];
+              if (Number.isInteger(cIdx)) {
+                delete nextCols[String(cIdx)];
+                delete customFormulas[String(cIdx)];
+              }
+              delete nextFf[`ym:${ym}`];
+            } else if (Number.isInteger(cIdx)) {
+              applyNormalizedCellWrite_(nextCols, customFormulas, String(cIdx), "Outgoings", effRow0, cIdx, sanVal);
+              if (Object.prototype.hasOwnProperty.call(nextCols, String(cIdx)) && nextCols[String(cIdx)] !== "") {
+                nextYm[ym] = nextCols[String(cIdx)];
+              } else {
+                delete nextYm[ym];
+              }
+            } else {
+              const tV = {};
+              const tF = {};
+              applyNormalizedCellWrite_(tV, tF, ym, "Outgoings", effRow0, 6, sanVal);
+              if (Object.prototype.hasOwnProperty.call(tV, ym) && tV[ym] !== "") nextYm[ym] = tV[ym];
+              else delete nextYm[ym];
+              if (tF[ym]) nextFf[`ym:${ym}`] = tF[ym];
+              else delete nextFf[`ym:${ym}`];
+            }
           }
+          const split = splitEntityFormulasAndNotes({
+            entityType: "outgoing_item",
+            record: { custom_formulas: customFormulas, cell_notes: cellNotes, field_formulas: nextFf, field_notes: og.field_notes },
+            tabName: "Outgoings",
+            colToYm: ymLookups?.Outgoings?.colToYm,
+          });
           patch.monthly_amounts = nextCols;
+          patch.monthly_ym_amounts = mergePreservedOutOfWindowYmMap_(
+            nextYm,
+            convertColMapToYmMap(nextCols, ymLookups?.Outgoings?.colToYm),
+            ymLookups?.Outgoings?.ymToCol
+          );
+          patch.fy_totals = computeOutgoingFyTotals_(nextCols, og.fy_totals, og.sheet_row_num);
+          patch.custom_formulas = customFormulas;
+          patch.cell_notes = cellNotes;
+          patch.field_formulas = split.fieldFormulas;
+          patch.field_notes = split.fieldNotes;
         }
         const { error } = await supabase.from("pulse_outgoing_items").update(patch).eq("id", og.id).eq("client_id", sbCtx.clientId);
         if (error) throw new Error(`Failed semantic outgoings write: ${error.message}`);
         entityWriteCount++;
         affectedTabs.push("Outgoings");
-      } else if (ew.nbFieldKey && ew.monthlyYmValues && typeof ew.monthlyYmValues === "object") {
-        const { data: nbRec } = await supabase.from("pulse_nb_to_find").select("*").eq("client_id", sbCtx.clientId).maybeSingle();
-        if (!nbRec?.id) continue;
+      } else if (kind === "nb_to_find") {
+        const nbRec = rec;
         const colMapByField = {
           manual_revenue_targets: ["manual_revenue_targets", "ym_manual_revenue_targets"],
           manual_direct_costs: ["manual_direct_costs", "ym_manual_direct_costs"],
@@ -3503,22 +3827,68 @@ export async function saveTableDataDirect({
         };
         const pair = colMapByField[ew.nbFieldKey];
         if (!pair) continue;
+        const { customFormulas, cellNotes } = hydrateEntityFormulasAndNotes_(nbRec, { entityType: "nb_to_find", ymLookup: ymLookups?.NBtoFind });
         const nextColObj = { ...(nbRec[pair[0]] || {}) };
         const nextYmObj = { ...(nbRec[pair[1]] || {}) };
-        for (const [ym, val] of Object.entries(ew.monthlyYmValues)) {
+        const nextFf = nbRec.field_formulas && typeof nbRec.field_formulas === "object" ? { ...nbRec.field_formulas } : {};
+        const NB_ROW_BY_FIELD = { manual_revenue_targets: 3, manual_direct_costs: 5, total_income_targets: 10, use_nb_flags: 25 };
+        const rNum = NB_ROW_BY_FIELD[ew.nbFieldKey] || 3;
+        const r0 = rNum - 1;
+        for (const [ym, rawVal] of Object.entries(ew.monthlyYmValues)) {
           if (PROTOTYPE_KEYS.has(ym)) continue;
-          nextYmObj[ym] = val;
+          const sanVal = sanitizeFormulaInput(rawVal ?? "");
           const cIdx = ymLookups?.NBtoFind?.ymToCol?.get(ym);
-          if (Number.isInteger(cIdx)) nextColObj[String(cIdx)] = val;
+          const semFKey = `${ew.nbFieldKey}_ym:${ym}`;
+          if (sanVal === "" || rawVal === null) {
+            delete nextYmObj[ym];
+            if (Number.isInteger(cIdx)) {
+              delete nextColObj[String(cIdx)];
+              delete customFormulas[`${r0}:${cIdx}`];
+            }
+            delete nextFf[semFKey];
+          } else if (Number.isInteger(cIdx)) {
+            const norm = applyNormalizedCellWrite_({}, customFormulas, `${r0}:${cIdx}`, "NBtoFind", r0, cIdx, sanVal);
+            if (norm.value === "" && !norm.formula) {
+              delete nextColObj[String(cIdx)];
+              delete nextYmObj[ym];
+            } else {
+              nextColObj[String(cIdx)] = norm.value;
+              nextYmObj[ym] = norm.value;
+            }
+          } else {
+            const tV = {};
+            const tF = {};
+            applyNormalizedCellWrite_(tV, tF, ym, "NBtoFind", r0, 6, sanVal);
+            if (Object.prototype.hasOwnProperty.call(tV, ym) && tV[ym] !== "") nextYmObj[ym] = tV[ym];
+            else delete nextYmObj[ym];
+            if (tF[ym]) nextFf[semFKey] = tF[ym];
+            else delete nextFf[semFKey];
+          }
         }
+        const split = splitEntityFormulasAndNotes({
+          entityType: "nb_to_find",
+          record: { custom_formulas: customFormulas, cell_notes: cellNotes, field_formulas: nextFf, field_notes: nbRec.field_notes },
+          tabName: "NBtoFind",
+          colToYm: ymLookups?.NBtoFind?.colToYm,
+        });
         const { error } = await supabase
           .from("pulse_nb_to_find")
-          .update({ [pair[0]]: nextColObj, [pair[1]]: nextYmObj })
+          .update({
+            [pair[0]]: nextColObj,
+            [pair[1]]: nextYmObj,
+            custom_formulas: customFormulas,
+            cell_notes: cellNotes,
+            field_formulas: split.fieldFormulas,
+            field_notes: split.fieldNotes,
+          })
           .eq("id", nbRec.id);
         if (error) throw new Error(`Failed semantic NBtoFind write: ${error.message}`);
         entityWriteCount++;
         affectedTabs.push("NBtoFind");
       }
+    }
+    for (const { tabName, overridesToRecord } of pendingEntityOverrides) {
+      await recordNonJobFormulaOverrides_(supabase, sbCtx.clientId, tabName, overridesToRecord);
     }
   }
 
@@ -3533,6 +3903,33 @@ export async function saveTableDataDirect({
       .eq("client_id", sbCtx.clientId);
     const empByRow = new Map((existingEmps || []).map((e) => [Number(e.sheet_row_num), e]));
     const modifiedRows = new Set();
+
+    const salEdits = [];
+    for (const w of salWrites) {
+      for (let r = w.minRow; r <= w.maxRow; r++) {
+        const emp = empByRow.get(r);
+        if (!emp) continue;
+        const { customFormulas } = hydrateEntityFormulasAndNotes_(emp, { entityType: "employee", ymLookup: ymLookups?.Salaries });
+        const rowOffset = r - w.minRow;
+        for (let c = w.minColIdx; c <= w.maxColIdx; c++) {
+          const val = w.values?.[rowOffset]?.[c - w.minColIdx] ?? "";
+          salEdits.push({
+            rowNum: r,
+            colIdx0: c,
+            colLetter: colIdxToLetter_(c),
+            fieldName: `${emp.employee_name || `Employee row ${r}`} (${colIdxToLetter_(c)})`,
+            existingFormula: customFormulas[String(c)] || "",
+            incomingVal: sanitizeFormulaInput(val),
+            existingVal: c <= 8 ? (emp.raw_scalars?.[String(c)] ?? "") : (emp.monthly_overrides?.[String(c)] ?? ""),
+          });
+        }
+      }
+    }
+    const { conflicts: salConflicts, overridesToRecord: salOverrides, warningResponse: salWarn } =
+      detectNonJobExternalFormulaConflicts_({ tabName: "Salaries", edits: salEdits, isSysAdmin });
+    if (salConflicts.length > 0 && !confirmFormulaOverride) {
+      return salWarn;
+    }
 
     for (const w of salWrites) {
       for (let r = w.minRow; r <= w.maxRow; r++) {
@@ -3565,7 +3962,12 @@ export async function saveTableDataDirect({
           empByRow.set(r, emp);
         }
         const rawScalars = emp.raw_scalars && typeof emp.raw_scalars === "object" ? { ...emp.raw_scalars } : {};
-        const customFormulas = emp.custom_formulas && typeof emp.custom_formulas === "object" ? { ...emp.custom_formulas } : {};
+        const { customFormulas, cellNotes } = emp.id
+          ? hydrateEntityFormulasAndNotes_(emp, { entityType: "employee", ymLookup: ymLookups?.Salaries })
+          : {
+              customFormulas: emp.custom_formulas && typeof emp.custom_formulas === "object" ? { ...emp.custom_formulas } : {},
+              cellNotes: emp.cell_notes && typeof emp.cell_notes === "object" ? { ...emp.cell_notes } : {},
+            };
         const rowOffset = r - w.minRow;
         for (let c = w.minColIdx; c <= w.maxColIdx; c++) {
           const val = w.values?.[rowOffset]?.[c - w.minColIdx] ?? "";
@@ -3583,6 +3985,7 @@ export async function saveTableDataDirect({
         }
         emp.raw_scalars = rawScalars;
         emp.custom_formulas = customFormulas;
+        emp.cell_notes = cellNotes;
         const split = splitEntityFormulasAndNotes({
           entityType: "employee",
           record: emp,
@@ -3605,12 +4008,10 @@ export async function saveTableDataDirect({
         isEmptyObj_(emp.raw_scalars) &&
         isEmptyObj_(emp.monthly_overrides) &&
         isEmptyObj_(emp.monthly_ym_overrides) &&
-        isEmptyObj_(emp.monthly_forecasts) &&
-        isEmptyObj_(emp.monthly_ym_forecasts) &&
-        isEmptyObj_(emp.monthly_effective) &&
-        isEmptyObj_(emp.monthly_ym_effective) &&
         isEmptyObj_(emp.custom_formulas) &&
-        isEmptyObj_(emp.cell_notes);
+        isEmptyObj_(emp.field_formulas) &&
+        isEmptyObj_(emp.cell_notes) &&
+        isEmptyObj_(emp.field_notes);
       if (isRowEmpty) {
         if (emp.id) toDeleteIds.push(emp.id);
         continue;
@@ -3629,6 +4030,9 @@ export async function saveTableDataDirect({
     if (toDeleteIds.length > 0) {
       const { error } = await supabase.from("pulse_employees").delete().eq("client_id", sbCtx.clientId).in("id", toDeleteIds);
       if (error) throw new Error(`Failed deleting cleared Salaries rows: ${error.message}`);
+    }
+    if (salConflicts.length > 0 && confirmFormulaOverride) {
+      await recordNonJobFormulaOverrides_(supabase, sbCtx.clientId, "Salaries", salOverrides);
     }
     affectedTabs.push("Salaries");
   }
@@ -3649,6 +4053,35 @@ export async function saveTableDataDirect({
       if (r >= 126 && r <= 224) return "expense";
       return null;
     };
+
+    const outEdits = [];
+    for (const w of outWrites) {
+      for (let r = w.minRow; r <= w.maxRow; r++) {
+        const item = outByRow.get(r);
+        if (!item) continue;
+        const { customFormulas } = hydrateEntityFormulasAndNotes_(item, { entityType: "outgoing_item", ymLookup: ymLookups?.Outgoings });
+        const monthlyAmounts = resolveSemanticMonthlyColMap_(item, "monthly_ym_amounts", "monthly_amounts", ymLookups?.Outgoings?.ymToCol);
+        const rowOffset = r - w.minRow;
+        for (let c = w.minColIdx; c <= w.maxColIdx; c++) {
+          if (c > 5 && !OUTGOINGS_MONTHLY_COL_SET.has(c)) continue;
+          const val = w.values?.[rowOffset]?.[c - w.minColIdx] ?? "";
+          outEdits.push({
+            rowNum: r,
+            colIdx0: c,
+            colLetter: colIdxToLetter_(c),
+            fieldName: `${item.name || `Outgoings row ${r}`} (${colIdxToLetter_(c)})`,
+            existingFormula: customFormulas[String(c)] || "",
+            incomingVal: sanitizeFormulaInput(val),
+            existingVal: c <= 5 ? (item.raw_scalars?.[String(c)] ?? "") : (monthlyAmounts[String(c)] ?? ""),
+          });
+        }
+      }
+    }
+    const { conflicts: outConflicts, overridesToRecord: outOverrides, warningResponse: outWarn } =
+      detectNonJobExternalFormulaConflicts_({ tabName: "Outgoings", edits: outEdits, isSysAdmin });
+    if (outConflicts.length > 0 && !confirmFormulaOverride) {
+      return outWarn;
+    }
 
     for (const w of outWrites) {
       for (let r = w.minRow; r <= w.maxRow; r++) {
@@ -3684,7 +4117,12 @@ export async function saveTableDataDirect({
         const origYmAmounts = item.monthly_ym_amounts && typeof item.monthly_ym_amounts === "object" ? item.monthly_ym_amounts : {};
         const rawScalars = item.raw_scalars && typeof item.raw_scalars === "object" ? { ...item.raw_scalars } : {};
         const monthlyAmounts = resolveSemanticMonthlyColMap_(item, "monthly_ym_amounts", "monthly_amounts", ymLookups?.Outgoings?.ymToCol);
-        const customFormulas = item.custom_formulas && typeof item.custom_formulas === "object" ? { ...item.custom_formulas } : {};
+        const { customFormulas, cellNotes } = item.id
+          ? hydrateEntityFormulasAndNotes_(item, { entityType: "outgoing_item", ymLookup: ymLookups?.Outgoings })
+          : {
+              customFormulas: item.custom_formulas && typeof item.custom_formulas === "object" ? { ...item.custom_formulas } : {},
+              cellNotes: item.cell_notes && typeof item.cell_notes === "object" ? { ...item.cell_notes } : {},
+            };
         const rowOffset = r - w.minRow;
         for (let c = w.minColIdx; c <= w.maxColIdx; c++) {
           const val = w.values?.[rowOffset]?.[c - w.minColIdx] ?? "";
@@ -3718,7 +4156,9 @@ export async function saveTableDataDirect({
         item.raw_scalars = rawScalars;
         item.monthly_amounts = monthlyAmounts;
         item.monthly_ym_amounts = mergedYm;
+        item.fy_totals = computeOutgoingFyTotals_(monthlyAmounts, item.fy_totals, r);
         item.custom_formulas = customFormulas;
+        item.cell_notes = cellNotes;
         const split = splitEntityFormulasAndNotes({
           entityType: "outgoing_item",
           record: item,
@@ -3763,6 +4203,9 @@ export async function saveTableDataDirect({
       const { error } = await supabase.from("pulse_outgoing_items").delete().eq("client_id", sbCtx.clientId).in("id", toDeleteIds);
       if (error) throw new Error(`Failed deleting cleared Outgoings rows: ${error.message}`);
     }
+    if (outConflicts.length > 0 && confirmFormulaOverride) {
+      await recordNonJobFormulaOverrides_(supabase, sbCtx.clientId, "Outgoings", outOverrides);
+    }
     affectedTabs.push("Outgoings");
   }
 
@@ -3792,7 +4235,7 @@ export async function saveTableDataDirect({
     }
 
     const rawCells = nbRec.raw_cells && typeof nbRec.raw_cells === "object" ? { ...nbRec.raw_cells } : {};
-    const customFormulas = nbRec.custom_formulas && typeof nbRec.custom_formulas === "object" ? { ...nbRec.custom_formulas } : {};
+    const { customFormulas, cellNotes } = hydrateEntityFormulasAndNotes_(nbRec, { entityType: "nb_to_find", ymLookup: ymLookups?.NBtoFind });
     const nbYmToCol = ymLookups?.NBtoFind?.ymToCol;
     const revTargets = resolveSemanticMonthlyColMap_(nbRec, "ym_manual_revenue_targets", "manual_revenue_targets", nbYmToCol);
     const manualDirectCosts = resolveSemanticMonthlyColMap_(nbRec, "ym_manual_direct_costs", "manual_direct_costs", nbYmToCol);
@@ -3801,6 +4244,31 @@ export async function saveTableDataDirect({
     let useTargets = nbRec.use_targets || "No";
     let useBudget = nbRec.use_budget_for_targets || "No";
     let dcPct = nbRec.direct_costs_pct || "0%";
+
+    const nbEdits = [];
+    for (const w of nbWrites) {
+      for (let r = w.minRow; r <= w.maxRow; r++) {
+        const r0 = r - 1;
+        const rowOffset = r - w.minRow;
+        for (let c = w.minColIdx; c <= w.maxColIdx; c++) {
+          const val = w.values?.[rowOffset]?.[c - w.minColIdx] ?? "";
+          nbEdits.push({
+            rowNum: r,
+            colIdx0: c,
+            colLetter: colIdxToLetter_(c),
+            fieldName: `NB to find row ${r} (${colIdxToLetter_(c)})`,
+            existingFormula: customFormulas[`${r0}:${c}`] || "",
+            incomingVal: sanitizeFormulaInput(val),
+            existingVal: rawCells[`${r0}:${c}`] ?? "",
+          });
+        }
+      }
+    }
+    const { conflicts: nbConflicts, overridesToRecord: nbOverrides, warningResponse: nbWarn } =
+      detectNonJobExternalFormulaConflicts_({ tabName: "NBtoFind", edits: nbEdits, isSysAdmin });
+    if (nbConflicts.length > 0 && !confirmFormulaOverride) {
+      return nbWarn;
+    }
 
     for (const w of nbWrites) {
       for (let r = w.minRow; r <= w.maxRow; r++) {
@@ -3834,7 +4302,7 @@ export async function saveTableDataDirect({
 
     const nbSplit = splitEntityFormulasAndNotes({
       entityType: "nb_to_find",
-      record: { custom_formulas: customFormulas, cell_notes: nbRec.cell_notes || {}, field_formulas: nbRec.field_formulas, field_notes: nbRec.field_notes },
+      record: { custom_formulas: customFormulas, cell_notes: cellNotes, field_formulas: nbRec.field_formulas, field_notes: nbRec.field_notes },
       tabName: "NBtoFind",
       colToYm: ymLookups?.NBtoFind?.colToYm,
     });
@@ -3856,11 +4324,15 @@ export async function saveTableDataDirect({
         ym_use_nb_flags: mergePreservedOutOfWindowYmMap_(nbRec.ym_use_nb_flags, convertColMapToYmMap(useNbFlags, nbColToYm), nbYmToCol),
         raw_cells: rawCells,
         custom_formulas: customFormulas,
+        cell_notes: cellNotes,
         field_formulas: nbSplit.fieldFormulas,
         field_notes: nbSplit.fieldNotes,
       })
       .eq("id", nbRec.id);
     if (updNbErr) throw new Error(`Failed updating NBtoFind table cells: ${updNbErr.message}`);
+    if (nbConflicts.length > 0 && confirmFormulaOverride) {
+      await recordNonJobFormulaOverrides_(supabase, sbCtx.clientId, "NBtoFind", nbOverrides);
+    }
     affectedTabs.push("NBtoFind");
   }
 

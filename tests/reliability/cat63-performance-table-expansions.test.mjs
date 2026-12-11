@@ -1,0 +1,1018 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { resetOfflineHarness } from "./helpers/offline-harness.mjs";
+
+resetOfflineHarness();
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+
+function readRel(relPath) {
+  return fs.readFileSync(path.join(ROOT, relPath), "utf8");
+}
+
+import { buildPureRelationalPhase9TenantFixture } from "./fixtures/format-v2-snapshots.mjs";
+import {
+  CLIENT_SETTINGS_SEARCH_INDEX,
+  searchClientSettings,
+} from "../../config/clientSettingsSearchIndex.js";
+
+const {
+  extractTypedKeyInfoFromGrids,
+  invalidateTenantKeyInfoCache,
+} = await import("../../services/tenantKeyInfoService.js");
+const { invalidateSheetContextCache } = await import("../../services/masterEngineService.js");
+const { getClientSettings, saveClientSettings } = await import("../../services/clientSettingsService.js");
+const {
+  buildPortalHomeAndPerformanceFromSeries,
+  buildPortalCashPayloadFromSeries,
+} = await import("../../services/metricSeriesService.js");
+
+const {
+  resolveJobProductLineLabel,
+  getAvailableGroupDimensions,
+  getDefaultGroupByForExpansion,
+  resolveLikelihoodBucketLabel,
+  getPerformanceRowExpansionType,
+  isGroupingExpansionType,
+  buildDimensionFolderNodes,
+  buildPerformanceExpansionNodes,
+  bucketExpansionNodesByPeriods,
+  buildSummarySectionExpansionNodes,
+  buildBudgetExpansionNodes,
+  buildBudgetVarianceExpansionNodes,
+  buildCashflowExpansionNodes,
+  flattenExpandedNodesForCsv,
+  buildNodeCellPopoverData,
+} = await import("../../services/performanceExpansionHelper.js");
+
+const HEADER_MONTHS_12 = [
+  "Apr 25", "May 25", "Jun 25", "Jul 25", "Aug 25", "Sep 25",
+  "Oct 25", "Nov 25", "Dec 25", "Jan 26", "Feb 26", "Mar 26",
+];
+
+function buildSampleKeyData({ includeProductLines = true, includeLeadSources = true } = {}) {
+  const mk12 = (fn) => Array.from({ length: 12 }, (_, m) => fn(m));
+  return {
+    currencySymbol: "£",
+    thousandsSeparator: ",",
+    vatRate: 0.2,
+    splitEnabled: true,
+    formOptions: {
+      productLines: includeProductLines ? ["Advisory", "Delivery"] : [],
+    },
+    jobs: {
+      all: [
+        {
+          id: 1,
+          jobUuid: "job-1",
+          client: "Acme Ltd",
+          jobName: "Retainer A",
+          type: "confirmed",
+          projectRetainer: "Retainer",
+          startDate: "2025-04-01",
+          endDate: "2025-06-30",
+          revenue: 3000,
+          directCosts: 300,
+          productLine: includeProductLines ? "PL1" : "",
+          leadSource: includeLeadSources ? "Referral" : "",
+        },
+        {
+          id: 2,
+          jobUuid: "job-2",
+          client: "Beta Co",
+          jobName: "Website Build",
+          type: "confirmed",
+          projectRetainer: "Project",
+          startDate: "2025-04-10",
+          endDate: "2025-05-20",
+          revenue: 6000,
+          directCosts: 1000,
+          productLine: includeProductLines ? "PL2" : "",
+          leadSource: includeLeadSources ? "Inbound" : "",
+        },
+        {
+          id: 3,
+          jobUuid: "job-3",
+          client: "Gamma PLC",
+          jobName: "Discovery Sprint",
+          type: "pipeline",
+          projectRetainer: "Project",
+          startDate: "2025-07-01",
+          endDate: "2025-08-31",
+          revenue: 4000,
+          directCosts: 0,
+          likelihood: "50%",
+          productLine: includeProductLines ? "Advisory" : "",
+          leadSource: includeLeadSources ? "Outbound" : "",
+        },
+      ],
+    },
+    salaries: {
+      staff: [
+        { name: "Alice Smith", role: "Lead Consultant", deliveryPct: "80%", actualAnnualCost: 60000 },
+        { name: "Bob Jones", role: "Ops Manager", deliveryPct: "0%", actualAnnualCost: 48000 },
+      ],
+    },
+    outgoings: {
+      headers: { 1: HEADER_MONTHS_12 },
+      contractors: [
+        {
+          name: "Freelance Dev",
+          deliveryPct: "100%",
+          rawAllocations: { 1: mk12((m) => (m === 0 ? 1500 : 0)) },
+        },
+      ],
+      dividends: [
+        {
+          name: "Dividends as salary",
+          deliveryPct: "50%",
+          rawAllocations: { 1: mk12(() => 1000) },
+        },
+      ],
+      expenses: [
+        {
+          name: "Software",
+          isDelivery: false,
+          rawAllocations: { 1: mk12((m) => (m === 0 ? 1000 : m === 1 ? 500 : 0)) },
+        },
+        {
+          name: "Travel",
+          isDelivery: false,
+          rawAllocations: { 1: mk12((m) => (m === 0 ? 250 : 0)) },
+        },
+        {
+          name: "Hosting",
+          isDelivery: true,
+          rawAllocations: { 1: mk12((m) => (m === 0 ? 300 : 0)) },
+        },
+      ],
+      transactionsByMonth: {
+        1: {
+          0: [
+            { c: "Software", d: "05 Apr 25", s: "Figma", r: "FIG-01", n: 400 },
+            { c: "Software", d: "18 Apr 25", s: "Figma", r: "FIG-02", n: 200 },
+            { c: "Software", d: "22 Apr 25", s: "AWS", r: "AWS-01", n: 150, u: true },
+            { c: "Hosting", d: "10 Apr 25", s: "Cloudflare", r: "CF-01", n: 300 },
+          ],
+          1: [
+            { c: "Software", d: "05 May 25", s: "Figma", r: "FIG-03", n: 500 },
+          ],
+        },
+      },
+      reconciledMonths: { 1: { 0: true, 1: true } },
+    },
+    outgoingsMeta: {
+      mode: "Revenue",
+      directCostsMode: "Contractors",
+      makingUpCosBase: { 0: mk12((m) => (m === 0 ? 500 : 0)) },
+      profitShareBaseDel: { 0: mk12((m) => (m === 0 ? 200 : 0)) },
+      profitShareBaseNonDel: { 0: mk12((m) => (m === 0 ? 100 : 0)) },
+    },
+  };
+}
+
+test("cat63: resolveJobProductLineLabel and getAvailableGroupDimensions detect client metadata", () => {
+  assert.equal(resolveJobProductLineLabel("PL1", ["Advisory", "Build"]), "Advisory");
+  assert.equal(resolveJobProductLineLabel("PL1", [], { strictUsedCheck: true }), "");
+  assert.equal(resolveJobProductLineLabel("Custom PL", [], { strictUsedCheck: true }), "Custom PL");
+
+  const fullDims = getAvailableGroupDimensions(buildSampleKeyData(), {
+    includeLineOption: true,
+    includeLikelihoodOption: true,
+  }).map((d) => d.id);
+  assert.deepEqual(fullDims, ["jobType", "client", "job", "likelihood", "productLine", "leadSource", "line"]);
+
+  const minimalDims = getAvailableGroupDimensions(
+    buildSampleKeyData({ includeProductLines: false, includeLeadSources: false }),
+    { includeLineOption: false }
+  ).map((d) => d.id);
+  assert.deepEqual(minimalDims, ["jobType", "client", "job"]);
+
+  assert.equal(getDefaultGroupByForExpansion("confRev"), "jobType");
+  assert.equal(getDefaultGroupByForExpansion("pipeRev"), "jobType");
+  assert.equal(getDefaultGroupByForExpansion("totalRev"), "jobType");
+  assert.equal(getDefaultGroupByForExpansion("cashPipeInflow"), "jobType");
+  assert.equal(getDefaultGroupByForExpansion("dirCosts"), "client");
+
+  assert.equal(resolveLikelihoodBucketLabel("10%"), "0-24%");
+  assert.equal(resolveLikelihoodBucketLabel("25%"), "25-49%");
+  assert.equal(resolveLikelihoodBucketLabel("60%"), "50-74%");
+  assert.equal(resolveLikelihoodBucketLabel("80%"), "75%+");
+});
+
+test("cat63: getPerformanceRowExpansionType and isGroupingExpansionType map rows and enforce redaction", () => {
+  assert.equal(getPerformanceRowExpansionType("Confirmed revenue"), "confRev");
+  assert.equal(getPerformanceRowExpansionType("Pipeline income"), "pipeRev");
+  assert.equal(getPerformanceRowExpansionType("Total revenue"), "totalRev");
+  assert.equal(getPerformanceRowExpansionType("Pass-through costs"), "dirCosts");
+  assert.equal(getPerformanceRowExpansionType("Staff costs - delivery"), "staffDel");
+  assert.equal(getPerformanceRowExpansionType("Staff costs - non-delivery"), "staffNonDel");
+  assert.equal(getPerformanceRowExpansionType("Other expenses - delivery"), "expDel");
+  assert.equal(getPerformanceRowExpansionType("Other expenses - non-delivery"), "expNonDel");
+
+  assert.equal(getPerformanceRowExpansionType("Gross profit"), null);
+  assert.equal(getPerformanceRowExpansionType("Operating profit"), null);
+  assert.equal(getPerformanceRowExpansionType("Gross profit margin %"), null);
+  assert.equal(getPerformanceRowExpansionType("Staff costs - delivery", { isRestricted: true }), null);
+  assert.equal(getPerformanceRowExpansionType("Confirmed revenue", { isRowRedacted: true }), null);
+
+  assert.equal(isGroupingExpansionType("confRev"), true);
+  assert.equal(isGroupingExpansionType("pipeRev"), true);
+  assert.equal(isGroupingExpansionType("totalRev"), true);
+  assert.equal(isGroupingExpansionType("dirCash_excl"), true);
+  assert.equal(isGroupingExpansionType("cashDirCosts"), true);
+  assert.equal(isGroupingExpansionType("expNonDel"), false);
+});
+
+test("cat63: buildPerformanceExpansionNodes groups confRev, pipeRev, totalRev across dimensions and includes NB", () => {
+  const keyData = buildSampleKeyData();
+
+  const byClient = buildPerformanceExpansionNodes({
+    expType: "confRev",
+    groupBy: "client",
+    headerMonths: HEADER_MONTHS_12,
+    yearIdx: 1,
+    keyData,
+  });
+  const acme = byClient.find((n) => n.label === "Acme Ltd");
+  const beta = byClient.find((n) => n.label === "Beta Co");
+  assert.ok(acme, "Expected Acme Ltd client node");
+  assert.ok(beta, "Expected Beta Co client node");
+  assert.equal(acme.depth, 1);
+  assert.equal(acme.children[0]?.depth, 2);
+  assert.equal(acme.children[0]?.label, "Retainer A");
+
+  const byProductLine = buildPerformanceExpansionNodes({
+    expType: "totalRev",
+    groupBy: "productLine",
+    headerMonths: HEADER_MONTHS_12,
+    yearIdx: 1,
+    keyData,
+    nbMonthlyValues: [0, 0, 0, 1200, 0, 0, 0, 0, 0, 0, 0, 0],
+  });
+  assert.ok(byProductLine.some((n) => n.label === "Advisory"), "Expected Advisory product line");
+  assert.ok(byProductLine.some((n) => n.label === "Delivery"), "Expected Delivery product line");
+  const nbNode = byProductLine.find((n) => n.label === "New business to find");
+  assert.ok(nbNode, "Expected New business to find series under totalRev");
+  assert.equal(nbNode.monthlyValues[3], 1200);
+
+  const byLine = buildPerformanceExpansionNodes({
+    expType: "totalRevSummary",
+    groupBy: "line",
+    headerMonths: HEADER_MONTHS_12,
+    yearIdx: 1,
+    keyData,
+    parentMonthlyValues: Array(12).fill(1750),
+    parentTotalValue: 1750 * 12,
+    confMonthlyValues: Array(12).fill(1000),
+    pipeMonthlyValues: Array(12).fill(500),
+    nbMonthlyValues: Array(12).fill(250),
+  });
+  assert.deepEqual(
+    byLine.map((n) => n.label),
+    ["Confirmed revenue", "Pipeline revenue", "New business to find"]
+  );
+  assert.equal(byLine[0].totalValue, 12000);
+});
+
+test("cat63: Option A 3-level expense expansion aggregates Category -> Supplier + Forecast residual -> Transactions", () => {
+  const keyData = buildSampleKeyData();
+  const expNodes = buildPerformanceExpansionNodes({
+    expType: "expNonDel",
+    headerMonths: HEADER_MONTHS_12,
+    yearIdx: 1,
+    keyData,
+  });
+
+  const software = expNodes.find((n) => n.label === "Software");
+  assert.ok(software, "Expected Software category");
+  assert.equal(software.totalValue, 1500);
+  assert.equal(software.monthlyValues[0], 1000);
+  assert.equal(software.monthlyValues[1], 500);
+
+  const figma = software.children.find((c) => c.label === "Figma");
+  const aws = software.children.find((c) => c.label === "AWS");
+  const residual = software.children.find((c) => c.label === "Forecast / unallocated");
+  assert.ok(figma && aws && residual, "Expected Figma, AWS, and Forecast / unallocated");
+  assert.equal(figma.monthlyValues[0], 600);
+  assert.equal(figma.monthlyValues[1], 500);
+  assert.equal(figma.totalValue, 1100);
+  assert.equal(aws.monthlyValues[0], 150);
+  // Apr Software alloc = 1000, Figma(600) + AWS(150) = 750 -> Forecast / unallocated = 250
+  assert.equal(residual.monthlyValues[0], 250);
+  assert.equal(residual.isAdjustment, true);
+  // Level 3 dated transactions under Figma
+  assert.equal(figma.children.length, 3);
+  assert.equal(figma.children[0].depth, 3);
+  assert.equal(figma.children[0].isTransaction, true);
+
+  // Travel has 250 alloc and 0 transactions -> Level 1 only (no empty supplier residual)
+  const travel = expNodes.find((n) => n.label === "Travel");
+  assert.ok(travel);
+  assert.equal(travel.children.length, 0);
+});
+
+test("cat63: 2-level staff expansion respects Senior restriction redaction", () => {
+  const keyData = buildSampleKeyData();
+
+  const restricted = buildPerformanceExpansionNodes({
+    expType: "staffDel",
+    headerMonths: HEADER_MONTHS_12,
+    yearIdx: 1,
+    keyData,
+    isRestricted: true,
+  });
+  assert.deepEqual(restricted, []);
+
+  const staffDel = buildPerformanceExpansionNodes({
+    expType: "staffDel",
+    headerMonths: HEADER_MONTHS_12,
+    yearIdx: 1,
+    keyData,
+    isRestricted: false,
+  });
+  const sal = staffDel.find((n) => n.label === "Salaries");
+  const con = staffDel.find((n) => n.label === "Contractors");
+  const div = staffDel.find((n) => n.label === "Dividends as salary");
+  const cos = staffDel.find((n) => n.label === "Making up CoS");
+  const ps = staffDel.find((n) => n.label === "Profit share");
+  assert.ok(sal && con && div && cos && ps, "Expected all 5 staff categories");
+  assert.ok(sal.children.some((c) => c.label.includes("Alice Smith")), "Expected Alice under Salaries");
+  assert.ok(con.children.some((c) => c.label.includes("Freelance Dev")), "Expected contractor under Contractors");
+  assert.equal(con.children.some((c) => c.label.includes("Acme Ltd")), true, "Expected job direct costs in Contractors mode");
+});
+
+test("cat63: Summary Quarters/Halves bucketing and Senior restrictions", () => {
+  const keyData = buildSampleKeyData();
+  const periods = [
+    { key: "Q1", label: "Q1", startIdx: 0, endIdx: 2 },
+    { key: "Q2", label: "Q2", startIdx: 3, endIdx: 5 },
+  ];
+  const monthlyNodes = [
+    {
+      key: "c1",
+      label: "Client A",
+      depth: 1,
+      monthlyValues: [100, 200, 300, 400, 500, 600],
+      totalValue: 2100,
+      children: [],
+    },
+  ];
+  const bucketed = bucketExpansionNodesByPeriods(monthlyNodes, periods);
+  assert.deepEqual(bucketed[0].monthlyValues, [600, 1500]);
+  assert.equal(bucketed[0].totalValue, 2100);
+
+  const blockedCos = buildSummarySectionExpansionNodes({
+    summaryKey: "totalCos",
+    periods,
+    headerMonths: HEADER_MONTHS_12,
+    yearIdx: 1,
+    keyData,
+    isRestricted: true,
+    subRows: [],
+  });
+  assert.deepEqual(blockedCos, []);
+});
+
+test("cat63: Scenario toggles update scenario expansion nodes immediately", () => {
+  const keyData = buildSampleKeyData();
+  const withPipeline = buildPerformanceExpansionNodes({
+    expType: "pipeRev",
+    groupBy: "job",
+    headerMonths: HEADER_MONTHS_12,
+    yearIdx: 1,
+    keyData,
+    isScenarioView: true,
+    scenariosConfig: { confirmedJobs: new Set(), disabledJobs: new Set() },
+  });
+  assert.ok(withPipeline.some((n) => n.label.includes("Discovery Sprint")));
+
+  const disabledPipeline = buildPerformanceExpansionNodes({
+    expType: "pipeRev",
+    groupBy: "job",
+    headerMonths: HEADER_MONTHS_12,
+    yearIdx: 1,
+    keyData,
+    isScenarioView: true,
+    scenariosConfig: { confirmedJobs: new Set(), disabledJobs: new Set([3]) },
+  });
+  assert.equal(disabledPipeline.some((n) => n.label.includes("Discovery Sprint")), false);
+});
+
+test("cat63: Budget, BudgetVariance, Cashflow expansions and CSV flattening work deterministically", () => {
+  const keyData = buildSampleKeyData();
+  const breakdown = {
+    useGpMethod: true,
+    isIncomeMode: false,
+    directCostsMode: "Contractors",
+    salaries: [{ name: "Alice Smith", delPct: 1, months: Array(24).fill(4000) }],
+    contractors: [{ name: "Freelance Dev", delPct: 1, months: Array(24).fill(500) }],
+    directCosts: [{ name: "Acme Job DC", months: Array(24).fill(100) }],
+    expenses: [{ name: "Software", delPct: 0, months: Array(24).fill(300) }],
+  };
+
+  assert.deepEqual(buildBudgetExpansionNodes({ ddType: "staffDel", selectedYearIdx: 0, breakdown, isRestricted: true }), []);
+  const budStaff = buildBudgetExpansionNodes({ ddType: "staffDel", selectedYearIdx: 0, breakdown, isRestricted: false });
+  assert.equal(budStaff.find((n) => n.label === "Salaries")?.totalValue, 48000);
+
+  const bvExp = buildBudgetVarianceExpansionNodes({
+    metricKey: "expNonDel",
+    viewMode: "ytd",
+    limit: 2,
+    selectedYearIdx: 0,
+    headerMonths: HEADER_MONTHS_12,
+    actParentMonthly: [1250, 500, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    budParentMonthly: Array(12).fill(300),
+    keyData,
+    budgetBreakdown: breakdown,
+  });
+  const bvSoftware = bvExp.find((n) => n.label === "Software");
+  assert.ok(bvSoftware, "Expected merged Actual + Budget Software row");
+  assert.equal(bvSoftware.actTotal, 1500);
+  assert.equal(bvSoftware.budTotal, 600);
+
+  const cfFlat = buildCashflowExpansionNodes({
+    ddType: "cashTaxes",
+    rollingMonths: ["Apr 25", "May 25"],
+    parentValues: [1000, 500],
+    getBreakdown: (m) => ({
+      baseItems: [{ title: "Corporation tax", amount: m === 0 ? 1000 : 0 }, { title: "VAT", amount: m === 1 ? 500 : 0 }],
+      adjTotal: 0,
+    }),
+    keyData: null,
+  });
+  assert.equal(cfFlat.length, 2);
+
+  const flatRows = flattenExpandedNodesForCsv(
+    [
+      {
+        key: "k1",
+        label: "ParentCat",
+        depth: 1,
+        children: [{ key: "k2", label: "ChildSup", depth: 2, children: [] }],
+      },
+    ],
+    { k1: true },
+    (n) => `${n.depth}:${n.label}`
+  );
+  assert.deepEqual(flatRows, ["1:ParentCat", "2:ChildSup"]);
+
+  const pop = buildNodeCellPopoverData({
+    node: { label: "Software", children: [{ label: "Figma", subLabel: "", monthlyValues: [600], totalValue: 1100 }] },
+    mIdx: 0,
+    periodLabel: "Apr 25",
+    cellVal: 1000,
+  });
+  assert.equal(pop.title, "Software");
+  assert.equal(pop.items[0].amount, 600);
+});
+
+test("cat63: Unassigned sorts last, client/job lists sort alphabetically, and pipeline % likelihood buckets work", () => {
+  const mkJob = (id, client, jobName, rev, opts = {}) => ({
+    id,
+    jobUuid: `j-${id}`,
+    client,
+    jobName,
+    type: opts.type || "pipeline",
+    projectRetainer: opts.projectRetainer || "Project",
+    startDate: "2025-04-01",
+    endDate: "2025-04-30",
+    revenue: rev,
+    directCosts: 0,
+    likelihood: opts.likelihood || "50%",
+    productLine: opts.productLine ?? "",
+    leadSource: opts.leadSource ?? "",
+  });
+
+  const keyData = {
+    currencySymbol: "£",
+    thousandsSeparator: ",",
+    vatRate: 0.2,
+    splitEnabled: true,
+    formOptions: { productLines: ["Zebra PL", "Alpha PL"] },
+    jobs: {
+      all: [
+        mkJob(1, "Zed Ltd", "Zulu Task", 500, { type: "confirmed", productLine: "Zebra PL", leadSource: "Web" }),
+        mkJob(2, "Alpha Ltd", "Bespoke", 200, { type: "confirmed", productLine: "Alpha PL", leadSource: "Referral" }),
+        mkJob(3, "Alpha Ltd", "Audit", 100, { type: "confirmed", productLine: "", leadSource: "" }),
+        mkJob(4, "Huge Corp", "Giant Unassigned", 99000, { type: "confirmed", productLine: "", leadSource: "" }),
+        mkJob(10, "Zed Pipe", "Likely High", 1000, { likelihood: "90%" }),
+        mkJob(11, "Alpha Pipe", "Likely Mid", 2000, { likelihood: "50%" }),
+        mkJob(12, "Mid Pipe", "Likely LowMid", 3000, { likelihood: "30%" }),
+        mkJob(13, "Low Pipe", "Likely Low", 4000, { likelihood: "10%" }),
+      ],
+    },
+  };
+
+  const confParentMonthly = [99800, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  const pipeParentMonthly = [3200, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+  // Alphabetical client and job sorting
+  const confByClient = buildPerformanceExpansionNodes({
+    expType: "confRev",
+    groupBy: "client",
+    headerMonths: HEADER_MONTHS_12,
+    parentMonthlyValues: confParentMonthly,
+    parentTotalValue: 99800,
+    yearIdx: 1,
+    keyData,
+  });
+  assert.deepEqual(
+    confByClient.map((n) => n.label),
+    ["Alpha Ltd", "Huge Corp", "Zed Ltd"]
+  );
+  assert.deepEqual(
+    confByClient[0].children.map((c) => c.label),
+    ["Audit", "Bespoke"]
+  );
+
+  const confByJob = buildPerformanceExpansionNodes({
+    expType: "confRev",
+    groupBy: "job",
+    headerMonths: HEADER_MONTHS_12,
+    parentMonthlyValues: confParentMonthly,
+    parentTotalValue: 99800,
+    yearIdx: 1,
+    keyData,
+  });
+  assert.deepEqual(
+    confByJob.map((n) => n.label),
+    ["Alpha Ltd – Audit", "Alpha Ltd – Bespoke", "Huge Corp – Giant Unassigned", "Zed Ltd – Zulu Task"]
+  );
+
+  // "Unassigned" forced last even when it has the highest £99k total
+  const byPl = buildPerformanceExpansionNodes({
+    expType: "confRev",
+    groupBy: "productLine",
+    headerMonths: HEADER_MONTHS_12,
+    parentMonthlyValues: confParentMonthly,
+    parentTotalValue: 99800,
+    yearIdx: 1,
+    keyData,
+  });
+  assert.deepEqual(
+    byPl.map((n) => n.label),
+    ["Alpha PL", "Zebra PL", "Unassigned"]
+  );
+
+  const byLs = buildPerformanceExpansionNodes({
+    expType: "confRev",
+    groupBy: "leadSource",
+    headerMonths: HEADER_MONTHS_12,
+    parentMonthlyValues: confParentMonthly,
+    parentTotalValue: 99800,
+    yearIdx: 1,
+    keyData,
+  });
+  assert.deepEqual(
+    byLs.map((n) => n.label),
+    ["Referral", "Web", "Unassigned"]
+  );
+
+  // Pipeline % likelihood ordering
+  const pipeByLik = buildPerformanceExpansionNodes({
+    expType: "pipeRev",
+    groupBy: "likelihood",
+    headerMonths: HEADER_MONTHS_12,
+    parentMonthlyValues: pipeParentMonthly,
+    parentTotalValue: 3200,
+    yearIdx: 1,
+    keyData,
+  });
+  assert.deepEqual(
+    pipeByLik.map((n) => n.label),
+    ["0-24%", "25-49%", "50-74%", "75%+"]
+  );
+  assert.equal(pipeByLik[0].children[0]?.label, "Low Pipe – Likely Low");
+  assert.equal(pipeByLik[3].children[0]?.label, "Zed Pipe – Likely High");
+});
+
+test("cat63: Cashflow Net Payroll, HMRC, and Pension expand to alphabetical employees + EA while enforcing Senior redaction", () => {
+  const empZ = Array(26).fill("");
+  empZ[0] = "Zara Khan";
+  empZ[1] = "Producer";
+  // Apr 25 (col 11..17): sal=2000, eeNic=100, erNic=200, stu=0, eePen=50, erPen=40, paye=300
+  empZ[11] = "£2,000.00";
+  empZ[12] = "£100.00";
+  empZ[13] = "£200.00";
+  empZ[14] = "£0.00";
+  empZ[15] = "£50.00";
+  empZ[16] = "£40.00";
+  empZ[17] = "£300.00";
+  // May 25 (col 18..24)
+  empZ[18] = "£2,000.00";
+  empZ[19] = "£100.00";
+  empZ[20] = "£200.00";
+  empZ[21] = "£0.00";
+  empZ[22] = "£50.00";
+  empZ[23] = "£40.00";
+  empZ[24] = "£300.00";
+
+  const empA = Array(26).fill("");
+  empA[0] = "Alice Brown";
+  empA[1] = "Designer";
+  empA[11] = "£3,000.00";
+  empA[12] = "£150.00";
+  empA[13] = "£300.00";
+  empA[14] = "£20.00";
+  empA[15] = "£80.00";
+  empA[16] = "£60.00";
+  empA[17] = "£400.00";
+  empA[18] = "£3,000.00";
+  empA[19] = "£150.00";
+  empA[20] = "£300.00";
+  empA[21] = "£20.00";
+  empA[22] = "£80.00";
+  empA[23] = "£60.00";
+  empA[24] = "£400.00";
+
+  const deepDive = Array.from({ length: 59 }, () => Array(26).fill(""));
+  deepDive[0] = empZ;
+  deepDive[1] = empA;
+  // Totals row 51 (erNic sum = 500)
+  deepDive[51][13] = "£500.00";
+  // Row 56: Net Payroll cash (Apr: (2000-100-40-300)=1560 + (3000-150-60-400)=2390 = 3950; May: 1550+2350=3900)
+  deepDive[56][11] = "£3,950.00";
+  deepDive[56][18] = "£3,900.00";
+  // Row 57: HMRC cash in May (Monthly lag from Apr, after £500 EA credit: (100+300)+(150+20+400) = 970)
+  deepDive[57][18] = "£970.00";
+  // Row 58: Pension cash in May (1-month lag from Apr: (50+40)+(80+60) = 230)
+  deepDive[58][18] = "£230.00";
+
+  const monthHeaders = Array(26).fill("");
+  monthHeaders[11] = "Apr 25";
+  monthHeaders[18] = "May 25";
+
+  const salKeyData = {
+    salaries: { monthHeaders, deepDive, staff: [] },
+  };
+
+  assert.deepEqual(
+    buildCashflowExpansionNodes({
+      ddType: "cashSalaries",
+      rollingMonths: ["Apr 25", "May 25"],
+      parentValues: [-3950, -5100],
+      keyData: salKeyData,
+      isRestricted: true,
+    }),
+    []
+  );
+
+  const salNodes = buildCashflowExpansionNodes({
+    ddType: "cashSalaries",
+    rollingMonths: ["Apr 25", "May 25"],
+    parentValues: [-3950, -5100],
+    keyData: salKeyData,
+    isRestricted: false,
+  });
+  const netNode = salNodes.find((n) => n.label === "Net Payroll");
+  const hmrcNode = salNodes.find((n) => n.label === "HMRC (PAYE & NICs)");
+  const penNode = salNodes.find((n) => n.label === "Pension");
+  assert.ok(netNode && hmrcNode && penNode, "Expected Net Payroll, HMRC, and Pension sections");
+
+  assert.deepEqual(
+    netNode.children.map((c) => c.label),
+    ["Alice Brown – Designer", "Zara Khan – Producer"]
+  );
+  assert.deepEqual(netNode.children[0].monthlyValues, [-2390, -2350]);
+  assert.deepEqual(netNode.children[1].monthlyValues, [-1560, -1550]);
+
+  const eaChild = hmrcNode.children.find((c) => c.label === "Employment allowance");
+  assert.ok(eaChild, "Expected Employment allowance credit row under HMRC");
+  assert.deepEqual(eaChild.monthlyValues, [0, 500]);
+
+  assert.deepEqual(
+    penNode.children.map((c) => c.label),
+    ["Alice Brown – Designer", "Zara Khan – Producer"]
+  );
+  assert.deepEqual(penNode.children[0].monthlyValues, [0, -140]);
+  assert.deepEqual(penNode.children[1].monthlyValues, [0, -90]);
+});
+
+test("cat63: MonthView excluded, Year 0 gated, blue table text #0047AB enforced, popovers preserved, and zero forbidden tokens", () => {
+  const monthViewSrc = readRel("components/portal/MonthView.jsx");
+  assert.equal(monthViewSrc.includes("performanceExpansionHelper"), false, "MonthView must remain out of scope");
+  assert.equal(monthViewSrc.includes("SubtleExpansionArrow"), false, "MonthView must not render expansion arrows");
+
+  const fySrc = readRel("components/portal/PerformanceFYView.jsx");
+  const ytdSrc = readRel("components/portal/PerformanceYTDView.jsx");
+  const scenSrc = readRel("components/portal/ScenariosView.jsx");
+  const budSrc = readRel("components/portal/BudgetView.jsx");
+  const varSrc = readRel("components/portal/BudgetVarianceView.jsx");
+  const cashSrc = readRel("components/portal/CashflowView.jsx");
+  const expRowsSrc = readRel("components/portal/PerformanceExpandedRows.jsx");
+
+  assert.match(fySrc, /!isYear0[\s\S]{0,60}getPerformanceRowExpansionType/);
+  assert.match(ytdSrc, /!isYear0[\s\S]{0,60}getPerformanceRowExpansionType/);
+  assert.match(scenSrc, /!isYear0[\s\S]{0,60}getPerformanceRowExpansionType/);
+
+  for (const [name, src] of [
+    ["PerformanceFYView.jsx", fySrc],
+    ["PerformanceYTDView.jsx", ytdSrc],
+    ["ScenariosView.jsx", scenSrc],
+  ]) {
+    const declIdx = src.indexOf("const activeYearIdx");
+    const depIdx = src.indexOf("[activeYearIdx");
+    assert.ok(declIdx !== -1 && (depIdx === -1 || declIdx < depIdx), `${name} must declare activeYearIdx before referencing it in useEffect deps`);
+  }
+
+  assert.match(fySrc, /<DeepDivePopover/);
+  assert.match(ytdSrc, /<DeepDivePopover/);
+  assert.match(scenSrc, /<DeepDivePopover/);
+  assert.match(budSrc, /<DeepDivePopover/);
+  assert.match(cashSrc, /<DeepDivePopover/);
+
+  assert.equal(expRowsSrc.includes("#1e293b"), false, "PerformanceExpandedRows must use #0047AB blue instead of #1e293b");
+  assert.equal(expRowsSrc.includes("#334155"), false, "PerformanceExpandedRows must use #0047AB blue instead of #334155");
+  assert.equal(expRowsSrc.includes("#475569"), false, "PerformanceExpandedRows must use #0047AB blue instead of #475569");
+  assert.ok(expRowsSrc.includes("#0047AB"), "PerformanceExpandedRows must style expanded text in #0047AB");
+
+  const forbidden = [
+    "clientSheetId",
+    "masterSheetId",
+    "reconSheetId",
+    "automationCommanderSheetId",
+    "getContractorColLetter",
+    "colIdxToLetter",
+    "colLetter",
+    "colIndex",
+    "sheetRow",
+    "rowIndex",
+    "Outgoings!",
+    "Salaries!",
+    "NBtoFind!",
+  ];
+  for (const [name, src] of [
+    ["PerformanceExpandedRows.jsx", expRowsSrc],
+    ["PerformanceFYView.jsx", fySrc],
+    ["PerformanceYTDView.jsx", ytdSrc],
+    ["ScenariosView.jsx", scenSrc],
+    ["BudgetView.jsx", budSrc],
+    ["BudgetVarianceView.jsx", varSrc],
+    ["CashflowView.jsx", cashSrc],
+  ]) {
+    for (const tok of forbidden) {
+      assert.equal(src.includes(tok), false, `${name} must not contain forbidden token ${tok}`);
+    }
+  }
+});
+
+test("cat63: showExpansionBreakdowns client setting defaults to Yes, round-trips Yes/No, propagates cleanly, and gates UI", async () => {
+  // 1. UI + Search index checks (adminOnly inside "Pulse portal", sentence case)
+  const clientSettingsViewSrc = readRel("components/ClientSettingsView.jsx");
+  assert.match(clientSettingsViewSrc, /"Show expansion breakdowns\?"/);
+  assert.match(clientSettingsViewSrc, /setting-pulse-showExpansionBreakdowns/);
+  assert.match(clientSettingsViewSrc, /settings\.pulse\?\.showExpansionBreakdowns\s*!==\s*"No"/);
+
+  const expSearchEntry = CLIENT_SETTINGS_SEARCH_INDEX.find(
+    (item) => item.id === "setting-pulse-showExpansionBreakdowns"
+  );
+  assert.ok(expSearchEntry, "Expected search index entry for setting-pulse-showExpansionBreakdowns");
+  assert.equal(expSearchEntry.section, "pulse");
+  assert.equal(expSearchEntry.adminOnly, true);
+  assert.equal(searchClientSettings("expansion breakdowns", { isAdmin: false }).length, 0);
+  assert.ok(
+    searchClientSettings("expansion breakdowns", { isAdmin: true }).some(
+      (i) => i.id === "setting-pulse-showExpansionBreakdowns"
+    )
+  );
+
+  // 2. New client provisioning + extractTypedKeyInfoFromGrids default to "Yes" and preserve "No"
+  const masterAdminSrc = readRel("services/masterEngineAdminService.js");
+  assert.match(masterAdminSrc, /showExpansionBreakdowns:\s*"Yes"/);
+
+  const defaultedKeyInfo = extractTypedKeyInfoFromGrids({
+    clientKeyInfoGrid: [["", "ExpDefaultCo"]],
+    existingTenantKeyInfo: { portal_feature_flags: { showBudget: "Yes" } },
+  });
+  assert.equal(defaultedKeyInfo.portal_feature_flags.showExpansionBreakdowns, "Yes");
+
+  const preservedNoKeyInfo = extractTypedKeyInfoFromGrids({
+    clientKeyInfoGrid: [["", "ExpNoCo"]],
+    existingTenantKeyInfo: { portal_feature_flags: { showExpansionBreakdowns: "No" } },
+  });
+  assert.equal(preservedNoKeyInfo.portal_feature_flags.showExpansionBreakdowns, "No");
+
+  // 3. Relational saveClientSettings / getClientSettings round-trip ("Yes" default -> "No" -> "Yes")
+  const fixture = buildPureRelationalPhase9TenantFixture({ clientName: "ExpansionFlagCo" });
+  invalidateSheetContextCache();
+  invalidateTenantKeyInfoCache();
+  const { supabase } = resetOfflineHarness({
+    supabaseSeed: fixture.tables,
+    supabaseOptions: { strictSchema: true },
+  });
+
+  const initialSettings = await getClientSettings({
+    clientName: fixture.clientName,
+    masterSheetId: fixture.masterSheetId,
+    clientSheetId: fixture.clientSheetId,
+    bypassCache: true,
+  });
+  assert.equal(initialSettings.pulse.showExpansionBreakdowns, "Yes");
+
+  await saveClientSettings({
+    clientName: fixture.clientName,
+    masterSheetId: fixture.masterSheetId,
+    clientSheetId: fixture.clientSheetId,
+    deferMasterRecompute: true,
+    settings: { pulse: { showExpansionBreakdowns: "No" } },
+  });
+  const { data: afterNo } = await supabase
+    .from("tenant_key_info")
+    .select("portal_feature_flags")
+    .eq("client_id", fixture.clientId)
+    .single();
+  assert.equal(afterNo.portal_feature_flags.showExpansionBreakdowns, "No");
+
+  const readBackNo = await getClientSettings({
+    clientName: fixture.clientName,
+    masterSheetId: fixture.masterSheetId,
+    clientSheetId: fixture.clientSheetId,
+    bypassCache: true,
+  });
+  assert.equal(readBackNo.pulse.showExpansionBreakdowns, "No");
+
+  await saveClientSettings({
+    clientName: fixture.clientName,
+    masterSheetId: fixture.masterSheetId,
+    clientSheetId: fixture.clientSheetId,
+    deferMasterRecompute: true,
+    settings: { pulse: { showExpansionBreakdowns: "Yes" } },
+  });
+  const readBackYes = await getClientSettings({
+    clientName: fixture.clientName,
+    masterSheetId: fixture.masterSheetId,
+    clientSheetId: fixture.clientSheetId,
+    bypassCache: true,
+  });
+  assert.equal(readBackYes.pulse.showExpansionBreakdowns, "Yes");
+
+  // 4. MetricSeries & Portal payloads default true and flip false when flag === "No"
+  const calMonths = Array.from({ length: 48 }, (_, i) => {
+    const dt = new Date(Date.UTC(2024, 3 + i, 1));
+    const ym = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}`;
+    return { ym, colIdx: 1 + i };
+  });
+  const mockSeries = {
+    fyCount: 4,
+    fyStartIso: "2024-04-01",
+    bridgeOffsetYears: 0,
+    tenantKeyInfo: { currency_symbol: "£", thousands_separator: ",", revenue_or_income_mode: "Revenue" },
+    fyCalendar: { months: calMonths },
+    scopes: {
+      dashboard: { rowsByKey: {}, labelsByKey: {}, fyTotalsByFy: [{}, {}, {}, {}], statuses: [] },
+      cashflow: { rowsByKey: {}, labelsByKey: {}, fyTotalsByFy: [{}, {}, {}, {}], statuses: [] },
+    },
+  };
+  const keyInfoStub = [[], [], [], ["", "", "", "£"], ["", "", "", ","]];
+
+  const defaultPortalBuilt = buildPortalHomeAndPerformanceFromSeries({
+    series: mockSeries,
+    keyInfoData: keyInfoStub,
+    featureFlags: {},
+    clientName: "ExpansionFlagCo",
+  });
+  assert.equal(defaultPortalBuilt.payload.showExpansionBreakdowns, true);
+  assert.equal(defaultPortalBuilt.payload.clientInfo.showExpansionBreakdowns, true);
+  assert.equal(defaultPortalBuilt.performanceData.showExpansionBreakdowns, true);
+
+  const disabledPortalBuilt = buildPortalHomeAndPerformanceFromSeries({
+    series: mockSeries,
+    keyInfoData: keyInfoStub,
+    featureFlags: { showExpansionBreakdowns: "No" },
+    clientName: "ExpansionFlagCo",
+  });
+  assert.equal(disabledPortalBuilt.payload.showExpansionBreakdowns, false);
+  assert.equal(disabledPortalBuilt.payload.clientInfo.showExpansionBreakdowns, false);
+  assert.equal(disabledPortalBuilt.performanceData.showExpansionBreakdowns, false);
+
+  const defaultCash = buildPortalCashPayloadFromSeries({ series: mockSeries, kiCtx: { portalFeatureFlags: {} } });
+  const disabledCash = buildPortalCashPayloadFromSeries({
+    series: mockSeries,
+    kiCtx: { portalFeatureFlags: { showExpansionBreakdowns: "No" } },
+  });
+  assert.equal(defaultCash.showExpansionBreakdowns, true);
+  assert.equal(disabledCash.showExpansionBreakdowns, false);
+
+  // 5. All 6 view components, Portal page, and PMA ViewsScreen wire and gate on showExpansionBreakdowns
+  const portalIdxSrc = readRel("pages/portal/index.jsx");
+  const viewsScreenSrc = readRel("components/ViewsScreen.jsx");
+  assert.match(portalIdxSrc, /const showExpansionBreakdowns =/);
+  assert.match(viewsScreenSrc, /const showExpansionBreakdowns =/);
+  for (const [name, relPath] of [
+    ["PerformanceFYView.jsx", "components/portal/PerformanceFYView.jsx"],
+    ["PerformanceYTDView.jsx", "components/portal/PerformanceYTDView.jsx"],
+    ["ScenariosView.jsx", "components/portal/ScenariosView.jsx"],
+    ["BudgetView.jsx", "components/portal/BudgetView.jsx"],
+    ["BudgetVarianceView.jsx", "components/portal/BudgetVarianceView.jsx"],
+    ["CashflowView.jsx", "components/portal/CashflowView.jsx"],
+  ]) {
+    const viewSrc = readRel(relPath);
+    assert.match(viewSrc, /showExpansionBreakdowns = true/, `${name} must accept showExpansionBreakdowns = true`);
+    assert.match(viewSrc, /const expansionsEnabled = Boolean/, `${name} must compute expansionsEnabled`);
+  }
+});
+
+test("cat63: Job type hidden when single-type, category-first folder expansion works lazily, and Salaries cash rows 73-75 sync cleanly", () => {
+  // 1. All Project or all Retainer omits "Job type"; mixed includes it; scoped checks work
+  const projectsOnlyKeyData = {
+    jobs: {
+      all: [
+        { id: 1, client: "A", jobName: "P1", type: "confirmed", projectRetainer: "Project", leadSource: "Web" },
+        { id: 2, client: "B", jobName: "P2", type: "pipeline", projectRetainer: "Project" },
+      ],
+    },
+  };
+  assert.deepEqual(
+    getAvailableGroupDimensions(projectsOnlyKeyData, { jobsScope: "all" }).map((d) => d.id),
+    ["client", "job", "leadSource"]
+  );
+  assert.equal(getDefaultGroupByForExpansion("confRev", getAvailableGroupDimensions(projectsOnlyKeyData)), "client");
+
+  const retainersOnlyKeyData = {
+    jobs: {
+      all: [
+        { id: 1, client: "A", jobName: "R1", type: "confirmed", projectRetainer: "Retainer" },
+        { id: 2, client: "B", jobName: "R2", type: "confirmed", isRetainer: true },
+      ],
+    },
+  };
+  assert.deepEqual(
+    getAvailableGroupDimensions(retainersOnlyKeyData, { jobsScope: "all" }).map((d) => d.id),
+    ["client", "job"]
+  );
+
+  // sample keyData has mixed confirmed (Retainer + Project) but pipeline is Project-only
+  const sampleKd = buildSampleKeyData();
+  assert.equal(
+    getAvailableGroupDimensions(sampleKd, { jobsScope: "confirmed" }).some((d) => d.id === "jobType"),
+    true
+  );
+  assert.equal(
+    getAvailableGroupDimensions(sampleKd, { jobsScope: "pipeline", includeLikelihoodOption: true }).some(
+      (d) => d.id === "jobType"
+    ),
+    false
+  );
+
+  // 2. Lazy buildDimensionFolderNodes shifts expanded children +1 depth and shows empty notice cleanly
+  const dims = [
+    { id: "client", label: "Client" },
+    { id: "job", label: "Job" },
+  ];
+  let buildCalls = 0;
+  const collapsedFolders = buildDimensionFolderNodes({
+    prefix: "conf:0",
+    dimensions: dims,
+    openMap: {},
+    buildChildrenForDim: () => {
+      buildCalls++;
+      return [];
+    },
+  });
+  assert.equal(buildCalls, 0, "Collapsed dimension folders must not compute children eagerly");
+  assert.equal(collapsedFolders.length, 2);
+  assert.equal(collapsedFolders[0].isDimensionGroup, true);
+  assert.equal(collapsedFolders[0].hasChildren, true);
+  assert.deepEqual(collapsedFolders[0].monthlyValues, []);
+
+  const expandedFolders = buildDimensionFolderNodes({
+    prefix: "conf:0",
+    dimensions: dims,
+    openMap: { "conf:0:dim:client": true, "conf:0:dim:job": true },
+    buildChildrenForDim: (dimId) =>
+      dimId === "client"
+        ? [{ key: "c1", label: "Acme", depth: 1, monthlyValues: [100], totalValue: 100, children: [{ key: "j1", label: "Work", depth: 2, monthlyValues: [100], totalValue: 100, children: [] }] }]
+        : [],
+  });
+  assert.equal(expandedFolders[0].children[0].depth, 2);
+  assert.equal(expandedFolders[0].children[0].children[0].depth, 3);
+  assert.equal(expandedFolders[1].children[0].isDimensionEmpty, true);
+  assert.match(expandedFolders[1].children[0].label, /No breakdown items/);
+
+  // 3. All 5 grouping views wire buildDimensionFolderNodes and omit RevenueGroupByBarRow
+  for (const relPath of [
+    "components/portal/PerformanceFYView.jsx",
+    "components/portal/PerformanceYTDView.jsx",
+    "components/portal/ScenariosView.jsx",
+    "components/portal/BudgetVarianceView.jsx",
+    "components/portal/CashflowView.jsx",
+  ]) {
+    const src = readRel(relPath);
+    assert.match(src, /buildDimensionFolderNodes/, `${relPath} must use buildDimensionFolderNodes`);
+    assert.equal(src.includes("RevenueGroupByBarRow"), false, `${relPath} must not reference RevenueGroupByBarRow`);
+  }
+
+  // 4. Salaries row 73-75 sync contracts in pureRelationalCalcEngine.js & key-data.js
+  const calcSrc = readRel("services/calcEngine/pureRelationalCalcEngine.js");
+  assert.match(calcSrc, /\["359",\s*"netPayCash",\s*false\]/);
+  assert.match(calcSrc, /\["360",\s*"hmrcCash",\s*false\]/);
+  assert.match(calcSrc, /\["361",\s*"pensionCash",\s*false\]/);
+
+  const keyDataSrc = readRel("pages/api/portal/key-data.js");
+  assert.match(keyDataSrc, /_salCashV:\s*2/);
+  assert.match(keyDataSrc, /startRow0:\s*72,\s*endRow0:\s*74/);
+});

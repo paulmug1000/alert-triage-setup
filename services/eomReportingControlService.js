@@ -1378,6 +1378,7 @@ export async function handleEomRunReportingAction(req, res, sheets) {
           reportName: presInfo.reportName || slideRes.reportName,
           tablesUpdated: slideRes.tablesUpdated,
           chartsUpdated: slideRes.chartsUpdated,
+          unmatchedCharts: Array.isArray(slideRes.unmatchedCharts) ? slideRes.unmatchedCharts : [],
           message: mode === "GENERATE" ? "Report generated successfully" : "Deck updated successfully",
         });
       } catch (clientErr) {

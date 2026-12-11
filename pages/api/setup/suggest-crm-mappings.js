@@ -48,14 +48,14 @@ export default async function handler(req, res) {
       return res.status(400).json({ success: false, error: "Missing required clientId or clientName parameter." });
     }
 
-    if (reqClientId || masterSheetId) {
+    if (reqClientId || masterSheetId || clientName) {
       const sheets = (await isSupabaseControlPlaneActive()) ? null : await getSheetsClient();
       const binding = await assertSetupClientSheetBinding(sessionUser, { clientId: reqClientId, clientName, masterSheetId, sheets });
       if (!binding.authorized) {
         return res.status(binding.status || 403).json({ success: false, error: binding.error || "Access denied to this client." });
       }
       clientName = binding.clientName || clientName;
-      masterSheetId = masterSheetId || binding.masterSheetId || "";
+      masterSheetId = masterSheetId || binding.masterSheetId || (binding.clientId ? `ws_${binding.clientId}` : "");
     } else if (!sessionUser.isAdmin && !isUserAuthorizedForClient(sessionUser, clientName)) {
       return res.status(403).json({ success: false, error: "Access denied to this client." });
     }
@@ -86,14 +86,14 @@ export default async function handler(req, res) {
       return res.status(400).json({ success: false, error: "Too many job definitions in request (max 50)." });
     }
 
-    if (reqClientId || masterSheetId) {
+    if (reqClientId || masterSheetId || clientName) {
       const sheets = (await isSupabaseControlPlaneActive()) ? null : await getSheetsClient();
       const binding = await assertSetupClientSheetBinding(sessionUser, { clientId: reqClientId, clientName, masterSheetId, sheets });
       if (!binding.authorized) {
         return res.status(binding.status || 403).json({ success: false, error: binding.error || "Access denied to this client." });
       }
       clientName = binding.clientName || clientName;
-      masterSheetId = masterSheetId || binding.masterSheetId || "";
+      masterSheetId = masterSheetId || binding.masterSheetId || (binding.clientId ? `ws_${binding.clientId}` : "");
     } else if (!sessionUser.isAdmin && !isUserAuthorizedForClient(sessionUser, clientName)) {
       return res.status(403).json({ success: false, error: "Access denied to this client." });
     }

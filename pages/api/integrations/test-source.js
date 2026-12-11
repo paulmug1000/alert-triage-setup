@@ -67,12 +67,13 @@ export default async function handler(req, res) {
       sheets,
     });
     if (!auth.authorized) {
-      return res.status(auth.status || 403).json({ success: false, error: auth.error });
+      const msg = sessionUser?.isAdmin ? auth.error : sanitizeSpreadsheetTerms(auth.error || "Access denied to this client.");
+      return res.status(auth.status || 403).json({ success: false, error: msg });
     }
     if (auth.clientName) authorizedClientName = auth.clientName;
     if (!masterSheetId && auth.masterSheetId) masterSheetId = auth.masterSheetId;
   } catch (authErr) {
-    return res.status(403).json({ success: false, error: "Access denied to this sheet." });
+    return res.status(403).json({ success: false, error: "Access denied to this client." });
   }
 
   const toolClean = String(tool || "").trim().toLowerCase();

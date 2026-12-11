@@ -791,6 +791,9 @@ export async function loadClientContinuousMetricSeries(
             String(dagRow.fy_start_date || "") === String(fyCalendar.fyStartIso || "") &&
             Number(dagRow.fy_count || 0) >= expectedFyCount &&
             Number(dagRow.horizon_fy_idx || 0) === Number(expectedBucket.horizonFyIdx || 0) &&
+            (!expectedBucket.pipelineDateBucket ||
+              !dagRow.pipeline_date_bucket ||
+              dagRow.pipeline_date_bucket === expectedBucket.pipelineDateBucket) &&
             dagRow.domain_vectors?.v >= 1
         );
 
@@ -960,6 +963,8 @@ export function buildPortalHomeAndPerformanceFromSeries({
   const hasBudget = normalizeYesNoFlag_(featureFlags?.showBudget, "Yes").toLowerCase() === "yes";
   const hasLeadSourceAnalysis =
     normalizeYesNoFlag_(featureFlags?.showLeadSourceAnalysis, "No").toLowerCase() === "yes";
+  const showExpansionBreakdowns =
+    normalizeYesNoFlag_(featureFlags?.showExpansionBreakdowns, "Yes").toLowerCase() !== "no";
   const numRows = showExtraRows ? 34 : 32;
   const zeroCcy = `${currencySymbol}0`;
 
@@ -1199,6 +1204,7 @@ export function buildPortalHomeAndPerformanceFromSeries({
     hasBudget,
     hasCash,
     hasLeadSourceAnalysis,
+    showExpansionBreakdowns,
     hasNBToFind,
     mode,
     directCostsMode,
@@ -1217,6 +1223,7 @@ export function buildPortalHomeAndPerformanceFromSeries({
       hasBudget,
       hasCash,
       hasLeadSourceAnalysis,
+      showExpansionBreakdowns,
       hasNBToFind,
       mode,
       directCostsMode,
@@ -1397,6 +1404,7 @@ export function buildPortalHomeAndPerformanceFromSeries({
     directCostsMode,
     version,
     showExtraRows,
+    showExpansionBreakdowns,
     hasNBToFind,
     numRows,
     currentYearIdx,
@@ -1432,6 +1440,7 @@ export function buildPortalCashPayloadFromSeries({
       : [];
 
   const showChart = String(kiCtx?.portalFeatureFlags?.showCashflowChart || "yes").trim().toLowerCase() === "yes";
+  const showExpansionBreakdowns = String(kiCtx?.portalFeatureFlags?.showExpansionBreakdowns || "yes").trim().toLowerCase() !== "no";
   const isTransfersMode = String(kiCtx?.taxPaymentMethod || "").trim().toLowerCase().includes("transfer");
   const ccy = kiCtx?.currencySymbol || series.tenantKeyInfo?.currency_symbol || "£";
   const sep = kiCtx?.thousandsSeparator || series.tenantKeyInfo?.thousands_separator || ",";
@@ -1555,6 +1564,7 @@ export function buildPortalCashPayloadFromSeries({
     excludingPipeline: buildSection(2, 36),
     includingPipeline: buildSection(43, 75),
     showChart,
+    showExpansionBreakdowns,
     isTransfersMode,
   };
 }
@@ -1911,13 +1921,16 @@ export function extendPortalKeyDataFromSeries(
 
   const extendOutgoingsList = (list = []) =>
     (Array.isArray(list) ? list : []).map((entry) => {
-      const rn = Number(entry?.rowNumber ?? entry?.rowIndex);
+      const hasRawRow = entry?.rowNumber != null && entry?.rowNumber !== "";
+      const rn = hasRawRow ? Number(entry.rowNumber) : entry?.rowIndex != null && entry?.rowIndex !== "" ? Number(entry.rowIndex) : null;
+      const validRn = rn !== null && Number.isInteger(rn) && rn > 0 ? rn : null;
       const itemRec =
         (entry?.outgoingItemUuid && itemsByUuid.get(entry.outgoingItemUuid)) ||
-        (Number.isInteger(rn) ? itemsByRow.get(rn) : null);
+        (validRn !== null ? itemsByRow.get(validRn) : null);
       const computedVec =
-        (Number.isInteger(rn) ? outRes.rowValuesBySheetNum?.get(rn) : null) ||
-        (rn === 225 ? outRes.R225 : rn === 226 ? outRes.R226 : null);
+        (entry?.outgoingItemUuid ? outRes.rowValuesByItemId?.get(entry.outgoingItemUuid) : null) ||
+        (validRn !== null ? outRes.rowValuesBySheetNum?.get(validRn) : null) ||
+        (validRn === 225 ? outRes.R225 : validRn === 226 ? outRes.R226 : null);
       const fallbackVec = itemRec ? resolveItemMonthsN_(itemRec, calMonths, totalMonths, offsetMonths) : null;
 
       const allocations = { ...(entry.allocations || {}) };
@@ -2100,6 +2113,11 @@ export function extendPortalKeyDataFromSeries(
   }
   nextMeta.profitShareBaseDel = padFyArr(prevMeta.profitShareBaseDel, outRes.R235 || []);
   nextMeta.profitShareBaseNonDel = padFyArr(prevMeta.profitShareBaseNonDel, outRes.R236 || []);
+  nextMeta.profitShareCash = padFyArr(null, outRes.profitShareCashByMonth || []);
+  nextMeta.profitShareReleaseDel = padFyArr(null, outRes.profitShareReleaseDel || []);
+  nextMeta.profitShareReleaseNonDel = padFyArr(null, outRes.profitShareReleaseNonDel || []);
+  nextMeta.profitShareReleaseTotal = padFyArr(null, outRes.profitShareReleaseTotal || []);
+  nextMeta.profitSharePayment = series.tenantKeyInfo?.profit_share_payment || prevMeta.profitSharePayment || "None";
 
   const prevNb = baseKeyData.nbtofind || {};
   const nextNbHeaders = { ...(prevNb.headers || {}) };
@@ -2168,8 +2186,9 @@ export function extendPortalKeyDataFromSeries(
         let total = 0;
         for (let m = 0; m < 12; m++) {
           const ebM = eb?.months?.[start + m];
-          const v = ebM
-            ? toNumOrZero(ebM.salary) + toNumOrZero(ebM.er_nic) + toNumOrZero(ebM.er_pension)
+          const eff = ebM?.effective || ebM;
+          const v = eff
+            ? toNumOrZero(eff.salary) + toNumOrZero(eff.er_nic) + toNumOrZero(eff.er_pension)
             : 0;
           months.push(Math.round(v * 100) / 100);
           total += v;

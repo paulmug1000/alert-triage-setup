@@ -240,7 +240,12 @@ export async function handleRenameRetainerJob(req, res, sheets) {
     return res.status(200).json({ success: true, rowsUpdated: targetRows.length });
   } catch (err) {
     console.error("❌ rename_retainer_job error:", err);
-    return res.status(500).json({ success: false, error: err.message });
+    const sessionUserErr = req._liveSessionUser || req.sessionUser || getSessionUser(req);
+    const isAdminErr = !sessionUserErr?.isReadOnly && Boolean(sessionUserErr?.isAdmin || sessionUserErr?.role === "Admin");
+    return res.status(500).json({
+      success: false,
+      error: isAdminErr ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed renaming retainer"),
+    });
   }
 }
 
@@ -2131,15 +2136,17 @@ export async function handleChangeRetainerSendDates(req, res, sheets) {
     for (let k = 0; k < childRows.length; k++) {
       const d = retParseSheetDate(childRows[k].row[43]);
       const ref = String(childRows[k].row[42] ?? "").trim();
-      if (d && ref && !isPlaceholderInvoice(ref)) {
+      const st = String(childRows[k].row[45] ?? "").trim();
+      const stLow = st.toLowerCase();
+      if (d && ((ref && !isPlaceholderInvoice(ref, st)) || stLow.includes("sent") || stLow.includes("paid"))) {
         anchorChildIdx = k;
-        anchorMonthVal = d.getFullYear() * 12 + d.getMonth() + timingMonthAdjust;
+        anchorMonthVal = d.getFullYear() * 12 + d.getMonth();
         break;
       }
     }
     if (anchorChildIdx === -1 && jobStartDateForOffset && childRows.length > 0) {
       anchorChildIdx = 0;
-      anchorMonthVal = jobStartDateForOffset.getFullYear() * 12 + jobStartDateForOffset.getMonth() + timingMonthAdjust;
+      anchorMonthVal = jobStartDateForOffset.getFullYear() * 12 + jobStartDateForOffset.getMonth() - timingMonthAdjust;
     }
 
     const batchData = [];
@@ -2152,7 +2159,9 @@ export async function handleChangeRetainerSendDates(req, res, sheets) {
       const rNum = item.rowNum;
       const rowArr = item.row;
       const ref1 = String(rowArr[42] ?? "").trim();
-      const isPlaceholder = !ref1 || isPlaceholderInvoice(ref1);
+      const st1 = String(rowArr[45] ?? "").trim();
+      const st1Low = st1.toLowerCase();
+      const isPlaceholder = (!ref1 || isPlaceholderInvoice(ref1, st1)) && !st1Low.includes("sent") && !st1Low.includes("paid");
 
       if (applyTo === "placeholders" && !isPlaceholder) {
         continue;
@@ -2328,11 +2337,16 @@ export async function handleChangeRetainerMonthlyAmount(req, res, sheets) {
     if (!jobName || !parentRowNum) {
       return res.status(400).json({ success: false, error: "Missing required fields" });
     }
-    const [resp, metaResp] = await Promise.all([
+    const [resp, formulaResp, metaResp] = await Promise.all([
       sheets.spreadsheets.values.get({
         spreadsheetId: sheetIdClean,
         range: "Confirmed!A1:CR5000",
         valueRenderOption: "FORMATTED_VALUE",
+      }),
+      sheets.spreadsheets.values.get({
+        spreadsheetId: sheetIdClean,
+        range: "Confirmed!A1:CR5000",
+        valueRenderOption: "FORMULA",
       }),
       sheets.spreadsheets.get({
         spreadsheetId: sheetIdClean,
@@ -2340,6 +2354,7 @@ export async function handleChangeRetainerMonthlyAmount(req, res, sheets) {
       }),
     ]);
     const rows = resp.data.values || [];
+    const fRows = formulaResp.data.values || [];
     const resolvedParent = resolveRetainerParentRow_(rows, parentRowNum, client, jobName);
     if (!resolvedParent) {
       return res.status(400).json({ success: false, error: "Row mismatch" });
@@ -2677,7 +2692,17 @@ export async function handleChangeRetainerMonthlyAmount(req, res, sheets) {
     const newPerInvoiceAmount = newMonthlyAmount * (intervalMonths || 1);
     for (const rn of relabelRows) {
       allWriteData.push({ range: `Confirmed!B${rn}`, values: [[formatTextForSheetUserEntered(newJobName)]] });
-      allWriteData.push({ range: `Confirmed!AP${rn}`, values: [[newPerInvoiceAmount]] });
+      const srcOrigRow = rows[rn - 2] || [];
+      const srcOrigF = fRows[rn - 2] || [];
+      const srcApF = String(srcOrigF[41] ?? "").trim().startsWith("=");
+      const srcRef1 = String(srcOrigRow[42] ?? "").trim();
+      const srcSt1 = String(srcOrigRow[45] ?? "").trim();
+      const srcSt1Low = srcSt1.toLowerCase();
+      const srcIsReal = (!isPlaceholderInvoice(srcRef1, srcSt1) && srcRef1) || srcSt1Low.includes("sent") || srcSt1Low.includes("paid");
+      if (!srcApF && !srcIsReal) {
+        const effRech = retParseMoney(srcOrigRow[46]);
+        allWriteData.push({ range: `Confirmed!AP${rn}`, values: [[Math.round((newPerInvoiceAmount + effRech) * 100) / 100]] });
+      }
     }
 
     if (sourceInvoiceRef || sourceInvoiceSentDate) {

@@ -6,6 +6,7 @@ import {
   saveSalaryActualsBatch,
   saveSalaryForecastOverride,
   saveDividendsData,
+  saveProfitShareRelease,
 } from "../../../services/salariesService.js";
 import { getClients } from "../../../services/workspaces.js";
 import { assertSetupClientSheetBinding, canAccessPma, isReadOnlySession } from "../../../services/userPermissions.js";
@@ -285,6 +286,23 @@ export default async function handler(req, res) {
         if (result?.requiresFormulaOverride) {
           return res.status(result.statusCode || 409).json(result);
         }
+        return res.status(200).json(result);
+      }
+
+      if (action === "save_profit_share_release") {
+        const { monthKey, amount, clear } = req.body || {};
+        if (!monthKey || !/^\d{4}-\d{2}$/.test(String(monthKey).trim())) {
+          return res.status(400).json({ success: false, error: "Valid monthKey (YYYY-MM) is required." });
+        }
+        const result = await saveProfitShareRelease({
+          masterSheetId,
+          clientSheetId,
+          clientName: clientName || "Client",
+          monthKey: String(monthKey).trim(),
+          amount,
+          clear: Boolean(clear),
+          sessionUser,
+        });
         return res.status(200).json(result);
       }
 

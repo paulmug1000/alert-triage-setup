@@ -5,7 +5,17 @@ import DeepDivePopover from "./DeepDivePopover";
 import PortalErrorCard from "./PortalErrorCard";
 import { getMarginThresholdStyle } from "../../utils/marginThresholds";
 import { PulseMath, mutateFYDataForScenarios, getDeepDiveType, buildDeepDiveData, formatMoney as universalFormatMoney, parseMoney, formatCurrencyString, isNBToFindLabel, hasNBToFindInPerformance } from "../../services/deepDiveHelper";
-import { isNoEndDateSentinel } from "../../utils/helpers";
+import { isNoEndDateSentinel, downloadCsv } from "../../utils/helpers";
+import {
+  getPerformanceRowExpansionType,
+  getAvailableGroupDimensions,
+  isGroupingExpansionType,
+  buildDimensionFolderNodes,
+  buildPerformanceExpansionNodes,
+  flattenExpandedNodesForCsv,
+  buildNodeCellPopoverData,
+} from "../../services/performanceExpansionHelper";
+import { SubtleExpansionArrow, PerformanceExpandedRows } from "./PerformanceExpandedRows";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { buildScreenNoteKey, buildScenarioSnapshot } from "../../utils/pulseNotesKeys";
@@ -43,7 +53,13 @@ export default function ScenariosView({
   onRefresh,
   isSenior = false,
   canManagePrivacy = false,
+  showExpansionBreakdowns = true,
 }) {
+  const expansionsEnabled = Boolean(
+    showExpansionBreakdowns &&
+      performanceData?.showExpansionBreakdowns !== false &&
+      keyData?.showExpansionBreakdowns !== false
+  );
   const years = useMemo(() => performanceData?.years || [], [performanceData?.years]);
   const defaultYearIdx =
     performanceData?.currentYearIdx !== undefined
@@ -53,11 +69,18 @@ export default function ScenariosView({
         : 0;
   const [selectedYearIdx, setSelectedYearIdx] = useState(null);
   const [pipelineSort, setPipelineSort] = useState("likelihood-desc");
+  const [expandedRows, setExpandedRows] = useState({});
+  const [expandedSubNodes, setExpandedSubNodes] = useState({});
   const { openNotes, getEntitySummary } = usePulseNotes();
 
   const resolvedYearIdx = selectedYearIdx !== null ? selectedYearIdx : defaultYearIdx;
   const activeYearIdx = Math.min(Math.max(0, resolvedYearIdx), Math.max(0, years.length - 1));
   const activeYear = years[activeYearIdx];
+
+  useEffect(() => {
+    setExpandedRows({});
+    setExpandedSubNodes({});
+  }, [activeYearIdx, clientName]);
 
   const isYear0 = Boolean(
     activeYear?.id === "hist" ||
@@ -833,6 +856,132 @@ export default function ScenariosView({
     return getMarginThresholdStyle(label, valStr, performanceData?.thresholds || []);
   };
 
+  const isNoGrossProfitMode = Boolean(
+    mutatedRows?.some((r) => String(r?.label || "").toLowerCase().trim() === "total outgoings")
+  );
+
+  const isScenarioRowRedacted = (row) =>
+    Boolean(
+      row?.totalVal === "—" ||
+      (Array.isArray(row?.monthlyValues) && row.monthlyValues.length > 0 && row.monthlyValues.every((v) => v === "—"))
+    );
+
+  const getScenMonthMathVal = (row, mIdx) => {
+    if (!row) return 0;
+    const mv = row.monthlyValues?.[mIdx];
+    if (mv !== undefined && mv !== null && mv !== "" && mv !== "—") {
+      return parseMoney(mv, thousandsSeparator);
+    }
+    const rawM = row.monthlyMath?.[mIdx];
+    return typeof rawM === "number" && Number.isFinite(rawM) ? rawM : 0;
+  };
+
+  const nbScenRow = mutatedRows.find((r) => isNBToFindLabel(r?.label));
+  const nbScenMonthlyNums = headerMonths.map((_, mIdx) => getScenMonthMathVal(nbScenRow, mIdx));
+
+  const getScenarioRowExpNodes = (row, expType, expRowKey) => {
+    if (!keyData || isYear0 || !expType) return [];
+    const parentMonthly = headerMonths.map((_, mIdx) => getScenMonthMathVal(row, mIdx));
+    const parentTotal =
+      row?.totalVal && row.totalVal !== "—"
+        ? parseMoney(row.totalVal, thousandsSeparator)
+        : parentMonthly.reduce((s, v) => s + (Number(v) || 0), 0);
+    const buildForGroupBy = (dimId) =>
+      buildPerformanceExpansionNodes({
+        expType,
+        groupBy: dimId,
+        headerMonths,
+        parentMonthlyValues: parentMonthly,
+        parentTotalValue: parentTotal,
+        yearIdx: activeYearIdx,
+        keyData,
+        isIncomeMode,
+        directCostsMode,
+        isRestricted: Boolean(isSenior),
+        isScenarioView: true,
+        scenariosConfig,
+        nbMonthlyValues: expType === "totalRev" ? nbScenMonthlyNums : null,
+      });
+
+    if (isGroupingExpansionType(expType)) {
+      const jobsScope = expType === "confRev" ? "confirmed" : expType === "pipeRev" ? "pipeline" : "all";
+      const dims = getAvailableGroupDimensions(keyData, {
+        includeLikelihoodOption: expType === "pipeRev",
+        jobsScope,
+      });
+      return buildDimensionFolderNodes({
+        prefix: `scen:${expRowKey}:${activeYearIdx}`,
+        dimensions: dims,
+        openMap: expandedSubNodes,
+        buildChildrenForDim: buildForGroupBy,
+      });
+    }
+    return buildForGroupBy(null);
+  };
+
+  const handleExpandedCellPopover = (e, node, mIdx, rawVal, periodLabel) => {
+    const ddData = buildNodeCellPopoverData({ node, mIdx, periodLabel, cellVal: rawVal });
+    if (!ddData) return;
+    setActivePopover({
+      isOpen: true,
+      targetRect: e.currentTarget.getBoundingClientRect(),
+      title: ddData.title,
+      period: ddData.period,
+      total: ddData.total,
+      items: ddData.items || [],
+      sections: null,
+      isLoading: false,
+      _clickParams: null,
+    });
+  };
+
+  const handleDownloadCSV = () => {
+    if (!activeYear) return;
+    const dateStr = new Date().toISOString().split("T")[0];
+    const fyName = (activeYear?.fyLabel || activeYear?.displayTitle || "Scenario").replace(/[^a-zA-Z0-9_-]/g, "_");
+    const exportRows = [];
+    exportRows.push([`Scenario planning: ${activeYear?.fyLabel || activeYear?.displayTitle}${scenarioName ? ` (${scenarioName})` : ""}`]);
+    exportRows.push([]);
+    exportRows.push(["Metric", ...headerMonths, "", activeYear?.totalColHeader || "Total"]);
+    mutatedRows.forEach((r, rIdx) => {
+      const lbl = String(r.label || "").trim();
+      if (!lbl || lbl.toLowerCase() === "hide" || (!showNBToFind && isNBToFindLabel(lbl))) return;
+      const rowStyle = getRowStyle(lbl);
+      if (rowStyle.isHeader) {
+        exportRows.push([lbl]);
+      } else {
+        exportRows.push([lbl, ...(r.monthlyValues || []), "", r.totalVal || ""]);
+        const expType = expansionsEnabled && !isYear0 && !rowStyle.isHeader
+          ? getPerformanceRowExpansionType(lbl, {
+              isNoGrossProfitMode,
+              isRestricted: Boolean(isSenior),
+              isRowRedacted: isScenarioRowRedacted(r),
+            })
+          : null;
+        const expRowKey = `${rIdx}:${expType || ""}`;
+        if (expType && expandedRows[expRowKey]) {
+          const nodes = getScenarioRowExpNodes(r, expType, expRowKey);
+          const subCsvRows = flattenExpandedNodesForCsv(nodes, expandedSubNodes, (node) => {
+            const labelCell = `${"  ".repeat(node.depth || 1)}${node.label}${node.subLabel ? ` (${node.subLabel})` : ""}`;
+            if (node.isDimensionGroup || node.isDimensionEmpty) {
+              return [labelCell, ...Array(headerMonths.length).fill(""), "", ""];
+            }
+            return [
+              labelCell,
+              ...(node.monthlyValues || []).map((v) =>
+                universalFormatMoney(v, 0, currencySymbol, thousandsSeparator)
+              ),
+              "",
+              universalFormatMoney(node.totalValue, 0, currencySymbol, thousandsSeparator),
+            ];
+          });
+          exportRows.push(...subCsvRows);
+        }
+      }
+    });
+    downloadCsv(`Pulse_Scenarios_${fyName}_${dateStr}.csv`, exportRows);
+  };
+
   if (error && !activeYear) {
     return <PortalErrorCard title="Unable to load scenario data" error={error} onRetry={onRefresh} />;
   }
@@ -1010,6 +1159,31 @@ export default function ScenariosView({
               <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
             </svg>
           </button>
+
+          {viewMode === "pnl" && (
+            <button
+              type="button"
+              onClick={handleDownloadCSV}
+              title="Download CSV"
+              style={{
+                background: "transparent",
+                border: "none",
+                cursor: "pointer",
+                padding: "6px",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                color: "#0047AB",
+                borderRadius: "50%",
+              }}
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" y1="15" x2="12" y2="3" />
+              </svg>
+            </button>
+          )}
         </div>
       </div>
 
@@ -1270,10 +1444,24 @@ export default function ScenariosView({
                   // Row height: narrower for KPI margin rows (21px) vs regular (25px) vs major (32px)
                   const rowHeight = rowStyle.isMajor ? "32px" : isMarginRow ? "21px" : "25px";
                   const fontSize = rowStyle.isMajor ? "13px" : isMarginRow ? "11px" : rowStyle.isHeader ? "11px" : "11.5px";
+                  const expType = expansionsEnabled && !isYear0 && !rowStyle.isHeader
+                    ? getPerformanceRowExpansionType(label, {
+                        isNoGrossProfitMode,
+                        isRestricted: Boolean(isSenior),
+                        isRowRedacted: isScenarioRowRedacted(row),
+                      })
+                    : null;
+                  const expRowKey = `${rIdx}:${expType || ""}`;
+                  const isRowExpanded = Boolean(expType && expandedRows[expRowKey]);
+                  const toggleScenRow = () => {
+                    if (!expType) return;
+                    setExpandedRows((prev) => ({ ...prev, [expRowKey]: !prev[expRowKey] }));
+                  };
+                  const expNodes = isRowExpanded ? getScenarioRowExpNodes(row, expType, expRowKey) : [];
 
                   return (
+                    <React.Fragment key={rIdx}>
                     <tr
-                      key={rIdx}
                       style={{
                         height: rowHeight,
                         borderBottom: rowStyle.isMajor ? "2px solid #cbd5e1" : "1px solid #f1f5f9",
@@ -1284,6 +1472,7 @@ export default function ScenariosView({
                       {/* Sticky Line Item */}
                       <td
                         className="scenario-col-first"
+                        onClick={expType ? toggleScenRow : undefined}
                         style={{
                           padding: rowStyle.isHeader ? "5px 10px" : isMarginRow ? "2px 10px" : "4.5px 10px",
                           color: rowStyle.isMajor ? "#ffffff" : rowStyle.color,
@@ -1307,10 +1496,19 @@ export default function ScenariosView({
                           width: "240px",
                           minWidth: "240px",
                           maxWidth: "240px",
+                          cursor: expType ? "pointer" : "default",
                           boxShadow: "2px 0 3px rgba(0,0,0,0.02)",
                         }}
                         title={label}
                       >
+                        {expType && (
+                          <SubtleExpansionArrow
+                            isExpanded={isRowExpanded}
+                            onToggle={toggleScenRow}
+                            isMajor={Boolean(rowStyle.isMajor)}
+                            label={label}
+                          />
+                        )}
                         {label}
                       </td>
 
@@ -1515,6 +1713,31 @@ export default function ScenariosView({
                         );
                       })()}
                     </tr>
+                    {isRowExpanded && (
+                      <PerformanceExpandedRows
+                        nodes={expNodes}
+                        openMap={expandedSubNodes}
+                        onToggleNode={(nKey) =>
+                          setExpandedSubNodes((prev) => ({ ...prev, [nKey]: !prev[nKey] }))
+                        }
+                        monthStatuses={activeYear?.statusValues || []}
+                        colCount={headerMonths.length}
+                        hasTotalCol={true}
+                        currencySymbol={currencySymbol}
+                        thousandsSeparator={thousandsSeparator}
+                        isLoading={!keyData && isLoading}
+                        firstColClassName="scenario-col-first"
+                        firstColBaseStyle={{ width: "240px", minWidth: "240px", maxWidth: "240px" }}
+                        onCellPopoverClick={(e, node, mIdx, rawVal) => {
+                          const pLbl =
+                            mIdx === -1
+                              ? `${activeYear?.fyLabel || "FY"} total`
+                              : headerMonths[mIdx] || `Month ${mIdx + 1}`;
+                          handleExpandedCellPopover(e, node, mIdx, rawVal, pLbl);
+                        }}
+                      />
+                    )}
+                    </React.Fragment>
                   );
                 })}
 

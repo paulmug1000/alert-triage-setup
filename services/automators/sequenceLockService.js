@@ -26,6 +26,27 @@ export const SEQUENCE_LOCK_STALE_MS = 10 * 60 * 1000;
 export const SEQUENCE_LOCK_FORCE_CLEAR_MS = 30 * 60 * 1000;
 export const SEQUENCE_LOCK_DISPATCH_LEASE_MS = 360_000;
 
+const VALID_ROLLING_HISTORY_DOMAINS = ["invoice", "crm", "expense"];
+const _clientScheduleMutationQueues = new Map();
+
+async function enqueueClientScheduleMutation_(ctxOrClient, fn) {
+  const clientId = typeof ctxOrClient === "object" ? ctxOrClient?.clientId || ctxOrClient?.id || null : null;
+  const clientName =
+    typeof ctxOrClient === "string"
+      ? ctxOrClient.trim()
+      : String(ctxOrClient?.clientName || ctxOrClient?.client_name || "").trim();
+  const queueKey = String(clientId || clientName || "_global");
+  const prev = _clientScheduleMutationQueues.get(queueKey) || Promise.resolve();
+  const next = prev.catch(() => {}).then(() => fn());
+  const tracked = next.finally(() => {
+    if (_clientScheduleMutationQueues.get(queueKey) === tracked) {
+      _clientScheduleMutationQueues.delete(queueKey);
+    }
+  });
+  _clientScheduleMutationQueues.set(queueKey, tracked);
+  return next;
+}
+
 const LOCK_META_BY_DOMAIN = Object.freeze({
   invoice: { category: "INVOICES", label: "Invoice Sequence" },
   outgoings: { category: null, label: "Outgoings Sequence" },
@@ -215,51 +236,121 @@ async function updateSequenceLockSlot_(ctxOrClient, domain, slotVal, { supabase 
   const sb = supabase || getSupabaseAdmin();
   if (!sb) return { ok: false, reason: "no_supabase" };
 
-  const row = await resolveScheduleRow_(sb, ctxOrClient);
-  const nowIso = toIsoSafe_(nowDate);
-  const rowFilterCol = row?.id ? "id" : row?.client_id ? "client_id" : row?.client_name ? "client_name" : null;
-  if (rowFilterCol) {
-    const existingFlags = row.flags && typeof row.flags === "object" ? row.flags : {};
-    const nextLocks = readSequenceLocksFromFlags(existingFlags);
+  return enqueueClientScheduleMutation_(ctxOrClient, async () => {
+    const row = await resolveScheduleRow_(sb, ctxOrClient);
+    const nowIso = toIsoSafe_(nowDate);
+    const rowFilterCol = row?.id ? "id" : row?.client_id ? "client_id" : row?.client_name ? "client_name" : null;
+    if (rowFilterCol) {
+      const existingFlags = row.flags && typeof row.flags === "object" ? row.flags : {};
+      const nextLocks = readSequenceLocksFromFlags(existingFlags);
+      nextLocks[domain] = slotVal;
+      const { error } = await sb
+        .from("sync_schedules")
+        .update({
+          flags: { ...existingFlags, sequence_locks: nextLocks },
+          updated_at: nowIso,
+        })
+        .eq(rowFilterCol, row[rowFilterCol]);
+      if (error) {
+        console.warn(`[sequenceLockService] update failed (${domain}): ${error.message}`);
+        return { ok: false, reason: error.message };
+      }
+      return { ok: true };
+    }
+
+    const clientId = typeof ctxOrClient === "object" ? ctxOrClient.clientId || ctxOrClient.id || null : null;
+    const clientName =
+      typeof ctxOrClient === "string"
+        ? ctxOrClient.trim()
+        : String(ctxOrClient?.clientName || ctxOrClient?.client_name || "").trim();
+    if (!clientName) return { ok: false, reason: "missing_client_name" };
+
+    const nextLocks = readSequenceLocksFromFlags({});
     nextLocks[domain] = slotVal;
-    const { error } = await sb
-      .from("sync_schedules")
-      .update({
-        flags: { ...existingFlags, sequence_locks: nextLocks },
+    const { error: upErr } = await sb.from("sync_schedules").upsert(
+      {
+        ...(clientId ? { client_id: clientId } : {}),
+        client_name: clientName,
+        automation_enabled: true,
+        flags: { sequence_locks: nextLocks },
         updated_at: nowIso,
-      })
-      .eq(rowFilterCol, row[rowFilterCol]);
-    if (error) {
-      console.warn(`[sequenceLockService] update failed (${domain}): ${error.message}`);
-      return { ok: false, reason: error.message };
+      },
+      { onConflict: "client_name" }
+    );
+    if (upErr) {
+      console.warn(`[sequenceLockService] upsert failed (${domain}): ${upErr.message}`);
+      return { ok: false, reason: upErr.message };
     }
     return { ok: true };
-  }
+  });
+}
 
-  const clientId = typeof ctxOrClient === "object" ? ctxOrClient.clientId || ctxOrClient.id || null : null;
-  const clientName =
-    typeof ctxOrClient === "string"
-      ? ctxOrClient.trim()
-      : String(ctxOrClient?.clientName || ctxOrClient?.client_name || "").trim();
-  if (!clientName) return { ok: false, reason: "missing_client_name" };
+export async function persistRollingExecHistory(
+  ctxOrClient,
+  domain,
+  historyJson,
+  { supabase = null, nowDate = new Date() } = {}
+) {
+  if (!VALID_ROLLING_HISTORY_DOMAINS.includes(domain)) return { ok: false, reason: "invalid_domain" };
+  const sb = supabase || getSupabaseAdmin();
+  if (!sb) return { ok: false, reason: "no_supabase" };
 
-  const nextLocks = readSequenceLocksFromFlags({});
-  nextLocks[domain] = slotVal;
-  const { error: upErr } = await sb.from("sync_schedules").upsert(
-    {
-      ...(clientId ? { client_id: clientId } : {}),
-      client_name: clientName,
-      automation_enabled: true,
-      flags: { sequence_locks: nextLocks },
-      updated_at: nowIso,
-    },
-    { onConflict: "client_name" }
-  );
-  if (upErr) {
-    console.warn(`[sequenceLockService] upsert failed (${domain}): ${upErr.message}`);
-    return { ok: false, reason: upErr.message };
-  }
-  return { ok: true };
+  return enqueueClientScheduleMutation_(ctxOrClient, async () => {
+    const row = await resolveScheduleRow_(sb, ctxOrClient);
+    const nowIso = toIsoSafe_(nowDate);
+    const serialized = typeof historyJson === "string" ? historyJson : JSON.stringify(historyJson || {});
+    const rowFilterCol = row?.id ? "id" : row?.client_id ? "client_id" : row?.client_name ? "client_name" : null;
+    if (rowFilterCol) {
+      const existingFlags = row.flags && typeof row.flags === "object" ? row.flags : {};
+      const prevHist =
+        existingFlags.rolling_exec_history && typeof existingFlags.rolling_exec_history === "object"
+          ? existingFlags.rolling_exec_history
+          : {};
+      const { error } = await sb
+        .from("sync_schedules")
+        .update({
+          flags: {
+            ...existingFlags,
+            rolling_exec_history: {
+              ...prevHist,
+              [domain]: serialized,
+            },
+          },
+          updated_at: nowIso,
+        })
+        .eq(rowFilterCol, row[rowFilterCol]);
+      if (error) {
+        console.warn(`[sequenceLockService] rolling history update failed (${domain}): ${error.message}`);
+        return { ok: false, reason: error.message };
+      }
+      return { ok: true };
+    }
+
+    const clientId = typeof ctxOrClient === "object" ? ctxOrClient.clientId || ctxOrClient.id || null : null;
+    const clientName =
+      typeof ctxOrClient === "string"
+        ? ctxOrClient.trim()
+        : String(ctxOrClient?.clientName || ctxOrClient?.client_name || "").trim();
+    if (!clientName) return { ok: false, reason: "missing_client_name" };
+
+    const { error: upErr } = await sb.from("sync_schedules").upsert(
+      {
+        ...(clientId ? { client_id: clientId } : {}),
+        client_name: clientName,
+        automation_enabled: true,
+        flags: {
+          rolling_exec_history: { [domain]: serialized },
+        },
+        updated_at: nowIso,
+      },
+      { onConflict: "client_name" }
+    );
+    if (upErr) {
+      console.warn(`[sequenceLockService] rolling history upsert failed (${domain}): ${upErr.message}`);
+      return { ok: false, reason: upErr.message };
+    }
+    return { ok: true };
+  });
 }
 
 export async function acquireSequenceLock(ctxOrClient, domain, nowDate = new Date(), opts = {}) {

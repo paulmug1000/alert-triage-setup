@@ -106,12 +106,27 @@ export function computeBulkCopyPlan({
   overwriteMode = "overwrite", // "overwrite" | "zero-only"
   currencySymbol = "£",
   overrideValuesByRow = null, // optional Map/object of sheetRow -> numeric/formatted value for snapshot paste
+  createMissingCategories = false,
+  newCategoryVatMap = null,
 }) {
   const targetFy = expensesData?.fyConfigs?.[targetFyIdx] || null;
   const allExpenses = Array.isArray(expensesData?.expenses) ? expensesData.expenses : [];
   const allEditableRows = allExpenses.filter(
     (e) => e.isPopulated && !e.isSystemRow && e.sheetRow >= 126 && e.sheetRow <= 224
   );
+
+  const occupiedRowNums = new Set();
+  allExpenses.forEach((e) => {
+    if (
+      Number.isInteger(e?.sheetRow) &&
+      e.sheetRow >= 126 &&
+      e.sheetRow <= 224 &&
+      (e.isSystemRow || String(e.category || "").trim() !== "")
+    ) {
+      occupiedRowNums.add(e.sheetRow);
+    }
+  });
+  const availableEmptySlots = Math.max(0, 99 - occupiedRowNums.size);
 
   if (!targetFy || !Array.isArray(targetFy.monthCols)) {
     return {
@@ -130,6 +145,16 @@ export function computeBulkCopyPlan({
       unnamedBudgetRowCount: 0,
       unnamedBudgetTotal: 0,
       unnamedBudgetRows: [],
+      availableEmptySlots,
+      budgetOnlyItems: [],
+      budgetOnlyTotal: 0,
+      categoriesToCreate: [],
+      categoriesToCreateTotal: 0,
+      categoriesToCreateCellCount: 0,
+      skippedBudgetOnlyItems: [],
+      skippedBudgetOnlyTotal: 0,
+      missingSlotsShortfall: 0,
+      budgetFullSelectedTotal: 0,
     };
   }
 
@@ -223,20 +248,78 @@ export function computeBulkCopyPlan({
     });
   }
 
+  const allExistingNormSet = new Set(allEditableRows.map((e) => normalizeExpenseCategoryName(e.category)));
+  const budgetOnlyItems = [];
   const budgetOnlyNames = [];
   const unnamedBudgetRows = [];
   let unnamedBudgetTotal = 0;
   if (sourceMode === "budget") {
+    const budgetOnlyGroupMap = new Map();
     budgetItems.forEach((bItem, bIdx) => {
       if (matchedBudgetIndices.has(bIdx)) return;
       if (categoryScope === "delivery" && !bItem.isDelivery) return;
       if (categoryScope === "non-delivery" && bItem.isDelivery) return;
-      const hasNonZeroInTargets = unlockedTargetMonths.some((mIdx) => {
+      const norm = normalizeExpenseCategoryName(bItem.category);
+      if (!norm) return;
+      if (categoryScope !== "all" && allExistingNormSet.has(norm)) return;
+      const groupKey = `${norm}__${bItem.isDelivery ? "1" : "0"}`;
+      if (!budgetOnlyGroupMap.has(groupKey)) {
+        const pctNum = parseFloat(String(bItem.deliveryPct ?? (bItem.isDelivery ? "100%" : "0%")).replace(/%/g, "").trim());
+        const normalizedDelPct = Number.isFinite(pctNum)
+          ? `${Math.max(0, Math.min(100, pctNum))}%`
+          : (bItem.isDelivery ? "100%" : "0%");
+        budgetOnlyGroupMap.set(groupKey, {
+          key: groupKey,
+          category: String(bItem.category || "").trim(),
+          isDelivery: Boolean(bItem.isDelivery),
+          deliveryPct: normalizedDelPct,
+          entries: [],
+        });
+      }
+      budgetOnlyGroupMap.get(groupKey).entries.push({ bItem, bIdx });
+    });
+
+    budgetOnlyGroupMap.forEach((group) => {
+      let hasNonZeroInTargets = false;
+      let groupTotal = 0;
+      const monthlyEntries = [];
+      const monthlyAmounts = {};
+      const touchedMonthIndices = [];
+
+      unlockedTargetMonths.forEach((mIdx) => {
         const tm = targetFy.monthCols[mIdx];
-        return getBudgetMonthAmount({ bItem, bIdx }, tm, mIdx) !== 0;
+        if (!tm) return;
+        const rawSum = group.entries.reduce((sum, entry) => sum + getBudgetMonthAmount(entry, tm, mIdx), 0);
+        if (Math.abs(rawSum) > 0.005) hasNonZeroInTargets = true;
+        const roundedAmt = Math.round(rawSum);
+        if (roundedAmt !== 0) {
+          const formatted = formatMoneyRounded(roundedAmt, currencySymbol);
+          monthlyEntries.push({
+            colLetter: tm.colLetter,
+            ...(tm.isoMonth ? { monthKey: tm.isoMonth } : {}),
+            value: formatted,
+          });
+          monthlyAmounts[tm.colLetter] = formatted;
+          groupTotal += roundedAmt;
+          touchedMonthIndices.push(mIdx);
+        }
       });
-      if (hasNonZeroInTargets) {
-        budgetOnlyNames.push(bItem.category);
+
+      if (hasNonZeroInTargets && monthlyEntries.length > 0) {
+        const vat = newCategoryVatMap && newCategoryVatMap[group.key] === "Yes" ? "Yes" : "No";
+        budgetOnlyItems.push({
+          key: group.key,
+          category: group.category,
+          isDelivery: group.isDelivery,
+          deliveryPct: group.deliveryPct,
+          vat,
+          total: groupTotal,
+          changedMonthCount: monthlyEntries.length,
+          touchedMonthIndices,
+          monthlyEntries,
+          monthlyAmounts,
+        });
+        budgetOnlyNames.push(group.category);
       }
     });
 
@@ -282,6 +365,20 @@ export function computeBulkCopyPlan({
     unnamedBudgetTotal = Math.round(unnamedBudgetTotal * 100) / 100;
   }
 
+  const budgetOnlyTotal = budgetOnlyItems.reduce((sum, it) => sum + it.total, 0);
+  const categoriesToCreate = sourceMode === "budget" && createMissingCategories
+    ? budgetOnlyItems.slice(0, availableEmptySlots)
+    : [];
+  const skippedBudgetOnlyItems = sourceMode === "budget" && createMissingCategories
+    ? budgetOnlyItems.slice(availableEmptySlots)
+    : budgetOnlyItems;
+  const missingSlotsShortfall = sourceMode === "budget" && createMissingCategories
+    ? Math.max(0, budgetOnlyItems.length - availableEmptySlots)
+    : 0;
+  const categoriesToCreateTotal = categoriesToCreate.reduce((sum, it) => sum + it.total, 0);
+  const skippedBudgetOnlyTotal = skippedBudgetOnlyItems.reduce((sum, it) => sum + it.total, 0);
+  const categoriesToCreateCellCount = categoriesToCreate.reduce((sum, it) => sum + it.changedMonthCount, 0);
+
   const changes = [];
   const changedCellValueMap = new Map();
   const affectedRows = new Set();
@@ -289,6 +386,7 @@ export function computeBulkCopyPlan({
   let overwrittenNonZeroCount = 0;
   let selectedCurrentTotal = 0;
   let selectedSourceTotal = 0;
+  let budgetMatchedRawTotal = 0;
 
   scopedRows.forEach((exp) => {
     if (sourceMode === "budget" && !rowBudgetMatches.has(exp.sheetRow)) {
@@ -321,6 +419,9 @@ export function computeBulkCopyPlan({
 
       const nextFormatted = formatMoneyRounded(srcNum, currencySymbol);
       const nextRoundedNum = Math.round(srcNum);
+      if (sourceMode === "budget") {
+        budgetMatchedRawTotal += nextRoundedNum;
+      }
       const isSkippedZeroOnly = overwriteMode === "zero-only" && oldNum !== 0;
 
       selectedCurrentTotal += oldNum;
@@ -350,6 +451,13 @@ export function computeBulkCopyPlan({
     });
   });
 
+  if (sourceMode === "budget" && createMissingCategories && categoriesToCreate.length > 0) {
+    selectedSourceTotal += categoriesToCreateTotal;
+    categoriesToCreate.forEach((item) => {
+      item.touchedMonthIndices.forEach((mIdx) => touchedMonths.add(mIdx));
+    });
+  }
+
   // Compute projected FY total across all populated editable categories after applying changes
   let projectedFyTotal = 0;
   allEditableRows.forEach((exp) => {
@@ -363,6 +471,14 @@ export function computeBulkCopyPlan({
       }
     });
   });
+  if (sourceMode === "budget" && createMissingCategories && categoriesToCreate.length > 0) {
+    projectedFyTotal += categoriesToCreateTotal;
+  }
+
+  const budgetFullSelectedTotal =
+    sourceMode === "budget"
+      ? budgetMatchedRawTotal + budgetOnlyTotal + Math.round(unnamedBudgetTotal)
+      : 0;
 
   return {
     changes,
@@ -380,6 +496,16 @@ export function computeBulkCopyPlan({
     unnamedBudgetRowCount: unnamedBudgetRows.length,
     unnamedBudgetTotal,
     unnamedBudgetRows,
+    availableEmptySlots,
+    budgetOnlyItems,
+    budgetOnlyTotal,
+    categoriesToCreate,
+    categoriesToCreateTotal,
+    categoriesToCreateCellCount,
+    skippedBudgetOnlyItems,
+    skippedBudgetOnlyTotal,
+    missingSlotsShortfall,
+    budgetFullSelectedTotal,
   };
 }
 
@@ -463,6 +589,8 @@ export default function ExpensesView({
     targetMonthIndices: [],
     categoryScope: "all", // "all" | "delivery" | "non-delivery"
     overwriteMode: "overwrite", // "overwrite" | "zero-only"
+    createMissingCategories: true,
+    newCategoryVatMap: {},
     showUnmatchedDetails: false,
   });
   const budgetFetchedForClientRef = useRef(null);
@@ -563,7 +691,12 @@ export default function ExpensesView({
     setBudgetExpensesData(null);
     setBudgetLoading(false);
     setBudgetError(null);
-    setCopyModal((prev) => ({ ...prev, isOpen: false }));
+    setCopyModal((prev) => ({
+      ...prev,
+      isOpen: false,
+      createMissingCategories: true,
+      newCategoryVatMap: {},
+    }));
     budgetFetchedForClientRef.current = null;
     inFlightSavesRef.current = 0;
     mutationSeqRef.current += 1;
@@ -1739,6 +1872,7 @@ export default function ExpensesView({
       categoryScope: "all",
       overwriteMode: "overwrite",
       currencySymbol,
+      createMissingCategories: true,
     });
   }, [
     currentFyIsEmpty,
@@ -1762,6 +1896,8 @@ export default function ExpensesView({
       categoryScope: copyModal.categoryScope,
       overwriteMode: copyModal.overwriteMode,
       currencySymbol,
+      createMissingCategories: copyModal.createMissingCategories,
+      newCategoryVatMap: copyModal.newCategoryVatMap,
     });
   }, [copyModal, expensesData, budgetExpensesData, currencySymbol]);
 
@@ -1820,6 +1956,8 @@ export default function ExpensesView({
       targetMonthIndices: overrides.targetMonthIndices ?? defaultUnlocked,
       categoryScope: overrides.categoryScope || "all",
       overwriteMode: overrides.overwriteMode || "overwrite",
+      createMissingCategories: overrides.createMissingCategories ?? true,
+      newCategoryVatMap: overrides.newCategoryVatMap || {},
       showUnmatchedDetails: false,
     });
 
@@ -1867,10 +2005,164 @@ export default function ExpensesView({
     if (plan.unmatchedExpenseNames?.length > 0) {
       extraParts.push(`${plan.unmatchedExpenseNames.length} unmatched left as-is`);
     }
+    if (plan.skippedBudgetOnlyItems?.length > 0) {
+      extraParts.push(
+        `${plan.skippedBudgetOnlyItems.length} budget-only skipped (${formatMoneyRounded(plan.skippedBudgetOnlyTotal || 0, currencySymbol)})`
+      );
+    }
+    if ((plan.unnamedBudgetRowCount || 0) > 0) {
+      extraParts.push(
+        `${plan.unnamedBudgetRowCount} unnamed budget ${plan.unnamedBudgetRowCount === 1 ? "line" : "lines"} skipped (${formatMoneyRounded(plan.unnamedBudgetTotal || 0, currencySymbol)})`
+      );
+    }
     const suffix = extraParts.length > 0 ? ` (${extraParts.join(", ")})` : "";
     showSuccess(`${summaryLabel}${suffix}. Press Ctrl+Z to undo.`);
     return true;
-  }, [applyCellChanges, selectedFyIdx, showSuccess]);
+  }, [applyCellChanges, selectedFyIdx, showSuccess, currencySymbol]);
+
+  const executeBudgetCopyWithNewCategories = useCallback(
+    async (plan, { targetFyIdx, targetFyLabel, confirmFormulaOverride = false } = {}) => {
+      const client = selectedClientRef.current;
+      const cid = getClientId(client);
+      if (!client || !cid || !plan) return false;
+
+      const hasUpdates = Array.isArray(plan.changes) && plan.changes.length > 0;
+      const hasNewCats = Array.isArray(plan.categoriesToCreate) && plan.categoriesToCreate.length > 0;
+      if (!hasUpdates && !hasNewCats) {
+        setError("No unlocked expense amounts or missing categories matched to apply.");
+        return false;
+      }
+
+      const expByRow = new Map((expensesDataRef.current?.expenses || []).map((e) => [e.sheetRow, e]));
+      const curSym = detectCurrencySymbol(expensesDataRef.current);
+      const updates = (plan.changes || []).map((ch) => {
+        const exp = expByRow.get(ch.sheetRow);
+        const monthObj = exp?.fyData?.[ch.fyId]?.months?.find((m) => m.colLetter === ch.colLetter);
+        return {
+          sheetRow: ch.sheetRow,
+          ...(exp?.outgoingItemUuid ? { outgoingItemUuid: exp.outgoingItemUuid } : {}),
+          colLetter: ch.colLetter,
+          ...(monthObj?.isoMonth ? { monthKey: monthObj.isoMonth } : {}),
+          value: formatCurrency(ch.value, curSym),
+        };
+      });
+
+      const newCategories = (plan.categoriesToCreate || []).map((nc) => ({
+        category: nc.category,
+        vat: nc.vat || "No",
+        deliveryPct: nc.deliveryPct || "0%",
+        monthlyEntries: (nc.monthlyEntries || []).map((me) => ({
+          colLetter: me.colLetter,
+          ...(me.monthKey ? { monthKey: me.monthKey } : {}),
+          value: me.value,
+        })),
+      }));
+
+      setSaving(true);
+      setSaveStatus("saving");
+      setError(null);
+      inFlightSavesRef.current += 1;
+      let shouldReload = false;
+      let completedMutSeq = 0;
+
+      try {
+        const res = await fetch("/api/pma/expenses", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "save_batch",
+            clientName: client.clientName,
+            clientId: cid,
+            updates,
+            cellNotes: [],
+            newCategories,
+            ...(confirmFormulaOverride ? { confirmFormulaOverride: true } : {}),
+          }),
+        });
+        const data = await res.json();
+        if (data?.requiresFormulaOverride) {
+          setCopyModal((prev) => ({ ...prev, isOpen: false }));
+          setSaveStatus("idle");
+          setFormulaOverridePrompt({
+            conflicts: data.formulaConflicts || [],
+            message: data.error || "",
+            onConfirmAction: () =>
+              executeBudgetCopyWithNewCategories(plan, {
+                targetFyIdx,
+                targetFyLabel,
+                confirmFormulaOverride: true,
+              }),
+          });
+          return false;
+        }
+        if (!res.ok || !data.success) {
+          throw new Error(data.error || "Failed to apply budget copy");
+        }
+
+        if (activeClientIdRef.current === cid) {
+          mutationSeqRef.current += 1;
+          completedMutSeq = mutationSeqRef.current;
+          shouldReload = true;
+          invalidateCachedClientData?.(cid, "expenses");
+          setUndoStack([]);
+          setRedoStack([]);
+          if (targetFyIdx !== undefined && targetFyIdx !== null && targetFyIdx !== selectedFyIdx) {
+            setSelectedFyIdx(targetFyIdx);
+          }
+          setCopyModal((prev) => ({ ...prev, isOpen: false }));
+
+          const createdCount = Number(data.createdCategoriesCount ?? newCategories.length);
+          const parts = [];
+          if (createdCount > 0) {
+            parts.push(`Created ${createdCount} missing ${createdCount === 1 ? "category" : "categories"}`);
+          }
+          if (plan.affectedCategoryCount > 0) {
+            parts.push(
+              `updated ${plan.affectedCategoryCount} existing ${plan.affectedCategoryCount === 1 ? "category" : "categories"}`
+            );
+          }
+          const extraParts = [];
+          if (plan.unmatchedExpenseNames?.length > 0) {
+            extraParts.push(`${plan.unmatchedExpenseNames.length} unmatched left as-is`);
+          }
+          if (plan.skippedBudgetOnlyItems?.length > 0) {
+            extraParts.push(
+              `${plan.skippedBudgetOnlyItems.length} budget-only skipped (${formatMoneyRounded(plan.skippedBudgetOnlyTotal || 0, curSym)})`
+            );
+          }
+          if ((plan.unnamedBudgetRowCount || 0) > 0) {
+            extraParts.push(
+              `${plan.unnamedBudgetRowCount} unnamed budget ${plan.unnamedBudgetRowCount === 1 ? "line" : "lines"} skipped (${formatMoneyRounded(plan.unnamedBudgetTotal || 0, curSym)})`
+            );
+          }
+          const mainText = parts.length > 0
+            ? `${parts.join(" and ")} in ${targetFyLabel || "selected financial year"}`
+            : `Applied budget copy in ${targetFyLabel || "selected financial year"}`;
+          const suffix = extraParts.length > 0 ? ` (${extraParts.join(", ")})` : "";
+          showSuccess(`${mainText}${suffix}.`);
+          setSaveStatus("saved");
+          setTimeout(() => {
+            setSaveStatus((prev) => (prev === "saved" ? "idle" : prev));
+          }, 2500);
+        }
+        return true;
+      } catch (err) {
+        console.error("Budget copy with new categories failed:", err);
+        if (activeClientIdRef.current === cid) {
+          setSaveStatus("error");
+          setError(err.message || "Failed to apply budget copy");
+        }
+        return false;
+      } finally {
+        inFlightSavesRef.current = Math.max(0, inFlightSavesRef.current - 1);
+        setSaving(false);
+        if (shouldReload && activeClientIdRef.current === cid) {
+          fetchExpenses(client, true, true, completedMutSeq);
+        }
+      }
+    },
+    [getClientId, invalidateCachedClientData, selectedFyIdx, showSuccess, fetchExpenses]
+  );
 
   // Reset month-cell mouse origin flag on window mouseup
   useEffect(() => {
@@ -3118,10 +3410,19 @@ export default function ExpensesView({
                   </button>
                 )}
 
-                {budgetQuickPlan && budgetQuickPlan.changedCount > 0 && (
+                {budgetQuickPlan && (budgetQuickPlan.changedCount > 0 || (budgetQuickPlan.budgetOnlyItems?.length || 0) > 0) && (
                   <button
                     type="button"
                     onClick={() => {
+                      if ((budgetQuickPlan.budgetOnlyItems?.length || 0) > 0 || (budgetQuickPlan.unnamedBudgetRowCount || 0) > 0) {
+                        openCopyModal({
+                          sourceMode: "budget",
+                          targetFyIdx: selectedFyIdx,
+                          targetMonthIndices: currentFyUnlockedMonthIndices,
+                          createMissingCategories: true,
+                        });
+                        return;
+                      }
                       executeBulkCopy(
                         budgetQuickPlan,
                         `Copied ${budgetQuickPlan.matchedCategoryCount} budget ${budgetQuickPlan.matchedCategoryCount === 1 ? "category" : "categories"} into ${currentFy.label}`
@@ -4431,10 +4732,23 @@ export default function ExpensesView({
           .filter((idx) => idx !== -1);
 
         const targetSelectedSet = new Set(copyModal.targetMonthIndices);
-        const canApply = Boolean(copyModalPlan && copyModalPlan.changedCount > 0 && !budgetLoading);
+        const categoriesToCreateCount = copyModalPlan?.categoriesToCreate?.length || 0;
+        const canApply = Boolean(
+          copyModalPlan &&
+          (copyModalPlan.changedCount > 0 || categoriesToCreateCount > 0) &&
+          !budgetLoading &&
+          !saving
+        );
 
-        const handleApplyCopyModal = () => {
+        const handleApplyCopyModal = async () => {
           if (!canApply) return;
+          if (copyModal.sourceMode === "budget" && categoriesToCreateCount > 0) {
+            await executeBudgetCopyWithNewCategories(copyModalPlan, {
+              targetFyIdx: copyModal.targetFyIdx,
+              targetFyLabel: targetFyObj?.label,
+            });
+            return;
+          }
           let label = `Updated ${copyModalPlan.changedCount} expense values in ${targetFyObj.label}`;
           if (copyModal.sourceMode === "month") {
             const sFy = fys[copyModal.sourceFyIdx];
@@ -4661,11 +4975,164 @@ export default function ExpensesView({
                             </button>
                           )}
                         </div>
-                        {copyModalPlan && copyModal.targetMonthIndices.length > 0 && (
-                          <div style={{ marginTop: "4px", fontSize: "12px", color: "#475569" }}>
-                            Selected {copyModal.targetMonthIndices.length === 1 ? "month" : "months"} total:{" "}
-                            <strong>{formatMoneyRounded(copyModalPlan.selectedCurrentTotal, currencySymbol)}</strong> current →{" "}
-                            <strong>{formatMoneyRounded(copyModalPlan.selectedSourceTotal, currencySymbol)}</strong> from budget
+                        {copyModalPlan && copyModal.targetMonthIndices.length > 0 && (() => {
+                          const totalDiff = Math.round((copyModalPlan.budgetFullSelectedTotal || 0) - (copyModalPlan.selectedSourceTotal || 0));
+                          const diffReasons = [];
+                          if ((copyModalPlan.skippedBudgetOnlyItems?.length || 0) > 0) {
+                            diffReasons.push(
+                              `${copyModalPlan.skippedBudgetOnlyItems.length} skipped budget-only ${copyModalPlan.skippedBudgetOnlyItems.length === 1 ? "category" : "categories"}`
+                            );
+                          }
+                          if ((copyModalPlan.unnamedBudgetRowCount || 0) > 0) {
+                            diffReasons.push(
+                              `${copyModalPlan.unnamedBudgetRowCount} unnamed ${copyModalPlan.unnamedBudgetRowCount === 1 ? "line" : "lines"}`
+                            );
+                          }
+                          if (copyModal.overwriteMode === "zero-only" && diffReasons.length === 0) {
+                            diffReasons.push("existing non-zero amounts kept");
+                          }
+                          return (
+                            <div style={{ marginTop: "6px", fontSize: "12px", color: "#475569", display: "flex", flexDirection: "column", gap: "2px" }}>
+                              <div>
+                                Selected {copyModal.targetMonthIndices.length === 1 ? "month" : "months"} total:{" "}
+                                <strong>{formatMoneyRounded(copyModalPlan.selectedCurrentTotal, currencySymbol)}</strong> current →{" "}
+                                <strong>{formatMoneyRounded(copyModalPlan.selectedSourceTotal, currencySymbol)}</strong> after copy
+                              </div>
+                              <div style={{ color: Math.abs(totalDiff) >= 1 ? "#b45309" : "#15803d", fontSize: "11.5px" }}>
+                                Full budget total: <strong>{formatMoneyRounded(copyModalPlan.budgetFullSelectedTotal, currencySymbol)}</strong>{" "}
+                                {Math.abs(totalDiff) >= 1
+                                  ? `(${formatMoneyRounded(Math.abs(totalDiff), currencySymbol)} difference${diffReasons.length > 0 ? `: ${diffReasons.join(", ")}` : ""})`
+                                  : "(matches full budget)"}
+                              </div>
+                            </div>
+                          );
+                        })()}
+
+                        {copyModalPlan?.budgetOnlyItems?.length > 0 && (
+                          <div
+                            style={{
+                              marginTop: "8px",
+                              padding: "8px 10px",
+                              borderRadius: "6px",
+                              background: copyModal.createMissingCategories ? "#eff6ff" : "#fffbeb",
+                              border: copyModal.createMissingCategories ? "1px solid #bfdbfe" : "1px solid #fde68a",
+                              color: copyModal.createMissingCategories ? "#1e3a8a" : "#92400e",
+                              fontSize: "12px",
+                            }}
+                          >
+                            <label style={{ display: "flex", alignItems: "flex-start", gap: "7px", cursor: "pointer", fontWeight: 600 }}>
+                              <input
+                                type="checkbox"
+                                checked={Boolean(copyModal.createMissingCategories)}
+                                onChange={(e) =>
+                                  setCopyModal((prev) => ({
+                                    ...prev,
+                                    createMissingCategories: e.target.checked,
+                                  }))
+                                }
+                                style={{ marginTop: "2px" }}
+                              />
+                              <span>
+                                Create {copyModalPlan.budgetOnlyItems.length} missing budget{" "}
+                                {copyModalPlan.budgetOnlyItems.length === 1 ? "category" : "categories"} in expenses (
+                                {formatMoneyRounded(copyModalPlan.budgetOnlyTotal, currencySymbol)})
+                              </span>
+                            </label>
+
+                            {copyModal.createMissingCategories ? (
+                              <div style={{ marginTop: "6px", paddingLeft: "21px" }}>
+                                <div style={{ fontSize: "11.5px", color: "#3b82f6", marginBottom: "6px" }}>
+                                  These categories have budgeted amounts in the selected months but are not in your expenses list yet.
+                                </div>
+                                <div style={{ maxHeight: "145px", overflowY: "auto", display: "flex", flexDirection: "column", gap: "4px" }}>
+                                  {copyModalPlan.categoriesToCreate.map((item) => (
+                                    <div
+                                      key={item.key}
+                                      style={{
+                                        display: "flex",
+                                        alignItems: "center",
+                                        justifyContent: "space-between",
+                                        gap: "8px",
+                                        padding: "4px 8px",
+                                        background: "#ffffff",
+                                        border: "1px solid #dbeafe",
+                                        borderRadius: "4px",
+                                        fontSize: "11.5px",
+                                        color: "#1e293b",
+                                      }}
+                                    >
+                                      <div style={{ display: "flex", alignItems: "center", gap: "6px", minWidth: 0, flex: 1 }}>
+                                        <span style={{ fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                          {item.category}
+                                        </span>
+                                        <span
+                                          style={{
+                                            fontSize: "10px",
+                                            fontWeight: 600,
+                                            padding: "1px 5px",
+                                            borderRadius: "4px",
+                                            background: item.isDelivery ? "#dcfce7" : "#f1f5f9",
+                                            color: item.isDelivery ? "#166534" : "#475569",
+                                            flexShrink: 0,
+                                          }}
+                                        >
+                                          {item.isDelivery ? "Delivery" : "Non-delivery"}
+                                        </span>
+                                      </div>
+                                      <div style={{ display: "flex", alignItems: "center", gap: "8px", flexShrink: 0 }}>
+                                        <span style={{ fontWeight: 600, color: "#0f172a" }}>
+                                          {formatMoneyRounded(item.total, currencySymbol)}
+                                        </span>
+                                        <label style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "11px", color: "#475569" }}>
+                                          <span>VAT</span>
+                                          <select
+                                            value={item.vat}
+                                            onChange={(e) => {
+                                              const nextVat = e.target.value === "Yes" ? "Yes" : "No";
+                                              setCopyModal((prev) => ({
+                                                ...prev,
+                                                newCategoryVatMap: {
+                                                  ...(prev.newCategoryVatMap || {}),
+                                                  [item.key]: nextVat,
+                                                },
+                                              }));
+                                            }}
+                                            style={{
+                                              padding: "1px 4px",
+                                              fontSize: "11px",
+                                              borderRadius: "4px",
+                                              border: "1px solid #cbd5e1",
+                                              background: "#ffffff",
+                                              color: "#0f172a",
+                                            }}
+                                          >
+                                            <option value="No">No</option>
+                                            <option value="Yes">Yes</option>
+                                          </select>
+                                        </label>
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+                                {copyModalPlan.missingSlotsShortfall > 0 && (
+                                  <div style={{ marginTop: "6px", fontSize: "11.5px", color: "#b45309", fontWeight: 600 }}>
+                                    Only {copyModalPlan.availableEmptySlots} empty expense{" "}
+                                    {copyModalPlan.availableEmptySlots === 1 ? "slot" : "slots"} available. The remaining{" "}
+                                    {copyModalPlan.missingSlotsShortfall}{" "}
+                                    {copyModalPlan.missingSlotsShortfall === 1 ? "category" : "categories"} (
+                                    {formatMoneyRounded(copyModalPlan.skippedBudgetOnlyTotal, currencySymbol)}) will be skipped.
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <div style={{ marginTop: "4px", paddingLeft: "21px", fontSize: "11.5px" }}>
+                                {copyModalPlan.budgetOnlyItems.length} budget-only{" "}
+                                {copyModalPlan.budgetOnlyItems.length === 1 ? "category" : "categories"} totalling{" "}
+                                <strong>{formatMoneyRounded(copyModalPlan.budgetOnlyTotal, currencySymbol)}</strong> will be skipped because{" "}
+                                {copyModalPlan.budgetOnlyItems.length === 1 ? "it does" : "they do"} not exist in expenses:{" "}
+                                {copyModalPlan.budgetOnlyNames.join(", ")}.
+                              </div>
+                            )}
                           </div>
                         )}
 
@@ -4896,21 +5363,55 @@ export default function ExpensesView({
                   marginBottom: "18px",
                 }}
               >
-                {copyModalPlan && copyModalPlan.changedCount > 0 ? (
+                {copyModalPlan && (copyModalPlan.changedCount > 0 || categoriesToCreateCount > 0) ? (
                   <>
                     <div>
-                      Will update <strong>{copyModalPlan.changedCount}</strong>{" "}
-                      {copyModalPlan.changedCount === 1 ? "amount" : "amounts"} across{" "}
-                      <strong>{copyModalPlan.affectedCategoryCount}</strong>{" "}
-                      {copyModalPlan.affectedCategoryCount === 1 ? "category" : "categories"} in{" "}
-                      <strong>{copyModalPlan.targetMonthCount}</strong>{" "}
-                      {copyModalPlan.targetMonthCount === 1 ? "month" : "months"} ({targetFyObj?.label} projected total:{" "}
-                      <strong>{formatMoneyRounded(copyModalPlan.projectedFyTotal, currencySymbol)}</strong>).
+                      {categoriesToCreateCount > 0 && copyModalPlan.changedCount > 0 ? (
+                        <>
+                          Will create <strong>{categoriesToCreateCount}</strong> missing{" "}
+                          {categoriesToCreateCount === 1 ? "category" : "categories"} and update{" "}
+                          <strong>{copyModalPlan.changedCount}</strong> existing{" "}
+                          {copyModalPlan.changedCount === 1 ? "amount" : "amounts"} across{" "}
+                          <strong>{copyModalPlan.affectedCategoryCount}</strong>{" "}
+                          {copyModalPlan.affectedCategoryCount === 1 ? "category" : "categories"} in{" "}
+                          <strong>{copyModalPlan.targetMonthCount}</strong>{" "}
+                          {copyModalPlan.targetMonthCount === 1 ? "month" : "months"} ({targetFyObj?.label} projected total:{" "}
+                          <strong>{formatMoneyRounded(copyModalPlan.projectedFyTotal, currencySymbol)}</strong>).
+                        </>
+                      ) : categoriesToCreateCount > 0 ? (
+                        <>
+                          Will create <strong>{categoriesToCreateCount}</strong> missing{" "}
+                          {categoriesToCreateCount === 1 ? "category" : "categories"} (
+                          <strong>{copyModalPlan.categoriesToCreateCellCount}</strong> monthly{" "}
+                          {copyModalPlan.categoriesToCreateCellCount === 1 ? "amount" : "amounts"}) in{" "}
+                          <strong>{copyModalPlan.targetMonthCount}</strong>{" "}
+                          {copyModalPlan.targetMonthCount === 1 ? "month" : "months"} ({targetFyObj?.label} projected total:{" "}
+                          <strong>{formatMoneyRounded(copyModalPlan.projectedFyTotal, currencySymbol)}</strong>).
+                        </>
+                      ) : (
+                        <>
+                          Will update <strong>{copyModalPlan.changedCount}</strong>{" "}
+                          {copyModalPlan.changedCount === 1 ? "amount" : "amounts"} across{" "}
+                          <strong>{copyModalPlan.affectedCategoryCount}</strong>{" "}
+                          {copyModalPlan.affectedCategoryCount === 1 ? "category" : "categories"} in{" "}
+                          <strong>{copyModalPlan.targetMonthCount}</strong>{" "}
+                          {copyModalPlan.targetMonthCount === 1 ? "month" : "months"} ({targetFyObj?.label} projected total:{" "}
+                          <strong>{formatMoneyRounded(copyModalPlan.projectedFyTotal, currencySymbol)}</strong>).
+                        </>
+                      )}
                     </div>
                     {copyModalPlan.overwrittenNonZeroCount > 0 && (
                       <div style={{ marginTop: "4px", fontSize: "12px" }}>
                         {copyModalPlan.overwrittenNonZeroCount} existing non-zero{" "}
-                        {copyModalPlan.overwrittenNonZeroCount === 1 ? "amount" : "amounts"} will be overwritten (Ctrl+Z to undo).
+                        {copyModalPlan.overwrittenNonZeroCount === 1 ? "amount" : "amounts"} will be overwritten
+                        {categoriesToCreateCount === 0 ? " (Ctrl+Z to undo)" : ""}.
+                      </div>
+                    )}
+                    {copyModalPlan.skippedBudgetOnlyItems?.length > 0 && (
+                      <div style={{ marginTop: "4px", fontSize: "12px", color: "#92400e" }}>
+                        Note: {copyModalPlan.skippedBudgetOnlyItems.length} budget-only{" "}
+                        {copyModalPlan.skippedBudgetOnlyItems.length === 1 ? "category" : "categories"} (
+                        {formatMoneyRounded(copyModalPlan.skippedBudgetOnlyTotal, currencySymbol)}) will not be copied.
                       </div>
                     )}
                   </>
@@ -4925,6 +5426,7 @@ export default function ExpensesView({
               <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px" }}>
                 <button
                   type="button"
+                  disabled={saving}
                   onClick={() => setCopyModal((prev) => ({ ...prev, isOpen: false }))}
                   style={{
                     padding: "7px 14px",
@@ -4934,7 +5436,7 @@ export default function ExpensesView({
                     fontSize: "12.5px",
                     fontWeight: 600,
                     color: "#334155",
-                    cursor: "pointer",
+                    cursor: saving ? "not-allowed" : "pointer",
                   }}
                 >
                   Cancel
@@ -4952,9 +5454,13 @@ export default function ExpensesView({
                     fontSize: "12.5px",
                     fontWeight: 600,
                     cursor: canApply ? "pointer" : "not-allowed",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "6px",
                   }}
                 >
-                  Apply copy
+                  {saving && <Spinner size={12} color="#ffffff" />}
+                  <span>{saving ? "Applying copy..." : "Apply copy"}</span>
                 </button>
               </div>
             </div>

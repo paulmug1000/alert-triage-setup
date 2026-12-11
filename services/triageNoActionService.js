@@ -2371,7 +2371,7 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
               // D=4, D=4: (4-1)*26 + 4 = 82? No: col letter to number:
               // DD: first D=4, second D=4 → (4)*26 + 4 = 108 (1-indexed) → index 107
               // AN: A=1, N=14 → 1*26+14 = 40 (1-indexed) → index 39
-              const likelihood = String(pipeRow[39] || "").trim();   // AN
+              const likelihood = String(pipeRow[39] ?? "").trim();   // AN
               const copiedStatus = String(pipeRow[107] || "").trim(); // DD
               checks.push({
                 ok: true,

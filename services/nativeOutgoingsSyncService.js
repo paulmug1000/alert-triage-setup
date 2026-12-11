@@ -1000,7 +1000,8 @@ export function buildPlSyncDiffContext_(
   cutoffDate,
   futureCutoff,
   expenseRows,
-  unreconciledMap
+  unreconciledMap,
+  { isQbBreakdown = false } = {}
 ) {
   const normCatFn = (s) => String(s || "").replace(/^\d+\s*[-–]\s*/, "").toLowerCase().trim();
   const normStrFn = (s) => String(s || "").toLowerCase().trim();
@@ -1055,8 +1056,10 @@ export function buildPlSyncDiffContext_(
     const cleanCat = rawAccount.replace(/^\d+\s*[-–]\s*/, "").trim();
     const nCat = cleanCat.toLowerCase();
     if (!nCat) continue;
-    const net = Math.round((parseFloat(row[2]) || 0) * 100) / 100;
-    const gross = Math.round((parseFloat(row[4]) || net) * 100) / 100;
+    const rawFx = parseFloat(row[11]);
+    const fxRate = isQbBreakdown && Number.isFinite(rawFx) && rawFx > 0 ? rawFx : 1;
+    const net = Math.round((parseFloat(row[2]) || 0) * fxRate * 100) / 100;
+    const gross = Math.round((parseFloat(row[4]) || parseFloat(row[2]) || 0) * fxRate * 100) / 100;
     const bKey = `${mKey}||${nCat}`;
     if (!newBuckets.has(bKey)) newBuckets.set(bKey, []);
     newBuckets.get(bKey).push({
@@ -1567,7 +1570,7 @@ export async function computeExpenseTransactionBreakdownEdits_({
   const clearedInvalidRows = [];
   if (otherExpStartRow !== -1 && expenseScanEndRow !== -1) {
     for (let r = otherExpStartRow; r <= expenseScanEndRow; r++) {
-      if (r === depreciationTargetRow || r === 225 || r === 226) continue;
+      if (r === depreciationTargetRow || r === 225 || r === 226 || r === 238) continue;
       const rowNum = r;
       const name = String(nextOutgoingsValues[r - 1]?.[0] || "").trim();
       const lower = name.toLowerCase();
@@ -1621,7 +1624,7 @@ export async function computeExpenseTransactionBreakdownEdits_({
       if (!isInvalid) {
         const isDep = lowerCat.includes("depreciation") || r === depreciationTargetRow;
         const norm = catName.replace(/^\d+\s*[-–]\s*/, "").toLowerCase().trim();
-        const isRechargedSystem = r === 225 || r === 226 || lowerCat.startsWith("recharged expenses");
+        const isRechargedSystem = r === 225 || r === 226 || r === 238 || lowerCat.startsWith("recharged expenses");
         if (!isRechargedSystem) {
           knownNormCats.add(norm);
         }
@@ -1767,7 +1770,7 @@ export async function computeExpenseTransactionBreakdownEdits_({
     addExtraUnreconCategory(cosCat, cosCat, { type: "CoS", defaults: DEFAULTS_COS, fromCoa: false });
   }
   for (const outCat of outgoingsCategoryRows) {
-    if (outCat.isDepreciation || outCat.rowNum === 225 || outCat.rowNum === 226) continue;
+    if (outCat.isDepreciation || outCat.rowNum === 225 || outCat.rowNum === 226 || outCat.rowNum === 238) continue;
     addExtraUnreconCategory(outCat.name, outCat.name, { type: "Overhead", defaults: DEFAULTS_OVERHEAD, fromCoa: false });
   }
   for (const rawCoa of tenantKeyInfo?.chart_of_accounts || []) {
@@ -1935,6 +1938,10 @@ export async function computeExpenseTransactionBreakdownEdits_({
   finalizedMonthKeys.sort();
   const latestFinalizedMonthKey = finalizedMonthKeys.length > 0 ? finalizedMonthKeys[finalizedMonthKeys.length - 1] : null;
 
+  const isQbBreakdown = /quickbooks/i.test(
+    String(tenantKeyInfo?.accounting_tool || keyInfoGrid?.[10]?.[1] || "")
+  );
+
   // Fresh monthly fingerprints
   const freshFingerprints = {};
   const freshCatBuckets = {};
@@ -1945,7 +1952,9 @@ export async function computeExpenseTransactionBreakdownEdits_({
     const invDate = parseDateSafe_(row[0]);
     if (!invDate) continue;
     const mKey = monthKeyFromDate_(invDate);
-    const net = parseFloat(row[2]) || 0;
+    const rawFx = parseFloat(row[11]);
+    const fxRate = isQbBreakdown && Number.isFinite(rawFx) && rawFx > 0 ? rawFx : 1;
+    const net = (parseFloat(row[2]) || 0) * fxRate;
     const normCat = rawAccount.replace(/^\d+\s*[-–]\s*/, "").trim().toLowerCase();
 
     if (!freshFingerprints[mKey]) {
@@ -1977,7 +1986,8 @@ export async function computeExpenseTransactionBreakdownEdits_({
     cutoffDate,
     futureCutoff,
     expenseRows,
-    unreconciledMap
+    unreconciledMap,
+    { isQbBreakdown }
   );
 
   let updatedMonthsCount = 0;
@@ -2006,13 +2016,18 @@ export async function computeExpenseTransactionBreakdownEdits_({
     const isMonthComplete = Boolean(reconReadyMonthsMap.get(monthKey));
 
     const curJson = String(nextOutgoingsValues[299]?.[c] || "").trim();
-    const curCashVat = parseFloat(nextOutgoingsValues[303]?.[c]) || 0;
-    const curAccrualVat = parseFloat(nextOutgoingsValues[304]?.[c]) || 0;
+    const rawCashCell = nextOutgoingsValues[303]?.[c];
+    const rawAccrualCell = nextOutgoingsValues[304]?.[c];
+    const hasCurCashCell = rawCashCell !== "" && rawCashCell !== null && rawCashCell !== undefined;
+    const hasCurAccrualCell = rawAccrualCell !== "" && rawAccrualCell !== null && rawAccrualCell !== undefined;
+    const curCashVat = parseFloat(rawCashCell) || 0;
+    const curAccrualVat = parseFloat(rawAccrualCell) || 0;
+    const hasFinalizedVatCells = hasCurCashCell || hasCurAccrualCell;
 
     if (!isMonthComplete) {
-      if (reconReadyMonthsMap.size === 0 && (curJson !== "" || curCashVat !== 0 || curAccrualVat !== 0)) {
+      if (reconReadyMonthsMap.size === 0 && (curJson !== "" || hasFinalizedVatCells)) {
         skippedMonthsCount++;
-      } else if (curJson !== "" || curCashVat !== 0 || curAccrualVat !== 0) {
+      } else if (curJson !== "" || hasFinalizedVatCells) {
         setGridCell_(nextOutgoingsValues, 299, c, "");
         setGridCell_(nextOutgoingsValues, 303, c, "");
         setGridCell_(nextOutgoingsValues, 304, c, "");
@@ -2036,9 +2051,11 @@ export async function computeExpenseTransactionBreakdownEdits_({
 
       const invDate = parseDateSafe_(row[0]);
       const desc = String(row[1] || "").trim();
-      const net = parseFloat(row[2]) || 0;
-      const vat = parseFloat(row[3]) || 0;
-      const gross = parseFloat(row[4]) || 0;
+      const rawFx = parseFloat(row[11]);
+      const fxRate = isQbBreakdown && Number.isFinite(rawFx) && rawFx > 0 ? rawFx : 1;
+      const net = (parseFloat(row[2]) || 0) * fxRate;
+      const vat = (parseFloat(row[3]) || 0) * fxRate;
+      const gross = (parseFloat(row[4]) || 0) * fxRate;
       const ref = String(row[5] || "").trim();
       const cleanCat = rawAccount.replace(/^\d+\s*[-–]\s*/, "").trim();
       const normCat = cleanCat.toLowerCase();
@@ -2281,7 +2298,7 @@ export async function computeExpenseTransactionBreakdownEdits_({
         let freeRowNum = -1;
         if (otherExpStartRow !== -1 && expenseScanEndRow !== -1) {
           for (let r = dataStartRow; r <= expenseScanEndRow; r++) {
-            if (r === depreciationTargetRow || r === 225 || r === 226) continue;
+            if (r === depreciationTargetRow || r === 225 || r === 226 || r === 238) continue;
             if (String(nextOutgoingsValues[r - 1]?.[0] || "").trim() === "") {
               freeRowNum = r;
               break;
@@ -2382,7 +2399,7 @@ export async function computeExpenseTransactionBreakdownEdits_({
         }
       }
 
-      const isSystemRecharged = cat.rowNum === 225 || cat.rowNum === 226;
+      const isSystemRecharged = cat.rowNum === 225 || cat.rowNum === 226 || cat.rowNum === 238;
       const isPlAuthoritative = cat.isDepreciation
         ? Boolean(plMonthData && plMonthData.depreciation > 0)
         : Boolean(hasPlForMonth);
@@ -2425,13 +2442,13 @@ export async function computeExpenseTransactionBreakdownEdits_({
       return da - db;
     });
 
-    const newJson = monthTxns.length > 0 ? JSON.stringify(monthTxns) : "";
+    const newJson = isMonthComplete || monthTxns.length > 0 ? JSON.stringify(monthTxns) : "";
     const newCashVat = Math.round(cashVat * 100) / 100;
     const newAccrualVat = Math.round(accrualVat * 100) / 100;
 
     const isJsonEqual = curJson === newJson;
-    const isCashVatEqual = Math.abs(curCashVat - newCashVat) < 0.01;
-    const isAccrualVatEqual = Math.abs(curAccrualVat - newAccrualVat) < 0.01;
+    const isCashVatEqual = hasCurCashCell && Math.abs(curCashVat - newCashVat) < 0.01;
+    const isAccrualVatEqual = hasCurAccrualCell && Math.abs(curAccrualVat - newAccrualVat) < 0.01;
 
     let categorySlice = null;
     if (categoryRangeStartRow !== -1 && categoryRangeHeight > 0 && categoriesDirty) {
@@ -2440,7 +2457,7 @@ export async function computeExpenseTransactionBreakdownEdits_({
         const existingF = formulasGrid[r]?.[c];
         const hasFormula = typeof existingF === "string" && existingF.startsWith("=");
         const row1 = r + 1;
-        if (row1 === 225 || row1 === 226 || (hasFormula && !overwrittenFormulaRows.has(r))) {
+        if (row1 === 225 || row1 === 226 || row1 === 238 || (hasFormula && !overwrittenFormulaRows.has(r))) {
           categorySlice.push([hasFormula ? existingF : nextOutgoingsValues[r][c]]);
         } else {
           const rawVal = nextOutgoingsValues[r][c];

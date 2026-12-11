@@ -180,7 +180,15 @@ export default async function handler(req, res) {
           rowNum: !isNaN(parsedRow) && parsedRow >= 2 ? parsedRow : null,
           seriesName: seriesName || jobName || "",
           endClientName: endClientName || "",
+          checkCrmGuard: true,
         });
+        if (directVarDel?.blockedByCrmGuard) {
+          const rawBlocked = directVarDel.error || "Cannot delete a CRM-linked retainer directly.";
+          return res.status(directVarDel.statusCode || 409).json({
+            success: false,
+            error: isPortalAdmin ? rawBlocked : sanitizeSpreadsheetTerms(rawBlocked),
+          });
+        }
         if (directVarDel?.handled) {
           directHandled = true;
           if (directVarDel.invalidSeries) {

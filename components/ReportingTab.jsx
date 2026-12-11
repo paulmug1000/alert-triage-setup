@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo, useRef } from "react"
 import Spinner from "./Spinner";
 import ReportStyleEditorModal from "./ReportStyleEditorModal";
 import { eomWorkMonthToTargetMonth, toSafeExternalHref } from "../utils/helpers";
+import { CHART_SPEAKER_NOTE_CODES } from "../config/mgmtRepChartCodes";
 
 /**
  * Shifts a YYYY-MM month key by delta months (+1 or -1)
@@ -89,6 +90,8 @@ export default function ReportingTab({
   const [editingRef, setEditingRef] = useState(null); // { code, range, label, originalCode, isNew }
   const [refSaving, setRefSaving] = useState(false);
   const [refDeletingCode, setRefDeletingCode] = useState(null);
+  const [refsModalTab, setRefsModalTab] = useState("tables"); // "tables" | "charts"
+  const [copiedChartCode, setCopiedChartCode] = useState("");
 
   // Overhead expenses modal state
   const [overheadModalClient, setOverheadModalClient] = useState(null);
@@ -651,6 +654,7 @@ export default function ReportingTab({
           }
 
           const batch1Sec = Math.max(1, Math.round((Date.now() - batch1StartMs) / 1000));
+          const unmatchedCharts = Array.isArray(batch1ClientRes.unmatchedCharts) ? batch1ClientRes.unmatchedCharts : [];
           const updatedInBatch1 = Array.isArray(batch1ClientRes.tablesUpdated) && batch1ClientRes.tablesUpdated.length > 0
             ? batch1ClientRes.tablesUpdated.map(t => `${t.code} (slide ${t.slideNumber})`).join(", ")
             : `${batch1Refs.length} core table ranges checked`;
@@ -658,11 +662,22 @@ export default function ReportingTab({
           updateStage(
             1,
             "done",
-            `Charts refreshed & core tables synced in ${batch1Sec}s (${updatedInBatch1})`,
+            unmatchedCharts.length > 0
+              ? `Charts refreshed (${unmatchedCharts.length} unmatched skipped) & core tables synced in ${batch1Sec}s (${updatedInBatch1})`
+              : `Charts refreshed & core tables synced in ${batch1Sec}s (${updatedInBatch1})`,
             55,
             `${client.clientName}: Core tables synced (${batch1Sec}s).`
           );
           appendLog(`${client.clientName}: Linked charts refreshed & core tables synced in ${batch1Sec}s (${batch1ClientRes.reportName || "deck"}).`);
+          if (unmatchedCharts.length > 0) {
+            const unmatchedSummary = unmatchedCharts
+              .map(u => `Slide ${u.slideNumber}${u.slideTitle ? ` ("${u.slideTitle}")` : ""}`)
+              .join(", ");
+            appendLog(
+              `${client.clientName}: Skipped ${unmatchedCharts.length} unmatched chart(s) — ${unmatchedSummary}. Add a [Chart:...] code to speaker notes to link them.`,
+              "warning"
+            );
+          }
 
           let finalClientRes = batch1ClientRes;
 
@@ -720,7 +735,7 @@ export default function ReportingTab({
               throw new Error(batch2ClientRes?.error || "Failed during slides batch 2");
             }
 
-            finalClientRes = batch2ClientRes;
+            finalClientRes = { ...batch2ClientRes, unmatchedCharts };
             const batch2Sec = Math.max(1, Math.round((Date.now() - batch2StartMs) / 1000));
             const updatedInBatch2 = Array.isArray(batch2ClientRes.tablesUpdated) && batch2ClientRes.tablesUpdated.length > 0
               ? batch2ClientRes.tablesUpdated.map(t => `${t.code} (slide ${t.slideNumber})`).join(", ")
@@ -792,7 +807,9 @@ export default function ReportingTab({
             [client.clientName]: {
               status: "success",
               message: mode === "GENERATE" ? `Report generated (${totalClientSec}s)` : `Deck updated (${totalClientSec}s)`,
-              subDetail: finalClientRes.reportName || reportMonthLabel,
+              subDetail: unmatchedCharts.length > 0
+                ? `${finalClientRes.reportName || reportMonthLabel} · ${unmatchedCharts.length} unmatched chart(s)`
+                : (finalClientRes.reportName || reportMonthLabel),
               completedAt: completedTimeStr,
               percent: 100,
               reportUrl: finalClientRes.reportUrl || null
@@ -2926,11 +2943,11 @@ export default function ReportingTab({
                   Chart &amp; table references
                 </h2>
                 <p style={{ margin: 0, fontSize: "12px", color: "#64748b" }}>
-                  Mapped slide speaker notes codes to report table cell ranges (stored in Supabase).
+                  Speaker notes codes for report tables and charts.
                 </p>
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                {!editingRef && (
+                {refsModalTab === "tables" && !editingRef && (
                   <button
                     type="button"
                     onClick={() => setEditingRef({ code: "", range: "", label: "", isNew: true })}
@@ -2952,7 +2969,7 @@ export default function ReportingTab({
                   </button>
                 )}
                 <button
-                  onClick={() => { setShowChartRefsModal(false); setEditingRef(null); }}
+                  onClick={() => { setShowChartRefsModal(false); setEditingRef(null); setRefsModalTab("tables"); }}
                   style={{ background: "none", border: "none", fontSize: "18px", cursor: "pointer", color: "#64748b" }}
                 >
                   ✕
@@ -2960,8 +2977,95 @@ export default function ReportingTab({
               </div>
             </div>
 
+            <div style={{ display: "flex", gap: "8px", padding: "10px 24px 0", borderBottom: "1px solid #e2e8f0", background: "#f8fafc" }}>
+              <button
+                type="button"
+                onClick={() => setRefsModalTab("tables")}
+                style={{
+                  padding: "8px 14px",
+                  background: "none",
+                  border: "none",
+                  borderBottom: refsModalTab === "tables" ? "2px solid #0066cc" : "2px solid transparent",
+                  fontSize: "13px",
+                  fontWeight: refsModalTab === "tables" ? 600 : 500,
+                  color: refsModalTab === "tables" ? "#0066cc" : "#64748b",
+                  cursor: "pointer"
+                }}
+              >
+                Table references ({chartRefs.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => { setRefsModalTab("charts"); setEditingRef(null); }}
+                style={{
+                  padding: "8px 14px",
+                  background: "none",
+                  border: "none",
+                  borderBottom: refsModalTab === "charts" ? "2px solid #0066cc" : "2px solid transparent",
+                  fontSize: "13px",
+                  fontWeight: refsModalTab === "charts" ? 600 : 500,
+                  color: refsModalTab === "charts" ? "#0066cc" : "#64748b",
+                  cursor: "pointer"
+                }}
+              >
+                Chart codes ({CHART_SPEAKER_NOTE_CODES.length})
+              </button>
+            </div>
+
             <div style={{ padding: "16px 24px", overflowY: "auto", flex: 1 }}>
-              {editingRef && (
+              {refsModalTab === "charts" ? (
+                <>
+                  <p style={{ margin: "0 0 12px", fontSize: "12px", color: "#475569", lineHeight: 1.5 }}>
+                    Add a code below to a slide&apos;s speaker notes to specify exactly which chart should be rendered on that slide. Chart codes work alongside table codes (such as <code style={{ fontFamily: "monospace", color: "#0f172a" }}>[Cashflow]</code>) without conflict.
+                  </p>
+                  <table style={{ width: "100%", borderCollapse: "collapse", textAlign: "left", fontSize: "13px" }}>
+                    <thead>
+                      <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#475569" }}>
+                        <th style={{ padding: "8px 12px" }}>Speaker notes code</th>
+                        <th style={{ padding: "8px 12px" }}>Chart</th>
+                        <th style={{ padding: "8px 12px" }}>Type</th>
+                        <th style={{ padding: "8px 12px", width: "90px", textAlign: "right" }}>Copy</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {CHART_SPEAKER_NOTE_CODES.map((item) => (
+                        <tr key={item.code} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                          <td style={{ padding: "8px 12px", fontWeight: 600, color: "#0066cc", fontFamily: "monospace" }}>{item.code}</td>
+                          <td style={{ padding: "8px 12px", color: "#0f172a" }}>{item.label}</td>
+                          <td style={{ padding: "8px 12px", color: "#64748b" }}>{item.chartType}</td>
+                          <td style={{ padding: "8px 12px", textAlign: "right" }}>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await navigator.clipboard.writeText(item.code);
+                                  setCopiedChartCode(item.code);
+                                  setTimeout(() => {
+                                    setCopiedChartCode(prev => (prev === item.code ? "" : prev));
+                                  }, 1800);
+                                } catch (_) { }
+                              }}
+                              style={{
+                                padding: "3px 10px",
+                                background: copiedChartCode === item.code ? "#f0fdf4" : "none",
+                                border: `1px solid ${copiedChartCode === item.code ? "#bbf7d0" : "#cbd5e1"}`,
+                                borderRadius: "4px",
+                                fontSize: "11px",
+                                color: copiedChartCode === item.code ? "#15803d" : "#0369a1",
+                                cursor: "pointer"
+                              }}
+                            >
+                              {copiedChartCode === item.code ? "Copied" : "Copy"}
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </>
+              ) : (
+                <>
+                  {editingRef && (
                 <div style={{
                   background: "#f8fafc",
                   border: "1px solid #cbd5e1",
@@ -3101,11 +3205,13 @@ export default function ReportingTab({
                   )}
                 </tbody>
               </table>
+                </>
+              )}
             </div>
 
             <div style={{ padding: "14px 24px", borderTop: "1px solid #e2e8f0", textAlign: "right" }}>
               <button
-                onClick={() => setShowChartRefsModal(false)}
+                onClick={() => { setShowChartRefsModal(false); setEditingRef(null); setRefsModalTab("tables"); }}
                 style={{ padding: "7px 16px", background: "#f1f5f9", border: "1px solid #cbd5e1", borderRadius: "6px", fontSize: "13px", cursor: "pointer" }}
               >
                 Close

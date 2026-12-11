@@ -794,10 +794,11 @@ async function fetchQBTaxCodeRateMap_({ accessToken, realmId, fetchImpl }) {
 
   try {
     const query = encodeURIComponent("SELECT * FROM TaxCode MAXRESULTS 100");
-    const res = await connectorFetch(`${baseUrl}/v3/company/${realmId}/query?query=${query}`, {
-      headers,
-      fetchImpl,
-    });
+    const res = await fetchQuickBooksWithRetry_(
+      `${baseUrl}/v3/company/${realmId}/query?query=${query}`,
+      { headers },
+      { label: "QB TaxCode", fetchImpl }
+    );
     if (res.ok) {
       const taxCodes = res.json?.QueryResponse?.TaxCode || [];
       for (const tc of taxCodes) {
@@ -953,9 +954,10 @@ async function fetchQuickBooksInvoicesRows_({
   const qbAccountMap = Object.create(null);
   const qbItemMap = Object.create(null);
   try {
-    const acctRes = await connectorFetch(
+    const acctRes = await fetchQuickBooksWithRetry_(
       `${baseUrl}/v3/company/${safeRealmId}/query?query=${encodeURIComponent("SELECT * FROM Account MAXRESULTS 1000")}`,
-      { headers, fetchImpl }
+      { headers },
+      { label: "QB Accounts", fetchImpl }
     );
     if (acctRes.ok) {
       for (const a of acctRes.json?.QueryResponse?.Account || []) {
@@ -966,9 +968,10 @@ async function fetchQuickBooksInvoicesRows_({
     // Non-fatal
   }
   try {
-    const itemRes = await connectorFetch(
+    const itemRes = await fetchQuickBooksWithRetry_(
       `${baseUrl}/v3/company/${safeRealmId}/query?query=${encodeURIComponent("SELECT * FROM Item MAXRESULTS 1000")}`,
-      { headers, fetchImpl }
+      { headers },
+      { label: "QB Items", fetchImpl }
     );
     if (itemRes.ok) {
       for (const it of itemRes.json?.QueryResponse?.Item || []) {
@@ -2025,13 +2028,16 @@ async function fetchQBExpenseAccountsList_({ accessToken, realmId, fetchImpl }) 
   const query =
     "SELECT Id, Name, AcctNum FROM Account WHERE AccountType IN ('Expense', 'Cost of Goods Sold', 'Other Expense') AND Active = true MAXRESULTS 1000";
   const url = `https://quickbooks.api.intuit.com/v3/company/${safeRealmId}/query?query=${encodeURIComponent(query)}`;
-  const res = await connectorFetch(url, {
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      Accept: "application/json",
+  const res = await fetchQuickBooksWithRetry_(
+    url,
+    {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        Accept: "application/json",
+      },
     },
-    fetchImpl,
-  });
+    { label: "QB Expense Accounts", fetchImpl }
+  );
   if (!res.ok) {
     throw new Error(`QB API Error: ${res.text || res.status}`);
   }
@@ -2232,7 +2238,8 @@ async function fetchXeroCostTransactions_({
           allRows.push(rowArr);
         }
       }
-      page++;
+      if (invoices.length < 100 || page >= 200) keepFetching = false;
+      else page++;
     } else {
       keepFetching = false;
     }
@@ -2327,7 +2334,8 @@ async function fetchXeroCostTransactions_({
           allRows.push(rowArr);
         }
       }
-      page++;
+      if (bankTxns.length < 100 || page >= 200) keepFetching = false;
+      else page++;
     } else {
       keepFetching = false;
     }
@@ -2351,80 +2359,77 @@ async function fetchXeroCostTransactions_({
     if (statusCode === 200) {
       const journals = jnlResp.json?.ManualJournals || [];
       if (journals.length > 0) {
-        const firstLines = journals[0].JournalLines || journals[0].Lines;
-        if (!firstLines || firstLines.length === 0) {
-          keepFetching = false;
-        } else {
-          for (const mj of journals) {
-            const jLines = mj.JournalLines || mj.Lines || [];
-            for (const line of jLines) {
-              const shouldInclude = fetchAllExpenses
-                ? accountNameMap.has(line.AccountCode)
-                : targetCodes && targetCodes.includes(line.AccountCode);
-              if (!shouldInclude) continue;
+        for (const mj of journals) {
+          const jLines = mj.JournalLines || mj.Lines || [];
+          if (!Array.isArray(jLines) || jLines.length === 0) continue;
+          for (const line of jLines) {
+            const shouldInclude = fetchAllExpenses
+              ? accountNameMap.has(line.AccountCode)
+              : targetCodes && targetCodes.includes(line.AccountCode);
+            if (!shouldInclude) continue;
 
-              const accName = accountNameMap.get(line.AccountCode) || "";
-              const lineAmt = parseFloat(line.LineAmount) || 0;
-              if (Math.abs(lineAmt) > 0.001) {
-                const taxAmt = parseFloat(line.TaxAmount) || 0;
-                const net = lineAmt;
-                const vat = taxAmt;
-                const gross = net + vat;
+            const accName = accountNameMap.get(line.AccountCode) || "";
+            const lineAmt = parseFloat(line.LineAmount) || 0;
+            if (Math.abs(lineAmt) > 0.001) {
+              const taxAmt = parseFloat(line.TaxAmount) || 0;
+              const net = lineAmt;
+              const vat = taxAmt;
+              const gross = net + vat;
 
-                const rawDesc = String(line.Description || mj.Narration || "Manual Journal").replace(/[\r\n]+/g, " - ").trim();
-                const narration = String(mj.Narration || "").trim();
-                const desc =
-                  narration && rawDesc.toLowerCase() !== narration.toLowerCase()
-                    ? `${narration} (${rawDesc})`
-                    : rawDesc;
+              const rawDesc = String(line.Description || mj.Narration || "Manual Journal").replace(/[\r\n]+/g, " - ").trim();
+              const narration = String(mj.Narration || "").trim();
+              const desc =
+                narration && rawDesc.toLowerCase() !== narration.toLowerCase()
+                  ? `${narration} (${rawDesc})`
+                  : rawDesc;
 
-                let mjDateStr = "";
-                if (mj.Date) {
-                  const dateMatch = String(mj.Date).match(/\d+/);
-                  if (dateMatch) {
-                    mjDateStr = new Date(parseInt(dateMatch[0], 10)).toISOString().split("T")[0];
-                  }
+              let mjDateStr = "";
+              if (mj.Date) {
+                const dateMatch = String(mj.Date).match(/\d+/);
+                if (dateMatch) {
+                  mjDateStr = new Date(parseInt(dateMatch[0], 10)).toISOString().split("T")[0];
                 }
-                if (!mjDateStr) mjDateStr = mj.DateString || mj.Date || "";
-
-                const rowArr = [
-                  mjDateStr,
-                  desc,
-                  net,
-                  vat,
-                  gross,
-                  "Manual Journal",
-                  `${line.AccountCode} - ${accName}`,
-                  mj.Status || "POSTED",
-                  mj.ManualJournalID,
-                  mjDateStr,
-                  "",
-                  1,
-                  0,
-                  gross,
-                  mjDateStr,
-                ];
-                if (rowMetaWeakMap) {
-                  rowMetaWeakMap.set(rowArr, {
-                    entityType: "ManualJournal",
-                    parentId: String(mj.ManualJournalID || "").trim(),
-                    accountCode: String(line.AccountCode || "").trim(),
-                    billDetails: buildXeroBillDetails_({
-                      parent: mj,
-                      line,
-                      entityType: "ManualJournal",
-                      accountNameMap,
-                      currencyCode: "GBP",
-                      currencyRate: 1,
-                    }),
-                  });
-                }
-                allRows.push(rowArr);
               }
+              if (!mjDateStr) mjDateStr = mj.DateString || mj.Date || "";
+
+              const rowArr = [
+                mjDateStr,
+                desc,
+                net,
+                vat,
+                gross,
+                "Manual Journal",
+                `${line.AccountCode} - ${accName}`,
+                mj.Status || "POSTED",
+                mj.ManualJournalID,
+                mjDateStr,
+                "",
+                1,
+                0,
+                gross,
+                mjDateStr,
+              ];
+              if (rowMetaWeakMap) {
+                rowMetaWeakMap.set(rowArr, {
+                  entityType: "ManualJournal",
+                  parentId: String(mj.ManualJournalID || "").trim(),
+                  accountCode: String(line.AccountCode || "").trim(),
+                  billDetails: buildXeroBillDetails_({
+                    parent: mj,
+                    line,
+                    entityType: "ManualJournal",
+                    accountNameMap,
+                    currencyCode: "GBP",
+                    currencyRate: 1,
+                  }),
+                });
+              }
+              allRows.push(rowArr);
             }
           }
-          page++;
         }
+        if (journals.length < 100 || page >= 200) keepFetching = false;
+        else page++;
       } else {
         keepFetching = false;
       }
@@ -3001,7 +3006,8 @@ export async function pullNativeAccountingDirectCosts(ctx, options = {}) {
   );
   const recentData = transactionData.filter((row) => new Date(row[0]) >= cutoffDate);
 
-  if (recentData.length === 0) {
+  const existingCostCount = Math.max(0, (Array.isArray(existingGrid) ? existingGrid.length : 0) - 1);
+  if (recentData.length === 0 && existingCostCount === 0) {
     return {
       success: true,
       tool,
@@ -3015,7 +3021,6 @@ export async function pullNativeAccountingDirectCosts(ctx, options = {}) {
     };
   }
 
-  const existingCostCount = Math.max(0, (Array.isArray(existingGrid) ? existingGrid.length : 0) - 1);
   if (existingCostCount >= 20 && recentData.length < existingCostCount * 0.25 && !options.allowEmptyWipe) {
     const errMsg = `Accounting direct cost pull returned only ${recentData.length} rows vs ${existingCostCount} existing rows (<25%); aborting partial truncation.`;
     import("./systemHealthWatchdog.js")
@@ -3423,6 +3428,8 @@ async function persistPlGridToRelationalTable_(ctx, sourceTab, nextGrid) {
 
   if (sourceTab === "PLFromApp") {
     await saveConnectorConfigPatch(ctx, { pl_headers: nextGrid[0] || [] });
+  } else if (sourceTab === "Year0PLFromApp") {
+    await saveConnectorConfigPatch(ctx, { year0_pl_headers: nextGrid[0] || [] });
   }
   invalidateClientRelationalMasterCache(ctx.clientName);
 }
@@ -3749,8 +3756,10 @@ export async function updateNativeSingleMonthPL(ctx, targetYear, targetMonth, fr
             ? bundle.config.pl_headers
             : [];
         if (hdrs.length === 0 && plRows.length > 0) {
-          const sampleAmounts = plRows.find((r) => r?.monthly_amounts && typeof r.monthly_amounts === "object")?.monthly_amounts || {};
-          const monthKeys = Object.keys(sampleAmounts);
+          const sampleAmounts = plRows.find(
+            (r) => r?.monthly_amounts && typeof r.monthly_amounts === "object" && !Array.isArray(r.monthly_amounts)
+          )?.monthly_amounts;
+          const monthKeys = sampleAmounts ? Object.keys(sampleAmounts) : [];
           hdrs = monthKeys.length > 0 ? ["Description", ...monthKeys] : ["Description"];
         } else if (hdrs.length === 0) {
           hdrs = ["Description"];
@@ -4717,14 +4726,17 @@ async function fetchQBRevenueByDateDirect_({
       `SELECT * FROM Invoice WHERE TxnDate >= '${startStr}' AND TxnDate <= '${endStr}' STARTPOSITION ${startPosition} MAXRESULTS ${pageSize}`
     );
     const url = `${baseUrl}/v3/company/${cleanRealmId}/query?query=${query}`;
-    const res = await connectorFetch(url, {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        Accept: "application/json",
+    const res = await fetchQuickBooksWithRetry_(
+      url,
+      {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          Accept: "application/json",
+        },
       },
-      fetchImpl,
-    });
+      { label: "QB RevenueDirect", fetchImpl }
+    );
     if (!res.ok) {
       throw new Error(`QB API request failed: ${res.text}`);
     }

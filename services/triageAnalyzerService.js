@@ -28,7 +28,10 @@ import {
   isVariableRetainerRow,
   isFixedScheduleRetainer,
   computeInclusiveRetainerMonths,
+  sanitizeTriageOptionsForNonAdmin_,
+  sanitizeSpreadsheetTerms,
 } from "../utils/helpers.js";
+import { getSessionUser } from "./authService.js";
 import { matchesClientName } from "./userPermissions.js";
 import { logClaudeUsage_ } from "./systemConfig.js";
 import { toSerialOrNull } from "./utils/sheetPrimitives.js";
@@ -81,6 +84,12 @@ export function buildOutgoingsLookupGridFromBundle_(inputsBundle, { colIdxForMon
     non_op_income: [261, 271],
     non_op_expense: [281, 291],
   };
+  unpinned.sort((a, b) => {
+    const sa = Number(a?.sort_order ?? 1e9);
+    const sb = Number(b?.sort_order ?? 1e9);
+    if (sa !== sb) return sa - sb;
+    return String(a?.id || "").localeCompare(String(b?.id || ""));
+  });
   const placed = [...pinned];
   for (const it of unpinned) {
     const sec = String(it?.section || "expense").trim().toLowerCase();
@@ -1041,15 +1050,7 @@ function createRelAnalyzerLoader_(alert, sharedData = null) {
     }
     const bundle = await inputsBundlePromise;
     if (!bundle) return null;
-    const { valuesGrid } = buildOutgoingsLookupGridFromBundle_(bundle);
-    const notesGrid = {};
-    for (const it of bundle.outgoingItems || []) {
-      const r0 = Number(it.sheet_row_num) - 1;
-      if (!Number.isInteger(r0) || r0 < 0 || !it.cell_notes || typeof it.cell_notes !== "object") continue;
-      for (const [ck, nVal] of Object.entries(it.cell_notes)) {
-        if (nVal) notesGrid[`${r0}:${ck}`] = nVal;
-      }
-    }
+    const { valuesGrid, notesGrid } = buildOutgoingsLookupGridFromBundle_(bundle);
     return { valuesGrid, notesGrid };
   };
 
@@ -1120,6 +1121,34 @@ function createRelAnalyzerLoader_(alert, sharedData = null) {
 
 export async function handleAnalyzeAlert(req, res, sheets) {
   // Generate matching options for an alert
+  const analyzerUser = req?._liveSessionUser || getSessionUser(req);
+  const isAdminAnalyzer = Boolean(
+    req?.isSystemAuthorized ||
+    (analyzerUser && !analyzerUser.isReadOnly && (analyzerUser.isAdmin || analyzerUser.role === "Admin"))
+  );
+  if (!isAdminAnalyzer && res && typeof res.json === "function") {
+    const scrubAnalyzePayload = (payload) => {
+      if (!payload || typeof payload !== "object" || Array.isArray(payload)) return payload;
+      const next = { ...payload };
+      if (Array.isArray(next.options)) next.options = sanitizeTriageOptionsForNonAdmin_(next.options);
+      if (typeof next.error === "string") next.error = sanitizeSpreadsheetTerms(next.error);
+      if (typeof next.message === "string") next.message = sanitizeSpreadsheetTerms(next.message);
+      return next;
+    };
+    const origJson = res.json.bind(res);
+    res.json = (payload) => origJson(scrubAnalyzePayload(payload));
+    if (typeof res.status === "function") {
+      const origStatus = res.status.bind(res);
+      res.status = (code) => {
+        const target = origStatus(code);
+        if (target && target !== res && typeof target.json === "function") {
+          const origTargetJson = target.json.bind(target);
+          target.json = (payload) => origTargetJson(scrubAnalyzePayload(payload));
+        }
+        return target;
+      };
+    }
+  }
   const { alert, sharedData, automationCommanderSheetId = req.body.automationCommanderSheetId } = req.body;
 
   if (!alert) {

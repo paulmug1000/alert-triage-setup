@@ -450,7 +450,7 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
       let usedRelReads = false;
       if (useRelReads && sbCtx?.clientId) {
         const relBundle = await preloadClientRelationalInputsBundle(sbCtx, { includeOutgoings: true }).catch(() => null);
-        if (relBundle?.rollups?._outgoingsRollups) {
+        if (relBundle?.rollups?._outgoingsRollups || (isPureRel && relBundle)) {
           usedRelReads = true;
           const outState = reconstructRelationalTabFromBundle(relBundle, "Outgoings");
           rowData = buildRelationalSheetRowData(outState, "Outgoings", { startRow0: 0, endRow0: 237, startCol0: 0, endCol0: 49, notesOnly: false });
@@ -770,6 +770,28 @@ export async function handleUpdateViewCell(req, res, sheets) {
       return res.status(403).json({
         success: false,
         error: "Forbidden: You do not have permission to modify salary or dividend figures."
+      });
+    }
+  }
+
+  const isMonthlyOutgoingsCol =
+    (colIndex >= 6 && colIndex <= 17) || (colIndex >= 21 && colIndex <= 32) || (colIndex >= 36 && colIndex <= 47);
+  if (
+    !sessionUser?.isAdmin &&
+    (screenTab === "outgoings" || screenTab === "contractors") &&
+    rowNum >= 126 &&
+    rowNum <= 224 &&
+    isMonthlyOutgoingsCol
+  ) {
+    const { fetchOutgoingsReconciledColLetters } = await import("./expensesService.js");
+    const reconciledCols = await fetchOutgoingsReconciledColLetters(
+      resolvedClient || req.body.clientName || "",
+      clientSheetId || masterSheetId
+    );
+    if (reconciledCols.has(cleanColLetter)) {
+      return res.status(403).json({
+        success: false,
+        error: "Cannot modify expenses for a reconciled month.",
       });
     }
   }
@@ -1305,7 +1327,7 @@ export async function handleUpdateCellNote(req, res, sheets) {
       finalColLetter = colIndexToLetter(colIndex + 1);
     }
   }
-  if (!Number.isInteger(colIndex) || colIndex < 0 || colIndex >= 200 || !/^[A-Z]{1,3}$/.test(finalColLetter)) {
+  if (!Number.isInteger(colIndex) || colIndex < 0 || colIndex >= 265 || !/^[A-Z]{1,3}$/.test(finalColLetter)) {
     return res.status(400).json({ success: false, error: "Invalid column index for note" });
   }
 
@@ -1344,7 +1366,7 @@ export async function handleUpdateCellNote(req, res, sheets) {
     Outgoings: { minRow: 13, maxRow: 224, minCol: 6, maxCol: 47 },
     OutgNotes: { minRow: 13, maxRow: 224, minCol: 6, maxCol: 47 },
     NBtoFind: { minRow: 2, maxRow: 300, minCol: 0, maxCol: 60 },
-    Salaries: { minRow: 2, maxRow: 300, minCol: 0, maxCol: 60 },
+    Salaries: { minRow: 2, maxRow: 300, minCol: 0, maxCol: 263 },
     Confirmed: { minRow: 2, maxRow: 5000, minCol: 0, maxCol: 100 },
     Pipeline: { minRow: 2, maxRow: 5000, minCol: 0, maxCol: 100 },
   };

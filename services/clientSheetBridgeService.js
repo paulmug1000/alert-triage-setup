@@ -265,7 +265,7 @@ async function isSheetBridgeBaselinesTableReady_(supabase, retryOpts = {}) {
   throw new Error(`pulse_sheet_bridge_baselines readiness check failed: ${error.message}`);
 }
 
-const CURRENT_NOTE_BOUNDS_VERSION = 4;
+const CURRENT_NOTE_BOUNDS_VERSION = 5;
 
 function isNewlyAddedNoteCoordForMigration_(tabName, r0, c0, fromVer = 1) {
   const v = Number(fromVer || 1);
@@ -284,6 +284,9 @@ function isNewlyAddedNoteCoordForMigration_(tabName, r0, c0, fromVer = 1) {
   }
   if (v < 4) {
     if (tabName === "Outgoings" && ((r0 >= 261 && r0 <= 270) || (r0 >= 281 && r0 <= 290))) return true;
+  }
+  if (v < 5) {
+    if (tabName === "Salaries" && c0 >= 61 && c0 <= 263) return true;
   }
   return false;
 }
@@ -311,7 +314,7 @@ export function isCoordWithinFetchedNoteBounds_(tabName, r0, c0, fetchedNoteBoun
     return r0 >= 0 && r0 <= 75 && c0 >= 1 && c0 <= 36;
   }
   if (tabName === "Salaries") {
-    return r0 >= 3 && r0 <= 59 && c0 >= 0 && c0 <= 60;
+    return r0 >= 3 && r0 <= 59 && c0 >= 0 && c0 <= 263;
   }
   if (tabName === "NBtoFind") {
     return r0 >= 0 && r0 <= 29 && c0 >= 0 && c0 <= 49;
@@ -772,7 +775,7 @@ const NOTE_FETCH_RANGES = {
   Confirmed: { range: "Confirmed!AP2:CR1000", startRow0: 1, endRow0: 999, cols: [[0, 0], [41, 95]] },
   Pipeline: { range: "Pipeline!AP2:CR600", startRow0: 1, endRow0: 599, cols: [[0, 0], [41, 95]] },
   Cash: { range: "Cash!B1:AK76", startRow0: 0, endRow0: 75, startCol0: 1, endCol0: 36 },
-  Salaries: { range: "Salaries!A4:BI60", startRow0: 3, endRow0: 59, startCol0: 0, endCol0: 60 },
+  Salaries: { range: "Salaries!A4:JD60", startRow0: 3, endRow0: 59, startCol0: 0, endCol0: 263 },
   NBtoFind: { range: "NBtoFind!A1:AX30", startRow0: 0, endRow0: 29, startCol0: 0, endCol0: 49 },
   Budget: { range: "Budget!A1:AX251", startRow0: 0, endRow0: 250, startCol0: 0, endCol0: 49 },
 };
@@ -1033,7 +1036,9 @@ export function isCellInEditableBridgePosition(tabName, row0, col0, options = {}
       (row0 >= 12 && row0 <= 109) ||
       row0 === 111 ||
       row0 === 117 ||
+      row0 === 118 ||
       (row0 >= 125 && row0 <= 223) ||
+      row0 === 237 ||
       (row0 >= 261 && row0 <= 270) ||
       (row0 >= 281 && row0 <= 290);
     const isAllowedCol =
@@ -1074,25 +1079,22 @@ export function isCellInEditableBridgePosition(tabName, row0, col0, options = {}
   }
 
   if (tabName === "Budget") {
-    if ((row0 >= 4 && row0 <= 8) || (row0 >= 12 && row0 <= 16)) {
+    if ((row0 >= 4 && row0 <= 8) || (row0 >= 12 && row0 <= 16) || (row0 >= 20 && row0 <= 24)) {
       return isThreeYearMonthCol;
     }
-    if (row0 >= 58 && row0 <= 111) {
+    if (row0 >= 57 && row0 <= 111) {
       return (col0 >= 0 && col0 <= 4) || isThreeYearMonthCol;
     }
-    if (row0 === 118) {
+    if (row0 >= 117 && row0 <= 119) {
       return col0 === 0 || col0 === 4 || isThreeYearMonthCol;
     }
-    if (row0 >= 126 && row0 <= 140) {
+    if (row0 >= 125 && row0 <= 140) {
       return col0 === 0 || col0 === 4 || isThreeYearMonthCol;
     }
-    if (row0 === 141) {
-      return col0 === 1;
+    if (row0 === 141 || row0 === 142) {
+      return col0 === 1 || isThreeYearMonthCol;
     }
-    if (row0 === 142) {
-      return isThreeYearMonthCol;
-    }
-    if (row0 >= 149 && row0 <= 250) {
+    if (row0 >= 148 && row0 <= 250) {
       return col0 === 0 || col0 === 4 || isThreeYearMonthCol;
     }
     return false;
@@ -1105,6 +1107,11 @@ export function isCellInEditableBridgePosition(tabName, row0, col0, options = {}
   if (tabName === "Performance") {
     // Row 2 (row0 === 1): Actual / Forecast status across FY1..FY3 month columns (G2:R2, V2:AG2, AK2:AV2)
     if (row0 === 1) return isThreeYearMonthCol;
+    // Manual adjustment rows (8, 9, 16, 17, 24, 25, 32, 42): label col A + monthly cols
+    const isManualPerfRow =
+      row0 === 7 || row0 === 8 || row0 === 15 || row0 === 16 ||
+      row0 === 23 || row0 === 24 || row0 === 31 || row0 === 41;
+    if (isManualPerfRow) return col0 === 0 || isThreeYearMonthCol;
     // Rows 55 & 72 (row0 === 54, 71): Corporation tax rates per FY (G55/V55/AK55, G72/V72/AK72)
     if ((row0 === 54 || row0 === 71) && (col0 === 6 || col0 === 21 || col0 === 36)) {
       return true;
@@ -2618,8 +2625,11 @@ export async function fetchRealSheetTabsAndNotes_(
       noteRangesToFetch.push(`'Cash'!B1:AK${endRow1}`);
     } else if (t === "Salaries") {
       const endRow1 = Math.min(60, rowCap);
-      fetchedNoteBoundsByTab.Salaries = { startRow0: 3, endRow0: endRow1 - 1, startCol0: 0, endCol0: 60 };
-      noteRangesToFetch.push(`'Salaries'!A4:BI${endRow1}`);
+      const colCap = Number(sheetPropsByTitle[t]?.columnCount || 0) || 264;
+      const endCol0 = Math.max(0, Math.min(263, colCap - 1));
+      const endColLetter = colIdx0ToLetter(endCol0);
+      fetchedNoteBoundsByTab.Salaries = { startRow0: 3, endRow0: endRow1 - 1, startCol0: 0, endCol0 };
+      noteRangesToFetch.push(`'Salaries'!A4:${endColLetter}${endRow1}`);
     } else if (t === "NBtoFind") {
       const endRow1 = Math.min(30, rowCap);
       fetchedNoteBoundsByTab.NBtoFind = { startRow0: 0, endRow0: endRow1 - 1, startCol0: 0, endCol0: 49 };
@@ -3601,7 +3611,7 @@ function normShiftCell_(v) {
 }
 
 function buildTabShiftKeyResolver_(tabName) {
-  const outgoingsSkipRows0 = new Set([110, 114, 115, 119, 120, 121, 122, 224, 225]);
+  const outgoingsSkipRows0 = new Set([110, 114, 115, 119, 120, 121, 122, 224, 225, 237]);
   const extractParentKeys = (grid) => {
     const keys = [];
     let lastParentKey = "";
@@ -5089,9 +5099,13 @@ export async function checkAndSyncClientSheetBridge(
       } else if (
         direction === "inbound_check" &&
         effectiveMode === "live" &&
-        (allOutboundDiffs.length > 0 || effectiveStructuralCount > 0)
+        (allOutboundDiffs.length > 0 ||
+          effectiveStructuralCount > 0 ||
+          (shouldApplyInboundNow && inboundOutgoingsNoteChanges.length > 0))
       ) {
-        const specificStranded = [...new Set([...outboundTabsChanged, ...structDirtyTabs])];
+        const extraMirrorTabs =
+          shouldApplyInboundNow && inboundOutgoingsNoteChanges.length > 0 ? ["Outgoings", "OutgNotes"] : [];
+        const specificStranded = [...new Set([...outboundTabsChanged, ...structDirtyTabs, ...extraMirrorTabs])];
         const strandedTabs = specificStranded.length > 0 ? specificStranded : BRIDGE_ALL_SYNCED_TABS;
         markBridgeDirtyTabsInRedis_(key, strandedTabs);
         followUpSync = { dirtyTabs: strandedTabs };

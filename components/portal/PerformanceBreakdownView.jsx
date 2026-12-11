@@ -709,21 +709,22 @@ export default function PerformanceBreakdownView({
                   );
                 }
 
-                // Flat Section (Dividends as salary, Making up CoS, Profit share)
+                // Flat Section (Dividends as salary, Making up CoS, Profit share, Profit share accrual release)
+                const isReleaseSec = sec.key === "profitShareRelease";
                 return (
                   <div
                     key={secKey}
                     style={{
-                      border: "1px solid #e2e8f0",
+                      border: `1px solid ${isReleaseSec ? "#bbf7d0" : "#e2e8f0"}`,
                       borderRadius: "8px",
-                      background: "#f8fafc",
+                      background: isReleaseSec ? "#f0fdf4" : "#f8fafc",
                       marginBottom: "10px",
                       padding: "12px 16px",
                       display: "flex",
                       justifyContent: "space-between",
                       alignItems: "center",
                       fontWeight: 600,
-                      color: "#0047AB",
+                      color: isReleaseSec ? "#047857" : "#0047AB",
                       fontSize: "14px",
                       userSelect: "none",
                       boxShadow: "0 1px 2px rgba(0, 0, 0, 0.03)",

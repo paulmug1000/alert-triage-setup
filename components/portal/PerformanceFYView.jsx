@@ -4,6 +4,17 @@ import DeepDivePopover from "./DeepDivePopover";
 import PortalErrorCard from "./PortalErrorCard";
 import { getMarginThresholdStyle } from "../../utils/marginThresholds";
 import { getDeepDiveType, buildDeepDiveData, DeepDiveEngine, parseMoney, formatMoney as universalFormatMoney, formatCurrencyString, isNBToFindLabel, hasNBToFindInPerformance } from "../../services/deepDiveHelper";
+import {
+  getPerformanceRowExpansionType,
+  getAvailableGroupDimensions,
+  isGroupingExpansionType,
+  buildDimensionFolderNodes,
+  buildPerformanceExpansionNodes,
+  buildSummarySectionExpansionNodes,
+  flattenExpandedNodesForCsv,
+  buildNodeCellPopoverData,
+} from "../../services/performanceExpansionHelper";
+import { SubtleExpansionArrow, PerformanceExpandedRows } from "./PerformanceExpandedRows";
 import PerformanceTrajectoryChartRow from "./PerformanceTrajectoryChartRow";
 import { downloadCsv } from "../../utils/helpers";
 import PulseNoteTrigger from "./PulseNoteTrigger";
@@ -22,10 +33,20 @@ export default function PerformanceFYView({
   error,
   onRefresh,
   isSenior = false,
+  showExpansionBreakdowns = true,
 }) {
+  const expansionsEnabled = Boolean(
+    showExpansionBreakdowns &&
+      data?.showExpansionBreakdowns !== false &&
+      keyData?.showExpansionBreakdowns !== false
+  );
   const years = useMemo(() => data?.years || [], [data?.years]);
   const [selectedYearIdx, setSelectedYearIdx] = useState(null);
   const [activePopover, setActivePopover] = useState(null);
+  const [expandedRows, setExpandedRows] = useState({});
+  const [expandedSubNodes, setExpandedSubNodes] = useState({});
+  const [expandedSummaryRows, setExpandedSummaryRows] = useState({});
+  const [expandedSummarySubNodes, setExpandedSummarySubNodes] = useState({});
   const { openNotes, getEntitySummary } = usePulseNotes();
   const popstateTick = usePortalPopstateTick();
   const hydrateKey = String(popstateTick);
@@ -95,10 +116,14 @@ export default function PerformanceFYView({
     (activeYearIdx === 0 && (!activeYear?.yearIndex || activeYear.yearIndex === 0) && activeYear?.id !== "year1")
   );
 
-  // Close active popover whenever switching financial years
+  // Close active popover and reset expansions whenever switching financial years or client
   useEffect(() => {
     setActivePopover(null);
-  }, [activeYearIdx]);
+    setExpandedRows({});
+    setExpandedSubNodes({});
+    setExpandedSummaryRows({});
+    setExpandedSummarySubNodes({});
+  }, [activeYearIdx, clientName]);
 
   useEffect(() => {
     if (!dataReady || urlHydratedKey === hydrateKey) return;
@@ -767,6 +792,125 @@ export default function PerformanceFYView({
     });
   };
 
+  const directCostsMode =
+    String(
+      keyData?.outgoingsMeta?.directCostsMode ||
+      keyData?.directCostsMode ||
+      data?.directCostsMode ||
+      ""
+    ).trim() === "Pass-through" || isIncomeMode
+      ? "Pass-through"
+      : "Contractors";
+
+  const isNoGrossProfitMode = Boolean(
+    activeYear?.rows?.some((r) => String(r?.label || "").toLowerCase().trim() === "total outgoings")
+  );
+
+  const isPerfRowRedacted = (row) =>
+    Boolean(
+      row?.totalVal === "—" ||
+      (Array.isArray(row?.monthlyValues) && row.monthlyValues.length > 0 && row.monthlyValues.every((v) => v === "—"))
+    );
+
+  const nbRowForExp = (activeYear?.rows || []).find((r) => isNBToFindLabel(r?.label));
+  const nbMonthlyNums = (activeYear?.headerMonths || []).map((_, mIdx) => getMonthMathVal(nbRowForExp, mIdx));
+
+  const getMainRowExpNodes = (row, expType, expRowKey) => {
+    if (!keyData || isYear0 || !expType) return [];
+    const parentMonthly = (activeYear?.headerMonths || []).map((_, mIdx) => getMonthMathVal(row, mIdx));
+    const parentTotal =
+      typeof row?.totalMath === "number" && Number.isFinite(row.totalMath)
+        ? row.totalMath
+        : parseNum(row?.totalVal);
+    const buildForGroupBy = (dimId) =>
+      buildPerformanceExpansionNodes({
+        expType,
+        groupBy: dimId,
+        headerMonths: activeYear?.headerMonths || [],
+        parentMonthlyValues: parentMonthly,
+        parentTotalValue: parentTotal,
+        yearIdx: activeYearIdx,
+        keyData,
+        isIncomeMode,
+        directCostsMode,
+        isRestricted: isSenior,
+        nbMonthlyValues: expType === "totalRev" ? nbMonthlyNums : null,
+      });
+
+    if (isGroupingExpansionType(expType)) {
+      const jobsScope = expType === "confRev" ? "confirmed" : expType === "pipeRev" ? "pipeline" : "all";
+      const dims = getAvailableGroupDimensions(keyData, {
+        includeLikelihoodOption: expType === "pipeRev",
+        jobsScope,
+      });
+      return buildDimensionFolderNodes({
+        prefix: `${expRowKey}:${activeYearIdx}`,
+        dimensions: dims,
+        openMap: expandedSubNodes,
+        buildChildrenForDim: buildForGroupBy,
+      });
+    }
+    return buildForGroupBy(null);
+  };
+
+  const getSummaryDefExpansionType = (defKey) => {
+    if (!expansionsEnabled || isYear0) return null;
+    if (defKey === "totalRev") return "totalRevSummary";
+    if ((defKey === "totalCos" || defKey === "totalOverheads") && !isSenior) return defKey;
+    return null;
+  };
+
+  const getSummaryRowExpNodes = (def, periods, summaryExpKey) => {
+    const sExpType = getSummaryDefExpansionType(def.key);
+    if (!keyData || !sExpType) return [];
+    const subRows =
+      def.key === "totalRev"
+        ? getSectionSubRows(["income", "revenue", "turnover"], totalRevRow)
+        : def.key === "totalCos"
+          ? getSectionSubRows(["costs of sale", "cost of sales"], totalCosRow)
+          : getSectionSubRows(["overheads"], overheadsRow);
+    const buildForGroupBy = (dimId) =>
+      buildSummarySectionExpansionNodes({
+        summaryKey: def.key,
+        groupBy: dimId,
+        periods,
+        headerMonths,
+        yearIdx: activeYearIdx,
+        keyData,
+        isIncomeMode,
+        directCostsMode,
+        isRestricted: isSenior,
+        subRows,
+      });
+
+    if (def.key === "totalRev") {
+      const dims = getAvailableGroupDimensions(keyData, { includeLineOption: true, jobsScope: "all" });
+      return buildDimensionFolderNodes({
+        prefix: `${summaryExpKey}:${activeYearIdx}`,
+        dimensions: dims,
+        openMap: expandedSummarySubNodes,
+        buildChildrenForDim: buildForGroupBy,
+      });
+    }
+    return buildForGroupBy(null);
+  };
+
+  const handleExpandedCellPopover = (e, node, mIdx, rawVal, periodLabel) => {
+    const ddData = buildNodeCellPopoverData({ node, mIdx, periodLabel, cellVal: rawVal });
+    if (!ddData) return;
+    setActivePopover({
+      isOpen: true,
+      targetRect: e.currentTarget.getBoundingClientRect(),
+      title: ddData.title,
+      period: ddData.period,
+      total: ddData.total,
+      items: ddData.items || [],
+      sections: null,
+      isLoading: false,
+      _clickParams: null,
+    });
+  };
+
   const handleDownloadCSV = () => {
     const dateStr = new Date().toISOString().split("T")[0];
     const fyName = (activeYear?.fyLabel || activeYear?.displayTitle || "FY").replace(/\s+/g, "_");
@@ -774,7 +918,7 @@ export default function PerformanceFYView({
     exportRows.push([`Performance: ${activeYear?.fyLabel || activeYear?.displayTitle}`]);
     exportRows.push([]);
     exportRows.push(["Metric", ...(activeYear?.headerMonths || []), "", "Total"]);
-    (activeYear?.rows || []).forEach((r) => {
+    (activeYear?.rows || []).forEach((r, rIdx) => {
       const lbl = String(r.label || "").trim();
       if (!lbl || lbl.toLowerCase() === "hide" || (!showNBToFind && isNBToFindLabel(lbl))) return;
       const rowStyle = getRowStyle(lbl);
@@ -782,11 +926,37 @@ export default function PerformanceFYView({
         exportRows.push([lbl]);
       } else {
         exportRows.push([lbl, ...(r.monthlyValues || []), "", r.totalVal || ""]);
+        const expType = expansionsEnabled && !isYear0 && !rowStyle.isHeader
+          ? getPerformanceRowExpansionType(lbl, {
+              isNoGrossProfitMode,
+              isRestricted: isSenior,
+              isRowRedacted: isPerfRowRedacted(r),
+            })
+          : null;
+        const expRowKey = `${rIdx}:${expType || ""}`;
+        if (expType && expandedRows[expRowKey]) {
+          const nodes = getMainRowExpNodes(r, expType, expRowKey);
+          const subCsvRows = flattenExpandedNodesForCsv(nodes, expandedSubNodes, (node) => {
+            const labelCell = `${"  ".repeat(node.depth || 1)}${node.label}${node.subLabel ? ` (${node.subLabel})` : ""}`;
+            if (node.isDimensionGroup || node.isDimensionEmpty) {
+              return [labelCell, ...Array((activeYear?.headerMonths || []).length).fill(""), "", ""];
+            }
+            return [
+              labelCell,
+              ...(node.monthlyValues || []).map((v) =>
+                universalFormatMoney(v, 0, currencySymbol, thousandsSeparator)
+              ),
+              "",
+              universalFormatMoney(node.totalValue, 0, currencySymbol, thousandsSeparator),
+            ];
+          });
+          exportRows.push(...subCsvRows);
+        }
       }
     });
 
     if (hasFull12Months && summaryRowDefs.length > 0) {
-      const appendSummaryCsvSection = (sectionTitle, periods) => {
+      const appendSummaryCsvSection = (sectionTitle, tableKey, periods) => {
         exportRows.push([]);
         exportRows.push([sectionTitle]);
         exportRows.push(["Metric", ...periods.map((p) => p.fullLabel)]);
@@ -795,16 +965,33 @@ export default function PerformanceFYView({
           if (def.kind === "spacer") return;
           const vals = periods.map((p) => computeSummaryCell(def, p.startIdx, p.endIdx).displayVal);
           exportRows.push([def.row.label, ...vals]);
+          const sumKey = `${tableKey}:${def.key}`;
+          if (getSummaryDefExpansionType(def.key) && expandedSummaryRows[sumKey]) {
+            const nodes = getSummaryRowExpNodes(def, periods, sumKey);
+            const subCsvRows = flattenExpandedNodesForCsv(nodes, expandedSummarySubNodes, (node) => {
+              const labelCell = `${"  ".repeat(node.depth || 1)}${node.label}${node.subLabel ? ` (${node.subLabel})` : ""}`;
+              if (node.isDimensionGroup || node.isDimensionEmpty) {
+                return [labelCell, ...Array(periods.length).fill("")];
+              }
+              return [
+                labelCell,
+                ...(node.monthlyValues || []).map((v) =>
+                  universalFormatMoney(v, 0, currencySymbol, thousandsSeparator)
+                ),
+              ];
+            });
+            exportRows.push(...subCsvRows);
+          }
         });
       };
-      appendSummaryCsvSection("Quarters", quarters);
-      appendSummaryCsvSection("Halves", halves);
+      appendSummaryCsvSection("Quarters", "quarters", quarters);
+      appendSummaryCsvSection("Halves", "halves", halves);
     }
 
     downloadCsv(`Pulse_Performance_${fyName}_${dateStr}.csv`, exportRows);
   };
 
-  const renderPeriodSummaryTable = ({ title, periods, scrollRef, wrapperClassName }) => {
+  const renderPeriodSummaryTable = ({ title, tableKey, periods, scrollRef, wrapperClassName }) => {
     if (!hasFull12Months || !periods || periods.length === 0 || summaryRowDefs.length === 0) {
       return null;
     }
@@ -967,10 +1154,18 @@ export default function PerformanceFYView({
                     const isMarginRow = Boolean(rowStyle.isMarginRow);
                     const isMajor = Boolean(def.isMajor && rowStyle.isMajor);
                     const rowHeight = isMajor ? "34px" : isMarginRow ? "28px" : "30px";
+                    const sumExpType = getSummaryDefExpansionType(def.key);
+                    const sumExpKey = `${tableKey}:${def.key}`;
+                    const isSumExpanded = Boolean(sumExpType && expandedSummaryRows[sumExpKey]);
+                    const toggleSumRow = () => {
+                      if (!sumExpType) return;
+                      setExpandedSummaryRows((prev) => ({ ...prev, [sumExpKey]: !prev[sumExpKey] }));
+                    };
+                    const sumNodes = isSumExpanded ? getSummaryRowExpNodes(def, periods, sumExpKey) : [];
 
                     return (
+                      <React.Fragment key={def.key}>
                       <tr
-                        key={def.key}
                         style={{
                           height: rowHeight,
                           borderBottom: isMajor ? "2px solid #cbd5e1" : "1px solid #f1f5f9",
@@ -979,6 +1174,7 @@ export default function PerformanceFYView({
                         }}
                       >
                         <td
+                          onClick={sumExpType ? toggleSumRow : undefined}
                           style={{
                             padding: isMarginRow ? "4px 10px" : "6px 10px",
                             color: isMajor ? "#ffffff" : rowStyle.color,
@@ -994,10 +1190,20 @@ export default function PerformanceFYView({
                             overflow: "hidden",
                             textOverflow: "ellipsis",
                             whiteSpace: "nowrap",
+                            cursor: sumExpType ? "pointer" : "default",
                             boxShadow: "2px 0 3px rgba(0,0,0,0.02)",
                           }}
                           title={label}
                         >
+                          {sumExpType && (
+                            <SubtleExpansionArrow
+                              isExpanded={isSumExpanded}
+                              onToggle={toggleSumRow}
+                              isMajor={isMajor}
+                              leftPx="2px"
+                              label={label}
+                            />
+                          )}
                           {label}
                         </td>
 
@@ -1104,6 +1310,28 @@ export default function PerformanceFYView({
                           );
                         })}
                       </tr>
+                      {isSumExpanded && (
+                        <PerformanceExpandedRows
+                          nodes={sumNodes}
+                          openMap={expandedSummarySubNodes}
+                          onToggleNode={(nKey) =>
+                            setExpandedSummarySubNodes((prev) => ({ ...prev, [nKey]: !prev[nKey] }))
+                          }
+                          monthStatuses={periods.map((p) => p.status.type)}
+                          colCount={periods.length}
+                          colSpans={periods.map((p) => p.span)}
+                          hasTotalCol={false}
+                          currencySymbol={currencySymbol}
+                          thousandsSeparator={thousandsSeparator}
+                          isLoading={!keyData && isLoading}
+                          alignSummaryCenter={true}
+                          onCellPopoverClick={(e, node, pIdx, rawVal) =>
+                            handleExpandedCellPopover(e, node, pIdx, rawVal, periods[pIdx]?.fullLabel || "")
+                          }
+                          cellPadding="4px 10px"
+                        />
+                      )}
+                      </React.Fragment>
                     );
                   })}
                 </tbody>
@@ -1499,10 +1727,24 @@ export default function PerformanceFYView({
                 // Row height: narrower for KPI margin rows (21px) vs regular (25px) vs major (32px)
                 const rowHeight = rowStyle.isMajor ? "32px" : isMarginRow ? "21px" : "25px";
                 const fontSize = rowStyle.isMajor ? "13px" : isMarginRow ? "11px" : rowStyle.isHeader ? "11px" : "11.5px";
+                const expType = expansionsEnabled && !isYear0 && !rowStyle.isHeader
+                  ? getPerformanceRowExpansionType(label, {
+                      isNoGrossProfitMode,
+                      isRestricted: isSenior,
+                      isRowRedacted: isPerfRowRedacted(row),
+                    })
+                  : null;
+                const expRowKey = `${rIdx}:${expType || ""}`;
+                const isRowExpanded = Boolean(expType && expandedRows[expRowKey]);
+                const toggleMainRow = () => {
+                  if (!expType) return;
+                  setExpandedRows((prev) => ({ ...prev, [expRowKey]: !prev[expRowKey] }));
+                };
+                const expNodes = isRowExpanded ? getMainRowExpNodes(row, expType, expRowKey) : [];
 
                 return (
+                  <React.Fragment key={rIdx}>
                   <tr
-                    key={rIdx}
                     style={{
                       height: rowHeight,
                       borderBottom: rowStyle.isMajor ? "2px solid #cbd5e1" : "1px solid #f1f5f9",
@@ -1512,6 +1754,7 @@ export default function PerformanceFYView({
                   >
                     {/* Sticky Line Item Column */}
                     <td
+                      onClick={expType ? toggleMainRow : undefined}
                       style={{
                         padding: rowStyle.isHeader ? "5px 10px" : isMarginRow ? "2px 10px" : "4.5px 10px",
                         color: rowStyle.isMajor ? "#ffffff" : rowStyle.color,
@@ -1532,10 +1775,19 @@ export default function PerformanceFYView({
                         overflow: "hidden",
                         textOverflow: "ellipsis",
                         whiteSpace: "nowrap",
+                        cursor: expType ? "pointer" : "default",
                         boxShadow: "2px 0 3px rgba(0,0,0,0.02)",
                       }}
                       title={label}
                     >
+                      {expType && (
+                        <SubtleExpansionArrow
+                          isExpanded={isRowExpanded}
+                          onToggle={toggleMainRow}
+                          isMajor={Boolean(rowStyle.isMajor)}
+                          label={label}
+                        />
+                      )}
                       {label}
                     </td>
 
@@ -1745,6 +1997,29 @@ export default function PerformanceFYView({
                       );
                     })()}
                   </tr>
+                  {isRowExpanded && (
+                    <PerformanceExpandedRows
+                      nodes={expNodes}
+                      openMap={expandedSubNodes}
+                      onToggleNode={(nKey) =>
+                        setExpandedSubNodes((prev) => ({ ...prev, [nKey]: !prev[nKey] }))
+                      }
+                      monthStatuses={activeYear.statusValues || activeYear.monthStatuses || []}
+                      colCount={(activeYear.headerMonths || []).length}
+                      hasTotalCol={true}
+                      currencySymbol={currencySymbol}
+                      thousandsSeparator={thousandsSeparator}
+                      isLoading={!keyData && isLoading}
+                      onCellPopoverClick={(e, node, mIdx, rawVal) => {
+                        const pLbl =
+                          mIdx === -1
+                            ? `${activeYear?.fyLabel || "FY"} total`
+                            : activeYear?.headerMonths?.[mIdx] || `Month ${mIdx + 1}`;
+                        handleExpandedCellPopover(e, node, mIdx, rawVal, pLbl);
+                      }}
+                    />
+                  )}
+                  </React.Fragment>
                 );
               })}
             </tbody>
@@ -1771,12 +2046,14 @@ export default function PerformanceFYView({
         <div style={{ display: "flex", flexDirection: "column", gap: "1.75rem", marginTop: "0.75rem" }}>
           {renderPeriodSummaryTable({
             title: "Quarters",
+            tableKey: "quarters",
             periods: quarters,
             scrollRef: quartersScrollRef,
             wrapperClassName: "fy-quarters-scroll-wrapper",
           })}
           {renderPeriodSummaryTable({
             title: "Halves",
+            tableKey: "halves",
             periods: halves,
             scrollRef: halvesScrollRef,
             wrapperClassName: "fy-halves-scroll-wrapper",

@@ -93,6 +93,7 @@ const ALLOWED_TENANT_KEY_INFO_FIELDS = [
   "key_info_extra",
   "accounting_coa_categories",
   "connector_state",
+  "bridge_fy_start_date",
 ];
 
 // Strict parent-before-child topological order so FK constraints always succeed
@@ -142,6 +143,7 @@ export const RELATIONAL_BACKUP_TABLES = Object.freeze([
   { table: "pulse_cashflow_lines", domain: "client" },
   { table: "pulse_metric_series", domain: "client", optionalTable: true },
   { table: "pulse_calc_dag_states", domain: "client", optionalTable: true },
+  { table: "pulse_scenarios", domain: "client", optionalTable: true },
   { table: "pulse_notes", domain: "client" },
   { table: "pulse_note_replies", domain: "client", keyedBy: "note_id" },
   { table: "eom_cycles_and_tasks", domain: "client", keyedBy: "client_name" },
@@ -695,6 +697,14 @@ export async function importLocalSnapshotToCloud({
       safeCounts[table] = arr.length;
       totalRows += arr.length;
     }
+    for (const legacyTbl of ["pulse_master_sync_configs", "pulse_financial_configs", "pulse_recon_configs"]) {
+      const legacyArr = payload.tables[legacyTbl];
+      if (Array.isArray(legacyArr) && legacyArr.length > 0) {
+        safeTables[legacyTbl] = legacyArr;
+        safeCounts[legacyTbl] = legacyArr.length;
+        totalRows += legacyArr.length;
+      }
+    }
     normalizedPayload = {
       ...payload,
       formatVersion: 2,
@@ -874,7 +884,8 @@ export async function restoreClientSnapshot({
     const isSameClientTarget = Boolean(
       payload.clientName && normalizeClientKey_(payload.clientName) === normalizeClientKey_(canonicalClient)
     );
-    const shouldRemapUuids = !isSameClientTarget || Boolean(payload.clientId && payload.clientId !== clientId);
+    const hasMatchingClientId = Boolean(payload.clientId && payload.clientId === clientId);
+    const shouldRemapUuids = !(isSameClientTarget && hasMatchingClientId);
     const hasNotesInSnapshot = Array.isArray(payload.tables.pulse_notes);
     const targetTables = RELATIONAL_BACKUP_TABLES.filter(
       (t) => (!t.keyedBy || t.keyedBy === "client_id") && allowedDomains.has(t.domain)
@@ -957,6 +968,7 @@ export async function restoreClientSnapshot({
     // Cross-client UUID remap table so importing Client A onto Client B never collides on PKs
     const uuidRemap = new Map();
     const fkCols = [
+      "parent_job_id",
       "retainer_series_id",
       "retainer_period_id",
       "job_id",
@@ -965,6 +977,7 @@ export async function restoreClientSnapshot({
       "job_expense_id",
       "employee_id",
       "outgoing_item_id",
+      "budget_item_id",
       "contractor_entry_id",
       "note_id",
       "period_id",
@@ -1320,6 +1333,18 @@ export async function restoreClientSnapshot({
         ? import("./cacheService.js").then((m) => m.invalidatePmaClientCache(cfgRow.client_sheet_id, cfgRow.master_sheet_id || null, ["all"])).catch(() => { })
         : Promise.resolve(),
     ]);
+
+    if (
+      allowedDomains.has("client") &&
+      (
+        !(Array.isArray(payload.tables.pulse_metric_series) && payload.tables.pulse_metric_series.length > 0) ||
+        !(Array.isArray(payload.tables.pulse_calc_dag_states) && payload.tables.pulse_calc_dag_states.length > 0)
+      )
+    ) {
+      await import("./calcEngine/pureRelationalCalcEngine.js")
+        .then((m) => m.recalculateClientPureRelational({ clientId, clientName: canonicalClient, persist: true }))
+        .catch(() => { });
+    }
 
     const isLiveBridgedTarget =
       !skipSheetBridgeSync &&

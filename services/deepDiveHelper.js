@@ -404,11 +404,15 @@ export const DeepDiveEngine = {
         }
 
         results.push({
+          jobKey: String(job.jobUuid || job.id || `${job.client || "General"}|${job.jobName || ""}|${job.rowNumber || ""}`),
           client: job.client || "General",
           name: job.jobName || "",
           amount: monthlyAmount,
           totalAmount: rawAmount,
           type: job.projectRetainer || "Project",
+          isRetainer: Boolean(isRetainer),
+          productLine: String(job.productLine || "").trim(),
+          leadSource: String(job.leadSource || "").trim(),
           detail,
           startStr: job.startDate,
           endStr: job.endDate,
@@ -1009,6 +1013,7 @@ export const CashDeepDiveEngine = {
                 ? `Direct cost (Month ${monthCount})`
                 : (ref ? `${ref} (Month ${monthCount})` : `Retainer Month ${monthCount}`);
               results.push({
+                jobKey: String(job.jobUuid || job.id || `${job.client || "General"}|${job.jobName || ""}|${job.rowNumber || ""}`),
                 client: job.client,
                 name: job.jobName,
                 desc: isPipelineType ? "" : desc,
@@ -1017,6 +1022,10 @@ export const CashDeepDiveEngine = {
                 status: isPipelineType ? "" : status,
                 isPipeline: isPipelineType,
                 type: job.projectRetainer || "Retainer",
+                jobType: "Retainer",
+                productLine: String(job.productLine || "").trim(),
+                leadSource: String(job.leadSource || "").trim(),
+                likelihood: isJobPipeline ? (job.likelihood || "50%") : "100%",
               });
             }
           }
@@ -1056,6 +1065,7 @@ export const CashDeepDiveEngine = {
               actualDesc = `${actualDesc} (part payment)`;
             }
             results.push({
+              jobKey: String(job.jobUuid || job.id || `${job.client || "General"}|${job.jobName || ""}|${job.rowNumber || ""}`),
               client: job.client,
               name: job.jobName,
               desc: isPipelineType ? "" : actualDesc,
@@ -1065,6 +1075,10 @@ export const CashDeepDiveEngine = {
               isPipeline: isPipelineType,
               isPartPayment: isSplitTranche,
               type: job.projectRetainer || "Project",
+              jobType: isRetainer ? "Retainer" : "Project",
+              productLine: String(job.productLine || "").trim(),
+              leadSource: String(job.leadSource || "").trim(),
+              likelihood: isJobPipeline ? (job.likelihood || "50%") : "100%",
             });
           }
         }
@@ -1075,7 +1089,7 @@ export const CashDeepDiveEngine = {
     return results;
   },
 
-  getSalariesCash(targetDate, salariesData) {
+  getSalariesCash(targetDate, salariesData, keyData = null) {
     const results = [];
     if (!salariesData || !salariesData.deepDive || !salariesData.monthHeaders) return results;
 
@@ -1106,6 +1120,17 @@ export const CashDeepDiveEngine = {
     if (Math.abs(netPayroll) > 0.01) results.push({ name: "Net Payroll", amount: netPayroll });
     if (Math.abs(hmrc) > 0.01) results.push({ name: "HMRC (PAYE & NICs)", amount: hmrc });
     if (Math.abs(pension) > 0.01) results.push({ name: "Pension", amount: pension });
+
+    if (keyData?.outgoingsMeta?.profitShareCash && keyData?.outgoings?.headers) {
+      const ymMap = CashDeepDiveEngine.getOutgoingsHeaderYmMap(keyData.outgoings.headers);
+      const hit = ymMap.get(`${targetYear}-${targetMonth}`);
+      if (hit) {
+        const psCash = parseMoney(keyData.outgoingsMeta.profitShareCash?.[hit.y - 1]?.[hit.c] || 0);
+        if (Math.abs(psCash) >= 0.01) {
+          results.push({ name: "Profit share payment", amount: -psCash });
+        }
+      }
+    }
 
     return results;
   },
@@ -1963,18 +1988,26 @@ export function buildDeepDiveData({
 
       if (foundYIdx !== -1 && foundMIdx !== -1) {
         if (isDel && keyData.outgoingsMeta.salariesDel?.[foundYIdx]) {
-          actualSalaries += parseMoney(keyData.outgoingsMeta.salariesDel[foundYIdx][foundMIdx]);
+          actualSalaries +=
+            parseMoney(keyData.outgoingsMeta.salariesDel[foundYIdx][foundMIdx]) +
+            parseMoney(keyData.outgoingsMeta.profitShareReleaseDel?.[foundYIdx]?.[foundMIdx] || 0);
         } else if (!isDel && keyData.outgoingsMeta.salariesNonDel?.[foundYIdx]) {
-          actualSalaries += parseMoney(keyData.outgoingsMeta.salariesNonDel[foundYIdx][foundMIdx]);
+          actualSalaries +=
+            parseMoney(keyData.outgoingsMeta.salariesNonDel[foundYIdx][foundMIdx]) +
+            parseMoney(keyData.outgoingsMeta.profitShareReleaseNonDel?.[foundYIdx]?.[foundMIdx] || 0);
         }
       } else if (!keyData.outgoings?.headers && yearIndex >= 1) {
         // Fallback to yearIndex - 1 and (mIdx + i) when headers are absent
         const fallbackY = yearIndex - 1;
         const fallbackM = (mIdx + i) % 12;
         if (isDel && keyData.outgoingsMeta?.salariesDel?.[fallbackY]) {
-          actualSalaries += parseMoney(keyData.outgoingsMeta.salariesDel[fallbackY][fallbackM]);
+          actualSalaries +=
+            parseMoney(keyData.outgoingsMeta.salariesDel[fallbackY][fallbackM]) +
+            parseMoney(keyData.outgoingsMeta.profitShareReleaseDel?.[fallbackY]?.[fallbackM] || 0);
         } else if (!isDel && keyData.outgoingsMeta?.salariesNonDel?.[fallbackY]) {
-          actualSalaries += parseMoney(keyData.outgoingsMeta.salariesNonDel[fallbackY][fallbackM]);
+          actualSalaries +=
+            parseMoney(keyData.outgoingsMeta.salariesNonDel[fallbackY][fallbackM]) +
+            parseMoney(keyData.outgoingsMeta.profitShareReleaseNonDel?.[fallbackY]?.[fallbackM] || 0);
         }
       }
     }
@@ -2105,9 +2138,10 @@ export function buildDeepDiveData({
 
     const conTotal = Math.round(contractors.reduce((s, c) => s + c.amount, 0) * 100) / 100;
 
-    // D. Additional staff costs: Making up CoS & Profit share
+    // D. Additional staff costs: Making up CoS, Profit share & Profit share accrual release
     let cosTotal = 0;
     let psTotal = 0;
+    let psReleaseTotal = 0;
     let manualStaffAdjTotal = 0;
 
     for (let i = 0; i < monthCount; i++) {
@@ -2154,10 +2188,19 @@ export function buildDeepDiveData({
             }
           }
         }
+        if (keyData.outgoingsMeta) {
+          const psRelArr = isDel
+            ? keyData.outgoingsMeta.profitShareReleaseDel?.[foundYIdx]
+            : keyData.outgoingsMeta.profitShareReleaseNonDel?.[foundYIdx];
+          if (psRelArr) {
+            psReleaseTotal += parseMoney(psRelArr[foundMIdx] || 0);
+          }
+        }
       }
     }
     cosTotal = Math.round(cosTotal * 100) / 100;
     psTotal = Math.round(psTotal * 100) / 100;
+    psReleaseTotal = Math.round(psReleaseTotal * 100) / 100;
     manualStaffAdjTotal = Math.round(manualStaffAdjTotal * 100) / 100;
 
     // Build expandable and flat sections matching original WebApp (WebApp.html lines 16428-16520)
@@ -2168,7 +2211,7 @@ export function buildDeepDiveData({
       // In the original app (WebApp.html line 16431):
       // restrictedTotal = cellTotal - conTotal - addTotal;
       // This includes salaries and dividends combined in the cell, without exposing dividend details.
-      const restrictedTotal = Math.round((targetCellVal - conTotal - cosTotal - psTotal - manualStaffAdjTotal) * 100) / 100;
+      const restrictedTotal = Math.round((targetCellVal - conTotal - cosTotal - psTotal + psReleaseTotal - manualStaffAdjTotal) * 100) / 100;
       if (Math.abs(restrictedTotal) >= 0.01) {
         sections.push({
           key: "salaries",
@@ -2230,6 +2273,16 @@ export function buildDeepDiveData({
       });
     }
 
+    if (Math.abs(psReleaseTotal) >= 0.01) {
+      sections.push({
+        key: "profitShareRelease",
+        title: "Profit share accrual release",
+        amount: -psReleaseTotal,
+        isAccordion: false,
+        items: [],
+      });
+    }
+
     if (Math.abs(manualStaffAdjTotal) >= 0.01) {
       sections.push({
         key: "manualStaffAdj",
@@ -2241,7 +2294,7 @@ export function buildDeepDiveData({
     }
 
     // Drift / Rounding adjustment is strictly restricted to full users (WebApp.html line 16513)
-    const calculatedTotal = salTotal + divTotal + conTotal + cosTotal + psTotal + manualStaffAdjTotal;
+    const calculatedTotal = salTotal + divTotal + conTotal + cosTotal + psTotal - psReleaseTotal + manualStaffAdjTotal;
     let hasStaffDriftAdj = isRestricted;
     if (!isRestricted) {
       let drift = Math.round((targetCellVal - calculatedTotal) * 100) / 100;
@@ -2644,7 +2697,7 @@ export function buildDeepDiveData({
       };
     }
 
-    const items = CashDeepDiveEngine.getSalariesCash(effectiveDate, keyData.salaries);
+    const items = CashDeepDiveEngine.getSalariesCash(effectiveDate, keyData.salaries, keyData);
     let total = items.reduce((sum, item) => sum + item.amount, 0);
 
     const targetCellVal = parseMoney(cellValue);
@@ -3087,6 +3140,14 @@ export function buildBudgetDeepDiveData({
           : round2(sumSlice(isDel ? breakdown.profitShare.del : breakdown.profitShare.nonDel));
     }
 
+    let psReleaseTotal = 0;
+    if (breakdown?.profitShareRelease) {
+      psReleaseTotal =
+        !useGpMethod && !isDel
+          ? round2(sumSlice(breakdown.profitShareRelease.del) + sumSlice(breakdown.profitShareRelease.nonDel))
+          : round2(sumSlice(isDel ? breakdown.profitShareRelease.del : breakdown.profitShareRelease.nonDel));
+    }
+
     const sections = [];
     if (Math.abs(salTotal) >= 0.01) {
       sections.push({
@@ -3133,8 +3194,17 @@ export function buildBudgetDeepDiveData({
         items: [],
       });
     }
+    if (Math.abs(psReleaseTotal) >= 0.01) {
+      sections.push({
+        key: "profitShareRelease",
+        title: "Profit share accrual release",
+        amount: -psReleaseTotal,
+        isAccordion: false,
+        items: [],
+      });
+    }
 
-    const calculatedTotal = round2(salTotal + divTotal + conTotal + cosTotal + psTotal);
+    const calculatedTotal = round2(salTotal + divTotal + conTotal + cosTotal + psTotal - psReleaseTotal);
     const drift = round2(targetCellVal - calculatedTotal);
     const hasDriftAdj = Math.abs(drift) > 2;
     if (hasDriftAdj) {

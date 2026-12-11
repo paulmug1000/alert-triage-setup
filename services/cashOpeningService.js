@@ -37,6 +37,7 @@ import { redisClient } from "./redisClient.js";
 import { getSettingsRedisKey } from "./clientSettingsService.js";
 import {
   saveClientCashBankBreakdownMonth,
+  deleteClientCashBankBreakdownMonth,
   sanitizeBreakdownAccounts,
   buildRow36FormulaFromAccounts,
 } from "./cashBankBreakdownService.js";
@@ -413,7 +414,7 @@ export async function detectCashOpeningBalances({ clientName, masterSheetId }) {
     const cashValues = Array.isArray(finRes?.tabs?.Cash?.values) ? finRes.tabs.Cash.values : [];
     cashHdrRow = Array.isArray(cashValues[0]) ? [...cashValues[0]] : [];
     if (!cashHdrRow.slice(1).some((v) => String(v || "").trim())) {
-      const fyMonths = Array.isArray(tki?.fyCalendar?.months) ? tki.fyCalendar.months : [];
+      const fyMonths = tki?.bridgeFyCalendar?.months || tki?.fyCalendar?.months || [];
       cashHdrRow = [""];
       for (let m = 0; m < Math.min(36, fyMonths.length); m++) {
         cashHdrRow[1 + m] = fyMonths[m]?.label || fyMonths[m]?.ym || "";
@@ -711,7 +712,7 @@ export async function saveCashOpeningBalances({ clientName, masterSheetId, updat
     if (finHdr.slice(1).some((v) => String(v || "").trim())) {
       cashHdrRow = finHdr;
     } else {
-      const fyMonths = Array.isArray(tki?.fyCalendar?.months) ? tki.fyCalendar.months : [];
+      const fyMonths = tki?.bridgeFyCalendar?.months || tki?.fyCalendar?.months || [];
       cashHdrRow = [""];
       for (let m = 0; m < Math.min(36, fyMonths.length); m++) {
         cashHdrRow[1 + m] = fyMonths[m]?.label || fyMonths[m]?.ym || "";
@@ -834,16 +835,26 @@ export async function saveCashOpeningBalances({ clientName, masterSheetId, updat
       clientSheetId: cleanClientId,
       updates: directUpdates,
       isAdmin: true,
+      confirmFormulaOverride: true,
       preserveBankBreakdown: breakdownSaves.length > 0,
     });
-    if (!directRes?.handled) {
-      throw new Error("Failed to save relational cash opening balances.");
+    if (!directRes?.handled || directRes.success === false) {
+      throw new Error(directRes?.error || "Failed to save relational cash opening balances.");
     }
+    const breakdownMonthSet = new Set(breakdownSaves.map((b) => String(b?.monthKey || "").trim()).filter(Boolean));
     for (const bd of breakdownSaves) {
       if (bd.clientName) {
         await saveClientCashBankBreakdownMonth(bd).catch((err) => {
           console.warn("Failed to persist setup cash bank breakdown:", err.message);
         });
+      }
+    }
+    for (const u of directUpdates) {
+      if (u.sheetRow === 36 && u.monthKey && !breakdownMonthSet.has(String(u.monthKey).trim())) {
+        await deleteClientCashBankBreakdownMonth({
+          clientName: resolvedClientForSave,
+          monthKey: u.monthKey,
+        }).catch(() => {});
       }
     }
     await invalidatePmaClientCache(cleanClientId, cleanMasterId, ["cash", "dashboard", "views", "all"]).catch(() => { });

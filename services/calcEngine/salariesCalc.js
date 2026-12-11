@@ -108,7 +108,7 @@ export function isEmployeeActiveInMonth(empCtxOrRow, mInfo) {
   if (startSerial === null || startSerial > mEnd) {
     return false;
   }
-  if (endSerial !== null && startSerial < mStart && endSerial < mStart) {
+  if (endSerial !== null && (endSerial < mStart || endSerial < startSerial)) {
     return false;
   }
   return true;
@@ -231,7 +231,19 @@ function computeEmployeeForecastForMonth_(empCtx, mInfo, tbl) {
   };
 }
 
-function rewriteEmployeeRowScalarRefs_(formulaStr, sheetRowNum) {
+function salColIdxToLetters_(colIdx0) {
+  let n = Number(colIdx0) + 1;
+  if (!Number.isInteger(n) || n <= 0) return "";
+  let s = "";
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    s = String.fromCharCode(65 + rem) + s;
+    n = Math.floor((n - 1) / 26);
+  }
+  return s;
+}
+
+function rewriteEmployeeRowScalarRefs_(formulaStr, sheetRowNum, monthlySalaryColIdx = -1) {
   if (typeof formulaStr !== "string" || !formulaStr) return formulaStr;
   const row = Number(sheetRowNum);
   if (!Number.isInteger(row) || row <= 0) return formulaStr;
@@ -241,25 +253,29 @@ function rewriteEmployeeRowScalarRefs_(formulaStr, sheetRowNum) {
     D: "@{emp.fte}",
     G: "@{emp.delivery_pct}",
   };
-  const refRegex = new RegExp(`(^|[^A-Z0-9_!])\\$?([CDG])\\$?${row}(?![0-9A-Z_])`, "gi");
+  const salColLetter = monthlySalaryColIdx >= 0 ? salColIdxToLetters_(monthlySalaryColIdx) : "";
+  const refRegex = new RegExp(`(^|[^A-Z0-9_!])\\$?([A-Z]+)\\$?${row}(?![0-9A-Z_])`, "gi");
   const segments = formulaStr.split(/("(?:[^"]|"")*")/);
   for (let i = 0; i < segments.length; i += 2) {
     segments[i] = segments[i].replace(refRegex, (full, prefix, col) => {
-      const replacement = colMetricMap[String(col).toUpperCase()];
+      const cu = String(col).toUpperCase();
+      if (salColLetter && cu === salColLetter) return `${prefix}@{emp.monthly_salary}`;
+      const replacement = colMetricMap[cu];
       return replacement ? `${prefix}${replacement}` : full;
     });
   }
   return segments.join("");
 }
 
-function evaluateEmployeeOverrideFormula_(formulaStr, empCtx) {
-  const rewritten = rewriteEmployeeRowScalarRefs_(formulaStr, empCtx?.sheetRowNum);
+function evaluateEmployeeOverrideFormula_(formulaStr, empCtx, monthlySalaryColIdx = -1, monthlySalaryVal = 0) {
+  const rewritten = rewriteEmployeeRowScalarRefs_(formulaStr, empCtx?.sheetRowNum, monthlySalaryColIdx);
   const ev = evaluateSemanticFormula(
     rewritten,
     (metricKey) => {
       if (/\.fte_salary$/.test(metricKey)) return empCtx.fteSalary;
       if (/\.fte$/.test(metricKey)) return empCtx.fte;
       if (/\.delivery_pct$/.test(metricKey)) return empCtx.deliveryPct;
+      if (/\.monthly_salary$/.test(metricKey)) return monthlySalaryVal;
       return 0;
     },
     { strictNoSheetCoords: false }
@@ -267,7 +283,7 @@ function evaluateEmployeeOverrideFormula_(formulaStr, empCtx) {
   return ev.ok && Number.isFinite(ev.value) ? ev.value : null;
 }
 
-function resolveEmployeeOverrideValue_(emp, empCtx, ym, colIdx, fieldKey) {
+function resolveEmployeeOverrideValue_(emp, empCtx, ym, colIdx, fieldKey, monthlySalaryColIdx = -1, monthlySalaryVal = 0) {
   const ymKey = `${ym}:${fieldKey}`;
   const ymOverrides = emp?.monthly_ym_overrides;
   const colOverrides = emp?.monthly_overrides;
@@ -275,7 +291,7 @@ function resolveEmployeeOverrideValue_(emp, empCtx, ym, colIdx, fieldKey) {
   // Evaluate explicit formula first even when a cached scalar also exists in monthly_overrides / monthly_ym_overrides
   const fStr = emp?.field_formulas?.[`ym:${ymKey}`] ?? emp?.custom_formulas?.[String(colIdx)];
   if (typeof fStr === "string" && fStr.trim().startsWith("=")) {
-    const fVal = evaluateEmployeeOverrideFormula_(fStr, empCtx);
+    const fVal = evaluateEmployeeOverrideFormula_(fStr, empCtx, monthlySalaryColIdx, monthlySalaryVal);
     if (fVal !== null) return fVal;
   }
 
@@ -381,8 +397,10 @@ export function computeSalariesRollups({
 
       for (const f of SAL_FIELDS) {
         const bm = m - (Number(windowOffsetMonths) || 0);
-        const colIdx = bm >= 0 && bm < 36 ? 11 + bm * 7 + f.colOffset : -1;
-        const ov = resolveEmployeeOverrideValue_(ctx.emp, ctx, mInfo.ym, colIdx, f.key);
+        const monthlySalColIdx = bm >= 0 && bm < 36 ? 11 + bm * 7 : -1;
+        const colIdx = monthlySalColIdx >= 0 ? monthlySalColIdx + f.colOffset : -1;
+        const resolvedSalVal = f.key === "salary" ? fc.salary : (eff.salary ?? fc.salary);
+        const ov = resolveEmployeeOverrideValue_(ctx.emp, ctx, mInfo.ym, colIdx, f.key, monthlySalColIdx, resolvedSalVal);
         const val = ov !== null ? ov : fc[f.key];
         eff[f.key] = val;
         totals[f.key] += val;

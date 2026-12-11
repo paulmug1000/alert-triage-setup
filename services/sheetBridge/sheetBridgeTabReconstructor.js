@@ -91,11 +91,11 @@ function setGridCellDirect_(grid, r0, c0, val) {
   grid[r0][c0] = val !== undefined && val !== null ? val : "";
 }
 
-function applySparseRollupsToGrid_(valuesGrid, sparseRows = {}) {
+function applySparseRollupsToGrid_(valuesGrid, sparseRows = {}, { skipRow0 = false } = {}) {
   if (!sparseRows || typeof sparseRows !== "object") return;
   for (const [rKey, rowObj] of Object.entries(sparseRows)) {
     const r0 = parseInt(rKey, 10);
-    if (!Number.isInteger(r0) || r0 < 0 || !rowObj || typeof rowObj !== "object") continue;
+    if (!Number.isInteger(r0) || r0 < 0 || (skipRow0 && r0 === 0) || !rowObj || typeof rowObj !== "object") continue;
     for (const [cKey, val] of Object.entries(rowObj)) {
       const c0 = parseInt(cKey, 10);
       if (!Number.isInteger(c0) || c0 < 0) continue;
@@ -106,12 +106,12 @@ function applySparseRollupsToGrid_(valuesGrid, sparseRows = {}) {
 
 function resolveOutgoingsSectionLocal_(rowNum) {
   if (rowNum >= 13 && rowNum <= 110) return "contractor";
-  if (rowNum >= 113 && rowNum <= 122) return "dividend";
+  if (rowNum === 118 || rowNum === 119) return "dividend";
   if (rowNum >= 126 && rowNum <= 224) return "expense";
   if (rowNum >= 225 && rowNum <= 226) return "expense_total";
   if (rowNum >= 262 && rowNum <= 271) return "non_op_income";
   if (rowNum >= 282 && rowNum <= 291) return "non_op_expense";
-  if (rowNum === 111 || rowNum === 112) return "system";
+  if (rowNum === 111 || rowNum === 112 || rowNum === 238) return "system";
   return null;
 }
 
@@ -124,10 +124,14 @@ function clone2D_(grid) {
  * Reconstructs `{ valuesGrid, notesGrid }` for a client operating input tab strictly
  * from a preloaded Phase 3 relational bundle for Google Sheet Bridge projection.
  */
-export function reconstructBridgeInputsTabFromBundle(bundle, tabName) {
+export function reconstructBridgeInputsTabFromBundle(
+  bundle,
+  tabName,
+  { ymLookupsOverride = null, strictYmWindow = false } = {}
+) {
   if (!bundle) return { valuesGrid: [], notesGrid: {} };
   const rollups = bundle.rollups && typeof bundle.rollups === "object" ? bundle.rollups : {};
-  const ymLookups = buildClientHeaderYmLookups({ rollups, inputsBundle: bundle });
+  const ymLookups = ymLookupsOverride || buildClientHeaderYmLookups({ rollups, inputsBundle: bundle });
 
   if (tabName === "Salaries") {
     const salR = rollups._salariesRollups && typeof rollups._salariesRollups === "object" ? rollups._salariesRollups : {};
@@ -141,45 +145,65 @@ export function reconstructBridgeInputsTabFromBundle(bundle, tabName) {
       }
     }
 
-    applySparseRollupsToGrid_(valuesGrid, salR.rows || {});
+    applySparseRollupsToGrid_(valuesGrid, salR.rows || {}, { skipRow0: strictYmWindow });
+
+    const usedEmpRows = new Set();
+    for (const emp of bundle.employees || []) {
+      const rn = Number(emp?.sheet_row_num);
+      if (emp?.sheet_row_num != null && Number.isInteger(rn) && rn >= 4 && rn <= 53) usedEmpRows.add(rn);
+    }
+    const allocateSalRow_ = (emp) => {
+      const pinned = Number(emp?.sheet_row_num);
+      if (emp?.sheet_row_num != null && Number.isInteger(pinned) && pinned >= 4 && pinned <= 53) return pinned;
+      for (let cand = 4; cand <= 53; cand++) {
+        if (!usedEmpRows.has(cand)) {
+          usedEmpRows.add(cand);
+          return cand;
+        }
+      }
+      return null;
+    };
 
     for (const emp of bundle.employees || []) {
-      const r0 = Number(emp.sheet_row_num) - 1;
+      const rowNum = allocateSalRow_(emp);
+      const r0 = rowNum !== null ? rowNum - 1 : -1;
       if (!Number.isInteger(r0) || r0 < 3 || r0 > 52) continue;
       const rawScalars = emp.raw_scalars && typeof emp.raw_scalars === "object" ? emp.raw_scalars : {};
+      const mergeSemSalaryMap_ = (legacyObj, semObj, semMapObj) => {
+        if (strictYmWindow) return { ...(semMapObj || {}) };
+        const legCopy = legacyObj && typeof legacyObj === "object" ? { ...legacyObj } : {};
+        if (semMapObj && semObj && ymLookups?.Salaries?.colToKey instanceof Map) {
+          let minInWin = "";
+          for (const key of ymLookups.Salaries.colToKey.values()) {
+            const ym = String(key || "").slice(0, 7);
+            if (/^\d{4}-\d{2}$/.test(ym) && (!minInWin || ym < minInWin)) minInWin = ym;
+          }
+          if (minInWin && Object.keys(semObj).some((k) => /^\d{4}-\d{2}/.test(k) && k.slice(0, 7) < minInWin)) {
+            for (const c of ymLookups.Salaries.colToKey.keys()) delete legCopy[String(c)];
+          }
+        }
+        return { ...legCopy, ...(semMapObj || {}) };
+      };
       const semOverrides =
         emp.monthly_ym_overrides && typeof emp.monthly_ym_overrides === "object" && Object.keys(emp.monthly_ym_overrides).length > 0
           ? convertSalariesSemanticMapToColMap(emp.monthly_ym_overrides, ymLookups.Salaries)
           : null;
-      const monthlyOverrides = {
-        ...(emp.monthly_overrides && typeof emp.monthly_overrides === "object" ? emp.monthly_overrides : {}),
-        ...(semOverrides || {}),
-      };
+      const monthlyOverrides = mergeSemSalaryMap_(emp.monthly_overrides, emp.monthly_ym_overrides, semOverrides);
       const semForecasts =
         emp.monthly_ym_forecasts && typeof emp.monthly_ym_forecasts === "object" && Object.keys(emp.monthly_ym_forecasts).length > 0
           ? convertSalariesSemanticMapToColMap(emp.monthly_ym_forecasts, ymLookups.Salaries)
           : null;
-      const monthlyForecasts = {
-        ...(emp.monthly_forecasts && typeof emp.monthly_forecasts === "object" ? emp.monthly_forecasts : {}),
-        ...(semForecasts || {}),
-      };
+      const monthlyForecasts = mergeSemSalaryMap_(emp.monthly_forecasts, emp.monthly_ym_forecasts, semForecasts);
       const semEffective =
         emp.monthly_ym_effective && typeof emp.monthly_ym_effective === "object" && Object.keys(emp.monthly_ym_effective).length > 0
           ? convertSalariesSemanticMapToColMap(emp.monthly_ym_effective, ymLookups.Salaries)
           : null;
-      const monthlyEffective = {
-        ...(emp.monthly_effective && typeof emp.monthly_effective === "object" ? emp.monthly_effective : {}),
-        ...(semEffective || {}),
-      };
+      const monthlyEffective = mergeSemSalaryMap_(emp.monthly_effective, emp.monthly_ym_effective, semEffective);
       const customFormulas = emp.custom_formulas && typeof emp.custom_formulas === "object" ? emp.custom_formulas : {};
       const cellNotes = emp.cell_notes && typeof emp.cell_notes === "object" ? emp.cell_notes : {};
 
       const hasNonMetaScalars = Object.keys(rawScalars).some((k) => !k.startsWith("_"));
-      const useScalarFallback =
-        !hasNonMetaScalars &&
-        Object.keys(monthlyOverrides).length === 0 &&
-        Object.keys(customFormulas).length === 0 &&
-        Object.keys(cellNotes).length === 0;
+      const useScalarFallback = !hasNonMetaScalars;
       const scalarFallback = {
         0: emp.employee_name || "",
         1: emp.role_title || "",
@@ -240,9 +264,14 @@ export function reconstructBridgeInputsTabFromBundle(bundle, tabName) {
       }
     }
 
-    applySparseRollupsToGrid_(valuesGrid, outR.rows || {});
+    applySparseRollupsToGrid_(valuesGrid, outR.rows || {}, { skipRow0: strictYmWindow });
 
     if (hasNormalizedActuals && ymLookups?.Outgoings?.ymToCol) {
+      for (const c of MONTHLY_48_COLS) {
+        setGridCellDirect_(valuesGrid, 299, c, "");
+        setGridCellDirect_(valuesGrid, 303, c, "");
+        setGridCellDirect_(valuesGrid, 304, c, "");
+      }
       const txnsByYm = new Map();
       for (const t of bundle.outgoingPeriodTransactions || []) {
         const ym = String(t?.period_ym || "").trim();
@@ -281,8 +310,47 @@ export function reconstructBridgeInputsTabFromBundle(bundle, tabName) {
       }
     }
 
+    const usedOutRows = new Set();
+    const placedOutRowById = new Map();
     for (const it of bundle.outgoingItems || []) {
-      const rowNum = Number(it.sheet_row_num);
+      const rn = Number(it?.sheet_row_num);
+      if (it?.sheet_row_num != null && Number.isInteger(rn) && resolveOutgoingsSectionLocal_(rn)) {
+        usedOutRows.add(rn);
+        if (it.id) placedOutRowById.set(it.id, rn);
+      }
+    }
+    const claimFreeOutR_ = (minR, maxR) => {
+      for (let r = minR; r <= maxR; r++) {
+        if (!usedOutRows.has(r)) {
+          usedOutRows.add(r);
+          return r;
+        }
+      }
+      return null;
+    };
+    for (const it of bundle.outgoingItems || []) {
+      if (!it || placedOutRowById.has(it.id)) continue;
+      if (it.sheet_row_num != null && Number.isInteger(Number(it.sheet_row_num))) continue;
+      const sec = String(it.section || "").trim().toLowerCase();
+      let assigned = null;
+      if (sec === "contractor" || sec === "contractors") assigned = claimFreeOutR_(13, 110);
+      else if (sec === "making_up_cos") assigned = claimFreeOutR_(112, 112);
+      else if (sec === "dividend" || sec === "dividends") assigned = claimFreeOutR_(118, 118) ?? claimFreeOutR_(119, 119);
+      else if (sec === "expense" || sec === "expenses") {
+        assigned = /^depreciation expense$/i.test(String(it.name || "").trim())
+          ? claimFreeOutR_(224, 224) ?? claimFreeOutR_(126, 223)
+          : claimFreeOutR_(126, 223) ?? claimFreeOutR_(224, 224);
+      } else if (sec === "non_op_income") assigned = claimFreeOutR_(262, 271);
+      else if (sec === "non_op_expense") assigned = claimFreeOutR_(282, 291);
+      if (assigned !== null && it.id) placedOutRowById.set(it.id, assigned);
+    }
+
+    for (const it of bundle.outgoingItems || []) {
+      const pinnedRn = it?.sheet_row_num != null ? Number(it.sheet_row_num) : NaN;
+      const rowNum =
+        it?.sheet_row_num != null && Number.isInteger(pinnedRn)
+          ? pinnedRn
+          : (it?.id && placedOutRowById.has(it.id) ? placedOutRowById.get(it.id) : NaN);
       const r0 = rowNum - 1;
       if (!resolveOutgoingsSectionLocal_(rowNum)) continue;
 
@@ -291,19 +359,25 @@ export function reconstructBridgeInputsTabFromBundle(bundle, tabName) {
         it.monthly_ym_amounts && typeof it.monthly_ym_amounts === "object" && Object.keys(it.monthly_ym_amounts).length > 0
           ? convertYmMapToColMap(it.monthly_ym_amounts, ymLookups.Outgoings.ymToCol)
           : null;
-      const monthlyAmounts = {
-        ...(it.monthly_amounts && typeof it.monthly_amounts === "object" ? it.monthly_amounts : {}),
-        ...(semMonthly || {}),
-      };
+      const monthlyAmounts = (() => {
+        if (strictYmWindow) return { ...(semMonthly || {}) };
+        const legAmt = it.monthly_amounts && typeof it.monthly_amounts === "object" ? { ...it.monthly_amounts } : {};
+        if (semMonthly && ymLookups?.Outgoings?.ymToCol instanceof Map) {
+          let minInWin = "";
+          for (const ym of ymLookups.Outgoings.ymToCol.keys()) {
+            if (/^\d{4}-\d{2}$/.test(ym) && (!minInWin || ym < minInWin)) minInWin = ym;
+          }
+          if (minInWin && Object.keys(it.monthly_ym_amounts || {}).some((k) => /^\d{4}-\d{2}$/.test(k) && k < minInWin)) {
+            for (const c of ymLookups.Outgoings.ymToCol.values()) delete legAmt[String(c)];
+          }
+        }
+        return { ...legAmt, ...(semMonthly || {}) };
+      })();
       const fyTotals = it.fy_totals && typeof it.fy_totals === "object" ? it.fy_totals : {};
       const customFormulas = it.custom_formulas && typeof it.custom_formulas === "object" ? it.custom_formulas : {};
       const cellNotes = it.cell_notes && typeof it.cell_notes === "object" ? it.cell_notes : {};
 
-      const useScalarFallback =
-        Object.keys(rawScalars).length === 0 &&
-        Object.keys(monthlyAmounts).length === 0 &&
-        Object.keys(customFormulas).length === 0 &&
-        Object.keys(cellNotes).length === 0;
+      const useScalarFallback = !Object.keys(rawScalars).some((k) => !k.startsWith("_"));
       const scalarFallback = {
         0: it.name || "",
         1: it.vat_applicable || "",
@@ -365,17 +439,41 @@ export function reconstructBridgeInputsTabFromBundle(bundle, tabName) {
   }
 
   if (tabName === "OutgNotes") {
-    const outHdr = rollups._outgoingsRollups?.rows?.["0"] || null;
+    const outHdr = !strictYmWindow ? rollups._outgoingsRollups?.rows?.["0"] || null : null;
     const valuesGrid = Array.from({ length: 112 }, () => []);
     if (outHdr) applySparseRollupsToGrid_(valuesGrid, { 0: outHdr });
+    const placedContrRowById = new Map();
+    const usedContrRows = new Set();
+    for (const it of bundle.outgoingItems || []) {
+      const rn = Number(it?.sheet_row_num);
+      if (it?.id && it?.sheet_row_num != null && Number.isInteger(rn) && rn >= 13 && rn <= 110) {
+        placedContrRowById.set(it.id, rn);
+        usedContrRows.add(rn);
+      }
+    }
+    for (const it of bundle.outgoingItems || []) {
+      if (!it?.id || placedContrRowById.has(it.id)) continue;
+      if (String(it.section || "").trim().toLowerCase() !== "contractor") continue;
+      for (let r = 13; r <= 110; r++) {
+        if (!usedContrRows.has(r)) {
+          usedContrRows.add(r);
+          placedContrRowById.set(it.id, r);
+          break;
+        }
+      }
+    }
     const byCell = new Map();
     for (const e of bundle.contractorEntries || []) {
       const resolvedRow =
         e.sheet_row_num !== null && e.sheet_row_num !== undefined
           ? Number(e.sheet_row_num)
-          : Number(bundle.relLookup?.outgoingsByUuid?.get(e.outgoing_item_id)?.sheet_row_num || 0);
+          : Number(
+              placedContrRowById.get(e.outgoing_item_id) ||
+              bundle.relLookup?.outgoingsByUuid?.get(e.outgoing_item_id)?.sheet_row_num ||
+              0
+            );
       const resolvedCol =
-        e.sheet_col_idx !== null && e.sheet_col_idx !== undefined
+        !strictYmWindow && e.sheet_col_idx !== null && e.sheet_col_idx !== undefined
           ? Number(e.sheet_col_idx)
           : ymLookups.Outgoings.ymToCol.get(String(e.period_ym || "").trim());
       if (!Number.isInteger(resolvedRow) || !Number.isInteger(resolvedCol)) continue;
@@ -411,6 +509,7 @@ export function reconstructBridgeInputsTabFromBundle(bundle, tabName) {
 
     if (rec) {
       for (const r0 of NBTF_ROLLUP_ROWS0) {
+        if (strictYmWindow && r0 === 0) continue;
         const rowObj = rr[String(r0)];
         if (!rowObj || typeof rowObj !== "object") continue;
         for (const [cKey, val] of Object.entries(rowObj)) {
@@ -475,10 +574,58 @@ export function reconstructBridgeInputsTabFromBundle(bundle, tabName) {
       }
     }
 
-    applySparseRollupsToGrid_(valuesGrid, budR.rows || {});
+    applySparseRollupsToGrid_(valuesGrid, budR.rows || {}, { skipRow0: strictYmWindow });
+
+    const usedBudRows = new Set();
+    const placedBudRowById = new Map();
+    for (const it of bundle.budgetItems || []) {
+      const rn = Number(it?.sheet_row_num);
+      if (it?.sheet_row_num != null && Number.isInteger(rn) && BUDGET_SECTION_ROWS.has(rn)) {
+        usedBudRows.add(rn);
+        if (it.id) placedBudRowById.set(it.id, rn);
+      }
+    }
+    const claimFreeBudR_ = (minR, maxR) => {
+      for (let r = minR; r <= maxR; r++) {
+        if (!usedBudRows.has(r) && BUDGET_SECTION_ROWS.has(r)) {
+          usedBudRows.add(r);
+          return r;
+        }
+      }
+      return null;
+    };
+    const BUD_UNPINNED_BOUNDS = {
+      revenue: [8, 9],
+      revenue_retainer: [5, 9],
+      revenue_project: [5, 9],
+      direct_cost: [13, 17],
+      direct_costs: [13, 17],
+      income: [24, 25],
+      manual_income: [24, 25],
+      salary: [58, 112],
+      dividend: [119, 119],
+      dividends: [118, 120],
+      contractor: [126, 141],
+      contractors: [126, 141],
+      making_up_cos: [142, 142],
+      expense: [149, 251],
+      expenses: [149, 251],
+    };
+    for (const it of bundle.budgetItems || []) {
+      if (!it || placedBudRowById.has(it.id)) continue;
+      if (it.sheet_row_num != null && Number.isInteger(Number(it.sheet_row_num)) && BUDGET_SECTION_ROWS.has(Number(it.sheet_row_num))) continue;
+      const bounds = BUD_UNPINNED_BOUNDS[String(it.section || "").trim().toLowerCase()];
+      if (!bounds) continue;
+      const assigned = claimFreeBudR_(bounds[0], bounds[1]);
+      if (assigned !== null && it.id) placedBudRowById.set(it.id, assigned);
+    }
 
     for (const it of bundle.budgetItems || []) {
-      const rowNum = Number(it.sheet_row_num);
+      const pinnedRn = it?.sheet_row_num != null ? Number(it.sheet_row_num) : NaN;
+      const rowNum =
+        it?.sheet_row_num != null && Number.isInteger(pinnedRn)
+          ? pinnedRn
+          : (it?.id && placedBudRowById.has(it.id) ? placedBudRowById.get(it.id) : NaN);
       const r0 = rowNum - 1;
       if (!BUDGET_SECTION_ROWS.has(rowNum)) continue;
 
@@ -487,21 +634,26 @@ export function reconstructBridgeInputsTabFromBundle(bundle, tabName) {
         it.monthly_ym_values && typeof it.monthly_ym_values === "object" && Object.keys(it.monthly_ym_values).length > 0
           ? convertYmMapToColMap(it.monthly_ym_values, ymLookups.Budget.ymToCol)
           : null;
-      const monthlyValues = {
-        ...(it.monthly_values && typeof it.monthly_values === "object" ? it.monthly_values : {}),
-        ...(semMonthly || {}),
-      };
+      const monthlyValues = (() => {
+        if (strictYmWindow) return { ...(semMonthly || {}) };
+        const legVal = it.monthly_values && typeof it.monthly_values === "object" ? { ...it.monthly_values } : {};
+        if (semMonthly && ymLookups?.Budget?.ymToCol instanceof Map) {
+          let minInWin = "";
+          for (const ym of ymLookups.Budget.ymToCol.keys()) {
+            if (/^\d{4}-\d{2}$/.test(ym) && (!minInWin || ym < minInWin)) minInWin = ym;
+          }
+          if (minInWin && Object.keys(it.monthly_ym_values || {}).some((k) => /^\d{4}-\d{2}$/.test(k) && k < minInWin)) {
+            for (const c of ymLookups.Budget.ymToCol.values()) delete legVal[String(c)];
+          }
+        }
+        return { ...legVal, ...(semMonthly || {}) };
+      })();
       const fyTotals = it.fy_totals && typeof it.fy_totals === "object" ? it.fy_totals : {};
       const customFormulas = it.custom_formulas && typeof it.custom_formulas === "object" ? it.custom_formulas : {};
       const fieldFormulas = it.field_formulas && typeof it.field_formulas === "object" ? it.field_formulas : {};
       const cellNotes = it.cell_notes && typeof it.cell_notes === "object" ? it.cell_notes : {};
 
-      const useScalarFallback =
-        Object.keys(rawScalars).length === 0 &&
-        Object.keys(monthlyValues).length === 0 &&
-        Object.keys(customFormulas).length === 0 &&
-        Object.keys(fieldFormulas).length === 0 &&
-        Object.keys(cellNotes).length === 0;
+      const useScalarFallback = !Object.keys(rawScalars).some((k) => !k.startsWith("_"));
       const scalarFallback = {
         0: it.name || "",
         1: it.section === "salary" ? (it.equiv_salary ?? "") : (it.section === "making_up_cos" ? (it.making_up_cos_pct ?? "") : ""),

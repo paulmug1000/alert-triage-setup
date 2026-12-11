@@ -63,6 +63,11 @@ const {
   fetchOverheadTransactionContext_,
   handleEomApplyNarrativeToDeck,
 } = await import("../../services/eomNarrativeService.js");
+const {
+  CHART_SPEAKER_NOTE_CODES,
+  parseChartSpeakerNoteCodes,
+  stripChartSpeakerNoteCodes,
+} = await import("../../config/mgmtRepChartCodes.js");
 
 function clearAllCaches() {
   invalidateSheetContextCache();
@@ -651,20 +656,21 @@ test("Cat18.4: EoM tools & narrative security, relational Recon, revenue fail-cl
   await handleEomApplyNarrativeToDeck(badApplyReq, badApplyRes, null);
   assert.equal(badApplyRes.statusCode, 403, "handleEomApplyNarrativeToDeck returns 403 before Slides write on foreign presentation");
 
-  // 4b. When GAS returns 403 on an owned presentation, handleEomApplyNarrativeToDeck MUST NOT fall back to native Slides write
+  // 4b. handleEomApplyNarrativeToDeck executes 100% natively (never delegates to retired GAS WebApp),
+  //     and still rejects untrusted webAppUrl overrides with 403
   const prevSecret = process.env.REPORTING_WEBAPP_SECRET;
   const prevUrl = process.env.REPORTING_WEBAPP_URL;
   const prevFetch = globalThis.fetch;
-  let nativeSlidesBatchCalled = 0;
+  let nativeSlidesGetCalled = 0;
   let gasFetchCalled = 0;
   const prevRawSlides = globalThis._pulseSheetsCredPool[0].rawSlides;
   globalThis._pulseSheetsCredPool[0].rawSlides = {
     presentations: {
-      get: async () => ({ data: { slides: [] } }),
-      batchUpdate: async () => {
-        nativeSlidesBatchCalled++;
-        return { data: {} };
+      get: async () => {
+        nativeSlidesGetCalled++;
+        return { data: { slides: [] } };
       },
+      batchUpdate: async () => ({ data: {} }),
     },
   };
   try {
@@ -678,7 +684,20 @@ test("Cat18.4: EoM tools & narrative security, relational Recon, revenue fail-cl
         text: async () => JSON.stringify({ success: false, error: "Forbidden by GAS" }),
       };
     };
-    const { req: gas403Req, res: gas403Res } = createMockReqRes({
+    const { req: untrustedUrlReq, res: untrustedUrlRes } = createMockReqRes({
+      sessionUser: { email: "admin@example.com", isAdmin: true, role: "Admin" },
+      body: {
+        clientName: f.clientName,
+        reportMonthKey: "2026-10",
+        presentationId: "1OwnedPresId123456789012345",
+        webAppUrl: "https://script.google.com/macros/s/EVIL/exec",
+        slideUpdates: [{ slideNumber: 1, newText: "Test" }],
+      },
+    });
+    await handleEomApplyNarrativeToDeck(untrustedUrlReq, untrustedUrlRes, null);
+    assert.equal(untrustedUrlRes.statusCode, 403, "handleEomApplyNarrativeToDeck rejects untrusted webAppUrl with 403");
+
+    const { req: nativeApplyReq, res: nativeApplyRes } = createMockReqRes({
       sessionUser: { email: "admin@example.com", isAdmin: true, role: "Admin" },
       body: {
         clientName: f.clientName,
@@ -687,10 +706,9 @@ test("Cat18.4: EoM tools & narrative security, relational Recon, revenue fail-cl
         slideUpdates: [{ slideNumber: 1, newText: "Test" }],
       },
     });
-    await handleEomApplyNarrativeToDeck(gas403Req, gas403Res, null);
-    assert.equal(gasFetchCalled, 1, "Owned presentation reached GAS Web App call");
-    assert.equal(gas403Res.statusCode, 403, "handleEomApplyNarrativeToDeck propagates GAS 403 immediately");
-    assert.equal(nativeSlidesBatchCalled, 0, "handleEomApplyNarrativeToDeck must NEVER fall back to native Slides write after GAS 403");
+    await handleEomApplyNarrativeToDeck(nativeApplyReq, nativeApplyRes, null);
+    assert.equal(gasFetchCalled, 0, "handleEomApplyNarrativeToDeck executes natively without calling GAS WebApp");
+    assert.equal(nativeSlidesGetCalled, 1, "handleEomApplyNarrativeToDeck calls native Google Slides API directly");
   } finally {
     globalThis.fetch = prevFetch;
     globalThis._pulseSheetsCredPool[0].rawSlides = prevRawSlides;
@@ -2359,4 +2377,561 @@ test("Cat18.9: Overheads fallback checks active non-delivery rows when overheadC
   assert.ok(s16Dims3.height >= 842 && s16Dims3.height <= 846, `Pass 3 further reduces PNG height (~844, got ${s16Dims3.height})`);
   const parsedP3Crop = parseSavedChartCrop_(p3AltS16.title);
   assert.ok(Math.abs(parsedP3Crop.top - 0.111824) < 0.0001 && Math.abs(parsedP3Crop.bottom - 0.107055) < 0.0001);
+});
+
+test("Cat18.10: Explicit [Chart:...] speaker-note codes, FYxx/by-client heuristics & unmatchedCharts reporting", async () => {
+  const mkSlide = (notes, titleText = "") => ({
+    slideProperties: {
+      notesPage: {
+        pageElements: notes ? [{ shape: { text: { textElements: [{ textRun: { content: notes } }] } } }] : [],
+      },
+    },
+    pageElements: titleText ? [{ shape: { text: { textElements: [{ textRun: { content: titleText } }] } } }] : [],
+  });
+
+  const emptyMap = new Map();
+
+  // 1. Every single non-sparkline entry in CHART_SPEAKER_NOTE_CODES resolves to its exact chartId,
+  //    including lowercase/mixed-case variants and when combined with table codes in any order.
+  const singleEntries = CHART_SPEAKER_NOTE_CODES.filter((e) => Number.isFinite(e.chartId));
+  assert.equal(singleEntries.length, 22, "Expected 22 single-chart codes + 2 sparkline group codes");
+  for (const entry of singleEntries) {
+    const stalePe = {
+      objectId: `el_${entry.key}`,
+      title: "PULSE_CHART:999999",
+      description: "PULSE_CHART:999999",
+      image: {},
+    };
+    const copiedSheetPe = {
+      objectId: `el_sheet_${entry.key}`,
+      sheetsChart: { chartId: 111222333 },
+    };
+    assert.equal(
+      resolveCanonicalChartIdForSlideElement(mkSlide(entry.code, "Unrelated slide title"), stalePe, [stalePe], emptyMap),
+      entry.chartId,
+      `${entry.code} overrides stale PULSE_CHART`
+    );
+    assert.equal(
+      resolveCanonicalChartIdForSlideElement(
+        mkSlide(`[Cashflow]\n${entry.code.toLowerCase()}`, "Random title"),
+        copiedSheetPe,
+        [copiedSheetPe],
+        emptyMap
+      ),
+      entry.chartId,
+      `Lowercase ${entry.code} after table code resolves to ${entry.chartId}`
+    );
+    assert.equal(
+      resolveCanonicalChartIdForSlideElement(
+        mkSlide(`${entry.code}\n[Targets]`, "Random title"),
+        copiedSheetPe,
+        [copiedSheetPe],
+        emptyMap
+      ),
+      entry.chartId,
+      `${entry.code} before table code resolves to ${entry.chartId}`
+    );
+  }
+
+  // 2. [Chart:MonthSparklines] and [Chart:QuarterSparklines] route all 5 sparklines by X/Y geometry
+  const sparkEls = [
+    { objectId: "sp_left", transform: { translateX: 100, translateY: 100 }, sheetsChart: { chartId: 1 } },
+    { objectId: "sp_mid_top", transform: { translateX: 200, translateY: 100 }, sheetsChart: { chartId: 2 } },
+    { objectId: "sp_mid_bot", transform: { translateX: 200, translateY: 300 }, sheetsChart: { chartId: 3 } },
+    { objectId: "sp_right_top", transform: { translateX: 300, translateY: 100 }, sheetsChart: { chartId: 4 } },
+    { objectId: "sp_right_bot", transform: { translateX: 300, translateY: 300 }, sheetsChart: { chartId: 5 } },
+  ];
+  assert.deepEqual(
+    sparkEls.map((el) => resolveCanonicalChartIdForSlideElement(mkSlide("[Chart:MonthSparklines]"), el, sparkEls, emptyMap)),
+    [1308389059, 207153163, 223244050, 1552264321, 135522675]
+  );
+  assert.deepEqual(
+    sparkEls.map((el) => resolveCanonicalChartIdForSlideElement(mkSlide("[Chart:QuarterSparklines]"), el, sparkEls, emptyMap)),
+    [531345867, 478763476, 1246520464, 717707403, 1026686269]
+  );
+
+  // 3. Explicit [Chart:YtdRevenueByClient] overrides stale PULSE_CHART:2003233270 even when chartIdMap has both
+  const bothMap = new Map([
+    [2003233270, { chartId: 2003233270 }],
+    [218419526, { chartId: 218419526 }],
+  ]);
+  assert.equal(
+    resolveCanonicalChartIdForSlideElement(
+      mkSlide("[Chart:YtdRevenueByClient]", "FY26 revenue breakdown"),
+      { objectId: "override_pe", title: "PULSE_CHART:2003233270", description: "PULSE_CHART:2003233270", image: {} },
+      [],
+      bothMap
+    ),
+    218419526
+  );
+
+  // 4. Multi-chart slide with two [Chart:...] tags routes left-to-right by translateX
+  const multiElLeft = { objectId: "m_left", transform: { translateX: 100, translateY: 200 }, sheetsChart: { chartId: 11 } };
+  const multiElRight = { objectId: "m_right", transform: { translateX: 500, translateY: 200 }, sheetsChart: { chartId: 22 } };
+  const multiSlide = mkSlide("[Chart:YtdRevenuePie]\n[Chart:YtdRevenueByClient]");
+  assert.equal(
+    resolveCanonicalChartIdForSlideElement(multiSlide, multiElLeft, [multiElRight, multiElLeft], emptyMap),
+    2003233270
+  );
+  assert.equal(
+    resolveCanonicalChartIdForSlideElement(multiSlide, multiElRight, [multiElRight, multiElLeft], emptyMap),
+    218419526
+  );
+
+  // 5. Improved fallback heuristics (no speaker notes, unknown sheetsChartId)
+  const pieAspectPe = {
+    objectId: "pie_aspect",
+    size: { width: { magnitude: 38550 }, height: { magnitude: 23700 } },
+    transform: { scaleX: 169.46, scaleY: 169.46 },
+    sheetsChart: { chartId: 1219967547 },
+  };
+  const barAspectPe = {
+    objectId: "bar_aspect",
+    size: { width: { magnitude: 51200 }, height: { magnitude: 27175 } },
+    transform: { scaleX: 149.66, scaleY: 149.66 },
+    sheetsChart: { chartId: 1893546611 },
+  };
+  const unknownPe = { objectId: "unk_pe", sheetsChart: { chartId: 987654321 } };
+  assert.equal(
+    resolveCanonicalChartIdForSlideElement(mkSlide("", "FY26 revenue breakdown"), pieAspectPe, [pieAspectPe], emptyMap),
+    2003233270
+  );
+  assert.equal(
+    resolveCanonicalChartIdForSlideElement(mkSlide("", "FY26 revenue breakdown by client"), barAspectPe, [barAspectPe], emptyMap),
+    218419526
+  );
+  assert.equal(
+    resolveCanonicalChartIdForSlideElement(mkSlide("", "YTD revenue breakdown"), unknownPe, [unknownPe], emptyMap),
+    2003233270
+  );
+  assert.equal(
+    resolveCanonicalChartIdForSlideElement(mkSlide("", "YTD revenue breakdown by client"), unknownPe, [unknownPe], emptyMap),
+    218419526
+  );
+  assert.equal(
+    resolveCanonicalChartIdForSlideElement(mkSlide("", "FY27 income breakdown by client"), unknownPe, [unknownPe], emptyMap),
+    218419526
+  );
+
+  // 6. stripChartSpeakerNoteCodes isolates table/narrative [Code] cleanly without ReDoS or collisions
+  assert.equal(parseChartSpeakerNoteCodes("[Chart:YtdRevenuePie]\n[Cashflow]").length, 1);
+  assert.equal(
+    stripChartSpeakerNoteCodes("[Chart:CashflowForecast]\n[Cashflow]").match(/\[[A-Za-z0-9_]+\]/)?.[0],
+    "[Cashflow]"
+  );
+  assert.equal(stripChartSpeakerNoteCodes("[Chart:YtdRevenuePie]").match(/\[[A-Za-z0-9_]+\]/), null);
+
+  // 7. End-to-end updateGoogleSlidesPresentationNative:
+  //    - resets stale crop when [Chart:...] changes chart type
+  //    - returns unmatchedCharts for unrecognised sheetsCharts
+  const f = buildPureRelationalPhase9TenantFixture({
+    clientId: makeSyntheticUuid(18100),
+    clientName: "Chart Routing Co",
+    clientSheetId: "sb-client-mgmt-18100",
+    masterSheetId: "sb-master-mgmt-18100",
+    reconSheetId: "sb-recon-mgmt-18100",
+    includeTabHeaders: false,
+  });
+  const h = makeStrictHarness(f);
+  const uploadedPaths = [];
+  h.supabase.storage = {
+    listBuckets: async () => ({ data: [{ name: "eom-report-charts" }] }),
+    from: () => ({
+      upload: async (p) => {
+        uploadedPaths.push(p);
+        return { error: null };
+      },
+      createSignedUrl: async (p) => ({ data: { signedUrl: `https://example.test/${p}` } }),
+      remove: async () => ({ error: null }),
+    }),
+  };
+
+  const mgmtGrid = Array.from({ length: 1800 }, () => []);
+  // Populate YTD pie (G1450:J1650 -> r0=1449, c0=6,9) & YTD stacked bar (A1679:M1709 -> r0=1678..)
+  mgmtGrid[1449] = ["", "", "", "", "", "", "Client Alpha", "", "", "£40,000"];
+  mgmtGrid[1678] = ["", "Nov 26"];
+  mgmtGrid[1679] = ["Client Alpha", "£40,000"];
+
+  const batchReqs = [];
+  globalThis._pulseSheetsCredPool[0].rawSlides = {
+    presentations: {
+      get: async () => ({
+        data: {
+          title: "Chart Override & Unmatched Test",
+          slides: [
+            {
+              objectId: "slide_override",
+              slideProperties: {
+                notesPage: {
+                  pageElements: [{ shape: { text: { textElements: [{ textRun: { content: "[Chart:YtdRevenueByClient]" } }] } } }],
+                },
+              },
+              pageElements: [
+                {
+                  objectId: "old_pie_cropped",
+                  size: { width: { magnitude: 44000, unit: "EMU" }, height: { magnitude: 27000, unit: "EMU" } },
+                  transform: { scaleX: 140, scaleY: 140, translateX: 500000, translateY: 500000, unit: "EMU" },
+                  title: "PULSE_CHART:2003233270|CROP:0,0.1,0,0.1",
+                  description: "PULSE_CHART:2003233270|CROP:0,0.1,0,0.1",
+                  image: { imageProperties: { cropProperties: { topOffset: 0.05 } } },
+                },
+              ],
+            },
+            {
+              objectId: "slide_unmatched",
+              slideProperties: { notesPage: { pageElements: [] } },
+              pageElements: [
+                {
+                  shape: { text: { textElements: [{ textRun: { content: "Unlinked custom chart\nSubtitle" } }] } },
+                },
+                {
+                  objectId: "unmatched_el_1",
+                  sheetsChart: { chartId: 555555 },
+                },
+              ],
+            },
+          ],
+        },
+      }),
+      batchUpdate: async ({ requestBody }) => {
+        batchReqs.push(...(requestBody.requests || []));
+        return { data: {} };
+      },
+    },
+  };
+
+  const slideRes = await updateGoogleSlidesPresentationNative({
+    presentationId: "1AbCdEfGhIjKlMnOpQrStUvWxYz789050",
+    mgmtGrid,
+    chartRefsList: [],
+    targetMonthKey: "2026-11",
+    mode: "UPDATE",
+  });
+
+  assert.equal(slideRes.chartsUpdated, 1);
+  const altUpdate = batchReqs.find((r) => r.updatePageElementAltText)?.updatePageElementAltText;
+  assert.equal(altUpdate?.title, "PULSE_CHART:218419526", "Chart type override resets stale |CROP: tag");
+  assert.deepEqual(slideRes.unmatchedCharts, [
+    {
+      slideNumber: 2,
+      slideTitle: "Unlinked custom chart",
+      elementId: "unmatched_el_1",
+      sheetsChartId: 555555,
+    },
+  ]);
+});
+
+test("Cat18.11: Apply narrative and Update/Generate preserve exact text box and table positions & sizes", async () => {
+  const f = buildPureRelationalPhase9TenantFixture({
+    clientId: makeSyntheticUuid(18110),
+    clientName: "Geometry Preserve Co",
+    clientSheetId: "sb-client-mgmt-18110",
+    masterSheetId: "sb-master-mgmt-18110",
+    reconSheetId: "sb-recon-mgmt-18110",
+    includeTabHeaders: false,
+  });
+  const ownedPresId = "1GeomPres_123456789012345";
+  f.tables.clients[0].metadata = { mgmtReportsFolderUrl: "https://drive.google.com/drive/folders/folderGeom18110" };
+  f.tables.users = [
+    { email: "admin@test.com", full_name: "Admin", role: "Admin", assigned_clients: ["*"], status: "Active", sheet_row_index: 2 },
+  ];
+  f.tables.system_config = [
+    {
+      key: "eom_reporting_control_state",
+      value: {
+        seededAt: "2026-11-01T00:00:00.000Z",
+        configsByClient: { [f.clientName]: { folderUrl: "https://drive.google.com/drive/folders/folderGeom18110" } },
+        reportsLogByClient: {
+          [f.clientName]: [
+            { month: "2026-11", reportUrl: `https://docs.google.com/presentation/d/${ownedPresId}/edit` },
+          ],
+        },
+        narrativeDrafts: {},
+      },
+    },
+  ];
+  const h = makeStrictHarness(f);
+  h.supabase.storage = {
+    listBuckets: async () => ({ data: [{ name: "eom-report-charts" }] }),
+    from: () => ({
+      upload: async () => ({ error: null }),
+      createSignedUrl: async (p) => ({ data: { signedUrl: `https://example.test/${p}` } }),
+      remove: async () => ({ error: null }),
+    }),
+  };
+  globalThis._pulseSheetsCredPool[0].rawDrive = {
+    files: {
+      list: async () => ({ data: { files: [] } }),
+      get: async ({ fileId }) => ({ data: { id: fileId, trashed: false, parents: ["folderGeom18110"] } }),
+    },
+  };
+
+  // 1. Apply narrative: wide-chart bottom caption box (31.5pt tall, leftPt < 480) & Takeaways in-place box
+  const captionTransform = {
+    scaleX: 2.5678,
+    scaleY: 0.1334,
+    translateX: Math.round(44.7 * 12700),
+    translateY: Math.round(343.4 * 12700),
+    unit: "EMU",
+  };
+  const takeawaysTransform = {
+    scaleX: 1.3342,
+    scaleY: 1.3128,
+    translateX: Math.round(269.1 * 12700),
+    translateY: Math.round(55.2 * 12700),
+    unit: "EMU",
+  };
+
+  const narrativeBatchReqs = [];
+  globalThis._pulseSheetsCredPool[0].rawSlides = {
+    presentations: {
+      get: async () => ({
+        data: {
+          title: "Geometry Narrative Test",
+          slides: [
+            // Slide 1: Bottom caption box under a wide chart + top-right logo
+            {
+              objectId: "s_caption",
+              pageElements: [
+                {
+                  objectId: "top_logo",
+                  size: { width: { magnitude: 86 * 12700, unit: "EMU" }, height: { magnitude: 36.9 * 12700, unit: "EMU" } },
+                  transform: { scaleX: 1, scaleY: 1, translateX: 615.4 * 12700, translateY: 9.5 * 12700, unit: "EMU" },
+                  image: {},
+                },
+                {
+                  objectId: "wide_chart_img",
+                  size: { width: { magnitude: 530 * 12700, unit: "EMU" }, height: { magnitude: 260 * 12700, unit: "EMU" } },
+                  transform: { scaleX: 1, scaleY: 1, translateX: 49.9 * 12700, translateY: 65 * 12700, unit: "EMU" },
+                  image: {},
+                },
+                {
+                  objectId: "bottom_caption_box",
+                  size: { width: { magnitude: 3000000, unit: "EMU" }, height: { magnitude: 3000000, unit: "EMU" } },
+                  transform: captionTransform,
+                  shape: {
+                    text: {
+                      textElements: [
+                        {
+                          startIndex: 0,
+                          endIndex: 25,
+                          paragraphMarker: { bullet: { listId: "Lcap", nestingLevel: 0 } },
+                          textRun: { content: "Prior bottom caption line\n", style: { fontFamily: "Manrope", fontSize: { magnitude: 9, unit: "PT" } } },
+                        },
+                      ],
+                    },
+                  },
+                },
+              ],
+            },
+            // Slide 2: Takeaways in-place Section 1 / Section 2 box
+            {
+              objectId: "s_takeaways",
+              pageElements: [
+                {
+                  objectId: "takeaways_box",
+                  size: { width: { magnitude: 3000000, unit: "EMU" }, height: { magnitude: 3000000, unit: "EMU" } },
+                  transform: takeawaysTransform,
+                  shape: {
+                    text: {
+                      textElements: [
+                        { startIndex: 0, endIndex: 16, paragraphMarker: {}, textRun: { content: "Month in review\n" } },
+                        { startIndex: 16, endIndex: 31, paragraphMarker: { bullet: { listId: "Lt1" } }, textRun: { content: "Old rev bullet\n" } },
+                        { startIndex: 31, endIndex: 60, paragraphMarker: {}, textRun: { content: "Key takeaways from this report\n" } },
+                        { startIndex: 60, endIndex: 76, paragraphMarker: { bullet: { listId: "Lt2" } }, textRun: { content: "Old key bullet\n" } },
+                      ],
+                    },
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      }),
+      pages: { getThumbnail: async () => ({ data: { contentUrl: "" } }) },
+      batchUpdate: async ({ requestBody }) => {
+        narrativeBatchReqs.push(...(requestBody.requests || []));
+        return { data: {} };
+      },
+    },
+  };
+
+  const { req: appReq, res: appRes } = createMockReqRes({
+    sessionUser: { email: "admin@test.com", isAdmin: true, role: "Admin" },
+    body: {
+      clientName: f.clientName,
+      reportMonthKey: "2026-11",
+      presentationId: ownedPresId,
+      slideUpdates: [
+        {
+          slideNumber: 1,
+          shapeName: "Google Shape;42;bottom_caption_box",
+          newText: "• Updated caption text for November.",
+          isTakeawaysSlide: false,
+        },
+        {
+          slideNumber: 2,
+          newText: "Month in review\n• Strong November revenue.\nKey takeaways from this report\n• Pipeline remains healthy.",
+          isTakeawaysSlide: true,
+        },
+      ],
+    },
+  });
+  await handleEomApplyNarrativeToDeck(appReq, appRes, null);
+  assert.equal(appRes.statusCode, 200, `Unexpected status ${appRes.statusCode}: ${JSON.stringify(appRes.body)}`);
+
+  // Caption box: never deleted or recreated, autofit locked to NONE before insertText, ABSOLUTE transform restored after
+  assert.equal(narrativeBatchReqs.some((r) => r.deleteObject?.objectId === "bottom_caption_box"), false);
+  assert.equal(narrativeBatchReqs.some((r) => r.createShape), false);
+  const capAutofitIdx = narrativeBatchReqs.findIndex(
+    (r) => r.updateShapeProperties?.objectId === "bottom_caption_box" && r.updateShapeProperties?.shapeProperties?.autofit?.autofitType === "NONE"
+  );
+  const capInsertIdx = narrativeBatchReqs.findIndex((r) => r.insertText?.objectId === "bottom_caption_box");
+  const capTransformIdx = narrativeBatchReqs.findIndex(
+    (r) => r.updatePageElementTransform?.objectId === "bottom_caption_box" && r.updatePageElementTransform?.applyMode === "ABSOLUTE"
+  );
+  assert.ok(capAutofitIdx >= 0 && capInsertIdx > capAutofitIdx && capTransformIdx > capInsertIdx, "Caption box autofit(NONE) -> insert -> ABSOLUTE transform");
+  assert.deepEqual(narrativeBatchReqs[capTransformIdx].updatePageElementTransform.transform, {
+    ...captionTransform,
+    shearX: 0,
+    shearY: 0,
+  });
+
+  // Takeaways box: autofit locked to NONE before edits, ABSOLUTE transform restored after
+  const tkAutofitIdx = narrativeBatchReqs.findIndex(
+    (r) => r.updateShapeProperties?.objectId === "takeaways_box" && r.updateShapeProperties?.shapeProperties?.autofit?.autofitType === "NONE"
+  );
+  const tkInsertIdx = narrativeBatchReqs.findIndex((r) => r.insertText?.objectId === "takeaways_box");
+  const tkTransformIdx = narrativeBatchReqs.findIndex(
+    (r) => r.updatePageElementTransform?.objectId === "takeaways_box" && r.updatePageElementTransform?.applyMode === "ABSOLUTE"
+  );
+  assert.ok(tkAutofitIdx >= 0 && tkInsertIdx > tkAutofitIdx && tkTransformIdx > tkInsertIdx, "Takeaways box autofit(NONE) -> insert -> ABSOLUTE transform");
+  assert.deepEqual(narrativeBatchReqs[tkTransformIdx].updatePageElementTransform.transform, {
+    ...takeawaysTransform,
+    shearX: 0,
+    shearY: 0,
+  });
+
+  // 2. Update & Generate: preserve rollover text box transforms (GENERATE) and small summary table transforms + sibling font size (UPDATE)
+  const coverBoxTransform = {
+    scaleX: 2.7953,
+    scaleY: 0.6554,
+    translateX: 334525,
+    translateY: 2646850,
+    unit: "EMU",
+  };
+  const bookingsTableTransform = {
+    scaleX: 1,
+    scaleY: 1,
+    translateX: 679350,
+    translateY: 807175,
+    unit: "EMU",
+  };
+
+  const mgmtGrid = Array.from({ length: 1000 }, () => []);
+  mgmtGrid[953] = ["12m Bookings", "£120,000", "£15,000"];
+
+  const genReqs = [];
+  globalThis._pulseSheetsCredPool[0].rawSlides = {
+    presentations: {
+      get: async () => ({
+        data: {
+          title: "Generate Geometry Test",
+          slides: [
+            {
+              objectId: "s_cover",
+              pageElements: [
+                {
+                  objectId: "cover_title_box",
+                  size: { width: { magnitude: 3000000, unit: "EMU" }, height: { magnitude: 3000000, unit: "EMU" } },
+                  transform: coverBoxTransform,
+                  shape: { text: { textElements: [{ textRun: { content: "Client\nOctober 2026" } }] } },
+                },
+              ],
+            },
+            {
+              objectId: "s_bookings",
+              slideProperties: {
+                notesPage: {
+                  pageElements: [{ shape: { text: { textElements: [{ textRun: { content: "[Bookings12]" } }] } } }],
+                },
+              },
+              pageElements: [
+                {
+                  objectId: "tbl_bookings_1x3",
+                  size: { width: { magnitude: 3000000, unit: "EMU" }, height: { magnitude: 3000000, unit: "EMU" } },
+                  transform: bookingsTableTransform,
+                  table: {
+                    rows: 1,
+                    columns: 3,
+                    tableRows: [
+                      {
+                        tableCells: [
+                          {
+                            location: { rowIndex: 0, columnIndex: 0 },
+                            text: { textElements: [{ textRun: { content: "12m Bookings\n", style: { fontSize: { magnitude: 8, unit: "PT" } } } }] },
+                          },
+                          {
+                            location: { rowIndex: 0, columnIndex: 1 },
+                            text: { textElements: [{ textRun: { content: "£100,000\n", style: { fontSize: { magnitude: 8, unit: "PT" } } } }] },
+                          },
+                          {
+                            location: { rowIndex: 0, columnIndex: 2 },
+                            text: { textElements: [] }, // Previously blank cell must inherit 8pt sibling font size!
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      }),
+      batchUpdate: async ({ requestBody }) => {
+        genReqs.push(...(requestBody.requests || []));
+        return { data: {} };
+      },
+    },
+  };
+
+  await updateGoogleSlidesPresentationNative({
+    presentationId: "1GeomGen_1234567890123456",
+    mgmtGrid,
+    chartRefsList: [{ code: "[Bookings12]", range: "A954:C954", label: "Bookings 12m" }],
+    targetMonthKey: "2026-11",
+    sourceMonthKey: "2026-10",
+    mode: "GENERATE",
+    skipChartRefresh: true,
+  });
+
+  const covAutofitIdx = genReqs.findIndex(
+    (r) => r.updateShapeProperties?.objectId === "cover_title_box" && r.updateShapeProperties?.shapeProperties?.autofit?.autofitType === "NONE"
+  );
+  const replaceIdx = genReqs.findIndex((r) => r.replaceAllText?.containsText?.text === "October 2026");
+  const covTransformIdx = genReqs.findIndex(
+    (r) => r.updatePageElementTransform?.objectId === "cover_title_box" && r.updatePageElementTransform?.applyMode === "ABSOLUTE"
+  );
+  assert.ok(covAutofitIdx >= 0 && replaceIdx > covAutofitIdx && covTransformIdx > replaceIdx, "GENERATE rollover locks autofit and restores ABSOLUTE transform");
+  assert.deepEqual(genReqs[covTransformIdx].updatePageElementTransform.transform, {
+    ...coverBoxTransform,
+    shearX: 0,
+    shearY: 0,
+  });
+
+  // Small 1x3 summary table restores ABSOLUTE transform and inherits 8pt font size into previously blank col 2
+  const tblTransformReq = genReqs.find(
+    (r) => r.updatePageElementTransform?.objectId === "tbl_bookings_1x3" && r.updatePageElementTransform?.applyMode === "ABSOLUTE"
+  );
+  assert.ok(tblTransformReq, "Small summary table emits ABSOLUTE updatePageElementTransform");
+  assert.deepEqual(tblTransformReq.updatePageElementTransform.transform, {
+    ...bookingsTableTransform,
+    shearX: 0,
+    shearY: 0,
+  });
+  const col2StyleReq = genReqs.find(
+    (r) => r.updateTextStyle?.objectId === "tbl_bookings_1x3" && r.updateTextStyle?.cellLocation?.columnIndex === 2
+  );
+  assert.equal(col2StyleReq?.updateTextStyle?.style?.fontSize?.magnitude, 8, "Previously blank cell in 1x3 summary box inherits 8pt sibling font size");
 });

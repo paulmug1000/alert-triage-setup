@@ -1426,6 +1426,10 @@ export async function saveInitialTaxSetupData({
           fy1_months: vr.fy1_months,
           fy2_months: vr.fy2_months || Array(12).fill(0),
           fy3_months: vr.fy3_months || Array(12).fill(0),
+          fy_months_by_index: {
+            ...(vr.fy_months_by_index && typeof vr.fy_months_by_index === "object" ? vr.fy_months_by_index : {}),
+            0: [...vr.fy1_months],
+          },
           raw_row: vr.raw_row,
         };
         if (vr.id) rowOut.id = vr.id;

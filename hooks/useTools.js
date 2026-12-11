@@ -312,8 +312,10 @@ export function useTools({
     const client = (allOutgoingsClients || []).find(c => c.clientName === targetFile.client);
     if (!client?.clientId) return;
 
+    const empMatchId = (e) => e?.employeeUuid || e?.sheetRow || e?.name;
+    const targetEmpId = empMatchId(emp);
     const currentBlocking = targetFile.result.blockingForecastEmployees || [];
-    const remainingAfter = currentBlocking.filter(b => b.sheetRow !== emp.sheetRow);
+    const remainingAfter = currentBlocking.filter(b => empMatchId(b) !== targetEmpId);
     const completeTask = remainingAfter.length === 0 && !targetFile.result.hasBlockingValidationWarnings;
 
     const res = await fetch("/api/triage", {
@@ -323,8 +325,11 @@ export function useTools({
         action: "resolve_payroll_import_forecast",
         clientId: client.clientId,
         clientName: targetFile.client,
-        sheetRow: emp.sheetRow,
+        ...(emp.sheetRow != null ? { sheetRow: emp.sheetRow } : {}),
+        ...(emp.employeeUuid ? { employeeUuid: emp.employeeUuid } : {}),
+        employeeName: emp.employeeName || emp.name || "",
         colStartLetter: emp.colStartLetter || targetFile.result.startCol,
+        ...(emp.monthKey || targetFile.result.monthKey ? { monthKey: emp.monthKey || targetFile.result.monthKey } : {}),
         monthLabel: emp.monthLabel || targetFile.result.targetMonthStr,
         resolutionAction,
         newStartDate,
@@ -344,7 +349,7 @@ export function useTools({
 
     setToolsFiles(prev => prev.map(f => {
       if (f.id !== fileId || !f.result) return f;
-      const nextBlocking = (f.result.blockingForecastEmployees || []).filter(b => b.sheetRow !== emp.sheetRow);
+      const nextBlocking = (f.result.blockingForecastEmployees || []).filter(b => empMatchId(b) !== targetEmpId);
       const nextResolved = [
         ...(f.result.resolvedForecastEmployees || []),
         { ...emp, resolutionAction, resolutionSummary: actionLabels[resolutionAction] || "Resolved" },
@@ -377,6 +382,66 @@ export function useTools({
     return d;
   }, [allOutgoingsClients, eomMonthKey, setEomStatusOverrides, toolsFiles]);
 
+  const applyPayrollProfitShareRelease = useCallback(async (fileId, amount, { clear = false } = {}) => {
+    const targetFile = (toolsFiles || []).find(f => f.id === fileId);
+    const prompt = targetFile?.result?.profitSharePrompt;
+    const client = (allOutgoingsClients || []).find(c => c.clientName === targetFile?.client);
+    if (!targetFile || !prompt?.monthKey || !client?.clientId) {
+      return { success: false, error: "Client or period details missing." };
+    }
+
+    const res = await fetch("/api/pma/salaries", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "save_profit_share_release",
+        clientId: client.clientId,
+        clientName: targetFile.client,
+        monthKey: prompt.monthKey,
+        amount,
+        clear: Boolean(clear),
+      }),
+    });
+    const d = await res.json();
+    if (!res.ok || !d.success) {
+      throw new Error(d.error || "Failed to update profit share accrual release");
+    }
+
+    setToolsFiles(prev => prev.map(f => {
+      if (f.id !== fileId || !f.result?.profitSharePrompt) return f;
+      const nextAmt = Number(d.amount) || 0;
+      return {
+        ...f,
+        result: {
+          ...f.result,
+          profitSharePrompt: {
+            ...f.result.profitSharePrompt,
+            releasedInMonth: nextAmt,
+            applied: !d.cleared && nextAmt > 0,
+          },
+        },
+      };
+    }));
+
+    return d;
+  }, [allOutgoingsClients, toolsFiles]);
+
+  const dismissPayrollProfitSharePrompt = useCallback((fileId) => {
+    setToolsFiles(prev => prev.map(f => {
+      if (f.id !== fileId || !f.result?.profitSharePrompt) return f;
+      return {
+        ...f,
+        result: {
+          ...f.result,
+          profitSharePrompt: {
+            ...f.result.profitSharePrompt,
+            dismissed: true,
+          },
+        },
+      };
+    }));
+  }, []);
+
   const toolsFileStats = useCallback((toolType) => {
     const files = (toolsFiles || []).filter(f => (f.toolType || "payroll") === toolType);
     const stillResolving = files.filter(f => f.convertStatus !== "error" && (f.convertStatus !== "ready" || !f.client));
@@ -396,6 +461,8 @@ export function useTools({
     updateToolsFile,
     processOneToolsFile,
     resolvePayrollForecastEmployee,
+    applyPayrollProfitShareRelease,
+    dismissPayrollProfitSharePrompt,
     toolsFileStats
   };
 }

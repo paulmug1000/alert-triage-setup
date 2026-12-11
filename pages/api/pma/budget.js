@@ -95,6 +95,26 @@ function sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin) {
         }),
       };
     }
+    if (Array.isArray(out.matched)) {
+      out = {
+        ...out,
+        matched: out.matched.map((entry) => {
+          if (!entry || typeof entry !== "object") return entry;
+          const { sheetRow: _msr, ...entryRest } = entry;
+          return entryRest;
+        }),
+      };
+    }
+    if (Array.isArray(out.budgetOnly)) {
+      out = {
+        ...out,
+        budgetOnly: out.budgetOnly.map((entry) => {
+          if (!entry || typeof entry !== "object") return entry;
+          const { sheetRow: _bsr, ...entryRest } = entry;
+          return entryRest;
+        }),
+      };
+    }
     if (Array.isArray(out.categories)) {
       out = {
         ...out,

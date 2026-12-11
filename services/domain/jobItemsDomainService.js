@@ -397,6 +397,37 @@ export function normalizeJobItemsOrder({
   let nextInvoices = [...(invoices || [])];
   let nextExpenses = [...(expenses || [])];
 
+  let baseOffByOrigOff = new Map();
+  if (isFixedRet) {
+    const periodSpanCount = new Map();
+    const countBuckets = (list, classifyFn) => {
+      const counts = new Map();
+      for (const item of list) {
+        const cls = classifyFn(item);
+        if (cls.isEmpty) continue;
+        const bKey = getBucketKeyForFixedRetainer_(item, periodById);
+        if (bKey === "parent:0") continue;
+        const off = parseInt(bKey.split(":")[1], 10) || 1;
+        counts.set(off, (counts.get(off) || 0) + 1);
+      }
+      return counts;
+    };
+    const invCounts = countBuckets(nextInvoices, (i) => classifyInvoiceEntityTier(i, isConfTab));
+    const expCounts = countBuckets(nextExpenses, (e) => classifyExpenseEntityTier(e));
+    for (const p of sortedPeriods) {
+      const origOff = (Number(p.period_index) || 0) + 1;
+      const maxLen = Math.max(invCounts.get(origOff) || 0, expCounts.get(origOff) || 0);
+      periodSpanCount.set(origOff, Math.max(1, Math.ceil(maxLen / 3)));
+    }
+    let runOff = 1;
+    for (const p of sortedPeriods) {
+      const origOff = (Number(p.period_index) || 0) + 1;
+      const baseOff = Math.max(runOff, origOff);
+      baseOffByOrigOff.set(origOff, baseOff);
+      runOff = baseOff + (periodSpanCount.get(origOff) || 1);
+    }
+  }
+
   if (kindSet.has("invoice")) {
     const orderedPre = [...nextInvoices].sort(compareSlotInputOrder_);
     if (isFixedRet) {
@@ -415,21 +446,6 @@ export function normalizeJobItemsOrder({
       });
       const out = [];
       let globalOrd = 0;
-      const periodSpanCount = new Map();
-      // Compute multi-row span needed per period if >3 items on a period
-      for (const [bKey, entries] of bucketEntries) {
-        if (bKey === "parent:0") continue;
-        const off = parseInt(bKey.split(":")[1], 10) || 1;
-        periodSpanCount.set(off, Math.max(1, Math.ceil(entries.length / 3)));
-      }
-      const baseOffByOrigOff = new Map();
-      let runOff = 1;
-      for (const p of sortedPeriods) {
-        const origOff = (Number(p.period_index) || 0) + 1;
-        const baseOff = Math.max(runOff, origOff);
-        baseOffByOrigOff.set(origOff, baseOff);
-        runOff = baseOff + (periodSpanCount.get(origOff) || 1);
-      }
 
       for (const [bKey, entries] of bucketEntries) {
         entries.sort((a, b) => a.cls.tier - b.cls.tier || a.origIdx - b.origIdx);
@@ -493,7 +509,8 @@ export function normalizeJobItemsOrder({
       for (const [bKey, entries] of bucketEntries) {
         entries.sort((a, b) => a.cls.tier - b.cls.tier || a.origIdx - b.origIdx);
         const isParent = bKey === "parent:0";
-        const baseOff = isParent ? 0 : parseInt(bKey.split(":")[1], 10) || 1;
+        const origOff = isParent ? 0 : parseInt(bKey.split(":")[1], 10) || 1;
+        const baseOff = isParent ? 0 : baseOffByOrigOff.get(origOff) ?? origOff;
         entries.forEach((entry, idxInBucket) => {
           const updated = {
             ...entry.exp,
@@ -1306,7 +1323,10 @@ export function runRebalanceAndNormalizeJobItems({
       seriesRecord,
       invoices: curInvs,
       tolerances,
-      explicitJobRevenue: normalizeKind === "both" ? undefined : explicitJobBudgetOrRevenue,
+      explicitJobRevenue:
+        normalizeKind === "both"
+          ? (explicitJobBudgetOrRevenue && typeof explicitJobBudgetOrRevenue === "object" ? explicitJobBudgetOrRevenue.invoice : undefined)
+          : explicitJobBudgetOrRevenue,
     });
     curInvs = rbInv.invoices;
   }
@@ -1322,7 +1342,10 @@ export function runRebalanceAndNormalizeJobItems({
       invoices: curInvs,
       expenses: curExps,
       tolerances,
-      explicitJobBudget: normalizeKind === "both" ? undefined : explicitJobBudgetOrRevenue,
+      explicitJobBudget:
+        normalizeKind === "both"
+          ? (explicitJobBudgetOrRevenue && typeof explicitJobBudgetOrRevenue === "object" ? explicitJobBudgetOrRevenue.expense : undefined)
+          : explicitJobBudgetOrRevenue,
     });
     curExps = rbExp.expenses;
   }

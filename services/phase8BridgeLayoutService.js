@@ -770,10 +770,12 @@ export function splitEntityFormulasAndNotes({
         continue;
       }
       const colon = k.indexOf(":");
-      const rowOff = colon > 0 ? parseInt(k.slice(0, colon), 10) : 0;
-      const colIdx = colon > 0 ? parseInt(k.slice(colon + 1), 10) : parseInt(k, 10);
+      const rowPart = colon > 0 ? k.slice(0, colon) : "";
+      const colPart = colon > 0 ? k.slice(colon + 1) : k;
+      const rowOff = colon > 0 ? (/^\d+$/.test(rowPart) ? parseInt(rowPart, 10) : NaN) : 0;
+      const colIdx = /^\d+$/.test(colPart) ? parseInt(colPart, 10) : NaN;
       const cls = classifyFormulaForPhase8(v);
-      const fieldName = rowOff === 0 ? JOB_COL_TO_FIELD.get(colIdx) : null;
+      const fieldName = Number.isInteger(rowOff) && rowOff === 0 && Number.isInteger(colIdx) ? JOB_COL_TO_FIELD.get(colIdx) : null;
       if ((cls === "arithmetic" || cls === "semantic") && fieldName) {
         fieldFormulas[fieldName] = v;
       } else {
@@ -783,11 +785,35 @@ export function splitEntityFormulasAndNotes({
     for (const [k, nStr] of Object.entries(rawNotes)) {
       if (PROTOTYPE_KEYS.has(k) || !nStr) continue;
       const colon = k.indexOf(":");
-      const rowOff = colon > 0 ? parseInt(k.slice(0, colon), 10) : 0;
-      const colIdx = colon > 0 ? parseInt(k.slice(colon + 1), 10) : parseInt(k, 10);
-      const fieldName = rowOff === 0 ? JOB_COL_TO_FIELD.get(colIdx) : null;
+      const rowPart = colon > 0 ? k.slice(0, colon) : "";
+      const colPart = colon > 0 ? k.slice(colon + 1) : k;
+      const rowOff = colon > 0 ? (/^\d+$/.test(rowPart) ? parseInt(rowPart, 10) : NaN) : 0;
+      const colIdx = /^\d+$/.test(colPart) ? parseInt(colPart, 10) : NaN;
+      const fieldName = Number.isInteger(rowOff) && rowOff === 0 && Number.isInteger(colIdx) ? JOB_COL_TO_FIELD.get(colIdx) : null;
       if (fieldName) fieldNotes[fieldName] = String(nStr);
       sheetCellNotes[k] = String(nStr);
+    }
+    const existingJobFF = record.field_formulas && typeof record.field_formulas === "object" ? record.field_formulas : null;
+    if (existingJobFF) {
+      for (const [fName, fVal] of Object.entries(existingJobFF)) {
+        if (PROTOTYPE_KEYS.has(fName) || fName.startsWith("_") || !fVal || Object.prototype.hasOwnProperty.call(fieldFormulas, fName)) continue;
+        let mappedCol = null;
+        for (const [c, f] of JOB_COL_TO_FIELD.entries()) {
+          if (f === fName) { mappedCol = c; break; }
+        }
+        const hasSheetOverride =
+          mappedCol !== null &&
+          (Object.prototype.hasOwnProperty.call(sheetCellFormulas, `0:${mappedCol}`) ||
+            Object.prototype.hasOwnProperty.call(sheetCellFormulas, `fg:0:${mappedCol}`));
+        if (!hasSheetOverride) fieldFormulas[fName] = fVal;
+      }
+    }
+    const existingJobFN = record.field_notes && typeof record.field_notes === "object" ? record.field_notes : null;
+    if (existingJobFN) {
+      for (const [fName, nVal] of Object.entries(existingJobFN)) {
+        if (PROTOTYPE_KEYS.has(fName) || !nVal || Object.prototype.hasOwnProperty.call(fieldNotes, fName)) continue;
+        fieldNotes[fName] = String(nVal);
+      }
     }
     return { fieldFormulas, fieldNotes, sheetCellFormulas, sheetCellNotes };
   }
@@ -800,8 +826,8 @@ export function splitEntityFormulasAndNotes({
         sheetCellFormulas[k] = v;
         continue;
       }
-      const relIdx = parseInt(k, 10);
-      const fieldName = fieldMap.get(relIdx);
+      const relIdx = /^\d+$/.test(k) ? parseInt(k, 10) : NaN;
+      const fieldName = Number.isInteger(relIdx) ? fieldMap.get(relIdx) : null;
       const invCls = classifyFormulaForPhase8(v);
       if ((invCls === "arithmetic" || invCls === "semantic") && fieldName) {
         fieldFormulas[fieldName] = v;
@@ -811,10 +837,32 @@ export function splitEntityFormulasAndNotes({
     }
     for (const [k, nStr] of Object.entries(rawNotes)) {
       if (PROTOTYPE_KEYS.has(k) || !nStr) continue;
-      const relIdx = parseInt(k, 10);
-      const fieldName = fieldMap.get(relIdx);
+      const relIdx = /^\d+$/.test(k) ? parseInt(k, 10) : NaN;
+      const fieldName = Number.isInteger(relIdx) ? fieldMap.get(relIdx) : null;
       if (fieldName) fieldNotes[fieldName] = String(nStr);
       sheetCellNotes[k] = String(nStr);
+    }
+    const existingItemFF = record.field_formulas && typeof record.field_formulas === "object" ? record.field_formulas : null;
+    if (existingItemFF) {
+      for (const [fName, fVal] of Object.entries(existingItemFF)) {
+        if (PROTOTYPE_KEYS.has(fName) || fName.startsWith("_") || !fVal || Object.prototype.hasOwnProperty.call(fieldFormulas, fName)) continue;
+        let mappedRel = null;
+        for (const [rel, f] of fieldMap.entries()) {
+          if (f === fName) { mappedRel = rel; break; }
+        }
+        const hasSheetOverride =
+          mappedRel !== null &&
+          (Object.prototype.hasOwnProperty.call(sheetCellFormulas, String(mappedRel)) ||
+            Object.prototype.hasOwnProperty.call(sheetCellFormulas, `fg:${mappedRel}`));
+        if (!hasSheetOverride) fieldFormulas[fName] = fVal;
+      }
+    }
+    const existingItemFN = record.field_notes && typeof record.field_notes === "object" ? record.field_notes : null;
+    if (existingItemFN) {
+      for (const [fName, nVal] of Object.entries(existingItemFN)) {
+        if (PROTOTYPE_KEYS.has(fName) || !nVal || Object.prototype.hasOwnProperty.call(fieldNotes, fName)) continue;
+        fieldNotes[fName] = String(nVal);
+      }
     }
     return { fieldFormulas, fieldNotes, sheetCellFormulas, sheetCellNotes };
   }
@@ -841,7 +889,7 @@ export function splitEntityFormulasAndNotes({
         sheetCellFormulas[k] = v;
         continue;
       }
-      const colIdx = parseInt(k, 10);
+      const colIdx = /^\d+$/.test(k) ? parseInt(k, 10) : NaN;
       const semKey = Number.isInteger(colIdx) ? mapColToSemanticField(colIdx) : null;
       const inpCls = classifyFormulaForPhase8(v);
       if ((inpCls === "arithmetic" || inpCls === "semantic") && semKey) {
@@ -852,7 +900,7 @@ export function splitEntityFormulasAndNotes({
     }
     for (const [k, nStr] of Object.entries(rawNotes)) {
       if (PROTOTYPE_KEYS.has(k) || !nStr) continue;
-      const colIdx = parseInt(k, 10);
+      const colIdx = /^\d+$/.test(k) ? parseInt(k, 10) : NaN;
       const semKey = Number.isInteger(colIdx) ? mapColToSemanticField(colIdx) : null;
       if (semKey) fieldNotes[semKey] = String(nStr);
       sheetCellNotes[k] = String(nStr);
@@ -1057,6 +1105,7 @@ export function extractFixedRetainerPeriodsForJob({
   const periods = [];
   const periodsByOffset = new Map();
   const invByOffset = new Map();
+  const expByOffset = new Map();
   for (const inv of invoicesForJob || []) {
     const off = Number(inv.row_offset) || 0;
     if (off > 0) {
@@ -1064,6 +1113,15 @@ export function extractFixedRetainerPeriodsForJob({
       invByOffset.get(off).push(inv);
     }
   }
+  for (const exp of expensesForJob || []) {
+    const off = Number(exp.row_offset) || 0;
+    if (off > 0) {
+      if (!expByOffset.has(off)) expByOffset.set(off, []);
+      expByOffset.get(off).push(exp);
+    }
+  }
+  const offsetPeriodIndexMap = new Map();
+  const seenLinkedPeriodIds = new Set();
 
   for (let off = 1; off <= maxOffset; off++) {
     const prefix = `${off}:`;
@@ -1103,6 +1161,30 @@ export function extractFixedRetainerPeriodsForJob({
     }
 
     const rowInvs = invByOffset.get(off) || [];
+    const rowExps = expByOffset.get(off) || [];
+    const hasOwnPeriodMeta = Boolean(
+      childCols["37"] ||
+        childCols["38"] ||
+        childCols["35"] ||
+        Object.prototype.hasOwnProperty.call(childCols, "32")
+    );
+    const prevPeriod = periods.length > 0 ? periods[periods.length - 1] : null;
+    const prevOff = prevPeriod?.metadata?.sourceRowOffset;
+    const prevBucketFull = Boolean(
+      prevOff && ((invByOffset.get(prevOff)?.length || 0) >= 3 || (expByOffset.get(prevOff)?.length || 0) >= 3)
+    );
+    const allLinkedToEarlier =
+      (rowInvs.length > 0 || rowExps.length > 0) &&
+      [...rowInvs, ...rowExps].some((it) => it.retainer_period_id && seenLinkedPeriodIds.has(it.retainer_period_id)) &&
+      [...rowInvs, ...rowExps].every((it) => !it.retainer_period_id || seenLinkedPeriodIds.has(it.retainer_period_id));
+    if (!hasOwnPeriodMeta && prevPeriod && (prevBucketFull || allLinkedToEarlier)) {
+      offsetPeriodIndexMap.set(off, prevPeriod.period_index);
+      continue;
+    }
+
+    for (const it of [...rowInvs, ...rowExps]) {
+      if (it?.retainer_period_id) seenLinkedPeriodIds.add(it.retainer_period_id);
+    }
     const primaryInv = rowInvs[0] || null;
     const periodStartRaw = Object.prototype.hasOwnProperty.call(childCols, "37") ? childCols["37"] : "";
     const periodEndRaw = Object.prototype.hasOwnProperty.call(childCols, "38") ? childCols["38"] : "";
@@ -1110,6 +1192,8 @@ export function extractFixedRetainerPeriodsForJob({
       parseDateYearMonth_(periodStartRaw) ||
       parseDateYearMonth_(primaryInv?.send_date) ||
       "";
+    const nextPeriodIdx = periods.length;
+    offsetPeriodIndexMap.set(off, nextPeriodIdx);
 
     const period = {
       client_id: job.client_id,
@@ -1117,7 +1201,7 @@ export function extractFixedRetainerPeriodsForJob({
       tab_type: job.tab_type,
       retainer_series_id: job.retainer_series_id || null,
       job_id: job.id,
-      period_index: off - 1,
+      period_index: nextPeriodIdx,
       period_ym: derivedYm,
       customer_name: Object.prototype.hasOwnProperty.call(childCols, "0")
         ? String(childCols["0"] ?? "").trim()
@@ -1164,15 +1248,17 @@ export function extractFixedRetainerPeriodsForJob({
   const invoicePeriodLinks = [];
   for (const inv of invoicesForJob || []) {
     const off = Number(inv.row_offset) || 0;
-    if (off > 0 && periodsByOffset.has(off)) {
-      invoicePeriodLinks.push({ invoiceId: inv.id, periodIndex: off - 1 });
+    const pIdx = offsetPeriodIndexMap.get(off);
+    if (off > 0 && Number.isInteger(pIdx)) {
+      invoicePeriodLinks.push({ invoiceId: inv.id, periodIndex: pIdx });
     }
   }
   const expensePeriodLinks = [];
   for (const exp of expensesForJob || []) {
     const off = Number(exp.row_offset) || 0;
-    if (off > 0 && periodsByOffset.has(off)) {
-      expensePeriodLinks.push({ expenseId: exp.id, periodIndex: off - 1 });
+    const pIdx = offsetPeriodIndexMap.get(off);
+    if (off > 0 && Number.isInteger(pIdx)) {
+      expensePeriodLinks.push({ expenseId: exp.id, periodIndex: pIdx });
     }
   }
 
@@ -1261,7 +1347,7 @@ export function convertColMapToYmMap(colMap = {}, colToYm = new Map()) {
   if (!colMap || typeof colMap !== "object") return out;
   for (const [k, v] of Object.entries(colMap)) {
     if (PROTOTYPE_KEYS.has(k)) continue;
-    const c = parseInt(k, 10);
+    const c = /^\d+$/.test(k) ? parseInt(k, 10) : NaN;
     if (Number.isInteger(c) && colToYm instanceof Map && colToYm.has(c)) {
       out[colToYm.get(c)] = v;
     } else if (Number.isInteger(c)) {
@@ -1283,10 +1369,16 @@ export function convertYmMapToColMap(ymMap = {}, ymToCol = new Map()) {
     if (PROTOTYPE_KEYS.has(k)) continue;
     if (ymToCol instanceof Map && ymToCol.has(k)) {
       out[String(ymToCol.get(k))] = v;
-    } else if (k.startsWith("col:")) {
-      out[k.slice(4)] = v;
+    }
+  }
+  for (const [k, v] of Object.entries(ymMap)) {
+    if (PROTOTYPE_KEYS.has(k)) continue;
+    if (ymToCol instanceof Map && ymToCol.has(k)) continue;
+    if (k.startsWith("col:")) {
+      const colKey = k.slice(4);
+      if (!Object.prototype.hasOwnProperty.call(out, colKey)) out[colKey] = v;
     } else if (/^\d+$/.test(k)) {
-      out[k] = v;
+      if (!Object.prototype.hasOwnProperty.call(out, k)) out[k] = v;
     }
   }
   return out;
@@ -1298,7 +1390,7 @@ export function convertSalariesColMapToSemanticMap(colMap = {}, salariesLookup =
   const colToKey = salariesLookup?.colToKey;
   for (const [k, v] of Object.entries(colMap)) {
     if (PROTOTYPE_KEYS.has(k)) continue;
-    const c = parseInt(k, 10);
+    const c = /^\d+$/.test(k) ? parseInt(k, 10) : NaN;
     if (Number.isInteger(c)) {
       if (c < 11) {
         out[`scalar:${c}`] = v;
@@ -1867,7 +1959,12 @@ async function buildPhase8TransformForClient_(supabase, ctx) {
   // Operating inputs semantic transformations
   const employeeUpdates = [];
   for (const emp of inputsBundle?.employees || []) {
-    const salSplit = splitEntityFormulasAndNotes({ entityType: "employee", record: emp, tabName: "Salaries" });
+    const salSplit = splitEntityFormulasAndNotes({
+      entityType: "employee",
+      record: emp,
+      tabName: "Salaries",
+      colToYm: ymLookups?.Salaries?.colToKey || null,
+    });
     employeeUpdates.push({
       id: emp.id,
       monthly_ym_overrides: convertSalariesColMapToSemanticMap(emp.monthly_overrides, ymLookups.Salaries),
@@ -3647,7 +3744,13 @@ export async function syncJobBridgeLayoutAfterDirectWrite(
     return { synced: false };
   }
   if (!forceForOffBridge && String(ctx?.sheetBridgeMode || "").trim().toLowerCase() === "off") {
-    return { synced: false, skipped: true, reason: "bridge_off" };
+    const [{ data: pinE }, { data: pinP }] = await Promise.all([
+      supabase.from("pulse_sheet_bridge_layout_map").select("id").eq("client_id", ctx.clientId).eq("entity_id", jobId).limit(1).then((r) => (r.error ? { data: [] } : r)).catch(() => ({ data: [] })),
+      supabase.from("pulse_sheet_bridge_layout_map").select("id").eq("client_id", ctx.clientId).eq("parent_entity_id", jobId).limit(1).then((r) => (r.error ? { data: [] } : r)).catch(() => ({ data: [] })),
+    ]);
+    if (!pinE?.[0]?.id && !pinP?.[0]?.id) {
+      return { synced: false, skipped: true, reason: "bridge_off" };
+    }
   }
 
   const effectiveTab = tabName === "Pipeline" ? "Pipeline" : "Confirmed";
@@ -3710,7 +3813,7 @@ export async function syncJobBridgeLayoutAfterDirectWrite(
   const parseValidRow_ = (v) => {
     if (v === null || v === undefined || v === "") return null;
     const n = Number(v);
-    return Number.isInteger(n) && n >= minTabRow ? n : (Number.isInteger(n) && n >= 2 && (job?.sheet_row_num || layoutByKey?.size) ? n : null);
+    return Number.isInteger(n) && n >= minTabRow ? n : null;
   };
   const parseValidNonNeg_ = (v) => {
     if (v === null || v === undefined || v === "") return null;
@@ -3727,7 +3830,7 @@ export async function syncJobBridgeLayoutAfterDirectWrite(
   const prevPinnedRow = parseValidRow_(layoutByKey.get(`job:${job.id}`)?.sheet_row_num);
   const prevPinnedChild = parseValidNonNeg_(layoutByKey.get(`job:${job.id}`)?.child_row_count);
   const oldRowNum =
-    (Number.isInteger(Number(job.sheet_row_num)) && Number(job.sheet_row_num) >= 2 ? Number(job.sheet_row_num) : null) ??
+    parseValidRow_(job.sheet_row_num) ??
     prevPinnedRow ??
     Math.max(minTabRow, maxExistingRow + 1);
   const oldChildCount = Math.max(0, Number(job.sheet_child_row_count ?? prevPinnedChild ?? 0));
@@ -3819,6 +3922,15 @@ export async function syncJobBridgeLayoutAfterDirectWrite(
     });
   } else {
     const invCountByPeriodIdx = new Map();
+    const usedInvSlots = new Set();
+    const claimNextFreeInv_ = () => {
+      for (let idx = 0; idx < 1000; idx++) {
+        const o = Math.floor(idx / 3);
+        const s = idx % 3;
+        if (!usedInvSlots.has(`${o}:${s}`)) return { o, s };
+      }
+      return { o: 0, s: 0 };
+    };
     for (const inv of liveInvs) {
       const pIdx = inv.retainer_period_id ? periodIndexById.get(inv.retainer_period_id) : undefined;
       let off;
@@ -3829,13 +3941,31 @@ export async function syncJobBridgeLayoutAfterDirectWrite(
         off = periodBaseOffByIdx.get(pIdx) + Math.floor(cnt / 3);
         slot = cnt % 3;
       } else {
-        off = Math.max(0, parseValidNonNeg_(inv.row_offset) ?? 0);
-        slot = parseValidNonNeg_(inv.slot_index) ?? 0;
+        const rawOff = parseValidNonNeg_(inv.row_offset);
+        const rawSlot = parseValidNonNeg_(inv.slot_index);
+        if (rawOff !== null && rawSlot !== null) {
+          off = rawOff + Math.floor(rawSlot / 3);
+          slot = rawSlot % 3;
+        } else {
+          const free = claimNextFreeInv_();
+          off = free.o;
+          slot = free.s;
+        }
       }
+      usedInvSlots.add(`${off}:${slot}`);
       newChildCount = Math.max(newChildCount, off);
       invTargets.push({ inv, targetOff: off, targetSlot: slot, targetOrder: Number(inv.slot_order) || 0 });
     }
     const expCountByPeriodIdx = new Map();
+    const usedExpSlots = new Set();
+    const claimNextFreeExp_ = () => {
+      for (let idx = 0; idx < 1000; idx++) {
+        const o = Math.floor(idx / 3);
+        const s = idx % 3;
+        if (!usedExpSlots.has(`${o}:${s}`)) return { o, s };
+      }
+      return { o: 0, s: 0 };
+    };
     for (const exp of liveExps) {
       const pIdx = exp.retainer_period_id ? periodIndexById.get(exp.retainer_period_id) : undefined;
       let off;
@@ -3846,9 +3976,18 @@ export async function syncJobBridgeLayoutAfterDirectWrite(
         off = periodBaseOffByIdx.get(pIdx) + Math.floor(cnt / 3);
         slot = cnt % 3;
       } else {
-        off = Math.max(0, parseValidNonNeg_(exp.row_offset) ?? 0);
-        slot = parseValidNonNeg_(exp.slot_index) ?? 0;
+        const rawOff = parseValidNonNeg_(exp.row_offset);
+        const rawSlot = parseValidNonNeg_(exp.slot_index);
+        if (rawOff !== null && rawSlot !== null) {
+          off = rawOff + Math.floor(rawSlot / 3);
+          slot = rawSlot % 3;
+        } else {
+          const free = claimNextFreeExp_();
+          off = free.o;
+          slot = free.s;
+        }
       }
+      usedExpSlots.add(`${off}:${slot}`);
       newChildCount = Math.max(newChildCount, off);
       expTargets.push({ exp, targetOff: off, targetSlot: slot, targetOrder: Number(exp.slot_order) || 0 });
     }
@@ -3885,20 +4024,20 @@ export async function syncJobBridgeLayoutAfterDirectWrite(
     ].filter((n) => Number.isInteger(n) && n > oldRowNum);
     const nextJobRow1 = nextJobRowCandidates.length > 0 ? Math.min(...nextJobRowCandidates) : null;
     const insertCount =
-      nextJobRow1 !== null && prevPinnedRow !== null && newChildCount > (prevPinnedChild ?? 0)
+      nextJobRow1 !== null && newChildCount > (prevPinnedChild ?? oldChildCount ?? 0)
         ? Math.max(0, oldRowNum + newChildCount + 1 - nextJobRow1)
         : 0;
     await repackClientBridgeLayoutMap(ctx, {
       tabNames: [effectiveTab],
       recompute: false,
       forceForOffBridge,
-      ...(insertCount > 0 && insertCount <= 50
+      ...(insertCount > 0 && insertCount <= 500
         ? { uniformShiftAfterRow: { startRow1: nextJobRow1, delta: insertCount } }
         : {}),
     });
     if (
       insertCount > 0 &&
-      insertCount <= 50 &&
+      insertCount <= 500 &&
       String(ctx?.sheetBridgeMode || "").trim().toLowerCase() !== "off" &&
       !ctx?._suppressBridgeOutbound
     ) {

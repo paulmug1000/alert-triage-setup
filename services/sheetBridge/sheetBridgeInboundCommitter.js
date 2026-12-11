@@ -20,6 +20,7 @@ import {
   invalidateClientRelationalFinancialsCache,
 } from "../relationalFinancialsService.js";
 import {
+  computeDualFyCalendars,
   extractTypedKeyInfoFromGrids,
   loadTenantKeyInfo,
   upsertTenantKeyInfo,
@@ -31,6 +32,7 @@ import {
   computeAndPersistNativeMasterComparisons,
   invalidateClientNativeMasterCompCache,
 } from "../nativeMasterComparisonService.js";
+import { loadTenantFinancialTabMeta, patchTenantFinancialTabMeta } from "../stage6SchemaStatus.js";
 import { isCanonicalCashBlueprintFormula } from "../calcEngine/statementsCalc.js";
 import {
   compileJobEntityA1FormulaToSemantic,
@@ -337,18 +339,31 @@ async function compileAndPersistJobSemanticFormulas_(supabase, ctx, jobTabs, ten
   }
 }
 
-async function commitPerformanceInboundRows_(supabase, ctx, perfGridValues = []) {
+async function commitPerformanceInboundRows_(
+  supabase,
+  ctx,
+  perfGridValues = [],
+  tenantKeyInfo = null,
+  perfGridFormulas = []
+) {
   if (!supabase || !ctx?.clientId || !Array.isArray(perfGridValues) || perfGridValues.length === 0) return;
 
   const { data: existingPerfRows, error: perfFetchErr } = await supabase
     .from("pulse_financial_statements")
-    .select("id, row_index, section, line_label, raw_row")
+    .select("id, row_index, section, line_label, raw_row, fy_months_by_index")
     .eq("client_id", ctx.clientId)
     .eq("statement_type", "performance")
     .in("row_index", PERF_EDITABLE_ROWS);
   if (perfFetchErr) {
     throw new Error(`Failed loading Performance rows (${ctx.clientName}): ${perfFetchErr.message}`);
   }
+
+  const tki = tenantKeyInfo || (await loadTenantKeyInfo(ctx.clientId, { supabase, bypassCache: false }).catch(() => null));
+  const dual = tki ? computeDualFyCalendars(tki) : null;
+  const winFyOffset = Math.max(
+    0,
+    Number.isInteger(dual?.bridgeOffsetYears) ? dual.bridgeOffsetYears : Math.round((dual?.windowOffsetMonths || 0) / 12)
+  );
 
   const existingByRow = new Map((existingPerfRows || []).map((r) => [Number(r.row_index), r]));
   const nowIso = new Date().toISOString();
@@ -361,6 +376,16 @@ async function commitPerformanceInboundRows_(supabase, ctx, perfGridValues = [])
     if (!Array.isArray(gridRow) && !existingStmt) continue;
     const updatedRow = Array.isArray(gridRow) ? [...gridRow] : [...(existingStmt?.raw_row || [])];
     const defaultMeta = DEFAULT_PERF_ROW_META[rowNum] || { section: "", line_label: "" };
+    const fy1 = sliceFixedRow_(updatedRow, 6, 12);
+    const fy2 = sliceFixedRow_(updatedRow, 21, 12);
+    const fy3 = sliceFixedRow_(updatedRow, 36, 12);
+    const nextFyByIndex =
+      existingStmt?.fy_months_by_index && typeof existingStmt.fy_months_by_index === "object"
+        ? { ...existingStmt.fy_months_by_index }
+        : {};
+    nextFyByIndex[String(winFyOffset)] = fy1;
+    nextFyByIndex[String(winFyOffset + 1)] = fy2;
+    nextFyByIndex[String(winFyOffset + 2)] = fy3;
     perfUpserts.push({
       client_id: ctx.clientId,
       client_name: ctx.clientName,
@@ -368,12 +393,13 @@ async function commitPerformanceInboundRows_(supabase, ctx, perfGridValues = [])
       row_index: rowNum,
       section: existingStmt?.section || defaultMeta.section,
       line_label: existingStmt?.line_label || String(updatedRow[0] || defaultMeta.line_label).trim(),
-      fy1_months: sliceFixedRow_(updatedRow, 6, 12),
+      fy1_months: fy1,
       fy1_total: parsePerfTotalOrNull_(updatedRow, 19, 18),
-      fy2_months: sliceFixedRow_(updatedRow, 21, 12),
+      fy2_months: fy2,
       fy2_total: parsePerfTotalOrNull_(updatedRow, 34, 33),
-      fy3_months: sliceFixedRow_(updatedRow, 36, 12),
+      fy3_months: fy3,
       fy3_total: parsePerfTotalOrNull_(updatedRow, 49, 48),
+      fy_months_by_index: nextFyByIndex,
       raw_row: updatedRow,
       updated_at: nowIso,
     });
@@ -385,6 +411,45 @@ async function commitPerformanceInboundRows_(supabase, ctx, perfGridValues = [])
       .upsert(perfUpserts, { onConflict: "client_id,statement_type,row_index" });
     if (perfUpdErr) {
       throw new Error(`Failed saving Performance rows (${ctx.clientName}): ${perfUpdErr.message}`);
+    }
+    if (Array.isArray(perfGridFormulas) && perfGridFormulas.length > 0) {
+      const finCfg = await loadTenantFinancialTabMeta(ctx, { supabase }).catch(() => ({ tab_meta: {} }));
+      const prevTabMeta = finCfg?.tab_meta && typeof finCfg.tab_meta === "object" ? finCfg.tab_meta : {};
+      const prevPerfFormulas = Array.isArray(prevTabMeta?.Performance?.formulas_grid)
+        ? prevTabMeta.Performance.formulas_grid.map((r) => (Array.isArray(r) ? [...r] : []))
+        : [];
+      let formulasChanged = false;
+      for (const rowNum of PERF_EDITABLE_ROWS) {
+        const r0 = rowNum - 1;
+        const fRow = Array.isArray(perfGridFormulas[r0]) ? perfGridFormulas[r0] : [];
+        const vRow = Array.isArray(perfGridValues[r0]) ? perfGridValues[r0] : [];
+        const maxLen = Math.max(fRow.length, vRow.length);
+        for (let c0 = 0; c0 < maxLen; c0++) {
+          const fStr = typeof fRow[c0] === "string" && fRow[c0].trim().startsWith("=") ? fRow[c0] : "";
+          const prevStr =
+            typeof prevPerfFormulas?.[r0]?.[c0] === "string" && prevPerfFormulas[r0][c0].trim().startsWith("=")
+              ? prevPerfFormulas[r0][c0]
+              : "";
+          if (fStr) {
+            while (prevPerfFormulas.length <= r0) prevPerfFormulas.push([]);
+            while (prevPerfFormulas[r0].length <= c0) prevPerfFormulas[r0].push("");
+            if (prevStr !== fStr) {
+              prevPerfFormulas[r0][c0] = fStr;
+              formulasChanged = true;
+            }
+          } else if (prevStr) {
+            prevPerfFormulas[r0][c0] = vRow[c0] ?? "";
+            formulasChanged = true;
+          }
+        }
+      }
+      if (formulasChanged) {
+        await patchTenantFinancialTabMeta(
+          ctx,
+          { tab_meta: { Performance: { formulas_grid: prevPerfFormulas } } },
+          { supabase, clientName: ctx.clientName }
+        );
+      }
     }
     invalidateClientRelationalFinancialsCache(ctx.clientName);
   }
@@ -634,11 +699,18 @@ export async function commitInboundBridgeMergesDirect({
   }
 
   if (inboundSet.has("Performance") && preloadedGrids.Performance?.values?.length) {
-    await commitPerformanceInboundRows_(supabase, ctx, preloadedGrids.Performance.values);
+    await commitPerformanceInboundRows_(
+      supabase,
+      ctx,
+      preloadedGrids.Performance.values,
+      tenantKeyInfo,
+      preloadedGrids.Performance.formulas || []
+    );
   }
 
   if (inboundSet.has("KeyInfo") && preloadedGrids.KeyInfo?.values?.length) {
     await commitKeyInfoInboundDirect_(supabase, ctx, preloadedGrids.KeyInfo);
+    await syncRelationalJobCustomFormulasDirect_(ctx, ["Confirmed", "Pipeline"]);
   }
 
   if (inboundAppliedTabs.length > 0) {

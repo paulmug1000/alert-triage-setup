@@ -698,6 +698,7 @@ export const PROACTIVE_TYPE_LABELS = {
   part_paid_balance: "Part-paid balance",
   salary_forecast_in_actual_month: "Payroll forecast in actual month",
   external_sheet_sync_error: "External Google Sheet sync error",
+  accounting_cross_check_drift: "Accounting cross-check discrepancy",
 };
 
 export const KNOWN_PROACTIVE_ALERT_TYPES = new Set(Object.keys(PROACTIVE_TYPE_LABELS));
@@ -861,6 +862,7 @@ export const ADMIN_ONLY_PROACTIVE_TYPES = new Set([
   "job_structure_error",
   "autolog_error",
   "infinite_loop",
+  "accounting_cross_check_drift",
 ]);
 
 export const ADMIN_ONLY_ALERT_TYPES = new Set([
@@ -2190,6 +2192,18 @@ export function getProactiveCardTitle(alert, isAdmin = true) {
       return jobDesc
         ? `External Google Sheet sync failed for ${jobDesc} (${fLbl})`
         : `External Google Sheet sync failed (${fLbl})`;
+    }
+    case "accounting_cross_check_drift": {
+      const monthLbl = m.monthLabel || alert.monthLabel || m.periodYm || alert.periodYm || "";
+      const issueCount = Number(m.issueCount || (Array.isArray(m.issues) ? m.issues.length : 0)) || 0;
+      const maxAbs = Number(m.maxAbsVariance || 0);
+      const amtStr = Number.isFinite(maxAbs) && maxAbs > 0
+        ? ` (max £${maxAbs.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })})`
+        : "";
+      const prefix = monthLbl ? `${monthLbl}: ` : "";
+      return issueCount > 0
+        ? `${prefix}${issueCount} unexplained accounting ${issueCount === 1 ? "discrepancy" : "discrepancies"}${amtStr}`
+        : `${prefix}Accounting cross-check discrepancy detected`;
     }
     default:
       return isAdmin ? (alert.heading || "Proactive alert") : sanitizeSpreadsheetTerms(alert.heading || "Proactive alert");

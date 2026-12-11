@@ -5539,3 +5539,104 @@ export async function checkExternalSheetSyncErrors_(clientId, clientName, client
   }
   return alerts;
 }
+
+/**
+ * Admin-only background safety watchdog: inspects closed historical months
+ * from cached Postgres snapshots (`evaluateClientAccountingCrossCheck`) and
+ * raises one consolidated alert per `(clientName, periodYm)` whenever an
+ * unsigned-off (or post-sign-off drifted) discrepancy exceeds £1.00 across:
+ *   - Invoiced revenue vs accounting P&L
+ *   - Unexplained operating profit bridge variance
+ *   - Closing bank balance vs Balance Sheet
+ *   - Dividends vs Balance Sheet equity movement
+ */
+export async function checkAccountingCrossCheckDrift_(clientId, clientName) {
+  const alerts = [];
+  if (!clientId) return alerts;
+  try {
+    const {
+      evaluateClientAccountingCrossCheck,
+      CROSS_CHECK_TOLERANCE,
+    } = await import("./accountingCrossCheckService.js");
+    const evalRes = await evaluateClientAccountingCrossCheck(
+      { clientId, clientName },
+      { includeYear0: false }
+    );
+    if (!evalRes || !Array.isArray(evalRes.months) || evalRes.months.length === 0) {
+      return alerts;
+    }
+
+    const WATCHED_CHECKS = [
+      { key: "invoiced_vs_acct_revenue", label: "Invoiced revenue vs accounting P&L" },
+      { key: "operating_profit_residual", label: "Unexplained operating profit variance" },
+      { key: "closing_bank_balance", label: "Closing bank balance vs balance sheet" },
+      { key: "dividends_and_drawings", label: "Dividends vs balance sheet equity" },
+    ];
+
+    const currency = evalRes.currencySymbol || "£";
+    const fmt = (v) => {
+      const n = Number(v) || 0;
+      return `${n < 0 ? "-" : ""}${currency}${Math.abs(n).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    };
+
+    for (const m of evalRes.months) {
+      if (!m?.hasPl) continue;
+      const issues = [];
+      for (const spec of WATCHED_CHECKS) {
+        const cell = m.cells?.[spec.key];
+        if (!cell) continue;
+        if (cell.status !== "unexplained_variance" && cell.status !== "drifted_since_signoff") continue;
+        const absVar = Math.abs(Number(cell.variance) || 0);
+        if (absVar <= CROSS_CHECK_TOLERANCE) continue;
+        issues.push({
+          key: spec.key,
+          label: spec.label,
+          pulseAmount: cell.pulseAmount,
+          accountingAmount: cell.accountingAmount,
+          variance: cell.variance,
+          status: cell.status,
+          driftFromSignoff: cell.driftFromSignoff || 0,
+        });
+      }
+
+      if (issues.length === 0) continue;
+
+      const maxAbsVariance = Math.max(...issues.map((i) => Math.abs(Number(i.variance) || 0)));
+      const fingerprint = issues
+        .map((i) => `${i.key}:${Number(i.variance).toFixed(2)}:${i.status}`)
+        .join(",");
+      const detailParts = issues.map((i) => {
+        const driftedSuffix = i.status === "drifted_since_signoff" ? " (drifted since sign-off)" : "";
+        return `${i.label}: ${fmt(i.variance)} variance${driftedSuffix}`;
+      });
+      const detail = `${detailParts.join("; ")}.`;
+
+      alerts.push({
+        alertType: "accounting_cross_check_drift",
+        alertKey: `accounting_cross_check_drift|${clientName}|${m.ym}|${fingerprint}`,
+        legacyAlertKey: `accounting_cross_check_drift|${clientName}|${m.ym}`,
+        severity: "warning",
+        heading: `Accounting cross-check discrepancy — ${m.label}`,
+        detail,
+        clientName,
+        periodYm: m.ym,
+        monthLabel: m.label,
+        issueCount: issues.length,
+        maxAbsVariance,
+        issues,
+        metadata: {
+          clientId,
+          clientName,
+          periodYm: m.ym,
+          monthLabel: m.label,
+          issueCount: issues.length,
+          maxAbsVariance,
+          issues,
+        },
+      });
+    }
+  } catch (e) {
+    console.warn(`Error in checkAccountingCrossCheckDrift_ for ${clientName}:`, e?.message || e);
+  }
+  return alerts;
+}

@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from "react";
+import { createPortal } from "react-dom";
 import { usePulseCompareOptional } from "../../contexts/PulseCompareContext";
 
 /**
@@ -91,12 +92,21 @@ export default function PulseCompareTrigger({
 }) {
   const compare = usePulseCompareOptional();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [menuRect, setMenuRect] = useState(null);
+  const [mounted, setMounted] = useState(false);
   const menuRef = useRef(null);
+  const dropdownRef = useRef(null);
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
 
   useEffect(() => {
     if (!menuOpen) return undefined;
     const handleOutside = (e) => {
-      if (menuRef.current && !menuRef.current.contains(e.target)) {
+      const inBtn = menuRef.current && menuRef.current.contains(e.target);
+      const inDrop = dropdownRef.current && dropdownRef.current.contains(e.target);
+      if (!inBtn && !inDrop) {
         setMenuOpen(false);
       }
     };
@@ -183,12 +193,151 @@ export default function PulseCompareTrigger({
   const presets = compare.buildPresetsForSnapshot(snapshot);
   const isPinned = compare.getSelectionOrder(snapshot.id) > 0;
 
+  const menuPos = (() => {
+    if (!menuRect || typeof window === "undefined") {
+      return { top: "0px", left: "0px" };
+    }
+    const menuWidth = 260;
+    const estHeight = Math.min(300, 72 + presets.length * 36);
+    const pad = 12;
+    let left = menuRect.right - menuWidth;
+    if (left < pad) left = pad;
+    if (left + menuWidth > window.innerWidth - pad) {
+      left = Math.max(pad, window.innerWidth - menuWidth - pad);
+    }
+    let top = menuRect.bottom + 6;
+    if (top + estHeight > window.innerHeight - pad && menuRect.top - estHeight - 6 > pad) {
+      top = menuRect.top - estHeight - 6;
+    }
+    return { top: `${top}px`, left: `${left}px`, width: `${menuWidth}px` };
+  })();
+
+  const menuPortal =
+    mounted && menuOpen
+      ? createPortal(
+          <div
+            ref={dropdownRef}
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              position: "fixed",
+              top: menuPos.top,
+              left: menuPos.left,
+              width: menuPos.width,
+              maxHeight: "320px",
+              overflowY: "auto",
+              background: "#ffffff",
+              border: "1px solid #cbd5e1",
+              borderRadius: "8px",
+              boxShadow: "0 10px 25px rgba(15, 23, 42, 0.18)",
+              padding: "4px",
+              zIndex: 10030,
+              display: "flex",
+              flexDirection: "column",
+              gap: "2px",
+              fontFamily: "var(--font-pulse-sans)",
+            }}
+          >
+            <div
+              style={{
+                padding: "5px 9px 4px",
+                fontSize: "10.5px",
+                fontWeight: 700,
+                color: "#64748b",
+                borderBottom: "1px solid #f1f5f9",
+              }}
+            >
+              Compare with
+            </div>
+
+            {presets.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  compare.triggerQuickPreset(snapshot, preset);
+                  onClosePopover?.();
+                }}
+                style={{
+                  width: "100%",
+                  textAlign: "left",
+                  padding: "7px 9px",
+                  border: "none",
+                  borderRadius: "6px",
+                  background: "transparent",
+                  color: "#0f172a",
+                  fontSize: "12px",
+                  fontWeight: 500,
+                  cursor: "pointer",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: "8px",
+                  fontFamily: "inherit",
+                }}
+                onMouseEnter={(e) => {
+                  e.currentTarget.style.background = "#eff6ff";
+                  e.currentTarget.style.color = "#0047AB";
+                }}
+                onMouseLeave={(e) => {
+                  e.currentTarget.style.background = "transparent";
+                  e.currentTarget.style.color = "#0f172a";
+                }}
+              >
+                <span>{preset.label}</span>
+                {preset.targetSnapshot?.displayValue && (
+                  <span style={{ fontSize: "11px", color: "#64748b", fontVariantNumeric: "tabular-nums" }}>
+                    {preset.targetSnapshot.displayValue}
+                  </span>
+                )}
+              </button>
+            ))}
+
+            {presets.length > 0 && (
+              <div style={{ height: "1px", background: "#f1f5f9", margin: "2px 4px" }} />
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                setMenuOpen(false);
+                compare.pinAndStartPicking(snapshot);
+                onClosePopover?.();
+              }}
+              style={{
+                width: "100%",
+                textAlign: "left",
+                padding: "7px 9px",
+                border: "none",
+                borderRadius: "6px",
+                background: "transparent",
+                color: "#0047AB",
+                fontSize: "12px",
+                fontWeight: 600,
+                cursor: "pointer",
+                fontFamily: "inherit",
+              }}
+              onMouseEnter={(e) => {
+                e.currentTarget.style.background = "#eff6ff";
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.background = "transparent";
+              }}
+            >
+              Pin and pick other figures
+            </button>
+          </div>,
+          document.body
+        )
+      : null;
+
   return (
     <div ref={menuRef} style={{ position: "relative", flexShrink: 0, ...style }}>
       <button
         type="button"
         onClick={(e) => {
           e.stopPropagation();
+          setMenuRect(e.currentTarget.getBoundingClientRect());
           setMenuOpen((prev) => !prev);
         }}
         title="Compare this figure with another period, budget, or scenario"
@@ -213,116 +362,7 @@ export default function PulseCompareTrigger({
         <span>Compare</span>
       </button>
 
-      {menuOpen && (
-        <div
-          onClick={(e) => e.stopPropagation()}
-          style={{
-            position: "absolute",
-            top: "calc(100% + 6px)",
-            right: 0,
-            minWidth: "240px",
-            background: "#ffffff",
-            border: "1px solid #cbd5e1",
-            borderRadius: "8px",
-            boxShadow: "0 10px 25px rgba(15, 23, 42, 0.16)",
-            padding: "4px",
-            zIndex: 10010,
-            display: "flex",
-            flexDirection: "column",
-            gap: "2px",
-          }}
-        >
-          <div
-            style={{
-              padding: "5px 9px 4px",
-              fontSize: "10.5px",
-              fontWeight: 700,
-              color: "#64748b",
-              borderBottom: "1px solid #f1f5f9",
-            }}
-          >
-            Compare with
-          </div>
-
-          {presets.map((preset) => (
-            <button
-              key={preset.id}
-              type="button"
-              onClick={() => {
-                setMenuOpen(false);
-                compare.triggerQuickPreset(snapshot, preset);
-                onClosePopover?.();
-              }}
-              style={{
-                width: "100%",
-                textAlign: "left",
-                padding: "7px 9px",
-                border: "none",
-                borderRadius: "6px",
-                background: "transparent",
-                color: "#0f172a",
-                fontSize: "12px",
-                fontWeight: 500,
-                cursor: "pointer",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: "8px",
-                fontFamily: "inherit",
-              }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.background = "#eff6ff";
-                e.currentTarget.style.color = "#0047AB";
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.background = "transparent";
-                e.currentTarget.style.color = "#0f172a";
-              }}
-            >
-              <span>{preset.label}</span>
-              {preset.targetSnapshot?.displayValue && (
-                <span style={{ fontSize: "11px", color: "#64748b", fontVariantNumeric: "tabular-nums" }}>
-                  {preset.targetSnapshot.displayValue}
-                </span>
-              )}
-            </button>
-          ))}
-
-          {presets.length > 0 && (
-            <div style={{ height: "1px", background: "#f1f5f9", margin: "2px 4px" }} />
-          )}
-
-          <button
-            type="button"
-            onClick={() => {
-              setMenuOpen(false);
-              compare.pinAndStartPicking(snapshot);
-              onClosePopover?.();
-            }}
-            style={{
-              width: "100%",
-              textAlign: "left",
-              padding: "7px 9px",
-              border: "none",
-              borderRadius: "6px",
-              background: "transparent",
-              color: "#0047AB",
-              fontSize: "12px",
-              fontWeight: 600,
-              cursor: "pointer",
-              fontFamily: "inherit",
-            }}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.background = "#eff6ff";
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.background = "transparent";
-            }}
-          >
-            Pin and pick other figures
-          </button>
-        </div>
-      )}
+      {menuPortal}
     </div>
   );
 }

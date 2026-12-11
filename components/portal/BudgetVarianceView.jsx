@@ -17,7 +17,7 @@ import { downloadCsv } from "../../utils/helpers";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import PulseCompareTrigger, { CompareSelectionBadge, getCompareCellOverlayStyle } from "./PulseCompareTrigger";
 import { usePulseCompareOptional } from "../../contexts/PulseCompareContext";
-import { createFigureSnapshot, normalizeComparisonMetric } from "../../services/figureComparisonHelper";
+import { createFigureSnapshot } from "../../services/figureComparisonHelper";
 import { DeepDiveEngine } from "../../services/deepDiveHelper";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { buildScreenNoteKey } from "../../utils/pulseNotesKeys";
@@ -939,7 +939,6 @@ export default function BudgetVarianceView({
 
     const targetDate = months[startM] ? DeepDiveEngine.parseHeaderDate(months[startM]) : null;
     const perfYearIdx = Math.min(Math.max(0, selectedYearIdx + 1), Math.max(0, years.length - 1));
-    const norm = normalizeComparisonMetric(r.label, { explicitMetricKey: r.metricKey });
 
     return createFigureSnapshot({
       sourceType: isBudgetSide ? "budget" : viewMode === "ytd" && !isSingleMonth ? "performance_ytd" : "performance_fy",

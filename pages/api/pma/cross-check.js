@@ -1,0 +1,251 @@
+/**
+ * ============================================================================
+ * ADMIN-ONLY CROSS-CHECK API: /api/pma/cross-check
+ * ============================================================================
+ * Strictly restricted to System Administrators (`!isReadOnlySession` and
+ * `isAdmin || role === "Admin"`). Returns HTTP 403 for all other roles.
+ *
+ * GET:
+ *   - `?mode=fleet` -> Evaluates fleet summary across all active clients
+ *   - `?clientId=<uuid>&includeYear0=0|1` -> Full client cross-check matrix
+ *
+ * POST:
+ *   - `refresh_accounting` -> Live pull of P&L + multi-month Balance Sheet
+ *   - `save_signoff` -> Persists variance sign-off baseline & suppresses drift
+ *   - `clear_signoff` -> Removes sign-off
+ * ============================================================================
+ */
+
+import { resolveLiveSessionUser, getTrustedClientIp, checkRateLimit } from "../../../services/authService.js";
+import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
+import { isReadOnlySession } from "../../../services/userPermissions.js";
+import { resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
+import {
+  pullNativeProfitAndLoss,
+  pullNativeYear0ProfitAndLoss,
+} from "../../../services/nativeAccountingPullService.js";
+import { pullNativeBalanceSheetSnapshots } from "../../../services/accountingBalanceSheetPullService.js";
+import {
+  evaluateClientAccountingCrossCheck,
+  evaluateFleetCrossCheckSummary,
+  saveCrossCheckSignoff,
+  clearCrossCheckSignoff,
+} from "../../../services/accountingCrossCheckService.js";
+import { logPmaActivity } from "../../../services/pmaLogger.js";
+import { invalidatePrecomputedMemoryCache } from "../../../services/triageEngine.js";
+import { assertTrustedOrigin } from "../../../utils/helpers.js";
+
+export default async function handler(req, res) {
+  const sessionUser = await resolveLiveSessionUser(req, res);
+  if (!sessionUser) {
+    return res.status(401).json({ success: false, error: "Active session required." });
+  }
+
+  const isSysAdmin = Boolean(
+    !isReadOnlySession(sessionUser) && (sessionUser?.isAdmin || sessionUser?.role === "Admin")
+  );
+  if (!isSysAdmin) {
+    return res.status(403).json({ success: false, error: "System administrator access is required." });
+  }
+
+  installSheetIdBoundary(req, res, sessionUser);
+
+  const rl = await checkRateLimit(
+    "pma_crosscheck",
+    sessionUser.email || getTrustedClientIp(req),
+    60,
+    60
+  );
+  if (!rl.allowed) {
+    return res.status(429).json({ success: false, error: "Too many requests. Please retry shortly." });
+  }
+
+  if (req.method === "GET") {
+    const mode = String(req.query.mode || "").trim().toLowerCase();
+    if (mode === "fleet") {
+      try {
+        const onlyActive = req.query.onlyActive !== "0" && req.query.onlyActive !== "false";
+        const fleet = await evaluateFleetCrossCheckSummary({ onlyActive });
+        return res.status(200).json({ success: true, mode: "fleet", ...fleet });
+      } catch (err) {
+        return res.status(500).json({ success: false, error: err?.message || "Failed to evaluate fleet cross-check." });
+      }
+    }
+
+    const rawClientId = String(req.query.clientId || "").trim();
+    const rawClientName = String(req.query.clientName || "").trim();
+    const includeYear0 = req.query.includeYear0 === "1" || req.query.includeYear0 === "true";
+
+    if (!rawClientId && !rawClientName) {
+      return res.status(400).json({ success: false, error: "clientId or clientName is required." });
+    }
+
+    try {
+      const ctx = await resolveSupabaseSheetContext({
+        clientId: rawClientId || undefined,
+        clientName: rawClientName || undefined,
+      });
+      if (!ctx?.clientId) {
+        return res.status(404).json({ success: false, error: "Client not found." });
+      }
+      const data = await evaluateClientAccountingCrossCheck(ctx, { includeYear0 });
+      return res.status(200).json({ success: true, mode: "client", ...data });
+    } catch (err) {
+      return res.status(500).json({ success: false, error: err?.message || "Failed to evaluate cross-check." });
+    }
+  }
+
+  if (req.method === "POST") {
+    if (!assertTrustedOrigin(req, res)) return;
+
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const action = String(body.action || "").trim();
+    const rawClientId = String(body.clientId || "").trim();
+    const rawClientName = String(body.clientName || "").trim();
+    const includeYear0 = body.includeYear0 === true || body.includeYear0 === "1";
+
+    if (!action) {
+      return res.status(400).json({ success: false, error: "Missing action." });
+    }
+    if (!rawClientId && !rawClientName) {
+      return res.status(400).json({ success: false, error: "clientId or clientName is required." });
+    }
+
+    const ctx = await resolveSupabaseSheetContext({
+      clientId: rawClientId || undefined,
+      clientName: rawClientName || undefined,
+    }).catch(() => null);
+    if (!ctx?.clientId) {
+      return res.status(404).json({ success: false, error: "Client not found." });
+    }
+
+    try {
+      if (action === "refresh_accounting") {
+        const [plRes, bsRes] = await Promise.all([
+          pullNativeProfitAndLoss(ctx, { persistToDb: true }),
+          pullNativeBalanceSheetSnapshots(ctx, { persistToDb: true, force: true, includeYear0 }),
+        ]);
+
+        let y0PlRes = null;
+        if (includeYear0) {
+          y0PlRes = await pullNativeYear0ProfitAndLoss(ctx, { persistToDb: true }).catch((e) => ({
+            success: false,
+            lastError: e?.message || String(e),
+          }));
+        }
+
+        const warnings = [];
+        if (plRes && plRes.success === false) {
+          warnings.push(`P&L refresh: ${plRes.lastError || plRes.error || "Failed"}`);
+        }
+        if (bsRes && bsRes.success === false && !bsRes.skipped) {
+          warnings.push(`Balance sheet refresh: ${bsRes.lastError || bsRes.reason || "Failed"}`);
+        }
+        if (y0PlRes && y0PlRes.success === false) {
+          warnings.push(`Prior FY P&L refresh: ${y0PlRes.lastError || "Failed"}`);
+        }
+
+        await logPmaActivity({
+          clientName: ctx.clientName,
+          category: "CROSS_CHECK",
+          action: "CROSS_CHECK_REFRESH",
+          summary: `Refreshed accounting P&L and Balance Sheet data for ${ctx.clientName}`,
+          details: { warnings, bsSnapshotsCount: bsRes?.snapshotsCount || 0 },
+          userEmail: sessionUser.email || "",
+        });
+
+        const data = await evaluateClientAccountingCrossCheck(ctx, { includeYear0 });
+        return res.status(200).json({
+          success: true,
+          warnings,
+          refreshSummary: {
+            plSuccess: Boolean(plRes?.success),
+            bsSuccess: Boolean(bsRes?.success),
+            bsSnapshotsCount: bsRes?.snapshotsCount || 0,
+          },
+          ...data,
+        });
+      }
+
+      if (action === "save_signoff") {
+        const periodYm = String(body.periodYm || "").trim();
+        const checkDomain = String(body.checkDomain || "").trim();
+        const itemKey = String(body.itemKey || "").trim();
+        const reasonTag = String(body.reasonTag || "").trim();
+        const noteText = String(body.noteText || "").trim();
+        const pulseAmount = Number(body.pulseAmount);
+        const accountingAmount = Number(body.accountingAmount);
+
+        if (!periodYm || !checkDomain || !itemKey) {
+          return res.status(400).json({ success: false, error: "periodYm, checkDomain, and itemKey are required." });
+        }
+        if (!Number.isFinite(pulseAmount) || !Number.isFinite(accountingAmount)) {
+          return res.status(400).json({ success: false, error: "Valid numeric pulseAmount and accountingAmount are required." });
+        }
+
+        const saved = await saveCrossCheckSignoff({
+          clientId: ctx.clientId,
+          clientName: ctx.clientName,
+          periodYm,
+          checkDomain,
+          itemKey,
+          pulseAmount,
+          accountingAmount,
+          reasonTag,
+          noteText,
+          signedOffBy: sessionUser.email || sessionUser.name || "Admin",
+        });
+
+        await logPmaActivity({
+          clientName: ctx.clientName,
+          category: "CROSS_CHECK",
+          action: "CROSS_CHECK_SIGNOFF",
+          summary: `Signed off cross-check variance (${periodYm} / ${itemKey}): ${reasonTag || "No tag"}`,
+          details: { periodYm, checkDomain, itemKey, variance: saved.signed_off_variance, reasonTag },
+          userEmail: sessionUser.email || "",
+        });
+        invalidatePrecomputedMemoryCache();
+
+        const data = await evaluateClientAccountingCrossCheck(ctx, { includeYear0 });
+        return res.status(200).json({ success: true, signoff: saved, ...data });
+      }
+
+      if (action === "clear_signoff") {
+        const periodYm = String(body.periodYm || "").trim();
+        const checkDomain = String(body.checkDomain || "").trim();
+        const itemKey = String(body.itemKey || "").trim();
+        if (!periodYm || !checkDomain || !itemKey) {
+          return res.status(400).json({ success: false, error: "periodYm, checkDomain, and itemKey are required." });
+        }
+
+        await clearCrossCheckSignoff({
+          clientId: ctx.clientId,
+          clientName: ctx.clientName,
+          periodYm,
+          checkDomain,
+          itemKey,
+        });
+
+        await logPmaActivity({
+          clientName: ctx.clientName,
+          category: "CROSS_CHECK",
+          action: "CROSS_CHECK_SIGNOFF_CLEARED",
+          summary: `Cleared cross-check sign-off (${periodYm} / ${itemKey})`,
+          details: { periodYm, checkDomain, itemKey },
+          userEmail: sessionUser.email || "",
+        });
+        invalidatePrecomputedMemoryCache();
+
+        const data = await evaluateClientAccountingCrossCheck(ctx, { includeYear0 });
+        return res.status(200).json({ success: true, ...data });
+      }
+
+      return res.status(400).json({ success: false, error: `Unsupported action: ${action}` });
+    } catch (err) {
+      return res.status(500).json({ success: false, error: err?.message || "Cross-check operation failed." });
+    }
+  }
+
+  res.setHeader("Allow", "GET, POST");
+  return res.status(405).json({ success: false, error: "Method not allowed." });
+}

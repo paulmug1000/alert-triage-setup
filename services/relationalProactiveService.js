@@ -63,6 +63,7 @@ import {
   checkPartPaidBalances_,
   checkSalaryForecastInActualMonth_,
   checkExternalSheetSyncErrors_,
+  checkAccountingCrossCheckDrift_,
 } from "./proactiveChecks.js";
 import { hasActiveCrmIntegration, isActiveClientRow, isPlaceholderInvoice, isPlaceholderExpense } from "../utils/helpers.js";
 
@@ -1491,6 +1492,7 @@ export async function runRelationalProactiveChecksForClient(
     partPaidAlerts,
     salForecastAlerts,
     extSheetSyncAlerts,
+    crossCheckDriftAlerts,
   ] = await Promise.all([
     checkAutoLogErrors_(clientName, masterSheetId, sharedData),
     checkAutoLogInfiniteLoops_(clientName, masterSheetId, sharedData),
@@ -1514,6 +1516,7 @@ export async function runRelationalProactiveChecksForClient(
     (hasInvoice || hasExpense) ? checkPartPaidBalances_(clientName, clientSheetId, masterSheetId, sharedData, sheets) : Promise.resolve([]),
     checkSalaryForecastInActualMonth_(clientName, clientSheetId, masterSheetId, sharedData, sheets),
     checkExternalSheetSyncErrors_(ctx?.clientId, clientName, clientSheetId, masterSheetId),
+    checkAccountingCrossCheckDrift_(ctx?.clientId, clientName),
   ]);
 
   const rawStandardAlerts = [
@@ -1535,6 +1538,7 @@ export async function runRelationalProactiveChecksForClient(
     ...partPaidAlerts,
     ...salForecastAlerts,
     ...extSheetSyncAlerts,
+    ...crossCheckDriftAlerts,
   ];
 
   // Precedence rule: "uninvoiced_revenue" takes precedence over "uninvoiced_new_job" for the same job
@@ -1707,6 +1711,7 @@ async function evaluateLegacyProactiveForClient_(sheets, ctx, { hasCRM, hasInvoi
     (hasInvoice || hasExpense) ? checkPartPaidBalances_(clientName, clientSheetId, masterSheetId, sharedData, sheets) : Promise.resolve([]),
     checkSalaryForecastInActualMonth_(clientName, clientSheetId, masterSheetId, sharedData, sheets),
     checkExternalSheetSyncErrors_(ctx?.clientId, clientName, clientSheetId, masterSheetId),
+    checkAccountingCrossCheckDrift_(ctx?.clientId, clientName),
   ]);
 
   const rawAll = results.flat();

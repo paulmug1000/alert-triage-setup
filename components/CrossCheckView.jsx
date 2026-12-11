@@ -2651,40 +2651,96 @@ export default function CrossCheckView({
                   </div>
                 )}
 
-                {activeDrill.rowDef.key === "overheads_expenses" && activeDrill.drilldown?.overheadCategoryRows?.length > 0 && (
-                  <div style={{ marginBottom: "16px" }}>
-                    {activeDrill.drilldown?.reconAdjustmentsSummary && (
-                      <div style={{ marginBottom: "8px", fontSize: "12px", background: "#f8fafc", padding: "8px 10px", borderRadius: "6px", border: "1px solid #e2e8f0", color: "#334155" }}>
-                        <strong>Overhead recon adjustments included:</strong> {fmtMoney(activeDrill.drilldown.reconAdjustmentsSummary.overheadsTotal, currency)}
-                        {Math.abs(activeDrill.drilldown.reconAdjustmentsSummary.cosTotal || 0) > 0.01 &&
-                          ` (CoS recon adjustments ${fmtMoney(activeDrill.drilldown.reconAdjustmentsSummary.cosTotal, currency)} routed to Direct costs)`}
-                        {Math.abs(activeDrill.drilldown.reconAdjustmentsSummary.pulseScheduledDepreciation || 0) > 0.01 &&
-                          ` · Pulse depreciation ${fmtMoney(activeDrill.drilldown.reconAdjustmentsSummary.pulseScheduledDepreciation, currency)} bridged separately`}
+                {activeDrill.rowDef.key === "overheads_expenses" && activeDrill.drilldown?.overheadCategoryRows?.length > 0 && (() => {
+                  const catRows = activeDrill.drilldown.overheadCategoryRows;
+                  const hasReconCol = catRows.some((c) => Math.abs(Number(c.reconAdjustmentAmount || 0)) > 0.005);
+                  const totPulse = catRows.reduce((s, c) => s + Number(c.pulseAmount || 0), 0);
+                  const totAcctPl = catRows.reduce((s, c) => s + Number(c.accountingPlAmount ?? c.accountingAmount ?? 0), 0);
+                  const totRecon = catRows.reduce((s, c) => s + Number(c.reconAdjustmentAmount || 0), 0);
+                  const totDiff = catRows.reduce((s, c) => s + Number(c.variance || 0), 0);
+                  return (
+                    <div style={{ marginBottom: "16px" }}>
+                      {activeDrill.drilldown?.reconAdjustmentsSummary && (
+                        <div style={{ marginBottom: "8px", fontSize: "12px", background: "#f8fafc", padding: "8px 10px", borderRadius: "6px", border: "1px solid #e2e8f0", color: "#334155" }}>
+                          <strong>Overhead recon adjustments included:</strong> {fmtMoney(activeDrill.drilldown.reconAdjustmentsSummary.overheadsTotal, currency)}
+                          {Math.abs(activeDrill.drilldown.reconAdjustmentsSummary.cosTotal || 0) > 0.01 &&
+                            ` (CoS recon adjustments ${fmtMoney(activeDrill.drilldown.reconAdjustmentsSummary.cosTotal, currency)} routed to Direct costs)`}
+                          {Math.abs(activeDrill.drilldown.reconAdjustmentsSummary.pulseScheduledDepreciation || 0) > 0.01 &&
+                            ` · Pulse depreciation ${fmtMoney(activeDrill.drilldown.reconAdjustmentsSummary.pulseScheduledDepreciation, currency)} bridged separately`}
+                        </div>
+                      )}
+                      <div style={{ fontSize: "12px", fontWeight: 700, marginBottom: "6px" }}>
+                        {hasReconCol
+                          ? "Category breakdown (Pulse vs accounting P&L + recon)"
+                          : "Category breakdown (Pulse vs accounting P&L)"}
                       </div>
-                    )}
-                    <div style={{ fontSize: "12px", fontWeight: 700, marginBottom: "6px" }}>Category breakdown (Pulse vs accounting P&amp;L)</div>
-                    <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
-                      <thead>
-                        <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0" }}>
-                          <th style={{ padding: "6px", textAlign: "left" }}>Category</th>
-                          <th style={{ padding: "6px", textAlign: "right" }}>Pulse</th>
-                          <th style={{ padding: "6px", textAlign: "right" }}>Accounting P&amp;L</th>
-                          <th style={{ padding: "6px", textAlign: "right" }}>Diff</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {activeDrill.drilldown.overheadCategoryRows.slice(0, 30).map((cat) => (
-                          <tr key={cat.category} style={{ borderBottom: "1px solid #f1f5f9" }}>
-                            <td style={{ padding: "6px" }}>{cat.category}</td>
-                            <td style={{ padding: "6px", textAlign: "right" }}>{fmtMoney(cat.pulseAmount, currency)}</td>
-                            <td style={{ padding: "6px", textAlign: "right" }}>{fmtMoney(cat.accountingAmount, currency)}</td>
-                            <td style={{ padding: "6px", textAlign: "right", fontWeight: 600 }}>{fmtMoney(cat.variance, currency)}</td>
+                      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                        <thead>
+                          <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0" }}>
+                            <th style={{ padding: "6px", textAlign: "left" }}>Category</th>
+                            <th style={{ padding: "6px", textAlign: "right" }}>Pulse</th>
+                            <th style={{ padding: "6px", textAlign: "right" }}>Accounting P&amp;L</th>
+                            {hasReconCol && <th style={{ padding: "6px", textAlign: "right" }}>Recon adj</th>}
+                            <th style={{ padding: "6px", textAlign: "right" }}>Diff</th>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
+                        </thead>
+                        <tbody>
+                          {catRows.slice(0, 40).map((cat) => (
+                            <tr key={cat.category} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                              <td style={{ padding: "6px" }}>{cat.category}</td>
+                              <td style={{ padding: "6px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                                {fmtMoney(cat.pulseAmount, currency)}
+                              </td>
+                              <td style={{ padding: "6px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                                {fmtMoney(cat.accountingPlAmount ?? cat.accountingAmount, currency)}
+                              </td>
+                              {hasReconCol && (
+                                <td style={{ padding: "6px", textAlign: "right", fontVariantNumeric: "tabular-nums", color: "#475569" }}>
+                                  {fmtMoney(cat.reconAdjustmentAmount || 0, currency)}
+                                </td>
+                              )}
+                              <td
+                                style={{
+                                  padding: "6px",
+                                  textAlign: "right",
+                                  fontWeight: 600,
+                                  fontVariantNumeric: "tabular-nums",
+                                  color: Math.abs(Number(cat.variance || 0)) > 1 ? "#b91c1c" : "#047857",
+                                }}
+                              >
+                                {fmtMoney(cat.variance, currency)}
+                              </td>
+                            </tr>
+                          ))}
+                          <tr style={{ background: "#f8fafc", borderTop: "1px solid #cbd5e1", fontWeight: 700 }}>
+                            <td style={{ padding: "6px" }}>Total</td>
+                            <td style={{ padding: "6px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                              {fmtMoney(totPulse, currency)}
+                            </td>
+                            <td style={{ padding: "6px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                              {fmtMoney(totAcctPl, currency)}
+                            </td>
+                            {hasReconCol && (
+                              <td style={{ padding: "6px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                                {fmtMoney(totRecon, currency)}
+                              </td>
+                            )}
+                            <td
+                              style={{
+                                padding: "6px",
+                                textAlign: "right",
+                                fontVariantNumeric: "tabular-nums",
+                                color: Math.abs(totDiff) > 1 ? "#b91c1c" : "#047857",
+                              }}
+                            >
+                              {fmtMoney(totDiff, currency)}
+                            </td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  );
+                })()}
 
                 {activeDrill.rowDef.key === "unmapped_accounts" && (
                   <div style={{ marginBottom: "16px", fontSize: "12px" }}>

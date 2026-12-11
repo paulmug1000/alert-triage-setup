@@ -1371,6 +1371,7 @@ export async function evaluateClientAccountingCrossCheck(
     recognitions,
     outgoingItemsRes,
     plAdjustments,
+    bankReconPeriodsRes,
     bankBalancesRes,
     vatActualsRes,
     vatSchedulesRes,
@@ -1462,10 +1463,16 @@ export async function evaluateClientAccountingCrossCheck(
     fetchAllPages_(() =>
       sb
         .from("pulse_pl_adjustments")
-        .select("id, month_key, period_ym, account_name, amount")
+        .select("id, month_key, period_ym, account_name, amount, updated_at")
         .eq("client_id", ctx.clientId)
         .order("line_order", { ascending: true })
     ).catch(() => []),
+    sb
+      .from("bank_recon_periods")
+      .select("month_key, iso_month, pl_adds_json, updated_at")
+      .eq("client_id", ctx.clientId)
+      .limit(200)
+      .then((r) => r, () => ({ data: [] })),
     sb
       .from("pulse_cash_bank_balances")
       .select("period_ym, source, basis, total_balance, accounts, updated_at")
@@ -1865,9 +1872,44 @@ export async function evaluateClientAccountingCrossCheck(
     }
   }
 
+  // Resolve freshest recon P&L adjustments per month_key (fall back / supersede with newer bank_recon_periods.pl_adds_json)
+  const adjGroupsByMk = new Map();
+  for (const adj of plAdjustments || []) {
+    const mk = String(adj.month_key || adj.period_ym || "").trim() || "__default__";
+    if (!adjGroupsByMk.has(mk)) adjGroupsByMk.set(mk, { maxUpdatedAt: "", items: [] });
+    const grp = adjGroupsByMk.get(mk);
+    const ts = String(adj.updated_at || "");
+    if (ts > grp.maxUpdatedAt) grp.maxUpdatedAt = ts;
+    grp.items.push(adj);
+  }
+  for (const period of bankReconPeriodsRes?.data || []) {
+    const mk = String(period?.month_key || "").trim();
+    if (!mk || !Array.isArray(period?.pl_adds_json)) continue;
+    const grp = adjGroupsByMk.get(mk);
+    const periodTs = String(period.updated_at || "");
+    if (!grp || (periodTs && (!grp.maxUpdatedAt || periodTs > grp.maxUpdatedAt))) {
+      const isoPrefix = /^\d{4}-\d{2}/.test(String(period.iso_month || ""))
+        ? String(period.iso_month).slice(0, 7)
+        : parseToYm_(mk);
+      adjGroupsByMk.set(mk, {
+        maxUpdatedAt: periodTs,
+        items: period.pl_adds_json.map((entry) => ({
+          month_key: mk,
+          period_ym: isoPrefix,
+          account_name: entry?.accountName || "",
+          amount: entry?.amount ?? 0,
+        })),
+      });
+    }
+  }
+  const effectivePlAdjustments = [];
+  for (const grp of adjGroupsByMk.values()) {
+    effectivePlAdjustments.push(...grp.items);
+  }
+
   // Recon P&L adjustments grouped by YYYY-MM (split CoS vs Overheads, exclude depreciation)
   const plAdjByYm = createSafeMap_();
-  for (const adj of plAdjustments || []) {
+  for (const adj of effectivePlAdjustments) {
     const ym = /^\d{4}-\d{2}$/.test(String(adj.period_ym || ""))
       ? String(adj.period_ym)
       : parseToYm_(adj.month_key);
@@ -1891,13 +1933,23 @@ export async function evaluateClientAccountingCrossCheck(
       }
     }
 
-    if (!plAdjByYm[ym]) plAdjByYm[ym] = { total: 0, cosTotal: 0, overheadsTotal: 0, items: [] };
+    if (!plAdjByYm[ym]) {
+      plAdjByYm[ym] = { total: 0, cosTotal: 0, overheadsTotal: 0, overheadsByNormCat: createSafeMap_(), items: [] };
+    }
     const amt = round2_(toNum_(adj.amount));
     const cosPart = round2_(amt * delPct);
     const ohPart = round2_(amt - cosPart);
     plAdjByYm[ym].total = round2_(plAdjByYm[ym].total + amt);
     plAdjByYm[ym].cosTotal = round2_(plAdjByYm[ym].cosTotal + cosPart);
     plAdjByYm[ym].overheadsTotal = round2_(plAdjByYm[ym].overheadsTotal + ohPart);
+    if (Math.abs(ohPart) >= 0.005 && nk && !PROTOTYPE_KEYS.has(nk)) {
+      if (!plAdjByYm[ym].overheadsByNormCat[nk]) {
+        plAdjByYm[ym].overheadsByNormCat[nk] = { name: accLabel, amount: 0 };
+      }
+      plAdjByYm[ym].overheadsByNormCat[nk].amount = round2_(
+        plAdjByYm[ym].overheadsByNormCat[nk].amount + ohPart
+      );
+    }
     plAdjByYm[ym].items.push({ accountName: accLabel, amount: amt, bucket: cosPart !== 0 && ohPart === 0 ? "cos" : "overheads" });
   }
 
@@ -2099,20 +2151,29 @@ export async function evaluateClientAccountingCrossCheck(
     }
     revPhasingJobs.sort((a, b) => Math.abs(b.phasingShift) - Math.abs(a.phasingShift));
 
-    // Drill-down: overhead category comparison
+    // Drill-down: overhead category comparison (combining Accounting P&L + Overhead Recon adj)
     const pulseCats = outgExpByYmCat[ym] || createSafeMap_();
     const acctCats = pl?.categoryAmounts || createSafeMap_();
-    const allCatKeys = new Set([...Object.keys(pulseCats), ...Object.keys(acctCats)]);
+    const reconOhCats = plAdjByYm[ym]?.overheadsByNormCat || createSafeMap_();
+    const allCatKeys = new Set([
+      ...Object.keys(pulseCats),
+      ...Object.keys(acctCats),
+      ...Object.keys(reconOhCats),
+    ]);
     const overheadCategoryRows = [];
     for (const ck of allCatKeys) {
       const pAmt = round2_(pulseCats[ck]?.amount || 0);
-      const aAmt = round2_(acctCats[ck]?.amount || 0);
-      const diff = round2_(pAmt - aAmt);
-      if (Math.abs(pAmt) > 0.01 || Math.abs(aAmt) > 0.01) {
+      const aPlAmt = round2_(acctCats[ck]?.amount || 0);
+      const rAdjAmt = round2_(reconOhCats[ck]?.amount || 0);
+      const aCombinedAmt = round2_(aPlAmt + rAdjAmt);
+      const diff = round2_(pAmt - aCombinedAmt);
+      if (Math.abs(pAmt) > 0.01 || Math.abs(aPlAmt) > 0.01 || Math.abs(rAdjAmt) > 0.01) {
         overheadCategoryRows.push({
-          category: pulseCats[ck]?.name || acctCats[ck]?.name || ck,
+          category: pulseCats[ck]?.name || acctCats[ck]?.name || reconOhCats[ck]?.name || ck,
           pulseAmount: pAmt,
-          accountingAmount: aAmt,
+          accountingPlAmount: aPlAmt,
+          reconAdjustmentAmount: rAdjAmt,
+          accountingAmount: aCombinedAmt,
           variance: diff,
         });
       }

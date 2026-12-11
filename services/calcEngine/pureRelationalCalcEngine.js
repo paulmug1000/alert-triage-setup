@@ -3484,10 +3484,6 @@ export async function recalculateClientPureRelational({
   const needNbTableWrite = needSalRollup || needOutgRollup || needBudRollup || needNbRollup;
 
   const allowHeaderRefresh = Boolean(forceRefreshHeaders || wStart > 0);
-  const fyTotalLabelForBridge_ = (monthsArr, fyIdx0) => {
-    const endMo = Array.isArray(monthsArr) ? monthsArr[fyIdx0 * 12 + 11] : null;
-    return endMo?.year ? `FY${String(endMo.year).slice(-2)} total` : `FY${fyIdx0 + 1}`;
-  };
   let salRollupPatch = nbPrev?.salaries_rollups ?? { rowCount: 368, rows: {} };
   if (needSalRollup) {
     salRollupPatch =
@@ -3503,8 +3499,7 @@ export async function recalculateClientPureRelational({
       if (!salHdr || Object.keys(salHdr).length <= 2 || (allowHeaderRefresh && (!salFirstYm || salFirstYm !== bridgeMonths[0]?.ym))) {
         const nextSalHdr = { ...(salHdr || {}), "0": salHdr?.["0"] || "Name", "1": salHdr?.["1"] || "Role" };
         for (let bm = 0; bm < 36; bm++) {
-          const hdrVal = bridgeMonths[bm]?.startSerial ?? bridgeMonths[bm]?.label;
-          if (hdrVal !== undefined && hdrVal !== "") nextSalHdr[String(11 + bm * 7)] = hdrVal;
+          if (bridgeMonths[bm]?.label) nextSalHdr[String(11 + bm * 7)] = bridgeMonths[bm].label;
         }
         salRollupPatch.rows["0"] = nextSalHdr;
       }
@@ -3574,15 +3569,9 @@ export async function recalculateClientPureRelational({
       const outMinCol = Object.keys(outHdr || {}).map(Number).filter((n) => Number.isInteger(n) && n >= 6).sort((a, b) => a - b)[0];
       const outFirstYm = outMinCol !== undefined ? parseRollupHeaderStartYm_(outHdr[String(outMinCol)]) : "";
       if (!outHdr || Object.keys(outHdr).length <= 2 || (allowHeaderRefresh && (!outFirstYm || outFirstYm !== bridgeMonths[0]?.ym))) {
-        const nextOutHdr = {
-          ...(outHdr || {}),
-          "19": fyTotalLabelForBridge_(bridgeMonths, 0),
-          "34": fyTotalLabelForBridge_(bridgeMonths, 1),
-          "49": fyTotalLabelForBridge_(bridgeMonths, 2),
-        };
+        const nextOutHdr = { ...(outHdr || {}), "0": outHdr?.["0"] || "Category", "19": "FY1", "34": "FY2", "49": "FY3" };
         for (let bm = 0; bm < 36; bm++) {
-          const hdrVal = bridgeMonths[bm]?.startSerial ?? bridgeMonths[bm]?.label;
-          if (hdrVal !== undefined && hdrVal !== "") nextOutHdr[String(colIdxForMonth36(bm))] = hdrVal;
+          if (bridgeMonths[bm]?.label) nextOutHdr[String(colIdxForMonth36(bm))] = bridgeMonths[bm].label;
         }
         outgRollupPatch.rows["0"] = nextOutHdr;
       }
@@ -3667,15 +3656,9 @@ export async function recalculateClientPureRelational({
       const budMinCol = Object.keys(budHdr || {}).map(Number).filter((n) => Number.isInteger(n) && n >= 6).sort((a, b) => a - b)[0];
       const budFirstYm = budMinCol !== undefined ? parseRollupHeaderStartYm_(budHdr[String(budMinCol)]) : "";
       if (!budHdr || Object.keys(budHdr).length <= 2 || (allowHeaderRefresh && (!budFirstYm || budFirstYm !== bridgeMonths[0]?.ym))) {
-        const nextBudHdr = {
-          ...(budHdr || {}),
-          "19": fyTotalLabelForBridge_(bridgeMonths, 0),
-          "34": fyTotalLabelForBridge_(bridgeMonths, 1),
-          "49": fyTotalLabelForBridge_(bridgeMonths, 2),
-        };
+        const nextBudHdr = { ...(budHdr || {}), "0": budHdr?.["0"] || "Budget", "19": "FY1", "34": "FY2", "49": "FY3" };
         for (let bm = 0; bm < 36; bm++) {
-          const hdrVal = bridgeMonths[bm]?.startSerial ?? bridgeMonths[bm]?.label;
-          if (hdrVal !== undefined && hdrVal !== "") nextBudHdr[String(colIdxForMonth36(bm))] = hdrVal;
+          if (bridgeMonths[bm]?.label) nextBudHdr[String(colIdxForMonth36(bm))] = bridgeMonths[bm].label;
         }
         budgetRollupPatch.rows["0"] = nextBudHdr;
       }
@@ -3843,18 +3826,9 @@ export async function recalculateClientPureRelational({
       const nbMinCol = Object.keys(nbHdr || {}).map(Number).filter((n) => Number.isInteger(n) && n >= 6).sort((a, b) => a - b)[0];
       const nbFirstYm = nbMinCol !== undefined ? parseRollupHeaderStartYm_(nbHdr[String(nbMinCol)]) : "";
       if (!nbHdr || Object.keys(nbHdr).length <= 2 || (allowHeaderRefresh && (!nbFirstYm || nbFirstYm !== bridgeMonths[0]?.ym))) {
-        const nextNbHdr = {
-          ...(nbHdr || {}),
-          "19": fyTotalLabelForBridge_(bridgeMonths, 0),
-          "34": fyTotalLabelForBridge_(bridgeMonths, 1),
-          "49": fyTotalLabelForBridge_(bridgeMonths, 2),
-        };
+        const nextNbHdr = { ...(nbHdr || {}), "0": nbHdr?.["0"] || "NB to find", "19": "FY1", "34": "FY2", "49": "FY3" };
         for (let bm = 0; bm < 36; bm++) {
-          const hdrVal =
-            bm === 0
-              ? (bridgeMonths[0]?.startSerial ?? bridgeMonths[0]?.label)
-              : (bridgeMonths[bm]?.endSerial ?? bridgeMonths[bm]?.startSerial ?? bridgeMonths[bm]?.label);
-          if (hdrVal !== undefined && hdrVal !== "") nextNbHdr[String(colIdxForMonth36(bm))] = hdrVal;
+          if (bridgeMonths[bm]?.label) nextNbHdr[String(colIdxForMonth36(bm))] = bridgeMonths[bm].label;
         }
         reconciledRollupPatch["0"] = nextNbHdr;
       }

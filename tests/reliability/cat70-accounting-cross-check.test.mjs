@@ -23,6 +23,7 @@ const {
 } = await import("../../services/accountingCrossCheckService.js");
 const { updateNativeSingleMonthPL } = await import("../../services/nativeAccountingPullService.js");
 const { invalidateClientRelationalMasterCache } = await import("../../services/relationalMasterService.js");
+const { resyncDriftedPlAdjustmentsForClient } = await import("../../services/relationalReconService.js");
 const { checkAccountingCrossCheckDrift_ } = await import("../../services/proactiveChecks.js");
 const { ADMIN_ONLY_ALERT_TYPES, ADMIN_ONLY_PROACTIVE_TYPES } = await import("../../utils/helpers.js");
 const { invalidateTenantKeyInfoCache } = await import("../../services/tenantKeyInfoService.js");
@@ -1899,4 +1900,95 @@ test("Cat70.10: Fleet audit fixes — QBO Other Expenses -> Overheads, Summary R
   assert.equal(anom.needsRefresh, true);
   assert.ok(anom.reasons.some((r) => r.includes("Col 0 duplicates Col 10")));
   assert.ok(anom.reasons.some((r) => r.includes("Total Income does not match")));
+});
+
+test("Cat70.11: Per-category recon adjustments combine cleanly, fresher bank_recon_periods supersedes stale pulse_pl_adjustments, and resyncDriftedPlAdjustmentsForClient repairs drift without wiping breakdowns", async () => {
+  clearAllCaches();
+  const f = buildPhasedCrossCheckFixture({ fyStartDate: "2026-04-01" });
+
+  // Configure May 2026 (2605) with Travel - International £1,053.50 in Outgoings, £0 on Accounting P&L,
+  // Rent £86 Pulse vs £86 P&L + £100 Recon adj = £186 (Diff -£100), Subsistence £78.23 Pulse vs £75.23 P&L + £39 Recon adj = £114.23 (Diff -£36).
+  // Deliberately seed stale pulse_pl_adjustments ('Travel - National' @ 11:32) superseded by fresher bank_recon_periods.pl_adds_json ('Travel - International' @ 12:00).
+  f.tables.pulse_outgoing_items = [
+    { id: makeSyntheticUuid(71101), client_id: f.clientId, client_name: f.clientName, sheet_row_num: 130, section: "expense", name: "Travel - International", delivery_pct: 0, is_system_row: false, monthly_ym_amounts: { "2026-05": 1053.5 }, monthly_amounts: {} },
+    { id: makeSyntheticUuid(71102), client_id: f.clientId, client_name: f.clientName, sheet_row_num: 131, section: "expense", name: "Rent", delivery_pct: 0, is_system_row: false, monthly_ym_amounts: { "2026-05": 86 }, monthly_amounts: {} },
+    { id: makeSyntheticUuid(71103), client_id: f.clientId, client_name: f.clientName, sheet_row_num: 132, section: "expense", name: "Subsistence", delivery_pct: 0, is_system_row: false, monthly_ym_amounts: { "2026-05": 78.23 }, monthly_amounts: {} },
+  ];
+  f.tables.accounting_pl_lines = [
+    { id: makeSyntheticUuid(71110), client_id: f.clientId, client_name: f.clientName, source_tab: "PLFromApp", sheet_row_num: 2, row_kind: "section", section: "Income", account_name: "Income", monthly_amounts: [] },
+    { id: makeSyntheticUuid(71111), client_id: f.clientId, client_name: f.clientName, source_tab: "PLFromApp", sheet_row_num: 3, row_kind: "account", section: "Income", account_name: "Sales", monthly_amounts: [12000, 0, 0] },
+    { id: makeSyntheticUuid(71112), client_id: f.clientId, client_name: f.clientName, source_tab: "PLFromApp", sheet_row_num: 4, row_kind: "section", section: "Less Operating Expenses", account_name: "Less Operating Expenses", monthly_amounts: [] },
+    { id: makeSyntheticUuid(71113), client_id: f.clientId, client_name: f.clientName, source_tab: "PLFromApp", sheet_row_num: 5, row_kind: "account", section: "Less Operating Expenses", account_name: "Rent", monthly_amounts: [86, 0, 0] },
+    { id: makeSyntheticUuid(71114), client_id: f.clientId, client_name: f.clientName, source_tab: "PLFromApp", sheet_row_num: 6, row_kind: "account", section: "Less Operating Expenses", account_name: "Subsistence", monthly_amounts: [75.23, 0, 0] },
+  ];
+  f.tables.pulse_pl_adjustments = [
+    { id: makeSyntheticUuid(71120), client_id: f.clientId, client_name: f.clientName, month_key: "2605", period_ym: "2026-05", line_order: 0, account_name: "Travel - National", amount: 1053.5, updated_at: "2026-12-08T11:32:00Z" },
+    { id: makeSyntheticUuid(71121), client_id: f.clientId, client_name: f.clientName, month_key: "2605", period_ym: "2026-05", line_order: 1, account_name: "Rent", amount: 100, updated_at: "2026-12-08T11:32:00Z" },
+    { id: makeSyntheticUuid(71122), client_id: f.clientId, client_name: f.clientName, month_key: "2605", period_ym: "2026-05", line_order: 2, account_name: "Subsistence", amount: 39, updated_at: "2026-12-08T11:32:00Z" },
+  ];
+  f.tables.bank_recon_periods = [
+    {
+      id: makeSyntheticUuid(71130),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      month_key: "2605",
+      iso_month: "2026-05",
+      updated_at: "2026-12-11T12:00:00Z",
+      pl_adds_json: [
+        { rowNum: 3, accountName: "Travel - International", amount: 1053.5 },
+        { rowNum: 4, accountName: "Rent", amount: 100 },
+        { rowNum: 5, accountName: "Subsistence", amount: 39 },
+      ],
+    },
+  ];
+  f.tables.pulse_bank_recon_breakdowns = [
+    {
+      id: makeSyntheticUuid(71140),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      period_id: makeSyntheticUuid(71130),
+      month_key: "2605",
+      breakdown_kind: "revenue",
+      line_order: 0,
+      cells_json: ["Inv-1", 12000],
+    },
+  ];
+
+  const h = resetOfflineHarness({ supabaseSeed: f.tables, supabaseOptions: { strictSchema: true } });
+
+  const evalRes = await evaluateClientAccountingCrossCheck(
+    { clientId: f.clientId, clientName: f.clientName },
+    { includeYear0: false, nowDate: new Date("2026-12-11T10:00:00Z") }
+  );
+  const mayCats = evalRes.drilldownsByYm["2026-05"].overheadCategoryRows;
+  const travelRow = mayCats.find((r) => r.category === "Travel - International");
+  const rentRow = mayCats.find((r) => r.category === "Rent");
+  const subsRow = mayCats.find((r) => r.category === "Subsistence");
+  assert.ok(travelRow, "Fresher bank_recon_periods Travel - International must supersede stale Travel - National");
+  assert.equal(travelRow.pulseAmount, 1053.5);
+  assert.equal(travelRow.accountingPlAmount, 0);
+  assert.equal(travelRow.reconAdjustmentAmount, 1053.5);
+  assert.equal(travelRow.variance, 0, "Travel - International nets cleanly to £0.00 once Recon adj is combined");
+  assert.equal(mayCats.find((r) => r.category === "Travel - National"), undefined, "Stale Travel - National must not appear");
+  assert.equal(rentRow.variance, -100);
+  assert.equal(subsRow.variance, -36);
+
+  // Dry-run drift check reports drift without modifying pulse_pl_adjustments or breakdowns
+  const dryRes = await resyncDriftedPlAdjustmentsForClient(
+    { clientId: f.clientId, clientName: f.clientName },
+    { dryRun: true }
+  );
+  assert.equal(dryRes.driftedCount, 1);
+  assert.equal(h.supabase.__getRows("pulse_pl_adjustments").some((r) => r.account_name === "Travel - National"), true);
+
+  // Apply resync repairs pulse_pl_adjustments while leaving pulse_bank_recon_breakdowns intact
+  const applyRes = await resyncDriftedPlAdjustmentsForClient(
+    { clientId: f.clientId, clientName: f.clientName },
+    { dryRun: false }
+  );
+  assert.equal(applyRes.driftedCount, 1);
+  const updatedAdj = h.supabase.__getRows("pulse_pl_adjustments");
+  assert.equal(updatedAdj.some((r) => r.account_name === "Travel - National"), false);
+  assert.equal(updatedAdj.some((r) => r.account_name === "Travel - International" && r.amount === 1053.5), true);
+  assert.equal(h.supabase.__getRows("pulse_bank_recon_breakdowns").length, 1, "Breakdowns must remain untouched");
 });

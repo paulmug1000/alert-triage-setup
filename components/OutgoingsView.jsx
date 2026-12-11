@@ -3234,6 +3234,17 @@ export default function OutgoingsView({
         .pma-outgoings-col-month {
           width: auto;
         }
+        .pma-outgoings-th-contractor {
+          position: sticky;
+          top: var(--outgoings-sticky-top, 0px);
+          left: 0;
+          z-index: 30;
+        }
+        .pma-outgoings-th-month {
+          position: sticky;
+          top: var(--outgoings-sticky-top, 0px);
+          z-index: 20;
+        }
         @media (max-width: 1024px) {
           .pma-outgoings-table-wrap {
             overflow-x: auto;
@@ -3248,6 +3259,17 @@ export default function OutgoingsView({
           }
           .pma-outgoings-col-month {
             width: 115px;
+          }
+          .pma-outgoings-th-contractor {
+            position: sticky;
+            top: auto;
+            left: 0;
+            z-index: 20;
+          }
+          .pma-outgoings-th-month {
+            position: static;
+            top: auto;
+            z-index: auto;
           }
         }
         @media (max-width: 768px) {
@@ -4202,6 +4224,7 @@ export default function OutgoingsView({
               ref={contractorTableScrollRef}
               className="pma-outgoings-table-wrap"
               style={{
+                "--outgoings-sticky-top": `${stickyHeaderTop}px`,
                 borderRadius: "8px",
                 border: "1px solid #e0e0e0",
                 position: "relative",
@@ -4213,9 +4236,9 @@ export default function OutgoingsView({
                   <col className="pma-outgoings-col-contractor" />
                   {visibleMonths.map(m => <col key={m.colLetter} className="pma-outgoings-col-month" />)}
                 </colgroup>
-                <thead style={{ position: "sticky", top: `${stickyHeaderTop}px`, zIndex: 20 }}>
+                <thead>
                   <tr>
-                    <th style={{ padding: "9px 12px", background: "#f5f6fa", borderBottom: "2px solid #ddd", borderRight: "1px solid #e0e0e0", borderTopLeftRadius: "7px", boxShadow: "0 1px 0 #cbd5e1", fontSize: "12px", fontWeight: "700", textAlign: "left", position: "sticky", top: `${stickyHeaderTop}px`, left: 0, zIndex: 30 }}>
+                    <th className="pma-outgoings-th-contractor" style={{ padding: "9px 12px", background: "#f5f6fa", borderBottom: "2px solid #ddd", borderRight: "1px solid #e0e0e0", borderTopLeftRadius: "7px", boxShadow: "0 1px 0 #cbd5e1", fontSize: "12px", fontWeight: "700", textAlign: "left" }}>
                       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
                         <span>Contractor</span>
                       </div>
@@ -4223,7 +4246,7 @@ export default function OutgoingsView({
                     {visibleMonths.map((m, monthIdx) => {
                       const isCurr = isCurrentMonth(m.isoMonth || m.label);
                       return (
-                        <th key={m.colLetter} style={{ padding: "9px 8px", background: isCurr ? "#e8f0fe" : "#f5f6fa", borderBottom: "2px solid #ddd", borderRight: monthIdx === visibleMonths.length - 1 ? "none" : "1px solid #e0e0e0", borderTopRightRadius: monthIdx === visibleMonths.length - 1 ? "7px" : undefined, boxShadow: "0 1px 0 #cbd5e1", fontSize: "12px", fontWeight: "700", textAlign: "center", color: isCurr ? "#1a56db" : "#444", position: "sticky", top: `${stickyHeaderTop}px`, zIndex: 20 }}>
+                        <th key={m.colLetter} className="pma-outgoings-th-month" style={{ padding: "9px 8px", background: isCurr ? "#e8f0fe" : "#f5f6fa", borderBottom: "2px solid #ddd", borderRight: monthIdx === visibleMonths.length - 1 ? "none" : "1px solid #e0e0e0", borderTopRightRadius: monthIdx === visibleMonths.length - 1 ? "7px" : undefined, boxShadow: "0 1px 0 #cbd5e1", fontSize: "12px", fontWeight: "700", textAlign: "center", color: isCurr ? "#1a56db" : "#444" }}>
                           <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: "4px" }}>
                             <span style={{ flex: 1, textAlign: "center" }}>
                               {fmtMonthLabel(m.isoMonth || m.label)}

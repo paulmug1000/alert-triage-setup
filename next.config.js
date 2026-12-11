@@ -77,6 +77,12 @@ const nextConfig = {
           { key: "Cache-Control", value: "public, max-age=604800, stale-while-revalidate=2592000" },
         ],
       },
+      {
+        source: "/pulsefavicon.png",
+        headers: [
+          { key: "Cache-Control", value: "public, max-age=604800, stale-while-revalidate=2592000" },
+        ],
+      },
     ];
   },
   async redirects() {

@@ -179,3 +179,35 @@ test("Cat81.3: handleGetOutgoings cache validator requires non-empty months and 
     "handleSetMakingUpCosTarget must reuse parseOutgoingsMonthHeaders_"
   );
 });
+
+test("Cat81.4: OutgoingsView disables vertical sticky header offset on mobile (<=1024px) to prevent month header overlap", () => {
+  const componentsDir = path.resolve(SERVICES_DIR, "../components");
+  const src = fs.readFileSync(path.join(componentsDir, "OutgoingsView.jsx"), "utf8");
+
+  assert.ok(
+    !src.includes('<thead style={{ position: "sticky"'),
+    "thead must not apply nested position: sticky alongside sticky th cells"
+  );
+  assert.ok(
+    src.includes('"--outgoings-sticky-top": `${stickyHeaderTop}px`'),
+    "pma-outgoings-table-wrap must pass --outgoings-sticky-top CSS variable"
+  );
+  assert.ok(
+    src.includes('className="pma-outgoings-th-contractor"') && src.includes('className="pma-outgoings-th-month"'),
+    "Contractor and month header cells must use dedicated CSS classes instead of inline sticky top"
+  );
+
+  const mediaIdx = src.indexOf("@media (max-width: 1024px)");
+  assert.ok(mediaIdx > 0, "@media (max-width: 1024px) block must exist");
+  const nextMediaIdx = src.indexOf("@media (max-width: 768px)", mediaIdx);
+  const mobileBlock = src.slice(mediaIdx, nextMediaIdx > mediaIdx ? nextMediaIdx : undefined);
+
+  assert.ok(
+    /\.pma-outgoings-th-contractor\s*\{[^}]*top:\s*auto;[^}]*left:\s*0;/s.test(mobileBlock),
+    "Mobile media query must keep Contractor th pinned horizontally (left: 0) with top: auto"
+  );
+  assert.ok(
+    /\.pma-outgoings-th-month\s*\{[^}]*position:\s*static;[^}]*top:\s*auto;/s.test(mobileBlock),
+    "Mobile media query must reset month th to position: static and top: auto"
+  );
+});

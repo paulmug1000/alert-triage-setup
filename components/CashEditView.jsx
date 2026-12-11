@@ -744,7 +744,7 @@ export default function CashEditView({
     }
 
     queueSave(queuedValues, queuedNotes);
-  }, [isAdmin, cashData, formatMoney, queueSave, simulateCashFlow]);
+  }, [isAdmin, isSysAdmin, cashData, formatMoney, queueSave, simulateCashFlow]);
 
   // ─────────────────────────────────────────────────────────────────────────────
   // UNDO & REDO DISPATCHERS

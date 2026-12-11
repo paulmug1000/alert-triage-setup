@@ -4,8 +4,8 @@ export default function Document() {
   return (
     <Html lang="en">
       <Head>
-        <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-        <link rel="apple-touch-icon" href="/pulselogo-pma.png" />
+        <link rel="icon" type="image/png" href="/pulsefavicon.png" />
+        <link rel="apple-touch-icon" href="/pulsefavicon.png" />
         <link rel="manifest" href="/manifest.json" />
         <meta name="theme-color" content="#0047AB" />
         <meta name="description" content="Pulse - the agency finance dashboard" />

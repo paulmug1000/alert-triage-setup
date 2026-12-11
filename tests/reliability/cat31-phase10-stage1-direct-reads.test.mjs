@@ -46,10 +46,15 @@ const { buildDeepDiveData } = await import("../../services/deepDiveHelper.js");
 const { computeJobVectors, computeCalcsRollups } = await import("../../services/calcEngine/jobVectors.js");
 const { computeFyCalendar } = await import("../../services/tenantKeyInfoService.js");
 const {
+  INSPECTABLE_RELATIONAL_TABLES,
+  getInspectableRelationalCatalog,
   inspectRelationalDomain,
   inspectSheetBridgeDiagnostics,
   inspectExecutionLogsDirect,
 } = await import("../../services/relationalAdminInspectorService.js");
+const { parseSupabaseMigrationsSchema, RETIRED_TABLES } = await import(
+  "../../scripts/lib/supabaseSchemaParser.mjs"
+);
 
 function makeStrictHarness(fixture, extraTables = {}) {
   invalidateSheetContextCache();
@@ -678,4 +683,185 @@ test("S1.7 Live computeJobVectors overrides stale extra_fields._calcs and popula
     const rnd = (dd.items || []).find((it) => it.name === "Rounding adjustment");
     assert.equal(rnd, undefined, `Expected 0 Rounding adjustment in ${fyCalendar.months[m].label}, got ${rnd?.amount}`);
   }
+});
+
+test("S1.8 Complete Supabase database inspector covers all non-secret active tables with schema-verified columns & scope filtering", async () => {
+  const { tables } = parseSupabaseMigrationsSchema();
+  const activeNonSecretTables = [...tables.keys()]
+    .filter((t) => !RETIRED_TABLES.has(t) && t !== "cron_secrets")
+    .sort();
+
+  const inspectorKeys = Object.keys(INSPECTABLE_RELATIONAL_TABLES).sort();
+  assert.deepEqual(
+    inspectorKeys,
+    activeNonSecretTables,
+    "INSPECTABLE_RELATIONAL_TABLES must cover every non-secret active Supabase table"
+  );
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(INSPECTABLE_RELATIONAL_TABLES, "cron_secrets"),
+    false,
+    "cron_secrets must never be exposed in the inspector"
+  );
+
+  // Verify sensitive / wide JSONB columns are excluded and every listed column exists in migrations
+  assert.equal(INSPECTABLE_RELATIONAL_TABLES.tenant_integrations.cols.includes("encrypted_payload"), false);
+  assert.equal(INSPECTABLE_RELATIONAL_TABLES.pulse_calc_dag_states.cols.includes("domain_vectors"), false);
+  assert.equal(INSPECTABLE_RELATIONAL_TABLES.pulse_calc_dag_states.cols.includes("statement_inputs"), false);
+  assert.equal(INSPECTABLE_RELATIONAL_TABLES.pulse_sheet_bridge_baselines.cols.includes("tabs"), false);
+
+  for (const [tableName, spec] of Object.entries(INSPECTABLE_RELATIONAL_TABLES)) {
+    const schemaCols = tables.get(tableName);
+    assert.ok(schemaCols, `Missing schema definition for ${tableName}`);
+    const selectedCols = spec.cols.split(",").map((c) => c.trim()).filter(Boolean);
+    assert.ok(selectedCols.length > 0, `${tableName} must list explicit columns`);
+    for (const col of selectedCols) {
+      assert.equal(schemaCols.has(col), true, `${tableName}.${col} not found in migrations`);
+    }
+    for (const ord of spec.orderBy || []) {
+      assert.equal(schemaCols.has(ord.col), true, `${tableName} orderBy column ${ord.col} not found in migrations`);
+    }
+    for (const sCol of spec.searchCols || []) {
+      assert.equal(schemaCols.has(sCol), true, `${tableName} searchCols column ${sCol} not found in migrations`);
+    }
+  }
+
+  const catalog = getInspectableRelationalCatalog();
+  assert.equal(catalog.length, activeNonSecretTables.length);
+
+  // Scope & table-kind tests against strictSchema harness
+  const fixture = buildPureRelationalPhase9TenantFixture();
+  const secondClientId = makeSyntheticUuid(9902);
+  const extraTables = {
+    clients: [
+      ...fixture.tables.clients,
+      {
+        id: secondClientId,
+        client_name: "OTHER_CLIENT",
+        normalized_key: "other_client",
+        short_code: "OTH",
+        service_type: "Managed",
+        status: "live",
+        client_sheet_id: "sb-client-other",
+        master_sheet_id: "sb-master-other",
+        recon_sheet_id: "sb-recon-other",
+        client_sheet_url: "",
+        client_script_id: "",
+        drive_folder_id: "",
+        reports_folder_id: "",
+        version_in_use: "",
+        metadata: {},
+      },
+    ],
+    pulse_jobs: [
+      ...fixture.tables.pulse_jobs,
+      {
+        id: makeSyntheticUuid(9903),
+        client_id: secondClientId,
+        client_name: "OTHER_CLIENT",
+        tab_type: "confirmed",
+        sort_order: 1,
+        sheet_row_num: 3,
+        sheet_child_row_count: 1,
+        customer_name: "Other Customer",
+        job_name: "Other Job",
+        project_code: "OTH-1",
+        revenue: 500,
+        direct_costs: 0,
+        recharged_expenses: 0,
+        job_type: "Project",
+        product_line: "",
+        lead_source: "",
+        start_date: "2026-04-01",
+        end_date: "2026-04-30",
+        likelihood_pct: 100,
+        copied_to_confirmed: false,
+        is_job_costing: false,
+      },
+    ],
+    activity_logs: [
+      {
+        id: makeSyntheticUuid(9904),
+        logged_at: "2026-04-10T10:00:00Z",
+        source: "PMA",
+        client_name: fixture.clientName,
+        category: "SYSTEM",
+        action: "TEST_ACTION",
+        summary: "Test activity entry",
+        details: {},
+        user_email: "admin@example.com",
+      },
+      {
+        id: makeSyntheticUuid(9905),
+        logged_at: "2026-04-10T11:00:00Z",
+        source: "PMA",
+        client_name: "OTHER_CLIENT",
+        category: "SYSTEM",
+        action: "OTHER_ACTION",
+        summary: "Other client entry",
+        details: {},
+        user_email: "admin@example.com",
+      },
+    ],
+    system_config: [
+      {
+        key: "supabase_cron_clock",
+        value: { enabled: true },
+        description: "Cron clock config",
+        updated_by: "Admin",
+        updated_at: "2026-04-10T10:00:00Z",
+      },
+    ],
+  };
+
+  const h = makeStrictHarness(fixture, extraTables);
+  const ctx = await resolveSupabaseSheetContext({ clientName: fixture.clientName });
+
+  // (a) client_id table with scope: "all" returns both clients' rows
+  const allJobsRes = await inspectRelationalDomain({
+    clientName: fixture.clientName,
+    domainTable: "pulse_jobs",
+    scope: "all",
+    _deps: { ctx, supabase: h.supabase },
+  });
+  assert.equal(allJobsRes.scope, "all");
+  assert.equal(allJobsRes.rows.some((r) => r.client_id === secondClientId), true);
+
+  // (b) client_self table (clients) with scope: "client" vs scope: "all"
+  const oneClientRes = await inspectRelationalDomain({
+    clientName: fixture.clientName,
+    domainTable: "clients",
+    scope: "client",
+    _deps: { ctx, supabase: h.supabase },
+  });
+  assert.equal(oneClientRes.rows.length, 1);
+  assert.equal(oneClientRes.rows[0].client_name, fixture.clientName);
+
+  const allClientsRes = await inspectRelationalDomain({
+    clientName: fixture.clientName,
+    domainTable: "clients",
+    scope: "all",
+    _deps: { ctx, supabase: h.supabase },
+  });
+  assert.equal(allClientsRes.rows.length, 2);
+
+  // (c) client_name table (activity_logs)
+  const actRes = await inspectRelationalDomain({
+    clientName: fixture.clientName,
+    domainTable: "activity_logs",
+    scope: "client",
+    _deps: { ctx, supabase: h.supabase },
+  });
+  assert.equal(actRes.rows.length, 1);
+  assert.equal(actRes.rows[0].action, "TEST_ACTION");
+
+  // (d) global table (system_config) always runs as scope: "all"
+  const sysRes = await inspectRelationalDomain({
+    clientName: fixture.clientName,
+    domainTable: "system_config",
+    scope: "client",
+    _deps: { ctx, supabase: h.supabase },
+  });
+  assert.equal(sysRes.scope, "all");
+  assert.equal(sysRes.rows.length, 1);
+  assert.equal(sysRes.rows[0].key, "supabase_cron_clock");
 });

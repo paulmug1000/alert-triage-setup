@@ -880,6 +880,7 @@ export default async function handler(req, res) {
       const targetClientFilter = req.body?.allClients ? null : cleanClient;
       const parityReport = await verifyRelationalAccountingInvariants({
         clientName: targetClientFilter,
+        onlyActive: Boolean(req.body?.onlyActive),
       });
       return res.status(200).json({ success: true, parityReport });
     }
@@ -1866,6 +1867,7 @@ export default async function handler(req, res) {
         search: req.body?.search || "",
         limit: req.body?.limit ?? 50,
         offset: req.body?.offset ?? 0,
+        scope: req.body?.scope || "client",
       });
       return res.status(200).json({ success: true, ...result });
     }

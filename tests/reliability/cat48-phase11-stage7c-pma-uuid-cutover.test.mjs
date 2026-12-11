@@ -83,7 +83,7 @@ test("Cat48.1: scanStage7cPmaBoundaries passes on repo and flags synthetic viola
       true
     );
     assert.equal(STAGE7C_ADMIN_SHEET_BRIDGE_ALLOWLIST.has("components/DbView.jsx"), true);
-    assert.equal(STAGE7C_ADMIN_SHEET_BRIDGE_ALLOWLIST.size, 18);
+    assert.equal(STAGE7C_ADMIN_SHEET_BRIDGE_ALLOWLIST.size, 17);
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }

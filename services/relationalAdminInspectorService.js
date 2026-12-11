@@ -67,125 +67,462 @@ function sliceGridWindow_(grid, maxRows = 200, maxCols = 60) {
 }
 
 export const INSPECTABLE_RELATIONAL_TABLES = Object.freeze({
+  // Jobs & retainers
   pulse_jobs: Object.freeze({
+    group: "Jobs & retainers",
+    scope: "client_id",
     label: "Jobs & retainers",
     cols: "id, client_id, tab_type, sort_order, sheet_row_num, sheet_child_row_count, customer_name, job_name, project_code, revenue, direct_costs, recharged_expenses, job_type, product_line, lead_source, start_date, end_date, likelihood_pct, copied_to_confirmed, is_job_costing, updated_at",
     orderBy: [{ col: "tab_type", ascending: true }, { col: "sheet_row_num", ascending: true }],
     searchCols: ["customer_name", "job_name", "project_code"],
   }),
   pulse_job_invoices: Object.freeze({
+    group: "Jobs & retainers",
+    scope: "client_id",
     label: "Job invoices",
     cols: "id, client_id, job_id, accounting_invoice_id, slot_order, row_offset, slot_index, amount, invoice_ref, send_date, days_to_pay, status, of_which_recharged, cost_month, is_placeholder, updated_at",
     orderBy: [{ col: "job_id", ascending: true }, { col: "slot_order", ascending: true }],
     searchCols: ["invoice_ref", "status"],
   }),
   pulse_job_expenses: Object.freeze({
+    group: "Jobs & retainers",
+    scope: "client_id",
     label: "Job expenses",
     cols: "id, client_id, job_id, accounting_direct_cost_id, slot_order, row_offset, slot_index, description, amount, vat_applicable, received_date, days_to_pay, status, external_app_id, is_placeholder, updated_at",
     orderBy: [{ col: "job_id", ascending: true }, { col: "slot_order", ascending: true }],
     searchCols: ["description", "external_app_id"],
   }),
   pulse_retainer_series: Object.freeze({
+    group: "Jobs & retainers",
+    scope: "client_id",
     label: "Retainer series",
     cols: "id, client_id, tab_type, series_type, series_key, customer_name, series_name, project_code, base_revenue, base_direct_costs, billing_interval_months, start_date, end_date, no_end_date, updated_at",
     orderBy: [{ col: "customer_name", ascending: true }, { col: "series_name", ascending: true }],
     searchCols: ["customer_name", "series_name", "project_code"],
   }),
   pulse_retainer_periods: Object.freeze({
+    group: "Jobs & retainers",
+    scope: "client_id",
     label: "Retainer periods",
     cols: "id, client_id, tab_type, retainer_series_id, job_id, period_index, period_ym, customer_name, job_name, start_date, end_date, revenue, direct_costs, updated_at",
     orderBy: [{ col: "period_ym", ascending: true }, { col: "period_index", ascending: true }],
     searchCols: ["customer_name", "job_name", "period_ym"],
   }),
+
+  // Operating inputs & cash
   pulse_employees: Object.freeze({
+    group: "Operating inputs & cash",
+    scope: "client_id",
     label: "Employees & salaries",
     cols: "id, client_id, sort_order, sheet_row_num, employee_name, role_title, fte_salary, fte, start_date, end_date, delivery_pct, pension_pct, updated_at",
     orderBy: [{ col: "sheet_row_num", ascending: true }, { col: "sort_order", ascending: true }],
     searchCols: ["employee_name", "role_title"],
   }),
   pulse_outgoing_items: Object.freeze({
+    group: "Operating inputs & cash",
+    scope: "client_id",
     label: "Outgoings items",
     cols: "id, client_id, section, sort_order, sheet_row_num, name, vat_applicable, invoice_timing, payment_timing, delivery_pct, is_hidden, updated_at",
     orderBy: [{ col: "sheet_row_num", ascending: true }, { col: "sort_order", ascending: true }],
     searchCols: ["name", "section"],
   }),
   pulse_contractor_entries: Object.freeze({
+    group: "Operating inputs & cash",
+    scope: "client_id",
     label: "Contractor entries",
     cols: "id, client_id, outgoing_item_id, accounting_direct_cost_id, entry_type, sheet_row_num, sheet_col_idx, period_ym, external_app_id, amount, status, received_date, description, is_placeholder, updated_at",
     orderBy: [{ col: "period_ym", ascending: false }, { col: "sheet_row_num", ascending: true }],
     searchCols: ["description", "external_app_id", "period_ym"],
   }),
+  pulse_outgoing_period_transactions: Object.freeze({
+    group: "Operating inputs & cash",
+    scope: "client_id",
+    label: "Outgoing period transactions",
+    cols: "id, client_id, client_name, period_ym, txn_index, txn_date, category, supplier_desc, reference, net_amount, vat_amount, gross_amount, paid_date, is_unreconciled, updated_at",
+    orderBy: [{ col: "period_ym", ascending: false }, { col: "txn_index", ascending: true }],
+    searchCols: ["category", "supplier_desc", "reference", "period_ym"],
+  }),
   pulse_budget_items: Object.freeze({
+    group: "Operating inputs & cash",
+    scope: "client_id",
     label: "Budget items",
     cols: "id, client_id, section, sort_order, sheet_row_num, name, equiv_salary, start_date, end_date, delivery_pct, fy_totals, updated_at",
     orderBy: [{ col: "sheet_row_num", ascending: true }, { col: "sort_order", ascending: true }],
     searchCols: ["name", "section"],
   }),
   pulse_nb_to_find: Object.freeze({
+    group: "Operating inputs & cash",
+    scope: "client_id",
     label: "New business targets",
-    cols: "id, client_id, use_targets, use_budget_for_targets, direct_costs_pct, updated_at",
+    cols: "id, client_id, client_name, use_targets, use_budget_for_targets, direct_costs_pct, ym_manual_revenue_targets, ym_manual_direct_costs, ym_total_income_targets, updated_at",
     orderBy: [{ col: "updated_at", ascending: false }],
-    searchCols: [],
+    searchCols: ["client_name"],
   }),
   pulse_cash_adjustments: Object.freeze({
+    group: "Operating inputs & cash",
+    scope: "client_id",
     label: "Cash adjustments",
-    cols: "id, client_id, sheet_row_num, sheet_col_idx, period_ym, line_key, numeric_value, formula, cell_note, updated_at",
+    cols: "id, client_id, sheet_row_num, sheet_col_idx, period_ym, line_key, section_key, semantic_line_key, numeric_value, formula, cell_note, updated_at",
     orderBy: [{ col: "sheet_row_num", ascending: true }, { col: "sheet_col_idx", ascending: true }],
-    searchCols: ["line_key", "period_ym"],
+    searchCols: ["line_key", "semantic_line_key", "period_ym"],
   }),
   pulse_cash_bank_balances: Object.freeze({
+    group: "Operating inputs & cash",
+    scope: "client_id",
     label: "Cash bank balances",
-    cols: "id, client_id, period_ym, source, basis, total_balance, updated_at",
+    cols: "id, client_id, period_ym, source, basis, total_balance, accounts, updated_by, updated_at",
     orderBy: [{ col: "period_ym", ascending: false }],
     searchCols: ["period_ym", "source"],
   }),
+
+  // Financial engine & time series
+  pulse_metric_series: Object.freeze({
+    group: "Financial engine & time series",
+    scope: "client_id",
+    label: "Continuous metric series",
+    cols: "id, client_id, scenario_id, statement_scope, metric_key, product_line_key, period_ym, row_index, line_label, numeric_value, text_value, updated_at",
+    orderBy: [{ col: "statement_scope", ascending: true }, { col: "row_index", ascending: true }, { col: "period_ym", ascending: true }],
+    searchCols: ["metric_key", "line_label", "period_ym", "statement_scope"],
+  }),
+  pulse_job_period_recognitions: Object.freeze({
+    group: "Financial engine & time series",
+    scope: "client_id",
+    label: "Job period recognitions",
+    cols: "id, client_id, scenario_id, job_id, tab_type, product_line_key, is_retainer, period_ym, recognised_revenue, recognised_net_income, recognised_direct_cost, invoiced_raised, invoiced_cash, expense_cash, updated_at",
+    orderBy: [{ col: "period_ym", ascending: true }, { col: "job_id", ascending: true }],
+    searchCols: ["period_ym", "tab_type", "product_line_key"],
+  }),
+  pulse_calc_dag_states: Object.freeze({
+    group: "Financial engine & time series",
+    scope: "client_id",
+    label: "Calculation DAG states",
+    cols: "id, client_id, client_name, scenario_id, fy_start_date, fy_count, reconciled_through_ym, pipeline_date_bucket, horizon_fy_idx, computed_at, updated_at",
+    orderBy: [{ col: "computed_at", ascending: false }],
+    searchCols: ["client_name", "scenario_id", "reconciled_through_ym"],
+  }),
+  pulse_financial_statements: Object.freeze({
+    group: "Financial engine & time series",
+    scope: "client_id",
+    label: "Financial statements (3-FY)",
+    cols: "id, client_id, statement_type, row_index, section, line_label, fy1_total, fy2_total, fy3_total, fy_totals_by_index, updated_at",
+    orderBy: [{ col: "statement_type", ascending: true }, { col: "row_index", ascending: true }],
+    searchCols: ["line_label", "statement_type", "section"],
+  }),
+  pulse_cashflow_lines: Object.freeze({
+    group: "Financial engine & time series",
+    scope: "client_id",
+    label: "Cash flow lines",
+    cols: "id, client_id, row_index, section, line_label, monthly_values, fy_months_by_index, updated_at",
+    orderBy: [{ col: "row_index", ascending: true }],
+    searchCols: ["line_label", "section"],
+  }),
+  pulse_vat_schedules: Object.freeze({
+    group: "Financial engine & time series",
+    scope: "client_id",
+    label: "VAT schedules",
+    cols: "id, client_id, row_index, scheme, line_label, fy1_months, fy2_months, fy3_months, updated_at",
+    orderBy: [{ col: "row_index", ascending: true }],
+    searchCols: ["line_label", "scheme"],
+  }),
+  pulse_vat_period_actuals: Object.freeze({
+    group: "Financial engine & time series",
+    scope: "client_id",
+    label: "VAT period actuals",
+    cols: "id, client_id, client_name, period_ym, cash_vat_actual, accrual_vat_actual, is_reconciled, updated_at",
+    orderBy: [{ col: "period_ym", ascending: false }],
+    searchCols: ["period_ym", "client_name"],
+  }),
+  pulse_year0_lines: Object.freeze({
+    group: "Financial engine & time series",
+    scope: "client_id",
+    label: "Year 0 baseline lines",
+    cols: "id, client_id, row_index, line_label, fy0_total, fy0_months, updated_at",
+    orderBy: [{ col: "row_index", ascending: true }],
+    searchCols: ["line_label"],
+  }),
   pulse_job_monthly_rollups: Object.freeze({
-    label: "Monthly rollups",
+    group: "Financial engine & time series",
+    scope: "client_id",
+    label: "Job monthly rollups",
     cols: "id, client_id, month_index, iso_month, confirmed_revenue, confirmed_net_income, confirmed_direct_costs, pipeline_revenue, pipeline_income, confirmed_cash_in, updated_at",
     orderBy: [{ col: "month_index", ascending: true }],
     searchCols: ["iso_month"],
   }),
-  pulse_financial_statements: Object.freeze({
-    label: "Financial statements",
-    cols: "id, client_id, statement_type, row_index, section, line_label, fy1_total, fy2_total, fy3_total, updated_at",
-    orderBy: [{ col: "statement_type", ascending: true }, { col: "row_index", ascending: true }],
-    searchCols: ["line_label", "statement_type"],
+  pulse_pl_adjustments: Object.freeze({
+    group: "Financial engine & time series",
+    scope: "client_id",
+    label: "P&L adjustments",
+    cols: "id, client_id, month_key, period_ym, line_order, account_name, amount, raw_amount, updated_at",
+    orderBy: [{ col: "period_ym", ascending: false }, { col: "line_order", ascending: true }],
+    searchCols: ["account_name", "month_key", "period_ym"],
   }),
+
+  // External ingestion & comparisons
   accounting_invoices: Object.freeze({
+    group: "External ingestion & comparisons",
+    scope: "client_id",
     label: "Accounting invoices",
     cols: "id, client_id, external_id, invoice_number, contact_name, issue_date, due_date, fully_paid_date, status, sub_total, tax_total, total, amount_due, currency_code, updated_at",
     orderBy: [{ col: "issue_date", ascending: false }],
     searchCols: ["invoice_number", "contact_name"],
   }),
   accounting_direct_costs: Object.freeze({
+    group: "External ingestion & comparisons",
+    scope: "client_id",
     label: "Accounting direct costs",
     cols: "id, client_id, external_id, cost_type, supplier_name, description, account_name, txn_date, net_amount, vat_amount, gross_amount, status, reference, updated_at",
     orderBy: [{ col: "txn_date", ascending: false }],
     searchCols: ["supplier_name", "external_id", "reference"],
   }),
   accounting_pl_lines: Object.freeze({
+    group: "External ingestion & comparisons",
+    scope: "client_id",
     label: "Accounting P&L lines",
-    cols: "id, client_id, month_date, section, account_name, basis, net_amount, updated_at",
+    cols: "id, client_id, month_date, section, account_name, basis, net_amount, source_tab, row_kind, updated_at",
     orderBy: [{ col: "month_date", ascending: false }, { col: "account_name", ascending: true }],
     searchCols: ["account_name", "section"],
   }),
+  accounting_balance_sheet_snapshots: Object.freeze({
+    group: "External ingestion & comparisons",
+    scope: "client_id",
+    label: "Accounting balance sheet snapshots",
+    cols: "id, client_id, period_ym, as_of_date, accounting_tool, basis, bank_total, ar_total, ap_total, vat_liability, corp_tax_liability, dividends_equity_balance, dla_balance, pulled_at, updated_at",
+    orderBy: [{ col: "period_ym", ascending: false }],
+    searchCols: ["period_ym", "accounting_tool", "basis"],
+  }),
   crm_deals_raw: Object.freeze({
+    group: "External ingestion & comparisons",
+    scope: "client_id",
     label: "CRM deals",
     cols: "id, client_id, external_id, deal_name, company_name, project_code, revenue, direct_costs, start_date, end_date, likelihood, status, deal_type, updated_at",
     orderBy: [{ col: "start_date", ascending: false }],
     searchCols: ["deal_name", "company_name", "project_code"],
   }),
+  pulse_external_crm_rows: Object.freeze({
+    group: "External ingestion & comparisons",
+    scope: "client_id",
+    label: "External CRM rows",
+    cols: "id, client_id, source_kind, row_order, is_header, external_row_id, row_object, updated_at",
+    orderBy: [{ col: "source_kind", ascending: true }, { col: "row_order", ascending: true }],
+    searchCols: ["source_kind", "external_row_id"],
+  }),
   time_entries_raw: Object.freeze({
+    group: "External ingestion & comparisons",
+    scope: "client_id",
     label: "Time entries",
-    cols: "id, client_id, month_date, staff_name, client_label, job_label, hours_logged, billable_amount, cost_amount, updated_at",
+    cols: "id, client_id, month_date, staff_name, client_label, job_label, hours_logged, billable_amount, cost_amount, status, is_included, updated_at",
     orderBy: [{ col: "month_date", ascending: false }, { col: "staff_name", ascending: true }],
-    searchCols: ["staff_name", "job_label"],
+    searchCols: ["staff_name", "job_label", "client_label"],
   }),
   pulse_discrepancies: Object.freeze({
+    group: "External ingestion & comparisons",
+    scope: "client_id",
     label: "Discrepancies",
-    cols: "id, client_id, domain, crm_mode, side, row_index, entity_key, is_flagged, ignored, computed_at, updated_at",
+    cols: "id, client_id, domain, crm_mode, side, row_index, entity_key, entity_type, is_flagged, ignored, discrepancy_flags, computed_at, updated_at",
     orderBy: [{ col: "domain", ascending: true }, { col: "row_index", ascending: true }],
     searchCols: ["entity_key", "domain"],
+  }),
+  pulse_cross_check_signoffs: Object.freeze({
+    group: "External ingestion & comparisons",
+    scope: "client_id",
+    label: "Cross-check sign-offs",
+    cols: "id, client_id, period_ym, check_domain, item_key, signed_off_pulse_amount, signed_off_accounting_amount, signed_off_variance, reason_tag, note_text, signed_off_by, signed_off_at",
+    orderBy: [{ col: "signed_off_at", ascending: false }],
+    searchCols: ["period_ym", "check_domain", "item_key", "reason_tag", "signed_off_by"],
+  }),
+
+  // Bank reconciliation
+  bank_recon_periods: Object.freeze({
+    group: "Bank reconciliation",
+    scope: "client_id",
+    label: "Bank recon periods",
+    cols: "id, client_id, month_key, iso_month, accounting_platform, is_complete, completion_value, row_count, col_count, actuals_summary, updated_at",
+    orderBy: [{ col: "month_key", ascending: false }],
+    searchCols: ["month_key", "iso_month", "accounting_platform"],
+  }),
+  bank_recon_items: Object.freeze({
+    group: "Bank reconciliation",
+    scope: "client_id",
+    label: "Bank recon items",
+    cols: "id, client_id, month_key, item_type, row_index, is_reconciled, txn_date, account_name, payee, reference, out_amount, in_amount, net_amount, vat_amount, category, is_excluded, updated_at",
+    orderBy: [{ col: "month_key", ascending: false }, { col: "row_index", ascending: true }],
+    searchCols: ["month_key", "payee", "category", "reference", "account_name"],
+  }),
+  bank_recon_learning_map: Object.freeze({
+    group: "Bank reconciliation",
+    scope: "client_id",
+    label: "Bank recon learning map",
+    cols: "id, client_id, match_pattern, category, confidence_count, total_occurrences, probability, updated_at",
+    orderBy: [{ col: "confidence_count", ascending: false }],
+    searchCols: ["match_pattern", "category"],
+  }),
+  pulse_bank_recon_breakdowns: Object.freeze({
+    group: "Bank reconciliation",
+    scope: "client_id",
+    label: "Bank recon breakdowns",
+    cols: "id, client_id, month_key, breakdown_kind, line_order, source_row_num, matched_entity_type, matched_entity_id, cells_json, updated_at",
+    orderBy: [{ col: "month_key", ascending: false }, { col: "line_order", ascending: true }],
+    searchCols: ["month_key", "breakdown_kind", "matched_entity_type"],
+  }),
+
+  // Sheet Bridge & scenarios
+  pulse_sheet_bridge_layout_map: Object.freeze({
+    group: "Sheet Bridge & scenarios",
+    scope: "client_id",
+    label: "Sheet Bridge layout map",
+    cols: "id, client_id, tab_name, entity_type, entity_id, parent_entity_id, sheet_row_num, child_row_count, row_offset, slot_index, needs_repack, last_human_edit_at, updated_at",
+    orderBy: [{ col: "tab_name", ascending: true }, { col: "sheet_row_num", ascending: true }],
+    searchCols: ["tab_name", "entity_type"],
+  }),
+  pulse_sheet_bridge_baselines: Object.freeze({
+    group: "Sheet Bridge & scenarios",
+    scope: "client_id",
+    label: "Sheet Bridge baselines",
+    cols: "client_id, client_name, drive_version, note_bounds_version, created_at, updated_at",
+    orderBy: [{ col: "updated_at", ascending: false }],
+    searchCols: ["client_name", "drive_version"],
+  }),
+  pulse_scenarios: Object.freeze({
+    group: "Sheet Bridge & scenarios",
+    scope: "client_id",
+    label: "Scenarios",
+    cols: "id, client_id, client_name, name, description, is_private, is_pinned, created_by_email, updated_by_email, config, updated_at",
+    orderBy: [{ col: "updated_at", ascending: false }],
+    searchCols: ["name", "description", "created_by_email"],
+  }),
+
+  // Tenant config & setup
+  clients: Object.freeze({
+    group: "Tenant config & setup",
+    scope: "client_self",
+    label: "Clients registry",
+    cols: "id, client_name, normalized_key, short_code, service_type, status, client_sheet_id, version_in_use, metadata, created_at, updated_at",
+    orderBy: [{ col: "client_name", ascending: true }],
+    searchCols: ["client_name", "normalized_key", "short_code", "status"],
+  }),
+  tenant_key_info: Object.freeze({
+    group: "Tenant config & setup",
+    scope: "client_id",
+    label: "Tenant KeyInfo config",
+    cols: "client_id, client_name, fy_start_date, fy_count, sheet_fy_start_date, revenue_or_income_mode, direct_costs_mode, accounting_tool, crm_tool, crm_drives, time_tool, primary_currency, currency_symbol, invoice_method, vat_payment_scheme, vat_rate, portal_feature_flags, automation_config, connector_state, updated_at",
+    orderBy: [{ col: "client_name", ascending: true }],
+    searchCols: ["client_name", "accounting_tool", "crm_tool"],
+  }),
+  tenant_integrations: Object.freeze({
+    group: "Tenant config & setup",
+    scope: "client_id",
+    label: "Tenant integrations (redacted)",
+    cols: "id, client_id, client_key, tool, account_label, tenant_org_id, tenant_org_name, status, updated_at, created_at",
+    orderBy: [{ col: "tool", ascending: true }],
+    searchCols: ["client_key", "tool", "account_label", "tenant_org_name", "status"],
+  }),
+  sync_schedules: Object.freeze({
+    group: "Tenant config & setup",
+    scope: "client_id",
+    label: "Sync schedules",
+    cols: "id, client_id, client_name, automation_enabled, inv_freq, last_inv_run, inv_status, crm_freq, last_crm_run, crm_status, exp_freq, last_exp_run, exp_status, flags, updated_at",
+    orderBy: [{ col: "client_name", ascending: true }],
+    searchCols: ["client_name", "inv_status", "crm_status", "exp_status"],
+  }),
+  client_setup_state: Object.freeze({
+    group: "Tenant config & setup",
+    scope: "client_id",
+    label: "Client setup state",
+    cols: "id, client_id, client_name, setup_status, accounting_tool, crm_tool, crm_drives, overview_data, tasks_map, updated_at",
+    orderBy: [{ col: "client_name", ascending: true }],
+    searchCols: ["client_name", "setup_status", "accounting_tool", "crm_tool"],
+  }),
+
+  // Notes, tasks, EoM & alerts
+  pulse_notes: Object.freeze({
+    group: "Notes, tasks, EoM & alerts",
+    scope: "client_id",
+    label: "Notes",
+    cols: "id, client_id, scope_type, entity_type, entity_key, entity_label, visibility_scope, status, author_email, author_name, body, created_at, updated_at",
+    orderBy: [{ col: "created_at", ascending: false }],
+    searchCols: ["entity_label", "entity_type", "author_email", "body", "status"],
+  }),
+  pulse_note_replies: Object.freeze({
+    group: "Notes, tasks, EoM & alerts",
+    scope: "global",
+    label: "Note replies",
+    cols: "id, note_id, author_email, author_name, author_role, is_staff_reply, body, created_at, updated_at",
+    orderBy: [{ col: "created_at", ascending: false }],
+    searchCols: ["author_email", "author_name", "body"],
+  }),
+  pma_tasks: Object.freeze({
+    group: "Notes, tasks, EoM & alerts",
+    scope: "client_name",
+    label: "PMA tasks",
+    cols: "id, client_name, fingerprint_hash, task_key, alert_type, alert_summary, task_note, status, snoozed_until, created_by_email, is_admin_only, updated_at",
+    orderBy: [{ col: "updated_at", ascending: false }],
+    searchCols: ["client_name", "alert_type", "alert_summary", "task_note", "status"],
+  }),
+  eom_cycles_and_tasks: Object.freeze({
+    group: "Notes, tasks, EoM & alerts",
+    scope: "client_name",
+    label: "EoM cycles & tasks",
+    cols: "id, work_month_key, client_name, record_type, report_url, updated_by, tasks_payload, narrative_payload, updated_at",
+    orderBy: [{ col: "work_month_key", ascending: false }],
+    searchCols: ["work_month_key", "client_name", "record_type", "updated_by"],
+  }),
+  alert_memory: Object.freeze({
+    group: "Notes, tasks, EoM & alerts",
+    scope: "client_name",
+    label: "Alert memory",
+    cols: "id, client_name, fingerprint_hash, alert_type, category, status, alert_summary, ignore_reason, first_seen, last_seen, updated_at",
+    orderBy: [{ col: "last_seen", ascending: false }],
+    searchCols: ["client_name", "fingerprint_hash", "alert_type", "alert_summary", "status"],
+  }),
+  activity_logs: Object.freeze({
+    group: "Notes, tasks, EoM & alerts",
+    scope: "client_name",
+    label: "Activity logs",
+    cols: "id, logged_at, source, client_name, category, action, summary, user_email, details",
+    orderBy: [{ col: "logged_at", ascending: false }],
+    searchCols: ["client_name", "category", "action", "summary", "user_email"],
+  }),
+
+  // Logs, users & system
+  pulse_execution_logs: Object.freeze({
+    group: "Logs, users & system",
+    scope: "client_id",
+    label: "Execution logs",
+    cols: "id, client_id, sort_seq, executed_at, timestamp_display, function_name, trigger_source, duration_text, status, summary",
+    orderBy: [{ col: "sort_seq", ascending: false }],
+    searchCols: ["function_name", "trigger_source", "status", "summary"],
+  }),
+  pulse_automation_logs: Object.freeze({
+    group: "Logs, users & system",
+    scope: "client_id",
+    label: "Automation logs",
+    cols: "id, client_id, sort_seq, logged_at, timestamp_display, category, summary, source, details",
+    orderBy: [{ col: "sort_seq", ascending: false }],
+    searchCols: ["category", "summary", "source"],
+  }),
+  ai_usage_logs: Object.freeze({
+    group: "Logs, users & system",
+    scope: "client_name",
+    label: "AI usage logs",
+    cols: "id, created_at, client_name, feature, model, input_tokens, output_tokens, estimated_cost_usd, duration_ms, status, user_email, error_message",
+    orderBy: [{ col: "created_at", ascending: false }],
+    searchCols: ["client_name", "feature", "model", "status", "user_email"],
+  }),
+  users: Object.freeze({
+    group: "Logs, users & system",
+    scope: "global",
+    label: "Users",
+    cols: "id, email, full_name, role, assigned_clients, status, daily_alerts_email, last_login_at, created_at, updated_at",
+    orderBy: [{ col: "email", ascending: true }],
+    searchCols: ["email", "full_name", "role", "status"],
+  }),
+  system_config: Object.freeze({
+    group: "Logs, users & system",
+    scope: "global",
+    label: "System config",
+    cols: "key, description, updated_by, updated_at, value",
+    orderBy: [{ col: "key", ascending: true }],
+    searchCols: ["key", "description", "updated_by"],
   }),
 });
 
@@ -193,6 +530,8 @@ export function getInspectableRelationalCatalog() {
   return Object.entries(INSPECTABLE_RELATIONAL_TABLES).map(([table, cfg]) => ({
     table,
     label: cfg.label,
+    group: cfg.group,
+    scope: cfg.scope,
     searchable: cfg.searchCols.length > 0,
   }));
 }
@@ -203,6 +542,7 @@ export async function inspectRelationalDomain({
   search = "",
   limit = 50,
   offset = 0,
+  scope = "client",
   _deps = {},
 } = {}) {
   const cleanTable = String(domainTable || "pulse_jobs").trim();
@@ -211,19 +551,34 @@ export async function inspectRelationalDomain({
   }
   const spec = INSPECTABLE_RELATIONAL_TABLES[cleanTable];
   const { limit: cleanLimit, offset: cleanOffset } = clampPagination_(limit, offset);
+  const cleanScope = String(scope || "client").trim().toLowerCase() === "all" ? "all" : "client";
+  const effectiveScope = spec.scope === "global" ? "all" : cleanScope;
 
   const ctx =
     _deps.ctx ||
-    (await resolveSupabaseSheetContext({ clientName: String(clientName || "APPTEST").trim() }));
-  if (!ctx?.clientId) throw new Error(`Client "${clientName}" was not found in Supabase.`);
+    (effectiveScope === "client"
+      ? await resolveSupabaseSheetContext({ clientName: String(clientName || "APPTEST").trim() })
+      : await resolveSupabaseSheetContext({ clientName: String(clientName || "APPTEST").trim() }).catch(() => null));
+  if (effectiveScope === "client" && !ctx?.clientId) {
+    throw new Error(`Client "${clientName}" was not found in Supabase.`);
+  }
 
   const supabase = _deps.supabase || (isSupabaseConfigured() ? getSupabaseAdmin() : null);
   if (!supabase) throw new Error("Supabase is not configured.");
 
   let query = supabase
     .from(cleanTable)
-    .select(spec.cols, { count: "exact" })
-    .eq("client_id", ctx.clientId);
+    .select(spec.cols, { count: "exact" });
+
+  if (effectiveScope === "client" && ctx) {
+    if (spec.scope === "client_id") {
+      query = query.eq("client_id", ctx.clientId);
+    } else if (spec.scope === "client_self") {
+      query = query.eq("id", ctx.clientId);
+    } else if (spec.scope === "client_name") {
+      query = query.eq("client_name", ctx.clientName);
+    }
+  }
 
   const escSearch = escapeIlikePattern_(search);
   if (escSearch && spec.searchCols.length > 0) {
@@ -244,10 +599,13 @@ export async function inspectRelationalDomain({
   const rows = Array.isArray(data) ? data : [];
   const columns = spec.cols.split(",").map((s) => s.trim()).filter(Boolean);
   return {
-    clientName: ctx.clientName,
-    clientId: ctx.clientId,
+    clientName: ctx?.clientName || clientName,
+    clientId: ctx?.clientId || null,
     table: cleanTable,
     label: spec.label,
+    group: spec.group,
+    tableScope: spec.scope,
+    scope: effectiveScope,
     columns,
     rows,
     totalCount: count ?? rows.length,

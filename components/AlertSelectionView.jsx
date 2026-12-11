@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from "react";
+import Link from "next/link";
 import Spinner from "./Spinner";
 import DateInput from "./DateInput";
 import TruncatedCode from "./TruncatedCode";
@@ -52,6 +53,7 @@ const KNOWN_PROACTIVE_TYPES = new Set([
   "part_paid_balance",
   "salary_forecast_in_actual_month",
   "external_sheet_sync_error",
+  "accounting_cross_check_drift",
 ]);
 
 function AdminBadge({ style = {}, show = true }) {
@@ -3834,6 +3836,42 @@ export default function AlertSelectionView({
                                       </div>
                                     )}
 
+                                    {alert.alertType === "accounting_cross_check_drift" && isAdmin && (
+                                      <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "4px", marginTop: "2px", marginBottom: "6px" }}>
+                                        {(m.monthLabel || alert.monthLabel) && (
+                                          <div><strong>Closed month:</strong> {m.monthLabel || alert.monthLabel}</div>
+                                        )}
+                                        {Array.isArray(m.issues || alert.issues) && (m.issues || alert.issues).map((iss, idx) => (
+                                          <div
+                                            key={iss.key || idx}
+                                            style={{
+                                              padding: "5px 9px",
+                                              backgroundColor: "#fef2f2",
+                                              border: "1px solid #fecaca",
+                                              borderRadius: "6px",
+                                              color: "#991b1b",
+                                              display: "flex",
+                                              justifyContent: "space-between",
+                                              gap: "12px",
+                                              flexWrap: "wrap",
+                                            }}
+                                          >
+                                            <span>
+                                              <strong>{iss.label}</strong>
+                                              {iss.status === "drifted_since_signoff" ? " (drifted since sign-off)" : ""}
+                                            </span>
+                                            <span>
+                                              Pulse: £{Number(iss.pulseAmount || 0).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                              {" · "}
+                                              Accounting: £{Number(iss.accountingAmount || 0).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                              {" · "}
+                                              <strong>Variance: {Number(iss.variance || 0) < 0 ? "-" : ""}£{Math.abs(Number(iss.variance || 0)).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                                            </span>
+                                          </div>
+                                        ))}
+                                      </div>
+                                    )}
+
                                     {!KNOWN_PROACTIVE_TYPES.has(alert.alertType) && (
                                       <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                                         {(m.endClientName || alert.endClientName) && <div><strong>End client:</strong> {m.endClientName || alert.endClientName}</div>}
@@ -3859,6 +3897,15 @@ export default function AlertSelectionView({
                                           const jobTarget = getAlertJobTarget(alert, false, clientInfo);
                                           return (
                                             <>
+                                              {alert.alertType === "accounting_cross_check_drift" && isAdmin && (
+                                                <Link
+                                                  href={`/pma?nav=crosscheck&client=${encodeURIComponent(cName || "")}&month=${encodeURIComponent(m.periodYm || alert.periodYm || "")}`}
+                                                  className="triage-btn"
+                                                  style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px", color: "#0047AB", borderColor: "#bfdbfe", textDecoration: "none" }}
+                                                >
+                                                  Open cross-check
+                                                </Link>
+                                              )}
                                               {jobTarget && (
                                                 <button
                                                   className="triage-btn"

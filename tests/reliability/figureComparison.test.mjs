@@ -20,7 +20,7 @@ function makeSampleKeyData() {
       confirmed: [
         {
           id: "j1",
-          name: "Ongoing retainer",
+          jobName: "Ongoing retainer",
           client: "Alpha Ltd",
           type: "Confirmed",
           projectRetainer: "Retainer",
@@ -31,7 +31,7 @@ function makeSampleKeyData() {
         },
         {
           id: "j2",
-          name: "Acme rebrand",
+          jobName: "Acme rebrand",
           client: "Acme Co",
           type: "Confirmed",
           projectRetainer: "Project",
@@ -42,7 +42,7 @@ function makeSampleKeyData() {
         },
         {
           id: "j3",
-          name: "Beta discovery",
+          jobName: "Beta discovery",
           client: "Beta Inc",
           type: "Confirmed",
           projectRetainer: "Project",
@@ -55,7 +55,7 @@ function makeSampleKeyData() {
       pipeline: [
         {
           id: "p1",
-          name: "Gamma pitch",
+          jobName: "Gamma pitch",
           client: "Gamma PLC",
           type: "Pipeline",
           projectRetainer: "Project",

@@ -40,6 +40,7 @@ const ClientNotesView = dynamic(() => import("../components/ClientNotesView"), {
 const CreateTaskModal = dynamic(() => import("../components/CreateTaskModal"));
 const ToolsView = dynamic(() => import("../components/ToolsView"), { loading: () => <PmaSetupOverviewSkeleton standalone /> });
 const SettingsView = dynamic(() => import("../components/SettingsView"), { loading: () => <PmaSetupOverviewSkeleton standalone /> });
+const CrossCheckView = dynamic(() => import("../components/CrossCheckView"), { ssr: false, loading: () => <PmaSetupOverviewSkeleton standalone /> });
 const DbView = dynamic(() => import("../components/DbView"), { loading: () => <PmaSetupOverviewSkeleton standalone /> });
 const IntegrationsView = dynamic(() => import("../components/IntegrationsView"), { loading: () => <PmaIntegrationsSkeleton /> });
 const SetupView = dynamic(() => import("../components/SetupView"), { loading: () => <PmaSetupOverviewSkeleton standalone /> });
@@ -240,6 +241,20 @@ function TriageSystemContent({
     }
     return "";
   });
+  const [crossCheckClientName, setCrossCheckClientName] = useState(() => {
+    if (typeof window !== "undefined") {
+      const p = new URLSearchParams(window.location.search);
+      return p.get("client") || "";
+    }
+    return "";
+  });
+  const [crossCheckMonth, setCrossCheckMonth] = useState(() => {
+    if (typeof window !== "undefined") {
+      const p = new URLSearchParams(window.location.search);
+      return p.get("month") || "";
+    }
+    return "";
+  });
   const [notesInitialId, setNotesInitialId] = useState(() => {
     if (typeof window !== "undefined") {
       const p = new URLSearchParams(window.location.search);
@@ -282,6 +297,12 @@ function TriageSystemContent({
       setSetupClientName(query.client);
       setSettingsClientName(query.client);
       setDbClientName(query.client);
+      setCrossCheckClientName(query.client);
+    }
+    if (query.month && typeof query.month === "string") {
+      setCrossCheckMonth(query.month);
+    } else if (asPath && !asPath.includes("month=")) {
+      setCrossCheckMonth("");
     }
     if (query.section && typeof query.section === "string") {
       setSettingsSection(query.section);
@@ -1063,6 +1084,18 @@ function TriageSystemContent({
     setActiveNav("db");
     loadClients();
   });
+  const handleNavCrossCheck = (clientName = "", monthYm = "") => navigateWithGuard(() => {
+    if (!isAdmin) return;
+    fireOutgoingsPullIfPending();
+    if (typeof clientName === "string" && clientName.trim()) {
+      setCrossCheckClientName(clientName.trim());
+    }
+    if (typeof monthYm === "string") {
+      setCrossCheckMonth(monthYm.trim());
+    }
+    setActiveNav("crosscheck");
+    loadClients();
+  });
   const handleNavIntegrations = () => navigateWithGuard(() => { fireOutgoingsPullIfPending(); setSettingsSubsection(""); setActiveNav("integrations"); loadClients(true); });
   const handleNavSetup = (clientName = "") => navigateWithGuard(() => {
     fireOutgoingsPullIfPending();
@@ -1169,6 +1202,9 @@ function TriageSystemContent({
         if (settingsSubsection) params.set("subsection", settingsSubsection);
       } else if (normalizedNav === "db") {
         urlClient = managedName || dbClientName;
+      } else if (normalizedNav === "crosscheck") {
+        urlClient = managedName || crossCheckClientName;
+        if (crossCheckMonth) params.set("month", crossCheckMonth);
       } else if (normalizedNav === "views") {
         urlClient = managedName || stickyViewName;
         if (activeViewTab && activeViewTab !== "fyPerformance") params.set("tab", activeViewTab);
@@ -1201,7 +1237,7 @@ function TriageSystemContent({
         window.history.replaceState(historyState, "", target);
       }
     }
-  }, [activeNav, activeViewTab, eomSubView, setupEditingProcess, isAdmin, setupClientName, settingsClientName, settingsSection, settingsSubsection, dbClientName, editStickyClient, viewsStickyClient, managedClient, EDIT_NAV_KEYS, authChecking, isAuthenticated, isPulseOnly, user?.isReadOnly]);
+  }, [activeNav, activeViewTab, eomSubView, setupEditingProcess, isAdmin, setupClientName, settingsClientName, settingsSection, settingsSubsection, dbClientName, crossCheckClientName, crossCheckMonth, editStickyClient, viewsStickyClient, managedClient, EDIT_NAV_KEYS, authChecking, isAuthenticated, isPulseOnly, user?.isReadOnly]);
 
   useEffect(() => {
     const onPopState = (e) => {
@@ -1222,6 +1258,7 @@ function TriageSystemContent({
           setSetupClientName(clientParam);
           setSettingsClientName(clientParam);
           setDbClientName(clientParam);
+          setCrossCheckClientName(clientParam);
           deepLinkClientRef.current = clientParam;
           const match = (allOutgoingsClients || []).find(
             (c) => String(c?.clientName || "").trim().toLowerCase() === clientParam.toLowerCase()
@@ -1231,6 +1268,7 @@ function TriageSystemContent({
             setViewsStickyClient(match);
           }
         }
+        setCrossCheckMonth(p.get("month") || "");
         const tabParam = e.state?.tab || p.get("tab");
         if (tabParam) setActiveViewTab(tabParam);
         const subParam = e.state?.subview || p.get("subview") || "overview";
@@ -1264,12 +1302,16 @@ function TriageSystemContent({
         setSetupClientName(clientParam);
         setSettingsClientName(clientParam);
         setDbClientName(clientParam);
+        setCrossCheckClientName(clientParam);
         deepLinkClientRef.current = clientParam;
       }
+      const monthParam = p.get("month");
+      if (monthParam) setCrossCheckMonth(monthParam);
       if (manageParam) {
         setSetupClientName(manageParam);
         setSettingsClientName(manageParam);
         setDbClientName(manageParam);
+        setCrossCheckClientName(manageParam);
         deepLinkClientRef.current = manageParam;
         if (!managedClient || managedClient.clientName !== manageParam) {
           setManagedClient(manageParam);
@@ -1895,6 +1937,21 @@ function TriageSystemContent({
       );
     }
 
+    // ── CROSS-CHECK SCREEN (ADMIN ONLY) ────────────────────────────────────────
+    if (activeNav === "crosscheck" && isAdmin) {
+      return (
+        <CrossCheckView
+          isAdmin={isAdmin}
+          allClients={allOutgoingsClients}
+          managedClient={managedClient}
+          initialClientName={crossCheckClientName}
+          initialMonthYm={crossCheckMonth}
+          onSelectClient={(name) => setCrossCheckClientName(name || "")}
+          onSelectMonth={(ym) => setCrossCheckMonth(ym || "")}
+        />
+      );
+    }
+
     // ── DB SCREEN (ADMIN ONLY) ─────────────────────────────────────────────────
     if (activeNav === "db" && isAdmin) {
       return (
@@ -2022,6 +2079,7 @@ function TriageSystemContent({
         onIntegrations={handleNavIntegrations}
         onSetup={handleNavSetup}
         onSettings={handleNavSettings}
+        onCrossCheck={handleNavCrossCheck}
         onDb={handleNavDb}
         homeAlertCount={triageEngine.triageComplete ? (managedClient ? (managedClientAlertCount ?? 0) : currentLiveAlertCount) : undefined}
         homeWarning={Boolean(isAdmin && triageEngine.systemHealth && !triageEngine.systemHealth.healthy && triageEngine.systemHealth.issues?.length > 0)}

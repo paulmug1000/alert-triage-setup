@@ -17,10 +17,8 @@ const MasterComparisonSheetModal = dynamic(() => import("./MasterComparisonSheet
 const ClientSheetModal = dynamic(() => import("./ClientSheetModal"), { ssr: false });
 const ReconSheetModal = dynamic(() => import("./ReconSheetModal"), { ssr: false });
 const TimeCompSheetModal = dynamic(() => import("./TimeCompSheetModal"), { ssr: false });
-import { actionBtnBase, cardStyle, formatCronScheduleLabel } from "./dbViewHelpers";
+import { cardStyle, formatCronScheduleLabel } from "./dbViewHelpers";
 import DbViewCoreSections from "./DbViewCoreSections";
-import DbViewRelationalSections from "./DbViewRelationalSections";
-import DbViewNativeAndPhase8Sections from "./DbViewNativeAndPhase8Sections";
 
 function ElapsedTimer({ startedAt, suffix = "", wrapParens = false }) {
   const [elapsedMs, setElapsedMs] = useState(() => (startedAt ? Math.max(0, Date.now() - startedAt) : 0));
@@ -54,57 +52,10 @@ export default function DbView({
     if (initialClientName) return String(initialClientName).trim();
     return "APPTEST";
   });
-  const [overviewClientFilter, setOverviewClientFilter] = useState("active_migrated");
+  const [overviewClientFilter, setOverviewClientFilter] = useState("active_all");
   const [stage2Data, setStage2Data] = useState(null);
   const [stage2Loading, setStage2Loading] = useState(true);
   const [parityReport, setParityReport] = useState(null);
-  const [relationalParityReport, setRelationalParityReport] = useState(null);
-  const [relationalInputsParityReport, setRelationalInputsParityReport] = useState(null);
-  const [relationalInputsReadParityReport, setRelationalInputsReadParityReport] = useState(null);
-  const [relationalMasterParityReport, setRelationalMasterParityReport] = useState(null);
-  const [relationalMasterReadParityReport, setRelationalMasterReadParityReport] = useState(null);
-  const [relationalReconParityReport, setRelationalReconParityReport] = useState(null);
-  const [relationalReconReadParityReport, setRelationalReconReadParityReport] = useState(null);
-  const [relationalFinancialsParityReport, setRelationalFinancialsParityReport] = useState(null);
-  const [relationalFinancialsReadParityReport, setRelationalFinancialsReadParityReport] = useState(null);
-  const [nativeClientCalcParityReport, setNativeClientCalcParityReport] = useState(null);
-  const [nativeMasterCompParityReport, setNativeMasterCompParityReport] = useState(null);
-  const [nativeConnectorsParityReport, setNativeConnectorsParityReport] = useState(null);
-  const [nativeConnectorsMockReport, setNativeConnectorsMockReport] = useState(null);
-  const [nativeSyncParityReport, setNativeSyncParityReport] = useState(null);
-  const [nativeSyncReplayReport, setNativeSyncReplayReport] = useState(null);
-  const [gridReadinessReport, setGridReadinessReport] = useState(null);
-  const [gridRetirementResult, setGridRetirementResult] = useState(null);
-  const [accountingInvariantsReport, setAccountingInvariantsReport] = useState(null);
-  const [phase7aParityReport, setPhase7aParityReport] = useState(null);
-  const [phase7bParityReport, setPhase7bParityReport] = useState(null);
-  const [phase7cParityReport, setPhase7cParityReport] = useState(null);
-  const [phase7dParityReport, setPhase7dParityReport] = useState(null);
-  const [phase7dCompactResult, setPhase7dCompactResult] = useState(null);
-  const [phase7eParityReport, setPhase7eParityReport] = useState(null);
-  const [phase8aBackfillResult, setPhase8aBackfillResult] = useState(null);
-  const [phase8aParityReport, setPhase8aParityReport] = useState(null);
-  const [phase8dParityReport, setPhase8dParityReport] = useState(null);
-  const [phase8eParityReport, setPhase8eParityReport] = useState(null);
-  const [phase8fParityReport, setPhase8fParityReport] = useState(null);
-  const [phase8PromoteResult, setPhase8PromoteResult] = useState(null);
-  const [phase7PruneResult, setPhase7PruneResult] = useState(null);
-  const [copied0012Sql, setCopied0012Sql] = useState(false);
-  const [copied0013Sql, setCopied0013Sql] = useState(false);
-  const [copied0014Sql, setCopied0014Sql] = useState(false);
-  const [copied0015Sql, setCopied0015Sql] = useState(false);
-  const [copied0016Sql, setCopied0016Sql] = useState(false);
-  const [copied0017Sql, setCopied0017Sql] = useState(false);
-  const [copied0018Sql, setCopied0018Sql] = useState(false);
-  const [copied0019Sql, setCopied0019Sql] = useState(false);
-  const [copied0020Sql, setCopied0020Sql] = useState(false);
-  const [copied0023Sql, setCopied0023Sql] = useState(false);
-  const [copied0024Sql, setCopied0024Sql] = useState(false);
-  const [copied0025Sql, setCopied0025Sql] = useState(false);
-  const [copied0026Sql, setCopied0026Sql] = useState(false);
-  const [copied0027Sql, setCopied0027Sql] = useState(false);
-  const [copied0028Sql, setCopied0028Sql] = useState(false);
-  const [copied0029Sql, setCopied0029Sql] = useState(false);
 
   // Live operation progress & feedback state
   const [activeOp, setActiveOp] = useState(null); // { key, label, startedAt }
@@ -112,9 +63,8 @@ export default function DbView({
   const [toastMsg, setToastMsg] = useState(null);
   const toastTimerRef = useRef(null);
 
-  // Alert memory & tools panel state
+  // Alert memory panel state
   const [showAlertMemoryTool, setShowAlertMemoryTool] = useState(false);
-  const [showToolsMenu, setShowToolsMenu] = useState(false);
   const [amQuery, setAmQuery] = useState("");
   const [amStatusFilter, setAmStatusFilter] = useState("handled_only");
   const [amEntries, setAmEntries] = useState([]);
@@ -123,7 +73,7 @@ export default function DbView({
   const [amManualHash, setAmManualHash] = useState("");
   const [amFlushing, setAmFlushing] = useState(false);
 
-  // Inspector & Formatted Comparison / Client Sheet modals
+  // Inspector & formatted sheet modals
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [inspectorInitialRole, setInspectorInitialRole] = useState("master");
   const [relationalInspectorOpen, setRelationalInspectorOpen] = useState(false);
@@ -274,80 +224,6 @@ export default function DbView({
     });
   };
 
-  const handleMigrateClient = (clientOverride) => {
-    const targetClient = typeof clientOverride === "string" && clientOverride ? clientOverride : selectedClient;
-    runTrackedOperation("migrate", `Syncing ${targetClient} Master & Recon to Supabase...`, async () => {
-      const res = await fetch("/api/pma/master-engine", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "migrate_client",
-          clientName: targetClient,
-          automationCommanderSheetId,
-        }),
-      });
-      const data = await res.json();
-      if (!data.success) throw new Error(data.error || "Client migration failed.");
-      if (data.status) setStage2Data(data.status);
-      const s = data.summary || {};
-      return {
-        type: "success",
-        text: `Synced ${targetClient} Master (${s.masterTabsSynced || 0} master tabs, ${s.invoicesCount || 0} invoices, ${s.directCostsCount || 0} direct costs) & Recon (${s.reconTabsSynced || 0} recon tabs, ${s.reconItemsCount || 0} items) to Supabase.`,
-      };
-    });
-  };
-
-  const handleMaterialize = (restore = false, clientOverride) => {
-    const targetClient = typeof clientOverride === "string" && clientOverride ? clientOverride : selectedClient;
-    const opLabel = restore
-      ? `Restoring IMPORTRANGE formulas on ${targetClient} Client Sheet...`
-      : `Removing Master IMPORTRANGE links on ${targetClient} Client Sheet...`;
-    runTrackedOperation(restore ? "restore_ir" : "materialize", opLabel, async () => {
-      const res = await fetch("/api/pma/master-engine", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: restore ? "restore_client_importranges" : "materialize_client_sheet",
-          clientName: targetClient,
-          automationCommanderSheetId,
-        }),
-      });
-      const data = await res.json();
-      if (!data.success) throw new Error(data.error || "Operation failed.");
-      if (data.status) setStage2Data(data.status);
-      return {
-        type: "success",
-        text: restore
-          ? `Restored ${data.restoredRangesCount || 0} original IMPORTRANGE formulas on ${targetClient} Client Sheet.`
-          : `Removed ${data.materializedRangesCount || 0} Master IMPORTRANGE links on ${targetClient} Client Sheet (original formulas backed up in Supabase).`,
-      };
-    });
-  };
-
-  const handleSetMasterMode = (targetMode, clientOverride) => {
-    const targetClient = typeof clientOverride === "string" && clientOverride ? clientOverride : selectedClient;
-    const modeLabel = targetMode === "supabase" ? "Supabase engine" : "Google Sheets";
-    runTrackedOperation(`master_mode_${targetMode}`, `Switching ${targetClient} Master & Recon engine to ${modeLabel}...`, async () => {
-      const res = await fetch("/api/pma/master-engine", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "set_master_mode",
-          clientName: targetClient,
-          masterMode: targetMode,
-          automationCommanderSheetId,
-        }),
-      });
-      const data = await res.json();
-      if (!data.success) throw new Error(data.error || "Could not switch master mode.");
-      if (data.status) setStage2Data(data.status);
-      return {
-        type: "success",
-        text: `Switched ${targetClient} Master & Recon engine to ${targetMode === "supabase" ? "Supabase engine" : "Google Sheets (legacy)"}.`,
-      };
-    });
-  };
-
   const handleSeedClientSheet = (clientOverride, confirmOverwrite = false) => {
     const targetClient = typeof clientOverride === "string" && clientOverride ? clientOverride : selectedClient;
     if (
@@ -407,30 +283,6 @@ export default function DbView({
       return {
         type: "success",
         text: s.summary || `Pushed ${targetClient} Supabase data to Google Sheet (${s.updatedCellsCount || 0} cell(s)).`,
-      };
-    });
-  };
-
-  const handleSetClientMode = (targetMode, clientOverride) => {
-    const targetClient = typeof clientOverride === "string" && clientOverride ? clientOverride : selectedClient;
-    const modeLabel = targetMode === "supabase" ? "Supabase engine" : "Google Sheets";
-    runTrackedOperation(`client_mode_${targetMode}`, `Switching ${targetClient} Client Portal engine to ${modeLabel}...`, async () => {
-      const res = await fetch("/api/pma/master-engine", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "set_client_mode",
-          clientName: targetClient,
-          clientMode: targetMode,
-          automationCommanderSheetId,
-        }),
-      });
-      const data = await res.json();
-      if (!data.success) throw new Error(data.error || "Could not switch client portal mode.");
-      if (data.status) setStage2Data(data.status);
-      return {
-        type: "success",
-        text: `Switched ${targetClient} Client Portal engine to ${targetMode === "supabase" ? "Supabase engine" : "Google Sheets (legacy)"}.`,
       };
     });
   };
@@ -515,1929 +367,6 @@ export default function DbView({
     );
   };
 
-  const handleBackfillRelationalJobs = (allClients = false, clientOverride) => {
-    const targetClient = typeof clientOverride === "string" && clientOverride ? clientOverride : selectedClient;
-    runTrackedOperation(
-      allClients ? "rel_jobs_backfill_all" : "rel_jobs_backfill_one",
-      allClients
-        ? "Backfilling relational jobs, invoices & retainers across all clients..."
-        : `Backfilling relational jobs for ${targetClient}...`,
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "backfill_relational_jobs",
-            allClients,
-            clientName: targetClient,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Relational backfill failed.");
-        if (data.status) setStage2Data(data.status);
-        const s = data.summary || {};
-        if (allClients) {
-          return {
-            type: s.errorCount > 0 ? "info" : "success",
-            text: `Backfilled ${s.succeededCount || 0} of ${s.totalClients || 0} client(s) into relational jobs tables${s.errorCount ? ` (${s.errorCount} error(s))` : ""}.`,
-          };
-        }
-        return {
-          type: "success",
-          text: `Backfilled ${targetClient}: ${s.confirmedJobsCount || 0} confirmed, ${s.pipelineJobsCount || 0} pipeline jobs (${s.invoicesCount || 0} invoices, ${s.expensesCount || 0} expenses).`,
-        };
-      }
-    );
-  };
-
-  const handleVerifyRelationalParity = (allClients = true) => {
-    runTrackedOperation(
-      "rel_jobs_parity",
-      "Verifying relational jobs round-trip & DB parity across clients...",
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "verify_relational_jobs_parity",
-            allClients,
-            clientName: activeClientName,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Relational parity check failed.");
-        const r = data.parityReport || {};
-        setRelationalParityReport(r);
-        return {
-          type: (r.errorClientsCount || 0) > 0 || (r.mismatchClientsCount || 0) > 0 ? "info" : "success",
-          text: `Checked ${r.clientsChecked || 0} client(s): ${r.matchedClientsCount || 0} matched 100%, ${r.mismatchClientsCount || 0} mismatch(es).`,
-        };
-      }
-    );
-  };
-
-  const handleSetClientJobsMode = (nextMode, clientOverride) => {
-    const targetClient = typeof clientOverride === "string" && clientOverride ? clientOverride : selectedClient;
-    runTrackedOperation(
-      `set_jobs_mode_${nextMode}`,
-      `Switching ${targetClient} jobs engine to ${nextMode === "relational" ? "relational SQL" : "virtual grid"}...`,
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "set_client_jobs_mode",
-            clientName: targetClient,
-            jobsMode: nextMode,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Could not update client jobs mode.");
-        if (data.status) setStage2Data(data.status);
-        return {
-          type: "success",
-          text: `Switched ${targetClient} jobs engine mode to ${nextMode}.`,
-        };
-      }
-    );
-  };
-
-  const handleSetClientJobsReadMode = (nextMode, clientOverride) => {
-    const targetClient = typeof clientOverride === "string" && clientOverride ? clientOverride : selectedClient;
-    runTrackedOperation(
-      `set_jobs_read_mode_${nextMode}`,
-      `Switching ${targetClient} jobs reads to ${nextMode === "relational" ? "direct relational SQL" : "grid parser"}...`,
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "set_client_jobs_read_mode",
-            clientName: targetClient,
-            jobsReadMode: nextMode,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Could not update client jobs read mode.");
-        if (data.status) setStage2Data(data.status);
-        return {
-          type: "success",
-          text: `Switched ${targetClient} jobs read source to ${nextMode}.`,
-        };
-      }
-    );
-  };
-
-  const handleVerifyRelationalReadParity = (allClients = true) => {
-    runTrackedOperation(
-      "rel_jobs_read_parity",
-      "Verifying direct relational read payload parity across PMA & Portal...",
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "verify_relational_jobs_read_parity",
-            allClients,
-            clientName: activeClientName,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Read payload parity check failed.");
-        const r = data.parityReport || {};
-        return {
-          type: (r.errorClientsCount || 0) > 0 || (r.mismatchClientsCount || 0) > 0 ? "info" : "success",
-          text: `Read parity verified across ${r.clientsChecked || 0} client(s): ${r.matchedClientsCount || 0} matched 100%, ${r.mismatchClientsCount || 0} mismatch(es).`,
-        };
-      }
-    );
-  };
-
-  const handleBackfillRelationalInputs = (allClients = false, clientOverride) => {
-    const targetClient = typeof clientOverride === "string" && clientOverride ? clientOverride : selectedClient;
-    runTrackedOperation(
-      allClients ? "rel_inputs_backfill_all" : "rel_inputs_backfill_one",
-      allClients
-        ? "Backfilling relational operating inputs across all clients..."
-        : `Backfilling relational operating inputs for ${targetClient}...`,
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "backfill_relational_inputs",
-            allClients,
-            clientName: targetClient,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Relational operating inputs backfill failed.");
-        if (data.status) setStage2Data(data.status);
-        const s = data.summary || {};
-        if (allClients) {
-          return {
-            type: s.errorCount > 0 ? "info" : "success",
-            text: `Backfilled ${s.succeededCount || 0} of ${s.totalClients || 0} client(s) into Phase 3 operating input tables${s.errorCount ? ` (${s.errorCount} error(s))` : ""}.`,
-          };
-        }
-        return {
-          type: "success",
-          text: `Backfilled ${targetClient}: ${s.employeesCount || 0} employees, ${s.outgoingItemsCount || 0} outgoing items, ${s.contractorEntriesCount || 0} contractor entries, ${s.budgetItemsCount || 0} budget lines, ${s.cashAdjustmentsCount || 0} cash adjustments.`,
-        };
-      }
-    );
-  };
-
-  const handleVerifyRelationalInputsParity = (allClients = true) => {
-    runTrackedOperation(
-      "rel_inputs_parity",
-      "Verifying relational operating inputs round-trip & DB parity across clients...",
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "verify_relational_inputs_parity",
-            allClients,
-            clientName: activeClientName,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Relational operating inputs parity check failed.");
-        const r = data.parityReport || {};
-        setRelationalInputsParityReport(r);
-        return {
-          type: (r.errorClientsCount || 0) > 0 || (r.mismatchClientsCount || 0) > 0 ? "info" : "success",
-          text: `Checked ${r.clientsChecked || 0} client(s): ${r.matchedClientsCount || 0} matched 100%, ${r.mismatchClientsCount || 0} mismatch(es).`,
-        };
-      }
-    );
-  };
-
-  const handleSetClientInputsMode = (nextMode, clientOverride) => {
-    const targetClient = typeof clientOverride === "string" && clientOverride ? clientOverride : selectedClient;
-    runTrackedOperation(
-      `set_inputs_mode_${nextMode}`,
-      `Switching ${targetClient} operating inputs engine to ${nextMode === "relational" ? "relational SQL" : "virtual grid"}...`,
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "set_client_inputs_mode",
-            clientName: targetClient,
-            inputsMode: nextMode,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Could not update client inputs mode.");
-        if (data.status) setStage2Data(data.status);
-        return {
-          type: "success",
-          text: `Switched ${targetClient} operating inputs mode to ${nextMode}.`,
-        };
-      }
-    );
-  };
-
-  const handleVerifyRelationalInputsReadParity = (allClients = true) => {
-    runTrackedOperation(
-      "rel_inputs_read_parity",
-      "Verifying pure-relational operating inputs read payload parity across PMA & Portal...",
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "verify_relational_inputs_read_parity",
-            allClients,
-            clientName: activeClientName,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Read payload parity check failed.");
-        const r = data.parityReport || {};
-        setRelationalInputsReadParityReport(r);
-        return {
-          type: (r.errorClientsCount || 0) > 0 || (r.mismatchClientsCount || 0) > 0 ? "info" : "success",
-          text: `Operating inputs read parity verified across ${r.clientsChecked || 0} client(s): ${r.matchedClientsCount || 0} matched 100%, ${r.mismatchClientsCount || 0} mismatch(es).`,
-        };
-      }
-    );
-  };
-
-  const handleSetClientInputsReadMode = (nextMode, clientOverride) => {
-    const targetClient = typeof clientOverride === "string" && clientOverride ? clientOverride : selectedClient;
-    runTrackedOperation(
-      `set_inputs_read_mode_${nextMode}`,
-      `Switching ${targetClient} operating inputs read source to ${nextMode === "relational" ? "pure relational SQL" : "virtual grid"}...`,
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "set_client_inputs_read_mode",
-            clientName: targetClient,
-            inputsReadMode: nextMode,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Could not update client inputs read mode.");
-        if (data.status) setStage2Data(data.status);
-        return {
-          type: "success",
-          text: `Switched ${targetClient} operating inputs read source to ${nextMode}.`,
-        };
-      }
-    );
-  };
-
-  const handleBackfillRelationalMaster = (allClients = false, clientOverride = null) => {
-    const targetClient = typeof clientOverride === "string" && clientOverride ? clientOverride : activeClientName;
-    runTrackedOperation(
-      allClients ? "backfill_master_all" : `backfill_master_${targetClient}`,
-      allClients
-        ? "Backfilling relational Master ingestion & comparison tables across all clients..."
-        : `Backfilling relational Master ingestion & comparison tables for ${targetClient}...`,
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "backfill_relational_master",
-            allClients,
-            clientName: targetClient,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Phase 4 relational master backfill failed.");
-        if (data.status) setStage2Data(data.status);
-        const s = data.summary || {};
-        return {
-          type: "success",
-          text: allClients
-            ? `Backfilled Phase 4 master tables across ${s.clientsProcessed || 0} client(s) (${s.invoicesCount || 0} invoices, ${s.directCostsCount || 0} direct costs, ${s.plLinesCount || 0} P&L lines, ${s.crmDealsCount || 0} CRM deals, ${s.timeEntriesCount || 0} time entries).`
-            : `Backfilled ${targetClient}: ${s.counts?.invoices ?? 0} invoices, ${s.counts?.directCosts ?? 0} direct costs, ${s.counts?.plLines ?? 0} P&L lines, ${s.counts?.crmDeals ?? 0} CRM deals, ${s.counts?.timeEntries ?? 0} time entries.`,
-        };
-      }
-    );
-  };
-
-  const handleVerifyRelationalMasterParity = (allClients = true) => {
-    runTrackedOperation(
-      "rel_master_parity",
-      "Checking 100% parity across all 8 Phase 4 Master ingestion tabs...",
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "verify_relational_master_parity",
-            allClients,
-            clientName: activeClientName,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Phase 4 master parity check failed.");
-        const r = data.parityReport || {};
-        setRelationalMasterParityReport(r);
-        return {
-          type: (r.errorClientsCount || 0) > 0 || (r.mismatchClientsCount || 0) > 0 ? "info" : "success",
-          text: `Checked ${r.clientsChecked || 0} client(s): ${r.matchedClientsCount || 0} matched 100%, ${r.mismatchClientsCount || 0} mismatch(es).`,
-        };
-      }
-    );
-  };
-
-  const handleSetClientMasterIngestionMode = (nextMode, clientOverride = null) => {
-    const targetClient = typeof clientOverride === "string" && clientOverride ? clientOverride : activeClientName;
-    runTrackedOperation(
-      `set_master_ingestion_mode_${nextMode}`,
-      `Switching ${targetClient} Master ingestion engine to ${nextMode === "relational" ? "relational SQL" : "virtual grid"}...`,
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "set_client_master_ingestion_mode",
-            clientName: targetClient,
-            masterIngestionMode: nextMode,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Could not update Master ingestion mode.");
-        if (data.status) setStage2Data(data.status);
-        return {
-          type: "success",
-          text: `Switched ${targetClient} Master ingestion mode to ${nextMode}.`,
-        };
-      }
-    );
-  };
-
-  const handleVerifyRelationalMasterReadParity = (allClients = true) => {
-    runTrackedOperation(
-      "rel_master_read_parity",
-      "Verifying SQL comparison & config tab reconstruction parity (InvComp, DirComp, PLComp, CRMList, CRMComp, TimeComp)...",
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "verify_relational_master_read_parity",
-            allClients,
-            clientName: activeClientName,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Phase 4 comparison read parity check failed.");
-        const r = data.parityReport || {};
-        setRelationalMasterReadParityReport(r);
-        return {
-          type: (r.errorClientsCount || 0) > 0 || (r.mismatchClientsCount || 0) > 0 ? "info" : "success",
-          text: `Comparison SQL read parity verified across ${r.clientsChecked || 0} client(s): ${r.matchedClientsCount || 0} matched 100%, ${r.mismatchClientsCount || 0} mismatch(es).`,
-        };
-      }
-    );
-  };
-
-  const handleSetClientMasterReadMode = (nextMode, clientOverride = null) => {
-    const targetClient = typeof clientOverride === "string" && clientOverride ? clientOverride : activeClientName;
-    runTrackedOperation(
-      `set_master_read_mode_${nextMode}`,
-      `Switching ${targetClient} Master comparison & ingestion read source to ${nextMode === "relational" ? "relational SQL" : "virtual grid"}...`,
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "set_client_master_read_mode",
-            clientName: targetClient,
-            masterReadMode: nextMode,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Could not update Master read mode.");
-        if (data.status) setStage2Data(data.status);
-        return {
-          type: "success",
-          text: `Switched ${targetClient} Master read source to ${nextMode}.`,
-        };
-      }
-    );
-  };
-
-  const handleBackfillRelationalRecon = (allClients = false, clientOverride = null) => {
-    const targetClient = typeof clientOverride === "string" && clientOverride ? clientOverride : activeClientName;
-    runTrackedOperation(
-      allClients ? "backfill_recon_all" : `backfill_recon_${targetClient}`,
-      allClients
-        ? "Backfilling relational bank reconciliation tables across all clients..."
-        : `Backfilling relational bank reconciliation tables for ${targetClient}...`,
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "backfill_relational_recon",
-            allClients,
-            clientName: targetClient,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Phase 4C relational recon backfill failed.");
-        if (data.status) setStage2Data(data.status);
-        const s = data.summary || {};
-        return {
-          type: "success",
-          text: allClients
-            ? `Backfilled Phase 4C bank recon across ${s.clientsProcessed || 0} client(s) (${s.periodsCount || 0} periods, ${(s.reconciledItemsCount || 0) + (s.unreconciledItemsCount || 0)} items, ${s.learningRulesCount || 0} learning entries).`
-            : `Backfilled ${targetClient}: ${s.periodsCount ?? 0} periods, ${(s.reconciledItemsCount ?? 0) + (s.unreconciledItemsCount ?? 0)} items, ${s.learningRulesCount ?? 0} learning entries.`,
-        };
-      }
-    );
-  };
-
-  const handleVerifyRelationalReconParity = (allClients = true) => {
-    runTrackedOperation(
-      "rel_recon_parity",
-      "Checking 100% parity across all bank reconciliation period tabs, items, learning maps, and config tabs...",
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "verify_relational_recon_parity",
-            allClients,
-            clientName: activeClientName,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Phase 4C relational recon parity check failed.");
-        const r = data.parityReport || {};
-        setRelationalReconParityReport(r);
-        return {
-          type: (r.errorClientsCount || 0) > 0 || (r.mismatchClientsCount || 0) > 0 ? "info" : "success",
-          text: `Checked ${r.clientsChecked || 0} client(s): ${r.matchedClientsCount || 0} matched 100%, ${r.mismatchClientsCount || 0} mismatch(es).`,
-        };
-      }
-    );
-  };
-
-  const handleSetClientReconMode = (nextMode, clientOverride = null) => {
-    const targetClient = typeof clientOverride === "string" && clientOverride ? clientOverride : activeClientName;
-    runTrackedOperation(
-      `set_recon_mode_${nextMode}`,
-      `Switching ${targetClient} bank recon write engine to ${nextMode === "relational" ? "relational SQL" : "virtual grid"}...`,
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "set_client_recon_mode",
-            clientName: targetClient,
-            reconMode: nextMode,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Could not update bank recon write mode.");
-        if (data.status) setStage2Data(data.status);
-        return {
-          type: "success",
-          text: `Switched ${targetClient} bank recon write mode to ${nextMode}.`,
-        };
-      }
-    );
-  };
-
-  const handleVerifyRelationalReconReadParity = (allClients = true) => {
-    runTrackedOperation(
-      "rel_recon_read_parity",
-      "Verifying SQL bank recon period & learning map read parity...",
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "verify_relational_recon_read_parity",
-            allClients,
-            clientName: activeClientName,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Phase 4C bank recon SQL read parity check failed.");
-        const r = data.parityReport || {};
-        setRelationalReconReadParityReport(r);
-        return {
-          type: (r.errorClientsCount || 0) > 0 || (r.mismatchClientsCount || 0) > 0 ? "info" : "success",
-          text: `Bank recon SQL read parity verified across ${r.clientsChecked || 0} client(s): ${r.matchedClientsCount || 0} matched 100%, ${r.mismatchClientsCount || 0} mismatch(es).`,
-        };
-      }
-    );
-  };
-
-  const handleSetClientReconReadMode = (nextMode, clientOverride = null) => {
-    const targetClient = typeof clientOverride === "string" && clientOverride ? clientOverride : activeClientName;
-    runTrackedOperation(
-      `set_recon_read_mode_${nextMode}`,
-      `Switching ${targetClient} bank recon read source to ${nextMode === "relational" ? "relational SQL" : "virtual grid"}...`,
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "set_client_recon_read_mode",
-            clientName: targetClient,
-            reconReadMode: nextMode,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Could not update bank recon read mode.");
-        if (data.status) setStage2Data(data.status);
-        return {
-          type: "success",
-          text: `Switched ${targetClient} bank recon read source to ${nextMode}.`,
-        };
-      }
-    );
-  };
-
-  const handleBackfillRelationalFinancials = (allClients = false, clientOverride = null) => {
-    const targetClient = typeof clientOverride === "string" && clientOverride ? clientOverride : activeClientName;
-    runTrackedOperation(
-      allClients ? "backfill_financials_all" : `backfill_financials_${targetClient}`,
-      allClients
-        ? "Backfilling relational financial calculation tables across all clients..."
-        : `Backfilling relational financial calculation tables for ${targetClient}...`,
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "backfill_relational_financials",
-            allClients,
-            clientName: targetClient,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Phase 5 relational financials backfill failed.");
-        if (data.status) setStage2Data(data.status);
-        const s = data.summary || {};
-        return {
-          type: "success",
-          text: allClients
-            ? `Backfilled Phase 5 financials across ${s.clientsProcessed || 0} client(s) (${s.rollupMonthsCount || 0} rollups, ${s.year0LinesCount || 0} Year 0 lines, ${s.statementLinesCount || 0} statement lines, ${s.vatRowsCount || 0} VAT rows, ${s.cashflowLinesCount || 0} cash flow lines).`
-            : `Backfilled ${targetClient}: ${s.rollupMonthsCount ?? 0} rollups, ${s.statementLinesCount ?? 0} statement lines, ${s.cashflowLinesCount ?? 0} cash flow lines.`,
-        };
-      }
-    );
-  };
-
-  const handleVerifyRelationalFinancialsParity = (allClients = true) => {
-    runTrackedOperation(
-      "rel_financials_parity",
-      "Checking 100% parity across Calcs, Year0Data, Performance, Dashboard, GPbyPL, VAT, Cash, ErrorCheck, and KeyInfo...",
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "verify_relational_financials_parity",
-            allClients,
-            clientName: activeClientName,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Phase 5 financials parity check failed.");
-        const r = data.parityReport || {};
-        setRelationalFinancialsParityReport(r);
-        return {
-          type: (r.errorClientsCount || 0) > 0 || (r.mismatchClientsCount || 0) > 0 ? "info" : "success",
-          text: `Checked ${r.clientsChecked || 0} client(s): ${r.matchedClientsCount || 0} matched 100%, ${r.mismatchClientsCount || 0} mismatch(es).`,
-        };
-      }
-    );
-  };
-
-  const handleSetClientFinancialsMode = (nextMode, clientOverride = null) => {
-    const targetClient = typeof clientOverride === "string" && clientOverride ? clientOverride : activeClientName;
-    runTrackedOperation(
-      `set_financials_mode_${nextMode}`,
-      `Switching ${targetClient} financial calculation write engine to ${nextMode === "relational" ? "relational SQL" : "virtual grid"}...`,
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "set_client_financials_mode",
-            clientName: targetClient,
-            financialsMode: nextMode,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Could not update financial calculation write mode.");
-        if (data.status) setStage2Data(data.status);
-        return {
-          type: "success",
-          text: `Switched ${targetClient} financial calculation write mode to ${nextMode}.`,
-        };
-      }
-    );
-  };
-
-  const handleVerifyRelationalFinancialsReadParity = (allClients = true) => {
-    runTrackedOperation(
-      "rel_financials_read_parity",
-      "Verifying SQL financial slice and Portal Home / Performance payload parity...",
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "verify_relational_financials_read_parity",
-            allClients,
-            clientName: activeClientName,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Phase 5 financials SQL read parity check failed.");
-        const r = data.parityReport || {};
-        setRelationalFinancialsReadParityReport(r);
-        return {
-          type: (r.errorClientsCount || 0) > 0 || (r.mismatchClientsCount || 0) > 0 ? "info" : "success",
-          text: `Financials SQL read parity verified across ${r.clientsChecked || 0} client(s): ${r.matchedClientsCount || 0} matched 100%, ${r.mismatchClientsCount || 0} mismatch(es).`,
-        };
-      }
-    );
-  };
-
-  const handleSetClientFinancialsReadMode = (nextMode, clientOverride = null) => {
-    const targetClient = typeof clientOverride === "string" && clientOverride ? clientOverride : activeClientName;
-    runTrackedOperation(
-      `set_financials_read_mode_${nextMode}`,
-      `Switching ${targetClient} financial calculation read source to ${nextMode === "relational" ? "relational SQL" : "virtual grid"}...`,
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "set_client_financials_read_mode",
-            clientName: targetClient,
-            financialsReadMode: nextMode,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Could not update financial calculation read mode.");
-        if (data.status) setStage2Data(data.status);
-        return {
-          type: "success",
-          text: `Switched ${targetClient} financial calculation read source to ${nextMode}.`,
-        };
-      }
-    );
-  };
-
-  const handleBackfillNativeClientCalc = (allClients = false, clientOverride = null) => {
-    const targetClient = typeof clientOverride === "string" && clientOverride ? clientOverride : activeClientName;
-    runTrackedOperation(
-      allClients ? "backfill_native_client_all" : `backfill_native_client_${targetClient}`,
-      allClients
-        ? "Backfilling Phase 6A client tab blueprints across all clients..."
-        : `Backfilling Phase 6A client tab blueprints for ${targetClient}...`,
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "backfill_native_client_calc",
-            allClients,
-            clientName: targetClient,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Phase 6A blueprint backfill failed.");
-        if (data.status) setStage2Data(data.status);
-        const r = data.result || {};
-        return {
-          type: "success",
-          text: allClients
-            ? `Backfilled Phase 6A client blueprints for ${r.clientsProcessed || 0} client(s).`
-            : `Backfilled ${r.tabsSaved || 0} client tab blueprint(s) for ${targetClient}.`,
-        };
-      }
-    );
-  };
-
-  const handleVerifyNativeClientCalcParity = (allClients = true) => {
-    runTrackedOperation(
-      "native_client_calc_parity",
-      "Verifying Phase 6A native client calculation parity against virtual grids...",
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "verify_native_client_calc_parity",
-            allClients,
-            clientName: activeClientName,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Phase 6A client calc parity check failed.");
-        const r = data.parityReport || {};
-        setNativeClientCalcParityReport(r);
-        return {
-          type: (r.errorClientsCount || 0) > 0 || (r.mismatchClientsCount || 0) > 0 ? "info" : "success",
-          text: `Native client calculation parity verified across ${r.clientsChecked || 0} client(s): ${r.matchedClientsCount || 0} matched 100%, ${r.mismatchClientsCount || 0} mismatch(es).`,
-        };
-      }
-    );
-  };
-
-  const handleSetClientComputeMode = (nextMode, clientOverride = null) => {
-    const targetClient = typeof clientOverride === "string" && clientOverride ? clientOverride : activeClientName;
-    runTrackedOperation(
-      `set_client_compute_mode_${nextMode}`,
-      `Switching ${targetClient} client calculation engine mode to ${nextMode}...`,
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "set_client_compute_mode",
-            clientName: targetClient,
-            clientComputeMode: nextMode,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Could not update client calculation mode.");
-        if (data.status) setStage2Data(data.status);
-        return {
-          type: "success",
-          text: `Switched ${targetClient} client calculation engine mode to ${nextMode}.`,
-        };
-      }
-    );
-  };
-
-  const handleBackfillNativeMasterComparisons = (allClients = false, clientOverride = null) => {
-    const targetClient = typeof clientOverride === "string" && clientOverride ? clientOverride : activeClientName;
-    runTrackedOperation(
-      allClients ? "backfill_native_master_all" : `backfill_native_master_${targetClient}`,
-      allClients
-        ? "Backfilling Phase 6B native master comparisons and context grids across all clients..."
-        : `Backfilling Phase 6B native master comparisons for ${targetClient}...`,
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "backfill_native_master_comparisons",
-            allClients,
-            clientName: targetClient,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Phase 6B comparison backfill failed.");
-        if (data.status) setStage2Data(data.status);
-        const r = data.result || {};
-        return {
-          type: "success",
-          text: allClients
-            ? `Backfilled Phase 6B master comparisons for ${r.clientsProcessed || 0} client(s).`
-            : `Backfilled ${r.comparisonRowsSaved || 0} comparison row(s) for ${targetClient}.`,
-        };
-      }
-    );
-  };
-
-  const handleVerifyNativeMasterCompParity = (allClients = true) => {
-    runTrackedOperation(
-      "native_master_comp_parity",
-      "Verifying Phase 6B native master comparison parity against legacy master formulas...",
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "verify_native_master_comparisons_parity",
-            allClients,
-            clientName: activeClientName,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Phase 6B master comparison parity check failed.");
-        const r = data.parityReport || {};
-        setNativeMasterCompParityReport(r);
-        return {
-          type: (r.errorClientsCount || 0) > 0 || (r.mismatchClientsCount || 0) > 0 ? "info" : "success",
-          text: `Native master comparison parity verified across ${r.clientsChecked || 0} client(s): ${r.matchedClientsCount || 0} matched 100%, ${r.mismatchClientsCount || 0} mismatch(es).`,
-        };
-      }
-    );
-  };
-
-  const handleSetClientMasterComputeMode = (nextMode, clientOverride = null) => {
-    const targetClient = typeof clientOverride === "string" && clientOverride ? clientOverride : activeClientName;
-    runTrackedOperation(
-      `set_master_compute_mode_${nextMode}`,
-      `Switching ${targetClient} master comparison engine mode to ${nextMode}...`,
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "set_client_master_compute_mode",
-            clientName: targetClient,
-            masterComputeMode: nextMode,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Could not update master comparison mode.");
-        if (data.status) setStage2Data(data.status);
-        return {
-          type: "success",
-          text: `Switched ${targetClient} master comparison engine mode to ${nextMode}.`,
-        };
-      }
-    );
-  };
-
-  const handleVerifyAccountingInvariants = (allClients = true) => {
-    runTrackedOperation(
-      "accounting_invariants",
-      "Running independent SQL accounting invariant checks (Gate 4) across clients...",
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "verify_relational_accounting_invariants",
-            allClients,
-            clientName: activeClientName,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Accounting invariants verification failed.");
-        const r = data.parityReport || {};
-        setAccountingInvariantsReport(r);
-        return {
-          type: (r.errorClientsCount || 0) > 0 || (r.mismatchClientsCount || 0) > 0 ? "info" : "success",
-          text: `Accounting invariants (Gate 4) checked across ${r.clientsChecked || 0} client(s): ${r.matchedClientsCount || 0} passed 100%, ${r.mismatchClientsCount || 0} issue(s).`,
-        };
-      }
-    );
-  };
-
-  const handleBackfillNativeConnectors = (allClients = false, clientOverride = null) => {
-    const targetClient = typeof clientOverride === "string" && clientOverride ? clientOverride : activeClientName;
-    runTrackedOperation(
-      allClients ? "backfill_native_connectors_all" : `backfill_native_connectors_${targetClient}`,
-      allClients
-        ? "Backfilling Phase 6C connector state across all clients..."
-        : `Backfilling Phase 6C connector state for ${targetClient}...`,
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "backfill_native_connectors",
-            allClients,
-            clientName: targetClient,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Phase 6C connector backfill failed.");
-        if (data.status) setStage2Data(data.status);
-        const r = data.result || {};
-        return {
-          type: "success",
-          text: allClients
-            ? `Backfilled Phase 6C connector state for ${r.clientsProcessed || 0} client(s).`
-            : `Backfilled connector state for ${targetClient}.`,
-        };
-      }
-    );
-  };
-
-  const handleVerifyNativeConnectorsParity = (allClients = true) => {
-    runTrackedOperation(
-      "native_connectors_parity",
-      "Verifying Phase 6C native connector parity and 12-suite mock replay...",
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "verify_native_connectors_parity",
-            allClients,
-            clientName: activeClientName,
-            includeMockReplay: true,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Phase 6C native connector parity check failed.");
-        const r = data.parityReport || {};
-        const mr = data.mockReplayReport || null;
-        setNativeConnectorsParityReport(r);
-        setNativeConnectorsMockReport(mr);
-        const replayFailed = mr ? (mr.suitesFailed || 0) : 0;
-        return {
-          type: (r.errorClientsCount || 0) > 0 || (r.mismatchClientsCount || 0) > 0 || replayFailed > 0 ? "info" : "success",
-          text: `Native connectors verified: ${r.matchedClientsCount || 0} of ${r.clientsChecked || 0} client(s) matched${mr ? `, ${mr.suitesPassed || 0}/${mr.suitesTotal || 0} replay suite(s) passed` : ""}.`,
-        };
-      }
-    );
-  };
-
-  const handleSetClientConnectorPullMode = (nextMode, clientOverride = null) => {
-    const targetClient = typeof clientOverride === "string" && clientOverride ? clientOverride : activeClientName;
-    runTrackedOperation(
-      `set_connector_pull_mode_${nextMode}`,
-      `Switching ${targetClient} connector pull engine mode to ${nextMode}...`,
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "set_client_connector_pull_mode",
-            clientName: targetClient,
-            connectorPullMode: nextMode,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Could not update connector pull mode.");
-        if (data.status) setStage2Data(data.status);
-        return {
-          type: "success",
-          text: `Switched ${targetClient} connector pull mode to ${nextMode}.`,
-        };
-      }
-    );
-  };
-
-  const handleBackfillNativeSync = (allClients = false, clientOverride = null) => {
-    const targetClient = typeof clientOverride === "string" && clientOverride ? clientOverride : activeClientName;
-    runTrackedOperation(
-      allClients ? "backfill_native_sync_all" : `backfill_native_sync_${targetClient}`,
-      allClients
-        ? "Backfilling Phase 6D sync logs and auxiliary state across all clients..."
-        : `Backfilling Phase 6D sync logs and auxiliary state for ${targetClient}...`,
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "backfill_native_sync",
-            allClients,
-            clientName: targetClient,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Phase 6D sync backfill failed.");
-        if (data.status) setStage2Data(data.status);
-        const r = data.result || {};
-        return {
-          type: "success",
-          text: allClients
-            ? `Backfilled Phase 6D sync logs and auxiliary tabs for ${r.clientsProcessed || 0} client(s).`
-            : `Backfilled Phase 6D sync logs and auxiliary tabs for ${targetClient}.`,
-        };
-      }
-    );
-  };
-
-  const handleVerifyNativeSyncParity = (allClients = true) => {
-    runTrackedOperation(
-      "native_sync_parity",
-      "Verifying Phase 6D native sync state parity and 6-suite replay...",
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "verify_native_sync_parity",
-            allClients,
-            clientName: activeClientName,
-            includeReplay: true,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Phase 6D native sync parity check failed.");
-        const r = data.parityReport || {};
-        const rr = data.replayReport || null;
-        setNativeSyncParityReport(r);
-        setNativeSyncReplayReport(rr);
-        const replayFailed = rr ? (rr.suitesFailed || 0) : 0;
-        return {
-          type: (r.errorClientsCount || 0) > 0 || (r.mismatchClientsCount || 0) > 0 || replayFailed > 0 ? "info" : "success",
-          text: `Native sync verified: ${r.matchedClientsCount || 0} of ${r.clientsChecked || 0} client(s) matched${rr ? `, ${rr.suitesPassed || 0}/${rr.suitesTotal || 0} replay suite(s) passed` : ""}.`,
-        };
-      }
-    );
-  };
-
-  const handleSetClientSyncOrchestratorMode = (nextMode, clientOverride = null) => {
-    const targetClient = typeof clientOverride === "string" && clientOverride ? clientOverride : activeClientName;
-    runTrackedOperation(
-      `set_sync_orchestrator_mode_${nextMode}`,
-      `Switching ${targetClient} sync orchestrator mode to ${nextMode}...`,
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "set_client_sync_orchestrator_mode",
-            clientName: targetClient,
-            syncOrchestratorMode: nextMode,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Could not update sync orchestrator mode.");
-        if (data.status) setStage2Data(data.status);
-        return {
-          type: "success",
-          text: `Switched ${targetClient} sync orchestrator mode to ${nextMode}.`,
-        };
-      }
-    );
-  };
-
-  const handleMigrateBridgeBaselines = (dryRun = false) => {
-    runTrackedOperation(
-      "migrate_bridge_baselines",
-      dryRun
-        ? "Previewing Google Sheet bridge baseline migration..."
-        : "Migrating Google Sheet bridge baselines into pulse_master_sync_configs...",
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "migrate_bridge_baselines",
-            allClients: true,
-            dryRun,
-            clientName: activeClientName,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Bridge baseline migration failed.");
-        if (data.status) setStage2Data(data.status);
-        const r = data.result || {};
-        return {
-          type: "success",
-          text: dryRun
-            ? `Found ${r.baselinesFound || 0} bridge baseline(s) eligible for migration.`
-            : `Migrated ${r.migratedCount || 0} of ${r.baselinesFound || 0} bridge baseline(s) to relational config storage.`,
-        };
-      }
-    );
-  };
-
-  const handleVerifyGridReadiness = () => {
-    runTrackedOperation(
-      "verify_grid_readiness",
-      "Auditing Phase 6E zero-grid readiness across all clients...",
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "verify_grid_retirement_readiness",
-            allClients: true,
-            clientName: activeClientName,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Zero-grid readiness check failed.");
-        const rr = data.readinessReport || {};
-        setGridReadinessReport(rr);
-        return {
-          type: (rr.notReadyClientsCount || 0) > 0 ? "info" : "success",
-          text: `Zero-grid readiness: ${rr.readyClientsCount || 0} of ${rr.clientsChecked || 0} client(s) ready (${rr.totalRemainingGridRows || 0} legacy grid row(s) remaining).`,
-        };
-      }
-    );
-  };
-
-  const handleRetireGridStorage = ({ dryRun = true, allClients = false, clientOverride = null } = {}) => {
-    const targetClient = typeof clientOverride === "string" && clientOverride ? clientOverride : activeClientName;
-    if (!dryRun) {
-      const msg = allClients
-        ? "Create Format v2 safety snapshots and purge obsolete legacy grid rows across all ready clients?"
-        : `Create a Format v2 safety snapshot and purge obsolete legacy grid rows for ${targetClient}?`;
-      if (typeof window !== "undefined" && !window.confirm(msg)) return;
-    }
-    runTrackedOperation(
-      dryRun ? "retire_grid_dry_run" : `retire_grid_${allClients ? "all" : targetClient}`,
-      dryRun
-        ? "Previewing Phase 6E legacy grid retirement..."
-        : allClients
-          ? "Retiring legacy grid storage across all ready clients..."
-          : `Retiring legacy grid storage for ${targetClient}...`,
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "retire_client_grid_storage",
-            clientName: targetClient,
-            allClients,
-            dryRun,
-            createSafetyBackup: true,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Grid retirement operation failed.");
-        if (data.status) setStage2Data(data.status);
-        const r = data.result || {};
-        setGridRetirementResult(r);
-        if (dryRun) {
-          const rows = allClients ? r.totalPurgedOrEligibleRows || 0 : r.wouldPurgeGridRows || 0;
-          return {
-            type: "success",
-            text: `Dry run complete: ${rows} legacy grid row(s) eligible for retirement.`,
-          };
-        }
-        return {
-          type: "success",
-          text: allClients
-            ? `Retired legacy grid storage across ${r.retiredCount || 0} client(s) (${r.totalPurgedOrEligibleRows || 0} rows purged).`
-            : `Retired legacy grid storage for ${targetClient} (${r.purgedGridRows || 0} rows purged).`,
-        };
-      }
-    );
-  };
-
-  const handleBackfillRelationalDiscrepancies = (allClients = false, clientOverride = null) => {
-    const targetClient = typeof clientOverride === "string" && clientOverride ? clientOverride : activeClientName;
-    runTrackedOperation(
-      allClients ? "backfill_phase7a_all" : `backfill_phase7a_${targetClient}`,
-      allClients
-        ? "Backfilling Phase 7A relational discrepancies across all clients..."
-        : `Backfilling Phase 7A relational discrepancies for ${targetClient}...`,
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "backfill_relational_discrepancies",
-            allClients,
-            clientName: targetClient,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Phase 7A discrepancy backfill failed.");
-        if (data.status) setStage2Data(data.status);
-        const r = data.result || {};
-        const errorCount = Number(r.errorCount || 0);
-        const succeededCount = Number(r.succeededCount || 0);
-        const firstErr = (r.results || []).find((entry) => entry?.error)?.error || "";
-        if (errorCount > 0) {
-          return {
-            type: succeededCount > 0 ? "info" : "error",
-            text: allClients
-              ? `Backfilled Phase 7A discrepancies for ${succeededCount} of ${r.clientsProcessed || 0} client(s) (${errorCount} error(s)${firstErr ? `: ${firstErr}` : ""}).`
-              : `Phase 7A discrepancy backfill failed for ${targetClient}${firstErr ? `: ${firstErr}` : "."}`,
-          };
-        }
-        return {
-          type: "success",
-          text: allClients
-            ? `Backfilled Phase 7A discrepancies for ${succeededCount} of ${r.clientsProcessed || 0} client(s).`
-            : `Backfilled Phase 7A discrepancies for ${targetClient}.`,
-        };
-      }
-    );
-  };
-
-  const handleVerifyRelationalDiscrepanciesParity = (allClients = true) => {
-    runTrackedOperation(
-      "verify_phase7a_parity",
-      "Verifying Phase 7A relational discrepancy parity against master formula grids...",
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "verify_relational_discrepancies_parity",
-            allClients,
-            onlyActive: Boolean(allClients),
-            clientName: activeClientName,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Phase 7A parity check failed.");
-        const r = data.parityReport || {};
-        setPhase7aParityReport(r);
-        return {
-          type: (r.errorClientsCount || 0) > 0 || (r.mismatchClientsCount || 0) > 0 ? "info" : "success",
-          text: `Phase 7A parity checked across ${r.clientsChecked || 0} client(s): ${r.matchedClientsCount || 0} matched 100%, ${r.mismatchClientsCount || 0} mismatch(es).`,
-        };
-      }
-    );
-  };
-
-  const handleSetClientComparisonExecMode = (nextMode, clientOverride = null) => {
-    const targetClient = typeof clientOverride === "string" && clientOverride ? clientOverride : activeClientName;
-    runTrackedOperation(
-      `set_comparison_exec_mode_${nextMode}`,
-      `Switching ${targetClient} comparison execution mode to ${nextMode}...`,
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "set_client_comparison_exec_mode",
-            clientName: targetClient,
-            comparisonExecMode: nextMode,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Could not update comparison execution mode.");
-        if (data.status) setStage2Data(data.status);
-        return {
-          type: "success",
-          text: `Switched ${targetClient} comparison execution mode to ${nextMode}.`,
-        };
-      }
-    );
-  };
-
-  const handlePruneLegacyComparisonGrids = (allClients = false, dryRun = true) => {
-    if (!dryRun) {
-      const msg = allClients
-        ? "Prune the 8 legacy comparison JSONB grid rows for all clients running in relational mode?"
-        : `Prune the 8 legacy comparison JSONB grid rows for ${activeClientName}?`;
-      if (typeof window !== "undefined" && !window.confirm(msg)) return;
-    }
-    runTrackedOperation(
-      dryRun ? "prune_7a_dry_run" : "prune_7a_apply",
-      dryRun ? "Previewing legacy comparison grid pruning..." : "Pruning legacy comparison JSONB grids...",
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "prune_legacy_comparison_grids",
-            allClients,
-            clientName: activeClientName,
-            dryRun,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Comparison grid pruning failed.");
-        if (data.status) setStage2Data(data.status);
-        const r = data.result || {};
-        setPhase7PruneResult(r);
-        return {
-          type: "success",
-          text: dryRun
-            ? `Dry run: ${r.eligibleCount || 0} legacy comparison row(s) eligible for pruning.`
-            : `Pruned ${r.prunedCount || 0} legacy comparison row(s).`,
-        };
-      }
-    );
-  };
-
-  const handleVerifyDirectWritesParity = (allClients = true) => {
-    runTrackedOperation(
-      "verify_phase7b_parity",
-      "Verifying Phase 7B direct write parity and coordinate uniqueness...",
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "verify_direct_writes_parity",
-            allClients,
-            onlyActive: Boolean(allClients),
-            clientName: activeClientName,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Phase 7B parity check failed.");
-        const r = data.parityReport || {};
-        setPhase7bParityReport(r);
-        return {
-          type: (r.failedClients || 0) > 0 ? "info" : "success",
-          text: `Phase 7B direct write readiness checked across ${r.checkedClients || 0} client(s): ${r.passedClients || 0} passed, ${r.failedClients || 0} failed.`,
-        };
-      }
-    );
-  };
-
-  const handleSetClientJobsWriteMode = (nextMode, clientOverride = null) => {
-    const targetClient = typeof clientOverride === "string" && clientOverride ? clientOverride : activeClientName;
-    runTrackedOperation(
-      `set_jobs_write_mode_${nextMode}`,
-      `Switching ${targetClient} direct write mode to ${nextMode}...`,
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "set_client_jobs_write_mode",
-            clientName: targetClient,
-            jobsWriteMode: nextMode,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Could not update Phase 7B direct write mode.");
-        if (data.status) setStage2Data(data.status);
-        return {
-          type: "success",
-          text: `Switched ${targetClient} direct write mode to ${nextMode}.`,
-        };
-      }
-    );
-  };
-
-  const handleVerifyRelationalProactiveParity = (allClients = true) => {
-    runTrackedOperation(
-      "verify_phase7c_parity",
-      "Verifying Phase 7C relational proactive check parity across sweeps and inputs...",
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "verify_relational_proactive_parity",
-            allClients,
-            onlyActive: Boolean(allClients),
-            clientName: activeClientName,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Phase 7C proactive parity check failed.");
-        const r = data.parityReport || {};
-        setPhase7cParityReport(r);
-        return {
-          type: (r.mismatchClientsCount || 0) > 0 || (r.errorClientsCount || 0) > 0 ? "info" : "success",
-          text: `Phase 7C proactive parity verified across ${r.clientsChecked || 0} client(s): ${r.matchedClientsCount || 0} matched 100%, ${r.mismatchClientsCount || 0} mismatch(es).`,
-        };
-      }
-    );
-  };
-
-  const handleSetClientProactiveExecMode = (nextMode, clientOverride = null) => {
-    const targetClient = typeof clientOverride === "string" && clientOverride ? clientOverride : activeClientName;
-    runTrackedOperation(
-      `set_proactive_exec_mode_${nextMode}`,
-      `Switching ${targetClient} Phase 7C proactive mode to ${nextMode}...`,
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "set_client_proactive_exec_mode",
-            clientName: targetClient,
-            proactiveExecMode: nextMode,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Could not update Phase 7C proactive mode.");
-        if (data.status) setStage2Data(data.status);
-        return {
-          type: "success",
-          text: `Switched ${targetClient} proactive execution mode to ${nextMode}.`,
-        };
-      }
-    );
-  };
-
-  const handleVerifyRelationalCalcParity = (allClients = true) => {
-    runTrackedOperation(
-      "rel_calc_parity_7d",
-      allClients
-        ? "Verifying Phase 7D incremental financial engine parity across all clients..."
-        : `Verifying Phase 7D incremental financial engine parity for ${activeClientName}...`,
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "verify_relational_calc_parity",
-            allClients,
-            clientName: activeClientName,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Phase 7D parity verification failed.");
-        const r = data.parityReport || {};
-        setPhase7dParityReport(r);
-        return {
-          type: (r.mismatchClientsCount || 0) > 0 || (r.errorClientsCount || 0) > 0 ? "info" : "success",
-          text: `Phase 7D parity verified across ${r.clientsChecked || 0} client(s): ${r.matchedClientsCount || 0} matched (${r.totalBaselineMs || 0}ms -> ${r.totalIncrementalMs || 0}ms · blueprints -${r.fleetSavedPct || 0}%).`,
-        };
-      }
-    );
-  };
-
-  const handleSetClientCalcExecMode = (nextMode, clientOverride = null) => {
-    const targetClient = typeof clientOverride === "string" && clientOverride ? clientOverride : activeClientName;
-    runTrackedOperation(
-      `set_calc_exec_mode_${nextMode}`,
-      `Switching ${targetClient} Phase 7D calc mode to ${nextMode}...`,
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "set_client_calc_exec_mode",
-            clientName: targetClient,
-            calcExecMode: nextMode,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Could not update Phase 7D calc mode.");
-        if (data.status) setStage2Data(data.status);
-        return {
-          type: "success",
-          text: `Switched ${targetClient} incremental calculation mode to ${nextMode}.`,
-        };
-      }
-    );
-  };
-
-  const handleVerifyPhase7eParity = (allClients = true) => {
-    runTrackedOperation(
-      "verify_phase7e_parity",
-      allClients
-        ? "Verifying Phase 7E native automator and outgoings parity across all clients..."
-        : `Verifying Phase 7E native automator and outgoings parity for ${activeClientName}...`,
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "verify_phase7e_parity",
-            allClients,
-            clientName: activeClientName,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Phase 7E parity check failed.");
-        const r = data.parityReport || {};
-        setPhase7eParityReport(r);
-        return {
-          type: (r.mismatchClientsCount || 0) > 0 || (r.errorClientsCount || 0) > 0 ? "info" : "success",
-          text: `Phase 7E parity verified across ${r.clientsChecked || 0} client(s): ${r.matchedClientsCount || 0} matched, ${r.mismatchClientsCount || 0} mismatch(es).`,
-        };
-      }
-    );
-  };
-
-  const handleBackfillPhase8Foundation = (allClients = true, dryRun = true) => {
-    if (
-      !dryRun &&
-      typeof window !== "undefined" &&
-      !window.confirm(
-        allClients
-          ? "Backfill Phase 8A Bridge layout map, typed retainer periods, semantic field formulas, and YYYY-MM operating input maps across all clients?"
-          : `Backfill Phase 8A pure relational foundation for ${activeClientName}?`
-      )
-    ) {
-      return;
-    }
-    runTrackedOperation(
-      dryRun ? "backfill_phase8_dry" : "backfill_phase8_apply",
-      dryRun
-        ? "Previewing Phase 8A foundation backfill..."
-        : `Applying Phase 8A foundation backfill${allClients ? " across all clients" : ` for ${activeClientName}`}...`,
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "backfill_phase8_foundation",
-            allClients,
-            clientName: activeClientName,
-            dryRun,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Phase 8A backfill failed.");
-        const r = data.result || {};
-        setPhase8aBackfillResult(r);
-        if (data.status) setStage2Data(data.status);
-        return {
-          type: (r.errorCount || 0) > 0 ? "info" : "success",
-          text: `Phase 8A backfill (${r.dryRun ? "dry run" : "applied"}): ${r.totals?.layoutMapRows || 0} layout rows, ${r.totals?.retainerPeriodRows || 0} retainer periods across ${r.succeededCount || 0}/${r.clientsProcessed || 0} client(s).`,
-        };
-      }
-    );
-  };
-
-  const handleVerifyPhase8aParity = (allClients = true) => {
-    runTrackedOperation(
-      "verify_phase8a_parity",
-      allClients
-        ? "Verifying Phase 8A foundation and Bridge layout parity across all clients..."
-        : `Verifying Phase 8A foundation parity for ${activeClientName}...`,
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "verify_phase8a_parity",
-            allClients,
-            clientName: activeClientName,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Phase 8A parity check failed.");
-        const r = data.parityReport || {};
-        setPhase8aParityReport(r);
-        return {
-          type: (r.mismatchClientsCount || 0) > 0 || (r.errorClientsCount || 0) > 0 || (r.suitesFailed || 0) > 0 ? "info" : "success",
-          text: `Phase 8A parity verified: ${r.matchedClientsCount || 0}/${r.clientsChecked || 0} client(s) matched${r.suitesTotal ? `, ${r.suitesPassed || 0}/${r.suitesTotal} suites passed` : ""}.`,
-        };
-      }
-    );
-  };
-
-  const handleVerifyPhase8dParity = (allClients = true) => {
-    runTrackedOperation(
-      "verify_phase8d_parity",
-      allClients
-        ? "Verifying Phase 8D direct-SQL automators across all clients..."
-        : `Verifying Phase 8D direct-SQL automators for ${activeClientName}...`,
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "verify_phase8d_parity",
-            allClients,
-            onlyActive: allClients,
-            clientName: activeClientName,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Phase 8D parity check failed.");
-        const r = data.parityReport || {};
-        setPhase8dParityReport(r);
-        const rep = r.mockReplayReport || {};
-        return {
-          type: (r.mismatchClientsCount || 0) > 0 || (r.errorClientsCount || 0) > 0 || (rep.suitesFailed || 0) > 0 ? "info" : "success",
-          text: `Phase 8D parity verified: ${r.matchedClientsCount || 0}/${r.clientsChecked || 0} client(s) matched, ${rep.suitesPassed || 0}/${rep.suitesTotal || 0} suites passed.`,
-        };
-      }
-    );
-  };
-
-  const handleVerifyPhase8eParity = (allClients = true) => {
-    runTrackedOperation(
-      "verify_phase8e_parity",
-      allClients
-        ? "Verifying Phase 8E semantic YYYY-MM inputs and Master keys across all clients..."
-        : `Verifying Phase 8E semantic parity for ${activeClientName}...`,
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "verify_phase8e_parity",
-            allClients,
-            clientName: activeClientName,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Phase 8E parity check failed.");
-        const r = data.parityReport || {};
-        setPhase8eParityReport(r);
-        return {
-          type: (r.mismatchClientsCount || 0) > 0 || (r.errorClientsCount || 0) > 0 ? "info" : "success",
-          text: `Phase 8E semantic parity verified: ${r.matchedClientsCount || 0}/${r.clientsChecked || 0} client(s) matched.`,
-        };
-      }
-    );
-  };
-
-  const handleVerifyPhase8fParity = (allClients = true) => {
-    runTrackedOperation(
-      "verify_phase8f_parity",
-      allClients
-        ? "Verifying Phase 8F pure relational cutover readiness across all clients..."
-        : `Verifying Phase 8F cutover readiness for ${activeClientName}...`,
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "verify_phase8f_parity",
-            allClients,
-            clientName: activeClientName,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Phase 8F readiness check failed.");
-        const r = data.parityReport || {};
-        setPhase8fParityReport(r);
-        return {
-          type: (r.mismatchClientsCount || 0) > 0 || (r.errorClientsCount || 0) > 0 || !r.schema0029Ready ? "info" : "success",
-          text: `Phase 8F readiness verified: ${r.matchedClientsCount || 0}/${r.clientsChecked || 0} client(s) ready · Migration 0029 ${r.schema0029Ready ? "applied" : "pending"} · ${r.legacyComparisonBlobsTotal || 0} retired blob(s).`,
-        };
-      }
-    );
-  };
-
-  const handlePromotePhase8PureRelational = (allClients = true, dryRun = true) => {
-    if (
-      !dryRun &&
-      typeof window !== "undefined" &&
-      !window.confirm(
-        allClients
-          ? "Promote all verified clients to pure_relational Phase 8 mode?"
-          : `Promote ${activeClientName} to pure_relational Phase 8 mode?`
-      )
-    ) {
-      return;
-    }
-    runTrackedOperation(
-      dryRun ? "promote_phase8_dry" : "promote_phase8_apply",
-      dryRun
-        ? "Previewing Phase 8 pure relational cutover..."
-        : `Promoting ${allClients ? "all clients" : activeClientName} to pure_relational...`,
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "promote_phase8_pure_relational",
-            allClients,
-            clientName: activeClientName,
-            dryRun,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Phase 8 promotion failed.");
-        const r = data.result || {};
-        setPhase8PromoteResult(r);
-        if (data.status) setStage2Data(data.status);
-        return {
-          type: "success",
-          text: dryRun
-            ? `Pure relational preview: ${r.eligibleCount || 0} client(s) eligible, ${r.alreadyPureRelationalCount || 0} already promoted.`
-            : `Promoted ${r.promotedCount || 0} client(s) to pure relational (${r.pureRelationalClientsCount || 0} total).`,
-        };
-      }
-    );
-  };
-
-  const handleSetClientPhase8Mode = (targetMode) => {
-    runTrackedOperation(
-      "set_client_phase8_mode",
-      `Switching ${activeClientName} Phase 8 mode to ${targetMode}...`,
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "set_client_phase8_mode",
-            clientName: activeClientName,
-            phase8Mode: targetMode,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Failed updating Phase 8 mode.");
-        if (data.status) {
-          setStage2Data(data.status);
-        } else {
-          await loadStage2Status(activeClientName, { silent: true });
-        }
-        return {
-          type: "success",
-          text: `Updated ${activeClientName} Phase 8 mode to ${targetMode}.`,
-        };
-      }
-    );
-  };
-
-  const handleSetBridgeCodecMode = (targetMode) => {
-    runTrackedOperation(
-      "set_bridge_codec_mode",
-      `Switching ${activeClientName} Sheet Bridge codec mode to ${targetMode}...`,
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "set_bridge_codec_mode",
-            clientName: activeClientName,
-            bridgeCodecMode: targetMode,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Failed updating Sheet Bridge codec mode.");
-        if (data.status) {
-          setStage2Data(data.status);
-        } else {
-          await loadStage2Status(activeClientName, { silent: true });
-        }
-        return {
-          type: "success",
-          text: `Updated ${activeClientName} Sheet Bridge codec mode to ${targetMode}.`,
-        };
-      }
-    );
-  };
-
-  const handleSetStage1ReadMode = (targetMode) => {
-    runTrackedOperation(
-      "set_stage1_read_mode",
-      `Switching ${activeClientName} direct read mode to ${targetMode}...`,
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "set_stage1_read_mode",
-            clientName: activeClientName,
-            stage1ReadMode: targetMode,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Failed updating Stage 1 direct read mode.");
-        if (data.status) {
-          setStage2Data(data.status);
-        } else {
-          await loadStage2Status(activeClientName, { silent: true });
-        }
-        return {
-          type: "success",
-          text: `Updated ${activeClientName} direct read mode to ${targetMode}.`,
-        };
-      }
-    );
-  };
-
-  const handleSetStage2WriteMode = (targetMode) => {
-    runTrackedOperation(
-      "set_stage2_write_mode",
-      `Switching ${activeClientName} direct write mode to ${targetMode}...`,
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "set_stage2_write_mode",
-            clientName: activeClientName,
-            stage2WriteMode: targetMode,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Failed updating Stage 2 direct write mode.");
-        if (data.status) {
-          setStage2Data(data.status);
-        } else {
-          await loadStage2Status(activeClientName, { silent: true });
-        }
-        return {
-          type: "success",
-          text: `Updated ${activeClientName} direct write mode to ${targetMode}.`,
-        };
-      }
-    );
-  };
-
-  const handleSetStage3AutomatorMode = (targetMode) => {
-    runTrackedOperation(
-      "set_stage3_automator_mode",
-      `Switching ${activeClientName} automator mode to ${targetMode}...`,
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "set_stage3_automator_mode",
-            clientName: activeClientName,
-            stage3AutomatorMode: targetMode,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Failed updating Stage 3 automator mode.");
-        if (data.status) {
-          setStage2Data(data.status);
-        } else {
-          await loadStage2Status(activeClientName, { silent: true });
-        }
-        return {
-          type: "success",
-          text: `Updated ${activeClientName} automator mode to ${targetMode}.`,
-        };
-      }
-    );
-  };
-
-  const handleCompactClientTabBlueprints = (allClients = true, dryRun = true) => {
-    if (
-      !dryRun &&
-      typeof window !== "undefined" &&
-      !window.confirm(
-        allClients
-          ? "Compact all client tab blueprints to V2 format and strip redundant calculated value blobs across all clients?"
-          : `Compact tab blueprints to V2 format and strip redundant calculated value blobs for ${activeClientName}?`
-      )
-    ) {
-      return;
-    }
-    runTrackedOperation(
-      dryRun ? "compact_blueprints_dry" : "compact_blueprints_apply",
-      dryRun
-        ? "Previewing V2 blueprint compaction and storage savings..."
-        : "Compacting client tab blueprints to V2 format...",
-      async () => {
-        const res = await fetch("/api/pma/master-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "compact_client_tab_blueprints",
-            allClients,
-            clientName: activeClientName,
-            dryRun,
-            automationCommanderSheetId,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Blueprint compaction failed.");
-        if (data.status) setStage2Data(data.status);
-        const r = data.result || {};
-        setPhase7dCompactResult(r);
-        return {
-          type: (r.roundTripErrors || 0) > 0 ? "error" : "success",
-          text: dryRun
-            ? `Compaction preview: ${r.tabsProcessed || 0} blueprint(s) would shrink ${r.origMB || 0} MB -> ${r.compactedMB || 0} MB (-${r.savedPct || 0}%), ${r.roundTripErrors || 0} round-trip error(s).`
-            : `Compacted ${r.tabsUpdated || 0} blueprint(s) to V2: ${r.origMB || 0} MB -> ${r.compactedMB || 0} MB (-${r.savedPct || 0}%).`,
-        };
-      }
-    );
-  };
-
   const handleNativeSync = (syncType, label, clientOverride) => {
     const targetClient = typeof clientOverride === "string" && clientOverride ? clientOverride : selectedClient;
     runTrackedOperation(`sync_${syncType}`, `Running "${label}" on ${targetClient}...`, async () => {
@@ -2490,29 +419,6 @@ export default function DbView({
         type: "success",
         text: `Completed "${label}" on ${targetClient}${compNote}.`,
         uiAlerts: Array.isArray(r.uiAlerts) ? r.uiAlerts : [],
-      };
-    });
-  };
-
-  const handleBackfillMirrors = (clientOverride) => {
-    const targetClient = typeof clientOverride === "string" && clientOverride ? clientOverride : selectedClient;
-    runTrackedOperation("backfill_mirrors", `Backfilling SQL mirror tables for ${targetClient}...`, async () => {
-      const res = await fetch("/api/pma/master-engine", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "backfill_normalized_mirrors",
-          clientName: targetClient,
-          automationCommanderSheetId,
-        }),
-      });
-      const data = await res.json();
-      if (!data.success) throw new Error(data.error || "Mirror backfill failed.");
-      if (data.status) setStage2Data(data.status);
-      const s = data.summary || {};
-      return {
-        type: "success",
-        text: `Backfilled SQL mirror tables for ${targetClient} (${s.invoicesCount || 0} invoices, ${s.directCostsCount || 0} direct costs, ${s.reconPeriodsCount || 0} recon periods, ${s.clientTabsBackfilled || 0} client tab models).`,
       };
     });
   };
@@ -2698,15 +604,10 @@ export default function DbView({
         String(selectedClient || "").trim().toUpperCase()
     ) || null;
   const activeClientName = activeClientObj?.client_name || selectedClient || "APPTEST";
-  const activeClientMode = activeClientObj?.master_mode || "supabase";
   const activeClientPortalMode = activeClientObj?.client_mode || "supabase";
   const activeSheetBridgeMode = activeClientObj?.sheetBridgeMode || "off";
   const activeSheetBridgeState = activeClientObj?.sheetBridgeState || null;
-  const hasRealMasterSheet = activeClientObj ? activeClientObj.hasRealMasterSheet !== false : true;
   const hasRealClientSheet = activeClientObj ? activeClientObj.hasRealClientSheet !== false : true;
-  const isMaterialized = Boolean(
-    stage2Data?.keyInfoMeta?.client_materialized_at || activeClientObj?.materializedAt
-  );
   const hasRelationalAccess = Boolean(
     activeClientObj?.gridStorageRetired ||
       activeClientObj?.phase9CalcMode === "pure_relational" ||
@@ -2723,11 +624,6 @@ export default function DbView({
   const reconMonthTabs = sortReconMonthTabsDescending(stage2Data?.availableTabs?.recon || []);
   const hasReconVirtualTabs = reconMonthTabs.length > 0;
 
-  const supabaseEngineClientsCount = allClients.filter((c) => (c.master_mode || "supabase") === "supabase").length;
-  const supabasePortalClientsCount = allClients.filter((c) => (c.client_mode || "supabase") === "supabase").length;
-  const migratedClientsCount = allClients.filter(
-    (c) => (c.masterTabCount || 0) + (c.reconTabCount || 0) + (c.clientTabCount || 0) > 0
-  ).length;
   const bridgedLiveClientsCount = allClients.filter(
     (c) => (c.client_mode || "supabase") === "supabase" && (c.sheetBridgeMode === "live" || c.sheetBridgeMode === "dry_run")
   ).length;
@@ -2742,14 +638,9 @@ export default function DbView({
 
   const activeOverviewClients = allClients.filter((c) => !isArchivedOrSuspendedClient(c));
   const hiddenArchivedSuspendedCount = allClients.length - activeOverviewClients.length;
-  const activeMigratedOverviewClients = activeOverviewClients;
 
   const visibleOverviewClients =
-    overviewClientFilter === "all"
-      ? allClients
-      : overviewClientFilter === "active_all"
-        ? activeOverviewClients
-        : activeMigratedOverviewClients;
+    overviewClientFilter === "all" ? allClients : activeOverviewClients;
 
   const formatFreqLabel = (val) => {
     const s = String(val || "").trim();
@@ -2768,7 +659,7 @@ export default function DbView({
       className="pma-page-container"
       style={{ padding: "20px 32px 72px", width: "100%", maxWidth: "100%", margin: "0 auto", boxSizing: "border-box" }}
     >
-      {/* Top Engine Overview Header + Buttons + Client Selector */}
+      {/* Top Header + Buttons + Client Selector */}
       <div style={cardStyle}>
         <div
           style={{
@@ -2812,7 +703,7 @@ export default function DbView({
                       color: "#166534",
                     }}
                   >
-                    {`${supabaseEngineClientsCount} master live · ${supabasePortalClientsCount} portal live · ${migratedClientsCount} synced${bridgedLiveClientsCount > 0 ? ` · ${bridgedLiveClientsCount} sheet-bridged` : ""}`}
+                    {`${allClients.length} clients${bridgedLiveClientsCount > 0 ? ` · ${bridgedLiveClientsCount} sheet-bridged` : ""}`}
                   </span>
                   {bridgeErrorClientsCount > 0 && (
                     <span
@@ -2833,7 +724,7 @@ export default function DbView({
               ) : null}
             </div>
             <p style={{ margin: 0, fontSize: "12.5px", color: "#64748b", lineHeight: 1.5 }}>
-              Manage Supabase virtual workbooks, formatted comparison sheets, Master engine actions, migrations, scheduler controls, and client backups.
+              Inspect Supabase relational tables, formatted comparison and client views, native syncs, Google Sheet Bridge controls, scheduler settings, and client backups.
             </p>
           </div>
 
@@ -2841,34 +732,10 @@ export default function DbView({
             <button
               type="button"
               onClick={() => {
-                const next = !showToolsMenu;
-                setShowToolsMenu(next);
-                if (next) setShowAlertMemoryTool(false);
-              }}
-              style={{
-                padding: "7px 12px",
-                fontSize: "12px",
-                fontWeight: 600,
-                color: showToolsMenu ? "#1e40af" : "#374151",
-                background: showToolsMenu ? "#eff6ff" : "#f9fafb",
-                border: `1px solid ${showToolsMenu ? "#93c5fd" : "#d1d5db"}`,
-                borderRadius: "6px",
-                cursor: "pointer",
-              }}
-            >
-              {showToolsMenu ? "Hide tools" : "Tools"}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
                 const next = !showAlertMemoryTool;
                 setShowAlertMemoryTool(next);
-                if (next) {
-                  setShowToolsMenu(false);
-                  if (amEntries.length === 0) {
-                    handleSearchAlertMemory();
-                  }
+                if (next && amEntries.length === 0) {
+                  handleSearchAlertMemory();
                 }
               }}
               style={{
@@ -2911,7 +778,7 @@ export default function DbView({
           </div>
         </div>
 
-        {/* Client Selector Bar (directly beneath Engine Overview buttons) */}
+        {/* Client Selector Bar */}
         <div
           style={{
             display: "flex",
@@ -2947,12 +814,15 @@ export default function DbView({
               }}
             >
               {allClients.map((c) => {
-                const modeTag = "Supabase engine";
-                const tabsCount = (c.masterTabCount || 0) + (c.reconTabCount || 0);
-                const migTag = tabsCount > 0 ? ` · ${tabsCount} tabs` : "";
+                const bridgeTag =
+                  c.sheetBridgeMode === "live"
+                    ? " · sheet-bridged"
+                    : c.sheetBridgeMode === "dry_run"
+                      ? " · bridge dry run"
+                      : "";
                 return (
                   <option key={c.id || c.client_name} value={c.client_name}>
-                    {`${c.client_name} (${modeTag}${migTag})`}
+                    {`${c.client_name}${bridgeTag}`}
                   </option>
                 );
               })}
@@ -2978,12 +848,12 @@ export default function DbView({
                   borderRadius: "999px",
                   fontSize: "11px",
                   fontWeight: 600,
-                  background: activeClientMode === "supabase" ? "#dcfce7" : "#f1f5f9",
-                  color: activeClientMode === "supabase" ? "#166534" : "#475569",
-                  border: `1px solid ${activeClientMode === "supabase" ? "#86efac" : "#cbd5e1"}`,
+                  background: "#dcfce7",
+                  color: "#166534",
+                  border: "1px solid #86efac",
                 }}
               >
-                {activeClientMode === "supabase" ? "Master: Supabase engine" : "Master: Google Sheets"}
+                Supabase relational
               </span>
               <span
                 style={{
@@ -2991,35 +861,39 @@ export default function DbView({
                   borderRadius: "999px",
                   fontSize: "11px",
                   fontWeight: 600,
-                  background: activeClientPortalMode === "supabase" ? "#dbeafe" : "#f1f5f9",
-                  color: activeClientPortalMode === "supabase" ? "#1e40af" : "#475569",
-                  border: `1px solid ${activeClientPortalMode === "supabase" ? "#93c5fd" : "#cbd5e1"}`,
+                  background:
+                    activeSheetBridgeMode === "live"
+                      ? "#dbeafe"
+                      : activeSheetBridgeMode === "dry_run"
+                        ? "#fef3c7"
+                        : "#f1f5f9",
+                  color:
+                    activeSheetBridgeMode === "live"
+                      ? "#1e40af"
+                      : activeSheetBridgeMode === "dry_run"
+                        ? "#92400e"
+                        : "#475569",
+                  border: `1px solid ${
+                    activeSheetBridgeMode === "live"
+                      ? "#93c5fd"
+                      : activeSheetBridgeMode === "dry_run"
+                        ? "#fcd34d"
+                        : "#cbd5e1"
+                  }`,
                 }}
               >
-                {activeClientPortalMode === "supabase" ? "Portal: Supabase engine" : "Portal: Google Sheets"}
+                {activeSheetBridgeMode === "live"
+                  ? "Sheet Bridge: live"
+                  : activeSheetBridgeMode === "dry_run"
+                    ? "Sheet Bridge: dry run"
+                    : "Sheet Bridge: off"}
               </span>
-              {activeClientObj && (
-                <span
-                  style={{
-                    padding: "3px 9px",
-                    borderRadius: "999px",
-                    fontSize: "11px",
-                    fontWeight: 600,
-                    background: "#ffffff",
-                    color: "#334155",
-                    border: "1px solid #cbd5e1",
-                  }}
-                >
-                  {`${activeClientObj.masterTabCount || 0}M / ${activeClientObj.reconTabCount || 0}R / ${activeClientObj.clientTabCount || 0}C tabs`}
-                </span>
-              )}
             </div>
           )}
         </div>
 
         <AllStagesParitySuite
           activeClientName={activeClientName}
-          clients={allClients}
           automationCommanderSheetId={automationCommanderSheetId}
           disabled={!effectiveIsAdmin}
         />
@@ -3107,7 +981,7 @@ export default function DbView({
                 }}
               >
                 <div style={{ fontWeight: 700, marginBottom: "3px", fontSize: "11px", color: "#475569" }}>
-                  GAS script message:
+                  Sync script message:
                 </div>
                 {feedbackMsg.uiAlerts.join("\n\n")}
               </div>
@@ -3137,7 +1011,7 @@ export default function DbView({
               }}
             >
               <div style={{ fontSize: "12px", color: "#475569", lineHeight: 1.5 }}>
-                Deleting an entry here removes it simultaneously from <strong>Supabase</strong> (<code>alert_memory</code> &{" "}
+                Deleting an entry here removes it simultaneously from <strong>Supabase</strong> (<code>alert_memory</code> &amp;{" "}
                 <code>pma_tasks</code>), the legacy <strong>Automation Commander</strong> sheet (<code>AlertMemory</code>),
                 and the <strong>Upstash Redis</strong> cache.
               </div>
@@ -3355,61 +1229,18 @@ export default function DbView({
             </div>
           </div>
         )}
-
-        {/* Collapsible Database Maintenance Tools */}
-        {showToolsMenu && (
-          <div
-            style={{
-              marginTop: "14px",
-              padding: "14px",
-              background: "#f8fafc",
-              border: "1px solid #cbd5e1",
-              borderRadius: "8px",
-            }}
-          >
-            <div style={{ marginBottom: "10px" }}>
-              <div style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a", marginBottom: "3px" }}>
-                SQL mirror table maintenance
-              </div>
-              <div style={{ fontSize: "12px", color: "#475569", lineHeight: 1.5 }}>
-                Automatic per-edit writes to the 14 relational SQL mirror tables are paused by default because Pulse and PMA read directly from{" "}
-                <code>master_sheet_grids</code>. Use these tools only when populating those tables for external SQL reporting or clearing them afterwards.
-              </div>
-            </div>
-            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-              <button
-                type="button"
-                disabled={!s2Ready || !hasVirtualTabs || isBusy}
-                onClick={() => handleBackfillMirrors(activeClientName)}
-                style={{
-                  ...actionBtnBase,
-                  background:
-                    activeOp?.key === "backfill_mirrors"
-                      ? "#eff6ff"
-                      : !s2Ready || !hasVirtualTabs
-                        ? "#f3f4f6"
-                        : "#ffffff",
-                  borderColor: activeOp?.key === "backfill_mirrors" ? "#60a5fa" : "#cbd5e1",
-                  color: !s2Ready || !hasVirtualTabs ? "#9ca3af" : activeOp?.key === "backfill_mirrors" ? "#1e40af" : "#334155",
-                  cursor: !s2Ready || !hasVirtualTabs ? "not-allowed" : isBusy ? "wait" : "pointer",
-                }}
-              >
-                {activeOp?.key === "backfill_mirrors" && <Spinner size={11} color="#1e40af" style={{ marginRight: 0 }} />}
-                <span>
-                  {activeOp?.key === "backfill_mirrors"
-                    ? `Backfilling (${activeClientName})...`
-                    : `Backfill SQL mirror tables (${activeClientName})`}
-                </span>
-              </button>
-            </div>
-          </div>
-        )}
       </div>
 
-      {/* Initial Full-Screen Loading Skeleton (never flashes "No data available") */}
+      {/* Initial Full-Screen Loading Skeleton */}
       {isInitialLoading ? (
         <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
-          {["Manage client", "Client engine overview", "Migration", `Supabase ${formatCronScheduleLabel(cs?.schedule).adjective} cron scheduler`, "Client workbook backups & granular restore"].map((secTitle) => (
+          {[
+            "Manage client",
+            "Client overview",
+            "Google Sheet Bridge",
+            `Supabase ${formatCronScheduleLabel(cs?.schedule).adjective} cron scheduler`,
+            "Client backups & granular restore",
+          ].map((secTitle) => (
             <div key={secTitle} style={cardStyle}>
               <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "12px" }}>
                 <Spinner size={14} color="#0047AB" style={{ marginRight: 0 }} />
@@ -3427,10 +1258,64 @@ export default function DbView({
         </div>
       ) : (
         <>
-          <DbViewCoreSections ctx={{ user, activeClientMode, activeClientName, activeClientObj, activeClientPortalMode, activeMigratedOverviewClients, activeOp, activeOverviewClients, activeSheetBridgeMode, activeSheetBridgeState, allClients, bridgedLiveClientsCount, formatFreqLabel, getEffectiveClientStatus, handleAmdAction, handleMaterialize, handleMigrateClient, handleNativeSync, handlePushSupabaseToSheet, handleSeedClientSheet, handleSelectClient, handleSetBridgeCodecMode, handleSetClientMode, handleSetMasterMode, handleSetSheetBridgeMode, handleSetStage1ReadMode, handleSetStage2WriteMode, handleSetStage3AutomatorMode, handleSheetBridgeSync, handleVerifySheetParity, hasClientVirtualTabs, hasMasterVirtualTabs, hasRealClientSheet, hasRealMasterSheet, hasReconVirtualTabs, hasVirtualTabs, hiddenArchivedSuspendedCount, isArchivedOrSuspendedClient, isBusy, isMaterialized, overviewClientFilter, parityReport, reconMonthTabs, s2Ready, setClientSheetModalOpen, setClientSheetModalTab, setComparisonModalOpen, setComparisonModalTab, setInspectorInitialRole, setInspectorOpen, setOverviewClientFilter, setParityReport, setReconModalOpen, setRelationalInspectorOpen, setRelationalInspectorTab, setTimeCompModalOpen, visibleOverviewClients }} />
-          <DbViewRelationalSections ctx={{ activeAndRunning, activeClientName, activeClientObj, activeOp, allClients, clockEnabled, copied0012Sql, copied0013Sql, copied0014Sql, copied0015Sql, cs, handleBackfillRelationalInputs, handleBackfillRelationalJobs, handleBackfillRelationalMaster, handleBackfillRelationalRecon, handleSetClientInputsMode, handleSetClientInputsReadMode, handleSetClientJobsMode, handleSetClientJobsReadMode, handleSetClientMasterIngestionMode, handleSetClientMasterReadMode, handleSetClientReconMode, handleSetClientReconReadMode, handleSetClockEnabled, handleSetClockSchedule, handleTriggerClockNow, handleVerifyRelationalInputsParity, handleVerifyRelationalInputsReadParity, handleVerifyRelationalMasterParity, handleVerifyRelationalMasterReadParity, handleVerifyRelationalParity, handleVerifyRelationalReadParity, handleVerifyRelationalReconParity, handleVerifyRelationalReconReadParity, isBusy, relationalInputsParityReport, relationalInputsReadParityReport, relationalMasterParityReport, relationalMasterReadParityReport, relationalParityReport, relationalReconParityReport, relationalReconReadParityReport, rpcReady, s2Ready, setCopied0012Sql, setCopied0013Sql, setCopied0014Sql, setCopied0015Sql, setRelationalInputsParityReport, setRelationalInputsReadParityReport, setRelationalMasterParityReport, setRelationalMasterReadParityReport, setRelationalParityReport, setRelationalReconParityReport, setRelationalReconReadParityReport, stage2Data }} />
-          <DbViewNativeAndPhase8Sections ctx={{ accountingInvariantsReport, activeClientName, activeClientObj, activeOp, allClients, copied0016Sql, copied0017Sql, copied0018Sql, copied0019Sql, copied0020Sql, copied0023Sql, copied0024Sql, copied0025Sql, copied0026Sql, copied0027Sql, copied0028Sql, copied0029Sql, gridReadinessReport, gridRetirementResult, handleBackfillNativeClientCalc, handleBackfillNativeConnectors, handleBackfillNativeMasterComparisons, handleBackfillNativeSync, handleBackfillPhase8Foundation, handleBackfillRelationalDiscrepancies, handleBackfillRelationalFinancials, handleCompactClientTabBlueprints, handleMigrateBridgeBaselines, handlePromotePhase8PureRelational, handlePruneLegacyComparisonGrids, handleRetireGridStorage, handleSetClientCalcExecMode, handleSetClientComparisonExecMode, handleSetClientComputeMode, handleSetClientConnectorPullMode, handleSetClientFinancialsMode, handleSetClientFinancialsReadMode, handleSetClientJobsWriteMode, handleSetClientMasterComputeMode, handleSetClientPhase8Mode, handleSetClientProactiveExecMode, handleSetClientSyncOrchestratorMode, handleVerifyAccountingInvariants, handleVerifyDirectWritesParity, handleVerifyGridReadiness, handleVerifyNativeClientCalcParity, handleVerifyNativeConnectorsParity, handleVerifyNativeMasterCompParity, handleVerifyNativeSyncParity, handleVerifyPhase7eParity, handleVerifyPhase8aParity, handleVerifyPhase8dParity, handleVerifyPhase8eParity, handleVerifyPhase8fParity, handleVerifyRelationalCalcParity, handleVerifyRelationalDiscrepanciesParity, handleVerifyRelationalFinancialsParity, handleVerifyRelationalFinancialsReadParity, handleVerifyRelationalProactiveParity, isBusy, nativeClientCalcParityReport, nativeConnectorsMockReport, nativeConnectorsParityReport, nativeMasterCompParityReport, nativeSyncParityReport, nativeSyncReplayReport, phase7PruneResult, phase7aParityReport, phase7bParityReport, phase7cParityReport, phase7dCompactResult, phase7dParityReport, phase7eParityReport, phase8PromoteResult, phase8aBackfillResult, phase8aParityReport, phase8dParityReport, phase8eParityReport, phase8fParityReport, relationalFinancialsParityReport, relationalFinancialsReadParityReport, s2Ready, setAccountingInvariantsReport, setCopied0016Sql, setCopied0017Sql, setCopied0018Sql, setCopied0019Sql, setCopied0020Sql, setCopied0023Sql, setCopied0024Sql, setCopied0025Sql, setCopied0026Sql, setCopied0027Sql, setCopied0028Sql, setCopied0029Sql, setGridReadinessReport, setGridRetirementResult, setNativeClientCalcParityReport, setNativeConnectorsMockReport, setNativeConnectorsParityReport, setNativeMasterCompParityReport, setNativeSyncParityReport, setNativeSyncReplayReport, setRelationalFinancialsParityReport, setRelationalFinancialsReadParityReport, stage2Data }} />
-          {/* SECTION 5: Client workbook backups & granular restore (permanently visible) */}
+          <DbViewCoreSections
+            ctx={{
+              user,
+              activeAndRunning,
+              activeClientName,
+              activeClientObj,
+              activeClientPortalMode,
+              activeOp,
+              activeOverviewClients,
+              activeSheetBridgeMode,
+              activeSheetBridgeState,
+              allClients,
+              bridgedLiveClientsCount,
+              clockEnabled,
+              cs,
+              formatFreqLabel,
+              getEffectiveClientStatus,
+              handleAmdAction,
+              handleNativeSync,
+              handlePushSupabaseToSheet,
+              handleSeedClientSheet,
+              handleSelectClient,
+              handleSetClockEnabled,
+              handleSetClockSchedule,
+              handleSetSheetBridgeMode,
+              handleSheetBridgeSync,
+              handleTriggerClockNow,
+              handleVerifySheetParity,
+              hasClientVirtualTabs,
+              hasMasterVirtualTabs,
+              hasRealClientSheet,
+              hasReconVirtualTabs,
+              hasVirtualTabs,
+              hiddenArchivedSuspendedCount,
+              isArchivedOrSuspendedClient,
+              isBusy,
+              overviewClientFilter,
+              parityReport,
+              reconMonthTabs,
+              rpcReady,
+              s2Ready,
+              setClientSheetModalOpen,
+              setClientSheetModalTab,
+              setComparisonModalOpen,
+              setComparisonModalTab,
+              setInspectorInitialRole,
+              setInspectorOpen,
+              setOverviewClientFilter,
+              setParityReport,
+              setReconModalOpen,
+              setRelationalInspectorOpen,
+              setRelationalInspectorTab,
+              setTimeCompModalOpen,
+              visibleOverviewClients,
+            }}
+          />
+
+          {/* Client workbook backups & granular restore */}
           {s2Ready && (
             <div style={cardStyle}>
               <SupabaseBackupManagerPanel
@@ -3506,7 +1391,7 @@ export default function DbView({
         </div>
       )}
 
-      {/* Direct Relational & Sheet Bridge Inspector Modal */}
+      {/* Direct Supabase Database & Bridge Inspector Modal */}
       {relationalInspectorOpen && (
         <AdminRelationalInspectorModal
           isOpen={relationalInspectorOpen}

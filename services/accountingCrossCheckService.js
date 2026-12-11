@@ -33,6 +33,7 @@ import {
   CASHFLOW_ONLY_RECON_CATEGORIES,
 } from "./utils/plCategoryHelpers.js";
 import { isActiveClientRow, isPlaceholderInvoice, mapWithConcurrency } from "../utils/helpers.js";
+import { colIdxForMonth36, evalSafeArithmeticFormula_ } from "./calcEngine/outgoingsCalc.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -641,7 +642,34 @@ export function parseAccountingPlByYm({
         : Array.isArray(row?.raw_row) ? row.raw_row.slice(1) : [];
 
       const lowLabel = label.toLowerCase();
-      if (rowKind === "total" || isInvalidPlExpenseLabel(label)) {
+      const isSummaryOrFormulaErr =
+        rowKind === "total" ||
+        label.startsWith("#") ||
+        lowLabel.startsWith("total ") ||
+        lowLabel.endsWith(" total") ||
+        lowLabel.startsWith("less ") ||
+        lowLabel.startsWith("---") ||
+        lowLabel.startsWith("===") ||
+        [
+          "description",
+          "income",
+          "cost of sales",
+          "gross profit",
+          "operating expenses",
+          "operating profit",
+          "net profit",
+          "expenses",
+          "other income",
+          "other expenses",
+          "profit before taxation",
+          "profit after taxation",
+          "taxation",
+          "pull p&l:",
+          "extra ignore",
+          "[total for month]",
+        ].includes(lowLabel);
+
+      if (isSummaryOrFormulaErr) {
         if (lowLabel === "net profit" || lowLabel === "total net profit") {
           for (let i = 0; i < colYms.length; i++) {
             const ym = colYms[i];
@@ -718,6 +746,13 @@ export function parseAccountingPlByYm({
     processTab("Year0PLFromApp", year0PlHeaders);
   }
   if (Array.isArray(plHeaders) && plHeaders.length > 0) {
+    const hasPlFromAppRows = (plLines || []).some((r) => (r?.source_tab || "PLFromApp") === "PLFromApp");
+    if (hasPlFromAppRows) {
+      for (const h of plHeaders.slice(1)) {
+        const ym = parseToYm_(h);
+        if (ym && !PROTOTYPE_KEYS.has(ym)) delete byYm[ym];
+      }
+    }
     processTab("PLFromApp", plHeaders);
   }
 
@@ -863,7 +898,7 @@ export async function evaluateClientAccountingCrossCheck(
     ).catch(() => []),
     sb
       .from("pulse_outgoing_items")
-      .select("id, section, name, delivery_pct, is_system_row, monthly_amounts")
+      .select("id, section, name, delivery_pct, is_system_row, monthly_amounts, monthly_ym_amounts")
       .eq("client_id", ctx.clientId)
       .limit(2000),
     fetchAllPages_(() =>
@@ -895,8 +930,8 @@ export async function evaluateClientAccountingCrossCheck(
   ]);
 
   const safeTki = tki || {};
-  const fyCalendar = computeFyCalendar(safeTki);
-  const fyCount = Math.max(3, Number(safeTki?.fy_count) || Math.floor((fyCalendar?.months?.length || 36) / 12));
+  const fyCount = Math.max(3, Number(safeTki?.fy_count) || 3);
+  const fyCalendar = computeFyCalendar(safeTki?.fy_start_date || "", { fyCount });
   const currentLondonYm = getLondonCurrentYm_(nowDate);
 
   // Index statements by statement_type -> row_index
@@ -1063,15 +1098,50 @@ export async function evaluateClientAccountingCrossCheck(
     pulseExpByYm[ym].push(exp);
   }
 
-  // Outgoing items grouped by section & month
+  // Outgoing items grouped by section & month (supports both monthly_ym_amounts and colIdxForMonth36 keys)
+  const resolveOutgoingMonthVal_ = (item, ym, calIdx) => {
+    const ymMap = item?.monthly_ym_amounts && typeof item.monthly_ym_amounts === "object" ? item.monthly_ym_amounts : null;
+    const colMap = item?.monthly_amounts && typeof item.monthly_amounts === "object" ? item.monthly_amounts : null;
+    let raw;
+    if (ymMap && Object.prototype.hasOwnProperty.call(ymMap, ym) && ymMap[ym] !== "" && ymMap[ym] !== null && ymMap[ym] !== undefined) {
+      raw = ymMap[ym];
+    } else if (colMap && Object.prototype.hasOwnProperty.call(colMap, ym) && colMap[ym] !== "" && colMap[ym] !== null && colMap[ym] !== undefined) {
+      raw = colMap[ym];
+    } else if (colMap && calIdx >= 0 && calIdx < 36) {
+      const ck = String(colIdxForMonth36(calIdx));
+      if (Object.prototype.hasOwnProperty.call(colMap, ck)) raw = colMap[ck];
+    }
+    if (raw === null || raw === undefined || raw === "") return 0;
+    if (typeof raw === "string" && raw.trim().startsWith("=")) {
+      const evaluated = evalSafeArithmeticFormula_(raw);
+      return round2_(evaluated !== null ? evaluated : 0);
+    }
+    return round2_(toNum_(raw));
+  };
+
+  const calIdxByYm = createSafeMap_();
+  for (let m = 0; m < calMonths.length; m++) {
+    const ym = calMonths[m]?.ym;
+    if (ym && !PROTOTYPE_KEYS.has(ym)) calIdxByYm[ym] = m;
+  }
+
   const outgDivByYm = createSafeMap_();
   const outgExpByYmCat = createSafeMap_();
   for (const item of outgoingItemsRes?.data || []) {
     if (item.is_system_row) continue;
-    const monthly = item.monthly_amounts && typeof item.monthly_amounts === "object" ? item.monthly_amounts : {};
-    for (const [ym, rawVal] of Object.entries(monthly)) {
-      if (!/^\d{4}-\d{2}$/.test(ym) || PROTOTYPE_KEYS.has(ym)) continue;
-      const amt = round2_(toNum_(rawVal));
+    if (item.section !== "dividend" && item.section !== "expense") continue;
+
+    const ymMap = item.monthly_ym_amounts && typeof item.monthly_ym_amounts === "object" ? item.monthly_ym_amounts : {};
+    const colMap = item.monthly_amounts && typeof item.monthly_amounts === "object" ? item.monthly_amounts : {};
+    const targetYms = new Set(Object.keys(calIdxByYm));
+    for (const k of [...Object.keys(ymMap), ...Object.keys(colMap)]) {
+      if (/^\d{4}-\d{2}$/.test(k) && !PROTOTYPE_KEYS.has(k)) targetYms.add(k);
+    }
+
+    for (const ym of targetYms) {
+      const calIdx = Object.prototype.hasOwnProperty.call(calIdxByYm, ym) ? calIdxByYm[ym] : -1;
+      const amt = resolveOutgoingMonthVal_(item, ym, calIdx);
+      if (Math.abs(amt) < 0.0001) continue;
       if (item.section === "dividend") {
         outgDivByYm[ym] = round2_((outgDivByYm[ym] || 0) + amt);
       } else if (item.section === "expense") {
@@ -1092,11 +1162,13 @@ export async function evaluateClientAccountingCrossCheck(
       ? String(adj.period_ym)
       : parseToYm_(adj.month_key);
     if (!ym || PROTOTYPE_KEYS.has(ym)) continue;
+    const accLabel = String(adj.account_name || "").trim();
+    if (!accLabel || isInvalidPlExpenseLabel(accLabel)) continue;
+    if (CASHFLOW_ONLY_RECON_CATEGORIES.has(accLabel.toLowerCase())) continue;
     if (!plAdjByYm[ym]) plAdjByYm[ym] = { total: 0, items: [] };
     const amt = round2_(toNum_(adj.amount));
-    if (CASHFLOW_ONLY_RECON_CATEGORIES.has(String(adj.account_name || "").trim().toLowerCase())) continue;
     plAdjByYm[ym].total = round2_(plAdjByYm[ym].total + amt);
-    plAdjByYm[ym].items.push({ accountName: adj.account_name, amount: amt });
+    plAdjByYm[ym].items.push({ accountName: accLabel, amount: amt });
   }
 
   // Bank closing balances by YYYY-MM

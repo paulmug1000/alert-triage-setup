@@ -299,7 +299,7 @@ if (typeof document !== "undefined") {
 export default function NavShell({
   activeNav, activeViewTab = "fyPerformance", onSelectViewTab,
   onHome, onAlerts, onOverview, onTasks, onNotes, onActivity, onAppLog,
-  onOutgoings, onPassThrough, onInvoices, onRetainers, onJobs, onSalaries, onExpenses, onNBToFind, onBudget, onCash, onVat, onViews, onTools, onIntegrations, onSetup, onSettings, onDb,
+  onOutgoings, onPassThrough, onInvoices, onRetainers, onJobs, onSalaries, onExpenses, onNBToFind, onBudget, onCash, onVat, onViews, onTools, onIntegrations, onSetup, onSettings, onCrossCheck, onDb,
   homeAlertCount, homeWarning = false, taskCount, notesCount = 0, integrationsCount, user, onLogout, clients = [],
   managedClient, activeEditClient, onSelectManagedClient, onClearManagedClient,
   isSingleClientUser: propIsSingleClientUser, singleClient: propSingleClient,
@@ -591,6 +591,7 @@ export default function NavShell({
     { key: "setup", label: "Setup", handler: onSetup },
     { key: "activity", label: "Activity", handler: onActivity || onAppLog },
     { key: "settings", label: "Settings", handler: onSettings },
+    ...(isAdmin ? [{ key: "crosscheck", label: "Cross-check", handler: onCrossCheck }] : []),
     ...(isAdmin ? [{ key: "db", label: "DB", handler: onDb }] : []),
   ];
 

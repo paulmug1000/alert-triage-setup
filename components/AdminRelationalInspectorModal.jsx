@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Spinner from "./Spinner";
 
 const MASTER_COMP_TABS = ["InvComp", "DirComp", "CRMComp", "PLComp", "TimeComp", "Outgoings"];
@@ -41,6 +41,19 @@ function downloadCsvFile(filename, headers, rows) {
   URL.revokeObjectURL(url);
 }
 
+function formatRowDetailValue(val) {
+  if (val === null || val === undefined) return "null";
+  if (typeof val === "boolean") return val ? "true" : "false";
+  if (typeof val === "object") {
+    try {
+      return JSON.stringify(val, null, 2);
+    } catch {
+      return String(val);
+    }
+  }
+  return String(val);
+}
+
 export default function AdminRelationalInspectorModal({
   isOpen,
   onClose,
@@ -55,8 +68,18 @@ export default function AdminRelationalInspectorModal({
   // Tab 1: Relational domain tables
   const [domainTable, setDomainTable] = useState("pulse_jobs");
   const [domainSearch, setDomainSearch] = useState("");
+  const [domainScope, setDomainScope] = useState("client");
   const [domainOffset, setDomainOffset] = useState(0);
-  const [domainData, setDomainData] = useState({ columns: [], rows: [], totalCount: 0, catalog: [] });
+  const [selectedRowIdx, setSelectedRowIdx] = useState(null);
+  const [copiedRowJson, setCopiedRowJson] = useState(false);
+  const [domainData, setDomainData] = useState({
+    columns: [],
+    rows: [],
+    totalCount: 0,
+    catalog: [],
+    tableScope: "client_id",
+    scope: "client",
+  });
 
   // Tab 2: Master comparisons
   const [compTab, setCompTab] = useState("InvComp");
@@ -81,10 +104,11 @@ export default function AdminRelationalInspectorModal({
   }, [isOpen, initialTab]);
 
   const fetchRelationalDomain = useCallback(
-    async (tbl = domainTable, searchVal = domainSearch, off = domainOffset) => {
+    async (tbl = domainTable, searchVal = domainSearch, off = domainOffset, scopeVal = domainScope) => {
       const reqId = ++reqIdRef.current;
       setLoading(true);
       setError("");
+      setSelectedRowIdx(null);
       try {
         const res = await fetch("/api/pma/master-engine", {
           method: "POST",
@@ -94,6 +118,7 @@ export default function AdminRelationalInspectorModal({
             clientName,
             domainTable: tbl,
             search: searchVal,
+            scope: scopeVal,
             limit: 50,
             offset: off,
           }),
@@ -106,6 +131,8 @@ export default function AdminRelationalInspectorModal({
           rows: data.rows || [],
           totalCount: data.totalCount || 0,
           catalog: data.catalog || [],
+          tableScope: data.tableScope || "client_id",
+          scope: data.scope || scopeVal,
         });
       } catch (err) {
         if (reqId === reqIdRef.current) setError(err.message);
@@ -113,7 +140,7 @@ export default function AdminRelationalInspectorModal({
         if (reqId === reqIdRef.current) setLoading(false);
       }
     },
-    [clientName, domainTable, domainSearch, domainOffset]
+    [clientName, domainTable, domainSearch, domainOffset, domainScope]
   );
 
   const fetchMasterComparison = useCallback(
@@ -220,7 +247,7 @@ export default function AdminRelationalInspectorModal({
 
   useEffect(() => {
     if (!isOpen) return;
-    if (activeSection === "relational") fetchRelationalDomain(domainTable, domainSearch, domainOffset);
+    if (activeSection === "relational") fetchRelationalDomain(domainTable, domainSearch, domainOffset, domainScope);
     else if (activeSection === "comparisons") fetchMasterComparison(compTab, false);
     else if (activeSection === "bridge") fetchBridgeDiagnostics(bridgeTab, bridgeOffset);
     else if (activeSection === "logs") fetchLogs(logSource, logSearch, logOffset);
@@ -229,6 +256,7 @@ export default function AdminRelationalInspectorModal({
     activeSection,
     domainTable,
     domainSearch,
+    domainScope,
     domainOffset,
     compTab,
     bridgeTab,
@@ -241,6 +269,29 @@ export default function AdminRelationalInspectorModal({
     fetchBridgeDiagnostics,
     fetchLogs,
   ]);
+
+  const groupedCatalog = useMemo(() => {
+    const items = domainData.catalog.length > 0
+      ? domainData.catalog
+      : [{ table: "pulse_jobs", label: "Jobs & retainers", group: "Jobs & retainers", scope: "client_id" }];
+    const map = new Map();
+    for (const item of items) {
+      const g = item.group || "Other";
+      if (!map.has(g)) map.set(g, []);
+      map.get(g).push(item);
+    }
+    return [...map.entries()];
+  }, [domainData.catalog]);
+
+  const activeCatalogItem = useMemo(() => {
+    return domainData.catalog.find((c) => c.table === domainTable) || null;
+  }, [domainData.catalog, domainTable]);
+
+  const activeTableScope = activeCatalogItem?.scope || domainData.tableScope || "client_id";
+  const selectedRowObj =
+    selectedRowIdx !== null && Array.isArray(domainData.rows) && domainData.rows[selectedRowIdx]
+      ? domainData.rows[selectedRowIdx]
+      : null;
 
   if (!isOpen) return null;
 
@@ -304,10 +355,10 @@ export default function AdminRelationalInspectorModal({
         >
           <div>
             <h3 style={{ margin: 0, fontSize: "15px", fontWeight: 700, color: "#0f172a" }}>
-              Relational & Sheet Bridge inspector — {clientName}
+              Supabase database &amp; bridge inspector — {clientName}
             </h3>
             <p style={{ margin: "2px 0 0", fontSize: "12px", color: "#64748b" }}>
-              Direct SQL entity browser, live comparison outputs, Sheet Bridge projector diagnostics, and execution history
+              Browse all Supabase tables, live comparison views, Sheet Bridge layout diagnostics, and execution logs.
             </p>
           </div>
           <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
@@ -387,22 +438,67 @@ export default function AdminRelationalInspectorModal({
           {activeSection === "relational" && (
             <>
               <select
+                aria-label="Select Supabase table"
                 value={domainTable}
                 onChange={(e) => {
                   setDomainTable(e.target.value);
                   setDomainOffset(0);
+                  setSelectedRowIdx(null);
                 }}
-                style={{ padding: "6px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px", background: "#ffffff" }}
+                style={{ padding: "6px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px", background: "#ffffff", maxWidth: "320px" }}
               >
-                {(domainData.catalog.length > 0
-                  ? domainData.catalog
-                  : [{ table: "pulse_jobs", label: "Jobs & retainers" }]
-                ).map((item) => (
-                  <option key={item.table} value={item.table}>
-                    {item.label} ({item.table})
-                  </option>
+                {groupedCatalog.map(([groupName, items]) => (
+                  <optgroup key={groupName} label={groupName}>
+                    {items.map((item) => (
+                      <option key={item.table} value={item.table}>
+                        {item.label} ({item.table})
+                      </option>
+                    ))}
+                  </optgroup>
                 ))}
               </select>
+              <span
+                style={{
+                  padding: "3px 8px",
+                  borderRadius: "999px",
+                  fontSize: "11px",
+                  fontWeight: 600,
+                  background: "#eff6ff",
+                  color: "#1e40af",
+                  border: "1px solid #bfdbfe",
+                }}
+              >
+                {`${domainData.catalog.length || 55} tables`}
+              </span>
+              {activeTableScope === "global" ? (
+                <span
+                  style={{
+                    padding: "3px 8px",
+                    borderRadius: "999px",
+                    fontSize: "11px",
+                    fontWeight: 600,
+                    background: "#f1f5f9",
+                    color: "#475569",
+                    border: "1px solid #cbd5e1",
+                  }}
+                >
+                  Global table
+                </span>
+              ) : (
+                <select
+                  aria-label="Table row scope"
+                  value={domainScope}
+                  onChange={(e) => {
+                    setDomainScope(e.target.value);
+                    setDomainOffset(0);
+                    setSelectedRowIdx(null);
+                  }}
+                  style={{ padding: "6px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px", background: "#ffffff" }}
+                >
+                  <option value="client">{`Selected client (${clientName})`}</option>
+                  <option value="all">All rows</option>
+                </select>
+              )}
               <input
                 type="text"
                 value={domainSearch}
@@ -410,12 +506,13 @@ export default function AdminRelationalInspectorModal({
                 onChange={(e) => {
                   setDomainSearch(e.target.value);
                   setDomainOffset(0);
+                  setSelectedRowIdx(null);
                 }}
                 style={{ padding: "6px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px", width: "220px" }}
               />
               <button
                 type="button"
-                onClick={() => fetchRelationalDomain(domainTable, domainSearch, domainOffset)}
+                onClick={() => fetchRelationalDomain(domainTable, domainSearch, domainOffset, domainScope)}
                 style={{ padding: "6px 12px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", fontSize: "12px", fontWeight: 600, cursor: "pointer" }}
               >
                 Refresh
@@ -477,7 +574,7 @@ export default function AdminRelationalInspectorModal({
               </button>
               {bridgeData && (
                 <span style={{ fontSize: "12px", color: "#475569", marginLeft: "auto" }}>
-                  Codec: <strong>{bridgeData.bridgeCodecMode}</strong> · Reads: <strong>{bridgeData.stage1ReadMode}</strong> · Calc: <strong>{bridgeData.phase9CalcMode}</strong> · Notes: {bridgeData.preview?.noteCount ?? 0}
+                  Bridge mode: <strong>{bridgeData.sheetBridgeMode || "off"}</strong> · Notes: {bridgeData.preview?.noteCount ?? 0}
                 </span>
               )}
             </>
@@ -551,23 +648,102 @@ export default function AdminRelationalInspectorModal({
                     {domainData.rows.length === 0 ? (
                       <tr>
                         <td colSpan={Math.max(1, domainData.columns.length)} style={{ padding: "16px", textAlign: "center", color: "#64748b" }}>
-                          No matching records found for {clientName}.
+                          {activeTableScope === "global" || domainScope === "all"
+                            ? `No matching records found in ${domainTable}.`
+                            : `No matching records found for ${clientName}.`}
                         </td>
                       </tr>
                     ) : (
-                      domainData.rows.map((row, idx) => (
-                        <tr key={row.id || idx} style={{ borderBottom: "1px solid #f1f5f9" }}>
-                          {domainData.columns.map((c) => (
-                            <td key={c} style={{ padding: "6px 9px", maxWidth: "260px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "#0f172a" }}>
-                              {formatCellPreview(row[c])}
-                            </td>
-                          ))}
-                        </tr>
-                      ))
+                      domainData.rows.map((row, idx) => {
+                        const isSelected = selectedRowIdx === idx;
+                        return (
+                          <tr
+                            key={row.id || row.key || row.client_id || idx}
+                            onClick={() => {
+                              setSelectedRowIdx((prev) => (prev === idx ? null : idx));
+                              setCopiedRowJson(false);
+                            }}
+                            style={{
+                              borderBottom: "1px solid #f1f5f9",
+                              background: isSelected ? "#eff6ff" : "#ffffff",
+                              cursor: "pointer",
+                            }}
+                          >
+                            {domainData.columns.map((c) => (
+                              <td key={c} style={{ padding: "6px 9px", maxWidth: "260px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "#0f172a" }}>
+                                {formatCellPreview(row[c])}
+                              </td>
+                            ))}
+                          </tr>
+                        );
+                      })
                     )}
                   </tbody>
                 </table>
               </div>
+              {selectedRowObj && (
+                <div
+                  style={{
+                    marginTop: "12px",
+                    border: "1px solid #93c5fd",
+                    borderRadius: "8px",
+                    background: "#f8fafc",
+                    padding: "12px 14px",
+                  }}
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px", marginBottom: "10px", flexWrap: "wrap" }}>
+                    <strong style={{ fontSize: "12.5px", color: "#0f172a" }}>
+                      Selected row details ({domainTable})
+                    </strong>
+                    <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (typeof navigator !== "undefined" && navigator.clipboard) {
+                            navigator.clipboard.writeText(JSON.stringify(selectedRowObj, null, 2));
+                            setCopiedRowJson(true);
+                            setTimeout(() => setCopiedRowJson(false), 2000);
+                          }
+                        }}
+                        style={{ padding: "4px 10px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#ffffff", fontSize: "11.5px", fontWeight: 600, cursor: "pointer" }}
+                      >
+                        {copiedRowJson ? "Copied JSON" : "Copy JSON"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedRowIdx(null)}
+                        style={{ padding: "4px 10px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#ffffff", fontSize: "11.5px", fontWeight: 600, cursor: "pointer" }}
+                      >
+                        Close
+                      </button>
+                    </div>
+                  </div>
+                  <div style={{ display: "grid", gridTemplateColumns: "minmax(180px, 240px) 1fr", gap: "6px 12px", fontSize: "11.5px", maxHeight: "260px", overflowY: "auto" }}>
+                    {domainData.columns.map((c) => {
+                      const formatted = formatRowDetailValue(selectedRowObj[c]);
+                      const isMultiline = formatted.includes("\n") || formatted.length > 100;
+                      return (
+                        <React.Fragment key={c}>
+                          <div style={{ fontFamily: "monospace", fontWeight: 600, color: "#475569", paddingTop: "2px" }}>
+                            {c}
+                          </div>
+                          <div style={{ color: "#0f172a", wordBreak: "break-word" }}>
+                            {isMultiline ? (
+                              <pre style={{ margin: 0, padding: "6px 8px", background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "5px", fontSize: "11px", whiteSpace: "pre-wrap", maxHeight: "140px", overflowY: "auto" }}>
+                                {formatted}
+                              </pre>
+                            ) : (
+                              <span style={{ fontFamily: typeof selectedRowObj[c] === "string" ? "inherit" : "monospace" }}>
+                                {formatted}
+                              </span>
+                            )}
+                          </div>
+                        </React.Fragment>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "10px", fontSize: "12px", color: "#475569" }}>
                 <span>
                   Showing {domainData.rows.length === 0 ? 0 : domainOffset + 1} to {domainOffset + domainData.rows.length} of {domainData.totalCount}

@@ -933,7 +933,6 @@ export const STAGE7C_ADMIN_SHEET_BRIDGE_ALLOWLIST = new Set([
   "components/ClientSheetModal.jsx",
   "components/DbView.jsx",
   "components/DbViewCoreSections.jsx",
-  "components/DbViewNativeAndPhase8Sections.jsx",
   "components/EditableSheetEditor.jsx",
   "components/FormattedVirtualSheetModal.jsx",
   "components/MasterComparisonSheetModal.jsx",

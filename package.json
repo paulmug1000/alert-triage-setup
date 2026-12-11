@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint --dir pages --dir components --dir hooks --dir contexts --dir services --dir utils --dir config",
-    "test": "node --test tests/reliability/*.test.mjs",
+    "test": "node --test --test-concurrency=4 tests/reliability/*.test.mjs",
     "check:static": "node scripts/check-stage-static-guards.mjs",
     "verify:audit:contracts": "node scripts/audit-track5-ui-api-contracts.mjs",
     "verify:audit:live-forensic": "node --env-file=.env.local scripts/audit-track3-live-forensic.mjs",

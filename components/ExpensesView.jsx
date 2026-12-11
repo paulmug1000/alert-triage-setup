@@ -158,6 +158,7 @@ export function computeBulkCopyPlan({
 }) {
   const targetFy = expensesData?.fyConfigs?.[targetFyIdx] || null;
   const allExpenses = Array.isArray(expensesData?.expenses) ? expensesData.expenses : [];
+  const rowKeyForExp = (e) => (e?.outgoingItemUuid ? `uuid:${e.outgoingItemUuid}` : `row:${e?.sheetRow}`);
   const allEditableRows = allExpenses.filter(
     (e) =>
       e.isPopulated &&
@@ -276,7 +277,7 @@ export function computeBulkCopyPlan({
       if (exactMatches.length > 0) {
         matchedCategoryCount++;
         exactMatches.forEach((m) => matchedBudgetIndices.add(m.bIdx));
-        rowBudgetMatches.set(getExpRowKey(exp), exactMatches);
+        rowBudgetMatches.set(rowKeyForExp(exp), exactMatches);
       } else {
         unmatchedPass1.push(exp);
       }
@@ -291,7 +292,7 @@ export function computeBulkCopyPlan({
       if (fallbackMatches.length > 0) {
         matchedCategoryCount++;
         fallbackMatches.forEach((m) => matchedBudgetIndices.add(m.bIdx));
-        rowBudgetMatches.set(getExpRowKey(exp), fallbackMatches);
+        rowBudgetMatches.set(rowKeyForExp(exp), fallbackMatches);
       } else {
         unmatchedExpenseNames.push(exp.category);
       }
@@ -439,7 +440,7 @@ export function computeBulkCopyPlan({
   let budgetMatchedRawTotal = 0;
 
   scopedRows.forEach((exp) => {
-    const expRowKey = getExpRowKey(exp);
+    const expRowKey = rowKeyForExp(exp);
     if (sourceMode === "budget" && !rowBudgetMatches.has(expRowKey)) {
       return;
     }
@@ -513,7 +514,7 @@ export function computeBulkCopyPlan({
   // Compute projected FY total across all populated editable categories after applying changes
   let projectedFyTotal = 0;
   allEditableRows.forEach((exp) => {
-    const expRowKey = getExpRowKey(exp);
+    const expRowKey = rowKeyForExp(exp);
     const months = exp.fyData?.[targetFy.id]?.months || [];
     months.forEach((m, mIdx) => {
       const key = `${expRowKey}_${mIdx}`;

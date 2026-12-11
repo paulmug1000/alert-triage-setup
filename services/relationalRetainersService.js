@@ -123,16 +123,16 @@ function isPureRelationalCtx_(sbCtx) {
 }
 
 async function repackConfirmedAndSyncBridgeSafely_(sbCtx, tabNames = ["Confirmed"], { recompute = false } = {}) {
-  if (sbCtx?.sheetBridgeMode === "live") {
+  const isLiveBridge = sbCtx?.sheetBridgeMode === "live";
+  const targetCtx = isLiveBridge ? { ...sbCtx, _suppressBridgeOutbound: true } : sbCtx;
+  await repackClientBridgeLayoutMap(targetCtx, { tabNames, recompute, forceForOffBridge: true });
+  await commitDirectRelationalProjectionToEngine_(targetCtx, tabNames);
+  if (isLiveBridge && sbCtx?.clientName) {
     const { pushSupabaseClientToSheet } = await import("./clientSheetBridgeService.js");
-    const supCtx = { ...sbCtx, _suppressBridgeOutbound: true };
-    await repackClientBridgeLayoutMap(supCtx, { tabNames, recompute, forceForOffBridge: true });
-    await commitDirectRelationalProjectionToEngine_(supCtx, tabNames);
-    await pushSupabaseClientToSheet(sbCtx.clientName);
-    return;
+    await pushSupabaseClientToSheet(sbCtx.clientName).catch((err) => {
+      console.warn(`[relationalRetainers] Live sheet bridge sync warning (${sbCtx.clientName}):`, err?.message);
+    });
   }
-  await repackClientBridgeLayoutMap(sbCtx, { tabNames, recompute, forceForOffBridge: true });
-  await commitDirectRelationalProjectionToEngine_(sbCtx, tabNames);
 }
 
 async function rebalanceVariableRetainerAutoPlaceholderExpense_(
@@ -316,7 +316,7 @@ export async function tidyUpRetainersDirect({
   if (sbCtx.sheetBridgeMode === "live") {
     await repackConfirmedAndSyncBridgeSafely_(sbCtx, ["Confirmed"], { recompute: true });
   } else {
-    await repackClientBridgeLayoutMap(sbCtx, { tabNames: ["Confirmed"], recompute: true });
+    await repackClientBridgeLayoutMap(sbCtx, { tabNames: ["Confirmed"], recompute: true, forceForOffBridge: true });
     await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"]);
   }
 

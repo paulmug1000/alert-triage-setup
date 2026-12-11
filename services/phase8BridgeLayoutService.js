@@ -3744,13 +3744,7 @@ export async function syncJobBridgeLayoutAfterDirectWrite(
     return { synced: false };
   }
   if (!forceForOffBridge && String(ctx?.sheetBridgeMode || "").trim().toLowerCase() === "off") {
-    const [{ data: pinE }, { data: pinP }] = await Promise.all([
-      supabase.from("pulse_sheet_bridge_layout_map").select("id").eq("client_id", ctx.clientId).eq("entity_id", jobId).limit(1).then((r) => (r.error ? { data: [] } : r)).catch(() => ({ data: [] })),
-      supabase.from("pulse_sheet_bridge_layout_map").select("id").eq("client_id", ctx.clientId).eq("parent_entity_id", jobId).limit(1).then((r) => (r.error ? { data: [] } : r)).catch(() => ({ data: [] })),
-    ]);
-    if (!pinE?.[0]?.id && !pinP?.[0]?.id) {
-      return { synced: false, skipped: true, reason: "bridge_off" };
-    }
+    return { synced: false, skipped: true, reason: "bridge_off" };
   }
 
   const effectiveTab = tabName === "Pipeline" ? "Pipeline" : "Confirmed";

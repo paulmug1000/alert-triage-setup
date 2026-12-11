@@ -153,34 +153,55 @@ function shouldAcceptCompiledSemantic_(existingSem, nextSem) {
   if (!nextSem) return false;
   if (!existingSem) return true;
   if (existingSem === nextSem) return false;
-  if (hasUuidEntityRef_(existingSem) && !hasUuidEntityRef_(nextSem) && maskEntityRefs_(existingSem) === maskEntityRefs_(nextSem)) {
+  if (hasUuidEntityRef_(existingSem)) return false;
+  if (
+    /@\{(?:inv|exp)\.\d+\./.test(existingSem) &&
+    !/@\{(?:inv|exp)\.\d+\./.test(nextSem) &&
+    !hasUuidEntityRef_(nextSem)
+  ) {
     return false;
   }
   return true;
 }
 
-function pruneStaleSemanticKeys_(sf, activeKeys, { pruneChildKeys = null } = {}) {
+function pruneStaleSemanticKeys_(sf, activeKeys, { pruneChildKeys = null, isPureEntity = false } = {}) {
   if (!sf || typeof sf !== "object") return sf;
+  const exactObj = sf._exact && typeof sf._exact === "object" ? sf._exact : null;
   for (const k of Object.keys(sf)) {
     if (PROTOTYPE_KEYS.has(k) || k.startsWith("_")) continue;
-    if (!activeKeys.has(k)) delete sf[k];
-  }
-  if (sf._exact && typeof sf._exact === "object") {
-    for (const k of Object.keys(sf._exact)) {
-      if (PROTOTYPE_KEYS.has(k) || !activeKeys.has(k)) delete sf._exact[k];
+    if (activeKeys.has(k)) continue;
+    const hasExactBacking = Boolean(exactObj && Object.prototype.hasOwnProperty.call(exactObj, k));
+    const hasNativeSemantic = /@\{/.test(String(sf[k] || "")) && !hasExactBacking;
+    const preservePureEntity = isPureEntity && !hasExactBacking;
+    if (!preservePureEntity && !hasNativeSemantic) {
+      delete sf[k];
     }
-    if (Object.keys(sf._exact).length === 0) delete sf._exact;
+  }
+  if (exactObj) {
+    for (const k of Object.keys(exactObj)) {
+      if (PROTOTYPE_KEYS.has(k) || !activeKeys.has(k)) delete exactObj[k];
+    }
+    if (Object.keys(exactObj).length === 0) delete sf._exact;
   }
   if (sf._computed && typeof sf._computed === "object") {
     for (const k of Object.keys(sf._computed)) {
-      if (PROTOTYPE_KEYS.has(k) || !activeKeys.has(k)) delete sf._computed[k];
+      if (PROTOTYPE_KEYS.has(k) || (!activeKeys.has(k) && !Object.prototype.hasOwnProperty.call(sf, k))) {
+        delete sf._computed[k];
+      }
     }
     if (Object.keys(sf._computed).length === 0) delete sf._computed;
   }
   if (pruneChildKeys && sf._child && typeof sf._child === "object") {
     sf._child = { ...sf._child };
     for (const ck of Object.keys(sf._child)) {
-      if (PROTOTYPE_KEYS.has(ck) || !pruneChildKeys.has(ck)) delete sf._child[ck];
+      if (PROTOTYPE_KEYS.has(ck)) {
+        delete sf._child[ck];
+        continue;
+      }
+      if (pruneChildKeys.has(ck)) continue;
+      if (!isPureEntity && !/@\{/.test(String(sf._child[ck] || ""))) {
+        delete sf._child[ck];
+      }
     }
     if (Object.keys(sf._child).length === 0) delete sf._child;
   }
@@ -191,6 +212,7 @@ function buildPureEntityFormulaStatesForTab_({
   tabName,
   placedJobs,
   isJobCostingDefault,
+  isPureEntity = false,
 }) {
   const peerByRow1 = new Map();
   for (const pj of placedJobs) {
@@ -388,7 +410,7 @@ function buildPureEntityFormulaStatesForTab_({
         }
       }
     }
-    pruneStaleSemanticKeys_(clonedJob.semantic_formulas, activeJobTopFields, { pruneChildKeys: activeJobChildKeys });
+    pruneStaleSemanticKeys_(clonedJob.semantic_formulas, activeJobTopFields, { pruneChildKeys: activeJobChildKeys, isPureEntity });
 
     const jobInvByOrder = new Map();
     const clonedInvs = (pj.mappedInvMeta || []).map((m, idx) => {
@@ -455,7 +477,7 @@ function buildPureEntityFormulaStatesForTab_({
           cloned.semantic_formulas[fName] = comp.semanticFormula;
         }
       }
-      pruneStaleSemanticKeys_(cloned.semantic_formulas, activeInvFields);
+      pruneStaleSemanticKeys_(cloned.semantic_formulas, activeInvFields, { isPureEntity });
       if (cloned.id) invsById.set(cloned.id, cloned);
       jobInvByOrder.set(ord, cloned);
       return { cloned, orig: inv, rowOffset: m.rowOffset, slotIndex: m.slotIndex };
@@ -532,7 +554,7 @@ function buildPureEntityFormulaStatesForTab_({
           cloned.semantic_formulas[fName] = comp.semanticFormula;
         }
       }
-      pruneStaleSemanticKeys_(cloned.semantic_formulas, activeExpFields);
+      pruneStaleSemanticKeys_(cloned.semantic_formulas, activeExpFields, { isPureEntity });
       if (cloned.id) expsById.set(cloned.id, cloned);
       jobExpByOrder.set(ord, cloned);
       return { cloned, orig: exp, rowOffset: m.rowOffset, slotIndex: m.slotIndex };
@@ -651,6 +673,7 @@ export async function syncRelationalJobCustomFormulasDirect_(
       tabName,
       placedJobs,
       isJobCostingDefault: isJobCosting,
+      isPureEntity: String(ctx?.stage2WriteMode || "").trim().toLowerCase() === "pure_entity",
     });
 
     const jobUpdates = [];

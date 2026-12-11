@@ -363,3 +363,36 @@ test("Cat76 Step 1: resolveJobCostingScalarSemantic_ preserves non-SQL jc_prop_s
   });
   assert.equal(vecFallback[0].directCosts, 2642.18);
 });
+
+test("Cat76 Sheets Rollout: revenue spread formula builders validate ranges, fix IV2/JC2, cover 27 Calcs cols + RevenueConf/Pipe, and default to dry-run", async () => {
+  const mod = await import("../../scripts/update-sheets-revenue-spread-formulas.mjs");
+  const checkedCount = mod.assertGeneratedFormulasValid();
+  // 12 ConfCalcs + 12 PipeCalcs + 27 Calcs + RevenueConf + RevenuePipe = 53
+  assert.equal(checkedCount, 53);
+
+  const confHelpers = mod.buildConfCalcsHelperFormulas();
+  assert.equal(confHelpers.length, 12);
+  // IV2 fixes Daily Rev bug (uses AG / IU, not AM - AL + 1)
+  assert.match(confHelpers[2], /AG2:AG5002.*IU2:IU5002/);
+  assert.doesNotMatch(confHelpers[2], /AM2:AM5002\s*-\s*AL2:AL5002/);
+  // JC2 fixes Flat Base Income bug (subtracts AH2:AH5002)
+  assert.match(confHelpers[9], /AG2:AG5002.*-\s*IF\(ISNUMBER\(AH2:AH5002\),\s*AH2:AH5002,\s*0\).*JA2:JA5002/);
+
+  const pipeHelpers = mod.buildPipeCalcsHelperFormulas();
+  assert.equal(pipeHelpers.length, 12);
+  assert.match(pipeHelpers[10], /^=MAP\(/);
+  assert.match(pipeHelpers[11], /^=MAP\(/);
+
+  for (const col of Object.keys(mod.EXPECTED_CALCS_HEADERS)) {
+    const f = mod.buildCalcsFormula(col, 2);
+    assert.ok(f.includes("KeyInfo!$D$15"), `Calcs col ${col} must read KeyInfo!$D$15`);
+  }
+  assert.ok(mod.buildRevenueConfFormula().includes("KeyInfo!$D$15"));
+  assert.ok(mod.buildRevenuePipeFormula().includes("KeyInfo!$D$15"));
+
+  const scriptSrc = fs.readFileSync(
+    path.join(REPO_ROOT, "scripts/update-sheets-revenue-spread-formulas.mjs"),
+    "utf8"
+  );
+  assert.match(scriptSrc, /apply:\s*false/);
+});

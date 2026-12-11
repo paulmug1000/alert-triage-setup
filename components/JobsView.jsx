@@ -4630,6 +4630,15 @@ export default function JobsView({
           flex-direction: column;
           gap: 12px;
         }
+        .jobs-expanded-subgrid > *,
+        .jobs-expanded-addl-grid > * {
+          min-width: 0;
+        }
+        @media (max-width: 1100px) {
+          .jobs-expanded-subgrid {
+            grid-template-columns: 1fr !important;
+          }
+        }
         @media (max-width: 768px) {
           .pma-jobs-desktop-table {
             display: none !important;
@@ -4655,6 +4664,12 @@ export default function JobsView({
           }
           .pma-jobs-search-input {
             padding-right: 40px !important;
+          }
+          .jobs-expanded-panel-inner {
+            padding: 12px !important;
+          }
+          .jobs-expanded-addl-grid {
+            grid-template-columns: 1fr !important;
           }
         }
       `}</style>

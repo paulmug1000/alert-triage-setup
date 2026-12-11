@@ -828,12 +828,6 @@ export default function PlaceInvoiceModal({
             height: 100% !important;
             max-height: 100% !important;
           }
-          .pma-place-modal-input,
-          .pma-place-modal-card input:not([type="checkbox"]):not([type="radio"]),
-          .pma-place-modal-card select,
-          .pma-place-modal-card textarea {
-            font-size: 16px !important;
-          }
         }
       `}</style>
       <div

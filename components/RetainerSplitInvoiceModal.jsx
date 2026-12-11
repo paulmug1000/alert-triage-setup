@@ -400,15 +400,6 @@ export default function RetainerSplitInvoiceModal({
         )}
         </div>
       </div>
-      <style>{`
-        @media (max-width: 768px) {
-          .retainer-split-modal-card input:not([type="checkbox"]):not([type="radio"]),
-          .retainer-split-modal-card select,
-          .retainer-split-modal-card textarea {
-            font-size: 16px !important;
-          }
-        }
-      `}</style>
     </div>
   );
 

@@ -3257,9 +3257,6 @@ export default function OutgoingsView({
             -webkit-overflow-scrolling: touch;
             padding-right: 2px;
           }
-          .pma-outgoings-search-input {
-            font-size: 16px !important;
-          }
         }
       `}</style>
 

@@ -304,15 +304,6 @@ export default function AddContractorModal({ clientId, clientName, onClose, onSu
         </form>
         </div>
       </div>
-      <style>{`
-        @media (max-width: 768px) {
-          .portal-add-contractor-modal-card input:not([type="checkbox"]):not([type="radio"]),
-          .portal-add-contractor-modal-card select,
-          .portal-add-contractor-modal-card textarea {
-            font-size: 16px !important;
-          }
-        }
-      `}</style>
     </div>
   );
 

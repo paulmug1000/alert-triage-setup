@@ -1283,15 +1283,6 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
           )}
         </div>
       </div>
-      <style>{`
-        @media (max-width: 768px) {
-          .outgoings-edit-modal-card input:not([type="checkbox"]):not([type="radio"]),
-          .outgoings-edit-modal-card select,
-          .outgoings-edit-modal-card textarea {
-            font-size: 16px !important;
-          }
-        }
-      `}</style>
     </div>
   );
 

@@ -266,6 +266,9 @@ export const JobDateInput = ({
         fontSize: "12px",
         color: "#334155",
         outline: "none",
+        minWidth: 0,
+        maxWidth: "100%",
+        boxSizing: "border-box",
         ...style
       }}
     />

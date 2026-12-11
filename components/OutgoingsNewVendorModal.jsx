@@ -85,7 +85,7 @@ export default function OutgoingsNewVendorModal({ newVendorData = {}, outgoingsC
     }
   };
 
-  const inputFont = mobileViewport ? "16px" : "14px";
+  const inputFont = "14px";
   const modalContent = (
     <div
       role="dialog"

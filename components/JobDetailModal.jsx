@@ -2461,7 +2461,7 @@ export default function JobDetailModal({
                     </div>
                   </div>
 
-                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))", gap: "12px" }}>
+                  <div className="job-detail-primary-grid" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(145px, 1fr))", gap: "12px" }}>
                     {/* Client Name */}
                     <div>
                       <label style={{ display: "block", fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "3px" }}>Client</label>
@@ -4739,11 +4739,16 @@ export default function JobDetailModal({
       <style>{`
         .job-detail-cards-grid {
           display: grid;
-          grid-template-columns: 1.2fr 1.4fr 1.4fr;
+          grid-template-columns: minmax(0, 1.2fr) minmax(0, 1.4fr) minmax(0, 1.4fr);
         }
         .job-detail-addl-info-grid {
           display: grid;
-          grid-template-columns: 1fr 1fr;
+          grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        }
+        .job-detail-primary-grid > *,
+        .job-detail-cards-grid > *,
+        .job-detail-addl-info-grid > * {
+          min-width: 0;
         }
         @media (max-width: 900px) {
           .job-detail-cards-grid {
@@ -4752,10 +4757,8 @@ export default function JobDetailModal({
           }
         }
         @media (max-width: 768px) {
-          .job-detail-modal-card input:not([type="checkbox"]):not([type="radio"]),
-          .job-detail-modal-card select,
-          .job-detail-modal-card textarea {
-            font-size: 16px !important;
+          .job-detail-addl-info-grid {
+            grid-template-columns: 1fr !important;
           }
         }
         @media (max-width: 640px) {
@@ -4777,9 +4780,6 @@ export default function JobDetailModal({
           }
           .job-detail-modal-footer {
             padding: 12px 14px !important;
-          }
-          .job-detail-addl-info-grid {
-            grid-template-columns: 1fr !important;
           }
           .job-detail-skeleton-grid-8 {
             grid-template-columns: 1fr 1fr !important;

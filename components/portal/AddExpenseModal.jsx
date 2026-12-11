@@ -325,15 +325,6 @@ export default function AddExpenseModal({ clientId, clientName, onClose, onSucce
         </form>
         </div>
       </div>
-      <style>{`
-        @media (max-width: 768px) {
-          .portal-add-expense-modal-card input:not([type="checkbox"]):not([type="radio"]),
-          .portal-add-expense-modal-card select,
-          .portal-add-expense-modal-card textarea {
-            font-size: 16px !important;
-          }
-        }
-      `}</style>
     </div>
   );
 

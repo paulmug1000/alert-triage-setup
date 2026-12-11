@@ -1077,15 +1077,6 @@ export default function OutgoingsDetailModal({
           )}
         </div>
       </div>
-      <style>{`
-        @media (max-width: 768px) {
-          .outgoings-detail-modal-card input:not([type="checkbox"]):not([type="radio"]),
-          .outgoings-detail-modal-card select,
-          .outgoings-detail-modal-card textarea {
-            font-size: 16px !important;
-          }
-        }
-      `}</style>
     </div>
   );
 

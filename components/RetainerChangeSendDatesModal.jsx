@@ -305,15 +305,6 @@ export default function RetainerChangeSendDatesModal({
           </button>
         </div>
       </div>
-      <style>{`
-        @media (max-width: 768px) {
-          .retainer-send-dates-modal-card input:not([type="checkbox"]):not([type="radio"]),
-          .retainer-send-dates-modal-card select,
-          .retainer-send-dates-modal-card textarea {
-            font-size: 16px !important;
-          }
-        }
-      `}</style>
     </div>
   );
 

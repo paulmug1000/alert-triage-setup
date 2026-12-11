@@ -521,7 +521,7 @@ export default function RetainersEditModal({ job, clientName, clientId, onClose,
     }
   };
 
-  const inputStyle = { width: "100%", padding: "7px 9px", border: "1px solid #ddd", borderRadius: "5px", fontSize: mobileViewport ? "16px" : "15px", boxSizing: "border-box" };
+  const inputStyle = { width: "100%", padding: "7px 9px", border: "1px solid #ddd", borderRadius: "5px", fontSize: "14px", boxSizing: "border-box" };
   const labelStyle = { display: "block", fontSize: "11px", fontWeight: "600", color: "#666", marginBottom: "3px" };
 
   const modalContent = (
@@ -1033,15 +1033,6 @@ export default function RetainersEditModal({ job, clientName, clientId, onClose,
         )}
         </div>
       </div>
-      <style>{`
-        @media (max-width: 768px) {
-          .retainers-edit-modal-card input:not([type="checkbox"]):not([type="radio"]),
-          .retainers-edit-modal-card select,
-          .retainers-edit-modal-card textarea {
-            font-size: 16px !important;
-          }
-        }
-      `}</style>
       {showConvertVarModal && !isVarRet && (() => {
         const slotDataForVar = extractJobRawSlotsForEligibility(job);
         const varConvertEligibility = evaluateVariableRetainerConversionEligibility({

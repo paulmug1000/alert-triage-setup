@@ -1399,9 +1399,6 @@ export default function InvoicesView({
             flex-direction: column;
             gap: 10px;
           }
-          .pma-invoices-search-input {
-            font-size: 16px !important;
-          }
         }
       `}</style>
 

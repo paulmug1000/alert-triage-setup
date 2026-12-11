@@ -1007,7 +1007,6 @@ export default function PerformanceBreakdownView({
             gap: 0.5rem !important;
           }
           .breakdown-select {
-            font-size: 16px !important;
             max-width: 100%;
             box-sizing: border-box;
             padding: 0.4rem 0.55rem !important;

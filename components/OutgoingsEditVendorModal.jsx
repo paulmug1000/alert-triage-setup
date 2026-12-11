@@ -115,7 +115,7 @@ export default function OutgoingsEditVendorModal({
     }
   };
 
-  const inputFont = mobileViewport ? "16px" : "13px";
+  const inputFont = "13px";
   const modalContent = (
     <div
       role="dialog"

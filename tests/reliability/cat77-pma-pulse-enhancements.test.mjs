@@ -302,7 +302,7 @@ test("Phase 10: Activity event-type classifier and sparse Supabase categories co
 
 test("Phase 11 & Rule 7/13: Version bumped cleanly and EoM sub-tabs shown in manage-as mode", () => {
   assert.match(SYSTEM_VERSION, /^\d+\.\d{3}$/);
-  assert.ok(parseFloat(SYSTEM_VERSION) >= 2.666, `Expected SYSTEM_VERSION >= 2.666, got ${SYSTEM_VERSION}`);
+  assert.ok(parseFloat(SYSTEM_VERSION) >= 2.67, `Expected SYSTEM_VERSION >= 2.670, got ${SYSTEM_VERSION}`);
 
   // Verify ToolsView no longer hides .eom-subview-tabs behind {!managedClient && (
   const toolsSrc = fs.readFileSync(path.join(ROOT, "components/ToolsView.jsx"), "utf8");
@@ -311,4 +311,20 @@ test("Phase 11 & Rule 7/13: Version bumped cleanly and EoM sub-tabs shown in man
 
   // Verify sanitizeSpreadsheetTerms handles non-admin messaging cleanly
   assert.equal(sanitizeSpreadsheetTerms("Master sheet synced for Row 14").toLowerCase().includes("master sheet"), false);
+});
+
+test("Nuanced iPhone auto-zoom guard and PMA Jobs date/likelihood layout hardening", () => {
+  const appSrc = fs.readFileSync(path.join(ROOT, "pages/_app.jsx"), "utf8");
+  assert.ok(appSrc.includes("DEFAULT_VIEWPORT = \"width=device-width, initial-scale=1, viewport-fit=cover\""));
+  assert.ok(appSrc.includes("IPHONE_NO_ZOOM_VIEWPORT = \"width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover\""));
+  assert.ok(appSrc.includes("/iPhone|iPod/i.test"));
+  assert.equal(/font-size:\s*16px\s*!important/i.test(appSrc), false);
+
+  const expandedRowSrc = fs.readFileSync(path.join(ROOT, "components/JobsViewExpandedRow.jsx"), "utf8");
+  assert.equal(expandedRowSrc.includes("<style>"), false);
+  assert.ok(expandedRowSrc.includes("minmax(0, 1fr) minmax(0, 1fr)"));
+
+  const helpersSrc = fs.readFileSync(path.join(ROOT, "components/jobsViewHelpers.jsx"), "utf8");
+  assert.ok(helpersSrc.includes("minWidth: 0"));
+  assert.ok(helpersSrc.includes("maxWidth: \"100%\""));
 });

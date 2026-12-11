@@ -460,15 +460,6 @@ export default function ConvertVariableRetainerModal({
         )}
         </div>
       </div>
-      <style>{`
-        @media (max-width: 768px) {
-          .convert-var-retainer-modal-card input:not([type="checkbox"]):not([type="radio"]),
-          .convert-var-retainer-modal-card select,
-          .convert-var-retainer-modal-card textarea {
-            font-size: 16px !important;
-          }
-        }
-      `}</style>
     </div>
   );
 

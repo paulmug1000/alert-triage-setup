@@ -1,4 +1,4 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useState } from "react";
 import Head from "next/head";
 import { Kumbh_Sans } from "next/font/google";
 import ErrorBoundary from "../components/ErrorBoundary";
@@ -10,7 +10,21 @@ const kumbhSans = Kumbh_Sans({
   variable: "--font-kumbh-sans",
 });
 
+const DEFAULT_VIEWPORT = "width=device-width, initial-scale=1, viewport-fit=cover";
+const IPHONE_NO_ZOOM_VIEWPORT = "width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover";
+
 export default function App({ Component, pageProps }) {
+  const [viewportContent, setViewportContent] = useState(DEFAULT_VIEWPORT);
+
+  // Prevent automatic focus-zoom on iPhone WebKit without inflating input/select font sizes.
+  // Safari/WebKit on iPhone still allows manual pinch-to-zoom; Android, iPad, and desktop keep the default.
+  useEffect(() => {
+    if (typeof navigator === "undefined") return;
+    if (/iPhone|iPod/i.test(String(navigator.userAgent || ""))) {
+      setViewportContent(IPHONE_NO_ZOOM_VIEWPORT);
+    }
+  }, []);
+
   // Eagerly preload and pin brand logos in memory so PMA <-> Pulse transitions paint instantaneously
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -35,7 +49,7 @@ export default function App({ Component, pageProps }) {
   return (
     <>
       <Head>
-        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+        <meta key="viewport" name="viewport" content={viewportContent} />
       </Head>
       <style jsx global>{`
         :root {
@@ -57,13 +71,6 @@ export default function App({ Component, pageProps }) {
         }
         html, body, button, input, select, textarea {
           font-family: var(--font-pulse-sans);
-        }
-        @media (max-width: 768px), (hover: none) and (pointer: coarse) and (max-width: 1024px) {
-          input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="hidden"]),
-          select,
-          textarea {
-            font-size: 16px !important;
-          }
         }
         html, body {
           margin: 0;

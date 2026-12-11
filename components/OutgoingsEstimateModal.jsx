@@ -182,7 +182,7 @@ export default function OutgoingsEstimateModal({ estimateData, outgoingsData, up
     }
   };
 
-  const inputFont = mobileViewport ? "16px" : "14px";
+  const inputFont = "14px";
   const modalContent = (
     <div
       role="dialog"
@@ -290,15 +290,6 @@ export default function OutgoingsEstimateModal({ estimateData, outgoingsData, up
           </button>
         </div>
       </div>
-      <style>{`
-        @media (max-width: 768px) {
-          .outgoings-estimate-modal-card input:not([type="checkbox"]):not([type="radio"]),
-          .outgoings-estimate-modal-card select,
-          .outgoings-estimate-modal-card textarea {
-            font-size: 16px !important;
-          }
-        }
-      `}</style>
     </div>
   );
 

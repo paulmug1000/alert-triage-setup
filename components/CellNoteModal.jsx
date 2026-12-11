@@ -275,13 +275,6 @@ export default function CellNoteModal({
           </div>
         </div>
       </div>
-      <style>{`
-        @media (max-width: 768px) {
-          .cell-note-modal-card textarea {
-            font-size: 16px !important;
-          }
-        }
-      `}</style>
     </div>
   );
 

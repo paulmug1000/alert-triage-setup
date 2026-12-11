@@ -1657,16 +1657,6 @@ export default function AssignAccountingItemsModal({
         </div>
       </div>
 
-      <style>{`
-        @media (max-width: 768px) {
-          .assign-items-modal-card input:not([type="checkbox"]):not([type="radio"]),
-          .assign-items-modal-card select,
-          .assign-items-modal-card textarea {
-            font-size: 16px !important;
-          }
-        }
-      `}</style>
-
       {viewingInvoiceDetails && (
         <InvoiceDetailsModal
           isOpen={Boolean(viewingInvoiceDetails)}

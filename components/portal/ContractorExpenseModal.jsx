@@ -787,15 +787,6 @@ export default function ContractorExpenseModal({
         )}
         </div>
       </div>
-      <style>{`
-        @media (max-width: 768px) {
-          .portal-contractor-expense-modal-card input:not([type="checkbox"]):not([type="radio"]),
-          .portal-contractor-expense-modal-card select,
-          .portal-contractor-expense-modal-card textarea {
-            font-size: 16px !important;
-          }
-        }
-      `}</style>
     </div>
   );
 

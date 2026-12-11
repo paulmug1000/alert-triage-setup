@@ -1447,9 +1447,6 @@ export default function PulseNotesDrawer({
           .pulse-notes-composer {
             padding: 12px 16px max(14px, env(safe-area-inset-bottom)) !important;
           }
-          .pulse-notes-input {
-            font-size: 16px !important;
-          }
         }
         @media (max-height: 520px) {
           .pulse-notes-panel {

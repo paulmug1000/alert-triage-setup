@@ -1505,7 +1505,6 @@ export default function CashflowBreakdownView({
             gap: 0.5rem !important;
           }
           .breakdown-select {
-            font-size: 16px !important;
             max-width: 100%;
             box-sizing: border-box;
             padding: 0.45rem 0.65rem !important;

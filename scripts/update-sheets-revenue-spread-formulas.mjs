@@ -751,6 +751,31 @@ async function applyTargetSheet({ rawSheets, target, apply }) {
 
   await new Promise((r) => setTimeout(r, 1500));
 
+  if (sheetByName.has("Cash")) {
+    const tailRes = await rawSheets.spreadsheets.values.batchGet({
+      spreadsheetId: sheetId,
+      ranges: ["'Cash'!AK4", "'Cash'!AK45"],
+      valueRenderOption: "FORMULA",
+    });
+    const tailUpdates = [];
+    for (const vr of tailRes.data.valueRanges || []) {
+      const f = vr.values?.[0]?.[0];
+      if (typeof f === "string" && f.startsWith("=")) {
+        tailUpdates.push({ range: vr.range, values: [[f]] });
+      }
+    }
+    if (tailUpdates.length > 0) {
+      await rawSheets.spreadsheets.values.batchUpdate({
+        spreadsheetId: sheetId,
+        requestBody: {
+          valueInputOption: "USER_ENTERED",
+          data: tailUpdates,
+        },
+      });
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  }
+
   let verifyRes = null;
   let lastVerifyErr = null;
   for (let attempt = 1; attempt <= 3; attempt++) {

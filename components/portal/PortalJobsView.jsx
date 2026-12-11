@@ -7399,13 +7399,6 @@ export default function PortalJobsView({
           min-width: 0;
           box-sizing: border-box;
         }
-        @media (max-width: 768px) {
-          .portal-job-modal-body :global(input:not([type="checkbox"]):not([type="radio"])),
-          .portal-job-modal-body :global(select),
-          .portal-job-modal-body :global(textarea) {
-            font-size: 16px !important;
-          }
-        }
         @media (max-width: 640px) {
           .portal-job-modal-overlay {
             padding: 0.5rem !important;

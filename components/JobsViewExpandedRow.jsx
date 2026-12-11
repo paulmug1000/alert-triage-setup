@@ -765,7 +765,7 @@ export default function JobsViewExpandedRow({ ctx, row }) {
                                       })()}
 
                                       {/* Sub-grid of cards */}
-                                      <div className="jobs-expanded-subgrid" style={{ display: "grid", gridTemplateColumns: "1.2fr 1.4fr 1.4fr", gap: "16px", marginBottom: "16px" }}>
+                                      <div className="jobs-expanded-subgrid" style={{ display: "grid", gridTemplateColumns: "minmax(0, 1.2fr) minmax(0, 1.4fr) minmax(0, 1.4fr)", gap: "16px", marginBottom: "16px" }}>
                                         {/* Card 1: Additional Job Details */}
                                         <div
                                           id={`pma-job-card-${jobKey}-details`}
@@ -781,7 +781,7 @@ export default function JobsViewExpandedRow({ ctx, row }) {
                                             Additional Information
                                           </div>
 
-                                          <div className="jobs-expanded-addl-grid" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
+                                          <div className="jobs-expanded-addl-grid" style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)", gap: "10px" }}>
                                             {/* Date Confirmed / Date Added */}
                                             <div>
                                               <label style={{ display: "block", fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "3px" }}>
@@ -2242,21 +2242,6 @@ export default function JobsViewExpandedRow({ ctx, row }) {
                                   </td>
                                 </tr>
                               )}
-      <style>{`
-        @media (max-width: 960px) {
-          .jobs-expanded-subgrid {
-            grid-template-columns: 1fr !important;
-          }
-        }
-        @media (max-width: 640px) {
-          .jobs-expanded-panel-inner {
-            padding: 12px !important;
-          }
-          .jobs-expanded-addl-grid {
-            grid-template-columns: 1fr !important;
-          }
-        }
-      `}</style>
     </>
   );
 }

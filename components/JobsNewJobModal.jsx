@@ -1845,11 +1845,6 @@ export default function JobsNewJobModal({
       </div>
       <style>{`
         @media (max-width: 768px) {
-          .jobs-new-job-modal-card input:not([type="checkbox"]):not([type="radio"]),
-          .jobs-new-job-modal-card select,
-          .jobs-new-job-modal-card textarea {
-            font-size: 16px !important;
-          }
           .new-job-grid-4,
           .new-job-grid-2-2-1-2,
           .new-job-grid-12-1-1-1 {

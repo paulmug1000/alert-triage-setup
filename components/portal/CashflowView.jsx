@@ -18,6 +18,13 @@ import {
 } from "./PerformanceExpandedRows";
 import { downloadCsv } from "../../utils/helpers";
 import PulseNoteTrigger from "./PulseNoteTrigger";
+import PulseCompareTrigger, { CompareSelectionBadge, getCompareCellOverlayStyle } from "./PulseCompareTrigger";
+import { usePulseCompareOptional } from "../../contexts/PulseCompareContext";
+import {
+  createFigureSnapshot,
+  buildCompositeRowDeepDiveData,
+  normalizeComparisonMetric,
+} from "../../services/figureComparisonHelper";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { buildScreenNoteKey } from "../../utils/pulseNotesKeys";
 import { readPortalSearchParams, syncPortalViewParams, parseBoolParam } from "../../utils/portalUrlState";
@@ -47,6 +54,7 @@ export default function CashflowView({
   const [expandedRows, setExpandedRows] = useState({});
   const [expandedSubNodes, setExpandedSubNodes] = useState({});
   const { openNotes, getEntitySummary } = usePulseNotes();
+  const compareApi = usePulseCompareOptional();
 
   useEffect(() => {
     setExpandedRows({});
@@ -225,7 +233,134 @@ export default function CashflowView({
   };
 
   // Deep dive cell click
-  const handleCellClick = (e, rowLabel, val, mIdx, ddType, cellNote = "", flatBreakdown = null, rawVal = undefined) => {
+  const buildCashCompareSnapshot = ({
+    sectionKey, // "excl" | "incl"
+    rowLabel,
+    mIdx,
+    rawVal,
+    displayVal = "",
+    ddType = "",
+    detail = null,
+  }) => {
+    const sourceType = sectionKey === "incl" ? "cash_incl" : "cash_excl";
+    const sourceBadge = sectionKey === "incl" ? "Cashflow (incl. pipeline)" : "Cashflow (excl. pipeline)";
+    const monthLabel = rollingMonths[mIdx] || `Month ${mIdx + 1}`;
+    const parsedTargetDate = DeepDiveEngine.parseHeaderDate(monthLabel) || new Date();
+    const norm = normalizeComparisonMetric(rowLabel, { ddType, isCash: true });
+    const detailsList = sectionKey === "incl" ? inclDetails : exclDetails;
+
+    let subLines = [];
+    if (norm.metricKey === "cash_net") {
+      subLines = detailsList
+        .map((d) => {
+          const rv = d.rawValues?.[mIdx];
+          const valNum = typeof rv === "number" && Number.isFinite(rv) ? rv : parseMoney(d.values?.[mIdx]);
+          if (Math.abs(valNum) < 0.005) return null;
+          return { key: d.ddType || d.label, label: d.label, amount: valNum, ddType: d.ddType };
+        })
+        .filter(Boolean);
+    } else if (norm.metricKey === "cash_closing") {
+      const openArr = sectionKey === "incl" ? inclRawOpening : exclRawOpening;
+      const netArr = sectionKey === "incl" ? inclRawNet : exclRawNet;
+      subLines = [
+        { key: "opening_balance", label: "Opening balance", amount: openArr[mIdx] || 0 },
+        { key: "net_cash_movement", label: "Net cash movement", amount: netArr[mIdx] || 0 },
+      ];
+    }
+
+    let ddData = null;
+    if (ddType) {
+      const flatBreakdown = detail?.getBreakdown ? detail.getBreakdown(mIdx) : null;
+      const cellNote = detail?.getNote ? detail.getNote(mIdx) : "";
+      ddData = buildDeepDiveData({
+        ddType,
+        periodLabel: monthLabel,
+        monthIndex: mIdx,
+        cellValue: rawVal,
+        yearIndex: 1,
+        targetDate: parsedTargetDate,
+        keyData,
+        isRestricted: isSenior,
+        cellNote,
+        flatBreakdown,
+      });
+    }
+
+    return createFigureSnapshot({
+      sourceType,
+      sourceBadge,
+      label: rowLabel,
+      ddType,
+      isCash: true,
+      fyLabel: "",
+      periodLabel: monthLabel,
+      periodKey: `${sourceType}::m_${mIdx}`,
+      rawValue: rawVal,
+      displayValue: displayVal || formatMoney(rawVal),
+      periodStatus: mIdx === 0 && hasActualClosingForLatest ? "actual" : "forecast",
+      yearIdx: 1,
+      monthIdx: mIdx,
+      currencySymbol,
+      thousandsSeparator,
+      isSenior,
+      subLines,
+      deepDiveData: ddData,
+      keyData,
+      targetDate: parsedTargetDate,
+      rehydrateSpec: { targetDateMs: parsedTargetDate.getTime() },
+    });
+  };
+
+  const handleCashSummaryCellClick = (e, sectionKey, rowLabel, mIdx, rawVal, displayVal) => {
+    e.stopPropagation();
+    const snap = buildCashCompareSnapshot({ sectionKey, rowLabel, mIdx, rawVal, displayVal });
+    if (compareApi?.shouldInterceptCellClick(e)) {
+      if (snap) compareApi.toggleFigure(snap);
+      return;
+    }
+    const monthLabel = rollingMonths[mIdx] || `Month ${mIdx + 1}`;
+    const ddData = buildCompositeRowDeepDiveData({
+      metricKey: snap?.metricKey || "cash_net",
+      rowLabel,
+      periodLabel: monthLabel,
+      cellVal: rawVal,
+      subLines: snap?.subLines || [],
+      keyData,
+      yearIndex: 1,
+      monthIndex: mIdx,
+      isSenior,
+    });
+    setActivePopover({
+      isOpen: true,
+      targetRect: e.currentTarget.getBoundingClientRect(),
+      title: ddData.title,
+      period: ddData.period,
+      total: ddData.total,
+      items: [],
+      sections: ddData.sections,
+      isLoading: false,
+      compareSnapshot: snap,
+      _clickParams: null,
+    });
+  };
+
+  const handleCellClick = (e, rowLabel, val, mIdx, ddType, cellNote = "", flatBreakdown = null, rawVal = undefined, sectionKey = "excl", detail = null) => {
+    const effectiveCellVal = typeof rawVal === "number" && Number.isFinite(rawVal) ? rawVal : val;
+    if (compareApi?.shouldInterceptCellClick(e)) {
+      e.stopPropagation();
+      const snap = buildCashCompareSnapshot({
+        sectionKey,
+        rowLabel,
+        mIdx,
+        rawVal: effectiveCellVal,
+        displayVal: val,
+        ddType,
+        detail,
+      });
+      if (snap) compareApi.toggleFigure(snap);
+      return;
+    }
+
     if (!ddType || !val || val === "—" || Math.abs(parseMoney(val)) < 0.001) return;
 
     const monthLabel = rollingMonths[mIdx] || `Month ${mIdx + 1}`;
@@ -233,7 +368,6 @@ export default function CashflowView({
     const parsedTargetDate = DeepDiveEngine.parseHeaderDate(rollingMonths[mIdx]) || new Date();
 
     const isDataLoading = !keyData || isLoading;
-    const effectiveCellVal = typeof rawVal === "number" && Number.isFinite(rawVal) ? rawVal : val;
 
     const ddData = buildDeepDiveData({
       ddType,
@@ -248,6 +382,16 @@ export default function CashflowView({
       flatBreakdown,
     });
 
+    const compareSnapshot = buildCashCompareSnapshot({
+      sectionKey,
+      rowLabel,
+      mIdx,
+      rawVal: effectiveCellVal,
+      displayVal: val,
+      ddType,
+      detail,
+    });
+
     setActivePopover({
       isOpen: true,
       targetRect: rect,
@@ -257,6 +401,7 @@ export default function CashflowView({
       items: ddData.items,
       sections: ddData.sections,
       isLoading: isDataLoading,
+      compareSnapshot,
       _clickParams: { ddType, monthLabel, mIdx, val: effectiveCellVal, parsedTargetDate, rect, cellNote, flatBreakdown },
     });
   };
@@ -396,12 +541,18 @@ export default function CashflowView({
 
   // Row data definitions matching canonical semantic cash metrics
   const exclOpening = getValues(exclRows, ["opening balance"], ["opening_balance"]);
+  const exclRawOpening = getRawValues(exclRows, ["opening balance"], ["opening_balance"]);
   const exclNet = getValues(exclRows, ["net cash movement"], ["net_cash_movement"]);
+  const exclRawNet = getRawValues(exclRows, ["net cash movement"], ["net_cash_movement"]);
   const rawExclClosing = getValues(exclRows, ["closing balance"], ["closing_balance"]);
+  const rawExclClosingNums = getRawValues(exclRows, ["closing balance"], ["closing_balance"]);
 
   const inclOpening = getValues(inclRows, ["opening balance"], ["opening_balance"]);
+  const inclRawOpening = getRawValues(inclRows, ["opening balance"], ["opening_balance"]);
   const inclNet = getValues(inclRows, ["net cash movement"], ["net_cash_movement"]);
+  const inclRawNet = getRawValues(inclRows, ["net cash movement"], ["net_cash_movement"]);
   const rawInclClosing = getValues(inclRows, ["closing balance"], ["closing_balance"]);
+  const rawInclClosingNums = getRawValues(inclRows, ["closing balance"], ["closing_balance"]);
 
   // Actual closing balance check for the first month (previous calendar month)
   // Per business rule: if actual closing balance exists for month 0, it overrides the calculated closing balance for month 0
@@ -422,6 +573,12 @@ export default function CashflowView({
 
   const exclClosing = applyActualClosing(rawExclClosing);
   const inclClosing = applyActualClosing(rawInclClosing);
+  const exclRawClosing = hasActualClosingForLatest && rawExclClosingNums.length > 0
+    ? [parseMoney(actual0Raw), ...rawExclClosingNums.slice(1)]
+    : rawExclClosingNums;
+  const inclRawClosing = hasActualClosingForLatest && rawInclClosingNums.length > 0
+    ? [parseMoney(actual0Raw), ...rawInclClosingNums.slice(1)]
+    : rawInclClosingNums;
 
   const isPassThrough =
     String(keyData?.outgoingsMeta?.mode || "").toLowerCase().includes("income") ||
@@ -670,6 +827,7 @@ export default function CashflowView({
         thousandsSeparator={thousandsSeparator}
         onClose={() => setActivePopover(null)}
         isLoading={Boolean(!keyData || isLoading || activePopover?.isLoading)}
+        compareSnapshot={activePopover?.compareSnapshot || null}
       />
 
       {/* Action Bar */}
@@ -687,6 +845,7 @@ export default function CashflowView({
         </h2>
 
         <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+          <PulseCompareTrigger variant="toolbar" />
           {(() => {
             const noteKey = buildScreenNoteKey("cash");
             const noteSum = getEntitySummary(noteKey);
@@ -936,11 +1095,42 @@ export default function CashflowView({
                   {/* Opening balance */}
                   <tr style={{ background: "#ffffff", borderBottom: "1px solid #f1f5f9", height: "42px" }}>
                     <td style={{ ...stickyColStyle, background: "#ffffff", color: "#334155" }}>Opening balance</td>
-                    {exclOpening.map((val, idx) => (
-                      <td key={idx} style={{ ...dataCellStyle, color: "#334155", background: "#ffffff" }}>
-                        {val}
-                      </td>
-                    ))}
+                    {exclOpening.map((val, idx) => {
+                      const snap = buildCashCompareSnapshot({
+                        sectionKey: "excl",
+                        rowLabel: "Opening balance",
+                        mIdx: idx,
+                        rawVal: exclRawOpening[idx] ?? parseMoney(val),
+                        displayVal: val,
+                      });
+                      const selOrder = snap ? compareApi?.getSelectionOrder(snap.id) || 0 : 0;
+                      const compareStyle = getCompareCellOverlayStyle({
+                        isSelected: selOrder > 0,
+                        isMajor: false,
+                        isCompareMode: Boolean(compareApi?.isCompareMode),
+                        isSelectable: Boolean(snap),
+                      });
+                      return (
+                        <td
+                          key={idx}
+                          onClick={(e) => {
+                            if (snap && compareApi?.shouldInterceptCellClick(e)) {
+                              e.stopPropagation();
+                              compareApi.toggleFigure(snap);
+                            }
+                          }}
+                          style={{
+                            ...dataCellStyle,
+                            color: "#334155",
+                            background: "#ffffff",
+                            ...compareStyle,
+                          }}
+                        >
+                          <CompareSelectionBadge order={selOrder} isMajor={false} />
+                          {val}
+                        </td>
+                      );
+                    })}
                   </tr>
 
                   {/* Net cash movement accordion */}
@@ -981,18 +1171,41 @@ export default function CashflowView({
                       </svg>
                       Net cash movement
                     </td>
-                    {exclNet.map((val, idx) => (
-                      <td
-                        key={idx}
-                        style={{
-                          ...dataCellStyle,
-                          fontWeight: 600,
-                          background: "inherit",
-                        }}
-                      >
-                        {val}
-                      </td>
-                    ))}
+                    {exclNet.map((val, idx) => {
+                      const rawV = exclRawNet[idx] ?? parseMoney(val);
+                      const snap = buildCashCompareSnapshot({
+                        sectionKey: "excl",
+                        rowLabel: "Net cash movement",
+                        mIdx: idx,
+                        rawVal: rawV,
+                        displayVal: val,
+                      });
+                      const selOrder = snap ? compareApi?.getSelectionOrder(snap.id) || 0 : 0;
+                      const compareStyle = getCompareCellOverlayStyle({
+                        isSelected: selOrder > 0,
+                        isMajor: false,
+                        isCompareMode: Boolean(compareApi?.isCompareMode),
+                        isSelectable: Boolean(snap),
+                      });
+                      return (
+                        <td
+                          key={idx}
+                          onClick={(e) => handleCashSummaryCellClick(e, "excl", "Net cash movement", idx, rawV, val)}
+                          style={{
+                            ...dataCellStyle,
+                            fontWeight: 600,
+                            background: "inherit",
+                            cursor: "pointer",
+                            textDecoration: !compareApi?.isCompareMode ? "underline dashed #94a3b8 1px" : "none",
+                            textUnderlineOffset: "2px",
+                            ...compareStyle,
+                          }}
+                        >
+                          <CompareSelectionBadge order={selOrder} isMajor={false} />
+                          {val}
+                        </td>
+                      );
+                    })}
                   </tr>
 
                   {/* Sub-rows when open */}
@@ -1037,21 +1250,50 @@ export default function CashflowView({
                             </td>
                             {detail.values.map((val, mIdx) => {
                               const isClickable = Boolean(detail.ddType && val && val !== "—" && Math.abs(parseMoney(val)) >= 0.001);
+                              const rawV = detail.rawValues?.[mIdx] ?? parseMoney(val);
+                              const snap = val && val !== "—" ? buildCashCompareSnapshot({
+                                sectionKey: "excl",
+                                rowLabel: detail.label,
+                                mIdx,
+                                rawVal: rawV,
+                                displayVal: val,
+                                ddType: detail.ddType,
+                                detail,
+                              }) : null;
+                              const selOrder = snap ? compareApi?.getSelectionOrder(snap.id) || 0 : 0;
+                              const canCompare = Boolean(compareApi?.isCompareMode && snap);
+                              const compareStyle = getCompareCellOverlayStyle({
+                                isSelected: selOrder > 0,
+                                isMajor: false,
+                                isCompareMode: Boolean(compareApi?.isCompareMode),
+                                isSelectable: Boolean(snap),
+                              });
 
                               return (
                                 <td
                                   key={mIdx}
-                                  onClick={(e) => isClickable && handleCellClick(e, detail.label, val, mIdx, detail.ddType, detail.getNote ? detail.getNote(mIdx) : "", detail.getBreakdown ? detail.getBreakdown(mIdx) : null, detail.rawValues?.[mIdx])}
+                                  onClick={(e) => {
+                                    if (snap && compareApi?.shouldInterceptCellClick(e)) {
+                                      e.stopPropagation();
+                                      compareApi.toggleFigure(snap);
+                                      return;
+                                    }
+                                    if (isClickable) {
+                                      handleCellClick(e, detail.label, val, mIdx, detail.ddType, detail.getNote ? detail.getNote(mIdx) : "", detail.getBreakdown ? detail.getBreakdown(mIdx) : null, detail.rawValues?.[mIdx], "excl", detail);
+                                    }
+                                  }}
                                   style={{
                                     ...dataCellStyle,
                                     background: "inherit",
                                     color: isClickable ? "#0047AB" : "#475569",
                                     fontSize: "12px",
-                                    cursor: isClickable ? "pointer" : "default",
-                                    textDecoration: isClickable ? "underline dashed #0047AB 1px" : "none",
+                                    cursor: isClickable || canCompare ? "pointer" : "default",
+                                    textDecoration: isClickable && !compareApi?.isCompareMode ? "underline dashed #0047AB 1px" : "none",
                                     textUnderlineOffset: isClickable ? "2px" : "initial",
+                                    ...compareStyle,
                                   }}
                                 >
+                                  <CompareSelectionBadge order={selOrder} isMajor={false} />
                                   {val}
                                 </td>
                               );
@@ -1068,6 +1310,26 @@ export default function CashflowView({
                               currencySymbol={currencySymbol}
                               thousandsSeparator={thousandsSeparator}
                               isLoading={KEY_DATA_CASH_TYPES.includes(detail.ddType) && !keyData}
+                              compareApi={compareApi}
+                              buildSubCompareSnapshot={(node, mIdx, rawVal) => {
+                                const parentNorm = normalizeComparisonMetric(detail.label, { ddType: detail.ddType, isCash: true });
+                                const monthLabel = rollingMonths[mIdx] || `Month ${mIdx + 1}`;
+                                return createFigureSnapshot({
+                                  sourceType: "cash_excl",
+                                  sourceBadge: "Cashflow (excl. pipeline)",
+                                  label: node.label,
+                                  isExpandedSub: true,
+                                  parentMetricKey: parentNorm.metricKey,
+                                  periodLabel: monthLabel,
+                                  periodKey: `cash_excl::m_${mIdx}`,
+                                  rawValue: rawVal,
+                                  periodStatus: mIdx === 0 && hasActualClosingForLatest ? "actual" : "forecast",
+                                  monthIdx: mIdx,
+                                  currencySymbol,
+                                  thousandsSeparator,
+                                  isSenior,
+                                });
+                              }}
                               onCellPopoverClick={handleExpandedCashCellClick}
                               underlineColor="#0047AB"
                               firstColBaseStyle={{
@@ -1103,9 +1365,25 @@ export default function CashflowView({
                     </td>
                     {exclClosing.map((val, idx) => {
                       const isNeg = parseMoney(val) < -0.001;
+                      const rawV = exclRawClosing[idx] ?? parseMoney(val);
+                      const snap = buildCashCompareSnapshot({
+                        sectionKey: "excl",
+                        rowLabel: "Closing balance",
+                        mIdx: idx,
+                        rawVal: rawV,
+                        displayVal: val,
+                      });
+                      const selOrder = snap ? compareApi?.getSelectionOrder(snap.id) || 0 : 0;
+                      const compareStyle = getCompareCellOverlayStyle({
+                        isSelected: selOrder > 0,
+                        isMajor: false,
+                        isCompareMode: Boolean(compareApi?.isCompareMode),
+                        isSelectable: Boolean(snap),
+                      });
                       return (
                         <td
                           key={idx}
+                          onClick={(e) => handleCashSummaryCellClick(e, "excl", "Closing balance", idx, rawV, val)}
                           style={{
                             ...dataCellStyle,
                             fontWeight: 800,
@@ -1115,8 +1393,11 @@ export default function CashflowView({
                             borderTop: "2px solid #cbd5e1",
                             borderBottom: "2px solid #cbd5e1",
                             padding: "13px 12px",
+                            cursor: "pointer",
+                            ...compareStyle,
                           }}
                         >
+                          <CompareSelectionBadge order={selOrder} isMajor={false} />
                           {val}
                         </td>
                       );
@@ -1153,11 +1434,42 @@ export default function CashflowView({
                   {/* Opening balance */}
                   <tr style={{ background: "#ffffff", borderBottom: "1px solid #f1f5f9", height: "42px" }}>
                     <td style={{ ...stickyColStyle, background: "#ffffff", color: "#334155" }}>Opening balance</td>
-                    {inclOpening.map((val, idx) => (
-                      <td key={idx} style={{ ...dataCellStyle, color: "#334155", background: "#ffffff" }}>
-                        {val}
-                      </td>
-                    ))}
+                    {inclOpening.map((val, idx) => {
+                      const snap = buildCashCompareSnapshot({
+                        sectionKey: "incl",
+                        rowLabel: "Opening balance",
+                        mIdx: idx,
+                        rawVal: inclRawOpening[idx] ?? parseMoney(val),
+                        displayVal: val,
+                      });
+                      const selOrder = snap ? compareApi?.getSelectionOrder(snap.id) || 0 : 0;
+                      const compareStyle = getCompareCellOverlayStyle({
+                        isSelected: selOrder > 0,
+                        isMajor: false,
+                        isCompareMode: Boolean(compareApi?.isCompareMode),
+                        isSelectable: Boolean(snap),
+                      });
+                      return (
+                        <td
+                          key={idx}
+                          onClick={(e) => {
+                            if (snap && compareApi?.shouldInterceptCellClick(e)) {
+                              e.stopPropagation();
+                              compareApi.toggleFigure(snap);
+                            }
+                          }}
+                          style={{
+                            ...dataCellStyle,
+                            color: "#334155",
+                            background: "#ffffff",
+                            ...compareStyle,
+                          }}
+                        >
+                          <CompareSelectionBadge order={selOrder} isMajor={false} />
+                          {val}
+                        </td>
+                      );
+                    })}
                   </tr>
 
                   {/* Net cash movement accordion */}
@@ -1198,18 +1510,41 @@ export default function CashflowView({
                       </svg>
                       Net cash movement
                     </td>
-                    {inclNet.map((val, idx) => (
-                      <td
-                        key={idx}
-                        style={{
-                          ...dataCellStyle,
-                          fontWeight: 600,
-                          background: "inherit",
-                        }}
-                      >
-                        {val}
-                      </td>
-                    ))}
+                    {inclNet.map((val, idx) => {
+                      const rawV = inclRawNet[idx] ?? parseMoney(val);
+                      const snap = buildCashCompareSnapshot({
+                        sectionKey: "incl",
+                        rowLabel: "Net cash movement",
+                        mIdx: idx,
+                        rawVal: rawV,
+                        displayVal: val,
+                      });
+                      const selOrder = snap ? compareApi?.getSelectionOrder(snap.id) || 0 : 0;
+                      const compareStyle = getCompareCellOverlayStyle({
+                        isSelected: selOrder > 0,
+                        isMajor: false,
+                        isCompareMode: Boolean(compareApi?.isCompareMode),
+                        isSelectable: Boolean(snap),
+                      });
+                      return (
+                        <td
+                          key={idx}
+                          onClick={(e) => handleCashSummaryCellClick(e, "incl", "Net cash movement", idx, rawV, val)}
+                          style={{
+                            ...dataCellStyle,
+                            fontWeight: 600,
+                            background: "inherit",
+                            cursor: "pointer",
+                            textDecoration: !compareApi?.isCompareMode ? "underline dashed #94a3b8 1px" : "none",
+                            textUnderlineOffset: "2px",
+                            ...compareStyle,
+                          }}
+                        >
+                          <CompareSelectionBadge order={selOrder} isMajor={false} />
+                          {val}
+                        </td>
+                      );
+                    })}
                   </tr>
 
                   {/* Sub-rows when open */}
@@ -1254,21 +1589,50 @@ export default function CashflowView({
                             </td>
                             {detail.values.map((val, mIdx) => {
                               const isClickable = Boolean(detail.ddType && val && val !== "—" && Math.abs(parseMoney(val)) >= 0.001);
+                              const rawV = detail.rawValues?.[mIdx] ?? parseMoney(val);
+                              const snap = val && val !== "—" ? buildCashCompareSnapshot({
+                                sectionKey: "incl",
+                                rowLabel: detail.label,
+                                mIdx,
+                                rawVal: rawV,
+                                displayVal: val,
+                                ddType: detail.ddType,
+                                detail,
+                              }) : null;
+                              const selOrder = snap ? compareApi?.getSelectionOrder(snap.id) || 0 : 0;
+                              const canCompare = Boolean(compareApi?.isCompareMode && snap);
+                              const compareStyle = getCompareCellOverlayStyle({
+                                isSelected: selOrder > 0,
+                                isMajor: false,
+                                isCompareMode: Boolean(compareApi?.isCompareMode),
+                                isSelectable: Boolean(snap),
+                              });
 
                               return (
                                 <td
                                   key={mIdx}
-                                  onClick={(e) => isClickable && handleCellClick(e, detail.label, val, mIdx, detail.ddType, detail.getNote ? detail.getNote(mIdx) : "", detail.getBreakdown ? detail.getBreakdown(mIdx) : null, detail.rawValues?.[mIdx])}
+                                  onClick={(e) => {
+                                    if (snap && compareApi?.shouldInterceptCellClick(e)) {
+                                      e.stopPropagation();
+                                      compareApi.toggleFigure(snap);
+                                      return;
+                                    }
+                                    if (isClickable) {
+                                      handleCellClick(e, detail.label, val, mIdx, detail.ddType, detail.getNote ? detail.getNote(mIdx) : "", detail.getBreakdown ? detail.getBreakdown(mIdx) : null, detail.rawValues?.[mIdx], "incl", detail);
+                                    }
+                                  }}
                                   style={{
                                     ...dataCellStyle,
                                     background: "inherit",
                                     color: isClickable ? "#0047AB" : "#475569",
                                     fontSize: "12px",
-                                    cursor: isClickable ? "pointer" : "default",
-                                    textDecoration: isClickable ? "underline dashed #0047AB 1px" : "none",
+                                    cursor: isClickable || canCompare ? "pointer" : "default",
+                                    textDecoration: isClickable && !compareApi?.isCompareMode ? "underline dashed #0047AB 1px" : "none",
                                     textUnderlineOffset: isClickable ? "2px" : "initial",
+                                    ...compareStyle,
                                   }}
                                 >
+                                  <CompareSelectionBadge order={selOrder} isMajor={false} />
                                   {val}
                                 </td>
                               );
@@ -1285,6 +1649,26 @@ export default function CashflowView({
                               currencySymbol={currencySymbol}
                               thousandsSeparator={thousandsSeparator}
                               isLoading={KEY_DATA_CASH_TYPES.includes(detail.ddType) && !keyData}
+                              compareApi={compareApi}
+                              buildSubCompareSnapshot={(node, mIdx, rawVal) => {
+                                const parentNorm = normalizeComparisonMetric(detail.label, { ddType: detail.ddType, isCash: true });
+                                const monthLabel = rollingMonths[mIdx] || `Month ${mIdx + 1}`;
+                                return createFigureSnapshot({
+                                  sourceType: "cash_incl",
+                                  sourceBadge: "Cashflow (incl. pipeline)",
+                                  label: node.label,
+                                  isExpandedSub: true,
+                                  parentMetricKey: parentNorm.metricKey,
+                                  periodLabel: monthLabel,
+                                  periodKey: `cash_incl::m_${mIdx}`,
+                                  rawValue: rawVal,
+                                  periodStatus: mIdx === 0 && hasActualClosingForLatest ? "actual" : "forecast",
+                                  monthIdx: mIdx,
+                                  currencySymbol,
+                                  thousandsSeparator,
+                                  isSenior,
+                                });
+                              }}
                               onCellPopoverClick={handleExpandedCashCellClick}
                               underlineColor="#0047AB"
                               firstColBaseStyle={{
@@ -1320,9 +1704,25 @@ export default function CashflowView({
                     </td>
                     {inclClosing.map((val, idx) => {
                       const isNeg = parseMoney(val) < -0.001;
+                      const rawV = inclRawClosing[idx] ?? parseMoney(val);
+                      const snap = buildCashCompareSnapshot({
+                        sectionKey: "incl",
+                        rowLabel: "Closing balance",
+                        mIdx: idx,
+                        rawVal: rawV,
+                        displayVal: val,
+                      });
+                      const selOrder = snap ? compareApi?.getSelectionOrder(snap.id) || 0 : 0;
+                      const compareStyle = getCompareCellOverlayStyle({
+                        isSelected: selOrder > 0,
+                        isMajor: false,
+                        isCompareMode: Boolean(compareApi?.isCompareMode),
+                        isSelectable: Boolean(snap),
+                      });
                       return (
                         <td
                           key={idx}
+                          onClick={(e) => handleCashSummaryCellClick(e, "incl", "Closing balance", idx, rawV, val)}
                           style={{
                             ...dataCellStyle,
                             fontWeight: 800,
@@ -1332,8 +1732,11 @@ export default function CashflowView({
                             borderTop: "2px solid #cbd5e1",
                             borderBottom: "2px solid #cbd5e1",
                             padding: "13px 12px",
+                            cursor: "pointer",
+                            ...compareStyle,
                           }}
                         >
+                          <CompareSelectionBadge order={selOrder} isMajor={false} />
                           {val}
                         </td>
                       );

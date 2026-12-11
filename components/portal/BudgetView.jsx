@@ -13,6 +13,13 @@ import {
 import { SubtleExpansionArrow, PerformanceExpandedRows } from "./PerformanceExpandedRows";
 import { downloadCsv } from "../../utils/helpers";
 import PulseNoteTrigger from "./PulseNoteTrigger";
+import PulseCompareTrigger, { CompareSelectionBadge, getCompareCellOverlayStyle } from "./PulseCompareTrigger";
+import { usePulseCompareOptional } from "../../contexts/PulseCompareContext";
+import {
+  createFigureSnapshot,
+  buildCompositeRowDeepDiveData,
+  normalizeComparisonMetric,
+} from "../../services/figureComparisonHelper";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { buildScreenNoteKey } from "../../utils/pulseNotesKeys";
 import {
@@ -55,6 +62,7 @@ export default function BudgetView({
   const [userYearIdx, setUserYearIdx] = useState(null);
   const selectedYearIdx = userYearIdx !== null ? userYearIdx : defaultYearIdx;
   const { openNotes, getEntitySummary } = usePulseNotes();
+  const compareApi = usePulseCompareOptional();
   const [activePopover, setActivePopover] = useState(null);
   const [expandedRows, setExpandedRows] = useState({});
   const [expandedSubNodes, setExpandedSubNodes] = useState({});
@@ -71,6 +79,35 @@ export default function BudgetView({
   useEffect(() => {
     if (activePopover?.isOpen && activePopover._clickParams && data?.breakdown) {
       const p = activePopover._clickParams;
+      if (p.isComposite && p.compareSnapshot) {
+        const ddData = buildCompositeRowDeepDiveData({
+          metricKey: p.metricKey,
+          rowLabel: p.rowLabel,
+          periodLabel: p.periodLabel,
+          cellVal: p.val,
+          subLines: p.compareSnapshot.subLines,
+          budgetBreakdown: data.breakdown,
+          yearIndex: p.yearIndex,
+          monthIndex: p.mIdx,
+          isIncomeMode: !isRevMode,
+          isSenior: isStaffRedacted,
+          isBudget: true,
+        });
+        setActivePopover((prev) =>
+          prev
+            ? {
+                ...prev,
+                title: ddData.title,
+                period: ddData.period,
+                total: ddData.total,
+                items: ddData.items || [],
+                sections: ddData.sections || null,
+                isLoading: false,
+              }
+            : null
+        );
+        return;
+      }
       const ddData = buildBudgetDeepDiveData({
         ddType: p.ddType,
         periodLabel: p.periodLabel,
@@ -488,19 +525,124 @@ export default function BudgetView({
     addDataRow(isRevMode ? "Staff costs to revenue %" : "Staff costs to income %", staffToIncPct, false, false, true, "#ffffff", "#0047AB", false, true);
   }
 
+  const COMPOSITE_METRIC_KEYS = new Set([
+    "total_revenue",
+    "total_cos",
+    "gross_profit",
+    "total_overheads",
+    "op_profit",
+  ]);
+
+  const buildBudgetCellCompareSnapshot = (row, mIdx, customPeriodLabel = "") => {
+    if (!row || row.type !== "data" || row.isRedacted) return null;
+    const valIdx = mIdx === -1 ? 12 : mIdx;
+    const rawVal = row.data?.[valIdx];
+    const norm = normalizeComparisonMetric(row.label, { ddType: row.ddType || "" });
+    const periodLabel = customPeriodLabel || (mIdx === -1 ? `${activeFyLabel} total` : monthHeaders[mIdx] || `Month ${mIdx + 1}`);
+    const periodKey = `${activeFyLabel}::${mIdx === -1 ? "fy_total" : `m_${mIdx}`}`;
+    const dispVal = row.isCurrency ? formatMoney(rawVal) : formatPct(rawVal);
+
+    let numeratorVal = null;
+    let denominatorVal = null;
+    if (!row.isCurrency) {
+      denominatorVal = totalRev[valIdx] ?? 0;
+      if (norm.metricKey === "gp_margin") numeratorVal = gp[valIdx] ?? 0;
+      else if (norm.metricKey === "op_margin") numeratorVal = opProfit[valIdx] ?? 0;
+      else if (norm.metricKey === "overheads_pct") numeratorVal = totalOverheads[valIdx] ?? 0;
+    }
+
+    return createFigureSnapshot({
+      sourceType: "budget",
+      sourceBadge: "Budget",
+      label: row.label,
+      ddType: row.ddType || "",
+      fyLabel: activeFyLabel,
+      periodLabel,
+      periodKey,
+      rawValue: norm.valueKind === "percent" ? (Number(rawVal) || 0) * 100 : rawVal,
+      displayValue: dispVal,
+      periodStatus: "budget",
+      yearIdx: selectedYearIdx,
+      monthIdx: mIdx,
+      currencySymbol,
+      thousandsSeparator,
+      isSenior: isStaffRedacted,
+      isIncomeMode: !isRevMode,
+      numeratorVal,
+      denominatorVal,
+      rowsForComposite: tableRows.filter((tr) => tr.type === "data"),
+      readCompositeRowValue: (tr) => tr.data?.[valIdx] ?? 0,
+      budgetBreakdown: data?.breakdown || null,
+      rehydrateSpec: { isBudget: true },
+    });
+  };
+
+  const buildBudgetSubCompareSnapshot = (parentLabel, node, mIdx, rawVal, periodLabel) => {
+    if (!node || !parentLabel) return null;
+    const parentNorm = normalizeComparisonMetric(parentLabel);
+    return createFigureSnapshot({
+      sourceType: "budget",
+      sourceBadge: "Budget",
+      label: node.label,
+      isExpandedSub: true,
+      parentMetricKey: parentNorm.metricKey,
+      fyLabel: activeFyLabel,
+      periodLabel,
+      periodKey: `${activeFyLabel}::${mIdx === -1 ? "fy_total" : `m_${mIdx}`}`,
+      rawValue: rawVal,
+      periodStatus: "budget",
+      yearIdx: selectedYearIdx,
+      monthIdx: mIdx,
+      currencySymbol,
+      thousandsSeparator,
+      isSenior: isStaffRedacted,
+      isIncomeMode: !isRevMode,
+    });
+  };
+
   const handleCellClick = (e, row, val, mIdx, periodLabel) => {
-    if (!row?.ddType || row.isRedacted || Math.abs(Number(val) || 0) < 0.001) return;
+    if (!row || row.isRedacted) return;
+    if (compareApi?.shouldInterceptCellClick(e)) {
+      e.stopPropagation();
+      const snap = buildBudgetCellCompareSnapshot(row, mIdx, periodLabel);
+      if (snap) compareApi.toggleFigure(snap);
+      return;
+    }
+
+    const norm = normalizeComparisonMetric(row.label, { ddType: row.ddType || "" });
+    const isComposite = COMPOSITE_METRIC_KEYS.has(norm.metricKey);
+    if ((!row.ddType && !isComposite) || Math.abs(Number(val) || 0) < 0.001) return;
+
     const isStaffType = row.ddType === "staffDel" || row.ddType === "staffNonDel";
     const isRestricted = Boolean(isStaffRedacted && isStaffType);
-    const ddData = buildBudgetDeepDiveData({
-      ddType: row.ddType,
-      periodLabel,
-      yearIndex: selectedYearIdx,
-      monthIndex: mIdx,
-      cellValue: val,
-      breakdown: data?.breakdown || null,
-      isRestricted,
-    });
+    const compareSnapshot = buildBudgetCellCompareSnapshot(row, mIdx, periodLabel);
+
+    let ddData = null;
+    if (isComposite && compareSnapshot) {
+      ddData = buildCompositeRowDeepDiveData({
+        metricKey: norm.metricKey,
+        rowLabel: row.label,
+        periodLabel,
+        cellVal: val,
+        subLines: compareSnapshot.subLines,
+        budgetBreakdown: data?.breakdown || null,
+        yearIndex: selectedYearIdx,
+        monthIndex: mIdx,
+        isIncomeMode: !isRevMode,
+        isSenior: isStaffRedacted,
+        isBudget: true,
+      });
+    } else if (row.ddType) {
+      ddData = buildBudgetDeepDiveData({
+        ddType: row.ddType,
+        periodLabel,
+        yearIndex: selectedYearIdx,
+        monthIndex: mIdx,
+        cellValue: val,
+        breakdown: data?.breakdown || null,
+        isRestricted,
+      });
+    }
     if (!ddData) return;
 
     setActivePopover({
@@ -512,6 +654,7 @@ export default function BudgetView({
       items: ddData.items || [],
       sections: ddData.sections || null,
       isLoading: Boolean(isLoading && !data?.breakdown),
+      compareSnapshot,
       _clickParams: {
         ddType: row.ddType,
         periodLabel,
@@ -519,6 +662,10 @@ export default function BudgetView({
         mIdx,
         val,
         isRestricted,
+        isComposite,
+        metricKey: norm.metricKey,
+        rowLabel: row.label,
+        compareSnapshot,
       },
     });
   };
@@ -666,6 +813,7 @@ export default function BudgetView({
 
         {/* Controls */}
         <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+          <PulseCompareTrigger variant="toolbar" />
           {(() => {
             const noteKey = buildScreenNoteKey("budget", activeFyLabel);
             const noteSum = getEntitySummary(noteKey);
@@ -961,11 +1109,25 @@ export default function BudgetView({
                       {Array.from({ length: 12 }).map((_, mIdx) => {
                         const val = r.data[mIdx];
                         const displayVal = r.isRedacted ? "—" : (r.isCurrency ? formatMoney(val) : formatPct(val));
+                        const monthLabel = monthHeaders[mIdx] || `Month ${mIdx + 1}`;
+                        const normMetric = normalizeComparisonMetric(r.label, { ddType: r.ddType || "" });
+                        const isComposite = COMPOSITE_METRIC_KEYS.has(normMetric.metricKey);
+                        const isClickable = Boolean((r.ddType || isComposite) && !r.isRedacted && Math.abs(Number(val) || 0) >= 0.001);
+                        const cellSnap = !r.isRedacted ? buildBudgetCellCompareSnapshot(r, mIdx, monthLabel) : null;
+                        const selOrder = cellSnap ? compareApi?.getSelectionOrder(cellSnap.id) || 0 : 0;
+                        const canCompare = Boolean(compareApi?.isCompareMode && cellSnap);
+                        const compareStyle = getCompareCellOverlayStyle({
+                          isSelected: selOrder > 0,
+                          isMajor: Boolean(isBigTotal),
+                          isCompareMode: Boolean(compareApi?.isCompareMode),
+                          isSelectable: Boolean(cellSnap),
+                        });
 
                         if (isBigTotal) {
                           return (
                             <td
                               key={mIdx}
+                              onClick={(e) => handleCellClick(e, r, val, mIdx, monthLabel)}
                               style={{
                                 padding: "4.5px 4px",
                                 textAlign: "right",
@@ -975,8 +1137,13 @@ export default function BudgetView({
                                 background: "transparent",
                                 whiteSpace: "nowrap",
                                 fontVariantNumeric: "tabular-nums",
+                                cursor: isClickable || canCompare ? "pointer" : "default",
+                                textDecoration: isClickable && !compareApi?.isCompareMode ? "underline dashed rgba(255,255,255,0.6) 1px" : "none",
+                                textUnderlineOffset: "2px",
+                                ...compareStyle,
                               }}
                             >
+                              <CompareSelectionBadge order={selOrder} isMajor={true} />
                               {displayVal}
                             </td>
                           );
@@ -987,13 +1154,22 @@ export default function BudgetView({
                           return (
                             <td
                               key={mIdx}
+                              onClick={(e) => {
+                                if (cellSnap && compareApi?.shouldInterceptCellClick(e)) {
+                                  e.stopPropagation();
+                                  compareApi.toggleFigure(cellSnap);
+                                }
+                              }}
                               style={{
                                 padding: "1px 2px",
                                 background: "#ffffff",
                                 textAlign: "right",
                                 height: "21px",
+                                cursor: canCompare ? "pointer" : "default",
+                                ...compareStyle,
                               }}
                             >
+                              <CompareSelectionBadge order={selOrder} isMajor={false} />
                               <div
                                 style={{
                                   display: "inline-block",
@@ -1016,12 +1192,10 @@ export default function BudgetView({
                           );
                         }
 
-                        const isClickable = Boolean(r.ddType && !r.isRedacted && Math.abs(Number(val) || 0) >= 0.001);
-                        const monthLabel = monthHeaders[mIdx] || `Month ${mIdx + 1}`;
                         return (
                           <td
                             key={mIdx}
-                            onClick={(e) => isClickable && handleCellClick(e, r, val, mIdx, monthLabel)}
+                            onClick={(e) => handleCellClick(e, r, val, mIdx, monthLabel)}
                             style={{
                               padding: "4.5px 4px",
                               textAlign: "right",
@@ -1030,20 +1204,22 @@ export default function BudgetView({
                               fontWeight: isBold ? 700 : 400,
                               fontStyle: isMargin ? "italic" : "normal",
                               fontSize: fontSize,
-                              cursor: isClickable ? "pointer" : "default",
-                              textDecoration: isClickable ? "underline dashed #94a3b8 1px" : "none",
+                              cursor: isClickable || canCompare ? "pointer" : "default",
+                              textDecoration: isClickable && !compareApi?.isCompareMode ? "underline dashed #94a3b8 1px" : "none",
                               textUnderlineOffset: "2px",
                               whiteSpace: "nowrap",
                               fontVariantNumeric: "tabular-nums",
                               transition: "background-color 0.15s ease",
+                              ...compareStyle,
                             }}
                             onMouseEnter={(e) => {
-                              if (isClickable) e.currentTarget.style.filter = "brightness(0.92)";
+                              if (isClickable || canCompare) e.currentTarget.style.filter = "brightness(0.92)";
                             }}
                             onMouseLeave={(e) => {
-                              if (isClickable) e.currentTarget.style.filter = "none";
+                              if (isClickable || canCompare) e.currentTarget.style.filter = "none";
                             }}
                           >
+                            <CompareSelectionBadge order={selOrder} isMajor={false} />
                             {displayVal}
                           </td>
                         );
@@ -1054,10 +1230,24 @@ export default function BudgetView({
                         const totalVal = r.data[12];
                         const displayTotal = r.isRedacted ? "—" : (r.isCurrency ? formatMoney(totalVal) : formatPct(totalVal));
                         const totalColBg = "rgba(0, 71, 171, 0.04)";
+                        const totalPeriodLabel = `${activeFyLabel} total`;
+                        const normMetric = normalizeComparisonMetric(r.label, { ddType: r.ddType || "" });
+                        const isComposite = COMPOSITE_METRIC_KEYS.has(normMetric.metricKey);
+                        const isClickable = Boolean((r.ddType || isComposite) && !r.isRedacted && Math.abs(Number(totalVal) || 0) >= 0.001);
+                        const totalSnap = !r.isRedacted ? buildBudgetCellCompareSnapshot(r, -1, totalPeriodLabel) : null;
+                        const totalSelOrder = totalSnap ? compareApi?.getSelectionOrder(totalSnap.id) || 0 : 0;
+                        const canCompareTotal = Boolean(compareApi?.isCompareMode && totalSnap);
+                        const totalCompareStyle = getCompareCellOverlayStyle({
+                          isSelected: totalSelOrder > 0,
+                          isMajor: Boolean(isBigTotal),
+                          isCompareMode: Boolean(compareApi?.isCompareMode),
+                          isSelectable: Boolean(totalSnap),
+                        });
 
                         if (isBigTotal) {
                           return (
                             <td
+                              onClick={(e) => handleCellClick(e, r, totalVal, -1, totalPeriodLabel)}
                               style={{
                                 padding: "4.5px 10px",
                                 textAlign: "right",
@@ -1068,8 +1258,13 @@ export default function BudgetView({
                                 fontSize: "13px",
                                 whiteSpace: "nowrap",
                                 fontVariantNumeric: "tabular-nums",
+                                cursor: isClickable || canCompareTotal ? "pointer" : "default",
+                                textDecoration: isClickable && !compareApi?.isCompareMode ? "underline dashed rgba(255,255,255,0.6) 1px" : "none",
+                                textUnderlineOffset: "2px",
+                                ...totalCompareStyle,
                               }}
                             >
+                              <CompareSelectionBadge order={totalSelOrder} isMajor={true} />
                               {displayTotal}
                             </td>
                           );
@@ -1079,14 +1274,23 @@ export default function BudgetView({
                           const totalThreshBg = r.isRedacted ? null : getMarginColor(r.label, totalVal);
                           return (
                             <td
+                              onClick={(e) => {
+                                if (totalSnap && compareApi?.shouldInterceptCellClick(e)) {
+                                  e.stopPropagation();
+                                  compareApi.toggleFigure(totalSnap);
+                                }
+                              }}
                               style={{
                                 padding: "1px 2px",
                                 background: totalColBg,
                                 borderLeft: "1px solid #cbd5e1",
                                 textAlign: "right",
                                 height: "21px",
+                                cursor: canCompareTotal ? "pointer" : "default",
+                                ...totalCompareStyle,
                               }}
                             >
+                              <CompareSelectionBadge order={totalSelOrder} isMajor={false} />
                               <div
                                 style={{
                                   display: "inline-block",
@@ -1109,10 +1313,9 @@ export default function BudgetView({
                           );
                         }
 
-                        const isClickable = Boolean(r.ddType && !r.isRedacted && Math.abs(Number(totalVal) || 0) >= 0.001);
                         return (
                           <td
-                            onClick={(e) => isClickable && handleCellClick(e, r, totalVal, -1, `${activeFyLabel} total`)}
+                            onClick={(e) => handleCellClick(e, r, totalVal, -1, totalPeriodLabel)}
                             style={{
                               padding: "4.5px 10px",
                               textAlign: "right",
@@ -1122,20 +1325,22 @@ export default function BudgetView({
                               fontWeight: isBold ? 700 : 600,
                               fontStyle: isMargin ? "italic" : "normal",
                               fontSize: fontSize,
-                              cursor: isClickable ? "pointer" : "default",
-                              textDecoration: isClickable ? "underline dashed #0047AB 1px" : "none",
+                              cursor: isClickable || canCompareTotal ? "pointer" : "default",
+                              textDecoration: isClickable && !compareApi?.isCompareMode ? "underline dashed #0047AB 1px" : "none",
                               textUnderlineOffset: "2px",
                               whiteSpace: "nowrap",
                               fontVariantNumeric: "tabular-nums",
                               transition: "background-color 0.15s ease",
+                              ...totalCompareStyle,
                             }}
                             onMouseEnter={(e) => {
-                              if (isClickable) e.currentTarget.style.filter = "brightness(0.92)";
+                              if (isClickable || canCompareTotal) e.currentTarget.style.filter = "brightness(0.92)";
                             }}
                             onMouseLeave={(e) => {
-                              if (isClickable) e.currentTarget.style.filter = "none";
+                              if (isClickable || canCompareTotal) e.currentTarget.style.filter = "none";
                             }}
                           >
+                            <CompareSelectionBadge order={totalSelOrder} isMajor={false} />
                             {displayTotal}
                           </td>
                         );
@@ -1154,6 +1359,14 @@ export default function BudgetView({
                         currencySymbol={currencySymbol}
                         thousandsSeparator={thousandsSeparator}
                         isLoading={Boolean(isLoading && !data?.breakdown)}
+                        compareApi={compareApi}
+                        buildSubCompareSnapshot={(node, mIdx, rawVal) => {
+                          const pLbl =
+                            mIdx === -1
+                              ? `${activeFyLabel} total`
+                              : monthHeaders[mIdx] || `Month ${mIdx + 1}`;
+                          return buildBudgetSubCompareSnapshot(r.label, node, mIdx, rawVal, pLbl);
+                        }}
                         onCellPopoverClick={(e, node, mIdx, rawVal) => {
                           const pLbl =
                             mIdx === -1
@@ -1185,6 +1398,7 @@ export default function BudgetView({
         onClose={() => setActivePopover(null)}
         isLoading={Boolean(activePopover?.isLoading)}
         noteTarget={null}
+        compareSnapshot={activePopover?.compareSnapshot || null}
       />
 
       <style jsx>{`

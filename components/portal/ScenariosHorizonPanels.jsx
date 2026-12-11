@@ -1,6 +1,8 @@
 import React, { useState, useMemo } from "react";
 import { parseMoney, formatMoney as universalFormatMoney } from "../../services/deepDiveHelper";
 import { isHistoricalYearObj, computeRoleHireMonthlyCost, normalizeHeaderMonthToYm } from "../../services/scenarioCashRunwayHelper";
+import { CompareSelectionBadge, getCompareCellOverlayStyle } from "./PulseCompareTrigger";
+import { createFigureSnapshot } from "../../services/figureComparisonHelper";
 
 const CARD_STYLE = {
   background: "#ffffff",
@@ -719,6 +721,9 @@ export function ScenariosMultiYearSummaryPanel({
   isSenior = false,
   currencySymbol = "£",
   thousandsSeparator = ",",
+  scenarioName = "",
+  scenarioSignature = "unsaved",
+  compareApi = null,
 }) {
   const fmtMoney = (v) => universalFormatMoney(v, 0, currencySymbol, thousandsSeparator);
 
@@ -795,8 +800,47 @@ export function ScenariosMultiYearSummaryPanel({
                   }
                   const delta = scenV - (baseV || 0);
                   const positiveIsGood = m.invertDelta ? delta <= 0 : delta >= 0;
+                  const cleanScenName = String(scenarioName || "").trim();
+                  const sumSnap = compareApi
+                    ? createFigureSnapshot({
+                        sourceType: "scenario",
+                        sourceBadge: cleanScenName ? `Scenario: ${cleanScenName}` : "Scenario",
+                        scenarioKey: `${scenarioSignature}_summary`,
+                        scenarioName: cleanScenName,
+                        label: m.label === "Revenue" ? "Total revenue" : m.label,
+                        isCash: m.key === "Cash",
+                        fyLabel: c.fyLabel,
+                        periodLabel: `${c.fyLabel} total`,
+                        periodKey: `${c.fyLabel}::summary_${m.key}`,
+                        rawValue: scenV,
+                        displayValue: fmtMoney(scenV),
+                        periodStatus: "scenario",
+                        yearIdx: c.yIdx,
+                        monthIdx: -1,
+                        currencySymbol,
+                        thousandsSeparator,
+                        isSenior,
+                      })
+                    : null;
+                  const sumOrder = sumSnap ? compareApi.getSelectionOrder(sumSnap.id) : 0;
+                  const sumCompareStyle = getCompareCellOverlayStyle({
+                    isSelected: sumOrder > 0,
+                    isMajor: false,
+                    isCompareMode: Boolean(compareApi?.isCompareMode),
+                    isSelectable: Boolean(sumSnap),
+                  });
                   return (
-                    <td key={c.yIdx} style={{ padding: "10px 12px", textAlign: "right" }}>
+                    <td
+                      key={c.yIdx}
+                      onClick={(e) => {
+                        if (sumSnap && compareApi?.shouldInterceptCellClick(e)) {
+                          e.stopPropagation();
+                          compareApi.toggleFigure(sumSnap);
+                        }
+                      }}
+                      style={{ padding: "10px 12px", textAlign: "right", ...sumCompareStyle }}
+                    >
+                      <CompareSelectionBadge order={sumOrder} isMajor={false} />
                       <div style={{ fontWeight: 700, color: "#0f172a" }}>
                         {fmtMoney(scenV)}
                         {m.subPctKey && (
@@ -834,6 +878,10 @@ export function ScenariosCashRunwayPanel({
   setIncludePipelineInCash,
   currencySymbol = "£",
   thousandsSeparator = ",",
+  scenarioName = "",
+  scenarioSignature = "unsaved",
+  compareApi = null,
+  isSenior = false,
 }) {
   const fmtMoney = (v) => universalFormatMoney(v, 0, currencySymbol, thousandsSeparator);
   const months = useMemo(() => cashRunway?.months || [], [cashRunway?.months]);
@@ -1000,23 +1048,70 @@ export function ScenariosCashRunwayPanel({
               {months.map((m) => {
                 const costDelta = -(m.staffCashOutDelta + m.expCashOutDelta);
                 const taxDelta = m.vatCashDelta + m.corpTaxCashDelta;
+                const cleanScenName = String(scenarioName || "").trim();
+                const makeRunwayCell = (colLabel, valNum, dispText, extraStyle = {}, isBoldVal = false) => {
+                  const snap = compareApi
+                    ? createFigureSnapshot({
+                        sourceType: colLabel === "Baseline closing" ? "cash_excl" : "scenario",
+                        sourceBadge:
+                          colLabel === "Baseline closing"
+                            ? "Cashflow baseline"
+                            : cleanScenName
+                              ? `Scenario: ${cleanScenName}`
+                              : "Scenario",
+                        scenarioKey: colLabel === "Baseline closing" ? "base_runway" : `${scenarioSignature}_runway`,
+                        scenarioName: cleanScenName,
+                        label: colLabel,
+                        isCash: true,
+                        fyLabel: m.fyLabel,
+                        periodLabel: m.label,
+                        periodKey: `${m.fyLabel}::runway_${m.globalIdx}`,
+                        rawValue: valNum,
+                        displayValue: dispText,
+                        periodStatus: m.isActual ? "actual" : "scenario",
+                        monthIdx: m.mIdx,
+                        currencySymbol,
+                        thousandsSeparator,
+                        isSenior,
+                      })
+                    : null;
+                  const ord = snap ? compareApi.getSelectionOrder(snap.id) : 0;
+                  const cStyle = getCompareCellOverlayStyle({
+                    isSelected: ord > 0,
+                    isMajor: false,
+                    isCompareMode: Boolean(compareApi?.isCompareMode),
+                    isSelectable: Boolean(snap),
+                  });
+                  return (
+                    <td
+                      onClick={(e) => {
+                        if (snap && compareApi?.shouldInterceptCellClick(e)) {
+                          e.stopPropagation();
+                          compareApi.toggleFigure(snap);
+                        }
+                      }}
+                      style={{
+                        padding: "6px 10px",
+                        textAlign: "right",
+                        fontWeight: isBoldVal ? 700 : 400,
+                        ...extraStyle,
+                        ...cStyle,
+                      }}
+                    >
+                      <CompareSelectionBadge order={ord} isMajor={false} />
+                      {dispText}
+                    </td>
+                  );
+                };
                 return (
                   <tr key={m.globalIdx} style={{ borderBottom: "1px solid #f1f5f9", background: m.isActual ? "#f8fafc" : "#ffffff" }}>
                     <td style={{ padding: "6px 10px", fontWeight: 600, color: "#0f172a" }}>{m.label} <span style={{ color: "#64748b", fontWeight: 400 }}>({m.fyLabel})</span></td>
                     <td style={{ padding: "6px 10px", color: m.isActual ? "#475569" : "#0047AB" }}>{m.isActual ? "Locked actual" : "Forecast"}</td>
-                    <td style={{ padding: "6px 10px", textAlign: "right", color: "#475569" }}>{fmtMoney(m.baselineClosing)}</td>
-                    <td style={{ padding: "6px 10px", textAlign: "right", color: m.revCashInDelta >= 0 ? "#047857" : "#b91c1c" }}>
-                      {m.revCashInDelta ? fmtMoney(m.revCashInDelta) : "—"}
-                    </td>
-                    <td style={{ padding: "6px 10px", textAlign: "right", color: costDelta >= 0 ? "#047857" : "#b91c1c" }}>
-                      {costDelta ? fmtMoney(costDelta) : "—"}
-                    </td>
-                    <td style={{ padding: "6px 10px", textAlign: "right", color: taxDelta >= 0 ? "#047857" : "#b91c1c" }}>
-                      {taxDelta ? fmtMoney(taxDelta) : "—"}
-                    </td>
-                    <td style={{ padding: "6px 10px", textAlign: "right", fontWeight: 700, color: m.scenarioClosing < 0 ? "#b91c1c" : "#0f172a" }}>
-                      {fmtMoney(m.scenarioClosing)}
-                    </td>
+                    {makeRunwayCell("Baseline closing", m.baselineClosing, fmtMoney(m.baselineClosing), { color: "#475569" })}
+                    {makeRunwayCell("Rev cash delta", m.revCashInDelta || 0, m.revCashInDelta ? fmtMoney(m.revCashInDelta) : "—", { color: m.revCashInDelta >= 0 ? "#047857" : "#b91c1c" })}
+                    {makeRunwayCell("Staff & exp delta", costDelta || 0, costDelta ? fmtMoney(costDelta) : "—", { color: costDelta >= 0 ? "#047857" : "#b91c1c" })}
+                    {makeRunwayCell("Tax & VAT delta", taxDelta || 0, taxDelta ? fmtMoney(taxDelta) : "—", { color: taxDelta >= 0 ? "#047857" : "#b91c1c" })}
+                    {makeRunwayCell("Scenario closing", m.scenarioClosing, fmtMoney(m.scenarioClosing), { color: m.scenarioClosing < 0 ? "#b91c1c" : "#0f172a" }, true)}
                   </tr>
                 );
               })}

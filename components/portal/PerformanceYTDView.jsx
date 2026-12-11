@@ -18,6 +18,13 @@ import { SubtleExpansionArrow, PerformanceExpandedRows } from "./PerformanceExpa
 import PerformanceTrajectoryChartRow from "./PerformanceTrajectoryChartRow";
 import { downloadCsv } from "../../utils/helpers";
 import PulseNoteTrigger from "./PulseNoteTrigger";
+import PulseCompareTrigger, { CompareSelectionBadge, getCompareCellOverlayStyle } from "./PulseCompareTrigger";
+import { usePulseCompareOptional } from "../../contexts/PulseCompareContext";
+import {
+  createFigureSnapshot,
+  buildCompositeRowDeepDiveData,
+  normalizeComparisonMetric,
+} from "../../services/figureComparisonHelper";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { buildScreenNoteKey } from "../../utils/pulseNotesKeys";
 import {
@@ -54,6 +61,7 @@ export default function PerformanceYTDView({
   const [expandedRows, setExpandedRows] = useState({});
   const [expandedSubNodes, setExpandedSubNodes] = useState({});
   const { openNotes, getEntitySummary } = usePulseNotes();
+  const compareApi = usePulseCompareOptional();
   const popstateTick = usePortalPopstateTick();
   const hydrateKey = String(popstateTick);
   const [urlHydratedKey, setUrlHydratedKey] = useState("");
@@ -62,6 +70,32 @@ export default function PerformanceYTDView({
   useEffect(() => {
     if (activePopover?.isOpen && activePopover._clickParams && keyData) {
       const p = activePopover._clickParams;
+      if (p.isComposite && p.compareSnapshot) {
+        const ddData = buildCompositeRowDeepDiveData({
+          metricKey: p.metricKey,
+          rowLabel: p.rowLabel,
+          periodLabel: p.periodLabel,
+          cellVal: p.val,
+          subLines: p.compareSnapshot.subLines,
+          keyData,
+          yearIndex: p.activeYearIdx,
+          monthIndex: p.mIdx === -1 ? 0 : p.mIdx,
+          targetDate: p.targetDate,
+          aggregateCount: p.isYTDTotal ? p.displayedMonthsCount : 1,
+          isIncomeMode: p.isIncomeMode,
+          isSenior,
+        });
+        setActivePopover((prev) => prev ? {
+          ...prev,
+          title: ddData.title,
+          period: ddData.period,
+          total: ddData.total,
+          items: ddData.items || [],
+          sections: ddData.sections || null,
+          isLoading: false,
+        } : null);
+        return;
+      }
       const ddData = buildDeepDiveData({
         ddType: p.ddType,
         periodLabel: p.periodLabel,
@@ -375,10 +409,149 @@ export default function PerformanceYTDView({
   const fyRevTarget = parseNum(ytdRevRow?.totalVal) || (ytdRevTotal > 0 ? ytdRevTotal : 1);
   const fyProgressPct = Math.min(100, Math.round((ytdRevTotal / fyRevTarget) * 100));
 
-  const handleCellClick = (e, rowLabel, val, mIdx, periodLabel) => {
+  const COMPOSITE_METRIC_KEYS = new Set([
+    "total_revenue",
+    "total_cos",
+    "gross_profit",
+    "total_overheads",
+    "op_profit",
+  ]);
+
+  const buildYtdCellCompareSnapshot = (row, mIdx, customPeriodLabel = "") => {
+    if (!row || !row.label) return null;
+    const lbl = String(row.label).trim();
+    if (isYtdRowRedacted(row)) return null;
+    const norm = normalizeComparisonMetric(lbl);
+    if (mIdx >= 0 && row.monthVals?.[mIdx] === "—") return null;
+
+    const firstMonthStr = displayedMonths?.[0] || activeYear?.headerMonths?.[0] || "Apr 25";
+    const fyStartDate = DeepDiveEngine.parseHeaderDate(firstMonthStr) || new Date(2025, 3, 1);
+    const mStr = mIdx === -1 ? firstMonthStr : displayedMonths?.[mIdx];
+    const targetDate = mStr
+      ? DeepDiveEngine.parseHeaderDate(mStr) || new Date(fyStartDate.getFullYear(), fyStartDate.getMonth() + Math.max(0, mIdx), 1)
+      : fyStartDate;
+
+    const readValAt = (r) => {
+      if (!r) return 0;
+      if (mIdx === -1) {
+        const l2 = String(r.label || "").trim().toLowerCase();
+        if (r.isPct || l2.includes("%") || l2.includes("ratio")) {
+          if (l2.includes("gross profit margin")) return ytdGpMarginPct * 100;
+          if (l2.includes("overheads as %")) return ytdOverheadsPct * 100;
+          if (l2.includes("operating profit %")) return ytdOpMarginPct * 100;
+          if (l2.includes("staff ratio") || l2.includes("staff costs to")) return ytdStaffRatioPct * 100;
+        }
+        return r.ytdTotalVal || 0;
+      }
+      return getYtdMonthMathVal(r, mIdx);
+    };
+
+    const rawVal = readValAt(row);
+    const statuses = (activeYear?.statusValues || activeYear?.monthStatuses || []).slice(0, displayedMonths.length);
+    let periodStatus = "forecast";
+    if (mIdx === -1) {
+      const actCount = statuses.filter((s) => String(s || "").toLowerCase() === "actual").length;
+      periodStatus = actCount === statuses.length && statuses.length > 0 ? "actual" : actCount > 0 ? "mixed" : "forecast";
+    } else {
+      periodStatus = String(statuses[mIdx] || "").toLowerCase() === "actual" ? "actual" : "forecast";
+    }
+
+    const dispVal = mIdx === -1
+      ? getYtdRowDisplay(row)
+      : row.monthVals?.[mIdx] === "—"
+        ? ""
+        : formatCurrencyString(row.monthVals?.[mIdx], null, currencySymbol, thousandsSeparator);
+
+    const periodLabel = customPeriodLabel || (mIdx === -1 ? `YTD through ${cutoffLabel}` : displayedMonths[mIdx] || `Month ${mIdx + 1}`);
+    const periodKey = `${activeYear?.fyLabel || activeYearIdx}::${mIdx === -1 ? `ytd_${displayedMonths.length}` : `m_${mIdx}`}`;
+
+    let numeratorVal = null;
+    let denominatorVal = null;
+    if (norm.valueKind === "percent" && ytdRevRow) {
+      denominatorVal = readValAt(ytdRevRow);
+      if (norm.metricKey === "gp_margin") numeratorVal = readValAt(ytdGpRow);
+      else if (norm.metricKey === "op_margin") numeratorVal = readValAt(ytdOpRow);
+      else if (norm.metricKey === "overheads_pct") numeratorVal = readValAt(ytdOverheadsRow);
+    }
+
+    return createFigureSnapshot({
+      sourceType: mIdx === -1 ? "performance_ytd" : "performance_fy",
+      sourceBadge: mIdx === -1 ? "YTD" : "Performance",
+      label: lbl,
+      fyLabel: activeYear?.fyLabel || activeYear?.displayTitle || "",
+      periodLabel,
+      periodKey,
+      rawValue: rawVal,
+      displayValue: dispVal,
+      periodStatus,
+      yearIdx: isYear0 ? 0 : activeYearIdx,
+      monthIdx: mIdx === -1 ? 0 : mIdx,
+      spanCount: mIdx === -1 ? (displayedMonths?.length || 1) : 1,
+      currencySymbol,
+      thousandsSeparator,
+      isSenior,
+      isIncomeMode,
+      numeratorVal,
+      denominatorVal,
+      rowsForComposite: ytdRows,
+      readCompositeRowValue: readValAt,
+      keyData: isYear0 ? null : keyData,
+      targetDate,
+      rehydrateSpec: {
+        isIncomeMode,
+        targetDateMs: targetDate ? targetDate.getTime() : null,
+      },
+    });
+  };
+
+  const buildYtdSubCompareSnapshot = (parentLabel, node, mIdx, rawVal, periodLabel) => {
+    if (!node || !parentLabel) return null;
+    const parentNorm = normalizeComparisonMetric(parentLabel);
+    const statuses = (activeYear?.statusValues || activeYear?.monthStatuses || []).slice(0, displayedMonths.length);
+    const periodStatus =
+      mIdx === -1
+        ? statuses.every((s) => String(s || "").toLowerCase() === "actual")
+          ? "actual"
+          : "mixed"
+        : String(statuses[mIdx] || "").toLowerCase() === "actual"
+          ? "actual"
+          : "forecast";
+
+    return createFigureSnapshot({
+      sourceType: mIdx === -1 ? "performance_ytd" : "performance_fy",
+      sourceBadge: mIdx === -1 ? "YTD" : "Performance",
+      label: node.label,
+      isExpandedSub: true,
+      parentMetricKey: parentNorm.metricKey,
+      fyLabel: activeYear?.fyLabel || activeYear?.displayTitle || "",
+      periodLabel,
+      periodKey: `${activeYear?.fyLabel || activeYearIdx}::${mIdx === -1 ? `ytd_${displayedMonths.length}` : `m_${mIdx}`}`,
+      rawValue: rawVal,
+      periodStatus,
+      yearIdx: isYear0 ? 0 : activeYearIdx,
+      monthIdx: mIdx === -1 ? 0 : mIdx,
+      spanCount: mIdx === -1 ? (displayedMonths?.length || 1) : 1,
+      currencySymbol,
+      thousandsSeparator,
+      isSenior,
+      isIncomeMode,
+    });
+  };
+
+  const handleCellClick = (e, rowLabel, val, mIdx, periodLabel, rowObj = null) => {
+    const targetRow = rowObj || ytdRows.find((r) => String(r.label || "").trim() === String(rowLabel || "").trim());
+    if (compareApi?.shouldInterceptCellClick(e) && targetRow) {
+      e.stopPropagation();
+      const snap = buildYtdCellCompareSnapshot(targetRow, mIdx, periodLabel);
+      if (snap) compareApi.toggleFigure(snap);
+      return;
+    }
+
     if (isYear0) return;
     const ddType = getDeepDiveType(rowLabel);
-    if (!ddType || !val || val === "—" || val === "" || Math.abs(parseMoney(val)) < 0.001) return;
+    const norm = normalizeComparisonMetric(rowLabel);
+    const isComposite = COMPOSITE_METRIC_KEYS.has(norm.metricKey);
+    if ((!ddType && !isComposite) || !val || val === "—" || val === "" || Math.abs(parseMoney(val)) < 0.001) return;
 
     const rect = e.currentTarget.getBoundingClientRect();
     const isYTDTotal = mIdx === -1;
@@ -396,24 +569,39 @@ export default function PerformanceYTDView({
       }
     }
 
-    const isIncomeMode =
-      String(keyData?.outgoingsMeta?.mode || "").toLowerCase() === "income" ||
-      Boolean(activeYear?.rows?.some((r) => r.label && String(r.label).toLowerCase().includes("confirmed income")));
-
     const isDataLoading = !keyData || isLoading;
+    const compareSnapshot = targetRow ? buildYtdCellCompareSnapshot(targetRow, mIdx, periodLabel) : null;
 
-    const ddData = buildDeepDiveData({
-      ddType,
-      periodLabel,
-      monthIndex: mIdx,
-      cellValue: val,
-      yearIndex: activeYearIdx,
-      targetDate,
-      aggregateCount: isYTDTotal ? (displayedMonths?.length || 12) : 1,
-      keyData,
-      isIncomeMode,
-      isRestricted: isSenior,
-    });
+    let ddData;
+    if (isComposite && compareSnapshot) {
+      ddData = buildCompositeRowDeepDiveData({
+        metricKey: norm.metricKey,
+        rowLabel,
+        periodLabel,
+        cellVal: val,
+        subLines: compareSnapshot.subLines,
+        keyData,
+        yearIndex: activeYearIdx,
+        monthIndex: isYTDTotal ? 0 : mIdx,
+        targetDate,
+        aggregateCount: isYTDTotal ? (displayedMonths?.length || 12) : 1,
+        isIncomeMode,
+        isSenior,
+      });
+    } else {
+      ddData = buildDeepDiveData({
+        ddType,
+        periodLabel,
+        monthIndex: mIdx,
+        cellValue: val,
+        yearIndex: activeYearIdx,
+        targetDate,
+        aggregateCount: isYTDTotal ? (displayedMonths?.length || 12) : 1,
+        keyData,
+        isIncomeMode,
+        isRestricted: isSenior,
+      });
+    }
 
     setActivePopover({
       isOpen: true,
@@ -424,7 +612,8 @@ export default function PerformanceYTDView({
       items: ddData.items || [],
       sections: ddData.sections || null,
       isLoading: isDataLoading,
-      _clickParams: { ddType, periodLabel, mIdx, val, activeYearIdx, targetDate, isYTDTotal, displayedMonthsCount: displayedMonths?.length || 12, isIncomeMode, rect },
+      compareSnapshot,
+      _clickParams: { ddType, periodLabel, mIdx, val, activeYearIdx, targetDate, isYTDTotal, displayedMonthsCount: displayedMonths?.length || 12, isIncomeMode, rect, isComposite, metricKey: norm.metricKey, rowLabel, compareSnapshot },
     });
   };
 
@@ -598,6 +787,7 @@ export default function PerformanceYTDView({
         thousandsSeparator={thousandsSeparator}
         onClose={() => setActivePopover(null)}
         isLoading={Boolean(!keyData || isLoading || activePopover?.isLoading)}
+        compareSnapshot={activePopover?.compareSnapshot || null}
       />
 
       {/* Action Bar (Top header with Year Navigator, Cutoff Month Dropdown & Refresh) */}
@@ -687,6 +877,7 @@ export default function PerformanceYTDView({
             </select>
           </div>
 
+          <PulseCompareTrigger variant="toolbar" />
           {(() => {
             const fyStr = activeYear?.fyLabel || activeYear?.displayTitle || "Current year";
             const noteKey = buildScreenNoteKey("performance", fyStr);
@@ -1053,19 +1244,38 @@ export default function PerformanceYTDView({
                   {row.monthVals.map((val, mIdx) => {
                     const mBadge = isPercentageRow ? getMarginBadgeStyle(label, val) : null;
                     const ddType = !isPercentageRow && !rowStyle.isHeader ? getDeepDiveType(label) : null;
-                    const isClickable = !isYear0 && Boolean(ddType && val && val !== "—" && val !== "" && Math.abs(parseMoney(val)) >= 0.001);
+                    const normMetric = normalizeComparisonMetric(label);
+                    const isCompositeRow = COMPOSITE_METRIC_KEYS.has(normMetric.metricKey);
+                    const isClickable = !isYear0 && Boolean((ddType || isCompositeRow) && val && val !== "—" && val !== "" && Math.abs(parseMoney(val)) >= 0.001);
                     const monthLabel = activeYear.headerMonths?.[mIdx] || `Month ${mIdx + 1}`;
                     const displayVal = val === "—" ? "" : formatCurrencyString(val, null, currencySymbol, thousandsSeparator);
                     const st = String((activeYear.statusValues || activeYear.monthStatuses || [])[mIdx] || "").trim().toLowerCase();
                     const isAct = st === "actual";
                     const colBg = isAct ? "#f4f7fa" : "#ffffff";
+                    const cellSnap = !rowStyle.isHeader && displayVal ? buildYtdCellCompareSnapshot(row, mIdx, monthLabel) : null;
+                    const selOrder = cellSnap ? compareApi?.getSelectionOrder(cellSnap.id) || 0 : 0;
+                    const isSelected = selOrder > 0;
+                    const canCompareCell = Boolean(compareApi?.isCompareMode && cellSnap);
+                    const cellCompareStyle = getCompareCellOverlayStyle({
+                      isSelected,
+                      isMajor: Boolean(rowStyle.isMajor),
+                      isCompareMode: Boolean(compareApi?.isCompareMode),
+                      isSelectable: Boolean(cellSnap),
+                    });
 
                     // If major row: solid band, transparent cell
                     if (rowStyle.isMajor) {
                       return (
                         <td
                           key={mIdx}
-                          onClick={(e) => isClickable && handleCellClick(e, label, val, mIdx, monthLabel)}
+                          onClick={(e) => {
+                            if (cellSnap && compareApi?.shouldInterceptCellClick(e)) {
+                              e.stopPropagation();
+                              compareApi.toggleFigure(cellSnap);
+                              return;
+                            }
+                            if (isClickable) handleCellClick(e, label, val, mIdx, monthLabel, row);
+                          }}
                           style={{
                             padding: "4.5px 4px",
                             textAlign: "right",
@@ -1073,13 +1283,15 @@ export default function PerformanceYTDView({
                             fontSize: "13px",
                             fontWeight: 700,
                             background: "transparent",
-                            cursor: isClickable ? "pointer" : "default",
-                            textDecoration: isClickable ? "underline dashed rgba(255,255,255,0.6) 1px" : "none",
+                            cursor: isClickable || canCompareCell ? "pointer" : "default",
+                            textDecoration: isClickable && !compareApi?.isCompareMode ? "underline dashed rgba(255,255,255,0.6) 1px" : "none",
                             textUnderlineOffset: "2px",
                             whiteSpace: "nowrap",
                             fontVariantNumeric: "tabular-nums",
+                            ...cellCompareStyle,
                           }}
                         >
+                          <CompareSelectionBadge order={selOrder} isMajor={true} />
                           {displayVal}
                         </td>
                       );
@@ -1090,13 +1302,22 @@ export default function PerformanceYTDView({
                       return (
                         <td
                           key={mIdx}
+                          onClick={(e) => {
+                            if (cellSnap && compareApi?.shouldInterceptCellClick(e)) {
+                              e.stopPropagation();
+                              compareApi.toggleFigure(cellSnap);
+                            }
+                          }}
                           style={{
                             padding: "1px 2px",
                             background: colBg,
                             textAlign: "right",
                             height: "21px",
+                            cursor: canCompareCell ? "pointer" : "default",
+                            ...cellCompareStyle,
                           }}
                         >
+                          <CompareSelectionBadge order={selOrder} isMajor={false} />
                           <div
                             style={{
                               display: "inline-block",
@@ -1123,7 +1344,14 @@ export default function PerformanceYTDView({
                     return (
                       <td
                         key={mIdx}
-                        onClick={(e) => isClickable && handleCellClick(e, label, val, mIdx, monthLabel)}
+                        onClick={(e) => {
+                          if (cellSnap && compareApi?.shouldInterceptCellClick(e)) {
+                            e.stopPropagation();
+                            compareApi.toggleFigure(cellSnap);
+                            return;
+                          }
+                          if (isClickable) handleCellClick(e, label, val, mIdx, monthLabel, row);
+                        }}
                         style={{
                           padding: "4.5px 4px",
                           textAlign: "right",
@@ -1131,20 +1359,22 @@ export default function PerformanceYTDView({
                           fontSize: "11.5px",
                           fontWeight: rowStyle.bold ? 700 : 400,
                           background: colBg,
-                          cursor: isClickable ? "pointer" : "default",
-                          textDecoration: isClickable ? "underline dashed #94a3b8 1px" : "none",
+                          cursor: isClickable || canCompareCell ? "pointer" : "default",
+                          textDecoration: isClickable && !compareApi?.isCompareMode ? "underline dashed #94a3b8 1px" : "none",
                           textUnderlineOffset: "2px",
                           whiteSpace: "nowrap",
                           fontVariantNumeric: "tabular-nums",
                           transition: "background-color 0.15s ease",
+                          ...cellCompareStyle,
                         }}
                         onMouseEnter={(e) => {
-                          if (isClickable) e.currentTarget.style.filter = "brightness(0.92)";
+                          if (isClickable || canCompareCell) e.currentTarget.style.filter = "brightness(0.92)";
                         }}
                         onMouseLeave={(e) => {
-                          if (isClickable) e.currentTarget.style.filter = "none";
+                          if (isClickable || canCompareCell) e.currentTarget.style.filter = "none";
                         }}
                       >
+                        <CompareSelectionBadge order={selOrder} isMajor={false} />
                         {rowStyle.isHeader ? "" : displayVal}
                       </td>
                     );
@@ -1153,18 +1383,35 @@ export default function PerformanceYTDView({
                   {/* YTD Total Column (Continuous unbroken Total column shading) */}
                   {(() => {
                     const ddType = !isPercentageRow && !rowStyle.isHeader ? getDeepDiveType(label) : null;
-                    const isClickable = !isYear0 && Boolean(ddType && ytdDisplay && ytdDisplay !== "—" && ytdDisplay !== "" && Math.abs(parseMoney(ytdDisplay)) >= 0.001);
+                    const normMetric = normalizeComparisonMetric(label);
+                    const isCompositeRow = COMPOSITE_METRIC_KEYS.has(normMetric.metricKey);
+                    const isClickable = !isYear0 && Boolean((ddType || isCompositeRow) && ytdDisplay && ytdDisplay !== "—" && ytdDisplay !== "" && Math.abs(parseMoney(ytdDisplay)) >= 0.001);
                     const ytdBadge = isPercentageRow ? getMarginBadgeStyle(label, ytdDisplay) : null;
                     const displayTotal = ytdDisplay === "—" ? "" : ytdDisplay || "";
                     const totalColBg = "rgba(0, 71, 171, 0.04)";
+                    const ytdPeriodLabel = `YTD through ${cutoffLabel}`;
+                    const totalSnap = !rowStyle.isHeader && displayTotal ? buildYtdCellCompareSnapshot(row, -1, ytdPeriodLabel) : null;
+                    const totalSelOrder = totalSnap ? compareApi?.getSelectionOrder(totalSnap.id) || 0 : 0;
+                    const totalIsSelected = totalSelOrder > 0;
+                    const canCompareTotal = Boolean(compareApi?.isCompareMode && totalSnap);
+                    const totalCompareStyle = getCompareCellOverlayStyle({
+                      isSelected: totalIsSelected,
+                      isMajor: Boolean(rowStyle.isMajor),
+                      isCompareMode: Boolean(compareApi?.isCompareMode),
+                      isSelectable: Boolean(totalSnap),
+                    });
 
                     if (rowStyle.isMajor) {
                       return (
                         <td
-                          onClick={(e) =>
-                            isClickable &&
-                            handleCellClick(e, label, ytdDisplay, -1, `YTD Through ${cutoffLabel}`)
-                          }
+                          onClick={(e) => {
+                            if (totalSnap && compareApi?.shouldInterceptCellClick(e)) {
+                              e.stopPropagation();
+                              compareApi.toggleFigure(totalSnap);
+                              return;
+                            }
+                            if (isClickable) handleCellClick(e, label, ytdDisplay, -1, ytdPeriodLabel, row);
+                          }}
                           style={{
                             padding: "4.5px 10px",
                             textAlign: "right",
@@ -1173,13 +1420,15 @@ export default function PerformanceYTDView({
                             fontWeight: 800,
                             background: "transparent",
                             borderLeft: "1px solid #cbd5e1",
-                            cursor: isClickable ? "pointer" : "default",
-                            textDecoration: isClickable ? "underline dashed rgba(255,255,255,0.6) 1px" : "none",
+                            cursor: isClickable || canCompareTotal ? "pointer" : "default",
+                            textDecoration: isClickable && !compareApi?.isCompareMode ? "underline dashed rgba(255,255,255,0.6) 1px" : "none",
                             textUnderlineOffset: "2px",
                             whiteSpace: "nowrap",
                             fontVariantNumeric: "tabular-nums",
+                            ...totalCompareStyle,
                           }}
                         >
+                          <CompareSelectionBadge order={totalSelOrder} isMajor={true} />
                           {displayTotal}
                         </td>
                       );
@@ -1188,14 +1437,23 @@ export default function PerformanceYTDView({
                     if (isMarginRow) {
                       return (
                         <td
+                          onClick={(e) => {
+                            if (totalSnap && compareApi?.shouldInterceptCellClick(e)) {
+                              e.stopPropagation();
+                              compareApi.toggleFigure(totalSnap);
+                            }
+                          }}
                           style={{
                             padding: "1px 2px",
                             background: totalColBg,
                             borderLeft: "1px solid #cbd5e1",
                             textAlign: "right",
                             height: "21px",
+                            cursor: canCompareTotal ? "pointer" : "default",
+                            ...totalCompareStyle,
                           }}
                         >
+                          <CompareSelectionBadge order={totalSelOrder} isMajor={false} />
                           <div
                             style={{
                               display: "inline-block",
@@ -1220,10 +1478,14 @@ export default function PerformanceYTDView({
 
                     return (
                       <td
-                        onClick={(e) =>
-                          isClickable &&
-                          handleCellClick(e, label, ytdDisplay, -1, `YTD Through ${cutoffLabel}`)
-                        }
+                        onClick={(e) => {
+                          if (totalSnap && compareApi?.shouldInterceptCellClick(e)) {
+                            e.stopPropagation();
+                            compareApi.toggleFigure(totalSnap);
+                            return;
+                          }
+                          if (isClickable) handleCellClick(e, label, ytdDisplay, -1, ytdPeriodLabel, row);
+                        }}
                         style={{
                           padding: "4.5px 10px",
                           textAlign: "right",
@@ -1232,20 +1494,22 @@ export default function PerformanceYTDView({
                           fontWeight: rowStyle.bold ? 700 : 600,
                           background: totalColBg,
                           borderLeft: "1px solid #cbd5e1",
-                          cursor: isClickable ? "pointer" : "default",
-                          textDecoration: isClickable ? "underline dashed #0047AB 1px" : "none",
+                          cursor: isClickable || canCompareTotal ? "pointer" : "default",
+                          textDecoration: isClickable && !compareApi?.isCompareMode ? "underline dashed #0047AB 1px" : "none",
                           textUnderlineOffset: "2px",
                           whiteSpace: "nowrap",
                           fontVariantNumeric: "tabular-nums",
                           transition: "background-color 0.15s ease",
+                          ...totalCompareStyle,
                         }}
                         onMouseEnter={(e) => {
-                          if (isClickable) e.currentTarget.style.filter = "brightness(0.92)";
+                          if (isClickable || canCompareTotal) e.currentTarget.style.filter = "brightness(0.92)";
                         }}
                         onMouseLeave={(e) => {
-                          if (isClickable) e.currentTarget.style.filter = "none";
+                          if (isClickable || canCompareTotal) e.currentTarget.style.filter = "none";
                         }}
                       >
+                        <CompareSelectionBadge order={totalSelOrder} isMajor={false} />
                         {rowStyle.isHeader ? "" : displayTotal}
                       </td>
                     );
@@ -1264,6 +1528,14 @@ export default function PerformanceYTDView({
                     currencySymbol={currencySymbol}
                     thousandsSeparator={thousandsSeparator}
                     isLoading={!keyData && isLoading}
+                    compareApi={compareApi}
+                    buildSubCompareSnapshot={(node, mIdx, rawVal) => {
+                      const pLbl =
+                        mIdx === -1
+                          ? `YTD through ${cutoffLabel}`
+                          : displayedMonths[mIdx] || `Month ${mIdx + 1}`;
+                      return buildYtdSubCompareSnapshot(label, node, mIdx, rawVal, pLbl);
+                    }}
                     firstColBaseStyle={{ width: "200px", minWidth: "200px", maxWidth: "200px" }}
                     onCellPopoverClick={(e, node, mIdx, rawVal) => {
                       const pLbl =

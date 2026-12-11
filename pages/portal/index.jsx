@@ -18,6 +18,7 @@ import {
 import CompanyChooser from "../../components/portal/CompanyChooser";
 import Spinner from "../../components/Spinner";
 import { PulseNotesProvider } from "../../contexts/PulseNotesContext";
+import { PulseCompareProvider } from "../../contexts/PulseCompareContext";
 import {
   normalizePortalViewSlug,
   buildPortalViewSwitchUrl,
@@ -1660,6 +1661,20 @@ export default function PortalPage({
           }
         }}
       >
+      <PulseCompareProvider
+        clientName={resolvedHeaderClientName}
+        clientId={selectedClient?.clientId || ""}
+        performanceData={performanceData}
+        budgetData={budgetData}
+        cashflowData={cashflowData}
+        keyData={keyData}
+        hasBudget={hasBudget}
+        isSenior={isSeniorRestricted}
+        currencySymbol={currencySymbol}
+        thousandsSeparator={thousandsSeparator}
+        onEnsureKeyData={() => selectedClient && !keyData && !loadingKeyData && fetchKeyData(selectedClient)}
+        onEnsureBudget={() => selectedClient && hasBudget && !budgetData && !loadingBudget && fetchBudget(selectedClient)}
+      >
       <PortalShell
         clientName={resolvedHeaderClientName}
         clients={clients}
@@ -2001,6 +2016,7 @@ export default function PortalPage({
         </>
         </ErrorBoundary>
       </PortalShell>
+      </PulseCompareProvider>
       </PulseNotesProvider>
     </>
   );

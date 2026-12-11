@@ -15,6 +15,10 @@ import {
 } from "./PerformanceExpandedRows";
 import { downloadCsv } from "../../utils/helpers";
 import PulseNoteTrigger from "./PulseNoteTrigger";
+import PulseCompareTrigger, { CompareSelectionBadge, getCompareCellOverlayStyle } from "./PulseCompareTrigger";
+import { usePulseCompareOptional } from "../../contexts/PulseCompareContext";
+import { createFigureSnapshot, normalizeComparisonMetric } from "../../services/figureComparisonHelper";
+import { DeepDiveEngine } from "../../services/deepDiveHelper";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { buildScreenNoteKey } from "../../utils/pulseNotesKeys";
 import {
@@ -54,6 +58,7 @@ export default function BudgetVarianceView({
   const [expandedRows, setExpandedRows] = useState({});
   const [expandedSubNodes, setExpandedSubNodes] = useState({});
   const { openNotes, getEntitySummary } = usePulseNotes();
+  const compareApi = usePulseCompareOptional();
 
   useEffect(() => {
     setExpandedRows({});
@@ -877,6 +882,111 @@ export default function BudgetVarianceView({
     return buildForGroupBy(null);
   };
 
+  const buildVarianceCompareSnapshot = (r, side = "actual", explicitMonthIdx = null) => {
+    if (!r || r.type !== "data" || r.isRedacted) return null;
+    const isBudgetSide = side === "budget";
+    const metricsMap = isBudgetSide ? budMetrics : actMetrics;
+    const arr = metricsMap[r.metricKey] || new Array(12).fill(0);
+    const isSingleMonth = explicitMonthIdx !== null || viewMode === "month";
+    const mIdxToUse = explicitMonthIdx !== null ? explicitMonthIdx : selectedMonthIdx;
+    const spanCount = isSingleMonth ? 1 : limit;
+    const startM = isSingleMonth ? mIdxToUse : 0;
+
+    const readMetricSum = (mKey) => {
+      const a = metricsMap[mKey] || [];
+      if (isSingleMonth) return a[mIdxToUse] || 0;
+      return sumArr(a, limit);
+    };
+
+    let rawVal = 0;
+    let numeratorVal = null;
+    let denominatorVal = null;
+    if (r.isMargin && !isSingleMonth) {
+      const revSum = readMetricSum("totalRev");
+      denominatorVal = revSum;
+      if (r.metricKey === "gpMargin") numeratorVal = readMetricSum("gp");
+      else if (r.metricKey === "overheadsPct") numeratorVal = readMetricSum("totalOverheads");
+      else if (r.metricKey === "opProfitPct") numeratorVal = readMetricSum("opProfit");
+      else if (r.metricKey === "staffToIncPct") numeratorVal = readMetricSum("staffDel") + readMetricSum("staffNonDel");
+      rawVal = Math.abs(revSum) >= 0.001 && numeratorVal !== null ? (numeratorVal / revSum) * 100 : 0;
+    } else if (r.isMargin) {
+      rawVal = (arr[mIdxToUse] || 0) * 100;
+      denominatorVal = (metricsMap.totalRev?.[mIdxToUse] || 0);
+      if (r.metricKey === "gpMargin") numeratorVal = metricsMap.gp?.[mIdxToUse] || 0;
+      else if (r.metricKey === "overheadsPct") numeratorVal = metricsMap.totalOverheads?.[mIdxToUse] || 0;
+      else if (r.metricKey === "opProfitPct") numeratorVal = metricsMap.opProfit?.[mIdxToUse] || 0;
+    } else {
+      rawVal = isSingleMonth ? (arr[mIdxToUse] || 0) : sumArr(arr, limit);
+    }
+
+    const periodLabel = isSingleMonth
+      ? months[mIdxToUse] || `Month ${mIdxToUse + 1}`
+      : viewMode === "ytd"
+        ? `YTD (${months[0] || "M1"}–${months[limit - 1] || `M${limit}`})`
+        : `${activeFyLabel} total`;
+    const periodKey = `${activeFyLabel}::${isSingleMonth ? `m_${mIdxToUse}` : viewMode === "ytd" ? `ytd_${limit}` : "fy_total"}`;
+
+    let periodStatus = "budget";
+    if (!isBudgetSide) {
+      if (isSingleMonth) {
+        periodStatus = getMonthIsAct(mIdxToUse) ? "actual" : "forecast";
+      } else {
+        const statuses = Array.from({ length: spanCount }, (_, idx) => getMonthIsAct(idx));
+        const actCount = statuses.filter(Boolean).length;
+        periodStatus = actCount === spanCount ? "actual" : actCount > 0 ? "mixed" : "forecast";
+      }
+    }
+
+    const targetDate = months[startM] ? DeepDiveEngine.parseHeaderDate(months[startM]) : null;
+    const perfYearIdx = Math.min(Math.max(0, selectedYearIdx + 1), Math.max(0, years.length - 1));
+    const norm = normalizeComparisonMetric(r.label, { explicitMetricKey: r.metricKey });
+
+    return createFigureSnapshot({
+      sourceType: isBudgetSide ? "budget" : viewMode === "ytd" && !isSingleMonth ? "performance_ytd" : "performance_fy",
+      sourceBadge: isBudgetSide ? "Budget" : viewMode === "ytd" && !isSingleMonth ? "YTD" : "Performance",
+      label: r.label,
+      explicitMetricKey: r.metricKey,
+      fyLabel: activeFyLabel,
+      periodLabel,
+      periodKey,
+      rawValue: rawVal,
+      displayValue: r.isCurrency ? formatMoney(rawVal) : formatPct(rawVal / 100),
+      periodStatus,
+      yearIdx: isBudgetSide ? selectedYearIdx : perfYearIdx,
+      monthIdx: startM,
+      spanCount,
+      currencySymbol,
+      thousandsSeparator,
+      isSenior: isStaffRedacted,
+      isIncomeMode: !isRevMode,
+      numeratorVal,
+      denominatorVal,
+      rowsForComposite: tableRows.filter((tr) => tr.type === "data"),
+      readCompositeRowValue: (tr) => {
+        const a = metricsMap[tr.metricKey] || [];
+        return isSingleMonth ? (a[mIdxToUse] || 0) : sumArr(a, limit);
+      },
+      keyData: isBudgetSide ? null : keyData,
+      budgetBreakdown: isBudgetSide ? (data?.breakdown || null) : null,
+      targetDate,
+      rehydrateSpec: {
+        isBudget: isBudgetSide,
+        isIncomeMode: !isRevMode,
+        targetDateMs: targetDate ? targetDate.getTime() : null,
+      },
+    });
+  };
+
+  const handleExplainVariance = (e, r) => {
+    if (!compareApi || !r || r.isRedacted || r.isMargin || r.hideVariance) return;
+    e.stopPropagation();
+    const budSnap = buildVarianceCompareSnapshot(r, "budget");
+    const actSnap = buildVarianceCompareSnapshot(r, "actual");
+    if (budSnap && actSnap) {
+      compareApi.comparePairImmediately(budSnap, actSnap);
+    }
+  };
+
   const handleDownloadCSV = () => {
     const dateStr = new Date().toISOString().split("T")[0];
     const yearLabel = activeFyLabel.replace(/\s+/g, "_");
@@ -1014,6 +1124,8 @@ export default function BudgetVarianceView({
               </select>
             </div>
           )}
+
+          <PulseCompareTrigger variant="toolbar" />
 
           {(() => {
             const noteKey = buildScreenNoteKey("budget", activeFyLabel);
@@ -1412,7 +1524,23 @@ export default function BudgetVarianceView({
                           </td>
 
                         {/* Actual Cell */}
+                        {(() => {
+                          const actSnap = !r.isRedacted ? buildVarianceCompareSnapshot(r, "actual", selectedMonthIdx) : null;
+                          const actOrder = actSnap ? compareApi?.getSelectionOrder(actSnap.id) || 0 : 0;
+                          const actCompareStyle = getCompareCellOverlayStyle({
+                            isSelected: actOrder > 0,
+                            isMajor: Boolean(isBigTotal),
+                            isCompareMode: Boolean(compareApi?.isCompareMode),
+                            isSelectable: Boolean(actSnap),
+                          });
+                          return (
                         <td
+                          onClick={(e) => {
+                            if (actSnap && compareApi?.shouldInterceptCellClick(e)) {
+                              e.stopPropagation();
+                              compareApi.toggleFigure(actSnap);
+                            }
+                          }}
                           style={{
                             padding: isMargin ? "1px 2px" : "4.5px 8px",
                             textAlign: "right",
@@ -1423,8 +1551,10 @@ export default function BudgetVarianceView({
                             fontSize: fontSize,
                             whiteSpace: "nowrap",
                             fontVariantNumeric: "tabular-nums",
+                            ...actCompareStyle,
                           }}
                         >
+                          <CompareSelectionBadge order={actOrder} isMajor={Boolean(isBigTotal)} />
                           {isMargin ? (
                             <div
                               style={{
@@ -1446,11 +1576,29 @@ export default function BudgetVarianceView({
                             rowDisp.actDisplay
                           )}
                         </td>
+                          );
+                        })()}
 
                         <td style={{ width: colPercents.gap1, background: isBigTotal ? rowBg : "#ffffff", padding: 0 }} />
 
                         {/* Budget Cell */}
+                        {(() => {
+                          const budSnap = !r.isRedacted ? buildVarianceCompareSnapshot(r, "budget", selectedMonthIdx) : null;
+                          const budOrder = budSnap ? compareApi?.getSelectionOrder(budSnap.id) || 0 : 0;
+                          const budCompareStyle = getCompareCellOverlayStyle({
+                            isSelected: budOrder > 0,
+                            isMajor: Boolean(isBigTotal),
+                            isCompareMode: Boolean(compareApi?.isCompareMode),
+                            isSelectable: Boolean(budSnap),
+                          });
+                          return (
                         <td
+                          onClick={(e) => {
+                            if (budSnap && compareApi?.shouldInterceptCellClick(e)) {
+                              e.stopPropagation();
+                              compareApi.toggleFigure(budSnap);
+                            }
+                          }}
                           style={{
                             padding: "4.5px 8px",
                             textAlign: "right",
@@ -1461,21 +1609,28 @@ export default function BudgetVarianceView({
                             fontSize: fontSize,
                             whiteSpace: "nowrap",
                             fontVariantNumeric: "tabular-nums",
+                            ...budCompareStyle,
                           }}
                         >
+                          <CompareSelectionBadge order={budOrder} isMajor={Boolean(isBigTotal)} />
                           {rowDisp.budDisplay}
                         </td>
+                          );
+                        })()}
 
                         <td style={{ width: colPercents.gap2, background: isBigTotal ? rowBg : "#ffffff", padding: 0 }} />
 
                         {/* Var (£) */}
                         <td
+                          onClick={(e) => !isMargin && varCells[0]?.v && handleExplainVariance(e, r)}
+                          title={!isMargin && varCells[0]?.v ? "Explain variance" : undefined}
                           style={{
                             padding: isBigTotal || isMargin ? "2px 4px" : "2px 4px",
                             textAlign: "right",
                             background: isBigTotal ? "transparent" : "#ffffff",
                             whiteSpace: "nowrap",
                             fontVariantNumeric: "tabular-nums",
+                            cursor: !isMargin && varCells[0]?.v ? "pointer" : "default",
                           }}
                         >
                           {!isMargin && varCells[0]?.v ? (
@@ -1500,12 +1655,15 @@ export default function BudgetVarianceView({
 
                         {/* Var (%) */}
                         <td
+                          onClick={(e) => !isMargin && varCells[1]?.v && handleExplainVariance(e, r)}
+                          title={!isMargin && varCells[1]?.v ? "Explain variance" : undefined}
                           style={{
                             padding: isBigTotal || isMargin ? "2px 4px" : "2px 4px",
                             textAlign: "right",
                             background: isBigTotal ? "transparent" : "#ffffff",
                             whiteSpace: "nowrap",
                             fontVariantNumeric: "tabular-nums",
+                            cursor: !isMargin && varCells[1]?.v ? "pointer" : "default",
                           }}
                         >
                           {!isMargin && varCells[1]?.v ? (
@@ -1601,11 +1759,25 @@ export default function BudgetVarianceView({
                         const isAct = getMonthIsAct(m);
                         const colBg = isAct ? "#f4f7fa" : "#ffffff";
                         const displayVal = rowDisp.monthlyDisplays[m];
+                        const mSnap = !r.isRedacted ? buildVarianceCompareSnapshot(r, "actual", m) : null;
+                        const mOrder = mSnap ? compareApi?.getSelectionOrder(mSnap.id) || 0 : 0;
+                        const mCompareStyle = getCompareCellOverlayStyle({
+                          isSelected: mOrder > 0,
+                          isMajor: Boolean(isBigTotal),
+                          isCompareMode: Boolean(compareApi?.isCompareMode),
+                          isSelectable: Boolean(mSnap),
+                        });
 
                         if (isBigTotal) {
                           return (
                             <td
                               key={m}
+                              onClick={(e) => {
+                                if (mSnap && compareApi?.shouldInterceptCellClick(e)) {
+                                  e.stopPropagation();
+                                  compareApi.toggleFigure(mSnap);
+                                }
+                              }}
                               style={{
                                 padding: viewMode === "fy" ? "4.5px 2px" : "4.5px 4px",
                                 textAlign: "right",
@@ -1615,8 +1787,10 @@ export default function BudgetVarianceView({
                                 background: "transparent",
                                 whiteSpace: "nowrap",
                                 fontVariantNumeric: "tabular-nums",
+                                ...mCompareStyle,
                               }}
                             >
+                              <CompareSelectionBadge order={mOrder} isMajor={true} />
                               {displayVal}
                             </td>
                           );
@@ -1627,13 +1801,21 @@ export default function BudgetVarianceView({
                           return (
                             <td
                               key={m}
+                              onClick={(e) => {
+                                if (mSnap && compareApi?.shouldInterceptCellClick(e)) {
+                                  e.stopPropagation();
+                                  compareApi.toggleFigure(mSnap);
+                                }
+                              }}
                               style={{
                                 padding: "1px 2px",
                                 textAlign: "right",
                                 background: colBg,
                                 height: "21px",
+                                ...mCompareStyle,
                               }}
                             >
+                              <CompareSelectionBadge order={mOrder} isMajor={false} />
                               <div
                                 style={{
                                   display: "inline-block",
@@ -1659,6 +1841,12 @@ export default function BudgetVarianceView({
                         return (
                           <td
                             key={m}
+                            onClick={(e) => {
+                              if (mSnap && compareApi?.shouldInterceptCellClick(e)) {
+                                e.stopPropagation();
+                                compareApi.toggleFigure(mSnap);
+                              }
+                            }}
                             style={{
                               padding: viewMode === "fy" ? "4.5px 2px" : "4.5px 4px",
                               textAlign: "right",
@@ -1669,8 +1857,10 @@ export default function BudgetVarianceView({
                               fontSize: fontSize,
                               whiteSpace: "nowrap",
                               fontVariantNumeric: "tabular-nums",
+                              ...mCompareStyle,
                             }}
                           >
+                            <CompareSelectionBadge order={mOrder} isMajor={false} />
                             {displayVal}
                           </td>
                         );
@@ -1680,7 +1870,23 @@ export default function BudgetVarianceView({
                       <td style={{ width: colPercents.gap, background: isBigTotal ? rowBg : "#ffffff", padding: 0 }} />
 
                       {/* Actual Total */}
+                      {(() => {
+                        const actTotSnap = !r.isRedacted ? buildVarianceCompareSnapshot(r, "actual", null) : null;
+                        const actTotOrder = actTotSnap ? compareApi?.getSelectionOrder(actTotSnap.id) || 0 : 0;
+                        const actTotCompareStyle = getCompareCellOverlayStyle({
+                          isSelected: actTotOrder > 0,
+                          isMajor: Boolean(isBigTotal),
+                          isCompareMode: Boolean(compareApi?.isCompareMode),
+                          isSelectable: Boolean(actTotSnap),
+                        });
+                        return (
                       <td
+                        onClick={(e) => {
+                          if (actTotSnap && compareApi?.shouldInterceptCellClick(e)) {
+                            e.stopPropagation();
+                            compareApi.toggleFigure(actTotSnap);
+                          }
+                        }}
                         style={{
                           padding: isMargin ? "1px 2px" : viewMode === "fy" ? "4.5px 3px" : "4.5px 6px",
                           textAlign: "right",
@@ -1691,8 +1897,10 @@ export default function BudgetVarianceView({
                           fontSize: fontSize,
                           whiteSpace: "nowrap",
                           fontVariantNumeric: "tabular-nums",
+                          ...actTotCompareStyle,
                         }}
                       >
+                        <CompareSelectionBadge order={actTotOrder} isMajor={Boolean(isBigTotal)} />
                         {isMargin ? (
                           <div
                             style={{
@@ -1716,12 +1924,30 @@ export default function BudgetVarianceView({
                           rowDisp.actSumDisplay
                         )}
                       </td>
+                        );
+                      })()}
 
                       {/* Gap */}
                       <td style={{ width: colPercents.gap, background: isBigTotal ? rowBg : "#ffffff", padding: 0 }} />
 
                       {/* Budget Total */}
+                      {(() => {
+                        const budTotSnap = !r.isRedacted ? buildVarianceCompareSnapshot(r, "budget", null) : null;
+                        const budTotOrder = budTotSnap ? compareApi?.getSelectionOrder(budTotSnap.id) || 0 : 0;
+                        const budTotCompareStyle = getCompareCellOverlayStyle({
+                          isSelected: budTotOrder > 0,
+                          isMajor: Boolean(isBigTotal),
+                          isCompareMode: Boolean(compareApi?.isCompareMode),
+                          isSelectable: Boolean(budTotSnap),
+                        });
+                        return (
                       <td
+                        onClick={(e) => {
+                          if (budTotSnap && compareApi?.shouldInterceptCellClick(e)) {
+                            e.stopPropagation();
+                            compareApi.toggleFigure(budTotSnap);
+                          }
+                        }}
                         style={{
                           padding: viewMode === "fy" ? "4.5px 3px" : "4.5px 6px",
                           textAlign: "right",
@@ -1732,22 +1958,29 @@ export default function BudgetVarianceView({
                           fontSize: fontSize,
                           whiteSpace: "nowrap",
                           fontVariantNumeric: "tabular-nums",
+                          ...budTotCompareStyle,
                         }}
                       >
+                        <CompareSelectionBadge order={budTotOrder} isMajor={Boolean(isBigTotal)} />
                         {rowDisp.budSumDisplay}
                       </td>
+                        );
+                      })()}
 
                       {/* Gap */}
                       <td style={{ width: colPercents.gap, background: isBigTotal ? rowBg : "#ffffff", padding: 0 }} />
 
                       {/* Var (£) */}
                       <td
+                        onClick={(e) => !isMargin && varCells[0]?.v && handleExplainVariance(e, r)}
+                        title={!isMargin && varCells[0]?.v ? "Explain variance" : undefined}
                         style={{
                           padding: isBigTotal || isMargin ? "2px 3px" : "2px 3px",
                           textAlign: "right",
                           background: isBigTotal ? "transparent" : "#ffffff",
                           whiteSpace: "nowrap",
                           fontVariantNumeric: "tabular-nums",
+                          cursor: !isMargin && varCells[0]?.v ? "pointer" : "default",
                         }}
                       >
                         {!isMargin && varCells[0]?.v ? (
@@ -1772,12 +2005,15 @@ export default function BudgetVarianceView({
 
                       {/* Var (%) */}
                       <td
+                        onClick={(e) => !isMargin && varCells[1]?.v && handleExplainVariance(e, r)}
+                        title={!isMargin && varCells[1]?.v ? "Explain variance" : undefined}
                         style={{
                           padding: isBigTotal || isMargin ? "2px 3px" : "2px 3px",
                           textAlign: "right",
                           background: isBigTotal ? "transparent" : "#ffffff",
                           whiteSpace: "nowrap",
                           fontVariantNumeric: "tabular-nums",
+                          cursor: !isMargin && varCells[1]?.v ? "pointer" : "default",
                         }}
                       >
                         {!isMargin && varCells[1]?.v ? (

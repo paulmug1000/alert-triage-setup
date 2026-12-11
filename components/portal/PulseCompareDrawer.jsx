@@ -1,0 +1,897 @@
+import React, { useState, useMemo, useEffect } from "react";
+import { createPortal } from "react-dom";
+import { CompareScalesIcon } from "./PulseCompareTrigger";
+import {
+  analyzeFigureComparison,
+  formatComparisonSummaryText,
+  formatComparisonValue,
+} from "../../services/figureComparisonHelper";
+import { useMobileVisualViewport } from "../../hooks/useMobileVisualViewport";
+
+function statusPillLabel(status) {
+  switch (status) {
+    case "actual":
+      return { label: "Actual", bg: "#eef2ff", color: "#1e40af" };
+    case "budget":
+      return { label: "Budget", bg: "#f0fdf4", color: "#166534" };
+    case "scenario":
+      return { label: "Scenario", bg: "#faf5ff", color: "#6b21a8" };
+    case "mixed":
+      return { label: "Mixed actual/forecast", bg: "#fffbeb", color: "#92400e" };
+    default:
+      return { label: "Forecast", bg: "#f1f5f9", color: "#475569" };
+  }
+}
+
+export default function PulseCompareDrawer({
+  isOpen = false,
+  selectedFigures = [],
+  currencySymbol = "£",
+  thousandsSeparator = ",",
+  isSenior = false,
+  onClose,
+  onSwapPair,
+  onRemoveFigure,
+  onAddMore,
+  onClear,
+}) {
+  const [mounted, setMounted] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [searchTerm, setSearchTerm] = useState("");
+  const [unchangedOpen, setUnchangedOpen] = useState(false);
+  const [openSteps, setOpenSteps] = useState({});
+  const mobileVp = useMobileVisualViewport(isOpen);
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
+
+  useEffect(() => {
+    setCopied(false);
+    setSearchTerm("");
+    setUnchangedOpen(false);
+    setOpenSteps({});
+  }, [isOpen, selectedFigures.length]);
+
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") onClose?.();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isOpen, onClose]);
+
+  const analysis = useMemo(() => {
+    if (!isOpen || selectedFigures.length < 2) return null;
+    return analyzeFigureComparison(selectedFigures, {
+      currencySymbol,
+      thousandsSeparator,
+      isSenior,
+    });
+  }, [isOpen, selectedFigures, currencySymbol, thousandsSeparator, isSenior]);
+
+  if (!mounted || !isOpen || selectedFigures.length < 2 || !analysis) {
+    return null;
+  }
+
+  const fmtVal = (val, kind = analysis.valueKind || "currency") =>
+    formatComparisonValue(val, kind, currencySymbol, thousandsSeparator);
+
+  const fmtSigned = (val, kind = analysis.valueKind || "currency") => {
+    const num = Number(val) || 0;
+    const absStr = formatComparisonValue(Math.abs(num), kind, currencySymbol, thousandsSeparator);
+    if (kind === "percent") {
+      return `${num > 0 ? "+" : num < 0 ? "-" : ""}${Math.abs(num).toFixed(1)} pp`;
+    }
+    return num > 0 ? `+${absStr}` : num < 0 ? `-${absStr}` : absStr;
+  };
+
+  const handleCopySummary = async () => {
+    const txt = formatComparisonSummaryText(analysis, { currencySymbol, thousandsSeparator });
+    try {
+      await navigator.clipboard.writeText(txt);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Fallback ignored cleanly
+    }
+  };
+
+  const qLower = searchTerm.trim().toLowerCase();
+  const filterDriverItem = (it) => {
+    if (!qLower) return true;
+    return (
+      String(it.name || "").toLowerCase().includes(qLower) ||
+      String(it.client || "").toLowerCase().includes(qLower) ||
+      String(it.sectionTitle || "").toLowerCase().includes(qLower)
+    );
+  };
+
+  const renderDriverSection = (title, items, renderItem, emptyHide = true) => {
+    const filtered = items.filter(filterDriverItem);
+    if (emptyHide && filtered.length === 0) return null;
+    return (
+      <div style={{ border: "1px solid #e2e8f0", borderRadius: "8px", overflow: "hidden", background: "#ffffff" }}>
+        <div
+          style={{
+            padding: "8px 12px",
+            background: "#f8fafc",
+            borderBottom: "1px solid #e2e8f0",
+            fontSize: "12px",
+            fontWeight: 700,
+            color: "#0047AB",
+            display: "flex",
+            justifyContent: "space-between",
+          }}
+        >
+          <span>{title}</span>
+          <span style={{ color: "#64748b", fontWeight: 600 }}>{filtered.length}</span>
+        </div>
+        <div>{filtered.map((it, idx) => renderItem(it, idx, idx === filtered.length - 1))}</div>
+      </div>
+    );
+  };
+
+  const drawerContent = (
+    <div
+      className="pulse-compare-backdrop"
+      onClick={onClose}
+      style={{
+        position: "fixed",
+        inset: 0,
+        background: "rgba(15, 23, 42, 0.38)",
+        zIndex: 10020,
+        display: "flex",
+        justifyContent: "flex-end",
+        fontFamily: "var(--font-pulse-sans)",
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Figure comparison"
+        className="pulse-compare-panel"
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          width: "540px",
+          maxWidth: "100vw",
+          height: mobileVp?.height ? `${mobileVp.height}px` : "100%",
+          background: "#ffffff",
+          boxShadow: "-10px 0 30px rgba(15, 23, 42, 0.2)",
+          display: "flex",
+          flexDirection: "column",
+          overflow: "hidden",
+        }}
+      >
+        {/* Header */}
+        <div
+          style={{
+            padding: "14px 18px",
+            borderBottom: "1px solid #e2e8f0",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: "10px",
+            background: "#ffffff",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0 }}>
+            <span
+              style={{
+                width: "28px",
+                height: "28px",
+                borderRadius: "7px",
+                background: "#eff6ff",
+                color: "#0047AB",
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                flexShrink: 0,
+              }}
+            >
+              <CompareScalesIcon size={17} strokeWidth={2.1} color="currentColor" />
+            </span>
+            <div style={{ minWidth: 0 }}>
+              <h3 style={{ margin: 0, fontSize: "15px", fontWeight: 700, color: "#0047AB" }}>
+                Figure comparison
+              </h3>
+              <div style={{ fontSize: "11.5px", color: "#64748b" }}>
+                {analysis.mode === "mixed_metrics"
+                  ? `${selectedFigures.length} selected metrics`
+                  : analysis.metricLabel}
+              </div>
+            </div>
+          </div>
+
+          <div style={{ display: "flex", alignItems: "center", gap: "6px", flexShrink: 0 }}>
+            {selectedFigures.length === 2 && (
+              <button
+                type="button"
+                onClick={onSwapPair}
+                style={{
+                  padding: "5px 9px",
+                  borderRadius: "6px",
+                  border: "1px solid #cbd5e1",
+                  background: "#ffffff",
+                  color: "#334155",
+                  fontSize: "11.5px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  fontFamily: "inherit",
+                }}
+              >
+                Swap order
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleCopySummary}
+              style={{
+                padding: "5px 9px",
+                borderRadius: "6px",
+                border: "1px solid #cbd5e1",
+                background: copied ? "#dcfce7" : "#ffffff",
+                color: copied ? "#166534" : "#334155",
+                fontSize: "11.5px",
+                fontWeight: 600,
+                cursor: "pointer",
+                fontFamily: "inherit",
+              }}
+            >
+              {copied ? "Copied" : "Copy summary"}
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close comparison"
+              style={{
+                background: "transparent",
+                border: "none",
+                color: "#64748b",
+                fontSize: "18px",
+                cursor: "pointer",
+                padding: "4px 6px",
+                lineHeight: 1,
+              }}
+            >
+              ×
+            </button>
+          </div>
+        </div>
+
+        {/* Scrollable Body */}
+        <div
+          style={{
+            flex: 1,
+            minHeight: 0,
+            overflowY: "auto",
+            padding: "16px 18px",
+            display: "flex",
+            flexDirection: "column",
+            gap: "14px",
+            background: "#f8fafc",
+          }}
+        >
+          {/* 1. Selected Figures Summary Cards */}
+          {selectedFigures.length === 2 ? (
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
+              {selectedFigures.map((fig, idx) => {
+                const st = statusPillLabel(fig.periodStatus);
+                return (
+                  <div
+                    key={fig.id}
+                    style={{
+                      background: "#ffffff",
+                      border: "1px solid #e2e8f0",
+                      borderRadius: "8px",
+                      padding: "10px 12px",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: "4px",
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}>
+                      <span style={{ fontSize: "11px", fontWeight: 700, color: "#64748b" }}>
+                        {idx === 0 ? "Baseline" : "Compared"} · {fig.periodLabel}
+                      </span>
+                      <span
+                        style={{
+                          fontSize: "10px",
+                          fontWeight: 600,
+                          padding: "1px 6px",
+                          borderRadius: "999px",
+                          background: st.bg,
+                          color: st.color,
+                        }}
+                      >
+                        {st.label}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: "12px", fontWeight: 600, color: "#334155" }}>
+                      {fig.metricLabel}
+                    </div>
+                    <div
+                      style={{
+                        fontSize: "18px",
+                        fontWeight: 800,
+                        color: "#0047AB",
+                        fontVariantNumeric: "tabular-nums",
+                      }}
+                    >
+                      {fig.displayValue}
+                    </div>
+                    <div style={{ fontSize: "10.5px", color: "#64748b" }}>
+                      {fig.sourceBadge}{fig.fyLabel ? ` · ${fig.fyLabel}` : ""}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+              <div style={{ display: "flex", gap: "8px", overflowX: "auto", paddingBottom: "4px" }}>
+                {selectedFigures.map((fig, idx) => (
+                  <div
+                    key={fig.id}
+                    style={{
+                      minWidth: "136px",
+                      background: "#ffffff",
+                      border: "1px solid #e2e8f0",
+                      borderRadius: "8px",
+                      padding: "8px 10px",
+                      flexShrink: 0,
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: "2px",
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "4px" }}>
+                      <span style={{ fontSize: "10.5px", fontWeight: 700, color: "#64748b" }}>
+                        {idx + 1}. {fig.periodLabel}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onRemoveFigure?.(fig.id)}
+                        title="Remove figure"
+                        style={{ background: "none", border: "none", color: "#94a3b8", cursor: "pointer", fontSize: "12px", padding: 0 }}
+                      >
+                        ×
+                      </button>
+                    </div>
+                    <div style={{ fontSize: "14px", fontWeight: 800, color: "#0047AB", fontVariantNumeric: "tabular-nums" }}>
+                      {fig.displayValue}
+                    </div>
+                    <div style={{ fontSize: "10px", color: "#64748b", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                      {fig.sourceBadge}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {analysis.mode === "multi_same_metric" && (
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(110px, 1fr))", gap: "8px" }}>
+                  {analysis.sumTotal !== null && (
+                    <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "8px 10px" }}>
+                      <div style={{ fontSize: "10.5px", fontWeight: 600, color: "#64748b" }}>Total</div>
+                      <div style={{ fontSize: "14px", fontWeight: 800, color: "#0f172a", fontVariantNumeric: "tabular-nums" }}>
+                        {fmtVal(analysis.sumTotal)}
+                      </div>
+                    </div>
+                  )}
+                  <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "8px 10px" }}>
+                    <div style={{ fontSize: "10.5px", fontWeight: 600, color: "#64748b" }}>Average</div>
+                    <div style={{ fontSize: "14px", fontWeight: 800, color: "#0f172a", fontVariantNumeric: "tabular-nums" }}>
+                      {fmtVal(analysis.average)}
+                    </div>
+                  </div>
+                  <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "8px 10px" }}>
+                    <div style={{ fontSize: "10.5px", fontWeight: 600, color: "#64748b" }}>Highest</div>
+                    <div style={{ fontSize: "13px", fontWeight: 700, color: "#15803d", fontVariantNumeric: "tabular-nums" }}>
+                      {analysis.maxSnap?.displayValue}
+                    </div>
+                    <div style={{ fontSize: "10px", color: "#64748b" }}>{analysis.maxSnap?.periodLabel}</div>
+                  </div>
+                  <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "8px 10px" }}>
+                    <div style={{ fontSize: "10.5px", fontWeight: 600, color: "#64748b" }}>Lowest</div>
+                    <div style={{ fontSize: "13px", fontWeight: 700, color: "#b91c1c", fontVariantNumeric: "tabular-nums" }}>
+                      {analysis.minSnap?.displayValue}
+                    </div>
+                    <div style={{ fontSize: "10px", color: "#64748b" }}>{analysis.minSnap?.periodLabel}</div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 2. Plain-English Explanation Card */}
+          <div
+            style={{
+              background: "#eff6ff",
+              border: "1px solid #bfdbfe",
+              borderRadius: "8px",
+              padding: "12px 14px",
+              display: "flex",
+              flexDirection: "column",
+              gap: "6px",
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
+              <span style={{ fontSize: "11.5px", fontWeight: 700, color: "#1e40af" }}>
+                Summary
+              </span>
+              {analysis.mode === "pair_same_metric" && (
+                <span
+                  style={{
+                    fontSize: "11.5px",
+                    fontWeight: 700,
+                    padding: "2px 8px",
+                    borderRadius: "999px",
+                    background:
+                      analysis.delta === 0
+                        ? "#e2e8f0"
+                        : analysis.isFavorable
+                          ? "#dcfce7"
+                          : "#fee2e2",
+                    color:
+                      analysis.delta === 0
+                        ? "#334155"
+                        : analysis.isFavorable
+                          ? "#166534"
+                          : "#991b1b",
+                    fontVariantNumeric: "tabular-nums",
+                  }}
+                >
+                  {fmtSigned(analysis.delta)}
+                  {analysis.pctChange !== null && analysis.pctChange !== undefined
+                    ? ` (${analysis.pctChange >= 0 ? "+" : ""}${analysis.pctChange.toFixed(1)}%)`
+                    : ""}
+                </span>
+              )}
+            </div>
+            <p style={{ margin: 0, fontSize: "13px", lineHeight: 1.5, color: "#1e293b" }}>
+              {analysis.narrative}
+            </p>
+          </div>
+
+          {/* 3. Multi-period Visual Bar Chart */}
+          {analysis.mode === "multi_same_metric" && (() => {
+            const items = analysis.snapshots;
+            const maxAbs = Math.max(1, ...items.map((s) => Math.abs(s.rawValue)));
+            const w = 480;
+            const h = 115;
+            const barW = Math.max(18, Math.min(44, Math.floor((w - 24) / items.length) - 8));
+            const gap = Math.max(6, Math.floor((w - 24 - barW * items.length) / Math.max(1, items.length - 1)));
+            return (
+              <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "10px 12px" }}>
+                <div style={{ fontSize: "11.5px", fontWeight: 700, color: "#0047AB", marginBottom: "6px" }}>
+                  Selected periods
+                </div>
+                <svg viewBox={`0 0 ${w} ${h}`} style={{ width: "100%", height: "115px", display: "block" }}>
+                  {items.map((s, idx) => {
+                    const x = 12 + idx * (barW + gap);
+                    const barH = Math.max(4, Math.round((Math.abs(s.rawValue) / maxAbs) * 70));
+                    const y = 80 - barH;
+                    const fill = s.rawValue < 0 ? "#dc2626" : "#0047AB";
+                    return (
+                      <g key={s.id}>
+                        <rect x={x} y={y} width={barW} height={barH} rx="4" fill={fill} opacity="0.88" />
+                        <text
+                          x={x + barW / 2}
+                          y={100}
+                          textAnchor="middle"
+                          fontSize="10"
+                          fill="#475569"
+                        >
+                          {String(s.periodLabel || "").slice(0, 8)}
+                        </text>
+                      </g>
+                    );
+                  })}
+                </svg>
+              </div>
+            );
+          })()}
+
+          {/* 4. Pairwise Constituent Line Bridge & Entity Drivers */}
+          {analysis.mode === "pair_same_metric" && analysis.drivers && (
+            <>
+              {analysis.drivers.subLineDiffs.length > 0 && (
+                <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", overflow: "hidden" }}>
+                  <div style={{ padding: "8px 12px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0", fontSize: "12px", fontWeight: 700, color: "#0047AB" }}>
+                    Line breakdown
+                  </div>
+                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                    <thead>
+                      <tr style={{ borderBottom: "1px solid #e2e8f0", color: "#64748b", fontSize: "11px" }}>
+                        <th style={{ padding: "6px 12px", textAlign: "left", fontWeight: 600 }}>Line</th>
+                        <th style={{ padding: "6px 8px", textAlign: "right", fontWeight: 600 }}>{selectedFigures[0].periodLabel}</th>
+                        <th style={{ padding: "6px 8px", textAlign: "right", fontWeight: 600 }}>{selectedFigures[1].periodLabel}</th>
+                        <th style={{ padding: "6px 12px", textAlign: "right", fontWeight: 600 }}>Change</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {analysis.drivers.subLineDiffs.map((sl) => (
+                        <tr key={sl.key} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                          <td style={{ padding: "7px 12px", fontWeight: 500, color: "#0f172a" }}>{sl.label}</td>
+                          <td style={{ padding: "7px 8px", textAlign: "right", color: "#475569", fontVariantNumeric: "tabular-nums" }}>{fmtVal(sl.amountA)}</td>
+                          <td style={{ padding: "7px 8px", textAlign: "right", color: "#475569", fontVariantNumeric: "tabular-nums" }}>{fmtVal(sl.amountB)}</td>
+                          <td style={{ padding: "7px 12px", textAlign: "right", fontWeight: 700, color: sl.delta > 0 ? "#0047AB" : sl.delta < 0 ? "#b91c1c" : "#64748b", fontVariantNumeric: "tabular-nums" }}>
+                            {fmtSigned(sl.delta)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {/* Search filter when > 8 movers */}
+              {analysis.drivers.added.length + analysis.drivers.removed.length + analysis.drivers.changed.length > 8 && (
+                <input
+                  type="text"
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  placeholder="Filter drivers..."
+                  style={{
+                    width: "100%",
+                    boxSizing: "border-box",
+                    padding: "7px 10px",
+                    borderRadius: "6px",
+                    border: "1px solid #cbd5e1",
+                    fontSize: "12.5px",
+                    background: "#ffffff",
+                  }}
+                />
+              )}
+
+              {renderDriverSection(
+                `Added in ${selectedFigures[1].periodLabel}`,
+                analysis.drivers.added,
+                (it, idx, isLast) => (
+                  <div
+                    key={it.entityKey + idx}
+                    style={{
+                      padding: "8px 12px",
+                      borderBottom: isLast ? "none" : "1px solid #f1f5f9",
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "flex-start",
+                      gap: "12px",
+                      fontSize: "12.5px",
+                    }}
+                  >
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontWeight: 600, color: "#0f172a" }}>{it.name}</div>
+                      {(it.client || it.sectionTitle || it.detailB) && (
+                        <div style={{ fontSize: "11px", color: "#64748b" }}>
+                          {[it.sectionTitle, it.client, it.detailB].filter(Boolean).join(" · ")}
+                        </div>
+                      )}
+                    </div>
+                    <div style={{ fontWeight: 700, color: "#15803d", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
+                      {fmtSigned(it.amountB)}
+                    </div>
+                  </div>
+                )
+              )}
+
+              {renderDriverSection(
+                `Changed between periods`,
+                analysis.drivers.changed,
+                (it, idx, isLast) => (
+                  <div
+                    key={it.entityKey + idx}
+                    style={{
+                      padding: "8px 12px",
+                      borderBottom: isLast ? "none" : "1px solid #f1f5f9",
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "flex-start",
+                      gap: "12px",
+                      fontSize: "12.5px",
+                    }}
+                  >
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontWeight: 600, color: "#0f172a" }}>{it.name}</div>
+                      <div style={{ fontSize: "11px", color: "#64748b", fontVariantNumeric: "tabular-nums" }}>
+                        {fmtVal(it.amountA)} → {fmtVal(it.amountB)}
+                        {it.sectionTitle ? ` · ${it.sectionTitle}` : ""}
+                      </div>
+                    </div>
+                    <div
+                      style={{
+                        fontWeight: 700,
+                        color: it.delta >= 0 ? "#0047AB" : "#b91c1c",
+                        whiteSpace: "nowrap",
+                        fontVariantNumeric: "tabular-nums",
+                      }}
+                    >
+                      {fmtSigned(it.delta)}
+                    </div>
+                  </div>
+                )
+              )}
+
+              {renderDriverSection(
+                `Ended after ${selectedFigures[0].periodLabel}`,
+                analysis.drivers.removed,
+                (it, idx, isLast) => (
+                  <div
+                    key={it.entityKey + idx}
+                    style={{
+                      padding: "8px 12px",
+                      borderBottom: isLast ? "none" : "1px solid #f1f5f9",
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "flex-start",
+                      gap: "12px",
+                      fontSize: "12.5px",
+                    }}
+                  >
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontWeight: 600, color: "#0f172a" }}>{it.name}</div>
+                      {(it.client || it.sectionTitle || it.detailA) && (
+                        <div style={{ fontSize: "11px", color: "#64748b" }}>
+                          {[it.sectionTitle, it.client, it.detailA].filter(Boolean).join(" · ")}
+                        </div>
+                      )}
+                    </div>
+                    <div style={{ fontWeight: 700, color: "#b91c1c", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
+                      {fmtSigned(-it.amountA)}
+                    </div>
+                  </div>
+                )
+              )}
+
+              {analysis.drivers.unchanged.length > 0 && (
+                <div style={{ border: "1px solid #e2e8f0", borderRadius: "8px", overflow: "hidden", background: "#ffffff" }}>
+                  <button
+                    type="button"
+                    onClick={() => setUnchangedOpen((prev) => !prev)}
+                    style={{
+                      width: "100%",
+                      padding: "8px 12px",
+                      background: "#f8fafc",
+                      border: "none",
+                      cursor: "pointer",
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      fontSize: "12px",
+                      fontWeight: 600,
+                      color: "#475569",
+                      fontFamily: "inherit",
+                    }}
+                  >
+                    <span>
+                      {unchangedOpen ? "▾" : "▸"} Unchanged baseline ({analysis.drivers.unchanged.length}{" "}
+                      {analysis.drivers.unchanged.length === 1 ? "item" : "items"})
+                    </span>
+                    <span style={{ fontVariantNumeric: "tabular-nums" }}>
+                      {fmtVal(analysis.drivers.unchangedTotal)}
+                    </span>
+                  </button>
+                  {unchangedOpen && (
+                    <div style={{ borderTop: "1px solid #e2e8f0" }}>
+                      {analysis.drivers.unchanged.map((it, idx) => (
+                        <div
+                          key={it.entityKey + idx}
+                          style={{
+                            padding: "7px 12px",
+                            borderBottom: idx === analysis.drivers.unchanged.length - 1 ? "none" : "1px solid #f1f5f9",
+                            display: "flex",
+                            justifyContent: "space-between",
+                            fontSize: "12px",
+                            color: "#475569",
+                          }}
+                        >
+                          <span>{it.name}</span>
+                          <span style={{ fontVariantNumeric: "tabular-nums" }}>{fmtVal(it.amountB)}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+
+          {/* 5. Multi-period Step-by-Step Transitions & Top Contributors */}
+          {analysis.mode === "multi_same_metric" && (
+            <>
+              <div style={{ border: "1px solid #e2e8f0", borderRadius: "8px", overflow: "hidden", background: "#ffffff" }}>
+                <div style={{ padding: "8px 12px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0", fontSize: "12px", fontWeight: 700, color: "#0047AB" }}>
+                  Step-by-step movements
+                </div>
+                {analysis.stepTransitions.map((st, idx) => {
+                  const isStepOpen = Boolean(openSteps[idx]);
+                  const hasDetail = st.topMovers.length > 0 || st.subLineDiffs.length > 0;
+                  return (
+                    <div key={idx} style={{ borderBottom: idx === analysis.stepTransitions.length - 1 ? "none" : "1px solid #f1f5f9" }}>
+                      <button
+                        type="button"
+                        disabled={!hasDetail}
+                        onClick={() => hasDetail && setOpenSteps((prev) => ({ ...prev, [idx]: !prev[idx] }))}
+                        style={{
+                          width: "100%",
+                          padding: "8px 12px",
+                          background: "#ffffff",
+                          border: "none",
+                          cursor: hasDetail ? "pointer" : "default",
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          gap: "10px",
+                          fontSize: "12.5px",
+                          fontFamily: "inherit",
+                        }}
+                      >
+                        <span style={{ fontWeight: 600, color: "#0f172a" }}>
+                          {hasDetail ? (isStepOpen ? "▾ " : "▸ ") : ""}
+                          {st.fromLabel} → {st.toLabel}
+                        </span>
+                        <span
+                          style={{
+                            fontWeight: 700,
+                            color: st.delta === 0 ? "#64748b" : st.isFavorable ? "#15803d" : "#b91c1c",
+                            fontVariantNumeric: "tabular-nums",
+                          }}
+                        >
+                          {fmtSigned(st.delta)}
+                          {st.pctChange !== null && st.pctChange !== undefined
+                            ? ` (${st.pctChange >= 0 ? "+" : ""}${st.pctChange.toFixed(1)}%)`
+                            : ""}
+                        </span>
+                      </button>
+                      {isStepOpen && hasDetail && (
+                        <div style={{ padding: "4px 12px 10px 24px", background: "#f8fafc", borderTop: "1px solid #f1f5f9", display: "flex", flexDirection: "column", gap: "4px" }}>
+                          {(st.topMovers.length > 0 ? st.topMovers : st.subLineDiffs.map((s) => ({ name: s.label, delta: s.delta }))).map((m, mIdx) => (
+                            <div key={mIdx} style={{ display: "flex", justifyContent: "space-between", fontSize: "11.5px", color: "#334155" }}>
+                              <span>{m.name}</span>
+                              <span style={{ fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>{fmtSigned(m.delta)}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {analysis.topContributors.length > 0 && (
+                <div style={{ border: "1px solid #e2e8f0", borderRadius: "8px", overflow: "hidden", background: "#ffffff" }}>
+                  <div style={{ padding: "8px 12px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0", fontSize: "12px", fontWeight: 700, color: "#0047AB" }}>
+                    Top contributors across selection
+                  </div>
+                  {analysis.topContributors.map((c, idx) => (
+                    <div
+                      key={idx}
+                      style={{
+                        padding: "7px 12px",
+                        borderBottom: idx === analysis.topContributors.length - 1 ? "none" : "1px solid #f1f5f9",
+                        display: "flex",
+                        justifyContent: "space-between",
+                        fontSize: "12px",
+                      }}
+                    >
+                      <span style={{ fontWeight: 500, color: "#0f172a" }}>{c.name}</span>
+                      <span style={{ fontWeight: 700, color: "#0047AB", fontVariantNumeric: "tabular-nums" }}>
+                        {fmtVal(c.total)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+
+          {/* 6. Mixed Metrics Breakdown Cards */}
+          {analysis.mode === "mixed_metrics" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+              {selectedFigures.map((fig) => (
+                <div key={fig.id} style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "10px 12px" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "6px" }}>
+                    <span style={{ fontSize: "12.5px", fontWeight: 700, color: "#0047AB" }}>
+                      {fig.metricLabel} · {fig.periodLabel}
+                    </span>
+                    <span style={{ fontSize: "13px", fontWeight: 800, color: "#0f172a", fontVariantNumeric: "tabular-nums" }}>
+                      {fig.displayValue}
+                    </span>
+                  </div>
+                  {(fig.entities?.length || 0) > 0 ? (
+                    <div style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
+                      {fig.entities.slice(0, 5).map((e, eIdx) => (
+                        <div key={eIdx} style={{ display: "flex", justifyContent: "space-between", fontSize: "11.5px", color: "#475569" }}>
+                          <span>{e.name}</span>
+                          <span style={{ fontVariantNumeric: "tabular-nums" }}>{fmtVal(e.amount, fig.valueKind)}</span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (fig.subLines?.length || 0) > 0 ? (
+                    <div style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
+                      {fig.subLines.map((sl, sIdx) => (
+                        <div key={sIdx} style={{ display: "flex", justifyContent: "space-between", fontSize: "11.5px", color: "#475569" }}>
+                          <span>{sl.label}</span>
+                          <span style={{ fontVariantNumeric: "tabular-nums" }}>{fmtVal(sl.amount, fig.valueKind)}</span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div style={{ fontSize: "11.5px", color: "#64748b" }}>
+                      No itemized sub-lines available for this figure.
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Footer */}
+        <div
+          style={{
+            padding: "12px 18px",
+            borderTop: "1px solid #e2e8f0",
+            background: "#ffffff",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: "10px",
+          }}
+        >
+          <button
+            type="button"
+            onClick={onAddMore}
+            style={{
+              padding: "7px 12px",
+              borderRadius: "6px",
+              border: "1px solid #0047AB",
+              background: "#eff6ff",
+              color: "#0047AB",
+              fontSize: "12.5px",
+              fontWeight: 600,
+              cursor: "pointer",
+              fontFamily: "inherit",
+            }}
+          >
+            Add more figures
+          </button>
+          <button
+            type="button"
+            onClick={onClear}
+            style={{
+              padding: "7px 12px",
+              borderRadius: "6px",
+              border: "1px solid #cbd5e1",
+              background: "#ffffff",
+              color: "#475569",
+              fontSize: "12.5px",
+              fontWeight: 600,
+              cursor: "pointer",
+              fontFamily: "inherit",
+            }}
+          >
+            Clear comparison
+          </button>
+        </div>
+      </div>
+
+      <style>{`
+        @media (max-width: 768px) {
+          .pulse-compare-backdrop {
+            align-items: flex-end !important;
+            justify-content: center !important;
+          }
+          .pulse-compare-panel {
+            width: 100% !important;
+            height: 88vh !important;
+            border-radius: 16px 16px 0 0 !important;
+          }
+        }
+      `}</style>
+    </div>
+  );
+
+  return createPortal(drawerContent, document.body);
+}

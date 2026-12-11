@@ -18,6 +18,13 @@ import { SubtleExpansionArrow, PerformanceExpandedRows } from "./PerformanceExpa
 import PerformanceTrajectoryChartRow from "./PerformanceTrajectoryChartRow";
 import { downloadCsv } from "../../utils/helpers";
 import PulseNoteTrigger from "./PulseNoteTrigger";
+import PulseCompareTrigger, { CompareSelectionBadge, getCompareCellOverlayStyle } from "./PulseCompareTrigger";
+import { usePulseCompareOptional } from "../../contexts/PulseCompareContext";
+import {
+  createFigureSnapshot,
+  buildCompositeRowDeepDiveData,
+  normalizeComparisonMetric,
+} from "../../services/figureComparisonHelper";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { buildScreenNoteKey } from "../../utils/pulseNotesKeys";
 import { readPortalSearchParams, syncPortalViewParams, formatFyParam, findFyIndexByParam } from "../../utils/portalUrlState";
@@ -48,6 +55,7 @@ export default function PerformanceFYView({
   const [expandedSummaryRows, setExpandedSummaryRows] = useState({});
   const [expandedSummarySubNodes, setExpandedSummarySubNodes] = useState({});
   const { openNotes, getEntitySummary } = usePulseNotes();
+  const compareApi = usePulseCompareOptional();
   const popstateTick = usePortalPopstateTick();
   const hydrateKey = String(popstateTick);
   const [urlHydratedKey, setUrlHydratedKey] = useState("");
@@ -64,6 +72,32 @@ export default function PerformanceFYView({
           startIdx: p.startIdx,
           spanCount: p.spanCount,
           cellVal: p.cellVal,
+        });
+        setActivePopover((prev) => prev ? {
+          ...prev,
+          title: ddData.title,
+          period: ddData.period,
+          total: ddData.total,
+          items: ddData.items || [],
+          sections: ddData.sections || null,
+          isLoading: false,
+        } : null);
+        return;
+      }
+      if (p.isComposite && p.compareSnapshot) {
+        const ddData = buildCompositeRowDeepDiveData({
+          metricKey: p.metricKey,
+          rowLabel: p.rowLabel,
+          periodLabel: p.periodLabel,
+          cellVal: p.val,
+          subLines: p.compareSnapshot.subLines,
+          keyData,
+          yearIndex: p.activeYearIdx,
+          monthIndex: p.mIdx,
+          targetDate: p.targetDate,
+          aggregateCount: p.mIdx === -1 ? 12 : 1,
+          isIncomeMode: p.isIncomeMode,
+          isSenior,
         });
         setActivePopover((prev) => prev ? {
           ...prev,
@@ -343,10 +377,173 @@ export default function PerformanceFYView({
     return { bg: "#ffffff", color: "#0047AB", bold: false, isMajor: false };
   };
 
-  const handleCellClick = (e, rowLabel, val, mIdx, periodLabel) => {
+  const COMPOSITE_METRIC_KEYS = new Set([
+    "total_revenue",
+    "total_cos",
+    "gross_profit",
+    "total_overheads",
+    "op_profit",
+  ]);
+
+  const buildFyCellCompareSnapshot = (row, mIdx, spanCount = 1, customPeriodLabel = "") => {
+    if (!row || !row.label) return null;
+    const lbl = String(row.label).trim();
+    const norm = normalizeComparisonMetric(lbl);
+    if (norm.valueKind === "percent" && isStaffRowRedacted(row, mIdx === -1 ? 0 : mIdx, mIdx === -1 ? 11 : mIdx + spanCount - 1) && norm.metricKey === "staff_ratio") {
+      return null;
+    }
+    if (isPerfRowRedacted(row)) return null;
+
+    const firstMonthStr = activeYear?.headerMonths?.[0] || "Apr 25";
+    const fyStartDate = DeepDiveEngine.parseHeaderDate(firstMonthStr) || new Date(2025, 3, 1);
+    const mStart = mIdx === -1 ? 0 : mIdx;
+    const mStr = activeYear?.headerMonths?.[mStart];
+    const targetDate = mStr
+      ? DeepDiveEngine.parseHeaderDate(mStr) || new Date(fyStartDate.getFullYear(), fyStartDate.getMonth() + mStart, 1)
+      : new Date(fyStartDate.getFullYear(), fyStartDate.getMonth() + mStart, 1);
+
+    const readValAt = (r) => {
+      if (!r) return 0;
+      if (mIdx === -1) {
+        return typeof r.totalMath === "number" && Number.isFinite(r.totalMath) ? r.totalMath : parseNum(r.totalVal);
+      }
+      if (spanCount > 1) {
+        return sumPeriod(r, mIdx, mIdx + spanCount - 1);
+      }
+      return getMonthMathVal(r, mIdx);
+    };
+
+    let rawVal = readValAt(row);
+    let dispVal = "";
+    let periodLabel = customPeriodLabel;
+    let periodKey = "";
+    let periodStatus = "forecast";
+    let numeratorVal = null;
+    let denominatorVal = null;
+    const statuses = activeYear?.statusValues || activeYear?.monthStatuses || [];
+
+    if (mIdx === -1) {
+      if (row.totalVal === "—") return null;
+      dispVal = row.totalVal === "—" ? "" : formatCurrencyString(row.totalVal, null, currencySymbol, thousandsSeparator);
+      periodLabel = customPeriodLabel || `${activeYear?.fyLabel || "FY"} Total`;
+      periodKey = `${activeYear?.fyLabel || activeYearIdx}::fy_total`;
+      const actCount = statuses.filter((s) => String(s || "").toLowerCase() === "actual").length;
+      periodStatus = actCount === statuses.length && statuses.length > 0 ? "actual" : actCount > 0 ? "mixed" : "forecast";
+    } else if (spanCount > 1) {
+      const endIdx = Math.min((activeYear?.headerMonths?.length || 12) - 1, mIdx + spanCount - 1);
+      const pPrefix = spanCount === 3 ? `Q${Math.floor(mIdx / 3) + 1}` : spanCount === 6 ? `H${Math.floor(mIdx / 6) + 1}` : "";
+      periodKey = `${activeYear?.fyLabel || activeYearIdx}::${pPrefix || `span_${mIdx}_${spanCount}`}`;
+      if (norm.valueKind === "percent" && totalRevRow) {
+        const revSum = sumPeriod(totalRevRow, mIdx, endIdx);
+        let numRow = null;
+        if (norm.metricKey === "gp_margin") numRow = grossProfitRow;
+        else if (norm.metricKey === "op_margin") numRow = opProfitRow;
+        else if (norm.metricKey === "overheads_pct") numRow = overheadsRow;
+        if (numRow) {
+          numeratorVal = sumPeriod(numRow, mIdx, endIdx);
+          denominatorVal = revSum;
+          rawVal = Math.abs(revSum) >= 0.001 ? (numeratorVal / revSum) * 100 : 0;
+        }
+      }
+      const sliceSt = statuses.slice(mIdx, endIdx + 1).map((s) => String(s || "").toLowerCase());
+      const actCount = sliceSt.filter((s) => s === "actual").length;
+      periodStatus = actCount === sliceSt.length ? "actual" : actCount > 0 ? "mixed" : "forecast";
+    } else {
+      if (row.monthlyValues?.[mIdx] === "—") return null;
+      dispVal = row.monthlyValues?.[mIdx] === "—" ? "" : formatCurrencyString(row.monthlyValues?.[mIdx], null, currencySymbol, thousandsSeparator);
+      periodLabel = customPeriodLabel || activeYear?.headerMonths?.[mIdx] || `Month ${mIdx + 1}`;
+      periodKey = `${activeYear?.fyLabel || activeYearIdx}::m_${mIdx}`;
+      periodStatus = String(statuses[mIdx] || "").toLowerCase() === "actual" ? "actual" : "forecast";
+    }
+
+    if (norm.valueKind === "percent" && totalRevRow && spanCount === 1) {
+      denominatorVal = readValAt(totalRevRow);
+      if (norm.metricKey === "gp_margin") numeratorVal = readValAt(grossProfitRow);
+      else if (norm.metricKey === "op_margin") numeratorVal = readValAt(opProfitRow);
+      else if (norm.metricKey === "overheads_pct") numeratorVal = readValAt(overheadsRow);
+    }
+
+    return createFigureSnapshot({
+      sourceType: "performance_fy",
+      sourceBadge: "Performance",
+      label: lbl,
+      fyLabel: activeYear?.fyLabel || activeYear?.displayTitle || "",
+      periodLabel,
+      periodKey,
+      rawValue: rawVal,
+      displayValue: dispVal,
+      periodStatus,
+      yearIdx: isYear0 ? 0 : activeYearIdx,
+      monthIdx: mIdx,
+      spanCount,
+      currencySymbol,
+      thousandsSeparator,
+      isSenior,
+      isIncomeMode,
+      numeratorVal,
+      denominatorVal,
+      rowsForComposite: activeYear?.rows || [],
+      readCompositeRowValue: readValAt,
+      keyData: isYear0 ? null : keyData,
+      targetDate,
+      rehydrateSpec: {
+        isIncomeMode,
+        targetDateMs: targetDate ? targetDate.getTime() : null,
+      },
+    });
+  };
+
+  const buildFySubCompareSnapshot = (parentLabel, node, mIdx, rawVal, periodLabel, spanCount = 1, periodKeySuffix = "") => {
+    if (!node || !parentLabel) return null;
+    const parentNorm = normalizeComparisonMetric(parentLabel);
+    const statuses = activeYear?.statusValues || activeYear?.monthStatuses || [];
+    let periodStatus = "forecast";
+    if (mIdx === -1) {
+      const actCount = statuses.filter((s) => String(s || "").toLowerCase() === "actual").length;
+      periodStatus = actCount === statuses.length && statuses.length > 0 ? "actual" : actCount > 0 ? "mixed" : "forecast";
+    } else if (spanCount > 1) {
+      const sliceSt = statuses.slice(mIdx, mIdx + spanCount).map((s) => String(s || "").toLowerCase());
+      const actCount = sliceSt.filter((s) => s === "actual").length;
+      periodStatus = actCount === sliceSt.length ? "actual" : actCount > 0 ? "mixed" : "forecast";
+    } else {
+      periodStatus = String(statuses[mIdx] || "").toLowerCase() === "actual" ? "actual" : "forecast";
+    }
+
+    return createFigureSnapshot({
+      sourceType: "performance_fy",
+      sourceBadge: "Performance",
+      label: node.label,
+      isExpandedSub: true,
+      parentMetricKey: parentNorm.metricKey,
+      fyLabel: activeYear?.fyLabel || activeYear?.displayTitle || "",
+      periodLabel,
+      periodKey: `${activeYear?.fyLabel || activeYearIdx}::${periodKeySuffix || (mIdx === -1 ? "fy_total" : `m_${mIdx}`)}`,
+      rawValue: rawVal,
+      periodStatus,
+      yearIdx: isYear0 ? 0 : activeYearIdx,
+      monthIdx: mIdx,
+      spanCount,
+      currencySymbol,
+      thousandsSeparator,
+      isSenior,
+      isIncomeMode,
+    });
+  };
+
+  const handleCellClick = (e, rowLabel, val, mIdx, periodLabel, rowObj = null) => {
+    const targetRow = rowObj || activeYear?.rows?.find((r) => r.label === rowLabel);
+    if (compareApi?.shouldInterceptCellClick(e) && targetRow) {
+      e.stopPropagation();
+      const snap = buildFyCellCompareSnapshot(targetRow, mIdx, 1, periodLabel);
+      if (snap) compareApi.toggleFigure(snap);
+      return;
+    }
+
     if (isYear0) return;
     const ddType = getDeepDiveType(rowLabel);
-    if (!ddType || !val || val === "—" || val === "" || Math.abs(parseMoney(val)) < 0.001) return;
+    const norm = normalizeComparisonMetric(rowLabel);
+    const isComposite = COMPOSITE_METRIC_KEYS.has(norm.metricKey);
+    if ((!ddType && !isComposite) || !val || val === "—" || val === "" || Math.abs(parseMoney(val)) < 0.001) return;
 
     const rect = e.currentTarget.getBoundingClientRect();
     const isFYTotal = mIdx === -1;
@@ -364,23 +561,38 @@ export default function PerformanceFYView({
       }
     }
 
-    const isIncomeMode =
-      String(keyData?.outgoingsMeta?.mode || "").toLowerCase() === "income" ||
-      Boolean(activeYear?.rows?.some((r) => r.label && String(r.label).toLowerCase().includes("confirmed income")));
-
     const isDataLoading = !keyData || isLoading;
+    const compareSnapshot = targetRow ? buildFyCellCompareSnapshot(targetRow, mIdx, 1, periodLabel) : null;
 
-    const ddData = buildDeepDiveData({
-      ddType,
-      periodLabel,
-      monthIndex: mIdx,
-      cellValue: val,
-      yearIndex: activeYearIdx,
-      targetDate,
-      keyData,
-      isIncomeMode,
-      isRestricted: isSenior,
-    });
+    let ddData;
+    if (isComposite && compareSnapshot) {
+      ddData = buildCompositeRowDeepDiveData({
+        metricKey: norm.metricKey,
+        rowLabel,
+        periodLabel,
+        cellVal: val,
+        subLines: compareSnapshot.subLines,
+        keyData,
+        yearIndex: activeYearIdx,
+        monthIndex: mIdx,
+        targetDate,
+        aggregateCount: isFYTotal ? 12 : 1,
+        isIncomeMode,
+        isSenior,
+      });
+    } else {
+      ddData = buildDeepDiveData({
+        ddType,
+        periodLabel,
+        monthIndex: mIdx,
+        cellValue: val,
+        yearIndex: activeYearIdx,
+        targetDate,
+        keyData,
+        isIncomeMode,
+        isRestricted: isSenior,
+      });
+    }
 
     setActivePopover({
       isOpen: true,
@@ -391,7 +603,8 @@ export default function PerformanceFYView({
       items: ddData.items || [],
       sections: ddData.sections || null,
       isLoading: isDataLoading,
-      _clickParams: { ddType, periodLabel, mIdx, val, activeYearIdx, targetDate, isIncomeMode, rect },
+      compareSnapshot,
+      _clickParams: { ddType, periodLabel, mIdx, val, activeYearIdx, targetDate, isIncomeMode, rect, isComposite, metricKey: norm.metricKey, rowLabel, compareSnapshot },
     });
   };
 
@@ -539,7 +752,7 @@ export default function PerformanceFYView({
         displayVal,
         numericVal,
         badge: null,
-        isClickable: def.key !== "opProfit" && Math.abs(numericVal) >= 0.001,
+        isClickable: Math.abs(numericVal) >= 0.001,
       };
     }
 
@@ -748,6 +961,23 @@ export default function PerformanceFYView({
           .filter(Boolean);
         sections = [...subSections, monthlySection];
       }
+    } else if (summaryKey === "opProfit") {
+      const gpSum = sumPeriod(grossProfitRow, startIdx, startIdx + spanCount - 1);
+      const ovhSum = sumPeriod(overheadsRow, startIdx, startIdx + spanCount - 1);
+      if (grossProfitRow) {
+        sections = [
+          { key: "op_gp", title: "Gross profit", amount: gpSum, isAccordion: false },
+          { key: "op_ovh", title: `Less: ${overheadsRow?.label || "Total overheads"}`, amount: -ovhSum, isAccordion: false },
+          monthlySection,
+        ];
+      } else {
+        const revSum = sumPeriod(totalRevRow, startIdx, startIdx + spanCount - 1);
+        sections = [
+          { key: "op_rev", title: totalRevRow?.label || `Total ${revenueLabel.toLowerCase()}`, amount: revSum, isAccordion: false },
+          { key: "op_ovh", title: `Less: ${overheadsRow?.label || "Total outgoings"}`, amount: -ovhSum, isAccordion: false },
+          monthlySection,
+        ];
+      }
     }
 
     return {
@@ -759,8 +989,16 @@ export default function PerformanceFYView({
     };
   };
 
-  const handleSummaryCellClick = (e, summaryKey, rowLabel, cellVal, startIdx, spanCount, periodLabel) => {
-    if (summaryKey === "opProfit") return;
+  const handleSummaryCellClick = (e, def, rowLabel, cellVal, startIdx, spanCount, periodLabel) => {
+    const summaryKey = def?.key;
+    const rowObj = def?.row;
+    if (compareApi?.shouldInterceptCellClick(e) && rowObj) {
+      e.stopPropagation();
+      const snap = buildFyCellCompareSnapshot(rowObj, startIdx, spanCount, periodLabel);
+      if (snap) compareApi.toggleFigure(snap);
+      return;
+    }
+
     if (cellVal === null || cellVal === undefined || cellVal === "" || cellVal === "—" || Math.abs(parseMoney(cellVal)) < 0.001) {
       return;
     }
@@ -773,6 +1011,7 @@ export default function PerformanceFYView({
       spanCount,
       cellVal,
     });
+    const compareSnapshot = rowObj ? buildFyCellCompareSnapshot(rowObj, startIdx, spanCount, periodLabel) : null;
     const isDataLoading = !isYear0 && (!keyData || isLoading);
     setActivePopover({
       isOpen: true,
@@ -783,6 +1022,7 @@ export default function PerformanceFYView({
       items: ddData.items || [],
       sections: ddData.sections || null,
       isLoading: isDataLoading,
+      compareSnapshot,
       _clickParams: {
         isSummaryPeriod: true,
         summaryKey,
@@ -791,6 +1031,7 @@ export default function PerformanceFYView({
         startIdx,
         spanCount,
         cellVal,
+        compareSnapshot,
       },
     });
   };
@@ -1213,16 +1454,32 @@ export default function PerformanceFYView({
                         {periods.map((p) => {
                           const cell = computeSummaryCell(def, p.startIdx, p.endIdx);
                           const colBg = p.status.colBg;
+                          const sumSnap = def.row ? buildFyCellCompareSnapshot(def.row, p.startIdx, p.span, p.fullLabel) : null;
+                          const sumSelOrder = sumSnap ? compareApi?.getSelectionOrder(sumSnap.id) || 0 : 0;
+                          const sumIsSelected = sumSelOrder > 0;
+                          const canSelectSum = Boolean(compareApi?.isCompareMode && sumSnap);
+                          const sumCompareStyle = getCompareCellOverlayStyle({
+                            isSelected: sumIsSelected,
+                            isMajor,
+                            isCompareMode: Boolean(compareApi?.isCompareMode),
+                            isSelectable: Boolean(sumSnap),
+                          });
 
                           if (isMajor) {
                             return (
                               <td
                                 key={p.key}
                                 colSpan={p.span}
-                                onClick={(e) =>
-                                  cell.isClickable &&
-                                  handleSummaryCellClick(e, def.key, label, cell.numericVal, p.startIdx, p.span, p.fullLabel)
-                                }
+                                onClick={(e) => {
+                                  if (sumSnap && compareApi?.shouldInterceptCellClick(e)) {
+                                    e.stopPropagation();
+                                    compareApi.toggleFigure(sumSnap);
+                                    return;
+                                  }
+                                  if (cell.isClickable) {
+                                    handleSummaryCellClick(e, def, label, cell.numericVal, p.startIdx, p.span, p.fullLabel);
+                                  }
+                                }}
                                 style={{
                                   padding: "6px 10px",
                                   textAlign: "center",
@@ -1231,13 +1488,15 @@ export default function PerformanceFYView({
                                   fontWeight: 700,
                                   background: "transparent",
                                   borderLeft: "1px solid rgba(255, 255, 255, 0.2)",
-                                  cursor: cell.isClickable ? "pointer" : "default",
-                                  textDecoration: cell.isClickable ? "underline dashed rgba(255,255,255,0.6) 1px" : "none",
+                                  cursor: cell.isClickable || canSelectSum ? "pointer" : "default",
+                                  textDecoration: cell.isClickable && !compareApi?.isCompareMode ? "underline dashed rgba(255,255,255,0.6) 1px" : "none",
                                   textUnderlineOffset: "2px",
                                   whiteSpace: "nowrap",
                                   fontVariantNumeric: "tabular-nums",
+                                  ...sumCompareStyle,
                                 }}
                               >
+                                <CompareSelectionBadge order={sumSelOrder} isMajor={true} />
                                 {cell.displayVal}
                               </td>
                             );
@@ -1248,14 +1507,23 @@ export default function PerformanceFYView({
                               <td
                                 key={p.key}
                                 colSpan={p.span}
+                                onClick={(e) => {
+                                  if (sumSnap && compareApi?.shouldInterceptCellClick(e)) {
+                                    e.stopPropagation();
+                                    compareApi.toggleFigure(sumSnap);
+                                  }
+                                }}
                                 style={{
                                   padding: "4px 10px",
                                   background: colBg,
                                   borderLeft: "1px solid #e2e8f0",
                                   textAlign: "center",
                                   height: "28px",
+                                  cursor: canSelectSum ? "pointer" : "default",
+                                  ...sumCompareStyle,
                                 }}
                               >
+                                <CompareSelectionBadge order={sumSelOrder} isMajor={false} />
                                 <div
                                   style={{
                                     display: "inline-block",
@@ -1282,10 +1550,16 @@ export default function PerformanceFYView({
                             <td
                               key={p.key}
                               colSpan={p.span}
-                              onClick={(e) =>
-                                cell.isClickable &&
-                                handleSummaryCellClick(e, def.key, label, cell.numericVal, p.startIdx, p.span, p.fullLabel)
-                              }
+                              onClick={(e) => {
+                                if (sumSnap && compareApi?.shouldInterceptCellClick(e)) {
+                                  e.stopPropagation();
+                                  compareApi.toggleFigure(sumSnap);
+                                  return;
+                                }
+                                if (cell.isClickable) {
+                                  handleSummaryCellClick(e, def, label, cell.numericVal, p.startIdx, p.span, p.fullLabel);
+                                }
+                              }}
                               style={{
                                 padding: "6px 10px",
                                 textAlign: "center",
@@ -1294,20 +1568,22 @@ export default function PerformanceFYView({
                                 fontWeight: 600,
                                 background: colBg,
                                 borderLeft: "1px solid #e2e8f0",
-                                cursor: cell.isClickable ? "pointer" : "default",
-                                textDecoration: cell.isClickable ? "underline dashed #94a3b8 1px" : "none",
+                                cursor: cell.isClickable || canSelectSum ? "pointer" : "default",
+                                textDecoration: cell.isClickable && !compareApi?.isCompareMode ? "underline dashed #94a3b8 1px" : "none",
                                 textUnderlineOffset: "2px",
                                 whiteSpace: "nowrap",
                                 fontVariantNumeric: "tabular-nums",
                                 transition: "background-color 0.15s ease",
+                                ...sumCompareStyle,
                               }}
                               onMouseEnter={(e) => {
-                                if (cell.isClickable) e.currentTarget.style.filter = "brightness(0.92)";
+                                if (cell.isClickable || canSelectSum) e.currentTarget.style.filter = "brightness(0.92)";
                               }}
                               onMouseLeave={(e) => {
-                                if (cell.isClickable) e.currentTarget.style.filter = "none";
+                                if (cell.isClickable || canSelectSum) e.currentTarget.style.filter = "none";
                               }}
                             >
+                              <CompareSelectionBadge order={sumSelOrder} isMajor={false} />
                               {cell.displayVal}
                             </td>
                           );
@@ -1328,6 +1604,13 @@ export default function PerformanceFYView({
                           thousandsSeparator={thousandsSeparator}
                           isLoading={!keyData && isLoading}
                           alignSummaryCenter={true}
+                          compareApi={compareApi}
+                          buildSubCompareSnapshot={(node, pIdx, rawVal) => {
+                            const p = periods[pIdx];
+                            return p
+                              ? buildFySubCompareSnapshot(label, node, p.startIdx, rawVal, p.fullLabel, p.span, `${tableKey}_${p.key}`)
+                              : null;
+                          }}
                           onCellPopoverClick={(e, node, pIdx, rawVal) =>
                             handleExpandedCellPopover(e, node, pIdx, rawVal, periods[pIdx]?.fullLabel || "")
                           }
@@ -1369,6 +1652,7 @@ export default function PerformanceFYView({
         thousandsSeparator={thousandsSeparator}
         onClose={() => setActivePopover(null)}
         isLoading={Boolean(!keyData || isLoading || activePopover?.isLoading)}
+        compareSnapshot={activePopover?.compareSnapshot || null}
       />
 
       {/* Action Bar (Top header with Year Navigator & Refresh) */}
@@ -1430,6 +1714,7 @@ export default function PerformanceFYView({
 
         {/* Action Controls */}
         <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+          <PulseCompareTrigger variant="toolbar" />
           {(() => {
             const fyStr = activeYear?.fyLabel || activeYear?.displayTitle || "Current year";
             const noteKey = buildScreenNoteKey("performance", fyStr);
@@ -1798,12 +2083,24 @@ export default function PerformanceFYView({
                     {row.monthlyValues?.map((val, mIdx) => {
                       const mBadge = isPercentageRow ? getMarginBadgeStyle(label, val) : null;
                       const ddType = !isPercentageRow && !rowStyle.isHeader ? getDeepDiveType(label) : null;
-                      const isClickable = !isYear0 && Boolean(ddType && val && val !== "—" && val !== "" && Math.abs(parseMoney(val)) >= 0.001);
+                      const normMetric = normalizeComparisonMetric(label);
+                      const isCompositeRow = COMPOSITE_METRIC_KEYS.has(normMetric.metricKey);
+                      const isClickable = !isYear0 && Boolean((ddType || isCompositeRow) && val && val !== "—" && val !== "" && Math.abs(parseMoney(val)) >= 0.001);
                       const monthLabel = activeYear.headerMonths?.[mIdx] || `Month ${mIdx + 1}`;
                       const displayVal = val === "—" ? "" : formatCurrencyString(val, null, currencySymbol, thousandsSeparator);
                       const st = String((activeYear.statusValues || activeYear.monthStatuses || [])[mIdx] || "").trim().toLowerCase();
                       const isAct = st === "actual";
                       const colBg = isAct ? "#f4f7fa" : "#ffffff";
+                      const cellSnap = !rowStyle.isHeader && displayVal ? buildFyCellCompareSnapshot(row, mIdx, 1, monthLabel) : null;
+                      const selOrder = cellSnap ? compareApi?.getSelectionOrder(cellSnap.id) || 0 : 0;
+                      const isSelected = selOrder > 0;
+                      const canCompareCell = Boolean(compareApi?.isCompareMode && cellSnap);
+                      const cellCompareStyle = getCompareCellOverlayStyle({
+                        isSelected,
+                        isMajor: Boolean(rowStyle.isMajor),
+                        isCompareMode: Boolean(compareApi?.isCompareMode),
+                        isSelectable: Boolean(cellSnap),
+                      });
 
                       // If major row: solid band, transparent cell
                       if (rowStyle.isMajor) {
@@ -1811,7 +2108,14 @@ export default function PerformanceFYView({
                         return (
                           <td
                             key={mIdx}
-                            onClick={(e) => isClickable && handleCellClick(e, label, cellMathVal, mIdx, monthLabel)}
+                            onClick={(e) => {
+                              if (cellSnap && compareApi?.shouldInterceptCellClick(e)) {
+                                e.stopPropagation();
+                                compareApi.toggleFigure(cellSnap);
+                                return;
+                              }
+                              if (isClickable) handleCellClick(e, label, cellMathVal, mIdx, monthLabel, row);
+                            }}
                             style={{
                               padding: "4.5px 4px",
                               textAlign: "right",
@@ -1819,13 +2123,15 @@ export default function PerformanceFYView({
                               fontSize: "13px",
                               fontWeight: 700,
                               background: "transparent",
-                              cursor: isClickable ? "pointer" : "default",
-                              textDecoration: isClickable ? "underline dashed rgba(255,255,255,0.6) 1px" : "none",
+                              cursor: isClickable || canCompareCell ? "pointer" : "default",
+                              textDecoration: isClickable && !compareApi?.isCompareMode ? "underline dashed rgba(255,255,255,0.6) 1px" : "none",
                               textUnderlineOffset: "2px",
                               whiteSpace: "nowrap",
                               fontVariantNumeric: "tabular-nums",
+                              ...cellCompareStyle,
                             }}
                           >
+                            <CompareSelectionBadge order={selOrder} isMajor={true} />
                             {displayVal}
                           </td>
                         );
@@ -1836,13 +2142,22 @@ export default function PerformanceFYView({
                         return (
                           <td
                             key={mIdx}
+                            onClick={(e) => {
+                              if (cellSnap && compareApi?.shouldInterceptCellClick(e)) {
+                                e.stopPropagation();
+                                compareApi.toggleFigure(cellSnap);
+                              }
+                            }}
                             style={{
                               padding: "1px 2px",
                               background: colBg,
                               textAlign: "right",
                               height: "21px",
+                              cursor: canCompareCell ? "pointer" : "default",
+                              ...cellCompareStyle,
                             }}
                           >
+                            <CompareSelectionBadge order={selOrder} isMajor={false} />
                             <div
                               style={{
                                 display: "inline-block",
@@ -1870,7 +2185,14 @@ export default function PerformanceFYView({
                       return (
                         <td
                           key={mIdx}
-                          onClick={(e) => isClickable && handleCellClick(e, label, cellMathVal, mIdx, monthLabel)}
+                          onClick={(e) => {
+                            if (cellSnap && compareApi?.shouldInterceptCellClick(e)) {
+                              e.stopPropagation();
+                              compareApi.toggleFigure(cellSnap);
+                              return;
+                            }
+                            if (isClickable) handleCellClick(e, label, cellMathVal, mIdx, monthLabel, row);
+                          }}
                           style={{
                             padding: "4.5px 4px",
                             textAlign: "right",
@@ -1878,20 +2200,22 @@ export default function PerformanceFYView({
                             fontSize: "11.5px",
                             fontWeight: rowStyle.bold ? 700 : 400,
                             background: colBg,
-                            cursor: isClickable ? "pointer" : "default",
-                            textDecoration: isClickable ? "underline dashed #94a3b8 1px" : "none",
+                            cursor: isClickable || canCompareCell ? "pointer" : "default",
+                            textDecoration: isClickable && !compareApi?.isCompareMode ? "underline dashed #94a3b8 1px" : "none",
                             textUnderlineOffset: "2px",
                             whiteSpace: "nowrap",
                             fontVariantNumeric: "tabular-nums",
                             transition: "background-color 0.15s ease",
+                            ...cellCompareStyle,
                           }}
                           onMouseEnter={(e) => {
-                            if (isClickable) e.currentTarget.style.filter = "brightness(0.92)";
+                            if (isClickable || canCompareCell) e.currentTarget.style.filter = "brightness(0.92)";
                           }}
                           onMouseLeave={(e) => {
-                            if (isClickable) e.currentTarget.style.filter = "none";
+                            if (isClickable || canCompareCell) e.currentTarget.style.filter = "none";
                           }}
                         >
+                          <CompareSelectionBadge order={selOrder} isMajor={false} />
                           {rowStyle.isHeader ? "" : displayVal}
                         </td>
                       );
@@ -1900,18 +2224,35 @@ export default function PerformanceFYView({
                     {/* FY Total Column (Continuous unbroken Total column shading) */}
                     {(() => {
                       const ddType = !isPercentageRow && !rowStyle.isHeader ? getDeepDiveType(label) : null;
-                      const isClickable = !isYear0 && Boolean(ddType && totalVal && totalVal !== "—" && totalVal !== "" && Math.abs(parseMoney(totalVal)) >= 0.001);
+                      const normMetric = normalizeComparisonMetric(label);
+                      const isCompositeRow = COMPOSITE_METRIC_KEYS.has(normMetric.metricKey);
+                      const isClickable = !isYear0 && Boolean((ddType || isCompositeRow) && totalVal && totalVal !== "—" && totalVal !== "" && Math.abs(parseMoney(totalVal)) >= 0.001);
                       const displayTotal = totalVal === "—" ? "" : formatCurrencyString(totalVal, null, currencySymbol, thousandsSeparator);
                       const totalColBg = "rgba(0, 71, 171, 0.04)";
+                      const totalPeriodLabel = `${activeYear.fyLabel} Total`;
+                      const totalSnap = !rowStyle.isHeader && displayTotal ? buildFyCellCompareSnapshot(row, -1, 1, totalPeriodLabel) : null;
+                      const totalSelOrder = totalSnap ? compareApi?.getSelectionOrder(totalSnap.id) || 0 : 0;
+                      const totalIsSelected = totalSelOrder > 0;
+                      const canCompareTotal = Boolean(compareApi?.isCompareMode && totalSnap);
+                      const totalCompareStyle = getCompareCellOverlayStyle({
+                        isSelected: totalIsSelected,
+                        isMajor: Boolean(rowStyle.isMajor),
+                        isCompareMode: Boolean(compareApi?.isCompareMode),
+                        isSelectable: Boolean(totalSnap),
+                      });
 
                       if (rowStyle.isMajor) {
                         const totalCellMathVal = typeof row.totalMath === "number" ? row.totalMath : totalVal;
                         return (
                           <td
-                            onClick={(e) =>
-                              isClickable &&
-                              handleCellClick(e, label, totalCellMathVal, -1, `${activeYear.fyLabel} Total`)
-                            }
+                            onClick={(e) => {
+                              if (totalSnap && compareApi?.shouldInterceptCellClick(e)) {
+                                e.stopPropagation();
+                                compareApi.toggleFigure(totalSnap);
+                                return;
+                              }
+                              if (isClickable) handleCellClick(e, label, totalCellMathVal, -1, totalPeriodLabel, row);
+                            }}
                             style={{
                               padding: "4.5px 10px",
                               textAlign: "right",
@@ -1920,13 +2261,15 @@ export default function PerformanceFYView({
                               fontWeight: 800,
                               background: "transparent",
                               borderLeft: "1px solid #cbd5e1",
-                              cursor: isClickable ? "pointer" : "default",
-                              textDecoration: isClickable ? "underline dashed rgba(255,255,255,0.6) 1px" : "none",
+                              cursor: isClickable || canCompareTotal ? "pointer" : "default",
+                              textDecoration: isClickable && !compareApi?.isCompareMode ? "underline dashed rgba(255,255,255,0.6) 1px" : "none",
                               textUnderlineOffset: "2px",
                               whiteSpace: "nowrap",
                               fontVariantNumeric: "tabular-nums",
+                              ...totalCompareStyle,
                             }}
                           >
+                            <CompareSelectionBadge order={totalSelOrder} isMajor={true} />
                             {displayTotal}
                           </td>
                         );
@@ -1935,14 +2278,23 @@ export default function PerformanceFYView({
                       if (isMarginRow) {
                         return (
                           <td
+                            onClick={(e) => {
+                              if (totalSnap && compareApi?.shouldInterceptCellClick(e)) {
+                                e.stopPropagation();
+                                compareApi.toggleFigure(totalSnap);
+                              }
+                            }}
                             style={{
                               padding: "1px 2px",
                               background: totalColBg,
                               borderLeft: "1px solid #cbd5e1",
                               textAlign: "right",
                               height: "21px",
+                              cursor: canCompareTotal ? "pointer" : "default",
+                              ...totalCompareStyle,
                             }}
                           >
+                            <CompareSelectionBadge order={totalSelOrder} isMajor={false} />
                             <div
                               style={{
                                 display: "inline-block",
@@ -1968,10 +2320,14 @@ export default function PerformanceFYView({
                       const totalCellMathVal = typeof row.totalMath === "number" ? row.totalMath : totalVal;
                       return (
                         <td
-                          onClick={(e) =>
-                            isClickable &&
-                            handleCellClick(e, label, totalCellMathVal, -1, `${activeYear.fyLabel} Total`)
-                          }
+                          onClick={(e) => {
+                            if (totalSnap && compareApi?.shouldInterceptCellClick(e)) {
+                              e.stopPropagation();
+                              compareApi.toggleFigure(totalSnap);
+                              return;
+                            }
+                            if (isClickable) handleCellClick(e, label, totalCellMathVal, -1, totalPeriodLabel, row);
+                          }}
                           style={{
                             padding: "4.5px 10px",
                             textAlign: "right",
@@ -1981,20 +2337,22 @@ export default function PerformanceFYView({
                             fontWeight: 700,
                             background: totalColBg,
                             borderLeft: "1px solid #cbd5e1",
-                            cursor: isClickable ? "pointer" : "default",
-                            textDecoration: isClickable ? "underline dashed #0047AB 1px" : "none",
+                            cursor: isClickable || canCompareTotal ? "pointer" : "default",
+                            textDecoration: isClickable && !compareApi?.isCompareMode ? "underline dashed #0047AB 1px" : "none",
                             textUnderlineOffset: "2px",
                             whiteSpace: "nowrap",
                             fontVariantNumeric: "tabular-nums",
                             transition: "background-color 0.15s ease",
+                            ...totalCompareStyle,
                           }}
                           onMouseEnter={(e) => {
-                            if (isClickable) e.currentTarget.style.filter = "brightness(0.92)";
+                            if (isClickable || canCompareTotal) e.currentTarget.style.filter = "brightness(0.92)";
                           }}
                           onMouseLeave={(e) => {
-                            if (isClickable) e.currentTarget.style.filter = "none";
+                            if (isClickable || canCompareTotal) e.currentTarget.style.filter = "none";
                           }}
                         >
+                          <CompareSelectionBadge order={totalSelOrder} isMajor={false} />
                           {rowStyle.isHeader ? "" : displayTotal}
                         </td>
                       );
@@ -2013,6 +2371,14 @@ export default function PerformanceFYView({
                       currencySymbol={currencySymbol}
                       thousandsSeparator={thousandsSeparator}
                       isLoading={!keyData && isLoading}
+                      compareApi={compareApi}
+                      buildSubCompareSnapshot={(node, mIdx, rawVal) => {
+                        const pLbl =
+                          mIdx === -1
+                            ? `${activeYear?.fyLabel || "FY"} total`
+                            : activeYear?.headerMonths?.[mIdx] || `Month ${mIdx + 1}`;
+                        return buildFySubCompareSnapshot(label, node, mIdx, rawVal, pLbl, 1);
+                      }}
                       onCellPopoverClick={(e, node, mIdx, rawVal) => {
                         const pLbl =
                           mIdx === -1

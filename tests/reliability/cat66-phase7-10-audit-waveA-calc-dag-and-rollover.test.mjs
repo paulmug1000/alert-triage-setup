@@ -502,4 +502,62 @@ describe("Cat66 — Phase 7–10 Forensic Audit Wave A (Calc Engine, DAG, Semant
     assert.equal(salRes.employeeBreakdowns[0].months[0].effective.er_pension, 250);
     assert.equal(salRes.employeeBreakdowns[1].months[0].forecast.salary, 0);
   });
+
+  it("Pinned Budget Income rows 21..25 (section=revenue) are never double-counted into unpinnedRevItems / R10 / R26 / NBtoFind", () => {
+    const fyCalendar = computeFyCalendar("2025-04-01", { fyCount: 1 });
+
+    // Revenue mode: pinned row 5 + pinned rows 21..25 (stored with section='revenue' by BUDGET_ROW_SECTIONS)
+    const revBud = computeBudgetModel({
+      budgetItems: [
+        { id: "r5", section: "revenue", sheet_row_num: 5, monthly_ym_values: { "2025-04": 112880 } },
+        { id: "r21", section: "revenue", sheet_row_num: 21, monthly_ym_values: { "2025-04": 112880 }, field_formulas: { "ym:2025-04": "=G5-G13" } },
+        { id: "r22", section: "revenue", sheet_row_num: 22, monthly_ym_values: { "2025-04": 0 } },
+        { id: "r23", section: "revenue", sheet_row_num: 23, monthly_ym_values: { "2025-04": 0 } },
+        { id: "r24", section: "revenue", sheet_row_num: 24, monthly_ym_values: { "2025-04": 0 } },
+        { id: "r25", section: "revenue", sheet_row_num: 25, monthly_ym_values: { "2025-04": 0 } },
+      ],
+      tenantKeyInfo: { fy_start_date: "2025-04-01", revenue_or_income_mode: "Revenue" },
+      fyCalendar,
+    });
+    assert.equal(revBud.rows.R5[0], 112880);
+    assert.equal(revBud.rows.R10[0], 112880);
+    assert.equal(revBud.rows.R21[0], 112880);
+    assert.equal(revBud.rows.R26[0], 112880);
+
+    const nb = computeNbToFind({
+      nbToFindRow: {
+        use_targets: "Yes",
+        use_budget_for_targets: "Yes",
+        direct_costs_pct: 0,
+        ym_use_nb_flags: { "2025-04": "Yes" },
+      },
+      budgetResult: revBud,
+      calcsRollups: [{ confirmed_revenue: 116146.29, pipeline_revenue: 14215 }],
+      tenantKeyInfo: { fy_start_date: "2025-04-01", revenue_or_income_mode: "Revenue" },
+      fyCalendar,
+    });
+    assert.equal(nb.R12[0], 112880);
+    assert.ok(Math.abs(nb.R14[0] - (-17481.29)) < 1e-6);
+    assert.equal(nb.R18[0], 0);
+
+    // Income mode: pinned rows 5, 13, 21..25 (section='revenue') + genuine unpinned items (sheet_row_num=null)
+    const incBud = computeBudgetModel({
+      budgetItems: [
+        { id: "r5", section: "revenue", sheet_row_num: 5, monthly_ym_values: { "2025-04": 10000 } },
+        { id: "r13", section: "direct_cost", sheet_row_num: 13, monthly_ym_values: { "2025-04": 2000 } },
+        { id: "r21", section: "revenue", sheet_row_num: 21, monthly_ym_values: { "2025-04": 8000 } },
+        { id: "r24", section: "revenue", sheet_row_num: 24, monthly_ym_values: { "2025-04": 500 } },
+        { id: "u-rev", section: "revenue", sheet_row_num: null, monthly_ym_values: { "2025-04": 1000 } },
+        { id: "u-dc", section: "direct_cost", sheet_row_num: null, monthly_ym_values: { "2025-04": 200 } },
+        { id: "u-inc", section: "income", sheet_row_num: null, monthly_ym_values: { "2025-04": 300 } },
+      ],
+      tenantKeyInfo: { fy_start_date: "2025-04-01", revenue_or_income_mode: "Income" },
+      fyCalendar,
+    });
+    assert.equal(incBud.rows.R10[0], 11000);
+    assert.equal(incBud.rows.R18[0], 2200);
+    assert.equal(incBud.rows.R21[0], 8000);
+    assert.equal(incBud.rows.R24[0], 500);
+    assert.equal(incBud.rows.R26[0], 9600);
+  });
 });

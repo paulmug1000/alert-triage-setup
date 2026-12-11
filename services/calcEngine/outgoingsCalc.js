@@ -383,25 +383,22 @@ export function computeBudgetModel({
   const makingUpItem142 = itemsByRowNum.get(142) || (budgetItems || []).find((r) => r && r.section === "making_up_cos") || null;
   const contrItem143 = itemsByRowNum.get(143) || null;
   const expenseItems = (budgetItems || []).filter((r) => r && ((Number(r.sheet_row_num) >= 149 && Number(r.sheet_row_num) <= 251) || r.section === "expense" || r.section === "expenses"));
-  const revRowSet = new Set(revRows);
-  const dcRowSet = new Set(dcRows);
-  const incManualRowSet = new Set(incManualRows);
-  const unpinnedRevItems = (budgetItems || []).filter((r) => {
-    if (!r) return false;
+  const isPinnedSheetRow_ = (r) => {
+    if (r?.sheet_row_num === null || r?.sheet_row_num === undefined) return false;
+    if (typeof r.sheet_row_num === "string" && r.sheet_row_num.trim() === "") return false;
     const rn = Number(r.sheet_row_num);
-    if (Number.isInteger(rn) && revRowSet.has(rn)) return false;
+    return Number.isInteger(rn) && rn > 0;
+  };
+  const unpinnedRevItems = (budgetItems || []).filter((r) => {
+    if (!r || isPinnedSheetRow_(r)) return false;
     return r.section === "revenue" || r.section === "revenue_retainer" || r.section === "revenue_project";
   });
   const unpinnedDcItems = (budgetItems || []).filter((r) => {
-    if (!r) return false;
-    const rn = Number(r.sheet_row_num);
-    if (Number.isInteger(rn) && dcRowSet.has(rn)) return false;
+    if (!r || isPinnedSheetRow_(r)) return false;
     return r.section === "direct_cost" || r.section === "direct_costs";
   });
   const unpinnedIncItems = (budgetItems || []).filter((r) => {
-    if (!r) return false;
-    const rn = Number(r.sheet_row_num);
-    if (Number.isInteger(rn) && incManualRowSet.has(rn)) return false;
+    if (!r || isPinnedSheetRow_(r)) return false;
     return r.section === "income" || r.section === "manual_income";
   });
 

@@ -1,6 +1,7 @@
 import React from "react";
 import Spinner from "../Spinner";
 import { formatMoney as universalFormatMoney } from "../../services/deepDiveHelper";
+import { CompareSelectionBadge, getCompareCellOverlayStyle } from "./PulseCompareTrigger";
 
 /**
  * Subtle inline expansion triangle rendered inside the existing left gutter
@@ -94,6 +95,8 @@ export function PerformanceExpandedRows({
   thousandsSeparator = ",",
   isLoading = false,
   onCellPopoverClick = null,
+  compareApi = null,
+  buildSubCompareSnapshot = null,
   firstColClassName = "",
   firstColBaseStyle = {},
   baseIndentPx = 22,
@@ -302,18 +305,39 @@ export function PerformanceExpandedRows({
                   ? universalFormatMoney(rawVal, 2, currencySymbol, thousandsSeparator)
                   : undefined;
               const canClick = Boolean(!hideCellNumbers && onCellPopoverClick && isNonZero);
+              const subSnapshot =
+                !hideCellNumbers && compareApi && buildSubCompareSnapshot
+                  ? buildSubCompareSnapshot(node, mIdx, rawVal)
+                  : null;
+              const selOrder = subSnapshot ? compareApi.getSelectionOrder(subSnapshot.id) : 0;
+              const isSelected = selOrder > 0;
+              const isCompareActive = Boolean(compareApi?.isCompareMode && subSnapshot);
+              const canInteract = canClick || isCompareActive;
+              const compareStyle = getCompareCellOverlayStyle({
+                isSelected,
+                isMajor: false,
+                isCompareMode: Boolean(compareApi?.isCompareMode),
+                isSelectable: Boolean(subSnapshot),
+              });
 
               return (
                 <td
                   key={mIdx}
                   colSpan={span > 1 ? span : undefined}
                   title={exactTitle}
-                  onClick={canClick ? (e) => onCellPopoverClick(e, node, mIdx, rawVal) : undefined}
+                  onClick={(e) => {
+                    if (subSnapshot && compareApi?.shouldInterceptCellClick(e)) {
+                      e.stopPropagation();
+                      compareApi.toggleFigure(subSnapshot);
+                      return;
+                    }
+                    if (canClick) onCellPopoverClick(e, node, mIdx, rawVal);
+                  }}
                   onMouseEnter={(e) => {
-                    if (canClick) e.currentTarget.style.filter = "brightness(0.92)";
+                    if (canInteract) e.currentTarget.style.filter = "brightness(0.92)";
                   }}
                   onMouseLeave={(e) => {
-                    if (canClick) e.currentTarget.style.filter = "none";
+                    if (canInteract) e.currentTarget.style.filter = "none";
                   }}
                   style={{
                     padding: cellPadding,
@@ -326,12 +350,14 @@ export function PerformanceExpandedRows({
                     borderLeft: span > 1 ? "1px solid #e2e8f0" : "none",
                     whiteSpace: "nowrap",
                     fontVariantNumeric: "tabular-nums",
-                    cursor: canClick ? "pointer" : "default",
-                    textDecoration: canClick ? `underline dashed ${underlineColor} 1px` : "none",
+                    cursor: canInteract ? "pointer" : "default",
+                    textDecoration: canClick && !compareApi?.isCompareMode ? `underline dashed ${underlineColor} 1px` : "none",
                     textUnderlineOffset: "2px",
                     transition: "background-color 0.15s ease",
+                    ...compareStyle,
                   }}
                 >
+                  <CompareSelectionBadge order={selOrder} isMajor={false} />
                   {displayVal}
                 </td>
               );
@@ -341,6 +367,19 @@ export function PerformanceExpandedRows({
               const canClickTotal = Boolean(
                 !hideCellNumbers && onCellPopoverClick && Math.abs(Number(node.totalValue) || 0) >= 0.005
               );
+              const totalSubSnapshot =
+                !hideCellNumbers && compareApi && buildSubCompareSnapshot
+                  ? buildSubCompareSnapshot(node, -1, node.totalValue)
+                  : null;
+              const totalSelOrder = totalSubSnapshot ? compareApi.getSelectionOrder(totalSubSnapshot.id) : 0;
+              const totalIsSelected = totalSelOrder > 0;
+              const canInteractTotal = canClickTotal || Boolean(compareApi?.isCompareMode && totalSubSnapshot);
+              const totalCompareStyle = getCompareCellOverlayStyle({
+                isSelected: totalIsSelected,
+                isMajor: false,
+                isCompareMode: Boolean(compareApi?.isCompareMode),
+                isSelectable: Boolean(totalSubSnapshot),
+              });
               return (
                 <td
                   title={
@@ -348,16 +387,19 @@ export function PerformanceExpandedRows({
                       ? universalFormatMoney(node.totalValue, 2, currencySymbol, thousandsSeparator)
                       : undefined
                   }
-                  onClick={
-                    canClickTotal
-                      ? (e) => onCellPopoverClick(e, node, -1, node.totalValue)
-                      : undefined
-                  }
+                  onClick={(e) => {
+                    if (totalSubSnapshot && compareApi?.shouldInterceptCellClick(e)) {
+                      e.stopPropagation();
+                      compareApi.toggleFigure(totalSubSnapshot);
+                      return;
+                    }
+                    if (canClickTotal) onCellPopoverClick(e, node, -1, node.totalValue);
+                  }}
                   onMouseEnter={(e) => {
-                    if (canClickTotal) e.currentTarget.style.filter = "brightness(0.92)";
+                    if (canInteractTotal) e.currentTarget.style.filter = "brightness(0.92)";
                   }}
                   onMouseLeave={(e) => {
-                    if (canClickTotal) e.currentTarget.style.filter = "none";
+                    if (canInteractTotal) e.currentTarget.style.filter = "none";
                   }}
                   style={{
                     padding: totalCellPadding,
@@ -370,12 +412,14 @@ export function PerformanceExpandedRows({
                     fontStyle: isAdj ? "italic" : "normal",
                     whiteSpace: "nowrap",
                     fontVariantNumeric: "tabular-nums",
-                    cursor: canClickTotal ? "pointer" : "default",
-                    textDecoration: canClickTotal ? `underline dashed ${totalUnderlineColor} 1px` : "none",
+                    cursor: canInteractTotal ? "pointer" : "default",
+                    textDecoration: canClickTotal && !compareApi?.isCompareMode ? `underline dashed ${totalUnderlineColor} 1px` : "none",
                     textUnderlineOffset: "2px",
                     transition: "background-color 0.15s ease",
+                    ...totalCompareStyle,
                   }}
                 >
+                  <CompareSelectionBadge order={totalSelOrder} isMajor={false} />
                   {hideCellNumbers ? "" : universalFormatMoney(node.totalValue, 0, currencySymbol, thousandsSeparator)}
                 </td>
               );

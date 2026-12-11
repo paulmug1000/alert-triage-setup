@@ -85,6 +85,8 @@ const SERVER_ONLY_IMPORTS = [
   "pureCrmAutomatorService",
   "plQuarantineService",
   "apiErrorTelemetryService",
+  "accountingBalanceSheetPullService",
+  "accountingCrossCheckService",
 ];
 
 const STAGE3_AUTOMATOR_FORBIDDEN_TOKENS = [
@@ -899,6 +901,7 @@ export function scanStage7bPortalBoundaries(appRoot) {
     path.join(appRoot, "pages", "portal", "index.jsx"),
     ...walkFiles(path.join(appRoot, "components", "portal"), [".js", ".jsx"]),
     path.join(appRoot, "contexts", "PulseNotesContext.jsx"),
+    path.join(appRoot, "contexts", "PulseCompareContext.jsx"),
   ].filter((absPath) => fs.existsSync(absPath));
 
   for (const absPath of portalFiles) {
@@ -1001,6 +1004,7 @@ export const STAGE7D_PURE_CORE_NO_SHEETS_DIRS = [
 export const STAGE7D_PURE_CORE_NO_SHEETS_FILES = [
   "pages/api/pma/budget.js",
   "pages/api/pma/cash.js",
+  "pages/api/pma/cross-check.js",
   "pages/api/pma/execution-controls.js",
   "pages/api/pma/expenses.js",
   "pages/api/pma/global-settings.js",
@@ -1017,6 +1021,8 @@ export const STAGE7D_PURE_CORE_NO_SHEETS_FILES = [
   "services/metricSeriesService.js",
   "services/systemHealthWatchdog.js",
   "services/apiErrorTelemetryService.js",
+  "services/accountingBalanceSheetPullService.js",
+  "services/accountingCrossCheckService.js",
   "services/nativeAccountingPullService.js",
   "services/budgetPmaService.js",
   "services/masterEngineCore.js",

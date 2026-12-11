@@ -50,6 +50,7 @@ import {
   refreshNativeChartOfAccountsDirect,
   runNativeRevenueComparisonDirect,
 } from "./nativeAccountingPullService.js";
+import { pullNativeBalanceSheetSnapshots } from "./accountingBalanceSheetPullService.js";
 import { pullNativeCrmDeals } from "./nativeCrmPullService.js";
 import {
   pushOutgoingsToClientSheetDirect,
@@ -507,6 +508,10 @@ export async function pullLivePLToSupabaseNative(_sheets, clientName) {
   const plGrid = res?.nextGrid || [];
 
   invalidateMasterEngineCache(ctx.clientName, "master", ["PLComp"]);
+
+  await pullNativeBalanceSheetSnapshots(ctx, { persistToDb: true, force: false }).catch((bsErr) =>
+    console.warn("[CrossCheck BS Sync] pullLivePLToSupabaseNative:", bsErr?.message || bsErr)
+  );
 
   const categories = plGrid
     .slice(1)
@@ -2542,6 +2547,11 @@ export async function runNativeMasterAmdAction({
     } else if (amdAction === "pull_pl") {
       rawResult = await pullNativeProfitAndLoss(ctx, { persistToDb });
       metrics.categoriesCount = rawResult?.rowsCount ?? 0;
+      if (persistToDb && !dryRun && rawResult?.success) {
+        await pullNativeBalanceSheetSnapshots(ctx, { persistToDb: true, force: false }).catch((bsErr) =>
+          console.warn("[CrossCheck BS Sync] pull_pl:", bsErr?.message || bsErr)
+        );
+      }
     } else if (amdAction === "pull_outgoings_notes") {
       rawResult = await pullOutgoingsNotesDirect(ctx, { sheets, dryRun });
       if (!rawResult?.success) throw new Error(rawResult?.error || "Pull outgoings notes failed");

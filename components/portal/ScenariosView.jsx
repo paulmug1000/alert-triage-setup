@@ -17,6 +17,13 @@ import {
 } from "../../services/performanceExpansionHelper";
 import { SubtleExpansionArrow, PerformanceExpandedRows } from "./PerformanceExpandedRows";
 import PulseNoteTrigger from "./PulseNoteTrigger";
+import PulseCompareTrigger, { CompareSelectionBadge, getCompareCellOverlayStyle } from "./PulseCompareTrigger";
+import { usePulseCompareOptional } from "../../contexts/PulseCompareContext";
+import {
+  createFigureSnapshot,
+  buildCompositeRowDeepDiveData,
+  normalizeComparisonMetric,
+} from "../../services/figureComparisonHelper";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { buildScreenNoteKey, buildScenarioSnapshot } from "../../utils/pulseNotesKeys";
 import {
@@ -72,6 +79,7 @@ export default function ScenariosView({
   const [expandedRows, setExpandedRows] = useState({});
   const [expandedSubNodes, setExpandedSubNodes] = useState({});
   const { openNotes, getEntitySummary } = usePulseNotes();
+  const compareApi = usePulseCompareOptional();
 
   const resolvedYearIdx = selectedYearIdx !== null ? selectedYearIdx : defaultYearIdx;
   const activeYearIdx = Math.min(Math.max(0, resolvedYearIdx), Math.max(0, years.length - 1));
@@ -740,10 +748,153 @@ export default function ScenariosView({
     scenarioMeta: mutatedYearData?.scenarioMeta,
   }), [confirmedJobIds, disabledJobIds, adjs, pipelineJobs, keyData?.outgoingsMeta, keyData?.nbtofind, keyData?.splitEnabled, performanceData?.mode, directCostsMode, mutatedYearData?.scenarioMeta]);
 
+  const scenarioSignature = useMemo(() => {
+    const base = activeScenarioId || "unsaved";
+    const confStr = Array.from(confirmedJobIds).sort().join(",");
+    const disStr = Array.from(disabledJobIds).sort().join(",");
+    const adjSum = [
+      ...(adjs?.rev || []),
+      ...(adjs?.delStaff || []),
+      ...(adjs?.delExp || []),
+      ...(adjs?.nonDelStaff || []),
+      ...(adjs?.nonDelExp || []),
+    ].reduce((s, v) => s + (Number(v) || 0), 0);
+    const nbCount = (adjs?.nbChecked || []).filter((x) => x === false).length;
+    return `${base}_${Math.round(adjSum)}_${nbCount}_${confStr.length}_${disStr.length}_${roleHires.length}_${recurringAdjustments.length}`;
+  }, [activeScenarioId, confirmedJobIds, disabledJobIds, adjs, roleHires.length, recurringAdjustments.length]);
+
+  const COMPOSITE_METRIC_KEYS = new Set([
+    "total_revenue",
+    "total_cos",
+    "gross_profit",
+    "total_overheads",
+    "op_profit",
+  ]);
+
+  const buildScenarioCellCompareSnapshot = (row, mIdx, customPeriodLabel = "") => {
+    if (!row || !row.label) return null;
+    const lbl = String(row.label).trim();
+    if (isScenarioRowRedacted(row)) return null;
+    if (mIdx >= 0 && row.monthlyValues?.[mIdx] === "—") return null;
+    if (mIdx === -1 && row.totalVal === "—") return null;
+
+    const norm = normalizeComparisonMetric(lbl);
+    const statuses = activeYear?.statusValues || [];
+    let periodStatus = "scenario";
+    if (mIdx >= 0 && String(statuses[mIdx] || "").toLowerCase() === "actual") {
+      periodStatus = "actual";
+    }
+
+    const readValAt = (r) => {
+      if (!r) return 0;
+      if (mIdx === -1) {
+        return r.totalVal && r.totalVal !== "—" ? parseMoney(r.totalVal, thousandsSeparator) : 0;
+      }
+      return getScenMonthMathVal(r, mIdx);
+    };
+
+    const rawVal = readValAt(row);
+    const dispVal =
+      mIdx === -1
+        ? formatCurrencyString(row.totalVal, null, currencySymbol, thousandsSeparator)
+        : formatCurrencyString(row.monthlyValues?.[mIdx], null, currencySymbol, thousandsSeparator);
+    const periodLabel = customPeriodLabel || (mIdx === -1 ? `${activeYear?.fyLabel || "FY"} Total` : headerMonths[mIdx] || `Month ${mIdx + 1}`);
+    const periodKey = `${activeYear?.fyLabel || activeYearIdx}::${mIdx === -1 ? "fy_total" : `m_${mIdx}`}`;
+    const targetDate =
+      mIdx === -1
+        ? headerMonths[0] ? parseHeaderMonthDate(headerMonths[0]) : new Date(2025, 3, 1)
+        : headerMonths[mIdx] ? parseHeaderMonthDate(headerMonths[mIdx]) : null;
+
+    let numeratorVal = null;
+    let denominatorVal = null;
+    if (norm.valueKind === "percent") {
+      const revRow = mutatedRows.find((r) => normalizeComparisonMetric(r?.label).metricKey === "total_revenue");
+      denominatorVal = readValAt(revRow);
+      if (norm.metricKey === "gp_margin") numeratorVal = readValAt(mutatedRows.find((r) => normalizeComparisonMetric(r?.label).metricKey === "gross_profit"));
+      else if (norm.metricKey === "op_margin") numeratorVal = readValAt(mutatedRows.find((r) => normalizeComparisonMetric(r?.label).metricKey === "op_profit"));
+      else if (norm.metricKey === "overheads_pct") numeratorVal = readValAt(mutatedRows.find((r) => normalizeComparisonMetric(r?.label).metricKey === "total_overheads"));
+    }
+
+    const cleanScenName = String(scenarioName || "").trim();
+    return createFigureSnapshot({
+      sourceType: "scenario",
+      sourceBadge: cleanScenName ? `Scenario: ${cleanScenName}` : "Scenario",
+      scenarioKey: scenarioSignature,
+      scenarioName: cleanScenName,
+      label: lbl,
+      fyLabel: activeYear?.fyLabel || activeYear?.displayTitle || "",
+      periodLabel,
+      periodKey,
+      rawValue: rawVal,
+      displayValue: dispVal,
+      periodStatus,
+      yearIdx: isYear0 ? 0 : activeYearIdx,
+      monthIdx: mIdx,
+      currencySymbol,
+      thousandsSeparator,
+      isSenior: Boolean(isSenior),
+      isIncomeMode,
+      numeratorVal,
+      denominatorVal,
+      rowsForComposite: mutatedRows,
+      readCompositeRowValue: readValAt,
+      keyData: isYear0 ? null : keyData,
+      targetDate,
+      isScenarioView: true,
+      scenariosConfig,
+      rehydrateSpec: {
+        isIncomeMode,
+        isScenarioView: true,
+        scenariosConfig,
+        targetDateMs: targetDate ? targetDate.getTime() : null,
+      },
+    });
+  };
+
+  const buildScenarioSubCompareSnapshot = (parentLabel, node, mIdx, rawVal, periodLabel) => {
+    if (!node || !parentLabel) return null;
+    const parentNorm = normalizeComparisonMetric(parentLabel);
+    const cleanScenName = String(scenarioName || "").trim();
+    const statuses = activeYear?.statusValues || [];
+    const periodStatus =
+      mIdx >= 0 && String(statuses[mIdx] || "").toLowerCase() === "actual" ? "actual" : "scenario";
+
+    return createFigureSnapshot({
+      sourceType: "scenario",
+      sourceBadge: cleanScenName ? `Scenario: ${cleanScenName}` : "Scenario",
+      scenarioKey: scenarioSignature,
+      scenarioName: cleanScenName,
+      label: node.label,
+      isExpandedSub: true,
+      parentMetricKey: parentNorm.metricKey,
+      fyLabel: activeYear?.fyLabel || activeYear?.displayTitle || "",
+      periodLabel,
+      periodKey: `${activeYear?.fyLabel || activeYearIdx}::${mIdx === -1 ? "fy_total" : `m_${mIdx}`}`,
+      rawValue: rawVal,
+      periodStatus,
+      yearIdx: isYear0 ? 0 : activeYearIdx,
+      monthIdx: mIdx,
+      currencySymbol,
+      thousandsSeparator,
+      isSenior: Boolean(isSenior),
+      isIncomeMode,
+    });
+  };
+
   const handleCellClick = (e, rowLabel, val, mIdx, periodLabel, rIdx) => {
+    const targetRow = rIdx !== undefined ? mutatedRows[rIdx] : mutatedRows.find((r) => r.label === rowLabel);
+    if (compareApi?.shouldInterceptCellClick(e) && targetRow) {
+      e.stopPropagation();
+      const snap = buildScenarioCellCompareSnapshot(targetRow, mIdx, periodLabel);
+      if (snap) compareApi.toggleFigure(snap);
+      return;
+    }
+
     if (isYear0) return;
     const ddType = getDeepDiveType(rowLabel);
-    if (!ddType || !val || val === "—" || val === "" || Math.abs(parseMoney(val, thousandsSeparator)) < 0.001) return;
+    const norm = normalizeComparisonMetric(rowLabel);
+    const isComposite = COMPOSITE_METRIC_KEYS.has(norm.metricKey);
+    if ((!ddType && !isComposite) || !val || val === "—" || val === "" || Math.abs(parseMoney(val, thousandsSeparator)) < 0.001) return;
 
     const rect = e.currentTarget.getBoundingClientRect();
     const isFY = mIdx === -1;
@@ -752,20 +903,41 @@ export default function ScenariosView({
       : (headerMonths[mIdx] ? parseHeaderMonthDate(headerMonths[mIdx]) : null);
 
     const isDataLoading = !keyData || isLoading;
+    const compareSnapshot = targetRow ? buildScenarioCellCompareSnapshot(targetRow, mIdx, periodLabel) : null;
 
-    const ddData = buildDeepDiveData({
-      ddType,
-      periodLabel,
-      monthIndex: mIdx,
-      cellValue: val,
-      yearIndex: activeYearIdx,
-      targetDate,
-      keyData,
-      isIncomeMode,
-      isScenarioView: true,
-      isRestricted: isSenior,
-      scenariosConfig,
-    });
+    let ddData;
+    if (isComposite && compareSnapshot) {
+      ddData = buildCompositeRowDeepDiveData({
+        metricKey: norm.metricKey,
+        rowLabel,
+        periodLabel,
+        cellVal: val,
+        subLines: compareSnapshot.subLines,
+        keyData,
+        yearIndex: activeYearIdx,
+        monthIndex: mIdx,
+        targetDate,
+        aggregateCount: isFY ? 12 : 1,
+        isIncomeMode,
+        isSenior: Boolean(isSenior),
+        isScenarioView: true,
+        scenariosConfig,
+      });
+    } else {
+      ddData = buildDeepDiveData({
+        ddType,
+        periodLabel,
+        monthIndex: mIdx,
+        cellValue: val,
+        yearIndex: activeYearIdx,
+        targetDate,
+        keyData,
+        isIncomeMode,
+        isScenarioView: true,
+        isRestricted: isSenior,
+        scenariosConfig,
+      });
+    }
 
     setActivePopover({
       isOpen: true,
@@ -776,7 +948,8 @@ export default function ScenariosView({
       items: ddData.items || [],
       sections: ddData.sections || null,
       isLoading: isDataLoading,
-      _clickParams: { ddType, periodLabel, mIdx, val, rIdx, activeYearIdx, targetDate, isIncomeMode, rect },
+      compareSnapshot,
+      _clickParams: { ddType, periodLabel, mIdx, val, rIdx, activeYearIdx, targetDate, isIncomeMode, rect, isComposite, metricKey: norm.metricKey, rowLabel, compareSnapshot },
     });
   };
 
@@ -787,6 +960,34 @@ export default function ScenariosView({
       const liveVal = liveRow
         ? (p.mIdx === -1 ? liveRow.totalVal : liveRow.monthlyValues?.[p.mIdx])
         : p.val;
+      if (p.isComposite && p.compareSnapshot) {
+        const ddData = buildCompositeRowDeepDiveData({
+          metricKey: p.metricKey,
+          rowLabel: p.rowLabel,
+          periodLabel: p.periodLabel,
+          cellVal: liveVal || p.val,
+          subLines: p.compareSnapshot.subLines,
+          keyData,
+          yearIndex: p.activeYearIdx,
+          monthIndex: p.mIdx,
+          targetDate: p.targetDate,
+          aggregateCount: p.mIdx === -1 ? 12 : 1,
+          isIncomeMode: p.isIncomeMode !== undefined ? p.isIncomeMode : isIncomeMode,
+          isSenior: Boolean(isSenior),
+          isScenarioView: true,
+          scenariosConfig,
+        });
+        setActivePopover((prev) => prev ? {
+          ...prev,
+          title: ddData.title,
+          period: ddData.period,
+          total: ddData.total,
+          items: ddData.items || [],
+          sections: ddData.sections || null,
+          isLoading: false,
+        } : null);
+        return;
+      }
       const ddData = buildDeepDiveData({
         ddType: p.ddType,
         periodLabel: p.periodLabel,
@@ -1005,6 +1206,7 @@ export default function ScenariosView({
         thousandsSeparator={thousandsSeparator}
         onClose={() => setActivePopover(null)}
         isLoading={Boolean(!keyData || isLoading || activePopover?.isLoading)}
+        compareSnapshot={activePopover?.compareSnapshot || null}
       />
 
       {/* Action Bar */}
@@ -1087,6 +1289,8 @@ export default function ScenariosView({
           >
             Reset scenario
           </button>
+
+          <PulseCompareTrigger variant="toolbar" />
 
           {(() => {
             const fyStr = activeYear?.fyLabel || activeYear?.displayTitle || "Current year";
@@ -1220,6 +1424,9 @@ export default function ScenariosView({
           isSenior={Boolean(isSenior)}
           currencySymbol={currencySymbol}
           thousandsSeparator={thousandsSeparator}
+          scenarioName={scenarioName}
+          scenarioSignature={scenarioSignature}
+          compareApi={compareApi}
         />
       )}
 
@@ -1233,6 +1440,10 @@ export default function ScenariosView({
           setIncludePipelineInCash={setIncludePipelineInCash}
           currencySymbol={currencySymbol}
           thousandsSeparator={thousandsSeparator}
+          scenarioName={scenarioName}
+          scenarioSignature={scenarioSignature}
+          compareApi={compareApi}
+          isSenior={Boolean(isSenior)}
         />
       )}
 
@@ -1516,19 +1727,37 @@ export default function ScenariosView({
                       {row.monthlyValues?.map((val, mIdx) => {
                         const mBadge = isPercentageRow ? getMarginBadgeStyle(label, val) : null;
                         const ddType = !isPercentageRow && !rowStyle.isHeader ? getDeepDiveType(label) : null;
-                        const isClickable = !isYear0 && Boolean(ddType && val && val !== "—" && val !== "" && Math.abs(parseMoney(val, thousandsSeparator)) >= 0.001);
+                        const normMetric = normalizeComparisonMetric(label);
+                        const isCompositeRow = COMPOSITE_METRIC_KEYS.has(normMetric.metricKey);
+                        const isClickable = !isYear0 && Boolean((ddType || isCompositeRow) && val && val !== "—" && val !== "" && Math.abs(parseMoney(val, thousandsSeparator)) >= 0.001);
                         const monthLabel = headerMonths[mIdx] || `Month ${mIdx + 1}`;
                         const displayVal = val === "—" ? "" : formatCurrencyString(val, null, currencySymbol, thousandsSeparator);
                         const st = String(activeYear?.statusValues?.[mIdx] || "").trim().toLowerCase();
                         const isAct = st === "actual";
                         const colBg = isAct ? "#f4f7fa" : "#ffffff";
+                        const cellSnap = !rowStyle.isHeader && displayVal ? buildScenarioCellCompareSnapshot(row, mIdx, monthLabel) : null;
+                        const selOrder = cellSnap ? compareApi?.getSelectionOrder(cellSnap.id) || 0 : 0;
+                        const canCompareCell = Boolean(compareApi?.isCompareMode && cellSnap);
+                        const cellCompareStyle = getCompareCellOverlayStyle({
+                          isSelected: selOrder > 0,
+                          isMajor: Boolean(rowStyle.isMajor),
+                          isCompareMode: Boolean(compareApi?.isCompareMode),
+                          isSelectable: Boolean(cellSnap),
+                        });
 
                         // If major row: solid band, transparent cell
                         if (rowStyle.isMajor) {
                           return (
                             <td
                               key={mIdx}
-                              onClick={(e) => isClickable && handleCellClick(e, label, val, mIdx, monthLabel, rIdx)}
+                              onClick={(e) => {
+                                if (cellSnap && compareApi?.shouldInterceptCellClick(e)) {
+                                  e.stopPropagation();
+                                  compareApi.toggleFigure(cellSnap);
+                                  return;
+                                }
+                                if (isClickable) handleCellClick(e, label, val, mIdx, monthLabel, rIdx);
+                              }}
                               style={{
                                 padding: "4.5px 4px",
                                 textAlign: "right",
@@ -1536,13 +1765,15 @@ export default function ScenariosView({
                                 fontSize: "13px",
                                 fontWeight: 700,
                                 background: "transparent",
-                                cursor: isClickable ? "pointer" : "default",
-                                textDecoration: isClickable ? "underline dashed rgba(255,255,255,0.6) 1px" : "none",
+                                cursor: isClickable || canCompareCell ? "pointer" : "default",
+                                textDecoration: isClickable && !compareApi?.isCompareMode ? "underline dashed rgba(255,255,255,0.6) 1px" : "none",
                                 textUnderlineOffset: "2px",
                                 whiteSpace: "nowrap",
                                 fontVariantNumeric: "tabular-nums",
+                                ...cellCompareStyle,
                               }}
                             >
+                              <CompareSelectionBadge order={selOrder} isMajor={true} />
                               {displayVal}
                             </td>
                           );
@@ -1553,13 +1784,22 @@ export default function ScenariosView({
                           return (
                             <td
                               key={mIdx}
+                              onClick={(e) => {
+                                if (cellSnap && compareApi?.shouldInterceptCellClick(e)) {
+                                  e.stopPropagation();
+                                  compareApi.toggleFigure(cellSnap);
+                                }
+                              }}
                               style={{
                                 padding: "1px 2px",
                                 background: colBg,
                                 textAlign: "right",
                                 height: "21px",
+                                cursor: canCompareCell ? "pointer" : "default",
+                                ...cellCompareStyle,
                               }}
                             >
+                              <CompareSelectionBadge order={selOrder} isMajor={false} />
                               <div
                                 style={{
                                   display: "inline-block",
@@ -1586,7 +1826,14 @@ export default function ScenariosView({
                         return (
                           <td
                             key={mIdx}
-                            onClick={(e) => isClickable && handleCellClick(e, label, val, mIdx, monthLabel, rIdx)}
+                            onClick={(e) => {
+                              if (cellSnap && compareApi?.shouldInterceptCellClick(e)) {
+                                e.stopPropagation();
+                                compareApi.toggleFigure(cellSnap);
+                                return;
+                              }
+                              if (isClickable) handleCellClick(e, label, val, mIdx, monthLabel, rIdx);
+                            }}
                             style={{
                               padding: "4.5px 4px",
                               textAlign: "right",
@@ -1594,20 +1841,22 @@ export default function ScenariosView({
                               fontSize: "11.5px",
                               fontWeight: rowStyle.bold ? 700 : 400,
                               background: colBg,
-                              cursor: isClickable ? "pointer" : "default",
-                              textDecoration: isClickable ? "underline dashed #94a3b8 1px" : "none",
+                              cursor: isClickable || canCompareCell ? "pointer" : "default",
+                              textDecoration: isClickable && !compareApi?.isCompareMode ? "underline dashed #94a3b8 1px" : "none",
                               textUnderlineOffset: "2px",
                               whiteSpace: "nowrap",
                               fontVariantNumeric: "tabular-nums",
                               transition: "background-color 0.15s ease",
+                              ...cellCompareStyle,
                             }}
                             onMouseEnter={(e) => {
-                              if (isClickable) e.currentTarget.style.filter = "brightness(0.92)";
+                              if (isClickable || canCompareCell) e.currentTarget.style.filter = "brightness(0.92)";
                             }}
                             onMouseLeave={(e) => {
-                              if (isClickable) e.currentTarget.style.filter = "none";
+                              if (isClickable || canCompareCell) e.currentTarget.style.filter = "none";
                             }}
                           >
+                            <CompareSelectionBadge order={selOrder} isMajor={false} />
                             {rowStyle.isHeader ? "" : displayVal}
                           </td>
                         );
@@ -1616,17 +1865,33 @@ export default function ScenariosView({
                       {/* Total Column (Continuous unbroken Total column shading) */}
                       {(() => {
                         const ddType = !isPercentageRow && !rowStyle.isHeader ? getDeepDiveType(label) : null;
-                        const isClickable = !isYear0 && Boolean(ddType && totalVal && totalVal !== "—" && totalVal !== "" && Math.abs(parseMoney(totalVal, thousandsSeparator)) >= 0.001);
+                        const normMetric = normalizeComparisonMetric(label);
+                        const isCompositeRow = COMPOSITE_METRIC_KEYS.has(normMetric.metricKey);
+                        const isClickable = !isYear0 && Boolean((ddType || isCompositeRow) && totalVal && totalVal !== "—" && totalVal !== "" && Math.abs(parseMoney(totalVal, thousandsSeparator)) >= 0.001);
                         const displayTotal = totalVal === "—" ? "" : formatCurrencyString(totalVal, null, currencySymbol, thousandsSeparator);
                         const totalColBg = "rgba(0, 71, 171, 0.04)";
+                        const totalPeriodLabel = `${activeYear?.fyLabel || "FY"} Total`;
+                        const totalSnap = !rowStyle.isHeader && displayTotal ? buildScenarioCellCompareSnapshot(row, -1, totalPeriodLabel) : null;
+                        const totalSelOrder = totalSnap ? compareApi?.getSelectionOrder(totalSnap.id) || 0 : 0;
+                        const canCompareTotal = Boolean(compareApi?.isCompareMode && totalSnap);
+                        const totalCompareStyle = getCompareCellOverlayStyle({
+                          isSelected: totalSelOrder > 0,
+                          isMajor: Boolean(rowStyle.isMajor),
+                          isCompareMode: Boolean(compareApi?.isCompareMode),
+                          isSelectable: Boolean(totalSnap),
+                        });
 
                         if (rowStyle.isMajor) {
                           return (
                             <td
-                              onClick={(e) =>
-                                isClickable &&
-                                handleCellClick(e, label, totalVal, -1, `${activeYear?.fyLabel || "FY"} Total`, rIdx)
-                              }
+                              onClick={(e) => {
+                                if (totalSnap && compareApi?.shouldInterceptCellClick(e)) {
+                                  e.stopPropagation();
+                                  compareApi.toggleFigure(totalSnap);
+                                  return;
+                                }
+                                if (isClickable) handleCellClick(e, label, totalVal, -1, totalPeriodLabel, rIdx);
+                              }}
                               style={{
                                 padding: "4.5px 10px",
                                 textAlign: "right",
@@ -1635,13 +1900,15 @@ export default function ScenariosView({
                                 fontWeight: 800,
                                 background: "transparent",
                                 borderLeft: "1px solid #cbd5e1",
-                                cursor: isClickable ? "pointer" : "default",
-                                textDecoration: isClickable ? "underline dashed rgba(255,255,255,0.6) 1px" : "none",
+                                cursor: isClickable || canCompareTotal ? "pointer" : "default",
+                                textDecoration: isClickable && !compareApi?.isCompareMode ? "underline dashed rgba(255,255,255,0.6) 1px" : "none",
                                 textUnderlineOffset: "2px",
                                 whiteSpace: "nowrap",
                                 fontVariantNumeric: "tabular-nums",
+                                ...totalCompareStyle,
                               }}
                             >
+                              <CompareSelectionBadge order={totalSelOrder} isMajor={true} />
                               {displayTotal}
                             </td>
                           );
@@ -1650,14 +1917,23 @@ export default function ScenariosView({
                         if (isMarginRow) {
                           return (
                             <td
+                              onClick={(e) => {
+                                if (totalSnap && compareApi?.shouldInterceptCellClick(e)) {
+                                  e.stopPropagation();
+                                  compareApi.toggleFigure(totalSnap);
+                                }
+                              }}
                               style={{
                                 padding: "1px 2px",
                                 background: totalColBg,
                                 borderLeft: "1px solid #cbd5e1",
                                 textAlign: "right",
                                 height: "21px",
+                                cursor: canCompareTotal ? "pointer" : "default",
+                                ...totalCompareStyle,
                               }}
                             >
+                              <CompareSelectionBadge order={totalSelOrder} isMajor={false} />
                               <div
                                 style={{
                                   display: "inline-block",
@@ -1682,10 +1958,14 @@ export default function ScenariosView({
 
                         return (
                           <td
-                            onClick={(e) =>
-                              isClickable &&
-                              handleCellClick(e, label, totalVal, -1, `${activeYear?.fyLabel || "FY"} Total`, rIdx)
-                            }
+                            onClick={(e) => {
+                              if (totalSnap && compareApi?.shouldInterceptCellClick(e)) {
+                                e.stopPropagation();
+                                compareApi.toggleFigure(totalSnap);
+                                return;
+                              }
+                              if (isClickable) handleCellClick(e, label, totalVal, -1, totalPeriodLabel, rIdx);
+                            }}
                             style={{
                               padding: "4.5px 10px",
                               textAlign: "right",
@@ -1694,20 +1974,22 @@ export default function ScenariosView({
                               fontWeight: rowStyle.bold ? 700 : 600,
                               background: totalColBg,
                               borderLeft: "1px solid #cbd5e1",
-                              cursor: isClickable ? "pointer" : "default",
-                              textDecoration: isClickable ? "underline dashed #0047AB 1px" : "none",
+                              cursor: isClickable || canCompareTotal ? "pointer" : "default",
+                              textDecoration: isClickable && !compareApi?.isCompareMode ? "underline dashed #0047AB 1px" : "none",
                               textUnderlineOffset: "2px",
                               whiteSpace: "nowrap",
                               fontVariantNumeric: "tabular-nums",
                               transition: "background-color 0.15s ease",
+                              ...totalCompareStyle,
                             }}
                             onMouseEnter={(e) => {
-                              if (isClickable) e.currentTarget.style.filter = "brightness(0.92)";
+                              if (isClickable || canCompareTotal) e.currentTarget.style.filter = "brightness(0.92)";
                             }}
                             onMouseLeave={(e) => {
-                              if (isClickable) e.currentTarget.style.filter = "none";
+                              if (isClickable || canCompareTotal) e.currentTarget.style.filter = "none";
                             }}
                           >
+                            <CompareSelectionBadge order={totalSelOrder} isMajor={false} />
                             {rowStyle.isHeader ? "" : displayTotal}
                           </td>
                         );
@@ -1726,6 +2008,14 @@ export default function ScenariosView({
                         currencySymbol={currencySymbol}
                         thousandsSeparator={thousandsSeparator}
                         isLoading={!keyData && isLoading}
+                        compareApi={compareApi}
+                        buildSubCompareSnapshot={(node, mIdx, rawVal) => {
+                          const pLbl =
+                            mIdx === -1
+                              ? `${activeYear?.fyLabel || "FY"} total`
+                              : headerMonths[mIdx] || `Month ${mIdx + 1}`;
+                          return buildScenarioSubCompareSnapshot(label, node, mIdx, rawVal, pLbl);
+                        }}
                         firstColClassName="scenario-col-first"
                         firstColBaseStyle={{ width: "240px", minWidth: "240px", maxWidth: "240px" }}
                         onCellPopoverClick={(e, node, mIdx, rawVal) => {

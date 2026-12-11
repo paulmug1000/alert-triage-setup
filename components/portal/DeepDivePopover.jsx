@@ -4,6 +4,7 @@ import { formatMoney } from "../../services/deepDiveHelper";
 import Spinner from "../Spinner";
 import { DeepDiveSkeleton } from "../Skeleton";
 import PulseNoteTrigger from "./PulseNoteTrigger";
+import PulseCompareTrigger from "./PulseCompareTrigger";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 
 export default function DeepDivePopover({
@@ -19,6 +20,7 @@ export default function DeepDivePopover({
   onClose,
   isLoading = false,
   noteTarget = null,
+  compareSnapshot = null,
 }) {
   const { openNotes, getEntitySummary } = usePulseNotes();
   const noteSum = noteTarget?.entityKey ? getEntitySummary(noteTarget.entityKey) : null;
@@ -315,6 +317,13 @@ export default function DeepDivePopover({
                   </span>
                 )}
               </div>
+              {compareSnapshot && (
+                <PulseCompareTrigger
+                  variant="popover"
+                  snapshot={compareSnapshot}
+                  onClosePopover={onClose}
+                />
+              )}
               {noteTarget && (
                 <PulseNoteTrigger
                   variant="inline"

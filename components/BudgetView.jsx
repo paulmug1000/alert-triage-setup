@@ -2349,6 +2349,7 @@ export default function BudgetView({
       handleServerPayloadApplied,
       isSysAdmin,
       fetchBudgetData,
+      budgetData?.budgetItemMetaByRow,
     ]
   );
 

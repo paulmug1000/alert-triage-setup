@@ -216,7 +216,7 @@ export async function handleUpdateOutgoingsVendor(req, res, sheets) {
         fallbackRowNum: rowNum,
       });
       if (anchor?.rowNum) rowNum = anchor.rowNum;
-      else if (anchor?.resolved && anchor.outgoingItemUuid && anchor.rowNum == null) {
+      else if (anchor?.resolved && anchor.entityUuid && anchor.rowNum == null) {
         resolvedUnpinnedUuid = true;
       }
     } catch (anchorErr) {

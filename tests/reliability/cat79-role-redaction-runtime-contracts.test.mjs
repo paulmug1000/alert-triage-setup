@@ -679,8 +679,8 @@ describe("Cat79 — Track 5 Runtime Non-Admin Role-Redaction & Coordinate-Free M
     assert.equal(expGetRes.status, 200);
     assert.deepEqual(scanForRule13Leaks(expGetRes.body, "CM:expenses/get"), []);
     assert.ok(
-      (expGetRes.body?.expenses || []).every((e) => e.outgoingItemUuid && e.sheetRow === undefined),
-      "ClientManager GET /api/pma/expenses must provide outgoingItemUuid and strip sheetRow"
+      (expGetRes.body?.expenses || []).every((e) => e.sheetRow === undefined && (e.isSystemRow || !e.isPopulated || Boolean(e.outgoingItemUuid))),
+      "ClientManager GET /api/pma/expenses must strip sheetRow on all rows and provide outgoingItemUuid on populated editable rows"
     );
 
     // 5. Salaries: read redacted salaries -> edit via employeeUuid & monthKey (sheetRow=null)

@@ -593,7 +593,7 @@ export default function NavShell({
     { key: "setup", label: "Setup", handler: onSetup },
     { key: "activity", label: "Activity", handler: onActivity || onAppLog },
     { key: "settings", label: "Settings", handler: onSettings },
-    ...(isAdmin ? [{ key: "crosscheck", label: "Cross-check", handler: onCrossCheck }] : []),
+    ...(isAdmin ? [{ key: "crosscheck", label: "Check", handler: onCrossCheck }] : []),
     ...(isAdmin ? [{ key: "db", label: "DB", handler: onDb }] : []),
   ];
 

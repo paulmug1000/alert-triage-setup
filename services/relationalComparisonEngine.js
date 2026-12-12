@@ -237,16 +237,16 @@ export function formatInvNumber_(rawN, f1Format, invoiceType = "") {
     return isCn ? `CN-${stripped}` : stripped;
   }
   if (gsEq(f1Format, "Right4")) {
-    const m = nText.match(/(\d+)/);
-    const digits = m ? m[1].slice(-4) : "";
+    const groups = nText.match(/\d+/g);
+    const digits = groups ? groups[groups.length - 1].slice(-4) : "";
     return digits ? (isCn ? `CN-${digits}` : digits) : "";
   }
   if (gsEq(f1Format, "Right5")) {
     const tail = nText.slice(-5);
     return isCn && !/^(?:CN|CR)/i.test(tail) ? `CN-${tail}` : tail;
   }
-  const m = nText.match(/(\d+)/);
-  const digits = m ? m[1].slice(-3) : "";
+  const groups = nText.match(/\d+/g);
+  const digits = groups ? groups[groups.length - 1].slice(-3) : "";
   return digits ? (isCn ? `CN-${digits}` : digits) : "";
 }
 

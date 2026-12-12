@@ -39,6 +39,10 @@ import { canonicalizeInvoiceStatus } from "../utils/helpers.js";
 
 const APPLY = process.argv.includes("--apply");
 const clientArg = (process.argv.find((a) => a.startsWith("--client=")) || "").slice(9).trim();
+const excludeArg = (process.argv.find((a) => a.startsWith("--exclude-client=")) || "").slice(17).trim();
+const excludedClients = excludeArg
+  ? excludeArg.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean)
+  : [];
 const scopeArgRaw = (process.argv.find((a) => a.startsWith("--scope=")) || "--scope=fy").slice(8).trim().toLowerCase();
 const SCOPE = ["invcomp", "fy", "all"].includes(scopeArgRaw) ? scopeArgRaw : "fy";
 
@@ -195,7 +199,7 @@ async function main() {
   }
 
   console.log(`\n=== Historical Credit Note Audit / Upgrade (${APPLY ? "APPLY MODE — LIVE WRITES ENABLED" : "DRY-RUN READ-ONLY"}) ===`);
-  console.log(`Scope filter: --scope=${SCOPE}${clientArg ? ` | Client filter: "${clientArg}"` : ""}\n`);
+  console.log(`Scope filter: --scope=${SCOPE}${clientArg ? ` | Client filter: "${clientArg}"` : ""}${excludedClients.length ? ` | Excluded: ${excludedClients.join(", ")}` : ""}\n`);
 
   const todayIso = new Date().toISOString().slice(0, 10);
 
@@ -219,8 +223,10 @@ async function main() {
   const tkisRows = tkisRes?.data || [];
   const tkiById = new Map(tkisRows.map((t) => [t.client_id, t]));
   const targetClients = clientsRows.filter((c) => {
+    const low = String(c.client_name || "").toLowerCase();
+    if (excludedClients.some((ex) => low === ex || low.includes(ex))) return false;
     if (!clientArg) return true;
-    return String(c.client_name || "").toLowerCase().includes(clientArg.toLowerCase());
+    return low.includes(clientArg.toLowerCase());
   });
 
   const report = {

@@ -256,10 +256,12 @@ test("Cat72.2 (Stream A): CN formatting keeps CN- prefix and catalog scoring boo
   assert.equal(formatInvNumber_("INV-0042", "StripPre", false), "0042");
   assert.equal(formatInvNumber_("CN-0042", "StripPre", true), "CN-0042");
   assert.equal(formatInvNumber_("CN-10042", "Right4", true), "CN-0042");
+  assert.equal(formatInvNumber_("AOL26-16285", "Right4", "CREDITMEMO"), "CN-6285");
 
   assert.equal(formatInvoiceNoByRule_("INV-0042", "StripPre", "ACCREC"), "0042");
   assert.equal(formatInvoiceNoByRule_("CN-0042", "StripPre", "ACCRECCREDIT"), "CN-0042");
   assert.equal(formatInvoiceNoByRule_("CN-10042", "Right4", "CreditMemo"), "CN-0042");
+  assert.equal(formatInvoiceNoByRule_("AOL26-16285", "Right4", "CREDITMEMO"), "CN-6285");
 
   const scoreRes = scoreAccountingItemMatch(
     {

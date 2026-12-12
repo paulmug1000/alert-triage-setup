@@ -125,7 +125,7 @@ function isPureRelationalCtx_(sbCtx) {
 async function repackConfirmedAndSyncBridgeSafely_(sbCtx, tabNames = ["Confirmed"], { recompute = false } = {}) {
   const isLiveBridge = sbCtx?.sheetBridgeMode === "live";
   const targetCtx = isLiveBridge ? { ...sbCtx, _suppressBridgeOutbound: true } : sbCtx;
-  await repackClientBridgeLayoutMap(targetCtx, { tabNames, recompute, forceForOffBridge: true });
+  await repackClientBridgeLayoutMap(targetCtx, { tabNames, recompute, forceForOffBridge: true, autoRecordInsertOps: isLiveBridge });
   await commitDirectRelationalProjectionToEngine_(targetCtx, tabNames);
   if (isLiveBridge && sbCtx?.clientName) {
     const { pushSupabaseClientToSheet } = await import("./clientSheetBridgeService.js");

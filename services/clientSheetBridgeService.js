@@ -1122,6 +1122,16 @@ export function isCellInEditableBridgePosition(tabName, row0, col0, options = {}
   return false;
 }
 
+const INVOICE_SEND_DATE_COLS_CONF_PIPE = new Set([43, 50, 57]); // AR, AY, BF (Inv 1/2/3 send_date)
+
+export function isOverridableInvoiceEomonthDateFormula_(tabName, col0, formulaStr) {
+  if (tabName !== "Confirmed" && tabName !== "Pipeline") return false;
+  if (!INVOICE_SEND_DATE_COLS_CONF_PIPE.has(col0)) return false;
+  if (typeof formulaStr !== "string") return false;
+  const trimmed = formulaStr.trim();
+  return trimmed.startsWith("=") && /\bEOMONTH\s*\(/i.test(trimmed);
+}
+
 /**
  * Hard cell-level and tab-level safety boundary ensuring outbound bridge writes
  * NEVER overwrite live Google Sheet formulas or calculated columns/rows.
@@ -1149,7 +1159,10 @@ export function isCellAllowedForOutboundBridgeWrite(
           ? isJobCostingStyle({ headers: options.headerRow })
           : false
     );
-    if (!isOverridableJobCostingDefaultFormula_(tabName, col0, sheetFormulaCell, isJc)) {
+    if (
+      !isOverridableJobCostingDefaultFormula_(tabName, col0, sheetFormulaCell, isJc) &&
+      !isOverridableInvoiceEomonthDateFormula_(tabName, col0, sheetFormulaCell)
+    ) {
       return false;
     }
   }
@@ -1540,6 +1553,14 @@ export function computeThreeWayTabMerge({
         !areBridgeCellsEquivalent(supaVal, baseVal, eqOpts) &&
         areBridgeCellsEquivalent(sheetVal, baseVal, eqOpts);
 
+      const isEomonthInvoiceDateReplacement =
+        isEditablePos &&
+        isSheetFormula &&
+        !isSupaFormula &&
+        !isExternalSheetFormula &&
+        isOverridableInvoiceEomonthDateFormula_(tabName, c, sheetForm) &&
+        String(supaVal ?? "").trim() !== "";
+
       const didSupaOverrideEditableFormula =
         isEditablePos &&
         isSheetFormula &&
@@ -1547,6 +1568,7 @@ export function computeThreeWayTabMerge({
         !isCanonicalCashTemplateFormula &&
         (isExternallyLinkedCell ||
           isAuthorizedFormulaOverride ||
+          isEomonthInvoiceDateReplacement ||
           (!isExternalSheetFormula &&
             !areBridgeCellsEquivalent(supaVal, baseVal, eqOpts) &&
             areBridgeCellsEquivalent(sheetVal, baseVal, eqOpts)));
@@ -1671,6 +1693,7 @@ export function computeThreeWayTabMerge({
         !isSheetTextCurrencyArtifact &&
         !isExternallyLinkedCell &&
         !isAuthorizedFormulaOverride &&
+        !isEomonthInvoiceDateReplacement &&
         !isBrokenJcContractorDependency &&
         !didSupaEditFormula &&
         !isOutboundOnly &&
@@ -1686,6 +1709,7 @@ export function computeThreeWayTabMerge({
         !isSheetTextCurrencyArtifact &&
         !isExternallyLinkedCell &&
         !isAuthorizedFormulaOverride &&
+        !isEomonthInvoiceDateReplacement &&
         !didSupaEditFormula &&
         !allowInbound &&
         !BRIDGE_OUTBOUND_ONLY_SET.has(tabName) &&
@@ -1716,6 +1740,7 @@ export function computeThreeWayTabMerge({
         isOutboundBudgetDriftHeal ||
         isMissingBudgetColFHealCandidate ||
         isAuthorizedFormulaOverride ||
+        isEomonthInvoiceDateReplacement ||
         (!isPureFormulaRecalcDrift &&
           !unpulledHumanSheetEdit &&
           !isHarmlessJobCostingTailDefault &&
@@ -1745,7 +1770,10 @@ export function computeThreeWayTabMerge({
           supaVal,
         });
         mergedValues[r][c] = sheetVal;
-        mergedFormulas[r][c] = isSheetFormula ? sheetForm : sheetVal;
+        mergedFormulas[r][c] =
+          isSheetFormula && !isOverridableInvoiceEomonthDateFormula_(tabName, c, sheetForm)
+            ? sheetForm
+            : sheetVal;
         nextBaseRow[c] = sheetVal;
         inboundCellChanges.push({
           tabName,
@@ -1758,7 +1786,10 @@ export function computeThreeWayTabMerge({
         });
       } else if (inChanged) {
         mergedValues[r][c] = sheetVal;
-        mergedFormulas[r][c] = isSheetFormula ? sheetForm : sheetVal;
+        mergedFormulas[r][c] =
+          isSheetFormula && !isOverridableInvoiceEomonthDateFormula_(tabName, c, sheetForm)
+            ? sheetForm
+            : sheetVal;
         nextBaseRow[c] = sheetVal;
         inboundCellChanges.push({
           tabName,

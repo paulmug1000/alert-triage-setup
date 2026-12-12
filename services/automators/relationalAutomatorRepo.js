@@ -1888,7 +1888,10 @@ export async function loadPureAutomatorRepo(
           await repackClientBridgeLayoutMap(ctx, {
             tabNames: [...dirtyJobTabs],
             recompute: false,
-          }).catch(() => {});
+            autoRecordInsertOps: true,
+          }).catch((err) => {
+            console.warn(`[relationalAutomatorRepo] repackClientBridgeLayoutMap warning (${clientName}):`, err?.message || err);
+          });
         }
         if (stagedStructuralRequests.length > 0) {
           await recordBridgeStructuralRequests(clientName, stagedStructuralRequests).catch(() => {});

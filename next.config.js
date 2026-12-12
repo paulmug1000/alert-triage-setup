@@ -2,30 +2,26 @@
 const nextConfig = {
   distDir: process.env.NEXT_DIST_DIR || ".next",
   reactStrictMode: true,
-  swcMinify: true,
   images: { unoptimized: true },
   cacheMaxMemorySize: 52 * 1024 * 1024,
-  devIndicators: {
-    buildActivity: false,
-  },
-  experimental: {
-    outputFileTracingIncludes: {
-      "/api/triage": [
-        "./assets/fonts/**/*",
-        "./services/mgmtRepTemplateStyles.json",
-        "./services/mgmtRepTemplateLabels.json",
-      ],
-      "/api/cron": [
-        "./assets/fonts/**/*",
-        "./services/mgmtRepTemplateStyles.json",
-        "./services/mgmtRepTemplateLabels.json",
-      ],
-      "/api/pma/master-engine": [
-        "./assets/fonts/**/*",
-        "./services/mgmtRepTemplateStyles.json",
-        "./services/mgmtRepTemplateLabels.json",
-      ],
-    },
+  devIndicators: false,
+  serverExternalPackages: ["@resvg/resvg-js"],
+  outputFileTracingIncludes: {
+    "/api/triage": [
+      "./assets/fonts/**/*",
+      "./services/mgmtRepTemplateStyles.json",
+      "./services/mgmtRepTemplateLabels.json",
+    ],
+    "/api/cron": [
+      "./assets/fonts/**/*",
+      "./services/mgmtRepTemplateStyles.json",
+      "./services/mgmtRepTemplateLabels.json",
+    ],
+    "/api/pma/master-engine": [
+      "./assets/fonts/**/*",
+      "./services/mgmtRepTemplateStyles.json",
+      "./services/mgmtRepTemplateLabels.json",
+    ],
   },
   async headers() {
     const isProd = process.env.NODE_ENV === "production";

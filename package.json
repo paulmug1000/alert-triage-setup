@@ -2,11 +2,14 @@
   "name": "alert-triage-setup",
   "version": "1.0.0",
   "private": true,
+  "engines": {
+    "node": ">=20.9.0"
+  },
   "scripts": {
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint --dir pages --dir components --dir hooks --dir contexts --dir services --dir utils --dir config",
+    "lint": "eslint --cache --cache-location .next/cache/eslint/.eslintcache --max-warnings 0 pages components hooks contexts services utils config",
     "test": "node scripts/run-tests.mjs",
     "check:static": "node scripts/check-stage-static-guards.mjs",
     "verify:audit:contracts": "node scripts/audit-track5-ui-api-contracts.mjs",
@@ -25,18 +28,18 @@
     "@vercel/functions": "^3.10.2",
     "googleapis": "^118.0.0",
     "jsonwebtoken": "^9.0.3",
-    "next": "^14.2.35",
+    "next": "^16.5.1",
     "nodemailer": "^10.0.12",
     "pdfjs-dist": "^4.8.69",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
     "redis": "^4.6.0",
-    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
+    "xlsx": "file:./vendor/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
-    "eslint": "^8.57.1",
-    "eslint-config-next": "^14.2.35",
-    "eslint-plugin-react": "^7.34.4",
+    "eslint": "^9.39.5",
+    "eslint-config-next": "^16.5.1",
+    "eslint-plugin-react": "^7.37.0",
     "eslint-plugin-react-hooks": "^7.1.1",
     "typescript": "^5.9.3"
   }

@@ -1038,20 +1038,22 @@ export function buildInvCompSummary(alert) {
   const status = accounting[9] || '';
   const currency = accounting[10] || 'GBP';
 
-  const amount = totalExclVAT > 0 ? totalExclVAT : invoiceAmount;
+  const amount = Math.abs(totalExclVAT) > 0.005 ? totalExclVAT : invoiceAmount;
+  const isCreditNote = amount < -0.005 || /^(?:CN|CR)(?:[-_\s#]|\d)/i.test(String(invoiceNo || '').trim());
   let vatSuffix = '';
-  if (vatIncluded && vatIncluded > 0) vatSuffix = ' + VAT';
+  if (vatIncluded && Math.abs(vatIncluded) > 0.005) vatSuffix = ' + VAT';
 
-  const formattedAmount = amount > 0
-    ? `${currency}${amount.toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}${vatSuffix}`
+  const formattedAmount = Math.abs(amount) > 0.005
+    ? `${amount < 0 ? '-' : ''}${currency}${Math.abs(amount).toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}${vatSuffix}`
     : 'unknown amount';
 
-  let summary = `Invoice ${invoiceNo} • ${formattedAmount} • ${client}`;
+  const docLabel = isCreditNote ? 'Credit note' : 'Invoice';
+  let summary = `${docLabel} ${invoiceNo} • ${formattedAmount} • ${client}`;
   if (job) summary += ` • ${job}`;
   if (sentDate) summary += ` • Sent ${sentDate}`;
   if (status) summary += ` • ${status}`;
 
-  return { invoiceNo, amount, vatIncluded, currency, client, job, sentDate, datePaid, status, summary };
+  return { invoiceNo, amount, vatIncluded, currency, client, job, sentDate, datePaid, status, isCreditNote, summary };
 }
 
 export function buildDirCompSummary(alert) {

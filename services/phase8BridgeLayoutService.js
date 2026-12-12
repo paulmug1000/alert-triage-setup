@@ -1000,6 +1000,9 @@ export function rewriteSheetFormulaForRowAndSlotShift(
     oldSlotStartCol0 = null,
     newSlotStartCol0 = null,
     slotColCount = 7,
+    oldBlockStartRow1 = null,
+    oldBlockEndRow1 = null,
+    blockRowDelta = 0,
   } = {}
 ) {
   if (!isFormulaStr_(formulaStr)) return formulaStr;
@@ -1008,7 +1011,11 @@ export function rewriteSheetFormulaForRowAndSlotShift(
     Number.isInteger(oldSlotStartCol0) && Number.isInteger(newSlotStartCol0)
       ? newSlotStartCol0 - oldSlotStartCol0
       : 0;
-  if (rowDelta === 0 && colDelta === 0) return formulaStr;
+  const effBlockDelta =
+    Number.isInteger(oldBlockStartRow1) && Number.isInteger(oldBlockEndRow1) && Number.isInteger(blockRowDelta)
+      ? blockRowDelta
+      : 0;
+  if (rowDelta === 0 && colDelta === 0 && effBlockDelta === 0) return formulaStr;
 
   // Preserve quoted string literals verbatim while rewriting unanchored A1 cell refs outside quotes.
   const segments = String(formulaStr).split(/("(?:""|[^"])*")/);
@@ -1023,8 +1030,16 @@ export function rewriteSheetFormulaForRowAndSlotShift(
           let nextColLetters = colLetters;
           let nextRow = parsedRow;
 
-          if (!rowDollar && rowDelta !== 0 && parsedRow === oldRow1) {
-            nextRow = Math.max(2, parsedRow + rowDelta);
+          if (!rowDollar) {
+            if (rowDelta !== 0 && parsedRow === oldRow1) {
+              nextRow = Math.max(2, parsedRow + rowDelta);
+            } else if (
+              effBlockDelta !== 0 &&
+              parsedRow >= oldBlockStartRow1 &&
+              parsedRow <= oldBlockEndRow1
+            ) {
+              nextRow = Math.max(2, parsedRow + effBlockDelta);
+            }
           }
           if (!colDollar && colDelta !== 0 && Number.isInteger(oldSlotStartCol0)) {
             const c0 = letterToColIdx0_(colLetters);
@@ -3693,6 +3708,9 @@ function rewriteFormulaMapForShift_(
     oldSlotStartCol0 = null,
     newSlotStartCol0 = null,
     forbidChildToParentScalarRebind = false,
+    oldBlockStartRow1 = null,
+    oldBlockEndRow1 = null,
+    blockRowDelta = 0,
   }
 ) {
   if (!formulaMap || typeof formulaMap !== "object") return { map: {}, changed: false };
@@ -3719,6 +3737,9 @@ function rewriteFormulaMapForShift_(
         oldSlotStartCol0,
         newSlotStartCol0,
         slotColCount: 7,
+        oldBlockStartRow1,
+        oldBlockEndRow1,
+        blockRowDelta,
       });
       if (rw !== v) changed = true;
       next[k] = rw;
@@ -4297,7 +4318,7 @@ export async function syncJobBridgeLayoutAfterDirectWrite(
  */
 export async function repackClientBridgeLayoutMap(
   ctx,
-  { tabNames = ["Confirmed", "Pipeline"], targetJobId = null, recompute = true, forceForOffBridge = false, uniformShiftAfterRow = null } = {}
+  { tabNames = ["Confirmed", "Pipeline"], targetJobId = null, recompute = true, forceForOffBridge = false, uniformShiftAfterRow = null, autoRecordInsertOps = null } = {}
 ) {
   if (!isSupabaseConfigured() || !ctx?.clientId) {
     return { success: false, repackedJobs: 0, changedTabs: [] };
@@ -4403,6 +4424,13 @@ export async function repackClientBridgeLayoutMap(
       startRowNum: minStartRow,
     });
 
+    const shouldAutoRecordInserts =
+      !uniformShiftAfterRow &&
+      !isBridgeOff &&
+      (autoRecordInsertOps !== null ? Boolean(autoRecordInsertOps) : !ctx?._suppressBridgeOutbound);
+    let cumulativeInsertDelta = 0;
+    const autoInsertOps = [];
+
     let cursorRow = minStartRow;
     const jobPatches = [];
     const invPatches = [];
@@ -4414,18 +4442,39 @@ export async function repackClientBridgeLayoutMap(
     for (const p of packed) {
       const job = p.job;
       const jobPin = layoutByKey.get(`job:${job.id}`);
-      const rawOldJobRow = Number(jobPin?.sheet_row_num ?? job.sheet_row_num ?? cursorRow);
-      const shiftedOldJobRow =
+      const hasPinnedRow =
+        (jobPin?.sheet_row_num !== null && jobPin?.sheet_row_num !== undefined && jobPin?.sheet_row_num !== "") ||
+        (job.sheet_row_num !== null && job.sheet_row_num !== undefined && job.sheet_row_num !== "");
+      const rawOldJobRow = hasPinnedRow ? Number(jobPin?.sheet_row_num ?? job.sheet_row_num) : cursorRow;
+      let shiftedOldJobRow =
         uniformShiftAfterRow &&
         Number.isInteger(rawOldJobRow) &&
         rawOldJobRow >= Number(uniformShiftAfterRow.startRow1)
           ? rawOldJobRow + Number(uniformShiftAfterRow.delta || 0)
           : rawOldJobRow;
+      if (shouldAutoRecordInserts && hasPinnedRow && Number.isInteger(rawOldJobRow) && rawOldJobRow >= minStartRow) {
+        shiftedOldJobRow = rawOldJobRow + cumulativeInsertDelta;
+        if (cursorRow > shiftedOldJobRow) {
+          const insertDelta = cursorRow - shiftedOldJobRow;
+          autoInsertOps.push({ startIndex0: shiftedOldJobRow - 1, count: insertDelta });
+          cumulativeInsertDelta += insertDelta;
+          shiftedOldJobRow = cursorRow;
+        }
+      }
       const oldJobRow = rawOldJobRow;
       const nextJobRow = Number.isInteger(shiftedOldJobRow) && shiftedOldJobRow >= cursorRow ? shiftedOldJobRow : cursorRow;
       cursorRow = nextJobRow + p.childRowCount + 1;
 
-      const rwJobF = rewriteFormulaMapForShift_(job.custom_formulas, { oldRow1: oldJobRow, newRow1: nextJobRow });
+      const oldChildRowCount = Math.max(Number(jobPin?.child_row_count ?? job.sheet_child_row_count ?? 0), p.childRowCount);
+      const jobRowDelta = Number.isInteger(oldJobRow) && Number.isInteger(nextJobRow) ? nextJobRow - oldJobRow : 0;
+
+      const rwJobF = rewriteFormulaMapForShift_(job.custom_formulas, {
+        oldRow1: oldJobRow,
+        newRow1: nextJobRow,
+        oldBlockStartRow1: oldJobRow,
+        oldBlockEndRow1: oldJobRow + oldChildRowCount,
+        blockRowDelta: jobRowDelta,
+      });
       const jobSplit = splitEntityFormulasAndNotes({
         entityType: "job",
         record: { ...job, custom_formulas: rwJobF.map },
@@ -4497,7 +4546,13 @@ export async function repackClientBridgeLayoutMap(
         const off = periodBaseOffByIdx.has(pIdx) ? periodBaseOffByIdx.get(pIdx) : (Number(rp.period_index || 0) + 1);
         const rpPin = layoutByKey.get(`retainer_period:${rp.id}`);
         const prevRpForm = rpPin?.sheet_cell_formulas || rp.metadata?.sheetCellFormulas || {};
-        const rwRp = rewriteFormulaMapForShift_(prevRpForm, { oldRow1: oldJobRow + off, newRow1: nextJobRow + off });
+        const rwRp = rewriteFormulaMapForShift_(prevRpForm, {
+          oldRow1: oldJobRow + off,
+          newRow1: nextJobRow + off,
+          oldBlockStartRow1: oldJobRow,
+          oldBlockEndRow1: oldJobRow + oldChildRowCount,
+          blockRowDelta: jobRowDelta,
+        });
         if (rwRp.changed) {
           periodPatches.push({
             ...rp,
@@ -4534,6 +4589,9 @@ export async function repackClientBridgeLayoutMap(
           oldSlotStartCol0: INV_SLOT_STARTS_0[oldSlot] ?? null,
           newSlotStartCol0: INV_SLOT_STARTS_0[ip.slotIndex] ?? null,
           forbidChildToParentScalarRebind: oldOff > 0 && ip.rowOffset === 0,
+          oldBlockStartRow1: oldJobRow,
+          oldBlockEndRow1: oldJobRow + oldChildRowCount,
+          blockRowDelta: jobRowDelta,
         });
         const invSplit = splitEntityFormulasAndNotes({
           entityType: "job_invoice",
@@ -4588,6 +4646,9 @@ export async function repackClientBridgeLayoutMap(
           oldSlotStartCol0: EXP_SLOT_STARTS_0[oldSlot] ?? null,
           newSlotStartCol0: EXP_SLOT_STARTS_0[ep.slotIndex] ?? null,
           forbidChildToParentScalarRebind: oldOff > 0 && ep.rowOffset === 0,
+          oldBlockStartRow1: oldJobRow,
+          oldBlockEndRow1: oldJobRow + oldChildRowCount,
+          blockRowDelta: jobRowDelta,
         });
         const expSplit = splitEntityFormulasAndNotes({
           entityType: "job_expense",
@@ -4704,6 +4765,29 @@ export async function repackClientBridgeLayoutMap(
             onConflict: "client_id,tab_name,entity_type,entity_id",
           });
         if (lErr) throw new Error(`Failed upserting bridge layout rows during repack: ${lErr.message}`);
+      }
+    }
+
+    if (shouldAutoRecordInserts && autoInsertOps.length > 0) {
+      const totalInsertCount = autoInsertOps.reduce((sum, op) => sum + op.count, 0);
+      if (totalInsertCount > 0 && totalInsertCount <= 500) {
+        const virtualGid = tabName === "Pipeline" ? 2 : 1;
+        const { recordBridgeStructuralRequests } = await import("./clientSheetBridgeService.js");
+        await recordBridgeStructuralRequests(
+          ctx.clientName,
+          autoInsertOps.map((op) => ({
+            insertDimension: {
+              range: {
+                sheetId: virtualGid,
+                dimension: "ROWS",
+                startIndex: op.startIndex0,
+                endIndex: op.startIndex0 + op.count,
+              },
+              inheritFromBefore: true,
+            },
+          })),
+          new Map([[virtualGid, { tab_name: tabName }]])
+        );
       }
     }
 

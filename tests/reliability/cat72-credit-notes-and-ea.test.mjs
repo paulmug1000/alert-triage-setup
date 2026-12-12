@@ -9,7 +9,11 @@ const {
 } = await import("../../services/nativeAccountingPullService.js");
 const {
   formatInvNumber_,
+  buildInvCompLeftRows,
 } = await import("../../services/relationalComparisonEngine.js");
+const {
+  buildInvCompSummary,
+} = await import("../../services/triageShared.js");
 const {
   formatInvoiceNoByRule_,
 } = await import("../../services/invoiceMatchingHelpers.js");
@@ -765,4 +769,137 @@ test("Cat72.4 (Stream B): salariesCalc enforces 2024/25 £5,000 vs 2025/26 £10,
   assert.equal(r24.monthlyRollups[0].eaAnnualReset, 5000, "2024/25 ('25') April reset must cap at £5,000 even when setting is £10,500");
   assert.equal(r24.monthlyRollups[12].ukTaxYearCode, "26");
   assert.equal(r24.monthlyRollups[12].eaAnnualReset, 10500, "2025/26 ('26') April reset rises to £10,500");
+});
+
+test("Cat72.6 (Stream A): buildInvCompSummary formats negative credit notes and excludes DRAFT/£0 CNs from InvComp", () => {
+  // 1. Positive invoice with VAT
+  const posRes = buildInvCompSummary({
+    data: {
+      accounting: ["Five Create LTD", "Klaviyo Support", "1800", "1500", "300", "2012", "12-Dec-26", "9-Jan-27", "", "Sent", "GBP"],
+    },
+  });
+  assert.equal(posRes.amount, 1500);
+  assert.equal(posRes.isCreditNote, false);
+  assert.equal(
+    posRes.summary,
+    "Invoice 2012 • GBP1,500.00 + VAT • Five Create LTD • Klaviyo Support • Sent 12-Dec-26 • Sent"
+  );
+
+  // 2. Negative Xero credit note with VAT
+  const negVatRes = buildInvCompSummary({
+    data: {
+      accounting: ["Transform UK", "Crediting erroneous INV-0062", "-3540", "-2950", "-590", "CN-0065", "15-May-26", "15-May-26", "15-May-26", "Paid", "GBP"],
+    },
+  });
+  assert.equal(negVatRes.amount, -2950);
+  assert.equal(negVatRes.isCreditNote, true);
+  assert.equal(
+    negVatRes.summary,
+    "Credit note CN-0065 • -GBP2,950.00 + VAT • Transform UK • Crediting erroneous INV-0062 • Sent 15-May-26 • Paid"
+  );
+
+  // 3. Negative QBO CreditMemo without CN- prefix and zero VAT
+  const negQboRes = buildInvCompSummary({
+    data: {
+      accounting: ["Whitehall Resources", "Credit note ref error", "-9", "-9", "0", "2164-1", "16-Jun-26", "16-Jun-26", "16-Jun-26", "Paid", "GBP"],
+    },
+  });
+  assert.equal(negQboRes.amount, -9);
+  assert.equal(negQboRes.isCreditNote, true);
+  assert.equal(
+    negQboRes.summary,
+    "Credit note 2164-1 • -GBP9.00 • Whitehall Resources • Credit note ref error • Sent 16-Jun-26 • Paid"
+  );
+
+  // 4. Zero-amount invoice still renders unknown amount
+  const zeroRes = buildInvCompSummary({
+    data: {
+      accounting: ["Acme", "Job", "0", "0", "0", "9999", "01-Jul-26", "", "", "Sent", "GBP"],
+    },
+  });
+  assert.equal(zeroRes.amount, 0);
+  assert.equal(zeroRes.isCreditNote, false);
+  assert.ok(zeroRes.summary.includes("Invoice 9999 • unknown amount • Acme"));
+
+  // 5. buildInvCompLeftRows excludes DRAFT/£0 ACCRECCREDIT but keeps PAID non-zero CN and DRAFT regular ACCREC
+  const rawInvHeaders = [
+    "ExternalID", "Contact", "InvNo", "Reference", "Type",
+    "Date", "DueDate", "Status", "AmountDue", "AmountPaid",
+    "Total", "PaidDate", "SentToContact", "SubTotal", "TotalTax",
+    "CurrencyCode", "CurrencyRate",
+  ];
+  const invAppListSeed = [
+    ["", "", "", "", "", "Full"],
+    [
+      "Contact", "Type", "", "", "", "InvNo", "Date", "DueDate", "", "",
+      "ExternalID", "Reference", "CurrencyRate", "", "PaidDate", "Status",
+      "SentToContact", "Total", "SubTotal", "TotalTax",
+    ],
+    [
+      ...new Array(72).fill(""),
+      "Client", "Job", "Gross", "Net", "VAT", "InvNo", "SentDate", "DueDate", "PaidDate", "Status", "Type", "Reference",
+    ],
+  ];
+  const invCompSeed = [
+    [],
+    ["All", "Sent date", "", "", true],
+    [],
+    [],
+    ["Client", "Job", "Gross", "Net", "VAT", "InvNo", "SentDate", "DueDate", "PaidDate", "Status", "Type"],
+  ];
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const leftRes = buildInvCompLeftRows({
+    tenantKeyInfo: { accounting_tool: "Xero", fy_start_date: "2026-01-01" },
+    invAppListSeed,
+    invCompSeed,
+    masterBundle: {
+      config: { inv_headers: rawInvHeaders },
+      accountingInvoices: [
+        {
+          id: "cn-draft-zero",
+          external_id: "x-cn-draft",
+          record_kind: "invoice",
+          sort_order: 1,
+          invoice_type: "ACCRECCREDIT",
+          raw_row: [
+            "x-cn-draft", "Magic Scoop", "CN-1685", "", "ACCRECCREDIT",
+            todayIso, todayIso, "DRAFT", 0, 0,
+            0, "", false, 0, 0,
+            "GBP", 1,
+          ],
+        },
+        {
+          id: "cn-paid-val",
+          external_id: "x-cn-paid",
+          record_kind: "invoice",
+          sort_order: 2,
+          invoice_type: "ACCRECCREDIT",
+          raw_row: [
+            "x-cn-paid", "Acme Ltd", "CN-1700", "Credit for INV-1", "ACCRECCREDIT",
+            todayIso, todayIso, "PAID", 0, -120,
+            -120, todayIso, true, -100, -20,
+            "GBP", 1,
+          ],
+        },
+        {
+          id: "inv-draft-pos",
+          external_id: "x-inv-draft",
+          record_kind: "invoice",
+          sort_order: 3,
+          invoice_type: "ACCREC",
+          raw_row: [
+            "x-inv-draft", "Beta Co", "INV-1701", "Retainer", "ACCREC",
+            todayIso, todayIso, "DRAFT", 600, 0,
+            600, "", false, 500, 100,
+            "GBP", 1,
+          ],
+        },
+      ],
+    },
+  });
+
+  const keptInvNos = leftRes.leftBaseObjs.map((o) => o.mapped[5]);
+  assert.equal(keptInvNos.includes("CN-1685"), false, "DRAFT £0 credit note must be excluded from InvComp");
+  assert.equal(keptInvNos.includes("CN-1700"), true, "PAID non-zero credit note must remain in InvComp");
+  assert.equal(keptInvNos.includes("INV-1701"), true, "Regular DRAFT ACCREC invoice must still remain in InvComp");
 });

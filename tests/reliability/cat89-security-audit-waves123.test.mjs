@@ -317,4 +317,16 @@ test("Cat89 MED-01..MED-08 & LOW-01..LOW-05: Category restrictions, CSV neutrali
   const track1Src = fs.readFileSync(path.join(ROOT, "scripts/audit-track1-git-parity-matrix.mjs"), "utf8");
   assert.equal(track1Src.includes("execSync"), false);
   assert.match(track1Src, /execFileSync\("git"/);
+
+  // MED-08: Supported Next.js >=16 & locally vendored xlsx tarball
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
+  const nextRange = String(pkg?.dependencies?.next || "");
+  const nextMajorMatch = nextRange.match(/(\d+)/);
+  assert.ok(nextMajorMatch && Number(nextMajorMatch[1]) >= 16, `Expected next >= 16, found ${nextRange}`);
+  assert.equal(pkg?.dependencies?.xlsx, "file:./vendor/xlsx-0.20.3.tgz");
+  assert.equal(
+    fs.existsSync(path.join(ROOT, "vendor/xlsx-0.20.3.tgz")),
+    true,
+    "Vendored vendor/xlsx-0.20.3.tgz must exist"
+  );
 });

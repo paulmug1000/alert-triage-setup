@@ -243,7 +243,7 @@ export function scanLiveConfirmedMatchesForInvoice_(invConfirmedRows, invoiceNo,
     const r = String(ref || "").trim();
     return Boolean(r && !isPlaceholderInvoice(r));
   };
-  const vatRate = totalExclVAT > 0 && vatIncluded > 0 ? vatIncluded / totalExclVAT : 0.2;
+  const vatRate = Math.abs(totalExclVAT) > 0.005 && Math.abs(vatIncluded) > 0.005 ? Math.abs(vatIncluded) / Math.abs(totalExclVAT) : 0.2;
 
   const matchedJobs = [];
   for (let ri = 1; ri < invConfirmedRows.length; ri++) {
@@ -416,7 +416,7 @@ export async function scanLiveExpenseMatchesForAppId_(sheets, clientSheetId, tra
     }
     return s;
   };
-  const vatRate = netAmount > 0 && vatAmount > 0 ? vatAmount / netAmount : 0.2;
+  const vatRate = Math.abs(netAmount) > 0.005 && Math.abs(vatAmount) > 0.005 ? Math.abs(vatAmount) / Math.abs(netAmount) : 0.2;
 
   const { resolveSupabaseSheetContext } = await import("./masterEngineService.js");
   const sbCtx = await resolveSupabaseSheetContext({

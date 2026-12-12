@@ -443,7 +443,16 @@ export function buildInvCompLeftRows({
     const row20 = [A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T];
     invAppLeftRows.push(row20);
 
-    const keepForBU = !isBlankCell(K) && (!gsEq(ca1Excl, "Yes") || (!gsEq(J, "DELETED") && !gsEq(J, "VOIDED")));
+    const isCnRow = isCreditNoteRecordOrNo_(rec.invoice_type || B, N);
+    const isDraftOrZeroCn =
+      isCnRow &&
+      (gsEq(J, "Draft") ||
+        gsEq(J, "Submitted") ||
+        (Math.abs(toNumOrZero(C)) < 0.005 && Math.abs(toNumOrZero(D)) < 0.005));
+    const keepForBU =
+      !isBlankCell(K) &&
+      !isDraftOrZeroCn &&
+      (!gsEq(ca1Excl, "Yes") || (!gsEq(J, "DELETED") && !gsEq(J, "VOIDED")));
     if (keepForBU) {
       buSourceObjects.push({
         cells: row20.slice(0, 13),

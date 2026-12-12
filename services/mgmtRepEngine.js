@@ -189,8 +189,8 @@ export function getBundledMgmtRepTemplate_() {
     path.join(process.cwd(), "services", "mgmtRepTemplateLabels.json"),
   ];
   for (const p of candidates) {
-    if (fs.existsSync(p)) {
-      _cachedMgmtRepTemplateLabels = JSON.parse(fs.readFileSync(p, "utf8"));
+    if (fs.existsSync(/*turbopackIgnore: true*/ p)) {
+      _cachedMgmtRepTemplateLabels = JSON.parse(fs.readFileSync(/*turbopackIgnore: true*/ p, "utf8"));
       return _cachedMgmtRepTemplateLabels;
     }
   }
@@ -3638,7 +3638,7 @@ function getBundledChartFontFiles_() {
   } catch (_) { }
 
   for (const dir of candidateDirs) {
-    const found = fontNames.map((n) => path.join(dir, n)).filter((p) => fs.existsSync(p));
+    const found = fontNames.map((n) => path.join(/*turbopackIgnore: true*/ dir, n)).filter((p) => fs.existsSync(/*turbopackIgnore: true*/ p));
     if (found.length > 0) {
       _cachedBundledChartFontFiles = found;
       return found;

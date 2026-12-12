@@ -60,6 +60,11 @@ function runTask({ name, cmd, args, cwd, env }) {
 }
 
 function printSummarySnippet(result) {
+  if (result.name === "lint" && result.code === 0) {
+    console.log("\n[lint]");
+    console.log("  ✔ No ESLint warnings or errors");
+    return;
+  }
   const combined = `${result.stdout}\n${result.stderr}`.trim();
   if (!combined) return;
   if (result.code !== 0) {
@@ -81,9 +86,9 @@ function printSummarySnippet(result) {
 
 async function main() {
   const appRoot = resolveAppRoot();
-  const nextBin = path.join(appRoot, "node_modules", "next", "dist", "bin", "next");
-  if (!fs.existsSync(nextBin)) {
-    throw new Error(`Unable to locate Next.js CLI at ${nextBin}`);
+  const eslintBin = path.join(appRoot, "node_modules", "eslint", "bin", "eslint.js");
+  if (!fs.existsSync(eslintBin)) {
+    throw new Error(`Unable to locate ESLint CLI at ${eslintBin}`);
   }
 
   const wallStart = performance.now();
@@ -117,21 +122,18 @@ async function main() {
       name: "lint",
       cmd: process.execPath,
       args: [
-        nextBin,
-        "lint",
-        "--dir",
+        eslintBin,
+        "--cache",
+        "--cache-location",
+        path.join(appRoot, ".next", "cache", "eslint", ".eslintcache"),
+        "--max-warnings",
+        "0",
         "pages",
-        "--dir",
         "components",
-        "--dir",
         "hooks",
-        "--dir",
         "contexts",
-        "--dir",
         "services",
-        "--dir",
         "utils",
-        "--dir",
         "config",
       ],
       cwd: appRoot,

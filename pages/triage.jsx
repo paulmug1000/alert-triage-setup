@@ -35,6 +35,9 @@ const ViewsScreen = dynamic(() => import("../components/ViewsScreen"), { ssr: fa
 const AppLogView = dynamic(() => import("../components/AppLogView"), { loading: () => <PmaActivitySkeleton /> });
 const ActivityView = dynamic(() => import("../components/ActivityView"), { loading: () => <PmaActivitySkeleton /> });
 const IgnoredAlertsView = dynamic(() => import("../components/IgnoredAlertsView"), { loading: () => <PmaAlertsSkeleton /> });
+const OverdueInvoicesTabView = dynamic(() => import("../components/alerts/OverdueInvoicesTabView"), { ssr: false, loading: () => <PmaAlertsSkeleton /> });
+const StalePipelineTabView = dynamic(() => import("../components/alerts/StalePipelineTabView"), { ssr: false, loading: () => <PmaAlertsSkeleton /> });
+import AlertsTopTabBar from "../components/alerts/AlertsTopTabBar";
 const TasksView = dynamic(() => import("../components/TasksView"), { loading: () => <PmaTasksSkeleton standalone /> });
 const ClientNotesView = dynamic(() => import("../components/ClientNotesView"), { loading: () => <PmaTasksSkeleton standalone /> });
 const CreateTaskModal = dynamic(() => import("../components/CreateTaskModal"));
@@ -859,6 +862,78 @@ function TriageSystemContent({
   };
 
   const { ignoredAlerts, isLoadingIgnored, isUnignoring, loadIgnoredAlerts, unignoreAlert } = useIgnoredAlerts(setAcceptError);
+  const VALID_ALERTS_TABS = useMemo(() => new Set(["alerts", "overdue", "stale", "ignored"]), []);
+  const [alertsTab, setAlertsTab] = useState(() => {
+    if (initialQuery && typeof initialQuery === "object" && initialQuery.tab && ["alerts", "overdue", "stale", "ignored"].includes(String(initialQuery.tab))) {
+      return String(initialQuery.tab);
+    }
+    if (typeof window !== "undefined") {
+      const p = new URLSearchParams(window.location.search);
+      const t = p.get("tab") || "";
+      if (["alerts", "overdue", "stale", "ignored"].includes(t) && (window.location.pathname.toLowerCase().includes("/alerts") || p.get("nav") === "alerts")) {
+        return t;
+      }
+    }
+    return "alerts";
+  });
+  const [overdueInvoicesCount, setOverdueInvoicesCount] = useState(null);
+  const [stalePipelineCount, setStalePipelineCount] = useState(null);
+  const opCountsLoadedKeyRef = useRef("");
+
+  useEffect(() => {
+    if (!authChecking && isAuthenticated && !isAdmin && alertsTab === "ignored") {
+      setAlertsTab("alerts");
+    }
+  }, [authChecking, isAuthenticated, isAdmin, alertsTab]);
+
+  useEffect(() => {
+    if (screen === "ignoredAlerts" && isAdmin && alertsTab !== "ignored") {
+      setAlertsTab("ignored");
+    }
+  }, [screen, isAdmin, alertsTab]);
+
+  useEffect(() => {
+    if (activeNav !== "alerts" || !isAuthenticated || authChecking || isPulseOnly || user?.isReadOnly) return;
+    const scopeKey = managedClient?.clientName || "*all*";
+    if (opCountsLoadedKeyRef.current === scopeKey) return;
+    opCountsLoadedKeyRef.current = scopeKey;
+    const clientPayload = managedClient?.clientName ? { clientName: managedClient.clientName } : {};
+
+    Promise.all([
+      fetch("/api/triage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "get_overdue_invoices", countOnly: true, ...clientPayload }),
+      }).then(r => r.json()).catch(() => null),
+      fetch("/api/triage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "get_stale_pipeline_jobs", countOnly: true, ...clientPayload }),
+      }).then(r => r.json()).catch(() => null),
+    ]).then(([overRes, staleRes]) => {
+      if (overRes?.success && typeof overRes?.summary?.totalCount === "number") {
+        setOverdueInvoicesCount(overRes.summary.totalCount);
+      }
+      if (staleRes?.success && typeof staleRes?.summary?.totalCount === "number") {
+        setStalePipelineCount(staleRes.summary.totalCount);
+      }
+    }).catch(() => {});
+  }, [activeNav, isAuthenticated, authChecking, isPulseOnly, user?.isReadOnly, managedClient?.clientName]);
+
+  const handleSelectAlertsTab = useCallback((nextTab) => {
+    if (!VALID_ALERTS_TABS.has(nextTab)) return;
+    if (nextTab === "ignored") {
+      if (!isAdmin) return;
+      setAlertsTab("ignored");
+      setScreen("ignoredAlerts");
+      loadIgnoredAlerts();
+      return;
+    }
+    setAlertsTab(nextTab);
+    if (screen === "ignoredAlerts") {
+      setScreen("clientSelection");
+    }
+  }, [VALID_ALERTS_TABS, isAdmin, screen, setScreen, loadIgnoredAlerts]);
 
   const openCreateTaskModal = (alert, isProactive = false, isInfo = false) => {
     setTaskModalAlert(alert);
@@ -1037,6 +1112,34 @@ function TriageSystemContent({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeNav, managedClient, triageEngine.sessionId, allOutgoingsClients, triageEngine.clientsWithFlags]);
+
+  const deepLinkAlertsClientRef = useRef(
+    typeof window !== "undefined"
+      ? (new URLSearchParams(window.location.search).get("client") || "")
+      : (initialQuery?.client || "")
+  );
+
+  // One-time auto-selection when arriving at /pma/alerts?client=<name> (e.g. from daily digest link)
+  useEffect(() => {
+    if (activeNav !== "alerts" || managedClient || !triageEngine.sessionId) return;
+    const requested = String(deepLinkAlertsClientRef.current || router?.query?.client || "").trim();
+    if (!requested) return;
+    const targetLower = requested.toLowerCase();
+    const candidates = [
+      ...(triageEngine.clientsWithFlags || []),
+      ...(allOutgoingsClients || []),
+    ];
+    if (candidates.length === 0) return;
+    const match = candidates.find(c => String(c?.clientName || "").trim().toLowerCase() === targetLower);
+    if (match) {
+      deepLinkAlertsClientRef.current = "";
+      triageEngine.selectClient(match);
+    } else if (!triageEngine.isLoading) {
+      // Loaded full list and client wasn't found / not authorized — consume token cleanly
+      deepLinkAlertsClientRef.current = "";
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeNav, managedClient, triageEngine.sessionId, triageEngine.clientsWithFlags, triageEngine.isLoading, allOutgoingsClients, router?.query?.client]);
   const refreshPmaNotesCount = useCallback(async () => {
     if (!isAuthenticated || authChecking || isPulseOnly || user?.isReadOnly) return;
     try {
@@ -1186,8 +1289,14 @@ function TriageSystemContent({
     let target = "/pma";
     let urlClient = "";
     if (normalizedNav === "alerts") {
-      target = managedName ? `/pma/alerts?client=${encodeURIComponent(managedName)}` : "/pma/alerts";
-      urlClient = managedName;
+      const effectiveAlertsTab = screen === "ignoredAlerts" ? "ignored" : alertsTab;
+      const activeAlertsClient = managedName || (effectiveAlertsTab === "alerts" && (screen === "alertSelection" || screen === "triageAnalysis") ? (triageEngine.selectedClient?.clientName || "") : "") || deepLinkAlertsClientRef.current;
+      const alertParams = new URLSearchParams();
+      if (effectiveAlertsTab && effectiveAlertsTab !== "alerts") alertParams.set("tab", effectiveAlertsTab);
+      if (activeAlertsClient) alertParams.set("client", activeAlertsClient);
+      const qsStr = alertParams.toString();
+      target = qsStr ? `/pma/alerts?${qsStr}` : "/pma/alerts";
+      urlClient = activeAlertsClient;
     } else if (normalizedNav === "home") {
       target = managedName ? `/pma?manage=${encodeURIComponent(managedName)}` : "/pma";
       urlClient = managedName;
@@ -1235,7 +1344,7 @@ function TriageSystemContent({
         window.history.replaceState(historyState, "", target);
       }
     }
-  }, [activeNav, activeViewTab, eomSubView, setupEditingProcess, isAdmin, setupClientName, settingsClientName, settingsSection, settingsSubsection, dbClientName, crossCheckClientName, crossCheckMonth, editStickyClient, viewsStickyClient, managedClient, EDIT_NAV_KEYS, authChecking, isAuthenticated, isPulseOnly, user?.isReadOnly]);
+  }, [activeNav, activeViewTab, eomSubView, setupEditingProcess, isAdmin, setupClientName, settingsClientName, settingsSection, settingsSubsection, dbClientName, crossCheckClientName, crossCheckMonth, editStickyClient, viewsStickyClient, managedClient, EDIT_NAV_KEYS, authChecking, isAuthenticated, isPulseOnly, user?.isReadOnly, triageEngine.selectedClient?.clientName, screen, alertsTab]);
 
   useEffect(() => {
     const onPopState = (e) => {
@@ -1547,6 +1656,19 @@ function TriageSystemContent({
 
     // ── ALERTS SCREEN ───────────────────────────────────────────────────────────
     if (activeNav === "alerts") {
+      const effectiveTab = screen === "ignoredAlerts" ? "ignored" : alertsTab;
+      const topAlertsTabBar = (
+        <AlertsTopTabBar
+          activeTab={effectiveTab}
+          onSelectTab={handleSelectAlertsTab}
+          alertsCount={triageEngine.triageComplete ? (managedClient ? (managedClientAlertCount ?? 0) : currentLiveAlertCount) : null}
+          overdueCount={overdueInvoicesCount}
+          staleCount={stalePipelineCount}
+          ignoredCount={Array.isArray(ignoredAlerts) && ignoredAlerts.length > 0 ? ignoredAlerts.length : null}
+          isAdmin={isAdmin}
+        />
+      );
+
       // Screen: Ignored Alerts
       if (screen === "ignoredAlerts") {
         if (!isAdmin) {
@@ -1555,6 +1677,9 @@ function TriageSystemContent({
         return (
           <IgnoredAlertsView
             styles={styles}
+            topTabsBar={topAlertsTabBar}
+            getFlagName={getFlagName}
+            PROACTIVE_TYPE_LABELS={PROACTIVE_TYPE_LABELS}
             acceptError={acceptError}
             setAcceptError={setAcceptError}
             isLoadingIgnored={isLoadingIgnored}
@@ -1562,6 +1687,38 @@ function TriageSystemContent({
             isUnignoring={isUnignoring}
             unignoreAlert={unignoreAlert}
             setScreen={setScreen}
+          />
+        );
+      }
+
+      // Operational Tab: Overdue invoices (excluded from red nav Alerts badge)
+      if (effectiveTab === "overdue") {
+        return (
+          <OverdueInvoicesTabView
+            styles={styles}
+            topTabsBar={topAlertsTabBar}
+            allClients={allOutgoingsClients}
+            managedClient={managedClient}
+            isAdmin={isAdmin}
+            user={user}
+            openCreateTaskModal={openCreateTaskModal}
+            onCountsLoaded={(cnt) => setOverdueInvoicesCount(cnt)}
+          />
+        );
+      }
+
+      // Operational Tab: Stale pipeline (excluded from red nav Alerts badge)
+      if (effectiveTab === "stale") {
+        return (
+          <StalePipelineTabView
+            styles={styles}
+            topTabsBar={topAlertsTabBar}
+            allClients={allOutgoingsClients}
+            managedClient={managedClient}
+            isAdmin={isAdmin}
+            user={user}
+            openCreateTaskModal={openCreateTaskModal}
+            onCountsLoaded={(cnt) => setStalePipelineCount(cnt)}
           />
         );
       }
@@ -1612,6 +1769,7 @@ function TriageSystemContent({
         return (
           <ClientSelectionView
             styles={styles}
+            topTabsBar={topAlertsTabBar}
             isLoading={isLoading}
             error={error}
             getFlagName={getFlagName}

@@ -1,0 +1,396 @@
+import React, { useEffect, useState } from "react";
+import DateInput from "../DateInput";
+import { canUserOverrideCrm } from "../../utils/crmSyncPermissions";
+import { sanitizeSpreadsheetTerms, formatSignedGbp, toInputDateFormat } from "../../utils/helpers";
+
+/**
+ * Inline quick-actions for job proactive alerts (`revenue_mismatch`,
+ * `direct_costs_mismatch` on non-retainers, `unreceived_expenses`, and
+ * `uninvoiced_new_job`). Follows the exact validation & CRM/formula override UX
+ * established in `UninvoicedRevenueQuickActions.jsx`.
+ */
+export default function ProactiveJobQuickActions({
+  alert,
+  clientName = "",
+  clientId = "",
+  sessionId = "",
+  isAdmin = false,
+  user = null,
+  onResolved,
+  onUpdated,
+}) {
+  const alertType = alert?.alertType || "";
+  const m = alert?.metadata || {};
+  const isReadOnly = Boolean(user?.isReadOnly);
+
+  const feeRevenue = parseFloat(m.feeRevenue ?? alert?.feeRevenue ?? m.revenue ?? alert?.revenue ?? 0) || 0;
+  const rechargedExpenses = parseFloat(m.rechargedExpenses ?? alert?.rechargedExpenses ?? 0) || 0;
+  const feeInvoiced = parseFloat(m.feeInvoiced ?? alert?.feeInvoiced ?? m.totalInvoiced ?? alert?.totalInvoiced ?? 0) || 0;
+  const rechargedInvoiced = parseFloat(m.rechargedInvoiced ?? alert?.rechargedInvoiced ?? 0) || 0;
+  const totalInvoiced = parseFloat(m.totalInvoiced ?? alert?.totalInvoiced ?? 0) || 0;
+  const showRecharged = rechargedExpenses > 0.01 || rechargedInvoiced > 0.01;
+  const hasRechargedDiff = Math.abs(rechargedExpenses - rechargedInvoiced) > 0.01;
+
+  const directCostsBudget = parseFloat(m.directCosts ?? alert?.directCosts ?? 0) || 0;
+  const totalExpenses = parseFloat(m.totalExpenses ?? alert?.totalExpenses ?? 0) || 0;
+  const unreceivedAmt = parseFloat(m.unreceivedAmount ?? alert?.unreceivedAmount ?? 0) || 0;
+  const receivedExpenses = Math.max(0, Math.round((directCostsBudget - unreceivedAmt) * 100) / 100);
+
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const initialStartIso = toInputDateFormat(m.startDate || alert?.startDate || "") || todayIso;
+
+  const [customRevenueInput, setCustomRevenueInput] = useState(() => feeInvoiced.toFixed(2));
+  const [customRechargedInput, setCustomRechargedInput] = useState(() => rechargedInvoiced.toFixed(2));
+  const [customDirectCostsInput, setCustomDirectCostsInput] = useState(() =>
+    (alertType === "unreceived_expenses" ? receivedExpenses : totalExpenses).toFixed(2)
+  );
+  const [pushStartDate, setPushStartDate] = useState(() => todayIso);
+  const [busyMode, setBusyMode] = useState("");
+  const [statusMsg, setStatusMsg] = useState(null);
+  const [overridePrompt, setOverridePrompt] = useState(null);
+
+  useEffect(() => {
+    setCustomRevenueInput(feeInvoiced.toFixed(2));
+    setCustomRechargedInput(rechargedInvoiced.toFixed(2));
+    setCustomDirectCostsInput((alertType === "unreceived_expenses" ? receivedExpenses : totalExpenses).toFixed(2));
+    setPushStartDate(todayIso > initialStartIso ? todayIso : initialStartIso);
+  }, [alert?.alertKey, alertType, feeInvoiced, rechargedInvoiced, receivedExpenses, totalExpenses, todayIso, initialStartIso]);
+
+  if (isReadOnly) return null;
+  if (alertType === "direct_costs_mismatch" && (alert?.isRetainer || m.isRetainer)) return null;
+  if (!["revenue_mismatch", "direct_costs_mismatch", "unreceived_expenses", "uninvoiced_new_job"].includes(alertType)) {
+    return null;
+  }
+
+  const canCrmOverride = canUserOverrideCrm(user);
+
+  const submitAdjustment = async (payloadOverrides = {}) => {
+    const mode = payloadOverrides.mode || "";
+    const busyKey = payloadOverrides.crmOverride || payloadOverrides.confirmFormulaOverride ? "override" : mode;
+    setBusyMode(busyKey);
+    setStatusMsg(null);
+
+    const requestPayload = {
+      action: "quick_adjust_proactive_job",
+      ...(clientId ? { clientId } : {}),
+      clientName: alert?.clientName || clientName,
+      alertType,
+      jobUuid: m.jobUuid || alert?.jobUuid || undefined,
+      confirmedRow: m.confirmedRow || alert?.confirmedRow || undefined,
+      endClientName: m.endClientName || m.jobClient || alert?.endClientName || "",
+      jobName: m.jobName || alert?.jobName || "",
+      projectCode: m.projectCode || alert?.projectCode || "",
+      sessionId: sessionId || undefined,
+      alertKey: alert?.alertKey || undefined,
+      fingerprintHash: alert?.fingerprintHash || undefined,
+      ...payloadOverrides,
+    };
+
+    try {
+      const res = await fetch("/api/triage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(requestPayload),
+      });
+      const data = await res.json();
+
+      if (data?.requiresCrmOverride) {
+        const raw = data.error || data.message || "This job field is locked by CRM sync.";
+        setOverridePrompt({
+          kind: "crm",
+          message: isAdmin ? raw : sanitizeSpreadsheetTerms(raw),
+          lastPayload: requestPayload,
+        });
+        return;
+      }
+
+      if (data?.requiresFormulaOverride) {
+        const raw = data.error || data.message || "This value uses a formula. Confirm to overwrite it with a fixed value.";
+        setOverridePrompt({
+          kind: "formula",
+          message: isAdmin ? raw : sanitizeSpreadsheetTerms(raw),
+          lastPayload: requestPayload,
+        });
+        return;
+      }
+
+      if (!res.ok || !data?.success) {
+        const errText = data?.error || "Failed to update job.";
+        throw new Error(isAdmin ? errText : sanitizeSpreadsheetTerms(errText));
+      }
+
+      setOverridePrompt(null);
+      const okMsg = isAdmin ? (data.message || "Job updated.") : sanitizeSpreadsheetTerms(data.message || "Job updated.");
+
+      if (data.resolved) {
+        setStatusMsg({ type: "success", text: okMsg });
+        if (alert?.alertKey) {
+          fetch("/api/triage", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "resolve_proactive_alert",
+              alertKey: alert.alertKey,
+              rowIndex: alert.rowIndex,
+              alertData: alert,
+              ...(clientId ? { clientId } : {}),
+              clientName: alert?.clientName || clientName,
+              sessionId: sessionId || "",
+              resolution: okMsg,
+            }),
+          }).catch(() => {});
+          if (sessionId) {
+            fetch("/api/triage", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ action: "remove_alert", sessionId, alertId: alert.alertKey }),
+            }).catch(() => {});
+          }
+        }
+        setTimeout(() => {
+          onResolved?.(alert, data);
+        }, 700);
+      } else {
+        setStatusMsg({ type: "success", text: okMsg });
+        onUpdated?.(alert, data);
+      }
+    } catch (err) {
+      setStatusMsg({ type: "error", text: err?.message || "Failed to update job." });
+    } finally {
+      setBusyMode("");
+    }
+  };
+
+  const handleRetryOverride = () => {
+    if (!overridePrompt?.lastPayload) return;
+    const p = overridePrompt.lastPayload;
+    submitAdjustment({
+      ...p,
+      crmOverride: overridePrompt.kind === "crm" ? true : Boolean(p.crmOverride),
+      confirmFormulaOverride: overridePrompt.kind === "formula" ? true : Boolean(p.confirmFormulaOverride),
+    });
+  };
+
+  const isBusy = Boolean(busyMode);
+
+  return (
+    <div
+      style={{
+        marginTop: "6px",
+        padding: "8px 10px",
+        backgroundColor: "#f8fafc",
+        border: "1px solid #e2e8f0",
+        borderRadius: "6px",
+        display: "flex",
+        flexDirection: "column",
+        gap: "7px",
+      }}
+    >
+      {alertType === "revenue_mismatch" && (
+        <>
+          <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+            <button
+              type="button"
+              className="triage-btn"
+              disabled={isBusy}
+              onClick={() => submitAdjustment({ mode: "match_invoiced_revenue", includeRecharged: hasRechargedDiff })}
+              style={{
+                fontSize: "11px", fontWeight: "600", padding: "4px 10px",
+                backgroundColor: "#2563eb", color: "#ffffff", border: "1px solid #1d4ed8", borderRadius: "5px",
+                cursor: isBusy ? "wait" : "pointer", opacity: isBusy ? 0.7 : 1,
+              }}
+            >
+              {busyMode === "match_invoiced_revenue"
+                ? "Updating..."
+                : hasRechargedDiff
+                  ? `Match budget to invoiced (${formatSignedGbp(totalInvoiced, { useCommas: true })})`
+                  : `Match revenue to invoiced (${formatSignedGbp(feeInvoiced, { useCommas: true })})`}
+            </button>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+            <span style={{ fontSize: "11px", color: "#475569", fontWeight: "500" }}>
+              {showRecharged ? "Custom fee revenue:" : "Custom revenue:"}
+            </span>
+            <div style={{ display: "inline-flex", alignItems: "center", border: "1px solid #cbd5e1", borderRadius: "5px", backgroundColor: "#ffffff", padding: "0 6px" }}>
+              <span style={{ fontSize: "11.5px", color: "#64748b", marginRight: "2px" }}>£</span>
+              <input
+                type="number" step="0.01" min="0"
+                value={customRevenueInput}
+                onChange={(e) => setCustomRevenueInput(e.target.value)}
+                disabled={isBusy}
+                style={{ width: "80px", border: "none", outline: "none", fontSize: "11.5px", padding: "3px 2px", backgroundColor: "transparent" }}
+              />
+            </div>
+            {showRecharged && (
+              <>
+                <span style={{ fontSize: "11px", color: "#475569", fontWeight: "500" }}>Recharged:</span>
+                <div style={{ display: "inline-flex", alignItems: "center", border: "1px solid #cbd5e1", borderRadius: "5px", backgroundColor: "#ffffff", padding: "0 6px" }}>
+                  <span style={{ fontSize: "11.5px", color: "#64748b", marginRight: "2px" }}>£</span>
+                  <input
+                    type="number" step="0.01" min="0"
+                    value={customRechargedInput}
+                    onChange={(e) => setCustomRechargedInput(e.target.value)}
+                    disabled={isBusy}
+                    style={{ width: "74px", border: "none", outline: "none", fontSize: "11.5px", padding: "3px 2px", backgroundColor: "transparent" }}
+                  />
+                </div>
+              </>
+            )}
+            <button
+              type="button"
+              className="triage-btn"
+              disabled={isBusy}
+              onClick={() => submitAdjustment({
+                mode: "custom_revenue",
+                newFeeRevenue: customRevenueInput,
+                ...(showRecharged ? { newRechargedExpenses: customRechargedInput } : {}),
+              })}
+              style={{
+                fontSize: "11px", fontWeight: "600", padding: "4px 10px",
+                backgroundColor: "#0f766e", color: "#ffffff", border: "1px solid #115e59", borderRadius: "5px",
+                cursor: isBusy ? "wait" : "pointer", opacity: isBusy ? 0.7 : 1,
+              }}
+            >
+              {busyMode === "custom_revenue" ? "Saving..." : "Apply"}
+            </button>
+          </div>
+        </>
+      )}
+
+      {(alertType === "direct_costs_mismatch" || alertType === "unreceived_expenses") && (
+        <>
+          <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+            <button
+              type="button"
+              className="triage-btn"
+              disabled={isBusy}
+              onClick={() => submitAdjustment({
+                mode: alertType === "unreceived_expenses" ? "match_received_expenses" : "match_expenses_budget",
+              })}
+              style={{
+                fontSize: "11px", fontWeight: "600", padding: "4px 10px",
+                backgroundColor: "#2563eb", color: "#ffffff", border: "1px solid #1d4ed8", borderRadius: "5px",
+                cursor: isBusy ? "wait" : "pointer", opacity: isBusy ? 0.7 : 1,
+              }}
+            >
+              {busyMode === "match_received_expenses" || busyMode === "match_expenses_budget"
+                ? "Updating..."
+                : alertType === "unreceived_expenses"
+                  ? `Match budget to received (${formatSignedGbp(receivedExpenses, { useCommas: true })})`
+                  : `Match budget to expenses (${formatSignedGbp(totalExpenses, { useCommas: true })})`}
+            </button>
+            {alertType === "unreceived_expenses" && directCostsBudget > 0.01 && receivedExpenses <= 0.01 && (
+              <button
+                type="button"
+                className="triage-btn"
+                disabled={isBusy}
+                onClick={() => submitAdjustment({ mode: "zero_direct_costs" })}
+                style={{
+                  fontSize: "11px", fontWeight: "500", padding: "4px 9px",
+                  backgroundColor: "#ffffff", color: "#334155", border: "1px solid #cbd5e1", borderRadius: "5px",
+                  cursor: isBusy ? "wait" : "pointer", opacity: isBusy ? 0.7 : 1,
+                }}
+              >
+                {busyMode === "zero_direct_costs" ? "Updating..." : "Set direct costs to £0.00"}
+              </button>
+            )}
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+            <span style={{ fontSize: "11px", color: "#475569", fontWeight: "500" }}>Custom direct cost budget:</span>
+            <div style={{ display: "inline-flex", alignItems: "center", border: "1px solid #cbd5e1", borderRadius: "5px", backgroundColor: "#ffffff", padding: "0 6px" }}>
+              <span style={{ fontSize: "11.5px", color: "#64748b", marginRight: "2px" }}>£</span>
+              <input
+                type="number" step="0.01" min="0"
+                value={customDirectCostsInput}
+                onChange={(e) => setCustomDirectCostsInput(e.target.value)}
+                disabled={isBusy}
+                style={{ width: "80px", border: "none", outline: "none", fontSize: "11.5px", padding: "3px 2px", backgroundColor: "transparent" }}
+              />
+            </div>
+            <button
+              type="button"
+              className="triage-btn"
+              disabled={isBusy}
+              onClick={() => submitAdjustment({ mode: "custom_direct_costs", newDirectCosts: customDirectCostsInput })}
+              style={{
+                fontSize: "11px", fontWeight: "600", padding: "4px 10px",
+                backgroundColor: "#0f766e", color: "#ffffff", border: "1px solid #115e59", borderRadius: "5px",
+                cursor: isBusy ? "wait" : "pointer", opacity: isBusy ? 0.7 : 1,
+              }}
+            >
+              {busyMode === "custom_direct_costs" ? "Saving..." : "Apply"}
+            </button>
+          </div>
+        </>
+      )}
+
+      {alertType === "uninvoiced_new_job" && (
+        <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+          <span style={{ fontSize: "11px", color: "#475569", fontWeight: "500" }}>Push start date to:</span>
+          <DateInput
+            outputFormat="iso"
+            value={pushStartDate}
+            onChange={(e) => setPushStartDate(e.target.value)}
+            disabled={isBusy}
+            style={{ width: "auto", fontSize: "11.5px", padding: "3px 7px", border: "1px solid #cbd5e1", borderRadius: "5px", backgroundColor: "#ffffff" }}
+          />
+          <button
+            type="button"
+            className="triage-btn"
+            disabled={isBusy || !pushStartDate}
+            onClick={() => submitAdjustment({ mode: "push_start_date", newStartDate: pushStartDate })}
+            style={{
+              fontSize: "11px", fontWeight: "600", padding: "4px 10px",
+              backgroundColor: "#2563eb", color: "#ffffff", border: "1px solid #1d4ed8", borderRadius: "5px",
+              cursor: isBusy ? "wait" : "pointer", opacity: isBusy || !pushStartDate ? 0.7 : 1,
+            }}
+          >
+            {busyMode === "push_start_date" ? "Updating..." : "Update start date"}
+          </button>
+        </div>
+      )}
+
+      {overridePrompt && (
+        <div style={{ marginTop: "2px", padding: "8px 10px", backgroundColor: "#fffbeb", border: "1px solid #fcd34d", borderRadius: "5px", fontSize: "11.5px", color: "#92400e", display: "flex", flexDirection: "column", gap: "6px" }}>
+          <div>{overridePrompt.message}</div>
+          <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+            {(overridePrompt.kind === "formula" || canCrmOverride) && (
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={handleRetryOverride}
+                style={{ fontSize: "11px", fontWeight: "600", padding: "4px 9px", backgroundColor: "#d97706", color: "#ffffff", border: "none", borderRadius: "4px", cursor: isBusy ? "wait" : "pointer" }}
+              >
+                {busyMode === "override" ? "Saving..." : overridePrompt.kind === "crm" ? "Confirm CRM override" : "Confirm overwrite"}
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => setOverridePrompt(null)}
+              style={{ fontSize: "11px", padding: "4px 9px", backgroundColor: "#ffffff", color: "#475569", border: "1px solid #cbd5e1", borderRadius: "4px", cursor: "pointer" }}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {statusMsg && (
+        <div
+          style={{
+            fontSize: "11.5px",
+            fontWeight: "600",
+            padding: "5px 8px",
+            borderRadius: "4px",
+            backgroundColor: statusMsg.type === "error" ? "#fef2f2" : "#ecfdf5",
+            color: statusMsg.type === "error" ? "#b91c1c" : "#065f46",
+            border: `1px solid ${statusMsg.type === "error" ? "#fecaca" : "#a7f3d0"}`,
+          }}
+        >
+          {statusMsg.text}
+        </div>
+      )}
+    </div>
+  );
+}

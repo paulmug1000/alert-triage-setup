@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import Spinner from "./Spinner";
+import DateInput from "./DateInput";
 import TruncatedCode from "./TruncatedCode";
 import { useTriage } from "../contexts/TriageContext";
 import { useAppGlobals } from "../hooks/useAppGlobals";
@@ -15,6 +16,7 @@ import InvoicesNewJobModal from "./InvoicesNewJobModal";
 import PlaceInvoiceModal from "./PlaceInvoiceModal";
 import InvoiceDetailsModal from "./InvoiceDetailsModal";
 import ExpenseDetailsModal from "./ExpenseDetailsModal";
+import AlertSnoozeMenu from "./alerts/AlertSnoozeMenu";
 
 export default function TriageAnalysisView({
   styles, setScreen, getFlagName, setActiveNav, handleNavTasks,
@@ -30,7 +32,7 @@ export default function TriageAnalysisView({
     (propIsAdmin === undefined || propIsAdmin === true)
   );
   const isAdmin = isSysAdmin;
-  const { openCreateTaskModal } = useTasks();
+  const { openCreateTaskModal, setSnoozedTaskCount, refreshTaskCount } = useTasks();
   const {
     selectedClient, clientAlerts, currentClientAlertIndex, setCurrentClientAlertIndex,
     acceptError, setAcceptError, clientsWithFlags, setClientsWithFlags, fromCache, setFromCache,
@@ -38,9 +40,10 @@ export default function TriageAnalysisView({
     previousIgnoreReason, setPreviousIgnoreReason, acceptOption, isAccepting,
     isAnalyzing, setIsAnalyzing, existingTaskBanner, setExistingTaskBanner,
     showIgnoreModal, setShowIgnoreModal, ignoreReason, setIgnoreReason,
+    ignoreReviewAfterDate, setIgnoreReviewAfterDate,
     isIgnoring, ignoreAlert, sessionId, processedAlerts, setProcessedAlerts,
     allNoActionResolved, resolvedNoActionFlags, handlePostClear,
-    navigateAlertByDelta
+    navigateAlertByDelta,
   } = useTriage();
 
   const { allClientsMap, addAssignedAppId, invalidateCachedClientData } = useAppGlobals();
@@ -84,6 +87,62 @@ export default function TriageAnalysisView({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [revenueMatchPromptModal, isAccepting]);
+
+  React.useEffect(() => {
+    if (
+      showIgnoreModal ||
+      exploreJobsOpen ||
+      outgoingsPickerOpen ||
+      createNewJobOpen ||
+      placementPrompt ||
+      confirmJobModal ||
+      viewingJobTarget ||
+      viewingOutgoingsTarget ||
+      viewingInvoiceDetails ||
+      viewingExpenseDetails ||
+      outgoingsOptionPrompt ||
+      revenueMatchPromptModal
+    ) {
+      return undefined;
+    }
+    const onKeyDown = (e) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target;
+      const tag = String(target?.tagName || "").toUpperCase();
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target?.isContentEditable) return;
+      if (e.key === "ArrowLeft" || e.key === "k" || e.key === "K") {
+        e.preventDefault();
+        navigateAlertByDelta(-1);
+      } else if (e.key === "ArrowRight" || e.key === "j" || e.key === "J") {
+        e.preventDefault();
+        navigateAlertByDelta(1);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        setAcceptError("");
+        setCurrentClientAlertIndex(0);
+        setScreen("alertSelection");
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    showIgnoreModal,
+    exploreJobsOpen,
+    outgoingsPickerOpen,
+    createNewJobOpen,
+    placementPrompt,
+    confirmJobModal,
+    viewingJobTarget,
+    viewingOutgoingsTarget,
+    viewingInvoiceDetails,
+    viewingExpenseDetails,
+    outgoingsOptionPrompt,
+    revenueMatchPromptModal,
+    navigateAlertByDelta,
+    setAcceptError,
+    setCurrentClientAlertIndex,
+    setScreen,
+  ]);
 
   const alert = clientAlerts[currentClientAlertIndex];
   let clientInfo = (clientsWithFlags || []).find(c => c.clientName === selectedClient?.clientName);
@@ -779,18 +838,18 @@ export default function TriageAnalysisView({
         )}
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px", marginBottom: "16px" }}>
           <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-            <button className="triage-btn" onClick={() => { setAcceptError(""); setCurrentClientAlertIndex(0); setScreen("alertSelection"); }} style={{ ...styles.buttonSecondary, fontSize: "13px" }}>
+            <button className="triage-btn" onClick={() => { setAcceptError(""); setCurrentClientAlertIndex(0); setScreen("alertSelection"); }} style={{ ...styles.buttonSecondary, fontSize: "13px" }} title="Back to alerts (Esc)">
               ← Back to alerts
             </button>
             {clientAlerts.length > 1 && (
-              <div style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+              <div style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
                 <button
                   type="button"
                   className="triage-btn"
                   disabled={currentClientAlertIndex <= 0}
                   onClick={() => navigateAlertByDelta(-1)}
                   style={{ ...styles.buttonSecondary, fontSize: "12.5px", padding: "6px 10px", opacity: currentClientAlertIndex <= 0 ? 0.45 : 1 }}
-                  title="Previous alert"
+                  title="Previous alert (← or k)"
                 >
                   ← Previous
                 </button>
@@ -800,7 +859,7 @@ export default function TriageAnalysisView({
                   disabled={currentClientAlertIndex >= clientAlerts.length - 1}
                   onClick={() => navigateAlertByDelta(1)}
                   style={{ ...styles.buttonSecondary, fontSize: "12.5px", padding: "6px 10px", opacity: currentClientAlertIndex >= clientAlerts.length - 1 ? 0.45 : 1 }}
-                  title="Next alert"
+                  title="Next alert (→ or j)"
                 >
                   Next →
                 </button>
@@ -1775,16 +1834,28 @@ export default function TriageAnalysisView({
 
                   {/* Field Mismatch Callout */}
                   {isMismatch && (
-                    <div style={{ display: "flex", flexDirection: "column", gap: "6px", fontSize: "13px", color: "#374151", marginTop: "12px", paddingTop: "12px", borderTop: "1px solid #e9d5ff" }}>
-                      <div style={{ fontWeight: "600", color: "#6d28d9", marginBottom: "2px" }}>Mismatched fields:</div>
-                      {mismatchedFields.map(f => (
-                        <div key={f.name} style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-                          <span style={{ color: "#b45309", fontWeight: "600" }}>⚠ {f.name}:</span>
-                          <span>CRM: <strong>{f.fmt(f.crm)}</strong></span>
-                          <span style={{ color: "#9ca3af" }}>•</span>
-                          <span>Pulse {tabLabel.toLowerCase()} jobs: <strong>{f.fmt(f.sheet)}</strong></span>
-                        </div>
-                      ))}
+                    <div style={{ marginTop: "12px", paddingTop: "12px", borderTop: "1px solid #e9d5ff" }}>
+                      <div style={{ fontSize: "12.5px", fontWeight: "700", color: "#5b21b6", marginBottom: "6px" }}>Field comparison</div>
+                      <div style={{ border: "1px solid #ddd6fe", borderRadius: "6px", overflow: "hidden", backgroundColor: "#ffffff" }}>
+                        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                          <thead>
+                            <tr style={{ backgroundColor: "#f5f3ff", borderBottom: "1px solid #ddd6fe", color: "#5b21b6", textAlign: "left" }}>
+                              <th style={{ padding: "6px 10px", fontWeight: "700" }}>Field</th>
+                              <th style={{ padding: "6px 10px", fontWeight: "700" }}>CRM</th>
+                              <th style={{ padding: "6px 10px", fontWeight: "700" }}>Pulse ({tabLabel.toLowerCase()} jobs)</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {mismatchedFields.map((f, idx) => (
+                              <tr key={f.name} style={{ borderTop: idx > 0 ? "1px solid #f3e8ff" : "none", backgroundColor: "#faf5ff" }}>
+                                <td style={{ padding: "6px 10px", fontWeight: "600", color: "#4c1d95" }}>{f.name}</td>
+                                <td style={{ padding: "6px 10px", fontWeight: "600", color: "#111827" }}>{f.fmt(f.crm)}</td>
+                                <td style={{ padding: "6px 10px", fontWeight: "600", color: "#b45309" }}>{f.fmt(f.sheet)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
                     </div>
                   )}
 
@@ -2871,6 +2942,44 @@ export default function TriageAnalysisView({
           >
             Ignore
           </button>
+          <AlertSnoozeMenu
+            alert={clientAlerts[currentClientAlertIndex]}
+            isProactive={false}
+            isInfo={false}
+            sessionId={sessionId}
+            isReadOnly={Boolean(effectiveUser?.isReadOnly)}
+            refreshTaskCount={refreshTaskCount}
+            onCustomTask={() => openCreateTaskModal(clientAlerts[currentClientAlertIndex], false)}
+            onSnoozed={(snoozedAlert) => {
+              const target = snoozedAlert || clientAlerts[currentClientAlertIndex];
+              if (!target) return;
+              const uniqueId = target.fingerprintHash || `${target.flagType || target.type}-${target.sheetName}-${target.rowNumber}`;
+              setProcessedAlerts(new Set([...processedAlerts, uniqueId]));
+              setSnoozedTaskCount?.(prev => prev + 1);
+              const updatedAlerts = clientAlerts.filter((_, idx) => idx !== currentClientAlertIndex);
+              setClientAlerts(updatedAlerts);
+              const flagType = target.flagType || target.type;
+              setClientsWithFlags(prev => prev.map(c => {
+                if (c.clientName !== selectedClient?.clientName) return c;
+                const updatedCounts = { ...(c.alertCounts || {}) };
+                const updatedFlags = { ...(c.flags || {}) };
+                if (updatedCounts[flagType] > 0) updatedCounts[flagType]--;
+                if ((updatedCounts[flagType] || 0) === 0) updatedFlags[flagType] = false;
+                return { ...c, alertCounts: updatedCounts, flags: updatedFlags };
+              }));
+              if (updatedAlerts.length === 0) {
+                if (allNoActionResolved()) {
+                  handlePostClear([], resolvedNoActionFlags);
+                } else {
+                  setScreen("alertSelection");
+                  setCurrentClientAlertIndex(0);
+                }
+              } else {
+                setScreen("alertSelection");
+                setCurrentClientAlertIndex(0);
+              }
+            }}
+          />
           <button className="triage-btn"
             onClick={() => openCreateTaskModal(clientAlerts[currentClientAlertIndex], false)}
             style={{ ...styles.buttonSecondary, color: "#7c3aed", borderColor: "#c4b5fd" }}
@@ -3056,10 +3165,10 @@ export default function TriageAnalysisView({
         {showIgnoreModal && (
           <div style={styles.modalOverlay} onClick={(e) => { if (e.target === e.currentTarget) setShowIgnoreModal(false); }}>
             <div style={styles.modalCard}>
-              <h3 style={styles.modalTitle}>Permanently Ignore Alert</h3>
+              <h3 style={styles.modalTitle}>Ignore alert</h3>
               <p style={styles.modalSubtitle}>
                 This alert will be hidden from all future triage runs unless its underlying data changes.
-                Optionally add a reason for your records.
+                Optionally add a reason or a review-after reminder date.
               </p>
               <textarea
                 value={ignoreReason}
@@ -3068,9 +3177,28 @@ export default function TriageAnalysisView({
                 style={styles.modalTextarea}
                 autoFocus
               />
+              <div style={{ marginTop: "10px", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                <label style={{ fontSize: "12.5px", fontWeight: "600", color: "#475569" }}>Review after (optional):</label>
+                <DateInput
+                  outputFormat="iso"
+                  value={ignoreReviewAfterDate}
+                  min={new Date().toISOString().split("T")[0]}
+                  onChange={(e) => setIgnoreReviewAfterDate(e.target.value)}
+                  style={{ width: "auto", fontSize: "12.5px", padding: "5px 8px", border: "1px solid #cbd5e1", borderRadius: "4px" }}
+                />
+                {ignoreReviewAfterDate && (
+                  <button
+                    type="button"
+                    onClick={() => setIgnoreReviewAfterDate("")}
+                    style={{ fontSize: "12px", background: "none", border: "none", color: "#64748b", cursor: "pointer" }}
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
               <div style={styles.modalButtons}>
                 <button className="triage-btn"
-                  onClick={() => { setShowIgnoreModal(false); setIgnoreReason(""); }}
+                  onClick={() => { setShowIgnoreModal(false); setIgnoreReason(""); setIgnoreReviewAfterDate(""); }}
                   style={styles.buttonSecondary}
                 >
                   Cancel
@@ -3080,7 +3208,7 @@ export default function TriageAnalysisView({
                   disabled={isIgnoring}
                   style={{ ...styles.ignoreButton, opacity: isIgnoring ? 0.5 : 1 }}
                 >
-                  {isIgnoring ? <><Spinner />Ignoring...</> : "🚫 Confirm Ignore"}
+                  {isIgnoring ? <><Spinner />Ignoring...</> : "Confirm ignore"}
                 </button>
               </div>
             </div>

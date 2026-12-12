@@ -39,6 +39,28 @@ import { toSerialOrNull } from "./utils/sheetPrimitives.js";
 
 const TRIAGE_PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
+export function normalizeAllocatedInvRef_(ref) {
+  return String(ref || "").replace(/^'/, "").trim().replace(/^#/, "").toLowerCase();
+}
+
+export function shouldPassMissingInvoiceCandidateGate_({
+  isCreditNote = false,
+  uninvoicedRevenue = 0,
+  isVarRetainer = false,
+  isFixedRetainer = false,
+  nonRealSlotsCount = 0,
+  hasAllocatedRefMatch = false,
+} = {}) {
+  if (isCreditNote) {
+    return nonRealSlotsCount > 0 || hasAllocatedRefMatch;
+  }
+  if (nonRealSlotsCount === 0) return false;
+  if (uninvoicedRevenue <= 0.01 && !isVarRetainer && !(isFixedRetainer && nonRealSlotsCount > 0)) {
+    return false;
+  }
+  return true;
+}
+
 export function buildOutgoingsLookupGridFromBundle_(inputsBundle, { colIdxForMonth36 } = {}) {
   const colFn = typeof colIdxForMonth36 === "function"
     ? colIdxForMonth36
@@ -4908,6 +4930,11 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
     let candidateJobs = [];
 
     if (isMissingInvoice) {
+      const rawAllocNums = Array.isArray(alert.allocatedInvoiceNumbers)
+        ? alert.allocatedInvoiceNumbers
+        : (Array.isArray(alert.summary?.allocatedInvoiceNumbers) ? alert.summary.allocatedInvoiceNumbers : []);
+      const allocatedInvRefSet = new Set(rawAllocNums.map(normalizeAllocatedInvRef_).filter(Boolean));
+      const matchedAllocJobKeys = new Set();
 
       const alertClientStr = alert.summary?.client || invoiceClient;
       clientFound = alertClientStr && activeData.some(row =>
@@ -4917,6 +4944,7 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
 
       // Group activeData into candidate jobs with parent + child rows
       // Universal Gate: Exclude any job whose revenue is fully invoiced by real invoices
+      // (Credit notes bypass the uninvoicedRevenue <= 0.01 gate because they credit already-invoiced jobs)
       let cji = 1;
       while (cji < activeData.length) {
         const row = activeData[cji] || [];
@@ -4966,6 +4994,7 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
         let totalPlaceholderAmts = 0;
         const slots = [];
         const nonRealSlots = [];
+        const matchedAllocatedRefs = [];
 
         for (const { row: jr, sheetRow: rNum } of jobRows) {
           for (const sd of INV_SLOT_DEFS) {
@@ -4982,6 +5011,12 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
 
             if (isReal) {
               totalRealInvoiced += amt;
+              if (isCn && allocatedInvRefSet.size > 0) {
+                const normRef = normalizeAllocatedInvRef_(ref);
+                if (normRef && allocatedInvRefSet.has(normRef) && !matchedAllocatedRefs.includes(ref)) {
+                  matchedAllocatedRefs.push(ref);
+                }
+              }
             } else {
               totalPlaceholderAmts += amt;
             }
@@ -5033,15 +5068,19 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
           : totalBillable;
 
         const uninvoicedRevenue = effectiveBillable - totalRealInvoiced;
+        const hasAllocatedRefMatch = matchedAllocatedRefs.length > 0;
 
         // Universal gate: exclude any job that does not have uninvoiced revenue
-        // (for retainers, slight real-invoice variances must not block matching open placeholder slots)
-        if (uninvoicedRevenue <= 0.01 && !isVarRetainer && !(isFixedRetainer && nonRealSlots.length > 0)) {
-          continue;
-        }
-
-        // Must have at least one non-real slot available
-        if (nonRealSlots.length === 0) {
+        // (for retainers, slight real-invoice variances must not block matching open placeholder slots;
+        //  for credit notes, already-invoiced jobs remain valid targets)
+        if (!shouldPassMissingInvoiceCandidateGate_({
+          isCreditNote: isCn,
+          uninvoicedRevenue,
+          isVarRetainer,
+          isFixedRetainer,
+          nonRealSlotsCount: nonRealSlots.length,
+          hasAllocatedRefMatch,
+        })) {
           continue;
         }
 
@@ -5050,14 +5089,18 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
         // 2. Automatic placeholder (PLACE-INV-...) buffer
         // 3. Any remaining Manual placeholder outside max(£5, 1%)
         // 4. Completely Empty slot
-        const prioritisedAvailSlot =
-          nonRealSlots.find(s => s.isManualPlaceholder && amtToleranceFn(s.amt)) ||
-          nonRealSlots.find(s => s.isAuto) ||
-          nonRealSlots.find(s => s.isManualPlaceholder) ||
-          nonRealSlots.find(s => s.isEmpty) ||
-          nonRealSlots[0];
+        const prioritisedAvailSlot = nonRealSlots.length > 0
+          ? (nonRealSlots.find(s => s.isManualPlaceholder && amtToleranceFn(s.amt)) ||
+            nonRealSlots.find(s => s.isAuto) ||
+            nonRealSlots.find(s => s.isManualPlaceholder) ||
+            nonRealSlots.find(s => s.isEmpty) ||
+            nonRealSlots[0])
+          : null;
 
         const candJobUuid = await relLoader.getJobUuidForRow("Confirmed", parentIdx + 1).catch(() => null);
+        if (hasAllocatedRefMatch) {
+          matchedAllocJobKeys.add(`${client}||${jobName}||${parentIdx + 1}`);
+        }
         candidateJobs.push({
           parentRowNum: parentIdx + 1,
           ...(candJobUuid ? { jobUuid: candJobUuid } : {}),
@@ -5077,6 +5120,8 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
           endDate,
           isRetainer,
           isVariableRetainer: isVarRetainer,
+          hasAllocatedRefMatch,
+          matchedAllocatedRefs,
           jobRows,
           slots,
           nonRealSlots,
@@ -5084,7 +5129,11 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
         });
       }
 
-      console.log(`  ✓ Found ${candidateJobs.length} candidate job(s) with uninvoiced revenue > £0`);
+      if (isCn && candidateJobs.some(j => j.hasAllocatedRefMatch)) {
+        candidateJobs.sort((a, b) => (b.hasAllocatedRefMatch ? 1 : 0) - (a.hasAllocatedRefMatch ? 1 : 0));
+      }
+
+      console.log(`  ✓ Found ${candidateJobs.length} candidate job(s) (${isCn ? "credit note matching enabled" : "with uninvoiced revenue > £0"}${matchedAllocJobKeys.size > 0 ? `, ${matchedAllocJobKeys.size} matched via allocated invoice ref` : ""})`);
 
       const checkInvJobDateWindow = (jobStartStr, jobEndStr) => {
         if (!invSentDateParsed || (!jobStartStr && !jobEndStr)) return false;
@@ -5348,6 +5397,14 @@ INSTRUCTIONS FOR USING THESE MATCHES:
 - The job's total revenue is split across ALL slots (parent + child rows combined)
 - When recommending a slot, use the actual sheet row number shown (e.g. Row 263 or Row 264)
 - CLIENT NAME MISMATCH: If the dashboard client name and invoice client name differ (marked "← NAMES DIFFER"), you MUST include writes of the invoice client name to column A of ALL rows for that job as part of recommendedActions - the accounting system name is authoritative`;
+      }
+
+      if (isCn && matchedAllocJobKeys.size > 0) {
+        const allocMatchHints = candidateJobs
+          .filter(j => j.hasAllocatedRefMatch)
+          .map(j => `- JOB: ${j.client} | ${j.jobName}${j.projectCode ? ` [${j.projectCode}]` : ""} (Row ${j.parentRowNum}) — matches allocated invoice ref(s): ${(j.matchedAllocatedRefs || []).join(", ")}`)
+          .join("\n");
+        slotMatchContext = `${slotMatchContext ? `${slotMatchContext}\n\n` : ""}CREDIT NOTE ALLOCATION MATCH:\n${allocMatchHints}`;
       }
 
       // Inject both signals into the prompt via a pre-analysis block that Claude receives
@@ -5719,7 +5776,57 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
       let signalType = null;
       let targetSlot = null;
 
-      if (isAmountMatch && hasNameOverlap) {
+      if (job.hasAllocatedRefMatch && job.firstAvailSlot) {
+        signalType = isAmountMatch ? "Signal A" : "Signal B";
+        targetSlot = matchingSlot || job.firstAvailSlot;
+      } else if (job.hasAllocatedRefMatch && !job.firstAvailSlot) {
+        const jobKeyFull = `${job.parentRowNum}-${job.client}-${job.jobName}`;
+        if (seenJobKeys.has(jobKeyFull)) continue;
+        seenJobKeys.add(jobKeyFull);
+        const allocList = (job.matchedAllocatedRefs || []).join(", ");
+        tier2Options.push({
+          optionId: tier2Options.length + 1,
+          title: `Credit note relates to ${job.client} - ${job.jobName} (allocated invoice: ${allocList})`,
+          actionButtonText: null,
+          matchType: "info",
+          jobRow: job.parentRowNum,
+          ...(job.jobUuid ? { jobUuid: job.jobUuid } : {}),
+          jobName: job.jobName,
+          jobRevenue: job.revenue,
+          explanation: `Credit note ${invoiceRef} allocates to invoice ${allocList} on this job, which currently has no empty invoice entries. Open this job or Invoices to attach it cleanly.`,
+          jobDetails: {
+            clientName: job.client,
+            jobName: job.jobName,
+            projectCode: job.projectCode,
+            revenue: job.revenue,
+            directCosts: job.directCosts || "£0",
+            projectRetainer: job.projectRetainer,
+            startDate: job.startDate,
+            endDate: job.endDate,
+            rowNum: job.parentRowNum,
+          },
+          matchAnalysis: {
+            matchConfidence: "High",
+            amountMatch: `Credit note amount ${fmtGbp(invoiceAmtForMatch)} (crediting ${allocList})`,
+            dateRangeMatch: "Allocated invoice match",
+            projectCodeMatch: "N/A",
+            reasonForChoice: `Matched directly via accounting allocation to invoice ${allocList}.`,
+            discrepancies: "All existing invoice entries on this job are occupied.",
+          },
+          recommendedActions: [
+            `Open ${job.client} - ${job.jobName} or the Invoices screen to record credit note ${invoiceRef}`,
+          ],
+          _signalType: "Allocated",
+          _allocatedMatch: 1,
+          _clientRank: Math.max(clientRank, 3),
+          _jobHintBonus: jobHintBonus + 100,
+          _rankStartDate: job.startDate || "",
+          _rankBudgetFits: true,
+          _rankDateMatch: true,
+          _dateDiffMs: 0,
+        });
+        continue;
+      } else if (isAmountMatch && hasNameOverlap) {
         signalType = "Signal A";
         targetSlot = matchingSlot;
       } else if (!isAmountMatch && hasClientMatch) {
@@ -5732,6 +5839,7 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
         // Disqualified: neither amount match nor client name match
         continue;
       }
+      if (!targetSlot) continue;
 
       const jobKey = `${job.parentRowNum}-${job.client}-${job.jobName}`;
       if (seenJobKeys.has(jobKey)) continue;
@@ -5773,6 +5881,11 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
           optTitle = `Add as ${docLabel} on ${job.client} - ${job.jobName} and adjust monthly revenue (${invoiceAmtForMatch >= 0 ? "+" : ""}${fmtGbp(invoiceAmtForMatch)})`;
           optExplanation = `Month already has ${fmtGbp(job.totalRealInvoiced)} invoiced. Adding this ${docLabel} updates monthly revenue to ${fmtGbp(newTotal)}.`;
         }
+      } else if (job.hasAllocatedRefMatch) {
+        const allocStr = (job.matchedAllocatedRefs || []).join(", ");
+        confidence = "High";
+        optTitle = `Place credit note in ${job.client} - ${job.jobName} - allocated to invoice ${allocStr}`;
+        optExplanation = `Credit note allocates directly to invoice ${allocStr} on this job. ${dateNote}.`;
       } else if (isRechargedFeeMatch) {
         confidence = dateMatch ? "High" : "Medium";
         optTitle = `Place ${docLabel} in ${job.client} - ${job.jobName} - fee + ${fmtGbp(missingInvRecharged)} recharged expenses`;
@@ -5917,6 +6030,7 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
         recommendedActions: recActions,
         slotBreakdown: { lines: slotLines, correctedTotal: fmtGbp(newTotal), currentRevenue: `£${job.revenueNum.toFixed(2)}`, revLine },
         _signalType: signalType,
+        _allocatedMatch: job.hasAllocatedRefMatch ? 1 : 0,
         _clientRank: clientRank,
         _jobHintBonus: jobHintBonus,
         _rankStartDate: job.startDate || "",
@@ -5926,7 +6040,7 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
       });
     }
 
-    // Rank options: Exact/partial client match -> Job name/code hint -> Budget fit -> Date proximity -> Job recency
+    // Rank options: Allocated credit note invoice match -> Exact/partial client match -> Job name/code hint -> Budget fit -> Date proximity -> Job recency
     const parseRankDate = (d) => {
       if (!d) return null;
       const MONTHS_MAP = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
@@ -5939,6 +6053,10 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
     };
 
     tier2Options.sort((a, b) => {
+      // 0. Allocated credit note invoice ref match (highest priority)
+      if ((a._allocatedMatch || 0) !== (b._allocatedMatch || 0)) {
+        return (b._allocatedMatch || 0) - (a._allocatedMatch || 0);
+      }
       // 1. Exact or partial client match (highest priority)
       if (a._clientRank !== b._clientRank) {
         return b._clientRank - a._clientRank;
@@ -5976,7 +6094,7 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
 
     // Renumber and clean
     let options = top2Tier2Options.map((o, i) => {
-      const { _signalType, _clientRank, _jobHintBonus, _rankStartDate, _rankBudgetFits, _rankDateMatch, _dateDiffMs, ...clean } = o;
+      const { _signalType, _allocatedMatch, _clientRank, _jobHintBonus, _rankStartDate, _rankBudgetFits, _rankDateMatch, _dateDiffMs, ...clean } = o;
       return { ...clean, optionId: i + 1 };
     });
 

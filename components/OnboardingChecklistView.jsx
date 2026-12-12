@@ -105,8 +105,6 @@ export default function OnboardingChecklistView({
 
   // Script IDs form state
   const [clientScriptId, setClientScriptId] = useState("");
-  const [masterScriptId, setMasterScriptId] = useState("");
-  const [reconScriptId, setReconScriptId] = useState("");
   const [savingScriptIds, setSavingScriptIds] = useState(false);
 
   // Completing setup & Stage 4 controls
@@ -209,7 +207,7 @@ export default function OnboardingChecklistView({
   const hasTaskAttachment = useCallback(
     (task) => {
       if (!task) return false;
-      if (isUserAdmin && ["p1_importrange_auth", "p1_gas_deployment", "p1_script_ids"].includes(task.id)) {
+      if (isUserAdmin && task.id === "p1_script_ids" && Boolean(checklist?.hasRealClientSheet)) {
         return true;
       }
       if (["p2_confirm_tools", "p2_request_connections_email", "p2_keyinfo_settings", "p4_datachg_flags", "p3_chart_of_accounts", "p3_pull_pl", "p3_year0_setup", "p3_sync_invoices", "p3_starter_pl", "p3_other_expenses", "p3_select_bank_accounts", "p3_cash_opening", "p3_initial_tax_payments", "p4_review_crm", "p4_crm_list_tab", "p5_make_live", "p5_email_client"].includes(task.id)) {
@@ -220,7 +218,7 @@ export default function OnboardingChecklistView({
       }
       return false;
     },
-    [isUserAdmin]
+    [isUserAdmin, checklist?.hasRealClientSheet]
   );
 
   // Collapse the completed task and auto-expand the next task in the phase if it has an attached box
@@ -268,8 +266,6 @@ export default function OnboardingChecklistView({
         }
         if (data.scriptIds) {
           setClientScriptId(data.scriptIds.clientScriptId || "");
-          setMasterScriptId(data.scriptIds.masterScriptId || "");
-          setReconScriptId(data.scriptIds.reconScriptId || "");
         }
         if (Array.isArray(data.phases) && data.phases.length > 0) {
           const clientInitKey = `${clientName}::${isUserAdmin ? 1 : 0}`;
@@ -394,34 +390,23 @@ export default function OnboardingChecklistView({
     }
   };
 
-  const effectiveClientMode = checklist?.clientMode || "sheet";
-  const effectiveMasterMode = checklist?.masterMode || "sheet";
-  const showClientScriptInput = effectiveClientMode === "sheet";
-  const showMasterScriptInputs = effectiveMasterMode === "sheet";
+  const effectiveClientMode = checklist?.clientMode || "supabase";
+  const effectiveMasterMode = checklist?.masterMode || "supabase";
+  const showClientScriptInput = Boolean(checklist?.hasRealClientSheet);
   const effectiveClientId = checklist?.clientId || clientId || "";
-  const effectiveClientSheetId = checklist?.clientSheetId || "";
-  const effectiveMasterSheetId = checklist?.masterSheetId || "";
 
-  // Save Script IDs
+  // Save Script ID
   const handleSaveScriptIds = async (e) => {
     e?.preventDefault();
-    const hasRelevantId =
-      (showClientScriptInput && clientScriptId.trim()) ||
-      (showMasterScriptInputs && (masterScriptId.trim() || reconScriptId.trim()));
-    if (!hasRelevantId) {
-      setFeedback({ type: "error", message: "Please enter at least one script ID." });
+    if (!showClientScriptInput || !clientScriptId.trim()) {
+      setFeedback({ type: "error", message: "Please enter the client script ID." });
       return;
     }
     setSavingScriptIds(true);
     setFeedback(null);
 
     try {
-      const payload = { clientName };
-      if (showClientScriptInput) payload.clientScriptId = clientScriptId.trim();
-      if (showMasterScriptInputs) {
-        payload.masterScriptId = masterScriptId.trim();
-        payload.reconScriptId = reconScriptId.trim();
-      }
+      const payload = { clientName, clientScriptId: clientScriptId.trim() };
       const res = await fetch("/api/setup/script-ids", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -431,14 +416,12 @@ export default function OnboardingChecklistView({
       if (data.success) {
         setFeedback({
           type: "success",
-          message: data.rowNum
-            ? `Script IDs recorded into version tracker (row ${data.rowNum}).`
-            : "Script IDs saved."
+          message: "Client script ID saved."
         });
         advanceTaskExpansion("p1_script_ids", checklist?.phases);
         loadChecklist();
       } else {
-        throw new Error(data.error || "Failed to save script IDs.");
+        throw new Error(data.error || "Failed to save script ID.");
       }
     } catch (err) {
       setFeedback({ type: "error", message: err.message });
@@ -750,90 +733,27 @@ export default function OnboardingChecklistView({
           </p>
         )}
 
-        {/* Step 0: Authorise IMPORTRANGE connections (only when Master Google Sheet is used) */}
-        {isUserAdmin && task.id === "p1_importrange_auth" && effectiveMasterMode === "sheet" && (
-          <div style={{ padding: "14px 18px", borderRadius: "10px", background: "#FFFFFF", border: "1px solid #E2E8F0" }}>
-            <span style={{ fontSize: "12px", fontWeight: "700", color: "#475569", textTransform: "uppercase", letterSpacing: "0.5px" }}>
-              Quick links & authorisations
-            </span>
-            <div style={{ display: "flex", gap: "16px", marginTop: "8px", flexWrap: "wrap" }}>
-              {checklist?.hasRealMasterSheet && effectiveMasterSheetId && (
-                <a
-                  href={`https://docs.google.com/spreadsheets/d/${effectiveMasterSheetId}/edit#gid=0`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  style={{ fontSize: "13px", fontWeight: "600", color: "#0284C7", textDecoration: "none" }}
-                >
-                  Authorise Master IMPORTRANGE ↗
-                </a>
-              )}
-              {effectiveClientMode === "sheet" && checklist?.hasRealClientSheet && effectiveClientSheetId && (
-                <a
-                  href={`https://docs.google.com/spreadsheets/d/${effectiveClientSheetId}/edit`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  style={{ fontSize: "13px", fontWeight: "600", color: "#0284C7", textDecoration: "none" }}
-                >
-                  Authorise Client IMPORTRANGE ↗
-                </a>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* Step 0: Copy GAS script IDs (only for Google Sheets-based parts) */}
-        {isUserAdmin && task.id === "p1_script_ids" && (showClientScriptInput || showMasterScriptInputs) && (
+        {/* Step 0: Copy GAS script ID for paired Client Google Sheet */}
+        {isUserAdmin && task.id === "p1_script_ids" && showClientScriptInput && (
           <div style={{ padding: "16px", borderRadius: "10px", background: "#FFFFFF", border: "1px solid #E2E8F0" }}>
             <span style={{ display: "block", fontSize: "13px", fontWeight: "700", color: "#1E293B", marginBottom: "6px" }}>
-              Record script IDs for Google Sheets
+              Record script ID for paired client Google Sheet
             </span>
             <p style={{ margin: "0 0 12px", fontSize: "12px", color: "#64748B" }}>
-              From Project Settings in each Google Sheet’s Apps Script editor, copy the Script ID and paste below:
+              In the paired client Google Sheet, open Extensions → Apps Script → Project Settings, copy the Script ID, and paste it below:
             </p>
             <form onSubmit={handleSaveScriptIds}>
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: "12px", marginBottom: "12px" }}>
-                {showClientScriptInput && (
-                  <div>
-                    <label style={{ display: "block", fontSize: "11px", fontWeight: "700", color: "#475569", marginBottom: "4px" }}>
-                      Client script ID
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="Paste client script ID"
-                      value={clientScriptId}
-                      onChange={(e) => setClientScriptId(e.target.value)}
-                      style={{ width: "100%", padding: "7px 10px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "12px", boxSizing: "border-box" }}
-                    />
-                  </div>
-                )}
-                {showMasterScriptInputs && (
-                  <>
-                    <div>
-                      <label style={{ display: "block", fontSize: "11px", fontWeight: "700", color: "#475569", marginBottom: "4px" }}>
-                        Master script ID
-                      </label>
-                      <input
-                        type="text"
-                        placeholder="Paste master script ID"
-                        value={masterScriptId}
-                        onChange={(e) => setMasterScriptId(e.target.value)}
-                        style={{ width: "100%", padding: "7px 10px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "12px", boxSizing: "border-box" }}
-                      />
-                    </div>
-                    <div>
-                      <label style={{ display: "block", fontSize: "11px", fontWeight: "700", color: "#475569", marginBottom: "4px" }}>
-                        Recon script ID
-                      </label>
-                      <input
-                        type="text"
-                        placeholder="Paste recon script ID"
-                        value={reconScriptId}
-                        onChange={(e) => setReconScriptId(e.target.value)}
-                        style={{ width: "100%", padding: "7px 10px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "12px", boxSizing: "border-box" }}
-                      />
-                    </div>
-                  </>
-                )}
+              <div style={{ marginBottom: "12px" }}>
+                <label style={{ display: "block", fontSize: "11px", fontWeight: "700", color: "#475569", marginBottom: "4px" }}>
+                  Client script ID
+                </label>
+                <input
+                  type="text"
+                  placeholder="Paste client script ID"
+                  value={clientScriptId}
+                  onChange={(e) => setClientScriptId(e.target.value)}
+                  style={{ width: "100%", padding: "7px 10px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "12px", boxSizing: "border-box" }}
+                />
               </div>
               <div style={{ display: "flex", justifyContent: "flex-end" }}>
                 <button
@@ -850,7 +770,7 @@ export default function OnboardingChecklistView({
                     cursor: savingScriptIds ? "wait" : "pointer"
                   }}
                 >
-                  {savingScriptIds ? "Saving IDs..." : "Save script IDs"}
+                  {savingScriptIds ? "Saving ID..." : "Save script ID"}
                 </button>
               </div>
             </form>

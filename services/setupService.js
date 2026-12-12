@@ -83,12 +83,12 @@ export const SETUP_PHASES = [
 export const SETUP_TASKS_CATALOG = [
   // Phase 1: Infrastructure & Linking
   { id: "p1_drive_folder", phaseId: "phase_1", title: "Create client folder in Google Drive", autoCompletable: true },
-  { id: "p1_duplicate_templates", phaseId: "phase_1", title: "Duplicate client, master & recon templates", autoCompletable: true },
-  { id: "p1_bookmarks", phaseId: "phase_1", title: "Create bookmarks for all three new sheets" },
+  { id: "p1_duplicate_templates", phaseId: "phase_1", title: "Duplicate paired client Google Sheet template", autoCompletable: true },
+  { id: "p1_bookmarks", phaseId: "phase_1", title: "Create bookmark for new client sheet" },
   { id: "p1_importrange_auth", phaseId: "phase_1", title: "Authorise IMPORTRANGE connections (Master, Client, Recon)" },
   { id: "p1_agent_secret", phaseId: "phase_1", title: "Add global variable to master sheet: AGENT_TRIGGER_SECRET" },
   { id: "p1_rename_gas", phaseId: "phase_1", title: "Rename GAS file names" },
-  { id: "p1_script_ids", phaseId: "phase_1", title: "Copy GAS script IDs into Client Version Tracker doc" },
+  { id: "p1_script_ids", phaseId: "phase_1", title: "Record client Google Sheet script ID" },
 
   // Phase 2: Initial Settings & Integrations
   { id: "p2_confirm_tools", phaseId: "phase_2", title: "Confirm accounting and CRM tools" },
@@ -1802,11 +1802,13 @@ export async function getClientChecklistState(sheets, clientName, masterSheetId)
         }
 
         let taskTitle = catalogTask.title;
-        if (catalogTask.id === "p1_bookmarks") {
-          if (clientMode === "sheet" && masterMode !== "sheet") {
+        if (hasRealClientSheet && !hasRealMasterSheet) {
+          if (catalogTask.id === "p1_bookmarks") {
             taskTitle = "Create bookmark for new client sheet";
-          } else if (clientMode !== "sheet" && masterMode === "sheet") {
-            taskTitle = "Create bookmarks for new master and recon sheets";
+          } else if (catalogTask.id === "p1_duplicate_templates") {
+            taskTitle = "Duplicate paired client Google Sheet template";
+          } else if (catalogTask.id === "p1_script_ids") {
+            taskTitle = "Record client Google Sheet script ID";
           }
         }
         let waitingOnClient = false;
@@ -1877,10 +1879,7 @@ export async function getClientChecklistState(sheets, clientName, masterSheetId)
     masterSheetId: resolvedMasterSheetId,
     scriptIds: {
       clientScriptId: clientRowMeta?.client_script_id || "",
-      masterScriptId: clientRowMeta?.master_script_id || "",
-      reconScriptId: clientRowMeta?.recon_script_id || "",
     },
-    deploymentUrl: clientRowMeta?.master_deployment_url || "",
     totalTasks,
     completedCount,
     progressPercent,
@@ -2577,35 +2576,19 @@ export async function getProvisioningTemplates(sheets) {
 }
 
 /**
- * Saves Script IDs to Supabase `public.clients`.
+ * Saves the paired client Google Sheet Script ID to Supabase `public.clients`.
  */
-export async function saveScriptIdsToTracker(sheets, { clientName, clientScriptId, masterScriptId, reconScriptId, userEmail }) {
+export async function saveScriptIdsToTracker(sheets, { clientName, clientScriptId, userEmail }) {
   if (!clientName) throw new Error("Missing clientName");
 
   const norm = normalizeKey(clientName);
 
   if (isSupabaseConfigured()) {
     const sb = getSupabaseAdmin();
-    const { data: existingClient } = await sb
-      .from("clients")
-      .select("client_script_id, metadata")
-      .eq("normalized_key", norm)
-      .maybeSingle();
-
-    const updatePayload = {};
-    if (clientScriptId !== undefined) updatePayload.client_script_id = String(clientScriptId || "");
-    if (masterScriptId !== undefined || reconScriptId !== undefined) {
-      updatePayload.metadata = {
-        ...(existingClient?.metadata || {}),
-        ...(masterScriptId !== undefined ? { masterScriptId: String(masterScriptId || "") } : {}),
-        ...(reconScriptId !== undefined ? { reconScriptId: String(reconScriptId || "") } : {}),
-      };
-    }
-
-    if (Object.keys(updatePayload).length > 0) {
+    if (clientScriptId !== undefined) {
       await sb
         .from("clients")
-        .update(updatePayload)
+        .update({ client_script_id: String(clientScriptId || "") })
         .eq("normalized_key", norm);
     }
   }

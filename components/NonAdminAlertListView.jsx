@@ -5,36 +5,15 @@ import TruncatedCode from "./TruncatedCode";
 import CrmDataCorrectionAlertCard from "./CrmDataCorrectionAlertCard";
 import CrmOverrideAlertCard from "./CrmOverrideAlertCard";
 import UninvoicedRevenueQuickActions from "./UninvoicedRevenueQuickActions";
+import ProactiveFinancialComparisonTable from "./alerts/ProactiveFinancialComparisonTable";
+import ProactiveJobQuickActions from "./alerts/ProactiveJobQuickActions";
+import AlertSnoozeMenu from "./alerts/AlertSnoozeMenu";
+import UnallocatedCreditNoteCard from "./alerts/UnallocatedCreditNoteCard";
 import { useAuth } from "../hooks/useAuth";
 import { canUserOverrideCrm } from "../utils/crmSyncPermissions";
-import { stripRowInfo, sanitizeSpreadsheetTerms, parseRetroactiveOutgoingsDetail, parseUnreceivedExpensesDetail, parseStaleExpenseDetail, parseInfoAlertDetail, getInfoCardTitle, getProactiveCardTitle, filterAnalysisResultsForAlert, getNoActionAnalysisBanner, getCleanPLCategoryName, getAlertJobTarget, formatSeenTimestamp, parseRevenueMismatchDetail, parseDirectCostsMismatchDetail, toInputDateFormat, parseSheetDate, toSheetDateFormat, isNoEndDateSentinel, formatJobEndDateDisplay, isCreditNoteAlert, formatSignedGbp } from "../utils/helpers";
+import { KNOWN_PROACTIVE_ALERT_TYPES, getProactiveAlertBulkKey, stripRowInfo, sanitizeSpreadsheetTerms, parseRetroactiveOutgoingsDetail, parseUnreceivedExpensesDetail, parseStaleExpenseDetail, parseInfoAlertDetail, getInfoCardTitle, getProactiveCardTitle, filterAnalysisResultsForAlert, getNoActionAnalysisBanner, getCleanPLCategoryName, getAlertJobTarget, formatSeenTimestamp, parseRevenueMismatchDetail, parseDirectCostsMismatchDetail, toInputDateFormat, parseSheetDate, toSheetDateFormat, isNoEndDateSentinel, formatJobEndDateDisplay, isCreditNoteAlert, formatSignedGbp } from "../utils/helpers";
 
-const KNOWN_PROACTIVE_TYPES = new Set([
-  "retainer_invoice",
-  "uninvoiced_new_job",
-  "uninvoiced_revenue",
-  "unreceived_expenses",
-  "stale_unrecon_gap",
-  "retroactive_outgoings_update",
-  "unmapped_pl_category",
-  "crm_wipe",
-  "crm_sync_blocked",
-  "crm_data_auto_corrected",
-  "crm_override_conflict",
-  "crm_override_superseded",
-  "crm_override_stale",
-  "revenue_mismatch",
-  "direct_costs_mismatch",
-  "pipeline_confirmed_overlap",
-  "retainer_shrink_blocked",
-  "autolog_error",
-  "infinite_loop",
-  "deleted_invoice",
-  "deleted_expense",
-  "part_paid_balance",
-  "salary_forecast_in_actual_month",
-  "external_sheet_sync_error",
-]);
+const KNOWN_PROACTIVE_TYPES = KNOWN_PROACTIVE_ALERT_TYPES;
 
 export default function NonAdminAlertListView({
   styles,
@@ -76,7 +55,17 @@ export default function NonAdminAlertListView({
   onViewInvoiceDetails,
   onViewExpenseDetails,
   onDeleteInvoice,
-  onDeleteExpense
+  onDeleteExpense,
+  proactiveBulkMode = false,
+  proactiveBulkSelected = new Set(),
+  setProactiveBulkSelected,
+  proactiveBulkSubmitting = false,
+  bulkAcknowledgeProactive,
+  proactiveBulkSnooze,
+  onOpenProactiveBulkTaskModal,
+  refreshTaskCount,
+  onSnoozeInfoAlert,
+  onSnoozeProactiveAlert
 }) {
   const [selectedClassifications, setSelectedClassifications] = React.useState({});
   const [applyingClassification, setApplyingClassification] = React.useState({});
@@ -844,6 +833,19 @@ export default function NonAdminAlertListView({
                                 </button>
                               );
                             })()}
+                            <AlertSnoozeMenu
+                              alert={na}
+                              isProactive={false}
+                              isInfo={true}
+                              sessionId={sessionId}
+                              isReadOnly={Boolean(user?.isReadOnly)}
+                              refreshTaskCount={refreshTaskCount}
+                              onSnoozed={() => {
+                                if (typeof onSnoozeInfoAlert === "function") onSnoozeInfoAlert(na);
+                              }}
+                              onCustomTask={() => openCreateTaskModal(na, false, true)}
+                              buttonStyle={{ fontSize: "12px", padding: "4px 10px" }}
+                            />
                             <button className="triage-btn"
                               onClick={() => openCreateTaskModal(na, false, true)}
                               style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px", color: "#7c3aed", borderColor: "#c4b5fd", whiteSpace: "nowrap" }}
@@ -876,19 +878,61 @@ export default function NonAdminAlertListView({
       })}
 
       {/* 3. Proactive Groups */}
+      {proactiveBulkMode && typeof setProactiveBulkSelected === "function" && Object.keys(groupedProactiveAlerts).length > 0 && (() => {
+        const allProactive = Object.values(groupedProactiveAlerts).flat();
+        const allKeys = allProactive.map(a => getProactiveAlertBulkKey(a)).filter(Boolean);
+        const allSelected = allKeys.length > 0 && allKeys.every(k => proactiveBulkSelected.has(k));
+        if (allKeys.length === 0) return null;
+        return (
+          <div style={{ marginBottom: "12px" }}>
+            <button
+              type="button"
+              className="triage-btn"
+              onClick={() => setProactiveBulkSelected(allSelected ? new Set() : new Set(allKeys))}
+              style={{ ...styles.buttonSecondary, fontSize: "11px", padding: "4px 10px" }}
+            >
+              {allSelected ? "Deselect all" : "Select all"}
+            </button>
+          </div>
+        );
+      })()}
+
       {Object.keys(groupedProactiveAlerts).map(type => {
         const groupAlerts = groupedProactiveAlerts[type];
+        const groupKeys = groupAlerts.map(a => getProactiveAlertBulkKey(a)).filter(Boolean);
+        const allGroupSelected = groupKeys.length > 0 && groupKeys.every(k => proactiveBulkSelected.has(k));
         return (
           <div key={`proactive-${type}`}>
-            <h3 style={{ fontSize: "14px", fontWeight: "bold", color: "#1976d2", margin: "0 0 10px 0" }}>
-              {PROACTIVE_TYPE_LABELS[type] || type || "Proactive Alert"}
-            </h3>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", margin: "0 0 10px 0" }}>
+              <h3 style={{ fontSize: "14px", fontWeight: "bold", color: "#1976d2", margin: 0 }}>
+                {PROACTIVE_TYPE_LABELS[type] || type || "Proactive Alert"}
+              </h3>
+              {proactiveBulkMode && typeof setProactiveBulkSelected === "function" && groupKeys.length > 0 && (
+                <button
+                  type="button"
+                  className="triage-btn"
+                  onClick={() => {
+                    setProactiveBulkSelected(prev => {
+                      const next = new Set(prev);
+                      if (allGroupSelected) groupKeys.forEach(k => next.delete(k));
+                      else groupKeys.forEach(k => next.add(k));
+                      return next;
+                    });
+                  }}
+                  style={{ ...styles.buttonSecondary, fontSize: "11px", padding: "3px 10px", whiteSpace: "nowrap" }}
+                >
+                  {allGroupSelected ? "Deselect group" : "Select group"}
+                </button>
+              )}
+            </div>
             <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
               {groupAlerts.map((alert, idx) => {
                 const m = alert.metadata || {};
                 const cardKey = alert.alertKey || (alert.rowIndex != null ? `proactive-row-${alert.rowIndex}` : `proactive-${idx}`);
                 const activeKey = alert.alertKey || (alert.rowIndex != null ? `row-${alert.rowIndex}` : null);
                 const isExiting = exitingAlertKeys.has(cardKey) || (activeKey && exitingAlertKeys.has(activeKey));
+                const bulkKey = getProactiveAlertBulkKey(alert);
+                const isBulkSelected = Boolean(bulkKey) && proactiveBulkSelected.has(bulkKey);
                 return (
                   <div
                     key={cardKey}
@@ -904,7 +948,24 @@ export default function NonAdminAlertListView({
                     }}
                   >
                     <div style={{ minHeight: 0, overflow: "hidden" }}>
-                      <div className="non-admin-alert-card pma-alert-card" style={{ border: isExiting ? "1px solid #86efac" : "1px solid #cbd5e1", borderRadius: "8px", padding: "14px 16px", backgroundColor: isExiting ? "#f0fdf4" : "#ffffff", boxSizing: "border-box", width: "100%", display: "flex", flexDirection: "column", gap: "4px", transition: "background-color 200ms ease, border-color 200ms ease" }}>
+                      <div className="non-admin-alert-card pma-alert-card" style={{ border: isExiting ? "1px solid #86efac" : `1px solid ${proactiveBulkMode && isBulkSelected ? "#7c3aed" : "#cbd5e1"}`, borderRadius: "8px", padding: "14px 16px", backgroundColor: isExiting ? "#f0fdf4" : (proactiveBulkMode && isBulkSelected ? "#ede9fe" : "#ffffff"), boxSizing: "border-box", width: "100%", display: "flex", flexDirection: "column", gap: "4px", transition: "background-color 200ms ease, border-color 200ms ease" }}>
+                        {proactiveBulkMode && typeof setProactiveBulkSelected === "function" && (
+                          <label style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "6px", cursor: "pointer", fontSize: "12px", fontWeight: "600", color: "#5b21b6" }}>
+                            <input
+                              type="checkbox"
+                              checked={isBulkSelected}
+                              onChange={() => {
+                                setProactiveBulkSelected(prev => {
+                                  const next = new Set(prev);
+                                  if (isBulkSelected) next.delete(bulkKey); else if (bulkKey) next.add(bulkKey);
+                                  return next;
+                                });
+                              }}
+                              style={{ accentColor: "#7c3aed", cursor: "pointer" }}
+                            />
+                            Select for bulk action
+                          </label>
+                        )}
                         <div className="pma-alert-card-title" style={{ fontWeight: "600", fontSize: "13.5px", color: "#0f172a", marginBottom: "2px", wordBreak: "break-word" }}>
                           {getProactiveCardTitle(alert, false)}
                         </div>
@@ -1133,6 +1194,29 @@ export default function NonAdminAlertListView({
                                 return <div><strong>Revenue:</strong> £{parseFloat(revTotalStr).toFixed(2)}</div>;
                               })()}
                               <div style={{ marginTop: "4px", color: "#c62828" }}>Over a month elapsed with zero real invoices sent.</div>
+                              {(() => {
+                                const cName = alert.clientName || selectedClient?.clientName || "";
+                                const cInfo = getClientInfoForAlert(alert, cName);
+                                const tClientId = cInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
+                                return (
+                                  <ProactiveJobQuickActions
+                                    alert={alert}
+                                    clientName={cName}
+                                    clientId={tClientId}
+                                    sessionId={sessionId}
+                                    isAdmin={false}
+                                    user={user}
+                                    onResolved={() => {
+                                      if (typeof onRemoveResolvedProactiveAlert === "function") {
+                                        onRemoveResolvedProactiveAlert(alert.alertKey, alert.rowIndex);
+                                      } else if (typeof acknowledgeProactiveAlert === "function") {
+                                        acknowledgeProactiveAlert(alert.alertKey, alert.rowIndex);
+                                      }
+                                    }}
+                                    onUpdated={onUpdateProactiveAlert}
+                                  />
+                                );
+                              })()}
                             </div>
                           );
                         })()}
@@ -1149,25 +1233,21 @@ export default function NonAdminAlertListView({
                               const rechInvNum = parseFloat(m.rechargedInvoiced ?? alert.rechargedInvoiced ?? 0);
                               const revTotalStr = m.billableBudget || m.revenue || alert.revenue;
                               const invTotalStr = m.totalInvoiced || alert.totalInvoiced;
+                              const uninvNum = parseFloat(m.uninvoicedAmount || alert.uninvoicedAmount || 0);
+                              const hasRechRows = rechExpNum > 0 || rechInvNum > 0;
                               return (
-                                <>
-                                  {revTotalStr && (
-                                    rechExpNum > 0 ? (
-                                      <div>
-                                        <strong>Billable budget:</strong> £{parseFloat(revTotalStr).toFixed(2)}{" "}
-                                        <span style={{ color: "#64748b" }}>(£{feeRevNum.toFixed(2)} fee + £{rechExpNum.toFixed(2)} recharged expenses)</span>
-                                      </div>
-                                    ) : (
-                                      <div><strong>Revenue:</strong> £{parseFloat(revTotalStr).toFixed(2)}</div>
-                                    )
-                                  )}
-                                  {invTotalStr && (rechExpNum > 0 || rechInvNum > 0) && (
-                                    <div>
-                                      <strong>Invoiced (sent/paid):</strong> £{parseFloat(invTotalStr).toFixed(2)}{" "}
-                                      <span style={{ color: "#64748b" }}>(£{feeInvNum.toFixed(2)} fee + £{rechInvNum.toFixed(2)} recharged expenses)</span>
-                                    </div>
-                                  )}
-                                </>
+                                <ProactiveFinancialComparisonTable
+                                  alertType="uninvoiced_revenue"
+                                  actualsHeader="Invoiced (real)"
+                                  diffHeader="Uninvoiced"
+                                  rows={[
+                                    ...(hasRechRows ? [
+                                      { label: "Fee revenue", budget: feeRevNum, actuals: feeInvNum, diff: Math.max(0, feeRevNum - feeInvNum) },
+                                      { label: "Recharged expenses", budget: rechExpNum, actuals: rechInvNum, diff: Math.max(0, rechExpNum - rechInvNum) },
+                                    ] : []),
+                                    { label: "Total billable", budget: parseFloat(revTotalStr || 0), actuals: parseFloat(invTotalStr || 0), diff: uninvNum, isTotal: true },
+                                  ]}
+                                />
                               );
                             })()}
                             {m.uninvoicedAmount && <div style={{ marginTop: "4px", fontWeight: "600", color: "#c62828" }}>£{parseFloat(m.uninvoicedAmount).toFixed(2)} uninvoiced (placeholders and drafts excluded)</div>}
@@ -1214,13 +1294,48 @@ export default function NonAdminAlertListView({
                               {clientName && <div><strong>End client:</strong> {clientName}</div>}
                               {jName && <div><strong>Job:</strong> {jName}{pCode ? ` [${pCode}]` : ""}</div>}
                               {eDate && <div><strong>Job ended:</strong> {formatJobEndDateDisplay(eDate, eDate)}</div>}
-                              {dCosts && <div><strong>Direct cost budget:</strong> £{parseFloat(dCosts).toFixed(2)}</div>}
+                              {(() => {
+                                const budgetNum = parseFloat(dCosts || 0);
+                                const unrecNum = parseFloat(unrecAmt || 0);
+                                const receivedNum = Math.max(0, Math.round((budgetNum - unrecNum) * 100) / 100);
+                                return (
+                                  <ProactiveFinancialComparisonTable
+                                    alertType="unreceived_expenses"
+                                    actualsHeader="Received (real)"
+                                    diffHeader="Unreceived"
+                                    rows={[{ label: "Direct costs", budget: budgetNum, actuals: receivedNum, diff: unrecNum, isTotal: true }]}
+                                  />
+                                );
+                              })()}
                               {unrecAmt && <div style={{ marginTop: "4px", fontWeight: "600", color: "#c62828" }}>£{parseFloat(unrecAmt).toFixed(2)} unreceived (placeholders and estimates excluded)</div>}
                               {pCount > 0 && (
                                 <div style={{ marginTop: "4px", color: "#d97706" }}>
                                   {pCount} expense{pCount > 1 ? "s" : ""} totalling £{pTotal.toFixed(2)} {pCount > 1 ? "are placeholders - not counted as received above." : "is a placeholder - not counted as received above."}
                                 </div>
                               )}
+                              {(() => {
+                                const cName = alert.clientName || selectedClient?.clientName || "";
+                                const cInfo = getClientInfoForAlert(alert, cName);
+                                const tClientId = cInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
+                                return (
+                                  <ProactiveJobQuickActions
+                                    alert={alert}
+                                    clientName={cName}
+                                    clientId={tClientId}
+                                    sessionId={sessionId}
+                                    isAdmin={false}
+                                    user={user}
+                                    onResolved={() => {
+                                      if (typeof onRemoveResolvedProactiveAlert === "function") {
+                                        onRemoveResolvedProactiveAlert(alert.alertKey, alert.rowIndex);
+                                      } else if (typeof acknowledgeProactiveAlert === "function") {
+                                        acknowledgeProactiveAlert(alert.alertKey, alert.rowIndex);
+                                      }
+                                    }}
+                                    onUpdated={onUpdateProactiveAlert}
+                                  />
+                                );
+                              })()}
                             </div>
                           );
                         })()}
@@ -1609,26 +1724,18 @@ export default function NonAdminAlertListView({
                               {clientName && <div><strong>End client:</strong> {clientName}</div>}
                               {jName && <div><strong>Job:</strong> {jName}{pCode ? ` [${pCode}]` : ""}</div>}
                               {eDate && <div><strong>{endLabel}</strong> {eDate}</div>}
-                              {rev && (
-                                hasRechargedContext ? (
-                                  <div>
-                                    <strong>Billable budget:</strong> £{parseFloat(rev).toFixed(2)}{" "}
-                                    <span style={{ color: "#64748b" }}>(£{feeRevNum.toFixed(2)} fee + £{rechExpNum.toFixed(2)} recharged expenses)</span>
-                                  </div>
-                                ) : (
-                                  <div><strong>Revenue budget:</strong> £{parseFloat(rev).toFixed(2)}</div>
-                                )
-                              )}
-                              {inv && (
-                                hasRechargedContext ? (
-                                  <div>
-                                    <strong>Total invoiced:</strong> £{parseFloat(inv).toFixed(2)}{" "}
-                                    <span style={{ color: "#64748b" }}>(£{feeInvNum.toFixed(2)} fee + £{rechInvNum.toFixed(2)} recharged expenses)</span>
-                                  </div>
-                                ) : (
-                                  <div><strong>Total invoiced:</strong> £{parseFloat(inv).toFixed(2)}</div>
-                                )
-                              )}
+                              <ProactiveFinancialComparisonTable
+                                alertType="revenue_mismatch"
+                                actualsHeader="Invoiced"
+                                diffHeader="Difference"
+                                rows={[
+                                  ...(hasRechargedContext ? [
+                                    { label: "Fee revenue", budget: feeRevNum, actuals: feeInvNum, diff: feeInvNum - feeRevNum, signedDiff: true },
+                                    { label: "Recharged expenses", budget: rechExpNum, actuals: rechInvNum, diff: rechInvNum - rechExpNum, signedDiff: true },
+                                  ] : []),
+                                  { label: "Total billable", budget: parseFloat(rev || 0), actuals: parseFloat(inv || 0), diff: parseFloat(inv || 0) - parseFloat(rev || 0), signedDiff: true, isTotal: true },
+                                ]}
+                              />
                               {diff && (
                                 rechDiffNum > 0.01 && Math.abs((parseFloat(inv || 0)) - (parseFloat(rev || 0))) <= 1.0 ? (
                                   <div style={{ marginTop: "4px", fontWeight: "600", color: "#c62828" }}>
@@ -1641,6 +1748,29 @@ export default function NonAdminAlertListView({
                                   </div>
                                 )
                               )}
+                              {!(alert.isRetainer || m.isRetainer) && (() => {
+                                const cName = alert.clientName || selectedClient?.clientName || "";
+                                const cInfo = getClientInfoForAlert(alert, cName);
+                                const tClientId = cInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
+                                return (
+                                  <ProactiveJobQuickActions
+                                    alert={alert}
+                                    clientName={cName}
+                                    clientId={tClientId}
+                                    sessionId={sessionId}
+                                    isAdmin={false}
+                                    user={user}
+                                    onResolved={() => {
+                                      if (typeof onRemoveResolvedProactiveAlert === "function") {
+                                        onRemoveResolvedProactiveAlert(alert.alertKey, alert.rowIndex);
+                                      } else if (typeof acknowledgeProactiveAlert === "function") {
+                                        acknowledgeProactiveAlert(alert.alertKey, alert.rowIndex);
+                                      }
+                                    }}
+                                    onUpdated={onUpdateProactiveAlert}
+                                  />
+                                );
+                              })()}
                             </div>
                           );
                         })()}
@@ -1671,9 +1801,42 @@ export default function NonAdminAlertListView({
                               {clientName && <div><strong>End client:</strong> {clientName}</div>}
                               {jName && <div><strong>Job:</strong> {jName}{pCode ? ` [${pCode}]` : ""}</div>}
                               {eDate && <div><strong>{endLabel}</strong> {eDate}</div>}
-                              {dCosts && <div><strong>Direct cost budget:</strong> £{parseFloat(dCosts).toFixed(2)}</div>}
-                              {expenses && <div><strong>Total expenses:</strong> £{parseFloat(expenses).toFixed(2)}</div>}
+                              {(() => {
+                                const budgetVal = parseFloat(m.expectedForRow ?? alert.expectedForRow ?? dCosts ?? 0);
+                                const expVal = parseFloat(expenses || 0);
+                                return (
+                                  <ProactiveFinancialComparisonTable
+                                    alertType="direct_costs_mismatch"
+                                    actualsHeader="Expenses"
+                                    diffHeader="Difference"
+                                    rows={[{ label: "Direct costs", budget: budgetVal, actuals: expVal, diff: expVal - budgetVal, signedDiff: true, isTotal: true }]}
+                                  />
+                                );
+                              })()}
                               {diff && <div style={{ marginTop: "4px", fontWeight: "600", color: "#c62828" }}>Difference: £{parseFloat(diff).toFixed(2)}</div>}
+                              {!(alert.isRetainer || m.isRetainer) && (() => {
+                                const cName = alert.clientName || selectedClient?.clientName || "";
+                                const cInfo = getClientInfoForAlert(alert, cName);
+                                const tClientId = cInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
+                                return (
+                                  <ProactiveJobQuickActions
+                                    alert={alert}
+                                    clientName={cName}
+                                    clientId={tClientId}
+                                    sessionId={sessionId}
+                                    isAdmin={false}
+                                    user={user}
+                                    onResolved={() => {
+                                      if (typeof onRemoveResolvedProactiveAlert === "function") {
+                                        onRemoveResolvedProactiveAlert(alert.alertKey, alert.rowIndex);
+                                      } else if (typeof acknowledgeProactiveAlert === "function") {
+                                        acknowledgeProactiveAlert(alert.alertKey, alert.rowIndex);
+                                      }
+                                    }}
+                                    onUpdated={onUpdateProactiveAlert}
+                                  />
+                                );
+                              })()}
                             </div>
                           );
                         })()}
@@ -1783,6 +1946,7 @@ export default function NonAdminAlertListView({
 
                         {alert.alertType === "deleted_invoice" && (() => {
                           const isCnDeleted = isCreditNoteAlert(alert);
+                          const acctLabelInv = m.accountingTool || alert.accountingTool || "your accounting system";
                           return (
                           <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                             {(m.endClientName || alert.endClientName) && <div><strong>End client:</strong> {m.endClientName || alert.endClientName}</div>}
@@ -1792,14 +1956,16 @@ export default function NonAdminAlertListView({
                             {(m.sentDate || alert.sentDate) && <div><strong>{isCnDeleted ? "Issue date:" : "Sent date:"}</strong> {m.sentDate || alert.sentDate}</div>}
                             <div style={{ marginTop: "4px", color: "#c62828" }}>
                               {isCnDeleted
-                                ? "Credit note reference appears in Confirmed jobs but was not found in the accounting system (it may have been deleted or voided)."
-                                : "Invoice reference appears in Confirmed jobs but was not found in the accounting system (it may have been deleted or voided in Xero)."}
+                                ? `Credit note reference appears in confirmed jobs but was not found in the accounting system (it may have been deleted or voided in ${acctLabelInv}).`
+                                : `Invoice reference appears in confirmed jobs but was not found in the accounting system (it may have been deleted or voided in ${acctLabelInv}).`}
                             </div>
                           </div>
                           );
                         })()}
 
-                        {alert.alertType === "deleted_expense" && (
+                        {alert.alertType === "deleted_expense" && (() => {
+                          const acctLabelExp = m.accountingTool || alert.accountingTool || "your accounting system";
+                          return (
                           <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                             {(m.endClientName || alert.endClientName) && <div><strong>End client:</strong> {m.endClientName || alert.endClientName}</div>}
                             {(m.jobName || alert.jobName) && <div><strong>Job:</strong> {m.jobName || alert.jobName}</div>}
@@ -1808,10 +1974,11 @@ export default function NonAdminAlertListView({
                             {(m.amount || alert.amount) && <div><strong>Amount:</strong> £{parseFloat(String(m.amount || alert.amount).replace(/[£,\s]/g, "")).toFixed(2)}</div>}
                             {(m.recDate || alert.recDate) && <div><strong>Date:</strong> {m.recDate || alert.recDate}</div>}
                             <div style={{ marginTop: "4px", color: "#c62828" }}>
-                              Expense reference appears in Pulse but was not found in the accounting system (it may have been deleted or voided in Xero).
+                              Expense reference appears in Pulse but was not found in the accounting system (it may have been deleted or voided in {acctLabelExp}).
                             </div>
                           </div>
-                        )}
+                          );
+                        })()}
 
                         {alert.alertType === "part_paid_balance" && (() => {
                           const isExp = (m.itemType || alert.itemType) === "expense";
@@ -2066,6 +2233,13 @@ export default function NonAdminAlertListView({
                           </div>
                         )}
 
+                        {alert.alertType === "unallocated_credit_note" && (
+                          <UnallocatedCreditNoteCard
+                            alert={alert}
+                            onViewInvoiceDetails={onViewInvoiceDetails}
+                          />
+                        )}
+
                         {!KNOWN_PROACTIVE_TYPES.has(alert.alertType) && (
                           <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                             {(m.endClientName || alert.endClientName) && <div><strong>End client:</strong> {m.endClientName || alert.endClientName}</div>}
@@ -2094,7 +2268,7 @@ export default function NonAdminAlertListView({
                                   {jobTarget && onViewJob && (
                                     <button
                                       className="triage-btn"
-                                      onClick={() => onViewJob(jobTarget)}
+                                      onClick={() => onViewJob({ ...jobTarget, sourceProactiveAlert: alert })}
                                       style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px", color: "#0284c7", borderColor: "#bae6fd" }}
                                       title={jobTarget.isOutgoings ? "View overhead expense details" : "View and edit job details in pop-up"}
                                     >
@@ -2173,6 +2347,23 @@ export default function NonAdminAlertListView({
                                 </>
                               );
                             })()}
+                            <AlertSnoozeMenu
+                              alert={alert}
+                              isProactive={true}
+                              isInfo={false}
+                              sessionId={sessionId}
+                              isReadOnly={Boolean(user?.isReadOnly)}
+                              refreshTaskCount={refreshTaskCount}
+                              onSnoozed={() => {
+                                if (typeof onSnoozeProactiveAlert === "function") {
+                                  onSnoozeProactiveAlert(alert);
+                                } else if (typeof onRemoveResolvedProactiveAlert === "function") {
+                                  onRemoveResolvedProactiveAlert(alert.alertKey, alert.rowIndex);
+                                }
+                              }}
+                              onCustomTask={() => openCreateTaskModal(alert, true)}
+                              buttonStyle={{ fontSize: "12px", padding: "4px 10px" }}
+                            />
                             <button className="triage-btn" onClick={() => openCreateTaskModal(alert, true)} style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px", color: "#7c3aed", borderColor: "#c4b5fd", whiteSpace: "nowrap" }}>Create task</button>
                             <button
                               className="triage-btn no-click-spinner"
@@ -2199,6 +2390,79 @@ export default function NonAdminAlertListView({
           </div>
         );
       })}
+
+      {/* Sticky bulk action bar for Proactive (Client Managers / Non-admins) */}
+      {proactiveBulkMode && proactiveBulkSelected?.size > 0 && (
+        <div style={{
+          position: "sticky", bottom: 0, background: "#fff", borderTop: "2px solid #7c3aed",
+          padding: "12px", display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap",
+          boxShadow: "0 -2px 8px rgba(0,0,0,0.08)", zIndex: 10, marginTop: "12px"
+        }}>
+          <span style={{ fontSize: "13px", color: "#5b21b6", fontWeight: "600", flex: 1 }}>
+            {proactiveBulkSelected.size} alert{proactiveBulkSelected.size !== 1 ? "s" : ""} selected
+          </span>
+          {typeof proactiveBulkSnooze === "function" && (
+            <>
+              <button
+                type="button"
+                className="triage-btn"
+                onClick={() => proactiveBulkSnooze("1_week")}
+                disabled={proactiveBulkSubmitting}
+                style={{
+                  background: "#fffbeb", color: "#b45309", border: "1px solid #fcd34d", borderRadius: "6px",
+                  padding: "6px 12px", fontWeight: "600", fontSize: "12px", cursor: "pointer",
+                  opacity: proactiveBulkSubmitting ? 0.5 : 1
+                }}
+              >
+                Snooze 1 week
+              </button>
+              <button
+                type="button"
+                className="triage-btn"
+                onClick={() => proactiveBulkSnooze("month_end")}
+                disabled={proactiveBulkSubmitting}
+                style={{
+                  background: "#fffbeb", color: "#b45309", border: "1px solid #fcd34d", borderRadius: "6px",
+                  padding: "6px 12px", fontWeight: "600", fontSize: "12px", cursor: "pointer",
+                  opacity: proactiveBulkSubmitting ? 0.5 : 1
+                }}
+              >
+                Until month-end
+              </button>
+            </>
+          )}
+          {typeof bulkAcknowledgeProactive === "function" && (
+            <button
+              type="button"
+              className="triage-btn"
+              onClick={bulkAcknowledgeProactive}
+              disabled={proactiveBulkSubmitting}
+              style={{
+                background: "#f5f3ff", color: "#7c3aed", border: "1px solid #c4b5fd", borderRadius: "6px",
+                padding: "6px 12px", fontWeight: "600", fontSize: "12px", cursor: "pointer",
+                opacity: proactiveBulkSubmitting ? 0.5 : 1
+              }}
+            >
+              {proactiveBulkSubmitting ? <><Spinner />Acknowledging...</> : `Acknowledge ${proactiveBulkSelected.size} alert${proactiveBulkSelected.size !== 1 ? "s" : ""}`}
+            </button>
+          )}
+          {typeof onOpenProactiveBulkTaskModal === "function" && (
+            <button
+              type="button"
+              className="triage-btn"
+              onClick={onOpenProactiveBulkTaskModal}
+              disabled={proactiveBulkSubmitting}
+              style={{
+                background: "#7c3aed", color: "white", border: "none", borderRadius: "6px",
+                padding: "6px 12px", fontWeight: "600", fontSize: "12px", cursor: "pointer",
+                opacity: proactiveBulkSubmitting ? 0.5 : 1
+              }}
+            >
+              Create tasks
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Full AutoLog entry modal */}
       {autoLogModalAlert && (

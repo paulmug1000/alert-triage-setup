@@ -86,6 +86,10 @@ import {
 } from "../../services/importTools";
 import { handleGetActivity } from "../../services/activityService";
 import {
+  handleGetOverdueInvoices,
+  handleGetStalePipelineJobs,
+} from "../../services/alertsOperationalViewsService";
+import {
   handleBustCache, handleGetAlerts, handleRemoveAlert, handleIgnoreAlert,
   handleUnignoreAlert, handleGetIgnoredAlerts, handleUpdateSessionFlags,
   handleResolveNoActionFlag, handleBulkResolveNoActionFlags, handleRecordDecision, handleBulkIgnoreAlerts,
@@ -130,7 +134,7 @@ import {
   autoReconcileClientBankTransactions,
   checkClientBankReconciliationStatus
 } from "../../services/bankTransactionsService";
-import { handleClassifyPLCategory, handleUpdatePartPaidDate, handleResolveSalaryForecastMismatch, handleAdjustUninvoicedRevenue } from "../../services/proactiveChecks";
+import { handleClassifyPLCategory, handleUpdatePartPaidDate, handleResolveSalaryForecastMismatch, handleAdjustUninvoicedRevenue, handleRevalidateProactiveAlert, handleQuickAdjustProactiveJob } from "../../services/proactiveChecks";
 import { canUserOverrideCrm } from "../../utils/crmSyncPermissions";
 import {
   resolveSupabaseSheetContext,
@@ -339,6 +343,7 @@ export default async function handler(req, res) {
       classify_pl_category: ["outgoings", "budget", "expenses", "cash", "views", "dashboard"],
       update_part_paid_date: ["invoices", "jobs", "cash"],
       adjust_uninvoiced_revenue: ["jobs", "retainers", "invoices", "cash", "views", "dashboard"],
+      quick_adjust_proactive_job: ["jobs", "retainers", "invoices", "outgoings", "cash", "views", "dashboard"],
       resolve_crm_sync_block: ["jobs", "views"],
       resolve_crm_data_correction: ["jobs", "views"],
       resolve_crm_override: ["jobs", "views"],
@@ -532,7 +537,9 @@ export default async function handler(req, res) {
       "get_cash_adjustments",
       "eom_get_reporting_data",
       "get_reporting_allowlists",
-      "eom_get_revenue_check"
+      "eom_get_revenue_check",
+      "get_overdue_invoices",
+      "get_stale_pipeline_jobs"
     ]);
 
     if (req.method === "GET" && !READ_ONLY_ACTIONS.has(action)) {
@@ -663,6 +670,8 @@ export default async function handler(req, res) {
       "clear_api_500_errors",
       "rerun_health_checks",
       "get_reporting_allowlists",
+      "get_overdue_invoices",
+      "get_stale_pipeline_jobs",
     ]);
 
     const isEomAction = typeof action === "string" && action.startsWith("eom_");
@@ -1284,6 +1293,10 @@ export default async function handler(req, res) {
       return await handleGetAppLog(req, res, sheets);
     } else if (action === "get_activity") {
       return await handleGetActivity(req, res, sheets);
+    } else if (action === "get_overdue_invoices") {
+      return await handleGetOverdueInvoices(req, res, sessionUser);
+    } else if (action === "get_stale_pipeline_jobs") {
+      return await handleGetStalePipelineJobs(req, res, sessionUser);
     } else if (action === "get_client_view_data") {
       try {
         const params = req.method === "GET" ? (req.query || {}) : (req.body || {});
@@ -2356,6 +2369,79 @@ export default async function handler(req, res) {
         newFeeRevenue,
         newRechargedExpenses,
         includeRecharged: Boolean(includeRecharged),
+        crmOverride: Boolean(crmOverride),
+        crmOverrideNote,
+        confirmFormulaOverride: Boolean(confirmFormulaOverride),
+        isSysAdmin,
+        canOverrideCrm,
+        userEmail: sessionUser?.email || "user",
+        userRole: sessionUser?.role || "",
+        sessionId,
+        alertKey,
+        fingerprintHash,
+      });
+      return res.status(result?.statusCode || (result?.success ? 200 : 400)).json(result);
+    } else if (action === "revalidate_proactive_alert") {
+      if (isReadOnlySession(sessionUser)) {
+        return res.status(403).json({ success: false, error: "Read-only session cannot revalidate alerts." });
+      }
+      const {
+        clientName, clientSheetId, masterSheetId, alertType, alertKey,
+        legacyAlertKey, stableJobKey, confirmedRow, rowIndex, sessionId,
+      } = req.body || {};
+      const authorized = await checkTriageClientAuth(sheets, sessionUser, clientName, [clientSheetId, masterSheetId]);
+      if (!authorized) {
+        return res.status(403).json({ success: false, error: "Forbidden: Access denied to this client." });
+      }
+      const isSysAdmin = Boolean(sessionUser?.isAdmin && !isReadOnlySession(sessionUser) && sessionUser?.role !== "ClientManager");
+      const result = await handleRevalidateProactiveAlert(sheets, {
+        clientName,
+        clientSheetId,
+        masterSheetId,
+        alertType,
+        alertKey,
+        legacyAlertKey,
+        stableJobKey,
+        confirmedRow,
+        rowIndex,
+        sessionId,
+        automationCommanderSheetId,
+        userEmail: sessionUser?.email || "user",
+        isSysAdmin,
+      });
+      return res.status(200).json(result);
+    } else if (action === "quick_adjust_proactive_job") {
+      if (isReadOnlySession(sessionUser)) {
+        return res.status(403).json({ success: false, error: "Read-only session cannot modify jobs." });
+      }
+      const {
+        clientName, clientSheetId, masterSheetId, alertType, mode, jobUuid, confirmedRow,
+        endClientName, jobName, projectCode, includeRecharged, newFeeRevenue, newRechargedExpenses,
+        newDirectCosts, newStartDate, crmOverride, crmOverrideNote, confirmFormulaOverride,
+        sessionId, alertKey, fingerprintHash,
+      } = req.body || {};
+      const authorized = await checkTriageClientAuth(sheets, sessionUser, clientName, [clientSheetId, masterSheetId]);
+      if (!authorized) {
+        return res.status(403).json({ success: false, error: "Forbidden: Access denied to this client." });
+      }
+      const isSysAdmin = Boolean(sessionUser?.isAdmin && !isReadOnlySession(sessionUser) && sessionUser?.role !== "ClientManager");
+      const canOverrideCrm = canUserOverrideCrm(sessionUser);
+      const result = await handleQuickAdjustProactiveJob(sheets, {
+        clientName,
+        clientSheetId,
+        masterSheetId,
+        alertType,
+        mode,
+        jobUuid,
+        confirmedRow,
+        endClientName,
+        jobName,
+        projectCode,
+        includeRecharged: Boolean(includeRecharged),
+        newFeeRevenue,
+        newRechargedExpenses,
+        newDirectCosts,
+        newStartDate,
         crmOverride: Boolean(crmOverride),
         crmOverrideNote,
         confirmFormulaOverride: Boolean(confirmFormulaOverride),

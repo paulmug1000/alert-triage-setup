@@ -987,52 +987,6 @@ export async function restoreClientSheetImportranges(sheets, clientName = "APPTE
 }
 
 /**
- * Switches a client's master_mode between 'sheet' and 'supabase'
- */
-export async function setClientMasterMode(clientName, masterMode) {
-  const cleanMode = masterMode === "supabase" ? "supabase" : "sheet";
-  const supabase = getSupabaseAdmin();
-  if (!supabase) throw new Error("Supabase is not configured.");
-
-  if (cleanMode === "sheet") {
-    throw new Error(`Cannot downgrade "${clientName}" to legacy grid sheets: Phase 11 runs exclusively on Supabase.`);
-  }
-
-  const { data, error } = await supabase
-    .from("clients")
-    .select("id, client_name")
-    .eq("client_name", clientName)
-    .maybeSingle();
-
-  if (error) throw new Error(error.message);
-  _sheetContextCache.expiresAt = 0;
-  return data ? { ...data, master_mode: "supabase", client_mode: "supabase" } : null;
-}
-
-/**
- * Switches a client's client_mode between 'sheet' and 'supabase'
- */
-export async function setClientMode(clientName, clientMode) {
-  const cleanMode = clientMode === "supabase" ? "supabase" : "sheet";
-  const supabase = getSupabaseAdmin();
-  if (!supabase) throw new Error("Supabase is not configured.");
-
-  if (cleanMode === "sheet") {
-    throw new Error(`Cannot downgrade "${clientName}" to legacy grid sheets: Phase 11 runs exclusively on Supabase.`);
-  }
-
-  const { data, error } = await supabase
-    .from("clients")
-    .select("id, client_name")
-    .eq("client_name", clientName)
-    .maybeSingle();
-
-  if (error) throw new Error(error.message);
-  _sheetContextCache.expiresAt = 0;
-  return data ? { ...data, master_mode: "supabase", client_mode: "supabase" } : null;
-}
-
-/**
  * Full 1-click seeding of a client's Client Sheet (all 31 core tabs + Outgoings notes)
  * into Supabase Stage 4 virtual grids & structured relational tables.
  */

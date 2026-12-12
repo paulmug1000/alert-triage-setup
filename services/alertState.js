@@ -1543,8 +1543,11 @@ export async function handleIgnoreAlert(req, res, sheets) {
 }
 
 export async function handleBulkIgnoreAlerts(req, res, sheets) {
-  const { alerts: alertsToIgnore, ignoreReason, sessionId, automationCommanderSheetId: acId } = req.body;
+  const { alerts: alertsToIgnore, ignoreReason, reviewAfterDate, sessionId, automationCommanderSheetId: acId } = req.body;
   if (!alertsToIgnore?.length || !acId) return res.status(400).json({ success: false, error: "Missing alerts or acId" });
+  const cleanReviewAfterDate = /^\d{4}-\d{2}-\d{2}$/.test(String(reviewAfterDate || "").trim())
+    ? String(reviewAfterDate).trim()
+    : "";
   const sessionUser = getSessionUser(req, res);
   try {
     await ensureAlertMemoryTab(sheets, acId);
@@ -1577,6 +1580,7 @@ export async function handleBulkIgnoreAlerts(req, res, sheets) {
         job: String(alert.summary?.job || ""), flagType: alert.flagType || "",
         masterSheetId: alert.masterSheetId || "", crmJobName: crmIdentitySnap?.jobName || "",
         crmEndClient: crmIdentitySnap?.clientName || "", crmFields: crmIdentitySnap?.fields || null,
+        ...(cleanReviewAfterDate ? { reviewAfterDate: cleanReviewAfterDate } : {}),
       });
       if (memoryRow && (!memoryRow.clientName || !alert.clientName || matchesClientName(alert.clientName, memoryRow.clientName))) {
         rowsToUpdate.push({ rowIndex: memoryRow.rowIndex, row: { ...memoryRow, status: "ignored", ignoreReason: ignoreReason || "", dataSnapshot } });
@@ -2495,18 +2499,29 @@ export async function handleGetIgnoredAlerts(req, res, sheets) {
     const memoryRows = await queryAlertMemoryTargeted(sheets, automationCommanderSheetId, {
       statuses: ["ignored", "superseded"],
     });
+    const todayIso = new Date().toISOString().slice(0, 10);
     let ignoredAlerts = memoryRows
       .filter(r => r.status === "ignored" || (r.status === "superseded" && r.ignoreReason))
-      .map(r => ({
-        fingerprintHash: r.fingerprintHash,
-        alertType: r.alertType,
-        clientName: r.clientName,
-        alertSummary: r.alertSummary,
-        ignoreReason: r.ignoreReason,
-        firstSeen: r.firstSeen,
-        lastSeen: r.lastSeen,
-        status: r.status,
-      }));
+      .map(r => {
+        let snap = {};
+        try { snap = r.dataSnapshot ? JSON.parse(r.dataSnapshot) : {}; } catch { snap = {}; }
+        const revDate = /^\d{4}-\d{2}-\d{2}$/.test(String(snap?.reviewAfterDate || "").trim())
+          ? String(snap.reviewAfterDate).trim()
+          : "";
+        return {
+          fingerprintHash: r.fingerprintHash,
+          alertType: r.alertType,
+          flagType: snap?.flagType || r.alertType,
+          clientName: r.clientName,
+          alertSummary: r.alertSummary,
+          ignoreReason: r.ignoreReason,
+          firstSeen: r.firstSeen,
+          lastSeen: r.lastSeen,
+          status: r.status,
+          reviewAfterDate: revDate,
+          isReviewDue: Boolean(revDate && revDate <= todayIso),
+        };
+      });
 
     const sessionUser = req._liveSessionUser || (await resolveLiveSessionUser(req, res));
     if (!sessionUser) {

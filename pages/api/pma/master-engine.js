@@ -12,9 +12,7 @@ import { getGlobalExecutionControls } from "../../../services/globalExecutionCon
 import {
   getStage2Status,
   migrateClientMasterAndReconToSupabase,
-  setClientMasterMode,
   seedClientSheetToSupabase,
-  setClientMode,
   materializeClientSheetFromMaster,
   restoreClientSheetImportranges,
   getVirtualTabForInspector,
@@ -282,8 +280,6 @@ export default async function handler(req, res) {
     const {
       action,
       clientName = "APPTEST",
-      masterMode,
-      clientMode,
       syncType = "all",
       sheetRole = "master",
       tabName = "KeyInfo",
@@ -317,26 +313,6 @@ export default async function handler(req, res) {
       }).catch(() => { });
       const status = await getStage2Status(cleanClient);
       return res.status(200).json({ success: true, summary, status });
-    }
-
-    if (action === "set_master_mode") {
-      if (masterMode !== "sheet" && masterMode !== "supabase") {
-        return res.status(400).json({ success: false, error: "Invalid masterMode. Expected 'sheet' or 'supabase'." });
-      }
-      const sheets = await getSheetsClient();
-      const updated = await setClientMasterMode(cleanClient, masterMode);
-      await refreshPrecomputedAlerts_(sheets, acId);
-      await logPmaActivity(sheets, {
-        automationCommanderSheetId: acId,
-        clientName: cleanClient,
-        category: "SYSTEM",
-        action: "CLIENT_MASTER_MODE_CHANGED",
-        summary: `Switched ${cleanClient} master engine mode to "${masterMode}"`,
-        details: { clientName: cleanClient, masterMode },
-        userEmail: sessionUser?.email || (isCronAuth ? "System (Scheduled Sync)" : "Admin"),
-      }).catch(() => { });
-      const status = await getStage2Status(cleanClient);
-      return res.status(200).json({ success: true, updated, status });
     }
 
     if (action === "seed_client_sheet") {
@@ -377,26 +353,6 @@ export default async function handler(req, res) {
       }).catch(() => { });
       const status = await getStage2Status(cleanClient);
       return res.status(200).json({ success: true, summary, status });
-    }
-
-    if (action === "set_client_mode") {
-      if (clientMode !== "sheet" && clientMode !== "supabase") {
-        return res.status(400).json({ success: false, error: "Invalid clientMode. Expected 'sheet' or 'supabase'." });
-      }
-      const sheets = await getSheetsClient();
-      const updated = await setClientMode(cleanClient, clientMode);
-      await refreshPrecomputedAlerts_(sheets, acId);
-      await logPmaActivity(sheets, {
-        automationCommanderSheetId: acId,
-        clientName: cleanClient,
-        category: "SYSTEM",
-        action: "CLIENT_PORTAL_MODE_CHANGED",
-        summary: `Switched ${cleanClient} client portal engine mode to "${clientMode}"`,
-        details: { clientName: cleanClient, clientMode },
-        userEmail: sessionUser?.email || (isCronAuth ? "System (Scheduled Sync)" : "Admin"),
-      }).catch(() => { });
-      const status = await getStage2Status(cleanClient);
-      return res.status(200).json({ success: true, updated, status });
     }
 
     if (action === "set_sheet_bridge_mode") {

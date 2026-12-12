@@ -146,6 +146,7 @@ export function useTriageEngine({
 
   const [showIgnoreModal, setShowIgnoreModal] = useState(false);
   const [ignoreReason, setIgnoreReason] = useState("");
+  const [ignoreReviewAfterDate, setIgnoreReviewAfterDate] = useState("");
   const [isIgnoring, setIsIgnoring] = useState(false);
   const [selectingClient, setSelectingClient] = useState(null);
   const [previousIgnoreReason, setPreviousIgnoreReason] = useState(null);
@@ -1345,6 +1346,7 @@ export function useTriageEngine({
           action: "ignore_alert",
           alert,
           ignoreReason,
+          ...(ignoreReviewAfterDate ? { reviewAfterDate: ignoreReviewAfterDate } : {}),
           sessionId,
         }),
       });
@@ -1359,6 +1361,7 @@ export function useTriageEngine({
       console.log(`✅ Alert ignored`);
       setShowIgnoreModal(false);
       setIgnoreReason("");
+      setIgnoreReviewAfterDate("");
 
       const alertId = `${alert.sheetName}-${alert.rowNumber}`;
       const uniqueId = alert.fingerprintHash || `${alert.flagType || alert.type}-${alert.sheetName}-${alert.rowNumber}`;
@@ -1572,6 +1575,7 @@ export function useTriageEngine({
     clientsWithFlags, setClientsWithFlags, selectedClient, setSelectedClient, clientAlerts, setClientAlerts,
     currentClientAlertIndex, setCurrentClientAlertIndex, isAccepting, setIsAccepting, acceptError, setAcceptError,
     processedAlerts, setProcessedAlerts, showIgnoreModal, setShowIgnoreModal, ignoreReason, setIgnoreReason,
+    ignoreReviewAfterDate, setIgnoreReviewAfterDate,
     isIgnoring, setIsIgnoring, selectingClient, setSelectingClient, previousIgnoreReason, setPreviousIgnoreReason,
     proactiveAlerts, setProactiveAlerts, proactiveCountsByClient, setProactiveCountsByClient,
     proactiveLoading, setProactiveLoading, proactiveLoadedAt, setProactiveLoadedAt, fromCache, setFromCache,

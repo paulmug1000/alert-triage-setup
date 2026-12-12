@@ -1,12 +1,12 @@
 import { createHash } from "crypto";
-import { isPlaceholderInvoice, isPlaceholderExpense, toSheetDateFormat, toInputDateFormat, isVariableRetainerRow, isFixedScheduleRetainer, parseVariableRetainerTag, computeInclusiveRetainerMonths, sanitizeSpreadsheetTerms } from "../utils/helpers.js";
+import { isPlaceholderInvoice, isPlaceholderExpense, toSheetDateFormat, toInputDateFormat, isVariableRetainerRow, isFixedScheduleRetainer, parseVariableRetainerTag, computeInclusiveRetainerMonths, sanitizeSpreadsheetTerms, isNoEndDateSentinel } from "../utils/helpers.js";
 import { serialToDate, formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import { withRetry, colIndexToLetter, applySheetFontFormat, getSheetGid, sanitizeFormulaInput } from "./sheetsClient.js";
 import { formatTextForSheetUserEntered } from "../utils/helpers.js";
 import { getAllClients } from "./workspaces.js";
 import { redisClient, scanRedisKeys } from "./redisClient.js";
 import { ensureAlertMemoryTab, queryAlertMemoryTargeted, updateAlertMemoryRowsBatch, appendAlertMemoryRow, updateHandledAlertHashesBatch, invalidateAlertMemoryCache } from "./alertMemory.js";
-import { applyAlertRemovalToTriageData, PRECOMPUTED_KEY, scheduleWaitUntil_, writePrecomputedCache, TRIAGE_SESSION_TTL_SECONDS, writeTriageSessionWithCappedTtl_ } from "./alertState.js";
+import { applyAlertRemovalToTriageData, PRECOMPUTED_KEY, scheduleWaitUntil_, writePrecomputedCache, TRIAGE_SESSION_TTL_SECONDS, writeTriageSessionWithCappedTtl_, resolveSingleProactiveAlertInMemoryAndCache } from "./alertState.js";
 import { invalidatePrecomputedMemoryCache } from "./triageEngine.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
 import { logPmaActivity } from "./pmaLogger.js";
@@ -43,6 +43,46 @@ import {
   updatePartPaidDateDirect,
 } from "./relationalWorkspaceService.js";
 import { updateJobFieldsDirect } from "./relationalWorkspaceJobsCoreService.js";
+
+export function formatAccountingToolName_(rawTool) {
+  const s = String(rawTool || "").trim();
+  if (!s || /^none$/i.test(s) || /^n\/a$/i.test(s)) return "your accounting system";
+  if (/xero/i.test(s)) return "Xero";
+  if (/quickbooks|qbo/i.test(s)) return "QuickBooks";
+  if (/freeagent/i.test(s)) return "FreeAgent";
+  return s;
+}
+
+/**
+ * Deduplicates proactive job alerts for the same job (`stableJobKey`):
+ * 1. `uninvoiced_revenue` takes precedence over `uninvoiced_new_job`.
+ * 2. `uninvoiced_revenue` takes precedence over `revenue_mismatch` when the
+ *    `revenue_mismatch` represents an under-invoiced shortfall (not over-invoiced
+ *    and not a recharged-only split discrepancy).
+ */
+export function deduplicateProactiveJobAlerts_(alerts = []) {
+  const completedRevenueKeys = new Set(
+    (alerts || [])
+      .filter((a) => a && a.alertType === "uninvoiced_revenue" && a.stableJobKey)
+      .map((a) => `${String(a.clientName || "").trim().toLowerCase()}:::${a.stableJobKey}`)
+  );
+  if (completedRevenueKeys.size === 0) return alerts || [];
+  return (alerts || []).filter((a) => {
+    if (!a || !a.stableJobKey) return true;
+    const key = `${String(a.clientName || "").trim().toLowerCase()}:::${a.stableJobKey}`;
+    if (!completedRevenueKeys.has(key)) return true;
+    if (a.alertType === "uninvoiced_new_job") return false;
+    if (a.alertType === "revenue_mismatch") {
+      if (a.rechargedOnlyMismatch) return true;
+      const totalInv = parseFloat(String(a.totalInvoiced ?? "0").replace(/[£$€,\s]/g, ""));
+      const budget = parseFloat(String(a.billableBudget ?? a.revenue ?? "0").replace(/[£$€,\s]/g, ""));
+      if (Number.isFinite(totalInv) && Number.isFinite(budget) && budget > 0 && totalInv < budget - 0.01) {
+        return false;
+      }
+    }
+    return true;
+  });
+}
 
 export function parseConfirmedDate_(val) {
   if (!val) return null;
@@ -1254,10 +1294,13 @@ export async function checkRevenueMismatch_(clientName, clientSheetId, sharedDat
           const jobClient0 = String(row[0] || "").trim();
           const jobName0 = String(row[1] || "").trim();
           const projectCode0 = String(row[2] || "").trim();
+          const stableKey0 = buildStableJobKey_(jobClient0, jobName0, projectCode0, startVal, endVal);
           alerts.push({
             alertType: "revenue_mismatch",
             alertKey: `revenue_mismatch|${clientName}|${jobClient0}|${jobName0}${projectCode0 ? `|${projectCode0}` : ""}|rev:0.00|inv:${totalInvoiced0.toFixed(2)}`,
             legacyAlertKey: `revenue_mismatch|${clientName}|${jobClient0}|${jobName0}${projectCode0 ? `|${projectCode0}` : ""}`,
+            stableJobKey: stableKey0,
+            rechargedOnlyMismatch: false,
             heading: "Revenue / total invoiced mismatch",
             detail: `${jobClient0} | ${jobName0}${projectCode0 ? ` [${projectCode0}]` : ""}: revenue = £0.00 but total invoiced (incl. placeholders) = £${totalInvoiced0.toFixed(2)} - job revenue appears to be missing or not yet set.`,
             jobName: jobName0, endClientName: jobClient0, projectCode: projectCode0, confirmedRow: r + 1, isRetainer: jobType.includes("retainer"),
@@ -1326,14 +1369,18 @@ export async function checkRevenueMismatch_(clientName, clientSheetId, sharedDat
 
       if (mismatch) {
         const baseAlertKey = `revenue_mismatch|${clientName}|${jobClient}|${jobName}${projectCode ? `|${projectCode}` : ""}|rev:${billableBudget.toFixed(2)}|inv:${mismatchTotalInvoiced.toFixed(2)}`;
-        const alertKey = (Math.abs(billableDiff) <= TOLERANCE && Math.abs(rechargedDiff) > TOLERANCE)
+        const isRechOnly = Math.abs(billableDiff) <= TOLERANCE && Math.abs(rechargedDiff) > TOLERANCE;
+        const alertKey = isRechOnly
           ? `${baseAlertKey}|rech:${rechargedBudget.toFixed(2)}|rechInv:${mismatchRechargedInvoiced.toFixed(2)}`
           : baseAlertKey;
         const reportedDiff = Math.abs(billableDiff) > TOLERANCE ? Math.abs(billableDiff) : Math.abs(rechargedDiff);
+        const stableKey = buildStableJobKey_(jobClient, jobName, projectCode, startVal, endVal);
         alerts.push({
           alertType: "revenue_mismatch",
           alertKey,
           legacyAlertKey: `revenue_mismatch|${clientName}|${jobClient}|${jobName}${projectCode ? `|${projectCode}` : ""}`,
+          stableJobKey: stableKey,
+          rechargedOnlyMismatch: isRechOnly,
           heading: "Revenue / total invoiced mismatch", detail, jobName, endClientName: jobClient, projectCode, confirmedRow: r + 1, isRetainer,
           endDate: endVal ? toSheetDateFormat(endVal) : "",
           revenue: billableBudget.toFixed(2),
@@ -1964,18 +2011,19 @@ export async function checkDeletedInvoices_(clientName, clientSheetId, masterShe
         : "";
       const amtStr = Math.abs(amountNum) > 0.005 ? String(amountNum.toFixed(2)) : "";
 
+      const toolLabel = formatAccountingToolName_(sharedData?.accountingTool);
       alerts.push({
         alertType: "deleted_invoice", alertKey: `deleted_invoice|${clientName}|${candidateRef}`,
         heading: isCreditNote
           ? "Credit note reference no longer found in accounting system"
           : "Invoice reference no longer found in accounting system",
-        detail: `${docTitle} ${candidateRef} (${found.foundClientName}${found.jobName ? ` - ${found.jobName}` : ""}), ${isCreditNote ? "issued" : "sent"} ${sentDateStr}${amtFmt ? `, ${amtFmt}` : ""}, appears in Pulse confirmed jobs but no longer appears in the accounting system. It may have been deleted or voided - check Xero directly.`,
+        detail: `${docTitle} ${candidateRef} (${found.foundClientName}${found.jobName ? ` - ${found.jobName}` : ""}), ${isCreditNote ? "issued" : "sent"} ${sentDateStr}${amtFmt ? `, ${amtFmt}` : ""}, appears in Pulse confirmed jobs but no longer appears in the accounting system. It may have been deleted or voided - check ${toolLabel} directly.`,
         jobName: found.jobName, endClientName: found.foundClientName, projectCode: found.projectCode, confirmedRow: found.rowNum || "", stableJobKey: candidateRef,
-        slotNum: found.slotNum, invoiceRef: candidateRef, amount: amtStr, sentDate: sentDateStr,
+        slotNum: found.slotNum, invoiceRef: candidateRef, amount: amtStr, sentDate: sentDateStr, accountingTool: toolLabel,
         ...(isCreditNote ? { isCreditNote: true } : {}),
         metadata: {
           jobName: found.jobName, endClientName: found.foundClientName, projectCode: found.projectCode, confirmedRow: found.rowNum || "",
-          stableJobKey: candidateRef, slotNum: found.slotNum, invoiceRef: candidateRef, amount: amtStr, sentDate: sentDateStr,
+          stableJobKey: candidateRef, slotNum: found.slotNum, invoiceRef: candidateRef, amount: amtStr, sentDate: sentDateStr, accountingTool: toolLabel,
           ...(isCreditNote ? { isCreditNote: true } : {}),
           clientName
         }
@@ -2369,12 +2417,13 @@ export async function checkDeletedExpenses_(clientName, clientSheetId, masterShe
       }
 
       const isOutgoings = !foundRow && jobClientD.toLowerCase() === "outgoings";
+      const toolLabelExp = formatAccountingToolName_(sharedData?.accountingTool);
       alerts.push({
         alertType: "deleted_expense", alertKey: `deleted_expense|${clientName}|${appId}`,
         heading: "Expense reference no longer found in accounting system",
-        detail: `Expense ${appId} (${jobClientD}${jobNameD ? ` - ${jobNameD}` : ""})${description ? `, ${description}` : ""}, received ${recDateStr}${grossAmount > 0 ? `, £${grossAmount.toFixed(2)}` : ""}${foundRow ? " in Pulse" : ""} but no longer appears in the accounting system. It may have been deleted or voided - check Xero directly.`,
+        detail: `Expense ${appId} (${jobClientD}${jobNameD ? ` - ${jobNameD}` : ""})${description ? `, ${description}` : ""}, received ${recDateStr}${grossAmount > 0 ? `, £${grossAmount.toFixed(2)}` : ""}${foundRow ? " in Pulse" : ""} but no longer appears in the accounting system. It may have been deleted or voided - check ${toolLabelExp} directly.`,
         jobName: jobNameD, endClientName: jobClientD, confirmedRow: foundRow || "", slotNum: foundSlot || null,
-        stableJobKey: appId, description, amount: grossAmount || "", recDate: recDateStr, isOutgoings,
+        stableJobKey: appId, description, amount: grossAmount || "", recDate: recDateStr, isOutgoings, accountingTool: toolLabelExp,
         metadata: {
           expRef: appId,
           confirmedRow: foundRow || null,
@@ -2385,6 +2434,7 @@ export async function checkDeletedExpenses_(clientName, clientSheetId, masterShe
           amount: grossAmount || "",
           recDate: recDateStr,
           isOutgoings,
+          accountingTool: toolLabelExp,
         },
       });
     }
@@ -6225,5 +6275,827 @@ export async function checkAccountingCrossCheckDrift_(clientId, clientName) {
   } catch (e) {
     console.warn(`Error in checkAccountingCrossCheckDrift_ for ${clientName}:`, e?.message || e);
   }
+  return alerts;
+}
+
+const REVALIDATABLE_JOB_PROACTIVE_TYPES = new Set([
+  "revenue_mismatch",
+  "direct_costs_mismatch",
+  "uninvoiced_revenue",
+  "uninvoiced_new_job",
+  "unreceived_expenses",
+  "pipeline_confirmed_overlap",
+  "job_structure_error",
+]);
+
+/**
+ * Re-runs the targeted proactive check for a single client job alert after editing
+ * in JobDetailModal. Auto-resolves the alert in AlertMemory & caches if fixed, or
+ * returns the refreshed alert payload if still active.
+ */
+export async function handleRevalidateProactiveAlert(sheets, {
+  clientName = "",
+  clientSheetId = "",
+  masterSheetId = "",
+  alertType = "",
+  alertKey = "",
+  legacyAlertKey = "",
+  stableJobKey = "",
+  confirmedRow = null,
+  rowIndex = null,
+  sessionId = "",
+  automationCommanderSheetId = "",
+  userEmail = "",
+  isSysAdmin = false,
+}) {
+  if (!REVALIDATABLE_JOB_PROACTIVE_TYPES.has(alertType)) {
+    return { success: true, resolved: false, skipped: true };
+  }
+  const sbCtx = await resolveSupabaseSheetContext({
+    spreadsheetId: clientSheetId || masterSheetId || "",
+    clientName: clientName || "",
+  }).catch(() => null);
+  if (!sbCtx?.clientId) {
+    return { success: true, resolved: false, skipped: true };
+  }
+
+  const effClientName = sbCtx.clientName || clientName;
+  const effClientSheetId = sbCtx.clientSheetId || clientSheetId;
+  const effMasterSheetId = sbCtx.masterSheetId || masterSheetId;
+
+  const { preloadClientRelationalProactiveBundle, buildRelationalSharedDataFromBundle } = await import("./relationalProactiveService.js");
+  const bundle = await preloadClientRelationalProactiveBundle(sbCtx, {
+    includeMasterMeta: true,
+    includeJobs: true,
+    includeInputs: false,
+    includeFinancials: false,
+    includeInvoices: false,
+    includePl: false,
+  });
+  const sharedData = buildRelationalSharedDataFromBundle(bundle, {});
+
+  let freshAlerts = [];
+  if (alertType === "revenue_mismatch") {
+    const [rev, uninv] = await Promise.all([
+      checkRevenueMismatch_(effClientName, effClientSheetId, sharedData),
+      checkUninvoicedRevenue_(effClientName, effClientSheetId, sharedData),
+    ]);
+    freshAlerts = deduplicateProactiveJobAlerts_([...(rev || []), ...(uninv || [])]).filter(
+      (a) => a.alertType === "revenue_mismatch"
+    );
+  } else if (alertType === "uninvoiced_revenue") {
+    freshAlerts = await checkUninvoicedRevenue_(effClientName, effClientSheetId, sharedData);
+  } else if (alertType === "uninvoiced_new_job") {
+    const [newJobs, uninv] = await Promise.all([
+      checkUninvoicedNewJobs_(effClientName, effClientSheetId, sharedData),
+      checkUninvoicedRevenue_(effClientName, effClientSheetId, sharedData),
+    ]);
+    freshAlerts = deduplicateProactiveJobAlerts_([...(newJobs || []), ...(uninv || [])]).filter(
+      (a) => a.alertType === "uninvoiced_new_job"
+    );
+  } else if (alertType === "direct_costs_mismatch") {
+    freshAlerts = await checkDirectCostsMismatch_(effClientName, effClientSheetId, sharedData);
+  } else if (alertType === "unreceived_expenses") {
+    freshAlerts = await checkUnreceivedExpenses_(effClientName, effClientSheetId, sharedData);
+  } else if (alertType === "pipeline_confirmed_overlap") {
+    freshAlerts = await checkPipelineConfirmedOverlap_(effClientName, effClientSheetId, sharedData);
+  } else if (alertType === "job_structure_error") {
+    freshAlerts = await checkJobStructureErrors_(effClientName, effClientSheetId, sharedData);
+  }
+
+  const cleanStableKey = String(stableJobKey || "").trim();
+  const cleanLegacyKey = String(legacyAlertKey || "").trim();
+  const cleanAlertKey = String(alertKey || "").trim();
+  const parsedRow = parseInt(confirmedRow, 10);
+
+  const activeMatch = (freshAlerts || []).find((a) => {
+    if (cleanAlertKey && a.alertKey === cleanAlertKey) return true;
+    if (cleanLegacyKey && (a.legacyAlertKey === cleanLegacyKey || a.alertKey?.startsWith(`${cleanLegacyKey}|`))) return true;
+    if (cleanStableKey && a.stableJobKey === cleanStableKey) return true;
+    if (Number.isInteger(parsedRow) && parsedRow >= 2 && Number(a.confirmedRow) === parsedRow) return true;
+    return false;
+  });
+
+  if (!activeMatch) {
+    if (cleanAlertKey) {
+      await resolveSingleProactiveAlertInMemoryAndCache({
+        sheets,
+        acId: automationCommanderSheetId,
+        clientName: effClientName,
+        alertType,
+        alertKey: cleanAlertKey,
+        rowIndex,
+        resolution: `Auto-resolved after editing job (${userEmail || "user"})`,
+        sessionId,
+      }).catch(() => { });
+    }
+    return {
+      success: true,
+      resolved: true,
+      alertKey: cleanAlertKey,
+      message: "Alert automatically cleared after saving job changes.",
+    };
+  }
+
+  const outMatch = isSysAdmin
+    ? activeMatch
+    : {
+        ...activeMatch,
+        detail: typeof activeMatch.detail === "string" ? sanitizeSpreadsheetTerms(activeMatch.detail) : activeMatch.detail,
+        confirmedRow: undefined,
+        metadata: activeMatch.metadata
+          ? { ...activeMatch.metadata, confirmedRow: undefined }
+          : activeMatch.metadata,
+      };
+
+  return {
+    success: true,
+    resolved: false,
+    updatedAlert: outMatch,
+  };
+}
+
+const VALID_QUICK_ADJUST_MODES = {
+  revenue_mismatch: new Set(["match_invoiced_revenue", "custom_revenue"]),
+  direct_costs_mismatch: new Set(["match_expenses_budget", "custom_direct_costs"]),
+  unreceived_expenses: new Set(["match_received_expenses", "zero_direct_costs", "custom_direct_costs"]),
+  uninvoiced_new_job: new Set(["push_start_date"]),
+};
+
+/**
+ * Pure validator & calculator for quick inline adjustments on `revenue_mismatch`,
+ * `direct_costs_mismatch`, `unreceived_expenses`, and `uninvoiced_new_job` alerts.
+ */
+export function computeQuickProactiveJobAdjustment_({
+  alertType = "",
+  mode = "",
+  currentFeeRevenue = 0,
+  currentRechargedExpenses = 0,
+  currentDirectCosts = 0,
+  currentStartDate = "",
+  currentEndDate = "",
+  liveFeeInvoiced = 0,
+  liveRechargedInvoiced = 0,
+  liveTotalRealInvoiced = 0,
+  liveTotalExpenses = 0,
+  liveTotalRealReceived = 0,
+  includeRecharged = false,
+  newFeeRevenue,
+  newRechargedExpenses,
+  newDirectCosts,
+  newStartDate,
+  today = new Date(),
+}) {
+  const allowedModes = VALID_QUICK_ADJUST_MODES[alertType];
+  if (!allowedModes || !allowedModes.has(mode)) {
+    return { valid: false, error: "Unsupported adjustment mode for this alert type." };
+  }
+  const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+
+  if (alertType === "revenue_mismatch") {
+    let targetFeeRevenue = round2(currentFeeRevenue);
+    let targetRechargedExpenses = round2(currentRechargedExpenses);
+    if (mode === "match_invoiced_revenue") {
+      targetFeeRevenue = Math.max(0, round2(liveFeeInvoiced));
+      targetRechargedExpenses = includeRecharged ? Math.max(0, round2(liveRechargedInvoiced)) : targetRechargedExpenses;
+    } else {
+      if (newFeeRevenue === undefined || newFeeRevenue === null || String(newFeeRevenue).trim() === "") {
+        return { valid: false, error: "Enter a revenue amount." };
+      }
+      const parsedFee = parseFloat(String(newFeeRevenue).replace(/[£$€,\s]/g, ""));
+      if (!Number.isFinite(parsedFee) || parsedFee < 0 || parsedFee > 1e9) {
+        return { valid: false, error: "Revenue must be a valid non-negative amount." };
+      }
+      targetFeeRevenue = round2(parsedFee);
+      if (newRechargedExpenses !== undefined && newRechargedExpenses !== null && String(newRechargedExpenses).trim() !== "") {
+        const parsedRech = parseFloat(String(newRechargedExpenses).replace(/[£$€,\s]/g, ""));
+        if (!Number.isFinite(parsedRech) || parsedRech < 0 || parsedRech > 1e9) {
+          return { valid: false, error: "Recharged expenses must be a valid non-negative amount." };
+        }
+        targetRechargedExpenses = round2(parsedRech);
+      }
+    }
+    const billableBudget = round2(targetFeeRevenue + targetRechargedExpenses);
+    const totalInv = round2(liveTotalRealInvoiced);
+    const billableDiff = Math.abs(round2(totalInv - billableBudget));
+    const rechargedDiff = Math.abs(round2(round2(liveRechargedInvoiced) - targetRechargedExpenses));
+    return {
+      valid: true,
+      updates: {
+        feeRevenue: targetFeeRevenue,
+        rechargedExpenses: targetRechargedExpenses,
+      },
+      billableBudget,
+      totalInvoiced: totalInv,
+      resolved: billableDiff <= 1.0 && rechargedDiff <= 1.0,
+      diff: billableDiff,
+    };
+  }
+
+  if (alertType === "direct_costs_mismatch" || alertType === "unreceived_expenses") {
+    let targetDirectCosts = round2(currentDirectCosts);
+    if (mode === "match_expenses_budget") {
+      targetDirectCosts = Math.max(0, round2(liveTotalExpenses));
+    } else if (mode === "match_received_expenses") {
+      targetDirectCosts = Math.max(0, round2(liveTotalRealReceived));
+    } else if (mode === "zero_direct_costs") {
+      targetDirectCosts = 0;
+    } else {
+      if (newDirectCosts === undefined || newDirectCosts === null || String(newDirectCosts).trim() === "") {
+        return { valid: false, error: "Enter a direct cost budget amount." };
+      }
+      const parsedDc = parseFloat(String(newDirectCosts).replace(/[£$€,\s]/g, ""));
+      if (!Number.isFinite(parsedDc) || parsedDc < 0 || parsedDc > 1e9) {
+        return { valid: false, error: "Direct cost budget must be a valid non-negative amount." };
+      }
+      targetDirectCosts = round2(parsedDc);
+    }
+    const compareTotal = alertType === "unreceived_expenses" ? round2(liveTotalRealReceived) : round2(liveTotalExpenses);
+    const diff = alertType === "unreceived_expenses"
+      ? round2(targetDirectCosts - compareTotal)
+      : Math.abs(round2(compareTotal - targetDirectCosts));
+    return {
+      valid: true,
+      updates: { directCosts: targetDirectCosts },
+      directCosts: targetDirectCosts,
+      compareTotal,
+      diff: Math.max(0, diff),
+      resolved: diff <= 1.0,
+    };
+  }
+
+  if (alertType === "uninvoiced_new_job") {
+    const iso = String(newStartDate || "").trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) {
+      return { valid: false, error: "Select a valid start date." };
+    }
+    const [yy, mm, dd] = iso.split("-").map(Number);
+    const nextStart = new Date(yy, mm - 1, dd);
+    if (isNaN(nextStart.getTime())) {
+      return { valid: false, error: "Select a valid start date." };
+    }
+    const curEndParsed = currentEndDate && !isNoEndDateSentinel(currentEndDate) ? parseConfirmedDate_(currentEndDate) : null;
+    let targetEndSheet = null;
+    if (curEndParsed && curEndParsed < nextStart) {
+      const curStartParsed = parseConfirmedDate_(currentStartDate);
+      const durationMs = curStartParsed && curEndParsed >= curStartParsed ? (curEndParsed.getTime() - curStartParsed.getTime()) : 0;
+      const shiftedEnd = new Date(nextStart.getTime() + durationMs);
+      targetEndSheet = toSheetDateFormat(shiftedEnd);
+    }
+    const todayMid = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+    const oneMonthAgo = new Date(todayMid);
+    oneMonthAgo.setMonth(oneMonthAgo.getMonth() - 1);
+    return {
+      valid: true,
+      updates: {
+        startDateSheet: toSheetDateFormat(nextStart),
+        ...(targetEndSheet ? { endDateSheet: targetEndSheet } : {}),
+      },
+      resolved: nextStart > oneMonthAgo,
+    };
+  }
+
+  return { valid: false, error: "Unsupported adjustment." };
+}
+
+/**
+ * Applies a quick inline adjustment to a Confirmed job for `revenue_mismatch`,
+ * `direct_costs_mismatch`, `unreceived_expenses`, or `uninvoiced_new_job`.
+ */
+export async function handleQuickAdjustProactiveJob(sheets, {
+  clientName = "",
+  clientSheetId = "",
+  masterSheetId = "",
+  alertType = "",
+  mode = "",
+  jobUuid = null,
+  confirmedRow = null,
+  endClientName = "",
+  jobName = "",
+  projectCode = "",
+  includeRecharged = false,
+  newFeeRevenue,
+  newRechargedExpenses,
+  newDirectCosts,
+  newStartDate,
+  crmOverride = false,
+  crmOverrideNote = "",
+  confirmFormulaOverride = false,
+  isSysAdmin = false,
+  canOverrideCrm = false,
+  userEmail = "",
+  userRole = "",
+  sessionId = "",
+  alertKey = "",
+  fingerprintHash = "",
+}) {
+  if (!VALID_QUICK_ADJUST_MODES[alertType]?.has(mode)) {
+    return { success: false, statusCode: 400, error: "Invalid quick adjustment request." };
+  }
+  if (!clientSheetId && !clientName) {
+    return { success: false, statusCode: 400, error: "Missing client context." };
+  }
+
+  const sbCtx = await resolveSupabaseSheetContext({
+    spreadsheetId: clientSheetId || "",
+    clientName: clientName || "",
+  }).catch(() => null);
+  const supabase = isSupabaseConfigured() ? getSupabaseAdmin() : null;
+  if (!sbCtx?.clientId || !supabase) {
+    return { success: false, statusCode: 500, error: "Could not resolve client workspace." };
+  }
+
+  const effectiveClientSheetId = sbCtx.clientSheetId || clientSheetId || "";
+  const effectiveMasterSheetId = sbCtx.masterSheetId || masterSheetId || "";
+  const effectiveClientName = sbCtx.clientName || clientName || "";
+
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const JOB_SELECT_COLS =
+    "id, tab_type, sheet_row_num, customer_name, job_name, project_code, revenue, direct_costs, recharged_expenses, start_date, end_date, job_type, retainer_series_id, is_job_costing, jc_job_revenue, extra_fields";
+
+  let job = null;
+  if (jobUuid && UUID_RE.test(String(jobUuid).trim())) {
+    const { data: byId } = await supabase
+      .from("pulse_jobs")
+      .select(JOB_SELECT_COLS)
+      .eq("client_id", sbCtx.clientId)
+      .eq("tab_type", "confirmed")
+      .eq("id", String(jobUuid).trim())
+      .limit(1)
+      .maybeSingle();
+    if (byId?.id) job = byId;
+  }
+
+  const parsedRow = parseInt(confirmedRow, 10);
+  if (!job && Number.isInteger(parsedRow) && parsedRow >= 2 && parsedRow <= 50000) {
+    const { data: byRow } = await supabase
+      .from("pulse_jobs")
+      .select(JOB_SELECT_COLS)
+      .eq("client_id", sbCtx.clientId)
+      .eq("tab_type", "confirmed")
+      .eq("sheet_row_num", parsedRow)
+      .limit(1)
+      .maybeSingle();
+    if (byRow?.id) job = byRow;
+  }
+
+  if (!job && (endClientName || jobName)) {
+    const allConfirmedJobs = await fetchAllPagedRows(() =>
+      supabase
+        .from("pulse_jobs")
+        .select(JOB_SELECT_COLS)
+        .eq("client_id", sbCtx.clientId)
+        .eq("tab_type", "confirmed")
+        .order("sheet_row_num", { ascending: true })
+    ).then((r) => r?.data || []).catch(() => []);
+    const ecNorm = String(endClientName || "").trim().toLowerCase();
+    const jnNorm = String(jobName || "").trim().toLowerCase();
+    const pcNorm = String(projectCode || "").trim().toLowerCase();
+    job =
+      allConfirmedJobs.find(
+        (j) =>
+          String(j.customer_name || "").trim().toLowerCase() === ecNorm &&
+          String(j.job_name || "").trim().toLowerCase() === jnNorm &&
+          (!pcNorm || String(j.project_code || "").trim().toLowerCase() === pcNorm)
+      ) ||
+      allConfirmedJobs.find(
+        (j) =>
+          String(j.customer_name || "").trim().toLowerCase() === ecNorm &&
+          String(j.job_name || "").trim().toLowerCase() === jnNorm
+      ) ||
+      null;
+  }
+
+  if (!job?.id) {
+    return { success: false, statusCode: 404, error: "Could not locate this confirmed job." };
+  }
+
+  const isRetainerJob = Boolean(
+    job.retainer_series_id || String(job.job_type || "").toLowerCase().includes("retainer")
+  );
+  if (alertType === "direct_costs_mismatch" && isRetainerJob) {
+    return { success: false, statusCode: 400, error: "Quick budget adjustment is not supported for retainers." };
+  }
+
+  let liveTotalRealInvoiced = 0;
+  let liveRechargedInvoiced = 0;
+  let liveFeeInvoiced = 0;
+  let liveTotalExpenses = 0;
+  let liveTotalRealReceived = 0;
+
+  if (alertType === "revenue_mismatch") {
+    const { data: jobInvoices } = await fetchAllPagedRows(() =>
+      supabase
+        .from("pulse_job_invoices")
+        .select("id, invoice_ref, amount, of_which_recharged")
+        .eq("client_id", sbCtx.clientId)
+        .eq("job_id", job.id)
+        .order("slot_order", { ascending: true })
+        .order("id", { ascending: true })
+    ).catch(() => ({ data: [] }));
+    for (const inv of jobInvoices || []) {
+      if (inv?.amount === "" || inv?.amount === null || inv?.amount === undefined) continue;
+      liveTotalRealInvoiced += parseMoney_(inv.amount);
+      liveRechargedInvoiced += parseMoney_(inv.of_which_recharged);
+    }
+    liveTotalRealInvoiced = Math.round(liveTotalRealInvoiced * 100) / 100;
+    liveRechargedInvoiced = Math.round(liveRechargedInvoiced * 100) / 100;
+    liveFeeInvoiced = Math.round((liveTotalRealInvoiced - liveRechargedInvoiced) * 100) / 100;
+  } else if (alertType === "direct_costs_mismatch" || alertType === "unreceived_expenses") {
+    const { data: jobExpenses } = await fetchAllPagedRows(() =>
+      supabase
+        .from("pulse_job_expenses")
+        .select("id, external_app_id, amount")
+        .eq("client_id", sbCtx.clientId)
+        .eq("job_id", job.id)
+        .order("slot_order", { ascending: true })
+        .order("id", { ascending: true })
+    ).catch(() => ({ data: [] }));
+    for (const exp of jobExpenses || []) {
+      if (exp?.amount === "" || exp?.amount === null || exp?.amount === undefined) continue;
+      const amt = parseMoney_(exp.amount);
+      liveTotalExpenses += amt;
+      const refVal = String(exp?.external_app_id || "").trim();
+      if (!isPlaceholderExpense(refVal)) {
+        liveTotalRealReceived += amt;
+      }
+    }
+    liveTotalExpenses = Math.round(liveTotalExpenses * 100) / 100;
+    liveTotalRealReceived = Math.round(liveTotalRealReceived * 100) / 100;
+  }
+
+  const rawRev = Number(job.revenue) || 0;
+  const currentFeeRevenue = Math.round(
+    (job.is_job_costing && rawRev === 0 && Number(job.jc_job_revenue) ? Number(job.jc_job_revenue) : rawRev) * 100
+  ) / 100;
+  const currentRechargedExpenses = Math.round((Number(job.recharged_expenses) || 0) * 100) / 100;
+  const currentDirectCosts = Math.round((Number(job.direct_costs) || 0) * 100) / 100;
+
+  const calc = computeQuickProactiveJobAdjustment_({
+    alertType,
+    mode,
+    currentFeeRevenue,
+    currentRechargedExpenses,
+    currentDirectCosts,
+    currentStartDate: job.start_date || "",
+    currentEndDate: job.end_date || "",
+    liveFeeInvoiced,
+    liveRechargedInvoiced,
+    liveTotalRealInvoiced,
+    liveTotalExpenses,
+    liveTotalRealReceived,
+    includeRecharged: Boolean(includeRecharged),
+    newFeeRevenue,
+    newRechargedExpenses,
+    newDirectCosts,
+    newStartDate,
+  });
+
+  if (!calc.valid) {
+    return { success: false, statusCode: 400, error: calc.error || "Invalid adjustment." };
+  }
+
+  const parentRow = Number(job.sheet_row_num) || (Number.isInteger(parsedRow) && parsedRow >= 2 ? parsedRow : 2);
+  const normalizedUpdates = [];
+  if (calc.updates.feeRevenue !== undefined) {
+    normalizedUpdates.push({
+      cellRef: `AG${parentRow}`,
+      value: String(calc.updates.feeRevenue),
+      _coord: { colLetters: "AG", rowNum: parentRow, cellRef: `AG${parentRow}` },
+    });
+  }
+  if (calc.updates.rechargedExpenses !== undefined && Math.abs(calc.updates.rechargedExpenses - currentRechargedExpenses) >= 0.01) {
+    normalizedUpdates.push({
+      cellRef: `R${parentRow}`,
+      value: String(calc.updates.rechargedExpenses),
+      _coord: { colLetters: "R", rowNum: parentRow, cellRef: `R${parentRow}` },
+    });
+  }
+  if (calc.updates.directCosts !== undefined) {
+    normalizedUpdates.push({
+      cellRef: `AH${parentRow}`,
+      value: String(calc.updates.directCosts),
+      _coord: { colLetters: "AH", rowNum: parentRow, cellRef: `AH${parentRow}` },
+    });
+  }
+  if (calc.updates.startDateSheet) {
+    normalizedUpdates.push({
+      cellRef: `AL${parentRow}`,
+      value: String(calc.updates.startDateSheet),
+      _coord: { colLetters: "AL", rowNum: parentRow, cellRef: `AL${parentRow}` },
+    });
+  }
+  if (calc.updates.endDateSheet) {
+    normalizedUpdates.push({
+      cellRef: `AM${parentRow}`,
+      value: String(calc.updates.endDateSheet),
+      _coord: { colLetters: "AM", rowNum: parentRow, cellRef: `AM${parentRow}` },
+    });
+  }
+
+  const updateRes = await updateJobFieldsDirect({
+    clientSheetId: effectiveClientSheetId,
+    masterSheetId: effectiveMasterSheetId,
+    clientName: effectiveClientName,
+    tabName: "Confirmed",
+    rowNum: parentRow,
+    jobUuid: job.id,
+    normalizedUpdates,
+    endClientName: job.customer_name || endClientName,
+    jobName: job.job_name || jobName,
+    isSysAdmin: Boolean(isSysAdmin),
+    canOverrideCrm: Boolean(canOverrideCrm),
+    confirmFormulaOverride: Boolean(confirmFormulaOverride),
+    crmOverride: Boolean(crmOverride),
+    crmOverrideNote: String(crmOverrideNote || ""),
+    userEmail: String(userEmail || ""),
+    userRole: String(userRole || ""),
+  });
+
+  if (!updateRes?.handled) {
+    return { success: false, statusCode: 500, error: "Direct job update is unavailable for this client." };
+  }
+
+  if (updateRes.requiresCrmOverride || updateRes.requiresFormulaOverride || updateRes.success === false) {
+    const rawErr = updateRes.error || updateRes.message || "Could not update job.";
+    const safeErr = isSysAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr);
+    return {
+      ...updateRes,
+      success: false,
+      statusCode: updateRes.statusCode || (updateRes.requiresCrmOverride || updateRes.requiresFormulaOverride ? 409 : 400),
+      error: safeErr,
+      ...(typeof updateRes.message === "string" ? { message: isSysAdmin ? updateRes.message : sanitizeSpreadsheetTerms(updateRes.message) } : {}),
+    };
+  }
+
+  let summaryMsg = "Job updated.";
+  if (alertType === "revenue_mismatch") {
+    summaryMsg = calc.resolved
+      ? `Revenue updated to £${calc.updates.feeRevenue.toFixed(2)} — alert resolved.`
+      : `Revenue updated to £${calc.updates.feeRevenue.toFixed(2)} (difference £${calc.diff.toFixed(2)}).`;
+  } else if (alertType === "direct_costs_mismatch" || alertType === "unreceived_expenses") {
+    summaryMsg = calc.resolved
+      ? `Direct cost budget updated to £${calc.updates.directCosts.toFixed(2)} — alert resolved.`
+      : `Direct cost budget updated to £${calc.updates.directCosts.toFixed(2)} (£${calc.diff.toFixed(2)} difference).`;
+  } else if (alertType === "uninvoiced_new_job") {
+    summaryMsg = calc.resolved
+      ? `Start date updated to ${calc.updates.startDateSheet} — alert resolved.`
+      : `Start date updated to ${calc.updates.startDateSheet}.`;
+  }
+
+  scheduleWaitUntil_(() =>
+    logPmaActivity({
+      userEmail: userEmail || "system",
+      sessionId,
+      alertKey,
+      fingerprintHash,
+      action: "QUICK_ADJUST_PROACTIVE_JOB",
+      clientName: effectiveClientName || "Unknown",
+      details: `${job.customer_name || endClientName || "client"} — ${job.job_name || jobName || "job"} (${alertType}): ${summaryMsg}`,
+    }), 25);
+
+  await invalidatePmaClientCache(
+    effectiveClientSheetId || null,
+    effectiveMasterSheetId || null,
+    ["jobs", "retainers", "invoices", "outgoings", "cash", "views", "dashboard"]
+  ).catch(() => { });
+
+  return {
+    success: true,
+    statusCode: 200,
+    resolved: Boolean(calc.resolved),
+    jobUuid: job.id,
+    alertType,
+    ...calc,
+    message: summaryMsg,
+  };
+}
+
+const CREDIT_NOTE_EXCLUDED_STATUSES_ = new Set(["VOIDED", "DELETED", "PAID", "DRAFT", "SUBMITTED"]);
+
+function parseCreditNoteMetaJson_(rawRow) {
+  if (!Array.isArray(rawRow) || rawRow.length < 20) return null;
+  const rawMeta = rawRow[19];
+  if (!rawMeta) return null;
+  if (typeof rawMeta === "object" && !Array.isArray(rawMeta)) return rawMeta;
+  if (typeof rawMeta === "string" && rawMeta.trim().startsWith("{")) {
+    try {
+      const parsed = JSON.parse(rawMeta);
+      return parsed && typeof parsed === "object" ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function normalizeCreditNoteRefForMatch_(raw) {
+  return String(raw ?? "").replace(/^'/, "").replace(/^#/, "").trim().toLowerCase();
+}
+
+function normalizeParentCreditNoteNumber_(rawInvNo, cnMeta) {
+  const clean = String(rawInvNo ?? "").replace(/^'/, "").trim();
+  if (!clean) return "";
+  // Xero Lines-mode expands multi-line credit notes into "<CN_NUMBER>-<lineIndex>" sharing raw_row[19] parent metadata
+  if (cnMeta && cnMeta.isCreditNote) {
+    return clean.replace(/-\d+$/, "");
+  }
+  return clean;
+}
+
+function collectPlacedInvoiceRefsFromPulse_(sharedData) {
+  const refToJobName = new Map();
+  const addRef = (rawRef, jobName) => {
+    const norm = normalizeCreditNoteRefForMatch_(rawRef);
+    if (!norm || refToJobName.has(norm)) return;
+    refToJobName.set(norm, String(jobName || "").trim());
+  };
+
+  const relBundle = sharedData?.relationalBundle;
+  if (relBundle?.invoicesByJobId instanceof Map) {
+    const jobsById = new Map();
+    for (const j of [...(relBundle.confirmedJobs || []), ...(relBundle.pipelineJobs || [])]) {
+      if (j?.id) jobsById.set(j.id, j);
+    }
+    for (const [jobId, slots] of relBundle.invoicesByJobId.entries()) {
+      const job = jobsById.get(jobId);
+      const jName = job ? [job.customer_name, job.job_name].filter(Boolean).join(" - ") : "";
+      for (const s of slots || []) {
+        if (!s || s.is_placeholder) continue;
+        addRef(s.invoice_ref, jName);
+      }
+    }
+    return refToJobName;
+  }
+
+  const confirmedRows = Array.isArray(sharedData?.confirmedData) ? sharedData.confirmedData : [];
+  for (let r = 1; r < confirmedRows.length; r++) {
+    const row = confirmedRows[r] || [];
+    const jName = [String(row[0] || "").trim(), String(row[1] || "").trim()].filter(Boolean).join(" - ");
+    for (const refCol of [42, 49, 56]) {
+      const val = String(row[refCol] || "").trim();
+      if (val && !isPlaceholderInvoice(val, "")) {
+        addRef(val, jName);
+      }
+    }
+  }
+  return refToJobName;
+}
+
+export async function checkUnallocatedCreditNotes_(
+  clientName,
+  clientSheetId,
+  masterSheetId,
+  sharedData,
+  _sheets,
+  { now = new Date() } = {}
+) {
+  const alerts = [];
+  const acctToolLabel = formatAccountingToolName_(sharedData?.accountingTool);
+
+  try {
+    let rows = Array.isArray(sharedData?.relationalBundle?.accountingInvoices)
+      ? sharedData.relationalBundle.accountingInvoices
+      : null;
+
+    if (!rows) {
+      const sb = getSupabaseAdmin();
+      if (!sb || !isSupabaseConfigured()) return [];
+      const sbCtx = await resolveSupabaseSheetContext({ clientName, clientSheetId, masterSheetId }).catch(() => null);
+      if (!sbCtx?.clientId) return [];
+      const { data: fetched, error: fetchErr } = await fetchAllPagedRows(
+        () =>
+          sb
+            .from("accounting_invoices")
+            .select("id, external_id, invoice_number, contact_name, description, reference, issue_date, status, invoice_type, total, amount_due, currency_code, raw_row")
+            .eq("client_id", sbCtx.clientId)
+            .eq("record_kind", "invoice")
+            .order("id", { ascending: true }),
+        1000
+      );
+      if (fetchErr || !Array.isArray(fetched)) return [];
+      rows = fetched;
+    }
+
+    if (!rows.length) return [];
+
+    const today = now instanceof Date && !isNaN(now.getTime()) ? new Date(now.getTime()) : new Date();
+    today.setHours(0, 0, 0, 0);
+
+    const groupedByParent = new Map();
+    for (const row of rows) {
+      if (!row || typeof row !== "object") continue;
+      const invType = String(row.invoice_type || "").trim().toUpperCase();
+      const cnMeta = parseCreditNoteMetaJson_(row.raw_row);
+      const isCreditNote = invType === "ACCRECCREDIT" || invType === "CREDITMEMO" || Boolean(cnMeta?.isCreditNote);
+      if (!isCreditNote) continue;
+
+      const status = String(row.status || "").trim().toUpperCase();
+      if (CREDIT_NOTE_EXCLUDED_STATUSES_.has(status)) continue;
+
+      const parentCnNo = normalizeParentCreditNoteNumber_(row.invoice_number, cnMeta);
+      const normKey = normalizeCreditNoteRefForMatch_(parentCnNo) || String(row.external_id || row.id || "");
+      if (!normKey) continue;
+
+      const rowTotal = Math.abs(parseMoney_(row.total));
+      const rowDue = Math.abs(parseMoney_(row.amount_due));
+      const metaRem = cnMeta && cnMeta.remainingCredit !== undefined && cnMeta.remainingCredit !== null
+        ? Number(cnMeta.remainingCredit)
+        : NaN;
+
+      if (!groupedByParent.has(normKey)) {
+        groupedByParent.set(normKey, {
+          normKey,
+          creditNoteNumber: parentCnNo || String(row.invoice_number || "").trim() || String(row.external_id || ""),
+          externalId: String(row.external_id || "").trim(),
+          contactName: String(row.contact_name || "").trim(),
+          issueDateRaw: row.issue_date || "",
+          status: String(row.status || "").trim(),
+          currencyCode: String(row.currency_code || "GBP").trim() || "GBP",
+          totalAmount: rowTotal,
+          summedDue: rowDue,
+          metaRemainingCredit: Number.isFinite(metaRem) ? metaRem : null,
+          allocatedInvoiceNumbers: Array.isArray(cnMeta?.allocatedInvoiceNumbers)
+            ? [...new Set(cnMeta.allocatedInvoiceNumbers.map(x => String(x || "").trim()).filter(Boolean))]
+            : [],
+        });
+      } else {
+        const existing = groupedByParent.get(normKey);
+        existing.totalAmount = Math.round((existing.totalAmount + rowTotal) * 100) / 100;
+        existing.summedDue = Math.round((existing.summedDue + rowDue) * 100) / 100;
+        if (existing.metaRemainingCredit === null && Number.isFinite(metaRem)) {
+          existing.metaRemainingCredit = metaRem;
+        }
+        if (Array.isArray(cnMeta?.allocatedInvoiceNumbers)) {
+          const merged = new Set([
+            ...existing.allocatedInvoiceNumbers,
+            ...cnMeta.allocatedInvoiceNumbers.map(x => String(x || "").trim()).filter(Boolean),
+          ]);
+          existing.allocatedInvoiceNumbers = Array.from(merged);
+        }
+      }
+    }
+
+    if (groupedByParent.size === 0) return [];
+
+    const placedRefsMap = collectPlacedInvoiceRefsFromPulse_(sharedData);
+
+    for (const cn of groupedByParent.values()) {
+      const remainingCredit = cn.metaRemainingCredit !== null ? cn.metaRemainingCredit : cn.summedDue;
+      if (!(remainingCredit > 0.01)) continue;
+
+      const parsedIssueDate = parseConfirmedDate_(cn.issueDateRaw);
+      if (!parsedIssueDate) continue;
+      const issueMidnight = new Date(parsedIssueDate.getFullYear(), parsedIssueDate.getMonth(), parsedIssueDate.getDate());
+      const ageDays = Math.floor((today.getTime() - issueMidnight.getTime()) / (24 * 60 * 60 * 1000));
+      if (!(ageDays > 14)) continue;
+
+      const placedInPulse = placedRefsMap.has(normalizeCreditNoteRefForMatch_(cn.creditNoteNumber));
+      const matchedJobName = placedInPulse ? (placedRefsMap.get(normalizeCreditNoteRefForMatch_(cn.creditNoteNumber)) || "") : "";
+      const formattedIssueDate = toSheetDateFormat(issueMidnight) || String(cn.issueDateRaw || "");
+      const partialNote = cn.allocatedInvoiceNumbers.length > 0
+        ? ` Partially allocated to: ${cn.allocatedInvoiceNumbers.join(", ")}.`
+        : "";
+      const pulseNote = placedInPulse
+        ? ` Placed in Pulse${matchedJobName ? ` (${matchedJobName})` : ""}.`
+        : " Not yet placed in Pulse.";
+
+      alerts.push({
+        alertType: "unallocated_credit_note",
+        alertKey: `unallocated_credit_note|${clientName}|${cn.normKey}`,
+        clientName,
+        accountingTool: acctToolLabel,
+        heading: `Unallocated credit note — ${cn.creditNoteNumber || "Credit note"}`,
+        detail: `${cn.contactName || "Customer"} | Credit note ${cn.creditNoteNumber} issued ${formattedIssueDate} (${ageDays} days old): £${remainingCredit.toFixed(2)} of £${cn.totalAmount.toFixed(2)} remains unallocated in ${acctToolLabel}.${partialNote}${pulseNote}`,
+        creditNoteNumber: cn.creditNoteNumber,
+        contactName: cn.contactName,
+        issueDate: formattedIssueDate,
+        ageDays,
+        totalAmount: cn.totalAmount.toFixed(2),
+        remainingCredit: remainingCredit.toFixed(2),
+        currencyCode: cn.currencyCode,
+        placedInPulse,
+        matchedJobName,
+        metadata: {
+          creditNoteNumber: cn.creditNoteNumber,
+          contactName: cn.contactName,
+          issueDate: formattedIssueDate,
+          ageDays,
+          totalAmount: cn.totalAmount.toFixed(2),
+          remainingCredit: remainingCredit.toFixed(2),
+          currencyCode: cn.currencyCode,
+          status: cn.status,
+          allocatedInvoiceNumbers: cn.allocatedInvoiceNumbers,
+          placedInPulse,
+          matchedJobName,
+          accountingTool: acctToolLabel,
+          externalId: cn.externalId,
+        },
+      });
+    }
+  } catch (err) {
+    console.warn(`Error in checkUnallocatedCreditNotes_ for ${clientName}:`, err?.message || err);
+  }
+
   return alerts;
 }

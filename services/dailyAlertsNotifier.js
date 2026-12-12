@@ -14,6 +14,7 @@ import {
   mapWithConcurrency,
   ADMIN_ONLY_ALERT_TYPES,
   KNOWN_PROACTIVE_ALERT_TYPES,
+  getAlertPriorityTier,
   sanitizeSpreadsheetTerms,
 } from "../utils/helpers.js";
 import { logPmaActivity } from "./pmaLogger.js";
@@ -138,6 +139,9 @@ export function filterAlertMemoryRowsForDigestFallback(memoryRows = [], excluded
       category: effCategory,
       isAdminOnly,
       stableJobKey,
+      rechargedOnlyMismatch: Boolean(snap?.rechargedOnlyMismatch),
+      totalInvoiced: snap?.totalInvoiced ?? snap?.metadata?.totalInvoiced,
+      billableBudget: snap?.billableBudget ?? snap?.revenue ?? snap?.metadata?.billableBudget ?? snap?.metadata?.revenue,
       dataSnapshot: r.dataSnapshot || "",
     });
   }
@@ -149,9 +153,18 @@ export function filterAlertMemoryRowsForDigestFallback(memoryRows = [], excluded
   );
   if (completedRevenueKeys.size === 0) return candidates;
   return candidates.filter((a) => {
-    if (a.alertType === "uninvoiced_new_job" && a.clientName && a.stableJobKey) {
+    if (a.clientName && a.stableJobKey) {
       const key = `${String(a.clientName).trim().toLowerCase()}:::${a.stableJobKey}`;
-      if (completedRevenueKeys.has(key)) return false;
+      if (completedRevenueKeys.has(key)) {
+        if (a.alertType === "uninvoiced_new_job") return false;
+        if (a.alertType === "revenue_mismatch" && !a.rechargedOnlyMismatch) {
+          const totalInv = parseFloat(String(a.totalInvoiced ?? "0").replace(/[£$€,\s]/g, ""));
+          const budget = parseFloat(String(a.billableBudget ?? "0").replace(/[£$€,\s]/g, ""));
+          if (Number.isFinite(totalInv) && Number.isFinite(budget) && budget > 0 && totalInv < budget - 0.01) {
+            return false;
+          }
+        }
+      }
     }
     return true;
   });
@@ -239,12 +252,74 @@ export function classifyDigestAlertCategory(alert) {
   return "proactive";
 }
 
+const PRIORITY_SORT_RANK_ = {
+  action_required: 0,
+  financial_check: 1,
+  info: 2,
+};
+
+function buildDigestStableFingerprint_(alert) {
+  if (!alert || typeof alert !== "object") return String(alert || "");
+  if (alert.fingerprintHash) return String(alert.fingerprintHash);
+  if (alert.alertKey) return String(alert.alertKey);
+  const cName = String(alert.clientName || "").trim();
+  const aType = String(alert.alertType || alert.flagType || alert.type || "").trim();
+  const summary = extractDigestAlertSummary(alert);
+  return `${cName}||${aType}||${summary}`;
+}
+
+export function computeDigestDayOverDayDelta_(alerts = [], previousFingerprints = new Set()) {
+  const prevSet = previousFingerprints instanceof Set
+    ? previousFingerprints
+    : new Set(Array.isArray(previousFingerprints) ? previousFingerprints : []);
+  const hasPreviousSnapshot = prevSet.size > 0;
+  const currentFingerprints = new Set();
+  const isNewByFp = new Set();
+  let newTodayCount = 0;
+  let carriedOverCount = 0;
+
+  for (const alert of Array.isArray(alerts) ? alerts : []) {
+    const fp = buildDigestStableFingerprint_(alert);
+    if (!fp) continue;
+    currentFingerprints.add(fp);
+    if (hasPreviousSnapshot) {
+      if (prevSet.has(fp)) {
+        carriedOverCount++;
+      } else {
+        newTodayCount++;
+        isNewByFp.add(fp);
+      }
+    } else {
+      carriedOverCount++;
+    }
+  }
+
+  return {
+    hasPreviousSnapshot,
+    newTodayCount,
+    carriedOverCount,
+    currentFingerprints,
+    isNewByFp,
+  };
+}
+
 /**
  * Build rich HTML email body for daily alert digest
  */
-function buildDigestHtml({ user, formattedDate, totalAlerts, clientSummaries, appUrl, systemNotice = "" }) {
+export function buildDigestHtml({ user, formattedDate, totalAlerts, clientSummaries, appUrl, systemNotice = "", deltaSummary = null }) {
+  const baseAppUrl = String(appUrl || "").replace(/\/+$/, "");
+  const totalsByPriority = (clientSummaries || []).reduce((acc, cs) => {
+    acc.actionRequired += Number(cs.actionRequiredCount || 0);
+    acc.financialCheck += Number(cs.financialCheckCount || 0);
+    acc.info += Number(cs.infoCount || 0);
+    return acc;
+  }, { actionRequired: 0, financialCheck: 0, info: 0 });
+
   const clientRowsHtml = clientSummaries.map(cs => {
     const breakdownPills = [];
+    if (cs.actionRequiredCount > 0) breakdownPills.push(`<span style="display:inline-block;background:#fef2f2;color:#b91c1c;border:1px solid #fecaca;border-radius:4px;padding:2px 7px;font-size:11px;font-weight:700;margin-right:5px;margin-bottom:4px;">Action required: ${cs.actionRequiredCount}</span>`);
+    if (cs.financialCheckCount > 0) breakdownPills.push(`<span style="display:inline-block;background:#fffbeb;color:#b45309;border:1px solid #fde68a;border-radius:4px;padding:2px 7px;font-size:11px;font-weight:600;margin-right:5px;margin-bottom:4px;">Financial check: ${cs.financialCheckCount}</span>`);
+    if (cs.infoCount > 0) breakdownPills.push(`<span style="display:inline-block;background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe;border-radius:4px;padding:2px 7px;font-size:11px;font-weight:600;margin-right:5px;margin-bottom:4px;">Info: ${cs.infoCount}</span>`);
     if (cs.invoiceCount > 0) breakdownPills.push(`<span style="display:inline-block;background:#eff6ff;color:#1e40af;border:1px solid #bfdbfe;border-radius:4px;padding:2px 7px;font-size:11px;font-weight:600;margin-right:5px;margin-bottom:4px;">Invoices: ${cs.invoiceCount}</span>`);
     if (cs.expenseCount > 0) breakdownPills.push(`<span style="display:inline-block;background:#fef2f2;color:#991b1b;border:1px solid #fecaca;border-radius:4px;padding:2px 7px;font-size:11px;font-weight:600;margin-right:5px;margin-bottom:4px;">Expenses: ${cs.expenseCount}</span>`);
     if (cs.crmCount > 0) breakdownPills.push(`<span style="display:inline-block;background:#f0fdf4;color:#166534;border:1px solid #bbf7d0;border-radius:4px;padding:2px 7px;font-size:11px;font-weight:600;margin-right:5px;margin-bottom:4px;">CRM: ${cs.crmCount}</span>`);
@@ -252,27 +327,40 @@ function buildDigestHtml({ user, formattedDate, totalAlerts, clientSummaries, ap
     if (cs.taskCount > 0) breakdownPills.push(`<span style="display:inline-block;background:#f3e8ff;color:#6b21a8;border:1px solid #e9d5ff;border-radius:4px;padding:2px 7px;font-size:11px;font-weight:600;margin-right:5px;margin-bottom:4px;">Tasks: ${cs.taskCount}</span>`);
     if (cs.clientNotesCount > 0) breakdownPills.push(`<span style="display:inline-block;background:#e0f2fe;color:#0369a1;border:1px solid #bae6fd;border-radius:4px;padding:2px 7px;font-size:11px;font-weight:600;margin-right:5px;margin-bottom:4px;">Client notes: ${cs.clientNotesCount}</span>`);
 
-    const alertBullets = (cs.alerts || []).slice(0, 4).map(a =>
-      `<li style="margin-bottom:4px;color:#4b5563;font-size:13px;line-height:1.4;">${escapeHtml(a.summary)}</li>`
-    ).join("");
+    const alertBullets = (cs.alerts || []).slice(0, 4).map(a => {
+      const newBadge = a.isNewToday
+        ? `<span style="display:inline-block;background:#dcfce7;color:#166534;border:1px solid #86efac;border-radius:4px;padding:0px 5px;font-size:10px;font-weight:700;margin-right:5px;vertical-align:middle;">New</span>`
+        : "";
+      return `<li style="margin-bottom:4px;color:#4b5563;font-size:13px;line-height:1.4;">${newBadge}${escapeHtml(a.summary)}</li>`;
+    }).join("");
 
     const moreNotice = (cs.alerts || []).length > 4
       ? `<div style="font-size:12px;color:#9ca3af;margin-top:4px;font-style:italic;">+ ${cs.alerts.length - 4} more alert${cs.alerts.length - 4 > 1 ? "s" : ""} in Pulse</div>`
       : "";
 
+    const clientDeepLink = `${baseAppUrl}/pma/alerts?client=${encodeURIComponent(cs.clientName || "")}`;
+
     return `
       <div style="background:#ffffff;border:1px solid #e5e7eb;border-radius:8px;padding:16px 18px;margin-bottom:12px;">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-          <strong style="font-size:15px;color:#111827;">${escapeHtml(cs.clientName)}</strong>
+          <a href="${escapeHtml(clientDeepLink)}" target="_blank" style="font-size:15px;font-weight:700;color:#111827;text-decoration:none;">${escapeHtml(cs.clientName)}</a>
           <span style="background:#1e3a8a;color:#ffffff;border-radius:12px;padding:2px 9px;font-size:11px;font-weight:700;">${cs.totalClientAlerts} alert${cs.totalClientAlerts !== 1 ? "s" : ""}</span>
         </div>
         <div style="margin-bottom:8px;">
           ${breakdownPills.join("")}
         </div>
         ${alertBullets ? `<ul style="margin:8px 0 4px 0;padding-left:18px;">${alertBullets}</ul>${moreNotice}` : ""}
+        <div style="margin-top:8px;">
+          <a href="${escapeHtml(clientDeepLink)}" target="_blank" style="font-size:12px;font-weight:600;color:#0066cc;text-decoration:none;">Review client alerts &rarr;</a>
+        </div>
       </div>
     `;
   }).join("");
+
+  const hasAnyPriorityCounts = (totalsByPriority.actionRequired + totalsByPriority.financialCheck + totalsByPriority.info) > 0;
+  const deltaBannerHtml = deltaSummary?.hasPreviousSnapshot
+    ? `<div style="font-size:12px;color:#475569;margin-top:6px;"><strong>${deltaSummary.newTodayCount}</strong> new since yesterday &middot; <strong>${deltaSummary.carriedOverCount}</strong> carried over</div>`
+    : "";
 
   return `
     <div style="font-family:'Kumbh Sans',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;max-width:620px;margin:0 auto;background:#f9fafb;padding:24px;border-radius:10px;color:#1f2937;">
@@ -281,7 +369,7 @@ function buildDigestHtml({ user, formattedDate, totalAlerts, clientSummaries, ap
         <div style="width:28px;height:28px;background:#0066cc;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;font-weight:700;font-size:16px;color:#ffffff;line-height:28px;text-align:center;">P</div>
         <div>
           <div style="font-size:16px;font-weight:700;letter-spacing:0.3px;">Pulse Management Area</div>
-          <div style="font-size:12px;color:#94a3b8;">Daily Alerts Digest - ${escapeHtml(formattedDate)}</div>
+          <div style="font-size:12px;color:#94a3b8;">Daily alerts digest - ${escapeHtml(formattedDate)}</div>
         </div>
       </div>
 
@@ -305,6 +393,14 @@ function buildDigestHtml({ user, formattedDate, totalAlerts, clientSummaries, ap
           <div style="font-size:13px;color:#4b5563;font-weight:500;">
             Outstanding alert${totalAlerts === 1 ? "" : "s"} across ${clientSummaries.length} client${clientSummaries.length === 1 ? "" : "s"}
           </div>
+          ${deltaBannerHtml}
+          ${hasAnyPriorityCounts ? `
+            <div style="margin-top:8px;">
+              ${totalsByPriority.actionRequired > 0 ? `<span style="display:inline-block;background:#fef2f2;color:#b91c1c;border:1px solid #fecaca;border-radius:4px;padding:2px 8px;font-size:11px;font-weight:700;margin-right:6px;">Action required: ${totalsByPriority.actionRequired}</span>` : ""}
+              ${totalsByPriority.financialCheck > 0 ? `<span style="display:inline-block;background:#fffbeb;color:#b45309;border:1px solid #fde68a;border-radius:4px;padding:2px 8px;font-size:11px;font-weight:600;margin-right:6px;">Financial check: ${totalsByPriority.financialCheck}</span>` : ""}
+              ${totalsByPriority.info > 0 ? `<span style="display:inline-block;background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe;border-radius:4px;padding:2px 8px;font-size:11px;font-weight:600;">Info: ${totalsByPriority.info}</span>` : ""}
+            </div>
+          ` : ""}
         </div>
 
         <!-- Client Summaries -->
@@ -314,8 +410,8 @@ function buildDigestHtml({ user, formattedDate, totalAlerts, clientSummaries, ap
 
         <!-- Call to Action -->
         <div style="text-align:center;margin:28px 0 16px 0;">
-          <a href="${escapeHtml(appUrl)}/pma" target="_blank" style="background:#0066cc;color:#ffffff;text-decoration:none;font-weight:600;font-size:14px;padding:12px 28px;border-radius:6px;display:inline-block;box-shadow:0 2px 4px rgba(0,102,204,0.2);">
-            Open Pulse Management Area &rarr;
+          <a href="${escapeHtml(baseAppUrl)}/pma/alerts" target="_blank" style="background:#0066cc;color:#ffffff;text-decoration:none;font-weight:600;font-size:14px;padding:12px 28px;border-radius:6px;display:inline-block;box-shadow:0 2px 4px rgba(0,102,204,0.2);">
+            Open alerts in PMA &rarr;
           </a>
         </div>
       </div>
@@ -532,14 +628,36 @@ export async function sendDailyAlertsSummary(sheetsOrOptions, maybeAcId) {
       continue;
     }
 
+    // Load yesterday's fingerprint set for day-over-day delta (fail-open)
+    const emailHash = createHash("sha256").update(String(user.email || "").trim().toLowerCase()).digest("hex");
+    const deltaRedisKey = `pulse:daily_digest_prev_fps:${emailHash}`;
+    let prevFingerprints = new Set();
+    try {
+      const overrideMap = sheetsOrOptions && typeof sheetsOrOptions === "object" ? sheetsOrOptions.previousFingerprintsByEmail : null;
+      if (overrideMap && overrideMap[user.email]) {
+        prevFingerprints = new Set(overrideMap[user.email]);
+      } else if (redisClient?.isOpen) {
+        const cachedFps = await redisClient.get(deltaRedisKey);
+        if (cachedFps) {
+          const parsedFps = JSON.parse(cachedFps);
+          if (Array.isArray(parsedFps)) prevFingerprints = new Set(parsedFps);
+        }
+      }
+    } catch { }
+
+    const deltaSummary = computeDigestDayOverDayDelta_(userAlerts, prevFingerprints);
+
     // Group alerts by client for the user's digest
     const clientMap = {};
-    for (const alert of userAlerts) {
-      const cName = alert.clientName || "Unknown Client";
+    const ensureClientDigestEntry_ = (cName) => {
       if (!clientMap[cName]) {
         clientMap[cName] = {
           clientName: cName,
           totalClientAlerts: 0,
+          actionRequiredCount: 0,
+          financialCheckCount: 0,
+          infoCount: 0,
+          newTodayCount: 0,
           invoiceCount: 0,
           expenseCount: 0,
           crmCount: 0,
@@ -549,8 +667,22 @@ export async function sendDailyAlertsSummary(sheetsOrOptions, maybeAcId) {
           alerts: []
         };
       }
-      const cm = clientMap[cName];
+      return clientMap[cName];
+    };
+
+    for (const alert of userAlerts) {
+      const cName = alert.clientName || "Unknown Client";
+      const cm = ensureClientDigestEntry_(cName);
       cm.totalClientAlerts++;
+
+      const priorityTier = getAlertPriorityTier(alert);
+      if (priorityTier === "action_required") cm.actionRequiredCount++;
+      else if (priorityTier === "financial_check") cm.financialCheckCount++;
+      else cm.infoCount++;
+
+      const fp = buildDigestStableFingerprint_(alert);
+      const isNewToday = deltaSummary.isNewByFp.has(fp);
+      if (isNewToday) cm.newTodayCount++;
 
       const bucket = classifyDigestAlertCategory(alert);
       if (bucket === "invoice") cm.invoiceCount++;
@@ -561,34 +693,44 @@ export async function sendDailyAlertsSummary(sheetsOrOptions, maybeAcId) {
 
       const rawSummaryText = extractDigestAlertSummary(alert);
       const summaryText = isAdminUser ? rawSummaryText : sanitizeSpreadsheetTerms(stripRowInfo(rawSummaryText));
-      if (summaryText) cm.alerts.push({ summary: summaryText });
+      if (summaryText) {
+        cm.alerts.push({
+          summary: summaryText,
+          priorityTier,
+          isNewToday,
+        });
+      }
     }
 
     for (const note of userClientNotes) {
       const cName = note.client_name || "Unknown Client";
-      if (!clientMap[cName]) {
-        clientMap[cName] = {
-          clientName: cName,
-          totalClientAlerts: 0,
-          invoiceCount: 0,
-          expenseCount: 0,
-          crmCount: 0,
-          proactiveCount: 0,
-          taskCount: 0,
-          clientNotesCount: 0,
-          alerts: []
-        };
-      }
-      const cm = clientMap[cName];
+      const cm = ensureClientDigestEntry_(cName);
       cm.totalClientAlerts++;
+      cm.infoCount++;
       cm.clientNotesCount++;
       const label = sanitizeSpreadsheetTerms(note.entity_label || note.entity_type || "Note");
       const snippet = sanitizeSpreadsheetTerms(String(note.body || "").trim().slice(0, 90));
-      cm.alerts.push({ summary: `Client note (${label}): ${snippet}` });
+      cm.alerts.push({
+        summary: `Client note (${label}): ${snippet}`,
+        priorityTier: "info",
+        isNewToday: false,
+      });
     }
 
     const totalItems = userAlerts.length + userClientNotes.length;
-    const clientSummaries = Object.values(clientMap).sort((a, b) => b.totalClientAlerts - a.totalClientAlerts);
+    const clientSummaries = Object.values(clientMap)
+      .map(cs => ({
+        ...cs,
+        alerts: [...(cs.alerts || [])].sort((a, b) => {
+          const rankA = PRIORITY_SORT_RANK_[a.priorityTier] ?? 9;
+          const rankB = PRIORITY_SORT_RANK_[b.priorityTier] ?? 9;
+          if (rankA !== rankB) return rankA - rankB;
+          if (Boolean(a.isNewToday) !== Boolean(b.isNewToday)) return a.isNewToday ? -1 : 1;
+          return 0;
+        }),
+      }))
+      .sort((a, b) => (b.actionRequiredCount - a.actionRequiredCount) || (b.totalClientAlerts - a.totalClientAlerts));
+
     const htmlBody = buildDigestHtml({
       user,
       formattedDate,
@@ -596,15 +738,27 @@ export async function sendDailyAlertsSummary(sheetsOrOptions, maybeAcId) {
       clientSummaries,
       appUrl,
       systemNotice: adminSystemNotice,
+      deltaSummary,
     });
 
+    const baseAppUrl = String(appUrl || "").replace(/\/+$/, "");
+    const deltaTextLine = deltaSummary.hasPreviousSnapshot
+      ? `Since yesterday: ${deltaSummary.newTodayCount} new, ${deltaSummary.carriedOverCount} carried over.\n`
+      : "";
     const textBody = `Hello ${user.name || "there"},\n\n` +
       (adminSystemNotice ? `System health notice: ${adminSystemNotice}\n\n` : "") +
       `Here is your Pulse Management Area daily summary for ${formattedDate}:\n` +
-      `Total active alerts: ${totalItems} across ${clientSummaries.length} clients.\n\n` +
-      clientSummaries.map(cs => `• ${cs.clientName}: ${cs.totalClientAlerts} alert(s)`).join("\n") +
-      `\n\nOpen Pulse Management Area: ${appUrl}/pma\n\n` +
+      `Total active alerts: ${totalItems} across ${clientSummaries.length} clients.\n` +
+      deltaTextLine + "\n" +
+      clientSummaries.map(cs => `• ${cs.clientName}: ${cs.totalClientAlerts} alert(s) -> ${baseAppUrl}/pma/alerts?client=${encodeURIComponent(cs.clientName)}`).join("\n") +
+      `\n\nOpen PMA Alerts: ${baseAppUrl}/pma/alerts\n\n` +
       `To opt out of daily summaries, update your notification preferences in PMA > Settings.`;
+
+    if (redisClient?.isOpen) {
+      try {
+        await redisClient.set(deltaRedisKey, JSON.stringify(Array.from(deltaSummary.currentFingerprints)), { EX: 14 * 86400 });
+      } catch { }
+    }
 
     if (transporter) {
       try {

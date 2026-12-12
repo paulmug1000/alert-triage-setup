@@ -14,6 +14,9 @@ import {
   compareAlertTypesByOrder,
   countAssignedActiveIds,
   computeClientVisibleAlertCount,
+  ALERT_PRIORITY_TIERS,
+  ALERT_PRIORITY_META,
+  getAlertPriorityTier,
 } from "../utils/helpers";
 
 export default function ClientSelectionView({
@@ -27,12 +30,15 @@ export default function ClientSelectionView({
   user,
   managedClient,
   onClearManagedClient,
-  isSingleClientUser = false
+  isSingleClientUser = false,
+  topTabsBar = null,
 }) {
   const auth = useAuth();
   const currentUser = user || auth.user;
   const isAdmin = !!(currentUser?.isAdmin || currentUser?.role === "Admin");
   const [debugAction, setDebugAction] = React.useState(null);
+  const [searchQuery, setSearchQuery] = React.useState("");
+  const [priorityFilter, setPriorityFilter] = React.useState("all");
 
   const isFlagVisible = (flagKey) => isAdmin || !ADMIN_ONLY_FLAG_KEYS.has(flagKey);
   const isProactiveVisible = (alertType) => isAdmin || !ADMIN_ONLY_PROACTIVE_TYPES.has(alertType);
@@ -294,6 +300,8 @@ export default function ClientSelectionView({
         </p>
       </div>
 
+      {topTabsBar}
+
       <div style={styles.card}>
 
         {acceptError && <div style={styles.errorBanner}>{acceptError}</div>}
@@ -366,116 +374,219 @@ export default function ClientSelectionView({
                   return { clientName: name, ...(info?.clientId ? { clientId: info.clientId } : {}), flags: {}, alertCounts: {} };
                 }),
               ].filter(c => isUserAuthorizedForClient(currentUser, c.clientName));
-              return combinedClientList;
-            })().filter(client => {
-              const assignedCounts = getValidAssignedCounts(client);
-              const filterState = { ...assignedCounts, remLegacyExp: assignedCounts.validLegacyExp };
 
-              const hasVisibleActionable = ACTIONABLE_ALERT_TYPE_ORDER.some(key => {
-                if (!client.flags?.[key] || !isFlagVisible(key)) return false;
-                return getClientFlagAdjustedCount(client, key, filterState) > 0;
+              const preparedCards = combinedClientList.map((client) => {
+                const assignedCounts = getValidAssignedCounts(client);
+                const renderState = { ...assignedCounts, remLegacyExp: assignedCounts.validLegacyExp };
+
+                const actionableLines = ACTIONABLE_ALERT_TYPE_ORDER
+                  .filter(key => client.flags?.[key] && isFlagVisible(key))
+                  .map(key => {
+                    const count = getClientFlagAdjustedCount(client, key, renderState);
+                    if (count === 0) return null;
+                    const label = getFlagName(key, client.crmAlertSubTypes?.[key]);
+                    return {
+                      typeKey: key,
+                      count,
+                      tier: getAlertPriorityTier(key),
+                      text: `${label} (${count} alert${count !== 1 ? "s" : ""})`,
+                      isAdminOnly: ADMIN_ONLY_FLAG_KEYS.has(key),
+                    };
+                  })
+                  .filter(Boolean);
+
+                const infoLines = Object.entries(client.flags || {})
+                  .filter(([key, val]) => val && isFlagVisible(key) && !ACTIONABLE_ALERT_TYPE_ORDER.includes(key) && (client.alertCounts?.[key] || 0) > 0)
+                  .sort(([a], [b]) => compareAlertTypesByOrder(a, b, INFO_ALERT_TYPE_ORDER))
+                  .map(([key]) => {
+                    const count = client.alertCounts?.[key] || 0;
+                    const label = getFlagName(key, client.crmAlertSubTypes?.[key]);
+                    return {
+                      typeKey: key,
+                      count,
+                      tier: getAlertPriorityTier(key),
+                      text: `${label} (${count} alert${count !== 1 ? "s" : ""})`,
+                      isAdminOnly: ADMIN_ONLY_FLAG_KEYS.has(key),
+                    };
+                  });
+
+                const proactiveMap = (authorizedProactiveAlerts || []).filter(a => a.clientName === client.clientName).reduce((acc, a) => {
+                  const typeKey = a.alertType || "unknown";
+                  const label = PROACTIVE_TYPE_LABELS[typeKey] || typeKey || "Alert";
+                  if (!acc[typeKey]) acc[typeKey] = { typeKey, label, count: 0, tier: getAlertPriorityTier(typeKey), isAdminOnly: ADMIN_ONLY_PROACTIVE_TYPES.has(a.alertType) };
+                  acc[typeKey].count += 1;
+                  return acc;
+                }, {});
+
+                const proactiveLines = Object.entries(proactiveMap)
+                  .sort(([typeA], [typeB]) => compareAlertTypesByOrder(typeA, typeB, PROACTIVE_ALERT_TYPE_ORDER))
+                  .map(([, info]) => ({
+                    typeKey: info.typeKey,
+                    count: info.count,
+                    tier: info.tier,
+                    text: `${info.label} (${info.count} alert${info.count !== 1 ? "s" : ""})`,
+                    isAdminOnly: info.isAdminOnly,
+                  }));
+
+                const allLines = [...actionableLines, ...infoLines, ...proactiveLines];
+                const priorityCounts = { action_required: 0, financial_check: 0, info: 0 };
+                for (const line of allLines) {
+                  priorityCounts[line.tier] = (priorityCounts[line.tier] || 0) + (Number(line.count) || 0);
+                }
+                return { client, allLines, priorityCounts };
+              }).filter(entry => entry.allLines.length > 0);
+
+              const tierGlobalCounts = { all: preparedCards.length, action_required: 0, financial_check: 0, info: 0 };
+              for (const entry of preparedCards) {
+                if (entry.priorityCounts.action_required > 0) tierGlobalCounts.action_required++;
+                if (entry.priorityCounts.financial_check > 0) tierGlobalCounts.financial_check++;
+                if (entry.priorityCounts.info > 0) tierGlobalCounts.info++;
+              }
+
+              const q = searchQuery.trim().toLowerCase();
+              const visibleCards = preparedCards.filter((entry) => {
+                if (priorityFilter !== "all" && (entry.priorityCounts[priorityFilter] || 0) === 0) return false;
+                if (q) {
+                  const hay = `${entry.client.clientName || ""} ${entry.allLines.map(l => l.text).join(" ")}`.toLowerCase();
+                  if (!hay.includes(q)) return false;
+                }
+                return true;
               });
-              const hasInfoFlags = Object.entries(client.flags || {}).some(([key, val]) => val && isFlagVisible(key) && !ACTIONABLE_ALERT_TYPE_ORDER.includes(key) && (client.alertCounts?.[key] || 0) > 0);
-              return hasVisibleActionable || hasInfoFlags || (authorizedProactiveCountsByClient[client.clientName] || 0) > 0;
-            }).map((client, idx) => {
-              const assignedCounts = getValidAssignedCounts(client);
-              const renderState = { ...assignedCounts, remLegacyExp: assignedCounts.validLegacyExp };
-
-              const actionableLines = ACTIONABLE_ALERT_TYPE_ORDER
-                .filter(key => client.flags?.[key] && isFlagVisible(key))
-                .map(key => {
-                  const count = getClientFlagAdjustedCount(client, key, renderState);
-                  if (count === 0) return null;
-                  const label = getFlagName(key, client.crmAlertSubTypes?.[key]);
-                  return {
-                    text: `${label} (${count} alert${count !== 1 ? "s" : ""})`,
-                    isAdminOnly: ADMIN_ONLY_FLAG_KEYS.has(key),
-                  };
-                })
-                .filter(Boolean);
-
-              const infoLines = Object.entries(client.flags || {})
-                .filter(([key, val]) => val && isFlagVisible(key) && !ACTIONABLE_ALERT_TYPE_ORDER.includes(key) && (client.alertCounts?.[key] || 0) > 0)
-                .sort(([a], [b]) => compareAlertTypesByOrder(a, b, INFO_ALERT_TYPE_ORDER))
-                .map(([key]) => {
-                  const count = client.alertCounts?.[key] || 0;
-                  const label = getFlagName(key, client.crmAlertSubTypes?.[key]);
-                  return {
-                    text: `${label} (${count} alert${count !== 1 ? "s" : ""})`,
-                    isAdminOnly: ADMIN_ONLY_FLAG_KEYS.has(key),
-                  };
-                });
-
-              const proactiveMap = (authorizedProactiveAlerts || []).filter(a => a.clientName === client.clientName).reduce((acc, a) => {
-                const typeKey = a.alertType || "unknown";
-                const label = PROACTIVE_TYPE_LABELS[typeKey] || typeKey || "Alert";
-                if (!acc[typeKey]) acc[typeKey] = { label, count: 0, isAdminOnly: ADMIN_ONLY_PROACTIVE_TYPES.has(a.alertType) };
-                acc[typeKey].count += 1;
-                return acc;
-              }, {});
-
-              const proactiveLines = Object.entries(proactiveMap)
-                .sort(([typeA], [typeB]) => compareAlertTypesByOrder(typeA, typeB, PROACTIVE_ALERT_TYPE_ORDER))
-                .map(([, info]) => ({
-                  text: `${info.label} (${info.count} alert${info.count !== 1 ? "s" : ""})`,
-                  isAdminOnly: info.isAdminOnly,
-                }));
-
-              const hasManager = client.hasClientManager !== undefined
-                ? !!client.hasClientManager
-                : !!(allClientsMap[client.clientName]?.hasClientManager);
 
               return (
-                <button
-                  key={idx}
-                  onClick={() => selectClient(client)}
-                  className="triage-client-card pma-alert-card no-click-spinner"
-                  disabled={selectingClient !== null}
-                  style={{
-                    ...styles.optionButton,
-                    textAlign: "left",
-                    padding: "16px",
-                    border: `1px solid ${selectingClient === client.clientName ? "#2196f3" : "#ddd"}`,
-                    borderRadius: "6px",
-                    cursor: selectingClient !== null ? "wait" : "pointer",
-                    backgroundColor: selectingClient === client.clientName ? "#e8f0fe" : "#f9f9f9",
-                    width: "100%",
-                    opacity: selectingClient !== null && selectingClient !== client.clientName ? 0.5 : 1,
-                  }}
-                >
-                  <div className="pma-alert-card-title" style={{ fontWeight: "700", fontSize: "15px", marginBottom: "5px", display: "flex", alignItems: "center", gap: "8px", color: "#0f172a" }}>
-                    {selectingClient === client.clientName && <Spinner size={13} />}
-                    {client.clientName}
-                  </div>
-                  {[...actionableLines, ...infoLines, ...proactiveLines].map((lineItem, i) => (
-                    <div key={i} className="pma-alert-card-line" style={{ fontSize: "12.5px", color: "#1976d2", marginBottom: "2px", display: "flex", alignItems: "center" }}>
-                      <span>• {lineItem.text}</span>
-                      {isAdmin && lineItem.isAdminOnly && hasManager && (
-                        <span
-                          title="Visible to Admins only"
-                          style={{
-                            display: "inline-block",
-                            marginLeft: "6px",
-                            padding: "1px 5px",
-                            fontSize: "9px",
-                            fontWeight: "700",
-                            textTransform: "uppercase",
-                            letterSpacing: "0.4px",
-                            borderRadius: "10px",
-                            backgroundColor: "#f1f5f9",
-                            color: "#64748b",
-                            border: "1px solid #cbd5e1",
-                            lineHeight: "12px",
-                          }}
-                        >
-                          Admin
-                        </span>
-                      )}
+                <>
+                  {preparedCards.length > 1 && (
+                    <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", paddingBottom: "8px", borderBottom: "1px solid #e2e8f0" }}>
+                      <input
+                        type="text"
+                        value={searchQuery}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                        placeholder="Filter by client or alert type..."
+                        style={{ flex: "1 1 220px", maxWidth: "340px", fontSize: "13px", padding: "7px 10px", border: "1px solid #cbd5e1", borderRadius: "6px", backgroundColor: "#ffffff" }}
+                      />
+                      <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
+                        {[
+                          { key: "all", label: "All", count: tierGlobalCounts.all, bg: "#f1f5f9", color: "#334155", border: "#cbd5e1" },
+                          ...ALERT_PRIORITY_TIERS.map((tierKey) => ({
+                            key: tierKey,
+                            label: ALERT_PRIORITY_META[tierKey].label,
+                            count: tierGlobalCounts[tierKey],
+                            bg: ALERT_PRIORITY_META[tierKey].bg,
+                            color: ALERT_PRIORITY_META[tierKey].color,
+                            border: ALERT_PRIORITY_META[tierKey].border,
+                          })),
+                        ].map((pill) => {
+                          const isActive = priorityFilter === pill.key;
+                          return (
+                            <button
+                              key={pill.key}
+                              type="button"
+                              onClick={() => setPriorityFilter(pill.key)}
+                              style={{
+                                fontSize: "12px",
+                                fontWeight: isActive ? "700" : "500",
+                                padding: "5px 10px",
+                                borderRadius: "999px",
+                                cursor: "pointer",
+                                border: `1px solid ${isActive ? pill.color : "#e2e8f0"}`,
+                                backgroundColor: isActive ? pill.bg : "#ffffff",
+                                color: isActive ? pill.color : "#475569",
+                              }}
+                            >
+                              {pill.label} ({pill.count})
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
-                  ))}
-                </button>
+                  )}
+
+                  {visibleCards.length === 0 ? (
+                    <div style={{ textAlign: "center", padding: "24px", color: "#64748b", fontSize: "13px" }}>
+                      No clients match the selected filter.
+                    </div>
+                  ) : visibleCards.map(({ client, allLines, priorityCounts }, idx) => {
+                    const hasManager = client.hasClientManager !== undefined
+                      ? !!client.hasClientManager
+                      : !!(allClientsMap[client.clientName]?.hasClientManager);
+
+                    return (
+                      <button
+                        key={client.clientName || idx}
+                        onClick={() => selectClient(client)}
+                        className="triage-client-card pma-alert-card no-click-spinner"
+                        disabled={selectingClient !== null}
+                        style={{
+                          ...styles.optionButton,
+                          textAlign: "left",
+                          padding: "16px",
+                          border: `1px solid ${selectingClient === client.clientName ? "#2196f3" : "#ddd"}`,
+                          borderRadius: "6px",
+                          cursor: selectingClient !== null ? "wait" : "pointer",
+                          backgroundColor: selectingClient === client.clientName ? "#e8f0fe" : "#f9f9f9",
+                          width: "100%",
+                          opacity: selectingClient !== null && selectingClient !== client.clientName ? 0.5 : 1,
+                        }}
+                      >
+                        <div className="pma-alert-card-title" style={{ fontWeight: "700", fontSize: "15px", marginBottom: "6px", display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px", color: "#0f172a" }}>
+                          <span style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
+                            {selectingClient === client.clientName && <Spinner size={13} />}
+                            {client.clientName}
+                          </span>
+                          <span style={{ display: "inline-flex", alignItems: "center", gap: "5px", flexWrap: "wrap" }}>
+                            {ALERT_PRIORITY_TIERS.filter((t) => priorityCounts[t] > 0).map((t) => {
+                              const meta = ALERT_PRIORITY_META[t];
+                              return (
+                                <span
+                                  key={t}
+                                  style={{
+                                    fontSize: "10.5px",
+                                    fontWeight: "600",
+                                    padding: "1px 7px",
+                                    borderRadius: "999px",
+                                    backgroundColor: meta.bg,
+                                    color: meta.color,
+                                    border: `1px solid ${meta.border}`,
+                                  }}
+                                >
+                                  {priorityCounts[t]} {meta.label.toLowerCase()}
+                                </span>
+                              );
+                            })}
+                          </span>
+                        </div>
+                        {allLines.map((lineItem, i) => (
+                          <div key={i} className="pma-alert-card-line" style={{ fontSize: "12.5px", color: "#1976d2", marginBottom: "2px", display: "flex", alignItems: "center" }}>
+                            <span>• {lineItem.text}</span>
+                            {isAdmin && lineItem.isAdminOnly && hasManager && (
+                              <span
+                                title="Visible to Admins only"
+                                style={{
+                                  display: "inline-block",
+                                  marginLeft: "6px",
+                                  padding: "1px 5px",
+                                  fontSize: "9px",
+                                  fontWeight: "700",
+                                  textTransform: "uppercase",
+                                  letterSpacing: "0.4px",
+                                  borderRadius: "10px",
+                                  backgroundColor: "#f1f5f9",
+                                  color: "#64748b",
+                                  border: "1px solid #cbd5e1",
+                                  lineHeight: "12px",
+                                }}
+                              >
+                                Admin
+                              </span>
+                            )}
+                          </div>
+                        ))}
+                      </button>
+                    );
+                  })}
+                </>
               );
-            })}
+            })()}
           </div>
         )}
 

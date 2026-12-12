@@ -16,13 +16,17 @@ import DeleteExpenseFromPulseModal from "./DeleteExpenseFromPulseModal";
 import CrmDataCorrectionAlertCard from "./CrmDataCorrectionAlertCard";
 import CrmOverrideAlertCard from "./CrmOverrideAlertCard";
 import UninvoicedRevenueQuickActions from "./UninvoicedRevenueQuickActions";
+import ProactiveFinancialComparisonTable from "./alerts/ProactiveFinancialComparisonTable";
+import ProactiveJobQuickActions from "./alerts/ProactiveJobQuickActions";
+import AlertSnoozeMenu from "./alerts/AlertSnoozeMenu";
+import UnallocatedCreditNoteCard from "./alerts/UnallocatedCreditNoteCard";
 import { canUserOverrideCrm } from "../utils/crmSyncPermissions";
 import { useBulkActions } from "../hooks/useBulkActions";
 import { useTasks } from "../contexts/TaskContext";
 import { useTriage } from "../contexts/TriageContext";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useAuth } from "../hooks/useAuth";
-import { ADMIN_ONLY_ALERT_TYPES, INFO_ALERT_TYPE_ORDER, PROACTIVE_ALERT_TYPE_ORDER, groupAlertsDeterministically, getProactiveAlertBulkKey, stripRowInfo, sanitizeSpreadsheetTerms, parseRetroactiveOutgoingsDetail, parseUnreceivedExpensesDetail, parseStaleExpenseDetail, parseInfoAlertDetail, getInfoCardTitle, getProactiveCardTitle, filterAnalysisResultsForAlert, getNoActionAnalysisBanner, getCleanPLCategoryName, getAlertJobTarget, formatSeenTimestamp, formatLikelihood, parseRevenueMismatchDetail, parseDirectCostsMismatchDetail, toInputDateFormat, parseSheetDate, toSheetDateFormat, isNoEndDateSentinel, formatJobEndDateDisplay, isStaleInvoiceSuppressedByRetainerAlert, isCreditNoteAlert, formatSignedGbp } from "../utils/helpers";
+import { ADMIN_ONLY_ALERT_TYPES, KNOWN_PROACTIVE_ALERT_TYPES, INFO_ALERT_TYPE_ORDER, PROACTIVE_ALERT_TYPE_ORDER, ALERT_PRIORITY_TIERS, ALERT_PRIORITY_META, getAlertPriorityTier, computeSnoozePresetIso, formatSnoozePresetShortDate, groupAlertsDeterministically, getProactiveAlertBulkKey, stripRowInfo, sanitizeSpreadsheetTerms, parseRetroactiveOutgoingsDetail, parseUnreceivedExpensesDetail, parseStaleExpenseDetail, parseInfoAlertDetail, getInfoCardTitle, getProactiveCardTitle, filterAnalysisResultsForAlert, getNoActionAnalysisBanner, getCleanPLCategoryName, getAlertJobTarget, formatSeenTimestamp, formatLikelihood, parseRevenueMismatchDetail, parseDirectCostsMismatchDetail, toInputDateFormat, parseSheetDate, toSheetDateFormat, isNoEndDateSentinel, formatJobEndDateDisplay, isStaleInvoiceSuppressedByRetainerAlert, isCreditNoteAlert, formatSignedGbp } from "../utils/helpers";
 
 const RICH_NOACTION_FLAG_GROUP = {
   crmCopiedConfChecked: "crm",
@@ -33,34 +37,7 @@ const RICH_NOACTION_FLAG_GROUP = {
   invoiceStaleUnsentChanges: "invoice",
 };
 
-const KNOWN_PROACTIVE_TYPES = new Set([
-  "retainer_invoice",
-  "uninvoiced_new_job",
-  "uninvoiced_revenue",
-  "unreceived_expenses",
-  "stale_unrecon_gap",
-  "retroactive_outgoings_update",
-  "unmapped_pl_category",
-  "crm_wipe",
-  "crm_sync_blocked",
-  "crm_data_auto_corrected",
-  "crm_override_conflict",
-  "crm_override_superseded",
-  "crm_override_stale",
-  "revenue_mismatch",
-  "direct_costs_mismatch",
-  "pipeline_confirmed_overlap",
-  "retainer_shrink_blocked",
-  "autolog_error",
-  "infinite_loop",
-  "deleted_invoice",
-  "deleted_expense",
-  "job_structure_error",
-  "part_paid_balance",
-  "salary_forecast_in_actual_month",
-  "external_sheet_sync_error",
-  "accounting_cross_check_drift",
-]);
+const KNOWN_PROACTIVE_TYPES = KNOWN_PROACTIVE_ALERT_TYPES;
 
 function AdminBadge({ style = {}, show = true }) {
   if (!show) return null;
@@ -124,6 +101,11 @@ export default function AlertSelectionView({
   const [expandedAutoLogAlerts, setExpandedAutoLogAlerts] = useState({});
   const [autoLogModalAlert, setAutoLogModalAlert] = useState(null);
   const [copiedAutoLog, setCopiedAutoLog] = useState(false);
+  const [revalidatedNotice, setRevalidatedNotice] = useState("");
+  const [alertSearchQuery, setAlertSearchQuery] = useState("");
+  const [alertPriorityFilter, setAlertPriorityFilter] = useState("all");
+  const [alertTypeFilter, setAlertTypeFilter] = useState("all");
+  const [bulkReviewAfterDate, setBulkReviewAfterDate] = useState("");
 
   const handleViewJobOrExpense = (target) => {
     if (!target) return;
@@ -170,7 +152,7 @@ export default function AlertSelectionView({
 
   const {
     selectedClient, clientAlerts, setClientAlerts, clientNoActionAlerts, proactiveAlerts,
-    setProactiveAlerts, setProactiveCountsByClient, groupedAlerts, clientsWithFlags,
+    setProactiveAlerts, setProactiveCountsByClient, groupedAlerts: rawGroupedAlerts, clientsWithFlags,
     acceptError, setAcceptError, selectAlert, resolvedNoActionFlags, setResolvedNoActionFlags,
     setClientsWithFlags, sessionId, autoClearFlags, handlePostClear, noActionAnalysis,
     noActionAnalysisLoading, analyzeNoActionFlag, setProcessedAlerts, allNoActionResolved,
@@ -985,6 +967,135 @@ export default function AlertSelectionView({
     PROACTIVE_ALERT_TYPE_ORDER
   );
 
+  const getAlertSearchText = (item, fallbackType = "") => {
+    const m = item?.metadata || {};
+    const acct = Array.isArray(item?.data?.accounting) ? item.data.accounting : [];
+    const crmD = Array.isArray(item?.data?.crmData) ? item.data.crmData : [];
+    const shtD = Array.isArray(item?.data?.sheetData) ? item.data.sheetData : [];
+    return [
+      fallbackType,
+      item?.flagName,
+      item?.heading,
+      item?.detail,
+      item?.flagDetail,
+      item?.alertSummary,
+      item?.summary?.client,
+      item?.summary?.job,
+      item?.summary?.description,
+      item?.summary?.invoiceNo,
+      item?.summary?.reference,
+      m.endClientName,
+      m.jobName,
+      m.projectCode,
+      m.invoiceNo,
+      m.invoiceRef,
+      m.expRef,
+      m.contractor,
+      m.employeeName,
+      m.categoryName,
+      item?.endClientName,
+      item?.jobName,
+      item?.projectCode,
+      item?.invoiceRef,
+      acct[0], acct[1], acct[3], acct[5],
+      crmD[0], crmD[1], crmD[2],
+      shtD[0], shtD[1], shtD[2],
+    ].filter(Boolean).join(" ").toLowerCase();
+  };
+
+  const priorityTierCounts = useMemo(() => {
+    const counts = { all: 0, action_required: 0, financial_check: 0, info: 0 };
+    for (const [t, arr] of Object.entries(rawGroupedAlerts || {})) {
+      const len = (arr || []).length;
+      const tier = getAlertPriorityTier(t);
+      counts.all += len;
+      counts[tier] = (counts[tier] || 0) + len;
+    }
+    for (const na of visibleNoActionAlerts || []) {
+      const tier = getAlertPriorityTier(na?.flagType || na);
+      counts.all += 1;
+      counts[tier] = (counts[tier] || 0) + 1;
+    }
+    for (const pa of clientProactiveAlertsList || []) {
+      const tier = getAlertPriorityTier(pa?.alertType || pa);
+      counts.all += 1;
+      counts[tier] = (counts[tier] || 0) + 1;
+    }
+    return counts;
+  }, [rawGroupedAlerts, visibleNoActionAlerts, clientProactiveAlertsList]);
+
+  const presentAlertTypes = useMemo(() => {
+    const list = [];
+    const seen = new Set();
+    for (const t of Object.keys(rawGroupedAlerts || {})) {
+      if ((rawGroupedAlerts[t] || []).length > 0 && !seen.has(t)) {
+        seen.add(t);
+        list.push({ key: t, label: getFlagName(t) || t });
+      }
+    }
+    for (const t of Object.keys(groupedInfoAlerts || {})) {
+      if ((groupedInfoAlerts[t] || []).length > 0 && !seen.has(t)) {
+        seen.add(t);
+        list.push({ key: t, label: getFlagName(t) || t });
+      }
+    }
+    for (const t of Object.keys(groupedProactiveAlerts || {})) {
+      if ((groupedProactiveAlerts[t] || []).length > 0 && !seen.has(t)) {
+        seen.add(t);
+        list.push({ key: t, label: PROACTIVE_TYPE_LABELS[t] || t });
+      }
+    }
+    return list;
+  }, [rawGroupedAlerts, groupedInfoAlerts, groupedProactiveAlerts, getFlagName, PROACTIVE_TYPE_LABELS]);
+
+  const itemMatchesAlertFilters = (item, typeKey) => {
+    if (alertTypeFilter !== "all" && typeKey !== alertTypeFilter) return false;
+    if (alertPriorityFilter !== "all" && getAlertPriorityTier(typeKey) !== alertPriorityFilter) return false;
+    const q = alertSearchQuery.trim().toLowerCase();
+    if (q) {
+      const typeLabel = PROACTIVE_TYPE_LABELS[typeKey] || getFlagName(typeKey) || typeKey;
+      const hay = `${typeLabel} ${getAlertSearchText(item, typeKey)}`;
+      if (!hay.toLowerCase().includes(q)) return false;
+    }
+    return true;
+  };
+
+  const groupedAlerts = useMemo(() => {
+    const out = {};
+    for (const [t, arr] of Object.entries(rawGroupedAlerts || {})) {
+      const kept = (arr || []).filter(a => itemMatchesAlertFilters(a, t));
+      if (kept.length > 0) out[t] = kept;
+    }
+    return out;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rawGroupedAlerts, alertSearchQuery, alertPriorityFilter, alertTypeFilter]);
+
+  const filteredGroupedInfoAlerts = useMemo(() => {
+    const out = {};
+    for (const [t, arr] of Object.entries(groupedInfoAlerts || {})) {
+      const kept = (arr || []).filter(na => itemMatchesAlertFilters(na, t));
+      if (kept.length > 0) out[t] = kept;
+    }
+    return out;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [groupedInfoAlerts, alertSearchQuery, alertPriorityFilter, alertTypeFilter]);
+
+  const filteredGroupedProactiveAlerts = useMemo(() => {
+    const out = {};
+    for (const [t, arr] of Object.entries(groupedProactiveAlerts || {})) {
+      const kept = (arr || []).filter(pa => itemMatchesAlertFilters(pa, t));
+      if (kept.length > 0) out[t] = kept;
+    }
+    return out;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [groupedProactiveAlerts, alertSearchQuery, alertPriorityFilter, alertTypeFilter]);
+
+  const filteredVisibleCount =
+    Object.values(groupedAlerts).reduce((s, a) => s + a.length, 0) +
+    Object.values(filteredGroupedInfoAlerts).reduce((s, a) => s + a.length, 0) +
+    Object.values(filteredGroupedProactiveAlerts).reduce((s, a) => s + a.length, 0);
+  const hasActiveAlertFilters = Boolean(alertSearchQuery.trim() || alertPriorityFilter !== "all" || alertTypeFilter !== "all");
+
   const handleMarkNoActionResolved = (na) => {
     const alertId = na.fingerprintHash || `${na.flagType}-${na.flagDetail || ""}`;
     if (!alertId || exitingAlertKeys.has(alertId)) return;
@@ -1148,7 +1259,13 @@ export default function AlertSelectionView({
       const res = await fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "bulk_ignore_alerts", alerts, ignoreReason: bulkIgnoreReason, sessionId }),
+        body: JSON.stringify({
+          action: "bulk_ignore_alerts",
+          alerts,
+          ignoreReason: bulkIgnoreReason,
+          ...(bulkReviewAfterDate ? { reviewAfterDate: bulkReviewAfterDate } : {}),
+          sessionId,
+        }),
       });
       const data = await res.json();
       if (!data.success) { setAcceptError(data.error || "Bulk ignore failed"); return; }
@@ -1196,6 +1313,7 @@ export default function AlertSelectionView({
       setBulkMode(false);
       setShowBulkIgnoreModal(false);
       setBulkIgnoreReason("");
+      setBulkReviewAfterDate("");
 
       if (updatedAlerts.length === 0 && allNoActionResolved()) {
         handlePostClear([], resolvedNoActionFlags);
@@ -1636,6 +1754,160 @@ export default function AlertSelectionView({
       }
     } catch (err) {
       setAcceptError(`Bulk task error: ${err.message}`);
+    } finally {
+      setProactiveBulkSubmitting(false);
+    }
+  };
+
+  const applyQuickAdjustProactivePatch = (targetAlert, data = {}) => {
+    const upd = data?.updates && typeof data.updates === "object" ? data.updates : data;
+    setProactiveAlerts(prev => prev.map(a => {
+      if ((targetAlert.alertKey && a.alertKey === targetAlert.alertKey) || (targetAlert.rowIndex != null && a.rowIndex === targetAlert.rowIndex)) {
+        const nextMeta = {
+          ...(a.metadata || {}),
+          ...(upd.feeRevenue !== undefined ? { feeRevenue: String(upd.feeRevenue) } : {}),
+          ...(upd.rechargedExpenses !== undefined ? { rechargedExpenses: String(upd.rechargedExpenses) } : {}),
+          ...(upd.billableBudget !== undefined ? { billableBudget: String(upd.billableBudget), revenue: String(upd.billableBudget) } : {}),
+          ...(upd.directCosts !== undefined ? { directCosts: String(upd.directCosts) } : {}),
+          ...(upd.startDateSheet ? { startDate: String(upd.startDateSheet) } : {}),
+          ...(upd.endDateSheet ? { endDate: String(upd.endDateSheet) } : {}),
+          ...(data.diff !== undefined ? { diff: String(Number(data.diff || 0).toFixed(2)) } : {}),
+          ...(data.uninvoicedAmount !== undefined ? { uninvoicedAmount: String(Number(data.uninvoicedAmount || 0).toFixed(2)) } : {}),
+          ...(data.uninvoicedFee !== undefined ? { uninvoicedFee: String(Number(data.uninvoicedFee || 0).toFixed(2)) } : {}),
+          ...(data.uninvoicedRecharged !== undefined ? { uninvoicedRecharged: String(Number(data.uninvoicedRecharged || 0).toFixed(2)) } : {}),
+          ...(targetAlert.alertType === "unreceived_expenses" && data.diff !== undefined ? { unreceivedAmount: String(Number(data.diff || 0).toFixed(2)) } : {}),
+        };
+        return {
+          ...a,
+          ...(nextMeta.feeRevenue !== undefined ? { feeRevenue: nextMeta.feeRevenue } : {}),
+          ...(nextMeta.rechargedExpenses !== undefined ? { rechargedExpenses: nextMeta.rechargedExpenses } : {}),
+          ...(nextMeta.billableBudget !== undefined ? { billableBudget: nextMeta.billableBudget, revenue: nextMeta.billableBudget } : {}),
+          ...(nextMeta.directCosts !== undefined ? { directCosts: nextMeta.directCosts } : {}),
+          ...(nextMeta.startDate !== undefined ? { startDate: nextMeta.startDate } : {}),
+          ...(nextMeta.endDate !== undefined ? { endDate: nextMeta.endDate } : {}),
+          ...(nextMeta.diff !== undefined ? { diff: nextMeta.diff } : {}),
+          ...(nextMeta.unreceivedAmount !== undefined ? { unreceivedAmount: nextMeta.unreceivedAmount } : {}),
+          ...(nextMeta.uninvoicedAmount !== undefined ? { uninvoicedAmount: nextMeta.uninvoicedAmount } : {}),
+          metadata: nextMeta,
+        };
+      }
+      return a;
+    }));
+  };
+
+  const handleInfoAlertSnoozed = (na) => {
+    if (!na) return;
+    const alertId = na.fingerprintHash || `${na.flagType}-${na.flagDetail || ""}`;
+    const newResolved = new Set(resolvedNoActionFlagsRef.current);
+    newResolved.add(alertId);
+    if (na.fingerprintHash) newResolved.add(na.fingerprintHash);
+    if (na.id) newResolved.add(na.id);
+    if (na.flagDetail) newResolved.add(`${na.flagType}-${na.flagDetail}`);
+    newResolved.add(na.flagType);
+    resolvedNoActionFlagsRef.current = newResolved;
+    setResolvedNoActionFlags(newResolved);
+
+    let clearedFlagType = false;
+    setClientsWithFlags(prev => prev.map(c => {
+      if (c.clientName !== selectedClient?.clientName) return c;
+      const updatedCounts = { ...(c.alertCounts || {}) };
+      const updatedFlags = { ...(c.flags || {}) };
+      if (updatedCounts[na.flagType] > 0) updatedCounts[na.flagType]--;
+      const remainingOfType = clientNoActionAlerts.filter(n => n.flagType === na.flagType && !isNoActionResolved(n, newResolved));
+      if (remainingOfType.length === 0) {
+        updatedFlags[na.flagType] = false;
+        clearedFlagType = true;
+      }
+      return { ...c, alertCounts: updatedCounts, flags: updatedFlags };
+    }));
+
+    if (sessionId && selectedClient) {
+      fetch("/api/triage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "bulk_resolve_noaction_flags",
+          sessionId,
+          clientName: selectedClient.clientName,
+          flags: [{ flagType: na.flagType, fingerprintHash: na.fingerprintHash || alertId }],
+          clearedFlagKeys: clearedFlagType ? [na.flagType] : [],
+          preserveTaskStatus: true,
+        }),
+      }).catch(() => {});
+    }
+
+    setSnoozedTaskCount(prev => prev + 1);
+    const remainingClientProactive = proactiveAlerts.filter(a => a.clientName === selectedClient?.clientName);
+    const allResolved = clientNoActionAlerts.every(n => isNoActionResolved(n, newResolved) || isStaleInvoiceSuppressedByRetainerAlert(n, remainingClientProactive));
+    if (allResolved && remainingClientProactive.length === 0 && clientAlerts.length === 0) {
+      handlePostClear([], newResolved);
+    }
+  };
+
+  const handleProactiveAlertSnoozed = (targetAlert) => {
+    if (!targetAlert) return;
+    markProactiveAlertDismissed?.(targetAlert, targetAlert.rowIndex);
+    setSnoozedTaskCount(prev => prev + 1);
+    removeResolvedProactiveAlert(targetAlert.alertKey, targetAlert.rowIndex);
+  };
+
+  const proactiveBulkSnooze = async (preset) => {
+    const alerts = proactiveAlerts.filter(a => proactiveBulkSelected.has(getProactiveAlertBulkKey(a)));
+    if (!alerts.length) return;
+    const snoozedUntilIso = computeSnoozePresetIso(preset);
+    if (!snoozedUntilIso) return;
+    const presetLabel = preset === "1_week"
+      ? `Snooze 1 week (${formatSnoozePresetShortDate(snoozedUntilIso)})`
+      : `Until month-end (${formatSnoozePresetShortDate(snoozedUntilIso)})`;
+    try {
+      setProactiveBulkSubmitting(true);
+      setAcceptError("");
+      const payloadAlerts = alerts.map(a => ({ ...a, isProactive: true, proactiveAlertKey: a.alertKey }));
+      const res = await fetch("/api/triage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "bulk_create_tasks",
+          alerts: payloadAlerts,
+          taskNote: `Snoozed (${presetLabel})`,
+          snoozedUntil: new Date(snoozedUntilIso).toISOString(),
+          sessionId,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || "Failed to snooze selected alerts.");
+      }
+
+      const succeededResults = (Array.isArray(data.results) ? data.results : []).filter(r => r && !r.error);
+      const countCreated = succeededResults.length || Number(data.tasksAdded || alerts.length);
+      alerts.forEach(a => markProactiveAlertDismissed?.(a, a.rowIndex));
+
+      const selectedBulkKeys = new Set(alerts.map(a => getProactiveAlertBulkKey(a)).filter(Boolean));
+      const remaining = proactiveAlerts.filter(a => !selectedBulkKeys.has(getProactiveAlertBulkKey(a)));
+      const counts = {};
+      remaining.forEach(a => {
+        const cName = a.clientName || a.metadata?.endClientName || a.metadata?.clientName;
+        if (cName) counts[cName] = (counts[cName] || 0) + 1;
+      });
+      setProactiveCountsByClient(counts);
+      setProactiveAlerts(remaining);
+      try {
+        localStorage.setItem("pulse_cached_proactive_alerts", JSON.stringify(remaining));
+      } catch { }
+
+      setSnoozedTaskCount(prev => prev + countCreated);
+      refreshTaskCount?.(true);
+      setProactiveBulkSelected(new Set());
+      setProactiveBulkMode(false);
+
+      const remainingClientProactive = remaining.filter(a => a.clientName === selectedClient?.clientName);
+      const infoDone = clientNoActionAlerts.every(na => isNoActionResolved(na) || isStaleInvoiceSuppressedByRetainerAlert(na, remainingClientProactive));
+      if (clientAlerts.length === 0 && infoDone && remainingClientProactive.length === 0) {
+        handlePostClear([], resolvedNoActionFlagsRef.current);
+      }
+    } catch (err) {
+      setAcceptError(`Bulk snooze error: ${err.message}`);
     } finally {
       setProactiveBulkSubmitting(false);
     }
@@ -2082,7 +2354,7 @@ export default function AlertSelectionView({
     );
   };
 
-  const totalVisibleAlertsCount = Object.values(groupedAlerts).reduce((sum, arr) => sum + arr.length, 0) + visibleNoActionAlerts.length + clientProactiveAlertsList.length;
+  const totalVisibleAlertsCount = Object.values(rawGroupedAlerts || {}).reduce((sum, arr) => sum + arr.length, 0) + visibleNoActionAlerts.length + clientProactiveAlertsList.length;
 
   const enrichedNoActionRef = React.useRef(new Set());
   React.useEffect(() => {
@@ -2129,10 +2401,10 @@ export default function AlertSelectionView({
             </button>
           )}
           <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
-            {isAdmin && totalVisibleAlertsCount > 1 && (
+            {!currentUser?.isReadOnly && (isAdmin ? totalVisibleAlertsCount > 1 : (visibleNoActionAlerts.length + clientProactiveAlertsList.length) > 1) && (
               <button className="triage-btn" onClick={() => {
                 const next = !(bulkMode || infoBulkMode || proactiveBulkMode);
-                setBulkMode(next);
+                if (isAdmin) setBulkMode(next);
                 setInfoBulkMode(next);
                 setProactiveBulkMode(next);
                 setBulkSelected(new Set());
@@ -2148,15 +2420,98 @@ export default function AlertSelectionView({
             )}
           </div>
         </div>
+        {revalidatedNotice && (
+          <div style={{ marginBottom: "14px", padding: "10px 14px", background: "#ecfdf5", border: "1px solid #6ee7b7", borderRadius: "8px", color: "#065f46", fontSize: "13px", fontWeight: "600", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
+            <span>✓ {revalidatedNotice}</span>
+            <button type="button" onClick={() => setRevalidatedNotice("")} style={{ background: "none", border: "none", color: "#065f46", cursor: "pointer", fontWeight: "700", fontSize: "13px" }}>✕</button>
+          </div>
+        )}
+
         {acceptError && <div style={styles.errorBanner}>{acceptError}</div>}
+
+        {totalVisibleAlertsCount > 1 && (
+          <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center", marginBottom: "16px", padding: "10px 12px", backgroundColor: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px" }}>
+            <input
+              type="text"
+              value={alertSearchQuery}
+              onChange={(e) => setAlertSearchQuery(e.target.value)}
+              placeholder="Search client, job, invoice ref, or keyword..."
+              style={{ flex: "1 1 200px", fontSize: "12.5px", padding: "6px 10px", border: "1px solid #cbd5e1", borderRadius: "6px", backgroundColor: "#ffffff" }}
+            />
+            <div style={{ display: "flex", gap: "5px", flexWrap: "wrap", alignItems: "center" }}>
+              {[
+                { key: "all", label: "All", count: priorityTierCounts.all, bg: "#e2e8f0", color: "#0f172a" },
+                ...ALERT_PRIORITY_TIERS.map((tierKey) => ({
+                  key: tierKey,
+                  label: ALERT_PRIORITY_META[tierKey].label,
+                  count: priorityTierCounts[tierKey] || 0,
+                  bg: ALERT_PRIORITY_META[tierKey].bg,
+                  color: ALERT_PRIORITY_META[tierKey].color,
+                })),
+              ].map((pill) => {
+                const isActive = alertPriorityFilter === pill.key;
+                return (
+                  <button
+                    key={pill.key}
+                    type="button"
+                    onClick={() => setAlertPriorityFilter(pill.key)}
+                    style={{
+                      fontSize: "11.5px",
+                      fontWeight: isActive ? "700" : "500",
+                      padding: "4px 9px",
+                      borderRadius: "999px",
+                      cursor: "pointer",
+                      border: `1px solid ${isActive ? pill.color : "#cbd5e1"}`,
+                      backgroundColor: isActive ? pill.bg : "#ffffff",
+                      color: isActive ? pill.color : "#475569",
+                    }}
+                  >
+                    {pill.label} ({pill.count})
+                  </button>
+                );
+              })}
+            </div>
+            {presentAlertTypes.length > 1 && (
+              <select
+                value={alertTypeFilter}
+                onChange={(e) => setAlertTypeFilter(e.target.value)}
+                style={{ fontSize: "12.5px", padding: "6px 9px", border: "1px solid #cbd5e1", borderRadius: "6px", backgroundColor: "#ffffff", color: "#334155", maxWidth: "220px" }}
+              >
+                <option value="all">All alert types</option>
+                {presentAlertTypes.map((opt) => (
+                  <option key={opt.key} value={opt.key}>{opt.label}</option>
+                ))}
+              </select>
+            )}
+            {hasActiveAlertFilters && (
+              <button
+                type="button"
+                onClick={() => {
+                  setAlertSearchQuery("");
+                  setAlertPriorityFilter("all");
+                  setAlertTypeFilter("all");
+                }}
+                style={{ fontSize: "12px", background: "none", border: "none", color: "#0066cc", cursor: "pointer", fontWeight: "600" }}
+              >
+                Clear
+              </button>
+            )}
+          </div>
+        )}
+
+        {hasActiveAlertFilters && filteredVisibleCount === 0 && (
+          <div style={{ textAlign: "center", padding: "24px", color: "#64748b", fontSize: "13px", border: "1px dashed #cbd5e1", borderRadius: "8px", marginBottom: "16px" }}>
+            No alerts match the current search or filter criteria.
+          </div>
+        )}
 
         {!isAdmin ? (
           <NonAdminAlertListView
             styles={styles}
             sessionId={sessionId}
             groupedAlerts={groupedAlerts}
-            groupedInfoAlerts={groupedInfoAlerts}
-            groupedProactiveAlerts={groupedProactiveAlerts}
+            groupedInfoAlerts={filteredGroupedInfoAlerts}
+            groupedProactiveAlerts={filteredGroupedProactiveAlerts}
             getGroupSectionHeader={getGroupSectionHeader}
             getFlagName={getFlagName}
             PROACTIVE_TYPE_LABELS={PROACTIVE_TYPE_LABELS}
@@ -2179,34 +2534,7 @@ export default function AlertSelectionView({
             setRetainerChangeSendDates={setRetainerChangeSendDates}
             acknowledgeProactiveAlert={acknowledgeProactiveAlert}
             onRemoveResolvedProactiveAlert={removeResolvedProactiveAlert}
-            onUpdateProactiveAlert={(updatedAlert, data) => {
-              setProactiveAlerts(prev => prev.map(a => {
-                if ((updatedAlert.alertKey && a.alertKey === updatedAlert.alertKey) || (updatedAlert.rowIndex != null && a.rowIndex === updatedAlert.rowIndex)) {
-                  const nextMeta = {
-                    ...(a.metadata || {}),
-                    feeRevenue: String(data.feeRevenue),
-                    rechargedExpenses: String(data.rechargedExpenses),
-                    billableBudget: String(data.billableBudget),
-                    revenue: String(data.billableBudget),
-                    uninvoicedAmount: String(Number(data.uninvoicedAmount || 0).toFixed(2)),
-                    uninvoicedFee: String(Number(data.uninvoicedFee || 0).toFixed(2)),
-                    uninvoicedRecharged: String(Number(data.uninvoicedRecharged || 0).toFixed(2)),
-                  };
-                  return {
-                    ...a,
-                    feeRevenue: nextMeta.feeRevenue,
-                    rechargedExpenses: nextMeta.rechargedExpenses,
-                    billableBudget: nextMeta.billableBudget,
-                    revenue: nextMeta.revenue,
-                    uninvoicedAmount: nextMeta.uninvoicedAmount,
-                    uninvoicedFee: nextMeta.uninvoicedFee,
-                    uninvoicedRecharged: nextMeta.uninvoicedRecharged,
-                    metadata: nextMeta,
-                  };
-                }
-                return a;
-              }));
-            }}
+            onUpdateProactiveAlert={applyQuickAdjustProactivePatch}
             acknowledgingKey={acknowledgingKey}
             exitingAlertKeys={exitingAlertKeys}
             onNavInvoices={onNavInvoices}
@@ -2219,6 +2547,16 @@ export default function AlertSelectionView({
             onViewExpenseDetails={openExpenseDetailsFromAlert}
             onDeleteInvoice={setDeleteInvoiceTarget}
             onDeleteExpense={setDeleteExpenseTarget}
+            proactiveBulkMode={proactiveBulkMode}
+            proactiveBulkSelected={proactiveBulkSelected}
+            setProactiveBulkSelected={setProactiveBulkSelected}
+            proactiveBulkSubmitting={proactiveBulkSubmitting}
+            bulkAcknowledgeProactive={bulkAcknowledgeProactive}
+            proactiveBulkSnooze={proactiveBulkSnooze}
+            onOpenProactiveBulkTaskModal={() => setShowProactiveBulkTaskModal(true)}
+            refreshTaskCount={refreshTaskCount}
+            onSnoozeInfoAlert={handleInfoAlertSnoozed}
+            onSnoozeProactiveAlert={handleProactiveAlertSnoozed}
           />
         ) : (
           <>
@@ -2414,8 +2752,8 @@ export default function AlertSelectionView({
                 })()}
 
                 <div>
-                  {Object.keys(groupedInfoAlerts).map(type => {
-                    const groupAlerts = groupedInfoAlerts[type];
+                  {Object.keys(filteredGroupedInfoAlerts).map(type => {
+                    const groupAlerts = filteredGroupedInfoAlerts[type];
                     return (
                       <div key={type} style={{ marginBottom: "20px" }}>
                         <h3 style={{ fontSize: "14px", fontWeight: "bold", color: "#1976d2", margin: "0 0 10px 0", display: "flex", alignItems: "center" }}>
@@ -2644,6 +2982,17 @@ export default function AlertSelectionView({
                                             ↻ Re-run
                                           </button>
                                         )}
+                                        <AlertSnoozeMenu
+                                          alert={na}
+                                          isProactive={false}
+                                          isInfo={true}
+                                          sessionId={sessionId}
+                                          isReadOnly={Boolean(currentUser?.isReadOnly)}
+                                          refreshTaskCount={refreshTaskCount}
+                                          onSnoozed={() => handleInfoAlertSnoozed(na)}
+                                          onCustomTask={() => openCreateTaskModal(na, false, true)}
+                                          buttonStyle={{ fontSize: "12px", padding: "4px 10px" }}
+                                        />
                                         <button className="triage-btn"
                                           onClick={() => openCreateTaskModal(na, false, true)}
                                           style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px", color: "#7c3aed", borderColor: "#c4b5fd" }}
@@ -2771,14 +3120,38 @@ export default function AlertSelectionView({
                 })()}
 
                 <div>
-                  {Object.keys(groupedProactiveAlerts).map(type => {
-                    const groupAlerts = groupedProactiveAlerts[type];
+                  {Object.keys(filteredGroupedProactiveAlerts).map(type => {
+                    const groupAlerts = filteredGroupedProactiveAlerts[type];
+                    const groupKeys = groupAlerts.map(a => getProactiveAlertBulkKey(a)).filter(Boolean);
+                    const allGroupSelected = groupKeys.length > 0 && groupKeys.every(k => proactiveBulkSelected.has(k));
                     return (
                       <div key={type} style={{ marginBottom: "20px" }}>
-                        <h3 style={{ fontSize: "14px", fontWeight: "bold", color: "#1976d2", margin: "0 0 10px 0", display: "flex", alignItems: "center" }}>
-                          <span>{PROACTIVE_TYPE_LABELS[type] || type || "Proactive Alert"}</span>
-                          {isAdmin && clientHasManager && ADMIN_ONLY_ALERT_TYPES.has(type) && <AdminBadge show={clientHasManager} />}
-                        </h3>
+                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", margin: "0 0 10px 0" }}>
+                          <h3 style={{ fontSize: "14px", fontWeight: "bold", color: "#1976d2", margin: 0, display: "flex", alignItems: "center" }}>
+                            <span>{PROACTIVE_TYPE_LABELS[type] || type || "Proactive Alert"}</span>
+                            {isAdmin && clientHasManager && ADMIN_ONLY_ALERT_TYPES.has(type) && <AdminBadge show={clientHasManager} />}
+                          </h3>
+                          {proactiveBulkMode && groupKeys.length > 0 && (
+                            <button
+                              type="button"
+                              className="triage-btn"
+                              onClick={() => {
+                                setProactiveBulkSelected(prev => {
+                                  const next = new Set(prev);
+                                  if (allGroupSelected) {
+                                    groupKeys.forEach(k => next.delete(k));
+                                  } else {
+                                    groupKeys.forEach(k => next.add(k));
+                                  }
+                                  return next;
+                                });
+                              }}
+                              style={{ ...styles.buttonSecondary, fontSize: "11px", padding: "3px 10px", whiteSpace: "nowrap" }}
+                            >
+                              {allGroupSelected ? "Deselect group" : "Select group"}
+                            </button>
+                          )}
+                        </div>
                         <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
                           {groupAlerts.map((alert, idx) => {
                             const m = alert.metadata || {};
@@ -3041,6 +3414,23 @@ export default function AlertSelectionView({
                                           return <div><strong>Revenue:</strong> £{parseFloat(revTotalStr).toFixed(2)}</div>;
                                         })()}
                                         <div style={{ marginTop: "4px", color: "#c62828" }}>Over a month elapsed with zero real invoices sent.</div>
+                                        {(() => {
+                                          const cName = alert.clientName || selectedClient?.clientName || "";
+                                          const cInfo = getClientInfoForAlert(alert, cName);
+                                          const tClientId = cInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
+                                          return (
+                                            <ProactiveJobQuickActions
+                                              alert={alert}
+                                              clientName={cName}
+                                              clientId={tClientId}
+                                              sessionId={sessionId}
+                                              isAdmin={isAdmin}
+                                              user={currentUser}
+                                              onResolved={() => removeResolvedProactiveAlert(alert.alertKey, alert.rowIndex)}
+                                              onUpdated={(a, data) => applyQuickAdjustProactivePatch(a, data)}
+                                            />
+                                          );
+                                        })()}
                                       </div>
                                     )}
 
@@ -3056,25 +3446,22 @@ export default function AlertSelectionView({
                                           const rechInvNum = parseFloat(m.rechargedInvoiced ?? alert.rechargedInvoiced ?? 0);
                                           const revTotalStr = m.billableBudget || m.revenue || alert.revenue;
                                           const invTotalStr = m.totalInvoiced || alert.totalInvoiced;
+                                          const uninvNum = parseFloat(m.uninvoicedAmount || alert.uninvoicedAmount || 0);
+                                          const hasRechRows = rechExpNum > 0 || rechInvNum > 0;
+                                          const compRows = [
+                                            ...(hasRechRows ? [
+                                              { label: "Fee revenue", budget: feeRevNum, actuals: feeInvNum, diff: Math.max(0, feeRevNum - feeInvNum) },
+                                              { label: "Recharged expenses", budget: rechExpNum, actuals: rechInvNum, diff: Math.max(0, rechExpNum - rechInvNum) },
+                                            ] : []),
+                                            { label: "Total billable", budget: parseFloat(revTotalStr || 0), actuals: parseFloat(invTotalStr || 0), diff: uninvNum, isTotal: true },
+                                          ];
                                           return (
-                                            <>
-                                              {revTotalStr && (
-                                                rechExpNum > 0 ? (
-                                                  <div>
-                                                    <strong>Billable budget:</strong> £{parseFloat(revTotalStr).toFixed(2)}{" "}
-                                                    <span style={{ color: "#64748b" }}>(£{feeRevNum.toFixed(2)} fee + £{rechExpNum.toFixed(2)} recharged expenses)</span>
-                                                  </div>
-                                                ) : (
-                                                  <div><strong>Revenue:</strong> £{parseFloat(revTotalStr).toFixed(2)}</div>
-                                                )
-                                              )}
-                                              {invTotalStr && (rechExpNum > 0 || rechInvNum > 0) && (
-                                                <div>
-                                                  <strong>Invoiced (sent/paid):</strong> £{parseFloat(invTotalStr).toFixed(2)}{" "}
-                                                  <span style={{ color: "#64748b" }}>(£{feeInvNum.toFixed(2)} fee + £{rechInvNum.toFixed(2)} recharged expenses)</span>
-                                                </div>
-                                              )}
-                                            </>
+                                            <ProactiveFinancialComparisonTable
+                                              alertType="uninvoiced_revenue"
+                                              actualsHeader="Invoiced (real)"
+                                              diffHeader="Uninvoiced"
+                                              rows={compRows}
+                                            />
                                           );
                                         })()}
                                         {m.uninvoicedAmount && <div style={{ marginTop: "4px", fontWeight: "600", color: "#c62828" }}>£{parseFloat(m.uninvoicedAmount).toFixed(2)} uninvoiced (placeholders and drafts excluded)</div>}
@@ -3143,13 +3530,42 @@ export default function AlertSelectionView({
                                           {clientName && <div><strong>End client:</strong> {clientName}</div>}
                                           {jName && <div><strong>Job:</strong> {jName}{pCode ? ` [${pCode}]` : ""}</div>}
                                           {eDate && <div><strong>Job ended:</strong> {formatJobEndDateDisplay(eDate, eDate)}</div>}
-                                          {dCosts && <div><strong>Direct cost budget:</strong> £{parseFloat(dCosts).toFixed(2)}</div>}
+                                          {(() => {
+                                            const budgetNum = parseFloat(dCosts || 0);
+                                            const unrecNum = parseFloat(unrecAmt || 0);
+                                            const receivedNum = Math.max(0, Math.round((budgetNum - unrecNum) * 100) / 100);
+                                            return (
+                                              <ProactiveFinancialComparisonTable
+                                                alertType="unreceived_expenses"
+                                                actualsHeader="Received (real)"
+                                                diffHeader="Unreceived"
+                                                rows={[{ label: "Direct costs", budget: budgetNum, actuals: receivedNum, diff: unrecNum, isTotal: true }]}
+                                              />
+                                            );
+                                          })()}
                                           {unrecAmt && <div style={{ marginTop: "4px", fontWeight: "600", color: "#c62828" }}>£{parseFloat(unrecAmt).toFixed(2)} unreceived (placeholders and estimates excluded)</div>}
                                           {pCount > 0 && (
                                             <div style={{ marginTop: "4px", color: "#d97706" }}>
                                               {pCount} expense{pCount > 1 ? "s" : ""} totalling £{pTotal.toFixed(2)} {pCount > 1 ? "are placeholders - not counted as received above." : "is a placeholder - not counted as received above."}
                                             </div>
                                           )}
+                                          {(() => {
+                                            const cName = alert.clientName || selectedClient?.clientName || "";
+                                            const cInfo = getClientInfoForAlert(alert, cName);
+                                            const tClientId = cInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
+                                            return (
+                                              <ProactiveJobQuickActions
+                                                alert={alert}
+                                                clientName={cName}
+                                                clientId={tClientId}
+                                                sessionId={sessionId}
+                                                isAdmin={isAdmin}
+                                                user={currentUser}
+                                                onResolved={() => removeResolvedProactiveAlert(alert.alertKey, alert.rowIndex)}
+                                                onUpdated={(a, data) => applyQuickAdjustProactivePatch(a, data)}
+                                              />
+                                            );
+                                          })()}
                                         </div>
                                       );
                                     })()}
@@ -3536,26 +3952,18 @@ export default function AlertSelectionView({
                                           {clientName && <div><strong>End client:</strong> {clientName}</div>}
                                           {jName && <div><strong>Job:</strong> {jName}{pCode ? ` [${pCode}]` : ""}</div>}
                                           {eDate && <div><strong>{endLabel}</strong> {eDate}</div>}
-                                          {rev && (
-                                            hasRechargedContext ? (
-                                              <div>
-                                                <strong>Billable budget:</strong> £{parseFloat(rev).toFixed(2)}{" "}
-                                                <span style={{ color: "#64748b" }}>(£{feeRevNum.toFixed(2)} fee + £{rechExpNum.toFixed(2)} recharged expenses)</span>
-                                              </div>
-                                            ) : (
-                                              <div><strong>Revenue budget:</strong> £{parseFloat(rev).toFixed(2)}</div>
-                                            )
-                                          )}
-                                          {inv && (
-                                            hasRechargedContext ? (
-                                              <div>
-                                                <strong>Total invoiced:</strong> £{parseFloat(inv).toFixed(2)}{" "}
-                                                <span style={{ color: "#64748b" }}>(£{feeInvNum.toFixed(2)} fee + £{rechInvNum.toFixed(2)} recharged expenses)</span>
-                                              </div>
-                                            ) : (
-                                              <div><strong>Total invoiced:</strong> £{parseFloat(inv).toFixed(2)}</div>
-                                            )
-                                          )}
+                                          <ProactiveFinancialComparisonTable
+                                            alertType="revenue_mismatch"
+                                            actualsHeader="Invoiced"
+                                            diffHeader="Difference"
+                                            rows={[
+                                              ...(hasRechargedContext ? [
+                                                { label: "Fee revenue", budget: feeRevNum, actuals: feeInvNum, diff: feeInvNum - feeRevNum, signedDiff: true },
+                                                { label: "Recharged expenses", budget: rechExpNum, actuals: rechInvNum, diff: rechInvNum - rechExpNum, signedDiff: true },
+                                              ] : []),
+                                              { label: "Total billable", budget: parseFloat(rev || 0), actuals: parseFloat(inv || 0), diff: parseFloat(inv || 0) - parseFloat(rev || 0), signedDiff: true, isTotal: true },
+                                            ]}
+                                          />
                                           {diff && (
                                             rechDiffNum > 0.01 && Math.abs((parseFloat(inv || 0)) - (parseFloat(rev || 0))) <= 1.0 ? (
                                               <div style={{ marginTop: "4px", fontWeight: "600", color: "#c62828" }}>
@@ -3568,6 +3976,23 @@ export default function AlertSelectionView({
                                               </div>
                                             )
                                           )}
+                                          {!(alert.isRetainer || m.isRetainer) && (() => {
+                                            const cName = alert.clientName || selectedClient?.clientName || "";
+                                            const cInfo = getClientInfoForAlert(alert, cName);
+                                            const tClientId = cInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
+                                            return (
+                                              <ProactiveJobQuickActions
+                                                alert={alert}
+                                                clientName={cName}
+                                                clientId={tClientId}
+                                                sessionId={sessionId}
+                                                isAdmin={isAdmin}
+                                                user={currentUser}
+                                                onResolved={() => removeResolvedProactiveAlert(alert.alertKey, alert.rowIndex)}
+                                                onUpdated={(a, data) => applyQuickAdjustProactivePatch(a, data)}
+                                              />
+                                            );
+                                          })()}
                                         </div>
                                       );
                                     })()}
@@ -3599,9 +4024,36 @@ export default function AlertSelectionView({
                                           {clientName && <div><strong>End client:</strong> {clientName}</div>}
                                           {jName && <div><strong>Job:</strong> {jName}{pCode ? ` [${pCode}]` : ""}</div>}
                                           {eDate && <div><strong>{endLabel}</strong> {eDate}</div>}
-                                          {dCosts && <div><strong>Direct cost budget:</strong> £{parseFloat(dCosts).toFixed(2)}</div>}
-                                          {expenses && <div><strong>Total expenses:</strong> £{parseFloat(expenses).toFixed(2)}</div>}
+                                          {(() => {
+                                            const budgetVal = parseFloat(m.expectedForRow ?? alert.expectedForRow ?? dCosts ?? 0);
+                                            const expVal = parseFloat(expenses || 0);
+                                            return (
+                                              <ProactiveFinancialComparisonTable
+                                                alertType="direct_costs_mismatch"
+                                                actualsHeader="Expenses"
+                                                diffHeader="Difference"
+                                                rows={[{ label: "Direct costs", budget: budgetVal, actuals: expVal, diff: expVal - budgetVal, signedDiff: true, isTotal: true }]}
+                                              />
+                                            );
+                                          })()}
                                           {diff && <div style={{ marginTop: "4px", fontWeight: "600", color: "#c62828" }}>Difference: £{parseFloat(diff).toFixed(2)}</div>}
+                                          {!(alert.isRetainer || m.isRetainer) && (() => {
+                                            const cName = alert.clientName || selectedClient?.clientName || "";
+                                            const cInfo = getClientInfoForAlert(alert, cName);
+                                            const tClientId = cInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
+                                            return (
+                                              <ProactiveJobQuickActions
+                                                alert={alert}
+                                                clientName={cName}
+                                                clientId={tClientId}
+                                                sessionId={sessionId}
+                                                isAdmin={isAdmin}
+                                                user={currentUser}
+                                                onResolved={() => removeResolvedProactiveAlert(alert.alertKey, alert.rowIndex)}
+                                                onUpdated={(a, data) => applyQuickAdjustProactivePatch(a, data)}
+                                              />
+                                            );
+                                          })()}
                                         </div>
                                       );
                                     })()}
@@ -3739,6 +4191,7 @@ export default function AlertSelectionView({
 
                                     {alert.alertType === "deleted_invoice" && (() => {
                                       const isCnDeleted = isCreditNoteAlert(alert);
+                                      const acctLabelInv = m.accountingTool || alert.accountingTool || "your accounting system";
                                       return (
                                       <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                                         {(m.endClientName || alert.endClientName) && <div><strong>End client:</strong> {m.endClientName || alert.endClientName}</div>}
@@ -3748,14 +4201,16 @@ export default function AlertSelectionView({
                                         {(m.sentDate || alert.sentDate) && <div><strong>{isCnDeleted ? "Issue date:" : "Sent date:"}</strong> {m.sentDate || alert.sentDate}</div>}
                                         <div style={{ marginTop: "4px", color: "#c62828" }}>
                                           {isCnDeleted
-                                            ? "Credit note reference appears in Pulse confirmed jobs but was not found in the accounting system (it may have been deleted or voided)."
-                                            : "Invoice reference appears in Pulse confirmed jobs but was not found in the accounting system (it may have been deleted or voided in Xero)."}
+                                            ? `Credit note reference appears in Pulse confirmed jobs but was not found in the accounting system (it may have been deleted or voided in ${acctLabelInv}).`
+                                            : `Invoice reference appears in Pulse confirmed jobs but was not found in the accounting system (it may have been deleted or voided in ${acctLabelInv}).`}
                                         </div>
                                       </div>
                                       );
                                     })()}
 
-                                    {alert.alertType === "deleted_expense" && (
+                                    {alert.alertType === "deleted_expense" && (() => {
+                                      const acctLabelExp = m.accountingTool || alert.accountingTool || "your accounting system";
+                                      return (
                                       <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                                         {(m.endClientName || alert.endClientName) && <div><strong>End client:</strong> {m.endClientName || alert.endClientName}</div>}
                                         {(m.jobName || alert.jobName) && <div><strong>Job:</strong> {m.jobName || alert.jobName}</div>}
@@ -3764,10 +4219,11 @@ export default function AlertSelectionView({
                                         {(m.amount || alert.amount) && <div><strong>Amount:</strong> £{parseFloat(String(m.amount || alert.amount).replace(/[£,\s]/g, "")).toFixed(2)}</div>}
                                         {(m.recDate || alert.recDate) && <div><strong>Date:</strong> {m.recDate || alert.recDate}</div>}
                                         <div style={{ marginTop: "4px", color: "#c62828" }}>
-                                          Expense reference appears in Pulse but was not found in the accounting system (it may have been deleted or voided in Xero).
+                                          Expense reference appears in Pulse but was not found in the accounting system (it may have been deleted or voided in {acctLabelExp}).
                                         </div>
                                       </div>
-                                    )}
+                                      );
+                                    })()}
 
                                     {alert.alertType === "job_structure_error" && (
                                       <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
@@ -4073,6 +4529,13 @@ export default function AlertSelectionView({
                                       </div>
                                     )}
 
+                                    {alert.alertType === "unallocated_credit_note" && (
+                                      <UnallocatedCreditNoteCard
+                                        alert={alert}
+                                        onViewInvoiceDetails={openInvoiceDetailsFromAlert}
+                                      />
+                                    )}
+
                                     {!KNOWN_PROACTIVE_TYPES.has(alert.alertType) && (
                                       <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                                         {(m.endClientName || alert.endClientName) && <div><strong>End client:</strong> {m.endClientName || alert.endClientName}</div>}
@@ -4110,7 +4573,7 @@ export default function AlertSelectionView({
                                               {jobTarget && (
                                                 <button
                                                   className="triage-btn"
-                                                  onClick={() => handleViewJobOrExpense(jobTarget)}
+                                                  onClick={() => handleViewJobOrExpense({ ...jobTarget, sourceProactiveAlert: alert })}
                                                   style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px", color: "#0284c7", borderColor: "#bae6fd" }}
                                                   title={jobTarget.isOutgoings ? "View Outgoings expense details" : "View and edit job details in pop-up"}
                                                 >
@@ -4205,6 +4668,17 @@ export default function AlertSelectionView({
                                             </>
                                           );
                                         })()}
+                                        <AlertSnoozeMenu
+                                          alert={alert}
+                                          isProactive={true}
+                                          isInfo={false}
+                                          sessionId={sessionId}
+                                          isReadOnly={Boolean(currentUser?.isReadOnly)}
+                                          refreshTaskCount={refreshTaskCount}
+                                          onSnoozed={() => handleProactiveAlertSnoozed(alert)}
+                                          onCustomTask={() => openCreateTaskModal(alert, true)}
+                                          buttonStyle={{ fontSize: "12px", padding: "4px 10px" }}
+                                        />
                                         <button className="triage-btn" onClick={() => openCreateTaskModal(alert, true)} style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px", color: "#7c3aed", borderColor: "#c4b5fd", whiteSpace: "nowrap" }}>Create task</button>
                                         <button
                                           className="triage-btn no-click-spinner"
@@ -4242,6 +4716,22 @@ export default function AlertSelectionView({
                     <span style={{ fontSize: "13px", color: "#5b21b6", fontWeight: "600", flex: 1 }}>
                       {proactiveBulkSelected.size} alert{proactiveBulkSelected.size !== 1 ? "s" : ""} selected
                     </span>
+                    <button className="triage-btn" onClick={() => proactiveBulkSnooze("1_week")} disabled={proactiveBulkSubmitting}
+                      style={{
+                        background: "#fffbeb", color: "#b45309", border: "1px solid #fcd34d", borderRadius: "6px",
+                        padding: "6px 12px", fontWeight: "600", fontSize: "12px", cursor: "pointer",
+                        opacity: proactiveBulkSubmitting ? 0.5 : 1
+                      }}>
+                      Snooze 1 week
+                    </button>
+                    <button className="triage-btn" onClick={() => proactiveBulkSnooze("month_end")} disabled={proactiveBulkSubmitting}
+                      style={{
+                        background: "#fffbeb", color: "#b45309", border: "1px solid #fcd34d", borderRadius: "6px",
+                        padding: "6px 12px", fontWeight: "600", fontSize: "12px", cursor: "pointer",
+                        opacity: proactiveBulkSubmitting ? 0.5 : 1
+                      }}>
+                      Until month-end
+                    </button>
                     <button className="triage-btn" onClick={bulkAcknowledgeProactive} disabled={proactiveBulkSubmitting}
                       style={{
                         background: "#f5f3ff", color: "#7c3aed", border: "1px solid #c4b5fd", borderRadius: "6px",
@@ -4321,6 +4811,25 @@ export default function AlertSelectionView({
               <p style={styles.modalSubtitle}>These alerts will be marked as ignored and removed from future triage runs.</p>
               <textarea value={bulkIgnoreReason} onChange={e => setBulkIgnoreReason(e.target.value)}
                 placeholder="Reason for ignoring (optional)..." style={styles.modalTextarea} autoFocus />
+              <div style={{ marginTop: "10px", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                <label style={{ fontSize: "12.5px", fontWeight: "600", color: "#475569" }}>Review after (optional):</label>
+                <DateInput
+                  outputFormat="iso"
+                  value={bulkReviewAfterDate}
+                  min={new Date().toISOString().split("T")[0]}
+                  onChange={(e) => setBulkReviewAfterDate(e.target.value)}
+                  style={{ width: "auto", fontSize: "12.5px", padding: "5px 8px", border: "1px solid #cbd5e1", borderRadius: "4px" }}
+                />
+                {bulkReviewAfterDate && (
+                  <button
+                    type="button"
+                    onClick={() => setBulkReviewAfterDate("")}
+                    style={{ fontSize: "12px", background: "none", border: "none", color: "#64748b", cursor: "pointer" }}
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
               <div style={styles.modalButtons}>
                 <button className="triage-btn" onClick={() => setShowBulkIgnoreModal(false)} style={styles.buttonSecondary}>Cancel</button>
                 <button className="triage-btn" onClick={bulkIgnore} disabled={bulkSubmitting}
@@ -4527,6 +5036,43 @@ export default function AlertSelectionView({
               const cName = target.clientName || target.client?.clientName || selectedClient?.clientName;
               const cacheKey = target.clientId || target.client?.clientId || selectedClient?.clientId || (cName && allClientsMap?.[cName]?.clientId) || cName || "";
               if (cacheKey) invalidateCachedClientData?.(cacheKey);
+              const srcAlert = target.sourceProactiveAlert;
+              if (srcAlert?.alertType) {
+                fetch("/api/triage", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    action: "revalidate_proactive_alert",
+                    clientName: srcAlert.clientName || cName || "",
+                    ...(target.clientId || selectedClient?.clientId ? { clientId: target.clientId || selectedClient?.clientId } : {}),
+                    alertType: srcAlert.alertType,
+                    alertKey: srcAlert.alertKey || "",
+                    legacyAlertKey: srcAlert.legacyAlertKey || srcAlert.metadata?.legacyAlertKey || "",
+                    stableJobKey: srcAlert.stableJobKey || srcAlert.metadata?.stableJobKey || "",
+                    confirmedRow: srcAlert.confirmedRow || srcAlert.metadata?.confirmedRow || null,
+                    rowIndex: srcAlert.rowIndex ?? null,
+                    sessionId,
+                  }),
+                })
+                  .then((r) => r.json())
+                  .then((data) => {
+                    if (!data?.success) return;
+                    if (data.resolved) {
+                      removeResolvedProactiveAlert(srcAlert.alertKey, srcAlert.rowIndex);
+                      setRevalidatedNotice(data.message || "Alert automatically cleared after saving job changes.");
+                    } else if (data.updatedAlert) {
+                      setProactiveAlerts((prev) =>
+                        prev.map((a) =>
+                          (srcAlert.alertKey && a.alertKey === srcAlert.alertKey) ||
+                          (srcAlert.rowIndex != null && a.rowIndex === srcAlert.rowIndex)
+                            ? { ...a, ...data.updatedAlert, metadata: { ...(a.metadata || {}), ...(data.updatedAlert.metadata || {}) } }
+                            : a
+                        )
+                      );
+                    }
+                  })
+                  .catch(() => { });
+              }
             }
           }}
         />

@@ -2004,15 +2004,31 @@ export default function JobsView({
     }
   };
 
+  const isJobStalePipeline = useCallback((job) => {
+    if (!job || !isPipelineJob(job) || isJobCopiedToConfirmed(job) || isJobZeroPercent(job)) return false;
+    const todayMid = new Date();
+    todayMid.setHours(0, 0, 0, 0);
+    const startTs = parseSheetDateToTs(job.rows?.[0]?.startDate || job.startDate);
+    if (startTs !== null && startTs < todayMid.getTime()) return true;
+    const updatedRaw = job.updatedAt || job.createdAt || job.rows?.[0]?.updatedAt || "";
+    const updMs = updatedRaw ? Date.parse(updatedRaw) : NaN;
+    if (Number.isFinite(updMs)) {
+      const daysOld = Math.floor((todayMid.getTime() - updMs) / (24 * 60 * 60 * 1000));
+      if (daysOld > 30) return true;
+    }
+    return false;
+  }, [isPipelineJob, isJobCopiedToConfirmed, isJobZeroPercent]);
+
   // Base matched jobs and filter pill counts computed in a single pass
   const { baseMatchedJobs, counts } = useMemo(() => {
     if (!jobsData || !Array.isArray(jobsData)) {
-      return { baseMatchedJobs: [], counts: { all: 0, confirmed: 0, pipeline: 0 } };
+      return { baseMatchedJobs: [], counts: { all: 0, confirmed: 0, pipeline: 0, stalePipeline: 0 } };
     }
     const hasSearch = Boolean(searchQuery.trim());
     const matched = [];
     let conf = 0;
     let pipe = 0;
+    let stalePipe = 0;
 
     for (let i = 0; i < jobsData.length; i++) {
       const j = jobsData[i];
@@ -2036,14 +2052,16 @@ export default function JobsView({
       if (hasSearch && !isJobMatchSearch(j, searchQuery, draftEdits, searchScope)) continue;
 
       matched.push(j);
-      if (isPipe) pipe++;
-      else conf++;
+      if (isPipe) {
+        pipe++;
+        if (isJobStalePipeline(j)) stalePipe++;
+      } else conf++;
     }
 
     if (effectiveViewMode !== "modern") {
       return {
         baseMatchedJobs: matched,
-        counts: { all: conf + pipe, confirmed: conf, pipeline: pipe }
+        counts: { all: conf + pipe, confirmed: conf, pipeline: pipe, stalePipeline: stalePipe }
       };
     }
 
@@ -2154,18 +2172,19 @@ export default function JobsView({
       groupedConf++;
     }
 
+    const stalePipeCountFinal = finalMatched.filter(isJobStalePipeline).length;
     return {
       baseMatchedJobs: finalMatched,
-      counts: { all: groupedConf + pipe, confirmed: groupedConf, pipeline: pipe }
+      counts: { all: groupedConf + pipe, confirmed: groupedConf, pipeline: pipe, stalePipeline: stalePipeCountFinal }
     };
-  }, [jobsData, showZeroPercentJobs, draftEdits, searchQuery, searchScope, isJobCopiedToConfirmed, isJobZeroPercent, isPipelineJob, effectiveViewMode]);
+  }, [jobsData, showZeroPercentJobs, draftEdits, searchQuery, searchScope, isJobCopiedToConfirmed, isJobZeroPercent, isPipelineJob, isJobStalePipeline, effectiveViewMode]);
 
   // Filtered and sorted jobs list
   const processedJobs = useMemo(() => {
     if (!baseMatchedJobs.length) return [];
     let list = baseMatchedJobs;
 
-    // 1. Filter by Confirmed / Pipeline in modern view
+    // 1. Filter by Confirmed / Pipeline / Stale pipeline in modern view
     if (effectiveViewMode === "modern") {
       if (filterType === "confirmed") {
         list = list.filter((j) => {
@@ -2177,6 +2196,8 @@ export default function JobsView({
           const tab = String(j.tabName || j.status || j.rows?.[0]?.tabName || "").toLowerCase();
           return tab === "pipeline" || tab.includes("pipe");
         });
+      } else if (filterType === "stale_pipeline") {
+        list = list.filter(isJobStalePipeline);
       } else {
         list = [...list];
       }
@@ -2349,7 +2370,7 @@ export default function JobsView({
         }
       }
     });
-  }, [baseMatchedJobs, effectiveViewMode, filterType, jobsTab, jobsSortBy, getJobDateConfTs, searchQuery, searchScope, sortByRelevance]);
+  }, [baseMatchedJobs, effectiveViewMode, filterType, jobsTab, jobsSortBy, getJobDateConfTs, searchQuery, searchScope, sortByRelevance, isJobStalePipeline]);
 
   // Reset progressive render window when filter, tab, client, or search changes
   useEffect(() => {
@@ -2638,7 +2659,8 @@ export default function JobsView({
                       {[
                         { key: "all", label: "All jobs", count: counts.all },
                         { key: "confirmed", label: "Confirmed", count: counts.confirmed },
-                        { key: "pipeline", label: "Pipeline", count: counts.pipeline }
+                        { key: "pipeline", label: "Pipeline", count: counts.pipeline },
+                        { key: "stale_pipeline", label: "Stale pipeline", count: counts.stalePipeline || 0 }
                       ].map((tab) => {
                         const isActive = filterType === tab.key;
                         return (

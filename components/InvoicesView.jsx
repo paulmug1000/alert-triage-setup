@@ -256,6 +256,7 @@ export default function InvoicesView({
   const [jobsSearchTerm, setJobsSearchTerm] = useState("");
   const [invoiceSearchTerm, setInvoiceSearchTerm] = useState("");
   const [invoiceSortOrder, setInvoiceSortOrder] = useState("inv_desc");
+  const [overdueOnly, setOverdueOnly] = useState(false);
   const [expandedRetainerKeys, setExpandedRetainerKeys] = useState(() => new Set());
   const [expandedAllFutureSeriesKeys, setExpandedAllFutureSeriesKeys] = useState(() => new Set());
   const [placementToast, setPlacementToast] = useState(null);
@@ -431,8 +432,30 @@ export default function InvoicesView({
     return list;
   }, [invoicesJobs]);
 
+  const isInvoiceOverdueRow = React.useCallback((inv) => {
+    if (!inv) return false;
+    if (isPlaceholderInvoice(inv.invoiceNo, inv.status)) return false;
+    const st = String(inv.status || "").trim().toLowerCase();
+    if (st === "paid" || st === "paid in full" || st === "voided" || st === "deleted" || st === "draft" || st === "submitted") {
+      return false;
+    }
+    const amt = parseFloat(String(inv.amount ?? 0).replace(/[£$€,\s]/g, "")) || 0;
+    if (amt <= 0.01) return false;
+    const payDate = inv.expectedPayDateObj || null;
+    if (!payDate || isNaN(payDate.getTime())) return false;
+    const todayMid = new Date();
+    todayMid.setHours(0, 0, 0, 0);
+    const payMid = new Date(payDate.getFullYear(), payDate.getMonth(), payDate.getDate());
+    return payMid < todayMid;
+  }, []);
+
+  const overdueInvoicesCount = React.useMemo(
+    () => allInvoices.filter(isInvoiceOverdueRow).length,
+    [allInvoices, isInvoiceOverdueRow]
+  );
+
   const filteredAndSortedInvoices = React.useMemo(() => {
-    let list = allInvoices;
+    let list = overdueOnly ? allInvoices.filter(isInvoiceOverdueRow) : allInvoices;
     if (invoiceSearchTerm.trim()) {
       const q = invoiceSearchTerm.toLowerCase().trim();
       list = list.filter(inv =>
@@ -492,7 +515,7 @@ export default function InvoicesView({
           return String(b.invoiceNo || "").localeCompare(String(a.invoiceNo || ""), undefined, { numeric: true, sensitivity: "base" });
       }
     });
-  }, [allInvoices, invoiceSearchTerm, invoiceSortOrder]);
+  }, [allInvoices, overdueOnly, isInvoiceOverdueRow, invoiceSearchTerm, invoiceSortOrder]);
 
   const initiatePlacement = (promptPayload) => {
     setPlaceModalError("");
@@ -3362,6 +3385,23 @@ export default function InvoicesView({
                       </div>
 
                       <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                        <button
+                          type="button"
+                          onClick={() => setOverdueOnly(prev => !prev)}
+                          style={{
+                            padding: "6px 12px",
+                            borderRadius: "6px",
+                            border: `1px solid ${overdueOnly ? "#dc2626" : "#cbd5e1"}`,
+                            background: overdueOnly ? "#fef2f2" : "#ffffff",
+                            color: overdueOnly ? "#b91c1c" : "#475569",
+                            fontSize: "12.5px",
+                            fontWeight: overdueOnly ? "700" : "600",
+                            cursor: "pointer",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          Overdue only ({overdueInvoicesCount})
+                        </button>
                         <span style={{ fontSize: "13px", color: "#475569", fontWeight: "600" }}>Sort by:</span>
                         <select
                           value={invoiceSortOrder}

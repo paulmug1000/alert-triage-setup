@@ -34,7 +34,7 @@ export default async function handler(req, res) {
     return res.status(429).json({ success: false, error: "Too many requests. Please slow down." });
   }
 
-  const { clientName, clientScriptId, masterScriptId, reconScriptId } = req.body || {};
+  const { clientName, clientScriptId } = req.body || {};
   if (!clientName) {
     return res.status(400).json({ success: false, error: "Missing required clientName parameter." });
   }
@@ -48,8 +48,6 @@ export default async function handler(req, res) {
     const result = await saveScriptIdsToTracker(sheets, {
       clientName,
       clientScriptId,
-      masterScriptId,
-      reconScriptId,
       userEmail: sessionUser.email
     });
     return res.status(200).json({ success: true, ...result });

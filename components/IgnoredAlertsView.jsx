@@ -1,28 +1,153 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import Spinner from "./Spinner";
 import Skeleton from "./Skeleton";
 import { useIgnoredAlerts } from "../hooks/useIgnoredAlerts";
-import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useTriage } from "../contexts/TriageContext";
+import { getFlagName as defaultGetFlagName, PROACTIVE_TYPE_LABELS as DEFAULT_PROACTIVE_LABELS, parseSheetDate } from "../utils/helpers";
 
-export default function IgnoredAlertsView({ styles }) {
+export default function IgnoredAlertsView({
+  styles,
+  getFlagName = defaultGetFlagName,
+  PROACTIVE_TYPE_LABELS = DEFAULT_PROACTIVE_LABELS,
+  topTabsBar = null,
+}) {
   const { acceptError, setAcceptError, setScreen } = useTriage();
   const { ignoredAlerts, isLoadingIgnored, isUnignoring, unignoreAlert, loadIgnoredAlerts } = useIgnoredAlerts(undefined, setAcceptError);
   const [isFixingHashes, setIsFixingHashes] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [clientFilter, setClientFilter] = useState("all");
+  const [typeFilter, setTypeFilter] = useState("all");
+  const [onlyReviewDue, setOnlyReviewDue] = useState(false);
 
   useEffect(() => {
     loadIgnoredAlerts();
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const getReadableType = (alert) => {
+    const raw = alert?.flagType || alert?.alertType || "";
+    return PROACTIVE_TYPE_LABELS[raw] || getFlagName?.(raw) || raw || "Alert";
+  };
+
+  const formatReviewDate = (iso) => {
+    if (!iso) return "";
+    const d = parseSheetDate(iso);
+    if (!d) return iso;
+    return d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+  };
+
+  const clientOptions = useMemo(() => {
+    return Array.from(new Set((ignoredAlerts || []).map((a) => String(a?.clientName || "").trim()).filter(Boolean)))
+      .sort((a, b) => a.localeCompare(b));
+  }, [ignoredAlerts]);
+
+  const typeOptions = useMemo(() => {
+    const map = new Map();
+    for (const a of ignoredAlerts || []) {
+      const key = String(a?.flagType || a?.alertType || "").trim();
+      if (!key || map.has(key)) continue;
+      map.set(key, getReadableType(a));
+    }
+    return Array.from(map.entries()).sort((a, b) => a[1].localeCompare(b[1]));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ignoredAlerts]);
+
+  const reviewDueCount = useMemo(
+    () => (ignoredAlerts || []).filter((a) => a.isReviewDue).length,
+    [ignoredAlerts]
+  );
+
+  const filteredAlerts = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return (ignoredAlerts || []).filter((a) => {
+      if (clientFilter !== "all" && String(a.clientName || "").trim() !== clientFilter) return false;
+      const tKey = String(a?.flagType || a?.alertType || "").trim();
+      if (typeFilter !== "all" && tKey !== typeFilter) return false;
+      if (onlyReviewDue && !a.isReviewDue) return false;
+      if (q) {
+        const hay = `${a.clientName || ""} ${getReadableType(a)} ${a.alertSummary || ""} ${a.ignoreReason || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ignoredAlerts, clientFilter, typeFilter, onlyReviewDue, searchQuery]);
+
+  const hasFilters = Boolean(searchQuery.trim() || clientFilter !== "all" || typeFilter !== "all" || onlyReviewDue);
+
   return (
     <div className="pma-page-container" style={styles.container}>
       <div style={styles.header}>
         <h1 style={styles.title}>Ignored alerts</h1>
-        <p style={styles.subtitle}>Alerts permanently excluded from triage</p>
+        <p style={styles.subtitle}>Alerts permanently excluded from triage unless their underlying data changes</p>
       </div>
+
+      {topTabsBar}
 
       <div style={styles.card}>
         {acceptError && <div style={styles.errorBanner}>{acceptError}</div>}
+
+        {!isLoadingIgnored && ignoredAlerts.length > 0 && (
+          <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center", marginBottom: "14px", paddingBottom: "12px", borderBottom: "1px solid #e2e8f0" }}>
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search by client, alert type, summary, or reason..."
+              style={{ flex: "1 1 220px", fontSize: "13px", padding: "7px 10px", border: "1px solid #cbd5e1", borderRadius: "6px", backgroundColor: "#ffffff" }}
+            />
+            <select
+              value={clientFilter}
+              onChange={(e) => setClientFilter(e.target.value)}
+              style={{ fontSize: "13px", padding: "7px 10px", border: "1px solid #cbd5e1", borderRadius: "6px", backgroundColor: "#ffffff", color: "#334155" }}
+            >
+              <option value="all">All clients ({clientOptions.length})</option>
+              {clientOptions.map((c) => (
+                <option key={c} value={c}>{c}</option>
+              ))}
+            </select>
+            <select
+              value={typeFilter}
+              onChange={(e) => setTypeFilter(e.target.value)}
+              style={{ fontSize: "13px", padding: "7px 10px", border: "1px solid #cbd5e1", borderRadius: "6px", backgroundColor: "#ffffff", color: "#334155" }}
+            >
+              <option value="all">All alert types</option>
+              {typeOptions.map(([k, label]) => (
+                <option key={k} value={k}>{label}</option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => setOnlyReviewDue((v) => !v)}
+              style={{
+                fontSize: "12px",
+                fontWeight: "600",
+                padding: "6px 11px",
+                borderRadius: "999px",
+                cursor: "pointer",
+                border: `1px solid ${onlyReviewDue ? "#d97706" : "#cbd5e1"}`,
+                backgroundColor: onlyReviewDue ? "#fef3c7" : "#f8fafc",
+                color: onlyReviewDue ? "#92400e" : "#475569",
+              }}
+            >
+              Review due ({reviewDueCount})
+            </button>
+            {hasFilters && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery("");
+                  setClientFilter("all");
+                  setTypeFilter("all");
+                  setOnlyReviewDue(false);
+                }}
+                style={{ fontSize: "12px", background: "none", border: "none", color: "#0066cc", cursor: "pointer", fontWeight: "600" }}
+              >
+                Clear filters
+              </button>
+            )}
+          </div>
+        )}
 
         {isLoadingIgnored ? (
           <div style={{ display: "flex", flexDirection: "column", gap: "10px", padding: "8px 0" }}>
@@ -40,22 +165,45 @@ export default function IgnoredAlertsView({ styles }) {
           <div style={{ textAlign: "center", padding: "24px", color: "#666" }}>
             No ignored alerts yet.
           </div>
+        ) : filteredAlerts.length === 0 ? (
+          <div style={{ textAlign: "center", padding: "24px", color: "#64748b", fontSize: "13px" }}>
+            No ignored alerts match your current filters.
+          </div>
         ) : (
           <div>
-            {ignoredAlerts.map((a) => (
+            {filteredAlerts.map((a) => (
               <div key={a.fingerprintHash} style={{
                 ...styles.ignoredAlertCard,
                 ...(a.status === "superseded" ? { background: "#fff8f2", borderColor: "#fed7aa" } : {}),
+                ...(a.isReviewDue ? { borderColor: "#f59e0b", background: "#fffbeb" } : {}),
               }}>
                 <div style={{ flex: 1 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", marginBottom: "4px" }}>
+                    <span style={{ fontSize: "11px", fontWeight: "600", padding: "2px 8px", borderRadius: "999px", background: "#eff6ff", color: "#1d4ed8", border: "1px solid #bfdbfe" }}>
+                      {getReadableType(a)}
+                    </span>
+                    {a.reviewAfterDate && (
+                      <span style={{
+                        fontSize: "11px",
+                        fontWeight: "600",
+                        padding: "2px 8px",
+                        borderRadius: "999px",
+                        background: a.isReviewDue ? "#fef3c7" : "#f1f5f9",
+                        color: a.isReviewDue ? "#92400e" : "#475569",
+                        border: `1px solid ${a.isReviewDue ? "#f59e0b" : "#cbd5e1"}`,
+                      }}>
+                        {a.isReviewDue ? `Review due (${formatReviewDate(a.reviewAfterDate)})` : `Review after ${formatReviewDate(a.reviewAfterDate)}`}
+                      </span>
+                    )}
+                  </div>
                   <div style={{ fontWeight: "600", fontSize: "14px", color: "#1a1a1a" }}>
                     {a.alertSummary || "(no summary)"}
                   </div>
                   <div style={styles.ignoredAlertMeta}>
-                    {a.clientName} · {a.alertType} · {a.status === "superseded" ? "⚠ Data changed since ignored" : `Ignored ${a.lastSeen}`}
+                    {a.clientName} · {a.status === "superseded" ? "⚠ Data changed since ignored" : `Ignored ${a.lastSeen || "—"}`}
                   </div>
                   {a.ignoreReason && (
-                    <div style={{ fontSize: "12px", color: "#888", marginTop: "4px", fontStyle: "italic" }}>
+                    <div style={{ fontSize: "12px", color: "#64748b", marginTop: "4px", fontStyle: "italic" }}>
                       Reason: {a.ignoreReason}
                     </div>
                   )}

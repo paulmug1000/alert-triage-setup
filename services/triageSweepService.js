@@ -41,8 +41,10 @@ import {
   checkPartPaidBalances_,
   checkSalaryForecastInActualMonth_,
   checkExternalSheetSyncErrors_,
+  checkUnallocatedCreditNotes_,
   isAutoLogTimestampNewer_,
   parseAutoLogTimestampMs_,
+  deduplicateProactiveJobAlerts_,
 } from "./proactiveChecks.js";
 import {
   checkAllGASLocks,
@@ -3614,7 +3616,8 @@ export async function handleRunFlagSweep(req, res, sheets) {
                 (hasInvoice && actionableDue && !isPhase7aRelSweep) ? "InvAppList!F1" : "DataChgAlert!A1",
                 (actionableDue && (hasInvoice || hasExpense)) ? "KeyInfo!B2" : "DataChgAlert!A1",
                 ((actionableDue || infoDue || proactiveDue) && (client.masterMode === "supabase" || isVirtualSupabaseSheetId(client.masterSheetId))) ? "GasScriptProps!A1:B100" : "DataChgAlert!A1",
-                proactiveDue ? "KeyInfo!F18" : "DataChgAlert!A1"
+                proactiveDue ? "KeyInfo!F18" : "DataChgAlert!A1",
+                proactiveDue ? "KeyInfo!Q4" : "DataChgAlert!A1",
               ]
             });
             const ranges = batchResp.data.valueRanges || [];
@@ -3639,6 +3642,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
             batchData.invFormatRule = isPhase7aRelSweep ? "" : String(ranges[10]?.values?.[0]?.[0] || "").trim();
             batchData.gasScriptProps = (client.masterMode === "supabase" || isVirtualSupabaseSheetId(client.masterSheetId)) ? (ranges[12]?.values || []) : [];
             batchData.retainerDurationMode = proactiveDue ? (String(ranges[13]?.values?.[0]?.[0] || "Raw date rounding").trim() || "Raw date rounding") : "Raw date rounding";
+            batchData.accountingTool = proactiveDue ? String(ranges[14]?.values?.[0]?.[0] || "").trim() : "";
             masterBatchSuccess = true;
           } catch (e) {
             console.error(`  ❌ Batch fetch failed for ${client.clientName}: ${e.message}`);
@@ -3948,6 +3952,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
               autoLogData: batchData.autoLog || null,
               gasLocks,
               retainerDurationMode: batchData.retainerDurationMode || "Raw date rounding",
+              accountingTool: batchData.accountingTool || "",
               _phase8Meta: sbCtx
                 ? {
                   clientMode: sbCtx.clientMode,
@@ -3999,27 +4004,15 @@ export async function handleRunFlagSweep(req, res, sheets) {
                 checkQuarantinedPLCategories_(client.clientName, client.masterSheetId, sharedData, sheets),
                 (hasInvoice || hasExpense) ? checkPartPaidBalances_(client.clientName, client.clientSheetId, client.masterSheetId, sharedData, sheets) : Promise.resolve([]),
                 checkSalaryForecastInActualMonth_(client.clientName, client.clientSheetId, client.masterSheetId, sharedData, sheets),
-                checkExternalSheetSyncErrors_(sbCtx?.clientId || null, client.clientName, client.clientSheetId, client.masterSheetId)
+                checkExternalSheetSyncErrors_(sbCtx?.clientId || null, client.clientName, client.clientSheetId, client.masterSheetId),
+                hasInvoice ? checkUnallocatedCreditNotes_(client.clientName, client.clientSheetId, client.masterSheetId, sharedData, sheets) : Promise.resolve([])
               ];
 
               const proResults = await Promise.all(proChecks);
               const proAlerts = proResults.flat();
 
-              // Precedence rule: "uninvoiced_revenue" takes precedence over "uninvoiced_new_job" for the same job
-              const completedJobKeys = new Set(
-                proAlerts
-                  .filter(a => a.alertType === "uninvoiced_revenue" && a.stableJobKey)
-                  .map(a => a.stableJobKey)
-              );
-              activeProAlerts = completedJobKeys.size > 0
-                ? proAlerts.filter(a => {
-                  if (a.alertType === "uninvoiced_new_job" && a.stableJobKey && completedJobKeys.has(a.stableJobKey)) {
-                    console.log(`  Superseding uninvoiced_new_job alert for ${client.clientName} [${a.stableJobKey}] in favour of uninvoiced_revenue`);
-                    return false;
-                  }
-                  return true;
-                })
-                : proAlerts;
+              // Precedence rules: "uninvoiced_revenue" takes precedence over "uninvoiced_new_job" and under-invoiced "revenue_mismatch" for the same job
+              activeProAlerts = deduplicateProactiveJobAlerts_(proAlerts);
 
               if (sbCtx?.proactiveExecMode === "shadow") {
                 try {
@@ -4048,7 +4041,8 @@ export async function handleRunFlagSweep(req, res, sheets) {
               "deleted_invoice", "job_structure_error", "deleted_expense", "unreceived_expenses",
               "stale_unrecon_gap", "retroactive_outgoings_update",
               "unmapped_pl_category", "part_paid_balance",
-              "salary_forecast_in_actual_month", "external_sheet_sync_error"
+              "salary_forecast_in_actual_month", "external_sheet_sync_error",
+              "unallocated_credit_note"
             ];
 
             const groupedProactive = {};

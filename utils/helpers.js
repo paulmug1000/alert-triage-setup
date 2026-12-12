@@ -702,6 +702,7 @@ export const PROACTIVE_TYPE_LABELS = {
   salary_forecast_in_actual_month: "Payroll forecast in actual month",
   external_sheet_sync_error: "External Google Sheet sync error",
   accounting_cross_check_drift: "Accounting cross-check discrepancy",
+  unallocated_credit_note: "Unallocated credit note",
 };
 
 export const KNOWN_PROACTIVE_ALERT_TYPES = new Set(Object.keys(PROACTIVE_TYPE_LABELS));
@@ -2448,6 +2449,16 @@ export function getProactiveCardTitle(alert, isAdmin = true) {
       return issueCount > 0
         ? `${prefix}${issueCount} unexplained accounting ${issueCount === 1 ? "discrepancy" : "discrepancies"}${amtStr}`
         : `${prefix}Accounting cross-check discrepancy detected`;
+    }
+    case "unallocated_credit_note": {
+      const invNo = m.invoiceNo || alert.invoiceNo || "";
+      const contact = m.contactName || alert.contactName || "";
+      const rem = parseFloat(m.remainingCredit ?? alert.remainingCredit ?? 0) || 0;
+      const numPart = invNo ? ` #${String(invNo).replace(/^#/, "")}` : "";
+      const remPart = rem > 0.005 ? ` (£${rem.toFixed(2)} remaining)` : "";
+      return contact
+        ? `${contact} — unallocated credit note${numPart}${remPart}`
+        : `Unallocated credit note${numPart}${remPart}`;
     }
     default:
       return isAdmin ? (alert.heading || "Proactive alert") : sanitizeSpreadsheetTerms(alert.heading || "Proactive alert");
@@ -5537,6 +5548,138 @@ export function redactIntegrationsStatusForUser(rawIntegrations, sessionUser, {
     allClients,
     sharedXero,
   };
+}
+
+export const ALERT_PRIORITY_TIERS = Object.freeze(["action_required", "financial_check", "info"]);
+
+export const ALERT_PRIORITY_META = Object.freeze({
+  action_required: {
+    key: "action_required",
+    label: "Action required",
+    rank: 0,
+    bg: "#fef2f2",
+    color: "#b91c1c",
+    border: "#fecaca",
+  },
+  financial_check: {
+    key: "financial_check",
+    label: "Financial check",
+    rank: 1,
+    bg: "#fffbeb",
+    color: "#b45309",
+    border: "#fde68a",
+  },
+  info: {
+    key: "info",
+    label: "Info",
+    rank: 2,
+    bg: "#eff6ff",
+    color: "#1d4ed8",
+    border: "#bfdbfe",
+  },
+});
+
+const ACTION_REQUIRED_ALERT_TYPES = new Set([
+  "autolog_error",
+  "infinite_loop",
+  "crm_wipe",
+  "crm_sync_blocked",
+  "external_sheet_sync_error",
+  "accounting_cross_check_drift",
+  "job_structure_error",
+  "deleted_invoice",
+  "deleted_expense",
+  "retainer_shrink_blocked",
+  "unmapped_pl_category",
+  "invoiceDashboardDiscr",
+  "contractorsDashboardDiscr",
+  "passThroughDashboardDiscr",
+  "expenseDashboardDiscr",
+  "crmPipeDashDiscr",
+  "crmPipeAppDiscr",
+  "crmConfDashDiscr",
+  "crmConfAppDiscr",
+]);
+
+const FINANCIAL_CHECK_ALERT_TYPES = new Set([
+  "uninvoiced_revenue",
+  "uninvoiced_new_job",
+  "unreceived_expenses",
+  "revenue_mismatch",
+  "direct_costs_mismatch",
+  "retainer_invoice",
+  "part_paid_balance",
+  "salary_forecast_in_actual_month",
+  "stale_unrecon_gap",
+  "pipeline_confirmed_overlap",
+  "unallocated_credit_note",
+  "crm_override_conflict",
+  "crm_override_stale",
+]);
+
+const INFO_PRIORITY_ALERT_TYPES = new Set([
+  "retroactive_outgoings_update",
+  "crm_data_auto_corrected",
+  "crm_override_superseded",
+  ...INFO_ALERT_TYPE_ORDER,
+]);
+
+export function getAlertPriorityTier(alertOrType) {
+  const rawType = typeof alertOrType === "string"
+    ? alertOrType
+    : (alertOrType?.flagType || alertOrType?.alertType || alertOrType?.type || "");
+  const cleanType = String(rawType || "").trim();
+  if (ACTION_REQUIRED_ALERT_TYPES.has(cleanType)) return "action_required";
+  if (FINANCIAL_CHECK_ALERT_TYPES.has(cleanType)) return "financial_check";
+  if (INFO_PRIORITY_ALERT_TYPES.has(cleanType)) return "info";
+  if (typeof alertOrType === "object" && alertOrType) {
+    if (alertOrType.isInfo || alertOrType.category === "informational") return "info";
+    if (alertOrType.category === "discrepancy") return "action_required";
+  }
+  return "financial_check";
+}
+
+export function computeSnoozePresetIso(preset, now = new Date()) {
+  const base = now instanceof Date && !isNaN(now.getTime()) ? new Date(now.getTime()) : new Date();
+  let targetYear = base.getFullYear();
+  let targetMonth = base.getMonth();
+  let targetDay = base.getDate();
+
+  if (preset === "1_week") {
+    const d = new Date(targetYear, targetMonth, targetDay + 7);
+    targetYear = d.getFullYear();
+    targetMonth = d.getMonth();
+    targetDay = d.getDate();
+  } else if (preset === "month_end") {
+    const lastDayThisMonth = new Date(targetYear, targetMonth + 1, 0).getDate();
+    if (targetDay >= lastDayThisMonth) {
+      const nextMonthLast = new Date(targetYear, targetMonth + 2, 0);
+      targetYear = nextMonthLast.getFullYear();
+      targetMonth = nextMonthLast.getMonth();
+      targetDay = nextMonthLast.getDate();
+    } else {
+      targetDay = lastDayThisMonth;
+    }
+  } else if (preset === "next_month") {
+    const firstNext = new Date(targetYear, targetMonth + 1, 1);
+    targetYear = firstNext.getFullYear();
+    targetMonth = firstNext.getMonth();
+    targetDay = 1;
+  } else {
+    return "";
+  }
+
+  return `${targetYear}-${String(targetMonth + 1).padStart(2, "0")}-${String(targetDay).padStart(2, "0")}T07:00:00`;
+}
+
+export function formatSnoozePresetShortDate(isoStr) {
+  const s = String(isoStr || "").trim();
+  if (!s) return "";
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return "";
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  if (isNaN(d.getTime())) return "";
+  return d.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
 }
 
 

@@ -57,8 +57,6 @@ export {
   migrateClientMasterAndReconToSupabase,
   materializeClientSheetFromMaster,
   restoreClientSheetImportranges,
-  setClientMasterMode,
-  setClientMode,
   seedClientSheetToSupabase,
   backfillNormalizedMirrorTablesFromVirtualGrids,
   getStage2Status,

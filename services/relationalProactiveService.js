@@ -64,6 +64,8 @@ import {
   checkSalaryForecastInActualMonth_,
   checkExternalSheetSyncErrors_,
   checkAccountingCrossCheckDrift_,
+  checkUnallocatedCreditNotes_,
+  deduplicateProactiveJobAlerts_,
 } from "./proactiveChecks.js";
 import { hasActiveCrmIntegration, isActiveClientRow, isPlaceholderInvoice, isPlaceholderExpense } from "../utils/helpers.js";
 
@@ -854,6 +856,7 @@ export async function preloadClientRelationalProactiveBundle(
   if (includeMasterMeta) {
     const gasLocksRow = buildLegacyGasLocksRowFromFlags(schedRes?.data?.flags || {});
     const crmTool = String(tkiLoaded?.crm_tool || "").trim();
+    const accountingTool = String(tkiLoaded?.accounting_tool || "").trim();
     const crmMode = String(tkiLoaded?.crm_drives || "").trim();
     const revFocus = String(tkiLoaded?.revenue_or_income_mode || "Revenue").trim() || "Revenue";
     const rawDcMode = String(tkiLoaded?.direct_costs_mode || "Contractors").trim() || "Contractors";
@@ -897,6 +900,7 @@ export async function preloadClientRelationalProactiveBundle(
     masterMeta = {
       gasLocks: [gasLocksRow],
       crmTool,
+      accountingTool,
       crmMode,
       trackerStartRaw,
       expenseCategoryConfig: {
@@ -1438,6 +1442,7 @@ export function buildRelationalSharedDataFromBundle(bundle, gasLocks) {
     gasScriptProps: bundle.masterMeta?.gasScriptProps || [],
     scriptProperties: bundle.masterMeta?.scriptProperties || {},
     crmMode: bundle.masterMeta?.crmMode || "",
+    accountingTool: bundle.masterMeta?.accountingTool || "",
     gasLocks,
     retainerDurationMode: bundle.masterMeta?.retainerDurationMode || "Raw date rounding",
     outgoingsData: bundle.outgoingsData || [],
@@ -1493,6 +1498,7 @@ export async function runRelationalProactiveChecksForClient(
     salForecastAlerts,
     extSheetSyncAlerts,
     crossCheckDriftAlerts,
+    unallocCreditAlerts,
   ] = await Promise.all([
     checkAutoLogErrors_(clientName, masterSheetId, sharedData),
     checkAutoLogInfiniteLoops_(clientName, masterSheetId, sharedData),
@@ -1517,6 +1523,7 @@ export async function runRelationalProactiveChecksForClient(
     checkSalaryForecastInActualMonth_(clientName, clientSheetId, masterSheetId, sharedData, sheets),
     checkExternalSheetSyncErrors_(ctx?.clientId, clientName, clientSheetId, masterSheetId),
     checkAccountingCrossCheckDrift_(ctx?.clientId, clientName),
+    hasInvoice ? checkUnallocatedCreditNotes_(clientName, clientSheetId, masterSheetId, sharedData, sheets) : Promise.resolve([]),
   ]);
 
   const rawStandardAlerts = [
@@ -1539,20 +1546,11 @@ export async function runRelationalProactiveChecksForClient(
     ...salForecastAlerts,
     ...extSheetSyncAlerts,
     ...crossCheckDriftAlerts,
+    ...unallocCreditAlerts,
   ];
 
-  // Precedence rule: "uninvoiced_revenue" takes precedence over "uninvoiced_new_job" for the same job
-  const completedJobKeys = new Set(
-    rawStandardAlerts
-      .filter((a) => a.alertType === "uninvoiced_revenue" && a.stableJobKey)
-      .map((a) => a.stableJobKey)
-  );
-  const standardAlerts =
-    completedJobKeys.size > 0
-      ? rawStandardAlerts.filter(
-        (a) => !(a.alertType === "uninvoiced_new_job" && a.stableJobKey && completedJobKeys.has(a.stableJobKey))
-      )
-      : rawStandardAlerts;
+  // Precedence rules: uninvoiced_revenue > uninvoiced_new_job and under-invoiced revenue_mismatch for the same job
+  const standardAlerts = deduplicateProactiveJobAlerts_(rawStandardAlerts);
 
   const fastByType = {
     autolog_error: autoLogErrAlerts || [],
@@ -1640,6 +1638,7 @@ async function evaluateLegacyProactiveForClient_(sheets, ctx, { hasCRM, hasInvoi
         "KeyInfo!B2",
         "GasScriptProps!A1:B100",
         "KeyInfo!F18",
+        "KeyInfo!Q4",
       ],
     }),
     sheets.spreadsheets.values.batchGet({
@@ -1661,6 +1660,7 @@ async function evaluateLegacyProactiveForClient_(sheets, ctx, { hasCRM, hasInvoi
   const trackerStartRaw = mr[7]?.values?.[0]?.[0] ?? "";
   const gasScriptProps = mr[8]?.values || [];
   const retainerDurationMode = String(mr[9]?.values?.[0]?.[0] || "Raw date rounding").trim() || "Raw date rounding";
+  const accountingTool = String(mr[10]?.values?.[0]?.[0] || "").trim();
 
   const expenseCategoryConfig = {
     directCostsMode:
@@ -1685,6 +1685,7 @@ async function evaluateLegacyProactiveForClient_(sheets, ctx, { hasCRM, hasInvoi
     gasScriptProps,
     gasLocks,
     retainerDurationMode,
+    accountingTool,
     _phase8Meta: {
       clientMode: ctx.clientMode,
       sheetBridgeMode: ctx.sheetBridgeMode,
@@ -1716,16 +1717,10 @@ async function evaluateLegacyProactiveForClient_(sheets, ctx, { hasCRM, hasInvoi
     checkSalaryForecastInActualMonth_(clientName, clientSheetId, masterSheetId, sharedData, sheets),
     checkExternalSheetSyncErrors_(ctx?.clientId, clientName, clientSheetId, masterSheetId),
     checkAccountingCrossCheckDrift_(ctx?.clientId, clientName),
+    hasInvoice ? checkUnallocatedCreditNotes_(clientName, clientSheetId, masterSheetId, sharedData, sheets) : Promise.resolve([]),
   ]);
 
-  const rawAll = results.flat();
-  const completedKeys = new Set(
-    rawAll.filter((a) => a.alertType === "uninvoiced_revenue" && a.stableJobKey).map((a) => a.stableJobKey)
-  );
-  const filtered =
-    completedKeys.size > 0
-      ? rawAll.filter((a) => !(a.alertType === "uninvoiced_new_job" && a.stableJobKey && completedKeys.has(a.stableJobKey)))
-      : rawAll;
+  const filtered = deduplicateProactiveJobAlerts_(results.flat());
 
   return {
     metaSummary: {

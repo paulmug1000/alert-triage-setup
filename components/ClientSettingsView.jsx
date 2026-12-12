@@ -5720,18 +5720,20 @@ export default function ClientSettingsView({
                       <div style={{ background: "#F0FDF4", border: "1px solid #BBF7D0", borderRadius: "8px", padding: "16px" }}>
                         <div style={{ display: "flex", alignItems: "center", gap: "6px", marginBottom: "12px" }}>
                           <span style={{ fontSize: "14px", fontWeight: "700", color: "#166534" }}>
-                            Confirmed Job Definition
+                            Confirmed job definition
                           </span>
-                          <span style={{ fontSize: "11px", background: "#DCFCE7", color: "#166534", padding: "1px 6px", borderRadius: "10px", fontWeight: "600" }}>
-                            CZ4:DL
-                          </span>
+                          {effectiveIsAdmin && showCellRefs && (
+                            <span style={{ fontSize: "11px", background: "#DCFCE7", color: "#166534", padding: "1px 6px", borderRadius: "10px", fontWeight: "600" }}>
+                              CZ4:DL
+                            </span>
+                          )}
                         </div>
 
                         <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
                           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: "12px" }}>
                             <div>
                               <label style={{ fontSize: "11px", fontWeight: "600", color: "#374151", display: "block", marginBottom: "4px" }}>
-                                Likelihood criteria (DD2)
+                                Likelihood criteria{effectiveIsAdmin && showCellRefs ? " (DD2)" : ""}
                               </label>
                               <select
                                 value={settings.crm?.jobDefinitions?.confirmedLikelihood || ""}
@@ -5765,7 +5767,7 @@ export default function ClientSettingsView({
 
                             <div>
                               <label style={{ fontSize: "11px", fontWeight: "600", color: "#374151", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>
-                                <span>Logic Operator (DH2)</span>
+                                <span>Logic operator{effectiveIsAdmin && showCellRefs ? " (DH2)" : ""}</span>
                                 {renderAdminNote("crm.def.confirmedOperator")}
                               </label>
                               <select
@@ -5801,7 +5803,7 @@ export default function ClientSettingsView({
 
                           <div>
                             <label style={{ fontSize: "11px", fontWeight: "600", color: "#374151", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>
-                              <span>Status includes (DF2)</span>
+                              <span>Status includes{effectiveIsAdmin && showCellRefs ? " (DF2)" : ""}</span>
                               {renderAdminNote("crm.def.confirmedStatus")}
                             </label>
                             <ChipInput
@@ -5834,22 +5836,24 @@ export default function ClientSettingsView({
                       <div style={{ background: "#F5F3FF", border: "1px solid #DDD6FE", borderRadius: "8px", padding: "16px" }}>
                         <div style={{ display: "flex", alignItems: "center", gap: "6px", marginBottom: "12px" }}>
                           <span style={{ fontSize: "14px", fontWeight: "700", color: "#5B21B6" }}>
-                            Pipeline Job Definition
+                            Pipeline job definition
                           </span>
-                          <span style={{ fontSize: "11px", background: "#EDE9FE", color: "#5B21B6", padding: "1px 6px", borderRadius: "10px", fontWeight: "600" }}>
-                            DU4:EG
-                          </span>
+                          {effectiveIsAdmin && showCellRefs && (
+                            <span style={{ fontSize: "11px", background: "#EDE9FE", color: "#5B21B6", padding: "1px 6px", borderRadius: "10px", fontWeight: "600" }}>
+                              DU4:EG
+                            </span>
+                          )}
                           {renderAdminNote("crm.def.pipelineCard")}
                         </div>
 
                         <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
                           <div style={{ background: "#FFFFFF", border: "1px dashed #C4B5FD", borderRadius: "6px", padding: "8px 12px", fontSize: "11px", color: "#6D28D9" }}>
-                            <strong>Fixed Base Logic:</strong> Automatically derived from Confirmed rules. Includes deals with <code>Likelihood &lt; 100%</code> and excludes any deal with a Confirmed status (<code>{settings.crm?.jobDefinitions?.confirmedStatus || "Won"}</code>).
+                            <strong>Fixed base logic:</strong> Automatically derived from Confirmed rules. Includes deals with <code>Likelihood &lt; 100%</code> and excludes any deal with a Confirmed status (<code>{settings.crm?.jobDefinitions?.confirmedStatus || "Won"}</code>).
                           </div>
 
                           <div>
                             <label style={{ fontSize: "11px", fontWeight: "600", color: "#374151", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>
-                              <span>Additional statuses to EXCLUDE from pipeline (EE2)</span>
+                              <span>Additional statuses to exclude from pipeline{effectiveIsAdmin && showCellRefs ? " (EE2)" : ""}</span>
                               {renderAdminNote("crm.def.pipelineExcludedStatuses")}
                             </label>
                             <ChipInput

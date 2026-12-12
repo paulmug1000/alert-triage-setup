@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
@@ -694,6 +696,15 @@ describe("Cat79 — Track 5 Runtime Non-Admin Role-Redaction & Coordinate-Free M
       expAdminRes.body?.fyConfigs?.[0]?.monthCols?.[0]?.colLetter,
       "Option 2: ClientManager & Admin must share identical structural colLetter"
     );
+    for (const fy of expGetRes.body?.fyConfigs || []) {
+      for (const m of fy?.monthCols || []) {
+        assert.equal("tabName" in m, false, `ClientManager expenses fyConfigs.monthCols must strip tabName: ${JSON.stringify(m)}`);
+      }
+    }
+    const settingsSrc = fs.readFileSync(path.join(process.cwd(), "components", "ClientSettingsView.jsx"), "utf8");
+    for (const forbidden of ["Likelihood criteria (DD2)", "Logic Operator (DH2)", "Status includes (DF2)", "from pipeline (EE2)"]) {
+      assert.equal(settingsSrc.includes(forbidden), false, `ClientSettingsView must gate CRM cell reference "${forbidden}" behind effectiveIsAdmin`);
+    }
 
     // 5. Salaries: read unified salaries -> edit via employeeUuid & monthKey (sheetRow=null)
     const [salGet, salAdminGet] = await Promise.all([

@@ -111,6 +111,12 @@ export default async function handler(req, res) {
         const cleanData = {
           ...data,
           months: stripMonthTabNames(data.months),
+          fyConfigs: Array.isArray(data.fyConfigs)
+            ? data.fyConfigs.map((fyRest) => ({
+                ...fyRest,
+                monthCols: stripMonthTabNames(fyRest.monthCols),
+              }))
+            : data.fyConfigs,
         };
         delete cleanData.reconSheetId;
         return res.status(200).json(cleanData);

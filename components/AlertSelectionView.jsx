@@ -15,13 +15,14 @@ import DeleteInvoiceFromPulseModal from "./DeleteInvoiceFromPulseModal";
 import DeleteExpenseFromPulseModal from "./DeleteExpenseFromPulseModal";
 import CrmDataCorrectionAlertCard from "./CrmDataCorrectionAlertCard";
 import CrmOverrideAlertCard from "./CrmOverrideAlertCard";
+import UninvoicedRevenueQuickActions from "./UninvoicedRevenueQuickActions";
 import { canUserOverrideCrm } from "../utils/crmSyncPermissions";
 import { useBulkActions } from "../hooks/useBulkActions";
 import { useTasks } from "../contexts/TaskContext";
 import { useTriage } from "../contexts/TriageContext";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useAuth } from "../hooks/useAuth";
-import { ADMIN_ONLY_ALERT_TYPES, INFO_ALERT_TYPE_ORDER, PROACTIVE_ALERT_TYPE_ORDER, groupAlertsDeterministically, getProactiveAlertBulkKey, stripRowInfo, sanitizeSpreadsheetTerms, parseRetroactiveOutgoingsDetail, parseUnreceivedExpensesDetail, parseStaleExpenseDetail, parseInfoAlertDetail, getInfoCardTitle, getProactiveCardTitle, filterAnalysisResultsForAlert, getNoActionAnalysisBanner, getCleanPLCategoryName, getAlertJobTarget, formatSeenTimestamp, formatLikelihood, parseRevenueMismatchDetail, parseDirectCostsMismatchDetail, toInputDateFormat, parseSheetDate, toSheetDateFormat, isNoEndDateSentinel, formatJobEndDateDisplay, isStaleInvoiceSuppressedByRetainerAlert } from "../utils/helpers";
+import { ADMIN_ONLY_ALERT_TYPES, INFO_ALERT_TYPE_ORDER, PROACTIVE_ALERT_TYPE_ORDER, groupAlertsDeterministically, getProactiveAlertBulkKey, stripRowInfo, sanitizeSpreadsheetTerms, parseRetroactiveOutgoingsDetail, parseUnreceivedExpensesDetail, parseStaleExpenseDetail, parseInfoAlertDetail, getInfoCardTitle, getProactiveCardTitle, filterAnalysisResultsForAlert, getNoActionAnalysisBanner, getCleanPLCategoryName, getAlertJobTarget, formatSeenTimestamp, formatLikelihood, parseRevenueMismatchDetail, parseDirectCostsMismatchDetail, toInputDateFormat, parseSheetDate, toSheetDateFormat, isNoEndDateSentinel, formatJobEndDateDisplay, isStaleInvoiceSuppressedByRetainerAlert, isCreditNoteAlert, formatSignedGbp } from "../utils/helpers";
 
 const RICH_NOACTION_FLAG_GROUP = {
   crmCopiedConfChecked: "crm",
@@ -1127,6 +1128,11 @@ export default function AlertSelectionView({
       if (!hasMismatch && hasNotFound) return `Job discrepancy - in Pulse but not in CRM (${tab})`;
       return `Job discrepancy - Pulse-CRM (${tab})`;
     }
+    if (type === "invoiceDashboardDiscr" && Array.isArray(groupAlerts) && groupAlerts.length > 0) {
+      const cnCount = groupAlerts.filter(a => isCreditNoteAlert(a)).length;
+      if (cnCount === groupAlerts.length) return "Credit note discrepancy";
+      if (cnCount > 0) return "Invoice & credit note discrepancies";
+    }
     return getFlagName(type);
   };
 
@@ -1646,10 +1652,11 @@ export default function AlertSelectionView({
       return active.length > 0 ? `Mismatch: ${active.join(", ")}` : "";
     }
     if (type.startsWith("invoice")) {
+      const isCn = isCreditNoteAlert(alert);
       const flags = alert.data?.flags || [];
       const isMissing = String(flags[0] || "").trim() === "1";
-      if (isMissing) return "Missing Invoice";
-      const invFlagNames = [null, "Client mismatch", "Amount mismatch", "Sent date mismatch", null, "Pay date mismatch", "Status mismatch"];
+      if (isMissing) return isCn ? "Missing credit note" : "Missing invoice";
+      const invFlagNames = [null, "Client mismatch", "Amount mismatch", isCn ? "Issue date mismatch" : "Sent date mismatch", null, "Pay date mismatch", "Status mismatch"];
       const active = flags.map((v, i) => String(v || "").trim() === "1" && invFlagNames[i] ? invFlagNames[i] : null).filter(Boolean);
       return active.length > 0 ? `Mismatch: ${active.join(", ")}` : "";
     }
@@ -1757,11 +1764,15 @@ export default function AlertSelectionView({
       const acct = alert.data?.accounting || [];
       const flags = alert.data?.flags || [];
       const invNo = inv.invoiceNo || inv.reference || acct[5] || "";
+      const isCn = isCreditNoteAlert(alert);
       const clientName = inv.client || acct[0] || alert.clientName || "";
       const invDesc = inv.job || inv.description || acct[1] || "";
       const sentDate = inv.sentDate || acct[6] || "";
       const datePaid = inv.datePaid || acct[8] || "";
       const status = inv.status || acct[9] || "";
+      const allocatedInvNums = Array.isArray(alert.allocatedInvoiceNumbers)
+        ? alert.allocatedInvoiceNumbers
+        : (Array.isArray(inv.allocatedInvoiceNumbers) ? inv.allocatedInvoiceNumbers : []);
 
       let amt = null;
       if (typeof inv.amount === "number") amt = inv.amount;
@@ -1769,16 +1780,16 @@ export default function AlertSelectionView({
       else if (acct[2] || acct[3]) amt = parseFloat(String(acct[3] || acct[2]).replace(/,/g, ""));
 
       const vatIncluded = inv.vatIncluded !== undefined ? inv.vatIncluded : (parseFloat(String(acct[4] || "0")) || 0);
-      const vatLabel = vatIncluded && vatIncluded > 0 ? " +VAT" : " (no VAT)";
-      const formattedAmt = amt !== null && !isNaN(amt) ? `£${amt.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "";
+      const vatLabel = vatIncluded && Math.abs(vatIncluded) > 0.005 ? " +VAT" : " (no VAT)";
+      const formattedAmt = amt !== null && !isNaN(amt) ? formatSignedGbp(amt, { useCommas: true }) : "";
       const detectedRech = parseFloat(inv.rechargedAmount ?? alert.detectedRechargedAmount ?? 0) || 0;
 
       const title = clientName && invDesc
         ? `${clientName} - ${invDesc}`
-        : (clientName ? `${clientName}${invNo ? ` - Invoice #${invNo}` : ""}` : (invNo ? `Invoice #${invNo}` : "Invoice"));
+        : (clientName ? `${clientName}${invNo ? ` - ${isCn ? "Credit note" : "Invoice"} #${invNo}` : ""}` : (invNo ? `${isCn ? "Credit note" : "Invoice"} #${invNo}` : (isCn ? "Credit note" : "Invoice")));
 
       const isMissing = String(flags[0] || "").trim() === "1";
-      const invFlagNames = [null, "Client mismatch", "Amount mismatch", "Sent date mismatch", null, "Pay date mismatch", "Status mismatch"];
+      const invFlagNames = [null, "Client mismatch", "Amount mismatch", isCn ? "Issue date mismatch" : "Sent date mismatch", null, "Pay date mismatch", "Status mismatch"];
       const activeMismatches = flags.map((v, i) => String(v || "").trim() === "1" && invFlagNames[i] ? invFlagNames[i] : null).filter(Boolean);
 
       return (
@@ -1789,7 +1800,20 @@ export default function AlertSelectionView({
           </div>
           {invNo && (
             <div style={{ fontSize: "12px", color: "#555", marginTop: "2px", wordBreak: "break-word", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-              <span>Invoice: {String(invNo).startsWith("#") ? invNo : `#${invNo}`}</span>
+              <span>{isCn ? "Credit note number:" : "Invoice number:"} {String(invNo).startsWith("#") ? invNo : `#${invNo}`}</span>
+              {isCn && (
+                <span style={{
+                  fontSize: "10.5px",
+                  fontWeight: "600",
+                  background: "#ffe4e6",
+                  color: "#9f1239",
+                  border: "1px solid #fecdd3",
+                  padding: "1px 6px",
+                  borderRadius: "10px",
+                }}>
+                  Credit note
+                </span>
+              )}
               <span
                 role="button"
                 tabIndex={0}
@@ -1808,6 +1832,7 @@ export default function AlertSelectionView({
                       fullyPaidDate: datePaid,
                       status,
                       rechargedAmountGbp: detectedRech,
+                      isCreditNote: isCn,
                     },
                     Array.isArray(inv.lineItems) ? inv.lineItems : (Array.isArray(alert.invoiceLineItems) ? alert.invoiceLineItems : [])
                   );
@@ -1828,6 +1853,7 @@ export default function AlertSelectionView({
                         fullyPaidDate: datePaid,
                         status,
                         rechargedAmountGbp: detectedRech,
+                        isCreditNote: isCn,
                       },
                       Array.isArray(inv.lineItems) ? inv.lineItems : (Array.isArray(alert.invoiceLineItems) ? alert.invoiceLineItems : [])
                     );
@@ -1853,16 +1879,23 @@ export default function AlertSelectionView({
           {formattedAmt && (
             <div style={{ fontSize: "12px", color: "#555", wordBreak: "break-word", display: "flex", alignItems: "center", flexWrap: "wrap", gap: "6px" }}>
               <span>Amount: {formattedAmt}{vatLabel}</span>
-              {detectedRech > 0 && (
+              {Math.abs(detectedRech) > 0.005 && (
                 <span style={{ fontSize: "10.5px", fontWeight: "600", background: "#dbeafe", color: "#1d4ed8", padding: "1px 6px", borderRadius: "10px" }}>
-                  Incl. £{detectedRech.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} recharged
+                  Incl. {formatSignedGbp(detectedRech, { useCommas: true })} recharged
                 </span>
               )}
             </div>
           )}
           {(sentDate || datePaid) && (
             <div style={{ fontSize: "12px", color: "#555", wordBreak: "break-word" }}>
-              {sentDate && datePaid ? `Dates: Sent ${sentDate} → Paid ${datePaid}` : (sentDate ? `Sent date: ${sentDate}` : `Paid date: ${datePaid}`)}
+              {sentDate && datePaid
+                ? `Dates: ${isCn ? "Issued" : "Sent"} ${sentDate} → ${isCn ? "Applied" : "Paid"} ${datePaid}`
+                : (sentDate ? `${isCn ? "Issue date:" : "Sent date:"} ${sentDate}` : `Paid date: ${datePaid}`)}
+            </div>
+          )}
+          {isCn && allocatedInvNums.length > 0 && (
+            <div style={{ fontSize: "12px", color: "#9f1239", wordBreak: "break-word" }}>
+              Allocated to: {allocatedInvNums.map(n => `#${String(n).replace(/^#/, "")}`).join(", ")}
             </div>
           )}
           {status && (
@@ -1872,7 +1905,7 @@ export default function AlertSelectionView({
           )}
           {isMissing ? (
             <div style={{ fontSize: "12px", color: "#c62828", marginTop: "4px", wordBreak: "break-word" }}>
-              In accounting - not in Pulse confirmed jobs
+              {isCn ? "Credit note in accounting - not in Pulse confirmed jobs" : "In accounting - not in Pulse confirmed jobs"}
             </div>
           ) : activeMismatches.length > 0 ? (
             <div style={{ fontSize: "12px", color: "#d97706", marginTop: "4px", wordBreak: "break-word" }}>
@@ -2146,6 +2179,34 @@ export default function AlertSelectionView({
             setRetainerChangeSendDates={setRetainerChangeSendDates}
             acknowledgeProactiveAlert={acknowledgeProactiveAlert}
             onRemoveResolvedProactiveAlert={removeResolvedProactiveAlert}
+            onUpdateProactiveAlert={(updatedAlert, data) => {
+              setProactiveAlerts(prev => prev.map(a => {
+                if ((updatedAlert.alertKey && a.alertKey === updatedAlert.alertKey) || (updatedAlert.rowIndex != null && a.rowIndex === updatedAlert.rowIndex)) {
+                  const nextMeta = {
+                    ...(a.metadata || {}),
+                    feeRevenue: String(data.feeRevenue),
+                    rechargedExpenses: String(data.rechargedExpenses),
+                    billableBudget: String(data.billableBudget),
+                    revenue: String(data.billableBudget),
+                    uninvoicedAmount: String(Number(data.uninvoicedAmount || 0).toFixed(2)),
+                    uninvoicedFee: String(Number(data.uninvoicedFee || 0).toFixed(2)),
+                    uninvoicedRecharged: String(Number(data.uninvoicedRecharged || 0).toFixed(2)),
+                  };
+                  return {
+                    ...a,
+                    feeRevenue: nextMeta.feeRevenue,
+                    rechargedExpenses: nextMeta.rechargedExpenses,
+                    billableBudget: nextMeta.billableBudget,
+                    revenue: nextMeta.revenue,
+                    uninvoicedAmount: nextMeta.uninvoicedAmount,
+                    uninvoicedFee: nextMeta.uninvoicedFee,
+                    uninvoicedRecharged: nextMeta.uninvoicedRecharged,
+                    metadata: nextMeta,
+                  };
+                }
+                return a;
+              }));
+            }}
             acknowledgingKey={acknowledgingKey}
             exitingAlertKeys={exitingAlertKeys}
             onNavInvoices={onNavInvoices}
@@ -3018,6 +3079,50 @@ export default function AlertSelectionView({
                                         })()}
                                         {m.uninvoicedAmount && <div style={{ marginTop: "4px", fontWeight: "600", color: "#c62828" }}>£{parseFloat(m.uninvoicedAmount).toFixed(2)} uninvoiced (placeholders and drafts excluded)</div>}
                                         {m.draftCount && parseInt(m.draftCount) > 0 && <div style={{ marginTop: "4px", color: "#d97706" }}>{m.draftCount} invoice{parseInt(m.draftCount) > 1 ? "s" : ""} totalling £{parseFloat(m.draftTotal || 0).toFixed(2)} {parseInt(m.draftCount) > 1 ? "have" : "has"} a reference but {parseInt(m.draftCount) > 1 ? "are" : "is"} still <strong>Draft</strong> (not yet sent) - not counted as invoiced above.</div>}
+                                        {(() => {
+                                          const cName = alert.clientName || selectedClient?.clientName || "";
+                                          const cInfo = getClientInfoForAlert(alert, cName);
+                                          const tClientId = cInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
+                                          return (
+                                            <UninvoicedRevenueQuickActions
+                                              alert={alert}
+                                              clientName={cName}
+                                              clientId={tClientId}
+                                              sessionId={sessionId}
+                                              isAdmin={isAdmin}
+                                              user={currentUser}
+                                              onResolved={() => removeResolvedProactiveAlert(alert.alertKey, alert.rowIndex)}
+                                              onUpdated={(_, data) => {
+                                                setProactiveAlerts(prev => prev.map(a => {
+                                                  if ((alert.alertKey && a.alertKey === alert.alertKey) || (alert.rowIndex != null && a.rowIndex === alert.rowIndex)) {
+                                                    const nextMeta = {
+                                                      ...(a.metadata || {}),
+                                                      feeRevenue: String(data.feeRevenue),
+                                                      rechargedExpenses: String(data.rechargedExpenses),
+                                                      billableBudget: String(data.billableBudget),
+                                                      revenue: String(data.billableBudget),
+                                                      uninvoicedAmount: String(Number(data.uninvoicedAmount || 0).toFixed(2)),
+                                                      uninvoicedFee: String(Number(data.uninvoicedFee || 0).toFixed(2)),
+                                                      uninvoicedRecharged: String(Number(data.uninvoicedRecharged || 0).toFixed(2)),
+                                                    };
+                                                    return {
+                                                      ...a,
+                                                      feeRevenue: nextMeta.feeRevenue,
+                                                      rechargedExpenses: nextMeta.rechargedExpenses,
+                                                      billableBudget: nextMeta.billableBudget,
+                                                      revenue: nextMeta.revenue,
+                                                      uninvoicedAmount: nextMeta.uninvoicedAmount,
+                                                      uninvoicedFee: nextMeta.uninvoicedFee,
+                                                      uninvoicedRecharged: nextMeta.uninvoicedRecharged,
+                                                      metadata: nextMeta,
+                                                    };
+                                                  }
+                                                  return a;
+                                                }));
+                                              }}
+                                            />
+                                          );
+                                        })()}
                                       </div>
                                     )}
 
@@ -3075,7 +3180,7 @@ export default function AlertSelectionView({
 
                                     {alert.alertType === "retroactive_outgoings_update" && (() => {
                                       const detailRaw = alert.detail || alert.detailsSnippet || m.details || "";
-                                      const parsed = parseRetroactiveOutgoingsDetail(detailRaw);
+                                      const parsed = parseRetroactiveOutgoingsDetail(detailRaw, alert.heading || m.summary || "");
                                       const isExpanded = !!expandedAutoLogAlerts[alert.alertKey];
 
                                       return (
@@ -3577,9 +3682,11 @@ export default function AlertSelectionView({
                                           <div style={{ display: "inline-block", padding: "1px 8px", borderRadius: "4px", fontSize: "11px", fontWeight: "600", marginBottom: "4px", background: "#f0f9ff", color: "#0369a1", border: "1px solid #bae6fd", width: "fit-content" }}>
                                             {md.conflictType === "intra_run_oscillation" ? "Within-run oscillation" : "Multi-run flip-flop"}
                                           </div>
-                                          {md.invoiceNo && (
+                                          {md.invoiceNo && (() => {
+                                            const isCnLoop = isCreditNoteAlert({ invoiceNo: md.invoiceNo, ...md, heading: alert.heading, detail: alert.detail });
+                                            return (
                                             <div style={{ marginBottom: "2px", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                                              <span><strong>Invoice:</strong> {md.invoiceNo}</span>
+                                              <span><strong>{isCnLoop ? "Credit note:" : "Invoice:"}</strong> {md.invoiceNo}</span>
                                               <button
                                                 type="button"
                                                 onClick={() => openInvoiceDetailsFromAlert(alert, md.invoiceNo, {
@@ -3601,7 +3708,8 @@ export default function AlertSelectionView({
                                                 View details
                                               </button>
                                             </div>
-                                          )}
+                                            );
+                                          })()}
                                           {md.fieldName && <div style={{ marginBottom: "2px" }}><strong>Conflicting field:</strong> {md.fieldName}</div>}
                                           {(md.transition1 || md.transition2) && (
                                             <div style={{ marginTop: "4px" }}>
@@ -3629,18 +3737,23 @@ export default function AlertSelectionView({
                                       );
                                     })()}
 
-                                    {alert.alertType === "deleted_invoice" && (
+                                    {alert.alertType === "deleted_invoice" && (() => {
+                                      const isCnDeleted = isCreditNoteAlert(alert);
+                                      return (
                                       <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                                         {(m.endClientName || alert.endClientName) && <div><strong>End client:</strong> {m.endClientName || alert.endClientName}</div>}
                                         {(m.jobName || alert.jobName) && <div><strong>Job:</strong> {m.jobName || alert.jobName}{(m.projectCode || alert.projectCode) ? ` [${m.projectCode || alert.projectCode}]` : ""}</div>}
-                                        {(m.stableJobKey || alert.stableJobKey || m.invoiceRef || alert.invoiceRef) && <div><strong>Invoice ref:</strong> {m.stableJobKey || alert.stableJobKey || m.invoiceRef || alert.invoiceRef}</div>}
-                                        {(m.amount || alert.amount) && <div><strong>Amount:</strong> £{parseFloat(String(m.amount || alert.amount).replace(/[£,\s]/g, "")).toFixed(2)}</div>}
-                                        {(m.sentDate || alert.sentDate) && <div><strong>Sent date:</strong> {m.sentDate || alert.sentDate}</div>}
+                                        {(m.stableJobKey || alert.stableJobKey || m.invoiceRef || alert.invoiceRef) && <div><strong>{isCnDeleted ? "Credit note number:" : "Invoice ref:"}</strong> {m.stableJobKey || alert.stableJobKey || m.invoiceRef || alert.invoiceRef}</div>}
+                                        {(m.amount || alert.amount) && <div><strong>Amount:</strong> {formatSignedGbp(m.amount || alert.amount, { useCommas: false })}</div>}
+                                        {(m.sentDate || alert.sentDate) && <div><strong>{isCnDeleted ? "Issue date:" : "Sent date:"}</strong> {m.sentDate || alert.sentDate}</div>}
                                         <div style={{ marginTop: "4px", color: "#c62828" }}>
-                                          Invoice reference appears in Pulse confirmed jobs but was not found in the accounting system (it may have been deleted or voided in Xero).
+                                          {isCnDeleted
+                                            ? "Credit note reference appears in Pulse confirmed jobs but was not found in the accounting system (it may have been deleted or voided)."
+                                            : "Invoice reference appears in Pulse confirmed jobs but was not found in the accounting system (it may have been deleted or voided in Xero)."}
                                         </div>
                                       </div>
-                                    )}
+                                      );
+                                    })()}
 
                                     {alert.alertType === "deleted_expense" && (
                                       <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
@@ -4004,13 +4117,15 @@ export default function AlertSelectionView({
                                                   {jobTarget.isOutgoings ? "🔍 View expense" : "🔍 View job"}
                                                 </button>
                                               )}
-                                              {alert.alertType === "deleted_invoice" && (
+                                              {alert.alertType === "deleted_invoice" && (() => {
+                                                const isCnDeletedBtn = isCreditNoteAlert(alert);
+                                                return (
                                                 <button
                                                   className="triage-btn"
                                                   onClick={() => {
                                                     const rowNum = m.confirmedRow || alert.confirmedRow || (alert.detail && alert.detail.match(/row\s*(\d+)/i)?.[1]);
                                                     const slotNum = m.slotNum || alert.slotNum || (alert.detail && alert.detail.match(/invoice slot\s*(\d+)/i)?.[1]);
-                                                    const invoiceRef = m.stableJobKey || alert.stableJobKey || m.invoiceRef || alert.invoiceRef || (alert.detail && alert.detail.match(/Invoice\s+([^\s(]+)/i)?.[1]);
+                                                    const invoiceRef = m.stableJobKey || alert.stableJobKey || m.invoiceRef || alert.invoiceRef || (alert.detail && alert.detail.match(/(?:Invoice|Credit note)\s+([^\s(]+)/i)?.[1]);
                                                     setDeleteInvoiceTarget({
                                                       alert,
                                                       clientInfo,
@@ -4024,14 +4139,16 @@ export default function AlertSelectionView({
                                                       projectCode: m.projectCode || alert.projectCode,
                                                       amount: m.amount || alert.amount,
                                                       sentDate: m.sentDate || alert.sentDate,
+                                                      isCreditNote: isCnDeletedBtn,
                                                     });
                                                   }}
                                                   style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px", color: "#dc2626", borderColor: "#fecaca" }}
-                                                  title="Delete this invoice entry from Pulse"
+                                                  title={isCnDeletedBtn ? "Delete this credit note entry from Pulse" : "Delete this invoice entry from Pulse"}
                                                 >
-                                                  Delete invoice from Pulse
+                                                  {isCnDeletedBtn ? "Delete credit note from Pulse" : "Delete invoice from Pulse"}
                                                 </button>
-                                              )}
+                                                );
+                                              })()}
                                               {alert.alertType === "deleted_expense" && (
                                                 <button
                                                   className="triage-btn"

@@ -248,21 +248,47 @@ function getInvSendDateNoteText_(inv) {
   return "";
 }
 
-function clearInvoiceAmountFormulas_(inv) {
+function cloneInvoiceFormulaObjects_(inv) {
+  const cf = inv?.custom_formulas && typeof inv.custom_formulas === "object" ? { ...inv.custom_formulas } : {};
+  const ff = inv?.field_formulas && typeof inv.field_formulas === "object" ? { ...inv.field_formulas } : {};
+  const sfRaw = inv?.semantic_formulas && typeof inv.semantic_formulas === "object" ? inv.semantic_formulas : null;
+  const sf = sfRaw
+    ? {
+        ...sfRaw,
+        ...(sfRaw._exact && typeof sfRaw._exact === "object" ? { _exact: { ...sfRaw._exact } } : {}),
+      }
+    : {};
+  return { custom_formulas: cf, field_formulas: ff, semantic_formulas: sf };
+}
+
+function clearInvoiceFieldFormulas_(inv, fieldKey, cellIdxKey) {
   if (!inv || typeof inv !== "object") return;
   if (inv.field_formulas && typeof inv.field_formulas === "object") {
-    delete inv.field_formulas.amount;
+    delete inv.field_formulas[fieldKey];
   }
   if (inv.custom_formulas && typeof inv.custom_formulas === "object") {
-    delete inv.custom_formulas["0"];
-    delete inv.custom_formulas.amount;
+    delete inv.custom_formulas[cellIdxKey];
+    delete inv.custom_formulas[`fg:${cellIdxKey}`];
+    delete inv.custom_formulas[fieldKey];
   }
   if (inv.semantic_formulas && typeof inv.semantic_formulas === "object") {
-    delete inv.semantic_formulas.amount;
+    delete inv.semantic_formulas[fieldKey];
     if (inv.semantic_formulas._exact && typeof inv.semantic_formulas._exact === "object") {
-      delete inv.semantic_formulas._exact.amount;
+      delete inv.semantic_formulas._exact[fieldKey];
     }
   }
+}
+
+export function clearInvoiceAmountFormulas_(inv) {
+  clearInvoiceFieldFormulas_(inv, "amount", "0");
+}
+
+export function clearInvoiceSendDateFormulas_(inv) {
+  clearInvoiceFieldFormulas_(inv, "send_date", "2");
+}
+
+export function clearInvoiceDaysToPayFormulas_(inv) {
+  clearInvoiceFieldFormulas_(inv, "days_to_pay", "3");
 }
 
 function makeMatrixAccessor_(grid = []) {
@@ -1220,7 +1246,11 @@ export function auditInvoiceGapsOnRepo(repo, { alertGrid = [], keyInfoGrid = [],
             const sameRech = !isConfTab || Math.abs(parseMoneyLocal_(existingAuto.of_which_recharged) - rechVal) <= 0.01;
             if (!sameAmt || dateChanged || !sameRech) {
               existingAuto.amount = allocAmt;
-              if (dateChanged) existingAuto.send_date = targetDateStr;
+              clearInvoiceAmountFormulas_(existingAuto);
+              if (dateChanged) {
+                existingAuto.send_date = targetDateStr;
+                clearInvoiceSendDateFormulas_(existingAuto);
+              }
               if (isConfTab) existingAuto.of_which_recharged = rechVal;
               repo.syncInvoiceRawCells(existingAuto);
               repo.upsertInvoice(existingAuto);
@@ -1232,6 +1262,7 @@ export function auditInvoiceGapsOnRepo(repo, { alertGrid = [], keyInfoGrid = [],
             const created = existingAuto
               ? {
                   ...existingAuto,
+                  ...cloneInvoiceFormulaObjects_(existingAuto),
                   amount: allocAmt,
                   invoice_ref: generateAutoPlaceholderRef("PLACE-INV"),
                   send_date: targetDateStr,
@@ -1266,6 +1297,11 @@ export function auditInvoiceGapsOnRepo(repo, { alertGrid = [], keyInfoGrid = [],
                   field_notes: {},
                   semantic_formulas: {},
                 };
+            if (existingAuto) {
+              clearInvoiceAmountFormulas_(created);
+              clearInvoiceSendDateFormulas_(created);
+              clearInvoiceDaysToPayFormulas_(created);
+            }
             repo.syncInvoiceRawCells(created);
             repo.upsertInvoice(created);
             repo.markJobTabDirty(tabName);
@@ -1420,18 +1456,19 @@ export function auditInvoiceGapsOnRepo(repo, { alertGrid = [], keyInfoGrid = [],
             const amtChanged = !slot1 || Math.abs(parseMoneyLocal_(slot1.amount) - nextAmt) > 0.01;
             if (amtChanged || (slot1IsAuto && dateChanged) || isNewCreation) {
               const nextDateStr = formatShortDateLocal_(dateToWrite);
-                  const nextInv = slot1
+              const slot1HasValidDays =
+                slot1 &&
+                slot1.days_to_pay !== "" &&
+                slot1.days_to_pay !== null &&
+                slot1.days_to_pay !== undefined &&
+                !Number.isNaN(Number(slot1.days_to_pay));
+              const nextInv = slot1
                 ? {
                     ...slot1,
+                    ...cloneInvoiceFormulaObjects_(slot1),
                     amount: nextAmt,
                     send_date: dateChanged || isNewCreation ? nextDateStr : slot1.send_date,
-                    days_to_pay:
-                      slot1.days_to_pay !== "" &&
-                      slot1.days_to_pay !== null &&
-                      slot1.days_to_pay !== undefined &&
-                      !Number.isNaN(Number(slot1.days_to_pay))
-                        ? Number(slot1.days_to_pay)
-                        : defaultDays,
+                    days_to_pay: slot1HasValidDays ? Number(slot1.days_to_pay) : defaultDays,
                     status: "",
                     invoice_ref: slot1IsAuto ? slot1.invoice_ref : generateAutoPlaceholderRef("PLACE-INV"),
                     is_placeholder: true,
@@ -1462,6 +1499,11 @@ export function auditInvoiceGapsOnRepo(repo, { alertGrid = [], keyInfoGrid = [],
                     field_notes: {},
                     semantic_formulas: {},
                   };
+              if (slot1) {
+                if (amtChanged || isNewCreation) clearInvoiceAmountFormulas_(nextInv);
+                if (dateChanged || isNewCreation) clearInvoiceSendDateFormulas_(nextInv);
+                if (!slot1HasValidDays || isNewCreation) clearInvoiceDaysToPayFormulas_(nextInv);
+              }
               repo.syncInvoiceRawCells(nextInv);
               repo.upsertInvoice(nextInv);
               repo.markJobTabDirty(tabName);
@@ -1578,7 +1620,10 @@ export function auditInvoiceGapsOnRepo(repo, { alertGrid = [], keyInfoGrid = [],
           const sameRech = !isConfTab || Math.abs(parseMoneyLocal_(existingAuto.of_which_recharged) - rechVal) <= 0.01;
           if (!sameAmt || dateChanged || !sameRech) {
             if (!hasFormulaAmt) existingAuto.amount = amt;
-            if (dateChanged) existingAuto.send_date = targetDateStr;
+            if (dateChanged) {
+              existingAuto.send_date = targetDateStr;
+              clearInvoiceSendDateFormulas_(existingAuto);
+            }
             if (isConfTab) existingAuto.of_which_recharged = rechVal;
             repo.syncInvoiceRawCells(existingAuto);
             repo.upsertInvoice(existingAuto);
@@ -1697,7 +1742,7 @@ export function auditInvoiceGapsOnRepo(repo, { alertGrid = [], keyInfoGrid = [],
 // 3. STALE UNSENT & OVERDUE SWEEPS ON REPO
 // ============================================================================
 
-function updateStaleUnsentInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new Date(), pushDays = DEFAULT_STALE_PUSH_DAYS } = {}) {
+export function updateStaleUnsentInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new Date(), pushDays = DEFAULT_STALE_PUSH_DAYS } = {}) {
   const effectivePushDays = parseStalePushDays(pushDays, DEFAULT_STALE_PUSH_DAYS);
   if (effectivePushDays <= 0) return { count: 0, logs: [] };
   const logs = [];
@@ -1726,6 +1771,7 @@ function updateStaleUnsentInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = ne
       const isPh = isPlaceholderInvoice_(ref);
       const daysSinceOriginal = calculateDaysBetween_(sendDay, todayMid);
       inv.send_date = targetStr;
+      clearInvoiceSendDateFormulas_(inv);
       appendInvFieldNote_(
         inv,
         "send_date",
@@ -1746,7 +1792,7 @@ function updateStaleUnsentInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = ne
   return { count: updatedCount, logs };
 }
 
-function updateOverdueInvoicesOnRepo_(repo, { alertGrid = [], keyInfoGrid = [], nowDate = new Date(), pushDays = DEFAULT_STALE_PUSH_DAYS, enforceGate = true } = {}) {
+export function updateOverdueInvoicesOnRepo_(repo, { alertGrid = [], keyInfoGrid = [], nowDate = new Date(), pushDays = DEFAULT_STALE_PUSH_DAYS, enforceGate = true } = {}) {
   const effectivePushDays = parseStalePushDays(pushDays, DEFAULT_STALE_PUSH_DAYS);
   const logs = [];
   let updatedCount = 0;
@@ -1790,6 +1836,7 @@ function updateOverdueInvoicesOnRepo_(repo, { alertGrid = [], keyInfoGrid = [], 
         const prevVal =
           inv.days_to_pay === "" || inv.days_to_pay === null || inv.days_to_pay === undefined ? "Blank" : inv.days_to_pay;
         inv.days_to_pay = daysToApply;
+        clearInvoiceDaysToPayFormulas_(inv);
         appendInvFieldNote_(
           inv,
           "days_to_pay",
@@ -1812,6 +1859,7 @@ function updateOverdueInvoicesOnRepo_(repo, { alertGrid = [], keyInfoGrid = [], 
           if (newDays !== curDays) {
             const oldDays = curDays;
             inv.days_to_pay = newDays;
+            clearInvoiceDaysToPayFormulas_(inv);
             appendInvFieldNote_(
               inv,
               "days_to_pay",
@@ -2091,6 +2139,7 @@ function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
           clearInvoiceAmountFormulas_(targetInv);
           targetInv.status = chunk.status;
           targetInv.days_to_pay = chunk.days_to_pay;
+          clearInvoiceDaysToPayFormulas_(targetInv);
           if (origRech > 0) targetInv.of_which_recharged = chunk.of_which_recharged;
           else if (idx > 0) targetInv.of_which_recharged = 0;
           repo.syncInvoiceRawCells(targetInv);
@@ -2157,6 +2206,7 @@ function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
           const finalDays = Math.max(0, calculateDaysBetween_(sendD, summary.paidDate));
           if (parseInt(bLoc.inv.days_to_pay, 10) !== finalDays) {
             bLoc.inv.days_to_pay = finalDays;
+            clearInvoiceDaysToPayFormulas_(bLoc.inv);
             bDirty = true;
           }
         }
@@ -2191,6 +2241,7 @@ function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
             const finalDays = Math.max(0, calculateDaysBetween_(sendD, summary.paidDate));
             if (parseInt(nLoc.inv.days_to_pay, 10) !== finalDays) {
               nLoc.inv.days_to_pay = finalDays;
+              clearInvoiceDaysToPayFormulas_(nLoc.inv);
               nDirty = true;
             }
           }
@@ -2582,12 +2633,15 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate = ne
           }
           inv.invoice_ref = srcInvNo;
           inv.send_date = sentStr;
+          clearInvoiceSendDateFormulas_(inv);
           if (paidDays !== null) {
             inv.days_to_pay = paidDays;
+            clearInvoiceDaysToPayFormulas_(inv);
           } else {
             const curD = parseInt(inv.days_to_pay, 10);
             if (inv.days_to_pay === "" || inv.days_to_pay === null || inv.days_to_pay === undefined || Number.isNaN(curD) || curD === 0) {
               inv.days_to_pay = defaultDays;
+              clearInvoiceDaysToPayFormulas_(inv);
             }
           }
           inv.status = srcStatus;
@@ -2724,6 +2778,7 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate = ne
         if (inv.send_date !== nextSent) {
           const oldSent = inv.send_date;
           inv.send_date = nextSent;
+          clearInvoiceSendDateFormulas_(inv);
           slotDirty = true;
           changeDetails.push(`SendDate: ${oldSent} -> ${nextSent}`);
         }
@@ -2748,6 +2803,7 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate = ne
             if (parseInt(inv.days_to_pay, 10) !== nextDays && !(isSplitOrPartPaid && curStat.includes("part-paid"))) {
               const oldDays = inv.days_to_pay;
               inv.days_to_pay = nextDays;
+              clearInvoiceDaysToPayFormulas_(inv);
               slotDirty = true;
               changeDetails.push(`DaysToPay: ${oldDays} -> ${nextDays}`);
             }

@@ -459,6 +459,8 @@ export function buildInvCompLeftRows({
         accountingId: rec.id || null,
         externalId: rec.external_id || null,
         rawInvoiceNo: N,
+        isCreditNote: isCnRow,
+        invoiceType: String(rec.invoice_type || B || "").trim(),
       });
     }
   }
@@ -1537,6 +1539,8 @@ export function evaluateRelationalInvDomain({
           paidDate: I,
           status: J,
           type: K,
+          ...(lObj.isCreditNote ? { isCreditNote: true } : {}),
+          ...(lObj.invoiceType ? { invoiceType: lObj.invoiceType } : {}),
         },
         pulse_snapshot: {
           invNo: M,

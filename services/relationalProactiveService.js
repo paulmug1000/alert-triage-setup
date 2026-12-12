@@ -1603,6 +1603,10 @@ export function stampAndNormalizeAlertsForParity_(alerts = []) {
         delete a.periodYm;
         delete meta.periodYm;
       }
+      if (a.alertType === "uninvoiced_revenue") {
+        delete a.jobUuid;
+        delete meta.jobUuid;
+      }
       if (meta && typeof meta === "object") {
         a.metadata = meta;
       }

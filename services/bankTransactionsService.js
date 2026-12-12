@@ -3280,8 +3280,16 @@ export async function autoReconcileClientBankTransactions({
           `• ${t.date || ""} ${t.payee || t.unreconPayee || "Transaction"} (£${t.outAmount || t.inAmount || t.unreconAmount || "0"}) -> Added to bank transactions as ${t.category}`
         ).join("\n");
 
+        const fallbackTotal = Math.round(
+          updateResult.fallbackAddedTxns.reduce((sum, t) => {
+            const rawAmt = parseFloat(String(t.outAmount || t.inAmount || t.unreconAmount || "0").replace(/[£$€,\s]/g, "")) || 0;
+            return sum + rawAmt;
+          }, 0) * 100
+        ) / 100;
+        const fallbackTotalFmt = fallbackTotal < 0 ? `-£${Math.abs(fallbackTotal).toFixed(2)}` : `£${fallbackTotal.toFixed(2)}`;
+
         const summary = `P&L Outgoings updated: Bank transaction added from unreconciled item (${tabName})`;
-        const details = `Added ${updateResult.fallbackAddedTxns.length} transaction(s) to bank transactions list from unreconciled items as a fallback:\n${txListStr}\nCleared from unreconciled list to prevent double counting.`;
+        const details = `Added ${updateResult.fallbackAddedTxns.length} transaction(s) totalling ${fallbackTotalFmt} to bank transactions list from unreconciled items as a fallback:\n${txListStr}\nCleared from unreconciled list to prevent double counting.`;
 
         const useRelAutoLog = Boolean(
           !sheetsOverride &&

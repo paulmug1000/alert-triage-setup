@@ -1,0 +1,345 @@
+import "./helpers/offline-harness.mjs";
+import { registerHooks } from "node:module";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import test from "node:test";
+import assert from "node:assert/strict";
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (
+      (specifier.startsWith("./") || specifier.startsWith("../")) &&
+      !path.extname(specifier) &&
+      context.parentURL?.startsWith("file:") &&
+      !context.parentURL.includes("/node_modules/")
+    ) {
+      const parentDir = path.dirname(fileURLToPath(context.parentURL));
+      const jsCandidate = path.resolve(parentDir, `${specifier}.js`);
+      if (fs.existsSync(jsCandidate)) {
+        return nextResolve(pathToFileURL(jsCandidate).href, context);
+      }
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+const {
+  isCreditNoteAlert,
+  formatSignedGbp,
+  getFlagName,
+  getProactiveCardTitle,
+  parseRetroactiveOutgoingsDetail,
+} = await import("../../utils/helpers.js");
+const { computeExpenseTransactionBreakdownEdits_ } = await import(
+  "../../services/nativeOutgoingsSyncService.js"
+);
+const {
+  checkDeletedInvoices_,
+  computeAdjustedUninvoicedRevenueValues_,
+  handleAdjustUninvoicedRevenue,
+} = await import("../../services/proactiveChecks.js");
+const {
+  buildDeleteExtraJobAndAdjustAmountOptions_,
+  analyzeRechargedExpenseDiscrepancy_,
+} = await import("../../services/triageAnalyzerService.js");
+
+test("Cat92.1: credit note detection, signed GBP formatting, flag names, and deleted card titles", () => {
+  assert.equal(formatSignedGbp(1500), "£1,500.00");
+  assert.equal(formatSignedGbp(-500), "-£500.00");
+  assert.equal(formatSignedGbp(-500, { useCommas: false }), "-£500.00");
+  assert.equal(formatSignedGbp(276, { showPlus: true }), "+£276.00");
+  assert.equal(formatSignedGbp(0), "£0.00");
+
+  assert.equal(isCreditNoteAlert({ isCreditNote: true }), true);
+  assert.equal(isCreditNoteAlert({ invoiceType: "ACCRECCREDIT" }), true);
+  assert.equal(isCreditNoteAlert({ summary: { invoiceType: "CREDITMEMO" } }), true);
+  assert.equal(isCreditNoteAlert({ data: { accounting: ["Client", "Job", "-600", "-500", "-100", "2164-1"] } }), true);
+  assert.equal(isCreditNoteAlert({ invoiceNo: "CN-0042", amount: "100.00" }), true);
+  assert.equal(isCreditNoteAlert({ invoiceNo: "INV-0042", data: { accounting: ["Client", "Job", "1200", "1000", "200", "INV-0042"] } }), false);
+
+  assert.equal(getFlagName("invoiceDashboardDiscr", { invoiceNo: "CN-0042" }), "Credit note discrepancy");
+  assert.equal(getFlagName("invoiceDashboardDiscr", { invoiceNo: "INV-0042", amount: 500 }), "Invoice discrepancy");
+
+  assert.equal(
+    getProactiveCardTitle({ alertType: "deleted_invoice", isCreditNote: true, invoiceRef: "CN-0042" }),
+    "Credit note reference in Pulse was not found in accounting"
+  );
+  assert.equal(
+    getProactiveCardTitle({ alertType: "deleted_invoice", invoiceRef: "INV-0042", amount: "500.00" }),
+    "Invoice reference in Pulse was not found in accounting"
+  );
+});
+
+test("Cat92.2: parseRetroactiveOutgoingsDetail preserves new totals and enriches legacy summaries", () => {
+  const newDetail = [
+    "Automated P&L sync updated Outgoings for finalized month 2026-09 - £1808.98 → £2084.98 (Δ +£276.00):",
+    "• 600 - Office: £100.00 → £376.00 (Δ +£276.00)",
+    "  - Added transaction: Supplier X (+£276.00)",
+  ].join("\n");
+  const parsedNew = parseRetroactiveOutgoingsDetail(newDetail, "P&L outgoings updated: 2026-09 (Δ +£276.00)");
+  assert.equal(parsedNew.hasMoreDetails, true);
+  assert.equal(
+    parsedNew.basicLines[0],
+    "Automated P&L sync updated Outgoings for finalized month 2026-09 - £1808.98 → £2084.98 (Δ +£276.00):"
+  );
+  assert.equal(parsedNew.basicLines.length, 2);
+
+  const legacyDetail = [
+    "Automated P&L sync updated Outgoings for finalized month 2026-09:",
+    "• 600 - Office: £100.00 → £400.00 (Δ +£300.00)",
+    "• 620 - Software: £50.00 → £26.00 (Δ -£24.00)",
+  ].join("\n");
+  const parsedLegacyFromSum = parseRetroactiveOutgoingsDetail(legacyDetail, "P&L outgoings updated: 2026-09 (Δ +£276.00)");
+  assert.equal(
+    parsedLegacyFromSum.basicLines[0],
+    "Automated P&L sync updated Outgoings for finalized month 2026-09 (Δ +£276.00):"
+  );
+
+  const parsedLegacyFromBullets = parseRetroactiveOutgoingsDetail(legacyDetail, "");
+  assert.equal(
+    parsedLegacyFromBullets.basicLines[0],
+    "Automated P&L sync updated Outgoings for finalized month 2026-09 (Δ +£276.00):"
+  );
+});
+
+test("Cat92.3: computeExpenseTransactionBreakdownEdits_ emits overall before -> after (delta) on line 1", async () => {
+  const buildInputs = (initialOffice, initialBank, plOffice, plBank) => {
+    const outgoingsValues = Array.from({ length: 310 }, () => Array(50).fill(""));
+    outgoingsValues[0][6] = "Sep 26";
+    outgoingsValues[117][0] = "Overheads";
+    outgoingsValues[123][0] = "Other expenses";
+    outgoingsValues[125][0] = "600 - Office";
+    outgoingsValues[125][6] = initialOffice;
+    outgoingsValues[126][0] = "620 - Bank charges";
+    outgoingsValues[126][6] = initialBank;
+    outgoingsValues[226][0] = "Total other expenses";
+
+    const plCompGrid = Array.from({ length: 240 }, () => Array(20).fill(""));
+    plCompGrid[19][5] = "Overhead";
+    plCompGrid[88][4] = "600 - Office";
+    plCompGrid[89][4] = "620 - Bank charges";
+
+    const plFromAppGrid = [
+      ["Description", "September 2026"],
+      ["600 - Office", plOffice],
+      ["620 - Bank charges", plBank],
+    ];
+    return { outgoingsValues, plCompGrid, plFromAppGrid };
+  };
+
+  const reconGrid = Array.from({ length: 5 }, () => Array(100).fill(""));
+  reconGrid[1][95] = true;
+
+  // Positive delta: 1808.98 -> 2084.98 (delta +£276.00)
+  const posIn = buildInputs(1500, 308.98, 1776, 308.98);
+  const posRes = await computeExpenseTransactionBreakdownEdits_({
+    ...posIn,
+    keyInfoGrid: Array.from({ length: 60 }, () => Array(55).fill("")),
+    reconTabsMap: { "2609": reconGrid },
+    expenseRows: [],
+    storedFingerprints: {},
+    nowDate: new Date("2026-10-05T12:00:00Z"),
+    allowQuarantine: false,
+  });
+  assert.equal(posRes.success, true);
+  assert.equal(posRes.autoLogEntries.length, 1);
+  assert.equal(posRes.autoLogEntries[0].summary, "P&L outgoings updated: 2026-09 (Δ +£276.00)");
+  assert.ok(
+    posRes.autoLogEntries[0].details.startsWith(
+      "Automated P&L sync updated Outgoings for finalized month 2026-09 - £1808.98 → £2084.98 (Δ +£276.00):\n"
+    ),
+    `Expected overall before->after line, got: ${posRes.autoLogEntries[0].details}`
+  );
+
+  // Negative delta: 1000.00 -> 750.00 (delta -£250.00)
+  const negIn = buildInputs(800, 200, 550, 200);
+  const negRes = await computeExpenseTransactionBreakdownEdits_({
+    ...negIn,
+    keyInfoGrid: Array.from({ length: 60 }, () => Array(55).fill("")),
+    reconTabsMap: { "2609": reconGrid },
+    expenseRows: [],
+    storedFingerprints: {},
+    nowDate: new Date("2026-10-05T12:00:00Z"),
+    allowQuarantine: false,
+  });
+  assert.equal(negRes.success, true);
+  assert.equal(negRes.autoLogEntries.length, 1);
+  assert.ok(
+    negRes.autoLogEntries[0].details.startsWith(
+      "Automated P&L sync updated Outgoings for finalized month 2026-09 - £1000.00 → £750.00 (Δ -£250.00):\n"
+    ),
+    `Expected negative delta overall line, got: ${negRes.autoLogEntries[0].details}`
+  );
+});
+
+test("Cat92.4: checkDeletedInvoices_ detects deleted negative credit notes with credit-note metadata", async () => {
+  const confRow = Array(65).fill("");
+  confRow[0] = "Acme Client";
+  confRow[1] = "Design Retainer";
+  confRow[2] = "PRJ-01";
+  confRow[41] = "-500.00";
+  confRow[42] = "CN-0042";
+  confRow[43] = "01-Oct-26";
+  confRow[45] = "Paid";
+
+  const invRightRow = Array(25).fill("");
+  invRightRow[5] = "CN-0042";
+  invRightRow[21] = "1";
+
+  const mockSheets = {
+    spreadsheets: {
+      values: {
+        get: async () => ({ data: { values: [invRightRow] } }),
+      },
+    },
+  };
+
+  const alerts = await checkDeletedInvoices_(
+    "Demo Agency",
+    "client-sheet-1",
+    "master-sheet-1",
+    {
+      confirmedData: [["Client", "Job", "Code"], confRow],
+      activeAccountingInvRefs: new Set(["INV-0001"]),
+    },
+    mockSheets
+  );
+
+  assert.equal(alerts.length, 1);
+  assert.equal(alerts[0].alertType, "deleted_invoice");
+  assert.equal(alerts[0].isCreditNote, true);
+  assert.equal(alerts[0].metadata.isCreditNote, true);
+  assert.equal(alerts[0].amount, "-500.00");
+  assert.match(alerts[0].heading, /^Credit note reference no longer found/);
+  assert.match(alerts[0].detail, /^Credit note CN-0042 .*issued 01-Oct-26, -£500\.00/);
+});
+
+test("Cat92.5: uninvoiced revenue quick adjustment math & validation", async () => {
+  const invalidMode = computeAdjustedUninvoicedRevenueValues_({ mode: "bogus" });
+  assert.equal(invalidMode.valid, false);
+
+  const negCustom = computeAdjustedUninvoicedRevenueValues_({ mode: "custom", newFeeRevenue: "-10" });
+  assert.equal(negCustom.valid, false);
+
+  const matchAll = computeAdjustedUninvoicedRevenueValues_({
+    currentFeeRevenue: 2000,
+    currentRechargedExpenses: 300,
+    liveFeeInvoiced: 1200,
+    liveRechargedInvoiced: 200,
+    liveTotalRealInvoiced: 1400,
+    mode: "match_invoiced",
+    includeRecharged: true,
+  });
+  assert.equal(matchAll.valid, true);
+  assert.equal(matchAll.targetFeeRevenue, 1200);
+  assert.equal(matchAll.targetRechargedExpenses, 200);
+  assert.equal(matchAll.uninvoicedAmount, 0);
+  assert.equal(matchAll.resolved, true);
+
+  const matchFeeOnly = computeAdjustedUninvoicedRevenueValues_({
+    currentFeeRevenue: 2000,
+    currentRechargedExpenses: 300,
+    liveFeeInvoiced: 1200,
+    liveRechargedInvoiced: 200,
+    liveTotalRealInvoiced: 1400,
+    mode: "match_invoiced",
+    includeRecharged: false,
+  });
+  assert.equal(matchFeeOnly.valid, true);
+  assert.equal(matchFeeOnly.targetFeeRevenue, 1200);
+  assert.equal(matchFeeOnly.targetRechargedExpenses, 300);
+  assert.equal(matchFeeOnly.uninvoicedAmount, 100);
+  assert.equal(matchFeeOnly.resolved, false);
+
+  const zeroAll = computeAdjustedUninvoicedRevenueValues_({
+    currentFeeRevenue: 500,
+    currentRechargedExpenses: 0,
+    liveFeeInvoiced: 0,
+    liveRechargedInvoiced: 0,
+    liveTotalRealInvoiced: 0,
+    mode: "zero",
+  });
+  assert.equal(zeroAll.valid, true);
+  assert.equal(zeroAll.targetFeeRevenue, 0);
+  assert.equal(zeroAll.resolved, true);
+
+  const customWithinTol = computeAdjustedUninvoicedRevenueValues_({
+    currentFeeRevenue: 2000,
+    liveFeeInvoiced: 1500,
+    liveTotalRealInvoiced: 1500,
+    mode: "custom",
+    newFeeRevenue: "1500.50",
+  });
+  assert.equal(customWithinTol.valid, true);
+  assert.equal(customWithinTol.resolved, true);
+
+  const badHandlerRes = await handleAdjustUninvoicedRevenue(null, { mode: "bad_mode", clientName: "Demo" });
+  assert.equal(badHandlerRes.success, false);
+  assert.equal(badHandlerRes.statusCode, 400);
+});
+
+test("Cat92.6: analyzer credit note helpers handle negative amounts without £- formatting", () => {
+  const dupAdjust = buildDeleteExtraJobAndAdjustAmountOptions_({
+    matchedJobs: [
+      {
+        parentRowNum: 10,
+        rowNum: 10,
+        slotNum: 1,
+        jobName: "Extra Job",
+        clientName: "Acme",
+        isOnlyInvoiceOnJob: true,
+        isRetainer: false,
+        slotAmtNum: -250,
+        grossAmount: -300,
+        slotCols: { amt: "AP10", ref: "AQ10" },
+      },
+      {
+        parentRowNum: 20,
+        rowNum: 20,
+        slotNum: 2,
+        jobName: "Main Retainer",
+        clientName: "Acme",
+        isOnlyInvoiceOnJob: false,
+        isRetainer: true,
+        slotAmtNum: -400,
+        grossAmount: -480,
+        slotCols: { amt: "AW20", ref: "AX20" },
+      },
+    ],
+    invoiceNo: "CN-0088",
+    correctAmount: -500,
+    grossAmount: -600,
+    isCreditNote: true,
+  });
+  assert.equal(dupAdjust.length, 1);
+  assert.match(dupAdjust[0].title, /credit note #CN-0088/i);
+  assert.match(dupAdjust[0].title, /to -£500\.00/);
+  assert.equal(dupAdjust[0].explanation.includes("£-"), false);
+
+  const rechCn = analyzeRechargedExpenseDiscrepancy_({
+    matchedJobs: [
+      {
+        rowNum: 12,
+        parentRowNum: 12,
+        jobName: "Campaign",
+        clientName: "Acme",
+        slotAmtNum: -500,
+        ofWhichRechgdNum: 0,
+        jobRechargedNum: 100,
+        otherSlotsRechargedNum: 0,
+        jobRevenueNum: 2000,
+        costMonth: "",
+        slotCols: { amt: "AP12", rech: "AU12" },
+      },
+    ],
+    invoiceNo: "CN-0099",
+    correctAmount: -450,
+    accountingRechargedAmount: 50,
+    isCreditNote: true,
+  });
+  assert.ok(rechCn);
+  assert.match(rechCn.diagnosis.summary, /credit note/);
+  assert.equal(rechCn.diagnosis.summary.includes("£-"), false);
+  assert.ok(rechCn.options.some((o) => o.explanation.includes("-£500.00") && !o.explanation.includes("£-")));
+});

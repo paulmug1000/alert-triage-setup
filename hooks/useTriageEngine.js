@@ -12,6 +12,7 @@ import {
   sanitizeSpreadsheetTerms,
   ACTIONABLE_ALERT_TYPE_ORDER,
   groupAlertsDeterministically,
+  isCreditNoteAlert,
 } from "../utils/helpers";
 
 export function useTriageEngine({
@@ -778,7 +779,11 @@ export function useTriageEngine({
         ) {
           return true;
         }
-        if (isDupInvoice && (!alert.options.some(o => o.matchType === "delete" || String(o.title || "").includes("Clear invoice")) || !alert.options.some(o => o.matchType === "ignore"))) return true;
+        if (isDupInvoice && (!alert.options.some(o => o.matchType === "delete" || o.matchType === "delete_and_update" || o.rechargedFix === true || String(o.title || "").includes("Clear invoice") || String(o.title || "").includes("Clear credit note")) || !alert.options.some(o => o.matchType === "ignore"))) return true;
+        if (isInvoiceAlert && isCreditNoteAlert(alert)) {
+          const cnTxt = `${opt.title || ""} ${opt.explanation || ""} ${opt.actionButtonText || ""}`;
+          if (/£-\d/.test(cnTxt) || (isInvMissing && /\binvoice\b/i.test(cnTxt) && !/\bcredit note\b/i.test(cnTxt))) return true;
+        }
         if (isCrmMismatch && (!opt.actionButtonText || alert.options.length !== 2 || String(opt.actionButtonText).includes("Mark as reviewed") || opt.matchType === "info")) return true;
         if (isExpMismatch && (!opt.actionButtonText || alert.options.length > 2 || String(opt.actionButtonText).includes("Mark as reviewed") || opt.matchType === "info")) return true;
         return false;
@@ -852,6 +857,7 @@ export function useTriageEngine({
             _staleForceFresh: false,
             _liveRecheckedInSession: true,
             ...(data.pipelineChecked ? { _pipelineChecked: true } : {}),
+            ...(data.accountingTool ? { accountingTool: data.accountingTool } : {}),
             ...(patch ? {
               ...(patch.isDuplicateInvoice !== undefined ? { isDuplicateInvoice: patch.isDuplicateInvoice } : {}),
               ...(patch.spreadsheetItems !== undefined ? { spreadsheetItems: patch.spreadsheetItems } : {}),

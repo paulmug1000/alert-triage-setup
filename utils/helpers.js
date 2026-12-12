@@ -1100,7 +1100,84 @@ export function sanitizeClientsWithFlagsForNonAdmin_(clients) {
   });
 }
 
+export function formatSignedGbp(val, { currencySymbol = "£", showPlus = false, useCommas = true } = {}) {
+  if (val === null || val === undefined || val === "") return `${currencySymbol}0.00`;
+  const num =
+    typeof val === "number"
+      ? val
+      : parseFloat(String(val).replace(/[£$€,\s]/g, ""));
+  if (!Number.isFinite(num) || Number.isNaN(num)) return `${currencySymbol}0.00`;
+  const rounded = Math.round(num * 100) / 100;
+  if (Math.abs(rounded) < 0.005) return `${currencySymbol}0.00`;
+  const absStr = useCommas
+    ? Math.abs(rounded).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+    : Math.abs(rounded).toFixed(2);
+  if (rounded < 0) return `-${currencySymbol}${absStr}`;
+  return `${showPlus ? "+" : ""}${currencySymbol}${absStr}`;
+}
+
+export function isCreditNoteAlert(alertOrObj) {
+  if (!alertOrObj || typeof alertOrObj !== "object") return false;
+  const s = alertOrObj.summary && typeof alertOrObj.summary === "object" ? alertOrObj.summary : {};
+  const m = alertOrObj.metadata && typeof alertOrObj.metadata === "object" ? alertOrObj.metadata : {};
+
+  if (alertOrObj.isCreditNote === true || s.isCreditNote === true || m.isCreditNote === true) {
+    return true;
+  }
+
+  const rawType = String(
+    alertOrObj.invoiceType ?? s.invoiceType ?? m.invoiceType ?? ""
+  ).trim().toUpperCase();
+  if (rawType === "ACCRECCREDIT" || rawType === "CREDITMEMO") {
+    return true;
+  }
+
+  const invRef = String(
+    alertOrObj.invoiceNo ??
+      alertOrObj.invoiceRef ??
+      s.invoiceNo ??
+      m.invoiceRef ??
+      m.invoiceNo ??
+      alertOrObj.data?.accounting?.[5] ??
+      alertOrObj.data?.confirmed?.[0] ??
+      ""
+  ).trim();
+  if (/^(?:CN|CR)(?:[-_\s#]|\d)/i.test(invRef)) {
+    return true;
+  }
+
+  const candidateAmts = [
+    alertOrObj.amount,
+    s.amount,
+    s.grossAmount,
+    m.amount,
+    m.grossAmount,
+    alertOrObj.data?.accounting?.[2],
+    alertOrObj.data?.accounting?.[3],
+    alertOrObj.data?.confirmed?.[2],
+  ];
+  for (const raw of candidateAmts) {
+    if (raw === null || raw === undefined || raw === "") continue;
+    const n = parseFloat(String(raw).replace(/[£$€,\s]/g, ""));
+    if (Number.isFinite(n) && n < -0.005) return true;
+  }
+
+  const summaryText = typeof alertOrObj.summary === "string" ? alertOrObj.summary : (s.summary || "");
+  if (typeof summaryText === "string" && /^credit note\b/i.test(summaryText.trim())) {
+    return true;
+  }
+  const headingText = String(alertOrObj.heading || "");
+  if (/^credit note\b/i.test(headingText.trim())) {
+    return true;
+  }
+
+  return false;
+}
+
 export const getFlagName = (flagKey, alertOrSubType = null) => {
+  if (flagKey === "invoiceDashboardDiscr" && alertOrSubType && typeof alertOrSubType === "object" && isCreditNoteAlert(alertOrSubType)) {
+    return "Credit note discrepancy";
+  }
   if ((flagKey === "crmPipeAppDiscr" || flagKey === "crmConfAppDiscr") && alertOrSubType) {
     const tab = flagKey === "crmPipeAppDiscr" ? "Pipeline" : "Confirmed";
     if (typeof alertOrSubType === "string") {
@@ -1617,7 +1694,7 @@ export function parseDirectCostsMismatchDetail(detail = "") {
  * Returns basic lines (intro + category deltas) and flags whether extra transaction-level
  * attribution details are available for inline expansion / modal view.
  */
-export function parseRetroactiveOutgoingsDetail(detail = "") {
+export function parseRetroactiveOutgoingsDetail(detail = "", fallbackSummary = "") {
   const raw = String(detail || "").trim();
   if (!raw) {
     return {
@@ -1643,6 +1720,42 @@ export function parseRetroactiveOutgoingsDetail(detail = "") {
       foundSubDetails = true;
     } else {
       basicLines.push(line);
+    }
+  }
+
+  // Legacy persisted alerts had no overall amount on line 0 ("...for finalized month YYYY-MM:").
+  // Enrich line 0 with the overall delta from fallbackSummary or by summing category bullet deltas.
+  if (basicLines.length > 0) {
+    const legacyHdrMatch = basicLines[0].match(
+      /^Automated P&L sync updated Outgoings for finalized month (\d{4}-\d{2}):\s*$/i
+    );
+    if (legacyHdrMatch) {
+      let overallDeltaText = "";
+      const sumDeltaMatch = String(fallbackSummary || "").match(/\(Δ\s*([+-]?£[\d,.]+)\)/i);
+      if (sumDeltaMatch) {
+        overallDeltaText = sumDeltaMatch[1];
+      } else {
+        let summedDelta = 0;
+        let bulletCount = 0;
+        for (let i = 1; i < basicLines.length; i++) {
+          const bMatch = basicLines[i].match(/^\s*[•\-]\s+.*?\(Δ\s*([+-]?)£([\d,.]+)\)/);
+          if (bMatch) {
+            const sign = bMatch[1] === "-" ? -1 : 1;
+            const num = parseFloat(String(bMatch[2]).replace(/,/g, ""));
+            if (Number.isFinite(num)) {
+              summedDelta += sign * num;
+              bulletCount++;
+            }
+          }
+        }
+        if (bulletCount > 0) {
+          const rounded = Math.round(summedDelta * 100) / 100;
+          overallDeltaText = `${rounded < 0 ? "-" : "+"}£${Math.abs(rounded).toFixed(2)}`;
+        }
+      }
+      if (overallDeltaText) {
+        basicLines[0] = `Automated P&L sync updated Outgoings for finalized month ${legacyHdrMatch[1]} (Δ ${overallDeltaText}):`;
+      }
     }
   }
 
@@ -2293,7 +2406,9 @@ export function getProactiveCardTitle(alert, isAdmin = true) {
       return isAdmin ? title : sanitizeSpreadsheetTerms(title);
     }
     case "deleted_invoice":
-      return "Invoice reference in Pulse was not found in accounting";
+      return isCreditNoteAlert(alert)
+        ? "Credit note reference in Pulse was not found in accounting"
+        : "Invoice reference in Pulse was not found in accounting";
     case "deleted_expense":
       return "Expense reference in Pulse was not found in accounting";
     case "job_structure_error":

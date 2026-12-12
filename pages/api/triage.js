@@ -130,7 +130,8 @@ import {
   autoReconcileClientBankTransactions,
   checkClientBankReconciliationStatus
 } from "../../services/bankTransactionsService";
-import { handleClassifyPLCategory, handleUpdatePartPaidDate, handleResolveSalaryForecastMismatch } from "../../services/proactiveChecks";
+import { handleClassifyPLCategory, handleUpdatePartPaidDate, handleResolveSalaryForecastMismatch, handleAdjustUninvoicedRevenue } from "../../services/proactiveChecks";
+import { canUserOverrideCrm } from "../../utils/crmSyncPermissions";
 import {
   resolveSupabaseSheetContext,
   getSupabaseClockStatusAndSyncConfig,
@@ -341,6 +342,7 @@ export default async function handler(req, res) {
       sync_client_expense_breakdown: ["outgoings", "expenses", "cash", "views"],
       classify_pl_category: ["outgoings", "budget", "expenses", "cash", "views", "dashboard"],
       update_part_paid_date: ["invoices", "jobs", "cash"],
+      adjust_uninvoiced_revenue: ["jobs", "retainers", "invoices", "cash", "views", "dashboard"],
       resolve_crm_sync_block: ["jobs", "views"],
       resolve_crm_data_correction: ["jobs", "views"],
       resolve_crm_override: ["jobs", "views"],
@@ -2263,6 +2265,47 @@ export default async function handler(req, res) {
         employeeUuid, employeeName, colStartLetter, monthKey, monthLabel, resolutionAction, newStartDate, sessionUser
       });
       return res.status(200).json(result);
+    } else if (action === "adjust_uninvoiced_revenue") {
+      if (isReadOnlySession(sessionUser)) {
+        return res.status(403).json({ success: false, error: "Read-only session cannot modify jobs." });
+      }
+      const {
+        clientName, clientSheetId, masterSheetId, jobUuid, confirmedRow,
+        endClientName, jobName, projectCode, mode, newFeeRevenue, newRechargedExpenses,
+        includeRecharged, crmOverride, crmOverrideNote, confirmFormulaOverride,
+        sessionId, alertKey, fingerprintHash,
+      } = req.body || {};
+      const authorized = await checkTriageClientAuth(sheets, sessionUser, clientName, [clientSheetId, masterSheetId]);
+      if (!authorized) {
+        return res.status(403).json({ success: false, error: "Forbidden: Access denied to this client." });
+      }
+      const isSysAdmin = Boolean(sessionUser?.isAdmin && !isReadOnlySession(sessionUser) && sessionUser?.role !== "ClientManager");
+      const canOverrideCrm = canUserOverrideCrm(sessionUser);
+      const result = await handleAdjustUninvoicedRevenue(sheets, {
+        clientName,
+        clientSheetId,
+        masterSheetId,
+        jobUuid,
+        confirmedRow,
+        endClientName,
+        jobName,
+        projectCode,
+        mode,
+        newFeeRevenue,
+        newRechargedExpenses,
+        includeRecharged: Boolean(includeRecharged),
+        crmOverride: Boolean(crmOverride),
+        crmOverrideNote,
+        confirmFormulaOverride: Boolean(confirmFormulaOverride),
+        isSysAdmin,
+        canOverrideCrm,
+        userEmail: sessionUser?.email || "user",
+        userRole: sessionUser?.role || "",
+        sessionId,
+        alertKey,
+        fingerprintHash,
+      });
+      return res.status(result?.statusCode || (result?.success ? 200 : 400)).json(result);
     } else if (action === "bulk_create_tasks") {
       return await handleBulkCreateTasks(req, res, sheets);
     } else if (action === "create_task") {

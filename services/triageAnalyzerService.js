@@ -22,6 +22,8 @@ import {
   isPlaceholderInvoice,
   isDraftInvoice,
   isPlaceholderExpense,
+  isCreditNoteAlert,
+  formatSignedGbp,
   parseYearMonth,
   isNoEndDateSentinel,
   isJobCostingStyle,
@@ -621,14 +623,17 @@ export async function scanLiveExpenseMatchesForAppId_(sheets, clientSheetId, tra
  * and removing the extra job leaves the kept job needing an amount adjustment to match accounting,
  * generates compound "Delete extra job and adjust invoice amount" option(s).
  */
-export function buildDeleteExtraJobAndAdjustAmountOptions_({ matchedJobs, invoiceNo, correctAmount, grossAmount }) {
-  if (!Array.isArray(matchedJobs) || matchedJobs.length !== 2 || !(correctAmount > 0)) {
+export function buildDeleteExtraJobAndAdjustAmountOptions_({ matchedJobs, invoiceNo, correctAmount, grossAmount, isCreditNote = false }) {
+  if (!Array.isArray(matchedJobs) || matchedJobs.length !== 2 || !(Math.abs(correctAmount) > 0.005)) {
     return [];
   }
+  const isCn = Boolean(isCreditNote || isCreditNoteAlert({ invoiceNo, amount: correctAmount }));
+  const docLabel = isCn ? "credit note" : "invoice";
+  const fmtSigned = (v) => formatSignedGbp(v, { useCommas: false });
   const totalSheetNet = matchedJobs.reduce((sum, j) => sum + (Number(j.slotAmtNum) || 0), 0);
   const totalSheetGross = matchedJobs.reduce((sum, j) => sum + (Number(j.grossAmount) || 0), 0);
   if (
-    (grossAmount > 0 && Math.abs(totalSheetGross - grossAmount) < 0.1) ||
+    (Math.abs(grossAmount) > 0.005 && Math.abs(totalSheetGross - grossAmount) < 0.1) ||
     Math.abs(totalSheetNet - correctAmount) < 0.1
   ) {
     return [];
@@ -651,8 +656,8 @@ export function buildDeleteExtraJobAndAdjustAmountOptions_({ matchedJobs, invoic
   const roundedNewAmount = Math.round(correctAmount * 100) / 100;
 
   return candidatePairs.map(({ extraJob, keepJob }) => ({
-    title: `Delete extra job "${extraJob.jobName || 'Row ' + extraJob.parentRowNum}" and adjust invoice #${invoiceNo} on "${keepJob.jobName || 'Row ' + keepJob.rowNum}" to £${roundedNewAmount.toFixed(2)}`,
-    actionButtonText: "Delete extra job and adjust invoice amount",
+    title: `Delete extra job "${extraJob.jobName || 'Row ' + extraJob.parentRowNum}" and adjust ${docLabel} #${invoiceNo} on "${keepJob.jobName || 'Row ' + keepJob.rowNum}" to ${fmtSigned(roundedNewAmount)}`,
+    actionButtonText: isCn ? "Delete extra job and adjust credit note amount" : "Delete extra job and adjust invoice amount",
     matchType: "delete_and_update",
     jobRow: keepJob.rowNum,
     jobName: keepJob.jobName,
@@ -671,7 +676,7 @@ export function buildDeleteExtraJobAndAdjustAmountOptions_({ matchedJobs, invoic
       refCell: keepJob.slotCols.ref,
       newAmount: roundedNewAmount,
     },
-    explanation: `Deletes "${extraJob.jobName || 'Row ' + extraJob.parentRowNum}" (where invoice #${invoiceNo} is the only invoice) and adjusts invoice #${invoiceNo} on "${keepJob.jobName || 'Row ' + keepJob.rowNum}" from £${Number(keepJob.slotAmtNum || 0).toFixed(2)} to £${roundedNewAmount.toFixed(2)} (excl. VAT) to reflect the actual accounting invoice amount.`,
+    explanation: `Deletes "${extraJob.jobName || 'Row ' + extraJob.parentRowNum}" (where ${docLabel} #${invoiceNo} is the only entry) and adjusts ${docLabel} #${invoiceNo} on "${keepJob.jobName || 'Row ' + keepJob.rowNum}" from ${fmtSigned(keepJob.slotAmtNum || 0)} to ${fmtSigned(roundedNewAmount)} (excl. VAT) to reflect the actual accounting amount.`,
     recommendedActions: [
       `Delete extra job "${extraJob.jobName || 'duplicate entry'}" from confirmed jobs`,
       `write ${roundedNewAmount.toFixed(2)} to ${keepJob.slotCols.amt}`,
@@ -693,10 +698,14 @@ export function analyzeRechargedExpenseDiscrepancy_({
   extraWriteActions = [],
   extraMismatchNames = [],
   extraExplanationParts = [],
+  isCreditNote = false,
 }) {
-  if (!Array.isArray(matchedJobs) || matchedJobs.length === 0 || !(correctAmount > 0)) {
+  if (!Array.isArray(matchedJobs) || matchedJobs.length === 0 || !(Math.abs(correctAmount) > 0.005)) {
     return null;
   }
+  const isCn = Boolean(isCreditNote || isCreditNoteAlert({ invoiceNo, amount: correctAmount }));
+  const docLabel = isCn ? "credit note" : "invoice";
+  const fmtSigned = (v) => formatSignedGbp(v, { useCommas: false });
 
   const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
   const totalPulseNet = round2(matchedJobs.reduce((s, j) => s + (Number(j.slotAmtNum) || 0), 0));
@@ -765,12 +774,12 @@ export function analyzeRechargedExpenseDiscrepancy_({
   let summary = "";
   if (matchedJobs.length > 1) {
     if (leadJob) {
-      summary = `Non-recharged fee revenue across the ${matchedJobs.length} jobs matches accounting (£${acctFee.toFixed(2)}). The ${signedDelta} discrepancy comes from recharged expenses on "${leadJob.jobName || `Row ${leadJob.rowNum}`}" (£${curTargetRech.toFixed(2)} in Pulse vs £${newTargetRech.toFixed(2)} on the invoice).`;
+      summary = `Non-recharged fee revenue across the ${matchedJobs.length} jobs matches accounting (${fmtSigned(acctFee)}). The ${signedDelta} discrepancy comes from recharged expenses on "${leadJob.jobName || `Row ${leadJob.rowNum}`}" (${fmtSigned(curTargetRech)} in Pulse vs ${fmtSigned(newTargetRech)} on the ${docLabel}).`;
     } else {
-      summary = `Non-recharged fee revenue across the ${matchedJobs.length} jobs matches accounting (£${acctFee.toFixed(2)}), while accounting shows £${acctRecharged.toFixed(2)} in recharged expenses vs £${totalPulseRecharged.toFixed(2)} in Pulse (${signedDelta}). Select which job should carry the recharged expense update.`;
+      summary = `Non-recharged fee revenue across the ${matchedJobs.length} jobs matches accounting (${fmtSigned(acctFee)}), while accounting shows ${fmtSigned(acctRecharged)} in recharged expenses vs ${fmtSigned(totalPulseRecharged)} in Pulse (${signedDelta}). Select which job should carry the recharged expense update.`;
     }
   } else {
-    summary = `Non-recharged fee revenue on "${leadJob.jobName || `Row ${leadJob.rowNum}`}" matches accounting (£${acctFee.toFixed(2)}). The ${signedDelta} discrepancy comes from recharged expenses (£${curTargetRech.toFixed(2)} in Pulse vs £${acctRecharged.toFixed(2)} on the invoice).`;
+    summary = `Non-recharged fee revenue on "${leadJob.jobName || `Row ${leadJob.rowNum}`}" matches accounting (${fmtSigned(acctFee)}). The ${signedDelta} discrepancy comes from recharged expenses (${fmtSigned(curTargetRech)} in Pulse vs ${fmtSigned(acctRecharged)} on the ${docLabel}).`;
   }
 
   const diagnosis = {
@@ -842,10 +851,10 @@ export function analyzeRechargedExpenseDiscrepancy_({
         `write ${newJobRecharged > 0 ? newJobRecharged.toFixed(2) : '""'} to R${target.parentRowNum}`,
       ];
       options.push({
-        title: `Update recharged expenses and invoice amount on "${targetLabel}"`,
+        title: `Update recharged expenses and ${docLabel} amount on "${targetLabel}"`,
         actionButtonText: isAmbiguous
           ? `Apply to "${targetLabel}"`
-          : "Update recharged expenses and invoice amount",
+          : `Update recharged expenses and ${docLabel} amount`,
         matchType: "existing_job",
         rechargedFix: true,
         jobRow: target.rowNum,
@@ -855,20 +864,20 @@ export function analyzeRechargedExpenseDiscrepancy_({
         matchingDetails: baseMatchingDetails,
         matchAnalysis: {
           matchConfidence: isAmbiguous ? "Medium" : "High",
-          reasonForChoice: `Recharged expenses discrepancy (${signedDelta}) with matching fee revenue (£${acctFee.toFixed(2)}).`,
+          reasonForChoice: `Recharged expenses discrepancy (${signedDelta}) with matching fee revenue (${fmtSigned(acctFee)}).`,
           discrepancies: ["Recharged expenses", ...filteredExtraMismatchNames].join(", "),
         },
-        explanation: `Updates invoice #${invoiceNo} on "${targetLabel}" from £${curSlotAmt.toFixed(2)} to £${newSlotAmount.toFixed(2)} (excl. VAT), updates invoice "of which recharged" from £${curSlotRech.toFixed(2)} to £${newSlotRecharged.toFixed(2)}, and updates job recharged expenses from £${curJobRech.toFixed(2)} to £${newJobRecharged.toFixed(2)} (keeping fee revenue unchanged).${extraSuffixText}${splitCostNote}`,
+        explanation: `Updates ${docLabel} #${invoiceNo} on "${targetLabel}" from ${fmtSigned(curSlotAmt)} to ${fmtSigned(newSlotAmount)} (excl. VAT), updates ${docLabel} "of which recharged" from ${fmtSigned(curSlotRech)} to ${fmtSigned(newSlotRecharged)}, and updates job recharged expenses from ${fmtSigned(curJobRech)} to ${fmtSigned(newJobRecharged)} (keeping fee revenue unchanged).${extraSuffixText}${splitCostNote}`,
         recommendedActions: [
-          `Update recharged expenses (${signedDelta}) and invoice #${invoiceNo} amount on "${targetLabel}"`,
+          `Update recharged expenses (${signedDelta}) and ${docLabel} #${invoiceNo} amount on "${targetLabel}"`,
           ...bothWrites,
         ],
       });
 
       if (!isAmbiguous) {
         options.push({
-          title: `Update invoice amount and "of which recharged" only on "${targetLabel}"`,
-          actionButtonText: "Update invoice only",
+          title: `Update ${docLabel} amount and "of which recharged" only on "${targetLabel}"`,
+          actionButtonText: `Update ${docLabel} only`,
           matchType: "existing_job",
           rechargedFix: true,
           jobRow: target.rowNum,
@@ -876,19 +885,19 @@ export function analyzeRechargedExpenseDiscrepancy_({
           jobName: target.jobName,
           clientName: target.clientName,
           matchingDetails: baseMatchingDetails,
-          explanation: `Updates invoice #${invoiceNo} from £${curSlotAmt.toFixed(2)} to £${newSlotAmount.toFixed(2)} (excl. VAT) and "of which recharged" from £${curSlotRech.toFixed(2)} to £${newSlotRecharged.toFixed(2)}, leaving job recharged expenses at £${curJobRech.toFixed(2)}.${extraSuffixText}${splitCostNote}`,
+          explanation: `Updates ${docLabel} #${invoiceNo} from ${fmtSigned(curSlotAmt)} to ${fmtSigned(newSlotAmount)} (excl. VAT) and "of which recharged" from ${fmtSigned(curSlotRech)} to ${fmtSigned(newSlotRecharged)}, leaving job recharged expenses at ${fmtSigned(curJobRech)}.${extraSuffixText}${splitCostNote}`,
           recommendedActions: [
-            `Update invoice #${invoiceNo} amount and recharged portion only on "${targetLabel}"`,
+            `Update ${docLabel} #${invoiceNo} amount and recharged portion only on "${targetLabel}"`,
             ...invoiceOnlyWrites,
           ],
         });
       }
     } else {
       options.push({
-        title: `Update invoice #${invoiceNo} recharged amount and total on "${targetLabel}"`,
+        title: `Update ${docLabel} #${invoiceNo} recharged amount and total on "${targetLabel}"`,
         actionButtonText: isAmbiguous
           ? `Apply to "${targetLabel}"`
-          : "Update invoice recharged amount",
+          : `Update ${docLabel} recharged amount`,
         matchType: "existing_job",
         rechargedFix: true,
         jobRow: target.rowNum,
@@ -896,9 +905,9 @@ export function analyzeRechargedExpenseDiscrepancy_({
         jobName: target.jobName,
         clientName: target.clientName,
         matchingDetails: baseMatchingDetails,
-        explanation: `Job recharged expenses (£${curJobRech.toFixed(2)}) already cover the updated total. Updates invoice #${invoiceNo} on "${targetLabel}" from £${curSlotAmt.toFixed(2)} to £${newSlotAmount.toFixed(2)} (excl. VAT) and "of which recharged" from £${curSlotRech.toFixed(2)} to £${newSlotRecharged.toFixed(2)}.${extraSuffixText}${splitCostNote}`,
+        explanation: `Job recharged expenses (${fmtSigned(curJobRech)}) already cover the updated total. Updates ${docLabel} #${invoiceNo} on "${targetLabel}" from ${fmtSigned(curSlotAmt)} to ${fmtSigned(newSlotAmount)} (excl. VAT) and "of which recharged" from ${fmtSigned(curSlotRech)} to ${fmtSigned(newSlotRecharged)}.${extraSuffixText}${splitCostNote}`,
         recommendedActions: [
-          `Update invoice #${invoiceNo} recharged portion and amount on "${targetLabel}"`,
+          `Update ${docLabel} #${invoiceNo} recharged portion and amount on "${targetLabel}"`,
           ...invoiceOnlyWrites,
         ],
       });
@@ -1167,6 +1176,17 @@ export async function handleAnalyzeAlert(req, res, sheets) {
 
     const sheets = await getSheetsClient();
     const relLoader = createRelAnalyzerLoader_(alert, sharedData);
+    const rawAlertAccTool = String(alert?.accountingTool || "").trim();
+    const resolveAccountingToolLabel = async () => {
+      if (rawAlertAccTool && rawAlertAccTool.toLowerCase() !== "none") return rawAlertAccTool;
+      try {
+        const meta = await relLoader.getMasterMeta();
+        const t = String(meta?.tki?.accounting_tool || "").trim();
+        return t && t.toLowerCase() !== "none" ? t : "";
+      } catch (_) {
+        return "";
+      }
+    };
 
     // ── AlertMemory cache check ──────────────────────────────────────────
     // Compute fingerprint (may already be set from start_triage, but
@@ -1228,7 +1248,12 @@ export async function handleAnalyzeAlert(req, res, sheets) {
             (Array.isArray(o.recommendedActions) && o.recommendedActions.some(a => /\bwrite\s+(?:yes|no)\s+to\s+AI\d+\b/i.test(String(a))))
           );
           if (isCachedVatOption && !validCachedOptions.some(o => o.vatScopeChecked === true)) return true;
-          if (isDupInvoice && (!validCachedOptions.some(o => o.matchType === "delete" || o.matchType === "delete_and_update" || o.rechargedFix === true || String(o.title || "").includes("Clear invoice")) || !validCachedOptions.some(o => o.matchType === "ignore"))) return true;
+          if (isDupInvoice && (!validCachedOptions.some(o => o.matchType === "delete" || o.matchType === "delete_and_update" || o.rechargedFix === true || String(o.title || "").includes("Clear invoice") || String(o.title || "").includes("Clear credit note")) || !validCachedOptions.some(o => o.matchType === "ignore"))) return true;
+          if (isInvAlert && isCreditNoteAlert(alert)) {
+            const cnText = `${opt.title || ""} ${opt.explanation || ""} ${opt.actionButtonText || ""}`;
+            if (/£-\d/.test(cnText) || (!isInvMismatch && /\binvoice\b/i.test(cnText) && !/\bcredit note\b/i.test(cnText))) return true;
+            if (isInvMismatch && /£-\d/.test(cnText)) return true;
+          }
           const isCrmAlert = alert.type === "crm" || alert.sheetName === "CRMComp" || Boolean(alert.alertType?.startsWith("crm")) || Boolean(alert.flagType?.startsWith("crm"));
           const isCrmMismatch = isCrmAlert && alert.subType === "field_mismatch";
           if (isCrmMismatch && (!opt.actionButtonText || validCachedOptions.length !== 2 || String(opt.actionButtonText).includes("Mark as reviewed") || opt.matchType === "info")) return true;
@@ -1393,6 +1418,14 @@ export async function handleAnalyzeAlert(req, res, sheets) {
             }
           }
 
+          const isInvOrExpCacheHit = isExpCacheHit || (
+            alert.type === "invoice" ||
+            alert.sheetName === "InvComp" ||
+            alert.flagType === "invoiceDashboardDiscr" ||
+            alert.alertType === "invoiceDashboardDiscr"
+          );
+          const cachedAccountingTool = isInvOrExpCacheHit ? await resolveAccountingToolLabel() : "";
+
           return res.status(200).json({
             success: true,
             options: optionsToReturn,
@@ -1400,6 +1433,7 @@ export async function handleAnalyzeAlert(req, res, sheets) {
             fromCache: true,
             pipelineChecked: hasPipelineCheckedFlag_(memoryRow.dataSnapshot) || Boolean(alert._pipelineChecked),
             previousIgnoreReason: await findPreviousIgnoreReason(memoryRows, alert),
+            ...(cachedAccountingTool ? { accountingTool: cachedAccountingTool } : {}),
             ...(cacheUpdatedAlertPatch ? { updatedAlertPatch: cacheUpdatedAlertPatch } : {}),
           });
         }
@@ -1778,11 +1812,13 @@ export async function handleAnalyzeAlert(req, res, sheets) {
             }
           ];
 
+          const expAccountingTool1 = await resolveAccountingToolLabel();
           return res.status(200).json({
             success: true,
             options,
             alertId: alert.rowNumber,
             previousIgnoreReason,
+            ...(expAccountingTool1 ? { accountingTool: expAccountingTool1 } : {}),
             ...(expenseDuplicatePatch ? { updatedAlertPatch: expenseDuplicatePatch } : {}),
           });
         }
@@ -1946,11 +1982,13 @@ export async function handleAnalyzeAlert(req, res, sheets) {
               }
             ];
 
+            const expAccountingTool2 = await resolveAccountingToolLabel();
             return res.status(200).json({
               success: true,
               options,
               alertId: alert.rowNumber,
               previousIgnoreReason,
+              ...(expAccountingTool2 ? { accountingTool: expAccountingTool2 } : {}),
               ...(expenseDuplicatePatch ? { updatedAlertPatch: expenseDuplicatePatch } : {}),
             });
           }
@@ -1998,11 +2036,13 @@ export async function handleAnalyzeAlert(req, res, sheets) {
             }
           ];
 
+          const expAccountingTool3 = await resolveAccountingToolLabel();
           return res.status(200).json({
             success: true,
             options,
             alertId: alert.rowNumber,
             previousIgnoreReason,
+            ...(expAccountingTool3 ? { accountingTool: expAccountingTool3 } : {}),
             ...(expenseDuplicatePatch ? { updatedAlertPatch: expenseDuplicatePatch } : {}),
           });
         }
@@ -2048,11 +2088,13 @@ export async function handleAnalyzeAlert(req, res, sheets) {
           }
         ];
 
+        const expAccountingTool4 = await resolveAccountingToolLabel();
         return res.status(200).json({
           success: true,
           options,
           alertId: alert.rowNumber,
           previousIgnoreReason,
+          ...(expAccountingTool4 ? { accountingTool: expAccountingTool4 } : {}),
           ...(expenseDuplicatePatch ? { updatedAlertPatch: expenseDuplicatePatch } : {}),
         });
       }
@@ -3746,8 +3788,24 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
     const isPayDateMismatch = String(invFlags[5] || "").trim() === "1";
     const isStatusMismatch = String(invFlags[6] || "").trim() === "1";
     const isClientMismatch = String(invFlags[1] || "").trim() === "1";
-    const invFlagNames = ["Missing invoice", "Client mismatch", "Inv amt mismatch",
-      "Sent date mismatch", "Duplicate invoice in sheet", "Fully paid on mismatch", "Status mismatch"];
+    const isCn = isCreditNoteAlert(alert);
+    const docLabel = isCn ? "credit note" : "invoice";
+    const DocLabel = isCn ? "Credit note" : "Invoice";
+    const sentFieldName = isCn ? "issue date" : "sent date";
+    const SentFieldName = isCn ? "Issue date" : "Sent date";
+    const sentVerb = isCn ? "issued" : "sent";
+    const fmtGbp = (v) => formatSignedGbp(v, { useCommas: false });
+    const invAccountingTool = await resolveAccountingToolLabel();
+
+    const invFlagNames = [
+      `Missing ${docLabel}`,
+      "Client mismatch",
+      "Amount mismatch",
+      `${SentFieldName} mismatch`,
+      `Duplicate ${docLabel} in Pulse`,
+      "Fully paid on mismatch",
+      "Status mismatch",
+    ];
     const activeInvFlags = invFlags.map((v, i) => String(v || "").trim() === "1" && invFlagNames[i] ? invFlagNames[i] : null).filter(Boolean);
 
     // accounting slice = cols A:K (indices 0-10)
@@ -3794,7 +3852,7 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
         }
       }
 
-      const correctAmount = totalExclVAT > 0 ? totalExclVAT : grossAmount;
+      const correctAmount = Math.abs(totalExclVAT) > 0.005 ? totalExclVAT : grossAmount;
       const {
         matchedJobs: liveMatchedJobs,
         liveSpreadsheetItems,
@@ -3842,7 +3900,7 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
             }
           }
         } catch (invDetErr) {
-          console.warn(`  ⚠ Could not enrich invoice #${invoiceNo} recharged breakdown:`, invDetErr.message);
+          console.warn(`  ⚠ Could not enrich ${docLabel} #${invoiceNo} recharged breakdown:`, invDetErr.message);
         }
       }
 
@@ -3852,6 +3910,7 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
         correctAmount,
         accountingRechargedAmount,
         lineItems: invoiceLineItems,
+        isCreditNote: isCn,
       });
 
       const updatedAlertPatch = invConfirmedRows.length > 1
@@ -3869,7 +3928,7 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
       // When a split or part-paid invoice's tranches already sum to the accounting total (!isInvAmtMismatch)
       // and the alert is for a pay date, status, sent date, or client mismatch, route to Branch 2 so the final/balance tranche is updated.
       if (liveIsDuplicateInvoice && (isInvAmtMismatch || (!isPayDateMismatch && !isStatusMismatch && !isSentDateMismatch && !isClientMismatch))) {
-        console.log(`  ⚠️ Duplicate invoice in spreadsheet detected for invoice #${invoiceNo} (${liveMatchedJobs.length} live matches)`);
+        console.log(`  ⚠️ Duplicate ${docLabel} in spreadsheet detected for #${invoiceNo} (${liveMatchedJobs.length} live matches)`);
         const matchedJobs = liveMatchedJobs;
         const dupOptions = [];
         let optId = 1;
@@ -3887,15 +3946,15 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
           const totalSheetNet = matchedJobs.reduce((sum, j) => sum + (Number(j.slotAmtNum) || 0), 0);
           if (
             matchedJobs.length > 1 &&
-            ((grossAmount > 0 && Math.abs(totalSheetGross - grossAmount) < 0.1) ||
-              (correctAmount > 0 && Math.abs(totalSheetNet - correctAmount) < 0.1))
+            ((Math.abs(grossAmount) > 0.005 && Math.abs(totalSheetGross - grossAmount) < 0.1) ||
+              (Math.abs(correctAmount) > 0.005 && Math.abs(totalSheetNet - correctAmount) < 0.1))
           ) {
             dupOptions.push({
               optionId: optId++,
-              title: `Accept as split invoice across ${matchedJobs.length} jobs (£${totalSheetGross.toFixed(2)} total)`,
+              title: `Accept as split ${docLabel} across ${matchedJobs.length} jobs (${fmtGbp(totalSheetGross)} total)`,
               matchType: "info",
-              explanation: `The sum of invoice #${invoiceNo} across all ${matchedJobs.length} spreadsheet jobs (£${totalSheetGross.toFixed(2)}) matches the accounting total (£${grossAmount.toFixed(2)}). Accepting this marks the split as valid and resolved.`,
-              actionButtonText: "Accept split invoice",
+              explanation: `The sum of ${docLabel} #${invoiceNo} across all ${matchedJobs.length} spreadsheet jobs (${fmtGbp(totalSheetGross)}) matches the accounting total (${fmtGbp(grossAmount)}). Accepting this marks the split as valid and resolved.`,
+              actionButtonText: `Accept split ${docLabel}`,
             });
           }
 
@@ -3905,6 +3964,7 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
             invoiceNo,
             correctAmount,
             grossAmount,
+            isCreditNote: isCn,
           });
           for (const compoundOpt of deleteAndAdjustOptions) {
             dupOptions.push({
@@ -3917,12 +3977,12 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
           for (const j of matchedJobs) {
             dupOptions.push({
               optionId: optId++,
-              title: `Clear invoice #${invoiceNo} from "${j.jobName || 'this job'}"`,
+              title: `Clear ${docLabel} #${invoiceNo} from "${j.jobName || 'this job'}"`,
               matchType: "existing_job",
               jobRow: j.rowNum,
               jobName: j.jobName,
-              explanation: `Removes invoice #${invoiceNo} and its amount from "${j.jobName}". Use this if this invoice was assigned to this job in error.`,
-              actionButtonText: `Clear invoice from "${j.jobName || 'this job'}"`,
+              explanation: `Removes ${docLabel} #${invoiceNo} and its amount from "${j.jobName}". Use this if this ${docLabel} was assigned to this job in error.`,
+              actionButtonText: `Clear ${docLabel} from "${j.jobName || 'this job'}"`,
               recommendedActions: [
                 `write "" to ${j.slotCols.ref}`,
                 `write "" to ${j.slotCols.amt}`,
@@ -3944,7 +4004,7 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
                 jobName: j.jobName,
                 clientName: j.clientName,
                 matchingDetails: { unmatchedJobSummary: { clientName: j.clientName, jobName: j.jobName } },
-                explanation: `Invoice #${invoiceNo} is the ONLY invoice attached to "${j.jobName}". If this entire job was created by mistake or as an accidental duplicate, deleting it will completely remove the job from confirmed jobs.`,
+                explanation: `${DocLabel} #${invoiceNo} is the ONLY entry attached to "${j.jobName}". If this entire job was created by mistake or as an accidental duplicate, deleting it will completely remove the job from confirmed jobs.`,
                 actionButtonText: `Delete job "${j.jobName || 'this job'}"`,
               });
             }
@@ -3954,18 +4014,18 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
         // Always include Option: Ignore discrepancy
         dupOptions.push({
           optionId: optId++,
-          title: "Ignore discrepancy (keep Pulse invoices as is)",
+          title: `Ignore discrepancy (keep Pulse ${isCn ? "credit notes" : "invoices"} as is)`,
           matchType: "ignore",
           actionButtonText: "Ignore discrepancy",
           jobRow: matchedJobs[0]?.rowNum || alert.rowNumber,
           jobName: matchedJobs[0]?.jobName || alert.summary?.job || "",
-          explanation: "Mark this duplicate invoice alert as ignored. Both entries will remain in Pulse and no changes will be made to either system.",
+          explanation: `Mark this duplicate ${docLabel} alert as ignored. Both entries will remain in Pulse and no changes will be made to either system.`,
           recommendedActions: [
             "Mark this discrepancy as ignored - no changes will be made to either system",
           ],
         });
 
-        const dupSummary = alert.summary?.summary || `Invoice ${invoiceNo} (Duplicate in sheet)`;
+        const dupSummary = alert.summary?.summary || `${DocLabel} ${invoiceNo} (Duplicate in sheet)`;
         if (memoryRow) {
           await updateAlertMemoryRow(sheets, automationCommanderSheetId, memoryRow.rowIndex, {
             ...memoryRow, cachedOptionsJSON: JSON.stringify(dupOptions),
@@ -3976,7 +4036,14 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
             alertSummary: dupSummary, cachedOptionsJSON: JSON.stringify(dupOptions), status: "cached",
           });
         }
-        return res.status(200).json({ success: true, options: dupOptions, alertId: alert.rowNumber, previousIgnoreReason, updatedAlertPatch });
+        return res.status(200).json({
+          success: true,
+          options: dupOptions,
+          alertId: alert.rowNumber,
+          previousIgnoreReason,
+          updatedAlertPatch,
+          ...(invAccountingTool ? { accountingTool: invAccountingTool } : {}),
+        });
       }
 
       // ── Branch 2: Single job search for data mismatches (Amount, VAT, Dates, Status, Client) ──
@@ -4061,7 +4128,7 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
         const curSlotDays = String(matchedSlot === 1 ? matchedJob[44] : matchedSlot === 2 ? matchedJob[51] : matchedJob[58] || "").trim();
         const curSlotStatus = String(matchedSlot === 1 ? matchedJob[45] : matchedSlot === 2 ? matchedJob[52] : matchedJob[59] || "").trim();
 
-        const correctAmount = totalExclVAT > 0 ? totalExclVAT : grossAmount;
+        const correctAmount = Math.abs(totalExclVAT) > 0.005 ? totalExclVAT : grossAmount;
 
         const nonVatWriteActions = [];
         const nonVatCellUpdates = [];
@@ -4071,7 +4138,7 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
 
         // 1. VAT Mismatch scenario check (with dynamic VAT rate & full-job invoice inspection)
         const vatEpsilon = 0.02;
-        const vatPlausible = (vatIncluded > 0 && !jobVATYes) || (vatIncluded === 0 && jobVATYes);
+        const vatPlausible = (Math.abs(vatIncluded) > 0.005 && !jobVATYes) || (Math.abs(vatIncluded) <= 0.005 && jobVATYes);
         let vatRate = 0.2;
         let invAppRowsForVat = [];
         if (vatPlausible) {
@@ -4119,11 +4186,11 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
         }
 
         // Scenario A: Invoice sent WITH VAT, job marked NO VAT
-        const isVatScenarioA = vatIncluded > 0 && !jobVATYes && Math.abs(totalExclVAT - dashboardTotal) <= vatEpsilon;
+        const isVatScenarioA = Math.abs(vatIncluded) > 0.005 && !jobVATYes && Math.abs(totalExclVAT - dashboardTotal) <= vatEpsilon;
         // Scenario B: Invoice sent WITHOUT VAT, job marked YES VAT
         const expectedGrossWithVat = grossAmount * (1 + vatRate);
         const isVatScenarioB =
-          vatIncluded === 0 &&
+          Math.abs(vatIncluded) <= 0.005 &&
           jobVATYes &&
           (Math.abs(expectedGrossWithVat - dashboardTotal) <= vatEpsilon ||
             Math.abs(Math.round(expectedGrossWithVat * 100) / 100 - dashboardTotal) <= vatEpsilon);
@@ -4147,12 +4214,12 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
         if (isInvAmtMismatch || (!liveIsDuplicateInvoice && Math.abs(curSlotAmt - correctAmount) >= 0.01)) {
           if (Math.abs(curSlotAmt - correctAmount) >= 0.01) {
             nonVatMismatchNames.push("amount");
-            nonVatExplanationParts.push(`Amount: £${correctAmount.toFixed(2)} (excl VAT)`);
+            nonVatExplanationParts.push(`Amount: ${fmtGbp(correctAmount)} (excl VAT)`);
             const amtVal = correctAmount.toFixed(2);
             nonVatWriteActions.push(`write ${amtVal} to ${slotCols.amt}${matchedRowNum}`);
             nonVatCellUpdates.push({ cell: `${slotCols.amt}${matchedRowNum}`, value: amtVal });
           } else if (!isVatScenarioA && !isVatScenarioB) {
-            nonVatExplanationParts.push(`Amount: £${curSlotAmt.toFixed(2)} excl VAT matches accounting`);
+            nonVatExplanationParts.push(`Amount: ${fmtGbp(curSlotAmt)} excl VAT matches accounting`);
           }
         }
 
@@ -4167,8 +4234,8 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
           return na !== null && nb !== null && Math.floor(na) === Math.floor(nb);
         };
         if ((isSentDateMismatch || (invSentDate && !sameSheetDate_(curSlotSent, invSentDate))) && invSentDate) {
-          nonVatMismatchNames.push("sent date");
-          nonVatExplanationParts.push(`Sent date: "${invSentDate}"`);
+          nonVatMismatchNames.push(sentFieldName);
+          nonVatExplanationParts.push(`${SentFieldName}: "${invSentDate}"`);
           nonVatWriteActions.push(`write ${qAct(invSentDate)} to ${slotCols.sent}${matchedRowNum}`);
           nonVatCellUpdates.push({ cell: `${slotCols.sent}${matchedRowNum}`, value: invSentDate });
         }
@@ -4303,7 +4370,7 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
         const buildVatUpdateOption = ({ optionId, title, explanation, targetVatRows, vatScopeTag, reasonSuffix }) => {
           const targetVatStr = isVatScenarioA ? "Yes" : "No";
           const vatOnlyParts = [
-            `VAT setting: "${targetVatStr}" (${isVatScenarioA ? `invoice sent with £${vatIncluded.toFixed(2)} VAT` : "invoice sent without VAT"})`,
+            `VAT setting: "${targetVatStr}" (${isVatScenarioA ? `${docLabel} ${sentVerb} with ${fmtGbp(vatIncluded)} VAT` : `${docLabel} ${sentVerb} without VAT`})`,
             ...nonVatExplanationParts,
           ];
           const optionMismatchNames = ["VAT setting", ...nonVatMismatchNames];
@@ -4350,7 +4417,7 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
             },
             ...(vatCellUpdates.length > 0 ? { cellUpdates: vatCellUpdates } : {}),
             recommendedActions: [
-              `Update ${optionMismatchNames.join(", ")} for invoice #${invoiceNo} on "${jobName}" in confirmed jobs: ${vatOnlyParts.join(", ")}`,
+              `Update ${optionMismatchNames.join(", ")} for ${docLabel} #${invoiceNo} on "${jobName}" in confirmed jobs: ${vatOnlyParts.join(", ")}`,
               ...allActions,
             ],
           };
@@ -4361,7 +4428,7 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
           const targetVatStr = isVatScenarioA ? "Yes" : "No";
           const nonVatSuffix = nonVatExplanationParts.length > 0 ? `; also updating ${nonVatExplanationParts.join(", ")}` : "";
           const entityNoun = vatGroupInfo?.isVarRetainerSeries ? "retainer series" : "job";
-          const sentVatPhrase = isVatScenarioA ? `with VAT (£${vatIncluded.toFixed(2)})` : "without VAT";
+          const sentVatPhrase = isVatScenarioA ? `with VAT (${fmtGbp(vatIncluded)})` : "without VAT";
 
           if (vatScopeRes?.mode === "all_job_rows") {
             const invCount = vatScopeRes.totalCheckedInvoices;
@@ -4369,7 +4436,7 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
               buildVatUpdateOption({
                 optionId: 1,
                 title: `Update ${["VAT setting", ...nonVatMismatchNames].join(", ")} for the whole job "${jobName}"`,
-                explanation: `All ${invCount} invoice${invCount === 1 ? "" : "s"} on this ${entityNoun} were sent ${sentVatPhrase}. Updating the VAT setting to "${targetVatStr}" across the whole ${entityNoun} (including future scheduled invoices)${nonVatSuffix}.`,
+                explanation: `All ${invCount} item${invCount === 1 ? "" : "s"} on this ${entityNoun} were ${sentVerb} ${sentVatPhrase}. Updating the VAT setting to "${targetVatStr}" across the whole ${entityNoun} (including future scheduled invoices)${nonVatSuffix}.`,
                 targetVatRows: vatScopeRes.targetRows,
                 vatScopeTag: "all_job_rows",
                 reasonSuffix: `Updating VAT across the ${entityNoun}.`,
@@ -4380,34 +4447,34 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
             options.push(
               buildVatUpdateOption({
                 optionId: 1,
-                title: `Update VAT setting from invoice #${invoiceNo} onward on "${jobName}"`,
-                explanation: `${oppCount} earlier invoice${oppCount === 1 ? " had" : "s had"} the previous VAT setting, while invoice #${invoiceNo} was sent ${sentVatPhrase}. Updating this invoice, future scheduled invoices, and the job default to "${targetVatStr}" while keeping earlier invoiced months unchanged${nonVatSuffix}.`,
+                title: `Update VAT setting from ${docLabel} #${invoiceNo} onward on "${jobName}"`,
+                explanation: `${oppCount} earlier entry${oppCount === 1 ? " had" : "s had"} the previous VAT setting, while ${docLabel} #${invoiceNo} was ${sentVerb} ${sentVatPhrase}. Updating this ${docLabel}, future scheduled invoices, and the job default to "${targetVatStr}" while keeping earlier invoiced months unchanged${nonVatSuffix}.`,
                 targetVatRows: vatScopeRes.forwardRows,
                 vatScopeTag: "current_and_future_and_parent",
-                reasonSuffix: `Updating VAT from invoice #${invoiceNo} onward while preserving earlier invoiced months.`,
+                reasonSuffix: `Updating VAT from ${docLabel} #${invoiceNo} onward while preserving earlier invoiced months.`,
               }),
               buildVatUpdateOption({
                 optionId: 2,
-                title: `Update VAT setting for invoice #${invoiceNo} only on "${jobName}"`,
-                explanation: `Update only this invoice's VAT setting to "${targetVatStr}" without changing the job default or future scheduled invoices${nonVatSuffix}.`,
+                title: `Update VAT setting for ${docLabel} #${invoiceNo} only on "${jobName}"`,
+                explanation: `Update only this ${docLabel}'s VAT setting to "${targetVatStr}" without changing the job default or future scheduled invoices${nonVatSuffix}.`,
                 targetVatRows: vatScopeRes.singleRows,
                 vatScopeTag: "single_row",
-                reasonSuffix: `Updating VAT for invoice #${invoiceNo} only.`,
+                reasonSuffix: `Updating VAT for ${docLabel} #${invoiceNo} only.`,
               })
             );
           } else {
             const oppCount = vatScopeRes?.oppositeCount || 0;
             const sameRowNote = vatScopeRes?.hasSameRowConflict
-              ? " Note: another invoice shares this same entry with the opposite VAT setting in accounting, so updating this setting will affect both."
+              ? " Note: another entry shares this same row with the opposite VAT setting in accounting, so updating this setting will affect both."
               : "";
             options.push(
               buildVatUpdateOption({
                 optionId: 1,
-                title: `Update ${["VAT setting", ...nonVatMismatchNames].join(", ")} for invoice #${invoiceNo} only on "${jobName}"`,
-                explanation: `Invoice #${invoiceNo} was sent ${sentVatPhrase}, while ${oppCount} other invoice${oppCount === 1 ? "" : "s"} on this ${entityNoun} had the opposite VAT setting. Updating only this invoice to "${targetVatStr}" so other invoices are unaffected${nonVatSuffix}.${sameRowNote}`,
+                title: `Update ${["VAT setting", ...nonVatMismatchNames].join(", ")} for ${docLabel} #${invoiceNo} only on "${jobName}"`,
+                explanation: `${DocLabel} #${invoiceNo} was ${sentVerb} ${sentVatPhrase}, while ${oppCount} other entry${oppCount === 1 ? "" : "s"} on this ${entityNoun} had the opposite VAT setting. Updating only this ${docLabel} to "${targetVatStr}" so other entries are unaffected${nonVatSuffix}.${sameRowNote}`,
                 targetVatRows: vatScopeRes?.singleRows || [matchedRowNum],
                 vatScopeTag: "single_row",
-                reasonSuffix: `Updating VAT for invoice #${invoiceNo} only due to mixed VAT across job invoices.`,
+                reasonSuffix: `Updating VAT for ${docLabel} #${invoiceNo} only due to mixed VAT across job entries.`,
               })
             );
           }
@@ -4434,6 +4501,7 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
             extraWriteActions: nonVatWriteActions,
             extraMismatchNames: nonVatMismatchNames,
             extraExplanationParts: nonVatExplanationParts,
+            isCreditNote: isCn,
           });
           if (singleRechargedRes && Array.isArray(singleRechargedRes.options) && singleRechargedRes.options.length > 0) {
             options = [
@@ -4467,16 +4535,16 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
 
           // Fallback if no specific fields identified but it's a data mismatch
           if (mismatchNames.length === 0) {
-            mismatchNames.push("invoice details");
-            if (correctAmount > 0) {
+            mismatchNames.push(`${docLabel} details`);
+            if (Math.abs(correctAmount) > 0.005) {
               const amtVal = correctAmount.toFixed(2);
-              explanationParts.push(`Amount: £${amtVal}`);
+              explanationParts.push(`Amount: ${fmtGbp(correctAmount)}`);
               writeActions.push(`write ${amtVal} to ${slotCols.amt}${matchedRowNum}`);
               structuredUpdates.push({ cell: `${slotCols.amt}${matchedRowNum}`, value: amtVal });
               fallbackAmtAdded = true;
             }
             if (invSentDate) {
-              explanationParts.push(`Sent date: "${invSentDate}"`);
+              explanationParts.push(`${SentFieldName}: "${invSentDate}"`);
               writeActions.push(`write ${qAct(invSentDate)} to ${slotCols.sent}${matchedRowNum}`);
               structuredUpdates.push({ cell: `${slotCols.sent}${matchedRowNum}`, value: invSentDate });
             }
@@ -4493,9 +4561,9 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
             {
               optionId: 1,
               title: isPureAmountUpdate
-                ? `Update invoice amount in Pulse to £${correctAmount.toFixed(2)} for invoice #${invoiceNo} on "${jobName}"`
-                : `Update ${mismatchNames.join(", ")} in Pulse for invoice #${invoiceNo} on "${jobName}"`,
-              actionButtonText: isPureAmountUpdate ? "Update invoice amount" : "Update Pulse",
+                ? `Update ${docLabel} amount in Pulse to ${fmtGbp(correctAmount)} for ${docLabel} #${invoiceNo} on "${jobName}"`
+                : `Update ${mismatchNames.join(", ")} in Pulse for ${docLabel} #${invoiceNo} on "${jobName}"`,
+              actionButtonText: isPureAmountUpdate ? `Update ${docLabel} amount` : "Update Pulse",
               matchType: "existing_job",
               jobRow: matchedRowNum,
               ...(matchedJobUuid ? { jobUuid: matchedJobUuid } : {}),
@@ -4518,7 +4586,7 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
               },
               ...(structuredUpdates.length > 0 ? { cellUpdates: structuredUpdates } : {}),
               recommendedActions: [
-                `Update ${mismatchNames.join(", ")} for invoice #${invoiceNo} on "${jobName}" in confirmed jobs: ${explanationParts.join(", ")}`,
+                `Update ${mismatchNames.join(", ")} for ${docLabel} #${invoiceNo} on "${jobName}" in confirmed jobs: ${explanationParts.join(", ")}`,
                 ...writeActions,
               ],
             },
@@ -4537,7 +4605,7 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
           ];
         }
 
-        const mismatchSummary = alert.summary?.summary || `Invoice ${invoiceNo} (£${grossAmount.toFixed(2)})`;
+        const mismatchSummary = alert.summary?.summary || `${DocLabel} ${invoiceNo} (${fmtGbp(grossAmount)})`;
         if (memoryRow) {
           await updateAlertMemoryRow(sheets, automationCommanderSheetId, memoryRow.rowIndex, {
             ...memoryRow, cachedOptionsJSON: JSON.stringify(options),
@@ -4548,20 +4616,27 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
             alertSummary: mismatchSummary, cachedOptionsJSON: JSON.stringify(options), status: "cached",
           });
         }
-        return res.status(200).json({ success: true, options, alertId: alert.rowNumber, previousIgnoreReason, updatedAlertPatch });
+        return res.status(200).json({
+          success: true,
+          options,
+          alertId: alert.rowNumber,
+          previousIgnoreReason,
+          updatedAlertPatch,
+          ...(invAccountingTool ? { accountingTool: invAccountingTool } : {}),
+        });
       }
 
       // ── Branch 3: Fallback when invoice row not found in Confirmed tab ──
-      console.log(`  📊 Invoice #${invoiceNo} data mismatch without direct single-job resolution: ${activeInvFlags.join(", ")}`);
+      console.log(`  📊 ${DocLabel} #${invoiceNo} data mismatch without direct single-job resolution: ${activeInvFlags.join(", ")}`);
       const fallbackOptions = [
         {
           optionId: 1,
-          title: `Update ${activeInvFlags.join(", ") || "invoice details"} in Pulse for invoice #${invoiceNo} (${invClient}${invJob ? " - " + invJob : ""})`,
+          title: `Update ${activeInvFlags.join(", ") || `${docLabel} details`} in Pulse for ${docLabel} #${invoiceNo} (${invClient}${invJob ? " - " + invJob : ""})`,
           actionButtonText: "Update Pulse",
           matchType: "existing_job",
           jobRow: alert.rowNumber,
           jobName: invJob || invoiceNo,
-          explanation: `Accounting system shows: Amount £${grossAmount.toFixed(2)}${vatIncluded > 0 ? ` (incl. £${vatIncluded.toFixed(2)} VAT)` : ""}, Sent: ${invSentDate || "(blank)"}, Status: ${invStatus || "(blank)"}. Updating Pulse to match.`,
+          explanation: `Accounting system shows: Amount ${fmtGbp(grossAmount)}${Math.abs(vatIncluded) > 0.005 ? ` (incl. ${fmtGbp(vatIncluded)} VAT)` : ""}, ${isCn ? "Issued" : "Sent"}: ${invSentDate || "(blank)"}, Status: ${invStatus || "(blank)"}. Updating Pulse to match.`,
           matchingDetails: {
             unmatchedJobSummary: {
               clientName: invClient,
@@ -4572,11 +4647,11 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
           },
           matchAnalysis: {
             matchConfidence: "Medium",
-            reasonForChoice: `Discrepancy: ${activeInvFlags.join(", ") || "Data mismatch"}. Accounting system shows Amount: £${grossAmount.toFixed(2)}, Sent: ${invSentDate}. Updating Pulse to match.`,
+            reasonForChoice: `Discrepancy: ${activeInvFlags.join(", ") || "Data mismatch"}. Accounting system shows Amount: ${fmtGbp(grossAmount)}, ${isCn ? "Issued" : "Sent"}: ${invSentDate}. Updating Pulse to match.`,
             discrepancies: activeInvFlags.join(", ") || "Data mismatch",
           },
           recommendedActions: [
-            `Update invoice #${invoiceNo} in Pulse to match accounting: Amount £${grossAmount.toFixed(2)}, Sent ${invSentDate || "(blank)"}, Status ${invStatus || "(blank)"}`,
+            `Update ${docLabel} #${invoiceNo} in Pulse to match accounting: Amount ${fmtGbp(grossAmount)}, ${isCn ? "Issued" : "Sent"} ${invSentDate || "(blank)"}, Status ${invStatus || "(blank)"}`,
           ],
         },
         {
@@ -4593,7 +4668,7 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
         },
       ];
 
-      const fallbackSummary = alert.summary?.summary || `Invoice ${invoiceNo} (£${grossAmount.toFixed(2)})`;
+      const fallbackSummary = alert.summary?.summary || `${DocLabel} ${invoiceNo} (${fmtGbp(grossAmount)})`;
       if (memoryRow) {
         await updateAlertMemoryRow(sheets, automationCommanderSheetId, memoryRow.rowIndex, {
           ...memoryRow, cachedOptionsJSON: JSON.stringify(fallbackOptions),
@@ -4604,7 +4679,13 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
           alertSummary: fallbackSummary, cachedOptionsJSON: JSON.stringify(fallbackOptions), status: "cached",
         });
       }
-      return res.status(200).json({ success: true, options: fallbackOptions, alertId: alert.rowNumber, previousIgnoreReason });
+      return res.status(200).json({
+        success: true,
+        options: fallbackOptions,
+        alertId: alert.rowNumber,
+        previousIgnoreReason,
+        ...(invAccountingTool ? { accountingTool: invAccountingTool } : {}),
+      });
     }
 
     // ── Missing invoice - existing Claude path ─────────────────────────
@@ -4804,10 +4885,10 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
     console.log(`  Currency: invoice=${invoiceCurrency}, primary=${primaryCurrency}, foreign=${isForeignCurrency}`);
 
     // Amount tolerance: max(£5.00, 1%) domestic, 10% of invoice amount for foreign
-    invoiceAmtForMatch = totalExclVAT > 0 ? totalExclVAT : invoiceAmount;
+    invoiceAmtForMatch = Math.abs(totalExclVAT) > 0.005 ? totalExclVAT : invoiceAmount;
     const amtToleranceFn = (slotAmt) => {
       if (isForeignCurrency) {
-        return Math.abs(slotAmt - invoiceAmtForMatch) <= invoiceAmtForMatch * 0.10;
+        return Math.abs(slotAmt - invoiceAmtForMatch) <= Math.abs(invoiceAmtForMatch) * 0.10;
       }
       // Domestic: max(£5.00, 1% of invoice amount) tolerance (compare in pennies to avoid float errors)
       const limitPence = Math.max(500, Math.round(Math.abs(invoiceAmtForMatch) * 100 * 0.01));
@@ -5403,13 +5484,13 @@ INSTRUCTIONS FOR USING THESE MATCHES:
         { cell: `${statColLetter}${rowNum}`, value: tier1StatusStr },
       ];
       const tier1RecActions = [
-        `Place invoice ${invoiceRef} (£${tier1AmtStr}) in ${m.client} - ${m.jobName} (${isManual ? slotDesc : "matching entry"})`,
+        `Place ${docLabel} ${invoiceRef} (${fmtGbp(invoiceAmtForMatch)}) in ${m.client} - ${m.jobName} (${isManual ? slotDesc : "matching entry"})`,
         [
-          `write ${tier1AmtStr} to ${slotColLetter}${rowNum} (invoice ${slotNum} amount)`,
-          `write ${qT1(invoiceRef)} to ${refColLetter}${rowNum} (invoice ${slotNum} reference)`,
-          `write ${qT1(sentDate || "")} to ${sentColLetter}${rowNum} (invoice ${slotNum} sent date)`,
-          `write ${tier1DaysStr} to ${daysColLetter}${rowNum} (invoice ${slotNum} days to pay)`,
-          `write ${qT1(tier1StatusStr)} to ${statColLetter}${rowNum} (invoice ${slotNum} status)`,
+          `write ${tier1AmtStr} to ${slotColLetter}${rowNum} (${docLabel} ${slotNum} amount)`,
+          `write ${qT1(invoiceRef)} to ${refColLetter}${rowNum} (${docLabel} ${slotNum} reference)`,
+          `write ${qT1(sentDate || "")} to ${sentColLetter}${rowNum} (${docLabel} ${slotNum} ${sentFieldName})`,
+          `write ${tier1DaysStr} to ${daysColLetter}${rowNum} (${docLabel} ${slotNum} days to pay)`,
+          `write ${qT1(tier1StatusStr)} to ${statColLetter}${rowNum} (${docLabel} ${slotNum} status)`,
         ].join(", "),
       ];
       if (tier1InvClient && tier1InvClient.toLowerCase() !== String(m.client || "").trim().toLowerCase()) {
@@ -5425,7 +5506,8 @@ INSTRUCTIONS FOR USING THESE MATCHES:
       const isExactTier1Amt = Math.abs(Math.round((m.slotAmt || 0) * 100) - Math.round(invoiceAmtForMatch * 100)) <= 5;
       const tier1Option = {
         optionId: 1,
-        title: `Place in ${m.client} - ${m.jobName} - ${isExactTier1Amt ? "exact amount match" : "amount match"}, ${isManual ? "replacing placeholder" : "date match"}`,
+        title: `Place ${docLabel} in ${m.client} - ${m.jobName} - ${isExactTier1Amt ? "exact amount match" : "amount match"}, ${isManual ? "replacing placeholder" : "date match"}`,
+        actionButtonText: isCn ? "Place credit note in job" : "Place invoice in job",
         matchType: "existing_job",
         jobRow: parentRow,
         jobName: m.jobName,
@@ -5446,12 +5528,12 @@ INSTRUCTIONS FOR USING THESE MATCHES:
         },
         matchAnalysis: {
           matchConfidence: "High",
-          reasonForChoice: `${isExactTier1Amt ? `Amount exact match (£${invoiceAmtForMatch.toFixed(2)})` : `Amount match within tolerance (invoice £${invoiceAmtForMatch.toFixed(2)} vs expected £${Number(m.slotAmt || 0).toFixed(2)})`}. Client name match (${m.client}). Invoice sent ${sentDate} vs expected date ${m.slotDate} - within tolerance.`,
+          reasonForChoice: `${isExactTier1Amt ? `Amount exact match (${fmtGbp(invoiceAmtForMatch)})` : `Amount match within tolerance (${docLabel} ${fmtGbp(invoiceAmtForMatch)} vs expected ${fmtGbp(m.slotAmt || 0)})`}. Client name match (${m.client}). ${DocLabel} ${sentVerb} ${sentDate} vs expected date ${m.slotDate} - within tolerance.`,
           discrepancies: "None",
         },
         cellUpdates: tier1CellUpdates,
         recommendedActions: tier1RecActions,
-        slotBreakdown: { lines: [`${m.jobName}: ${invoiceRef} £${invoiceAmtForMatch.toFixed(2)} ← this invoice`], correctedTotal: `£${invoiceAmtForMatch.toFixed(2)}`, currentRevenue: `£${m.revenue || 0}` },
+        slotBreakdown: { lines: [`${m.jobName}: ${invoiceRef} ${fmtGbp(invoiceAmtForMatch)} ← this ${docLabel}`], correctedTotal: fmtGbp(invoiceAmtForMatch), currentRevenue: `£${m.revenue || 0}` },
       };
 
       tier1Option.jobRowsData = await fetchJobRowsForDisplay(
@@ -5460,7 +5542,7 @@ INSTRUCTIONS FOR USING THESE MATCHES:
         sharedData
       );
 
-      const tier1Summary = `Invoice ${invoiceRef} ${m.client} - ${m.jobName}`;
+      const tier1Summary = `${DocLabel} ${invoiceRef} ${m.client} - ${m.jobName}`;
       await ensureAlertMemoryTab(sheets, automationCommanderSheetId);
       const memRowsTier1 = await readAlertMemory(sheets, automationCommanderSheetId);
       const memRowTier1 = findMemoryRow(memRowsTier1, fingerprintHash);
@@ -5470,7 +5552,13 @@ INSTRUCTIONS FOR USING THESE MATCHES:
         await appendAlertMemoryRow(sheets, automationCommanderSheetId, { fingerprintHash, alertType: "invoice", clientName: alert.clientName || "", alertSummary: tier1Summary, cachedOptionsJSON: JSON.stringify([tier1Option]), status: "cached" });
       }
       await syncRefreshedAlertOptionsToRedis_(alert, fingerprintHash, [tier1Option]);
-      return res.status(200).json({ success: true, options: [tier1Option], alertId: alert.rowNumber, previousIgnoreReason });
+      return res.status(200).json({
+        success: true,
+        options: [tier1Option],
+        alertId: alert.rowNumber,
+        previousIgnoreReason,
+        ...(invAccountingTool ? { accountingTool: invAccountingTool } : {}),
+      });
     }
 
     // ── TIER 2: System-generated options (ambiguous, no match, or foreign currency) ─
@@ -5522,10 +5610,16 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
         aiInvOptions = JSON.parse(arrInv);
         if (!Array.isArray(aiInvOptions)) aiInvOptions = [aiInvOptions];
       } catch (e) { aiInvOptions = [{ optionId: 1, title: "AI response could not be parsed", matchType: "info", recommendedActions: [] }]; }
-      const aiInvSummary = `Invoice ${invoiceRef} ${invClient} - ${invJob}`;
+      const aiInvSummary = `${DocLabel} ${invoiceRef} ${invClient} - ${invJob}`;
       if (memoryRow) { await updateAlertMemoryRow(sheets, automationCommanderSheetId, memoryRow.rowIndex, { ...memoryRow, cachedOptionsJSON: JSON.stringify(aiInvOptions) }); }
       else { await appendAlertMemoryRow(sheets, automationCommanderSheetId, { fingerprintHash, alertType: "invoice", clientName: alert.clientName || "", alertSummary: aiInvSummary, cachedOptionsJSON: JSON.stringify(aiInvOptions), status: "cached" }); }
-      return res.status(200).json({ success: true, options: aiInvOptions, alertId: alert.rowNumber, previousIgnoreReason });
+      return res.status(200).json({
+        success: true,
+        options: aiInvOptions,
+        alertId: alert.rowNumber,
+        previousIgnoreReason,
+        ...(invAccountingTool ? { accountingTool: invAccountingTool } : {}),
+      });
     }
     // ── Tier 2 (System candidate ranking) ────────────────────────────────
     // Signals:
@@ -5663,8 +5757,8 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
       const isManual = targetSlot.isManual;
       const slotDesc = isManual ? "replacing placeholder" : (targetSlot.isEmpty ? "available entry" : "replacing blank placeholder");
       const dateNote = dateMatch === true
-        ? `Invoice sent ${sentDate}, expected date ${targetDate} - within tolerance`
-        : (targetDate ? `Invoice sent ${sentDate}, expected date ${targetDate} - outside date tolerance` : "No expected date recorded");
+        ? `${DocLabel} ${sentVerb} ${sentDate}, expected date ${targetDate} - within tolerance`
+        : (targetDate ? `${DocLabel} ${sentVerb} ${sentDate}, expected date ${targetDate} - outside date tolerance` : "No expected date recorded");
 
       let optTitle = "";
       let optExplanation = "";
@@ -5673,38 +5767,38 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
       if (job.isVariableRetainer && (signalType === "Signal A" || signalType === "Signal B")) {
         confidence = dateMatch ? "High" : "Medium";
         if (job.totalRealInvoiced === 0) {
-          optTitle = `Attach to ${job.client} - ${job.jobName} and update monthly revenue (£${job.feeRevenueNum.toFixed(2)} → £${invoiceAmtForMatch.toFixed(2)})`;
-          optExplanation = `Variable retainer month matches client and period. Attaching invoice replaces the base forecast and updates monthly revenue to £${invoiceAmtForMatch.toFixed(2)}.`;
+          optTitle = `Attach ${docLabel} to ${job.client} - ${job.jobName} and update monthly revenue (${fmtGbp(job.feeRevenueNum)} → ${fmtGbp(invoiceAmtForMatch)})`;
+          optExplanation = `Variable retainer month matches client and period. Attaching ${docLabel} replaces the base forecast and updates monthly revenue to ${fmtGbp(invoiceAmtForMatch)}.`;
         } else {
-          optTitle = `Add as extra invoice on ${job.client} - ${job.jobName} and increase monthly revenue (+£${invoiceAmtForMatch.toFixed(2)})`;
-          optExplanation = `Month already has £${job.totalRealInvoiced.toFixed(2)} invoiced. Adding this invoice increases monthly revenue to £${newTotal.toFixed(2)}.`;
+          optTitle = `Add as ${docLabel} on ${job.client} - ${job.jobName} and adjust monthly revenue (${invoiceAmtForMatch >= 0 ? "+" : ""}${fmtGbp(invoiceAmtForMatch)})`;
+          optExplanation = `Month already has ${fmtGbp(job.totalRealInvoiced)} invoiced. Adding this ${docLabel} updates monthly revenue to ${fmtGbp(newTotal)}.`;
         }
       } else if (isRechargedFeeMatch) {
         confidence = dateMatch ? "High" : "Medium";
-        optTitle = `Place in ${job.client} - ${job.jobName} - fee + £${missingInvRecharged.toFixed(2)} recharged expenses`;
-        optExplanation = `Invoice fee (£${feeOnlyAmtForMatch.toFixed(2)}) plus £${missingInvRecharged.toFixed(2)} recharged expenses matches ${targetSlot.amt > 0 ? `expected £${targetSlot.amt.toFixed(2)}` : `remaining job fee (£${job.uninvoicedRevenue.toFixed(2)})`}. ${dateNote}.`;
+        optTitle = `Place ${docLabel} in ${job.client} - ${job.jobName} - fee + ${fmtGbp(missingInvRecharged)} recharged expenses`;
+        optExplanation = `${DocLabel} fee (${fmtGbp(feeOnlyAmtForMatch)}) plus ${fmtGbp(missingInvRecharged)} recharged expenses matches ${Math.abs(targetSlot.amt) > 0.005 ? `expected ${fmtGbp(targetSlot.amt)}` : `remaining job fee (${fmtGbp(job.uninvoicedRevenue)})`}. ${dateNote}.`;
       } else if (signalType === "Signal A") {
         confidence = dateMatch ? "High" : "Medium";
         if (isJobTotalMatch) {
-          optTitle = `Place in ${job.client} - ${job.jobName} - covers full job revenue, replacing placeholders`;
-          optExplanation = `Invoice amount (£${invoiceAmtForMatch.toFixed(2)}) matches total placeholders across job. Placing on this job and clearing other placeholders.`;
+          optTitle = `Place ${docLabel} in ${job.client} - ${job.jobName} - covers full job revenue, replacing placeholders`;
+          optExplanation = `${DocLabel} amount (${fmtGbp(invoiceAmtForMatch)}) matches total placeholders across job. Placing on this job and clearing other placeholders.`;
         } else {
-          optTitle = `Place in ${job.client} - ${job.jobName} - amount match, ${slotDesc}`;
-          optExplanation = `Invoice amount £${invoiceAmtForMatch.toFixed(2)} matches expected £${targetSlot.amt.toFixed(2)}. ${dateNote}.`;
+          optTitle = `Place ${docLabel} in ${job.client} - ${job.jobName} - amount match, ${slotDesc}`;
+          optExplanation = `${DocLabel} amount ${fmtGbp(invoiceAmtForMatch)} matches expected ${fmtGbp(targetSlot.amt)}. ${dateNote}.`;
         }
       } else if (signalType === "Signal B") {
         confidence = dateMatch ? "Medium" : "Low";
-        const amtDiffNote = targetSlot.amt > 0 ? `, expected £${targetSlot.amt.toFixed(2)}` : "";
-        optTitle = `Place in ${job.client} - ${job.jobName} - client match, ${targetSlot.isManual ? "placeholder" : "blank placeholder"}${amtDiffNote}`;
-        optExplanation = `Client name matches invoice. Job has £${job.uninvoicedRevenue.toFixed(2)} uninvoiced revenue. Placing in first available invoice entry.`;
+        const amtDiffNote = Math.abs(targetSlot.amt) > 0.005 ? `, expected ${fmtGbp(targetSlot.amt)}` : "";
+        optTitle = `Place ${docLabel} in ${job.client} - ${job.jobName} - client match, ${targetSlot.isManual ? "placeholder" : "blank placeholder"}${amtDiffNote}`;
+        optExplanation = `Client name matches ${docLabel}. Job has ${fmtGbp(job.uninvoicedRevenue)} uninvoiced revenue. Placing in first available entry.`;
       } else {
         // Signal C
         confidence = "Low";
-        optTitle = `Place in ${job.client} - ${job.jobName} - amount match (unmatched client name), ${slotDesc}`;
-        optExplanation = `Invoice amount £${invoiceAmtForMatch.toFixed(2)} matches expected £${targetSlot.amt.toFixed(2)}, but client name differs (${job.client} vs ${effectiveInvClient || "invoice client"}).`;
+        optTitle = `Place ${docLabel} in ${job.client} - ${job.jobName} - amount match (unmatched client name), ${slotDesc}`;
+        optExplanation = `${DocLabel} amount ${fmtGbp(invoiceAmtForMatch)} matches expected ${fmtGbp(targetSlot.amt)}, but client name differs (${job.client} vs ${effectiveInvClient || `${docLabel} client`}).`;
       }
 
-      const slotLines = [`${job.jobName}: ${invoiceRef} £${invoiceAmtForMatch.toFixed(2)} ← this invoice`];
+      const slotLines = [`${job.jobName}: ${invoiceRef} ${fmtGbp(invoiceAmtForMatch)} ← this ${docLabel}`];
       const revPrefix = job.rechargedExpensesNum > 0
         ? `Billable budget: £${job.revenueNum.toFixed(2)} (£${job.feeRevenueNum.toFixed(2)} fee + £${job.rechargedExpensesNum.toFixed(2)} recharged)`
         : `Revenue: £${job.revenueNum.toFixed(2)}`;
@@ -5736,7 +5830,7 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
         tier2CellUpdates.push({ cell: `${targetSlot.rechCol}${targetSlot.sheetRow}`, value: rechStr });
       }
       const recActions = [
-        `Place invoice ${invoiceRef} (£${tier2AmtStr}) in ${job.client} - ${job.jobName}, ${slotDesc}`,
+        `Place ${docLabel} ${invoiceRef} (${fmtGbp(invoiceAmtForMatch)}) in ${job.client} - ${job.jobName}, ${slotDesc}`,
         slotWriteFields.join(", "),
       ];
 
@@ -5771,7 +5865,7 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
       tier2Options.push({
         optionId: tier2Options.length + 1,
         title: optTitle,
-        actionButtonText: "Place invoice in job",
+        actionButtonText: isCn ? "Place credit note in job" : "Place invoice in job",
         matchType: "existing_job",
         jobRow: job.parentRowNum,
         jobName: job.jobName,
@@ -5812,7 +5906,7 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
         },
         matchAnalysis: {
           matchConfidence: confidence,
-          amountMatch: isAmountMatch ? `YES - invoice £${invoiceAmtForMatch.toFixed(2)} matches slot £${targetSlot.amt.toFixed(2)} (within tolerance)` : `NO - invoice is £${invoiceAmtForMatch.toFixed(2)}${targetSlot.amt > 0 ? `, slot is £${targetSlot.amt.toFixed(2)}` : ""}`,
+          amountMatch: isAmountMatch ? `YES - ${docLabel} ${fmtGbp(invoiceAmtForMatch)} matches slot ${fmtGbp(targetSlot.amt)} (within tolerance)` : `NO - ${docLabel} is ${fmtGbp(invoiceAmtForMatch)}${Math.abs(targetSlot.amt) > 0.005 ? `, slot is ${fmtGbp(targetSlot.amt)}` : ""}`,
           dateRangeMatch: dateMatch === null ? (targetDate ? "UNKNOWN" : "N/A") : (dateMatch ? "YES" : "PARTIAL - outside date tolerance"),
           projectCodeMatch: "N/A",
           reasonForChoice: optExplanation,
@@ -5821,7 +5915,7 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
         },
         cellUpdates: tier2CellUpdates,
         recommendedActions: recActions,
-        slotBreakdown: { lines: slotLines, correctedTotal: `£${newTotal.toFixed(2)}`, currentRevenue: `£${job.revenueNum.toFixed(2)}`, revLine },
+        slotBreakdown: { lines: slotLines, correctedTotal: fmtGbp(newTotal), currentRevenue: `£${job.revenueNum.toFixed(2)}`, revLine },
         _signalType: signalType,
         _clientRank: clientRank,
         _jobHintBonus: jobHintBonus,
@@ -5985,7 +6079,7 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
       opt.jobRowsData = invJobRowCache.get(cacheKey);
     }
 
-    const invSummary = `Invoice ${invoiceRef} ${effectiveInvClient} - ${effectiveInvJob}`;
+    const invSummary = `${DocLabel} ${invoiceRef} ${effectiveInvClient} - ${effectiveInvJob}`;
     const invPipelineChecked = Boolean(isMissingInvoice);
     if (memoryRow) {
       const updatedInvSnapshot = invPipelineChecked ? withPipelineCheckedSnapshot_(memoryRow.dataSnapshot) : memoryRow.dataSnapshot;
@@ -6010,7 +6104,8 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
       options,
       alertId: alert.rowNumber,
       pipelineChecked: invPipelineChecked,
-      previousIgnoreReason
+      previousIgnoreReason,
+      ...(invAccountingTool ? { accountingTool: invAccountingTool } : {}),
     });
   } catch (err) {
     console.error("❌ Error generating options:", err);

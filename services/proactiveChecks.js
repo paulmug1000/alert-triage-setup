@@ -1,5 +1,5 @@
 import { createHash } from "crypto";
-import { isPlaceholderInvoice, isPlaceholderExpense, toSheetDateFormat, toInputDateFormat, postGasWebAppLocked, isVariableRetainerRow, isFixedScheduleRetainer, parseVariableRetainerTag, computeInclusiveRetainerMonths } from "../utils/helpers.js";
+import { isPlaceholderInvoice, isPlaceholderExpense, toSheetDateFormat, toInputDateFormat, postGasWebAppLocked, isVariableRetainerRow, isFixedScheduleRetainer, parseVariableRetainerTag, computeInclusiveRetainerMonths, sanitizeSpreadsheetTerms } from "../utils/helpers.js";
 import { serialToDate, formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import { withRetry, colIndexToLetter, applySheetFontFormat, getSheetGid, sanitizeFormulaInput } from "./sheetsClient.js";
 import { formatTextForSheetUserEntered } from "../utils/helpers.js";
@@ -10,7 +10,7 @@ import { applyAlertRemovalToTriageData, PRECOMPUTED_KEY, scheduleWaitUntil_, wri
 import { invalidatePrecomputedMemoryCache } from "./triageEngine.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
 import { logPmaActivity } from "./pmaLogger.js";
-import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive } from "./supabaseClient.js";
+import { getSupabaseAdmin, fetchAllPagedRows, isSupabaseConfigured, isSupabaseControlPlaneActive } from "./supabaseClient.js";
 import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
 import {
   resolveSupabaseSheetContext,
@@ -42,6 +42,7 @@ import {
   provisionPlCategoryInOutgoingsDirect,
   updatePartPaidDateDirect,
 } from "./relationalWorkspaceService.js";
+import { updateJobFieldsDirect } from "./relationalWorkspaceJobsCoreService.js";
 
 export function parseConfirmedDate_(val) {
   if (!val) return null;
@@ -1725,6 +1726,9 @@ export async function checkUninvoicedRevenue_(clientName, clientSheetId, sharedD
       const uninvoicedRecharged = Math.max(0, Math.round((rechargedAmt - totalRealRecharged) * 100) / 100);
       if (uninvoiced > TOLERANCE) {
         const stableKey = buildStableJobKey_(jobClient, jobName, projectCode, startVal, endVal);
+        const matchedRelJob =
+          sharedData?.confirmedJobsByRow instanceof Map ? sharedData.confirmedJobsByRow.get(r + 1) : null;
+        const jobUuid = matchedRelJob?.id || null;
         const draftNote = draftCount > 0 ? ` Note: ${draftCount} invoice(s) totalling £${draftTotal.toFixed(2)} have a reference but are still Draft (not yet sent) - these are not counted as invoiced.` : "";
         const billableBreakdown = rechargedAmt > 0 ? `billable = £${billableAmt.toFixed(2)} (£${revenueAmt.toFixed(2)} fee + £${rechargedAmt.toFixed(2)} recharged)` : `revenue = £${revenueAmt.toFixed(2)}`;
         alerts.push({
@@ -1735,12 +1739,14 @@ export async function checkUninvoicedRevenue_(clientName, clientSheetId, sharedD
           heading: "Completed job has uninvoiced revenue",
           detail: `${jobClient} | ${jobName}${projectCode ? ` [${projectCode}]` : ""}: job ended ${fmtDate(endDate)}, ${billableBreakdown}, real sent/paid invoiced (excl. placeholders and drafts) = £${totalRealInvoiced.toFixed(2)} - £${uninvoiced.toFixed(2)} uninvoiced.${draftNote}`,
           jobName, endClientName: jobClient, projectCode, confirmedRow: r + 1,
+          ...(jobUuid ? { jobUuid } : {}),
           revenue: String(billableAmt), feeRevenue: String(revenueAmt), rechargedExpenses: String(rechargedAmt), billableBudget: String(billableAmt),
           totalInvoiced: String(totalRealInvoiced.toFixed(2)), feeInvoiced: String(totalRealFee.toFixed(2)), rechargedInvoiced: String(totalRealRecharged.toFixed(2)),
           uninvoicedFee: String(uninvoicedFee.toFixed(2)), uninvoicedRecharged: String(uninvoicedRecharged.toFixed(2)),
           endDate: fmtDate(endDate), uninvoicedAmount: String(uninvoiced.toFixed(2)), draftCount: String(draftCount), draftTotal: String(draftTotal.toFixed(2)),
           metadata: {
             jobClient, jobName, endClientName: jobClient, projectCode, confirmedRow: r + 1,
+            ...(jobUuid ? { jobUuid } : {}),
             revenue: String(billableAmt), feeRevenue: String(revenueAmt), rechargedExpenses: String(rechargedAmt), billableBudget: String(billableAmt),
             totalInvoiced: String(totalRealInvoiced.toFixed(2)), feeInvoiced: String(totalRealFee.toFixed(2)), rechargedInvoiced: String(totalRealRecharged.toFixed(2)),
             uninvoicedFee: String(uninvoicedFee.toFixed(2)), uninvoicedRecharged: String(uninvoicedRecharged.toFixed(2)),
@@ -1951,16 +1957,26 @@ export async function checkDeletedInvoices_(clientName, clientSheetId, masterShe
 
       const amountNum = parseFloat(String(found.amount || "0").replace(/[£$€,\s]/g, "")) || 0;
       const sentDateStr = sentDateValid ? `${String(sentDateObj.getDate()).padStart(2, '0')}-${months[sentDateObj.getMonth()]}-${String(sentDateObj.getFullYear()).slice(-2)}` : String(found.sentDate || "(unknown)");
+      const isCreditNote = amountNum < -0.005 || /^(?:CN|CR)(?:[-_\s#]|\d)/i.test(String(candidateRef || "").trim());
+      const docTitle = isCreditNote ? "Credit note" : "Invoice";
+      const amtFmt = Math.abs(amountNum) > 0.005
+        ? `${amountNum < 0 ? "-" : ""}£${Math.abs(amountNum).toFixed(2)}`
+        : "";
+      const amtStr = Math.abs(amountNum) > 0.005 ? String(amountNum.toFixed(2)) : "";
 
       alerts.push({
         alertType: "deleted_invoice", alertKey: `deleted_invoice|${clientName}|${candidateRef}`,
-        heading: "Invoice reference no longer found in accounting system",
-        detail: `Invoice ${candidateRef} (${found.foundClientName}${found.jobName ? ` - ${found.jobName}` : ""}), sent ${sentDateStr}${amountNum > 0 ? `, £${amountNum.toFixed(2)}` : ""}, appears in Pulse confirmed jobs but no longer appears in the accounting system. It may have been deleted or voided - check Xero directly.`,
+        heading: isCreditNote
+          ? "Credit note reference no longer found in accounting system"
+          : "Invoice reference no longer found in accounting system",
+        detail: `${docTitle} ${candidateRef} (${found.foundClientName}${found.jobName ? ` - ${found.jobName}` : ""}), ${isCreditNote ? "issued" : "sent"} ${sentDateStr}${amtFmt ? `, ${amtFmt}` : ""}, appears in Pulse confirmed jobs but no longer appears in the accounting system. It may have been deleted or voided - check Xero directly.`,
         jobName: found.jobName, endClientName: found.foundClientName, projectCode: found.projectCode, confirmedRow: found.rowNum || "", stableJobKey: candidateRef,
-        slotNum: found.slotNum, invoiceRef: candidateRef, amount: amountNum > 0 ? String(amountNum.toFixed(2)) : "", sentDate: sentDateStr,
+        slotNum: found.slotNum, invoiceRef: candidateRef, amount: amtStr, sentDate: sentDateStr,
+        ...(isCreditNote ? { isCreditNote: true } : {}),
         metadata: {
           jobName: found.jobName, endClientName: found.foundClientName, projectCode: found.projectCode, confirmedRow: found.rowNum || "",
-          stableJobKey: candidateRef, slotNum: found.slotNum, invoiceRef: candidateRef, amount: amountNum > 0 ? String(amountNum.toFixed(2)) : "", sentDate: sentDateStr,
+          stableJobKey: candidateRef, slotNum: found.slotNum, invoiceRef: candidateRef, amount: amtStr, sentDate: sentDateStr,
+          ...(isCreditNote ? { isCreditNote: true } : {}),
           clientName
         }
       });
@@ -5137,6 +5153,340 @@ export async function checkPartPaidBalances_(clientName, clientSheetId, masterSh
   return alerts;
 }
 
+
+export function computeAdjustedUninvoicedRevenueValues_({
+  currentFeeRevenue = 0,
+  currentRechargedExpenses = 0,
+  liveFeeInvoiced = 0,
+  liveRechargedInvoiced = 0,
+  liveTotalRealInvoiced = 0,
+  mode = "",
+  newFeeRevenue,
+  newRechargedExpenses,
+  includeRecharged = false,
+}) {
+  const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+  const curFee = round2(currentFeeRevenue);
+  const curRech = round2(currentRechargedExpenses);
+  const feeInv = round2(liveFeeInvoiced);
+  const rechInv = round2(liveRechargedInvoiced);
+  const totalInv = round2(liveTotalRealInvoiced);
+
+  if (mode !== "match_invoiced" && mode !== "zero" && mode !== "custom") {
+    return { valid: false, error: "Invalid adjustment mode." };
+  }
+
+  let targetFeeRevenue = curFee;
+  let targetRechargedExpenses = curRech;
+
+  if (mode === "match_invoiced") {
+    targetFeeRevenue = Math.max(0, feeInv);
+    targetRechargedExpenses = includeRecharged ? Math.max(0, rechInv) : curRech;
+  } else if (mode === "zero") {
+    targetFeeRevenue = 0;
+    targetRechargedExpenses = includeRecharged ? 0 : curRech;
+  } else {
+    if (newFeeRevenue === undefined || newFeeRevenue === null || String(newFeeRevenue).trim() === "") {
+      return { valid: false, error: "Enter a revenue amount." };
+    }
+    const parsedFee = parseFloat(String(newFeeRevenue).replace(/[£$€,\s]/g, ""));
+    if (!Number.isFinite(parsedFee) || parsedFee < 0 || parsedFee > 1e9) {
+      return { valid: false, error: "Revenue must be a valid non-negative amount." };
+    }
+    targetFeeRevenue = round2(parsedFee);
+
+    if (newRechargedExpenses !== undefined && newRechargedExpenses !== null && String(newRechargedExpenses).trim() !== "") {
+      const parsedRech = parseFloat(String(newRechargedExpenses).replace(/[£$€,\s]/g, ""));
+      if (!Number.isFinite(parsedRech) || parsedRech < 0 || parsedRech > 1e9) {
+        return { valid: false, error: "Recharged expenses must be a valid non-negative amount." };
+      }
+      targetRechargedExpenses = round2(parsedRech);
+    }
+  }
+
+  const billableBudget = round2(targetFeeRevenue + targetRechargedExpenses);
+  const rawUninvoiced = round2(billableBudget - totalInv);
+  const uninvoicedAmount = Math.max(0, rawUninvoiced);
+  const uninvoicedFee = Math.max(0, round2(targetFeeRevenue - feeInv));
+  const uninvoicedRecharged = Math.max(0, round2(targetRechargedExpenses - rechInv));
+  const resolved = rawUninvoiced <= 1.00;
+
+  return {
+    valid: true,
+    targetFeeRevenue,
+    targetRechargedExpenses,
+    billableBudget,
+    totalInvoiced: totalInv,
+    feeInvoiced: feeInv,
+    rechargedInvoiced: rechInv,
+    uninvoicedAmount,
+    uninvoicedFee,
+    uninvoicedRecharged,
+    resolved,
+  };
+}
+
+export async function handleAdjustUninvoicedRevenue(sheets, {
+  clientName,
+  clientSheetId,
+  masterSheetId = "",
+  jobUuid = null,
+  confirmedRow = null,
+  endClientName = "",
+  jobName = "",
+  projectCode = "",
+  mode = "",
+  newFeeRevenue,
+  newRechargedExpenses,
+  includeRecharged = false,
+  crmOverride = false,
+  crmOverrideNote = "",
+  confirmFormulaOverride = false,
+  isSysAdmin = false,
+  canOverrideCrm = false,
+  userEmail = "",
+  userRole = "",
+  sessionId = "",
+  alertKey = "",
+  fingerprintHash = "",
+}) {
+  if (mode !== "match_invoiced" && mode !== "zero" && mode !== "custom") {
+    return { success: false, statusCode: 400, error: "Invalid adjustment mode." };
+  }
+  if (!clientSheetId && !clientName) {
+    return { success: false, statusCode: 400, error: "Missing client context." };
+  }
+
+  const sbCtx = await resolveSupabaseSheetContext({
+    spreadsheetId: clientSheetId || "",
+    clientName: clientName || "",
+  }).catch(() => null);
+  const supabase = isSupabaseConfigured() ? getSupabaseAdmin() : null;
+  if (!sbCtx?.clientId || !supabase) {
+    return { success: false, statusCode: 500, error: "Could not resolve client workspace." };
+  }
+
+  const effectiveClientSheetId = sbCtx.clientSheetId || clientSheetId || "";
+  const effectiveMasterSheetId = sbCtx.masterSheetId || masterSheetId || "";
+  const effectiveClientName = sbCtx.clientName || clientName || "";
+
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const JOB_SELECT_COLS =
+    "id, tab_type, sheet_row_num, customer_name, job_name, project_code, revenue, recharged_expenses, job_type, retainer_series_id, is_job_costing, jc_job_revenue, extra_fields";
+
+  let job = null;
+  if (jobUuid && UUID_RE.test(String(jobUuid).trim())) {
+    const { data: byId } = await supabase
+      .from("pulse_jobs")
+      .select(JOB_SELECT_COLS)
+      .eq("client_id", sbCtx.clientId)
+      .eq("tab_type", "confirmed")
+      .eq("id", String(jobUuid).trim())
+      .limit(1)
+      .maybeSingle();
+    if (byId?.id) job = byId;
+  }
+
+  const parsedRow = parseInt(confirmedRow, 10);
+  if (!job && Number.isInteger(parsedRow) && parsedRow >= 2 && parsedRow <= 50000) {
+    const { data: byRow } = await supabase
+      .from("pulse_jobs")
+      .select(JOB_SELECT_COLS)
+      .eq("client_id", sbCtx.clientId)
+      .eq("tab_type", "confirmed")
+      .eq("sheet_row_num", parsedRow)
+      .limit(1)
+      .maybeSingle();
+    if (byRow?.id) job = byRow;
+  }
+
+  if (!job && (endClientName || jobName)) {
+    const allConfirmedJobs = await fetchAllPagedRows(() =>
+      supabase
+        .from("pulse_jobs")
+        .select(JOB_SELECT_COLS)
+        .eq("client_id", sbCtx.clientId)
+        .eq("tab_type", "confirmed")
+        .order("sheet_row_num", { ascending: true })
+    ).then((r) => r?.data || []).catch(() => []);
+    const ecNorm = String(endClientName || "").trim().toLowerCase();
+    const jnNorm = String(jobName || "").trim().toLowerCase();
+    const pcNorm = String(projectCode || "").trim().toLowerCase();
+    job =
+      allConfirmedJobs.find(
+        (j) =>
+          String(j.customer_name || "").trim().toLowerCase() === ecNorm &&
+          String(j.job_name || "").trim().toLowerCase() === jnNorm &&
+          (!pcNorm || String(j.project_code || "").trim().toLowerCase() === pcNorm)
+      ) ||
+      allConfirmedJobs.find(
+        (j) =>
+          String(j.customer_name || "").trim().toLowerCase() === ecNorm &&
+          String(j.job_name || "").trim().toLowerCase() === jnNorm
+      ) ||
+      null;
+  }
+
+  if (!job?.id) {
+    return { success: false, statusCode: 404, error: "Could not locate this confirmed job." };
+  }
+
+  const isRetainerJob = Boolean(
+    job.retainer_series_id || String(job.job_type || "").toLowerCase().includes("retainer")
+  );
+  if (isRetainerJob) {
+    return {
+      success: false,
+      statusCode: 400,
+      error: "Quick revenue adjustment is not supported for retainers.",
+    };
+  }
+
+  const { data: jobInvoices } = await fetchAllPagedRows(() =>
+    supabase
+      .from("pulse_job_invoices")
+      .select("id, invoice_ref, amount, of_which_recharged, status")
+      .eq("client_id", sbCtx.clientId)
+      .eq("job_id", job.id)
+      .order("slot_order", { ascending: true })
+      .order("id", { ascending: true })
+  ).catch(() => ({ data: [] }));
+
+  let liveTotalRealInvoiced = 0;
+  let liveRechargedInvoiced = 0;
+  for (const inv of jobInvoices || []) {
+    const ref = String(inv?.invoice_ref || "").trim();
+    if (!ref || isPlaceholderInvoice(ref)) continue;
+    if (inv?.amount === "" || inv?.amount === null || inv?.amount === undefined) continue;
+    const amt = parseMoney_(inv.amount);
+    const rechAmt = parseMoney_(inv.of_which_recharged);
+    const status = String(inv?.status || "").trim().toLowerCase();
+    const isDraftOrUnsent = !status || status.includes("draft") || status.includes("unsent");
+    const isRealSentOrPaid =
+      !isDraftOrUnsent &&
+      (status === "sent" || /\bsent\b/.test(status) || status.includes("paid") || status.includes("overdue"));
+    if (isRealSentOrPaid) {
+      liveTotalRealInvoiced += amt;
+      liveRechargedInvoiced += rechAmt;
+    }
+  }
+  liveTotalRealInvoiced = Math.round(liveTotalRealInvoiced * 100) / 100;
+  liveRechargedInvoiced = Math.round(liveRechargedInvoiced * 100) / 100;
+  const liveFeeInvoiced = Math.max(0, Math.round((liveTotalRealInvoiced - liveRechargedInvoiced) * 100) / 100);
+
+  const rawRev = Number(job.revenue) || 0;
+  const currentFeeRevenue = Math.round(
+    (job.is_job_costing && rawRev === 0 && Number(job.jc_job_revenue) ? Number(job.jc_job_revenue) : rawRev) * 100
+  ) / 100;
+  const currentRechargedExpenses = Math.round((Number(job.recharged_expenses) || 0) * 100) / 100;
+
+  const calc = computeAdjustedUninvoicedRevenueValues_({
+    currentFeeRevenue,
+    currentRechargedExpenses,
+    liveFeeInvoiced,
+    liveRechargedInvoiced,
+    liveTotalRealInvoiced,
+    mode,
+    newFeeRevenue,
+    newRechargedExpenses,
+    includeRecharged,
+  });
+
+  if (!calc.valid) {
+    return { success: false, statusCode: 400, error: calc.error || "Invalid revenue amount." };
+  }
+
+  const parentRow = Number(job.sheet_row_num) || (Number.isInteger(parsedRow) && parsedRow >= 2 ? parsedRow : 2);
+  const normalizedUpdates = [
+    {
+      cellRef: `AG${parentRow}`,
+      value: String(calc.targetFeeRevenue),
+      _coord: { colLetters: "AG", rowNum: parentRow, cellRef: `AG${parentRow}` },
+    },
+  ];
+  if (Math.abs(calc.targetRechargedExpenses - currentRechargedExpenses) >= 0.01) {
+    normalizedUpdates.push({
+      cellRef: `R${parentRow}`,
+      value: String(calc.targetRechargedExpenses),
+      _coord: { colLetters: "R", rowNum: parentRow, cellRef: `R${parentRow}` },
+    });
+  }
+
+  const updateRes = await updateJobFieldsDirect({
+    clientSheetId: effectiveClientSheetId,
+    masterSheetId: effectiveMasterSheetId,
+    clientName: effectiveClientName,
+    tabName: "Confirmed",
+    rowNum: parentRow,
+    jobUuid: job.id,
+    normalizedUpdates,
+    endClientName: job.customer_name || endClientName,
+    jobName: job.job_name || jobName,
+    isSysAdmin: Boolean(isSysAdmin),
+    canOverrideCrm: Boolean(canOverrideCrm),
+    confirmFormulaOverride: Boolean(confirmFormulaOverride),
+    crmOverride: Boolean(crmOverride),
+    crmOverrideNote: String(crmOverrideNote || ""),
+    userEmail: String(userEmail || ""),
+    userRole: String(userRole || ""),
+  });
+
+  if (!updateRes?.handled) {
+    return { success: false, statusCode: 500, error: "Direct job update is unavailable for this client." };
+  }
+
+  if (updateRes.requiresCrmOverride || updateRes.requiresFormulaOverride || updateRes.success === false) {
+    const rawErr = updateRes.error || updateRes.message || "Could not update job revenue.";
+    const safeErr = isSysAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr);
+    return {
+      ...updateRes,
+      success: false,
+      statusCode: updateRes.statusCode || (updateRes.requiresCrmOverride || updateRes.requiresFormulaOverride ? 409 : 400),
+      error: safeErr,
+      ...(typeof updateRes.message === "string" ? { message: isSysAdmin ? updateRes.message : sanitizeSpreadsheetTerms(updateRes.message) } : {}),
+    };
+  }
+
+  scheduleWaitUntil_(() =>
+    logPmaActivity({
+      userEmail: userEmail || "system",
+      sessionId,
+      alertKey,
+      fingerprintHash,
+      action: "ADJUST_UNINVOICED_REVENUE",
+      clientName: effectiveClientName || "Unknown",
+      details: `Adjusted revenue on ${job.customer_name || endClientName || "client"} — ${job.job_name || jobName || "job"} from £${currentFeeRevenue.toFixed(2)} to £${calc.targetFeeRevenue.toFixed(2)}${Math.abs(calc.targetRechargedExpenses - currentRechargedExpenses) >= 0.01 ? ` (recharged: £${currentRechargedExpenses.toFixed(2)} → £${calc.targetRechargedExpenses.toFixed(2)})` : ""} via uninvoiced revenue alert.`,
+    }), 25);
+
+  await invalidatePmaClientCache(
+    effectiveClientSheetId || null,
+    effectiveMasterSheetId || null,
+    ["jobs", "retainers", "invoices", "cash", "views", "dashboard"]
+  ).catch(() => { });
+
+  const msg = calc.resolved
+    ? `Revenue updated to £${calc.targetFeeRevenue.toFixed(2)} — alert resolved.`
+    : `Revenue updated to £${calc.targetFeeRevenue.toFixed(2)} (£${calc.uninvoicedAmount.toFixed(2)} uninvoiced remaining).`;
+
+  return {
+    success: true,
+    statusCode: 200,
+    resolved: calc.resolved,
+    jobUuid: job.id,
+    previousFeeRevenue: currentFeeRevenue,
+    previousRechargedExpenses: currentRechargedExpenses,
+    feeRevenue: calc.targetFeeRevenue,
+    rechargedExpenses: calc.targetRechargedExpenses,
+    billableBudget: calc.billableBudget,
+    totalInvoiced: calc.totalInvoiced,
+    feeInvoiced: calc.feeInvoiced,
+    rechargedInvoiced: calc.rechargedInvoiced,
+    uninvoicedAmount: calc.uninvoicedAmount,
+    uninvoicedFee: calc.uninvoicedFee,
+    uninvoicedRecharged: calc.uninvoicedRecharged,
+    message: msg,
+  };
+}
 
 export async function handleUpdatePartPaidDate(sheets, {
   clientName,

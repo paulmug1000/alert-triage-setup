@@ -525,6 +525,120 @@ export function resolveSweepChunkSize({ forceProactive = false, forceAll = false
   return (forceProactive || forceAll) ? 5 : 6;
 }
 
+const FLAG_SWEEP_PROGRESS_KEY_PREFIX = "pulse:flag_sweep_run_progress:";
+const FLAG_SWEEP_PROGRESS_TTL_SECS = 600;
+
+function getSweepProgressRedisKey_(acId) {
+  return `${FLAG_SWEEP_PROGRESS_KEY_PREFIX}${String(acId || "default").trim() || "default"}`;
+}
+
+async function readSweepRunProgress_(acId) {
+  try {
+    if (!redisClient) return null;
+    if (!redisClient.isOpen) await redisClient.connect().catch(() => { });
+    if (!redisClient.isOpen) return null;
+    const raw = await redisClient.get(getSweepProgressRedisKey_(acId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch (err) {
+    console.warn("⚠️ Could not read sweep run progress from Redis:", err?.message || err);
+    return null;
+  }
+}
+
+async function writeSweepRunProgress_(acId, payload) {
+  try {
+    if (!redisClient) return;
+    if (!redisClient.isOpen) await redisClient.connect().catch(() => { });
+    if (!redisClient.isOpen) return;
+    await redisClient.set(
+      getSweepProgressRedisKey_(acId),
+      JSON.stringify({ ...payload, updatedAt: Date.now() }),
+      { EX: FLAG_SWEEP_PROGRESS_TTL_SECS }
+    );
+  } catch (err) {
+    console.warn("⚠️ Could not persist sweep run progress to Redis:", err?.message || err);
+  }
+}
+
+async function clearSweepRunProgress_(acId) {
+  try {
+    if (!redisClient) return;
+    if (!redisClient.isOpen) await redisClient.connect().catch(() => { });
+    if (!redisClient.isOpen) return;
+    await redisClient.del(getSweepProgressRedisKey_(acId));
+  } catch (err) {
+    console.warn("⚠️ Could not clear sweep run progress in Redis:", err?.message || err);
+  }
+}
+
+/**
+ * Resolves cumulative prior-batch sweep counters for continuation chunks (`startIdx > 0`),
+ * preserving explicit caller counters (e.g. partial failures), recovering omitted counters from
+ * Redis run progress, or falling back to counting prior non-setup live clients.
+ */
+export function resolveSweepPriorProgress_({
+  reqBody = {},
+  startIdx = 0,
+  clientRows = [],
+  cachedProgress = null,
+  nowMs = Date.now(),
+} = {}) {
+  const idx = Math.max(0, Number(startIdx) || 0);
+  const hasExplicitChecked =
+    reqBody?.priorClientsChecked !== undefined &&
+    reqBody?.priorClientsChecked !== null &&
+    reqBody?.priorClientsChecked !== "";
+  const hasExplicitErrors =
+    reqBody?.priorErrors !== undefined &&
+    reqBody?.priorErrors !== null &&
+    reqBody?.priorErrors !== "";
+  const hasExplicitErrorDetails = Array.isArray(reqBody?.priorErrorDetails);
+
+  if (idx === 0) {
+    return { priorClientsChecked: 0, priorErrors: 0, priorErrorDetails: [], source: "start" };
+  }
+
+  if (hasExplicitChecked) {
+    return {
+      priorClientsChecked: Math.max(0, Number(reqBody.priorClientsChecked) || 0),
+      priorErrors: hasExplicitErrors ? Math.max(0, Number(reqBody.priorErrors) || 0) : 0,
+      priorErrorDetails: hasExplicitErrorDetails ? [...reqBody.priorErrorDetails].slice(0, 15) : [],
+      source: "explicit",
+    };
+  }
+
+  if (
+    cachedProgress &&
+    typeof cachedProgress === "object" &&
+    Number.isFinite(Number(cachedProgress.updatedAt)) &&
+    nowMs - Number(cachedProgress.updatedAt) <= FLAG_SWEEP_PROGRESS_TTL_SECS * 1000 &&
+    Number(cachedProgress.nextIdx) === idx
+  ) {
+    return {
+      priorClientsChecked: Math.max(0, Number(cachedProgress.clientsChecked) || 0),
+      priorErrors: hasExplicitErrors
+        ? Math.max(0, Number(reqBody.priorErrors) || 0)
+        : Math.max(0, Number(cachedProgress.errors) || 0),
+      priorErrorDetails: hasExplicitErrorDetails
+        ? [...reqBody.priorErrorDetails].slice(0, 15)
+        : (Array.isArray(cachedProgress.errorDetails) ? [...cachedProgress.errorDetails].slice(0, 15) : []),
+      source: "redis",
+    };
+  }
+
+  const inferredPriorLive = Array.isArray(clientRows)
+    ? clientRows.slice(0, idx).filter((c) => c && !c.setupMode).length
+    : 0;
+  return {
+    priorClientsChecked: inferredPriorLive,
+    priorErrors: hasExplicitErrors ? Math.max(0, Number(reqBody.priorErrors) || 0) : 0,
+    priorErrorDetails: hasExplicitErrorDetails ? [...reqBody.priorErrorDetails].slice(0, 15) : [],
+    source: "inferred_slice",
+  };
+}
+
 export function resolveInLambdaSweepLimits(env = process.env) {
   const lambdaMemMb = Number(env?.AWS_LAMBDA_FUNCTION_MEMORY_SIZE) || 1024;
   const maxRssMb = Math.max(700, Math.floor(lambdaMemMb * 0.75));
@@ -654,13 +768,16 @@ export async function runBackgroundTriageRefresh({
     try {
       let sweepHasMore = true;
       let sweepIdx = 0;
+      let priorClientsChecked = 0;
+      let priorErrors = 0;
+      let priorErrorDetails = [];
       while (sweepHasMore) {
         if (Date.now() - startTime > SWEEP_TIME_BUDGET_MS) {
           console.log(`  ⏳ [Background Refresh] Sweep time budget reached (${Math.round((Date.now() - startTime) / 1000)}s). Yielding sweep to proceed to build & store precomputed.`);
           break;
         }
 
-        const batchNum = Math.floor(sweepIdx / 4) + 1;
+        const batchNum = Math.floor(sweepIdx / sweepChunkSize) + 1;
         await setTriageRefreshStatus({
           status: "running",
           step: "sweep",
@@ -675,12 +792,21 @@ export async function runBackgroundTriageRefresh({
           secret: cronSecret,
           automationCommanderSheetId,
           startIdx: sweepIdx,
+          chunkSize: sweepChunkSize,
           forceProactive,
           forceAll,
+          priorClientsChecked,
+          priorErrors,
+          priorErrorDetails: priorErrorDetails.slice(0, 15),
         });
         const sweepData = await sweepResp.json();
         if (!sweepResp.ok || !sweepData.success) {
           throw new Error(sweepData.error || `Sweep failed on batch ${batchNum}`);
+        }
+        priorClientsChecked += Number(sweepData.clientsChecked) || 0;
+        priorErrors += Number(sweepData.errors) || 0;
+        if (Array.isArray(sweepData.errorDetails) && sweepData.errorDetails.length > 0) {
+          priorErrorDetails = sweepData.errorDetails.slice(0, 15);
         }
         sweepHasMore = sweepData.hasMore;
         sweepIdx = sweepData.nextIdx;
@@ -822,7 +948,7 @@ export async function readInvCompAlerts(sheets, spreadsheetId, cachedData = null
                 for (let from = 0; ; from += PAGE_SIZE) {
                   const { data, error } = await supabase
                     .from("accounting_invoices")
-                    .select("id, invoice_number, currency_code, currency_rate, recharged_amount, line_items, raw_row")
+                    .select("id, invoice_number, invoice_type, currency_code, currency_rate, recharged_amount, line_items, raw_row")
                     .eq("client_id", sbCtx.clientId)
                     .eq("record_kind", "invoice")
                     .order("sort_order", { ascending: true, nullsFirst: false })
@@ -899,6 +1025,8 @@ export async function readInvCompAlerts(sheets, spreadsheetId, cachedData = null
               data: { accounting, confirmed, flags },
               flagColumns: flagCols,
               entityMeta: buildDiscrepancyEntityMeta_(dRow, sbCtx.clientId),
+              ...(app.isCreditNote ? { isCreditNote: true } : {}),
+              ...(app.invoiceType ? { invoiceType: app.invoiceType } : {}),
             };
             alert.summary = buildInvCompSummary(alert);
             const invNo = String(alert.summary?.invoiceNo || accounting[5] || confirmed[0] || "").trim();
@@ -947,6 +1075,11 @@ export async function readInvCompAlerts(sheets, spreadsheetId, cachedData = null
                     isRecharged: li.isRecharged,
                     reason: li.reason,
                   })),
+                  isCreditNote: Boolean(detail?.isCreditNote),
+                  invoiceType: detail?.invoiceType || "",
+                  allocatedInvoiceNumbers: Array.isArray(detail?.allocatedInvoiceNumbers) ? detail.allocatedInvoiceNumbers : [],
+                  hasCashRefund: Boolean(detail?.hasCashRefund),
+                  remainingCredit: Number(detail?.remainingCredit) || 0,
                 };
               }
             }
@@ -954,6 +1087,31 @@ export async function readInvCompAlerts(sheets, spreadsheetId, cachedData = null
             alert.summary.lineItems = invMeta?.lineItems || [];
             alert.detectedRechargedAmount = invMeta?.rechargedAmountGbp || 0;
             alert.invoiceLineItems = invMeta?.lineItems || [];
+            if (invMeta?.isCreditNote || app.isCreditNote) {
+              alert.isCreditNote = true;
+              alert.summary.isCreditNote = true;
+            }
+            if (invMeta?.invoiceType || app.invoiceType) {
+              const effectiveInvType = invMeta?.invoiceType || app.invoiceType || "";
+              alert.invoiceType = effectiveInvType;
+              alert.summary.invoiceType = effectiveInvType;
+            }
+            if (Array.isArray(invMeta?.allocatedInvoiceNumbers) && invMeta.allocatedInvoiceNumbers.length > 0) {
+              alert.allocatedInvoiceNumbers = invMeta.allocatedInvoiceNumbers;
+              alert.summary.allocatedInvoiceNumbers = invMeta.allocatedInvoiceNumbers;
+            }
+            if (invMeta?.hasCashRefund) {
+              alert.hasCashRefund = true;
+              alert.summary.hasCashRefund = true;
+            }
+            if (invMeta?.remainingCredit) {
+              alert.remainingCredit = invMeta.remainingCredit;
+              alert.summary.remainingCredit = invMeta.remainingCredit;
+            }
+            const tkiAccTool = String(tki?.accounting_tool ?? "").trim();
+            if (tkiAccTool && tkiAccTool.toLowerCase() !== "none") {
+              alert.accountingTool = tkiAccTool;
+            }
             relAlerts.push(alert);
           }
           return relAlerts;
@@ -1114,6 +1272,26 @@ export async function readInvCompAlerts(sheets, spreadsheetId, cachedData = null
           alert.summary.lineItems = invMeta.lineItems || [];
           alert.detectedRechargedAmount = invMeta.rechargedAmountGbp || 0;
           alert.invoiceLineItems = invMeta.lineItems || [];
+          if (invMeta.isCreditNote) {
+            alert.isCreditNote = true;
+            alert.summary.isCreditNote = true;
+          }
+          if (invMeta.invoiceType) {
+            alert.invoiceType = invMeta.invoiceType;
+            alert.summary.invoiceType = invMeta.invoiceType;
+          }
+          if (Array.isArray(invMeta.allocatedInvoiceNumbers) && invMeta.allocatedInvoiceNumbers.length > 0) {
+            alert.allocatedInvoiceNumbers = invMeta.allocatedInvoiceNumbers;
+            alert.summary.allocatedInvoiceNumbers = invMeta.allocatedInvoiceNumbers;
+          }
+          if (invMeta.hasCashRefund) {
+            alert.hasCashRefund = true;
+            alert.summary.hasCashRefund = true;
+          }
+          if (invMeta.remainingCredit) {
+            alert.remainingCredit = invMeta.remainingCredit;
+            alert.summary.remainingCredit = invMeta.remainingCredit;
+          }
         } else {
           alert.summary.rechargedAmount = 0;
           alert.summary.lineItems = [];
@@ -3198,9 +3376,9 @@ export async function handleRunFlagSweep(req, res, sheets) {
   let clientsChecked = 0, flagsRaised = 0, errors = 0;
   let alertsDelayed = 0, alertsWoken = 0;
   let raisedDetail = [];
-  let sweepErrorDetails = Array.isArray(req.body?.priorErrorDetails) ? [...req.body.priorErrorDetails] : [];
-  const priorErrors = Number(req.body?.priorErrors) || 0;
-  const priorClientsChecked = Number(req.body?.priorClientsChecked) || 0;
+  let sweepErrorDetails = Array.isArray(req.body?.priorErrorDetails) ? [...req.body.priorErrorDetails].slice(0, 15) : [];
+  let priorErrors = Number(req.body?.priorErrors) || 0;
+  let priorClientsChecked = Number(req.body?.priorClientsChecked) || 0;
   let activeLiveClientCount = 0;
   let categoriesRunStr = "";
   const sweepShared = req._sweepShared || {
@@ -3220,6 +3398,27 @@ export async function handleRunFlagSweep(req, res, sheets) {
     }
     const clientRows = sweepShared.clientRows;
     activeLiveClientCount = sweepShared.activeLiveClientCount;
+
+    const hasExplicitPriorChecked =
+      req.body?.priorClientsChecked !== undefined &&
+      req.body?.priorClientsChecked !== null &&
+      req.body?.priorClientsChecked !== "";
+    const cachedProgress =
+      Number(startIdx) > 0 && !hasExplicitPriorChecked
+        ? await readSweepRunProgress_(acIdSweep)
+        : null;
+    const resolvedPrior = resolveSweepPriorProgress_({
+      reqBody: req.body,
+      startIdx,
+      clientRows,
+      cachedProgress,
+    });
+    priorClientsChecked = resolvedPrior.priorClientsChecked;
+    priorErrors = resolvedPrior.priorErrors;
+    sweepErrorDetails = [...resolvedPrior.priorErrorDetails];
+    if (resolvedPrior.source === "redis" || resolvedPrior.source === "inferred_slice") {
+      console.log(`ℹ️ [run_flag_sweep] Continuation batch startIdx=${startIdx} omitted priorClientsChecked; recovered priorClientsChecked=${priorClientsChecked} via ${resolvedPrior.source}.`);
+    }
 
     if (!sweepShared.scheduleEnsured) {
       await ensureSweepScheduleTab(sheets, acIdSweep);
@@ -3303,6 +3502,11 @@ export async function handleRunFlagSweep(req, res, sheets) {
                 loadTenantKeyInfo(supaCtx.clientId, { supabase: sb }).catch(() => null),
               ])
               : [{ data: null }, null];
+
+            const rawAccTool = String(tki?.accounting_tool ?? "").trim();
+            if (rawAccTool && rawAccTool.toLowerCase() !== "none") {
+              client.accountingTool = rawAccTool;
+            }
 
             // tenant_key_info.automation_config.frequencies is the canonical source of truth edited in PMA Client Settings -> Main -> Automation frequencies
             const tkiFreqs = tki?.automation_config?.frequencies;
@@ -3523,6 +3727,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
             a.clientId = client.clientSheetId;
             a.masterSheetId = client.masterSheetId;
             a.flagType = "invoiceDashboardDiscr";
+            if (client.accountingTool && !a.accountingTool) a.accountingTool = client.accountingTool;
             a._fingerprint = buildAlertFingerprint(a);
             a._legacyFingerprint = buildAlertFingerprintLegacy(a);
           });
@@ -3540,6 +3745,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
             a.clientId = client.clientSheetId;
             a.masterSheetId = client.masterSheetId;
             a.flagType = a.flagType || "contractorsDashboardDiscr";
+            if (client.accountingTool && !a.accountingTool) a.accountingTool = client.accountingTool;
             a._fingerprint = buildAlertFingerprint(a);
             a._legacyFingerprint = buildAlertFingerprintLegacy(a);
           });
@@ -4588,7 +4794,15 @@ export async function handleRunFlagSweep(req, res, sheets) {
     const cumulativeErrors = priorErrors + errors;
     const cumulativeChecked = priorClientsChecked + clientsChecked;
 
-    if (!hasMore) {
+    if (hasMore) {
+      await writeSweepRunProgress_(acIdSweep, {
+        startedAt: sweepStart,
+        nextIdx,
+        clientsChecked: cumulativeChecked,
+        errors: cumulativeErrors,
+        errorDetails: sweepErrorDetails.slice(0, 15),
+      });
+    } else {
       try {
         if (!isForced && cumulativeErrors === 0) {
           if (actionableDue) await markCategoryChecked_(sheets, acIdSweep, "actionable", schedule);
@@ -4600,6 +4814,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
       } catch (scheduleErr) {
         console.log(`  ⚠️ Could not update SweepSchedule: ${scheduleErr.message}`);
       }
+      await clearSweepRunProgress_(acIdSweep);
       await recordSweepRunTelemetry({
         startedAt: sweepStart,
         completedFullSweep: true,
@@ -4762,7 +4977,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
       }
     }
 
-    return res.status(200).json({ success: true, clientsChecked, flagsRaised, errors, alertsDelayed, alertsWoken, elapsedSeconds: elapsedS, raisedDetail, hasMore, nextIdx });
+    return res.status(200).json({ success: true, clientsChecked, flagsRaised, errors, alertsDelayed, alertsWoken, elapsedSeconds: elapsedS, raisedDetail, errorDetails: sweepErrorDetails.slice(0, 15), hasMore, nextIdx });
   } catch (err) {
     console.error("❌ run_flag_sweep error:", err);
     if (req.body?.chain) {
@@ -4775,6 +4990,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
       }, 300).catch(() => { });
     }
     const elapsedS = Math.round((Date.now() - sweepStart) / 1000);
+    await clearSweepRunProgress_(acIdSweep);
     await recordSweepRunTelemetry({
       startedAt: sweepStart,
       completedFullSweep: false,

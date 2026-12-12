@@ -1042,7 +1042,14 @@ export function buildInvCompSummary(alert) {
   const currency = accounting[10] || 'GBP';
 
   const amount = Math.abs(totalExclVAT) > 0.005 ? totalExclVAT : invoiceAmount;
-  const isCreditNote = amount < -0.005 || /^(?:CN|CR)(?:[-_\s#]|\d)/i.test(String(invoiceNo || '').trim());
+  const rawType = String(alert.invoiceType || '').trim().toUpperCase();
+  const isCreditNote = Boolean(
+    alert.isCreditNote ||
+    rawType === 'ACCRECCREDIT' ||
+    rawType === 'CREDITMEMO' ||
+    amount < -0.005 ||
+    /^(?:CN|CR)(?:[-_\s#]|\d)/i.test(String(invoiceNo || '').trim())
+  );
   let vatSuffix = '';
   if (vatIncluded && Math.abs(vatIncluded) > 0.005) vatSuffix = ' + VAT';
 

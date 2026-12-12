@@ -5,7 +5,7 @@ import { useTriage } from "../contexts/TriageContext";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useTasks } from "../contexts/TaskContext";
 import { useAuth } from "../hooks/useAuth";
-import { stripRowInfo, cleanUserFacingText, sanitizeSpreadsheetTerms, formatSeenTimestamp, isPlaceholderExpense, isPlaceholderInvoice, parseSheetDate, validateDateRange, isNoEndDateSentinel, formatJobEndDateDisplay } from "../utils/helpers";
+import { stripRowInfo, cleanUserFacingText, sanitizeSpreadsheetTerms, formatSeenTimestamp, isPlaceholderExpense, isPlaceholderInvoice, parseSheetDate, validateDateRange, isNoEndDateSentinel, formatJobEndDateDisplay, isCreditNoteAlert, formatSignedGbp } from "../utils/helpers";
 import JobMatchCard, { buildJobsFromRows } from "./JobMatchCard";
 import ExploreJobsModal from "./ExploreJobsModal";
 import OutgoingsContractorPickerModal from "./OutgoingsContractorPickerModal";
@@ -320,6 +320,12 @@ export default function TriageAnalysisView({
         ? alert.summary.lineItems
         : (Array.isArray(alert.invoiceLineItems) ? alert.invoiceLineItems : []);
 
+      const isCnItem = Boolean(alert?.isCreditNote || alert?.summary?.isCreditNote || isCreditNoteAlert(alert));
+      const invTypeItem = alert?.invoiceType || alert?.summary?.invoiceType || "";
+      const allocatedInvNumsItem = Array.isArray(alert?.allocatedInvoiceNumbers)
+        ? alert.allocatedInvoiceNumbers
+        : (Array.isArray(alert?.summary?.allocatedInvoiceNumbers) ? alert.summary.allocatedInvoiceNumbers : []);
+
       setPlacementPrompt({
         type: "invoice",
         job: jobRow,
@@ -344,6 +350,11 @@ export default function TriageAnalysisView({
         daysToPay: computedDaysToPay,
         detectedRechargedAmount,
         lineItems,
+        isCreditNote: isCnItem,
+        invoiceType: invTypeItem,
+        allocatedInvoiceNumbers: allocatedInvNumsItem,
+        hasCashRefund: Boolean(alert?.hasCashRefund || alert?.summary?.hasCashRefund),
+        remainingCredit: Number(alert?.remainingCredit ?? alert?.summary?.remainingCredit ?? 0) || 0,
       });
     }
   };
@@ -536,7 +547,8 @@ export default function TriageAnalysisView({
           })
         });
         const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Failed to place invoice");
+        const placedWord = placementPrompt.isCreditNote ? "credit note" : "invoice";
+        if (!data.success) throw new Error(data.error || `Failed to place ${placedWord}`);
 
         if (addAssignedAppId && placementPrompt.invoiceNo) {
           addAssignedAppId(placementPrompt.invoiceNo, selectedClient?.clientName);
@@ -544,10 +556,10 @@ export default function TriageAnalysisView({
         setPlacementPrompt(null);
         setExploreJobsOpen(false);
         const invDesc = placementPrompt.createNewRow
-          ? `Added new invoice entry for invoice #${placementPrompt.invoiceNo} on ${placementPrompt.jobName}`
+          ? `Added new ${placedWord} entry for ${placedWord} #${placementPrompt.invoiceNo} on ${placementPrompt.jobName}`
           : (placementPrompt.isRetainer && placementPrompt.slotLabel && !isPlaceholderInvoice(placementPrompt.slotLabel) && !placementPrompt.slotLabel.toLowerCase().includes("invoice") && !placementPrompt.slotLabel.toLowerCase().includes("placeholder")
-            ? `Placed invoice #${placementPrompt.invoiceNo} on ${placementPrompt.jobName} (${placementPrompt.slotLabel})`
-            : `Placed invoice #${placementPrompt.invoiceNo} on ${placementPrompt.jobName}`);
+            ? `Placed ${placedWord} #${placementPrompt.invoiceNo} on ${placementPrompt.jobName} (${placementPrompt.slotLabel})`
+            : `Placed ${placedWord} #${placementPrompt.invoiceNo} on ${placementPrompt.jobName}`);
         await handleResolveAlertAfterPlacement(alert, invDesc);
       } else if (placementPrompt.type === "expense_job") {
         const res = await fetch("/api/triage", {
@@ -717,6 +729,21 @@ export default function TriageAnalysisView({
   );
   const expenseSpreadsheetItems = isExpenseType ? (alert?.expenseSpreadsheetItems || []) : [];
   const isContractorExpense = alert?.flagType === "contractorsDashboardDiscr" || alert?.expenseCategoryType === "contractor";
+  const isCreditNote = isInvoiceType && isCreditNoteAlert(alert);
+  const docLabel = isCreditNote ? "credit note" : "invoice";
+  const DocLabel = isCreditNote ? "Credit note" : "Invoice";
+  const allocatedInvNums = isCreditNote
+    ? (Array.isArray(alert?.allocatedInvoiceNumbers)
+      ? alert.allocatedInvoiceNumbers
+      : (Array.isArray(alert?.summary?.allocatedInvoiceNumbers) ? alert.summary.allocatedInvoiceNumbers : []))
+    : [];
+  const rawAccTool = String(
+    alert?.accountingTool ||
+    selectedClient?.accountingTool ||
+    allClientsMap?.[selectedClient?.clientName]?.accountingTool ||
+    ""
+  ).trim();
+  const accountingLabel = rawAccTool && rawAccTool.toLowerCase() !== "none" ? rawAccTool : "Accounting";
 
   return (
     <div className="pma-page-container" style={styles.container}>
@@ -880,10 +907,18 @@ export default function TriageAnalysisView({
                 : (() => {
                   const flags = alert.data?.flags || [];
                   const isMissing = String(flags[0] || "").trim() === "1";
-                  if (isMissing) return "Invoice in accounting system, missing from Pulse";
-                  const invFlagNames2 = [null, "Client mismatch", "Amount mismatch", "Sent date mismatch", isAdmin ? "Duplicate invoice in sheet" : "Duplicate invoice in Pulse", "Pay date mismatch", "Status mismatch"];
+                  if (isMissing) return `${DocLabel} in accounting system, missing from Pulse`;
+                  const invFlagNames2 = [
+                    null,
+                    "Client mismatch",
+                    "Amount mismatch",
+                    isCreditNote ? "Issue date mismatch" : "Sent date mismatch",
+                    isAdmin ? `Duplicate ${docLabel} in sheet` : `Duplicate ${docLabel} in Pulse`,
+                    "Pay date mismatch",
+                    "Status mismatch",
+                  ];
                   const active = flags.map((v, i) => String(v || "").trim() === "1" && invFlagNames2[i] ? invFlagNames2[i] : null).filter(Boolean);
-                  return active.length > 0 ? `Field mismatch: ${active.join(", ").toLowerCase()}` : "Invoice discrepancy";
+                  return active.length > 0 ? `Field mismatch: ${active.join(", ").toLowerCase()}` : `${DocLabel} discrepancy`;
                 })()
               }
             </h3>
@@ -941,10 +976,23 @@ export default function TriageAnalysisView({
                   {alert.summary.transactionId && <div><strong>Transaction ID:</strong> {alert.summary.transactionId}</div>}
                 </>
               ) : (
-                // Invoice display
+                // Invoice / Credit note display
                 <>
                   <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                    <span><strong>Invoice:</strong> {alert.summary.invoiceNo}</span>
+                    <span><strong>{isCreditNote ? "Credit note number:" : "Invoice number:"}</strong> {alert.summary.invoiceNo}</span>
+                    {isCreditNote && (
+                      <span style={{
+                        padding: "1px 8px",
+                        borderRadius: "10px",
+                        fontSize: "11px",
+                        fontWeight: "600",
+                        background: "#ffe4e6",
+                        color: "#9f1239",
+                        border: "1px solid #fecdd3",
+                      }}>
+                        Credit note
+                      </span>
+                    )}
                     {alert.summary?.invoiceNo && (
                       <button
                         type="button"
@@ -964,6 +1012,7 @@ export default function TriageAnalysisView({
                               sentDate: alert.summary.sentDate || "",
                               status: alert.summary.status || "",
                               rechargedAmountGbp: Number(alert.summary.rechargedAmount || alert.detectedRechargedAmount || 0),
+                              isCreditNote,
                             },
                           });
                         }}
@@ -983,20 +1032,23 @@ export default function TriageAnalysisView({
                       </button>
                     )}
                   </div>
-                  <div><strong>Amount:</strong> £{alert.summary.amount.toFixed(2)}{alert.summary.vatIncluded && alert.summary.vatIncluded > 0 ? " +VAT" : " (no VAT)"}</div>
-                  {(alert.summary.rechargedAmount > 0 || alert.detectedRechargedAmount > 0) && (
+                  <div><strong>Amount:</strong> {formatSignedGbp(alert.summary.amount, { useCommas: false })}{alert.summary.vatIncluded && Math.abs(alert.summary.vatIncluded) > 0.005 ? " +VAT" : " (no VAT)"}</div>
+                  {(Math.abs(alert.summary.rechargedAmount || 0) > 0.005 || Math.abs(alert.detectedRechargedAmount || 0) > 0.005) && (
                     <div>
-                      <strong>Detected recharged expenses:</strong> £{Number(alert.summary.rechargedAmount || alert.detectedRechargedAmount || 0).toFixed(2)}
+                      <strong>Detected recharged expenses:</strong> {formatSignedGbp(alert.summary.rechargedAmount || alert.detectedRechargedAmount || 0, { useCommas: false })}
                     </div>
                   )}
                   <div><strong>Client:</strong> {alert.summary.client}</div>
                   {alert.summary.job && <div><strong>Description:</strong> {alert.summary.job}</div>}
-                  {alert.summary.sentDate && <div><strong>Sent:</strong> {alert.summary.sentDate}</div>}
+                  {alert.summary.sentDate && <div><strong>{isCreditNote ? "Issue date:" : "Sent:"}</strong> {alert.summary.sentDate}</div>}
+                  {isCreditNote && allocatedInvNums.length > 0 && (
+                    <div><strong>Allocated to:</strong> {allocatedInvNums.map((n) => `#${String(n).replace(/^#/, "")}`).join(", ")}</div>
+                  )}
                   {alert.summary.status && <div><strong>Status:</strong> {alert.summary.status}</div>}
                 </>
               )}
             </div>
-            {/* Field-by-field comparison lines for mismatched fields only */}
+            {/* Field-by-field comparison lines & amount table for mismatched fields */}
             {(() => {
               const flags = alert.data?.flags || [];
               const isMissing = String(flags[0] || "").trim() === "1";
@@ -1004,42 +1056,56 @@ export default function TriageAnalysisView({
               const acc = alert.data?.accounting || [];
               const conf = alert.data?.confirmed || [];
               let mismatchLines = [];
+              let amountComparison = null;
 
-              const fmtMoney = (val) => {
-                if (val === null || val === undefined || val === "") return "£0.00";
-                const num = typeof val === "number" ? val : parseFloat(String(val).replace(/[£$€,\s]/g, ""));
-                if (isNaN(num)) return "£0.00";
-                return `£${num.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+              const toNum = (val) => {
+                if (val === null || val === undefined || val === "") return 0;
+                const n = typeof val === "number" ? val : parseFloat(String(val).replace(/[£$€,\s]/g, ""));
+                return Number.isFinite(n) ? n : 0;
               };
+              const fmtMoney = (val) => formatSignedGbp(val, { useCommas: true });
 
               if (alert.type === "expense") {
                 const expFlagNames = ["Missing cost", "Duplicate app ID", "Description mismatch", "Amount mismatch", "VAT mismatch", "Rec date mismatch", "Pay date mismatch", "Status mismatch"];
                 const activeFlags = flags.map((v, i) => String(v || "").trim() === "1" && expFlagNames[i] ? expFlagNames[i] : null).filter(Boolean);
 
+                const expAccNet = toNum(acc[2]);
+                const expAccVat = toNum(acc[8]);
                 const expAccGross = (acc[9] !== "" && acc[9] !== undefined)
-                  ? acc[9]
-                  : (parseFloat(String(acc[2] || 0).replace(/[£$€,\s]/g, "")) + parseFloat(String(acc[8] || 0).replace(/[£$€,\s]/g, "")));
-                const expPulseGross = conf[4];
-                const expAccNet = acc[2];
+                  ? toNum(acc[9])
+                  : (expAccNet + expAccVat);
+                const expPulseGross = toNum(conf[4]);
+                const expPulseVat = toNum(conf[6]);
                 const expPulseNet = (conf[5] !== "" && conf[5] !== undefined)
-                  ? conf[5]
-                  : (parseFloat(String(conf[4] || 0).replace(/[£$€,\s]/g, "")) - parseFloat(String(conf[6] || 0).replace(/[£$€,\s]/g, "")));
-                const expAccVat = acc[8];
-                const expPulseVat = conf[6];
+                  ? toNum(conf[5])
+                  : (expPulseGross - expPulseVat);
+
+                if (activeFlags.includes("Amount mismatch") || activeFlags.includes("VAT mismatch")) {
+                  amountComparison = {
+                    accNet: expAccNet,
+                    accVat: expAccVat,
+                    accGross: expAccGross,
+                    pulseNet: expPulseNet,
+                    pulseVat: expPulseVat,
+                    pulseGross: expPulseGross,
+                  };
+                }
 
                 const FIELD_DEFS = [
                   { name: "Duplicate app ID", line: `Duplicate entry: ${alert.summary?.reference ? `Expense ${alert.summary.reference}` : "This expense"} appears in multiple ${isAdmin ? "entries in the spreadsheet" : "entries in Pulse"} (${expenseSpreadsheetItems.length > 0 ? expenseSpreadsheetItems.length : 2} entries).` },
-                  { name: "Description mismatch", line: `Description in accounting: ${acc[1] || "(blank)"}. Description in Pulse: ${conf[3] || "(blank)"}.` },
-                  { name: "Amount mismatch", line: `Gross amount in accounting: ${fmtMoney(expAccGross)}. Gross amount in Pulse: ${fmtMoney(expPulseGross)}. Net excl VAT in accounting: ${fmtMoney(expAccNet)}, VAT: ${fmtMoney(expAccVat)}. Net excl VAT in Pulse: ${fmtMoney(expPulseNet)}, VAT: ${fmtMoney(expPulseVat)}.` },
-                  { name: "VAT mismatch", line: `VAT in accounting: ${fmtMoney(acc[8])}. VAT in Pulse: ${fmtMoney(conf[6])}.` },
-                  { name: "Rec date mismatch", line: `Received date in accounting: ${acc[0] || "(blank)"}. Received date in Pulse: ${conf[7] || "(blank)"}.` },
-                  { name: "Pay date mismatch", line: `Pay date in accounting: ${acc[7] || "(blank)"}. Pay date in Pulse: ${conf[8] || "(blank)"}.` },
-                  { name: "Status mismatch", line: `Status in accounting: ${acc[5] || "(blank)"}. Status in Pulse: ${conf[9] || "(blank)"}.` },
+                  { name: "Description mismatch", line: `Description in ${accountingLabel}: ${acc[1] || "(blank)"}. Description in Pulse: ${conf[3] || "(blank)"}.` },
+                  { name: "Rec date mismatch", line: `Received date in ${accountingLabel}: ${acc[0] || "(blank)"}. Received date in Pulse: ${conf[7] || "(blank)"}.` },
+                  { name: "Pay date mismatch", line: `Pay date in ${accountingLabel}: ${acc[7] || "(blank)"}. Pay date in Pulse: ${conf[8] || "(blank)"}.` },
+                  { name: "Status mismatch", line: `Status in ${accountingLabel}: ${acc[5] || "(blank)"}. Status in Pulse: ${conf[9] || "(blank)"}.` },
                 ];
                 mismatchLines = FIELD_DEFS.filter(f => activeFlags.includes(f.name));
               } else {
                 const invFlagNames = ["Missing invoice", "Client mismatch", "Amount mismatch", "Sent date mismatch", "Duplicate invoice in sheet", "Pay date mismatch", "Status mismatch"];
                 const activeFlags = flags.map((v, i) => String(v || "").trim() === "1" && invFlagNames[i] ? invFlagNames[i] : null).filter(Boolean);
+
+                const accGrossNum = toNum(acc[2]);
+                const accNetNum = toNum(acc[3]);
+                const accVatNum = toNum(acc[4]);
 
                 let pulseGross = alert.pulseAmounts?.gross;
                 let pulseNet = alert.pulseAmounts?.net;
@@ -1052,18 +1118,16 @@ export default function TriageAnalysisView({
                 }
 
                 if (pulseGross === undefined || pulseGross === null) {
-                  pulseGross = parseFloat(String(conf[2] || "0").replace(/[£$€,\s]/g, "")) || 0;
+                  pulseGross = toNum(conf[2]);
                 }
 
                 if (pulseNet === undefined || pulseNet === null) {
-                  const confGrossNum = parseFloat(String(conf[2] || "0").replace(/[£$€,\s]/g, "")) || 0;
-                  const accNetNum = parseFloat(String(acc[3] || "0").replace(/[£$€,\s]/g, "")) || 0;
-                  const accVatNum = parseFloat(String(acc[4] || "0").replace(/[£$€,\s]/g, "")) || 0;
-                  if (confGrossNum > 0 && accNetNum > 0 && accVatNum > 0) {
+                  const confGrossNum = toNum(conf[2]);
+                  if (Math.abs(confGrossNum) > 0.005 && Math.abs(accNetNum) > 0.005 && Math.abs(accVatNum) > 0.005) {
                     const rate = accVatNum / accNetNum;
                     pulseNet = confGrossNum / (1 + rate);
                     pulseVat = confGrossNum - pulseNet;
-                  } else if (confGrossNum > 0) {
+                  } else if (Math.abs(confGrossNum) > 0.005) {
                     pulseNet = confGrossNum;
                     pulseVat = 0;
                   } else {
@@ -1072,19 +1136,89 @@ export default function TriageAnalysisView({
                   }
                 }
 
+                if (activeFlags.includes("Amount mismatch")) {
+                  amountComparison = {
+                    accNet: accNetNum,
+                    accVat: accVatNum,
+                    accGross: accGrossNum,
+                    pulseNet: Number(pulseNet) || 0,
+                    pulseVat: Number(pulseVat) || 0,
+                    pulseGross: Number(pulseGross != null ? pulseGross : conf[2]) || 0,
+                  };
+                }
+
                 const FIELD_DEFS = [
-                  { name: "Client mismatch", line: `Client in accounting: ${acc[0] || "(blank)"}. Client in Pulse: ${conf[1] || "(blank)"}.` },
-                  { name: "Amount mismatch", line: `Gross amount in accounting: ${fmtMoney(acc[2])}. Gross amount in Pulse: ${fmtMoney(pulseGross != null ? pulseGross : conf[2])}. Net excl VAT in accounting: ${fmtMoney(acc[3])}, VAT: ${fmtMoney(acc[4])}. Net excl VAT in Pulse: ${fmtMoney(pulseNet)}, VAT: ${fmtMoney(pulseVat)}.` },
-                  { name: "Sent date mismatch", line: `Sent date in accounting: ${acc[6] || "(blank)"}. Sent date in Pulse: ${conf[3] || "(blank)"}.` },
-                  { name: "Duplicate invoice in sheet", line: `Duplicate invoice number: Invoice #${alert.summary?.invoiceNo || acc[5] || conf[0]} appears in multiple ${isAdmin ? "rows in the spreadsheet" : "entries in Pulse"} (${spreadsheetItems.length > 0 ? spreadsheetItems.length : 2} entries).` },
-                  { name: "Pay date mismatch", line: `Pay date in accounting: ${acc[8] || "(blank)"}. Pay date in Pulse: ${conf[4] || "(blank)"}.` },
-                  { name: "Status mismatch", line: `Status in accounting: ${acc[9] || "(blank)"}. Status in Pulse: ${conf[5] || "(blank)"}.` },
+                  { name: "Client mismatch", line: `Client in ${accountingLabel}: ${acc[0] || "(blank)"}. Client in Pulse: ${conf[1] || "(blank)"}.` },
+                  { name: "Sent date mismatch", line: `${isCreditNote ? "Issue date" : "Sent date"} in ${accountingLabel}: ${acc[6] || "(blank)"}. ${isCreditNote ? "Issue date" : "Sent date"} in Pulse: ${conf[3] || "(blank)"}.` },
+                  { name: "Duplicate invoice in sheet", line: `Duplicate ${docLabel} number: ${DocLabel} #${alert.summary?.invoiceNo || acc[5] || conf[0]} appears in multiple ${isAdmin ? "rows in the spreadsheet" : "entries in Pulse"} (${spreadsheetItems.length > 0 ? spreadsheetItems.length : 2} entries).` },
+                  { name: "Pay date mismatch", line: `Pay date in ${accountingLabel}: ${acc[8] || "(blank)"}. Pay date in Pulse: ${conf[4] || "(blank)"}.` },
+                  { name: "Status mismatch", line: `Status in ${accountingLabel}: ${acc[9] || "(blank)"}. Status in Pulse: ${conf[5] || "(blank)"}.` },
                 ];
                 mismatchLines = FIELD_DEFS.filter(f => activeFlags.includes(f.name));
               }
-              if (mismatchLines.length === 0) return null;
+
+              if (mismatchLines.length === 0 && !amountComparison) return null;
+
+              const renderDiffCell = (accVal, pulseVal) => {
+                const diff = Math.round(((Number(accVal) || 0) - (Number(pulseVal) || 0)) * 100) / 100;
+                const isDiff = Math.abs(diff) >= 0.01;
+                return (
+                  <td
+                    style={{
+                      padding: "6px 10px",
+                      textAlign: "right",
+                      fontVariantNumeric: "tabular-nums",
+                      fontWeight: isDiff ? "700" : "500",
+                      color: isDiff ? "#b91c1c" : "#64748b",
+                      backgroundColor: isDiff ? "#fef2f2" : "transparent",
+                    }}
+                  >
+                    {isDiff ? formatSignedGbp(diff, { showPlus: true, useCommas: true }) : "£0.00"}
+                  </td>
+                );
+              };
+
               return (
-                <div style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "13px", color: "#333", marginTop: "10px", paddingTop: "10px", borderTop: "1px solid rgba(0,0,0,0.08)" }}>
+                <div style={{ display: "flex", flexDirection: "column", gap: "8px", fontSize: "13px", color: "#333", marginTop: "10px", paddingTop: "10px", borderTop: "1px solid rgba(0,0,0,0.08)" }}>
+                  {amountComparison && (
+                    <div style={{ background: "#ffffff", border: "1px solid #cbd5e1", borderRadius: "6px", overflow: "hidden", maxWidth: "560px" }}>
+                      <div style={{ background: "#f8fafc", padding: "5px 10px", fontSize: "11.5px", fontWeight: "700", color: "#334155", borderBottom: "1px solid #e2e8f0" }}>
+                        Amount comparison ({accountingLabel} vs Pulse)
+                      </div>
+                      <div style={{ overflowX: "auto" }}>
+                        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                          <thead>
+                            <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#475569", fontSize: "11px" }}>
+                              <th style={{ padding: "6px 10px", textAlign: "left", fontWeight: "600" }}>Source</th>
+                              <th style={{ padding: "6px 10px", textAlign: "right", fontWeight: "600" }}>Net (excl. VAT)</th>
+                              <th style={{ padding: "6px 10px", textAlign: "right", fontWeight: "600" }}>VAT</th>
+                              <th style={{ padding: "6px 10px", textAlign: "right", fontWeight: "600" }}>Gross (incl. VAT)</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            <tr style={{ borderBottom: "1px solid #f1f5f9", color: "#0f172a" }}>
+                              <td style={{ padding: "6px 10px", fontWeight: "600" }}>{accountingLabel}</td>
+                              <td style={{ padding: "6px 10px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{fmtMoney(amountComparison.accNet)}</td>
+                              <td style={{ padding: "6px 10px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{fmtMoney(amountComparison.accVat)}</td>
+                              <td style={{ padding: "6px 10px", textAlign: "right", fontVariantNumeric: "tabular-nums", fontWeight: "600" }}>{fmtMoney(amountComparison.accGross)}</td>
+                            </tr>
+                            <tr style={{ borderBottom: "1px solid #e2e8f0", color: "#0f172a" }}>
+                              <td style={{ padding: "6px 10px", fontWeight: "600" }}>Pulse</td>
+                              <td style={{ padding: "6px 10px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{fmtMoney(amountComparison.pulseNet)}</td>
+                              <td style={{ padding: "6px 10px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{fmtMoney(amountComparison.pulseVat)}</td>
+                              <td style={{ padding: "6px 10px", textAlign: "right", fontVariantNumeric: "tabular-nums", fontWeight: "600" }}>{fmtMoney(amountComparison.pulseGross)}</td>
+                            </tr>
+                            <tr style={{ background: "#f8fafc", borderTop: "1px solid #e2e8f0" }}>
+                              <td style={{ padding: "6px 10px", fontWeight: "700", color: "#334155" }}>Difference</td>
+                              {renderDiffCell(amountComparison.accNet, amountComparison.pulseNet)}
+                              {renderDiffCell(amountComparison.accVat, amountComparison.pulseVat)}
+                              {renderDiffCell(amountComparison.accGross, amountComparison.pulseGross)}
+                            </tr>
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
                   {mismatchLines.map(f => <div key={f.name}>{f.line}</div>)}
                 </div>
               );
@@ -1161,21 +1295,21 @@ export default function TriageAnalysisView({
             color: "#92400e"
           }}>
             <div style={{ fontWeight: "700", fontSize: "14px", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-              <span>{rechargedDiagnosis?.isSplitInvoice ? "Split invoice breakdown" : "Duplicate invoice in Pulse notice"}</span>
+              <span>{rechargedDiagnosis?.isSplitInvoice ? `Split ${docLabel} breakdown` : `Duplicate ${docLabel} in Pulse notice`}</span>
               <span style={{ background: "#d97706", color: "white", padding: "2px 8px", borderRadius: "4px", fontSize: "11px", fontWeight: "700" }}>
-                {spreadsheetItems.length > 0 ? `${spreadsheetItems.length} Pulse entries` : "Duplicate invoice no."}
+                {spreadsheetItems.length > 0 ? `${spreadsheetItems.length} Pulse entries` : `Duplicate ${docLabel} no.`}
               </span>
-              {alert.summary?.invoiceNo && <span style={{ fontSize: "13px", color: "#78350f" }}>Invoice #{alert.summary.invoiceNo}</span>}
+              {alert.summary?.invoiceNo && <span style={{ fontSize: "13px", color: "#78350f" }}>{DocLabel} #{alert.summary.invoiceNo}</span>}
             </div>
             <div style={{ fontSize: "13px", marginTop: "6px", lineHeight: "1.5" }}>
               {rechargedDiagnosis?.isSplitInvoice ? (
-                <>This invoice is split across <strong>{spreadsheetItems.length} jobs in Pulse</strong> against a single accounting invoice.</>
+                <>This {docLabel} is split across <strong>{spreadsheetItems.length} jobs in Pulse</strong> against a single accounting {docLabel}.</>
               ) : spreadsheetItems.length > 0 ? (
-                <>This invoice number appears in <strong>{spreadsheetItems.length} distinct entries/jobs in Pulse</strong>, but only <strong>once in accounting</strong>.</>
+                <>This {docLabel} number appears in <strong>{spreadsheetItems.length} distinct entries/jobs in Pulse</strong>, but only <strong>once in accounting</strong>.</>
               ) : otherDuplicateAlerts.length > 0 ? (
-                <>Invoice <strong>#{alert.summary?.invoiceNo}</strong> also appears in <strong>{otherDuplicateAlerts.length}</strong> other entry/entries in this triage batch.</>
+                <>{DocLabel} <strong>#{alert.summary?.invoiceNo}</strong> also appears in <strong>{otherDuplicateAlerts.length}</strong> other entry/entries in this triage batch.</>
               ) : (
-                <>This invoice number is flagged as having multiple entries in Pulse.</>
+                <>This {docLabel} number is flagged as having multiple entries in Pulse.</>
               )}
             </div>
 
@@ -1183,7 +1317,7 @@ export default function TriageAnalysisView({
             {spreadsheetItems.length > 0 && (
               <div style={{ marginTop: "12px", background: "white", border: "1px solid #fcd34d", borderRadius: "6px", overflow: "hidden" }}>
                 <div style={{ background: "#fef3c7", padding: "6px 10px", fontWeight: "700", fontSize: "12px", color: "#92400e", borderBottom: "1px solid #fde68a" }}>
-                  Pulse breakdown ({spreadsheetItems.length} items for Invoice #{alert.summary?.invoiceNo})
+                  Pulse breakdown ({spreadsheetItems.length} items for {DocLabel} #{alert.summary?.invoiceNo})
                 </div>
                 <div style={{ overflowX: "auto" }}>
                   <table style={{ width: "100%", fontSize: "12px", borderCollapse: "collapse", textAlign: "left" }}>
@@ -1194,7 +1328,7 @@ export default function TriageAnalysisView({
                         {hasRechargedInBreakdown && <th style={{ padding: "6px 8px", textAlign: "right" }}>Of which recharged</th>}
                         <th style={{ padding: "6px 8px", textAlign: "right" }}>VAT</th>
                         <th style={{ padding: "6px 8px", textAlign: "right" }}>Gross</th>
-                        <th style={{ padding: "6px 8px" }}>Sent</th>
+                        <th style={{ padding: "6px 8px" }}>{isCreditNote ? "Issued" : "Sent"}</th>
                         <th style={{ padding: "6px 8px" }}>Status</th>
                       </tr>
                     </thead>
@@ -1205,10 +1339,10 @@ export default function TriageAnalysisView({
                             {item.job || item.jobName || "(No job name)"}
                             {(item.client || item.clientName) && <div style={{ fontSize: "10px", color: "#6b7280", fontWeight: "normal" }}>{item.client || item.clientName}</div>}
                           </td>
-                          <td style={{ padding: "6px 8px", textAlign: "right" }}>£{Number(item.netAmount || 0).toFixed(2)}</td>
-                          {hasRechargedInBreakdown && <td style={{ padding: "6px 8px", textAlign: "right", color: "#0369a1" }}>£{Number(item.rechargedAmount || 0).toFixed(2)}</td>}
-                          <td style={{ padding: "6px 8px", textAlign: "right" }}>£{Number(item.vatAmount || 0).toFixed(2)}</td>
-                          <td style={{ padding: "6px 8px", textAlign: "right", fontWeight: "600" }}>£{Number(item.grossAmount || 0).toFixed(2)}</td>
+                          <td style={{ padding: "6px 8px", textAlign: "right" }}>{formatSignedGbp(item.netAmount || 0, { useCommas: false })}</td>
+                          {hasRechargedInBreakdown && <td style={{ padding: "6px 8px", textAlign: "right", color: "#0369a1" }}>{formatSignedGbp(item.rechargedAmount || 0, { useCommas: false })}</td>}
+                          <td style={{ padding: "6px 8px", textAlign: "right" }}>{formatSignedGbp(item.vatAmount || 0, { useCommas: false })}</td>
+                          <td style={{ padding: "6px 8px", textAlign: "right", fontWeight: "600" }}>{formatSignedGbp(item.grossAmount || 0, { useCommas: false })}</td>
                           <td style={{ padding: "6px 8px", color: "#4b5563" }}>{item.sentDate || "-"}</td>
                           <td style={{ padding: "6px 8px" }}>
                             <span style={{ fontSize: "10px", padding: "1px 5px", borderRadius: "3px", background: "#f3f4f6", color: "#374151" }}>
@@ -1222,36 +1356,36 @@ export default function TriageAnalysisView({
                       <tr style={{ background: "#fff7ed", fontWeight: "700", borderTop: "1.5px solid #fed7aa", color: "#9a3412" }}>
                         <td style={{ padding: "6px 8px" }}>Pulse total ({spreadsheetItems.length} items):</td>
                         <td style={{ padding: "6px 8px", textAlign: "right" }}>
-                          £{spreadsheetItems.reduce((s, it) => s + (Number(it.netAmount) || 0), 0).toFixed(2)}
+                          {formatSignedGbp(spreadsheetItems.reduce((s, it) => s + (Number(it.netAmount) || 0), 0), { useCommas: false })}
                         </td>
                         {hasRechargedInBreakdown && (
                           <td style={{ padding: "6px 8px", textAlign: "right" }}>
-                            £{spreadsheetItems.reduce((s, it) => s + (Number(it.rechargedAmount) || 0), 0).toFixed(2)}
+                            {formatSignedGbp(spreadsheetItems.reduce((s, it) => s + (Number(it.rechargedAmount) || 0), 0), { useCommas: false })}
                           </td>
                         )}
                         <td style={{ padding: "6px 8px", textAlign: "right" }}>
-                          £{spreadsheetItems.reduce((s, it) => s + (Number(it.vatAmount) || 0), 0).toFixed(2)}
+                          {formatSignedGbp(spreadsheetItems.reduce((s, it) => s + (Number(it.vatAmount) || 0), 0), { useCommas: false })}
                         </td>
                         <td style={{ padding: "6px 8px", textAlign: "right" }}>
-                          £{spreadsheetItems.reduce((s, it) => s + (Number(it.grossAmount) || 0), 0).toFixed(2)}
+                          {formatSignedGbp(spreadsheetItems.reduce((s, it) => s + (Number(it.grossAmount) || 0), 0), { useCommas: false })}
                         </td>
                         <td colSpan={2}></td>
                       </tr>
                       <tr style={{ background: "#eff6ff", fontWeight: "700", borderTop: "1px solid #bfdbfe", color: "#1e40af" }}>
-                        <td style={{ padding: "6px 8px" }}>Accounting total:</td>
+                        <td style={{ padding: "6px 8px" }}>{accountingLabel} total:</td>
                         <td style={{ padding: "6px 8px", textAlign: "right" }}>
-                          £{(parseFloat(String(alert.data?.accounting?.[3] || "0").replace(/,/g, "")) || alert.summary?.amount || 0).toFixed(2)}
+                          {formatSignedGbp(parseFloat(String(alert.data?.accounting?.[3] || "0").replace(/,/g, "")) || alert.summary?.amount || 0, { useCommas: false })}
                         </td>
                         {hasRechargedInBreakdown && (
                           <td style={{ padding: "6px 8px", textAlign: "right" }}>
-                            £{Number(rechargedDiagnosis?.accountingRecharged ?? alert.summary?.rechargedAmount ?? alert.detectedRechargedAmount ?? 0).toFixed(2)}
+                            {formatSignedGbp(rechargedDiagnosis?.accountingRecharged ?? alert.summary?.rechargedAmount ?? alert.detectedRechargedAmount ?? 0, { useCommas: false })}
                           </td>
                         )}
                         <td style={{ padding: "6px 8px", textAlign: "right" }}>
-                          £{(parseFloat(String(alert.data?.accounting?.[4] || "0").replace(/,/g, "")) || 0).toFixed(2)}
+                          {formatSignedGbp(parseFloat(String(alert.data?.accounting?.[4] || "0").replace(/,/g, "")) || 0, { useCommas: false })}
                         </td>
                         <td style={{ padding: "6px 8px", textAlign: "right" }}>
-                          £{(parseFloat(String(alert.data?.accounting?.[2] || "0").replace(/,/g, "")) || 0).toFixed(2)}
+                          {formatSignedGbp(parseFloat(String(alert.data?.accounting?.[2] || "0").replace(/,/g, "")) || 0, { useCommas: false })}
                         </td>
                         <td colSpan={2}></td>
                       </tr>
@@ -2552,7 +2686,7 @@ export default function TriageAnalysisView({
                                               <strong style={{ color: "#c2410c", fontSize: "14px" }}>Search all confirmed jobs</strong>
                                             </div>
                                             <p style={{ fontSize: "12px", color: "#4b5563", margin: "4px 0 12px 0", lineHeight: "1.4" }}>
-                                              Search and select any job across the entire client list if this {isInvoiceType ? "invoice" : "expense"} belongs to a different job.
+                                              Search and select any job across the entire client list if this {isInvoiceType ? docLabel : "expense"} belongs to a different job.
                                             </p>
                                           </div>
                                           <button
@@ -2588,7 +2722,7 @@ export default function TriageAnalysisView({
                                               <strong style={{ color: "#1d4ed8", fontSize: "14px" }}>Create new job</strong>
                                             </div>
                                             <p style={{ fontSize: "12px", color: "#4b5563", margin: "4px 0 12px 0", lineHeight: "1.4" }}>
-                                              Create a new confirmed job and assign this invoice directly to it.
+                                              Create a new confirmed job and assign this {docLabel} directly to it.
                                             </p>
                                           </div>
                                           <button
@@ -2768,6 +2902,7 @@ export default function TriageAnalysisView({
                       newAlerts[idx] = {
                         ...newAlerts[idx],
                         options: d.options,
+                        ...(d.accountingTool ? { accountingTool: d.accountingTool } : {}),
                         ...(patch ? {
                           ...(patch.isDuplicateInvoice !== undefined ? { isDuplicateInvoice: patch.isDuplicateInvoice } : {}),
                           ...(patch.spreadsheetItems !== undefined ? { spreadsheetItems: patch.spreadsheetItems } : {}),
@@ -2978,23 +3113,30 @@ export default function TriageAnalysisView({
           />
         )}
 
-        {/* Create new job from invoice modal */}
+        {/* Create new job from invoice / credit note modal */}
         {createNewJobOpen && (
           <InvoicesNewJobModal
             newJobData={{
               inv: {
                 invoiceNo: alert?.summary?.invoiceNo || alert?.data?.accounting?.[5] || "",
-                amount: parseFloat(String(alert?.summary?.amount || alert?.data?.accounting?.[2] || "0").replace(/[£$€,\s]/g, "")) || 0,
+                amount: parseFloat(String(alert?.summary?.amount ?? alert?.data?.accounting?.[3] ?? alert?.data?.accounting?.[2] ?? "0").replace(/[£$€,\s]/g, "")) || 0,
                 client: alert?.summary?.client || alert?.data?.accounting?.[0] || selectedClient?.clientName || "",
                 job: alert?.summary?.job || alert?.data?.accounting?.[1] || "",
                 sentDate: alert?.summary?.sentDate || alert?.data?.accounting?.[6] || "",
                 dueDate: alert?.summary?.dueDate || alert?.data?.accounting?.[7] || "",
                 status: alert?.summary?.status || alert?.data?.accounting?.[9] || "Sent",
-                vatAmount: (alert?.summary?.vatAmount && parseFloat(String(alert.summary.vatAmount).replace(/,/g, "")) > 0)
-                  ? parseFloat(String(alert.summary.vatAmount).replace(/,/g, ""))
-                  : (alert?.data?.accounting?.[8] ? parseFloat(String(alert.data.accounting[8]).replace(/,/g, "")) : 0),
+                vatAmount: (alert?.summary?.vatIncluded !== undefined && Math.abs(parseFloat(String(alert.summary.vatIncluded).replace(/,/g, "")) || 0) > 0.005)
+                  ? parseFloat(String(alert.summary.vatIncluded).replace(/,/g, ""))
+                  : ((alert?.summary?.vatAmount !== undefined && Math.abs(parseFloat(String(alert.summary.vatAmount).replace(/,/g, "")) || 0) > 0.005)
+                    ? parseFloat(String(alert.summary.vatAmount).replace(/,/g, ""))
+                    : (alert?.data?.accounting?.[4] ? parseFloat(String(alert.data.accounting[4]).replace(/,/g, "")) || 0 : 0)),
                 detectedRechargedAmount: Number(alert?.summary?.rechargedAmount ?? alert?.detectedRechargedAmount ?? 0) || 0,
                 lineItems: Array.isArray(alert?.summary?.lineItems) ? alert.summary.lineItems : (alert?.invoiceLineItems || []),
+                isCreditNote: Boolean(isCreditNote),
+                invoiceType: alert?.invoiceType || alert?.summary?.invoiceType || "",
+                allocatedInvoiceNumbers: allocatedInvNums,
+                hasCashRefund: Boolean(alert?.hasCashRefund || alert?.summary?.hasCashRefund),
+                remainingCredit: Number(alert?.remainingCredit ?? alert?.summary?.remainingCredit ?? 0) || 0,
               }
             }}
             invoicesClient={{
@@ -3009,7 +3151,7 @@ export default function TriageAnalysisView({
               if (addAssignedAppId && inv?.invoiceNo) {
                 addAssignedAppId(inv.invoiceNo, selectedClient?.clientName);
               }
-              const invIdentifier = inv?.invoiceNo ? `invoice #${inv.invoiceNo}` : "invoice";
+              const invIdentifier = inv?.invoiceNo ? `${docLabel} #${inv.invoiceNo}` : docLabel;
               await handleResolveAlertAfterPlacement(alert, `Created new job for ${invIdentifier}`);
             }}
           />
@@ -3219,6 +3361,11 @@ export default function TriageAnalysisView({
               client: placementPrompt.invoiceClient,
               detectedRechargedAmount: placementPrompt.detectedRechargedAmount,
               lineItems: placementPrompt.lineItems,
+              isCreditNote: Boolean(placementPrompt.isCreditNote),
+              invoiceType: placementPrompt.invoiceType || "",
+              allocatedInvoiceNumbers: placementPrompt.allocatedInvoiceNumbers || [],
+              hasCashRefund: Boolean(placementPrompt.hasCashRefund),
+              remainingCredit: Number(placementPrompt.remainingCredit || 0) || 0,
             }}
             targetRowNum={placementPrompt.rowNum}
             targetSlotNum={placementPrompt.slotNum}

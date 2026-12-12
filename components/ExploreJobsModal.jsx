@@ -3,7 +3,7 @@ import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import JobMatchCard from "./JobMatchCard";
 import ExpenseDetailsModal from "./ExpenseDetailsModal";
-import { isPlaceholderInvoice, isDraftInvoice, toSheetDateFormat, getStatusPill } from "../utils/helpers";
+import { isPlaceholderInvoice, isDraftInvoice, toSheetDateFormat, getStatusPill, isCreditNoteAlert, formatSignedGbp } from "../utils/helpers";
 
 export default function ExploreJobsModal({
   isOpen,
@@ -156,12 +156,6 @@ export default function ExploreJobsModal({
   const summary = alertItem?.summary || {};
   const acc = alertItem?.data?.accounting || [];
 
-  const formatAmt = (val) => {
-    const n = parseFloat(String(val ?? 0).replace(/[£$€,\s]/g, ""));
-    if (isNaN(n)) return "0.00";
-    return n.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  };
-
   const isExpense = mode === "expense";
   const invNo = !isExpense
     ? String(summary.invoiceNo || summary.reference || alertItem?.invoiceNo || alertItem?.reference || acc[5] || "").trim()
@@ -177,7 +171,12 @@ export default function ExploreJobsModal({
       (isExpense ? (summary.vatAmount ?? alertItem?.vatAmount) : (summary.vatIncluded ?? alertItem?.vatIncluded ?? acc[4])) ?? 0
     ).replace(/[£$€,\s]/g, "")
   ) || 0;
-  const vatSuffix = vatNum > 0 ? " +VAT" : (!isExpense ? " (no VAT)" : "");
+  const vatSuffix = Math.abs(vatNum) > 0.005 ? " +VAT" : (!isExpense ? " (no VAT)" : "");
+  const isCreditNote = !isExpense && isCreditNoteAlert({
+    ...(alertItem || {}),
+    invoiceNo: invNo,
+    amount: rawAmt,
+  });
 
   const itemClient = !isExpense
     ? String(summary.client || alertItem?.client || alertItem?.endClientName || acc[0] || "").trim()
@@ -199,8 +198,8 @@ export default function ExploreJobsModal({
   const itemStatus = String(summary.status || alertItem?.status || (isExpense ? acc[5] : acc[9]) || "").trim();
 
   const itemTitle = isExpense
-    ? `Expense: £${formatAmt(rawAmt)}${vatSuffix}${itemDesc ? ` — ${itemDesc}` : ""}${expRef ? ` (#${expRef})` : ""}`
-    : `Invoice: ${invNo ? `#${invNo.replace(/^#/, "")}` : "Unnumbered"} (£${formatAmt(rawAmt)}${vatSuffix})`;
+    ? `Expense: ${formatSignedGbp(rawAmt)}${vatSuffix}${itemDesc ? ` — ${itemDesc}` : ""}${expRef ? ` (#${expRef})` : ""}`
+    : `${isCreditNote ? "Credit note" : "Invoice"}: ${invNo ? `#${invNo.replace(/^#/, "")}` : "Unnumbered"} (${formatSignedGbp(rawAmt)}${vatSuffix})`;
 
   return (
     <div
@@ -320,7 +319,7 @@ export default function ExploreJobsModal({
                   <div><strong style={{ color: "#64748b" }}>Category:</strong> {itemCategory}</div>
                 )}
                 {formattedDate && (
-                  <div><strong style={{ color: "#64748b" }}>{isExpense ? "Date:" : "Sent date:"}</strong> {formattedDate}</div>
+                  <div><strong style={{ color: "#64748b" }}>{isExpense ? "Date:" : (isCreditNote ? "Issue date:" : "Sent date:")}</strong> {formattedDate}</div>
                 )}
                 {formattedDueDate && (
                   <div><strong style={{ color: "#64748b" }}>Due date:</strong> {formattedDueDate}</div>

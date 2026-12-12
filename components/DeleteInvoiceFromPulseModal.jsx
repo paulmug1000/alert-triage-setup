@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from "react";
 import Spinner from "./Spinner";
 import { useAppGlobals } from "../hooks/useAppGlobals";
+import { isCreditNoteAlert, formatSignedGbp } from "../utils/helpers";
 
 export default function DeleteInvoiceFromPulseModal({
   isOpen,
@@ -90,6 +91,17 @@ export default function DeleteInvoiceFromPulseModal({
   const effectiveClient = liveCheck?.liveClient || endClientName;
   const effectiveJob = liveCheck?.liveJobName || jobName;
   const isInvoiceAlreadyGone = liveCheck && liveCheck.found === false;
+  const isCreditNote = Boolean(
+    target?.isCreditNote ||
+    isCreditNoteAlert({
+      ...(alert || {}),
+      invoiceNo: invoiceRef,
+      invoiceRef,
+      amount: effectiveAmount,
+    })
+  );
+  const docLabel = isCreditNote ? "credit note" : "invoice";
+  const DocLabel = isCreditNote ? "Credit note" : "Invoice";
 
   const handleConfirmAction = async () => {
     setDeleting(true);
@@ -123,7 +135,7 @@ export default function DeleteInvoiceFromPulseModal({
 
         const updateData = await updateRes.json();
         if (!updateData.success && !updateData.alreadyDeleted) {
-          throw new Error(updateData.error || "Failed to remove invoice from Pulse.");
+          throw new Error(updateData.error || `Failed to remove ${docLabel} from Pulse.`);
         }
       }
 
@@ -142,8 +154,8 @@ export default function DeleteInvoiceFromPulseModal({
               clientName: clientName || effectiveClient || "",
               sessionId: sessionId || "",
               resolution: isInvoiceAlreadyGone
-                ? "Resolved alert (invoice reference already removed from confirmed jobs)"
-                : "Deleted invoice from Pulse"
+                ? `Resolved alert (${docLabel} reference already removed from confirmed jobs)`
+                : `Deleted ${docLabel} from Pulse`
             })
           });
         } catch (resolveErr) {
@@ -157,8 +169,8 @@ export default function DeleteInvoiceFromPulseModal({
       }
       onClose();
     } catch (err) {
-      console.error("Error deleting invoice from Pulse:", err);
-      setError(err.message || "Failed to delete invoice from Pulse.");
+      console.error(`Error deleting ${docLabel} from Pulse:`, err);
+      setError(err.message || `Failed to delete ${docLabel} from Pulse.`);
       setDeleting(false);
     }
   };
@@ -197,11 +209,11 @@ export default function DeleteInvoiceFromPulseModal({
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "16px" }}>
           <div>
             <h3 style={{ margin: 0, fontSize: "16px", fontWeight: "700", color: "#0f172a" }}>
-              {isInvoiceAlreadyGone ? "Resolve alert (already removed)" : "Delete invoice from Pulse"}
+              {isInvoiceAlreadyGone ? "Resolve alert (already removed)" : `Delete ${docLabel} from Pulse`}
             </h3>
             {invoiceRef && (
               <div style={{ fontSize: "12px", color: "#64748b", marginTop: "2px" }}>
-                Invoice reference: <strong>{invoiceRef}</strong>
+                {isCreditNote ? "Credit note number:" : "Invoice reference:"} <strong>{invoiceRef}</strong>
               </div>
             )}
           </div>
@@ -241,7 +253,7 @@ export default function DeleteInvoiceFromPulseModal({
             }}
           >
             <Spinner size={13} color="#0284c7" />
-            <span>{isAdmin ? "Checking live spreadsheet to verify invoice reference location..." : "Checking Pulse to verify invoice reference..."}</span>
+            <span>{isAdmin ? `Checking live spreadsheet to verify ${docLabel} reference location...` : `Checking Pulse to verify ${docLabel} reference...`}</span>
           </div>
         ) : isInvoiceAlreadyGone ? (
           <div
@@ -256,7 +268,7 @@ export default function DeleteInvoiceFromPulseModal({
               lineHeight: "1.45"
             }}
           >
-            <strong>Live check result:</strong> This invoice reference was not found anywhere in Pulse confirmed jobs. It appears to have already been removed or voided. You can safely resolve this alert now.
+            <strong>Live check result:</strong> This {docLabel} reference was not found anywhere in Pulse confirmed jobs. It appears to have already been removed or voided. You can safely resolve this alert now.
           </div>
         ) : liveCheck?.found ? (
           <div
@@ -272,7 +284,7 @@ export default function DeleteInvoiceFromPulseModal({
             }}
           >
             <div>
-              ✓ <strong>Live verified:</strong> Invoice located in confirmed jobs
+              ✓ <strong>Live verified:</strong> {DocLabel} located in confirmed jobs
             </div>
           </div>
         ) : null}
@@ -291,7 +303,7 @@ export default function DeleteInvoiceFromPulseModal({
               lineHeight: "1.45"
             }}
           >
-            This invoice reference was not found in the accounting system (it may have been deleted or voided in Xero). Deleting it from Pulse will clear all details and resolve this alert. This action cannot be undone.
+            This {docLabel} reference was not found in the accounting system (it may have been deleted or voided). Deleting it from Pulse will clear all details and resolve this alert. This action cannot be undone.
           </div>
         )}
 
@@ -322,17 +334,17 @@ export default function DeleteInvoiceFromPulseModal({
           )}
           {invoiceRef && (
             <div>
-              <strong style={{ color: "#475569" }}>Invoice reference:</strong> <span style={{ fontFamily: "monospace", fontWeight: "600", color: "#0f172a" }}>{invoiceRef}</span>
+              <strong style={{ color: "#475569" }}>{isCreditNote ? "Credit note number:" : "Invoice reference:"}</strong> <span style={{ fontFamily: "monospace", fontWeight: "600", color: "#0f172a" }}>{invoiceRef}</span>
             </div>
           )}
           {effectiveAmount && (
             <div>
-              <strong style={{ color: "#475569" }}>Amount:</strong> £{parseFloat(String(effectiveAmount).replace(/[£,\s]/g, "")).toFixed(2)}
+              <strong style={{ color: "#475569" }}>Amount:</strong> {formatSignedGbp(effectiveAmount, { useCommas: false })}
             </div>
           )}
           {effectiveSentDate && (
             <div>
-              <strong style={{ color: "#475569" }}>Sent date:</strong> {effectiveSentDate}
+              <strong style={{ color: "#475569" }}>{isCreditNote ? "Issue date:" : "Sent date:"}</strong> {effectiveSentDate}
             </div>
           )}
         </div>
@@ -396,12 +408,12 @@ export default function DeleteInvoiceFromPulseModal({
             {deleting ? (
               <>
                 <Spinner size={13} color="#fff" />
-                <span>{isInvoiceAlreadyGone ? "Resolving alert..." : "Deleting invoice..."}</span>
+                <span>{isInvoiceAlreadyGone ? "Resolving alert..." : `Deleting ${docLabel}...`}</span>
               </>
             ) : isInvoiceAlreadyGone ? (
               "Resolve alert"
             ) : (
-              "Delete invoice from Pulse"
+              `Delete ${docLabel} from Pulse`
             )}
           </button>
         </div>

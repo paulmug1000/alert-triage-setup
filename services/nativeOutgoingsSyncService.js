@@ -2291,8 +2291,15 @@ export async function computeExpenseTransactionBreakdownEdits_({
 
     const categoryChanges = [];
     let monthNetDelta = 0;
+    let monthOutgoingsBefore = 0;
+    let monthOutgoingsAfter = 0;
     let categoriesDirty = false;
     const overwrittenFormulaRows = new Set();
+    const fmtOutgoingsAmt_ = (v) => {
+      const r = Math.round((Number(v) || 0) * 100) / 100;
+      if (Math.abs(r) < 0.005) return "£0.00";
+      return `${r < 0 ? "-" : ""}£${Math.abs(r).toFixed(2)}`;
+    };
 
     if (hasPlForMonth) {
       for (const [norm, unrecNet] of unrecSumByCatNorm.entries()) {
@@ -2409,8 +2416,14 @@ export async function computeExpenseTransactionBreakdownEdits_({
         : Boolean(hasPlForMonth);
       const existingCellF = formulasGrid[cat.rowIdx]?.[c];
       const hasExistingFormula = typeof existingCellF === "string" && existingCellF.startsWith("=");
+      const didCategoryChange = Math.abs(curCatVal - targetVal) > 0.01;
 
-      if (Math.abs(curCatVal - targetVal) > 0.01) {
+      if (!isSystemRecharged || didCategoryChange) {
+        monthOutgoingsBefore += curCatVal;
+        monthOutgoingsAfter += didCategoryChange ? targetVal : curCatVal;
+      }
+
+      if (didCategoryChange) {
         nextOutgoingsValues[cat.rowIdx][c] = targetVal;
         categoriesDirty = true;
         dirtyCategoryRowNumsSet.add(cat.rowNum);
@@ -2429,7 +2442,7 @@ export async function computeExpenseTransactionBreakdownEdits_({
         );
         const reasonBlock = reasonLines.length > 0 ? "\n" + reasonLines.join("\n") : "";
         categoryChanges.push(
-          `• ${cat.name}: £${curCatVal.toFixed(2)} → £${targetVal.toFixed(2)} (Δ ${sign}£${Math.abs(delta).toFixed(2)})${reasonBlock}`
+          `• ${cat.name}: ${fmtOutgoingsAmt_(curCatVal)} → ${fmtOutgoingsAmt_(targetVal)} (Δ ${sign}£${Math.abs(delta).toFixed(2)})${reasonBlock}`
         );
         monthNetDelta += delta;
       } else if (isPlAuthoritative && !isSystemRecharged && hasExistingFormula) {
@@ -2496,12 +2509,17 @@ export async function computeExpenseTransactionBreakdownEdits_({
     }
 
     if (categoryChanges.length > 0) {
-      const deltaSign = monthNetDelta < 0 ? "-" : "+";
-      const formattedDelta = `${deltaSign}£${Math.abs(monthNetDelta).toFixed(2)}`;
+      const beforeRounded = Math.round(monthOutgoingsBefore * 100) / 100;
+      const afterRounded = Math.round(monthOutgoingsAfter * 100) / 100;
+      const netDeltaRounded = Math.round(monthNetDelta * 100) / 100;
+      const deltaSign = netDeltaRounded < 0 ? "-" : "+";
+      const formattedDelta = `${deltaSign}£${Math.abs(netDeltaRounded).toFixed(2)}`;
       autoLogEntries.push({
         category: "EXPENSES",
         summary: `P&L outgoings updated: ${monthKey} (Δ ${formattedDelta})`,
-        details: `Automated P&L sync updated Outgoings for finalized month ${monthKey}:\n` + categoryChanges.join("\n"),
+        details:
+          `Automated P&L sync updated Outgoings for finalized month ${monthKey} - ${fmtOutgoingsAmt_(beforeRounded)} → ${fmtOutgoingsAmt_(afterRounded)} (Δ ${formattedDelta}):\n` +
+          categoryChanges.join("\n"),
       });
     }
   }

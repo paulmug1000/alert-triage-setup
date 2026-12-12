@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
 import { useOptionalAppGlobals } from "../hooks/useAppGlobals";
 import { useMobileVisualViewport } from "../hooks/useMobileVisualViewport";
-import { sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { sanitizeSpreadsheetTerms, isCreditNoteAlert } from "../utils/helpers";
 
 function getCurrencySymbol(currencyCode) {
   const code = String(currencyCode || "GBP").trim().toUpperCase();
@@ -643,12 +643,22 @@ export default function InvoiceDetailsModal({
 
   const invNo = String(target.invoiceNo || target.ref || "").replace(/^#/, "").trim();
   const effectiveSurface = target.surface || surface || "pma";
+  const isCreditNote = Boolean(
+    target.isCreditNote ||
+    target.fallbackSummary?.isCreditNote ||
+    isCreditNoteAlert({
+      invoiceNo: invNo,
+      invoiceType: target.invoiceType || target.fallbackSummary?.invoiceType,
+      amount: target.fallbackSummary?.amount,
+    })
+  );
+  const detailsTitle = isCreditNote ? "Credit note details" : "Invoice details";
 
   const modalContent = (
     <div
       role="dialog"
       aria-modal="true"
-      aria-label={`Invoice details${invNo ? ` · #${invNo}` : ""}`}
+      aria-label={`${detailsTitle}${invNo ? ` · #${invNo}` : ""}`}
       style={{
         position: "fixed",
         top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
@@ -684,7 +694,7 @@ export default function InvoiceDetailsModal({
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", padding: mobileViewport ? "14px 16px 12px" : "20px 24px 14px", borderBottom: "1px solid #f1f5f9", flexShrink: 0 }}>
           <div>
             <h3 style={{ margin: 0, fontSize: "16px", fontWeight: "700", color: "#1e293b" }}>
-              Invoice details{invNo ? ` · #${invNo}` : ""}
+              {detailsTitle}{invNo ? ` · #${invNo}` : ""}
             </h3>
             {target.fallbackSummary?.client && (
               <div style={{ fontSize: "12px", color: "#64748b", marginTop: "2px" }}>

@@ -15,6 +15,15 @@ const {
   buildInvCompSummary,
 } = await import("../../services/triageShared.js");
 const {
+  resolveLiveInvoiceSlot_,
+} = await import("../../services/workspacesShared.js");
+const {
+  updateInvoiceSlotDirect,
+} = await import("../../services/relationalWorkspaceJobsCoreService.js");
+const {
+  checkJobStructureErrors_,
+} = await import("../../services/proactiveChecks.js");
+const {
   formatInvoiceNoByRule_,
 } = await import("../../services/invoiceMatchingHelpers.js");
 const {
@@ -902,4 +911,228 @@ test("Cat72.6 (Stream A): buildInvCompSummary formats negative credit notes and 
   assert.equal(keptInvNos.includes("CN-1685"), false, "DRAFT £0 credit note must be excluded from InvComp");
   assert.equal(keptInvNos.includes("CN-1700"), true, "PAID non-zero credit note must remain in InvComp");
   assert.equal(keptInvNos.includes("INV-1701"), true, "Regular DRAFT ACCREC invoice must still remain in InvComp");
+});
+
+test("Cat72.7 (Stream A): resolveLiveInvoiceSlot_ places CN on fixed retainer child slot 2 without clobbering future placeholders, and updateInvoiceSlotDirect preserves daysToPay=0", async () => {
+  clearCaches();
+  const makeRetRow = (amt, ref, sent, days, status) => {
+    const r = new Array(108).fill("");
+    r[0] = "Whitehall Resources";
+    r[1] = "RMO Outsourcing (US-only)";
+    r[32] = 1154.97;
+    r[35] = "Retainer";
+    r[41] = amt;
+    r[42] = ref;
+    r[43] = sent;
+    r[44] = days;
+    r[45] = status;
+    return r;
+  };
+  const header = new Array(108).fill("");
+  header[0] = "Client";
+  header[1] = "Job";
+  header[32] = "Revenue";
+  header[35] = "Project / Retainer";
+
+  const parentRow = new Array(108).fill("");
+  parentRow[0] = "Whitehall Resources";
+  parentRow[1] = "RMO Outsourcing (US-only)";
+  parentRow[32] = 1154.97;
+  parentRow[35] = "Retainer";
+  parentRow[37] = "1-Feb-26";
+  parentRow[38] = "31-Jan-27";
+
+  const cachedAllRows = [
+    header,
+    parentRow, // Row 2 (parent)
+    makeRetRow(1154.97, "2141-1", "01-May-26", 14, "Paid"), // Row 3 (May-26)
+    makeRetRow(1159.47, "2155-1", "03-Jun-26", 9, "Paid"),  // Row 4 (Jun-26)
+    makeRetRow(1154.97, "2170-1", "05-Jul-26", 10, "Paid"), // Row 5 (Jul-26)
+    makeRetRow(1154.97, "", "10-Jan-27", 30, ""),           // Row 6 (Jan-27 future placeholder)
+  ];
+
+  // Auto-match (preferRequestedIfValid: false): must match June child row 4 slot 2, never Jan-27 placeholder row 6 slot 1
+  const autoSlot = await resolveLiveInvoiceSlot_(
+    null,
+    "sheet-ret-cn",
+    "Confirmed",
+    [2, 3, 4, 5, 6],
+    2,
+    1,
+    { amount: -9, invoiceNo: "2164-1", sentDate: "16-Jun-26", status: "Paid" },
+    { preferRequestedIfValid: false, cachedAllRows, inMemoryOnly: true }
+  );
+  assert.equal(autoSlot.rowNum, 4, "CN must match June child row");
+  assert.equal(autoSlot.slotNum, 2, "CN must use empty slot 2 on June child row");
+  assert.notEqual(autoSlot.rowNum, 6, "CN must NEVER overwrite future Jan-27 placeholder");
+
+  // Explicit request (row 4 slot 2): must respect row 4 slot 2
+  const explicitSlot = await resolveLiveInvoiceSlot_(
+    null,
+    "sheet-ret-cn",
+    "Confirmed",
+    [2, 3, 4, 5, 6],
+    4,
+    2,
+    { amount: -9, invoiceNo: "2164-1", sentDate: "16-Jun-26", status: "Paid" },
+    { preferRequestedIfValid: true, cachedAllRows, inMemoryOnly: true }
+  );
+  assert.equal(explicitSlot.rowNum, 4);
+  assert.equal(explicitSlot.slotNum, 2);
+
+  // Also test updateInvoiceSlotDirect preserves daysToPay: 0 instead of defaulting to 30
+  const clientId = makeSyntheticUuid(72701);
+  const jobId = makeSyntheticUuid(72702);
+  const invId = makeSyntheticUuid(72703);
+  const { supabase } = resetOfflineHarness({
+    supabaseSeed: {
+      clients: [
+        {
+          id: clientId,
+          client_name: "DaysToPay Zero Tenant",
+          master_sheet_id: "m-dtp-zero",
+          client_sheet_id: "c-dtp-zero",
+          status: "live",
+          phase9_calc_mode: "pure_relational",
+          stage2_write_mode: "pure_entity",
+          metadata: {},
+        },
+      ],
+      tenant_key_info: [
+        {
+          client_id: clientId,
+          client_name: "DaysToPay Zero Tenant",
+          normalized_key: "daystopay_zero_tenant",
+          accounting_tool: "Xero",
+          invoice_method: "Whole",
+          fy_start_date: "2026-04-01",
+          fy_count: 3,
+          vat_rate: 0.2,
+          sheet_bridge_mode: "live",
+        },
+      ],
+      pulse_jobs: [
+        {
+          id: jobId,
+          client_id: clientId,
+          client_name: "DaysToPay Zero Tenant",
+          tab_type: "confirmed",
+          sheet_row_num: 2,
+          sheet_child_row_count: 0,
+          customer_name: "Frekkel",
+          job_name: "Replacement",
+          revenue: 0,
+          direct_costs: 0,
+          recharged_expenses: 0,
+          vat_applicable: "Yes",
+          job_type: "Project",
+          start_date: "1-Feb-26",
+          end_date: "28-Feb-26",
+          raw_scalars: { "0": "Frekkel", "1": "Replacement", "32": 0, "34": "Yes", "35": "Project", "37": "1-Feb-26", "38": "28-Feb-26" },
+          field_formulas: {},
+          custom_formulas: {},
+          extra_fields: {},
+          cell_notes: {},
+          field_notes: {},
+        },
+      ],
+      pulse_job_invoices: [
+        {
+          id: invId,
+          client_id: clientId,
+          client_name: "DaysToPay Zero Tenant",
+          job_id: jobId,
+          row_offset: 0,
+          slot_index: 0,
+          slot_order: 0,
+          amount: 0,
+          invoice_ref: "1168",
+          send_date: "28-Feb-26",
+          days_to_pay: 0,
+          status: "Paid",
+          raw_cells: [0, "1168", 46081, 0, "Paid", "", ""],
+          field_formulas: {},
+          cell_notes: {},
+        },
+      ],
+    },
+    supabaseOptions: { strictSchema: true },
+    controlPlaneSource: "supabase",
+  });
+
+  const updRes = await updateInvoiceSlotDirect({
+    clientSheetId: "c-dtp-zero",
+    masterSheetId: "m-dtp-zero",
+    clientName: "DaysToPay Zero Tenant",
+    targetTab: "Confirmed",
+    rowNum: 2,
+    slotNum: 1,
+    jobUuid: jobId,
+    invoiceUuid: invId,
+    invoice: {
+      amount: 10400,
+      invoiceNo: "1168",
+      sentDate: "28-Feb-26",
+      daysToPay: 0,
+      status: "Paid",
+    },
+    updateJobRevenue: true,
+    newJobRevenue: 10400,
+  });
+  assert.equal(updRes.handled, true);
+  assert.equal(updRes.success, true);
+
+  const rowAfter = supabase.__getRows("pulse_job_invoices").find((i) => i.id === invId);
+  assert.equal(rowAfter.invoice_ref, "1168");
+  assert.equal(rowAfter.amount, 10400);
+  assert.equal(rowAfter.send_date, "28-Feb-26");
+  assert.equal(rowAfter.days_to_pay, 0, "daysToPay: 0 must be preserved, not coerced to 30");
+  assert.equal(rowAfter.status, "Paid");
+});
+
+test("Cat72.8 (Stream A): checkJobStructureErrors_ exempts first-class negative credit notes in retainer slot 2 while still flagging multiple positive invoices", async () => {
+  clearCaches();
+  const hdr = new Array(108).fill("");
+  hdr[0] = "Client";
+  hdr[1] = "Job Name";
+  hdr[32] = "Revenue";
+  hdr[35] = "Project / Retainer";
+  hdr[37] = "Start Date";
+  hdr[38] = "End Date";
+
+  const parent = new Array(108).fill("");
+  parent[0] = "Whitehall Resources";
+  parent[1] = "RMO Outsourcing (US-only)";
+  parent[32] = 1154.97;
+  parent[35] = "Retainer";
+  parent[37] = "1-Feb-26";
+  parent[38] = "31-Dec-26";
+
+  const childWithCn = new Array(108).fill("");
+  childWithCn[0] = "Whitehall Resources";
+  childWithCn[1] = "RMO Outsourcing (US-only)";
+  childWithCn[41] = 1159.47;
+  childWithCn[42] = "2155-1";
+  childWithCn[43] = "3-Jun-26";
+  childWithCn[44] = 9;
+  childWithCn[45] = "Paid";
+  childWithCn[48] = -9;
+  childWithCn[49] = "2164-1";
+  childWithCn[50] = "16-Jun-26";
+  childWithCn[51] = 0;
+  childWithCn[52] = "Paid";
+
+  const alertsWithCn = await checkJobStructureErrors_("Thrive Recruitment Marketing", "sheet-thr", {
+    confirmedDataWide: [hdr, parent, childWithCn],
+  });
+  assert.equal(alertsWithCn.length, 0, "Fixed retainer child row with positive invoice + negative credit note must not trigger job_structure_error");
+
+  const childWithTwoPositive = [...childWithCn];
+  childWithTwoPositive[48] = 500;
+  childWithTwoPositive[49] = "9999";
+  const alertsWithDupPos = await checkJobStructureErrors_("Thrive Recruitment Marketing", "sheet-thr", {
+    confirmedDataWide: [hdr, parent, childWithTwoPositive],
+  });
+  assert.equal(alertsWithDupPos.length, 1, "Fixed retainer child row with two positive non-part-paid invoices must still trigger job_structure_error");
+  assert.ok(alertsWithDupPos[0].detail.includes("multiple invoices"));
 });

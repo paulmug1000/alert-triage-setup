@@ -3918,13 +3918,19 @@ export async function updateInvoiceSlotDirect({
         : (hasRechFieldsUpdate && Math.abs(parsedRechNum) > 0.004 && invoice.costMonth === undefined
           ? existingCmVal
           : "");
+      const rawDaysToPay = invoice?.daysToPay;
+      const parsedDaysToPay =
+        rawDaysToPay !== undefined && rawDaysToPay !== null && String(rawDaysToPay).trim() !== ""
+          ? Number(rawDaysToPay)
+          : NaN;
+      const effectiveDaysToPay = Number.isFinite(parsedDaysToPay) ? parsedDaysToPay : 30;
       const values = deleteSlot
         ? (isConfTab ? ["", "", "", "", "", "", ""] : ["", "", "", "", ""])
         : [
           cleanInvAmt,
           stripSheetTextEscape(invoice.invoiceNo || ""),
           formattedSentDate,
-          invoice.daysToPay || 30,
+          effectiveDaysToPay,
           sanitizeFormulaInput(sanitizedInvStatus),
           ...(writeFull7Cols ? [rechCellVal, cmCellVal] : []),
         ];

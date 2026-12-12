@@ -2061,11 +2061,25 @@ export async function checkJobStructureErrors_(clientName, clientSheetId, shared
             const s2Stat = String(jRow[52] || "").toLowerCase();
             const s3Stat = String(jRow[59] || "").toLowerCase();
 
+            const parseAmtNum_ = (v) => {
+              if (typeof v === "number") return Number.isFinite(v) ? v : 0;
+              const n = parseFloat(String(v ?? "").replace(/[£$€,\s]/g, ""));
+              return Number.isFinite(n) ? n : 0;
+            };
+            const isSlotCreditNote_ = (amtVal, refVal) =>
+              parseAmtNum_(amtVal) < -0.004 || /^(?:CN|CR)(?:[-_\s#]|\d)/i.test(String(refVal || "").trim());
+            const s2Occ = hasVal(jRow[invAmtIdx[1]]);
+            const s3Occ = hasVal(jRow[invAmtIdx[2]]);
+            const isExtraSlotsCreditNotesOnly =
+              (s2Occ || s3Occ) &&
+              (!s2Occ || isSlotCreditNote_(jRow[invAmtIdx[1]], s2Ref)) &&
+              (!s3Occ || isSlotCreditNote_(jRow[invAmtIdx[2]], s3Ref));
+
             const isPartPayment = s1Stat.includes("part") || s2Stat.includes("part") || s3Stat.includes("part") ||
               (s2Ref && s1Ref && (s2Ref === s1Ref || s2Ref.startsWith(s1Ref) || s1Ref.startsWith(s2Ref))) ||
               (s3Ref && s1Ref && (s3Ref === s1Ref || s3Ref.startsWith(s1Ref) || s1Ref.startsWith(s3Ref)));
 
-            if (!isPartPayment) {
+            if (!isPartPayment && !isExtraSlotsCreditNotesOnly) {
               problems.push(`Retainer has multiple invoices in the same period (only one invoice per period is allowed unless tracking part-payment installments)`);
               hasSheetLayoutIssue = true;
             }

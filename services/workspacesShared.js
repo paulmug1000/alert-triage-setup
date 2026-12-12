@@ -2621,6 +2621,7 @@ export async function resolveLiveInvoiceSlot_(sheets, sheetIdClean, targetTab, s
   const incomingYm = toYm_(invoice?.sentDate || invoice?.sendDate);
 
   const invAmt = parseFloat(String(invoice?.amount || "0").replace(/[£$€,\s]/g, "")) || 0;
+  const isCreditNoteInv = invAmt < -0.005;
   const invRefClean = String(invoice?.invoiceNo || "").replace(/^#/, "").trim().toLowerCase();
   const isIncomingPlaceholder = !invRefClean || isAutoInvoicePlaceholderRef_(invRefClean) || String(invoice?.status || "").trim().toLowerCase() === "placeholder";
 
@@ -2640,6 +2641,17 @@ export async function resolveLiveInvoiceSlot_(sheets, sheetIdClean, targetTab, s
   const slotCandidates = [];
   for (const rNum of group.allRowNums) {
     const rowArr = group.allRows[rNum - 1] || [];
+    let rowFallbackYm = null;
+    if (isMultiRowFixedRetainer) {
+      for (let sCheck = 1; sCheck <= 3; sCheck++) {
+        const bc = sCheck === 1 ? 41 : sCheck === 2 ? 48 : 55;
+        const rowDtYm = toYm_(rowArr[bc + 2]);
+        if (rowDtYm !== null) {
+          rowFallbackYm = rowDtYm;
+          break;
+        }
+      }
+    }
     for (let s = 1; s <= 3; s++) {
       const baseCol = s === 1 ? 41 : s === 2 ? 48 : 55; // AP=41, AW=48, BD=55
       const amt = parseFloat(String(rowArr[baseCol] || "0").replace(/[£$€,\s]/g, "")) || 0;
@@ -2652,8 +2664,8 @@ export async function resolveLiveInvoiceSlot_(sheets, sheetIdClean, targetTab, s
         return { rowNum: rNum, slotNum: s, createdNewRow: false, allRowNums: group.allRowNums, parentRowNum: group.parentRowNum, explicitClientRowNums, parentClient, group };
       }
 
-      // Multi-row fixed retainers never hold invoices on the parent row or in slots 2/3
-      if (isMultiRowFixedRetainer && (rNum === group.parentRowNum || s !== 1)) {
+      // Multi-row fixed retainers never hold invoices on the parent row; slots 2/3 on child rows are only allowed for negative credit notes
+      if (isMultiRowFixedRetainer && (rNum === group.parentRowNum || (!isCreditNoteInv && s !== 1))) {
         continue;
       }
 
@@ -2661,7 +2673,7 @@ export async function resolveLiveInvoiceSlot_(sheets, sheetIdClean, targetTab, s
       const isAuto = isAutoInvoicePlaceholderRef_(ref);
       const isManualPlaceholder = !ref && Math.abs(amt) >= 0.005;
       const isRealOccupied = Boolean(ref && !isAuto);
-      const slotYm = toYm_(sentRaw);
+      const slotYm = toYm_(sentRaw) ?? rowFallbackYm;
       const monthMatches = incomingYm !== null && slotYm !== null && slotYm === incomingYm;
 
       slotCandidates.push({
@@ -2707,6 +2719,11 @@ export async function resolveLiveInvoiceSlot_(sheets, sheetIdClean, targetTab, s
 
   const invTol = Math.max(5.001, Math.abs(invAmt) * 0.01 + 0.001);
   const pickInvCandidate_ = (pool) => {
+    if (isCreditNoteInv) {
+      const pEmpty = pool.filter(c => c.isEmpty).sort(sortInvCandidates(false));
+      if (pEmpty.length > 0) return pEmpty[0];
+      return null;
+    }
     // Priority 1: Manual placeholder (amt > 0, blank ref) matching within max(£5.00, 1%)
     if (!skipManualPlaceholders) {
       const p1 = pool.filter(c => c.isManualPlaceholder && c.amtDiff <= invTol).sort(sortInvCandidates(true));

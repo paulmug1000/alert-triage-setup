@@ -1633,136 +1633,6 @@ export default function BudgetView({
     return val;
   }, []);
 
-  const findNextEditableCellForGrid = useCallback(
-    (sheetRow, colIdx, dir) => {
-      if (!dir || !fyCols || fyCols.length === 0) return null;
-
-      let sectionRowNums = [];
-      let sectionCols = [];
-      if (sheetRow === 5 || sheetRow === 13) {
-        sectionRowNums = [5, 13];
-        sectionCols = fyCols;
-      } else if (sheetRow >= 58 && sheetRow <= 112) {
-        sectionRowNums = filteredSalaryRows.map((r) => r.sheetRow);
-        sectionCols = [0, 1, 4];
-      } else if (sheetRow === 119) {
-        sectionRowNums = [119];
-        sectionCols = [4, ...fyCols];
-      } else if (sheetRow >= 126 && sheetRow <= 140) {
-        sectionRowNums = filteredContractorRows.map((r) => r.sheetRow);
-        sectionCols = [0, 4, ...fyCols];
-      } else if (sheetRow >= 149 && sheetRow <= 251) {
-        sectionRowNums = filteredExpenseRows.map((r) => r.sheetRow);
-        sectionCols = [0, 4, ...fyCols];
-      } else {
-        return null;
-      }
-
-      const rowPos = sectionRowNums.indexOf(sheetRow);
-      const colPos = sectionCols.indexOf(colIdx);
-      if (rowPos === -1 || colPos === -1) return null;
-
-      const nextCoord = findNextGridCoordinate({
-        row: rowPos,
-        col: colPos,
-        rowCount: sectionRowNums.length,
-        colCount: sectionCols.length,
-        dir,
-        wrapHorizontal: true,
-        isEditable: (r, c) => isBudgetCellEditable(sectionRowNums[r], sectionCols[c]),
-      });
-      if (!nextCoord) return null;
-      return {
-        sheetRow: sectionRowNums[nextCoord.row],
-        colIdx: sectionCols[nextCoord.col],
-      };
-    },
-    [fyCols, filteredSalaryRows, filteredContractorRows, filteredExpenseRows]
-  );
-
-  // Helper for cell editable options
-  const getEditableOpts = (sheetRow, colIdx, cellValue) => {
-    if (!isAdmin) return null;
-    const isEditable = isBudgetCellEditable(sheetRow, colIdx);
-    if (!isEditable) return null;
-
-    const isEditing = editingCell?.sheetRow === sheetRow && editingCell?.colIdx === colIdx;
-    const isSaving = savingKey === `${sheetRow}_${colIdx}`;
-    const initialEditVal = formatBudgetCellSeed(sheetRow, colIdx, cellValue);
-
-    return {
-      isEditable,
-      isEditing,
-      isSaving,
-      quickEntry: isEditing ? Boolean(editingCell?.quickEntry) : false,
-      selectAllOnFocus: isEditing ? editingCell?.selectAllOnFocus !== false : true,
-      editValue: isEditing ? editingCell.editValue : initialEditVal,
-      onChangeEditValue: (val) =>
-        setEditingCell((prev) => (prev ? { ...prev, editValue: val } : null)),
-      onInteraction: () =>
-        setEditingCell((prev) => (prev ? { ...prev, quickEntry: false, selectAllOnFocus: false } : null)),
-      onCommitEdit: async (overrideVal, { moveDirection = null, viaKey = false } = {}) => {
-        if (viaKey) {
-          committedByKeyRef.current = true;
-        } else if (committedByKeyRef.current) {
-          committedByKeyRef.current = false;
-          return;
-        }
-        if (cancellingEditRef.current || committingRef.current) return;
-        committingRef.current = true;
-        const cur = editingCell;
-        const rawVal = overrideVal !== undefined ? overrideVal : cur ? cur.editValue : "";
-        const nextCellTarget = moveDirection ? findNextEditableCellForGrid(sheetRow, colIdx, moveDirection) : null;
-
-        if (nextCellTarget) {
-          const nextRaw = matrix?.[nextCellTarget.sheetRow - 1]?.[nextCellTarget.colIdx]?.v ?? "";
-          if (nextCellTarget.sheetRow >= 149 && nextCellTarget.sheetRow <= 251 && nextCellTarget.colIdx >= 6) {
-            setSelectedExpCell({ sheetRow: nextCellTarget.sheetRow, colIdx: nextCellTarget.colIdx });
-          }
-          setEditingCell({
-            sheetRow: nextCellTarget.sheetRow,
-            colIdx: nextCellTarget.colIdx,
-            editValue: formatBudgetCellSeed(nextCellTarget.sheetRow, nextCellTarget.colIdx, nextRaw),
-            selectAllOnFocus: true,
-            quickEntry: nextCellTarget.colIdx !== 0,
-          });
-        } else {
-          setEditingCell(null);
-        }
-
-        setTimeout(() => {
-          committingRef.current = false;
-          if (!nextCellTarget) committedByKeyRef.current = false;
-        }, 60);
-
-        if (!cur && overrideVal === undefined) return;
-        if (String(rawVal ?? "") !== String(initialEditVal ?? "")) {
-          await handleUpdateCell(sheetRow, colIdx, rawVal);
-        }
-      },
-      onStartEdit: () => {
-        cancellingEditRef.current = false;
-        committedByKeyRef.current = false;
-        setEditingCell({
-          sheetRow,
-          colIdx,
-          editValue: initialEditVal,
-          selectAllOnFocus: true,
-          quickEntry: false,
-        });
-      },
-      onCancelEdit: () => {
-        cancellingEditRef.current = true;
-        committedByKeyRef.current = true;
-        setEditingCell(null);
-        setTimeout(() => {
-          cancellingEditRef.current = false;
-          committedByKeyRef.current = false;
-        }, 120);
-      },
-    };
-  };
-
   // ───────────────────────────────────────────────────────────────────────────
   // CSV EXPORT
   // ───────────────────────────────────────────────────────────────────────────
@@ -1899,6 +1769,136 @@ export default function BudgetView({
   const activeExpenseCount = useMemo(() => {
     return expenseRows.filter((e) => e.hasContent).length;
   }, [expenseRows]);
+
+  const findNextEditableCellForGrid = useCallback(
+    (sheetRow, colIdx, dir) => {
+      if (!dir || !fyCols || fyCols.length === 0) return null;
+
+      let sectionRowNums = [];
+      let sectionCols = [];
+      if (sheetRow === 5 || sheetRow === 13) {
+        sectionRowNums = [5, 13];
+        sectionCols = fyCols;
+      } else if (sheetRow >= 58 && sheetRow <= 112) {
+        sectionRowNums = filteredSalaryRows.map((r) => r.sheetRow);
+        sectionCols = [0, 1, 4];
+      } else if (sheetRow === 119) {
+        sectionRowNums = [119];
+        sectionCols = [4, ...fyCols];
+      } else if (sheetRow >= 126 && sheetRow <= 140) {
+        sectionRowNums = filteredContractorRows.map((r) => r.sheetRow);
+        sectionCols = [0, 4, ...fyCols];
+      } else if (sheetRow >= 149 && sheetRow <= 251) {
+        sectionRowNums = filteredExpenseRows.map((r) => r.sheetRow);
+        sectionCols = [0, 4, ...fyCols];
+      } else {
+        return null;
+      }
+
+      const rowPos = sectionRowNums.indexOf(sheetRow);
+      const colPos = sectionCols.indexOf(colIdx);
+      if (rowPos === -1 || colPos === -1) return null;
+
+      const nextCoord = findNextGridCoordinate({
+        row: rowPos,
+        col: colPos,
+        rowCount: sectionRowNums.length,
+        colCount: sectionCols.length,
+        dir,
+        wrapHorizontal: true,
+        isEditable: (r, c) => isBudgetCellEditable(sectionRowNums[r], sectionCols[c]),
+      });
+      if (!nextCoord) return null;
+      return {
+        sheetRow: sectionRowNums[nextCoord.row],
+        colIdx: sectionCols[nextCoord.col],
+      };
+    },
+    [fyCols, filteredSalaryRows, filteredContractorRows, filteredExpenseRows]
+  );
+
+  // Helper for cell editable options
+  const getEditableOpts = (sheetRow, colIdx, cellValue) => {
+    if (!isAdmin) return null;
+    const isEditable = isBudgetCellEditable(sheetRow, colIdx);
+    if (!isEditable) return null;
+
+    const isEditing = editingCell?.sheetRow === sheetRow && editingCell?.colIdx === colIdx;
+    const isSaving = savingKey === `${sheetRow}_${colIdx}`;
+    const initialEditVal = formatBudgetCellSeed(sheetRow, colIdx, cellValue);
+
+    return {
+      isEditable,
+      isEditing,
+      isSaving,
+      quickEntry: isEditing ? Boolean(editingCell?.quickEntry) : false,
+      selectAllOnFocus: isEditing ? editingCell?.selectAllOnFocus !== false : true,
+      editValue: isEditing ? editingCell.editValue : initialEditVal,
+      onChangeEditValue: (val) =>
+        setEditingCell((prev) => (prev ? { ...prev, editValue: val } : null)),
+      onInteraction: () =>
+        setEditingCell((prev) => (prev ? { ...prev, quickEntry: false, selectAllOnFocus: false } : null)),
+      onCommitEdit: async (overrideVal, { moveDirection = null, viaKey = false } = {}) => {
+        if (viaKey) {
+          committedByKeyRef.current = true;
+        } else if (committedByKeyRef.current) {
+          committedByKeyRef.current = false;
+          return;
+        }
+        if (cancellingEditRef.current || committingRef.current) return;
+        committingRef.current = true;
+        const cur = editingCell;
+        const rawVal = overrideVal !== undefined ? overrideVal : cur ? cur.editValue : "";
+        const nextCellTarget = moveDirection ? findNextEditableCellForGrid(sheetRow, colIdx, moveDirection) : null;
+
+        if (nextCellTarget) {
+          const nextRaw = matrix?.[nextCellTarget.sheetRow - 1]?.[nextCellTarget.colIdx]?.v ?? "";
+          if (nextCellTarget.sheetRow >= 149 && nextCellTarget.sheetRow <= 251 && nextCellTarget.colIdx >= 6) {
+            setSelectedExpCell({ sheetRow: nextCellTarget.sheetRow, colIdx: nextCellTarget.colIdx });
+          }
+          setEditingCell({
+            sheetRow: nextCellTarget.sheetRow,
+            colIdx: nextCellTarget.colIdx,
+            editValue: formatBudgetCellSeed(nextCellTarget.sheetRow, nextCellTarget.colIdx, nextRaw),
+            selectAllOnFocus: true,
+            quickEntry: nextCellTarget.colIdx !== 0,
+          });
+        } else {
+          setEditingCell(null);
+        }
+
+        setTimeout(() => {
+          committingRef.current = false;
+          if (!nextCellTarget) committedByKeyRef.current = false;
+        }, 60);
+
+        if (!cur && overrideVal === undefined) return;
+        if (String(rawVal ?? "") !== String(initialEditVal ?? "")) {
+          await handleUpdateCell(sheetRow, colIdx, rawVal);
+        }
+      },
+      onStartEdit: () => {
+        cancellingEditRef.current = false;
+        committedByKeyRef.current = false;
+        setEditingCell({
+          sheetRow,
+          colIdx,
+          editValue: initialEditVal,
+          selectAllOnFocus: true,
+          quickEntry: false,
+        });
+      },
+      onCancelEdit: () => {
+        cancellingEditRef.current = true;
+        committedByKeyRef.current = true;
+        setEditingCell(null);
+        setTimeout(() => {
+          cancellingEditRef.current = false;
+          committedByKeyRef.current = false;
+        }, 120);
+      },
+    };
+  };
 
   // ───────────────────────────────────────────────────────────────────────────
   // OTHER EXPENSES BULK, COPY/PASTE, UNDO/REDO & DRAG-FILL HANDLERS

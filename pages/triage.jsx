@@ -2094,7 +2094,12 @@ function TriageSystemContent({
         onBeforeNavigateToPulse={(proceed) => navigateWithGuard(() => { fireOutgoingsPullIfPending(); proceed(); })}
       >
         <div ref={pmaQuickSumScopeRef} data-pma-quick-sum-scope="true">
-          <ErrorBoundary title="This view encountered an unexpected error" onReset={() => setActiveNav("home")}>
+          <ErrorBoundary
+            key={`${activeNav}:${activeViewTab || ""}:${managedClient?.clientId || ""}`}
+            fallbackTitle="This view encountered an unexpected error"
+            isAdmin={isAdmin}
+            onReset={() => setActiveNav("home")}
+          >
             {renderActiveView()}
           </ErrorBoundary>
           {alertAssignOverlay && (

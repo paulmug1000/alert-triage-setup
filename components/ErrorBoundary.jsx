@@ -4,13 +4,18 @@ import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 export default class ErrorBoundary extends React.Component {
   constructor(props) {
     super(props);
-    this.state = { hasError: false, errorMessage: "" };
+    this.state = { hasError: false, errorMessage: "", isChunkError: false };
   }
 
   static getDerivedStateFromError(error) {
+    const msg = error?.message ? String(error.message) : "An unexpected error occurred.";
+    const isChunkError =
+      error?.name === "ChunkLoadError" ||
+      /ChunkLoadError|Loading chunk \d+ failed|Failed to fetch dynamically imported module/i.test(msg);
     return {
       hasError: true,
-      errorMessage: error?.message ? String(error.message) : "An unexpected error occurred.",
+      errorMessage: msg,
+      isChunkError,
     };
   }
 
@@ -19,7 +24,7 @@ export default class ErrorBoundary extends React.Component {
   }
 
   handleReset = () => {
-    this.setState({ hasError: false, errorMessage: "" });
+    this.setState({ hasError: false, errorMessage: "", isChunkError: false });
     if (typeof this.props.onReset === "function") {
       try {
         this.props.onReset();
@@ -35,8 +40,38 @@ export default class ErrorBoundary extends React.Component {
     }
 
     const { fallbackTitle = "Something went wrong", isAdmin = false } = this.props;
+    const { isChunkError } = this.state;
     const rawMsg = this.state.errorMessage || "Please try again or reload the page.";
     const safeMsg = isAdmin ? rawMsg : sanitizeSpreadsheetTerms(rawMsg);
+    const displayTitle = isChunkError ? "Update available" : fallbackTitle;
+    const displayBody = isChunkError
+      ? "A newer version of Pulse is available. Please reload the page to load this section."
+      : isAdmin
+        ? safeMsg
+        : "We encountered a display problem loading this section.";
+    const primaryButtonStyle = {
+      background: "#0047AB",
+      color: "#ffffff",
+      border: "none",
+      borderRadius: "6px",
+      padding: "0.55rem 1.15rem",
+      fontSize: "13.5px",
+      fontWeight: 600,
+      cursor: "pointer",
+    };
+    const secondaryButtonStyle = {
+      background: "#f8fafc",
+      color: "#334155",
+      border: "1px solid #cbd5e1",
+      borderRadius: "6px",
+      padding: "0.55rem 1.15rem",
+      fontSize: "13.5px",
+      fontWeight: 600,
+      cursor: "pointer",
+    };
+    const handleReload = () => {
+      if (typeof window !== "undefined") window.location.reload();
+    };
 
     return (
       <div
@@ -74,46 +109,31 @@ export default class ErrorBoundary extends React.Component {
           </svg>
         </div>
         <h3 style={{ margin: "0 0 8px 0", fontSize: "1.15rem", fontWeight: 700, color: "#991b1b" }}>
-          {fallbackTitle}
+          {displayTitle}
         </h3>
         <p style={{ margin: "0 0 1.25rem 0", fontSize: "13.5px", color: "#64748b", lineHeight: 1.5 }}>
-          {isAdmin ? safeMsg : "We encountered a display problem loading this section."}
+          {displayBody}
         </p>
         <div style={{ display: "flex", justifyContent: "center", gap: "10px", flexWrap: "wrap" }}>
-          <button
-            type="button"
-            onClick={this.handleReset}
-            style={{
-              background: "#0047AB",
-              color: "#ffffff",
-              border: "none",
-              borderRadius: "6px",
-              padding: "0.55rem 1.15rem",
-              fontSize: "13.5px",
-              fontWeight: 600,
-              cursor: "pointer",
-            }}
-          >
-            Try again
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              if (typeof window !== "undefined") window.location.reload();
-            }}
-            style={{
-              background: "#f8fafc",
-              color: "#334155",
-              border: "1px solid #cbd5e1",
-              borderRadius: "6px",
-              padding: "0.55rem 1.15rem",
-              fontSize: "13.5px",
-              fontWeight: 600,
-              cursor: "pointer",
-            }}
-          >
-            Reload page
-          </button>
+          {isChunkError ? (
+            <>
+              <button type="button" onClick={handleReload} style={primaryButtonStyle}>
+                Reload page
+              </button>
+              <button type="button" onClick={this.handleReset} style={secondaryButtonStyle}>
+                Try again
+              </button>
+            </>
+          ) : (
+            <>
+              <button type="button" onClick={this.handleReset} style={primaryButtonStyle}>
+                Try again
+              </button>
+              <button type="button" onClick={handleReload} style={secondaryButtonStyle}>
+                Reload page
+              </button>
+            </>
+          )}
         </div>
       </div>
     );

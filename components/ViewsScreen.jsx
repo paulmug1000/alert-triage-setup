@@ -44,12 +44,7 @@ export default function ViewsScreen({
   const [selectedClient, setSelectedClient] = useState(() => {
     const target = managedClient || initialClient;
     if (target) {
-      const showExpansionBreakdowns =
-    (perfData?.showExpansionBreakdowns ??
-      cashData?.showExpansionBreakdowns ??
-      keyData?.showExpansionBreakdowns) !== false;
-
-  return (allClients || []).find((c) => c.clientName?.toLowerCase() === target.clientName?.toLowerCase()) || target;
+      return (allClients || []).find((c) => c.clientName?.toLowerCase() === target.clientName?.toLowerCase()) || target;
     }
     return null;
   });

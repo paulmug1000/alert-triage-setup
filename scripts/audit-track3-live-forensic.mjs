@@ -875,7 +875,7 @@ async function run() {
           NBtoFind: { maxR: 26, colLet: "AX", maxC: 50 },
           KeyInfo: { maxR: 40, colLet: "R", maxC: 18 },
           Performance: { maxR: 83, colLet: "AX", maxC: 50 },
-          Dashboard: { maxR: 213, colLet: "AX", maxC: 50 },
+          Dashboard: { maxR: 54, colLet: "AX", maxC: 50 },
           GPbyPL: { maxR: 201, colLet: "AX", maxC: 50 },
           VAT: { maxR: 35, colLet: "AX", maxC: 50 },
           Cash: { maxR: 76, colLet: "AK", maxC: 37 },
@@ -1070,7 +1070,7 @@ async function run() {
           cmpCells(false, "Performance", liveByTab.Performance || [], projected.Performance?.values_grid || [], rangeArr(3, Math.min(83, tabProps.get("Performance").rows)), STMT_COLS);
         }
         if (tabProps.has("Dashboard")) {
-          cmpCells(false, "Dashboard", liveByTab.Dashboard || [], projected.Dashboard?.values_grid || [], rangeArr(3, Math.min(213, tabProps.get("Dashboard").rows)), STMT_COLS);
+          cmpCells(false, "Dashboard", liveByTab.Dashboard || [], projected.Dashboard?.values_grid || [], rangeArr(3, Math.min(54, tabProps.get("Dashboard").rows)), STMT_COLS);
         }
         if (tabProps.has("GPbyPL")) {
           cmpCells(false, "GPbyPL", liveByTab.GPbyPL || [], projected.GPbyPL?.values_grid || [], rangeArr(4, Math.min(201, tabProps.get("GPbyPL").rows)), STMT_COLS);

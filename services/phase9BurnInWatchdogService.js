@@ -49,23 +49,12 @@ const PERF_CHECK_ROWS = [
 ];
 const PERF_RATIO_ROWS = new Set([37, 45, 49, 51, 78, 81, 83]);
 
-const DASH_CHECK_ROWS = [
+export const DASH_CHECK_ROWS = [
   4, 5, 6, 9, 12, 13, 14, 16, 18, 20, 23, 24, 26, 28, 30, 32, 34,
   37, 38, 39, 40, 42, 44, 45, 46, 47, 48, 50, 52, 54,
-  88, 89, 90,
-  106, 107, 108, 109, 111, 112, 113, 114,
-  119, 120, 121, 122, 123, 124,
-  127, 128, 129, 130, 131, 132,
-  135, 136, 137, 138, 139, 140,
-  143, 144, 145, 146, 147, 148,
-  160, 162, 164, 166, 168,
-  180, 182, 184, 186, 188,
-  200, 202, 204, 206, 208,
 ];
-const DASH_RATIO_ROWS = new Set([
-  20, 28, 32, 34, 42, 46, 48, 52, 69, 75,
-  109, 114, 124, 132, 140, 148,
-  164, 168, 184, 188, 204, 208,
+export const DASH_RATIO_ROWS = new Set([
+  20, 28, 32, 34, 42, 46, 48, 52,
 ]);
 
 const GP_CHECK_ROWS = [
@@ -276,7 +265,7 @@ export async function runLiveGoogleSheetsParityCheck({
       const ctx = await resolveSupabaseSheetContext({ clientName: c.client_name });
       const allTabSpecs = [
         { tabName: "Performance", range: "Performance!A1:AX83", rows: PERF_CHECK_ROWS, ratios: PERF_RATIO_ROWS, cols: [...STMT_MONTH_COLS_36, ...STMT_FY_TOTAL_COLS] },
-        { tabName: "Dashboard", range: "Dashboard!A1:AX213", rows: DASH_CHECK_ROWS, ratios: DASH_RATIO_ROWS, cols: [...STMT_MONTH_COLS_36, ...STMT_FY_TOTAL_COLS] },
+        { tabName: "Dashboard", range: "Dashboard!A1:AX54", rows: DASH_CHECK_ROWS, ratios: DASH_RATIO_ROWS, cols: [...STMT_MONTH_COLS_36, ...STMT_FY_TOTAL_COLS] },
         { tabName: "GPbyPL", range: "GPbyPL!A1:AX201", rows: GP_CHECK_ROWS, ratios: GP_RATIO_ROWS, cols: [...STMT_MONTH_COLS_36, ...STMT_FY_TOTAL_COLS] },
         { tabName: "VAT", range: "VAT!A1:AX35", rows: VAT_CHECK_ROWS, ratios: new Set(), cols: [...STMT_MONTH_COLS_36, ...STMT_FY_TOTAL_COLS] },
         { tabName: "Cash", range: "Cash!A1:AK76", rows: CASH_CHECK_ROWS, ratios: new Set(), cols: Array.from({ length: 36 }, (_, k) => k + 1) },

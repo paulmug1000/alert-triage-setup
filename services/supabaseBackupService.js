@@ -616,6 +616,16 @@ export async function createClientSnapshot({
  * Downloads the raw GZIP buffer (as base64) for a stored snapshot so it can be
  * transferred over Vercel serverless functions (<1 MB) without hitting the 4.5 MB limit.
  */
+const SAFE_BACKUP_STORAGE_PATH_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{2,240}\.json\.gz$/;
+
+function assertSafeBackupStoragePath_(storagePath) {
+  const s = String(storagePath || "").trim();
+  if (!s || s.includes("..") || s.startsWith("/") || !SAFE_BACKUP_STORAGE_PATH_RE.test(s)) {
+    throw new Error("Invalid snapshot storage path.");
+  }
+  return s;
+}
+
 export async function getSnapshotCompressedBase64ById(snapshotId) {
   const sb = getSupabaseAdmin();
   if (!sb) throw new Error("Supabase admin client is not configured.");
@@ -626,7 +636,8 @@ export async function getSnapshotCompressedBase64ById(snapshotId) {
     throw new Error(`Snapshot "${snapshotId}" not found in backup catalogue.`);
   }
 
-  const { data: blob, error: dlErr } = await sb.storage.from(BACKUP_BUCKET).download(entry.storagePath);
+  const safePath = assertSafeBackupStoragePath_(entry.storagePath);
+  const { data: blob, error: dlErr } = await sb.storage.from(BACKUP_BUCKET).download(safePath);
   if (dlErr || !blob) {
     throw new Error(`Could not download snapshot file (${entry.storagePath}): ${dlErr?.message || "Missing file"}`);
   }
@@ -693,6 +704,7 @@ export async function importLocalSnapshotToCloud({
   let extraMeta = {};
 
   if (payload.formatVersion === 2 && payload.tables && typeof payload.tables === "object") {
+    const MAX_FORMAT_V2_ROWS = 150000;
     const safeTables = Object.create(null);
     const safeCounts = Object.create(null);
     let totalRows = 0;
@@ -710,6 +722,9 @@ export async function importLocalSnapshotToCloud({
         safeCounts[legacyTbl] = legacyArr.length;
         totalRows += legacyArr.length;
       }
+    }
+    if (totalRows > MAX_FORMAT_V2_ROWS) {
+      throw new Error(`Invalid snapshot file: total rows (${totalRows}) exceed maximum limit (${MAX_FORMAT_V2_ROWS}).`);
     }
     normalizedPayload = {
       ...payload,
@@ -1164,6 +1179,19 @@ export async function restoreClientSnapshot({
     ]);
     const schema8ef = await checkPhase8efSchemaStatus();
 
+    const MAX_FORMAT_V2_RESTORE_ROWS = 150000;
+    let totalV2SourceRows = 0;
+    for (const { table } of targetTables) {
+      const arr = payload.tables[table];
+      if (Array.isArray(arr)) totalV2SourceRows += arr.length;
+    }
+    if (Array.isArray(payload.tables.pulse_note_replies)) {
+      totalV2SourceRows += payload.tables.pulse_note_replies.length;
+    }
+    if (totalV2SourceRows > MAX_FORMAT_V2_RESTORE_ROWS) {
+      throw new Error(`Snapshot exceeds maximum supported restore row count (${MAX_FORMAT_V2_RESTORE_ROWS}).`);
+    }
+
     for (const { table, optionalTable } of targetTables) {
       if (table === "pulse_notes" && !hasNotesInSnapshot) continue;
       if (table === "pulse_sheet_bridge_baselines" && !isSameClientTarget) continue;
@@ -1226,7 +1254,11 @@ export async function restoreClientSnapshot({
 
     if (allowedDomains.has("client")) {
       if (hasNotesInSnapshot && Array.isArray(payload.tables.pulse_note_replies) && payload.tables.pulse_note_replies.length > 0) {
-        const stampedReplies = payload.tables.pulse_note_replies.map((r) => sanitizeAndStampRow_(r, "pulse_note_replies"));
+        const ownedNotes = await fetchPaginatedEq_(sb, "pulse_notes", "client_id", clientId, "id").catch(() => []);
+        const ownedNoteIdSet = new Set((ownedNotes || []).map((n) => String(n?.id || "")).filter(Boolean));
+        const stampedReplies = payload.tables.pulse_note_replies
+          .map((r) => sanitizeAndStampRow_(r, "pulse_note_replies"))
+          .filter((r) => r?.note_id && ownedNoteIdSet.has(String(r.note_id)));
         for (let i = 0; i < stampedReplies.length; i += 200) {
           const { error: repInsErr } = await sb.from("pulse_note_replies").insert(stampedReplies.slice(i, i + 200));
           if (repInsErr) throw new Error(`Format v2 restore insert failed on pulse_note_replies: ${repInsErr.message}`);
@@ -1472,7 +1504,8 @@ export async function deleteClientSnapshot({ snapshotId, deletedBy = "Admin" } =
   });
 
   if (target.storagePath) {
-    await sb.storage.from(BACKUP_BUCKET).remove([target.storagePath]).catch((err) => {
+    const safeDelPath = assertSafeBackupStoragePath_(target.storagePath);
+    await sb.storage.from(BACKUP_BUCKET).remove([safeDelPath]).catch((err) => {
       console.warn("[supabaseBackupService] Storage remove warning:", err.message);
     });
   }

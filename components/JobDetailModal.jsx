@@ -4642,6 +4642,7 @@ export default function JobDetailModal({
           rowNum={parentRow?.rowNum}
           jobLabel={`${parentRow?.client || job?.client || ""} — ${parentRow?.jobName || job?.jobName || ""}`}
           fieldType={extLinkModalField}
+          isAdmin={Boolean(isAdmin)}
           currentLink={(job?.externalSheetLinks || parentRow?.externalSheetLinks)?.[extLinkModalField] || null}
           onSaved={(savedData) => {
             if (savedData && !savedData.unlinked && savedData.fieldType) {

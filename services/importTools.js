@@ -1,10 +1,11 @@
+import crypto from "crypto";
 import { getSheetsClient, withRetry, extractSheetIdFromUrl } from "./sheetsClient.js";
 import { redisClient } from "./redisClient.js";
 import { invokeClaude } from "./aiGateway.js";
 import { monthStrToEomKey_, eomKeyToMonthStr_, eomWorkMonthToTargetMonth_, eomTargetMonthToWorkMonth_, autoCompleteLinkedEomTask_, recordEomPayrollImport_ } from "./eomTools.js";
-import { getSessionUser } from "./authService.js";
+import { getSessionUser, checkRateLimit, getTrustedClientIp } from "./authService.js";
 import { DEFAULT_AC_SHEET_ID, isUserAuthorizedForClient, resolveClientNameBySheetId, verifyUserAuthorizedForSheet, isReadOnlySession, canViewSalariesAndDividends } from "./userPermissions.js";
-import { sanitizeSpreadsheetTerms } from "../utils/helpers.js";
+import { sanitizeSpreadsheetTerms, formatSafeApiError } from "../utils/helpers.js";
 import { getAllClients } from "./workspaces.js";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import { flushImmediateAndScheduleBackgroundClientRecomputes, resolveSupabaseSheetContext, isVirtualSupabaseSheetId } from "./masterEngineService.js";
@@ -31,6 +32,17 @@ import {
 } from "./salariesService.js";
 
 const SAFE_UPLOAD_ID_REGEX = /^[a-zA-Z0-9_-]{4,80}$/;
+export const MAX_PAYROLL_UPLOAD_SLOTS_PER_USER = 3;
+export const PAYROLL_UPLOAD_TTL_SECS = 900;
+export const MAX_PAYROLL_PAGES = 25;
+
+function getPayrollUserSlotSetKey_(sessionUser) {
+  const emailHash = crypto
+    .createHash("sha256")
+    .update(String(sessionUser?.email || "").toLowerCase().trim())
+    .digest("hex");
+  return `pma:payroll_upload_slots:${emailHash}`;
+}
 
 function getScopedPayrollUploadKey_(req, uploadId) {
   if (!uploadId || !SAFE_UPLOAD_ID_REGEX.test(String(uploadId))) {
@@ -42,6 +54,31 @@ function getScopedPayrollUploadKey_(req, uploadId) {
   }
   const userScope = String(sessionUser.email).toLowerCase().trim();
   return `payroll_upload:${userScope}:${String(uploadId).trim()}`;
+}
+
+function parseAndValidateUploadedDoc_(raw) {
+  if (!raw) throw new Error("Upload not found or expired");
+  const fileData = JSON.parse(raw);
+  if (!fileData || !fileData.data || !fileData.type) throw new Error("Payload malformed");
+  if (fileData.type === "image_array") {
+    if (!Array.isArray(fileData.data) || fileData.data.length === 0) {
+      throw new Error("Uploaded document contains no pages.");
+    }
+    if (fileData.data.length > MAX_PAYROLL_PAGES) {
+      const err = new Error(`Document exceeds maximum of ${MAX_PAYROLL_PAGES} pages.`);
+      err.isPublicClientError = true;
+      throw err;
+    }
+  }
+  return fileData;
+}
+
+async function releasePayrollUploadSlot_(req, uploadId) {
+  try {
+    const su = getSessionUser(req);
+    if (!su?.email || !uploadId || typeof redisClient?.sRem !== "function") return;
+    await redisClient.sRem(getPayrollUserSlotSetKey_(su), String(uploadId).trim()).catch(() => { });
+  } catch { }
 }
 
 const CLIENT_NAME_NOISE_WORDS_ = new Set([
@@ -838,6 +875,10 @@ export async function handleUploadPayrollChunk(req, res) {
   if (isReadOnlySession(sessionUser)) {
     return res.status(403).json({ success: false, error: "Forbidden: Read-only sessions cannot upload or import documents." });
   }
+  const rl = await checkRateLimit("payroll-chunk", sessionUser.email || getTrustedClientIp(req), 45, 60);
+  if (!rl.allowed) {
+    return res.status(429).json({ success: false, error: "Too many upload requests. Please slow down and try again." });
+  }
   const { uploadId, chunkData, isFirstChunk } = req.body;
   if (!uploadId || chunkData === undefined) return res.status(400).json({ success: false, error: "Missing uploadId or chunkData" });
   if (!SAFE_UPLOAD_ID_REGEX.test(String(uploadId))) return res.status(400).json({ success: false, error: "Invalid uploadId format" });
@@ -847,8 +888,36 @@ export async function handleUploadPayrollChunk(req, res) {
   if (chunkStr.length > MAX_CHUNK_BYTES) return res.status(413).json({ success: false, error: "Upload chunk exceeds maximum size" });
   try {
     const key = getScopedPayrollUploadKey_(req, uploadId);
+    const slotSetKey = getPayrollUserSlotSetKey_(sessionUser);
+    const cleanUploadId = String(uploadId).trim();
     if (isFirstChunk) {
-      await redisClient.set(key, chunkStr, { EX: 3600 });
+      if (typeof redisClient.sMembers === "function") {
+        const activeIds = await redisClient.sMembers(slotSetKey).catch(() => []);
+        let liveSlots = 0;
+        for (const existingId of activeIds || []) {
+          if (existingId === cleanUploadId) continue;
+          const existingKey = getScopedPayrollUploadKey_(req, existingId);
+          const existsCount = typeof redisClient.exists === "function"
+            ? Number(await redisClient.exists(existingKey).catch(() => 0))
+            : 1;
+          if (existsCount > 0) {
+            liveSlots += 1;
+          } else if (typeof redisClient.sRem === "function") {
+            await redisClient.sRem(slotSetKey, existingId).catch(() => { });
+          }
+        }
+        if (liveSlots >= MAX_PAYROLL_UPLOAD_SLOTS_PER_USER) {
+          return res.status(429).json({
+            success: false,
+            error: "Too many concurrent uploads in progress. Please finish or wait for active uploads to expire.",
+          });
+        }
+      }
+      if (typeof redisClient.sAdd === "function") {
+        await redisClient.sAdd(slotSetKey, cleanUploadId).catch(() => { });
+        await redisClient.expire(slotSetKey, PAYROLL_UPLOAD_TTL_SECS).catch(() => { });
+      }
+      await redisClient.set(key, chunkStr, { EX: PAYROLL_UPLOAD_TTL_SECS });
     } else {
       const currentLen = typeof redisClient.strLen === "function"
         ? Number(await redisClient.strLen(key)) || 0
@@ -857,7 +926,7 @@ export async function handleUploadPayrollChunk(req, res) {
         return res.status(413).json({ success: false, error: "Total upload exceeds 25 MB maximum size" });
       }
       await redisClient.append(key, chunkStr);
-      await redisClient.expire(key, 3600);
+      await redisClient.expire(key, PAYROLL_UPLOAD_TTL_SECS);
     }
     return res.status(200).json({ success: true });
   } catch (err) {
@@ -882,9 +951,7 @@ export async function handleIdentifyPayrollClient(req, res, sheets) {
   try {
     const key = getScopedPayrollUploadKey_(req, uploadId);
     const raw = await redisClient.get(key);
-    if (!raw) throw new Error("Upload not found or expired");
-    fileData = JSON.parse(raw);
-    if (!fileData || !fileData.data || !fileData.type) throw new Error("Payload malformed");
+    fileData = parseAndValidateUploadedDoc_(raw);
   } catch (err) {
     const status = /Authentication required/i.test(err.message) ? 401 : 400;
     return res.status(status).json({ success: false, error: sessionUser.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Request failed.") });
@@ -964,9 +1031,7 @@ export async function handleIdentifyTimeClient(req, res, sheets) {
   try {
     const key = getScopedPayrollUploadKey_(req, uploadId);
     const raw = await redisClient.get(key);
-    if (!raw) throw new Error("Upload not found or expired");
-    fileData = JSON.parse(raw);
-    if (!fileData || !fileData.data || !fileData.type) throw new Error("Payload malformed");
+    fileData = parseAndValidateUploadedDoc_(raw);
   } catch (err) {
     const status = /Authentication required/i.test(err.message) ? 401 : 400;
     return res.status(status).json({ success: false, error: sessionUser.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Request failed.") });
@@ -1046,25 +1111,17 @@ export async function handleProcessPayrollDocument(req, res, sheets) {
     return res.status(403).json({ success: false, error: "Forbidden: You do not have permission to access payroll data." });
   }
   let targetClient = String(payrollClientName || "").trim();
-  if (!sessionUser.isAdmin) {
-    const auth = await verifyUserAuthorizedForSheet(sessionUser, payrollClientSheetId, targetClient, sheets);
-    if (!auth.authorized) {
-      return res.status(auth.status || 403).json({ success: false, error: auth.error || "Access denied to this client" });
-    }
-    targetClient = auth.clientName || targetClient;
-  } else if (!targetClient && payrollClientSheetId) {
-    try {
-      targetClient = await resolveClientNameBySheetId(sheets, payrollClientSheetId, automationCommanderSheetId);
-    } catch (_) { }
+  const auth = await verifyUserAuthorizedForSheet(sessionUser, payrollClientSheetId, targetClient, sheets);
+  if (!auth.authorized) {
+    return res.status(auth.status || 403).json({ success: false, error: auth.error || "Access denied to this client" });
   }
+  targetClient = auth.clientName || targetClient;
   let fileData;
   let scopedKey;
   try {
     scopedKey = getScopedPayrollUploadKey_(req, uploadId);
     const raw = await redisClient.get(scopedKey);
-    if (!raw) throw new Error("Upload not found or expired");
-    fileData = JSON.parse(raw);
-    if (!fileData || !fileData.data || !fileData.type) throw new Error("Payload malformed");
+    fileData = parseAndValidateUploadedDoc_(raw);
   } catch (err) {
     return res.status(400).json({ success: false, error: sessionUser.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Request failed.") });
   }
@@ -1281,9 +1338,6 @@ Return ONLY valid JSON matching the exact schema below:
     }
 
     console.log(`[Payroll Import] Client: ${payrollClientName}, Period: ${extractedData.period}, Employees: ${extractedData.employees?.length || 0}${extractionRetryImproved ? " (improved on retry)" : ""}`);
-    if (extractedData.employees?.length > 0) {
-      console.log("[Payroll Import] Sample extracted employee:", JSON.stringify(extractedData.employees[0], null, 2));
-    }
 
     const targetMonthStr = confirmedMonth || extractedData.period;
     if (!targetMonthStr || String(targetMonthStr).toLowerCase() === "unknown" || String(targetMonthStr).toLowerCase() === "null") {
@@ -1302,6 +1356,7 @@ Return ONLY valid JSON matching the exact schema below:
     const resolvedClientName = targetClient || String(payrollClientName || "").trim();
     const writeResult = await writePayrollDataToSheet_(sheets, payrollClientSheetId, extractedData, targetMonthStr, allEmployeeNames, resolvedClientName, Boolean(sessionUser?.isAdmin), imageMeta);
     await redisClient.del(scopedKey).catch(() => { });
+    await releasePayrollUploadSlot_(req, uploadId);
 
     const targetMonthKey = writeResult.targetMonthKey || monthStrToEomKey_(targetMonthStr);
 
@@ -1503,8 +1558,9 @@ export async function handleResolvePayrollImportForecast(req, res, sheets) {
   if (isReadOnlySession(sessionUser)) {
     return res.status(403).json({ success: false, error: "Read-only session cannot modify payroll data." });
   }
-  if (!sessionUser.isAdmin && (!(await verifyUserAuthorizedForSheet(sessionUser, clientSheetId, clientName, sheets)).authorized)) {
-    return res.status(403).json({ success: false, error: "Access denied to this client" });
+  const forecastAuth = await verifyUserAuthorizedForSheet(sessionUser, clientSheetId, clientName, sheets);
+  if (!forecastAuth.authorized) {
+    return res.status(forecastAuth.status || 403).json({ success: false, error: forecastAuth.error || "Access denied to this client" });
   }
 
   try {
@@ -1624,8 +1680,9 @@ export async function handleProcessTimeDocument(req, res, sheets) {
       targetClient = await resolveClientNameBySheetId(sheets, timeMasterSheetId, automationCommanderSheetId);
     } catch (_) { }
   }
-  if (!sessionUser.isAdmin && (!(await verifyUserAuthorizedForSheet(sessionUser, payrollClientSheetId, payrollClientName, sheets)).authorized)) {
-    return res.status(403).json({ success: false, error: "Access denied to this client" });
+  const timeAuth = await verifyUserAuthorizedForSheet(sessionUser, payrollClientSheetId, payrollClientName, sheets);
+  if (!timeAuth.authorized) {
+    return res.status(timeAuth.status || 403).json({ success: false, error: timeAuth.error || "Access denied to this client" });
   }
 
   const resolvedMonth = resolveTimeImportTargetMonth_({ confirmedMonth, targetMonthKey, workMonthKey });
@@ -1640,8 +1697,7 @@ export async function handleProcessTimeDocument(req, res, sheets) {
   try {
     scopedKey = getScopedPayrollUploadKey_(req, uploadId);
     const raw = await redisClient.get(scopedKey);
-    if (!raw) throw new Error("Upload not found or expired");
-    fileData = JSON.parse(raw);
+    fileData = parseAndValidateUploadedDoc_(raw);
   } catch (err) {
     return res.status(400).json({ success: false, error: sessionUser.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Request failed.") });
   }
@@ -1733,8 +1789,11 @@ Return ONLY valid JSON: { "period": "MMM YYYY", "employees": [{ "originalName": 
     }
     return res.status(200).json({ success: true, status: "COMPLETE", extractedData, targetMonthKey: resolvedTargetMonthKey, ...writeResult });
   } catch (err) {
-    return res.status(500).json({ success: false, error: sessionUser?.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Request failed.") });
+    return res.status(500).json({ success: false, error: formatSafeApiError(err, sessionUser, "Request failed.") });
   } finally {
-    if (scopedKey) await redisClient.del(scopedKey).catch(() => { });
+    if (scopedKey) {
+      await redisClient.del(scopedKey).catch(() => { });
+      await releasePayrollUploadSlot_(req, uploadId);
+    }
   }
 }

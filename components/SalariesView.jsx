@@ -1898,7 +1898,7 @@ export default function SalariesView({
               <span>Salaries</span>
               {selectedClient && salariesData && (
                 <span style={{ fontSize: "12px", background: "#f1f5f9", color: "#475569", padding: "2px 8px", borderRadius: "12px", fontWeight: 600 }}>
-                  {currentEmployees.length} Current · {formerEmployees.length} Former
+                  {currentEmployees.length} current · {formerEmployees.length} former
                 </span>
               )}
             </h1>
@@ -2203,7 +2203,7 @@ export default function SalariesView({
                           >
                             <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
                               <span style={{ display: "inline-block", width: "8px", height: "8px", borderRadius: "50%", background: "#16a34a" }} />
-                              <span>Current Employees ({currentEmployees.length})</span>
+                              <span>Current employees ({currentEmployees.length})</span>
                             </div>
                           </td>
                         </tr>
@@ -4129,7 +4129,7 @@ export default function SalariesView({
                         color: selectedFyIdx <= 0 ? "#cbd5e1" : "#1e293b",
                         fontWeight: 700,
                       }}
-                      title="Previous Financial Year"
+                      title="Previous financial year"
                     >
                       ◀
                     </button>
@@ -4178,7 +4178,7 @@ export default function SalariesView({
                         color: selectedFyIdx >= salariesData.dividends.fyConfigs.length - 1 ? "#cbd5e1" : "#1e293b",
                         fontWeight: 700,
                       }}
-                      title="Next Financial Year"
+                      title="Next financial year"
                     >
                       ▶
                     </button>

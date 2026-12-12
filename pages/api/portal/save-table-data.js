@@ -1,6 +1,6 @@
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { getSheetsClient, withRetry, colLetterToNum } from "../../../services/sheetsClient.js";
-import { resolveAuthorizedApiTenant, isUuidString, sanitizeFormulaInput, formatTextForSheetUserEntered, isReadOnlySession } from "../../../services/userPermissions.js";
+import { resolveAuthorizedApiTenant, isUuidString, sanitizeFormulaInput, formatTextForSheetUserEntered, isReadOnlySession, isRestrictedPayrollOrDividendCategory } from "../../../services/userPermissions.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { redisClient } from "../../../services/redisClient.js";
 import { memoryCache, invalidatePmaClientCache, del2TierCache } from "../../../services/cacheService.js";
@@ -214,6 +214,40 @@ export default async function handler(req, res) {
             });
           }
         }
+        if (isSenior) {
+          if (minColIdx === 0 && normalizedRows.some((r) => isRestrictedPayrollOrDividendCategory(r?.[0]))) {
+            return res.status(403).json({
+              success: false,
+              error: "Forbidden: Senior users cannot modify salaries or dividends.",
+            });
+          }
+          if (auth.clientId) {
+            const { getSupabaseAdmin } = await import("../../../services/supabaseClient.js");
+            const sbCoord = getSupabaseAdmin();
+            if (sbCoord) {
+              const targetRowsList = [];
+              for (let r = minRow; r <= maxRow; r++) targetRowsList.push(r);
+              const { data: coordItems } = await sbCoord
+                .from("pulse_outgoing_items")
+                .select("id, section, name, sheet_row_num")
+                .eq("client_id", auth.clientId)
+                .in("sheet_row_num", targetRowsList);
+              if (
+                (coordItems || []).some(
+                  (it) =>
+                    it?.section === "dividend" ||
+                    it?.section === "salary" ||
+                    isRestrictedPayrollOrDividendCategory(it?.name)
+                )
+              ) {
+                return res.status(403).json({
+                  success: false,
+                  error: "Forbidden: Senior users cannot modify salaries or dividends.",
+                });
+              }
+            }
+          }
+        }
         for (let cIdx = minColIdx; cIdx <= maxColIdx; cIdx++) {
           const isEditableCol =
             (cIdx >= 0 && cIdx <= 5) ||
@@ -327,13 +361,25 @@ export default async function handler(req, res) {
             return res.status(400).json({ success: false, error: "Invalid outgoingItemUuid in entityWrites." });
           }
         }
-        if (isSenior && sb && submittedUuids.length > 0 && auth.clientId) {
+        if (isSenior && submittedUuids.length > 0) {
+          if (!sb || !auth.clientId) {
+            return res.status(403).json({ success: false, error: "Forbidden: Senior users cannot modify salaries or dividends." });
+          }
           const { data: itemSecs } = await sb
             .from("pulse_outgoing_items")
-            .select("id, section")
+            .select("id, section, name")
             .eq("client_id", auth.clientId)
             .in("id", submittedUuids);
-          if ((itemSecs || []).some((it) => it?.section === "dividend" || it?.section === "salary")) {
+          if (
+            (itemSecs || []).length !== new Set(submittedUuids).size ||
+            (itemSecs || []).some(
+              (it) =>
+                it?.section === "dividend" ||
+                it?.section === "salary" ||
+                isRestrictedPayrollOrDividendCategory(it?.name)
+            ) ||
+            entityWrites.some((ew) => isRestrictedPayrollOrDividendCategory(ew?.name || ew?.label || ""))
+          ) {
             return res.status(403).json({ success: false, error: "Forbidden: Senior users cannot modify salaries or dividends." });
           }
         }

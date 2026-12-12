@@ -132,15 +132,12 @@ export default async function handler(req, res) {
     const derivedAppId = clientId.includes("-") ? clientId.split("-")[0].trim() : "";
     const appId = (
       process.env.GOOGLE_PICKER_APP_ID ||
-      process.env.NEXT_PUBLIC_GOOGLE_PICKER_APP_ID ||
       derivedAppId
     ).trim();
 
     const developerKey = (
       process.env.GOOGLE_PICKER_API_KEY ||
-      process.env.NEXT_PUBLIC_GOOGLE_PICKER_API_KEY ||
       process.env.GOOGLE_API_KEY ||
-      process.env.NEXT_PUBLIC_GOOGLE_API_KEY ||
       ""
     ).trim();
 

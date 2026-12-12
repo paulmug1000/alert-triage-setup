@@ -18,7 +18,7 @@
 
 import { resolveLiveSessionUser, getTrustedClientIp, checkRateLimit } from "../../../services/authService.js";
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
-import { isReadOnlySession } from "../../../services/userPermissions.js";
+import { isReadOnlySession, matchesClientName } from "../../../services/userPermissions.js";
 import { resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
 import {
   pullNativeProfitAndLoss,
@@ -96,6 +96,9 @@ export default async function handler(req, res) {
       if (!ctx?.clientId) {
         return res.status(404).json({ success: false, error: "Client not found." });
       }
+      if (rawClientId && rawClientName && !matchesClientName(ctx.clientName, rawClientName)) {
+        return res.status(403).json({ success: false, error: "Client identity mismatch." });
+      }
       const data = await evaluateClientAccountingCrossCheck(ctx, { includeYear0 });
       return res.status(200).json({ success: true, mode: "client", ...data });
     } catch (err) {
@@ -172,6 +175,9 @@ export default async function handler(req, res) {
     }).catch(() => null);
     if (!ctx?.clientId) {
       return res.status(404).json({ success: false, error: "Client not found." });
+    }
+    if (rawClientId && rawClientName && !matchesClientName(ctx.clientName, rawClientName)) {
+      return res.status(403).json({ success: false, error: "Client identity mismatch." });
     }
 
     try {

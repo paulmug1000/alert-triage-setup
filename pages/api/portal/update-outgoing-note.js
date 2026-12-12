@@ -115,6 +115,17 @@ export default async function handler(req, res) {
       /^\d{4}-\d{2}$/.test(effPeriodYm)
     );
 
+    if (
+      directCellInfo?.handled &&
+      directCellInfo?.item?.section &&
+      String(directCellInfo.item.section).trim().toLowerCase() !== "contractor"
+    ) {
+      return res.status(400).json({
+        success: false,
+        error: sessionUser?.isAdmin ? "Target outgoingItemUuid is not in the contractor section." : "Invalid contractor entry.",
+      });
+    }
+
     if (!isSemanticHandled) {
       if (isNaN(parsedRow) || parsedRow < 13 || parsedRow > 110 || !/^[E-Z]$|^A[A-Z]$/.test(cleanColLetter)) {
         return res.status(400).json({

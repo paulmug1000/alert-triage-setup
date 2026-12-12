@@ -10,7 +10,8 @@ import { getIntegrationTokens } from "../../../../services/vaultService.js";
 import { resolveLiveSessionUser, createSignedOAuthState, getTrustedClientIp, checkRateLimit, appendResponseCookies } from "../../../../services/authService.js";
 import { getSheetsClient } from "../../../../services/sheetsClient.js";
 import { isUserAuthorizedForClient, isReadOnlySession, assertSetupClientSheetBinding, matchesClientName } from "../../../../services/userPermissions.js";
-import { sanitizeRedirectUrl, resolveCanonicalOAuthHost, assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../../utils/helpers.js";
+import { sanitizeRedirectUrl, resolveCanonicalOAuthHost, assertTrustedOrigin, assertTrustedOAuthConnectNavigation, sanitizeSpreadsheetTerms } from "../../../../utils/helpers.js";
+import { assertPortalClientIntegrationConnectAllowed } from "../../../../services/setupService.js";
 import { resolveSupabaseSheetContext, isVirtualSupabaseSheetId } from "../../../../services/masterEngineService.js";
 
 export default async function handler(req, res) {
@@ -18,6 +19,7 @@ export default async function handler(req, res) {
     return res.status(405).json({ error: "Method not allowed" });
   }
   if (req.method === "POST" && !assertTrustedOrigin(req, res)) return;
+  if (req.method === "GET" && !assertTrustedOAuthConnectNavigation(req, res)) return;
 
   const sessionUser = await resolveLiveSessionUser(req, res);
   if (!sessionUser) {
@@ -86,6 +88,16 @@ export default async function handler(req, res) {
     }
   }
 
+  const connectGate = await assertPortalClientIntegrationConnectAllowed(sessionUser, {
+    clientName: resolvedClientName,
+    masterSheetId: resolvedMasterSheetId,
+    clientSheetId: resolvedClientSheetId,
+    tool: "excel",
+  });
+  if (!connectGate.allowed) {
+    return res.status(connectGate.status || 403).json({ error: connectGate.error });
+  }
+
   const sanitizedRedirectBack = sanitizeRedirectUrl(redirectBack, "/pma");
 
   try {
@@ -116,6 +128,7 @@ export default async function handler(req, res) {
       redirectBack: sanitizedRedirectBack,
       url: pendingUrl,
       azureTenantId,
+      tool: "excel",
       initiatedBy: sessionUser.email
     };
 

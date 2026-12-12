@@ -8,6 +8,7 @@
  * should NOT be introduced into new routes or React components.
  */
 import crypto from "crypto";
+import { sanitizeNonAdminServerErrorMessage } from "../utils/helpers.js";
 
 const ALGORITHM = "aes-256-gcm";
 const IV_LENGTH = 12;
@@ -95,14 +96,23 @@ const STRIP_NON_ADMIN_KEYS = new Set([
   "mgmtReportsFolderUrl",
 ]);
 
+let _ephemeralDevWsSecret = null;
+
 function getTokenEncryptionKey() {
-  const secret =
+  let secret =
     process.env.PMA_JWT_SECRET?.trim() ||
     process.env.JWT_SECRET?.trim() ||
     process.env.AUTH_SECRET?.trim() ||
     process.env.INTEGRATION_ENCRYPTION_KEY?.trim() ||
     process.env.PULSE_INTERNAL_SECRET?.trim() ||
-    (process.env.NODE_ENV === "production" ? "" : "pulse_workspace_token_dev_key_2026");
+    "";
+  if (!secret && process.env.NODE_ENV !== "production") {
+    if (!_ephemeralDevWsSecret) {
+      _ephemeralDevWsSecret = globalThis.__PULSE_DEV_WS_SECRET__ || crypto.randomBytes(32).toString("hex");
+      globalThis.__PULSE_DEV_WS_SECRET__ = _ephemeralDevWsSecret;
+    }
+    secret = _ephemeralDevWsSecret;
+  }
   if (!secret) {
     throw new Error("CRITICAL: Missing secret environment variable for sheetTokenService");
   }
@@ -405,7 +415,25 @@ export function installSheetIdBoundary(req, res, sessionUser = null) {
         return origJson(payload);
       }
       const effectiveUser = state.sessionUser !== undefined ? state.sessionUser : sessionUser;
-      const safePayload = maskResponseSheetIdsForUser(payload, effectiveUser, new WeakMap(), { allowExternalGoogleSheetIds });
+      let nextPayload = payload;
+      if (
+        !isSysAdminUser(effectiveUser) &&
+        nextPayload &&
+        typeof nextPayload === "object" &&
+        !Array.isArray(nextPayload) &&
+        typeof nextPayload.error === "string"
+      ) {
+        const sanitizedErr = sanitizeNonAdminServerErrorMessage(
+          nextPayload.error,
+          Number(res.statusCode || 200) >= 500 ? "An unexpected error occurred." : "Request failed."
+        );
+        if (Number(res.statusCode || 200) >= 500 && sanitizedErr !== "An unexpected error occurred.") {
+          nextPayload = { ...nextPayload, error: "An unexpected error occurred." };
+        } else if (sanitizedErr !== nextPayload.error) {
+          nextPayload = { ...nextPayload, error: sanitizedErr };
+        }
+      }
+      const safePayload = maskResponseSheetIdsForUser(nextPayload, effectiveUser, new WeakMap(), { allowExternalGoogleSheetIds });
       return origJson(safePayload);
     };
   } else if (sessionUser !== undefined) {

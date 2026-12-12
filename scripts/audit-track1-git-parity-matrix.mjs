@@ -15,16 +15,25 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { execSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 
 const APP_ROOT = fs.existsSync(path.join(process.cwd(), "services"))
   ? process.cwd()
   : path.join(process.cwd(), "pulse-management-system");
 const ECO_ROOT = path.resolve(APP_ROOT, "..");
 
+function assertSafeGitRev(rev) {
+  const s = String(rev || "").trim();
+  if (!s || !/^[A-Za-z0-9._/~^-]+$/.test(s)) {
+    throw new Error(`Invalid git revision specifier: ${rev}`);
+  }
+  return s;
+}
+
 function gitShow(rev, relPath) {
   try {
-    return execSync(`git show ${rev}:${relPath}`, {
+    const safeRev = assertSafeGitRev(rev);
+    return execFileSync("git", ["show", `${safeRev}:${relPath}`], {
       cwd: APP_ROOT,
       encoding: "utf8",
       maxBuffer: 25 * 1024 * 1024,
@@ -36,10 +45,11 @@ function gitShow(rev, relPath) {
 }
 
 function gitListFiles(rev, dirs = ["services", "pages", "utils", "components", "hooks", "contexts"]) {
+  const safeRev = assertSafeGitRev(rev);
   const out = [];
   for (const d of dirs) {
     try {
-      const txt = execSync(`git ls-tree -r --name-only ${rev} -- ${d}`, {
+      const txt = execFileSync("git", ["ls-tree", "-r", "--name-only", safeRev, "--", d], {
         cwd: APP_ROOT,
         encoding: "utf8",
         maxBuffer: 10 * 1024 * 1024,

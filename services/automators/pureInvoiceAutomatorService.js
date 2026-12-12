@@ -2507,8 +2507,19 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate = ne
     };
 
     const existingLocs = locMap.get(normInvNo) || [];
+    const isCreditNoteItem = Boolean(
+      srcNet < -0.005 ||
+      metaEntry?.isCreditNote ||
+      /^(?:ACCRECCREDIT|CREDITMEMO)$/i.test(String(metaEntry?.invoiceType || "")) ||
+      /^(?:CN|CR)(?:[-_\s#]|\d)/i.test(srcInvNo)
+    );
 
     if (item.isMissing || existingLocs.length === 0) {
+      // Credit notes require explicit user choice (reduce job revenue vs credit & re-invoice); never auto-create negative-revenue jobs.
+      if (isCreditNoteItem) {
+        logs.push(`[Confirmed] Skipped auto-placing credit note ${srcInvNo} (${srcNet}): requires manual review.`);
+        continue;
+      }
       // Missing invoice handling (Look for slot / Create new job / Look then create)
       if (missingHandlingMethod === "None") continue;
       if (existingLocs.length > 0) continue; // Already matched in an earlier pass of this run

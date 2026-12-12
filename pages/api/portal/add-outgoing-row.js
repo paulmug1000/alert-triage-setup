@@ -1,6 +1,6 @@
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { getSheetsClient, withRetry } from "../../../services/sheetsClient.js";
-import { resolveAuthorizedApiTenant, sanitizeFormulaInput, formatTextForSheetUserEntered, isReadOnlySession } from "../../../services/userPermissions.js";
+import { resolveAuthorizedApiTenant, sanitizeFormulaInput, formatTextForSheetUserEntered, isReadOnlySession, isRestrictedPayrollOrDividendCategory } from "../../../services/userPermissions.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { redisClient } from "../../../services/redisClient.js";
 import { memoryCache, invalidatePmaClientCache, del2TierCache } from "../../../services/cacheService.js";
@@ -91,6 +91,12 @@ export default async function handler(req, res) {
 
     const isContractor = secLower.includes("contractor");
     const nameClean = sanitizeFormulaInput(String(name).trim());
+    if (isSenior && isRestrictedPayrollOrDividendCategory(nameClean)) {
+      return res.status(403).json({
+        success: false,
+        error: "Forbidden: Senior users cannot modify salaries or dividends",
+      });
+    }
     const vatClean = String(vat || "").toLowerCase() === "no" ? "No" : "Yes";
     const invClean = String(invoiceTiming || "").toLowerCase().startsWith("next") ? "Next" : "Curr";
     const payClean = String(paymentTiming || "").toLowerCase().startsWith("next") ? "Next" : "Curr";

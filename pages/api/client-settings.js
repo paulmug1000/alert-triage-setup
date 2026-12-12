@@ -19,6 +19,7 @@ import { getSheetsClient } from "../../services/sheetsClient.js";
 import { isSupabaseControlPlaneActive } from "../../services/supabaseClient.js";
 import { installSheetIdBoundary } from "../../services/sheetTokenService.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../utils/helpers.js";
+import { MASTER_SHEET_SETTING_NOTES } from "../../config/masterSheetSettingNotes.js";
 import { flushImmediateAndScheduleBackgroundClientRecomputes } from "../../services/masterEngineService.js";
 import {
   getClientSettings,
@@ -62,7 +63,18 @@ export default async function handler(req, res) {
     });
   }
 
-  // 3. Multi-tenant client & dual-sheet binding check (unconditional across admins and non-admins)
+  // 3. Dedicated admin-only fetch for internal setting explainer tooltips (zero client bundle exposure)
+  if (req.method === "GET" && req.query.mode === "admin_setting_notes") {
+    if (!sessionUser.isAdmin) {
+      return res.status(403).json({ success: false, error: "Forbidden." });
+    }
+    return res.status(200).json({
+      success: true,
+      masterSheetSettingNotes: MASTER_SHEET_SETTING_NOTES,
+    });
+  }
+
+  // 4. Multi-tenant client & dual-sheet binding check (unconditional across admins and non-admins)
   const reqClientId = String((req.method === "GET" ? req.query.clientId : req.body?.clientId) || "").trim();
   const targetClient = req.method === "GET" ? req.query.clientName : req.body?.clientName;
   const reqMasterSheetId = req.method === "GET" ? req.query.masterSheetId : req.body?.masterSheetId;
@@ -152,7 +164,11 @@ export default async function handler(req, res) {
         return res.status(200).json({ success: true, settings: safeSettings });
       }
 
-      return res.status(200).json({ success: true, settings: data });
+      return res.status(200).json({
+        success: true,
+        settings: data,
+        masterSheetSettingNotes: MASTER_SHEET_SETTING_NOTES,
+      });
     } catch (err) {
       console.error("GET /api/client-settings error:", err);
       return res.status(500).json({

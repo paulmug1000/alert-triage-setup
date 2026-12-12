@@ -736,4 +736,39 @@ describe("Cat79 — Track 5 Runtime Non-Admin Role-Redaction & Coordinate-Free M
     assert.equal(Number(verifyOut.monthly_ym_amounts?.["2025-04"]), 555);
     assert.equal(verifyOut.delivery_pct, 1);
   });
+
+  it("T5.4: Admin and ClientManager can sign in via Microsoft SSO while EmailOTP stays blocked", async () => {
+    clearAll();
+    const { seed } = buildRoleTestFixture();
+    resetOfflineHarness({
+      supabaseSeed: seed,
+      supabaseOptions: { strictSchema: true },
+    });
+
+    const [adminMs, cmMs, adminOtp, cmOtp] = await Promise.all([
+      createSessionForVerifiedEmail("admin@gothrive.uk", makeMockRes(), "Microsoft", null, "127.0.0.1"),
+      createSessionForVerifiedEmail("cm@gothrive.uk", makeMockRes(), "Microsoft", null, "127.0.0.1"),
+      createSessionForVerifiedEmail("admin@gothrive.uk", makeMockRes(), "EmailOTP", null, "127.0.0.1"),
+      createSessionForVerifiedEmail("cm@gothrive.uk", makeMockRes(), "EmailOTP", null, "127.0.0.1"),
+    ]);
+
+    assert.equal(adminMs.success, true);
+    assert.equal(adminMs.user?.isAdmin, true);
+    assert.equal(adminMs.user?.isReadOnly, false);
+    assert.equal(adminMs.user?.authProvider, "Microsoft");
+
+    assert.equal(cmMs.success, true);
+    assert.equal(cmMs.user?.role, "ClientManager");
+    assert.equal(cmMs.user?.isAdmin, false);
+    assert.equal(cmMs.user?.isReadOnly, false);
+    assert.equal(cmMs.user?.authProvider, "Microsoft");
+
+    assert.equal(adminOtp.success, false);
+    assert.equal(adminOtp.adminOtpBlocked, true);
+    assert.match(adminOtp.message, /Google or Microsoft/);
+
+    assert.equal(cmOtp.success, false);
+    assert.equal(cmOtp.adminOtpBlocked, true);
+    assert.match(cmOtp.message, /Google or Microsoft/);
+  });
 });

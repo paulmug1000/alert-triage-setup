@@ -70,7 +70,13 @@ export async function logPmaActivity(sheetsOrOptions, maybeOptions = {}) {
       }
     }
 
-    console.log(`📝 [PMA Log] ${cleanCategory} (${cleanClient || "All"}): ${cleanAction} - ${cleanSummary}`);
+    const redactConsoleSummary =
+      cleanCategory === "SALARIES" || /\b(salar|divid|paye|net pay|payslip|payroll)\b/i.test(cleanSummary);
+    console.log(
+      redactConsoleSummary
+        ? `📝 [PMA Log] ${cleanCategory} (${cleanClient || "All"}): ${cleanAction} [summary redacted]`
+        : `📝 [PMA Log] ${cleanCategory} (${cleanClient || "All"}): ${cleanAction} - ${cleanSummary}`
+    );
 
     // 2. Non-destructively prepend new event to Redis cache so fresh event is visible immediately
     // without wiping out the 30-second Google Sheets AutoLog scrape!

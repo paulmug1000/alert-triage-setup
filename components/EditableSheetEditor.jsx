@@ -538,7 +538,7 @@ function BudgetTableView({ data, fyIdx, onFyChange, onUpdateCell, isAdmin = fals
     <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
       {/* FY Switcher */}
       <div style={{ display: "flex", alignItems: "center", gap: "10px", padding: "8px 12px", background: "#f8fafc", borderRadius: "8px", border: "1px solid #e2e8f0" }}>
-        <span style={{ fontSize: "13px", fontWeight: "700", color: "#334155" }}>Financial Year:</span>
+        <span style={{ fontSize: "13px", fontWeight: "700", color: "#334155" }}>Financial year:</span>
         <button
           onClick={() => onFyChange(Math.max(0, fyIdx - 1))}
           disabled={fyIdx === 0}

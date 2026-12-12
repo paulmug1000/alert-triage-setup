@@ -11,7 +11,7 @@ import { resolveLiveSessionUser, getTrustedClientIp, checkRateLimit } from "../.
 import { isUserAuthorizedForClient, assertSetupClientSheetBinding, isReadOnlySession, resolveMasterSheetIdByClientName } from "../../../../services/userPermissions.js";
 import { getSheetsClient, extractSheetIdFromUrl } from "../../../../services/sheetsClient.js";
 import { assertExternalCrmSpreadsheet, linkGoogleSheetToClient } from "../../../../services/googleSheetService.js";
-import { updateClientChecklistTask } from "../../../../services/setupService.js";
+import { updateClientChecklistTask, assertPortalClientIntegrationConnectAllowed } from "../../../../services/setupService.js";
 import { saveIntegrationTokens, getIntegrationTokens } from "../../../../services/vaultService.js";
 import { notifyStaffOnClientConnection } from "../../../../services/connectionNotifier.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../../utils/helpers.js";
@@ -63,6 +63,15 @@ export default async function handler(req, res) {
       return res.status(bindAuth.status || 403).json({ success: false, error: bindAuth.error || "Access denied to this client." });
     }
     clientKey = bindAuth.clientName || clientKey;
+    const connectGate = await assertPortalClientIntegrationConnectAllowed(sessionUser, {
+      clientName: clientKey,
+      masterSheetId: resolvedMasterSheetId || bindAuth.masterSheetId || "",
+      clientSheetId: bindAuth.clientSheetId || "",
+      tool: "googlesheet",
+    });
+    if (!connectGate.allowed) {
+      return res.status(connectGate.status || 403).json({ success: false, error: connectGate.error });
+    }
     if (!sessionUser.isAdmin && (!clientKey || !isUserAuthorizedForClient(sessionUser, clientKey))) {
       return res.status(403).json({ success: false, error: "Access denied to this client." });
     }

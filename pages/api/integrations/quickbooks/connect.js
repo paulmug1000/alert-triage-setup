@@ -13,7 +13,8 @@ import { buildQBAuthUrl } from "../../../../services/quickbooksService.js";
 import { getSheetsClient, extractSheetIdFromUrl } from "../../../../services/sheetsClient.js";
 import { DEFAULT_AC_SHEET_ID, matchesClientName, isUserAuthorizedForClient, isReadOnlySession, assertSetupClientSheetBinding } from "../../../../services/userPermissions.js";
 import { resolveLiveSessionUser, createSignedOAuthState, getTrustedClientIp, checkRateLimit, appendResponseCookies } from "../../../../services/authService.js";
-import { sanitizeRedirectUrl, resolveCanonicalOAuthHost, assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../../utils/helpers.js";
+import { sanitizeRedirectUrl, resolveCanonicalOAuthHost, assertTrustedOrigin, assertTrustedOAuthConnectNavigation, sanitizeSpreadsheetTerms } from "../../../../utils/helpers.js";
+import { assertPortalClientIntegrationConnectAllowed } from "../../../../services/setupService.js";
 import { resolveSupabaseSheetContext } from "../../../../services/masterEngineService.js";
 import { isSupabaseControlPlaneActive } from "../../../../services/supabaseClient.js";
 
@@ -22,6 +23,7 @@ export default async function handler(req, res) {
     return res.status(405).json({ error: "Method not allowed" });
   }
   if (req.method === "POST" && !assertTrustedOrigin(req, res)) return;
+  if (req.method === "GET" && !assertTrustedOAuthConnectNavigation(req, res)) return;
 
   const sessionUser = await resolveLiveSessionUser(req, res);
   if (!sessionUser) {
@@ -82,6 +84,16 @@ export default async function handler(req, res) {
     resolvedClientSheetId = resolvedClientSheetId || bindAuth.clientSheetId || "";
   }
 
+  const connectGate = await assertPortalClientIntegrationConnectAllowed(sessionUser, {
+    clientName: resolvedClientName,
+    masterSheetId: resolvedMasterSheetId,
+    clientSheetId: resolvedClientSheetId,
+    tool: "quickbooks",
+  });
+  if (!connectGate.allowed) {
+    return res.status(connectGate.status || 403).json({ error: connectGate.error });
+  }
+
   const sanitizedRedirectBack = sanitizeRedirectUrl(redirectBack, "/pma");
 
   try {
@@ -116,6 +128,7 @@ export default async function handler(req, res) {
       masterSheetId: resolvedMasterSheetId,
       clientSheetId: resolvedClientSheetId,
       redirectBack: sanitizedRedirectBack,
+      tool: "quickbooks",
       initiatedBy: sessionUser.email
     };
 

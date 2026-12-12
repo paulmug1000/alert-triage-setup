@@ -2342,23 +2342,28 @@ export function getProactiveCardTitle(alert, isAdmin = true) {
 /**
  * Safely downloads a CSV file on the client with UTF-8 BOM (\uFEFF)
  * so that Excel / Windows opens the file without showing weird characters (e.g. Â£ instead of £).
+/**
+ * Escapes leading spreadsheet formula prefixes inside CSV cell values.
+ */
+export function sanitizeCsvCell(raw) {
+  const str = String(raw);
+  const trimmed = str.trimStart();
+  if (!trimmed) return str;
+  const first = trimmed[0];
+  if (first === "=" || first === "+" || first === "@" || first === "\t" || first === "\r") {
+    return `'${str}`;
+  }
+  if (first === "-" && !/^-[£$€]?[\d,]+(?:\.\d+)?%?$/.test(trimmed)) {
+    return `'${str}`;
+  }
+  return str;
+}
+
+/**
+ * Triggers an authenticated browser download of tabular CSV data.
  * Accepts either a pre-formatted CSV string or a 2D array of rows.
  */
 export function downloadCsv(filename, content) {
-  const sanitizeCsvCell = (raw) => {
-    const str = String(raw);
-    const trimmed = str.trimStart();
-    if (!trimmed) return str;
-    const first = trimmed[0];
-    if (first === "=" || first === "+" || first === "@" || first === "\t" || first === "\r") {
-      return `'${str}`;
-    }
-    if (first === "-" && !/^-[£$€]?[\d,]+(?:\.\d+)?%?$/.test(trimmed)) {
-      return `'${str}`;
-    }
-    return str;
-  };
-
   let csvText = "";
   if (Array.isArray(content)) {
     csvText = content
@@ -3512,13 +3517,46 @@ export function assertTrustedOrigin(req, res) {
       }
       return false;
     }
-  } else if (secFetchSite === "cross-site") {
+  } else if (secFetchSite && secFetchSite !== "same-origin" && secFetchSite !== "none") {
     if (res && typeof res.status === "function") {
       res.status(403).json({ success: false, error: "Forbidden: Cross-site request blocked." });
     }
     return false;
+  } else if (
+    process.env.VERCEL === "1" &&
+    req.headers.cookie &&
+    !req.headers.authorization &&
+    !req.headers["x-cron-secret"] &&
+    !req.headers["x-internal-secret"] &&
+    !secFetchSite
+  ) {
+    if (res && typeof res.status === "function") {
+      res.status(403).json({ success: false, error: "Forbidden: Missing origin header on cookie-authenticated request." });
+    }
+    return false;
   }
 
+  return true;
+}
+
+/**
+ * Guards OAuth /connect entrypoints for both POST mutations and cross-site top-level GET navigations.
+ */
+export function assertTrustedOAuthConnectNavigation(req, res = null) {
+  if (!req || !req.headers) return false;
+  if (req.method === "POST") {
+    return assertTrustedOrigin(req, res);
+  }
+  const secFetchSite = String(req.headers["sec-fetch-site"] || "").trim().toLowerCase();
+  if (secFetchSite && secFetchSite !== "same-origin" && secFetchSite !== "none") {
+    if (res && typeof res.status === "function") {
+      res.status(403).json({ error: "Forbidden: Cross-site OAuth initiation blocked." });
+    }
+    return false;
+  }
+  if (req.headers.origin || req.headers.referer) {
+    return assertTrustedOrigin(req, res);
+  }
   return true;
 }
 
@@ -3891,17 +3929,20 @@ export function resolveCanonicalOAuthHost(req) {
   const isPreviewHost = Boolean(previewHost && reqHostRaw === previewHost);
   let prodHost = "";
   try {
+    const rawAppBase = String(process.env.APP_BASE_URL || "").trim();
+    const normalizedAppBase = rawAppBase && !/^https?:\/\//i.test(rawAppBase) ? `https://${rawAppBase}` : rawAppBase;
     prodHost =
-      (process.env.APP_BASE_URL ? new URL(process.env.APP_BASE_URL).host : "") ||
+      (normalizedAppBase ? new URL(normalizedAppBase).host : "") ||
       process.env.VERCEL_PROJECT_PRODUCTION_URL ||
       process.env.VERCEL_URL ||
       "";
   } catch { }
   const isProd = process.env.NODE_ENV === "production";
+  const isConfiguredProdHost = Boolean(prodHost && reqHostRaw === String(prodHost).trim().toLowerCase());
   const host =
-    isPulseHost || isPreviewHost || isLocalHost
+    isPulseHost || isPreviewHost || isLocalHost || isConfiguredProdHost
       ? reqHostRaw
-      : prodHost || (!isProd && reqHostRaw ? reqHostRaw : "app.pulsedashboard.co.uk");
+      : prodHost || "app.pulsedashboard.co.uk";
   const isLocal = isLocalHost || (!isProd && (host.startsWith("localhost") || host.startsWith("127.0.0.1")));
   const proto = isLocal ? (req?.headers?.["x-forwarded-proto"] || "http") : "https";
   return { host, proto };
@@ -5239,5 +5280,149 @@ export function resolveJobAddedBadgeInfo(
     tooltip,
   };
 }
+
+const INTERNAL_ERROR_LEAK_RE =
+  /\b(?:pulse_[a-z0-9_]+|tenant_key_info|accounting_balance_sheet_snapshots|bank_recon_[a-z0-9_]+|master_sheet_grids|client_setup_state|system_config|ai_usage_logs|pgrst\d+|violates\s+(?:unique|foreign\s+key|check|not-null)\s+constraint|relation\s+["']?[a-z0-9_.]+["']?\s+does\s+not\s+exist|column\s+["']?[a-z0-9_.]+["']?\s+(?:of\s+relation|does\s+not\s+exist)|syntax\s+error\s+at\s+or\s+near|duplicate\s+key\s+value|supabase|postgrest|gaxios|econnrefused|etimedout)\b/i;
+
+/**
+ * Masks database schema/PostgREST/stack strings and Google spreadsheet jargon from error text
+ * returned to non-admin callers.
+ */
+export function sanitizeNonAdminServerErrorMessage(rawMessage, fallbackMsg = "An unexpected error occurred.") {
+  const msg = String(rawMessage || "").trim();
+  if (!msg) return fallbackMsg;
+  if (INTERNAL_ERROR_LEAK_RE.test(msg)) {
+    return fallbackMsg;
+  }
+  return sanitizeSpreadsheetTerms(msg) || fallbackMsg;
+}
+
+/**
+ * Formats caught API error messages strictly separating System Admin diagnostics from non-admin users.
+ */
+export function formatSafeApiError(err, sessionUser, fallbackMsg = "An unexpected error occurred.") {
+  const isSysAdmin = Boolean(sessionUser && !sessionUser.isReadOnly && (sessionUser.isAdmin || sessionUser.role === "Admin"));
+  if (isSysAdmin) {
+    return err?.message || fallbackMsg;
+  }
+  if (err?.isPublicClientError === true && typeof err?.message === "string" && err.message.trim()) {
+    return sanitizeNonAdminServerErrorMessage(err.message, fallbackMsg);
+  }
+  return fallbackMsg;
+}
+
+/**
+ * Redacts cached integration status payloads consistently across both `/api/integrations/status`
+ * and SSR `__NEXT_DATA__` hydration for non-admin sessions.
+ */
+export function redactIntegrationsStatusForUser(rawIntegrations, sessionUser, {
+  allowPmaDetails = false,
+  matchesClientFn = null,
+} = {}) {
+  if (!rawIntegrations || typeof rawIntegrations !== "object") return rawIntegrations;
+  const isAdmin = Boolean(sessionUser && !sessionUser.isReadOnly && (sessionUser.isAdmin || sessionUser.role === "Admin"));
+  const assignedList = Array.isArray(sessionUser?.assignedClients) ? sessionUser.assignedClients : [];
+
+  const redactMetaObj = (meta, isXeroTool) => {
+    if (!meta || typeof meta !== "object") return meta;
+    const {
+      availableTenants: _at,
+      suggestedTenant: _st,
+      azureTenantId: _azT,
+      azureClientId: _azC,
+      lastError: _le,
+      ...rest
+    } = meta;
+    if (!allowPmaDetails) {
+      delete rest.url;
+      delete rest.driveId;
+      delete rest.fileId;
+      delete rest.siteUrl;
+      delete rest.userEmail;
+      delete rest.authorizedByPulseEmail;
+    }
+    return isXeroTool ? { ...rest, availableTenants: [] } : rest;
+  };
+
+  let allClients = Array.isArray(rawIntegrations.allClients) ? rawIntegrations.allClients : [];
+  if (!isAdmin) {
+    const matchName = typeof matchesClientFn === "function"
+      ? matchesClientFn
+      : (a, b) => String(a || "").trim().toLowerCase() === String(b || "").trim().toLowerCase();
+
+    allClients = allClients
+      .filter((c) => assignedList.some((assigned) => matchName(assigned, c?.clientName)))
+      .map((c) => {
+        const copy = { ...c };
+        delete copy.autoUpdatesRow;
+        delete copy.rowNumber;
+        delete copy.clientSheetId;
+        delete copy.masterSheetId;
+        delete copy.lastError;
+        if (copy.integrations && typeof copy.integrations === "object") {
+          const nextInts = { ...copy.integrations };
+          for (const [tKey, tVal] of Object.entries(nextInts)) {
+            if (!tVal || typeof tVal !== "object") continue;
+            const { availableTenants: _at, suggestedTenant: _st, lastError: _le, metadata: tMeta, ...tRest } = tVal;
+            const nextMeta = redactMetaObj(tMeta, tKey === "xero");
+            nextInts[tKey] = {
+              ...tRest,
+              ...(tKey === "xero" ? { availableTenants: [] } : {}),
+              ...(nextMeta !== undefined ? { metadata: nextMeta } : {}),
+            };
+          }
+          copy.integrations = nextInts;
+        }
+        if (copy.accountingStatus) {
+          const { availableTenants: _aat, suggestedTenant: _ast, lastError: _ale, metadata: aMeta, ...aRest } = copy.accountingStatus;
+          copy.accountingStatus = {
+            ...aRest,
+            availableTenants: [],
+            metadata: redactMetaObj(aMeta, true),
+          };
+        }
+        if (copy.automationHealth) {
+          copy.automationHealth = {
+            crm: copy.automationHealth.crm ? {
+              ...copy.automationHealth.crm,
+              ...(typeof copy.automationHealth.crm.summary === "string"
+                ? { summary: sanitizeSpreadsheetTerms(copy.automationHealth.crm.summary) }
+                : {}),
+              ...(typeof copy.automationHealth.crm.signalFeedback === "string"
+                ? { signalFeedback: sanitizeSpreadsheetTerms(copy.automationHealth.crm.signalFeedback) }
+                : {}),
+            } : copy.automationHealth.crm,
+            accounting: copy.automationHealth.accounting ? {
+              ...copy.automationHealth.accounting,
+              ...(typeof copy.automationHealth.accounting.summary === "string"
+                ? { summary: sanitizeSpreadsheetTerms(copy.automationHealth.accounting.summary) }
+                : {}),
+              ...(typeof copy.automationHealth.accounting.signalFeedback === "string"
+                ? { signalFeedback: sanitizeSpreadsheetTerms(copy.automationHealth.accounting.signalFeedback) }
+                : {}),
+            } : copy.automationHealth.accounting,
+          };
+        }
+        if (typeof copy.error === "string") {
+          copy.error = "Failed to load configuration.";
+        }
+        return copy;
+      });
+  }
+
+  const sharedXero = isAdmin && rawIntegrations.sharedXero
+    ? {
+      ...rawIntegrations.sharedXero,
+      availableTenants: rawIntegrations.sharedXero.availableTenants || [],
+    }
+    : null;
+
+  return {
+    ...rawIntegrations,
+    allClients,
+    sharedXero,
+  };
+}
+
 
 

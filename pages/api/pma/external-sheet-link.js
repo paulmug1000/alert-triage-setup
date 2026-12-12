@@ -14,6 +14,7 @@ import { resolveSupabaseSheetContext } from "../../../services/masterEngineServi
 import { logPmaActivity } from "../../../services/pmaLogger.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 import {
+  SERVICE_ACCOUNT_EMAIL,
   inspectExternalGoogleSheet,
   previewExternalSheetCell,
   linkJobFieldToExternalSheet,
@@ -22,7 +23,7 @@ import {
   isClientExternalSheetLinkingEnabled,
 } from "../../../services/externalSheetLinksService.js";
 
-const ALLOWED_ACTIONS = new Set(["inspect", "preview", "link", "unlink", "sync_now"]);
+const ALLOWED_ACTIONS = new Set(["config", "inspect", "preview", "link", "unlink", "sync_now"]);
 
 export default async function handler(req, res) {
   if (req.method !== "POST") {
@@ -93,6 +94,13 @@ export default async function handler(req, res) {
   }));
 
   try {
+    if (action === "config") {
+      return res.status(200).json({
+        success: true,
+        serviceAccountEmail: isSysAdmin ? SERVICE_ACCOUNT_EMAIL : null,
+      });
+    }
+
     if (action === "inspect" || action === "preview") {
       const enabled = await isClientExternalSheetLinkingEnabled({
         clientId: ctx.clientId,
@@ -123,7 +131,11 @@ export default async function handler(req, res) {
           error: isSysAdmin ? inspectRes.error : sanitizeSpreadsheetTerms(inspectRes.error || "Unable to inspect external source."),
         });
       }
-      return res.status(200).json({ success: true, ...inspectRes });
+      return res.status(200).json({
+        success: true,
+        ...inspectRes,
+        ...(isSysAdmin ? { serviceAccountEmail: SERVICE_ACCOUNT_EMAIL } : {}),
+      });
     }
 
     if (action === "preview") {
@@ -206,7 +218,10 @@ export default async function handler(req, res) {
     }
   } catch (err) {
     const status = Number(err?.statusCode) || 500;
-    const msg = sessionUser.isAdmin ? (err?.message || "Failed.") : sanitizeSpreadsheetTerms(err?.message || "Request failed.");
+    const isSafeClientErr = status >= 400 && status < 500 && err?.isPublicClientError === true;
+    const msg = isSysAdmin
+      ? (err?.message || "Failed.")
+      : (isSafeClientErr ? sanitizeSpreadsheetTerms(err?.message || "Request failed.") : "Request failed.");
     return res.status(status).json({ success: false, error: msg });
   }
 }

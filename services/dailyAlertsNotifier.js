@@ -914,11 +914,11 @@ export async function checkAndNotifyTabErrors({
   if (errorDetails.length > 0) {
     const emailUser = process.env.PMA_EMAIL_USER || "pulse@pulsedashboard.co.uk";
     const emailPass = process.env.PMA_EMAIL_APP_PASSWORD;
-    const recipient = recipientOverride || process.env.DAILY_ALERTS_RECIPIENT || "paul@gothrive.uk";
+    const recipient = String(recipientOverride || process.env.DAILY_ALERTS_RECIPIENT || process.env.WATCHDOG_ALERT_EMAIL || "").trim();
     const subject = "[AMD] Errors present";
     const textBody = errorDetails.join("\n");
 
-    if (!dryRunEmail && emailPass) {
+    if (!dryRunEmail && emailPass && recipient) {
       const transporter = nodemailer.createTransport({
         host: "smtp.gmail.com",
         port: 465,
@@ -940,7 +940,7 @@ export async function checkAndNotifyTabErrors({
         summary: `${subject}: ${errorDetails.join("; ")}`,
       }).catch(() => { });
     } else {
-      console.warn(`⚠️ [AMD Errors] ${dryRunEmail ? "Dry-run" : "PMA_EMAIL_APP_PASSWORD not set"}. Would send to ${recipient}: ${errorDetails.join("; ")}`);
+      console.warn(`⚠️ [AMD Errors] ${dryRunEmail ? "Dry-run" : !recipient ? "DAILY_ALERTS_RECIPIENT / WATCHDOG_ALERT_EMAIL not set" : "PMA_EMAIL_APP_PASSWORD not set"}. ${recipient ? `Would send to ${recipient}: ` : ""}${errorDetails.join("; ")}`);
     }
   }
 
@@ -2803,7 +2803,7 @@ export async function checkAndNotifyClientParity({
       const emailUser = process.env.PMA_EMAIL_USER || "pulse@pulsedashboard.co.uk";
       const emailPass = process.env.PMA_EMAIL_APP_PASSWORD;
       const appUrl = normalizeDigestAppBaseUrl_(process.env.APP_BASE_URL);
-      const recipient = recipientOverride || process.env.DAILY_ALERTS_RECIPIENT || "paul@gothrive.uk";
+      const recipient = String(recipientOverride || process.env.DAILY_ALERTS_RECIPIENT || process.env.WATCHDOG_ALERT_EMAIL || "").trim();
 
       emailSubject = `Pulse parity check: disparities detected (${newlyFlagged.length} client${newlyFlagged.length === 1 ? "" : "s"})`;
       emailHtml = buildParityAlertHtml_({
@@ -2825,7 +2825,7 @@ export async function checkAndNotifyClientParity({
           .join("\n\n") +
         `\n\nOpen Pulse Management Area: ${appUrl}/pma`;
 
-      if (!dryRunEmail && emailPass) {
+      if (!dryRunEmail && emailPass && recipient) {
         const transporter = nodemailer.createTransport({
           host: "smtp.gmail.com",
           port: 465,
@@ -2849,6 +2849,8 @@ export async function checkAndNotifyClientParity({
           action: "Parity Disparity Alert Sent",
           summary: `${emailSubject}: ${newlyFlagged.map((c) => c.clientName).join(", ")}`,
         }).catch(() => { });
+      } else if (!recipient) {
+        console.warn("CRON: Skipping parity alert email because DAILY_ALERTS_RECIPIENT / WATCHDOG_ALERT_EMAIL is not configured.");
       }
     }
 

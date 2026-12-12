@@ -161,6 +161,7 @@ import {
 import {
   matchesClientName,
   sanitizeSpreadsheetTerms,
+  sanitizeNonAdminServerErrorMessage,
   sanitizeTriageOptionsForNonAdmin_,
   sanitizeNoActionResultsMapForNonAdmin_,
   sanitizeTriageAlertCollectionForNonAdmin_,
@@ -261,6 +262,11 @@ export default async function handler(req, res) {
   if (req.method === "OPTIONS") {
     res.status(200).end();
     return;
+  }
+
+  if (req.method !== "GET" && req.method !== "POST") {
+    res.setHeader("Allow", "GET, POST");
+    return res.status(405).json({ success: false, error: "Method not allowed" });
   }
 
   installApi500TelemetryHook(req, res);
@@ -538,30 +544,6 @@ export default async function handler(req, res) {
       });
     }
 
-    const FAST_NO_SHEETS_ACTIONS = new Set([
-      "get_session",
-      "logout",
-      "get_refresh_status",
-      "get_alerts",
-      "get_precomputed",
-      "get_system_health",
-      "clear_api_500_errors",
-      "get_reporting_allowlists",
-    ]);
-
-    const isEomAction = typeof action === "string" && action.startsWith("eom_");
-    const skipEagerSheets =
-      FAST_NO_SHEETS_ACTIONS.has(action) ||
-      (isEomAction && (await isSupabaseControlPlaneActive().catch(() => false)));
-
-    const sheets = skipEagerSheets
-      ? null
-      : await getSheetsClient({
-        pool: BACKGROUND_POOL_ACTIONS.has(action) ? "background" : "interactive",
-      });
-
-    console.log(`\n📍 API Request: method=${req.method}, action=${action}, bodyKeys=${Object.keys(req.body || {}).join(",")}, bodySize=${JSON.stringify(req.body || {}).length}`);
-
     // Public endpoints that do not require an active user session
     const PUBLIC_ACTIONS = new Set(["send_otp", "verify_otp", "get_session", "logout"]);
 
@@ -630,20 +612,24 @@ export default async function handler(req, res) {
       }
     }
 
+    if (req.method === "POST" && !isSystemAuthorized && !assertTrustedOrigin(req, res)) {
+      return;
+    }
+
     req.isSystemAuthorized = Boolean(isSystemAuthorized);
     req.isReportingAuthorized = Boolean(isReportingAuthorized);
     req.isCronAuthorized = Boolean(isCronAuthorized);
 
     const sessionUser = isSystemAuthorized
       ? null
-      : await resolveLiveSessionUser(req, res, { sheets });
+      : await resolveLiveSessionUser(req, res);
     installSheetIdBoundary(req, res, sessionUser);
     const callerIsAdmin = Boolean(isSystemAuthorized || (sessionUser && !sessionUser.isReadOnly && (sessionUser.isAdmin || sessionUser.role === "Admin")));
     const formatTriageError = (err, fallback = "Request failed.") => (
-      callerIsAdmin ? (err?.message || fallback) : sanitizeSpreadsheetTerms(fallback)
+      callerIsAdmin ? (err?.message || fallback) : sanitizeNonAdminServerErrorMessage(fallback, fallback)
     );
 
-    // Wrap res.json inside request lifecycle so non-admin callers never receive leaked spreadsheet terms from inner catch blocks
+    // Wrap res.json inside request lifecycle so non-admin callers never receive leaked spreadsheet terms or DB schema from inner catch blocks
     const rawJsonFn = res.json.bind(res);
     res.json = (body) => {
       if (
@@ -654,16 +640,46 @@ export default async function handler(req, res) {
         body.success === false &&
         typeof body.error === "string"
       ) {
-        return rawJsonFn({ ...body, error: sanitizeSpreadsheetTerms(body.error) });
+        const safeErr = Number(res.statusCode || 200) >= 500
+          ? "An unexpected error occurred."
+          : sanitizeNonAdminServerErrorMessage(body.error, "Request failed.");
+        return rawJsonFn({ ...body, error: safeErr });
       }
       return rawJsonFn(body);
     };
 
-    if (req.method === "POST" && !isSystemAuthorized && !assertTrustedOrigin(req, res)) {
-      return;
+    // Enforce authentication gateway before initializing Sheets pools or logging payloads
+    if (!PUBLIC_ACTIONS.has(action) && !isSystemAuthorized) {
+      if (!sessionUser) {
+        return res.status(401).json({ success: false, error: "Unauthorized: Active session required" });
+      }
     }
 
-    // Enforce authentication gateway across all protected actions
+    const FAST_NO_SHEETS_ACTIONS = new Set([
+      "get_session",
+      "logout",
+      "get_refresh_status",
+      "get_alerts",
+      "get_precomputed",
+      "get_system_health",
+      "clear_api_500_errors",
+      "get_reporting_allowlists",
+    ]);
+
+    const isEomAction = typeof action === "string" && action.startsWith("eom_");
+    const skipEagerSheets =
+      FAST_NO_SHEETS_ACTIONS.has(action) ||
+      (isEomAction && (await isSupabaseControlPlaneActive().catch(() => false)));
+
+    const sheets = skipEagerSheets
+      ? null
+      : await getSheetsClient({
+        pool: BACKGROUND_POOL_ACTIONS.has(action) ? "background" : "interactive",
+      });
+
+    console.log(`\n📍 API Request: method=${req.method}, action=${action}, bodyKeys=${Object.keys(req.body || {}).join(",")}, contentLength=${req.headers?.["content-length"] || "0"}`);
+
+    // Enforce authentication role checks across all protected actions
     if (!PUBLIC_ACTIONS.has(action) && !isSystemAuthorized) {
       if (!sessionUser) {
         return res.status(401).json({ success: false, error: "Unauthorized: Active session required" });
@@ -2166,6 +2182,9 @@ export default async function handler(req, res) {
       req.body.forceAI = true;
       return await handleAnalyzeAlert(req, res, sheets);
     } else if (action === "analyze_alert") {
+      if (!callerIsAdmin && req.body && typeof req.body === "object") {
+        req.body.forceAI = false;
+      }
       return await handleAnalyzeAlert(req, res, sheets);
     } else if (action === "accept_option") {
       return await handleAcceptOption(req, res, sheets, sessionUser);

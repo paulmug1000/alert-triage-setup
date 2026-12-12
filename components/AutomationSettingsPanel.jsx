@@ -1,6 +1,7 @@
-import React from "react";
+import React, { useState, useEffect } from "react";
 import AdminSettingNoteTooltip from "./AdminSettingNoteTooltip";
-import { MASTER_SHEET_SETTING_NOTES } from "../config/masterSheetSettingNotes";
+
+let _cachedAdminSettingNotes = null;
 
 const MONTHS_COMPARE_OPTIONS = ["1", "3", "6", "7", "12", "13"];
 const INVOICE_HANDLING_METHOD_OPTIONS = ["None", "Look for slot", "Create new job", "Look then create"];
@@ -65,7 +66,26 @@ export default function AutomationSettingsPanel({
   showCellRefs = true,
   showHeader = true,
   highlightedSettingId = "",
+  settingNotes = null,
 }) {
+  const [fallbackNotes, setFallbackNotes] = useState(_cachedAdminSettingNotes);
+
+  useEffect(() => {
+    if (!isAdmin || settingNotes || _cachedAdminSettingNotes) return;
+    let active = true;
+    fetch("/api/client-settings?mode=admin_setting_notes")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && data?.success && data.masterSheetSettingNotes) {
+          _cachedAdminSettingNotes = data.masterSheetSettingNotes;
+          setFallbackNotes(data.masterSheetSettingNotes);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isAdmin, settingNotes]);
   const highlightStyle = (settingId) =>
     highlightedSettingId && settingId && highlightedSettingId === settingId
       ? {
@@ -87,7 +107,8 @@ export default function AutomationSettingsPanel({
 
   const renderAdminNote = (noteKey) => {
     if (!isAdmin || !noteKey) return null;
-    const notes = MASTER_SHEET_SETTING_NOTES[noteKey];
+    const activeNotesMap = settingNotes || fallbackNotes || {};
+    const notes = activeNotesMap[noteKey];
     if (!notes || notes.length === 0) return null;
     return <AdminSettingNoteTooltip isAdmin={isAdmin} notes={notes} />;
   };

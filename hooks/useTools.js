@@ -136,6 +136,9 @@ export function useTools({
         if (!toolsScriptsLoaded) await loadToolsScripts();
         const arrayBuffer = await file.arrayBuffer();
         const pdf = await window.pdfjsLib.getDocument({ data: new Uint8Array(arrayBuffer), isEvalSupported: false }).promise;
+        if (pdf.numPages > 25) {
+          throw new Error("PDF exceeds the maximum of 25 pages.");
+        }
         const scale = 2;
         const images = [];
 

@@ -1,8 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { CrmSyncIcon } from "./CrmSyncBadge";
 
-const SERVICE_ACCOUNT_EMAIL = "alert-triage-backend@automation-commander.iam.gserviceaccount.com";
-
 export function ExternalSheetSyncIcon({ size = 13, status = "unlinked", title = "" }) {
   let color = "#64748b";
   let bg = "#f1f5f9";
@@ -49,6 +47,7 @@ export default function ExternalSheetLinkModal({
   fieldType = "revenue",
   currentLink = null,
   currencySymbol = "£",
+  isAdmin = false,
   onSaved,
 }) {
   const [spreadsheetUrl, setSpreadsheetUrl] = useState("");
@@ -67,6 +66,7 @@ export default function ExternalSheetLinkModal({
 
   const [previewResult, setPreviewResult] = useState(null);
   const [errorMsg, setErrorMsg] = useState("");
+  const [serviceAccountEmail, setServiceAccountEmail] = useState("");
 
   useEffect(() => {
     if (!isOpen) return;
@@ -79,6 +79,26 @@ export default function ExternalSheetLinkModal({
     setPreviewResult(null);
     setErrorMsg("");
     setCopiedEmail(false);
+    if (!isAdmin) {
+      setServiceAccountEmail("");
+    } else if (clientId || clientName) {
+      fetch("/api/pma/external-sheet-link", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "config",
+          ...(clientId ? { clientId } : {}),
+          clientName,
+        }),
+      })
+        .then((r) => r.json())
+        .then((d) => {
+          if (d?.success && d.serviceAccountEmail) {
+            setServiceAccountEmail(String(d.serviceAccountEmail));
+          }
+        })
+        .catch(() => { });
+    }
     if (currentLink?.spreadsheetUrl) {
       handleInspectUrl(currentLink.spreadsheetUrl, { preserveSheetName: currentLink.sheetName });
     }
@@ -367,44 +387,52 @@ export default function ExternalSheetLinkModal({
               gap: "4px",
             }}
           >
-            <div>
-              Ensure the external Google Sheet grants at least <strong>Viewer</strong> access to the Pulse service account:
-            </div>
-            <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-              <code
-                style={{
-                  fontSize: "11px",
-                  background: "#ffffff",
-                  padding: "2px 6px",
-                  borderRadius: "4px",
-                  border: "1px solid #bae6fd",
-                  color: "#0c4a6e",
-                  wordBreak: "break-all",
-                }}
-              >
-                {SERVICE_ACCOUNT_EMAIL}
-              </code>
-              <button
-                type="button"
-                onClick={() => {
-                  navigator.clipboard?.writeText(SERVICE_ACCOUNT_EMAIL);
-                  setCopiedEmail(true);
-                  setTimeout(() => setCopiedEmail(false), 2000);
-                }}
-                style={{
-                  fontSize: "11px",
-                  padding: "2px 8px",
-                  borderRadius: "4px",
-                  border: "1px solid #7dd3fc",
-                  background: "#ffffff",
-                  color: "#0369a1",
-                  fontWeight: "600",
-                  cursor: "pointer",
-                }}
-              >
-                {copiedEmail ? "Copied" : "Copy"}
-              </button>
-            </div>
+            {isAdmin && serviceAccountEmail ? (
+              <>
+                <div>
+                  Ensure the external Google Sheet grants at least <strong>Viewer</strong> access to the Pulse service account:
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                  <code
+                    style={{
+                      fontSize: "11px",
+                      background: "#ffffff",
+                      padding: "2px 6px",
+                      borderRadius: "4px",
+                      border: "1px solid #bae6fd",
+                      color: "#0c4a6e",
+                      wordBreak: "break-all",
+                    }}
+                  >
+                    {serviceAccountEmail}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(serviceAccountEmail);
+                      setCopiedEmail(true);
+                      setTimeout(() => setCopiedEmail(false), 2000);
+                    }}
+                    style={{
+                      fontSize: "11px",
+                      padding: "2px 8px",
+                      borderRadius: "4px",
+                      border: "1px solid #7dd3fc",
+                      background: "#ffffff",
+                      color: "#0369a1",
+                      fontWeight: "600",
+                      cursor: "pointer",
+                    }}
+                  >
+                    {copiedEmail ? "Copied" : "Copy"}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <div>
+                Ensure the external source has already been authorised for read access. Contact an administrator if a new external source needs access configured.
+              </div>
+            )}
           </div>
 
           {isLinked && (

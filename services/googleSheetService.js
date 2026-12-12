@@ -336,6 +336,36 @@ export function extractCanonicalGoogleSheetId_(input) {
   return null;
 }
 
+const FORBIDDEN_INTERNAL_PULSE_TAB_NAMES = new Set([
+  "keyinfo",
+  "confirmed",
+  "pipeline",
+  "outgoings",
+  "salaries",
+  "cash",
+  "dashboard",
+  "performance",
+  "plcomp",
+  "invcomp",
+  "dircomp",
+  "crmcomp",
+  "timecomp",
+  "autoupdates",
+  "repcontrol",
+  "outgnotes",
+  "datafromcrm",
+  "crmlist",
+  "datachgalert",
+  "nbtofind",
+  "appdata",
+  "errorcheck",
+]);
+
+export function hasForbiddenInternalPulseTabs(tabTitles = []) {
+  if (!Array.isArray(tabTitles)) return false;
+  return tabTitles.some((t) => FORBIDDEN_INTERNAL_PULSE_TAB_NAMES.has(String(t || "").trim().toLowerCase()));
+}
+
 /**
  * Ensures a spreadsheet ID is an external CRM spreadsheet and NOT an internal
  * Pulse control-plane, template, Master, or Client spreadsheet (CRIT-03 remediation).
@@ -373,11 +403,11 @@ export async function assertExternalCrmSpreadsheet(sheets, spreadsheetId) {
           v.clientTemplateId,
           v.masterTemplateId,
           v.reconTemplateId,
-          extractSheetIdFromUrl(v.clientTemplateUrl),
-          extractSheetIdFromUrl(v.masterTemplateUrl),
-          extractSheetIdFromUrl(v.reconTemplateUrl),
+          v.clientTemplateUrl,
+          v.masterTemplateUrl,
+          v.reconTemplateUrl,
         ]
-          .map((id) => String(id || "").trim())
+          .map((raw) => extractCanonicalGoogleSheetId_(raw) || extractSheetIdFromUrl(raw))
           .filter(Boolean);
         if (tplIds.includes(cleanId)) {
           throw new Error("Access denied: Cannot link or inspect an internal Pulse resource.");
@@ -390,9 +420,9 @@ export async function assertExternalCrmSpreadsheet(sheets, spreadsheetId) {
             c.client_sheet_id,
             c.master_sheet_id,
             c.recon_sheet_id,
-            extractSheetIdFromUrl(c.client_sheet_url),
+            c.client_sheet_url,
           ]
-            .map((id) => String(id || "").trim())
+            .map((raw) => extractCanonicalGoogleSheetId_(raw) || extractSheetIdFromUrl(raw))
             .filter(Boolean);
           if (ids.includes(cleanId)) {
             throw new Error("Access denied: Cannot link or inspect an internal Pulse resource.");
@@ -488,6 +518,10 @@ export async function inspectGoogleSpreadsheet({
     rowCount: s.properties?.gridProperties?.rowCount || 0,
     columnCount: s.properties?.gridProperties?.columnCount || 0
   }));
+
+  if (hasForbiddenInternalPulseTabs(tabs.map((t) => t.title))) {
+    throw new Error("Access denied: Cannot link or inspect an internal Pulse resource.");
+  }
 
   const targetTab = tabName || tabs[0]?.title || "Sheet1";
 

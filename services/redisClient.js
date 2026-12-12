@@ -70,8 +70,14 @@ export async function ensureRedisConnected(timeoutMs = 500) {
         new Promise((resolve) => setTimeout(resolve, timeoutMs)),
       ]);
     }
+    if (redisClient?.isOpen && !redisClient?.isReady) {
+      await Promise.race([
+        new Promise((resolve) => redisClient.once("ready", resolve)),
+        new Promise((resolve) => setTimeout(resolve, Math.min(timeoutMs, 300))),
+      ]);
+    }
   } catch { }
-  return Boolean(redisClient?.isOpen);
+  return Boolean(redisClient?.isReady || redisClient?.isOpen);
 }
 
 /**

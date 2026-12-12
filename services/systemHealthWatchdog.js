@@ -13,7 +13,7 @@
  *   7-17. Data integrity, circuit breakers, Stage 5 DAG, bridge capacity
  *   18. Interactive & backend API HTTP 5xx server error ring buffer (`<= 2h`)
  *
- * Emails `paul@gothrive.uk` (or `DAILY_ALERTS_RECIPIENT`) on new or resolved
+ * Emails `WATCHDOG_ALERT_EMAIL` / `DAILY_ALERTS_RECIPIENT` on new or resolved
  * incidents with incident deduplication in `system_config`, and exposes fast
  * cached status to PMA Admins (`getSystemHealthSummary`).
  */
@@ -2857,7 +2857,7 @@ export async function checkAndNotifySystemHealth({
     const emailUser = process.env.PMA_EMAIL_USER || "pulse@pulsedashboard.co.uk";
     const emailPass = process.env.PMA_EMAIL_APP_PASSWORD;
     const appUrl = process.env.APP_BASE_URL || "https://app.pulsedashboard.co.uk";
-    const recipient = recipientOverride || process.env.DAILY_ALERTS_RECIPIENT || "paul@gothrive.uk";
+    const recipient = String(recipientOverride || process.env.WATCHDOG_ALERT_EMAIL || process.env.DAILY_ALERTS_RECIPIENT || "").trim();
 
     if (issuesToNotify.length > 0) {
       emailSubject = `Pulse system monitor: ${issuesToNotify.length} pipeline ${issuesToNotify.length === 1 ? "issue" : "issues"} detected`;
@@ -2879,7 +2879,7 @@ export async function checkAndNotifySystemHealth({
       (resolvedIncidents.length > 0 ? `\n\nResolved: ${resolvedIncidents.join(", ")}` : "") +
       `\n\nOpen Pulse Management Area: ${appUrl}/pma`;
 
-    if (!dryRunEmail && emailPass) {
+    if (!dryRunEmail && emailPass && recipient) {
       const transporter = nodemailer.createTransport({
         host: "smtp.gmail.com",
         port: 465,
@@ -2905,6 +2905,8 @@ export async function checkAndNotifySystemHealth({
           resolved: resolvedIncidents,
         },
       }).catch(() => { });
+    } else if (!recipient) {
+      console.warn("CRON Watchdog: Skipping alert email because WATCHDOG_ALERT_EMAIL / DAILY_ALERTS_RECIPIENT is not configured.");
     }
   }
 

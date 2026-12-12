@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Spinner from "./Spinner";
+import { downloadCsv } from "../utils/helpers";
 
 const MASTER_COMP_TABS = ["InvComp", "DirComp", "CRMComp", "PLComp", "TimeComp", "Outgoings"];
 const BRIDGE_TABS = ["Confirmed", "Pipeline", "Outgoings", "OutgNotes", "NBtoFind", "Salaries", "Budget", "Cash", "KeyInfo"];
@@ -18,27 +19,14 @@ function formatCellPreview(val) {
 }
 
 function downloadCsvFile(filename, headers, rows) {
-  const esc = (v) => {
-    const s = formatCellPreview(v);
-    if (/[",\n\r]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
-    return s;
-  };
-  const lines = [];
+  const out = [];
   if (Array.isArray(headers) && headers.length > 0) {
-    lines.push(headers.map(esc).join(","));
+    out.push(headers.map(formatCellPreview));
   }
   for (const r of rows || []) {
-    lines.push((Array.isArray(r) ? r : []).map(esc).join(","));
+    out.push((Array.isArray(r) ? r : []).map(formatCellPreview));
   }
-  const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  downloadCsv(filename, out);
 }
 
 function formatRowDetailValue(val) {

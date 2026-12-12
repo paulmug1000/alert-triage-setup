@@ -41,7 +41,7 @@ import {
 
 export const REPORTING_CONTROL_SHEET_ID = "1uAJS6ZWn0o-GPU9Ea3DIVU9nzQoRnXrMfmBcQYHNJ_s";
 export const CLIENT_VERSION_TRACKER_SHEET_ID = "1tx4rRD55-W53-B9Z_kMAJjXMf0nrIE9CCczYXFR84co";
-export const DEFAULT_REPORTING_WEBAPP_URL = "https://script.google.com/macros/s/AKfycbzHt00OpXWt8ztCDLC81bnYYUAlbQlAUG6o4fcfH8r5aFGL83j-l39Sd-v4pzJcCSZD/exec";
+export const DEFAULT_REPORTING_WEBAPP_URL = "";
 
 function parseHeaderToMonthKey_(headerStr) {
   if (!headerStr) return "";

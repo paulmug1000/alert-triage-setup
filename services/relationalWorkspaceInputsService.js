@@ -4876,7 +4876,8 @@ export async function updateOutgoingNoteDirect({
   } else {
     rowNum = NaN;
     const sec = String(existing.section || "").toLowerCase();
-    if (!canViewSalaries && ["salary", "pension_ni", "tax", "dividend", "directors_loan"].includes(sec)) {
+    const restrictedName = /(?:salar|divid|payroll|wages|remuneration|net pay|director|pension|paye|\bnic\b)/i.test(String(existing.name || ""));
+    if (!canViewSalaries && (["salary", "pension_ni", "tax", "dividend", "directors_loan"].includes(sec) || restrictedName)) {
       throw Object.assign(new Error("Forbidden: Access to salary and dividend rows is restricted."), { statusCode: 403 });
     }
     const isEditableSec =

@@ -22,7 +22,7 @@ import { getIntegrationStatus, INTEGRATIONS_STATUS_CACHE_KEY } from "./vaultServ
 import { getSheetsClient, getDriveClient, withRetry, extractSheetIdFromUrl, sanitizeFormulaInput, getServiceAccountPoolEmails, getPrimaryRawGoogleClients } from "./sheetsClient.js";
 import { ensureOutboundOnlyTabProtections } from "./sheetBridge/sheetBridgeProtectionService.js";
 import { logPmaActivity, DEFAULT_AC_SHEET_ID } from "./pmaLogger.js";
-import { isUserAuthorizedForClient, isPulseOnlyUser, resolveMasterSheetIdByClientName, resolveClientSheetIdByClientName, unwrapSheetId } from "./userPermissions.js";
+import { isUserAuthorizedForClient, isPulseOnlyUser, canAccessPma, resolveMasterSheetIdByClientName, resolveClientSheetIdByClientName, unwrapSheetId } from "./userPermissions.js";
 import { clearAllClientsMemoryCache } from "./workspaces.js";
 import { clearSsrClientsMemoryCache } from "./ssrSession.js";
 import {
@@ -3082,5 +3082,85 @@ export async function provisionNewClientSystem({
     masterSheetId,
     reconSheetId
   };
+}
+
+export function normalizeIntegrationToolKey(tool = "") {
+  const t = String(tool || "").trim().toLowerCase();
+  if (!t) return "";
+  if (t === "google-sheet" || t === "google sheet" || t === "googlesheet" || t.includes("sheet")) return "googlesheet";
+  if (t.includes("excel")) return "excel";
+  if (t === "quickbooks" || t === "qb" || t.includes("quickbooks")) return "quickbooks";
+  if (t.includes("xero")) return "xero";
+  if (t.includes("hubspot")) return "hubspot";
+  if (t.includes("pipedrive")) return "pipedrive";
+  if (t.includes("monday")) return "monday";
+  if (t.includes("clickup")) return "clickup";
+  if (t.includes("close")) return "close";
+  if (t.includes("capsule")) return "capsule";
+  return t;
+}
+
+/**
+ * Ensures Portal ClientUsers can only connect or link an integration when it matches
+ * the workspace's configured tool and is either requested in Setup Mode or needs reconnect.
+ */
+export async function assertPortalClientIntegrationConnectAllowed(
+  sessionUser,
+  { clientName = "", masterSheetId = "", clientSheetId = "", tool = "" } = {}
+) {
+  if (!sessionUser) {
+    return { allowed: false, status: 401, error: "Active session required." };
+  }
+  if (canAccessPma(sessionUser)) {
+    return { allowed: true };
+  }
+  const normTool = normalizeIntegrationToolKey(tool);
+  if (!normTool) {
+    return { allowed: false, status: 403, error: "Forbidden: Unknown integration target." };
+  }
+  if (!clientName) {
+    return { allowed: false, status: 403, error: "Forbidden: Client context required." };
+  }
+
+  let effectiveMasterId = masterSheetId || "";
+  if (!effectiveMasterId) {
+    effectiveMasterId = await resolveMasterSheetIdByClientName(null, clientName).catch(() => "");
+  }
+
+  const cfg = await getClientSetupConfig({
+    clientName,
+    masterSheetId: effectiveMasterId,
+    clientSheetId: clientSheetId || "",
+  }).catch(() => null);
+  if (!cfg) {
+    return { allowed: false, status: 403, error: "Forbidden: Unable to verify workspace integration state." };
+  }
+
+  const cfgAcc = normalizeIntegrationToolKey(cfg.accountingTool);
+  const cfgCrm = normalizeIntegrationToolKey(cfg.crmTool);
+  let targetStatus = null;
+  if (normTool === cfgAcc) {
+    targetStatus = cfg.accountingStatus;
+  } else if (normTool === cfgCrm) {
+    targetStatus = cfg.crmStatus;
+  } else {
+    return { allowed: false, status: 403, error: "Forbidden: This integration is not configured for your workspace." };
+  }
+
+  const isConnectedHealthy = Boolean(targetStatus?.connected && !targetStatus?.reconnectRequired);
+  if (cfg.setupMode === true) {
+    if (cfg.requestConnections !== true) {
+      return { allowed: false, status: 403, error: "Forbidden: Integration connection has not been requested." };
+    }
+    if (isConnectedHealthy) {
+      return { allowed: false, status: 403, error: "Forbidden: This integration is already connected. Contact your account manager to change it." };
+    }
+    return { allowed: true };
+  }
+
+  if (isConnectedHealthy) {
+    return { allowed: false, status: 403, error: "Forbidden: This integration is already active. Contact your account manager to change it." };
+  }
+  return { allowed: true };
 }
 

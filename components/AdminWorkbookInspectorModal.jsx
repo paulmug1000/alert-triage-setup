@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
+import { downloadCsv } from "../utils/helpers";
 
 function colIdxToLetter(idx0) {
   let n = Number(idx0) + 1;
@@ -246,25 +247,13 @@ export default function AdminWorkbookInspectorModal({
   };
 
   const handleExportCsv = () => {
-    const rows = sheetRole === "executions" ? execLogsGrid || [] : activeGrid || [];
-    const csvLines = rows.map((r) =>
-      (Array.isArray(r) ? r : [])
-        .map((c) => {
-          const s = String(c ?? "");
-          if (s.includes(",") || s.includes('"') || s.includes("\n")) {
-            return `"${s.replace(/"/g, '""')}"`;
-          }
-          return s;
-        })
-        .join(",")
+    const rows = (sheetRole === "executions" ? execLogsGrid || [] : activeGrid || []).map((r) =>
+      (Array.isArray(r) ? r : []).map((c) => String(c ?? ""))
     );
-    const blob = new Blob([csvLines.join("\n")], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `${clientName}_${sheetRole}_${sheetRole === "executions" ? "GasExecLogs" : selectedTab}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadCsv(
+      `${clientName}_${sheetRole}_${sheetRole === "executions" ? "GasExecLogs" : selectedTab}.csv`,
+      rows
+    );
   };
 
   if (!isOpen) return null;

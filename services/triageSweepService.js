@@ -363,12 +363,7 @@ export function getBaseUrlFromReq(req, _ignoredFallbackUrl = "") {
   return `${proto}://${host}`;
 }
 
-/**
- * Dispatches an asynchronous HTTP step in the triage continuation chain.
- * Uses Vercel Pro's waitUntil() so the parent lambda can terminate immediately
- * while guaranteeing the next container is triggered.
- */
-export function dispatchAsyncChainStep(baseUrl, payload, bypassToken = "") {
+function resolveValidatedInternalTriageUrl_(baseUrl) {
   const { host: fallbackHost, proto: fallbackProto } = resolveCanonicalOAuthHost(null);
   const candidateBase = (baseUrl && typeof baseUrl === "string" && baseUrl.trim())
     ? (baseUrl.trim().startsWith("http") ? baseUrl.trim() : `https://${baseUrl.trim()}`)
@@ -377,7 +372,43 @@ export function dispatchAsyncChainStep(baseUrl, payload, bypassToken = "") {
   if (!isAllowedInternalChainHost_(parsedUrl.hostname)) {
     throw new Error(`Blocked untrusted triage chain target host: ${parsedUrl.hostname}`);
   }
-  const url = parsedUrl.toString();
+  return parsedUrl.toString();
+}
+
+async function postInternalTriageStep_(triageUrl, headers, payloadObj) {
+  const body = JSON.stringify(payloadObj);
+  let resp = await fetch(triageUrl, {
+    method: "POST",
+    headers,
+    body,
+    redirect: "manual",
+  });
+  if (resp.status >= 300 && resp.status < 400) {
+    const loc = resp.headers.get("location") || "";
+    if (!loc) {
+      throw new Error(`Blocked empty redirect from internal triage endpoint (HTTP ${resp.status})`);
+    }
+    const redirUrl = new URL(loc, triageUrl);
+    if (!isAllowedInternalChainHost_(redirUrl.hostname)) {
+      throw new Error(`Blocked untrusted triage redirect host: ${redirUrl.hostname}`);
+    }
+    resp = await fetch(redirUrl.toString(), {
+      method: "POST",
+      headers,
+      body,
+      redirect: "manual",
+    });
+  }
+  return resp;
+}
+
+/**
+ * Dispatches an asynchronous HTTP step in the triage continuation chain.
+ * Uses Vercel Pro's waitUntil() so the parent lambda can terminate immediately
+ * while guaranteeing the next container is triggered.
+ */
+export function dispatchAsyncChainStep(baseUrl, payload, bypassToken = "") {
+  const url = resolveValidatedInternalTriageUrl_(baseUrl);
   const effectiveBypass = String(
     bypassToken || process.env.VERCEL_BYPASS_TOKEN || process.env.VERCEL_AUTOMATION_BYPASS_SECRET || ""
   ).trim();
@@ -596,7 +627,9 @@ export async function runBackgroundTriageRefresh({
     return { success: true, chained: true, startedAt: startTime };
   }
 
-  console.log(`\n🔄 [Background Refresh] Starting synchronous triage pipeline (baseUrl: ${baseUrl}, forceProactive: ${forceProactive}, forceAll: ${forceAll})...`);
+  const validatedTriageUrl = resolveValidatedInternalTriageUrl_(baseUrl);
+
+  console.log(`\n🔄 [Background Refresh] Starting synchronous triage pipeline (baseUrl: ${validatedTriageUrl}, forceProactive: ${forceProactive}, forceAll: ${forceAll})...`);
 
   // Serverless execution budget: Vercel maxDuration is 300s.
   // Step 1: Sweep chunks up to 150s from start
@@ -637,17 +670,13 @@ export async function runBackgroundTriageRefresh({
         });
 
         console.log(`  [Background Refresh] Sweep batch ${batchNum} from index ${sweepIdx}...`);
-        const sweepResp = await fetch(`${baseUrl}/api/triage`, {
-          method: "POST",
-          headers: internalHeaders,
-          body: JSON.stringify({
-            action: "run_flag_sweep",
-            secret: cronSecret,
-            automationCommanderSheetId,
-            startIdx: sweepIdx,
-            forceProactive,
-            forceAll,
-          }),
+        const sweepResp = await postInternalTriageStep_(validatedTriageUrl, internalHeaders, {
+          action: "run_flag_sweep",
+          secret: cronSecret,
+          automationCommanderSheetId,
+          startIdx: sweepIdx,
+          forceProactive,
+          forceAll,
         });
         const sweepData = await sweepResp.json();
         if (!sweepResp.ok || !sweepData.success) {
@@ -680,16 +709,12 @@ export async function runBackgroundTriageRefresh({
         });
 
         console.log(`  [Background Refresh] Build batch ${buildCount}...`);
-        const buildResp = await fetch(`${baseUrl}/api/triage`, {
-          method: "POST",
-          headers: internalHeaders,
-          body: JSON.stringify({
-            action: "build_cached_alert_options",
-            baseUrl,
-            secret: cronSecret,
-            automationCommanderSheetId,
-            isContinuation: buildCount > 1,
-          }),
+        const buildResp = await postInternalTriageStep_(validatedTriageUrl, internalHeaders, {
+          action: "build_cached_alert_options",
+          baseUrl,
+          secret: cronSecret,
+          automationCommanderSheetId,
+          isContinuation: buildCount > 1,
         });
         const buildData = await buildResp.json();
         if (!buildResp.ok || !buildData.success) {
@@ -720,15 +745,11 @@ export async function runBackgroundTriageRefresh({
       if (existingRaw) existingNoActionAnalysis = JSON.parse(existingRaw).noActionAnalysisResults || {};
     } catch (e) { /* fine */ }
 
-    const storeResp = await fetch(`${baseUrl}/api/triage`, {
-      method: "POST",
-      headers: internalHeaders,
-      body: JSON.stringify({
-        action: "store_precomputed",
-        secret: cronSecret,
-        automationCommanderSheetId,
-        noActionAnalysisResults: existingNoActionAnalysis,
-      }),
+    const storeResp = await postInternalTriageStep_(validatedTriageUrl, internalHeaders, {
+      action: "store_precomputed",
+      secret: cronSecret,
+      automationCommanderSheetId,
+      noActionAnalysisResults: existingNoActionAnalysis,
     });
     const storeData = await storeResp.json();
     if (!storeResp.ok || !storeData.success) {

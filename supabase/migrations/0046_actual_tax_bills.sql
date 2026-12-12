@@ -1,6 +1,9 @@
 -- ============================================================================
--- Migration 0044: Actual Tax Bills (VAT & Corporation Tax)
+-- Migration 0046: Actual Tax Bills (VAT & Corporation Tax)
 -- ============================================================================
+-- Re-sequenced cleanly from 0044 to eliminate version prefix collision with
+-- 0044_accounting_cross_check.sql. Remains 100% idempotent.
+--
 -- Adds `public.pulse_tax_bills` for capturing confirmed actual VAT and
 -- Corporation Tax bills with single, moved, or multi-instalment payment
 -- schedules (and Transfers-mode tax pot variance / optional rebalance).

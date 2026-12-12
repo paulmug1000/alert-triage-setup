@@ -9,6 +9,36 @@ import {
 import { isSupabaseControlPlaneActive } from "./supabaseClient.js";
 export { sanitizeFormulaInput } from "../utils/helpers.js";
 
+/**
+ * Redacts Authorization/Cookie headers and request payloads from thrown Google API errors
+ * before they reach server logs.
+ */
+export function sanitizeGoogleApiError(err) {
+  if (!err || typeof err !== "object") return err;
+  try {
+    if (err.config?.headers) {
+      delete err.config.headers.Authorization;
+      delete err.config.headers.authorization;
+      delete err.config.headers.Cookie;
+      delete err.config.headers.cookie;
+      delete err.config.headers["x-goog-api-key"];
+    }
+    if (err.response?.config?.headers) {
+      delete err.response.config.headers.Authorization;
+      delete err.response.config.headers.authorization;
+      delete err.response.config.headers.Cookie;
+      delete err.response.config.headers.cookie;
+    }
+    if (err.response?.request?.headers) {
+      delete err.response.request.headers.Authorization;
+      delete err.response.request.headers.authorization;
+    }
+    if (err.config?.data !== undefined) err.config.data = "[REDACTED]";
+    if (err.config?.body !== undefined) err.config.body = "[REDACTED]";
+  } catch { }
+  return err;
+}
+
 const RETIRED_CONTROL_PLANE_TAB_RE = /^(AutoUpdates|ClientSetupOverview|ClientSetupTasks|EomClientTasks|AlertMemory|Users|Clients)(!|$)/i;
 const _retiredSheetWarnCache = new Map();
 const _retiredSheetEmailCache = new Map();
@@ -54,7 +84,17 @@ async function sendRetiredSheetAlertEmail_({ spreadsheetId, matchedRange, caller
     } catch { }
 
     const emailUser = process.env.PMA_EMAIL_USER || "pulse@pulsedashboard.co.uk";
-    const recipient = process.env.RETIRED_SHEET_ALERT_RECIPIENT || process.env.DAILY_ALERTS_RECIPIENT || "paul@gothrive.uk";
+    const recipient = (
+      process.env.RETIRED_SHEET_ALERT_RECIPIENT ||
+      process.env.POOL_ALERT_EMAIL ||
+      process.env.DAILY_ALERTS_RECIPIENT ||
+      process.env.WATCHDOG_ALERT_EMAIL ||
+      ""
+    ).trim();
+    if (!recipient) {
+      console.warn("[sheetsClient] Retired control-plane alert skipped: no alert recipient configured.");
+      return;
+    }
     const sheetLabel = getRetiredControlPlaneSheetLabel_(spreadsheetId);
     const envName = process.env.VERCEL_ENV || process.env.NODE_ENV || "unknown";
 
@@ -477,14 +517,14 @@ function createPooledSheetsClient_(poolType = "interactive") {
               try {
                 return await getMethodFn(fb)(apiParams, ...rest);
               } catch (fbErr) {
-                if (!isPermissionError_(fbErr)) throw fbErr;
+                if (!isPermissionError_(fbErr)) throw sanitizeGoogleApiError(fbErr);
               }
             }
           }
           err._throttledPoolEntryId = entry.id;
           err._isPoolPermissionFallback = true;
         }
-        throw err;
+        throw sanitizeGoogleApiError(err);
       }
     };
 

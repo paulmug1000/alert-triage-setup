@@ -186,8 +186,11 @@ function getEncryptionKey() {
     ) {
       throw new Error("CRITICAL: INTEGRATION_ENCRYPTION_KEY environment variable is not configured while connected to a persistent or production store.");
     }
-    // Fallback key for isolated local in-memory development only
-    return crypto.createHash("sha256").update("pulse_dev_local_vault_key_2026").digest();
+    // Ephemeral fallback key for isolated local in-memory development only (never static)
+    if (!globalThis.__pulseDevVaultKey) {
+      globalThis.__pulseDevVaultKey = crypto.randomBytes(32);
+    }
+    return globalThis.__pulseDevVaultKey;
   }
 
   // If hex string (64 characters = 32 bytes)

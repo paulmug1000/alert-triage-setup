@@ -76,7 +76,7 @@ export default async function handler(req, res) {
     return res.status(403).json({ error: "State nonce verification failed (potential CSRF attempt)." });
   }
 
-  const initiatorCheck = await verifyCallbackSessionInitiator(req, res, statePayload);
+  const initiatorCheck = await verifyCallbackSessionInitiator(req, res, statePayload, { tool: "excel" });
   if (!initiatorCheck.ok) {
     return res.status(403).json({ error: initiatorCheck.error });
   }

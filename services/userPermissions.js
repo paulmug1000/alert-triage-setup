@@ -2,6 +2,7 @@ import { extractSheetIdFromUrl } from "./sheetUtils.js";
 import { parseFormattedNumericInput } from "../utils/helpers.js";
 import { redisClient, withRedisTimeout } from "./redisClient.js";
 import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive } from "./supabaseClient.js";
+import { recordUserRevokedAt } from "./sessionRevocationStore.js";
 import {
   wrapSheetId,
   unwrapSheetId,
@@ -949,6 +950,26 @@ export function canViewSalariesAndDividends(user) {
 }
 
 /**
+ * Identifies salary/dividend/payroll category names restricted from Senior (Restricted) roles.
+ */
+export function isRestrictedPayrollOrDividendCategory(cat) {
+  const s = String(cat || "").toLowerCase();
+  if (!s) return false;
+  return (
+    s.includes("salar") ||
+    s.includes("divid") ||
+    s.includes("payroll") ||
+    s.includes("wages") ||
+    s.includes("remuneration") ||
+    s.includes("net pay") ||
+    s.includes("director") ||
+    s.includes("pension") ||
+    s.includes("paye") ||
+    /\bnic\b/.test(s)
+  );
+}
+
+/**
  * Check if a user is authorized to view or edit data for a given client
  */
 export function isUserAuthorizedForClient(user, clientName) {
@@ -1205,10 +1226,14 @@ export async function createOrUpdateUser(sheets, {
     normalizedStatus === "Suspended" ||
     (existingUser && (existingUser.role !== normalizedRole || prevClients !== nextClients));
 
-  if (shouldBumpRevokedAt && redisClient?.isOpen) {
-    await redisClient
-      .set(`${USER_REVOKED_AT_PREFIX}${normalizedEmail}`, String(Math.floor(Date.now() / 1000)), { EX: 7 * 86400 })
-      .catch(() => { });
+  if (shouldBumpRevokedAt) {
+    const revTs = Math.floor(Date.now() / 1000);
+    await recordUserRevokedAt(normalizedEmail, revTs).catch(() => { });
+    if (redisClient?.isOpen) {
+      await redisClient
+        .set(`${USER_REVOKED_AT_PREFIX}${normalizedEmail}`, String(revTs), { EX: 7 * 86400 })
+        .catch(() => { });
+    }
   }
 
   await invalidateUsersCache();

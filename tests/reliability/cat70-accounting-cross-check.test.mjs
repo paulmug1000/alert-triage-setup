@@ -715,7 +715,7 @@ test("Cat70.5: Admin-only security isolation for alerts, NavShell, and /api/pma/
   assert.ok(apiSrc.includes("res.status(403)"));
 
   const navSrc = fs.readFileSync(path.join(APP_ROOT, "components/NavShell.jsx"), "utf8");
-  assert.ok(navSrc.includes('isAdmin ? [{ key: "crosscheck", label: "Cross-check", handler: onCrossCheck }] : []'));
+  assert.ok(navSrc.includes('isAdmin ? [{ key: "crosscheck", label: "Check", handler: onCrossCheck }] : []'));
 });
 
 test("Cat70.6: Structural bridges (dividends in lieu of salary, scheduled Outgoings depreciation, subcontractors phasing, CoS recon adjustments, CrossCheckPLArchive & scoped totals)", async () => {

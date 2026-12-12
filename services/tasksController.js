@@ -14,6 +14,27 @@ import { ADMIN_ONLY_ALERT_TYPES, KNOWN_PROACTIVE_ALERT_TYPES, sanitizeSpreadshee
 import { restoreAlertToCacheAndSession, applyAlertRemovalToTriageData, PRECOMPUTED_KEY, prunePrecomputedInBackground_, buildScopedPrecomputedRemovalTargetIds_, buildClientScopedRemovalCheck_, TRIAGE_SESSION_TTL_SECONDS } from "./alertState";
 import { invalidatePrecomputedMemoryCache } from "./triageEngine";
 
+async function assertAlertHashesOwnedByClient_({ sheets, acId, expectedByHash, sessionUser }) {
+  if (!sheets || !acId || !expectedByHash || expectedByHash.size === 0) return;
+  const existingRows = await queryAlertMemoryTargeted(sheets, acId, {
+    hashes: Array.from(expectedByHash.keys()),
+  }).catch(() => []);
+  for (const row of existingRows || []) {
+    if (!row?.fingerprintHash || !row?.clientName) continue;
+    const expectedClient = expectedByHash.get(row.fingerprintHash);
+    if (expectedClient && !matchesClientName(expectedClient, row.clientName)) {
+      const err = new Error("Forbidden: Alert fingerprint does not belong to target client.");
+      err.statusCode = 403;
+      throw err;
+    }
+    if (!sessionUser?.isAdmin && !isUserAuthorizedForClient(sessionUser, row.clientName)) {
+      const err = new Error("Forbidden: Not authorized to modify alerts for this client.");
+      err.statusCode = 403;
+      throw err;
+    }
+  }
+}
+
 function isTaskRestrictedForUser_(alertType, taskMeta, sessionUser) {
   if (sessionUser?.isAdmin) return false;
   const isAdminOnly = !!taskMeta?.isAdminOnly || ADMIN_ONLY_ALERT_TYPES.has(alertType);
@@ -122,7 +143,11 @@ export async function updateTasksInCache(taskRows, remove = false) {
 
   for (const updatedTaskRow of rows) {
     if (!updatedTaskRow || !updatedTaskRow.fingerprintHash) continue;
-    const idx = tasks.findIndex(t => t.fingerprintHash === updatedTaskRow.fingerprintHash);
+    const idx = tasks.findIndex(
+      (t) =>
+        t.fingerprintHash === updatedTaskRow.fingerprintHash &&
+        (!t.clientName || !updatedTaskRow.clientName || matchesClientName(t.clientName, updatedTaskRow.clientName))
+    );
     if (remove) {
       if (idx !== -1) tasks.splice(idx, 1);
     } else {
@@ -250,6 +275,12 @@ export async function handleBulkCreateTasks(req, res, sheets) {
     }
 
     if (createdTaskRows.length > 0) {
+      const expectedByHash = new Map();
+      for (const m of taskMetaEntries) {
+        if (m.fingerprintHash) expectedByHash.set(m.fingerprintHash, m.clientName || "");
+        if (m.legacyHash) expectedByHash.set(m.legacyHash, m.clientName || "");
+      }
+      await assertAlertHashesOwnedByClient_({ sheets, acId, expectedByHash, sessionUser });
       await updateTasksInCache(createdTaskRows);
       await updateHandledAlertHashesBatch(acId, statusByHash);
       await updateAlertMemoryCacheInPlace(acId, (cache) => {
@@ -353,6 +384,9 @@ export async function handleBulkCreateTasks(req, res, sheets) {
 
     return res.status(200).json({ success: true, results });
   } catch (err) {
+    if (err?.statusCode === 403) {
+      return res.status(403).json({ success: false, error: err.message });
+    }
     return res.status(500).json({ success: false, error: err.message });
   }
 }
@@ -456,6 +490,10 @@ export async function handleCreateTask(req, res, sheets) {
     };
 
     // Immediately commit to Redis task cache, handled hashes, AlertMemory memory cache, and triage Redis caches (< 10ms)
+    const singleExpectedByHash = new Map();
+    if (fingerprintHash) singleExpectedByHash.set(fingerprintHash, alert.clientName || "");
+    if (legacyHash) singleExpectedByHash.set(legacyHash, alert.clientName || "");
+    await assertAlertHashesOwnedByClient_({ sheets, acId, expectedByHash: singleExpectedByHash, sessionUser });
     await updateTaskInCache(createdRow);
     await updateHandledAlertHash(acId, fingerprintHash, "task");
     if (legacyHash) {
@@ -548,6 +586,9 @@ export async function handleCreateTask(req, res, sheets) {
 
     return res.status(200).json({ success: true, taskKey, fingerprintHash, snoozedHandled: !!snoozedUntil });
   } catch (err) {
+    if (err?.statusCode === 403) {
+      return res.status(403).json({ success: false, error: err.message });
+    }
     return res.status(500).json({ success: false, error: err.message });
   }
 }

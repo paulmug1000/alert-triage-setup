@@ -239,7 +239,7 @@ export async function setClientPhase9CalcMode(clientName, mode = "pure_relationa
   const { data: clients, error: findErr } = await supabase
     .from("clients")
     .select("id, client_name")
-    .ilike("client_name", cleanName)
+    .ilike("client_name", cleanName.replace(/[\\%_]/g, "\\$&"))
     .limit(5);
   if (findErr) throw new Error(`Client lookup failed: ${findErr.message}`);
 
@@ -2342,11 +2342,15 @@ export function packDomainVectorsForStorage_(plainDv) {
 export function unpackDomainVectorsFromStorage_(rawDv) {
   if (!rawDv || typeof rawDv !== "object" || Array.isArray(rawDv)) return null;
   if (rawDv.encoding === DAG_VECTORS_GZIP_ENCODING && typeof rawDv.gz === "string") {
+    if (rawDv.gz.length > 12 * 1024 * 1024) {
+      return null;
+    }
     if (_unpackedDomainVectorsMemo.has(rawDv)) {
       return _unpackedDomainVectorsMemo.get(rawDv);
     }
     try {
-      const unpacked = JSON.parse(gunzipSync(Buffer.from(rawDv.gz, "base64")).toString("utf8"));
+      const inflated = gunzipSync(Buffer.from(rawDv.gz, "base64"), { maxOutputLength: 32 * 1024 * 1024 });
+      const unpacked = JSON.parse(inflated.toString("utf8"));
       if (unpacked && typeof unpacked === "object" && !Array.isArray(unpacked)) {
         _unpackedDomainVectorsMemo.set(rawDv, unpacked);
         return unpacked;

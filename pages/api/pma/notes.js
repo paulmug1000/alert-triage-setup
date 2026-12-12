@@ -8,7 +8,7 @@ import {
   resolveClientById,
   isUuidString,
 } from "../../../services/userPermissions.js";
-import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
+import { assertTrustedOrigin, formatSafeApiError } from "../../../utils/helpers.js";
 import {
   listPmaNotes,
   listClientNotes,
@@ -202,11 +202,10 @@ export default async function handler(req, res) {
     return res.status(400).json({ success: false, error: "Unsupported PMA notes action" });
   } catch (err) {
     const statusCode = err?.statusCode || 500;
-    const msg = sessionUser?.isAdmin
-      ? err.message
-      : statusCode === 503
+    const msg =
+      statusCode === 503 && !sessionUser?.isAdmin
         ? "Notes are temporarily unavailable. Please try again shortly."
-        : sanitizeSpreadsheetTerms(err.message || "PMA notes request failed.");
+        : formatSafeApiError(err, sessionUser, "Notes request failed.");
     return res.status(statusCode).json({ success: false, error: msg });
   }
 }

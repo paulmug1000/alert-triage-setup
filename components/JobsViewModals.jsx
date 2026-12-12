@@ -1057,6 +1057,7 @@ export function JobsViewBottomModals({ ctx }) {
           rowNum={extLinkModalTarget.rowNum}
           jobLabel={extLinkModalTarget.jobLabel || ""}
           fieldType={extLinkModalTarget.fieldType || "revenue"}
+          isAdmin={Boolean(isAdmin)}
           currentLink={extLinkModalTarget.currentLink || null}
           onSaved={(savedData) => {
             if (savedData && !savedData.unlinked && savedData.fieldType && extLinkModalTarget.jobKey) {

@@ -2,7 +2,8 @@ import crypto from "crypto";
 import { redisClient, ensureRedisConnected } from "./redisClient.js";
 import { memoryCache } from "./cacheService.js";
 import { maskResponseSheetIdsForUser, unwrapSheetId } from "./sheetTokenService.js";
-import { redactPortalPayloadForUser, redactPortalPerformanceForUser } from "../utils/helpers.js";
+import { matchesClientName, redactPortalPayloadForUser, redactPortalPerformanceForUser, redactIntegrationsStatusForUser } from "../utils/helpers.js";
+import { recordRevokedJtiLocal, isRevokedJtiLocal, getEffectiveUserRevokedAt, recordUserRevokedAt } from "./sessionRevocationStore.js";
 
 const DEFAULT_AC_SHEET_ID = process.env.AUTOMATION_COMMANDER_SHEET_ID || "12B2zv_2GVqFvjCECIPTF-CMzSwTAD3dZU-R5INy0X9M";
 const ALL_CLIENTS_CACHE_KEY = `pulse:all_clients:${DEFAULT_AC_SHEET_ID}`;
@@ -266,12 +267,18 @@ export async function getSsrLiveSessionUser(req, res = null) {
   const sessionUser = getSsrSessionUser(req);
   if (!sessionUser) return null;
 
+  if (sessionUser._jti && isRevokedJtiLocal(sessionUser._jti)) {
+    if (res) setSsrSessionCookie(res, "", 0);
+    return null;
+  }
+
   try {
     await ensureRedisConnected(1000);
     if (redisClient?.isOpen) {
       if (sessionUser._jti) {
         const revoked = await redisClient.get(`pma:revoked_jti:${String(sessionUser._jti)}`);
         if (revoked) {
+          recordRevokedJtiLocal(sessionUser._jti);
           if (res) setSsrSessionCookie(res, "", 0);
           return null;
         }
@@ -282,12 +289,12 @@ export async function getSsrLiveSessionUser(req, res = null) {
           return null;
         }
       }
-      const normEmailForRev = String(sessionUser.email || "").toLowerCase().trim();
-      const revokedAtRaw = await redisClient.get(`pma:user_revoked_at:${normEmailForRev}`).catch(() => null);
-      if (revokedAtRaw && Number(revokedAtRaw) >= Number(sessionUser._iat || 0) && !sessionUser._jti) {
-        if (res) setSsrSessionCookie(res, "", 0);
-        return null;
-      }
+    }
+    const normEmailForRev = String(sessionUser.email || "").toLowerCase().trim();
+    const effectiveRevokedAt = await getEffectiveUserRevokedAt(normEmailForRev);
+    if (effectiveRevokedAt > 0 && effectiveRevokedAt >= Number(sessionUser._iat || 0) && !sessionUser._jti) {
+      if (res) setSsrSessionCookie(res, "", 0);
+      return null;
     }
   } catch { }
 
@@ -337,15 +344,16 @@ export async function getSsrLiveSessionUser(req, res = null) {
           (Array.isArray(sessionUser.assignedClients) &&
             sessionUser.assignedClients.some((c) => !refreshed.assignedClients.includes(c)))));
 
-    if (changed && privilegesDowngraded && sessionUser._jti) {
-      try {
-        await ensureRedisConnected(400);
+    if (changed && privilegesDowngraded) {
+      await recordUserRevokedAt(liveUser.email, Math.floor(Date.now() / 1000)).catch(() => { });
+      if (sessionUser._jti) {
+        recordRevokedJtiLocal(sessionUser._jti);
         if (redisClient?.isOpen) {
           const nowSec = Math.floor(Date.now() / 1000);
           const ttl = sessionUser._exp ? Math.max(60, Math.min(SESSION_MAX_AGE_SECS, Number(sessionUser._exp) - nowSec)) : SESSION_MAX_AGE_SECS;
           await redisClient.set(`pma:revoked_jti:${String(sessionUser._jti)}`, "1", { EX: ttl }).catch(() => { });
         }
-      } catch { }
+      }
     }
 
     if ((changed || !sessionUser._jti) && res && typeof res.setHeader === "function") {
@@ -579,45 +587,21 @@ export async function getSsrInitialPmaData(sessionUser) {
       .sort((a, b) => String(a.clientName || "").localeCompare(String(b.clientName || "")));
   }
 
-  const scopedIntegrationsClients = sessionUser.isAdmin
-    ? scopedIntClients
-    : scopedIntClients.map((c) => {
-      const copy = { ...c };
-      delete copy.autoUpdatesRow;
-      delete copy.rowNumber;
-      if (copy.integrations?.xero) {
-        copy.integrations = {
-          ...copy.integrations,
-          xero: {
-            ...copy.integrations.xero,
-            availableTenants: [],
-            metadata: copy.integrations.xero.metadata
-              ? { ...copy.integrations.xero.metadata, availableTenants: [] }
-              : copy.integrations.xero.metadata,
-          },
-        };
+  const redactedIntegrations = rawIntegrations
+    ? redactIntegrationsStatusForUser(
+      { allClients: scopedIntClients, sharedXero: rawIntegrations.sharedXero || null },
+      sessionUser,
+      {
+        allowPmaDetails: Boolean(sessionUser.isAdmin || sessionUser.role === "ClientManager"),
+        matchesClientFn: matchesClientName,
       }
-      if (copy.accountingStatus) {
-        copy.accountingStatus = {
-          ...copy.accountingStatus,
-          availableTenants: [],
-          metadata: copy.accountingStatus.metadata
-            ? { ...copy.accountingStatus.metadata, availableTenants: [] }
-            : copy.accountingStatus.metadata,
-        };
-      }
-      return copy;
-    });
+    )
+    : null;
 
-  const initialIntegrations = rawIntegrations
+  const initialIntegrations = redactedIntegrations
     ? {
-      allClients: scopedIntegrationsClients,
-      sharedXero: rawIntegrations.sharedXero
-        ? {
-          ...rawIntegrations.sharedXero,
-          availableTenants: sessionUser.isAdmin ? (rawIntegrations.sharedXero.availableTenants || []) : []
-        }
-        : null
+      allClients: redactedIntegrations.allClients || [],
+      sharedXero: redactedIntegrations.sharedXero || null,
     }
     : null;
 

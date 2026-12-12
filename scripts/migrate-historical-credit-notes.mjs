@@ -750,4 +750,5 @@ main()
     try {
       if (redisClient?.isOpen) await redisClient.quit();
     } catch {}
+    process.exit(process.exitCode || 0);
   });

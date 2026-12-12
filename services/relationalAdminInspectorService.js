@@ -30,6 +30,7 @@ const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 function escapeIlikePattern_(val) {
   return String(val ?? "")
+    .replace(/[\r\n"]/g, " ")
     .replace(/\\/g, "\\\\")
     .replace(/%/g, "\\%")
     .replace(/_/g, "\\_")

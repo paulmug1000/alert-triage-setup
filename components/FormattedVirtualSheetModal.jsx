@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
+import { downloadCsv } from "../utils/helpers";
 import { useResizableSheetColumns } from "../hooks/useResizableSheetColumns";
 import { colIndexToLetter } from "../utils/masterComparisonSheetSpec";
 import {
@@ -738,23 +739,12 @@ export default function FormattedVirtualSheetModal({
       values.length - 1,
       getLastActiveRowIdx ? getLastActiveRowIdx(activeTab, values, spec) : values.length - 1
     );
-    const lines = [];
+    const rows = [];
     for (let r = 0; r <= lastRow; r++) {
       const row = values[r] || [];
-      const cols = visibleCols.map((c) => {
-        const disp = row[c] ?? "";
-        const s = String(disp).replace(/"/g, '""');
-        return `"${s}"`;
-      });
-      lines.push(cols.join(","));
+      rows.push(visibleCols.map((c) => row[c] ?? ""));
     }
-    const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `${clientName}_${activeTab}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadCsv(`${clientName}_${activeTab}.csv`, rows);
   };
 
   if (!isOpen || !spec) return null;

@@ -8,7 +8,7 @@ import {
   getSheetGid,
   applySheetFontFormat,
 } from "./sheetsClient.js";
-import { toSheetDateFormat, postGasWebAppLocked, sanitizeSpreadsheetTerms } from "../utils/helpers.js";
+import { toSheetDateFormat, postGasWebAppLocked, sanitizeSpreadsheetTerms, formatSafeApiError } from "../utils/helpers.js";
 import {
   sanitizeFormulaInput,
   formatTextForSheetUserEntered,
@@ -788,10 +788,7 @@ export async function syncOutgNotesAndTriggerRefresh_(sheets, { sheetIdClean, ta
       )
       : (() => {
         const cronSecret = process.env.CRON_SECRET || process.env.AGENT_TRIGGER_SECRET || "";
-        const acWebAppUrl = (
-          process.env.AUTOMATION_COMMANDER_WEBAPP_URL ||
-          "https://script.google.com/macros/s/AKfycbzVvLSDtqWj3aHcn0UV9VPCybNm82sBNWynMo1-bMpvs3NzerPZXWkrpPJvVHaqDwwy/exec"
-        ).trim();
+        const acWebAppUrl = (process.env.AUTOMATION_COMMANDER_WEBAPP_URL || "").trim();
         if (cronSecret && acWebAppUrl) {
           return postGasWebAppLocked(acWebAppUrl, {
             action: "refreshOutgoings",
@@ -1928,12 +1925,9 @@ export async function handleFireOutgoingsPull(req, res, sheets) {
     }
 
     const cronSecret = process.env.CRON_SECRET || process.env.AGENT_TRIGGER_SECRET || "";
-    const acWebAppUrl = (
-      process.env.AUTOMATION_COMMANDER_WEBAPP_URL ||
-      "https://script.google.com/macros/s/AKfycbzVvLSDtqWj3aHcn0UV9VPCybNm82sBNWynMo1-bMpvs3NzerPZXWkrpPJvVHaqDwwy/exec"
-    ).trim();
+    const acWebAppUrl = (process.env.AUTOMATION_COMMANDER_WEBAPP_URL || "").trim();
     if (!cronSecret || !acWebAppUrl) {
-      return res.status(500).json({ success: false, error: "Server CRON_SECRET is not configured." });
+      return res.status(500).json({ success: false, error: "Server CRON_SECRET or webhook endpoint is not configured." });
     }
     const gasResp = await postGasWebAppLocked(acWebAppUrl, {
       action: "refreshOutgoings",
@@ -1946,6 +1940,7 @@ export async function handleFireOutgoingsPull(req, res, sheets) {
     return res.status(200).json({ success: true });
   } catch (err) {
     console.log(`  ⚠ fire_outgoings_pull GAS call failed (non-fatal): ${err.message}`);
-    return res.status(200).json({ success: false, error: err.message });
+    const callerUser = req?._liveSessionUser || getSessionUser(req);
+    return res.status(200).json({ success: false, error: formatSafeApiError(err, callerUser, "Failed to refresh outgoings.") });
   }
 }

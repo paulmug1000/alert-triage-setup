@@ -9,13 +9,15 @@ import { buildGoogleSheetAuthUrl } from "../../../../services/googleSheetService
 import { resolveLiveSessionUser, createSignedOAuthState, getTrustedClientIp, checkRateLimit, appendResponseCookies } from "../../../../services/authService.js";
 import { getSheetsClient } from "../../../../services/sheetsClient.js";
 import { isUserAuthorizedForClient, isReadOnlySession, assertSetupClientSheetBinding, matchesClientName } from "../../../../services/userPermissions.js";
-import { sanitizeRedirectUrl, resolveCanonicalOAuthHost, assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../../utils/helpers.js";
+import { sanitizeRedirectUrl, resolveCanonicalOAuthHost, assertTrustedOrigin, assertTrustedOAuthConnectNavigation, sanitizeSpreadsheetTerms } from "../../../../utils/helpers.js";
+import { assertPortalClientIntegrationConnectAllowed } from "../../../../services/setupService.js";
 
 export default async function handler(req, res) {
   if (req.method !== "GET" && req.method !== "POST") {
     return res.status(405).json({ error: "Method not allowed" });
   }
   if (req.method === "POST" && !assertTrustedOrigin(req, res)) return;
+  if (req.method === "GET" && !assertTrustedOAuthConnectNavigation(req, res)) return;
 
   const sessionUser = await resolveLiveSessionUser(req, res);
   if (!sessionUser) {
@@ -71,6 +73,16 @@ export default async function handler(req, res) {
     resolvedClientSheetId = resolvedClientSheetId || bindAuth.clientSheetId || "";
   }
 
+  const connectGate = await assertPortalClientIntegrationConnectAllowed(sessionUser, {
+    clientName: resolvedClientName,
+    masterSheetId: resolvedMasterSheetId,
+    clientSheetId: resolvedClientSheetId,
+    tool: "googlesheet",
+  });
+  if (!connectGate.allowed) {
+    return res.status(connectGate.status || 403).json({ error: connectGate.error });
+  }
+
   const sanitizedRedirectBack = sanitizeRedirectUrl(redirectBack, "/pma");
 
   try {
@@ -89,6 +101,7 @@ export default async function handler(req, res) {
       redirectBack: sanitizedRedirectBack,
       url: (req.query?.url || req.body?.url || "").trim(),
       reconnectOnly: req.query?.reconnectOnly === "1" || req.body?.reconnectOnly === true,
+      tool: "googlesheet",
       initiatedBy: sessionUser.email
     };
 

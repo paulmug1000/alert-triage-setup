@@ -2,7 +2,7 @@ import { waitUntil } from "@vercel/functions";
 import { resolveLiveSessionUser, safeCompareSecret, getTrustedClientIp, checkRateLimit } from "../../../services/authService.js";
 import { getSupabaseAdmin } from "../../../services/supabaseClient.js";
 import { getSheetsClient } from "../../../services/sheetsClient.js";
-import { getCanonicalAcSheetId, resolveClientById, isUuidString } from "../../../services/userPermissions.js";
+import { getCanonicalAcSheetId, resolveClientById, isUuidString, matchesClientName } from "../../../services/userPermissions.js";
 import { logPmaActivity } from "../../../services/pmaLogger.js";
 import { invalidatePmaClientCache } from "../../../services/cacheService.js";
 import { checkAndNotifyClientParity } from "../../../services/dailyAlertsNotifier.js";
@@ -246,6 +246,14 @@ export default async function handler(req, res) {
     if (reqClientId && isUuidString(reqClientId)) {
       const byId = await resolveClientById(reqClientId).catch(() => null);
       if (byId?.clientName) {
+        const qName = String(req.query?.clientName || "").trim();
+        const bName = String(req.body?.clientName || "").trim();
+        if (qName && qName.toUpperCase() !== "ALL" && !matchesClientName(qName, byId.clientName)) {
+          return res.status(403).json({ success: false, error: "Forbidden: clientId does not match clientName." });
+        }
+        if (bName && bName.toUpperCase() !== "ALL" && !matchesClientName(bName, byId.clientName)) {
+          return res.status(403).json({ success: false, error: "Forbidden: clientId does not match clientName." });
+        }
         if (req.query && typeof req.query === "object") {
           if (!req.query.clientName) req.query.clientName = byId.clientName;
           if (!req.query.clientSheetId && byId.clientSheetId) req.query.clientSheetId = byId.clientSheetId;
@@ -1739,6 +1747,9 @@ export default async function handler(req, res) {
         return res.status(400).json({ success: false, error: "snapshotId is required." });
       }
       const { entry, compressedBase64 } = await getSnapshotCompressedBase64ById(snapshotId);
+      if (cleanClient && !req.body?.allClients && entry?.clientName && !matchesClientName(entry.clientName, cleanClient)) {
+        return res.status(403).json({ success: false, error: "Forbidden: Backup snapshot belongs to a different client." });
+      }
       return res.status(200).json({ success: true, entry, compressedBase64 });
     }
 
@@ -1748,6 +1759,13 @@ export default async function handler(req, res) {
       const targetRole = req.body?.targetRole ? String(req.body.targetRole).trim() : null;
       const targetTabName = req.body?.targetTabName ? String(req.body.targetTabName).trim() : null;
       const createPreRestoreBackup = req.body?.createPreRestoreBackup !== false;
+      if (cleanClient && !req.body?.allClients && snapshotId) {
+        const listed = await listClientSnapshots({ clientName: null }).catch(() => null);
+        const snapMeta = (listed?.snapshots || []).find((s) => s.id === snapshotId);
+        if (snapMeta?.clientName && !matchesClientName(snapMeta.clientName, cleanClient)) {
+          return res.status(403).json({ success: false, error: "Forbidden: Backup snapshot belongs to a different client." });
+        }
+      }
 
       const restoreResult = await restoreClientSnapshot({
         snapshotId,
@@ -1831,6 +1849,13 @@ export default async function handler(req, res) {
 
     if (action === "delete_backup") {
       const snapshotId = String(req.body?.snapshotId || "").trim();
+      if (cleanClient && !req.body?.allClients && snapshotId) {
+        const listed = await listClientSnapshots({ clientName: null }).catch(() => null);
+        const snapMeta = (listed?.snapshots || []).find((s) => s.id === snapshotId);
+        if (snapMeta?.clientName && !matchesClientName(snapMeta.clientName, cleanClient)) {
+          return res.status(403).json({ success: false, error: "Forbidden: Backup snapshot belongs to a different client." });
+        }
+      }
       const deleted = await deleteClientSnapshot({
         snapshotId,
         deletedBy: sessionUser?.email || "Admin",

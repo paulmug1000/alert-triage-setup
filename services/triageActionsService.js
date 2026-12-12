@@ -69,6 +69,56 @@ import {
 } from "./relationalTriageService.js";
 import { invalidatePrecomputedMemoryCache, hasNonZeroMoney_ } from "./triageShared.js";
 
+export function checkAlertMemoryRowOwnership_(mr, { alertClientName = "", callerUser = null, isSystemAuthorized = false } = {}) {
+  if (!mr || !mr.clientName) return { ok: true };
+  if (!isSystemAuthorized && callerUser && !callerUser.isAdmin && !isUserAuthorizedForClient(callerUser, mr.clientName)) {
+    return { ok: false, status: 403, error: "Forbidden: Not authorized to modify alerts for this client." };
+  }
+  if (alertClientName && !matchesClientName(alertClientName, mr.clientName)) {
+    return { ok: false, status: 403, error: "Forbidden: Alert identifier does not match target client." };
+  }
+  return { ok: true };
+}
+
+async function upsertScopedAlertMemoryAccepted_({
+  sheets,
+  acId,
+  fp,
+  alert,
+  alertType,
+  alertSummary,
+  callerUser,
+  isSystemAuthorized = false,
+}) {
+  await ensureAlertMemoryTab(sheets, acId);
+  const memRows = await queryAlertMemoryTargeted(sheets, acId, { hashes: [fp] });
+  const mr = findMemoryRow(memRows, fp);
+  const ownership = checkAlertMemoryRowOwnership_(mr, {
+    alertClientName: alert?.clientName || "",
+    callerUser,
+    isSystemAuthorized,
+  });
+  if (!ownership.ok) {
+    const err = new Error(ownership.error);
+    err.statusCode = ownership.status;
+    throw err;
+  }
+  if (mr) {
+    await updateAlertMemoryRow(sheets, acId, mr.rowIndex, { ...mr, status: "accepted" });
+  } else {
+    await appendAlertMemoryRow(sheets, acId, {
+      fingerprintHash: fp,
+      alertType: alertType || "unknown",
+      clientName: alert?.clientName || "",
+      alertSummary: alertSummary || "",
+      cachedOptionsJSON: "",
+      status: "accepted",
+      ignoreReason: "",
+      dataSnapshot: "",
+    });
+  }
+}
+
 // Apply bold + italic formatting to a range of cells via batchUpdate
 async function applyBoldItalic(sheets, spreadsheetId, sheetId, startRowIndex, endRowIndex, startColIndex, endColIndex) {
   await sheets.spreadsheets.batchUpdate({
@@ -612,20 +662,19 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
       }
 
       const callerUser = req?._liveSessionUser || sessionUserArg || getSessionUser(req);
-      if (
-        mr?.clientName &&
-        !req.isSystemAuthorized &&
-        callerUser &&
-        !callerUser.isAdmin &&
-        !isUserAuthorizedForClient(callerUser, mr.clientName)
-      ) {
-        return res.status(403).json({
+      const ownership = checkAlertMemoryRowOwnership_(mr, {
+        alertClientName: alert.clientName || "",
+        callerUser,
+        isSystemAuthorized: Boolean(req.isSystemAuthorized),
+      });
+      if (!ownership.ok) {
+        return res.status(ownership.status || 403).json({
           success: false,
-          error: "Forbidden: Not authorized to modify alerts for this client.",
+          error: ownership.error,
         });
       }
 
-      if (mr && (!mr.clientName || !alert.clientName || matchesClientName(alert.clientName, mr.clientName))) {
+      if (mr) {
         await updateAlertMemoryRow(sheets, automationCommanderSheetId, mr.rowIndex, { ...mr, status: "ignored", ignoreReason, dataSnapshot });
       } else {
         await appendAlertMemoryRow(sheets, automationCommanderSheetId, {
@@ -749,19 +798,24 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
       }
       if (directDelRes?.handled) {
         const rowsToClear = directDelRes.rowsToClear || [];
-        await ensureAlertMemoryTab(sheets, automationCommanderSheetId);
         const fp2 = alert.fingerprintHash || buildAlertFingerprint(alert);
-        const memRows2 = await queryAlertMemoryTargeted(sheets, automationCommanderSheetId, { hashes: [fp2] });
-        const mr2 = findMemoryRow(memRows2, fp2);
         const summary2 = `CRM ${alert.alertType} ${alert.clientName} - ${option.jobName || ""}`.trim();
-        if (mr2) {
-          await updateAlertMemoryRow(sheets, automationCommanderSheetId, mr2.rowIndex, { ...mr2, status: "accepted" });
-        } else {
-          await appendAlertMemoryRow(sheets, automationCommanderSheetId, {
-            fingerprintHash: fp2, alertType: alert.type || alert.flagType || "crm",
-            clientName: alert.clientName || "", alertSummary: summary2,
-            cachedOptionsJSON: "", status: "accepted", ignoreReason: "", dataSnapshot: "",
+        try {
+          await upsertScopedAlertMemoryAccepted_({
+            sheets,
+            acId: automationCommanderSheetId,
+            fp: fp2,
+            alert,
+            alertType: alert.type || alert.flagType || "crm",
+            alertSummary: summary2,
+            callerUser: acceptDirectSessionUser,
+            isSystemAuthorized: Boolean(req?.isSystemAuthorized),
           });
+        } catch (ownErr) {
+          if (ownErr?.statusCode === 403) {
+            return res.status(403).json({ success: false, error: ownErr.message });
+          }
+          throw ownErr;
         }
         appendTriageLogBackground_(sheets, automationCommanderSheetId, [
           new Date().toISOString(),
@@ -916,19 +970,25 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
       }
 
       // Mark alert as accepted in AlertMemory
-      await ensureAlertMemoryTab(sheets, automationCommanderSheetId);
       const fp2 = alert.fingerprintHash || buildAlertFingerprint(alert);
-      const memRows2 = await queryAlertMemoryTargeted(sheets, automationCommanderSheetId, { hashes: [fp2] });
-      const mr2 = findMemoryRow(memRows2, fp2);
       const summary2 = `CRM ${alert.alertType} ${alert.clientName} - ${option.jobName || ""}`.trim();
-      if (mr2) {
-        await updateAlertMemoryRow(sheets, automationCommanderSheetId, mr2.rowIndex, { ...mr2, status: "accepted" });
-      } else {
-        await appendAlertMemoryRow(sheets, automationCommanderSheetId, {
-          fingerprintHash: fp2, alertType: alert.type || alert.flagType || "crm",
-          clientName: alert.clientName || "", alertSummary: summary2,
-          cachedOptionsJSON: "", status: "accepted", ignoreReason: "", dataSnapshot: "",
+      const legacyCaller = req?._liveSessionUser || sessionUserArg || getSessionUser(req);
+      try {
+        await upsertScopedAlertMemoryAccepted_({
+          sheets,
+          acId: automationCommanderSheetId,
+          fp: fp2,
+          alert,
+          alertType: alert.type || alert.flagType || "crm",
+          alertSummary: summary2,
+          callerUser: legacyCaller,
+          isSystemAuthorized: Boolean(req?.isSystemAuthorized),
         });
+      } catch (ownErr) {
+        if (ownErr?.statusCode === 403) {
+          return res.status(403).json({ success: false, error: ownErr.message });
+        }
+        throw ownErr;
       }
       appendTriageLogBackground_(sheets, automationCommanderSheetId, [
         new Date().toISOString(),
@@ -992,19 +1052,24 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
         if (directDelUpd.notFound || directDelUpd.statusCode === 404) {
           return res.status(404).json({ success: false, error: directDelUpd.error });
         }
-        await ensureAlertMemoryTab(sheets, automationCommanderSheetId);
         const fp2 = alert.fingerprintHash || buildAlertFingerprint(alert);
-        const memRows2 = await queryAlertMemoryTargeted(sheets, automationCommanderSheetId, { hashes: [fp2] });
-        const mr2 = findMemoryRow(memRows2, fp2);
         const summary2 = alert.summary?.summary || `Invoice ${keepInv.invoiceNo} (Deleted extra job and adjusted amount)`;
-        if (mr2) {
-          await updateAlertMemoryRow(sheets, automationCommanderSheetId, mr2.rowIndex, { ...mr2, status: "accepted" });
-        } else {
-          await appendAlertMemoryRow(sheets, automationCommanderSheetId, {
-            fingerprintHash: fp2, alertType: alert.type || alert.flagType || "invoice",
-            clientName: alert.clientName || "", alertSummary: summary2,
-            cachedOptionsJSON: "", status: "accepted", ignoreReason: "", dataSnapshot: "",
+        try {
+          await upsertScopedAlertMemoryAccepted_({
+            sheets,
+            acId: automationCommanderSheetId,
+            fp: fp2,
+            alert,
+            alertType: alert.type || alert.flagType || "invoice",
+            alertSummary: summary2,
+            callerUser: acceptDirectSessionUser,
+            isSystemAuthorized: Boolean(req?.isSystemAuthorized),
           });
+        } catch (ownErr) {
+          if (ownErr?.statusCode === 403) {
+            return res.status(403).json({ success: false, error: ownErr.message });
+          }
+          throw ownErr;
         }
         appendTriageLogBackground_(sheets, automationCommanderSheetId, [
           new Date().toISOString(),
@@ -1167,19 +1232,25 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
         },
       });
 
-      await ensureAlertMemoryTab(sheets, automationCommanderSheetId);
       const fp2 = alert.fingerprintHash || buildAlertFingerprint(alert);
-      const memRows2 = await queryAlertMemoryTargeted(sheets, automationCommanderSheetId, { hashes: [fp2] });
-      const mr2 = findMemoryRow(memRows2, fp2);
       const summary2 = alert.summary?.summary || `Invoice ${keepInv.invoiceNo} (Deleted extra job and adjusted amount)`;
-      if (mr2) {
-        await updateAlertMemoryRow(sheets, automationCommanderSheetId, mr2.rowIndex, { ...mr2, status: "accepted" });
-      } else {
-        await appendAlertMemoryRow(sheets, automationCommanderSheetId, {
-          fingerprintHash: fp2, alertType: alert.type || alert.flagType || "invoice",
-          clientName: alert.clientName || "", alertSummary: summary2,
-          cachedOptionsJSON: "", status: "accepted", ignoreReason: "", dataSnapshot: "",
+      const legacyCallerDelUpd = req?._liveSessionUser || sessionUserArg || getSessionUser(req);
+      try {
+        await upsertScopedAlertMemoryAccepted_({
+          sheets,
+          acId: automationCommanderSheetId,
+          fp: fp2,
+          alert,
+          alertType: alert.type || alert.flagType || "invoice",
+          alertSummary: summary2,
+          callerUser: legacyCallerDelUpd,
+          isSystemAuthorized: Boolean(req?.isSystemAuthorized),
         });
+      } catch (ownErr) {
+        if (ownErr?.statusCode === 403) {
+          return res.status(403).json({ success: false, error: ownErr.message });
+        }
+        throw ownErr;
       }
       appendTriageLogBackground_(sheets, automationCommanderSheetId, [
         new Date().toISOString(),
@@ -1254,29 +1325,24 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
       // Mark alert as accepted in AlertMemory
       const fp = alert.fingerprintHash || buildAlertFingerprint(alert);
       const alertSummary = alert.summary?.summary || `Expense ${alert.summary?.date || outgoingsData.recDate || ""} • £${alert.summary?.amount || outgoingsData.amount || ""} • ${alert.summary?.description || outgoingsData.description || ""}`.trim();
+      const outgCaller = req?._liveSessionUser || sessionUserArg || getSessionUser(req);
       try {
-        await ensureAlertMemoryTab(sheets, automationCommanderSheetId);
-        const memRows = await queryAlertMemoryTargeted(sheets, automationCommanderSheetId, {
-          hashes: [fp],
+        await upsertScopedAlertMemoryAccepted_({
+          sheets,
+          acId: automationCommanderSheetId,
+          fp,
+          alert,
+          alertType: (alert.flagType && alert.flagType !== "expenseDashboardDiscr")
+            ? alert.flagType
+            : (alert.expenseCategoryType === "passthrough" ? "passThroughDashboardDiscr" : "contractorsDashboardDiscr"),
+          alertSummary,
+          callerUser: outgCaller,
+          isSystemAuthorized: Boolean(req?.isSystemAuthorized),
         });
-        const mr = findMemoryRow(memRows, fp);
-        if (mr) {
-          await updateAlertMemoryRow(sheets, automationCommanderSheetId, mr.rowIndex, { ...mr, status: "accepted" });
-        } else {
-          await appendAlertMemoryRow(sheets, automationCommanderSheetId, {
-            fingerprintHash: fp,
-            alertType: (alert.flagType && alert.flagType !== "expenseDashboardDiscr")
-              ? alert.flagType
-              : (alert.expenseCategoryType === "passthrough" ? "passThroughDashboardDiscr" : "contractorsDashboardDiscr"),
-            clientName: alert.clientName || "",
-            alertSummary,
-            cachedOptionsJSON: "",
-            status: "accepted",
-            ignoreReason: "",
-            dataSnapshot: "",
-          });
-        }
       } catch (memErr) {
+        if (memErr?.statusCode === 403) {
+          return res.status(403).json({ success: false, error: memErr.message });
+        }
         console.warn(`  ⚠️ Could not update AlertMemory on outgoings accept: ${memErr.message}`);
       }
 
@@ -1431,6 +1497,21 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
           return res.status(directCreateTriage.statusCode).json({ success: false, error: directCreateTriage.error });
         }
         const fingerprintHash2 = alert.fingerprintHash || buildAlertFingerprint(alert);
+        const createCaller = req?._liveSessionUser || sessionUserArg || getSessionUser(req);
+        try {
+          const checkRows = await queryAlertMemoryTargeted(sheets, automationCommanderSheetId, { hashes: [fingerprintHash2] });
+          const existingRow = findMemoryRow(checkRows, fingerprintHash2);
+          const own = checkAlertMemoryRowOwnership_(existingRow, {
+            alertClientName: alert.clientName || "",
+            callerUser: createCaller,
+            isSystemAuthorized: Boolean(req?.isSystemAuthorized),
+          });
+          if (!own.ok) {
+            return res.status(403).json({ success: false, error: own.error });
+          }
+        } catch (ownCheckErr) {
+          if (ownCheckErr?.statusCode === 403) return res.status(403).json({ success: false, error: ownCheckErr.message });
+        }
         await updateHandledAlertHash(automationCommanderSheetId, fingerprintHash2, "accepted").catch(() => { });
         try {
           const sessionUser = req?._liveSessionUser || sessionUserArg || getSessionUser(req);
@@ -1786,6 +1867,21 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
 
       // Update handled hash & caches synchronously before returning so immediate reloads don't flash this alert
       const fingerprintHash2 = alert.fingerprintHash || buildAlertFingerprint(alert);
+      const legacyCreateCaller = req?._liveSessionUser || sessionUserArg || getSessionUser(req);
+      try {
+        const checkRows = await queryAlertMemoryTargeted(sheets, automationCommanderSheetId, { hashes: [fingerprintHash2] });
+        const existingRow = findMemoryRow(checkRows, fingerprintHash2);
+        const own = checkAlertMemoryRowOwnership_(existingRow, {
+          alertClientName: alert.clientName || "",
+          callerUser: legacyCreateCaller,
+          isSystemAuthorized: Boolean(req?.isSystemAuthorized),
+        });
+        if (!own.ok) {
+          return res.status(403).json({ success: false, error: own.error });
+        }
+      } catch (ownCheckErr) {
+        if (ownCheckErr?.statusCode === 403) return res.status(403).json({ success: false, error: ownCheckErr.message });
+      }
       await updateHandledAlertHash(automationCommanderSheetId, fingerprintHash2, "accepted").catch(() => { });
       try {
         const sessionUser = req?._liveSessionUser || sessionUserArg || getSessionUser(req);

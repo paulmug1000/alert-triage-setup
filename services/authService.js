@@ -4,6 +4,7 @@ import jwt from "jsonwebtoken";
 import { redisClient, ensureRedisConnected, withRedisTimeout } from "./redisClient.js";
 import { getAllUsers, getUserByEmail, updateUserLastLogin, getCanonicalAcSheetId, isUserAuthorizedForClient, isReadOnlySession, USER_REVOKED_AT_PREFIX } from "./userPermissions.js";
 import { unwrapRequestSheetIds, installSheetIdBoundary } from "./sheetTokenService.js";
+import { recordRevokedJtiLocal, isRevokedJtiLocal, getEffectiveUserRevokedAt, recordUserRevokedAt } from "./sessionRevocationStore.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { logPulseActivity } from "./pulseLogger.js";
 import { installApi500TelemetryHook } from "./apiErrorTelemetryService.js";
@@ -141,16 +142,19 @@ export function getTrustedClientIp(req) {
   if (typeof vercelFwd === "string" && vercelFwd.trim()) {
     return vercelFwd.split(",")[0].trim();
   }
-  const realIp = req.headers["x-real-ip"];
-  if (typeof realIp === "string" && realIp.trim()) {
-    return realIp.split(",")[0].trim();
-  }
-  const forwarded = req.headers["x-forwarded-for"];
-  if (typeof forwarded === "string" && forwarded.trim()) {
-    return forwarded.split(",").pop().trim();
-  }
-  if (Array.isArray(forwarded) && forwarded.length > 0) {
-    return String(forwarded[forwarded.length - 1]).trim();
+  const trustProxyHeaders = Boolean(process.env.VERCEL || process.env.TRUST_PROXY_HEADERS === "1");
+  if (trustProxyHeaders) {
+    const realIp = req.headers["x-real-ip"];
+    if (typeof realIp === "string" && realIp.trim()) {
+      return realIp.split(",")[0].trim();
+    }
+    const forwarded = req.headers["x-forwarded-for"];
+    if (typeof forwarded === "string" && forwarded.trim()) {
+      return forwarded.split(",").pop().trim();
+    }
+    if (Array.isArray(forwarded) && forwarded.length > 0) {
+      return String(forwarded[forwarded.length - 1]).trim();
+    }
   }
   return req.socket?.remoteAddress || "127.0.0.1";
 }
@@ -165,34 +169,38 @@ const RATE_LIMIT_LUA = `
 
 const MAX_FALLBACK_KEYS = 5000;
 const _rateLimitFallbackStore = new Map();
+const _authRateLimitFallbackStore = new Map();
 
-function checkMemoryRateLimit_(key, maxRequests, windowSecs) {
+function checkMemoryRateLimit_(key, maxRequests, windowSecs, cleanBucket = "") {
+  const isAuthBucket = /^(?:auth|otp|sso|oauth)/i.test(cleanBucket);
+  const store = isAuthBucket ? _authRateLimitFallbackStore : _rateLimitFallbackStore;
   const now = Date.now();
   const windowMs = Math.max(1, Math.trunc(windowSecs)) * 1000;
-  let entry = _rateLimitFallbackStore.get(key);
+  let entry = store.get(key);
   if (!entry || now >= entry.expiresAt) {
-    if (_rateLimitFallbackStore.size >= MAX_FALLBACK_KEYS) {
-      for (const [k, v] of _rateLimitFallbackStore) {
-        if (now >= v.expiresAt) _rateLimitFallbackStore.delete(k);
-        if (_rateLimitFallbackStore.size < MAX_FALLBACK_KEYS) break;
+    if (store.size >= MAX_FALLBACK_KEYS) {
+      for (const [k, v] of store) {
+        if (now >= v.expiresAt) store.delete(k);
+        if (store.size < MAX_FALLBACK_KEYS) break;
       }
-      if (_rateLimitFallbackStore.size >= MAX_FALLBACK_KEYS) {
-        const oldestKey = _rateLimitFallbackStore.keys().next().value;
-        if (oldestKey !== undefined) _rateLimitFallbackStore.delete(oldestKey);
+      if (store.size >= MAX_FALLBACK_KEYS) {
+        const oldestKey = store.keys().next().value;
+        if (oldestKey !== undefined) store.delete(oldestKey);
       }
     }
     entry = { count: 1, expiresAt: now + windowMs };
-    _rateLimitFallbackStore.set(key, entry);
+    store.set(key, entry);
   } else {
     entry.count += 1;
-    _rateLimitFallbackStore.delete(key);
-    _rateLimitFallbackStore.set(key, entry);
+    store.delete(key);
+    store.set(key, entry);
   }
   return { allowed: entry.count <= maxRequests, count: entry.count };
 }
 
 export function _resetMemoryRateLimitForTest() {
   _rateLimitFallbackStore.clear();
+  _authRateLimitFallbackStore.clear();
 }
 
 async function evalRateLimitLua_(key, ttl) {
@@ -211,7 +219,7 @@ export async function checkRateLimit(bucket, identifier, maxRequests = 60, windo
   const key = `pma_rl:${cleanBucket}:${cleanId}`;
   try {
     if (!redisClient?.isOpen) await ensureRedisConnected(1000).catch(() => false);
-    if (!redisClient?.isOpen) return checkMemoryRateLimit_(key, maxRequests, windowSecs);
+    if (!redisClient?.isOpen) return checkMemoryRateLimit_(key, maxRequests, windowSecs, cleanBucket);
     let count = await withRedisTimeout(() => evalRateLimitLua_(key, ttl), 2500, "rate_limit");
     if (!Number.isFinite(count) || count <= 0) {
       count = await withRedisTimeout(async () => {
@@ -223,7 +231,7 @@ export async function checkRateLimit(bucket, identifier, maxRequests = 60, windo
     return { allowed: count <= maxRequests, count };
   } catch (err) {
     console.warn("⚠️ Rate limit Redis fallback activated:", err.message);
-    return checkMemoryRateLimit_(key, maxRequests, windowSecs);
+    return checkMemoryRateLimit_(key, maxRequests, windowSecs, cleanBucket);
   }
 }
 
@@ -372,7 +380,8 @@ export async function sendOtp(email, _ignoredAcId, clientIp) {
 
   // Generate 6-digit numeric OTP code using cryptographically secure PRNG (CWE-330)
   const code = crypto.randomInt(100000, 1000000).toString();
-  if (process.env.NODE_ENV !== "production") {
+  const allowLocalDevCode = process.env.NODE_ENV !== "production" && !process.env.VERCEL;
+  if (allowLocalDevCode) {
     console.log(`📧 Generated OTP code for ${normalizedEmail}: ${code}`);
   } else {
     console.log(`📧 Generated OTP code for ${normalizedEmail}`);
@@ -455,7 +464,7 @@ export async function sendOtp(email, _ignoredAcId, clientIp) {
       };
     } catch (sendErr) {
       console.error(`❌ Gmail SMTP sending failed:`, sendErr.message);
-      if (process.env.NODE_ENV !== "production") {
+      if (allowLocalDevCode) {
         console.log(`🔑 [PMA OTP CODE FOR DEV]: ${code}`);
         return {
           success: true,
@@ -464,22 +473,26 @@ export async function sendOtp(email, _ignoredAcId, clientIp) {
         };
       }
       return {
-        success: false,
-        message: "Unable to send verification email right now. Please try again shortly."
+        success: true,
+        message: "If this email address is registered, a verification code has been sent. Please check your inbox."
       };
     }
   } else {
     // No app password configured yet
     console.warn(`⚠️ PMA_EMAIL_APP_PASSWORD is not configured in .env.local.`);
-    if (process.env.NODE_ENV !== "production") {
+    if (allowLocalDevCode) {
       console.log(`🔑 ==========================================`);
       console.log(`🔑 [PMA OTP CODE]: ${code} (for ${normalizedEmail})`);
       console.log(`🔑 ==========================================`);
+      return {
+        success: true,
+        message: `Verification code generated. (Configure PMA_EMAIL_APP_PASSWORD in .env.local to send live emails).`,
+        devCode: code
+      };
     }
     return {
       success: true,
-      message: `Verification code generated. (Configure PMA_EMAIL_APP_PASSWORD in .env.local to send live emails).`,
-      devCode: process.env.NODE_ENV !== "production" ? code : undefined
+      message: "If this email address is registered, a verification code has been sent. Please check your inbox."
     };
   }
 }
@@ -647,21 +660,13 @@ export async function createSessionForVerifiedEmail(email, res, provider = "OAut
     };
   }
 
-  // Block Admin or ClientManager if logging in via EmailOTP or Microsoft (internal staff use Google SSO)
+  // Block Admin or ClientManager if logging in via EmailOTP (internal staff must use Google or Microsoft SSO)
   const isStaffRole = user && (user.isAdmin || user.role === "Admin" || user.role === "ClientManager" || String(user.role || "").toLowerCase() === "clientmanager");
   if (provider === "EmailOTP" && isStaffRole) {
     return {
       success: false,
       adminOtpBlocked: true,
-      message: "You cannot access Pulse or the Pulse Management Area using a one-time password. Please log in using Google."
-    };
-  }
-  if (provider === "Microsoft" && isStaffRole) {
-    clearSessionCookie(res);
-    return {
-      success: false,
-      unauthorized: true,
-      message: "Staff and administrator accounts must sign in using Google."
+      message: "You cannot access Pulse or the Pulse Management Area using a one-time password. Please log in using Google or Microsoft."
     };
   }
 
@@ -864,25 +869,31 @@ function extractRawSessionToken(req) {
 
 export async function revokeSessionJti(jti, exp = null) {
   if (!jti) return false;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const ttl = exp ? Math.max(60, Math.min(SESSION_MAX_AGE_SECS, Number(exp) - nowSec)) : SESSION_MAX_AGE_SECS;
+  recordRevokedJtiLocal(jti, ttl);
   try {
-    await ensureRedisConnected(400);
-    if (!redisClient?.isOpen) return false;
-    const nowSec = Math.floor(Date.now() / 1000);
-    const ttl = exp ? Math.max(60, Math.min(SESSION_MAX_AGE_SECS, Number(exp) - nowSec)) : SESSION_MAX_AGE_SECS;
+    await ensureRedisConnected(2000);
+    if (!redisClient?.isOpen) return true;
     await redisClient.set(`pma:revoked_jti:${String(jti)}`, "1", { EX: ttl });
     return true;
   } catch {
-    return false;
+    return true;
   }
 }
 
 export async function isSessionJtiRevoked(jti) {
   if (!jti) return false;
+  if (isRevokedJtiLocal(jti)) return true;
   try {
-    await ensureRedisConnected(400);
+    await ensureRedisConnected(800);
     if (!redisClient?.isOpen) return false;
     const val = await withRedisTimeout(() => redisClient.get(`pma:revoked_jti:${String(jti)}`), 2500, "session_check");
-    return Boolean(val);
+    if (val) {
+      recordRevokedJtiLocal(jti);
+      return true;
+    }
+    return false;
   } catch {
     return false;
   }
@@ -986,14 +997,12 @@ export async function resolveLiveSessionUser(req, res = null, { sheets = null, b
 
   try {
     await ensureRedisConnected(400).catch(() => { });
-    const [jtiRevoked, revHash, revokedAtRaw, initialUsers] = await Promise.all([
+    const [jtiRevoked, revHash, effectiveRevokedAt, initialUsers] = await Promise.all([
       sessionUser._jti ? isSessionJtiRevoked(sessionUser._jti) : Promise.resolve(false),
       !sessionUser._jti && sessionUser._rawTokenHash && redisClient?.isOpen
         ? withRedisTimeout(() => redisClient.get(`pma:revoked_tok_hash:${sessionUser._rawTokenHash}`), 2500, "session_hash").catch(() => null)
         : Promise.resolve(null),
-      redisClient?.isOpen
-        ? withRedisTimeout(() => redisClient.get(`${USER_REVOKED_AT_PREFIX}${normEmail}`), 2500, "session_revoked_at").catch(() => null)
-        : Promise.resolve(null),
+      getEffectiveUserRevokedAt(normEmail),
       getAllUsers(sheets, getCanonicalAcSheetId(), forceDirBypass),
     ]);
 
@@ -1003,8 +1012,11 @@ export async function resolveLiveSessionUser(req, res = null, { sheets = null, b
       return null;
     }
 
-    if (revokedAtRaw && Number(revokedAtRaw) >= Number(sessionUser._iat || 0)) {
-      if (!sessionUser._jti) {
+    const cookiesMap = req?.headers?.cookie ? parseCookies(req.headers.cookie) : {};
+    const isBearerPlayback = Boolean(!cookiesMap.pma_session && (req?.headers?.authorization || req?.headers?.["x-pma-token"]));
+    if (effectiveRevokedAt > 0 && effectiveRevokedAt >= Number(sessionUser._iat || 0)) {
+      if (!sessionUser._jti || isBearerPlayback) {
+        if (sessionUser._jti) await revokeSessionJti(sessionUser._jti, sessionUser._exp);
         if (res) clearSessionCookie(res);
         if (req) req._liveSessionUser = null;
         return null;
@@ -1064,8 +1076,11 @@ export async function resolveLiveSessionUser(req, res = null, { sheets = null, b
           (Array.isArray(sessionUser.assignedClients) &&
             sessionUser.assignedClients.some((c) => !refreshed.assignedClients.includes(c)))));
 
-    if (changed && privilegesDowngraded && sessionUser._jti) {
-      await revokeSessionJti(sessionUser._jti, sessionUser._exp);
+    if (changed && privilegesDowngraded) {
+      await recordUserRevokedAt(normEmail, Math.floor(Date.now() / 1000)).catch(() => { });
+      if (sessionUser._jti) {
+        await revokeSessionJti(sessionUser._jti, sessionUser._exp);
+      }
     }
 
     if ((changed || !sessionUser._jti) && res && typeof res.setHeader === "function") {
@@ -1098,7 +1113,7 @@ export async function resolveLiveSessionUser(req, res = null, { sheets = null, b
  * Verifies that if an OAuth callback originates in a browser holding an active Pulse session,
  * that user has not been suspended, matches the state's initiatedBy user, and still holds required privileges.
  */
-export async function verifyCallbackSessionInitiator(req, res, statePayload) {
+export async function verifyCallbackSessionInitiator(req, res, statePayload, options = {}) {
   const rawToken = extractRawSessionToken(req);
   if (!rawToken) {
     return statePayload?.initiatedBy
@@ -1122,6 +1137,19 @@ export async function verifyCallbackSessionInitiator(req, res, statePayload) {
   const targetClient = statePayload?.clientName || statePayload?.clientKey;
   if (!liveUser.isAdmin && statePayload?.mode !== "advisor" && targetClient && !isUserAuthorizedForClient(liveUser, targetClient)) {
     return { ok: false, error: "No longer authorized for target client." };
+  }
+  const resolvedTool = String(options?.tool || statePayload?.tool || "").trim();
+  if (resolvedTool && targetClient && !liveUser.isAdmin && liveUser.role !== "ClientManager") {
+    const { assertPortalClientIntegrationConnectAllowed } = await import("./setupService.js");
+    const connectAllowed = await assertPortalClientIntegrationConnectAllowed(liveUser, {
+      clientName: targetClient,
+      masterSheetId: statePayload?.masterSheetId || "",
+      clientSheetId: statePayload?.clientSheetId || "",
+      tool: resolvedTool,
+    });
+    if (!connectAllowed.allowed) {
+      return { ok: false, error: connectAllowed.error || "Insufficient permissions to connect this integration." };
+    }
   }
   return { ok: true, user: liveUser };
 }

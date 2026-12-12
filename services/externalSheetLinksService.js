@@ -36,6 +36,7 @@ import {
 import { invalidateClientRelationalFinancialsCache } from "./relationalFinancialsService.js";
 import { applyExternalSheetJobUpdatesDirect } from "./relationalViewsService.js";
 import { assertExternalCrmSpreadsheet } from "./googleSheetService.js";
+import { hasForbiddenInternalPulseTabs } from "./googleSheetService.js";
 import { isCrmDeal } from "../utils/helpers.js";
 
 export const SERVICE_ACCOUNT_EMAIL = "alert-triage-backend@automation-commander.iam.gserviceaccount.com";
@@ -235,6 +236,14 @@ export async function inspectExternalGoogleSheet({ spreadsheetUrl, isSysAdmin = 
         title: String(s?.properties?.title || "").trim(),
       }))
       .filter((t) => t.title);
+    if (hasForbiddenInternalPulseTabs(tabs.map((t) => t.title))) {
+      return {
+        ok: false,
+        error: isSysAdmin
+          ? "Access denied: Cannot inspect or link an internal Pulse resource."
+          : "Access denied: This resource cannot be linked as an external source.",
+      };
+    }
     const gidMatch = urlRes.sheetGid
       ? tabs.find((t) => t.sheetId === urlRes.sheetGid)
       : null;
@@ -279,10 +288,25 @@ export async function previewExternalSheetCell({ spreadsheetUrl, sheetName, cell
     };
   }
 
+  if (hasForbiddenInternalPulseTabs([tabRes.sheetName])) {
+    return {
+      ok: false,
+      error: isSysAdmin
+        ? "Access denied: Cannot inspect or link an internal Pulse resource."
+        : "Access denied: This resource cannot be linked as an external source.",
+    };
+  }
+
   const a1Range = buildQuotedA1Range(tabRes.sheetName, cellRes.cellRef);
   const rawSheets = await getExternalRawSheets_();
   try {
-    const [unfmtResp, fmtResp] = await Promise.all([
+    const [metaResp, unfmtResp, fmtResp] = await Promise.all([
+      withRetry(() =>
+        rawSheets.spreadsheets.get({
+          spreadsheetId: urlRes.spreadsheetId,
+          fields: "sheets.properties(title)",
+        })
+      ),
       withRetry(() =>
         rawSheets.spreadsheets.values.get({
           spreadsheetId: urlRes.spreadsheetId,
@@ -298,6 +322,15 @@ export async function previewExternalSheetCell({ spreadsheetUrl, sheetName, cell
         })
       ),
     ]);
+    const wbTabs = (metaResp?.data?.sheets || []).map((s) => s?.properties?.title || "").filter(Boolean);
+    if (hasForbiddenInternalPulseTabs(wbTabs)) {
+      return {
+        ok: false,
+        error: isSysAdmin
+          ? "Access denied: Cannot inspect or link an internal Pulse resource."
+          : "Access denied: This resource cannot be linked as an external source.",
+      };
+    }
     const unfmtVal = unfmtResp?.data?.values?.[0]?.[0];
     const fmtVal = fmtResp?.data?.values?.[0]?.[0];
     const parsed = parseExternalNumericValue(unfmtVal, fmtVal);
@@ -936,6 +969,28 @@ export async function syncAllExternalSheetLinks({
     const uniqueRanges = Array.from(new Set(tasks.map((t) => t.range)));
     const rangeData = new Map();
     let batchFailed = false;
+
+    try {
+      await assertExternalCrmSpreadsheet(sheetsApi, extId);
+      const wbMeta = await withRetry(() =>
+        rawSheets.spreadsheets.get({
+          spreadsheetId: extId,
+          fields: "sheets.properties(title)",
+        })
+      );
+      const wbTabs = (wbMeta?.data?.sheets || []).map((s) => s?.properties?.title || "").filter(Boolean);
+      if (hasForbiddenInternalPulseTabs(wbTabs)) {
+        throw new Error("Access denied: Cannot inspect or link an internal Pulse resource.");
+      }
+    } catch (_) {
+      for (const t of tasks) {
+        resolvedValues.set(`${t.job.id}:${t.fieldType}`, {
+          ok: false,
+          error: "Access denied: This resource cannot be linked as an external source.",
+        });
+      }
+      continue;
+    }
 
     try {
       const [unfmtBatch, fmtBatch] = await Promise.all([

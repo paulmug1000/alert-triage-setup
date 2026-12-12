@@ -4,7 +4,6 @@ import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import EditClientSelector from "./EditClientSelector";
 import AdminSettingNoteTooltip from "./AdminSettingNoteTooltip";
-import { MASTER_SHEET_SETTING_NOTES } from "../config/masterSheetSettingNotes";
 import { AUTOMATION_FREQUENCY_OPTIONS, sanitizeSpreadsheetTerms } from "../utils/helpers";
 import { useOptionalAppGlobals } from "../hooks/useAppGlobals";
 import InvoiceNumberFormattingControl from "./setup/InvoiceNumberFormattingControl";
@@ -879,6 +878,23 @@ export default function ClientSettingsView({
 
   // Admin Cell Reference visibility toggle
   const [showCellRefs, setShowCellRefs] = useState(true);
+  const [adminSettingNotes, setAdminSettingNotes] = useState({});
+
+  useEffect(() => {
+    if (!isSysAdmin || Object.keys(adminSettingNotes).length > 0) return;
+    let active = true;
+    fetch("/api/client-settings?mode=admin_setting_notes")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && data?.success && data.masterSheetSettingNotes) {
+          setAdminSettingNotes(data.masterSheetSettingNotes);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isSysAdmin, adminSettingNotes]);
 
   // Show/hide Excel Client Secret
   const [showClientSecret, setShowClientSecret] = useState(false);
@@ -1349,6 +1365,9 @@ export default function ClientSettingsView({
       if (activeClientObjRef.current?.clientName !== targetClientName) return;
 
       if (data.success && data.settings) {
+        if (isSysAdmin && data.masterSheetSettingNotes && typeof data.masterSheetSettingNotes === "object") {
+          setAdminSettingNotes(data.masterSheetSettingNotes);
+        }
         setSettings(data.settings);
         setInitialSettingsSnapshot(JSON.stringify(stripReadOnlySettingsForSnapshot(data.settings)));
         setIsDirty(false);
@@ -1370,7 +1389,7 @@ export default function ClientSettingsView({
     } finally {
       setLoading(false);
     }
-  }, [fetchCrmPreview, effectiveIsAdmin]);
+  }, [fetchCrmPreview, effectiveIsAdmin, isSysAdmin]);
 
   // Initial load on client change - only load when client is actively selected and not yet loaded
   useEffect(() => {
@@ -1594,7 +1613,7 @@ export default function ClientSettingsView({
   // Master sheet explainer tooltip helper (Only visible to system admins)
   const renderAdminNote = (noteKey) => {
     if (!isSysAdmin || !noteKey) return null;
-    const notes = MASTER_SHEET_SETTING_NOTES[noteKey];
+    const notes = adminSettingNotes?.[noteKey];
     if (!notes || notes.length === 0) return null;
     return <AdminSettingNoteTooltip isAdmin={isSysAdmin} notes={notes} />;
   };
@@ -6728,6 +6747,7 @@ export default function ClientSettingsView({
                   showCellRefs={effectiveIsAdmin && showCellRefs}
                   showHeader
                   highlightedSettingId={highlightedSettingId}
+                  settingNotes={adminSettingNotes}
                 />
               )}
 

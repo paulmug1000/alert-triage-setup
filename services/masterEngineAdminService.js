@@ -2,6 +2,15 @@
 import fs from "fs";
 import path from "path";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
+
+function escapeIlikeExact_(val) {
+  return String(val ?? "")
+    .replace(/[\r\n"]/g, " ")
+    .replace(/\\/g, "\\\\")
+    .replace(/%/g, "\\%")
+    .replace(/_/g, "\\_")
+    .trim();
+}
 import { extractSheetIdFromUrl } from "./sheetUtils.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
 import { formatGridForDisplay, normalizeCellForStorage } from "./utils/sheetValueUtils.js";
@@ -2862,7 +2871,7 @@ export async function seedNewClientTemplatesToSupabase(
   if (!clientId && (resolvedNorm || clientName)) {
     const q = resolvedNorm
       ? supabase.from("clients").select("id").eq("normalized_key", resolvedNorm).maybeSingle()
-      : supabase.from("clients").select("id").ilike("client_name", clientName).maybeSingle();
+      : supabase.from("clients").select("id").ilike("client_name", escapeIlikeExact_(clientName)).maybeSingle();
     const { data: foundClient } = await q;
     clientId = foundClient?.id || null;
   }
@@ -3237,7 +3246,7 @@ export async function promoteClientThroughPhase7And8(clientName, { triggeredBy =
     const { data: row } = await supabase
       .from("clients")
       .select("id, metadata")
-      .ilike("client_name", cleanName)
+      .ilike("client_name", escapeIlikeExact_(cleanName))
       .maybeSingle();
     if (!row?.id) return { skipped: true };
     const nowIso = new Date().toISOString();

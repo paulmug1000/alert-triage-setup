@@ -16,7 +16,7 @@ import { getSheetsClient, extractSheetIdFromUrl } from "../../../services/sheets
 import { DEFAULT_AC_SHEET_ID, matchesClientName, isUserAuthorizedForClient, assertSetupClientSheetBinding, resolveClientNameBySheetId, canAccessPma, installSheetIdBoundary } from "../../../services/userPermissions.js";
 import { getClientSetupConfig, revalidateClientsSetupInBackground } from "../../../services/setupService.js";
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
-import { sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
+import { sanitizeSpreadsheetTerms, redactIntegrationsStatusForUser } from "../../../utils/helpers.js";
 import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import { redisClient } from "../../../services/redisClient.js";
 
@@ -108,66 +108,13 @@ export default async function handler(req, res) {
             const resolvedId = c.clientId || idByName.get(lowerName) || "";
             return resolvedId && c.clientId !== resolvedId ? { ...c, clientId: resolvedId } : c;
           });
-        if (!sessionUser.isAdmin) {
-          const assignedList = Array.isArray(sessionUser.assignedClients) ? sessionUser.assignedClients : [];
-          scopedClients = scopedClients
-            .filter(c => assignedList.some(assigned => matchesClientName(assigned, c.clientName)))
-            .map(c => {
-              const copy = { ...c };
-              delete copy.autoUpdatesRow;
-              delete copy.rowNumber;
-              delete copy.clientSheetId;
-              delete copy.masterSheetId;
-              delete copy.lastError;
-              if (copy.integrations && typeof copy.integrations === "object") {
-                const nextInts = { ...copy.integrations };
-                for (const [tKey, tVal] of Object.entries(nextInts)) {
-                  if (!tVal || typeof tVal !== "object") continue;
-                  const { availableTenants: _at, suggestedTenant: _st, lastError: _le, metadata: tMeta, ...tRest } = tVal;
-                  const nextMeta = tMeta && typeof tMeta === "object"
-                    ? (({ availableTenants: _mat, suggestedTenant: _mst, azureTenantId: _azT, azureClientId: _azC, lastError: _mle, ...mRest }) => ({
-                        ...mRest,
-                        ...(tKey === "xero" ? { availableTenants: [] } : {}),
-                      }))(tMeta)
-                    : tMeta;
-                  nextInts[tKey] = {
-                    ...tRest,
-                    ...(tKey === "xero" ? { availableTenants: [] } : {}),
-                    ...(nextMeta !== undefined ? { metadata: nextMeta } : {}),
-                  };
-                }
-                copy.integrations = nextInts;
-              }
-              if (copy.accountingStatus) {
-                const { availableTenants: _aat, suggestedTenant: _ast, lastError: _ale, metadata: aMeta, ...aRest } = copy.accountingStatus;
-                copy.accountingStatus = {
-                  ...aRest,
-                  availableTenants: [],
-                  metadata: aMeta
-                    ? (({ availableTenants: _maat, suggestedTenant: _mast, azureTenantId: _aazT, azureClientId: _aazC, lastError: _amle, ...mRest }) => ({ ...mRest, availableTenants: [] }))(aMeta)
-                    : aMeta
-                };
-              }
-              if (copy.automationHealth) {
-                copy.automationHealth = {
-                  crm: copy.automationHealth.crm ? {
-                    ...copy.automationHealth.crm,
-                    ...(typeof copy.automationHealth.crm.summary === "string" ? { summary: sanitizeSpreadsheetTerms(copy.automationHealth.crm.summary) } : {}),
-                    ...(typeof copy.automationHealth.crm.signalFeedback === "string" ? { signalFeedback: sanitizeSpreadsheetTerms(copy.automationHealth.crm.signalFeedback) } : {}),
-                  } : copy.automationHealth.crm,
-                  accounting: copy.automationHealth.accounting ? {
-                    ...copy.automationHealth.accounting,
-                    ...(typeof copy.automationHealth.accounting.summary === "string" ? { summary: sanitizeSpreadsheetTerms(copy.automationHealth.accounting.summary) } : {}),
-                    ...(typeof copy.automationHealth.accounting.signalFeedback === "string" ? { signalFeedback: sanitizeSpreadsheetTerms(copy.automationHealth.accounting.signalFeedback) } : {}),
-                  } : copy.automationHealth.accounting,
-                };
-              }
-              if (typeof copy.error === "string") {
-                copy.error = "Failed to load configuration.";
-              }
-              return copy;
-            });
-        }
+        const redactedPayload = redactIntegrationsStatusForUser(
+          { allClients: scopedClients, sharedXero: cachedData.sharedXero || null },
+          sessionUser,
+          { allowPmaDetails: true, matchesClientFn: matchesClientName }
+        );
+        scopedClients = redactedPayload.allClients || [];
+
         let attentionCount = 0;
         for (const c of scopedClients) {
           const accTool = String(c.accountingTool || "").toLowerCase();
@@ -177,17 +124,10 @@ export default async function handler(req, res) {
         }
         if (cachedData.sharedXero?.reconnectRequired) attentionCount++;
 
-        const scopedSharedXero = sessionUser.isAdmin && cachedData.sharedXero
-          ? {
-            ...cachedData.sharedXero,
-            availableTenants: cachedData.sharedXero.availableTenants || [],
-          }
-          : null;
-
         return res.status(200).json({
           success: true,
           allClients: scopedClients,
-          sharedXero: scopedSharedXero,
+          sharedXero: redactedPayload.sharedXero || null,
           attentionCount
         });
       }

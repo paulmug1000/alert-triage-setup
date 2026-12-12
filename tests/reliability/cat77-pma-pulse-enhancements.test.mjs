@@ -302,7 +302,7 @@ test("Phase 10: Activity event-type classifier and sparse Supabase categories co
 
 test("Phase 11 & Rule 7/13: Version bumped cleanly and EoM sub-tabs shown in manage-as mode", () => {
   assert.match(SYSTEM_VERSION, /^\d+\.\d{3}$/);
-  assert.ok(parseFloat(SYSTEM_VERSION) >= 2.67, `Expected SYSTEM_VERSION >= 2.670, got ${SYSTEM_VERSION}`);
+  assert.ok(parseFloat(SYSTEM_VERSION) >= 2.688, `Expected SYSTEM_VERSION >= 2.688, got ${SYSTEM_VERSION}`);
 
   // Verify ToolsView no longer hides .eom-subview-tabs behind {!managedClient && (
   const toolsSrc = fs.readFileSync(path.join(ROOT, "components/ToolsView.jsx"), "utf8");
@@ -327,4 +327,52 @@ test("Nuanced iPhone auto-zoom guard and PMA Jobs date/likelihood layout hardeni
   const helpersSrc = fs.readFileSync(path.join(ROOT, "components/jobsViewHelpers.jsx"), "utf8");
   assert.ok(helpersSrc.includes("minWidth: 0"));
   assert.ok(helpersSrc.includes("maxWidth: \"100%\""));
+});
+
+test("Budget month-header Copy from expenses option and single-month targetMonthIndices safety", async () => {
+  const budgetViewSrc = fs.readFileSync(path.join(ROOT, "components/BudgetView.jsx"), "utf8");
+  assert.ok(budgetViewSrc.includes("Copy from expenses ({expColMenu.label})"));
+  assert.ok(budgetViewSrc.includes("targetMonthIdx={pullCurrentExpensesTarget?.monthIdx ?? null}"));
+
+  const modalsSrc = fs.readFileSync(path.join(ROOT, "components/budget/BudgetExpensesModals.jsx"), "utf8");
+  assert.ok(modalsSrc.includes("targetMonthIndices: [targetMonthIdx]"));
+  assert.ok(modalsSrc.includes("removeUnusedUnlistedCategories: !isSingleMonth && overwriteMode === \"overwrite\" && clearUnlisted"));
+  assert.ok(modalsSrc.includes("Zero budget categories not in expenses for ${activeMonthLabel}"));
+
+  const apiSrc = fs.readFileSync(path.join(ROOT, "pages/api/pma/budget.js"), "utf8");
+  assert.ok(apiSrc.includes("targetMonthIndices must be a non-empty array of integers between 0 and 11."));
+
+  const { applyPullExpensesToBudget } = await import("../../services/budgetPmaService.js");
+  await assert.rejects(
+    () =>
+      applyPullExpensesToBudget({
+        clientName: "Test Client",
+        targetMonthIndices: [99],
+        items: [],
+      }),
+    /targetMonthIndices must contain valid month indices between 0 and 11/i
+  );
+
+  const svcSrc = fs.readFileSync(path.join(ROOT, "services/budgetPmaService.js"), "utf8");
+  assert.ok(svcSrc.includes("const isPartialMonthCopy = activeMonthIndices.length < 12;"));
+  assert.ok(svcSrc.includes("const allowRowRemoval = Boolean(removeUnusedUnlistedCategories && !isPartialMonthCopy);"));
+});
+
+test("Dropdowns and floating menus across Pulse & PMA dismiss on Escape key", () => {
+  const expectedCaptureFiles = [
+    "components/BudgetView.jsx",
+    "components/ExpensesView.jsx",
+    "components/OutgoingsView.jsx",
+    "components/NavShell.jsx",
+    "components/portal/PortalShell.jsx",
+    "components/portal/SetupHoldingGate.jsx",
+    "components/SalariesView.jsx",
+    "components/portal/PulseCompareTrigger.jsx",
+    "components/CellNoteIndicator.jsx",
+    "components/budget/BudgetExpensesModals.jsx",
+  ];
+  for (const rel of expectedCaptureFiles) {
+    const src = fs.readFileSync(path.join(ROOT, rel), "utf8");
+    assert.match(src, /addEventListener\(\s*"keydown",\s*\w+,\s*true\s*\)/, `Expected capture-phase keydown Escape handler in ${rel}`);
+  }
 });

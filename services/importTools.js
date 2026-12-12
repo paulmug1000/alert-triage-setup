@@ -13,6 +13,7 @@ import { invalidateMgmtRepCache } from "./mgmtRepEngine.js";
 import { computeAndPersistNativeMasterComparisons, loadPersistedOrEvaluateMasterComparisonTab } from "./nativeMasterComparisonService.js";
 import { importPayrollMonthDirect } from "./relationalViewsService.js";
 import { loadClientProfitShareContextForMonth } from "./profitShareContextHelper.js";
+import { loadTenantKeyInfo, computeFyCalendar } from "./tenantKeyInfoService.js";
 import {
   buildPayrollValidationReport,
   evaluatePayrollPreWriteChecks,
@@ -26,6 +27,7 @@ import {
   invalidateSalariesCache,
   parseMonthYearHeader,
   parseHeaderMonthMeta_,
+  saveEmploymentAllowanceActual,
 } from "./salariesService.js";
 
 const SAFE_UPLOAD_ID_REGEX = /^[a-zA-Z0-9_-]{4,80}$/;
@@ -1136,11 +1138,17 @@ TASK 3: Extract Employee Data visible ON THE DOCUMENT.
 
 TASK 4: Totals. Extract from the summary/totals row ("document") or sum yourself ("calculated") using the exact same keys as above.
 
+TASK 5: Employment Allowance (optional company-level credit).
+- If this document explicitly states the company-level Employment Allowance claimed/offset for this period (e.g., on an HMRC P32 Employer Payment Summary, payroll summary footer, or statutory deductions summary showing "Employment Allowance", "EA claimed", or "Employment Allowance offset"), extract that positive numeric amount as "employmentAllowance" and set "employmentAllowanceSource" to the short label printed on the document (e.g., "P32 Employment Allowance").
+- Do NOT calculate, infer, or guess Employment Allowance from Employer NICs. If Employment Allowance is not explicitly shown on the document (most payslip-summary CSVs/tables only list employee rows), set both "employmentAllowance" and "employmentAllowanceSource" to null.
+
 Return ONLY valid JSON matching this exact structure:
 {
   "period": "MMM YYYY",
   "detectedColumns": ["Col 1", "Col 2"],
   "totalsSource": "document" or "calculated",
+  "employmentAllowance": null,
+  "employmentAllowanceSource": null,
   "totals": {
     "grossPay": 0,
     "eeNic": 0,
@@ -1322,6 +1330,106 @@ Return ONLY valid JSON matching the exact schema below:
       }
     }
 
+    let eaPrompt = null;
+    if (writeResult.writeSuccess && payrollSupaCtx?.clientId && targetMonthKey && isSupabaseConfigured()) {
+      try {
+        const sb = getSupabaseAdmin();
+        const [eaTki, nbRes] = await Promise.all([
+          loadTenantKeyInfo(payrollSupaCtx.clientId, { supabase: sb }).catch(() => null),
+          sb
+            .from("pulse_nb_to_find")
+            .select("salaries_rollups")
+            .eq("client_id", payrollSupaCtx.clientId)
+            .maybeSingle()
+            .then((r) => r, () => ({ data: null })),
+        ]);
+        const eaEligible = String(eaTki?.employment_allowance_eligible || "").trim().toLowerCase() === "yes";
+        if (eaEligible) {
+          const salMeta =
+            nbRes?.data?.salaries_rollups && typeof nbRes.data.salaries_rollups === "object"
+              ? nbRes.data.salaries_rollups
+              : {};
+          const existingEntry =
+            salMeta.eaActualsByYm &&
+            typeof salMeta.eaActualsByYm === "object" &&
+            Object.prototype.hasOwnProperty.call(salMeta.eaActualsByYm, targetMonthKey)
+              ? salMeta.eaActualsByYm[targetMonthKey]
+              : null;
+          const existingActualAmount =
+            existingEntry !== null && existingEntry !== undefined
+              ? Number(typeof existingEntry === "object" ? existingEntry.amount : existingEntry)
+              : null;
+
+          let modelledAmount = 0;
+          const fyCount = Math.max(3, Number(eaTki?.fy_count) || 3);
+          const cal = computeFyCalendar(eaTki?.fy_start_date || "", { fyCount });
+          const mIdx = (cal?.months || []).findIndex((m) => m.ym === targetMonthKey);
+          if (mIdx >= 0) {
+            const winOffset = Math.max(0, Number(salMeta.windowOffsetMonths) || 0);
+            const bm = mIdx - winOffset;
+            if (bm >= 0 && bm < 36) {
+              const colKey = String(11 + bm * 7);
+              const rawCell = salMeta?.rows?.["66"]?.[colKey];
+              if (rawCell !== undefined && rawCell !== null && Number.isFinite(Number(rawCell))) {
+                modelledAmount = Math.round(Number(rawCell) * 100) / 100;
+              }
+            }
+          }
+
+          const rawExtEa = extractedData?.employmentAllowance;
+          const parsedExtEa =
+            rawExtEa !== null && rawExtEa !== undefined && rawExtEa !== ""
+              ? Number(typeof rawExtEa === "string" ? rawExtEa.replace(/[£$€,\s]/g, "").trim() : rawExtEa)
+              : NaN;
+          const extractedEa =
+            Number.isFinite(parsedExtEa) && parsedExtEa >= 0 && parsedExtEa <= 100_000
+              ? Math.round(parsedExtEa * 100) / 100
+              : null;
+
+          if (extractedEa !== null) {
+            const sourceLabel =
+              String(extractedData?.employmentAllowanceSource || "").trim().slice(0, 60) || "payroll_import";
+            await saveEmploymentAllowanceActual({
+              clientSheetId: payrollClientSheetId,
+              masterSheetId: payrollSupaCtx?.masterSheetId || null,
+              clientName: resolvedClientName,
+              monthKey: targetMonthKey,
+              amount: extractedEa,
+              source: sourceLabel,
+              clear: false,
+              sessionUser,
+            }).catch((e) => console.warn("[Payroll Import] Non-fatal saveEmploymentAllowanceActual warning:", e?.message));
+            eaPrompt = {
+              status: "extracted_and_applied",
+              monthKey: targetMonthKey,
+              monthLabel: targetMonthStr,
+              amount: extractedEa,
+              modelledAmount,
+              source: String(extractedData?.employmentAllowanceSource || "Payroll document").trim().slice(0, 60),
+              applied: true,
+            };
+          } else {
+            const hasExisting = existingActualAmount !== null && Number.isFinite(existingActualAmount);
+            eaPrompt = {
+              status: "not_extracted",
+              monthKey: targetMonthKey,
+              monthLabel: targetMonthStr,
+              amount: hasExisting ? existingActualAmount : null,
+              modelledAmount,
+              currentActualAmount: hasExisting ? existingActualAmount : null,
+              source:
+                existingEntry && typeof existingEntry === "object" && existingEntry.source
+                  ? String(existingEntry.source)
+                  : "",
+              applied: hasExisting,
+            };
+          }
+        }
+      } catch (eaErr) {
+        console.warn("[Payroll Import] Non-fatal EA prompt resolution warning:", eaErr?.message || eaErr);
+      }
+    }
+
     if (writeResult.writeSuccess && writeResult.updateCount > 0 && resolvedClientName && targetMonthKey) {
       await recordEomPayrollImport_(sheets, automationCommanderSheetId, resolvedClientName, targetMonthKey, {
         updateCount: writeResult.updateCount,
@@ -1338,6 +1446,7 @@ Return ONLY valid JSON matching the exact schema below:
         extractionRetryImproved,
         extractedData,
         profitSharePrompt,
+        eaPrompt,
         ...writeResult,
       });
     }
@@ -1356,6 +1465,7 @@ Return ONLY valid JSON matching the exact schema below:
       extractionRetryImproved,
       extractedData,
       profitSharePrompt,
+      eaPrompt,
       ...writeResult,
     });
   } catch (err) {

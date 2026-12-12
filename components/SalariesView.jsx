@@ -418,6 +418,11 @@ export default function SalariesView({
   const [psReleaseError, setPsReleaseError] = useState("");
   const [psReleaseSuccess, setPsReleaseSuccess] = useState("");
   const [psReleaseEditorOpenYm, setPsReleaseEditorOpenYm] = useState("");
+  const [eaEditorOpenYm, setEaEditorOpenYm] = useState("");
+  const [eaInputVal, setEaInputVal] = useState("");
+  const [savingEaActual, setSavingEaActual] = useState(false);
+  const [eaError, setEaError] = useState("");
+  const [eaSuccess, setEaSuccess] = useState("");
   const [dividendDragState, setDividendDragState] = useState(null); // { sheetRow, startIdx, currentIdx, sourceValue, colLetters }
   const [dividendSaveStatus, setDividendSaveStatus] = useState("idle"); // "idle" | "saving" | "saved" | "error"
   const [dividendSaveError, setDividendSaveError] = useState("");
@@ -469,6 +474,10 @@ export default function SalariesView({
     setPickerDraftEmpty(false);
     setLastClickedMonthIdx(null);
     setExpandedEmpKeys(new Set());
+    setEaEditorOpenYm("");
+    setEaInputVal("");
+    setEaError("");
+    setEaSuccess("");
   }, [selectedClientKey]);
 
   const isActualsModalOpen = Boolean(editingActuals);
@@ -513,15 +522,17 @@ export default function SalariesView({
     };
     const handleKeyDown = (e) => {
       if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
         setPeriodPickerOpen(false);
         setPickerDraftEmpty(false);
       }
     };
     window.addEventListener("mousedown", handlePointerDown);
-    window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("keydown", handleKeyDown, true);
     return () => {
       window.removeEventListener("mousedown", handlePointerDown);
-      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("keydown", handleKeyDown, true);
     };
   }, [periodPickerOpen]);
 
@@ -3527,8 +3538,146 @@ export default function SalariesView({
                     </div>
 
                     <div style={{ background: "#fff", padding: "8px 12px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
-                      <div style={{ fontSize: "11px", color: "#64748b" }}>Employment Allowance usage</div>
-                      <div style={{ fontSize: "14px", fontWeight: 600, color: "#166534" }}>{displayedPeriod.summary.employmentAllowanceUsage}</div>
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                          <span style={{ fontSize: "11px", color: "#64748b" }}>Employment Allowance usage</span>
+                          {!isMultiMonth && currentMonth?.isoMonth && (
+                            <span
+                              style={{
+                                fontSize: "10px",
+                                fontWeight: 600,
+                                padding: "1px 6px",
+                                borderRadius: "999px",
+                                background: currentMonth.eaActualMeta?.isActual ? "#dcfce7" : "#f1f5f9",
+                                color: currentMonth.eaActualMeta?.isActual ? "#166534" : "#475569",
+                                border: `1px solid ${currentMonth.eaActualMeta?.isActual ? "#86efac" : "#cbd5e1"}`,
+                              }}
+                            >
+                              {currentMonth.eaActualMeta?.isActual ? "Actual" : "Modelled"}
+                            </span>
+                          )}
+                        </div>
+                        {!isMultiMonth && currentMonth?.isoMonth && !user?.isReadOnly && isAdmin && eaEditorOpenYm !== currentMonth.isoMonth && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEaError("");
+                              setEaSuccess("");
+                              const seedVal = currentMonth.eaActualMeta?.isActual
+                                ? Number(currentMonth.eaActualMeta.amount ?? 0)
+                                : Number(displayedPeriod.summaryNum?.employmentAllowanceUsage ?? 0);
+                              setEaInputVal(Number.isFinite(seedVal) ? seedVal.toFixed(2) : "0.00");
+                              setEaEditorOpenYm(currentMonth.isoMonth);
+                            }}
+                            style={{
+                              fontSize: "11px",
+                              fontWeight: 600,
+                              color: "#2563eb",
+                              background: "none",
+                              border: "none",
+                              padding: 0,
+                              cursor: "pointer",
+                            }}
+                          >
+                            Edit
+                          </button>
+                        )}
+                      </div>
+                      <div style={{ fontSize: "14px", fontWeight: 600, color: "#166534", marginTop: "2px" }}>
+                        {displayedPeriod.summary.employmentAllowanceUsage}
+                      </div>
+                      {eaSuccess && !isMultiMonth && (
+                        <div style={{ fontSize: "11px", color: "#15803d", marginTop: "3px" }}>{eaSuccess}</div>
+                      )}
+                      {!isMultiMonth && currentMonth?.isoMonth && eaEditorOpenYm === currentMonth.isoMonth && !user?.isReadOnly && isAdmin && (() => {
+                        const submitEaActual = async ({ clear = false } = {}) => {
+                          if (!selectedClient || !selectedClientKey) return;
+                          setEaError("");
+                          setEaSuccess("");
+                          let parsedAmt = 0;
+                          if (!clear) {
+                            const clean = String(eaInputVal || "").replace(/[£$€,\s]/g, "").trim();
+                            parsedAmt = Number(clean);
+                            if (clean === "" || !Number.isFinite(parsedAmt) || parsedAmt < 0 || parsedAmt > 100_000) {
+                              setEaError("Enter an amount between 0 and 100,000.");
+                              return;
+                            }
+                          }
+                          setSavingEaActual(true);
+                          try {
+                            const res = await fetch("/api/pma/salaries", {
+                              method: "POST",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({
+                                action: "save_ea_actual",
+                                clientId: selectedClientKey,
+                                clientName: selectedClient.clientName,
+                                monthKey: currentMonth.isoMonth,
+                                amount: parsedAmt,
+                                source: "manual",
+                                clear: Boolean(clear),
+                              }),
+                            });
+                            const json = await res.json();
+                            if (!res.ok || !json.success) {
+                              throw new Error(json.error || "Failed to update actual Employment Allowance");
+                            }
+                            setEaSuccess(clear ? "Reverted to modelled calculation." : `Saved ${formatSignedCurrency(json.amount, monthCurrencySym)} actual.`);
+                            setEaEditorOpenYm("");
+                            await fetchSalaries(selectedClient, true, true);
+                          } catch (err) {
+                            const msg = err.message || "Failed to update actual Employment Allowance";
+                            setEaError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
+                          } finally {
+                            setSavingEaActual(false);
+                          }
+                        };
+                        return (
+                          <div style={{ marginTop: "6px", paddingTop: "6px", borderTop: "1px solid #e2e8f0", display: "flex", flexDirection: "column", gap: "6px" }}>
+                            <div style={{ display: "flex", alignItems: "center", gap: "5px", flexWrap: "wrap" }}>
+                              <div style={{ display: "inline-flex", alignItems: "center", border: "1px solid #cbd5e1", borderRadius: "4px", background: "#fff", overflow: "hidden" }}>
+                                <span style={{ padding: "3px 6px", fontSize: "11px", color: "#64748b", background: "#f8fafc", borderRight: "1px solid #e2e8f0" }}>{monthCurrencySym}</span>
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  min="0"
+                                  value={eaInputVal}
+                                  disabled={savingEaActual}
+                                  onChange={(e) => setEaInputVal(e.target.value)}
+                                  style={{ width: "86px", padding: "3px 6px", border: "none", fontSize: "12px", fontWeight: 600, color: "#0f172a", outline: "none" }}
+                                />
+                              </div>
+                              <button
+                                type="button"
+                                disabled={savingEaActual}
+                                onClick={() => submitEaActual({ clear: false })}
+                                style={{ padding: "4px 8px", fontSize: "11px", fontWeight: 600, background: "#2563eb", color: "#fff", border: "none", borderRadius: "4px", cursor: savingEaActual ? "wait" : "pointer" }}
+                              >
+                                {savingEaActual ? "Saving..." : "Save"}
+                              </button>
+                              {currentMonth.eaActualMeta?.isActual && (
+                                <button
+                                  type="button"
+                                  disabled={savingEaActual}
+                                  onClick={() => submitEaActual({ clear: true })}
+                                  style={{ padding: "4px 8px", fontSize: "11px", fontWeight: 600, background: "#fff", color: "#475569", border: "1px solid #cbd5e1", borderRadius: "4px", cursor: savingEaActual ? "wait" : "pointer" }}
+                                >
+                                  Revert to modelled
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={savingEaActual}
+                                onClick={() => { setEaEditorOpenYm(""); setEaError(""); }}
+                                style={{ padding: "4px 6px", fontSize: "11px", color: "#64748b", background: "none", border: "none", cursor: "pointer" }}
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                            {eaError && <div style={{ fontSize: "11px", color: "#dc2626" }}>{eaError}</div>}
+                          </div>
+                        );
+                      })()}
                     </div>
 
                     <div style={{ background: "#fff", padding: "8px 12px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>

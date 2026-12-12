@@ -28,6 +28,13 @@ import {
   computeEmployerMonthlyCost,
   resolveEffectiveSalaryForMonth,
 } from "../../utils/budgetCalcHelper.js";
+import {
+  ISO_YM_RE,
+  PROTOTYPE_KEYS as TARGET_PROTOTYPE_KEYS,
+  normalizeTargetsConfig,
+  resolveFyStartYmForMonth,
+  resolveFyUseBudgetMode,
+} from "../../utils/clientTargetsHelper.js";
 
 if (typeof window !== "undefined") {
   throw new Error("calcEngine/outgoingsCalc.js is server-only and must not be imported in client code.");
@@ -955,6 +962,7 @@ export function computeNbToFind({
   const useTargets = isYes_(nb.use_targets);
   const useBudget = isYes_(nb.use_budget_for_targets);
   const dcPct = toNumOrZero(nb.direct_costs_pct);
+  const targetsConfig = normalizeTargetsConfig(nb?.budget_rollups?.targetsConfig);
 
   const R3 = zerosN(totalMonths);
   const R5 = zerosN(totalMonths);
@@ -968,6 +976,13 @@ export function computeNbToFind({
 
   for (let m = 0; m < totalMonths; m++) {
     const ym = months[m]?.ym || "";
+    const fyStartYm = resolveFyStartYmForMonth(months, m);
+    const { useBudget: useBudgetForMonth, isExplicit: isTargetsExplicit } = resolveFyUseBudgetMode({
+      targetsConfig,
+      fyStartYm,
+      legacyNbUseBudget: useBudget,
+      scope: "nbtofind",
+    });
     const bm = m - (Number(windowOffsetMonths) || 0);
     const colIdx = bm >= 0 && bm < 36 ? colIdxForMonth36(bm) : -1;
     const colStr = colIdx >= 0 ? String(colIdx) : "";
@@ -976,7 +991,7 @@ export function computeNbToFind({
     const confBase = isIncome ? toNumOrZero(c.confirmed_net_income) : toNumOrZero(c.confirmed_revenue);
     const pipeBase = isIncome ? toNumOrZero(c.pipeline_income) : toNumOrZero(c.pipeline_revenue);
     const existingRev = confBase + pipeBase;
-    const budgetTarget = useBudget ? toNumOrZero(budgetResult?.rows?.R26?.[m]) : "";
+    const budgetTarget = useBudgetForMonth ? toNumOrZero(budgetResult?.rows?.R26?.[m]) : "";
     const nbR11Val = colStr && !isBlankCell_(getMapValSafe_(nb?.raw_cells, `10:${colStr}`))
       ? toNumOrZero(getMapValSafe_(nb?.raw_cells, `10:${colStr}`))
       : 0;
@@ -984,7 +999,7 @@ export function computeNbToFind({
     let resolvedTotalTarget = 0;
     let resolvedManualRev = 0;
     let resolvedManualDc = 0;
-    let resolvedR12 = useBudget ? toNumOrZero(budgetResult?.rows?.R26?.[m]) : 0;
+    let resolvedR12 = useBudgetForMonth ? toNumOrZero(budgetResult?.rows?.R26?.[m]) : 0;
     let resolvedR18 = 0;
     let resolvedR20 = 0;
     const metricResolver = (metricKey) => {
@@ -1015,11 +1030,29 @@ export function computeNbToFind({
       : budgetTarget;
     resolvedR12 = r12Val === "" ? 0 : toNumOrZero(r12Val);
 
-    const totalTargetRaw = getNbCellVal_(nb, "ym_total_income_targets", "total_income_targets", m, ym, "", {
+    let totalTargetRaw = getNbCellVal_(nb, "ym_total_income_targets", "total_income_targets", m, ym, "", {
       row0: 9,
       metricResolver,
       windowOffsetMonths,
     });
+    if (isTargetsExplicit && useBudgetForMonth) {
+      const hasCustomR10Formula =
+        (ym && typeof getMapValSafe_(nb?.field_formulas, `total_income_targets:${ym}`) === "string" && getMapValSafe_(nb?.field_formulas, `total_income_targets:${ym}`).startsWith("=")) ||
+        (colStr && typeof getMapValSafe_(nb?.custom_formulas, `9:${colStr}`) === "string" && getMapValSafe_(nb?.custom_formulas, `9:${colStr}`).startsWith("="));
+      if (!hasCustomR10Formula) {
+        totalTargetRaw = "";
+      }
+    } else if (
+      isTargetsExplicit &&
+      !useBudgetForMonth &&
+      isBlankCell_(totalTargetRaw) &&
+      ym &&
+      ISO_YM_RE.test(ym) &&
+      !TARGET_PROTOTYPE_KEYS.has(ym) &&
+      Object.prototype.hasOwnProperty.call(targetsConfig.customTargetsByYm, ym)
+    ) {
+      totalTargetRaw = targetsConfig.customTargetsByYm[ym];
+    }
     resolvedTotalTarget = isBlankCell_(totalTargetRaw) ? 0 : toNumOrZero(totalTargetRaw);
 
     const manualRev = toNumOrZero(

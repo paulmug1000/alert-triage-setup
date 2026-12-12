@@ -1,12 +1,12 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
+const { resetOfflineHarness } = await import("./helpers/offline-harness.mjs");
 const {
   evaluateClientForensicInvariants_,
   getSystemHealthSummary,
   invalidateSystemHealthCache,
 } = await import("../../services/systemHealthWatchdog.js");
-const { resetOfflineHarness } = await import("./helpers/offline-harness.mjs");
 
 describe("Cat82 — Watchdog Forensic Invariants (Orphan FKs & Scalar-vs-Computed Formula Drift)", () => {
   it("returns null for a clean client with valid FKs and consistent _computed scalars", () => {

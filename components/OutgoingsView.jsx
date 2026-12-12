@@ -2446,15 +2446,24 @@ export default function OutgoingsView({
     setOutgoingsEditCell,
   ]);
 
-  // Close contractor context menu on outside click or scroll
+  // Close contractor context menu on outside click, scroll, or Escape key
   useEffect(() => {
-    if (!contractorContextMenu) return;
+    if (!contractorContextMenu) return undefined;
     const closeMenu = () => setContractorContextMenu(null);
+    const handleKeyDown = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        closeMenu();
+      }
+    };
     window.addEventListener("click", closeMenu);
     window.addEventListener("scroll", closeMenu, true);
+    window.addEventListener("keydown", handleKeyDown, true);
     return () => {
       window.removeEventListener("click", closeMenu);
       window.removeEventListener("scroll", closeMenu, true);
+      window.removeEventListener("keydown", handleKeyDown, true);
     };
   }, [contractorContextMenu]);
 

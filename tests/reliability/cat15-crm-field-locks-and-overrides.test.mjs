@@ -44,6 +44,7 @@ const { evaluateRelationalCrmDomain } = await import("../../services/relationalC
 const { buildMasterComparisonSeedGridsFromBundle } = await import("../../services/relationalMasterService.js");
 const { runPureCrmSequenceDirect } = await import("../../services/automators/pureCrmAutomatorService.js");
 const { memoryCache } = await import("../../services/cacheService.js");
+const { getProactiveCardTitle } = await import("../../utils/helpers.js");
 
 const {
   CRM_OVERRIDE_GRACE_DAYS,
@@ -602,17 +603,42 @@ test("Cat15.3 reconcileCrmOverridesAgainstDeals & serializeCrmOverridesForClient
       {
         project_code: "CODE-GONE",
         project_code_norm: "CODE-GONE",
+        crm_tool: "HubSpot",
         end_client_name: "Gamma",
         job_name: "Removed Deal",
         field_overrides: {},
         stage_override: {
           forcedStage: "confirmed",
+          crmFoundAtOverride: true,
           crmBaselineStatus: "Proposal",
           crmBaselineLikelihood: 75,
           forcedBy: "admin@agency.co.uk",
           forcedAt: "2026-12-05T09:00:00.000Z",
           graceEndsAt: "2026-12-19T09:00:00.000Z",
           note: "",
+        },
+        conflict_state: null,
+        superseded_events: [],
+      },
+    ],
+    [
+      "CODE-ORPHAN",
+      {
+        project_code: "CODE-ORPHAN",
+        project_code_norm: "CODE-ORPHAN",
+        crm_tool: "Google Sheet",
+        end_client_name: "Haines",
+        job_name: "Orphaned Deal",
+        field_overrides: {},
+        stage_override: {
+          forcedStage: "confirmed",
+          crmFoundAtOverride: false,
+          crmBaselineStatus: "",
+          crmBaselineLikelihood: "",
+          forcedBy: "admin@agency.co.uk",
+          forcedAt: "2026-12-05T09:00:00.000Z",
+          graceEndsAt: "2026-12-19T09:00:00.000Z",
+          note: "Job confirmed",
         },
         conflict_state: null,
         superseded_events: [],
@@ -630,6 +656,10 @@ test("Cat15.3 reconcileCrmOverridesAgainstDeals & serializeCrmOverridesForClient
   assert.equal(resDE.effectiveOverridesByCode.get("CODE-LOST")?.conflict_state?.kind, "crm_marked_lost");
   assert.equal(resDE.effectiveOverridesByCode.get("CODE-GONE")?.stage_override?.forcedStage, "confirmed");
   assert.equal(resDE.effectiveOverridesByCode.get("CODE-GONE")?.conflict_state?.kind, "crm_removed");
+  assert.equal(resDE.effectiveOverridesByCode.get("CODE-GONE")?.conflict_state?.wasPresentAtOverride, true);
+  assert.equal(resDE.effectiveOverridesByCode.get("CODE-ORPHAN")?.stage_override?.forcedStage, "confirmed");
+  assert.equal(resDE.effectiveOverridesByCode.get("CODE-ORPHAN")?.conflict_state?.kind, "crm_not_found");
+  assert.equal(resDE.effectiveOverridesByCode.get("CODE-ORPHAN")?.conflict_state?.wasPresentAtOverride, false);
 
   // Serialization check: PMA full metadata + 14-day stale detection vs Portal redaction
   const serializedMap = new Map(resDE.rowsToUpsert.map((r) => [r.project_code_norm, r]));
@@ -639,6 +669,32 @@ test("Cat15.3 reconcileCrmOverridesAgainstDeals & serializeCrmOverridesForClient
   assert.equal(pmaSer["CODE-LOST"].note, "Verbal sign-off");
   assert.match(pmaSer["CODE-LOST"].conflictReason, /Lost/i);
   assert.equal(pmaSer["CODE-GONE"].stale, false);
+  assert.equal(pmaSer["CODE-GONE"].conflictReason, "Deal removed from CRM");
+  assert.equal(pmaSer["CODE-ORPHAN"].conflictReason, "No matching deal found in CRM");
+  assert.equal(
+    getProactiveCardTitle({
+      alertType: "crm_override_conflict",
+      metadata: {
+        endClientName: "Gamma",
+        jobName: "Removed Deal",
+        crmTool: "HubSpot",
+        conflict: pmaSer["CODE-GONE"].conflictState,
+      },
+    }),
+    "HubSpot deal missing for forced job — Gamma — Removed Deal"
+  );
+  assert.equal(
+    getProactiveCardTitle({
+      alertType: "crm_override_conflict",
+      metadata: {
+        endClientName: "Haines",
+        jobName: "Orphaned Deal",
+        crmTool: "Google Sheet",
+        conflict: pmaSer["CODE-ORPHAN"].conflictState,
+      },
+    }),
+    "No matching Google Sheet deal for forced job — Haines — Orphaned Deal"
+  );
 
   // Add a historical superseded event row to verify Portal omits it and redacts sensitive fields
   serializedMap.set("CODE-HIST", {

@@ -66,6 +66,10 @@ import {
   computeYear0,
 } from "./statementsCalc.js";
 import { CASH_ROW_TO_SEMANTIC } from "../semanticFormulaService.js";
+import {
+  hasAnyBudgetTargetFy,
+  resolveEffectiveMonthlyTargets,
+} from "../../utils/clientTargetsHelper.js";
 
 if (typeof window !== "undefined") {
   throw new Error("calcEngine/pureRelationalCalcEngine.js is server-only and must not be imported in client code.");
@@ -672,14 +676,32 @@ function extractPerfMeta_(perfRows = [], fyCount = 3, windowOffsetMonths = 0, { 
   };
 }
 
-function extractDashboardMeta_(dashRows = [], outgoingItems = [], fyCount = 3, windowOffsetMonths = 0) {
+function extractDashboardMeta_(
+  dashRows = [],
+  outgoingItems = [],
+  fyCount = 3,
+  windowOffsetMonths = 0,
+  { nbToFindRow = null, budgetResult = null, fyCalendar = null } = {}
+) {
   const count = Math.max(3, Number(fyCount) || 3);
   const winFyOffset = Math.max(0, Math.floor((Number(windowOffsetMonths) || 0) / 12));
   const byR = new Map(dashRows.map((r) => [Number(r.row_index), r]));
   const row112 = (outgoingItems || []).find((r) => Number(r?.sheet_row_num) === 112);
   const a112 = toNumOrZero(row112?.raw_scalars?.["0"] ?? row112?.name ?? 0);
 
-  const targetRow88 = extractNFromStmtRow_(byR.get(88), count, windowOffsetMonths).map(toNumOrZero);
+  const existingDashR88 = extractNFromStmtRow_(byR.get(88), count, windowOffsetMonths).map(toNumOrZero);
+  const targetRow88 =
+    Array.isArray(fyCalendar?.months) && fyCalendar.months.length > 0
+      ? resolveEffectiveMonthlyTargets({
+          fyMonths: fyCalendar.months,
+          targetsConfig: nbToFindRow?.budget_rollups?.targetsConfig || null,
+          budgetR26: budgetResult?.rows?.R26 || [],
+          existingDashR88,
+          legacyNbTargetsByYm: nbToFindRow?.ym_total_income_targets || null,
+          legacyNbUseBudget: false,
+          scope: "dashboard",
+        }).targetValues
+      : existingDashR88;
 
   const scenarios = [154, 174, 194].map((startR) => {
     const toggle = byR.get(startR);
@@ -1062,12 +1084,19 @@ export function expandDirtyDagClosure_(dirtyDomains = null, { nbToFindRow = null
   }
   if (set.has("budget")) {
     c.runBudget = true;
+    const anyBudgetTarget = hasAnyBudgetTargetFy({
+      targetsConfig: nbToFindRow?.budget_rollups?.targetsConfig || null,
+      legacyNbUseBudget: String(nbToFindRow?.use_budget_for_targets || "").trim().toLowerCase() === "yes",
+    });
     const budgetFeedsNb =
       !nbToFindRow ||
-      String(nbToFindRow.use_budget_for_targets || "").trim().toLowerCase() === "yes" ||
+      (anyBudgetTarget && String(nbToFindRow.use_targets || "").trim().toLowerCase() === "yes") ||
       hasBudgetFormulaInNb_(nbToFindRow);
     if (budgetFeedsNb) {
       c.runNb = c.runOutgoings = c.runPerf = c.runDash = c.runGp = c.runVat = c.runCash = true;
+    } else if (anyBudgetTarget) {
+      c.runNb = true;
+      c.runDash = true;
     }
   }
   if (set.has("nb_to_find")) {
@@ -1235,7 +1264,7 @@ export async function loadPureRelationalInputs(supabase, clientId, { dirtyDomain
         const needJobs = closure.runConfirmed || closure.runPipeline || closure.runCalcs;
         const needEmployees = closure.runSalaries;
         const needOutgoings = closure.runOutgoings;
-        const needBudget = closure.runBudget;
+        const needBudget = closure.runBudget || ((closure.runDash || closure.runNb) && !dv?.budgetResult);
         const needStmts = closure.runPerf || closure.runDash || closure.runGp;
         const needVat = closure.runVat;
         const needCash = closure.runCash;
@@ -1605,6 +1634,23 @@ export function runPureRelationalCalculation(inputs, options = {}) {
     ...(options.salariesSummaryOverrides || {}),
   };
 
+  const rawSalRollupsMeta =
+    nbToFindRow?.salaries_rollups && typeof nbToFindRow.salaries_rollups === "object"
+      ? nbToFindRow.salaries_rollups
+      : {};
+  const eaActualsByYm =
+    options.eaActualsByYm && typeof options.eaActualsByYm === "object"
+      ? options.eaActualsByYm
+      : rawSalRollupsMeta?.eaActualsByYm && typeof rawSalRollupsMeta.eaActualsByYm === "object"
+        ? rawSalRollupsMeta.eaActualsByYm
+        : null;
+  const eaOpeningBalance =
+    options.eaOpeningBalance !== undefined
+      ? options.eaOpeningBalance
+      : rawSalRollupsMeta?.eaOpeningBalance !== undefined
+        ? rawSalRollupsMeta.eaOpeningBalance
+        : null;
+
   let salariesResult = dv?.salariesResult || null;
   if (closure.runSalaries || !salariesResult) {
     salariesResult = computeSalariesRollups({
@@ -1613,6 +1659,8 @@ export function runPureRelationalCalculation(inputs, options = {}) {
       fyCalendar,
       summaryOverrides: salariesSummaryOverrides,
       windowOffsetMonths,
+      eaActualsByYm,
+      eaOpeningBalance,
     });
   }
 
@@ -1681,7 +1729,11 @@ export function runPureRelationalCalculation(inputs, options = {}) {
   const dashboardMeta =
     options.dashboardMeta ||
     (!closure.runDash && statementInputs?.dashboardMeta ? statementInputs.dashboardMeta : null) ||
-    extractDashboardMeta_(dashStmts, outgoingItems, fyCount, windowOffsetMonths);
+    extractDashboardMeta_(dashStmts, outgoingItems, fyCount, windowOffsetMonths, {
+      nbToFindRow,
+      budgetResult,
+      fyCalendar,
+    });
   const gpByPlMeta =
     options.gpByPlMeta ||
     (!closure.runGp && statementInputs?.gpByPlMeta ? statementInputs.gpByPlMeta : null) ||

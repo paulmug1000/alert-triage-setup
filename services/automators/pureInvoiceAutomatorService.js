@@ -1878,12 +1878,15 @@ function buildAccountingInvoicePaymentSummary_(repo) {
   const grouped = Object.create(null);
   for (const rec of repo.masterBundle?.accountingInvoices || []) {
     if ((rec.record_kind || "invoice") !== "invoice") continue;
+    const isCreditNoteRow = ["ACCRECCREDIT", "CREDITMEMO"].includes(String(rec.invoice_type || "").trim().toUpperCase());
+    if (isCreditNoteRow) continue;
+
     const row =
       Array.isArray(rec.raw_row) && rec.raw_row.length > 0
         ? rec.raw_row
         : synthesizeAccountingInvoiceRow(rec, headers);
     const rawRef = rec.invoice_number ?? row[idxInvNo] ?? "";
-    const formattedRef = formatInvoiceNoByRule_(rawRef, f1Rule) || String(rawRef || "").trim();
+    const formattedRef = formatInvoiceNoByRule_(rawRef, f1Rule, rec.invoice_type || "") || String(rawRef || "").trim();
     const normKey = normalizeInvoiceRef(formattedRef);
     if (!normKey) continue;
 

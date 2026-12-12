@@ -23,6 +23,7 @@ import { logPmaActivity } from "./pmaLogger.js";
 import { sanitizeFormulaInput, formatTextForSheetUserEntered, unwrapSheetId } from "./userPermissions.js";
 import { memoryCache, resolvePortalCache, invalidatePmaClientCache } from "./cacheService.js";
 import { redisClient } from "./redisClient.js";
+import { getSupabaseAdmin } from "./supabaseClient.js";
 import { scheduleWaitUntil_ } from "./alertState.js";
 import { parseSheetDate, toInputDateFormat, toSheetDateFormat } from "../utils/helpers.js";
 import { resolveSupabaseSheetContext, flushImmediateAndScheduleBackgroundClientRecomputes } from "./masterEngineService.js";
@@ -42,6 +43,8 @@ import {
   saveSalaryForecastOverrideDirect,
   saveDividendsDataDirect,
   saveProfitShareReleaseDirect,
+  saveEmploymentAllowanceActualDirect,
+  saveEmploymentAllowanceOpeningBalanceDirect,
 } from "./relationalWorkspaceService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { loadClientProfitShareContextForMonth } from "./profitShareContextHelper.js";
@@ -842,15 +845,46 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
       });
     }
 
-    const psContext = sbCtx?.clientId
-      ? await loadClientProfitShareContextForMonth(sbCtx).catch(() => null)
-      : null;
-    if (psContext?.byMonth) {
-      for (const mEntry of months) {
-        if (mEntry?.isoMonth && psContext.byMonth[mEntry.isoMonth]) {
-          mEntry.profitShare = psContext.byMonth[mEntry.isoMonth];
-        }
+    const [psContext, salMetaRes, salTki] = await Promise.all([
+      sbCtx?.clientId ? loadClientProfitShareContextForMonth(sbCtx).catch(() => null) : Promise.resolve(null),
+      sbCtx?.clientId
+        ? getSupabaseAdmin()
+            .from("pulse_nb_to_find")
+            .select("salaries_rollups")
+            .eq("client_id", sbCtx.clientId)
+            .maybeSingle()
+            .then((r) => r, () => ({ data: null }))
+        : Promise.resolve({ data: null }),
+      sbCtx?.clientId ? loadTenantKeyInfo(sbCtx.clientId).catch(() => null) : Promise.resolve(null),
+    ]);
+    const eaActualsByYm =
+      salMetaRes?.data?.salaries_rollups?.eaActualsByYm &&
+      typeof salMetaRes.data.salaries_rollups.eaActualsByYm === "object"
+        ? salMetaRes.data.salaries_rollups.eaActualsByYm
+        : {};
+    const eaOpeningVal =
+      salTki?.key_info_extra?.employmentAllowanceOpeningBalance ??
+      salMetaRes?.data?.salaries_rollups?.eaOpeningBalance ??
+      null;
+
+    for (const mEntry of months) {
+      if (mEntry?.isoMonth && psContext?.byMonth?.[mEntry.isoMonth]) {
+        mEntry.profitShare = psContext.byMonth[mEntry.isoMonth];
       }
+      const eaEntry =
+        mEntry?.isoMonth && Object.prototype.hasOwnProperty.call(eaActualsByYm, mEntry.isoMonth)
+          ? eaActualsByYm[mEntry.isoMonth]
+          : null;
+      const eaAmt =
+        eaEntry !== null && eaEntry !== undefined
+          ? Number(typeof eaEntry === "object" ? eaEntry.amount : eaEntry)
+          : null;
+      mEntry.eaActualMeta = {
+        isActual: eaAmt !== null && Number.isFinite(eaAmt),
+        amount: eaAmt !== null && Number.isFinite(eaAmt) ? eaAmt : null,
+        source: eaEntry && typeof eaEntry === "object" && eaEntry.source ? String(eaEntry.source) : "",
+        updatedAt: eaEntry && typeof eaEntry === "object" && eaEntry.updatedAt ? String(eaEntry.updatedAt) : "",
+      };
     }
 
     const result = {
@@ -863,6 +897,14 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
       months,
       dividends: dividendsSection,
       profitShareConfig: psContext?.config || { enabled: false, pct: 0, accrualRule: "None", paymentRule: "None" },
+      employmentAllowanceConfig: {
+        eligible: String(salTki?.employment_allowance_eligible || "").trim().toLowerCase() === "yes",
+        annualAmount: Number(salTki?.employment_allowance_amount) || 0,
+        openingBalance:
+          eaOpeningVal !== null && eaOpeningVal !== undefined && eaOpeningVal !== "" && Number.isFinite(Number(eaOpeningVal))
+            ? Number(eaOpeningVal)
+            : null,
+      },
       inputsReadMode: usedRelReads ? "relational" : "grid",
     };
 
@@ -2130,6 +2172,102 @@ export async function saveProfitShareRelease({
         summary: directRes.cleared
           ? `Cleared profit share accrual release for ${directRes.monthKey}`
           : `Saved profit share accrual release (£${Number(directRes.amount || 0).toFixed(2)}) for ${directRes.monthKey}`,
+        details: `${directRes.message} (${clientName || "Client"})`,
+      }).catch(() => {}),
+    25
+  );
+
+  return directRes;
+}
+
+/**
+ * Persists or clears a month-level actual Employment Allowance claim override,
+ * invalidates Salaries/PMA caches, and logs activity.
+ */
+export async function saveEmploymentAllowanceActual({
+  masterSheetId = null,
+  clientSheetId,
+  clientName,
+  monthKey,
+  amount = 0,
+  source = "manual",
+  clear = false,
+  sessionUser = null,
+}) {
+  if (!clientSheetId && !masterSheetId) {
+    throw new Error("clientSheetId or masterSheetId is required.");
+  }
+
+  const directRes = await saveEmploymentAllowanceActualDirect({
+    clientSheetId: clientSheetId || masterSheetId,
+    masterSheetId,
+    clientName: clientName || "Client",
+    monthKey,
+    amount,
+    source,
+    clear: Boolean(clear),
+  });
+  if (!directRes?.handled) {
+    throw new Error("Actual Employment Allowance overrides require relational inputs mode.");
+  }
+
+  await invalidateSalariesCache(masterSheetId, clientSheetId, { skipRecomputeFlush: true });
+  scheduleWaitUntil_(
+    () =>
+      logPmaActivity({
+        clientName: clientName || "Client",
+        category: "SALARIES",
+        userEmail: sessionUser?.email || "unknown",
+        action: "UPDATE_EA_ACTUAL",
+        summary: directRes.cleared
+          ? `Reverted Employment Allowance to modelled calculation for ${directRes.monthKey}`
+          : `Saved actual Employment Allowance (£${Number(directRes.amount || 0).toFixed(2)}) for ${directRes.monthKey}`,
+        details: `${directRes.message} (${clientName || "Client"})`,
+      }).catch(() => {}),
+    25
+  );
+
+  return directRes;
+}
+
+/**
+ * Persists or clears a client's opening Employment Allowance balance (non-April FY1),
+ * invalidates Salaries/PMA caches, and logs activity.
+ */
+export async function saveEmploymentAllowanceOpeningBalance({
+  masterSheetId = null,
+  clientSheetId,
+  clientName,
+  amount = null,
+  clear = false,
+  sessionUser = null,
+}) {
+  if (!clientSheetId && !masterSheetId) {
+    throw new Error("clientSheetId or masterSheetId is required.");
+  }
+
+  const directRes = await saveEmploymentAllowanceOpeningBalanceDirect({
+    clientSheetId: clientSheetId || masterSheetId,
+    masterSheetId,
+    clientName: clientName || "Client",
+    amount,
+    clear: Boolean(clear),
+  });
+  if (!directRes?.handled) {
+    throw new Error("Opening Employment Allowance balance requires relational inputs mode.");
+  }
+
+  await invalidateSalariesCache(masterSheetId, clientSheetId, { skipRecomputeFlush: true });
+  scheduleWaitUntil_(
+    () =>
+      logPmaActivity({
+        clientName: clientName || "Client",
+        category: "SALARIES",
+        userEmail: sessionUser?.email || "unknown",
+        action: "UPDATE_EA_OPENING_BALANCE",
+        summary: directRes.cleared
+          ? `Cleared opening Employment Allowance balance for ${clientName || "Client"}`
+          : `Saved opening Employment Allowance balance (£${Number(directRes.amount || 0).toFixed(2)}) for ${clientName || "Client"}`,
         details: `${directRes.message} (${clientName || "Client"})`,
       }).catch(() => {}),
     25

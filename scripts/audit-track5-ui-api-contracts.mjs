@@ -310,11 +310,26 @@ function run() {
 
   const apiFiles = walkFiles(path.join(APP_ROOT, "pages", "api"), [".js"]);
   const handlerCache = new Map();
+  const resolvedRouteCache = new Map();
+  const acceptedMethodsCache = new Map();
   const getRouteContract = (resolvedPath) => {
     if (!handlerCache.has(resolvedPath)) {
       handlerCache.set(resolvedPath, collectRouteContractGraph(resolvedPath));
     }
     return handlerCache.get(resolvedPath);
+  };
+  const getResolvedRoute = (cleanUrl) => {
+    if (!resolvedRouteCache.has(cleanUrl)) {
+      resolvedRouteCache.set(cleanUrl, resolveApiRouteFile(cleanUrl));
+    }
+    return resolvedRouteCache.get(cleanUrl);
+  };
+  const getAcceptedMethods = (resolvedPath) => {
+    if (!acceptedMethodsCache.has(resolvedPath)) {
+      const apiSrc = resolveHandlerSource(resolvedPath);
+      acceptedMethodsCache.set(resolvedPath, extractAcceptedMethods(apiSrc));
+    }
+    return acceptedMethodsCache.get(resolvedPath);
   };
 
   const missingRoutes = [];
@@ -367,13 +382,12 @@ function run() {
 
       totalFetchCalls.push({ file: rel, line, url: cleanUrl, method });
 
-      const resolved = resolveApiRouteFile(cleanUrl);
+      const resolved = getResolvedRoute(cleanUrl);
       if (!resolved) {
         missingRoutes.push({ file: rel, line, url: cleanUrl, method });
         continue;
       }
-      const apiSrc = resolveHandlerSource(resolved);
-      const accepted = extractAcceptedMethods(apiSrc);
+      const accepted = getAcceptedMethods(resolved);
       if (accepted.size > 0 && !accepted.has(method)) {
         methodMismatches.push({
           file: rel,
@@ -461,7 +475,7 @@ function run() {
   // Scan API routes & services for retired backupSheetUrl / backupSheetId
   for (const f of apiFiles) {
     const rel = path.relative(APP_ROOT, f).replace(/\\/g, "/");
-    const src = fs.readFileSync(f, "utf8");
+    const src = _parsedFileCache.has(f) ? _parsedFileCache.get(f).src : fs.readFileSync(f, "utf8");
     const lines = src.split(/\r?\n/);
     for (let li = 0; li < lines.length; li++) {
       const ln = lines[li];
@@ -474,7 +488,7 @@ function run() {
   for (const f of walkFiles(path.join(APP_ROOT, "services"), [".js"])) {
     const rel = path.relative(APP_ROOT, f).replace(/\\/g, "/");
     if (rel === "services/sheetTokenService.js") continue;
-    const src = fs.readFileSync(f, "utf8");
+    const src = _parsedFileCache.has(f) ? _parsedFileCache.get(f).src : fs.readFileSync(f, "utf8");
     const lines = src.split(/\r?\n/);
     for (let li = 0; li < lines.length; li++) {
       const ln = lines[li];

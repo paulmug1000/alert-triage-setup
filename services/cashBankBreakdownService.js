@@ -8,6 +8,7 @@
  */
 
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
+import { invalidateBankReconStatusCache } from "./bankReconciliationStatusService.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/cashBankBreakdownService.js must never be imported in client-side browser code.");
@@ -346,6 +347,8 @@ export async function saveClientCashBankBreakdownMonth({
     }
   }
 
+  invalidateBankReconStatusCache(cleanName, cleanMonth);
+
   return entry;
 }
 
@@ -419,6 +422,8 @@ export async function deleteClientCashBankBreakdownMonth({
   if (error) {
     throw new Error(`Failed to clear cash bank breakdown: ${error.message}`);
   }
+
+  invalidateBankReconStatusCache(cleanName, cleanMonth);
 
   return { deleted: true };
 }

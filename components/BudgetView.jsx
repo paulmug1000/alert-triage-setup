@@ -27,6 +27,7 @@ import DeepDivePopover from "./portal/DeepDivePopover";
 import { PullEmployeesModal, SalaryIncreasesModal } from "./budget/BudgetSalaryModals";
 import ImportBudgetSpreadsheetModal from "./budget/ImportBudgetSpreadsheetModal";
 import { resolveSpreadsheetKeyAction, findNextGridCoordinate } from "../utils/spreadsheetNav";
+import { ISO_YM_RE, parseFiniteTargetNumber } from "../utils/clientTargetsHelper";
 import {
   computeBudgetExpenseBulkCopyPlan,
   PullCurrentExpensesModal,
@@ -296,6 +297,7 @@ export default function BudgetView({
   const [pullEmployeesOpen, setPullEmployeesOpen] = useState(false);
   const [salaryIncreasesOpen, setSalaryIncreasesOpen] = useState(false);
   const [pullCurrentExpensesOpen, setPullCurrentExpensesOpen] = useState(false);
+  const [pullCurrentExpensesTarget, setPullCurrentExpensesTarget] = useState(null); // null (full FY) | { monthIdx, monthLabel }
   const [pullPrevFyOpen, setPullPrevFyOpen] = useState(false);
 
   // Other Expenses Grid Interaction States (ExpensesView parity)
@@ -316,14 +318,22 @@ export default function BudgetView({
   const [newExpDelPct, setNewExpDelPct] = useState("0");
   const [addingExpCat, setAddingExpCat] = useState(false);
 
-  // Spread Modal State: { isOpen: boolean, sheetRow: 5 | 13, label: string, annualTotal: string }
+  // Spread Modal State: { isOpen: boolean, mode: "budget_row" | "targets", sheetRow: 5 | 13 | null, label: string, annualTotal: string }
   const [spreadModal, setSpreadModal] = useState({
     isOpen: false,
+    mode: "budget_row",
     sheetRow: null,
     label: "",
     annualTotal: "",
   });
   const [savingSpread, setSavingSpread] = useState(false);
+  const [savingTargets, setSavingTargets] = useState(false);
+  const [editingTargetCell, setEditingTargetCell] = useState(null); // { mIdx, ym, editValue, initialVal, quickEntry, selectAllOnOpen }
+  const [targetFillDragState, setTargetFillDragState] = useState(null);
+  const targetFillDragRef = useRef(null);
+  const targetCommittedByKeyRef = useRef(false);
+  const targetCommittingRef = useRef(false);
+  const targetCancellingRef = useRef(false);
   const [activePopover, setActivePopover] = useState(null);
 
   // Currency & formatting
@@ -453,10 +463,16 @@ export default function BudgetView({
     setExpHistory({ undoStack: [], redoStack: [] });
     setCosTargetError("");
     setActivePopover(null);
+    setEditingTargetCell(null);
+    setTargetFillDragState(null);
+    targetFillDragRef.current = null;
   }, [selectedClient?.clientId]);
 
   useEffect(() => {
     setActivePopover(null);
+    setEditingTargetCell(null);
+    setTargetFillDragState(null);
+    targetFillDragRef.current = null;
   }, [selectedFyIdx, selectedClient?.clientId]);
 
   // Fetch Budget Data & Key Data with caching
@@ -655,11 +671,13 @@ export default function BudgetView({
       !loading &&
       !savingKey &&
       !savingSpread &&
+      !savingTargets &&
       !committingRef.current &&
       pendingUpdatesRef.current.size === 0 &&
       pendingNotesRef.current.size === 0 &&
       inFlightSavesRef.current === 0 &&
       !editingCell &&
+      !editingTargetCell &&
       !noteModalData &&
       !isEditingCosTarget &&
       !spreadModal.isOpen &&
@@ -1394,15 +1412,17 @@ export default function BudgetView({
               matrix: data.updatedMatrix,
               ...(Array.isArray(data.salaryIncreaseRules) ? { salaryIncreaseRules: data.salaryIncreaseRules } : {}),
               ...(data.budgetItemMetaByRow ? { budgetItemMetaByRow: data.budgetItemMetaByRow } : {}),
+              ...(data.clientTargets ? { clientTargets: data.clientTargets } : {}),
             };
             if (targetKey) {
               setCachedClientData(targetKey, "budget", merged);
+              invalidateCachedClientData(targetKey, ["views", "nbtofind", "dashboard", "expenses", "cash"]);
             }
             return merged;
           });
         } else {
           invalidateCachedClientData(targetKey, "budget");
-          invalidateCachedClientData(targetKey, ["views", "nbtofind", "expenses", "cash"]);
+          invalidateCachedClientData(targetKey, ["views", "nbtofind", "dashboard", "expenses", "cash"]);
         }
       } catch (err) {
         console.error("save_batch error:", err);
@@ -1604,10 +1624,18 @@ export default function BudgetView({
         pendingUpdatesRef.current.size === 0 &&
         pendingNotesRef.current.size === 0
       ) {
-        setBudgetData((prev) => (prev ? { ...prev, matrix: data.updatedMatrix } : prev));
+        setBudgetData((prev) =>
+          prev
+            ? {
+                ...prev,
+                matrix: data.updatedMatrix,
+                ...(data.clientTargets ? { clientTargets: data.clientTargets } : {}),
+              }
+            : prev
+        );
       }
       invalidateCachedClientData(targetKey, "budget");
-      invalidateCachedClientData(targetKey, ["views", "nbtofind", "expenses", "cash"]);
+      invalidateCachedClientData(targetKey, ["views", "nbtofind", "dashboard", "expenses", "cash"]);
       setSaveSuccessMsg(`Spread ${formatMoney(cleanNum)} evenly across ${activeFyLabel}`);
       setTimeout(() => setSaveSuccessMsg(""), 3500);
     } catch (err) {
@@ -1632,6 +1660,364 @@ export default function BudgetView({
     }
     return val;
   }, []);
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // CLIENT TARGETS STATE & HANDLERS (BOTTOM OF BUDGET SCREEN)
+  // ───────────────────────────────────────────────────────────────────────────
+  const activeFyStartYm = useMemo(() => {
+    const parsedIso = currentFy?.months?.[0]?.parsed?.isoMonth;
+    if (parsedIso && ISO_YM_RE.test(parsedIso)) return parsedIso;
+    const rawHeader = String(row0[fyCols[0]]?.v || "").trim();
+    const parsedFromHeader = parseSheetDate(rawHeader);
+    if (parsedFromHeader && !Number.isNaN(parsedFromHeader.getTime())) {
+      const ym = `${parsedFromHeader.getFullYear()}-${String(parsedFromHeader.getMonth() + 1).padStart(2, "0")}`;
+      if (ISO_YM_RE.test(ym)) return ym;
+    }
+    const fromTargets = budgetData?.clientTargets?.fyStartYms?.[selectedFyIdx];
+    return fromTargets && ISO_YM_RE.test(fromTargets) ? fromTargets : "";
+  }, [currentFy?.months, row0, fyCols, budgetData?.clientTargets?.fyStartYms, selectedFyIdx]);
+
+  const activeFyMonthYms = useMemo(() => {
+    const out = [];
+    for (let m = 0; m < 12; m++) {
+      const parsedIso = currentFy?.months?.[m]?.parsed?.isoMonth;
+      if (parsedIso && ISO_YM_RE.test(parsedIso)) {
+        out.push(parsedIso);
+        continue;
+      }
+      const rawHdr = String(row0[fyCols[m]]?.v || "").trim();
+      const d = parseSheetDate(rawHdr);
+      if (d && !Number.isNaN(d.getTime())) {
+        out.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`);
+        continue;
+      }
+      if (activeFyStartYm && ISO_YM_RE.test(activeFyStartYm)) {
+        const [sy, sm] = activeFyStartYm.split("-").map(Number);
+        const dt = new Date(Date.UTC(sy, sm - 1 + m, 1));
+        out.push(`${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}`);
+      } else {
+        out.push("");
+      }
+    }
+    return out;
+  }, [currentFy?.months, row0, fyCols, activeFyStartYm]);
+
+  const useBudgetTargetsForFy = useMemo(() => {
+    const ct = budgetData?.clientTargets;
+    if (!ct) return false;
+    if (activeFyStartYm && Object.prototype.hasOwnProperty.call(ct.useBudgetByFy || {}, activeFyStartYm)) {
+      return Boolean(ct.useBudgetByFy[activeFyStartYm]);
+    }
+    return Boolean(ct.defaultUseBudget);
+  }, [budgetData?.clientTargets, activeFyStartYm]);
+
+  const activeTargetValues = useMemo(() => {
+    if (useBudgetTargetsForFy) {
+      return Array.from({ length: 12 }, (_, m) => Number(computedModel?.totalRev?.[m]) || 0);
+    }
+    const ct = budgetData?.clientTargets;
+    return activeFyMonthYms.map((ym) => {
+      if (ym && ct?.customTargetsByYm && Object.prototype.hasOwnProperty.call(ct.customTargetsByYm, ym)) {
+        return Number(ct.customTargetsByYm[ym]) || 0;
+      }
+      if (ym && ct?.effectiveTargetsByYm && Object.prototype.hasOwnProperty.call(ct.effectiveTargetsByYm, ym)) {
+        return Number(ct.effectiveTargetsByYm[ym]) || 0;
+      }
+      return 0;
+    });
+  }, [useBudgetTargetsForFy, computedModel?.totalRev, budgetData?.clientTargets, activeFyMonthYms]);
+
+  const activeTargetTotal = useMemo(
+    () => activeTargetValues.reduce((sum, v) => sum + (Number(v) || 0), 0),
+    [activeTargetValues]
+  );
+
+  const activeQuarterlyTargets = useMemo(() => {
+    return [0, 1, 2, 3].map((q) => {
+      const s = q * 3;
+      return (
+        (Number(activeTargetValues[s]) || 0) +
+        (Number(activeTargetValues[s + 1]) || 0) +
+        (Number(activeTargetValues[s + 2]) || 0)
+      );
+    });
+  }, [activeTargetValues]);
+
+  const persistClientTargets = useCallback(
+    async ({ useBudget, monthlyTargetsByYm, spreadAnnualTotal, successMsg }) => {
+      if (!isAdmin || !selectedClient || !activeFyStartYm) return;
+      const targetClient = selectedClient;
+      const targetKey = getClientId(targetClient);
+      setSavingTargets(true);
+      setSaveStatus("saving");
+      setSaveErrorMsg("");
+      try {
+        const res = await fetch("/api/pma/budget", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "save_targets",
+            clientName: targetClient.clientName,
+            clientId: targetKey,
+            fyStartYm: activeFyStartYm,
+            fyIdx: selectedFyIdx,
+            ...(typeof useBudget === "boolean" ? { useBudget } : {}),
+            ...(monthlyTargetsByYm ? { monthlyTargetsByYm } : {}),
+            ...(spreadAnnualTotal !== undefined ? { spreadAnnualTotal } : {}),
+          }),
+        });
+        const data = await res.json();
+        if (activeClientIdRef.current !== targetKey) return;
+        if (!res.ok || !data.success) {
+          throw new Error(data?.error || "Failed to save targets");
+        }
+        if (data.clientTargets) {
+          setBudgetData((prev) => {
+            if (!prev) return prev;
+            const nextData = { ...prev, clientTargets: data.clientTargets };
+            if (targetKey) setCachedClientData(targetKey, "budget", nextData);
+            return nextData;
+          });
+        }
+        if (targetKey) {
+          invalidateCachedClientData(targetKey, ["views", "nbtofind", "dashboard"]);
+        }
+        setSaveStatus("saved");
+        if (savedBadgeTimeoutRef.current) clearTimeout(savedBadgeTimeoutRef.current);
+        savedBadgeTimeoutRef.current = setTimeout(() => {
+          setSaveStatus((cur) => (cur === "saved" ? "idle" : cur));
+        }, 2500);
+        if (successMsg) {
+          setSaveSuccessMsg(successMsg);
+          setTimeout(() => setSaveSuccessMsg(""), 3500);
+        }
+      } catch (err) {
+        if (activeClientIdRef.current !== targetKey) return;
+        const msg = isSysAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed to save targets");
+        setSaveStatus("error");
+        setSaveErrorMsg(msg || "Failed to save targets");
+        setError(msg || "Failed to save targets");
+        fetchBudgetData(targetClient, true);
+      } finally {
+        if (activeClientIdRef.current === targetKey) {
+          setSavingTargets(false);
+        }
+      }
+    },
+    [
+      isAdmin,
+      selectedClient,
+      activeFyStartYm,
+      selectedFyIdx,
+      getClientId,
+      setCachedClientData,
+      invalidateCachedClientData,
+      isSysAdmin,
+      fetchBudgetData,
+    ]
+  );
+
+  const handleToggleUseBudgetTargets = useCallback(
+    async (checked) => {
+      if (!isAdmin || !selectedClient || !activeFyStartYm) return;
+      const targetKey = getClientId(selectedClient);
+      let monthlySnapshot;
+      if (!checked) {
+        monthlySnapshot = {};
+        for (let m = 0; m < 12; m++) {
+          const ym = activeFyMonthYms[m];
+          if (ym && ISO_YM_RE.test(ym)) {
+            monthlySnapshot[ym] = Number(activeTargetValues[m]) || 0;
+          }
+        }
+      }
+      // Optimistic update
+      setBudgetData((prev) => {
+        if (!prev?.clientTargets) return prev;
+        const nextUse = { ...(prev.clientTargets.useBudgetByFy || {}), [activeFyStartYm]: Boolean(checked) };
+        const nextCustom = { ...(prev.clientTargets.customTargetsByYm || {}), ...(monthlySnapshot || {}) };
+        const nextEff = { ...(prev.clientTargets.effectiveTargetsByYm || {}), ...(monthlySnapshot || {}) };
+        const nextData = {
+          ...prev,
+          clientTargets: {
+            ...prev.clientTargets,
+            useBudgetByFy: nextUse,
+            customTargetsByYm: nextCustom,
+            effectiveTargetsByYm: nextEff,
+          },
+        };
+        if (targetKey) setCachedClientData(targetKey, "budget", nextData);
+        return nextData;
+      });
+      await persistClientTargets({
+        useBudget: Boolean(checked),
+        ...(monthlySnapshot ? { monthlyTargetsByYm: monthlySnapshot } : {}),
+        successMsg: checked
+          ? `Targets for ${activeFyLabel} linked to budget figures`
+          : `Custom targets enabled for ${activeFyLabel}`,
+      });
+    },
+    [
+      isAdmin,
+      selectedClient,
+      activeFyStartYm,
+      activeFyMonthYms,
+      activeTargetValues,
+      activeFyLabel,
+      getClientId,
+      setCachedClientData,
+      persistClientTargets,
+    ]
+  );
+
+  const applyTargetMonthUpdates = useCallback(
+    async (updatesMap, successMsg = "Updated targets") => {
+      if (!isAdmin || !selectedClient || !activeFyStartYm || useBudgetTargetsForFy) return;
+      const entries = Object.entries(updatesMap || {}).filter(([ym]) => ISO_YM_RE.test(ym));
+      if (entries.length === 0) return;
+      const targetKey = getClientId(selectedClient);
+      setBudgetData((prev) => {
+        if (!prev?.clientTargets) return prev;
+        const nextCustom = { ...(prev.clientTargets.customTargetsByYm || {}) };
+        const nextEff = { ...(prev.clientTargets.effectiveTargetsByYm || {}) };
+        for (const [ym, val] of entries) {
+          nextCustom[ym] = val;
+          nextEff[ym] = val;
+        }
+        const nextData = {
+          ...prev,
+          clientTargets: {
+            ...prev.clientTargets,
+            useBudgetByFy: { ...(prev.clientTargets.useBudgetByFy || {}), [activeFyStartYm]: false },
+            customTargetsByYm: nextCustom,
+            effectiveTargetsByYm: nextEff,
+          },
+        };
+        if (targetKey) setCachedClientData(targetKey, "budget", nextData);
+        return nextData;
+      });
+      await persistClientTargets({
+        useBudget: false,
+        monthlyTargetsByYm: Object.fromEntries(entries),
+        successMsg,
+      });
+    },
+    [
+      isAdmin,
+      selectedClient,
+      activeFyStartYm,
+      useBudgetTargetsForFy,
+      getClientId,
+      setCachedClientData,
+      persistClientTargets,
+    ]
+  );
+
+  const handleSpreadTargets = useCallback(
+    async (annualValStr) => {
+      if (!isAdmin || !selectedClient || !activeFyStartYm) return;
+      const cleanNum = parseFiniteTargetNumber(annualValStr) ?? parseNum(annualValStr);
+      const monthlyVal = Math.round(cleanNum / 12);
+      setSavingSpread(true);
+      const targetKey = getClientId(selectedClient);
+      setBudgetData((prev) => {
+        if (!prev?.clientTargets) return prev;
+        const nextCustom = { ...(prev.clientTargets.customTargetsByYm || {}) };
+        const nextEff = { ...(prev.clientTargets.effectiveTargetsByYm || {}) };
+        for (const ym of activeFyMonthYms) {
+          if (ym && ISO_YM_RE.test(ym)) {
+            nextCustom[ym] = monthlyVal;
+            nextEff[ym] = monthlyVal;
+          }
+        }
+        const nextData = {
+          ...prev,
+          clientTargets: {
+            ...prev.clientTargets,
+            useBudgetByFy: { ...(prev.clientTargets.useBudgetByFy || {}), [activeFyStartYm]: false },
+            customTargetsByYm: nextCustom,
+            effectiveTargetsByYm: nextEff,
+          },
+        };
+        if (targetKey) setCachedClientData(targetKey, "budget", nextData);
+        return nextData;
+      });
+      try {
+        await persistClientTargets({
+          spreadAnnualTotal: cleanNum,
+          successMsg: `Spread ${formatMoney(cleanNum)} evenly across ${activeFyLabel} targets`,
+        });
+      } finally {
+        setSavingSpread(false);
+        setSpreadModal((prev) => ({ ...prev, isOpen: false }));
+      }
+    },
+    [
+      isAdmin,
+      selectedClient,
+      activeFyStartYm,
+      activeFyMonthYms,
+      activeFyLabel,
+      formatMoney,
+      getClientId,
+      setCachedClientData,
+      persistClientTargets,
+    ]
+  );
+
+  useEffect(() => {
+    if (!targetFillDragState) return;
+    const handleMouseMove = (e) => {
+      const drag = targetFillDragRef.current;
+      if (!drag || typeof document === "undefined") return;
+      const el = document.elementFromPoint(e.clientX, e.clientY);
+      const cellEl = el?.closest?.('[data-budget-drag-section="targets"]');
+      if (cellEl) {
+        const nextMIdx = parseInt(cellEl.getAttribute("data-budget-midx"), 10);
+        if (Number.isInteger(nextMIdx) && nextMIdx !== drag.targetMIdx) {
+          const updated = { ...drag, targetMIdx: nextMIdx };
+          targetFillDragRef.current = updated;
+          setTargetFillDragState(updated);
+        }
+      }
+    };
+    const handleMouseUp = () => {
+      const drag = targetFillDragRef.current;
+      targetFillDragRef.current = null;
+      setTargetFillDragState(null);
+      if (!drag) return;
+      const minM = Math.min(drag.startMIdx, drag.targetMIdx);
+      const maxM = Math.max(drag.startMIdx, drag.targetMIdx);
+      if (minM === maxM) return;
+      const updatesMap = {};
+      let count = 0;
+      for (let m = minM; m <= maxM; m++) {
+        if (m === drag.startMIdx) continue;
+        const ym = activeFyMonthYms[m];
+        if (ym && ISO_YM_RE.test(ym)) {
+          updatesMap[ym] = drag.value;
+          count += 1;
+        }
+      }
+      if (count > 0) {
+        applyTargetMonthUpdates(updatesMap, `Filled ${count} target amount${count === 1 ? "" : "s"}`);
+      }
+    };
+    const handleKeyEscape = (e) => {
+      if (e.key === "Escape") {
+        targetFillDragRef.current = null;
+        setTargetFillDragState(null);
+      }
+    };
+    window.addEventListener("mousemove", handleMouseMove);
+    window.addEventListener("mouseup", handleMouseUp);
+    window.addEventListener("keydown", handleKeyEscape);
+    return () => {
+      window.removeEventListener("mousemove", handleMouseMove);
+      window.removeEventListener("mouseup", handleMouseUp);
+      window.removeEventListener("keydown", handleKeyEscape);
+    };
+  }, [targetFillDragState, activeFyMonthYms, applyTargetMonthUpdates]);
 
   // ───────────────────────────────────────────────────────────────────────────
   // CSV EXPORT
@@ -1977,11 +2363,12 @@ export default function BudgetView({
           ...(data?.updatedMatrix ? { matrix: data.updatedMatrix } : {}),
           ...(Array.isArray(data?.salaryIncreaseRules) ? { salaryIncreaseRules: data.salaryIncreaseRules } : {}),
           ...(data?.budgetItemMetaByRow ? { budgetItemMetaByRow: data.budgetItemMetaByRow } : {}),
+          ...(data?.clientTargets ? { clientTargets: data.clientTargets } : {}),
         };
         const targetKey = getClientId(targetClient);
         if (targetKey) {
           setCachedClientData(targetKey, "budget", nextData);
-          invalidateCachedClientData(targetKey, ["views", "nbtofind", "expenses", "cash"]);
+          invalidateCachedClientData(targetKey, ["views", "nbtofind", "dashboard", "expenses", "cash"]);
         }
         return nextData;
       });
@@ -2216,15 +2603,26 @@ export default function BudgetView({
     }
   };
 
-  // Close menus on outside click
+  // Close menus on outside click or Escape key
   useEffect(() => {
-    if (!expColMenu && !expCellCtxMenu) return;
+    if (!expColMenu && !expCellCtxMenu) return undefined;
     const handleOutside = () => {
       setExpColMenu(null);
       setExpCellCtxMenu(null);
     };
+    const handleKeyDown = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        handleOutside();
+      }
+    };
     window.addEventListener("click", handleOutside);
-    return () => window.removeEventListener("click", handleOutside);
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => {
+      window.removeEventListener("click", handleOutside);
+      window.removeEventListener("keydown", handleKeyDown, true);
+    };
   }, [expColMenu, expCellCtxMenu]);
 
   // Clear armed expense row drag handle on mouseup
@@ -4982,7 +5380,10 @@ export default function BudgetView({
 
                     <button
                       type="button"
-                      onClick={() => setPullCurrentExpensesOpen(true)}
+                      onClick={() => {
+                        setPullCurrentExpensesTarget(null);
+                        setPullCurrentExpensesOpen(true);
+                      }}
                       style={{
                         padding: "4px 9px",
                         borderRadius: "4px",
@@ -5614,11 +6015,420 @@ export default function BudgetView({
                   </form>
                 )}
           </div>
+
+          {/* ═════════════════════════════════════════════════════════════════ */}
+          {/* 5. TARGETS SUB-SECTION (EoM Management Reporting & NB to find)    */}
+          {/* ═════════════════════════════════════════════════════════════════ */}
+          <div
+            data-testid="budget-targets-section"
+            style={{
+              background: "#ffffff",
+              borderRadius: "8px",
+              boxShadow: "0 1px 3px rgba(0,0,0,0.06)",
+              border: "1px solid #cbd5e1",
+              overflow: "hidden",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                flexWrap: "wrap",
+                gap: "12px",
+                padding: "12px 18px",
+                background: "#f8fafc",
+                borderBottom: "1px solid #e2e8f0",
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700, color: "#1e293b" }}>
+                  Targets
+                </h3>
+                <span
+                  style={{
+                    fontSize: "12px",
+                    background: "#ede9fe",
+                    color: "#5b21b6",
+                    padding: "2px 8px",
+                    borderRadius: "12px",
+                    fontWeight: 600,
+                  }}
+                >
+                  {activeFyLabel}
+                </span>
+                <span style={{ fontSize: "12px", color: "#64748b" }}>
+                  Used in management reporting and new business to find
+                </span>
+              </div>
+
+              <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                {isAdmin ? (
+                  <label
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "7px",
+                      fontSize: "12.5px",
+                      fontWeight: 600,
+                      color: "#1e293b",
+                      cursor: savingTargets || !activeFyStartYm ? "not-allowed" : "pointer",
+                      background: useBudgetTargetsForFy ? "#eff6ff" : "#ffffff",
+                      border: `1px solid ${useBudgetTargetsForFy ? "#93c5fd" : "#cbd5e1"}`,
+                      padding: "5px 10px",
+                      borderRadius: "6px",
+                      userSelect: "none",
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={useBudgetTargetsForFy}
+                      disabled={savingTargets || !activeFyStartYm}
+                      onChange={(e) => handleToggleUseBudgetTargets(e.target.checked)}
+                      style={{ cursor: savingTargets || !activeFyStartYm ? "not-allowed" : "pointer" }}
+                    />
+                    <span>Use budget figures</span>
+                  </label>
+                ) : (
+                  <span
+                    style={{
+                      fontSize: "12px",
+                      fontWeight: 600,
+                      color: useBudgetTargetsForFy ? "#1d4ed8" : "#475569",
+                      background: useBudgetTargetsForFy ? "#eff6ff" : "#f1f5f9",
+                      border: "1px solid #cbd5e1",
+                      padding: "4px 10px",
+                      borderRadius: "6px",
+                    }}
+                  >
+                    {useBudgetTargetsForFy ? "Using budget figures" : "Custom targets"}
+                  </span>
+                )}
+
+                {isAdmin && !useBudgetTargetsForFy && (
+                  <button
+                    type="button"
+                    disabled={savingTargets || !activeFyStartYm}
+                    onClick={() =>
+                      setSpreadModal({
+                        isOpen: true,
+                        mode: "targets",
+                        sheetRow: null,
+                        label: isRevMode ? "revenue targets" : "income targets",
+                        annualTotal: activeTargetTotal ? String(Math.round(activeTargetTotal)) : "",
+                      })
+                    }
+                    style={{
+                      padding: "5px 11px",
+                      borderRadius: "6px",
+                      border: "1px solid #bfdbfe",
+                      background: "#eff6ff",
+                      color: "#1d4ed8",
+                      fontSize: "12px",
+                      fontWeight: 600,
+                      cursor: savingTargets || !activeFyStartYm ? "not-allowed" : "pointer",
+                    }}
+                    title="Spread an annual target amount evenly across all 12 months"
+                  >
+                    Spread
+                  </button>
+                )}
+
+                {savingTargets && (
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "12px", color: "#1d4ed8", fontWeight: 600 }}>
+                    <Spinner size={12} color="#1d4ed8" />
+                    <span>Saving targets...</span>
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div style={{ overflowX: "auto" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                <thead>
+                  <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0" }}>
+                    <th style={{ padding: "8px 12px", textAlign: "left", color: "#475569", fontWeight: 700, minWidth: "210px" }}>
+                      Target
+                    </th>
+                    {monthHeaders.map((hdr, idx) => (
+                      <th
+                        key={idx}
+                        style={{
+                          padding: "8px 6px",
+                          textAlign: "right",
+                          color: "#475569",
+                          fontWeight: 700,
+                          minWidth: "68px",
+                          borderLeft: "1px solid #f1f5f9",
+                        }}
+                      >
+                        {hdr}
+                      </th>
+                    ))}
+                    <th
+                      style={{
+                        padding: "8px 10px",
+                        textAlign: "right",
+                        color: "#0f172a",
+                        fontWeight: 700,
+                        background: "#f1f5f9",
+                        borderLeft: "1px solid #cbd5e1",
+                        minWidth: "90px",
+                      }}
+                    >
+                      {activeFyLabel} total
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr style={{ borderBottom: "1px solid #e2e8f0", background: "#ffffff" }}>
+                    <td style={{ padding: "7px 12px", fontWeight: 600, color: "#1e293b", textAlign: "left" }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                        <span>{isRevMode ? "Monthly revenue target" : "Monthly income target"}</span>
+                        {useBudgetTargetsForFy ? (
+                          <span
+                            style={{
+                              fontSize: "10.5px",
+                              fontWeight: 600,
+                              background: "#eff6ff",
+                              color: "#1d4ed8",
+                              padding: "1px 6px",
+                              borderRadius: "4px",
+                            }}
+                          >
+                            Linked to budget
+                          </span>
+                        ) : (
+                          isAdmin && (
+                            <span
+                              style={{
+                                fontSize: "10.5px",
+                                fontWeight: 600,
+                                background: "#dbeafe",
+                                color: "#1e40af",
+                                padding: "1px 6px",
+                                borderRadius: "4px",
+                              }}
+                            >
+                              Editable
+                            </span>
+                          )
+                        )}
+                      </div>
+                    </td>
+                    {Array.from({ length: 12 }).map((_, mIdx) => {
+                      const val = Number(activeTargetValues[mIdx]) || 0;
+                      const ym = activeFyMonthYms[mIdx] || "";
+                      const displayVal = formatMoney(val);
+
+                      if (useBudgetTargetsForFy || !isAdmin || !ym) {
+                        return (
+                          <td
+                            key={mIdx}
+                            data-sum-key={`bud_tgt:${selectedFyIdx}:${mIdx}`}
+                            data-sum-value={val}
+                            style={{
+                              padding: "7px 6px",
+                              textAlign: "right",
+                              color: useBudgetTargetsForFy ? "#334155" : "#0047AB",
+                              fontVariantNumeric: "tabular-nums",
+                              borderLeft: "1px solid #f1f5f9",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {displayVal}
+                          </td>
+                        );
+                      }
+
+                      const isEditingTgt = editingTargetCell?.mIdx === mIdx;
+                      const isInTgtFill = Boolean(
+                        targetFillDragState &&
+                        mIdx >= Math.min(targetFillDragState.startMIdx, targetFillDragState.targetMIdx) &&
+                        mIdx <= Math.max(targetFillDragState.startMIdx, targetFillDragState.targetMIdx)
+                      );
+                      const commitTargetEdit = (rawVal, { moveDirection = null, viaKey = false } = {}) => {
+                        if (viaKey) {
+                          targetCommittedByKeyRef.current = true;
+                        } else if (targetCommittedByKeyRef.current) {
+                          targetCommittedByKeyRef.current = false;
+                          return;
+                        }
+                        if (targetCancellingRef.current || targetCommittingRef.current) return;
+                        targetCommittingRef.current = true;
+                        const numVal = parseFiniteTargetNumber(rawVal) ?? 0;
+                        const prevNum = Number(activeTargetValues[mIdx]) || 0;
+                        if (moveDirection === "left" && mIdx > 0) {
+                          const prevYm = activeFyMonthYms[mIdx - 1];
+                          const prevCellVal = Number(activeTargetValues[mIdx - 1]) || 0;
+                          setEditingTargetCell({
+                            mIdx: mIdx - 1,
+                            ym: prevYm,
+                            editValue: String(Math.round(prevCellVal * 100) / 100),
+                            initialVal: prevCellVal,
+                            quickEntry: true,
+                            selectAllOnOpen: true,
+                          });
+                        } else if (moveDirection === "right" && mIdx < 11) {
+                          const nextYm = activeFyMonthYms[mIdx + 1];
+                          const nextCellVal = Number(activeTargetValues[mIdx + 1]) || 0;
+                          setEditingTargetCell({
+                            mIdx: mIdx + 1,
+                            ym: nextYm,
+                            editValue: String(Math.round(nextCellVal * 100) / 100),
+                            initialVal: nextCellVal,
+                            quickEntry: true,
+                            selectAllOnOpen: true,
+                          });
+                        } else {
+                          setEditingTargetCell(null);
+                        }
+                        setTimeout(() => {
+                          targetCommittingRef.current = false;
+                          if (moveDirection !== "left" && moveDirection !== "right") {
+                            targetCommittedByKeyRef.current = false;
+                          }
+                        }, 60);
+                        if (Math.abs(numVal - prevNum) > 1e-6 && ym) {
+                          applyTargetMonthUpdates({ [ym]: numVal }, `Updated ${monthHeaders[mIdx] || "month"} target`);
+                        }
+                      };
+
+                      return (
+                        <EditableBudgetCell
+                          key={mIdx}
+                          value={val}
+                          displayValue={displayVal}
+                          isHighlighted={true}
+                          isInFillRange={isInTgtFill}
+                          align="right"
+                          sumProps={{
+                            "data-sum-key": `bud_tgt:${selectedFyIdx}:${mIdx}`,
+                            "data-sum-value": val,
+                          }}
+                          dragCellProps={{
+                            "data-budget-drag-section": "targets",
+                            "data-budget-row": "targets",
+                            "data-budget-col": String(mIdx),
+                            "data-budget-midx": String(mIdx),
+                          }}
+                          fillHandleProps={
+                            !isEditingTgt
+                              ? {
+                                  onMouseDown: (e) => {
+                                    e.stopPropagation();
+                                    e.preventDefault();
+                                    const drag = { startMIdx: mIdx, targetMIdx: mIdx, value: val };
+                                    targetFillDragRef.current = drag;
+                                    setTargetFillDragState(drag);
+                                  },
+                                }
+                              : null
+                          }
+                          editableOpts={{
+                            isEditable: true,
+                            isEditing: isEditingTgt,
+                            isSaving: false,
+                            quickEntry: Boolean(editingTargetCell?.quickEntry),
+                            selectAllOnFocus: editingTargetCell?.selectAllOnOpen !== false,
+                            editValue: isEditingTgt ? editingTargetCell.editValue : String(Math.round(val * 100) / 100),
+                            onChangeEditValue: (nextV) =>
+                              setEditingTargetCell((prev) => (prev ? { ...prev, editValue: nextV } : null)),
+                            onInteraction: () =>
+                              setEditingTargetCell((prev) => (prev ? { ...prev, quickEntry: false, selectAllOnOpen: false } : null)),
+                            onCommitEdit: commitTargetEdit,
+                            onStartEdit: () => {
+                              targetCancellingRef.current = false;
+                              targetCommittedByKeyRef.current = false;
+                              setEditingTargetCell({
+                                mIdx,
+                                ym,
+                                editValue: String(Math.round(val * 100) / 100),
+                                initialVal: val,
+                                quickEntry: false,
+                                selectAllOnOpen: true,
+                              });
+                            },
+                            onCancelEdit: () => {
+                              targetCancellingRef.current = true;
+                              targetCommittedByKeyRef.current = true;
+                              setEditingTargetCell(null);
+                              setTimeout(() => {
+                                targetCancellingRef.current = false;
+                                targetCommittedByKeyRef.current = false;
+                              }, 120);
+                            },
+                          }}
+                        />
+                      );
+                    })}
+                    <td
+                      data-sum-key={`bud_tgt_tot:${selectedFyIdx}`}
+                      data-sum-value={activeTargetTotal}
+                      style={{
+                        padding: "7px 10px",
+                        textAlign: "right",
+                        fontWeight: 700,
+                        color: "#0047AB",
+                        background: "#f8fafc",
+                        borderLeft: "1px solid #cbd5e1",
+                        fontVariantNumeric: "tabular-nums",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {formatMoney(activeTargetTotal)}
+                    </td>
+                  </tr>
+
+                  {/* Quarterly Target Summary Row */}
+                  <tr style={{ background: "#f8fafc", color: "#475569" }}>
+                    <td style={{ padding: "7px 12px", fontWeight: 600, fontSize: "11.5px", textAlign: "left" }}>
+                      Quarterly targets
+                    </td>
+                    {activeQuarterlyTargets.map((qSum, qIdx) => (
+                      <td
+                        key={qIdx}
+                        colSpan={3}
+                        data-sum-key={`bud_tgt_q:${selectedFyIdx}:${qIdx}`}
+                        data-sum-value={qSum}
+                        style={{
+                          padding: "7px 10px",
+                          textAlign: "right",
+                          fontSize: "11.5px",
+                          fontWeight: 600,
+                          borderLeft: "1px solid #e2e8f0",
+                          fontVariantNumeric: "tabular-nums",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        <span style={{ color: "#64748b", marginRight: "6px" }}>Q{qIdx + 1}:</span>
+                        <span style={{ color: "#1e293b" }}>{formatMoney(qSum)}</span>
+                      </td>
+                    ))}
+                    <td
+                      style={{
+                        padding: "7px 10px",
+                        textAlign: "right",
+                        fontWeight: 700,
+                        fontSize: "11.5px",
+                        background: "#f1f5f9",
+                        borderLeft: "1px solid #cbd5e1",
+                        fontVariantNumeric: "tabular-nums",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {formatMoney(activeTargetTotal)}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
         </div>
       )}
 
       {/* ───────────────────────────────────────────────────────────────────── */}
-      {/* SPREAD MODAL (FOR ROWS 5 & 13)                                        */}
+      {/* SPREAD MODAL (FOR CONFIRMED REV / PASS-THROUGH / TARGETS)            */}
       {/* ───────────────────────────────────────────────────────────────────── */}
       {spreadModal.isOpen && (
         <div
@@ -5635,7 +6445,7 @@ export default function BudgetView({
             zIndex: 9999,
             padding: "16px",
           }}
-          onClick={() => !savingSpread && setSpreadModal({ isOpen: false, sheetRow: null, label: "", annualTotal: "" })}
+          onClick={() => !savingSpread && setSpreadModal({ isOpen: false, mode: "budget_row", sheetRow: null, label: "", annualTotal: "" })}
         >
           <div
             style={{
@@ -5665,7 +6475,7 @@ export default function BudgetView({
               </h3>
               <button
                 type="button"
-                onClick={() => setSpreadModal({ isOpen: false, sheetRow: null, label: "", annualTotal: "" })}
+                onClick={() => setSpreadModal({ isOpen: false, mode: "budget_row", sheetRow: null, label: "", annualTotal: "" })}
                 disabled={savingSpread}
                 style={{
                   background: "none",
@@ -5742,7 +6552,7 @@ export default function BudgetView({
               <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px" }}>
                 <button
                   type="button"
-                  onClick={() => setSpreadModal({ isOpen: false, sheetRow: null, label: "", annualTotal: "" })}
+                  onClick={() => setSpreadModal({ isOpen: false, mode: "budget_row", sheetRow: null, label: "", annualTotal: "" })}
                   disabled={savingSpread}
                   style={{
                     padding: "8px 16px",
@@ -5760,7 +6570,13 @@ export default function BudgetView({
                 <button
                   type="button"
                   disabled={savingSpread || !spreadModal.annualTotal}
-                  onClick={() => handleSpreadRow(spreadModal.sheetRow, spreadModal.annualTotal)}
+                  onClick={() => {
+                    if (spreadModal.mode === "targets") {
+                      handleSpreadTargets(spreadModal.annualTotal);
+                    } else {
+                      handleSpreadRow(spreadModal.sheetRow, spreadModal.annualTotal);
+                    }
+                  }}
                   style={{
                     padding: "8px 18px",
                     borderRadius: "6px",
@@ -5775,7 +6591,8 @@ export default function BudgetView({
                     gap: "6px",
                   }}
                 >
-                  {savingSpread ? <Spinner size={14} color="#ffffff" /> : "⚡"} Apply spread
+                  {savingSpread && <Spinner size={14} color="#ffffff" />}
+                  <span>Apply spread</span>
                 </button>
               </div>
             </div>
@@ -5923,6 +6740,33 @@ export default function BudgetView({
             }}
           >
             Fill right to end of {activeFyLabel}
+          </button>
+          <div style={{ height: "1px", background: "#e2e8f0", margin: "4px 0" }} />
+          <button
+            type="button"
+            onClick={() => {
+              const target = {
+                monthIdx: expColMenu.monthIdx,
+                monthLabel: expColMenu.label,
+              };
+              setExpColMenu(null);
+              setPullCurrentExpensesTarget(target);
+              setPullCurrentExpensesOpen(true);
+            }}
+            style={{
+              width: "100%",
+              textAlign: "left",
+              padding: "7px 12px",
+              background: "none",
+              border: "none",
+              cursor: "pointer",
+              color: "#0047AB",
+              fontWeight: 600,
+            }}
+            onMouseEnter={(e) => { e.currentTarget.style.background = "#eff6ff"; }}
+            onMouseLeave={(e) => { e.currentTarget.style.background = "none"; }}
+          >
+            Copy from expenses ({expColMenu.label})
           </button>
         </div>
       )}
@@ -6185,10 +7029,15 @@ export default function BudgetView({
 
       <PullCurrentExpensesModal
         isOpen={pullCurrentExpensesOpen}
-        onClose={() => setPullCurrentExpensesOpen(false)}
+        onClose={() => {
+          setPullCurrentExpensesOpen(false);
+          setPullCurrentExpensesTarget(null);
+        }}
         selectedClient={selectedClient}
         selectedFyIdx={selectedFyIdx}
         activeFyLabel={activeFyLabel}
+        targetMonthIdx={pullCurrentExpensesTarget?.monthIdx ?? null}
+        targetMonthLabel={pullCurrentExpensesTarget?.monthLabel || ""}
         currencySymbol={currencySymbol}
         formatMoney={formatMoney}
         isSysAdmin={isSysAdmin}
@@ -6196,13 +7045,17 @@ export default function BudgetView({
           const appliedCount = (data?.updatedCount || 0) + (data?.addedCount || 0);
           const zeroedCount = data?.zeroedCount || 0;
           const removedCount = data?.removedCount || 0;
+          const targetDesc = pullCurrentExpensesTarget?.monthLabel
+            ? `${pullCurrentExpensesTarget.monthLabel} (${activeFyLabel})`
+            : activeFyLabel;
           const extras = [];
           if (zeroedCount > 0) extras.push(`zeroed ${zeroedCount} inactive`);
           if (removedCount > 0) extras.push(`removed ${removedCount} unused`);
           const msg =
             extras.length > 0
-              ? `Copied ${appliedCount} expense categories and ${extras.join(", ")} in ${activeFyLabel}`
-              : `Pulled ${appliedCount} expense categories into ${activeFyLabel}`;
+              ? `Copied ${appliedCount} expense categories and ${extras.join(", ")} in ${targetDesc}`
+              : `Copied ${appliedCount} expense categories from expenses into ${targetDesc}`;
+          setPullCurrentExpensesTarget(null);
           handleServerPayloadApplied(data, msg);
         }}
       />

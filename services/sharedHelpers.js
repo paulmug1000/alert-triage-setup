@@ -601,10 +601,12 @@ export function buildInvFromAppMetaMap(invFromAppRows, invFormatRule = "") {
     return fallbackIdx;
   };
 
+  const typeIdx = findCol(["type", "invoicetype"], 4);
   const invIdx = findCol(["invoicenumber", "invoice number", "invoiceno"], 2);
   const rateIdx = findCol(["currencyrate", "currency rate"], 16);
   const rechIdx = findCol(["rechargedamount", "recharged amount"], 17);
   const bkIdx = findCol(["linebreakdown", "line breakdown"], 18);
+  const cnMetaIdx = findCol(["creditnotemeta", "credit note meta"], 19);
   const rule = String(invFormatRule || "").trim().toLowerCase();
 
   for (let r = 1; r < invFromAppRows.length; r++) {
@@ -613,10 +615,13 @@ export function buildInvFromAppMetaMap(invFromAppRows, invFormatRule = "") {
     const rawInvNo = String(row[invIdx] ?? "").replace(/^'/, "").trim();
     if (!rawInvNo) continue;
 
+    const invType = String(row[typeIdx] ?? "").trim().toUpperCase();
+    const isCreditNoteType = invType === "ACCRECCREDIT" || invType === "CREDITMEMO";
     const rateRaw = parseFloat(String(row[rateIdx] ?? "").replace(/,/g, ""));
     const rate = (!isNaN(rateRaw) && rateRaw > 0) ? rateRaw : 1;
     const rawRech = parseFloat(String(row[rechIdx] ?? "").replace(/,/g, "")) || 0;
-    const rechargedAmountGbp = Math.max(0, Math.round((rawRech / rate) * 100) / 100);
+    const scaledRech = Math.round((rawRech / rate) * 100) / 100;
+    const rechargedAmountGbp = isCreditNoteType ? scaledRech : Math.max(0, scaledRech);
 
     const rawBk = String(row[bkIdx] ?? "").replace(/^'/, "").trim();
     let lineItems = [];
@@ -638,26 +643,61 @@ export function buildInvFromAppMetaMap(invFromAppRows, invFormatRule = "") {
       }
     }
 
-    if (rechargedAmountGbp <= 0 && lineItems.length === 0) continue;
+    let creditNoteMeta = null;
+    const rawCnMeta = String(row[cnMetaIdx] ?? "").replace(/^'/, "").trim();
+    if (rawCnMeta && rawCnMeta.startsWith("{")) {
+      try {
+        const parsedMeta = JSON.parse(rawCnMeta);
+        if (parsedMeta && typeof parsedMeta === "object") creditNoteMeta = parsedMeta;
+      } catch (_) {
+        creditNoteMeta = null;
+      }
+    }
+    const isCreditNote = Boolean(isCreditNoteType || creditNoteMeta?.isCreditNote);
 
-    const entry = { rechargedAmountGbp, lineItems };
+    if (Math.abs(rechargedAmountGbp) <= 0 && lineItems.length === 0 && !isCreditNote) continue;
+
+    const entry = {
+      rechargedAmountGbp,
+      lineItems,
+      invoiceType: invType || (isCreditNote ? "ACCRECCREDIT" : "ACCREC"),
+      isCreditNote,
+      allocatedInvoiceNumbers: Array.isArray(creditNoteMeta?.allocatedInvoiceNumbers) ? creditNoteMeta.allocatedInvoiceNumbers : [],
+      allocatedInvoiceIds: Array.isArray(creditNoteMeta?.allocatedInvoiceIds) ? creditNoteMeta.allocatedInvoiceIds : [],
+      hasCashRefund: Boolean(creditNoteMeta?.hasCashRefund),
+      remainingCredit: Number(creditNoteMeta?.remainingCredit) || 0,
+    };
     const lower = rawInvNo.toLowerCase();
     const strippedHash = lower.replace(/^#/, "");
     exact.set(lower, entry);
     if (strippedHash && !exact.has(strippedHash)) exact.set(strippedHash, entry);
 
-    if (/^0+\d+$/.test(strippedHash)) {
-      const noZeros = strippedHash.replace(/^0+(?=\d)/, "");
-      if (!derived.has(noZeros)) derived.set(noZeros, entry);
-    }
-    if (rule === "strippre") {
-      const sp = strippedHash.replace(/^[^-]+-/, "");
-      if (sp && !derived.has(sp)) derived.set(sp, entry);
-    } else if (rule === "right3" || rule === "right4" || rule === "right5") {
-      const n = parseInt(rule.replace("right", ""), 10);
-      if (n > 0 && strippedHash.length >= n) {
-        const tail = strippedHash.slice(-n);
-        if (!derived.has(tail)) derived.set(tail, entry);
+    if (isCreditNote) {
+      // Prefix credit note derived keys with cn- so they never collide with INV numbers
+      const digitsOnly = (strippedHash.match(/(\d+)/) || [])[1] || "";
+      if (digitsOnly) {
+        if (rule === "right3" || rule === "right4" || rule === "right5") {
+          const n = parseInt(rule.replace("right", ""), 10);
+          if (n > 0) {
+            const cnTail = `cn-${digitsOnly.slice(-n)}`;
+            if (!derived.has(cnTail)) derived.set(cnTail, entry);
+          }
+        }
+      }
+    } else {
+      if (/^0+\d+$/.test(strippedHash)) {
+        const noZeros = strippedHash.replace(/^0+(?=\d)/, "");
+        if (!derived.has(noZeros)) derived.set(noZeros, entry);
+      }
+      if (rule === "strippre") {
+        const sp = strippedHash.replace(/^[^-]+-/, "");
+        if (sp && !derived.has(sp)) derived.set(sp, entry);
+      } else if (rule === "right3" || rule === "right4" || rule === "right5") {
+        const n = parseInt(rule.replace("right", ""), 10);
+        if (n > 0 && strippedHash.length >= n) {
+          const tail = strippedHash.slice(-n);
+          if (!derived.has(tail)) derived.set(tail, entry);
+        }
       }
     }
   }
@@ -890,6 +930,11 @@ export function findInvoiceDetailInInvFromApp(invFromAppRows, invFormatRule = ""
     amountDueGbp: toGbp(amountDue),
     rechargedAmount,
     rechargedAmountGbp: toGbp(rechargedAmount),
+    isCreditNote,
+    allocatedInvoiceNumbers: Array.isArray(creditNoteMeta?.allocatedInvoiceNumbers) ? creditNoteMeta.allocatedInvoiceNumbers : [],
+    allocatedInvoiceIds: Array.isArray(creditNoteMeta?.allocatedInvoiceIds) ? creditNoteMeta.allocatedInvoiceIds : [],
+    hasCashRefund: Boolean(creditNoteMeta?.hasCashRefund),
+    remainingCredit: Number(creditNoteMeta?.remainingCredit) || 0,
     lineItems,
     hasLineBreakdown: lineItems.length > 0,
     lineBreakdownTruncated: lineItems.length >= 25,
@@ -959,12 +1004,29 @@ export function normalizeAccountingInvoiceDbRow(row) {
   const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
   const toGbp = (n) => round2((Number(n) || 0) / currencyRate);
 
+  const rawType = String(row.invoice_type ?? "").replace(/^'/, "").trim();
+  const upperType = rawType.toUpperCase();
+  const isCreditNoteType = upperType === "ACCRECCREDIT" || upperType === "CREDITMEMO";
+  let creditNoteMeta = null;
+  const rawMetaCell = Array.isArray(row.raw_row) ? row.raw_row[19] : null;
+  if (rawMetaCell && typeof rawMetaCell === "string" && rawMetaCell.replace(/^'/, "").trim().startsWith("{")) {
+    try {
+      creditNoteMeta = JSON.parse(rawMetaCell.replace(/^'/, "").trim());
+    } catch (_) {
+      creditNoteMeta = null;
+    }
+  } else if (rawMetaCell && typeof rawMetaCell === "object") {
+    creditNoteMeta = rawMetaCell;
+  }
+  const isCreditNote = Boolean(isCreditNoteType || creditNoteMeta?.isCreditNote);
+
   const subTotal = round2(parseInvDetailNum_(row.sub_total, 0));
   const taxTotal = round2(parseInvDetailNum_(row.tax_total, 0));
   const total = round2(parseInvDetailNum_(row.total, 0));
   const amountPaid = round2(parseInvDetailNum_(row.amount_paid, 0));
   const amountDue = round2(parseInvDetailNum_(row.amount_due, 0));
-  const rechargedAmount = Math.max(0, round2(parseInvDetailNum_(row.recharged_amount, 0)));
+  const rawRech = round2(parseInvDetailNum_(row.recharged_amount, 0));
+  const rechargedAmount = isCreditNote ? rawRech : Math.max(0, rawRech);
 
   let rawLines = row.line_items;
   if (typeof rawLines === "string") {
@@ -1023,6 +1085,11 @@ export function normalizeAccountingInvoiceDbRow(row) {
     amountDueGbp: toGbp(amountDue),
     rechargedAmount,
     rechargedAmountGbp: toGbp(rechargedAmount),
+    isCreditNote,
+    allocatedInvoiceNumbers: Array.isArray(creditNoteMeta?.allocatedInvoiceNumbers) ? creditNoteMeta.allocatedInvoiceNumbers : [],
+    allocatedInvoiceIds: Array.isArray(creditNoteMeta?.allocatedInvoiceIds) ? creditNoteMeta.allocatedInvoiceIds : [],
+    hasCashRefund: Boolean(creditNoteMeta?.hasCashRefund),
+    remainingCredit: Number(creditNoteMeta?.remainingCredit) || 0,
     lineItems,
     hasLineBreakdown: lineItems.length > 0,
     lineBreakdownTruncated: lineItems.length >= 25,

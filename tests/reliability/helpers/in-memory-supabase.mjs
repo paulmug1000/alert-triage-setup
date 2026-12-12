@@ -92,7 +92,24 @@ const EMBEDDED_REL_FK_BY_TABLE = new Map([
 ]);
 
 function clone(val) {
-  if (val === undefined) return undefined;
+  if (val === null || val === undefined || typeof val !== "object") return val;
+  if (Array.isArray(val)) {
+    const len = val.length;
+    const out = new Array(len);
+    for (let i = 0; i < len; i++) out[i] = clone(val[i]);
+    return out;
+  }
+  if (val instanceof Date) return new Date(val.getTime());
+  const proto = Object.getPrototypeOf(val);
+  if (proto === Object.prototype || proto === null) {
+    const out = proto === null ? Object.create(null) : {};
+    const keys = Object.keys(val);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      out[k] = clone(val[k]);
+    }
+    return out;
+  }
   return structuredClone(val);
 }
 
@@ -233,45 +250,101 @@ function parsePostgrestScalar(rawVal, op) {
   return rawVal.replace(/^"(.*)"$/, "$1");
 }
 
-function projectRow(row, selectCols) {
-  if (!selectCols || String(selectCols).trim() === "*") return clone(row);
-  const colsText = String(selectCols).trim();
-  const topItems = splitTopLevelSelectItems(colsText);
-  if (topItems.length === 0 || topItems.includes("*")) {
-    return clone(row);
-  }
-  if (colsText.includes("(") || colsText.includes("!")) {
-    const out = {};
-    const embeddedRels = parseEmbeddedRelations(colsText);
-    for (const rel of embeddedRels) {
-      if (Object.prototype.hasOwnProperty.call(row, rel.propName)) {
-        out[rel.propName] = clone(row[rel.propName]);
+const _projectorCache = new Map();
+
+function compileRowProjector(selectCols) {
+  const cacheKey = selectCols == null ? "*" : String(selectCols);
+  const cached = _projectorCache.get(cacheKey);
+  if (cached) return cached;
+
+  let fn;
+  const colsText = cacheKey.trim();
+  if (!selectCols || colsText === "*") {
+    fn = (row) => clone(row);
+  } else {
+    const topItems = splitTopLevelSelectItems(colsText);
+    if (topItems.length === 0 || topItems.includes("*")) {
+      fn = (row) => clone(row);
+    } else if (colsText.includes("(") || colsText.includes("!")) {
+      const embeddedRels = parseEmbeddedRelations(colsText);
+      const scalarPairs = [];
+      for (let i = 0; i < topItems.length; i++) {
+        const part = topItems[i];
+        if (part.includes("(")) continue;
+        const colonIdx = part.indexOf(":");
+        const srcCol = colonIdx !== -1 ? part.slice(colonIdx + 1).trim() : part;
+        const dstCol = colonIdx !== -1 ? part.slice(0, colonIdx).trim() : part;
+        scalarPairs.push([srcCol, dstCol]);
+      }
+      fn = (row) => {
+        const out = {};
+        for (let i = 0; i < embeddedRels.length; i++) {
+          const propName = embeddedRels[i].propName;
+          if (Object.prototype.hasOwnProperty.call(row, propName)) {
+            out[propName] = clone(row[propName]);
+          }
+        }
+        for (let i = 0; i < scalarPairs.length; i++) {
+          const srcCol = scalarPairs[i][0];
+          const dstCol = scalarPairs[i][1];
+          out[dstCol] = Object.prototype.hasOwnProperty.call(row, srcCol) ? clone(row[srcCol]) : null;
+        }
+        return out;
+      };
+    } else {
+      const parts = topItems.map((s) => s.trim()).filter(Boolean);
+      if (parts.length === 0 || parts.includes("*")) {
+        fn = (row) => clone(row);
+      } else {
+        const pairs = parts.map((part) => {
+          const colonIdx = part.indexOf(":");
+          const srcCol = colonIdx !== -1 ? part.slice(colonIdx + 1).trim() : part;
+          const dstCol = colonIdx !== -1 ? part.slice(0, colonIdx).trim() : part;
+          return [srcCol, dstCol];
+        });
+        fn = (row) => {
+          const out = {};
+          for (let i = 0; i < pairs.length; i++) {
+            const srcCol = pairs[i][0];
+            const dstCol = pairs[i][1];
+            out[dstCol] = Object.prototype.hasOwnProperty.call(row, srcCol) ? clone(row[srcCol]) : null;
+          }
+          return out;
+        };
       }
     }
-    for (const part of topItems.filter((it) => !it.includes("("))) {
-      const colonIdx = part.indexOf(":");
-      const srcCol = colonIdx !== -1 ? part.slice(colonIdx + 1).trim() : part;
-      const dstCol = colonIdx !== -1 ? part.slice(0, colonIdx).trim() : part;
-      out[dstCol] = Object.prototype.hasOwnProperty.call(row, srcCol) ? clone(row[srcCol]) : null;
-    }
-    return out;
   }
-  const parts = topItems
-    .map((s) => s.trim())
-    .filter(Boolean);
-  if (parts.length === 0 || parts.includes("*")) return clone(row);
-  const out = {};
-  for (const part of parts) {
-    const colonIdx = part.indexOf(":");
-    const srcCol = colonIdx !== -1 ? part.slice(colonIdx + 1).trim() : part;
-    const dstCol = colonIdx !== -1 ? part.slice(0, colonIdx).trim() : part;
-    if (Object.prototype.hasOwnProperty.call(row, srcCol)) {
-      out[dstCol] = clone(row[srcCol]);
-    } else {
-      out[dstCol] = null;
-    }
+
+  if (_projectorCache.size >= 500) _projectorCache.clear();
+  _projectorCache.set(cacheKey, fn);
+  return fn;
+}
+
+function projectRow(row, selectCols) {
+  return compileRowProjector(selectCols)(row);
+}
+
+function isPlainCol(col) {
+  return typeof col === "string" && !col.includes("->") && !col.includes(".");
+}
+
+function formatConflictScalar(v) {
+  if (v === null) return "\0N";
+  if (v === undefined) return "\0U";
+  const t = typeof v;
+  if (t === "string") return "s:" + v;
+  if (t === "number") return "n:" + v;
+  if (t === "boolean") return "b:" + v;
+  return "j:" + JSON.stringify(v);
+}
+
+function buildConflictTupleKey(row, cols) {
+  if (cols.length === 1) return formatConflictScalar(row[cols[0]]);
+  let key = formatConflictScalar(row[cols[0]]);
+  for (let i = 1; i < cols.length; i++) {
+    key += "\u001f" + formatConflictScalar(row[cols[i]]);
   }
-  return out;
+  return key;
 }
 
 export function createInMemorySupabase(seedTables = {}, options = {}) {
@@ -279,10 +352,15 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
   const strictSchema = Boolean(options.strictSchema);
   const schemaTables = strictSchema ? getMigrationSchema().tables : null;
   const tables = new Map();
+  const conflictIndexes = new Map();
   const buckets = new Map();
   const failureQueue = [];
   const opLog = [];
   const rpcHandlers = new Map(Object.entries(options.rpcHandlers || {}));
+
+  function invalidateTableIndexes(tableName) {
+    conflictIndexes.delete(tableName);
+  }
 
   for (const [tableName, rows] of Object.entries(seedTables || {})) {
     tables.set(tableName, Array.isArray(rows) ? rows.map((r) => clone(r)) : []);
@@ -420,19 +498,37 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
           ...baseFilterCols,
           ...state.orders.map((o) => o.col),
         ];
-        if (state.payload && typeof state.payload === "object") {
-          const items = Array.isArray(state.payload) ? state.payload : [state.payload];
-          const payloadCols = new Set();
-          for (const it of items) {
-            if (it && typeof it === "object") {
-              for (const k of Object.keys(it)) payloadCols.add(k);
-            }
-          }
-          for (const k of payloadCols) checkCols.push(k);
-        }
         const colErr = validateStrictColumns(checkCols, allowedCols, state.table, state.op);
         if (colErr) {
           return { data: null, error: colErr, count: null, status: 400 };
+        }
+        if (state.payload && typeof state.payload === "object") {
+          const items = Array.isArray(state.payload) ? state.payload : [state.payload];
+          const seenPayloadKeys = new Set();
+          for (let i = 0; i < items.length; i++) {
+            const it = items[i];
+            if (!it || typeof it !== "object") continue;
+            for (const k in it) {
+              if (!Object.prototype.hasOwnProperty.call(it, k)) continue;
+              if (seenPayloadKeys.has(k)) continue;
+              seenPayloadKeys.add(k);
+              const clean = (k.includes("->") || k.includes("!") ? k.split("->")[0].split("!")[0] : k)
+                .trim()
+                .toLowerCase();
+              if (!clean || clean === "*") continue;
+              if (!allowedCols.has(clean)) {
+                return {
+                  data: null,
+                  error: {
+                    message: `column ${state.table}.${clean} does not exist (strictSchema ${state.op})`,
+                    code: "42703",
+                  },
+                  count: null,
+                  status: 400,
+                };
+              }
+            }
+          }
         }
         if (state.op === "upsert" && Array.isArray(state.payload) && state.payload.length > 1) {
           const someHasId = state.payload.some((x) => x && x.id !== undefined);
@@ -452,30 +548,59 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
       }
 
       const rows = ensureTable(state.table);
-      const matchesFilters = (row) => state.filters.every((fn) => fn(row));
+      const filters = state.filters;
+      const filterLen = filters.length;
+      const matchesFilters = (row) => {
+        for (let fi = 0; fi < filterLen; fi++) {
+          if (!filters[fi](row)) return false;
+        }
+        return true;
+      };
 
       if (state.op === "select") {
         let joinedRows = rows;
         if (embeddedRels.length > 0) {
+          const relMeta = embeddedRels.map((rel) => ({
+            rel,
+            fkCol: EMBEDDED_REL_FK_BY_TABLE.get(rel.tableName) || `${String(rel.tableName).replace(/s$/, "")}_id`,
+            targetRows: ensureTable(rel.tableName),
+            subProjector: compileRowProjector(rel.rawInner || "*"),
+          }));
           joinedRows = [];
-          for (const baseRow of rows) {
+          for (let bi = 0; bi < rows.length; bi++) {
+            const baseRow = rows[bi];
             const enriched = { ...baseRow };
             let keep = true;
-            for (const rel of embeddedRels) {
-              const fkCol = EMBEDDED_REL_FK_BY_TABLE.get(rel.tableName) || `${String(rel.tableName).replace(/s$/, "")}_id`;
+            for (let ri = 0; ri < relMeta.length; ri++) {
+              const { rel, fkCol, targetRows, subProjector } = relMeta[ri];
               const fkVal = baseRow?.[fkCol];
-              const targetRows = ensureTable(rel.tableName);
               const joined = fkVal != null ? targetRows.find((tr) => tr?.id === fkVal) || null : null;
               if (rel.isInner && !joined) {
                 keep = false;
                 break;
               }
-              enriched[rel.propName] = joined ? projectRow(joined, rel.rawInner || "*") : null;
+              enriched[rel.propName] = joined ? subProjector(joined) : null;
             }
             if (keep) joinedRows.push(enriched);
           }
         }
-        let matched = joinedRows.filter(matchesFilters);
+        let matched;
+        if (filterLen === 0) {
+          matched = joinedRows;
+        } else {
+          matched = [];
+          for (let i = 0; i < joinedRows.length; i++) {
+            const row = joinedRows[i];
+            let ok = true;
+            for (let j = 0; j < filterLen; j++) {
+              if (!filters[j](row)) {
+                ok = false;
+                break;
+              }
+            }
+            if (ok) matched.push(row);
+          }
+        }
         const totalMatched = matched.length;
 
         if (state.orders.length > 0) {
@@ -518,7 +643,11 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
           sliced = matched.slice(0, cap);
         }
 
-        const projected = sliced.map((r) => projectRow(r, state.selectCols));
+        const project = compileRowProjector(state.selectCols);
+        const projected = new Array(sliced.length);
+        for (let i = 0; i < sliced.length; i++) {
+          projected[i] = project(sliced[i]);
+        }
         const countVal = state.selectOpts?.count === "exact" ? totalMatched : null;
 
         if (state.mode === "single") {
@@ -558,7 +687,8 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
       if (state.op === "insert") {
         const items = Array.isArray(state.payload) ? state.payload : [state.payload];
         const inserted = [];
-        for (const item of items) {
+        for (let i = 0; i < items.length; i++) {
+          const item = items[i];
           if (!item || typeof item !== "object") continue;
           const record = clone(item);
           if (record.id === undefined) record.id = crypto.randomUUID();
@@ -566,6 +696,7 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
           rows.push(record);
           inserted.push(record);
         }
+        if (inserted.length > 0) invalidateTableIndexes(state.table);
         return formatMutationResult(inserted);
       }
 
@@ -575,13 +706,19 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
         const effectiveConflictCols = conflictCols.length > 0 ? conflictCols : ["id"];
         if (!state.upsertOpts?.ignoreDuplicates) {
           const seenConflictKeys = new Set();
-          for (const item of items) {
+          for (let i = 0; i < items.length; i++) {
+            const item = items[i];
             if (!item || typeof item !== "object") continue;
-            const hasAllCols = effectiveConflictCols.every(
-              (c) => item[c] !== undefined && item[c] !== null
-            );
+            let hasAllCols = true;
+            for (let ci = 0; ci < effectiveConflictCols.length; ci++) {
+              const v = item[effectiveConflictCols[ci]];
+              if (v === undefined || v === null) {
+                hasAllCols = false;
+                break;
+              }
+            }
             if (!hasAllCols) continue;
-            const tupleKey = JSON.stringify(effectiveConflictCols.map((c) => item[c]));
+            const tupleKey = buildConflictTupleKey(item, effectiveConflictCols);
             if (seenConflictKeys.has(tupleKey)) {
               return {
                 data: null,
@@ -597,35 +734,73 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
           }
         }
         const upserted = [];
-        const existingIndexByKey = conflictCols.length > 0 ? new Map() : null;
-        const existingIndexById = conflictCols.length === 0 ? new Map() : null;
-        if (existingIndexByKey) {
+        const specKey = effectiveConflictCols.join("\u001f");
+        let tblIdx = conflictIndexes.get(state.table);
+        if (!tblIdx || tblIdx.rowsRef !== rows || tblIdx.rowsLen !== rows.length) {
+          tblIdx = { rowsRef: rows, rowsLen: rows.length, bySpec: new Map() };
+          conflictIndexes.set(state.table, tblIdx);
+        }
+        const buildSpecIndex = () => {
+          const m = new Map();
           for (let ri = 0; ri < rows.length; ri++) {
             const r = rows[ri];
             if (!r) continue;
-            if (conflictCols.every((c) => r[c] !== undefined)) {
-              existingIndexByKey.set(JSON.stringify(conflictCols.map((c) => r[c])), ri);
+            let allDef = true;
+            for (let ci = 0; ci < effectiveConflictCols.length; ci++) {
+              if (r[effectiveConflictCols[ci]] === undefined) {
+                allDef = false;
+                break;
+              }
             }
+            if (allDef) m.set(buildConflictTupleKey(r, effectiveConflictCols), ri);
           }
-        } else if (existingIndexById) {
-          for (let ri = 0; ri < rows.length; ri++) {
-            const r = rows[ri];
-            if (r?.id !== undefined) existingIndexById.set(r.id, ri);
-          }
-        }
-        for (const item of items) {
+          tblIdx.bySpec.set(specKey, m);
+          return m;
+        };
+        let indexMap = tblIdx.bySpec.get(specKey) || buildSpecIndex();
+
+        for (let i = 0; i < items.length; i++) {
+          const item = items[i];
           if (!item || typeof item !== "object") continue;
           const incoming = clone(item);
           let existingIdx = -1;
           let conflictKey = null;
+          let hasConflictLookup = false;
           if (conflictCols.length > 0) {
-            if (conflictCols.every((c) => incoming[c] !== undefined)) {
-              conflictKey = JSON.stringify(conflictCols.map((c) => incoming[c]));
-              existingIdx = existingIndexByKey.has(conflictKey) ? existingIndexByKey.get(conflictKey) : -1;
+            hasConflictLookup = true;
+            for (let ci = 0; ci < conflictCols.length; ci++) {
+              if (incoming[conflictCols[ci]] === undefined) {
+                hasConflictLookup = false;
+                break;
+              }
             }
           } else if (incoming.id !== undefined) {
-            existingIdx = existingIndexById.has(incoming.id) ? existingIndexById.get(incoming.id) : -1;
+            hasConflictLookup = true;
           }
+
+          if (hasConflictLookup) {
+            conflictKey = buildConflictTupleKey(incoming, effectiveConflictCols);
+            let candIdx = indexMap.get(conflictKey);
+            if (candIdx !== undefined) {
+              const candRow = rows[candIdx];
+              let matches = Boolean(candRow);
+              if (matches) {
+                for (let ci = 0; ci < effectiveConflictCols.length; ci++) {
+                  const c = effectiveConflictCols[ci];
+                  if (candRow[c] !== incoming[c]) {
+                    matches = false;
+                    break;
+                  }
+                }
+              }
+              if (!matches) {
+                indexMap = buildSpecIndex();
+                candIdx = indexMap.get(conflictKey);
+              }
+            }
+            if (candIdx !== undefined) existingIdx = candIdx;
+          }
+
           if (existingIdx !== -1) {
             rows[existingIdx] = { ...rows[existingIdx], ...incoming };
             upserted.push(rows[existingIdx]);
@@ -633,9 +808,18 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
             if (incoming.id === undefined) incoming.id = crypto.randomUUID();
             const nextIdx = rows.length;
             rows.push(incoming);
-            if (existingIndexByKey && conflictKey !== null) existingIndexByKey.set(conflictKey, nextIdx);
-            if (existingIndexById && incoming.id !== undefined) existingIndexById.set(incoming.id, nextIdx);
+            if (conflictKey !== null) {
+              indexMap.set(conflictKey, nextIdx);
+            } else if (conflictCols.length === 0 && incoming.id !== undefined) {
+              indexMap.set(buildConflictTupleKey(incoming, effectiveConflictCols), nextIdx);
+            }
             upserted.push(incoming);
+          }
+        }
+        tblIdx.rowsLen = rows.length;
+        if (tblIdx.bySpec.size > 1) {
+          for (const k of tblIdx.bySpec.keys()) {
+            if (k !== specKey) tblIdx.bySpec.delete(k);
           }
         }
         return formatMutationResult(upserted);
@@ -649,6 +833,7 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
             updated.push(rows[i]);
           }
         }
+        if (updated.length > 0) invalidateTableIndexes(state.table);
         return formatMutationResult(updated);
       }
 
@@ -660,6 +845,7 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
           else kept.push(row);
         }
         tables.set(state.table, kept);
+        if (deleted.length > 0) invalidateTableIndexes(state.table);
         return formatMutationResult(deleted);
       }
 
@@ -670,7 +856,11 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
       if (!state.hasSelectChain) {
         return { data: null, error: null, count: affectedRows.length, status: 200 };
       }
-      const projected = affectedRows.map((r) => projectRow(r, state.selectCols));
+      const project = compileRowProjector(state.selectCols);
+      const projected = new Array(affectedRows.length);
+      for (let i = 0; i < affectedRows.length; i++) {
+        projected[i] = project(affectedRows[i]);
+      }
       if (state.mode === "single") {
         if (projected.length !== 1) {
           return {
@@ -718,22 +908,48 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
       },
       eq(col, val) {
         state.filterCols.push(col);
-        state.filters.push((r) => matchSimpleCondition(r, col, "eq", val));
+        state.filters.push(
+          isPlainCol(col)
+            ? (r) => r?.[col] === val
+            : (r) => matchSimpleCondition(r, col, "eq", val)
+        );
         return builder;
       },
       neq(col, val) {
         state.filterCols.push(col);
-        state.filters.push((r) => matchSimpleCondition(r, col, "neq", val));
+        state.filters.push(
+          isPlainCol(col)
+            ? (r) => r?.[col] !== val
+            : (r) => matchSimpleCondition(r, col, "neq", val)
+        );
         return builder;
       },
       in(col, vals) {
         state.filterCols.push(col);
-        state.filters.push((r) => matchSimpleCondition(r, col, "in", vals));
+        if (isPlainCol(col)) {
+          const list = Array.isArray(vals) ? vals : [];
+          if (list.length > 4) {
+            const set = new Set(list);
+            state.filters.push((r) => set.has(r?.[col]));
+          } else {
+            state.filters.push((r) => list.includes(r?.[col]));
+          }
+        } else {
+          state.filters.push((r) => matchSimpleCondition(r, col, "in", vals));
+        }
         return builder;
       },
       is(col, val) {
         state.filterCols.push(col);
-        state.filters.push((r) => matchSimpleCondition(r, col, "is", val));
+        if (isPlainCol(col)) {
+          state.filters.push(
+            val === null
+              ? (r) => r?.[col] === null || r?.[col] === undefined
+              : (r) => r?.[col] === val
+          );
+        } else {
+          state.filters.push((r) => matchSimpleCondition(r, col, "is", val));
+        }
         return builder;
       },
       not(col, op, val) {
@@ -743,22 +959,50 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
       },
       gte(col, val) {
         state.filterCols.push(col);
-        state.filters.push((r) => matchSimpleCondition(r, col, "gte", val));
+        state.filters.push(
+          isPlainCol(col)
+            ? (r) => {
+                const rv = r?.[col];
+                return rv != null && rv >= val;
+              }
+            : (r) => matchSimpleCondition(r, col, "gte", val)
+        );
         return builder;
       },
       lte(col, val) {
         state.filterCols.push(col);
-        state.filters.push((r) => matchSimpleCondition(r, col, "lte", val));
+        state.filters.push(
+          isPlainCol(col)
+            ? (r) => {
+                const rv = r?.[col];
+                return rv != null && rv <= val;
+              }
+            : (r) => matchSimpleCondition(r, col, "lte", val)
+        );
         return builder;
       },
       gt(col, val) {
         state.filterCols.push(col);
-        state.filters.push((r) => matchSimpleCondition(r, col, "gt", val));
+        state.filters.push(
+          isPlainCol(col)
+            ? (r) => {
+                const rv = r?.[col];
+                return rv != null && rv > val;
+              }
+            : (r) => matchSimpleCondition(r, col, "gt", val)
+        );
         return builder;
       },
       lt(col, val) {
         state.filterCols.push(col);
-        state.filters.push((r) => matchSimpleCondition(r, col, "lt", val));
+        state.filters.push(
+          isPlainCol(col)
+            ? (r) => {
+                const rv = r?.[col];
+                return rv != null && rv < val;
+              }
+            : (r) => matchSimpleCondition(r, col, "lt", val)
+        );
         return builder;
       },
       like(col, val) {
@@ -890,6 +1134,7 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
     },
     __setRows(tableName, rows) {
       tables.set(tableName, Array.isArray(rows) ? rows.map((r) => clone(r)) : []);
+      invalidateTableIndexes(tableName);
     },
     __registerRpc(fnName, handler) {
       rpcHandlers.set(fnName, handler);

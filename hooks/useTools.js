@@ -442,6 +442,69 @@ export function useTools({
     }));
   }, []);
 
+  const applyPayrollEaActual = useCallback(async (fileId, amount, { clear = false } = {}) => {
+    const targetFile = (toolsFiles || []).find(f => f.id === fileId);
+    const prompt = targetFile?.result?.eaPrompt;
+    const client = (allOutgoingsClients || []).find(c => c.clientName === targetFile?.client);
+    if (!targetFile || !prompt?.monthKey || !client?.clientId) {
+      return { success: false, error: "Client or period details missing." };
+    }
+
+    const res = await fetch("/api/pma/salaries", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "save_ea_actual",
+        clientId: client.clientId,
+        clientName: targetFile.client,
+        monthKey: prompt.monthKey,
+        amount,
+        source: "payroll_import_manual",
+        clear: Boolean(clear),
+      }),
+    });
+    const d = await res.json();
+    if (!res.ok || !d.success) {
+      throw new Error(d.error || "Failed to update actual Employment Allowance");
+    }
+
+    setToolsFiles(prev => prev.map(f => {
+      if (f.id !== fileId || !f.result?.eaPrompt) return f;
+      const cleared = Boolean(d.cleared);
+      return {
+        ...f,
+        result: {
+          ...f.result,
+          eaPrompt: {
+            ...f.result.eaPrompt,
+            status: cleared ? "not_extracted" : "applied",
+            amount: cleared ? null : Number(d.amount ?? 0),
+            currentActualAmount: cleared ? null : Number(d.amount ?? 0),
+            applied: !cleared,
+          },
+        },
+      };
+    }));
+
+    return d;
+  }, [allOutgoingsClients, toolsFiles]);
+
+  const dismissPayrollEaPrompt = useCallback((fileId) => {
+    setToolsFiles(prev => prev.map(f => {
+      if (f.id !== fileId || !f.result?.eaPrompt) return f;
+      return {
+        ...f,
+        result: {
+          ...f.result,
+          eaPrompt: {
+            ...f.result.eaPrompt,
+            dismissed: true,
+          },
+        },
+      };
+    }));
+  }, []);
+
   const toolsFileStats = useCallback((toolType) => {
     const files = (toolsFiles || []).filter(f => (f.toolType || "payroll") === toolType);
     const stillResolving = files.filter(f => f.convertStatus !== "error" && (f.convertStatus !== "ready" || !f.client));
@@ -463,6 +526,8 @@ export function useTools({
     resolvePayrollForecastEmployee,
     applyPayrollProfitShareRelease,
     dismissPayrollProfitSharePrompt,
+    applyPayrollEaActual,
+    dismissPayrollEaPrompt,
     toolsFileStats
   };
 }

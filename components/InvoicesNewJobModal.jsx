@@ -68,9 +68,19 @@ export default function InvoicesNewJobModal({
     };
   }, [inv.sentDate, inv.dueDate]);
 
+  const isCreditNote = Boolean(
+    inv?.isCreditNote ||
+    String(inv?.invoiceType || "").toUpperCase() === "ACCRECCREDIT" ||
+    String(inv?.invoiceType || "").toUpperCase() === "CREDITMEMO" ||
+    invAmountNum < -0.005
+  );
   const detectedRechInit = useMemo(() => {
     const gross = invAmountNum;
     const raw = parseFloat(inv.detectedRechargedAmount ?? inv.rechargedAmount ?? 0) || 0;
+    if (gross < -0.005) {
+      const signed = -Math.abs(raw);
+      return Math.abs(raw) > 0.005 ? Math.max(gross, Math.round(signed * 100) / 100) : 0;
+    }
     return raw > 0.005 ? Math.min(Math.round(raw * 100) / 100, gross > 0 ? gross : raw) : 0;
   }, [invAmountNum, inv.detectedRechargedAmount, inv.rechargedAmount]);
 
@@ -78,11 +88,12 @@ export default function InvoicesNewJobModal({
   const [projectCode, setProjectCode] = useState("");
   const [revenue, setRevenue] = useState(() => {
     const gross = invAmountNum;
+    if (gross < -0.005) return "0.00";
     return gross > 0 ? Math.max(0, Math.round((gross - detectedRechInit) * 100) / 100).toFixed(2) : "";
   });
   const [revenueManuallyEdited, setRevenueManuallyEdited] = useState(false);
-  const [hasRechargedExpenses, setHasRechargedExpenses] = useState(() => detectedRechInit > 0.005);
-  const [ofWhichRechgd, setOfWhichRechgd] = useState(() => (detectedRechInit > 0.005 ? detectedRechInit.toFixed(2) : ""));
+  const [hasRechargedExpenses, setHasRechargedExpenses] = useState(() => Math.abs(detectedRechInit) > 0.005);
+  const [ofWhichRechgd, setOfWhichRechgd] = useState(() => (Math.abs(detectedRechInit) > 0.005 ? detectedRechInit.toFixed(2) : ""));
   const [costMonth, setCostMonth] = useState("");
   const [directCosts, setDirectCosts] = useState("0.00");
   const [vatYesNo, setVatYesNo] = useState(inv.vatAmount > 0 ? "Yes" : "No");
@@ -134,16 +145,24 @@ export default function InvoicesNewJobModal({
   const save = async () => {
     if (!jobName.trim()) { setError("Please enter a job name"); return; }
     const grossAmt = invAmountNum;
-    const rechNum = hasRechargedExpenses ? (Math.round((parseFloat(ofWhichRechgd) || 0) * 100) / 100) : 0;
-    if (hasRechargedExpenses && rechNum > grossAmt + 0.01) {
-      setError(`Of which recharged (${currencySymbol}${rechNum.toFixed(2)}) cannot exceed invoice amount (${currencySymbol}${grossAmt.toFixed(2)}).`);
-      return;
+    const rawRechNum = hasRechargedExpenses ? (Math.round((parseFloat(ofWhichRechgd) || 0) * 100) / 100) : 0;
+    const rechNum = grossAmt < -0.005 && rawRechNum > 0 ? -Math.abs(rawRechNum) : rawRechNum;
+    if (hasRechargedExpenses) {
+      if (grossAmt < -0.005) {
+        if (Math.abs(rechNum) > Math.abs(grossAmt) + 0.01) {
+          setError(`Of which recharged cannot exceed credit note amount (${currencySymbol}${grossAmt.toFixed(2)}).`);
+          return;
+        }
+      } else if (rechNum > grossAmt + 0.01) {
+        setError(`Of which recharged (${currencySymbol}${rechNum.toFixed(2)}) cannot exceed invoice amount (${currencySymbol}${grossAmt.toFixed(2)}).`);
+        return;
+      }
     }
-    if (hasRechargedExpenses && rechNum > 0 && String(costMonth || "").trim().toLowerCase().startsWith("[split]")) {
+    if (hasRechargedExpenses && Math.abs(rechNum) > 0.005 && String(costMonth || "").trim().toLowerCase().startsWith("[split]")) {
       const entries = extractSplitMonths(costMonth);
       const splitSum = entries.reduce((s, e) => s + (Number(e.amount) || 0), 0);
-      if (Math.abs(splitSum - rechNum) > 0.02) {
-        setError(`Split cost months (${currencySymbol}${splitSum.toFixed(2)}) must add up to recharged amount (${currencySymbol}${rechNum.toFixed(2)}).`);
+      if (Math.abs(splitSum - Math.abs(rechNum)) > 0.02) {
+        setError(`Split cost months (${currencySymbol}${splitSum.toFixed(2)}) must add up to recharged amount (${currencySymbol}${Math.abs(rechNum).toFixed(2)}).`);
         return;
       }
     }
@@ -172,7 +191,7 @@ export default function InvoicesNewJobModal({
           clientName: invoicesClient?.clientName || invoicesClient?.name || "",
           jobName: jobName.trim(), projectCode: projectCode.trim(),
           revenue: parseFloat(revenue) || 0, directCosts: parseFloat(directCosts) || 0,
-          rechargedExpenses: hasRechargedExpenses && rechNum > 0 ? rechNum : 0,
+          rechargedExpenses: hasRechargedExpenses && Math.abs(rechNum) > 0.005 ? rechNum : 0,
           vatYesNo, projectType, startDate,
           endDate: isRetainerNoEnd ? "31-Dec-2050" : endDate,
           noEndDate: isRetainerNoEnd,
@@ -180,8 +199,8 @@ export default function InvoicesNewJobModal({
           invoice: {
             ...inv,
             daysToPay: safeDaysToPay,
-            ofWhichRechgd: hasRechargedExpenses && rechNum > 0 ? rechNum : "",
-            costMonth: hasRechargedExpenses && rechNum > 0 ? String(costMonth || "").trim() : "",
+            ofWhichRechgd: hasRechargedExpenses && Math.abs(rechNum) > 0.005 ? rechNum : "",
+            costMonth: hasRechargedExpenses && Math.abs(rechNum) > 0.005 ? String(costMonth || "").trim() : "",
           },
         }),
       });
@@ -284,8 +303,14 @@ export default function InvoicesNewJobModal({
             overscrollBehavior: "contain",
           }}
         >
-        <div style={{ fontSize: "12px", color: "#888", background: "#f8f8f8", borderRadius: "6px", padding: "10px", marginBottom: "16px" }}>
-          <strong>Invoice to place:</strong> #{inv.invoiceNo} - {currencySymbol}{invAmountNum.toFixed(2)}<br />
+        <div style={{ fontSize: "12px", color: isCreditNote ? "#9f1239" : "#888", background: isCreditNote ? "#fff1f2" : "#f8f8f8", borderRadius: "6px", padding: "10px", marginBottom: "16px", border: isCreditNote ? "1px solid #fecdd3" : "none" }}>
+          <strong>{isCreditNote ? "Credit note to place:" : "Invoice to place:"}</strong> #{inv.invoiceNo} - {invAmountNum < -0.004 ? `-${currencySymbol}${Math.abs(invAmountNum).toFixed(2)}` : `${currencySymbol}${invAmountNum.toFixed(2)}`}
+          {isCreditNote && (
+            <span style={{ marginLeft: "6px", fontSize: "10px", fontWeight: "700", padding: "1px 5px", borderRadius: "4px", background: "#fee2e2", color: "#991b1b" }}>
+              Credit note
+            </span>
+          )}
+          <br />
           {inv.client}{inv.job ? ` - ${inv.job}` : ""} · {inv.sentDate}
         </div>
 

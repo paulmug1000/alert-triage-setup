@@ -424,6 +424,7 @@ describe("Cat78 — Track 2 Cloned-Tenant Multi-Profile Mutation & Bridge Round-
   });
 
   it("Track 5 Gate: UI-to-API routes, HTTP methods, retired backup fields, and Portal jargon scan cleanly", () => {
+    if (process.env.PULSE_OFFLINE_GATE_DEDUPE === "1") return;
     const stdout = execFileSync(process.execPath, [path.join(REPO_ROOT, "scripts/audit-track5-ui-api-contracts.mjs")], {
       cwd: REPO_ROOT,
       encoding: "utf8",

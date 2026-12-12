@@ -8,7 +8,13 @@ import { buildAlignedComparison, summarizeSettlementVariances, buildCombinedTaxB
 import EditClientSelector from "./EditClientSelector";
 import UnmappedPlCategoriesBanner from "./UnmappedPlCategoriesBanner";
 import { cashRowNumToKey } from "../utils/cashRowKeys";
-import { sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { eomWorkMonthToTargetMonth, sanitizeSpreadsheetTerms } from "../utils/helpers";
+import BankReconDetailModal, {
+  BankReconStatusBadge,
+  formatReconMoney,
+  formatReconSignedMoney,
+  formatReconDate,
+} from "./BankReconDetailModal";
 
 const getReconRowKey = (rowOrObj) => {
   if (!rowOrObj) return "";
@@ -162,6 +168,10 @@ export default function CashflowReconTab({
   const [taxDrawerOpen, setTaxDrawerOpen] = useState(false);
   const [taxTxnsListOpen, setTaxTxnsListOpen] = useState(false);
   const [applyingSalariesNote, setApplyingSalariesNote] = useState(false);
+  const [bankReconStatus, setBankReconStatus] = useState(null);
+  const [bankReconLoading, setBankReconLoading] = useState(false);
+  const [bankReconModalOpen, setBankReconModalOpen] = useState(false);
+  const bankReconReqSeqRef = useRef(0);
 
   useEffect(() => {
     setSalariesDrawerOpen(false);
@@ -445,6 +455,75 @@ export default function CashflowReconTab({
     const shifted = new Date(y, m - 1 + monthDelta, 1);
     return `${shifted.getFullYear()}-${String(shifted.getMonth() + 1).padStart(2, "0")}`;
   }, [eomMonthKey, monthDelta]);
+
+  const reconTargetMonthKey = useMemo(() => {
+    return reconData?.targetMonthKey || eomWorkMonthToTargetMonth(effectiveMonthKey) || "";
+  }, [reconData?.targetMonthKey, effectiveMonthKey]);
+
+  const loadBankReconStatus = useCallback(async ({ forceRefresh = false } = {}) => {
+    if (!selectedClient || !reconTargetMonthKey || isReadOnly) {
+      setBankReconStatus(null);
+      return;
+    }
+    const reqSeq = ++bankReconReqSeqRef.current;
+    const expectedKey = `${selectedClient}::${reconTargetMonthKey}`;
+    setBankReconLoading(true);
+    try {
+      const resp = await fetch("/api/triage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "eom_get_bank_recon_status",
+          monthKey: reconTargetMonthKey,
+          forceRefresh: Boolean(forceRefresh),
+          clients: [{
+            ...(currentClientInfo?.clientId ? { clientId: currentClientInfo.clientId } : {}),
+            clientName: selectedClient,
+          }],
+        }),
+      });
+      const d = await resp.json().catch(() => ({}));
+      if (bankReconReqSeqRef.current !== reqSeq || `${selectedClient}::${reconTargetMonthKey}` !== expectedKey) {
+        return;
+      }
+      if (resp.ok && d?.success && Array.isArray(d.results) && d.results[0]) {
+        setBankReconStatus(d.results[0]);
+      } else {
+        setBankReconStatus({
+          clientName: selectedClient,
+          monthKey: reconTargetMonthKey,
+          accountingTool: "None",
+          status: "error",
+          reconStatus: "error",
+          accounts: [],
+          unreconciledItems: [],
+          note: d?.error || "Could not load bank reconciliation status.",
+        });
+      }
+    } catch (err) {
+      if (bankReconReqSeqRef.current !== reqSeq) return;
+      setBankReconStatus({
+        clientName: selectedClient,
+        monthKey: reconTargetMonthKey,
+        accountingTool: "None",
+        status: "error",
+        reconStatus: "error",
+        accounts: [],
+        unreconciledItems: [],
+        note: err?.message || "Could not load bank reconciliation status.",
+      });
+    } finally {
+      if (bankReconReqSeqRef.current === reqSeq) {
+        setBankReconLoading(false);
+      }
+    }
+  }, [currentClientInfo?.clientId, isReadOnly, reconTargetMonthKey, selectedClient]);
+
+  useEffect(() => {
+    setBankReconStatus(null);
+    if (!selectedClient || !reconTargetMonthKey || isReadOnly) return;
+    loadBankReconStatus({ forceRefresh: false });
+  }, [selectedClient, reconTargetMonthKey, isReadOnly, loadBankReconStatus]);
 
   const loadReqSeqRef = useRef(0);
   const activeClientMonthKeyRef = useRef("");
@@ -2902,6 +2981,122 @@ export default function CashflowReconTab({
           }}
         />
       )}
+
+      {reconData && !isReadOnly && (bankReconLoading || bankReconStatus) && (() => {
+        const st = bankReconStatus?.reconStatus || bankReconStatus?.status || "loading";
+        const isRecon = st === "reconciled";
+        const isUnrecon = st === "unreconciled";
+        const bannerBg = isRecon ? "#f0fdf4" : isUnrecon ? "#fffbeb" : "#f8fafc";
+        const bannerBorder = isRecon ? "#bbf7d0" : isUnrecon ? "#fde68a" : "#e2e8f0";
+        const sym = bankReconStatus?.currencySymbol || "£";
+        const tool = bankReconStatus?.accountingTool || "None";
+
+        return (
+          <div
+            style={{
+              marginBottom: "14px",
+              padding: "10px 14px",
+              borderRadius: "10px",
+              background: bannerBg,
+              border: `1px solid ${bannerBorder}`,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "12px",
+              flexWrap: "wrap",
+              fontSize: "12px",
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+              <span style={{ fontWeight: 700, color: "#0f172a" }}>
+                {reconData?.targetMonthLabel || reconTargetMonthKey} bank reconciliation
+              </span>
+              <BankReconStatusBadge
+                result={bankReconStatus}
+                loading={bankReconLoading && !bankReconStatus}
+                onClick={bankReconStatus ? () => setBankReconModalOpen(true) : null}
+              />
+              {tool !== "None" && (
+                <span style={{ padding: "1px 7px", borderRadius: "6px", background: "#ffffff", border: "1px solid #cbd5e1", color: "#334155", fontSize: "11px", fontWeight: 600 }}>
+                  {tool}
+                </span>
+              )}
+              {bankReconStatus && st !== "no_integration" && st !== "error" && (
+                <span style={{ color: "#475569", display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                  <span>
+                    {bankReconStatus.unreconciledCount || 0} unreconciled item{(bankReconStatus.unreconciledCount || 0) === 1 ? "" : "s"} ({formatReconMoney(bankReconStatus.unreconciledAbsTotal || 0, sym)})
+                  </span>
+                  <span>·</span>
+                  <span>
+                    {bankReconStatus.hasPulseClosingBalance
+                      ? `Bank vs ledger: ${formatReconSignedMoney(bankReconStatus.bankVsLedgerDiff, sym)}`
+                      : "Closing bank balance not entered"}
+                  </span>
+                  <span>·</span>
+                  <span>
+                    {bankReconStatus.lockDate ? `Locked to ${formatReconDate(bankReconStatus.lockDate)}` : "Not locked"}
+                  </span>
+                  {tool === "QuickBooks" && bankReconStatus.qbBreakdown && (
+                    <>
+                      <span>·</span>
+                      <span>
+                        {bankReconStatus.qbBreakdown.clearedCount} cleared · {bankReconStatus.qbBreakdown.reconciledCount} reconciled
+                      </span>
+                    </>
+                  )}
+                </span>
+              )}
+              {bankReconStatus && (st === "no_integration" || st === "error") && bankReconStatus.note && (
+                <span style={{ color: st === "error" ? "#b91c1c" : "#64748b" }}>
+                  {isAdmin ? bankReconStatus.note : sanitizeSpreadsheetTerms(bankReconStatus.note)}
+                </span>
+              )}
+            </div>
+
+            <div style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
+              {bankReconStatus && (
+                <button
+                  type="button"
+                  onClick={() => setBankReconModalOpen(true)}
+                  style={{
+                    padding: "4px 10px",
+                    borderRadius: "6px",
+                    border: "1px solid #cbd5e1",
+                    background: "#ffffff",
+                    color: "#334155",
+                    fontSize: "11.5px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                  }}
+                >
+                  View details
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={bankReconLoading}
+                onClick={() => loadBankReconStatus({ forceRefresh: true })}
+                style={{
+                  padding: "4px 10px",
+                  borderRadius: "6px",
+                  border: "1px solid #cbd5e1",
+                  background: "#ffffff",
+                  color: "#1d4ed8",
+                  fontSize: "11.5px",
+                  fontWeight: 600,
+                  cursor: bankReconLoading ? "wait" : "pointer",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "5px",
+                }}
+              >
+                {bankReconLoading && <Spinner size={11} color="#1d4ed8" />}
+                <span>{bankReconLoading ? "Checking..." : "Refresh"}</span>
+              </button>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Main Content Area */}
       {!selectedClient ? (
@@ -6017,6 +6212,15 @@ export default function CashflowReconTab({
           </div>
         </div>
       )}
+      <BankReconDetailModal
+        isOpen={bankReconModalOpen}
+        onClose={() => setBankReconModalOpen(false)}
+        clientName={selectedClient}
+        monthKey={reconTargetMonthKey}
+        result={bankReconStatus}
+        loading={bankReconLoading}
+        onRefresh={() => loadBankReconStatus({ forceRefresh: true })}
+      />
     </div>
   );
 }

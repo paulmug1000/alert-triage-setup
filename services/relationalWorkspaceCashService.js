@@ -33,6 +33,13 @@ import {
   resolveDirectWriteContext_,
 } from "./relationalWorkspaceCore.js";
 import {
+  ISO_YM_RE,
+  PROTOTYPE_KEYS as TARGET_PROTOTYPE_KEYS,
+  computeDerivedNbA12Flag,
+  normalizeTargetsConfig,
+  parseFiniteTargetNumber,
+} from "../utils/clientTargetsHelper.js";
+import {
   hydrateEntityFormulasAndNotes_,
   loadClientYmLookups_,
   resolveMonthlyColIdx_,
@@ -118,6 +125,7 @@ export async function saveNBToFindSettingsDirect({
   clientSheetId,
   useTargets,
   useBudgetForIncomeTargets,
+  fyStartYm = "",
   directCostsPercentage,
 }) {
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
@@ -154,9 +162,102 @@ export async function saveNBToFindSettingsDirect({
     updated++;
   }
 
+  const activeFyStartYms = [6, 21, 36]
+    .map((c) => nbtfColToYm.get(c))
+    .filter((ym) => ym && ISO_YM_RE.test(ym));
+  const cleanFyStartYm = typeof fyStartYm === "string" && ISO_YM_RE.test(fyStartYm.trim()) ? fyStartYm.trim() : "";
+
+  let nextBudRollups = existing.budget_rollups && typeof existing.budget_rollups === "object"
+    ? JSON.parse(JSON.stringify(existing.budget_rollups))
+    : {};
+  let nextIncTargets = resolveSemanticMonthlyColMap_(existing, "ym_total_income_targets", "total_income_targets", nbtfYmToCol);
+  let nextYmIncTargets = existing.ym_total_income_targets && typeof existing.ym_total_income_targets === "object"
+    ? { ...existing.ym_total_income_targets }
+    : {};
+  let nextFieldFormulas = existing.field_formulas && typeof existing.field_formulas === "object"
+    ? { ...existing.field_formulas }
+    : {};
+  let r10Touched = false;
+
   let nextUseBudget = existing.use_budget_for_targets || "No";
   if (useBudgetForIncomeTargets !== undefined) {
-    nextUseBudget = useBudgetForIncomeTargets === "Yes" || useBudgetForIncomeTargets === true ? "Yes" : "No";
+    const wantBudget = useBudgetForIncomeTargets === "Yes" || useBudgetForIncomeTargets === true;
+    const targetsConfig = normalizeTargetsConfig(nextBudRollups.targetsConfig);
+    const targetFys = cleanFyStartYm ? [cleanFyStartYm] : activeFyStartYms;
+    if (!cleanFyStartYm) {
+      targetsConfig.defaultUseBudget = wantBudget;
+    }
+    for (const fyYm of targetFys) {
+      targetsConfig.useBudgetByFy[fyYm] = wantBudget;
+      const [fYr, fMo] = fyYm.split("-").map(Number);
+      for (let m = 0; m < 12; m++) {
+        const d = new Date(Date.UTC(fYr, fMo - 1 + m, 1));
+        const ym = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+        const colIdx = nbtfYmToCol.get(ym);
+        if (wantBudget) {
+          delete nextYmIncTargets[ym];
+          if (Number.isInteger(colIdx)) {
+            delete rawCells[`9:${colIdx}`];
+            delete nextIncTargets[String(colIdx)];
+            delete customFormulas[`9:${colIdx}`];
+            delete customFormulas[`fg:9:${colIdx}`];
+            delete customFormulas[`total_income_targets:${colIdx}`];
+          }
+          delete nextFieldFormulas[`total_income_targets:${ym}`];
+          delete nextFieldFormulas[`total_income_targets:ym:${ym}`];
+          r10Touched = true;
+        }
+      }
+    }
+
+    if (!wantBudget && targetFys.length > 0) {
+      const { data: dash88Row } = await supabase
+        .from("pulse_financial_statements")
+        .select("fy1_months, fy2_months, fy3_months")
+        .eq("client_id", sbCtx.clientId)
+        .eq("statement_type", "dashboard")
+        .eq("row_index", 88)
+        .maybeSingle();
+      const dashBands = [dash88Row?.fy1_months, dash88Row?.fy2_months, dash88Row?.fy3_months];
+      const budR26 = nextBudRollups?.rows?.["25"] || {};
+      for (const fyYm of targetFys) {
+        const fyIdxInWin = activeFyStartYms.indexOf(fyYm);
+        const [fYr, fMo] = fyYm.split("-").map(Number);
+        for (let m = 0; m < 12; m++) {
+          const d = new Date(Date.UTC(fYr, fMo - 1 + m, 1));
+          const ym = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+          const existingR10 = parseFiniteTargetNumber(nextYmIncTargets[ym]);
+          if (existingR10 !== null) {
+            targetsConfig.customTargetsByYm[ym] = existingR10;
+            continue;
+          }
+          const colIdx = nbtfYmToCol.get(ym);
+          const dashVal = fyIdxInWin >= 0 ? parseFiniteTargetNumber(dashBands[fyIdxInWin]?.[m]) : null;
+          const budVal = Number.isInteger(colIdx) ? parseFiniteTargetNumber(budR26[String(colIdx)]) : null;
+          const val = Object.prototype.hasOwnProperty.call(targetsConfig.customTargetsByYm, ym)
+            ? targetsConfig.customTargetsByYm[ym]
+            : (dashVal !== null ? dashVal : (budVal !== null ? budVal : 0));
+          targetsConfig.customTargetsByYm[ym] = val;
+          nextYmIncTargets[ym] = val;
+          if (Number.isInteger(colIdx)) {
+            applyNormalizedCellWrite_(rawCells, customFormulas, `9:${colIdx}`, "NBtoFind", 9, colIdx, val);
+            nextIncTargets[String(colIdx)] = val;
+          }
+          r10Touched = true;
+        }
+      }
+    }
+
+    const prevA12IsYes = String(existing.use_budget_for_targets || "").trim().toLowerCase() === "yes";
+    nextUseBudget = computeDerivedNbA12Flag({
+      targetsConfig,
+      fyStartYms: activeFyStartYms,
+      prevLegacyUseBudget: cleanFyStartYm ? (existing.use_budget_for_targets || "No") : (wantBudget ? "Yes" : "No"),
+    });
+    if (cleanFyStartYm && !prevA12IsYes && nextUseBudget === "Yes" && targetsConfig.defaultUseBudget === null) {
+      targetsConfig.defaultUseBudget = false;
+    }
+    nextBudRollups.targetsConfig = targetsConfig;
     applyNormalizedCellWrite_(rawCells, customFormulas, "11:0", "NBtoFind", 11, 0, nextUseBudget);
     updated++;
   }
@@ -176,29 +277,52 @@ export async function saveNBToFindSettingsDirect({
     record: {
       custom_formulas: customFormulas,
       cell_notes: cellNotes,
-      field_formulas: existing.field_formulas,
+      field_formulas: nextFieldFormulas,
       field_notes: existing.field_notes,
     },
     tabName: "NBtoFind",
     colToYm: nbtfColToYm,
   });
 
+  const updatePatch = {
+    use_targets: nextUseTargets,
+    use_budget_for_targets: nextUseBudget,
+    direct_costs_pct: nextDcPct,
+    raw_cells: rawCells,
+    custom_formulas: customFormulas,
+    cell_notes: cellNotes,
+    field_formulas: splitNb.fieldFormulas,
+    field_notes: splitNb.fieldNotes,
+  };
+  if (useBudgetForIncomeTargets !== undefined) {
+    updatePatch.budget_rollups = nextBudRollups;
+    if (r10Touched) {
+      updatePatch.total_income_targets = nextIncTargets;
+      updatePatch.ym_total_income_targets = mergePreservedOutOfWindowYmMap_(
+        nextYmIncTargets,
+        convertColMapToYmMap(nextIncTargets, nbtfColToYm),
+        nbtfYmToCol
+      );
+      if (useBudgetForIncomeTargets === "Yes" || useBudgetForIncomeTargets === true) {
+        for (const fyYm of (cleanFyStartYm ? [cleanFyStartYm] : activeFyStartYms)) {
+          const [fYr, fMo] = fyYm.split("-").map(Number);
+          for (let m = 0; m < 12; m++) {
+            const d = new Date(Date.UTC(fYr, fMo - 1 + m, 1));
+            const ym = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+            delete updatePatch.ym_total_income_targets[ym];
+          }
+        }
+      }
+    }
+  }
+
   const { error } = await supabase
     .from("pulse_nb_to_find")
-    .update({
-      use_targets: nextUseTargets,
-      use_budget_for_targets: nextUseBudget,
-      direct_costs_pct: nextDcPct,
-      raw_cells: rawCells,
-      custom_formulas: customFormulas,
-      cell_notes: cellNotes,
-      field_formulas: splitNb.fieldFormulas,
-      field_notes: splitNb.fieldNotes,
-    })
+    .update(updatePatch)
     .eq("id", existing.id);
   if (error) throw new Error(`Failed updating NBtoFind settings: ${error.message}`);
 
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["NBtoFind"], { skipPrimaryRelationalInputsSync: true });
+  await commitDirectRelationalProjectionToEngine_(sbCtx, ["NBtoFind", "Dashboard"], { skipPrimaryRelationalInputsSync: true });
   return { handled: true, success: true, updated };
 }
 
@@ -384,6 +508,55 @@ export async function saveNBToFindMonthlyValuesDirect({
     colToYm: nbtfColToYm,
   });
 
+  const mergedYmInc = mergePreservedOutOfWindowYmMap_(outOfWinNbYmMaps[10], convertColMapToYmMap(incTargets, nbtfColToYm), nbtfYmToCol);
+  let r10BudRollupsPatch = null;
+  let r10NextA12 = null;
+  if (rowNum === 10 && updated > 0) {
+    const prevRoll = existing.budget_rollups && typeof existing.budget_rollups === "object"
+      ? JSON.parse(JSON.stringify(existing.budget_rollups))
+      : {};
+    const targetsConfig = normalizeTargetsConfig(prevRoll.targetsConfig);
+    const activeFyStartYms = [6, 21, 36]
+      .map((c) => nbtfColToYm.get(c))
+      .filter((ym) => ym && ISO_YM_RE.test(ym));
+    const fyStartForCol = (colIdx) => {
+      const bandStart = colIdx >= 6 && colIdx <= 17 ? 6 : colIdx >= 21 && colIdx <= 32 ? 21 : colIdx >= 36 && colIdx <= 47 ? 36 : -1;
+      return bandStart >= 0 ? (nbtfColToYm.get(bandStart) || "") : "";
+    };
+    const fyStartForYm = (ym) => {
+      if (!ISO_YM_RE.test(ym)) return "";
+      const mappedCol = nbtfYmToCol.get(ym);
+      if (Number.isInteger(mappedCol)) return fyStartForCol(mappedCol);
+      for (const fyStartYm of activeFyStartYms) {
+        const [sy, sm] = fyStartYm.split("-").map(Number);
+        const [y, m] = ym.split("-").map(Number);
+        const diff = (y - sy) * 12 + (m - sm);
+        if (diff >= 0 && diff < 12) return fyStartYm;
+      }
+      return "";
+    };
+    for (const [colOrYm, val] of Object.entries(monthlyValues || {})) {
+      const colIdx = resolveMonthlyColIdx_(colOrYm, nbtfYmToCol);
+      const ym = Number.isInteger(colIdx) ? (nbtfColToYm.get(colIdx) || "") : String(colOrYm || "").trim();
+      const num = parseFiniteTargetNumber(
+        Number.isInteger(colIdx) ? incTargets[String(colIdx)] : mergedYmInc[ym] ?? val
+      );
+      if (ym && ISO_YM_RE.test(ym) && !TARGET_PROTOTYPE_KEYS.has(ym) && num !== null) {
+        targetsConfig.customTargetsByYm[ym] = num;
+        const fyYm = fyStartForYm(ym);
+        if (fyYm) targetsConfig.useBudgetByFy[fyYm] = false;
+      }
+    }
+    prevRoll.targetsConfig = targetsConfig;
+    r10BudRollupsPatch = prevRoll;
+    r10NextA12 = computeDerivedNbA12Flag({
+      targetsConfig,
+      fyStartYms: activeFyStartYms,
+      prevLegacyUseBudget: existing.use_budget_for_targets || "No",
+    });
+    applyNormalizedCellWrite_(rawCells, customFormulas, "11:0", "NBtoFind", 11, 0, r10NextA12);
+  }
+
   const { error } = await supabase
     .from("pulse_nb_to_find")
     .update({
@@ -393,8 +566,10 @@ export async function saveNBToFindMonthlyValuesDirect({
       use_nb_flags: useNbFlags,
       ym_manual_revenue_targets: mergePreservedOutOfWindowYmMap_(outOfWinNbYmMaps[3], convertColMapToYmMap(revTargets, nbtfColToYm), nbtfYmToCol),
       ym_manual_direct_costs: mergePreservedOutOfWindowYmMap_(outOfWinNbYmMaps[5], convertColMapToYmMap(manualDc, nbtfColToYm), nbtfYmToCol),
-      ym_total_income_targets: mergePreservedOutOfWindowYmMap_(outOfWinNbYmMaps[10], convertColMapToYmMap(incTargets, nbtfColToYm), nbtfYmToCol),
+      ym_total_income_targets: mergedYmInc,
       ym_use_nb_flags: mergePreservedOutOfWindowYmMap_(outOfWinNbYmMaps[25], convertColMapToYmMap(useNbFlags, nbtfColToYm), nbtfYmToCol),
+      ...(r10BudRollupsPatch ? { budget_rollups: r10BudRollupsPatch } : {}),
+      ...(r10NextA12 ? { use_budget_for_targets: r10NextA12 } : {}),
       raw_cells: rawCells,
       custom_formulas: customFormulas,
       cell_notes: notesMap,
@@ -408,7 +583,7 @@ export async function saveNBToFindMonthlyValuesDirect({
     await recordNonJobFormulaOverrides_(supabase, sbCtx.clientId, "NBtoFind", overridesToRecord);
   }
 
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["NBtoFind"], {
+  await commitDirectRelationalProjectionToEngine_(sbCtx, rowNum === 10 ? ["NBtoFind", "Dashboard"] : ["NBtoFind"], {
     notesChangedTabs: notesUpdated > 0 ? ["NBtoFind"] : [],
     allowClearAllNotesTabs:
       notesUpdated > 0 && Object.values(cellNotes || {}).some((v) => !String(v ?? "")) ? ["NBtoFind"] : [],

@@ -1726,18 +1726,27 @@ export default function ExpensesView({
     handleRedo,
   ]);
 
-  // Close context menu and column menu on outside click or scroll
+  // Close context menu and column menu on outside click, scroll, or Escape key
   useEffect(() => {
-    if (!contextMenu && !columnMenu) return;
+    if (!contextMenu && !columnMenu) return undefined;
     const closeMenus = () => {
       setContextMenu(null);
       setColumnMenu(null);
     };
+    const handleKeyDown = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        closeMenus();
+      }
+    };
     window.addEventListener("click", closeMenus);
     window.addEventListener("scroll", closeMenus, true);
+    window.addEventListener("keydown", handleKeyDown, true);
     return () => {
       window.removeEventListener("click", closeMenus);
       window.removeEventListener("scroll", closeMenus, true);
+      window.removeEventListener("keydown", handleKeyDown, true);
     };
   }, [contextMenu, columnMenu]);
 

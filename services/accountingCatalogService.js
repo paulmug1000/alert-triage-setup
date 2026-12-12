@@ -239,6 +239,32 @@ export function scoreAccountingItemMatch(item, targetJob, itemType = "invoice") 
       const jobSim = computeTextSimilarity_(invJobText, targetName);
       if (jobSim >= 50) score = Math.min(100, score + 10);
     }
+    const allocNos = Array.isArray(item.allocatedInvoiceNumbers) ? item.allocatedInvoiceNumbers : [];
+    const targetRefs = Array.isArray(targetJob.invoiceRefs)
+      ? targetJob.invoiceRefs
+      : Array.isArray(targetJob.invoices)
+        ? targetJob.invoices.map((i) => i?.ref || i?.invoiceNo).filter(Boolean)
+        : [];
+    if (allocNos.length > 0 && targetRefs.length > 0) {
+      const stripInvPre = (v) => String(v || "").trim().toLowerCase().replace(/^#/, "").replace(/^inv[-_:\s]*/i, "");
+      const cleanRefSet = new Set();
+      for (const r of targetRefs) {
+        const clean = String(r || "").trim().toLowerCase().replace(/^#/, "");
+        if (clean) cleanRefSet.add(clean);
+        const stripped = stripInvPre(r);
+        if (stripped && stripped.length >= 3) cleanRefSet.add(stripped);
+      }
+      const matchedAlloc = allocNos.find((a) => {
+        const clean = String(a || "").trim().toLowerCase().replace(/^#/, "");
+        if (clean && cleanRefSet.has(clean)) return true;
+        const stripped = stripInvPre(a);
+        return Boolean(stripped && stripped.length >= 3 && cleanRefSet.has(stripped));
+      });
+      if (matchedAlloc) {
+        score = 100;
+        return { score, isLikelyMatch: true, matchReason: `Allocated to #${matchedAlloc} on this job` };
+      }
+    }
     return { score, isLikelyMatch: score >= 45 };
   }
 
@@ -644,6 +670,7 @@ async function loadAccountingInvoices_(sheets, cleanMasterSheetId) {
     const status = canonicalizeInvoiceStatus(rawStatus) || "Sent";
     const meta = lookupInvFromAppMeta(metaIndex, invoiceNo);
     const key = invoiceNo.toLowerCase();
+    const isCreditNote = Boolean(meta?.isCreditNote || amount < -0.005 || grossAmt < -0.005);
 
     const item = {
       key,
@@ -663,6 +690,11 @@ async function loadAccountingInvoices_(sheets, cleanMasterSheetId) {
       currency,
       dateTs: sentDateObj ? sentDateObj.getTime() : 0,
       monthKey: sentDateObj ? toMonthKey_(sentDateObj) : "",
+      isCreditNote,
+      invoiceType: meta?.invoiceType || (isCreditNote ? "ACCRECCREDIT" : "ACCREC"),
+      allocatedInvoiceNumbers: Array.isArray(meta?.allocatedInvoiceNumbers) ? meta.allocatedInvoiceNumbers : [],
+      hasCashRefund: Boolean(meta?.hasCashRefund),
+      remainingCredit: Number(meta?.remainingCredit) || 0,
       detectedRechargedAmount: round2_(meta?.rechargedAmountGbp || 0),
       lineItems: Array.isArray(meta?.lineItems) ? meta.lineItems : [],
     };
@@ -961,13 +993,14 @@ export async function getAccountingCatalog({
         continue;
       }
 
-      const { score, isLikelyMatch } = scoreAccountingItemMatch(item, targetJob, "invoice");
+      const { score, isLikelyMatch, matchReason } = scoreAccountingItemMatch(item, targetJob, "invoice");
       if (otherPlacements.length > 0) {
         const primaryJob = otherPlacements[0].job;
         assignedToOtherJobs.push({
           ...item,
           matchScore: score,
           isLikelyMatch,
+          ...(matchReason ? { matchReason } : {}),
           sourceType: "job",
           trancheCount: otherPlacements.length,
           isPartPaidSplit: otherPlacements.length > 1,
@@ -983,6 +1016,7 @@ export async function getAccountingCatalog({
           ...item,
           matchScore: score,
           isLikelyMatch,
+          ...(matchReason ? { matchReason } : {}),
         });
       }
     }

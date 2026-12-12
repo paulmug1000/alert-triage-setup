@@ -120,21 +120,29 @@ export function getNonZeroLineItems_(lineItems) {
 /**
  * Computes the formatted InvComp invoice reference matching `evaluateInvAppList` (`InvAppList!F1`).
  */
-export function formatInvoiceNoByRule_(rawInvoiceNo, formatRule = "Full") {
+export function formatInvoiceNoByRule_(rawInvoiceNo, formatRule = "Full", invoiceType = "") {
   const nText = String(rawInvoiceNo ?? "").replace(/^'/, "").trim();
   if (!nText) return "";
   const rule = String(formatRule || "Full").trim().toLowerCase();
   if (rule === "full" || rule === "") return nText;
-  if (rule === "strippre") return nText.replace(/^[^-]+-/, "");
+  const typeU = String(invoiceType ?? "").trim().toUpperCase();
+  const isCn = typeU === "ACCRECCREDIT" || typeU === "CREDITMEMO" || /^(?:CN|CR)(?:[-_\s#]|\d)/i.test(nText);
+  if (rule === "strippre") {
+    const stripped = nText.replace(/^[^-]+-/, "");
+    return isCn ? `CN-${stripped}` : stripped;
+  }
   if (rule === "right4") {
     const m = nText.match(/(\d+)/);
-    return m ? m[1].slice(-4) : "";
+    const digits = m ? m[1].slice(-4) : "";
+    return digits ? (isCn ? `CN-${digits}` : digits) : "";
   }
   if (rule === "right5") {
-    return nText.slice(-5);
+    const tail = nText.slice(-5);
+    return isCn && !/^(?:CN|CR)/i.test(tail) ? `CN-${tail}` : tail;
   }
   const m = nText.match(/(\d+)/);
-  return m ? m[1].slice(-3) : "";
+  const digits = m ? m[1].slice(-3) : "";
+  return digits ? (isCn ? `CN-${digits}` : digits) : "";
 }
 
 /**
@@ -162,24 +170,49 @@ export function buildInvoiceMetaLookupFromMasterBundle_(masterBundle, formatRule
   for (const row of rawInvoices) {
     if (!row) continue;
     const kind = String(row.record_kind || "invoice").trim().toLowerCase();
-    if (kind === "revenue_line" || kind === "credit_note") continue;
+    if (kind === "revenue_line") continue;
 
     const rawRow = Array.isArray(row.raw_row) && row.raw_row.length > 0 ? row.raw_row : null;
-    const rawNo = String((row.invoice_number ?? rawRow?.[5]) || "").replace(/^'/, "").trim();
+    const rawNo = String((row.invoice_number ?? rawRow?.[2] ?? rawRow?.[5]) || "").replace(/^'/, "").trim();
     if (!rawNo) continue;
 
-    const rateVal = row.currency_rate ?? rawRow?.[12];
+    const invType = String((row.invoice_type ?? rawRow?.[4]) || "").trim().toUpperCase();
+    const rateVal = row.currency_rate ?? rawRow?.[16] ?? rawRow?.[12];
     const rate = Number(rateVal) > 0 ? Number(rateVal) : 1;
-    const subTotalGbp = round2_(parseMoney_(row.sub_total ?? rawRow?.[18]) / rate);
+    const subTotalGbp = round2_(parseMoney_(row.sub_total ?? rawRow?.[13] ?? rawRow?.[18]) / rate);
     const rechargedGbp = round2_(parseMoney_(row.recharged_amount ?? rawRow?.[17]) / rate);
+    let creditNoteMeta = null;
+    const rawMetaCell = rawRow?.[19];
+    if (rawMetaCell && typeof rawMetaCell === "string" && rawMetaCell.replace(/^'/, "").trim().startsWith("{")) {
+      try {
+        creditNoteMeta = JSON.parse(rawMetaCell.replace(/^'/, "").trim());
+      } catch (_) {
+        creditNoteMeta = null;
+      }
+    } else if (rawMetaCell && typeof rawMetaCell === "object") {
+      creditNoteMeta = rawMetaCell;
+    }
+    const isCreditNote = Boolean(
+      kind === "credit_note" ||
+      invType === "ACCRECCREDIT" ||
+      invType === "CREDITMEMO" ||
+      creditNoteMeta?.isCreditNote ||
+      subTotalGbp < -0.005
+    );
     const entry = {
       externalId: String((row.external_id ?? rawRow?.[0]) || "").trim(),
       invoiceNumber: rawNo,
       contactName: String((row.contact_name ?? rawRow?.[1]) || "").trim(),
-      rawStatus: String((row.status ?? rawRow?.[15]) || "").trim(),
+      rawStatus: String((row.status ?? rawRow?.[7] ?? rawRow?.[15]) || "").trim(),
+      invoiceType: invType || (isCreditNote ? "ACCRECCREDIT" : "ACCREC"),
+      isCreditNote,
+      allocatedInvoiceNumbers: Array.isArray(creditNoteMeta?.allocatedInvoiceNumbers) ? creditNoteMeta.allocatedInvoiceNumbers : [],
+      allocatedInvoiceIds: Array.isArray(creditNoteMeta?.allocatedInvoiceIds) ? creditNoteMeta.allocatedInvoiceIds : [],
+      hasCashRefund: Boolean(creditNoteMeta?.hasCashRefund),
+      remainingCredit: Number(creditNoteMeta?.remainingCredit) || 0,
       subTotal: subTotalGbp,
       rechargedAmount: rechargedGbp,
-      sentDate: row.issue_date ?? rawRow?.[6] ?? "",
+      sentDate: row.issue_date ?? rawRow?.[5] ?? rawRow?.[6] ?? "",
       lineItems: normalizeInvoiceLineItems_(row.line_items ?? rawRow?.[18]),
     };
 
@@ -187,7 +220,7 @@ export function buildInvoiceMetaLookupFromMasterBundle_(masterBundle, formatRule
     pushEntry(byExact, lowerRaw, entry);
     pushEntry(byExact, lowerRaw.replace(/^#/, ""), entry);
 
-    const formatted = formatInvoiceNoByRule_(rawNo, formatRule);
+    const formatted = formatInvoiceNoByRule_(rawNo, formatRule, invType);
     if (formatted) {
       const lowerFmt = formatted.toLowerCase();
       pushEntry(byFormatted, lowerFmt, entry);

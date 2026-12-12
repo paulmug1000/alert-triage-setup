@@ -65,7 +65,7 @@ import {
   handleEomGetClientDetail, handleEomSaveClientTask, handleEomGetMonthStatus,
   handleEomUpdateTaskStatus, handleEomUpdateTaskStatusBatch, handleEomUpdateTaskNotelet,
   handleEomReorderTasks, handleEomReorderTemplates, handleEomLoadBankAccounts,
-  handleEomGetBankAccounts, handleEomGetCashBalanceProgress, handleEomSaveCashBalance, handleEomAutofetchCashBalances,
+  handleEomGetBankAccounts, handleEomGetCashBalanceProgress, handleEomSaveCashBalance, handleEomAutofetchCashBalances, handleEomGetBankReconStatus,
   handleEomCreateDashboardBackup, handleEomMarkMonthActual, handleEomMarkNbExclude, handleEomSeedFromChecklist,
   handleEomGetPlCompData, handleEomPullFreshPl, handleEomPushOutgoings,
   handleEomGetDefaultTasks, handleEomSaveDefaultTask, handleEomDeleteDefaultTask,
@@ -1533,16 +1533,23 @@ export default async function handler(req, res) {
 
     } else if (action === "check_bank_reconciliation_status") {
       try {
+        const rlKey = sessionUser?.email || getTrustedClientIp(req);
+        const rl = await checkRateLimit("bank-recon-status", rlKey, 40, 60);
+        if (!rl.allowed) {
+          return res.status(429).json({ success: false, error: "Too many bank reconciliation requests. Please slow down and try again." });
+        }
         const params = req.method === "GET" ? (req.query || {}) : (req.body || {});
-        const { clientName, masterSheetId, targetMonthKey, trackedAccountNames, clientSheetId, reconSheetId } = params;
-        if (!(await checkTriageClientAuth(sheets, sessionUser, clientName, [masterSheetId, clientSheetId, reconSheetId].filter(Boolean)))) {
+        const { clientId, clientName, masterSheetId, targetMonthKey, trackedAccountNames, clientSheetId, reconSheetId, forceRefresh } = params;
+        if (!(await checkTriageClientAuth(sheets, sessionUser, clientName, [clientId, masterSheetId, clientSheetId, reconSheetId].filter(Boolean)))) {
           return res.status(403).json({ success: false, error: "Access denied to this client" });
         }
         const result = await checkClientBankReconciliationStatus({
+          clientId,
           clientName,
           masterSheetId,
           targetMonthKey,
-          trackedAccountNames
+          trackedAccountNames,
+          forceRefresh: Boolean(forceRefresh),
         });
         return res.status(200).json(result);
       } catch (err) {
@@ -2314,6 +2321,13 @@ export default async function handler(req, res) {
         return res.status(429).json({ success: false, error: "Too many cash auto-fetch requests. Please slow down and try again." });
       }
       return await handleEomAutofetchCashBalances(req, res, sheets);
+    } else if (action === "eom_get_bank_recon_status") {
+      const rlKey = sessionUser?.email || getTrustedClientIp(req);
+      const rl = await checkRateLimit("eom-bank-recon-status", rlKey, 30, 60);
+      if (!rl.allowed) {
+        return res.status(429).json({ success: false, error: "Too many bank reconciliation checks. Please slow down and try again." });
+      }
+      return await handleEomGetBankReconStatus(req, res, sheets);
     } else if (action === "eom_create_dashboard_backup") {
       return await handleEomCreateDashboardBackup(req, res, sheets);
     } else if (action === "eom_mark_month_actual") {

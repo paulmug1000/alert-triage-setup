@@ -15,6 +15,10 @@ import { logPmaActivity } from "./pmaLogger.js";
 import { getSessionUser } from "./authService.js";
 import { isUserAuthorizedForClient, getCanonicalAcSheetId, verifyUserAuthorizedForSheet, isReadOnlySession } from "./userPermissions.js";
 import { fetchAccountingBankBalancesForMonth } from "./cashOpeningService.js";
+import {
+  fetchClientBankReconciliationStatus,
+  invalidateBankReconStatusCache,
+} from "./bankReconciliationStatusService.js";
 import { matchesClientName, sanitizeSpreadsheetTerms, postGasWebAppLocked } from "../utils/helpers.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { resolveSupabaseSheetContext, flushImmediateAndScheduleBackgroundClientRecomputes } from "./masterEngineService.js";
@@ -1601,6 +1605,8 @@ export async function handleEomSaveCashBalance(req, res, sheets) {
       }).catch((err) => console.warn("Failed to persist EoM bank breakdown:", err.message));
     }
 
+    invalidateBankReconStatusCache(cashClientName, String(cashTargetMonthKey || "").trim());
+
     if (!directRes?.handled) {
       await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, cashCtx?.clientName || cashClientName).catch(() => { });
     }
@@ -1634,7 +1640,7 @@ export async function handleEomSaveCashBalance(req, res, sheets) {
 }
 
 export async function handleEomAutofetchCashBalances(req, res, sheets) {
-  const { monthKey: rawMonthKey, clients = [] } = req.body || {};
+  const { monthKey: rawMonthKey, clients = [], forceRefresh = false } = req.body || {};
   const cleanMonthKey = String(rawMonthKey || "").trim();
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(cleanMonthKey)) {
     return res.status(400).json({ success: false, error: "Invalid monthKey. Expected YYYY-MM." });
@@ -1661,16 +1667,19 @@ export async function handleEomAutofetchCashBalances(req, res, sheets) {
       while (nextIdx < queue.length) {
         const curIdx = nextIdx++;
         const item = queue[curIdx] || {};
+        const cId = String(item.clientId || item.pulseClientId || "").trim();
         const cName = String(item.clientName || "").trim();
         const masterSheetId = String(item.masterSheetId || "").trim();
         const clientSheetId = String(item.clientSheetId || "").trim();
 
-        if (!cName) {
+        if (!cName && !cId) {
           results[curIdx] = {
+            clientId: "",
             clientName: "",
             monthKey: cleanMonthKey,
             accountingTool: "None",
             status: "error",
+            reconStatus: "error",
             accounts: [],
             statementTotal: 0,
             ledgerTotal: 0,
@@ -1681,12 +1690,14 @@ export async function handleEomAutofetchCashBalances(req, res, sheets) {
           continue;
         }
 
-        if (!sessionUser.isAdmin && !isUserAuthorizedForClient(sessionUser, cName)) {
+        if (!sessionUser.isAdmin && cName && !isUserAuthorizedForClient(sessionUser, cName)) {
           results[curIdx] = {
+            clientId: cId,
             clientName: cName,
             monthKey: cleanMonthKey,
             accountingTool: "None",
             status: "error",
+            reconStatus: "error",
             accounts: [],
             statementTotal: 0,
             ledgerTotal: 0,
@@ -1703,10 +1714,12 @@ export async function handleEomAutofetchCashBalances(req, res, sheets) {
           const auth = await verifyUserAuthorizedForSheet(sessionUser, sheetIdToBind, cName, sheets);
           if (!auth.authorized) {
             results[curIdx] = {
+              clientId: cId,
               clientName: cName,
               monthKey: cleanMonthKey,
               accountingTool: "None",
               status: "error",
+              reconStatus: "error",
               accounts: [],
               statementTotal: 0,
               ledgerTotal: 0,
@@ -1721,17 +1734,29 @@ export async function handleEomAutofetchCashBalances(req, res, sheets) {
         if (bindingFailed) continue;
 
         try {
-          results[curIdx] = await fetchAccountingBankBalancesForMonth({
+          const fetched = await fetchAccountingBankBalancesForMonth({
+            clientId: cId,
             clientName: cName,
             masterSheetId,
             monthKey: cleanMonthKey,
+            forceRefresh: Boolean(forceRefresh),
           });
+          if (!sessionUser.isAdmin && fetched) {
+            if (typeof fetched.note === "string") fetched.note = sanitizeSpreadsheetTerms(fetched.note);
+            if (typeof fetched.statusSummary === "string") fetched.statusSummary = sanitizeSpreadsheetTerms(fetched.statusSummary);
+            if (Array.isArray(fetched.warnings)) {
+              fetched.warnings = fetched.warnings.map((w) => (typeof w === "string" ? sanitizeSpreadsheetTerms(w) : w));
+            }
+          }
+          results[curIdx] = fetched;
         } catch (err) {
           results[curIdx] = {
+            clientId: cId,
             clientName: cName,
             monthKey: cleanMonthKey,
             accountingTool: "None",
             status: "error",
+            reconStatus: "error",
             accounts: [],
             statementTotal: 0,
             ledgerTotal: 0,
@@ -1746,10 +1771,159 @@ export async function handleEomAutofetchCashBalances(req, res, sheets) {
 
   const summary = {
     total: results.length,
-    reconciled: results.filter((r) => r?.status === "reconciled").length,
-    unreconciled: results.filter((r) => r?.status === "unreconciled").length,
-    noIntegration: results.filter((r) => r?.status === "no_integration").length,
-    errors: results.filter((r) => r?.status === "error").length,
+    reconciled: results.filter((r) => (r?.reconStatus || r?.status) === "reconciled").length,
+    ledgerClean: results.filter((r) => (r?.reconStatus || r?.status) === "ledger_clean").length,
+    unreconciled: results.filter((r) => (r?.reconStatus || r?.status) === "unreconciled").length,
+    noIntegration: results.filter((r) => (r?.reconStatus || r?.status) === "no_integration").length,
+    errors: results.filter((r) => (r?.reconStatus || r?.status) === "error").length,
+  };
+
+  return res.status(200).json({ success: true, monthKey: cleanMonthKey, results, summary });
+}
+
+export async function handleEomGetBankReconStatus(req, res, sheets) {
+  const body = req.body || {};
+  const cleanMonthKey = String(body.monthKey || "").trim();
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(cleanMonthKey)) {
+    return res.status(400).json({ success: false, error: "Invalid monthKey. Expected YYYY-MM." });
+  }
+
+  let queue = Array.isArray(body.clients) ? body.clients.slice() : [];
+  if (queue.length === 0 && (body.clientName || body.clientId)) {
+    queue = [{
+      clientId: body.clientId || "",
+      clientName: body.clientName || "",
+      masterSheetId: body.masterSheetId || "",
+      clientSheetId: body.clientSheetId || "",
+    }];
+  }
+  if (queue.length === 0) {
+    return res.status(400).json({ success: false, error: "clients array or clientName is required." });
+  }
+  if (queue.length > 60) {
+    return res.status(400).json({ success: false, error: "Too many clients in request (max 60)." });
+  }
+
+  const sessionUser = getSessionUser(req);
+  if (!sessionUser || isReadOnlySession(sessionUser)) {
+    return res.status(403).json({ success: false, error: "Forbidden: Active operator session required." });
+  }
+
+  const forceRefresh = Boolean(body.forceRefresh);
+  const results = new Array(queue.length);
+  let nextIdx = 0;
+  const workerCount = Math.min(4, queue.length);
+
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIdx < queue.length) {
+        const curIdx = nextIdx++;
+        const item = queue[curIdx] || {};
+        const cId = String(item.clientId || item.pulseClientId || "").trim();
+        const cName = String(item.clientName || "").trim();
+        const masterSheetId = String(item.masterSheetId || "").trim();
+        const clientSheetId = String(item.clientSheetId || "").trim();
+
+        if (!cName && !cId) {
+          results[curIdx] = {
+            clientId: "",
+            clientName: "",
+            monthKey: cleanMonthKey,
+            accountingTool: "None",
+            status: "error",
+            reconStatus: "error",
+            accounts: [],
+            unreconciledCount: 0,
+            unreconciledAbsTotal: 0,
+            unreconciledItems: [],
+            note: "Missing clientName.",
+          };
+          continue;
+        }
+
+        if (!sessionUser.isAdmin && cName && !isUserAuthorizedForClient(sessionUser, cName)) {
+          results[curIdx] = {
+            clientId: cId,
+            clientName: cName,
+            monthKey: cleanMonthKey,
+            accountingTool: "None",
+            status: "error",
+            reconStatus: "error",
+            accounts: [],
+            unreconciledCount: 0,
+            unreconciledAbsTotal: 0,
+            unreconciledItems: [],
+            note: "Not authorized for client.",
+          };
+          continue;
+        }
+
+        const idsToBind = [clientSheetId, masterSheetId].filter(Boolean);
+        let bindingFailed = false;
+        for (const sheetIdToBind of idsToBind) {
+          const auth = await verifyUserAuthorizedForSheet(sessionUser, sheetIdToBind, cName, sheets);
+          if (!auth.authorized) {
+            results[curIdx] = {
+              clientId: cId,
+              clientName: cName,
+              monthKey: cleanMonthKey,
+              accountingTool: "None",
+              status: "error",
+              reconStatus: "error",
+              accounts: [],
+              unreconciledCount: 0,
+              unreconciledAbsTotal: 0,
+              unreconciledItems: [],
+              note: "Forbidden workspace binding.",
+            };
+            bindingFailed = true;
+            break;
+          }
+        }
+        if (bindingFailed) continue;
+
+        try {
+          const resItem = await fetchClientBankReconciliationStatus({
+            clientId: cId,
+            clientName: cName,
+            masterSheetId,
+            monthKey: cleanMonthKey,
+            forceRefresh,
+          });
+          if (!sessionUser.isAdmin && resItem) {
+            if (typeof resItem.note === "string") resItem.note = sanitizeSpreadsheetTerms(resItem.note);
+            if (typeof resItem.statusSummary === "string") resItem.statusSummary = sanitizeSpreadsheetTerms(resItem.statusSummary);
+            if (Array.isArray(resItem.warnings)) {
+              resItem.warnings = resItem.warnings.map((w) => (typeof w === "string" ? sanitizeSpreadsheetTerms(w) : w));
+            }
+          }
+          results[curIdx] = resItem;
+        } catch (err) {
+          results[curIdx] = {
+            clientId: cId,
+            clientName: cName,
+            monthKey: cleanMonthKey,
+            accountingTool: "None",
+            status: "error",
+            reconStatus: "error",
+            accounts: [],
+            unreconciledCount: 0,
+            unreconciledAbsTotal: 0,
+            unreconciledItems: [],
+            note: sessionUser.isAdmin ? (err?.message || "Reconciliation check failed") : sanitizeSpreadsheetTerms(err?.message || "Reconciliation check failed"),
+          };
+        }
+      }
+    })
+  );
+
+  const summary = {
+    total: results.length,
+    reconciled: results.filter((r) => (r?.reconStatus || r?.status) === "reconciled").length,
+    ledgerClean: results.filter((r) => (r?.reconStatus || r?.status) === "ledger_clean").length,
+    unreconciled: results.filter((r) => (r?.reconStatus || r?.status) === "unreconciled").length,
+    noIntegration: results.filter((r) => (r?.reconStatus || r?.status) === "no_integration").length,
+    errors: results.filter((r) => (r?.reconStatus || r?.status) === "error").length,
   };
 
   return res.status(200).json({ success: true, monthKey: cleanMonthKey, results, summary });

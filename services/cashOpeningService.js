@@ -22,7 +22,12 @@ import {
   fetchXeroBankSummaryReport,
   parseXeroBankSummaryReport,
 } from "./xeroService.js";
-import { assertValidQBRealmId, fetchQuickBooksBankAccounts } from "./quickbooksService.js";
+import {
+  assertValidQBRealmId,
+  fetchQuickBooksBankAccounts,
+  parseQuickBooksBalanceSheetBankAccounts,
+} from "./quickbooksService.js";
+import { fetchClientBankReconciliationStatus } from "./bankReconciliationStatusService.js";
 import { parseYear0Date, parseYear0Number } from "./year0SetupService.js";
 import { parseHeaderMonthMeta_ } from "./salariesService.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
@@ -84,277 +89,27 @@ function normalizeStr(s) {
   return String(s || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
 }
 
-/**
- * Extracts cash/bank account rows from a QuickBooks BalanceSheet report JSON.
- */
-export function parseQuickBooksBalanceSheetBankAccounts(reportJson) {
-  const accounts = [];
-  const rootRows = reportJson?.Rows?.Row || [];
-
-  const walk = (row, inBankSection = false) => {
-    if (!row) return;
-    const hdrTitle = String(row.Header?.ColData?.[0]?.value || "").trim().toLowerCase();
-    const isBankGroup =
-      inBankSection ||
-      row.group === "BankAccounts" ||
-      /\bbank\b|\bcash\b|\bcash at bank\b|\bchecking\b|\bsavings\b/i.test(hdrTitle);
-
-    if (row.type === "Section" && Array.isArray(row.Rows?.Row)) {
-      if (inBankSection && Array.isArray(row.Header?.ColData) && row.Header.ColData.length >= 2) {
-        const hdrId = String(row.Header.ColData[0]?.id || "").trim();
-        const hdrName = String(row.Header.ColData[0]?.value || "").trim();
-        const rawHdrVal = row.Header.ColData[row.Header.ColData.length - 1]?.value;
-        const hdrNum = parseFloat(String(rawHdrVal ?? "").replace(/,/g, ""));
-        if (hdrId && hdrName && !/^total\b/i.test(hdrName) && Number.isFinite(hdrNum)) {
-          accounts.push({
-            accountId: hdrId,
-            accountName: hdrName,
-            statementBalance: null,
-            closingXeroBalance: round2(hdrNum),
-            difference: 0,
-            hasStatementBalance: false,
-            isReconciled: false,
-            included: true,
-          });
-        }
-      }
-      row.Rows.Row.forEach((child) => walk(child, isBankGroup));
-      return;
-    }
-
-    if (inBankSection && Array.isArray(row.ColData) && row.ColData.length >= 2) {
-      const name = String(row.ColData[0]?.value || "").trim();
-      const id = String(row.ColData[0]?.id || "").trim();
-      const rawVal = row.ColData[row.ColData.length - 1]?.value;
-      const num = parseFloat(String(rawVal ?? "").replace(/,/g, ""));
-      if (name && !/^total\b/i.test(name) && Number.isFinite(num)) {
-        accounts.push({
-          accountId: id || normalizeStr(name),
-          accountName: name,
-          statementBalance: null,
-          closingXeroBalance: round2(num),
-          difference: 0,
-          hasStatementBalance: false,
-          isReconciled: false,
-          included: true,
-        });
-      }
-    }
-  };
-
-  rootRows.forEach((r) => walk(r, false));
-  return accounts;
-}
+export { parseQuickBooksBalanceSheetBankAccounts };
 
 /**
  * Fetches closing bank balances for a single client and calendar month (`YYYY-MM`)
- * from Xero BankSummary or QuickBooks BalanceSheet using KeyInfo/Supabase account filters.
+ * from Xero or QuickBooks along with Option 1 reconciliation status, unreconciled
+ * ledger items, lock dates, and Pulse closing balance comparison.
  */
-export async function fetchAccountingBankBalancesForMonth({ clientName, masterSheetId, monthKey }) {
-  const cleanMasterId = resolveCleanId(masterSheetId);
-  const cleanMonthKey = String(monthKey || "").trim();
-  const mkMatch = cleanMonthKey.match(/^(\d{4})-(0[1-9]|1[0-2])$/);
-  if (!cleanMasterId || !mkMatch) {
-    return {
-      clientName: clientName || "",
-      monthKey: cleanMonthKey,
-      accountingTool: "None",
-      status: "error",
-      accounts: [],
-      statementTotal: 0,
-      ledgerTotal: 0,
-      unreconciledTotal: 0,
-      suggestedTotal: 0,
-      note: !cleanMasterId ? "Master workspace ID is not configured." : "Invalid monthKey (expected YYYY-MM).",
-    };
-  }
-
-  const targetDate = new Date(Number(mkMatch[1]), Number(mkMatch[2]) - 1, 1);
-  const { fromDate, toDate, asOfLabel } = lastDayStr(targetDate);
-
-  const sbCtx = await resolveSupabaseSheetContext({
-    spreadsheetId: cleanMasterId,
-    clientName: clientName || "",
-  }).catch(() => null);
-  const usePureRelReads = Boolean(
-    sbCtx?.clientId &&
-    (sbCtx.phase9CalcMode === "pure_relational" ||
-      sbCtx.gridStorageRetired ||
-      (sbCtx.inputsReadMode === "relational" && sbCtx.financialsReadMode === "relational"))
-  );
-
-  let cashAcctPairs = [];
-  let nonCashAcctPairs = [];
-  let currencySymbol = "£";
-  if (usePureRelReads) {
-    const tki = await loadTenantKeyInfo(sbCtx.clientId).catch(() => null);
-    if (tki?.currency_symbol) {
-      currencySymbol = String(tki.currency_symbol).trim() || "£";
-    }
-    cashAcctPairs = (Array.isArray(tki?.bank_account_details) ? tki.bank_account_details : [])
-      .map((a) => ({ name: String(a?.name || "").trim(), id: String(a?.id || "").trim() }))
-      .filter((p) => p.name || p.id);
-    nonCashAcctPairs = (Array.isArray(tki?.tracked_non_cash_accounts) ? tki.tracked_non_cash_accounts : [])
-      .map((a) => ({ name: String(a?.name || "").trim(), id: String(a?.id || "").trim() }))
-      .filter((p) => p.name || p.id);
-  } else {
-    try {
-      const sheets = await getSheetsClient();
-      const kiResp = await withRetry(() =>
-        sheets.spreadsheets.values.batchGet({
-          spreadsheetId: cleanMasterId,
-          ranges: ["KeyInfo!H12:I21", "KeyInfo!H23:I29"],
-          valueRenderOption: "UNFORMATTED_VALUE",
-        })
-      );
-      const vr = kiResp.data?.valueRanges || [];
-      cashAcctPairs = (vr[0]?.values || [])
-        .map((r) => ({ name: String(r?.[0] || "").trim(), id: String(r?.[1] || "").trim() }))
-        .filter((p) => p.name || p.id);
-      nonCashAcctPairs = (vr[1]?.values || [])
-        .map((r) => ({ name: String(r?.[0] || "").trim(), id: String(r?.[1] || "").trim() }))
-        .filter((p) => p.name || p.id);
-    } catch {
-      // Non-fatal: continue with empty filter lists so accounting accounts still appear
-    }
-  }
-
-  let auth = null;
-  try {
-    auth = await resolveAccountingToolAuth(clientName, cleanMasterId);
-  } catch {
-    auth = null;
-  }
-
-  if (!auth?.tool) {
-    return {
-      clientName: clientName || "",
-      monthKey: cleanMonthKey,
-      asOfLabel,
-      accountingTool: "None",
-      status: "no_integration",
-      accounts: [],
-      statementTotal: 0,
-      ledgerTotal: 0,
-      unreconciledTotal: 0,
-      suggestedTotal: 0,
-      note: "No accounting integration connected.",
-    };
-  }
-
-  const nonCashIds = new Set(nonCashAcctPairs.map((p) => p.id.toLowerCase()).filter(Boolean));
-  const nonCashNames = new Set(nonCashAcctPairs.map((p) => normalizeStr(p.name)).filter(Boolean));
-  const cashIds = new Set(cashAcctPairs.map((p) => p.id.toLowerCase()).filter(Boolean));
-  const cashNames = new Set(cashAcctPairs.map((p) => normalizeStr(p.name)).filter(Boolean));
-
-  const isAccountIncludedByDefault = (acc) => {
-    const idL = String(acc.accountId || "").trim().toLowerCase();
-    const nameN = normalizeStr(acc.accountName);
-    if ((idL && nonCashIds.has(idL)) || (nameN && nonCashNames.has(nameN))) return false;
-    if (cashIds.size > 0 || cashNames.size > 0) {
-      return (idL && cashIds.has(idL)) || (nameN && cashNames.has(nameN));
-    }
-    return true;
-  };
-
-  let accounts = [];
-  let integrationNote = "";
-
-  if (auth.tool === "Xero") {
-    try {
-      const [bankAccountsMeta, rep] = await Promise.all([
-        fetchXeroBankAccounts(auth.accessToken, auth.tenantId).catch(() => []),
-        fetchXeroBankSummaryReport({
-          accessToken: auth.accessToken,
-          tenantId: auth.tenantId,
-          fromDate,
-          toDate,
-        }),
-      ]);
-      const parsed = parseXeroBankSummaryReport(rep);
-      accounts = parsed.map((a) => {
-        const metaMatch = bankAccountsMeta.find(
-          (m) =>
-            (a.accountId && m.id === a.accountId) ||
-            normalizeStr(m.name) === normalizeStr(a.accountName)
-        );
-        const isArchived = String(metaMatch?.status || "").toUpperCase() === "ARCHIVED";
-        const included = !isArchived && isAccountIncludedByDefault(a);
-        return {
-          accountId: a.accountId || normalizeStr(a.accountName),
-          accountName: a.accountName,
-          statementBalance: a.statementBalance,
-          closingXeroBalance: a.closingXeroBalance,
-          difference: a.difference,
-          hasStatementBalance: a.hasStatementBalance,
-          isReconciled: a.isReconciled,
-          included,
-        };
-      });
-    } catch (err) {
-      integrationNote = err?.message || "Could not fetch Xero Bank Summary.";
-    }
-  } else if (auth.tool === "QuickBooks") {
-    try {
-      const safeRealmId = assertValidQBRealmId(auth.realmId);
-      const url = `https://quickbooks.api.intuit.com/v3/company/${encodeURIComponent(safeRealmId)}/reports/BalanceSheet?start_date=${encodeURIComponent(fromDate)}&end_date=${encodeURIComponent(toDate)}&minorversion=73`;
-      const res = await fetch(url, {
-        headers: { Authorization: `Bearer ${auth.accessToken}`, Accept: "application/json" },
-        redirect: "manual",
-      });
-      if (res.ok) {
-        const json = await res.json();
-        const parsed = parseQuickBooksBalanceSheetBankAccounts(json);
-        accounts = parsed.map((a) => ({
-          ...a,
-          included: isAccountIncludedByDefault(a),
-        }));
-      } else {
-        integrationNote = `QuickBooks returned status ${res.status}.`;
-      }
-    } catch (err) {
-      integrationNote = err?.message || "Could not fetch QuickBooks Balance Sheet.";
-    }
-  }
-
-  const activeAccounts = accounts.filter((a) => a.included);
-  const hasAnyStatement = activeAccounts.some((a) => a.hasStatementBalance);
-  const statementTotal = round2(
-    activeAccounts.reduce(
-      (s, a) => s + (a.hasStatementBalance ? Number(a.statementBalance || 0) : Number(a.closingXeroBalance || 0)),
-      0
-    )
-  );
-  const ledgerTotal = round2(
-    activeAccounts.reduce((s, a) => s + Number(a.closingXeroBalance || 0), 0)
-  );
-  const unreconciledTotal = round2(statementTotal - ledgerTotal);
-  const suggestedTotal = auth.tool === "Xero" && hasAnyStatement ? statementTotal : ledgerTotal;
-
-  let status = "reconciled";
-  if (integrationNote) {
-    status = "error";
-  } else if (activeAccounts.length === 0) {
-    status = "error";
-    integrationNote = "No active bank accounts matched configuration.";
-  } else if (Math.abs(unreconciledTotal) > 0.01 || activeAccounts.some((a) => a.isReconciled === false)) {
-    status = "unreconciled";
-  }
-
-  return {
-    clientName: clientName || "",
-    monthKey: cleanMonthKey,
-    asOfLabel,
-    accountingTool: auth.tool,
-    currencySymbol,
-    status,
-    accounts,
-    statementTotal,
-    ledgerTotal,
-    unreconciledTotal,
-    suggestedTotal,
-    note: integrationNote,
-  };
+export async function fetchAccountingBankBalancesForMonth({
+  clientId = "",
+  clientName = "",
+  masterSheetId = "",
+  monthKey = "",
+  forceRefresh = false,
+}) {
+  return fetchClientBankReconciliationStatus({
+    clientId,
+    clientName,
+    masterSheetId,
+    monthKey,
+    forceRefresh,
+  });
 }
 
 /**

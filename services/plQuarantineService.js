@@ -400,6 +400,24 @@ export function mergePlUpdatesIntoPlFromAppGrid(plFromAppGrid = [], plUpdates = 
       colByMonthKey.set(mKey, colIdx);
     }
 
+    if (freshPl.categories.size > 0) {
+      for (let r = 1; r < nextGrid.length; r++) {
+        const rawTitle = String(nextGrid[r]?.[0] || "").trim();
+        if (!rawTitle || isSectionOrSummaryTitle_(rawTitle)) continue;
+        const rowHasNumeric = nextGrid[r].slice(1).some((v) => {
+          if (v === "" || v === null || v === undefined) return false;
+          const n = Number(String(v).replace(/[£$€,\s]/g, ""));
+          return Number.isFinite(n);
+        });
+        if (!rowHasNumeric) continue;
+        const rowNorm = rawTitle.replace(/^\d+\s*[-–]\s*/, "").toLowerCase().trim();
+        if (rowNorm && !freshPl.categories.has(rowNorm)) {
+          while (nextGrid[r].length <= colIdx) nextGrid[r].push("");
+          nextGrid[r][colIdx] = 0;
+        }
+      }
+    }
+
     for (const [norm, item] of freshPl.categories.entries()) {
       const title = String(item?.originalTitle || norm || "").trim();
       if (!title) continue;

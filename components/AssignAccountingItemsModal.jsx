@@ -573,6 +573,14 @@ export default function AssignAccountingItemsModal({
         });
         return;
       }
+      if (pendingStats.assignCount > 0 && pendingStats.netDelta < -0.01) {
+        setOverrunPrompt({
+          kind: "revenue_reduction",
+          projectedTotal: Math.max(0, round2(jobBudgets.billable + pendingStats.netDelta)),
+          currentTotal: jobBudgets.billable,
+        });
+        return;
+      }
     }
 
     if (!isInvoice && !jobBudgets.isJobCosting && jobBudgets.dcBudget > 0) {
@@ -829,6 +837,38 @@ export default function AssignAccountingItemsModal({
             }}
           >
             {item.expenseCategoryType === "passthrough" ? "Pass-through" : "Contractor"}
+          </span>
+        )}
+
+        {(item.isCreditNote || String(item.invoiceType || "").toUpperCase() === "ACCRECCREDIT" || String(item.invoiceType || "").toUpperCase() === "CREDITMEMO" || (isInvoice && (Number(item.amount) || 0) < -0.005)) && (
+          <span
+            style={{
+              fontSize: "10px",
+              fontWeight: 700,
+              padding: "1px 6px",
+              borderRadius: "4px",
+              background: "#fee2e2",
+              color: "#991b1b",
+              border: "1px solid #fecaca",
+            }}
+          >
+            Credit note
+          </span>
+        )}
+
+        {item.matchReason && (
+          <span
+            style={{
+              fontSize: "10px",
+              fontWeight: 600,
+              padding: "1px 6px",
+              borderRadius: "4px",
+              background: "#fef3c7",
+              color: "#92400e",
+              border: "1px solid #fde68a",
+            }}
+          >
+            {item.matchReason}
           </span>
         )}
 
@@ -1505,7 +1545,9 @@ export default function AssignAccountingItemsModal({
             <div style={{ fontSize: "13px", fontWeight: 700, color: "#1e40af" }}>
               {overrunPrompt.kind === "revenue"
                 ? "Increase job revenue to match?"
-                : "Increase job direct costs budget to match?"}
+                : overrunPrompt.kind === "revenue_reduction"
+                  ? "Reduce job revenue for credit note?"
+                  : "Increase job direct costs budget to match?"}
             </div>
             <div style={{ fontSize: "12px", color: "#334155", lineHeight: 1.45 }}>
               {overrunPrompt.kind === "revenue" ? (
@@ -1513,6 +1555,12 @@ export default function AssignAccountingItemsModal({
                   These changes bring total invoiced on this job to{" "}
                   <strong>{fmtMoney(overrunPrompt.projectedTotal, currencySymbol)}</strong>, which exceeds the current job revenue of{" "}
                   <strong>{fmtMoney(overrunPrompt.currentTotal, currencySymbol)}</strong>.
+                </>
+              ) : overrunPrompt.kind === "revenue_reduction" ? (
+                <>
+                  Assigning this credit note reduces net revenue by{" "}
+                  <strong>{fmtMoney(Math.abs(overrunPrompt.currentTotal - overrunPrompt.projectedTotal), currencySymbol)}</strong>{" "}
+                  (to <strong>{fmtMoney(overrunPrompt.projectedTotal, currencySymbol)}</strong>). Choose whether this is a discount/write-off or a credit and re-invoice.
                 </>
               ) : (
                 <>
@@ -1577,7 +1625,9 @@ export default function AssignAccountingItemsModal({
                   cursor: saving ? "wait" : "pointer",
                 }}
               >
-                Increase to {fmtMoney(overrunPrompt.projectedTotal, currencySymbol)}
+                {overrunPrompt.kind === "revenue_reduction"
+                  ? `Reduce to ${fmtMoney(overrunPrompt.projectedTotal, currencySymbol)}`
+                  : `Increase to ${fmtMoney(overrunPrompt.projectedTotal, currencySymbol)}`}
               </button>
             </div>
           </div>

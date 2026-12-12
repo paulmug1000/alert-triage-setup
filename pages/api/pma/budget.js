@@ -43,7 +43,9 @@ import {
   previewPullCurrentExpenses,
   previewPullPrevFyActualExpenses,
   applyPullExpensesToBudget,
+  saveClientTargets,
 } from "../../../services/budgetPmaService.js";
+import { ISO_YM_RE, PROTOTYPE_KEYS as TARGET_PROTOTYPE_KEYS, parseFiniteTargetNumber } from "../../../utils/clientTargetsHelper.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 
 function sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin) {
@@ -433,11 +435,29 @@ export default async function handler(req, res) {
       if (!items || items.length > 150) {
         return res.status(400).json({ success: false, error: "items must be an array of at most 150 items." });
       }
+      let targetMonthIndices = null;
+      if (body.targetMonthIndices !== undefined && body.targetMonthIndices !== null) {
+        if (
+          !Array.isArray(body.targetMonthIndices) ||
+          body.targetMonthIndices.length === 0 ||
+          body.targetMonthIndices.length > 12 ||
+          !body.targetMonthIndices.every((idx) => Number.isInteger(idx) && idx >= 0 && idx <= 11)
+        ) {
+          return res.status(400).json({
+            success: false,
+            error: "targetMonthIndices must be a non-empty array of integers between 0 and 11.",
+          });
+        }
+        targetMonthIndices = body.targetMonthIndices;
+      }
+      const targetMonthLabel = typeof body.targetMonthLabel === "string" ? body.targetMonthLabel.trim().slice(0, 40) : "";
       const result = await applyPullExpensesToBudget({
         clientName,
         clientSheetId,
         masterSheetId,
         selectedFyIdx: body.selectedFyIdx,
+        targetMonthIndices,
+        targetMonthLabel,
         items,
         overwriteMode: body.overwriteMode === "zero-only" ? "zero-only" : "overwrite",
         updateDeliveryPct: body.updateDeliveryPct !== false,
@@ -447,6 +467,55 @@ export default async function handler(req, res) {
           ? body.preserveUncheckedNames.slice(0, 150)
           : [],
         userEmail: sessionUser.email || "",
+      });
+      return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));
+    }
+
+    if (action === "save_targets") {
+      const fyStartYm = String(body.fyStartYm || "").trim();
+      if (!ISO_YM_RE.test(fyStartYm)) {
+        return res.status(400).json({ success: false, error: "Invalid financial year start month (expected YYYY-MM)." });
+      }
+      let monthlyTargetsByYm;
+      if (body.monthlyTargetsByYm !== undefined) {
+        if (!body.monthlyTargetsByYm || typeof body.monthlyTargetsByYm !== "object" || Array.isArray(body.monthlyTargetsByYm)) {
+          return res.status(400).json({ success: false, error: "monthlyTargetsByYm must be a map of YYYY-MM to number." });
+        }
+        const entries = Object.entries(body.monthlyTargetsByYm);
+        if (entries.length > 60) {
+          return res.status(400).json({ success: false, error: "Too many monthly target entries (max 60)." });
+        }
+        monthlyTargetsByYm = {};
+        for (const [k, v] of entries) {
+          if (TARGET_PROTOTYPE_KEYS.has(k) || !ISO_YM_RE.test(k)) {
+            return res.status(400).json({ success: false, error: "Invalid month key in monthlyTargetsByYm." });
+          }
+          const num = parseFiniteTargetNumber(v);
+          if (num === null) {
+            return res.status(400).json({ success: false, error: "Target amounts must be valid finite numbers." });
+          }
+          monthlyTargetsByYm[k] = num;
+        }
+      }
+      let spreadAnnualTotal;
+      if (body.spreadAnnualTotal !== undefined && body.spreadAnnualTotal !== null) {
+        const num = parseFiniteTargetNumber(body.spreadAnnualTotal);
+        if (num === null) {
+          return res.status(400).json({ success: false, error: "spreadAnnualTotal must be a valid finite number." });
+        }
+        spreadAnnualTotal = num;
+      }
+      const result = await saveClientTargets({
+        clientName,
+        clientSheetId,
+        masterSheetId,
+        fyStartYm,
+        fyIdx: Number.isInteger(Number(body.fyIdx)) ? Number(body.fyIdx) : 0,
+        useBudget: typeof body.useBudget === "boolean" ? body.useBudget : undefined,
+        monthlyTargetsByYm,
+        spreadAnnualTotal,
+        userEmail: sessionUser.email || "",
+        isSysAdmin,
       });
       return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));
     }

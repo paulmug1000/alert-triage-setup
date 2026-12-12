@@ -2234,6 +2234,14 @@ export function getProactiveCardTitle(alert, isAdmin = true) {
           ? `Confirmed job protected from deletion — ${jobLabel}`
           : "Confirmed job protected from deletion";
       }
+      if (
+        m.conflict?.kind === "crm_not_found" ||
+        (m.conflict?.kind === "crm_removed" && m.conflict?.wasPresentAtOverride === false)
+      ) {
+        return jobLabel
+          ? `No matching ${toolLabel} deal for forced job — ${jobLabel}`
+          : `No matching ${toolLabel} deal for forced job`;
+      }
       if (m.conflict?.kind === "crm_removed") {
         return jobLabel
           ? `${toolLabel} deal missing for forced job — ${jobLabel}`

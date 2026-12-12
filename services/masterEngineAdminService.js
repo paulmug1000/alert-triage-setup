@@ -3062,7 +3062,7 @@ export async function seedNewClientTemplatesToSupabase(
   );
 
   // 2. Seed relational control/config tables cleanly (zero *_grid columns, zero template_snapshot::*)
-  const [{ error: schedErr }, , existingOutRes] = await Promise.all([
+  const [{ error: schedErr }, , existingOutRes, existingNbSeedRes] = await Promise.all([
     supabase
       .from("sync_schedules")
       .upsert(
@@ -3104,9 +3104,36 @@ export async function seedNewClientTemplatesToSupabase(
       .from("pulse_outgoing_items")
       .select("sheet_row_num")
       .eq("client_id", clientId),
+    supabase
+      .from("pulse_nb_to_find")
+      .select("id")
+      .eq("client_id", clientId)
+      .maybeSingle(),
   ]);
 
   if (schedErr) throw new Error(`sync_schedules seed failed: ${schedErr.message}`);
+
+  if (!existingNbSeedRes?.data?.id) {
+    const { error: nbSeedErr } = await supabase.from("pulse_nb_to_find").upsert(
+      {
+        client_id: clientId,
+        client_name: clientName,
+        use_targets: "No",
+        use_budget_for_targets: "Yes",
+        direct_costs_pct: "0%",
+        budget_rollups: {
+          targetsConfig: {
+            defaultUseBudget: true,
+            useBudgetByFy: {},
+            customTargetsByYm: {},
+          },
+        },
+        updated_at: nowIso,
+      },
+      { onConflict: "client_id" }
+    );
+    if (nbSeedErr) throw new Error(`pulse_nb_to_find seed failed: ${nbSeedErr.message}`);
+  }
 
   const existingRowNums = new Set((existingOutRes?.data || []).map((r) => Number(r.sheet_row_num)));
   const starterOutgoings = buildCanonicalStarterOutgoingItems({ clientId, clientName, nowIso })

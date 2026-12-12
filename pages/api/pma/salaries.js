@@ -8,6 +8,8 @@ import {
   saveSalaryForecastOverride,
   saveDividendsData,
   saveProfitShareRelease,
+  saveEmploymentAllowanceActual,
+  saveEmploymentAllowanceOpeningBalance,
 } from "../../../services/salariesService.js";
 import { getClients } from "../../../services/workspaces.js";
 import { assertSetupClientSheetBinding, canAccessPma, isReadOnlySession } from "../../../services/userPermissions.js";
@@ -291,6 +293,52 @@ export default async function handler(req, res) {
           monthKey: String(monthKey).trim(),
           amount,
           clear: Boolean(clear),
+          sessionUser,
+        });
+        return res.status(200).json(result);
+      }
+
+      if (action === "save_ea_actual") {
+        const { monthKey, amount, source, clear } = req.body || {};
+        const cleanYm = String(monthKey || "").trim();
+        if (!/^\d{4}-\d{2}$/.test(cleanYm)) {
+          return res.status(400).json({ success: false, error: "Valid monthKey (YYYY-MM) is required." });
+        }
+        const isClearing = Boolean(clear);
+        if (!isClearing) {
+          const parsed = Number(typeof amount === "string" ? amount.replace(/[£$€,\s]/g, "").trim() : amount);
+          if (amount === "" || amount === null || amount === undefined || !Number.isFinite(parsed) || parsed < 0 || parsed > 100_000) {
+            return res.status(400).json({ success: false, error: "Actual Employment Allowance amount must be between 0 and 100,000." });
+          }
+        }
+        const result = await saveEmploymentAllowanceActual({
+          masterSheetId,
+          clientSheetId,
+          clientName: clientName || "Client",
+          monthKey: cleanYm,
+          amount,
+          source: String(source || "manual").trim().slice(0, 60) || "manual",
+          clear: isClearing,
+          sessionUser,
+        });
+        return res.status(200).json(result);
+      }
+
+      if (action === "save_ea_opening_balance") {
+        const { amount, clear } = req.body || {};
+        const isClearing = Boolean(clear) || amount === "" || amount === null || amount === undefined;
+        if (!isClearing) {
+          const parsed = Number(typeof amount === "string" ? amount.replace(/[£$€,\s]/g, "").trim() : amount);
+          if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100_000) {
+            return res.status(400).json({ success: false, error: "Opening Employment Allowance balance must be between 0 and 100,000." });
+          }
+        }
+        const result = await saveEmploymentAllowanceOpeningBalance({
+          masterSheetId,
+          clientSheetId,
+          clientName: clientName || "Client",
+          amount,
+          clear: isClearing,
           sessionUser,
         });
         return res.status(200).json(result);

@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { registerHooks } from "node:module";
 import { createInMemorySupabase } from "./in-memory-supabase.mjs";
 import { createInMemorySheets } from "./in-memory-sheets.mjs";
@@ -42,6 +45,13 @@ export function createInMemoryRedis({ isOpen = true } = {}) {
       client.isOpen = false;
       client.isReady = false;
       return "OK";
+    },
+    async disconnect() {
+      client.isOpen = false;
+      client.isReady = false;
+    },
+    async *scanIterator() {
+      // Empty async iterator for offline test compatibility
     },
     duplicate() {
       return createInMemoryRedis({ isOpen: client.isOpen });
@@ -284,8 +294,52 @@ function bootstrapGlobalsAndHooks() {
   globalThis.__pulseHooksRegistered = true;
 
   registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === "googleapis") {
+        return { url: "pulse-offline:googleapis", shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    },
     load(url, context, nextLoad) {
       const normUrl = String(url || "").replace(/\\/g, "/");
+      if (normUrl === "pulse-offline:googleapis") {
+        return {
+          format: "module",
+          shortCircuit: true,
+          source: `
+function blockedGoogleApi(label) {
+  return new Proxy(function () {
+    throw new Error(\`OFFLINE_HARNESS_GOOGLEAPIS_BLOCKED: Refused live googleapis call (\${label}) in offline test\`);
+  }, {
+    get(_t, prop) {
+      if (prop === "then") return undefined;
+      return blockedGoogleApi(\`\${label}.\${String(prop)}\`);
+    },
+    construct() {
+      throw new Error(\`OFFLINE_HARNESS_GOOGLEAPIS_BLOCKED: Refused live googleapis construct (\${label}) in offline test\`);
+    },
+  });
+}
+export const google = {
+  auth: {
+    GoogleAuth: class OfflineBlockedGoogleAuth {
+      constructor() {}
+      async getClient() {
+        throw new Error("OFFLINE_HARNESS_GOOGLEAPIS_BLOCKED: Refused GoogleAuth.getClient() in offline test");
+      }
+      async getAccessToken() {
+        throw new Error("OFFLINE_HARNESS_GOOGLEAPIS_BLOCKED: Refused GoogleAuth.getAccessToken() in offline test");
+      }
+    },
+  },
+  sheets: () => blockedGoogleApi("sheets"),
+  drive: () => blockedGoogleApi("drive"),
+  slides: () => blockedGoogleApi("slides"),
+};
+export default { google };
+`,
+        };
+      }
       if (normUrl.endsWith("/services/supabaseClient.js")) {
         return {
           format: "module",
@@ -363,6 +417,15 @@ export async function withRedisTimeout(promiseOrFn, timeoutMs = 2500, label = "r
 }
 `,
         };
+      }
+      if (
+        normUrl.startsWith("file:") &&
+        !normUrl.includes("/node_modules/") &&
+        normUrl.endsWith(".js") &&
+        /\/(?:services|pages\/api|utils|config)\//.test(normUrl)
+      ) {
+        const source = fs.readFileSync(fileURLToPath(url), "utf8");
+        return { format: "module", shortCircuit: true, source };
       }
       return nextLoad(url, context);
     },

@@ -96,6 +96,7 @@ export const NATIVE_INVOICE_DEFAULT_HEADERS = [
   "CurrencyRate",
   "RechargedAmount",
   "LineBreakdown",
+  "CreditNoteMeta",
 ];
 
 export const INVOICE_LOG_HEADERS_MAP = [
@@ -266,7 +267,7 @@ export function classifyInvoiceRechargedLine_({
 /**
  * 100% verbatim port of summarizeInvoiceLineBreakdown_ (`1_Core_and_Xero.gs:325-350`).
  */
-export function summarizeInvoiceLineBreakdown_(lineEntries = []) {
+export function summarizeInvoiceLineBreakdown_(lineEntries = [], { allowNegative = false } = {}) {
   if (!Array.isArray(lineEntries) || lineEntries.length === 0) {
     return { rechargedAmount: 0, lineBreakdownJson: "" };
   }
@@ -274,7 +275,7 @@ export function summarizeInvoiceLineBreakdown_(lineEntries = []) {
   const compact = lineEntries.slice(0, 25).map((e) => {
     const netAmt = Math.round((Number(e?.netAmount) || 0) * 100) / 100;
     const isRech = Boolean(e?.isRecharged);
-    if (isRech && netAmt > 0) {
+    if (isRech && (allowNegative ? netAmt !== 0 : netAmt > 0)) {
       rechargedSum += netAmt;
     }
     const row = {
@@ -287,10 +288,82 @@ export function summarizeInvoiceLineBreakdown_(lineEntries = []) {
     if (e?.reason) row.rr = String(e.reason);
     return row;
   });
+  const roundedRech = Math.round(rechargedSum * 100) / 100;
   return {
-    rechargedAmount: Math.max(0, Math.round(rechargedSum * 100) / 100),
+    rechargedAmount: allowNegative ? roundedRech : Math.max(0, roundedRech),
     lineBreakdownJson: JSON.stringify(compact),
   };
+}
+
+function getLatestCreditNoteSettledDate_(cn) {
+  if (cn?.FullyPaidOnDate) return cn.FullyPaidOnDate;
+
+  const parseEpoch = (raw) => {
+    if (!raw) return 0;
+    const match = String(raw).match(/\/Date\((\d+)/);
+    if (match) return parseInt(match[1], 10);
+    const d = new Date(raw);
+    return isNaN(d.getTime()) ? 0 : d.getTime();
+  };
+
+  let latestDateRaw = "";
+  let latestMs = 0;
+
+  if (Array.isArray(cn?.Payments)) {
+    cn.Payments.forEach((p) => {
+      if (p?.Status === "DELETED") return;
+      const ms = parseEpoch(p?.Date || p?.DateString);
+      if (ms > latestMs) {
+        latestMs = ms;
+        latestDateRaw = p?.DateString || p?.Date || "";
+      }
+    });
+  }
+
+  if (Array.isArray(cn?.Allocations)) {
+    cn.Allocations.forEach((alloc) => {
+      const ms = parseEpoch(alloc?.DateString || alloc?.Date);
+      if (ms > latestMs) {
+        latestMs = ms;
+        latestDateRaw = alloc?.DateString || alloc?.Date || "";
+      }
+    });
+  }
+
+  if (!latestDateRaw && String(cn?.Status || "").toUpperCase() === "PAID") {
+    latestDateRaw = cn?.DateString || cn?.Date || "";
+  }
+  return latestDateRaw;
+}
+
+function buildXeroCreditNoteMetaJson_(cn) {
+  const allocations = Array.isArray(cn?.Allocations) ? cn.Allocations : [];
+  const allocatedInvoiceNumbers = [];
+  const allocatedInvoiceIds = [];
+  const allocationDates = [];
+  for (const alloc of allocations) {
+    const invNo = String(alloc?.Invoice?.InvoiceNumber || "").trim();
+    const invId = String(alloc?.Invoice?.InvoiceID || "").trim();
+    const aDate = String(alloc?.DateString || alloc?.Date || "").trim();
+    if (invNo && !allocatedInvoiceNumbers.includes(invNo)) allocatedInvoiceNumbers.push(invNo);
+    if (invId && !allocatedInvoiceIds.includes(invId)) allocatedInvoiceIds.push(invId);
+    if (aDate && !allocationDates.includes(aDate)) allocationDates.push(aDate);
+  }
+  const payments = Array.isArray(cn?.Payments)
+    ? cn.Payments.filter((p) => String(p?.Status || "").toUpperCase() !== "DELETED")
+    : [];
+  const refundPaymentDates = payments
+    .map((p) => String(p?.DateString || p?.Date || "").trim())
+    .filter(Boolean);
+  return JSON.stringify({
+    isCreditNote: true,
+    allocatedInvoiceNumbers,
+    allocatedInvoiceIds,
+    allocationDates,
+    hasCashRefund: refundPaymentDates.length > 0,
+    refundPaymentDates,
+    remainingCredit: Math.max(0, Math.round((parseFloat(cn?.RemainingCredit) || 0) * 100) / 100),
+  });
 }
 
 /**
@@ -459,21 +532,23 @@ function formatNewInvoiceLogEntry_(row, tz = "Europe/London") {
   const invNum = String(row[2] || "N/A").trim();
   const clientName = String(row[1] || "Unknown Client").trim();
   const desc = String(row[3] || "No description").trim();
+  const invType = String(row[4] || "").trim().toUpperCase();
+  const isCn = invType === "ACCRECCREDIT" || invType === "CREDITMEMO";
   const subTotal = parseFloat(row[13]) || 0;
   const tax = parseFloat(row[14]) || 0;
-  const vatMark = tax > 0 ? " +VAT" : "";
+  const vatMark = Math.abs(tax) > 0.005 ? " +VAT" : "";
   const sentDate = formatLogDate_(row[5], tz);
   const dueDate = formatLogDate_(row[6], tz);
   const amtStr = formatLogAmount_(subTotal);
-  return `Inv #${invNum} (${clientName} | ${desc}) - Amount: £${amtStr}${vatMark} | Sent: ${sentDate || "N/A"} | Due: ${dueDate || "N/A"}`;
+  return `${isCn ? "CN" : "Inv"} #${invNum} (${clientName} | ${desc}) - Amount: £${amtStr}${vatMark} | Sent: ${sentDate || "N/A"} | Due: ${dueDate || "N/A"}`;
 }
 
 function getInvoiceFieldChanges_(oldRow, newRow, headersMap = INVOICE_LOG_HEADERS_MAP, tz = "Europe/London") {
   const changes = [];
   const maxCols = Math.max(oldRow.length, newRow.length);
   for (let c = 1; c < maxCols; c++) {
-    // Skip LineBreakdown JSON metadata column (col 19 / index 18) from AutoLog noise
-    if (c === 18) continue;
+    // Skip LineBreakdown (idx 18) and CreditNoteMeta (idx 19) JSON metadata columns from AutoLog noise
+    if (c === 18 || c === 19) continue;
     const oldVal = oldRow[c];
     const newVal = newRow[c];
 
@@ -536,7 +611,9 @@ function compareInvoiceRowsEqual_(oldRowRead, newRowRaw) {
   const changes = getInvoiceFieldChanges_(oldRowRead, newRowRaw, INVOICE_LOG_HEADERS_MAP, "Europe/London");
   const oldBk = String(oldRowRead?.[18] || "").replace(/^'/, "").trim();
   const newBk = String(newRowRaw?.[18] || "").replace(/^'/, "").trim();
-  return changes.length === 0 && oldBk === newBk;
+  const oldMeta = String(oldRowRead?.[19] || "").replace(/^'/, "").trim();
+  const newMeta = String(newRowRaw?.[19] || "").replace(/^'/, "").trim();
+  return changes.length === 0 && oldBk === newBk && oldMeta === newMeta;
 }
 
 // ============================================================================
@@ -617,19 +694,18 @@ async function fetchXeroInvoicesRows_({
   });
 
   const getEffectiveValues = (inv) => {
+    // First-class credit notes are ingested as standalone negative ACCRECCREDIT rows,
+    // so keep ACCREC invoices at their original gross amounts (do not subtract AmountCredited).
     const originalTotal = parseFloat(inv.Total) || 0;
-    const credit = parseFloat(inv.AmountCredited) || 0;
-    const effectiveTotal = originalTotal - credit;
-    const ratio = originalTotal > 0 ? effectiveTotal / originalTotal : 1;
     return {
-      total: effectiveTotal,
-      subTotal: (parseFloat(inv.SubTotal) || 0) * ratio,
-      tax: (parseFloat(inv.TotalTax) || 0) * ratio,
-      ratio,
+      total: originalTotal,
+      subTotal: parseFloat(inv.SubTotal) || 0,
+      tax: parseFloat(inv.TotalTax) || 0,
+      ratio: 1,
     };
   };
 
-  const buildXeroLineEntries = (inv, eff) => {
+  const buildXeroLineEntries = (inv, eff, sign = 1) => {
     if (!Array.isArray(inv.LineItems) || inv.LineItems.length === 0) return [];
     const type = String(inv.LineAmountTypes || "Exclusive").toUpperCase();
     return inv.LineItems.map((line) => {
@@ -651,7 +727,7 @@ async function fetchXeroInvoicesRows_({
       });
       return {
         description: line.Description || "",
-        netAmount: lineSubTotal,
+        netAmount: lineSubTotal * sign,
         accountCode: acctCode,
         accountName: acctMeta?.name || "",
         isRecharged: cls.isRecharged,
@@ -667,9 +743,13 @@ async function fetchXeroInvoicesRows_({
       const isPaid = inv.Status === "PAID";
       const parentRef = inv.Reference || "";
       const eff = getEffectiveValues(inv);
-      const lineEntries = buildXeroLineEntries(inv, eff);
-      const cashPaid = parseFloat(inv.AmountPaid) || 0;
-      const currentBalance = Math.max(0, Math.round((eff.total - cashPaid) * 100) / 100);
+      const lineEntries = buildXeroLineEntries(inv, eff, 1);
+      const rawAmountDue =
+        inv.AmountDue !== undefined && inv.AmountDue !== null && inv.AmountDue !== ""
+          ? Math.max(0, parseFloat(inv.AmountDue) || 0)
+          : Math.max(0, Math.round((eff.total - (parseFloat(inv.AmountPaid) || 0)) * 100) / 100);
+      const settledTotal = isPaid ? eff.total : Math.max(0, Math.round((eff.total - rawAmountDue) * 100) / 100);
+      const currentBalance = isPaid ? 0 : rawAmountDue;
 
       if (Array.isArray(inv.LineItems) && inv.LineItems.length > 0) {
         const type = String(inv.LineAmountTypes || "Exclusive").toUpperCase();
@@ -696,14 +776,14 @@ async function fetchXeroInvoicesRows_({
 
         const rawLinePaids = rawLineFinancials.map((fin) => {
           if (isPaid || currentBalance <= 0.005) return fin.lineTotal;
-          if (cashPaid <= 0.005) return 0;
+          if (settledTotal <= 0.005) return 0;
           const lineRatio = eff.total > 0 ? fin.lineTotal / eff.total : 1 / inv.LineItems.length;
-          return Math.round(cashPaid * lineRatio * 100) / 100;
+          return Math.round(settledTotal * lineRatio * 100) / 100;
         });
 
-        if (!isPaid && currentBalance > 0.005 && cashPaid > 0.005 && inv.LineItems.length > 0) {
+        if (!isPaid && currentBalance > 0.005 && settledTotal > 0.005 && inv.LineItems.length > 0) {
           const sumLinePaids = rawLinePaids.reduce((s, p) => s + p, 0);
-          const paidDiff = Math.round((cashPaid - sumLinePaids) * 100) / 100;
+          const paidDiff = Math.round((settledTotal - sumLinePaids) * 100) / 100;
           if (Math.abs(paidDiff) > 0 && Math.abs(paidDiff) <= 0.05) {
             let maxIdx = 0;
             for (let li = 1; li < rawLinePaids.length; li++) {
@@ -746,6 +826,7 @@ async function fetchXeroInvoicesRows_({
             inv.CurrencyRate,
             lineSummary.rechargedAmount,
             lineSummary.lineBreakdownJson,
+            "",
           ]);
         });
       }
@@ -753,9 +834,12 @@ async function fetchXeroInvoicesRows_({
   } else {
     for (const invoice of invoices) {
       const eff = getEffectiveValues(invoice);
-      const lineSummary = summarizeInvoiceLineBreakdown_(buildXeroLineEntries(invoice, eff));
-      const cashPaid = parseFloat(invoice.AmountPaid) || 0;
-      const newBalance = eff.total - cashPaid;
+      const lineSummary = summarizeInvoiceLineBreakdown_(buildXeroLineEntries(invoice, eff, 1));
+      const newBalance =
+        invoice.AmountDue !== undefined && invoice.AmountDue !== null && invoice.AmountDue !== ""
+          ? Math.max(0, parseFloat(invoice.AmountDue) || 0)
+          : Math.max(0, Math.round((eff.total - (parseFloat(invoice.AmountPaid) || 0)) * 100) / 100);
+      const cashPaid = Math.max(0, Math.round((eff.total - newBalance) * 100) / 100);
       const invoicePaidDate = getLatestInvoicePaymentDate_(invoice);
 
       mappedData.push([
@@ -778,6 +862,153 @@ async function fetchXeroInvoicesRows_({
         invoice.CurrencyRate,
         lineSummary.rechargedAmount,
         lineSummary.lineBreakdownJson,
+        "",
+      ]);
+    }
+  }
+
+  // Pull customer credit notes (`ACCRECCREDIT`) as first-class negative rows dated on each credit note's own issue date
+  let allCreditNotes = [];
+  let cnPage = 1;
+  let keepFetchingCn = true;
+  const cnBaseUrl = "https://api.xero.com/api.xro/2.0/CreditNotes?where=Type%3d%3d%22ACCRECCREDIT%22&order=Date%20DESC";
+  while (keepFetchingCn) {
+    if (cnPage > 1 || allInvoices.length > 0) await sleeper(350);
+    const cnRes = await fetchXeroWithRetry_(
+      `${cnBaseUrl}&page=${cnPage}`,
+      { headers },
+      { label: `Xero ACCRECCREDIT CreditNotes p${cnPage}`, fetchImpl, sleepImpl: sleeper }
+    );
+    if (!cnRes.ok) {
+      throw new Error(`Xero CreditNotes API Error on Page ${cnPage}: ${cnRes.text || cnRes.status}`);
+    }
+    const pageCns = Array.isArray(cnRes.json?.CreditNotes) ? cnRes.json.CreditNotes : [];
+    if (pageCns.length > 0) {
+      allCreditNotes = allCreditNotes.concat(pageCns);
+      const lastCn = pageCns[pageCns.length - 1];
+      const lastCnDate = new Date(lastCn.DateString || lastCn.Date);
+      if (lastCnDate < cutoffDate || pageCns.length < 100) keepFetchingCn = false;
+      else cnPage++;
+    } else {
+      keepFetchingCn = false;
+    }
+    if (keepFetchingCn && cnPage > 200) {
+      throw new Error("Xero credit note pagination exceeded 200-page safety limit; aborting sync to prevent partial truncation.");
+    }
+  }
+
+  const creditNotes = allCreditNotes.filter((cn) => {
+    const cnDate = new Date(cn.DateString || cn.Date);
+    return !(cnDate < cutoffDate);
+  });
+
+  for (const cn of creditNotes) {
+    const rawStatus = String(cn.Status || "").trim().toUpperCase();
+    const isVoidOrDeleted = rawStatus === "VOIDED" || rawStatus === "DELETED";
+    const isPaidCn = rawStatus === "PAID";
+    const sentToContactFlag = Boolean(cn.SentToContact === true || rawStatus === "AUTHORISED" || isPaidCn);
+    const absTotal = Math.abs(parseFloat(cn.Total) || 0);
+    const absSubTotal = Math.abs(parseFloat(cn.SubTotal) || 0);
+    const absTax = Math.abs(parseFloat(cn.TotalTax) || 0);
+    const remCredit = isVoidOrDeleted || rawStatus === "DRAFT"
+      ? 0
+      : Math.min(absTotal, Math.max(0, parseFloat(cn.RemainingCredit) || 0));
+    const appliedOrRefunded = Math.max(0, Math.round((absTotal - remCredit) * 100) / 100);
+    const cnDateStr = cn.DateString || cn.Date || "";
+    const settledDate = getLatestCreditNoteSettledDate_(cn);
+    const cnMetaJson = buildXeroCreditNoteMetaJson_(cn);
+    const cnMetaObj = JSON.parse(cnMetaJson);
+    const allocLabel = cnMetaObj.allocatedInvoiceNumbers.length > 0
+      ? `Credit for ${cnMetaObj.allocatedInvoiceNumbers.join(", ")}`
+      : "";
+    const parentRef = String(cn.Reference || "").trim() || allocLabel;
+    const cnNumber = String(cn.CreditNoteNumber || cn.CreditNoteID || "").trim();
+    const lineEntries = buildXeroLineEntries(cn, { ratio: 1 }, -1);
+
+    if (importMode === "Lines" && Array.isArray(cn.LineItems) && cn.LineItems.length > 0) {
+      const type = String(cn.LineAmountTypes || "Exclusive").toUpperCase();
+      const rawLineFinancials = cn.LineItems.map((line) => {
+        const rawLineAmt = Math.abs(parseFloat(line.LineAmount) || 0);
+        const rawLineTax = Math.abs(parseFloat(line.TaxAmount) || 0);
+        let lineTotal = 0;
+        let lineSubTotal = 0;
+        if (type === "INCLUSIVE") {
+          lineTotal = rawLineAmt;
+          lineSubTotal = rawLineAmt - rawLineTax;
+        } else {
+          lineSubTotal = rawLineAmt;
+          lineTotal = rawLineAmt + rawLineTax;
+        }
+        return {
+          lineTotal: Math.round(lineTotal * 100) / 100,
+          lineSubTotal,
+          lineTax: rawLineTax,
+        };
+      });
+
+      const rawLinePaids = rawLineFinancials.map((fin) => {
+        if (isPaidCn || remCredit <= 0.005) return fin.lineTotal;
+        if (appliedOrRefunded <= 0.005) return 0;
+        const lineRatio = absTotal > 0 ? fin.lineTotal / absTotal : 1 / cn.LineItems.length;
+        return Math.round(appliedOrRefunded * lineRatio * 100) / 100;
+      });
+
+      cn.LineItems.forEach((line, index) => {
+        const lineId = `${cn.CreditNoteID}-${index + 1}`;
+        const lineCnNumber = `${cnNumber}-${index + 1}`;
+        const lineDesc = String(line.Description || "").trim();
+        const combinedRef = [parentRef, lineDesc].filter(Boolean).join(" - ");
+        const fin = rawLineFinancials[index];
+        const linePaid = rawLinePaids[index];
+        const lineDue = Math.max(0, Math.round((fin.lineTotal - linePaid) * 100) / 100);
+        const lineSummary = summarizeInvoiceLineBreakdown_(lineEntries[index] ? [lineEntries[index]] : [], { allowNegative: true });
+
+        mappedData.push([
+          lineId,
+          cn.Contact?.Name,
+          lineCnNumber,
+          combinedRef,
+          "ACCRECCREDIT",
+          cnDateStr,
+          cnDateStr,
+          cn.Status,
+          lineDue > 0 ? -lineDue : 0,
+          linePaid > 0 ? -linePaid : 0,
+          fin.lineTotal > 0 ? -fin.lineTotal : 0,
+          settledDate,
+          sentToContactFlag,
+          fin.lineSubTotal > 0 ? -fin.lineSubTotal : 0,
+          fin.lineTax > 0 ? -fin.lineTax : 0,
+          cn.CurrencyCode,
+          cn.CurrencyRate,
+          lineSummary.rechargedAmount,
+          lineSummary.lineBreakdownJson,
+          cnMetaJson,
+        ]);
+      });
+    } else {
+      const lineSummary = summarizeInvoiceLineBreakdown_(lineEntries, { allowNegative: true });
+      mappedData.push([
+        cn.CreditNoteID,
+        cn.Contact?.Name,
+        cnNumber,
+        parentRef,
+        "ACCRECCREDIT",
+        cnDateStr,
+        cnDateStr,
+        cn.Status,
+        remCredit > 0 ? -remCredit : 0,
+        appliedOrRefunded > 0 ? -appliedOrRefunded : 0,
+        absTotal > 0 ? -absTotal : 0,
+        settledDate,
+        sentToContactFlag,
+        absSubTotal > 0 ? -absSubTotal : 0,
+        absTax > 0 ? -absTax : 0,
+        cn.CurrencyCode,
+        cn.CurrencyRate,
+        lineSummary.rechargedAmount,
+        lineSummary.lineBreakdownJson,
+        cnMetaJson,
       ]);
     }
   }
@@ -927,14 +1158,70 @@ async function fetchQuickBooksInvoicesRows_({
     await sleeper(200);
   }
 
-  if (allInvoices.length === 0) {
+  let allCreditMemos = [];
+  let cmStartPosition = 1;
+  while (true) {
+    const cmQuery = encodeURIComponent(
+      `SELECT * FROM CreditMemo WHERE TxnDate >= '${dateStr}' STARTPOSITION ${cmStartPosition} MAXRESULTS ${pageSize}`
+    );
+    const cmRes = await fetchQuickBooksWithRetry_(
+      `${baseUrl}/v3/company/${safeRealmId}/query?query=${cmQuery}`,
+      { headers, fetchImpl, sleepImpl: sleeper },
+      { label: "QB CreditMemos Query", fetchImpl, sleepImpl: sleeper }
+    );
+    if (!cmRes.ok) {
+      throw new Error(`API CreditMemo request failed: ${cmRes.text || cmRes.status}`);
+    }
+    const cmsOnPage = cmRes.json?.QueryResponse?.CreditMemo;
+    if (Array.isArray(cmsOnPage) && cmsOnPage.length > 0) {
+      allCreditMemos = allCreditMemos.concat(cmsOnPage);
+      cmStartPosition += cmsOnPage.length;
+      if (cmsOnPage.length < pageSize) break;
+    } else {
+      break;
+    }
+    await sleeper(200);
+  }
+
+  if (allInvoices.length === 0 && allCreditMemos.length === 0) {
     return [];
+  }
+
+  const creditMemoDateById = new Map();
+  const allocatedInvByCmId = new Map();
+  for (const cm of allCreditMemos) {
+    if (cm?.Id) {
+      creditMemoDateById.set(String(cm.Id), cm.TxnDate || "");
+      allocatedInvByCmId.set(String(cm.Id), { invNos: [], invIds: [] });
+    }
+  }
+  for (const inv of allInvoices) {
+    if (Array.isArray(inv?.LinkedTxn)) {
+      for (const txn of inv.LinkedTxn) {
+        if (txn?.TxnType === "CreditMemo" && txn?.TxnId) {
+          const cid = String(txn.TxnId);
+          if (!allocatedInvByCmId.has(cid)) allocatedInvByCmId.set(cid, { invNos: [], invIds: [] });
+          const entry = allocatedInvByCmId.get(cid);
+          const docNo = String(inv.DocNumber || "").trim();
+          const iid = String(inv.Id || "").trim();
+          if (docNo && !entry.invNos.includes(docNo)) entry.invNos.push(docNo);
+          if (iid && !entry.invIds.includes(iid)) entry.invIds.push(iid);
+        }
+      }
+    }
   }
 
   const paymentIdsToFetch = [];
   for (const inv of allInvoices) {
     if (Array.isArray(inv?.LinkedTxn)) {
       for (const txn of inv.LinkedTxn) {
+        if (txn?.TxnType === "Payment" && txn?.TxnId) paymentIdsToFetch.push(txn.TxnId);
+      }
+    }
+  }
+  for (const cm of allCreditMemos) {
+    if (Array.isArray(cm?.LinkedTxn)) {
+      for (const txn of cm.LinkedTxn) {
         if (txn?.TxnType === "Payment" && txn?.TxnId) paymentIdsToFetch.push(txn.TxnId);
       }
     }
@@ -984,8 +1271,8 @@ async function fetchQuickBooksInvoicesRows_({
     // Non-fatal
   }
 
-  const buildQBLineEntry = (line, ratioVal) => {
-    const netAmount = Math.round((parseFloat(line.Amount) || 0) * ratioVal * 100) / 100;
+  const buildQBLineEntry = (line, ratioVal, sign = 1) => {
+    const netAmount = Math.round((parseFloat(line.Amount) || 0) * ratioVal * sign * 100) / 100;
     const itemRef = line.SalesItemLineDetail?.ItemRef || {};
     const itemObj = qbItemMap[String(itemRef.value || "")] || null;
     const acctId = String(line.SalesItemLineDetail?.ItemAccountRef?.value || itemObj?.IncomeAccountRef?.value || "");
@@ -1029,18 +1316,12 @@ async function fetchQuickBooksInvoicesRows_({
   const mappedData = [];
 
   for (const inv of allInvoices) {
+    // First-class CreditMemos are emitted separately; keep Invoice rows at gross original values
     const originalTotal = parseFloat(inv.TotalAmt) || 0;
-    let totalCredit = 0;
-    if (Array.isArray(inv.LinkedTxn)) {
-      for (const txn of inv.LinkedTxn) {
-        if (txn.TxnType === "CreditMemo") totalCredit += parseFloat(txn.Amount) || 0;
-      }
-    }
-
-    const effectiveTotal = originalTotal - totalCredit;
-    const ratio = originalTotal > 0 ? effectiveTotal / originalTotal : 1;
-    const originalTax = inv.TxnTaxDetail?.TotalTax || 0;
-    const effectiveTax = originalTax * ratio;
+    const effectiveTotal = originalTotal;
+    const ratio = 1;
+    const originalTax = parseFloat(inv.TxnTaxDetail?.TotalTax) || 0;
+    const effectiveTax = originalTax;
 
     const status = getStatus(inv);
     const isPaid = status === "PAID";
@@ -1052,12 +1333,15 @@ async function fetchQuickBooksInvoicesRows_({
         if (txn.TxnType === "Payment" && paymentDateMap.has(txn.TxnId)) {
           const pDate = paymentDateMap.get(txn.TxnId);
           if (pDate > latestDate) latestDate = pDate;
+        } else if (txn.TxnType === "CreditMemo" && creditMemoDateById.has(String(txn.TxnId))) {
+          const cmDate = creditMemoDateById.get(String(txn.TxnId));
+          if (cmDate && cmDate > latestDate) latestDate = cmDate;
         }
       }
       fullyPaidDate = latestDate;
     }
 
-    const currentBalance = Math.max(0, parseFloat(inv.Balance) || 0);
+    const currentBalance = isPaid ? 0 : Math.max(0, parseFloat(inv.Balance) || 0);
     const cashPaid = Math.max(0, Math.round((effectiveTotal - currentBalance) * 100) / 100);
 
     if (importMode === "Lines") {
@@ -1131,7 +1415,7 @@ async function fetchQuickBooksInvoicesRows_({
           const lineTotal = rawLineTotals[index];
           const lineAmountPaid = rawLinePaids[index];
           const lineAmountDue = Math.max(0, Math.round((lineTotal - lineAmountPaid) * 100) / 100);
-          const lineSummary = summarizeInvoiceLineBreakdown_([buildQBLineEntry(line, ratio)]);
+          const lineSummary = summarizeInvoiceLineBreakdown_([buildQBLineEntry(line, ratio, 1)]);
 
           mappedData.push([
             lineId,
@@ -1153,16 +1437,17 @@ async function fetchQuickBooksInvoicesRows_({
             inv.ExchangeRate || 1,
             lineSummary.rechargedAmount,
             lineSummary.lineBreakdownJson,
+            "",
           ]);
         });
       }
     } else {
-      const rawBal = parseFloat(inv.Balance) || 0;
+      const rawBal = Math.max(0, parseFloat(inv.Balance) || 0);
       const wholeCashPaid = effectiveTotal - rawBal;
       const validWholeLines = Array.isArray(inv.Line)
         ? inv.Line.filter((l) => l.DetailType === "SalesItemLineDetail")
         : [];
-      const wholeSummary = summarizeInvoiceLineBreakdown_(validWholeLines.map((l) => buildQBLineEntry(l, ratio)));
+      const wholeSummary = summarizeInvoiceLineBreakdown_(validWholeLines.map((l) => buildQBLineEntry(l, ratio, 1)));
 
       mappedData.push([
         inv.Id,
@@ -1184,6 +1469,136 @@ async function fetchQuickBooksInvoicesRows_({
         inv.ExchangeRate || 1,
         wholeSummary.rechargedAmount,
         wholeSummary.lineBreakdownJson,
+        "",
+      ]);
+    }
+  }
+
+  for (const cm of allCreditMemos) {
+    const absTotal = Math.abs(parseFloat(cm.TotalAmt) || 0);
+    const absTax = Math.abs(parseFloat(cm.TxnTaxDetail?.TotalTax) || 0);
+    const absSubTotal = Math.max(0, Math.round((absTotal - absTax) * 100) / 100);
+    const remCredit = Math.min(absTotal, Math.max(0, parseFloat(cm.RemainingCredit ?? cm.Balance) || 0));
+    const appliedAmt = Math.max(0, Math.round((absTotal - remCredit) * 100) / 100);
+    const cmStatus = remCredit <= 0.005 ? "PAID" : "AWAITING_PAYMENT";
+    let cmSettledDate = "";
+    if (Array.isArray(cm.LinkedTxn)) {
+      let latestDate = "";
+      for (const txn of cm.LinkedTxn) {
+        if (txn?.TxnType === "Payment" && paymentDateMap.has(txn.TxnId)) {
+          const pDate = paymentDateMap.get(txn.TxnId);
+          if (pDate > latestDate) latestDate = pDate;
+        }
+      }
+      cmSettledDate = latestDate;
+    }
+    if (!cmSettledDate && cmStatus === "PAID") cmSettledDate = cm.TxnDate || "";
+
+    const cmAlloc = allocatedInvByCmId.get(String(cm.Id || "")) || { invNos: [], invIds: [] };
+    const cmMetaJson = JSON.stringify({
+      isCreditNote: true,
+      allocatedInvoiceNumbers: cmAlloc.invNos,
+      allocatedInvoiceIds: cmAlloc.invIds,
+      allocationDates: cm.TxnDate ? [cm.TxnDate] : [],
+      hasCashRefund: Boolean(Array.isArray(cm.LinkedTxn) && cm.LinkedTxn.some((t) => t?.TxnType === "Payment")),
+      refundPaymentDates: cmSettledDate ? [cmSettledDate] : [],
+      remainingCredit: Math.round(remCredit * 100) / 100,
+    });
+    const cmNumber = String(cm.DocNumber || `CM-${cm.Id}`).trim();
+    const allocLabel = cmAlloc.invNos.length > 0 ? `Credit for ${cmAlloc.invNos.join(", ")}` : "";
+    const parentRef = String(cm.PrivateNote || "").trim() || allocLabel;
+    const validCmLines = Array.isArray(cm.Line)
+      ? cm.Line.filter((l) => l.DetailType === "SalesItemLineDetail")
+      : [];
+
+    if (importMode === "Lines" && validCmLines.length > 0) {
+      const totalLineNet = validCmLines.reduce((sum, l) => sum + Math.abs(parseFloat(l.Amount) || 0), 0);
+      let rawLineTaxes = validCmLines.map((line) => {
+        if (absTax === 0) return 0;
+        const origLineAmt = Math.abs(parseFloat(line.Amount) || 0);
+        const taxCodeId = String(line.SalesItemLineDetail?.TaxCodeRef?.value || line.TaxCodeRef?.value || "").trim();
+        if (taxCodeId && taxCodeRateMap && taxCodeRateMap[taxCodeId] !== undefined) {
+          return Math.round(origLineAmt * taxCodeRateMap[taxCodeId] * 100) / 100;
+        }
+        return totalLineNet > 0 ? (origLineAmt / totalLineNet) * absTax : 0;
+      });
+      const sumLineTaxes = rawLineTaxes.reduce((s, t) => s + t, 0);
+      const taxDiff = Math.round((absTax - sumLineTaxes) * 100) / 100;
+      if (Math.abs(taxDiff) > 0 && Math.abs(taxDiff) <= 0.05 && validCmLines.length > 0) {
+        rawLineTaxes[0] = Math.round(((rawLineTaxes[0] || 0) + taxDiff) * 100) / 100;
+      }
+
+      const rawLineTotals = validCmLines.map((line, idx) =>
+        Math.round((Math.abs(parseFloat(line.Amount) || 0) + (rawLineTaxes[idx] || 0)) * 100) / 100
+      );
+      const rawLinePaids = rawLineTotals.map((lt) => {
+        if (cmStatus === "PAID" || remCredit <= 0.005) return lt;
+        if (appliedAmt <= 0.005) return 0;
+        const lr = absTotal > 0 ? lt / absTotal : 1 / validCmLines.length;
+        return Math.round(appliedAmt * lr * 100) / 100;
+      });
+
+      validCmLines.forEach((line, index) => {
+        const lineId = `CM-${cm.Id}-${index + 1}`;
+        const lineNumber = `${cmNumber}-${index + 1}`;
+        const lineDesc = String(line.Description || "").trim();
+        const combinedRef = [parentRef, lineDesc].filter(Boolean).join(" - ");
+        const lineSub = Math.abs(parseFloat(line.Amount) || 0);
+        const lineTax = rawLineTaxes[index] || 0;
+        const lineTotal = rawLineTotals[index];
+        const linePaid = rawLinePaids[index];
+        const lineDue = Math.max(0, Math.round((lineTotal - linePaid) * 100) / 100);
+        const lineSummary = summarizeInvoiceLineBreakdown_([buildQBLineEntry(line, 1, -1)], { allowNegative: true });
+
+        mappedData.push([
+          lineId,
+          cm.CustomerRef?.name || "N/A",
+          lineNumber,
+          combinedRef,
+          "CREDITMEMO",
+          cm.TxnDate,
+          cm.TxnDate,
+          cmStatus,
+          lineDue > 0 ? -lineDue : 0,
+          linePaid > 0 ? -linePaid : 0,
+          lineTotal > 0 ? -lineTotal : 0,
+          cmSettledDate,
+          true,
+          lineSub > 0 ? -lineSub : 0,
+          lineTax > 0 ? -lineTax : 0,
+          cm.CurrencyRef?.value,
+          cm.ExchangeRate || 1,
+          lineSummary.rechargedAmount,
+          lineSummary.lineBreakdownJson,
+          cmMetaJson,
+        ]);
+      });
+    } else {
+      const wholeSummary = summarizeInvoiceLineBreakdown_(
+        validCmLines.map((l) => buildQBLineEntry(l, 1, -1)),
+        { allowNegative: true }
+      );
+      mappedData.push([
+        `CM-${cm.Id}`,
+        cm.CustomerRef?.name || "N/A",
+        cmNumber,
+        parentRef,
+        "CREDITMEMO",
+        cm.TxnDate,
+        cm.TxnDate,
+        cmStatus,
+        remCredit > 0 ? -remCredit : 0,
+        appliedAmt > 0 ? -appliedAmt : 0,
+        absTotal > 0 ? -absTotal : 0,
+        cmSettledDate,
+        true,
+        absSubTotal > 0 ? -absSubTotal : 0,
+        absTax > 0 ? -absTax : 0,
+        cm.CurrencyRef?.value,
+        cm.ExchangeRate || 1,
+        wholeSummary.rechargedAmount,
+        wholeSummary.lineBreakdownJson,
+        cmMetaJson,
       ]);
     }
   }
@@ -1377,10 +1792,13 @@ export async function pullNativeAccountingInvoices(ctx, options = {}) {
 
   const headerSelfHealFn = (hdrRow) => {
     const out = [...hdrRow];
-    while (out.length < 19) out.push("");
+    while (out.length < 20) out.push("");
     if (!String(out[17] || "").trim() || !String(out[18] || "").trim()) {
       out[17] = "RechargedAmount";
       out[18] = "LineBreakdown";
+    }
+    if (!String(out[19] || "").trim()) {
+      out[19] = "CreditNoteMeta";
     }
     return out;
   };
@@ -1700,21 +2118,34 @@ export function buildQBBillDetails_({
   const toGbp = (n) => round2((Number(n) || 0) * currencyRate);
 
   const allLines = Array.isArray(item.Line) ? item.Line : [];
+  const isDeposit = entityType === "Deposit";
+  const hasExpenseAccount = (acctId) => {
+    if (!acctId) return false;
+    const key = String(acctId);
+    if (accountMap instanceof Map) return accountMap.has(key);
+    if (accountMap && typeof accountMap === "object") return Object.prototype.hasOwnProperty.call(accountMap, key);
+    return true;
+  };
   const expenseLines = allLines.filter(
     (l) =>
       l &&
       (l.DetailType === "AccountBasedExpenseLineDetail" ||
         l.DetailType === "ItemBasedExpenseLineDetail" ||
-        l.DetailType === "JournalEntryLineDetail")
+        l.DetailType === "JournalEntryLineDetail" ||
+        (isDeposit &&
+          l.DetailType === "DepositLineDetail" &&
+          hasExpenseAccount(l.DepositLineDetail?.AccountRef?.value)))
   );
   const computedLineNet =
     totalLineNet !== null && totalLineNet !== undefined
       ? Number(totalLineNet) || 0
-      : expenseLines.reduce((s, l) => s + (Number(l.Amount) || 0), 0);
+      : expenseLines.reduce((s, l) => s + (isDeposit ? -(Number(l.Amount) || 0) : Number(l.Amount) || 0), 0);
   const computedTotalTax =
     totalTax !== null && totalTax !== undefined
       ? Number(totalTax) || 0
-      : Number(item.TxnTaxDetail?.TotalTax) || 0;
+      : isDeposit
+        ? -(Number(item.TxnTaxDetail?.TotalTax) || 0)
+        : Number(item.TxnTaxDetail?.TotalTax) || 0;
 
   let totalCredit = 0;
   if (entityType === "Bill" && Array.isArray(item.LinkedTxn)) {
@@ -1778,11 +2209,18 @@ export function buildQBBillDetails_({
       customerName = String(d.Entity?.EntityRef?.name || "").trim();
       className = String(d.ClassRef?.name || "").trim();
       taxType = String(d.TaxCodeRef?.value || "").trim();
+    } else if (l.DetailType === "DepositLineDetail") {
+      const d = l.DepositLineDetail || {};
+      acctRef = d.AccountRef || null;
+      customerName = String(d.Entity?.name || "").trim();
+      className = String(d.ClassRef?.name || "").trim();
+      taxType = String(d.TaxCodeRef?.value || "").trim();
     }
 
     const accountCode = acctRef?.value ? lookupAccountCode(acctRef.value, acctRef.name) : "";
     const accountName = String(acctRef?.name || itemName || "").trim();
-    const net = round2((Number(l.Amount) || 0) * effectiveCreditRatio);
+    const rawLineAmt = isDeposit ? -(Number(l.Amount) || 0) : Number(l.Amount) || 0;
+    const net = round2(rawLineAmt * effectiveCreditRatio);
     let vat = 0;
     if (computedTotalTax !== 0) {
       if (taxType && taxCodeRateMap && taxCodeRateMap[taxType] !== undefined) {
@@ -1849,7 +2287,9 @@ export function buildQBBillDetails_({
     entityType,
     parentId: String(item.Id || "").trim(),
     lineId: targetLineId,
-    supplierName: String(item.VendorRef?.name || item.EntityRef?.name || "").trim(),
+    supplierName: String(
+      item.VendorRef?.name || item.EntityRef?.name || (isDeposit ? line.DepositLineDetail?.Entity?.name : "") || ""
+    ).trim(),
     lineDescription: String(line.Description || "").replace(/[\r\n]+/g, " - ").trim(),
     memo: String(item.PrivateNote || "").replace(/[\r\n]+/g, " - ").trim(),
     invoiceNumber: docNum,
@@ -1858,7 +2298,11 @@ export function buildQBBillDetails_({
         ? docNum
           ? `Manual Journal - ${docNum}`
           : "Manual Journal"
-        : docNum,
+        : isDeposit
+          ? docNum
+            ? `Deposit - ${docNum}`
+            : "Deposit"
+          : docNum,
     paymentTerms: String(item.SalesTermRef?.name || "").trim(),
     department: String(item.DepartmentRef?.name || "").trim(),
     accountCode: curMeta.accountCode,
@@ -2492,7 +2936,7 @@ async function fetchQBCostTransactions_({
 
   const accountList = await fetchQBExpenseAccountsList_({ accessToken, realmId: safeRealmId, fetchImpl });
   const accountMap = new Map();
-  accountList.forEach((acc) => accountMap.set(acc.id, acc.code));
+  accountList.forEach((acc) => accountMap.set(String(acc.id), acc.code));
 
   const itemExpenseAccountMap = new Map();
   try {
@@ -2549,8 +2993,11 @@ async function fetchQBCostTransactions_({
         datePaid = item.TxnDate;
       }
 
+      const isDeposit = type === "Deposit";
       const vendorName = item.VendorRef?.name || item.EntityRef?.name || "";
-      const totalTax = item.TxnTaxDetail?.TotalTax || 0;
+      const totalTax = isDeposit
+        ? -(parseFloat(item.TxnTaxDetail?.TotalTax) || 0)
+        : item.TxnTaxDetail?.TotalTax || 0;
       let totalLineNet = 0;
       for (const l of item.Line || []) {
         if (
@@ -2559,6 +3006,13 @@ async function fetchQBCostTransactions_({
           l.DetailType === "JournalEntryLineDetail"
         ) {
           totalLineNet += l.Amount || 0;
+        } else if (
+          isDeposit &&
+          l.DetailType === "DepositLineDetail" &&
+          l.DepositLineDetail?.AccountRef?.value &&
+          accountMap.has(String(l.DepositLineDetail.AccountRef.value))
+        ) {
+          totalLineNet += -(parseFloat(l.Amount) || 0);
         }
       }
 
@@ -2584,7 +3038,8 @@ async function fetchQBCostTransactions_({
         const rawDesc = String(line.Description || item.PrivateNote || type || "Direct Spend")
           .replace(/[\r\n]+/g, " - ")
           .trim();
-        const supplier = (vendorName || "").trim();
+        const lineEntityName = isDeposit ? String(line.DepositLineDetail?.Entity?.name || "").trim() : "";
+        const supplier = (lineEntityName || vendorName || "").trim();
         const fullDesc =
           supplier && rawDesc.toLowerCase().startsWith(supplier.toLowerCase())
             ? rawDesc
@@ -2596,6 +3051,11 @@ async function fetchQBCostTransactions_({
           acctRef = line.AccountBasedExpenseLineDetail.AccountRef;
         } else if (line.DetailType === "JournalEntryLineDetail") {
           acctRef = line.JournalEntryLineDetail.AccountRef;
+        } else if (isDeposit && line.DetailType === "DepositLineDetail") {
+          const depAcctRef = line.DepositLineDetail?.AccountRef || null;
+          if (depAcctRef?.value && accountMap.has(String(depAcctRef.value))) {
+            acctRef = depAcctRef;
+          }
         } else if (line.DetailType === "ItemBasedExpenseLineDetail") {
           const itemId = String(line.ItemBasedExpenseLineDetail.ItemRef?.value || "");
           const mappedExpenseAcct = itemId ? itemExpenseAccountMap.get(itemId) : null;
@@ -2611,15 +3071,17 @@ async function fetchQBCostTransactions_({
         }
 
         if (acctRef && acctRef.value) {
-          const matchedCode = accountMap.get(acctRef.value) || acctRef.name;
+          const matchedCode = accountMap.get(String(acctRef.value)) || acctRef.name;
           const shouldInclude = fetchAllExpenses || (targetCodes && targetCodes.includes(matchedCode)) || isItemBased;
           if (!shouldInclude) continue;
 
-          const rawLineNet = line.Amount || 0;
+          const rawLineNet = isDeposit ? -(parseFloat(line.Amount) || 0) : line.Amount || 0;
+          if (isDeposit && Math.abs(rawLineNet) < 0.001) continue;
           const net = Math.round(rawLineNet * creditRatio * 100) / 100;
           const lineTaxCodeId = String(
             line.AccountBasedExpenseLineDetail?.TaxCodeRef?.value ||
             line.ItemBasedExpenseLineDetail?.TaxCodeRef?.value ||
+            line.DepositLineDetail?.TaxCodeRef?.value ||
             line.TaxCodeRef?.value ||
             ""
           ).trim();
@@ -2627,6 +3089,12 @@ async function fetchQBCostTransactions_({
           let vat = 0;
           if (totalTax === 0) {
             vat = 0;
+          } else if (isDeposit) {
+            if (lineTaxCodeId && taxCodeRateMap && taxCodeRateMap[lineTaxCodeId] !== undefined) {
+              vat = Math.round(net * taxCodeRateMap[lineTaxCodeId] * 100) / 100;
+            } else if (Math.abs(totalLineNet) > 0.001) {
+              vat = Math.round((net / totalLineNet) * totalTax * 100) / 100;
+            }
           } else if (lineTaxCodeId && taxCodeRateMap && taxCodeRateMap[lineTaxCodeId] !== undefined) {
             vat = Math.round(net * taxCodeRateMap[lineTaxCodeId] * 100) / 100;
             if (vat === 0 && totalTax > 0 && (item.Line || []).filter((l) => (l.Amount || 0) > 0).length === 1) {
@@ -2647,7 +3115,11 @@ async function fetchQBCostTransactions_({
               ? item.DocNumber
                 ? `Manual Journal - ${item.DocNumber}`
                 : "Manual Journal"
-              : item.DocNumber || "";
+              : isDeposit
+                ? item.DocNumber
+                  ? `Deposit - ${item.DocNumber}`
+                  : "Deposit"
+                : item.DocNumber || "";
 
           const rowArr = [
             item.TxnDate,
@@ -2756,6 +3228,9 @@ async function fetchQBCostTransactions_({
 
   const journals = await queryPaginatedQbEntity("JournalEntry");
   processQBLines(journals, "Journal");
+
+  const deposits = await queryPaginatedQbEntity("Deposit");
+  processQBLines(deposits, "Deposit");
 
   return makeIdsUnique_(allRows, rowMetaWeakMap, metaByExternalId);
 }
@@ -2995,6 +3470,7 @@ export async function pullNativeAccountingDirectCosts(ctx, options = {}) {
   const transactionData = allExpenseData.filter((row) => {
     const ref = String(row[5] || "").trim().toLowerCase();
     if (ref === "manual journal" || ref.startsWith("manual journal")) return false;
+    if (ref === "deposit" || ref.startsWith("deposit -")) return false;
     const rawAccount = String(row[6] || "").trim();
     if (rawAccount.startsWith("[Item]")) return true;
     const code = rawAccount.split(" - ")[0].trim();
@@ -3881,8 +4357,9 @@ export async function fetchNativeSingleMonthPLReport(ctx, fromDateStr, toDateStr
     if (!res.ok) return null;
     const processQBRow = (r) => {
       if (r.type === "Section" && Array.isArray(r.Rows?.Row)) r.Rows.Row.forEach(processQBRow);
-      const colData =
-        r.ColData?.length > 1 ? r.ColData : r.Summary?.ColData?.length > 1 ? r.Summary.ColData : null;
+      const isColRow = Array.isArray(r.ColData) && r.ColData.length > 1;
+      const isSummaryRow = !isColRow && Array.isArray(r.Summary?.ColData) && r.Summary.ColData.length > 1;
+      const colData = isColRow ? r.ColData : isSummaryRow ? r.Summary.ColData : null;
       if (colData) {
         const rawTitle = String(colData[0]?.value || "").trim();
         const rawVal = colData[1]?.value;
@@ -3891,6 +4368,9 @@ export async function fetchNativeSingleMonthPLReport(ctx, fromDateStr, toDateStr
         const norm = rawTitle.replace(/^\d+\s*[-–]\s*/, "").toLowerCase().trim();
         if (norm.includes("depreciation")) depreciationVal = numVal;
         plMap.set(norm, { originalTitle: rawTitle, amount: numVal });
+        if (isSummaryRow) {
+          summaryTotals.set(norm, { originalTitle: rawTitle, amount: numVal });
+        }
       }
     };
     if (Array.isArray(res.json?.Rows?.Row)) res.json.Rows.Row.forEach(processQBRow);
@@ -4049,12 +4529,78 @@ export async function updateNativeSingleMonthPL(ctx, targetYear, targetMonth, fr
     }
   }
 
+  const PL_SECTION_HEADER_TITLES = new Set([
+    "description",
+    "income",
+    "cost of sales",
+    "less cost of sales",
+    "operating expenses",
+    "less operating expenses",
+    "expenses",
+    "payroll expenses",
+    "other income",
+    "other expenses",
+    "less other expenses",
+    "taxation",
+    "other comprehensive income",
+  ]);
+  const PL_SUMMARY_ROW_TITLES = new Set([
+    "gross profit",
+    "operating profit",
+    "net profit",
+    "net operating income",
+    "net other income",
+    "net income",
+    "profit before taxation",
+    "profit after taxation",
+    "total comprehensive income",
+  ]);
+  const isPlSummaryTitle = (norm) =>
+    Boolean(norm) && (norm.startsWith("total ") || PL_SUMMARY_ROW_TITLES.has(norm));
+
   const existingRowMap = new Map();
   for (let r = 1; r < nextGrid.length; r++) {
     const rawTitle = String(nextGrid[r]?.[0] || "").trim();
     if (!rawTitle) continue;
     const norm = rawTitle.replace(/^\d+\s*[-–]\s*/, "").toLowerCase().trim();
     if (!existingRowMap.has(norm)) existingRowMap.set(norm, r);
+  }
+
+  // Zero out existing P&L account rows omitted by the single-month report (Xero/QB drop £0.00 accounts).
+  // Fail closed when `freshPl.categories` is empty so a malformed/empty payload never wipes a month.
+  if (freshPl.categories instanceof Map && freshPl.categories.size > 0) {
+    const hasSummaryTotals = freshPl.summaryTotals instanceof Map && freshPl.summaryTotals.size > 0;
+    for (let r = 1; r < nextGrid.length; r++) {
+      const rawTitle = String(nextGrid[r]?.[0] || "").trim();
+      if (!rawTitle) continue;
+      const norm = rawTitle.replace(/^\d+\s*[-–]\s*/, "").toLowerCase().trim();
+      if (!norm) continue;
+
+      const hasAnyNumericCell = nextGrid[r].slice(1).some((v) => {
+        if (v === "" || v === null || v === undefined) return false;
+        const n = Number(String(v).replace(/[£$€,\s]/g, ""));
+        return Number.isFinite(n);
+      });
+      if (!hasAnyNumericCell || PL_SECTION_HEADER_TITLES.has(norm)) continue;
+
+      if (isPlSummaryTitle(norm)) {
+        if (
+          hasSummaryTotals &&
+          !freshPl.categories.has(norm) &&
+          !freshPl.summaryTotals.has(norm)
+        ) {
+          while (nextGrid[r].length <= targetCol0) nextGrid[r].push("");
+          nextGrid[r][targetCol0] = 0;
+        }
+        continue;
+      }
+
+      if (freshPl.categories.has(norm)) continue;
+      if (norm.includes("depreciation") && freshPl.depreciation > 0) continue;
+
+      while (nextGrid[r].length <= targetCol0) nextGrid[r].push("");
+      nextGrid[r][targetCol0] = 0;
+    }
   }
 
   freshPl.categories.forEach((item, norm) => {
@@ -4879,10 +5425,6 @@ async function fetchXeroRevenueByDateDirect_({
     const isDraft = rawStatus === "DRAFT" || rawStatus === "SUBMITTED";
 
     if (invDate && invDate >= startDate && invDate <= endDate && (isApproved || isDraft)) {
-      const originalTotal = parseFloat(inv.Total) || 0;
-      const credit = parseFloat(inv.AmountCredited) || 0;
-      const effectiveTotal = originalTotal - credit;
-      const ratio = originalTotal > 0 ? effectiveTotal / originalTotal : 1;
       const fxRate = parseFloat(inv.CurrencyRate) || 1;
       const lineAmtType = String(inv.LineAmountTypes || "Exclusive").toUpperCase();
 
@@ -4901,8 +5443,7 @@ async function fetchXeroRevenueByDateDirect_({
           if (lineAmtType === "INCLUSIVE") {
             rawLineAmt -= parseFloat(line.TaxAmount) || 0;
           }
-          const effectiveLineAmtForeign = rawLineAmt * ratio;
-          const calculatedBaseAmt = effectiveLineAmtForeign / fxRate;
+          const calculatedBaseAmt = rawLineAmt / fxRate;
           const effectiveLineAmtBase = isApproved ? calculatedBaseAmt : 0;
           const draftAmount = isDraft ? calculatedBaseAmt : 0;
           const invNumber = inv.InvoiceNumber || (isDraft ? "[Draft]" : "");
@@ -4916,6 +5457,73 @@ async function fetchXeroRevenueByDateDirect_({
             inv.DateString || formatGasDate(invDate, "UTC", "yyyy-MM-dd HH:mm:ss"),
             statusLabel,
             draftAmount,
+          ]);
+        });
+      }
+    }
+  }
+
+  // Pull ACCRECCREDIT credit notes in the same window as negative revenue lines dated on each credit note's Date
+  const cnWhereClause = `Type=="ACCRECCREDIT" AND Status!="DELETED" AND Status!="VOIDED" AND Date>=DateTime(${startY},${startM},${startD}) AND Date<=DateTime(${endY},${endM},${endD})`;
+  const cnBaseUrl = `https://api.xero.com/api.xro/2.0/CreditNotes?where=${encodeURIComponent(
+    cnWhereClause
+  )}&statuses=AUTHORISED,PAID,DRAFT,SUBMITTED&order=Date%20DESC`;
+  let allCreditNotes = [];
+  let cnPage = 1;
+  let keepFetchingCn = true;
+  while (keepFetchingCn) {
+    const cnRes = await fetchXeroWithRetry_(
+      `${cnBaseUrl}&page=${cnPage}`,
+      {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "xero-tenant-id": xeroTenantId,
+          Accept: "application/json",
+        },
+      },
+      { label: `Xero Revenue CreditNotes p${cnPage}`, fetchImpl, sleepImpl }
+    );
+    if (!cnRes.ok) {
+      throw new Error(`Xero CreditNotes API Error on Page ${cnPage}: ${cnRes.text}`);
+    }
+    const pageCns = cnRes.json?.CreditNotes || [];
+    if (pageCns.length > 0) {
+      allCreditNotes = allCreditNotes.concat(pageCns);
+      if (pageCns.length < 100) keepFetchingCn = false;
+      else cnPage++;
+    } else {
+      keepFetchingCn = false;
+    }
+    if (cnPage > 20) keepFetchingCn = false;
+  }
+  for (const cn of allCreditNotes) {
+    const cnDate = parseDateSafe_(cn.DateString || cn.Date);
+    const rawStatus = String(cn.Status || "").toUpperCase();
+    const isApproved = rawStatus === "AUTHORISED" || rawStatus === "PAID";
+    const isDraft = rawStatus === "DRAFT" || rawStatus === "SUBMITTED";
+    if (cnDate && cnDate >= startDate && cnDate <= endDate && (isApproved || isDraft)) {
+      const fxRate = parseFloat(cn.CurrencyRate) || 1;
+      const lineAmtType = String(cn.LineAmountTypes || "Exclusive").toUpperCase();
+      const statusLabel = isDraft ? "Draft" : rawStatus === "PAID" ? "Paid" : "Authorised";
+      if (Array.isArray(cn.LineItems)) {
+        cn.LineItems.forEach((line, index) => {
+          const lineId = `${cn.CreditNoteID}-${index + 1}`;
+          let rawLineAmt = Math.abs(parseFloat(line.LineAmount) || 0);
+          if (lineAmtType === "INCLUSIVE") {
+            rawLineAmt -= Math.abs(parseFloat(line.TaxAmount) || 0);
+          }
+          const negBaseAmt = -(rawLineAmt / fxRate);
+          const cnNumber = cn.CreditNoteNumber || (isDraft ? "[Draft CN]" : "");
+          mappedData.push([
+            lineId,
+            cn.Contact?.Name || "Unknown",
+            cnNumber,
+            line.Description || "Credit note",
+            isApproved ? negBaseAmt : 0,
+            cn.DateString || formatGasDate(cnDate, "UTC", "yyyy-MM-dd HH:mm:ss"),
+            statusLabel,
+            isDraft ? negBaseAmt : 0,
           ]);
         });
       }
@@ -4974,26 +5582,13 @@ async function fetchQBRevenueByDateDirect_({
 
   const mappedData = [];
   for (const inv of allInvoices) {
-    const originalTotal = parseFloat(inv.TotalAmt) || 0;
-    let totalCredit = 0;
-    if (Array.isArray(inv.LinkedTxn)) {
-      for (const txn of inv.LinkedTxn) {
-        if (txn.TxnType === "CreditMemo") {
-          totalCredit += parseFloat(txn.Amount) || 0;
-        }
-      }
-    }
-    const effectiveTotal = originalTotal - totalCredit;
-    const ratio = originalTotal > 0 ? effectiveTotal / originalTotal : 1;
     const fxRate = parseFloat(inv.ExchangeRate) || 1;
 
     if (Array.isArray(inv.Line)) {
       const validLines = inv.Line.filter((l) => l.DetailType === "SalesItemLineDetail");
       validLines.forEach((line, index) => {
         const lineId = `${inv.Id}-${index + 1}`;
-        const originalLineAmtForeign = line.Amount || 0;
-        const effectiveLineAmtForeign = originalLineAmtForeign * ratio;
-        const effectiveLineAmtBase = effectiveLineAmtForeign * fxRate;
+        const effectiveLineAmtBase = (parseFloat(line.Amount) || 0) * fxRate;
 
         mappedData.push([
           lineId,
@@ -5007,6 +5602,56 @@ async function fetchQBRevenueByDateDirect_({
         ]);
       });
     }
+  }
+
+  let cmStart = 1;
+  while (true) {
+    const cmQuery = encodeURIComponent(
+      `SELECT * FROM CreditMemo WHERE TxnDate >= '${startStr}' AND TxnDate <= '${endStr}' STARTPOSITION ${cmStart} MAXRESULTS ${pageSize}`
+    );
+    const cmUrl = `${baseUrl}/v3/company/${cleanRealmId}/query?query=${cmQuery}`;
+    const cmRes = await fetchQuickBooksWithRetry_(
+      cmUrl,
+      {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          Accept: "application/json",
+        },
+      },
+      { label: "QB RevenueDirect CreditMemo", fetchImpl }
+    );
+    if (!cmRes.ok) {
+      throw new Error(`QB API CreditMemo request failed: ${cmRes.text}`);
+    }
+    const cmsOnPage = cmRes.json?.QueryResponse?.CreditMemo || [];
+    if (Array.isArray(cmsOnPage) && cmsOnPage.length > 0) {
+      for (const cm of cmsOnPage) {
+        const fxRate = parseFloat(cm.ExchangeRate) || 1;
+        if (Array.isArray(cm.Line)) {
+          const validLines = cm.Line.filter((l) => l.DetailType === "SalesItemLineDetail");
+          validLines.forEach((line, index) => {
+            const lineId = `CM-${cm.Id}-${index + 1}`;
+            const negLineAmtBase = -Math.abs(parseFloat(line.Amount) || 0) * fxRate;
+            mappedData.push([
+              lineId,
+              cm.CustomerRef?.name || "Unknown",
+              cm.DocNumber || `CM-${cm.Id}`,
+              line.Description || "Credit memo",
+              negLineAmtBase,
+              cm.TxnDate,
+              "Authorised",
+              0,
+            ]);
+          });
+        }
+      }
+      cmStart += cmsOnPage.length;
+      if (cmsOnPage.length < pageSize) break;
+    } else {
+      break;
+    }
+    if (typeof sleepImpl === "function") await sleepImpl(200);
   }
 
   return mappedData;

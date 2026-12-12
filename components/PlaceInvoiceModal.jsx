@@ -28,8 +28,11 @@ const parseMoney = (v) => {
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
-const fmtGBP = (n) =>
-  "£" + (Number(n) || 0).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const fmtGBP = (n) => {
+  const num = Number(n) || 0;
+  const abs = Math.abs(num).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return num < -0.004 ? `-£${abs}` : `£${abs}`;
+};
 
 /**
  * Unified invoice placement confirmation modal used across PMA > Alerts and PMA > Invoices.
@@ -324,12 +327,16 @@ export default function PlaceInvoiceModal({
     });
   };
 
+  const getInvSignedRecharged_ = (inv, st) => {
+    if (!st.hasRechargedExpenses) return 0;
+    const invAmt = round2(parseMoney(inv?.amount));
+    const raw = round2(parseMoney(st.ofWhichRechgd));
+    if (invAmt < -0.005) return raw === 0 ? 0 : -Math.abs(raw);
+    return Math.max(0, raw);
+  };
+
   const ofWhichNum = round2(
-    invoiceList.reduce((sum, inv, idx) => {
-      const st = getInvState(inv, idx);
-      if (!st.hasRechargedExpenses) return sum;
-      return sum + Math.max(0, round2(parseMoney(st.ofWhichRechgd)));
-    }, 0)
+    invoiceList.reduce((sum, inv, idx) => sum + getInvSignedRecharged_(inv, getInvState(inv, idx)), 0)
   );
   const totalNonAutoRechgd = round2(otherNonAutoRechgd + ofWhichNum);
   const rechargedNeedsIncrease = ofWhichNum > 0.005 && totalNonAutoRechgd > jobRecharged + 0.01;
@@ -350,8 +357,21 @@ export default function PlaceInvoiceModal({
       : jobRecharged;
   const effectiveBillable = round2(effectiveJobFee + effectiveJobRecharged);
 
-  const incomingFeeTotal = Math.max(0, round2(invoiceAmount - ofWhichNum));
+  const isCreditNote = Boolean(
+    invoiceList.some(
+      (inv) =>
+        inv?.isCreditNote ||
+        String(inv?.invoiceType || "").toUpperCase() === "ACCRECCREDIT" ||
+        String(inv?.invoiceType || "").toUpperCase() === "CREDITMEMO" ||
+        Number(inv?.amount) < -0.005
+    )
+  );
+  const incomingFeeTotal = isCreditNote && invoiceAmount < -0.005
+    ? round2(invoiceAmount - ofWhichNum)
+    : Math.max(0, round2(invoiceAmount - ofWhichNum));
   const projectedFeeTotal = round2(currentRealFeeInvoiced + incomingFeeTotal);
+  const [creditRevenueChoice, setCreditRevenueChoice] = useState("reduce_revenue");
+
   const showVarRetRevenuePrompt = Boolean(
     isVarRetainer &&
     projectedFeeTotal > 0.005 &&
@@ -361,9 +381,11 @@ export default function PlaceInvoiceModal({
 
   const hasInitialExcessWithoutRecharged =
     !showVarRetRevenuePrompt &&
+    !isCreditNote &&
     ofWhichNum <= 0.005 && jobBillable > 0 && projectedTotalInvoiced > jobBillable + 0.01;
   const hasRemainingExcessWithRecharged =
     !showVarRetRevenuePrompt &&
+    !isCreditNote &&
     ofWhichNum > 0.005 && jobBillable > 0 && projectedTotalInvoiced > effectiveBillable + 0.01;
   const remainingExcessAmt = Math.max(0, round2(projectedTotalInvoiced - effectiveBillable));
   const newFeeAfterRemainingExcess = round2(effectiveJobFee + remainingExcessAmt);
@@ -414,19 +436,24 @@ export default function PlaceInvoiceModal({
       const inv = invoiceList[idx];
       const st = getInvState(inv, idx);
       const invAmt = round2(parseMoney(inv?.amount));
-      const invRechNum = st.hasRechargedExpenses ? Math.max(0, round2(parseMoney(st.ofWhichRechgd))) : 0;
+      const invRechNum = getInvSignedRecharged_(inv, st);
       const label = inv?.invoiceNo ? `#${inv.invoiceNo}` : `invoice ${idx + 1}`;
 
-      if (invRechNum > invAmt + 0.01) {
+      if (invAmt < -0.005) {
+        if (Math.abs(invRechNum) > Math.abs(invAmt) + 0.01) {
+          setValidationError(`Of which recharged for ${label} (${fmtGBP(invRechNum)}) cannot exceed the credit note amount (${fmtGBP(invAmt)}).`);
+          return;
+        }
+      } else if (invRechNum > invAmt + 0.01) {
         setValidationError(`Of which recharged for ${label} (${fmtGBP(invRechNum)}) cannot exceed the invoice amount (${fmtGBP(invAmt)}).`);
         return;
       }
 
-      if (invRechNum > 0.005 && String(st.costMonth || "").trim().toLowerCase().startsWith("[split]")) {
+      if (Math.abs(invRechNum) > 0.005 && String(st.costMonth || "").trim().toLowerCase().startsWith("[split]")) {
         const entries = extractSplitMonths(st.costMonth);
         const splitSum = entries.reduce((s, e) => s + (Number(e.amount) || 0), 0);
-        if (Math.abs(splitSum - invRechNum) > 0.02) {
-          setValidationError(`Split cost months for ${label} (${fmtGBP(splitSum)}) must equal the invoice recharged amount (${fmtGBP(invRechNum)}).`);
+        if (Math.abs(splitSum - Math.abs(invRechNum)) > 0.02) {
+          setValidationError(`Split cost months for ${label} (${fmtGBP(splitSum)}) must equal the invoice recharged amount (${fmtGBP(Math.abs(invRechNum))}).`);
           return;
         }
       }
@@ -462,6 +489,20 @@ export default function PlaceInvoiceModal({
       } else if (varRetRevenueChoice === "keep_unchanged") {
         keepJobRevenue = true;
       }
+    } else if (isCreditNote && invoiceAmount < -0.005) {
+      if (creditRevenueChoice === "reduce_revenue") {
+        if (ofWhichNum < -0.005) {
+          updateJobRecharged = true;
+          newJobRecharged = Math.max(0, round2(jobRecharged + ofWhichNum));
+        }
+        const feeReduction = round2(invoiceAmount - ofWhichNum);
+        const targetFee = Math.max(0, round2(jobFeeRevenue + feeReduction));
+        const targetRecharged = updateJobRecharged ? newJobRecharged : effectiveJobRecharged;
+        updateJobRevenue = true;
+        newJobRevenue = round2(targetFee + targetRecharged);
+      } else {
+        keepJobRevenue = true;
+      }
     } else if (ofWhichNum <= 0.005) {
       if (hasInitialExcessWithoutRecharged && excessChoice === "increase_revenue") {
         updateJobRevenue = true;
@@ -487,11 +528,11 @@ export default function PlaceInvoiceModal({
 
     const invoiceConfigs = invoiceList.map((inv, idx) => {
       const st = getInvState(inv, idx);
-      const invRechNum = st.hasRechargedExpenses ? Math.max(0, round2(parseMoney(st.ofWhichRechgd))) : 0;
+      const invRechNum = getInvSignedRecharged_(inv, st);
       return {
         invoiceNo: inv?.invoiceNo || "",
-        ofWhichRechgd: invRechNum > 0.005 ? invRechNum : "",
-        costMonth: invRechNum > 0.005 ? String(st.costMonth || "").trim() : "",
+        ofWhichRechgd: Math.abs(invRechNum) > 0.005 ? invRechNum : "",
+        costMonth: Math.abs(invRechNum) > 0.005 ? String(st.costMonth || "").trim() : "",
       };
     });
 
@@ -914,31 +955,44 @@ export default function PlaceInvoiceModal({
             {!isMulti ? (
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
                 <div>
-                  <span style={{ color: "#64748b", fontSize: "12px" }}>Invoice number</span>
-                  <div style={{ fontWeight: "700", color: "#0f172a" }}>#{primaryInv.invoiceNo || "N/A"}</div>
+                  <span style={{ color: "#64748b", fontSize: "12px" }}>{isCreditNote ? "Credit note number" : "Invoice number"}</span>
+                  <div style={{ fontWeight: "700", color: "#0f172a", display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                    <span>#{primaryInv.invoiceNo || "N/A"}</span>
+                    {isCreditNote && (
+                      <span style={{ fontSize: "10px", fontWeight: "700", padding: "1px 6px", borderRadius: "4px", background: "#fee2e2", color: "#991b1b", border: "1px solid #fecaca" }}>
+                        Credit note
+                      </span>
+                    )}
+                  </div>
                 </div>
                 <div>
                   <span style={{ color: "#64748b", fontSize: "12px" }}>Amount (excl. VAT)</span>
-                  <div style={{ fontWeight: "700", color: "#16a34a" }}>{fmtGBP(invoiceAmount)}</div>
+                  <div style={{ fontWeight: "700", color: invoiceAmount < -0.005 ? "#dc2626" : "#16a34a" }}>{fmtGBP(invoiceAmount)}</div>
                 </div>
                 <div>
-                  <span style={{ color: "#64748b", fontSize: "12px" }}>Sent date</span>
+                  <span style={{ color: "#64748b", fontSize: "12px" }}>{isCreditNote ? "Issue date" : "Sent date"}</span>
                   <div style={{ fontWeight: "500", color: "#334155" }}>{primaryInv.sentDate || "Not recorded"}</div>
                 </div>
                 <div>
                   <span style={{ color: "#64748b", fontSize: "12px" }}>Status</span>
                   <div style={{ fontWeight: "500", color: "#334155" }}>{primaryInv.status || "Sent"}</div>
                 </div>
+                {isCreditNote && Array.isArray(primaryInv.allocatedInvoiceNumbers) && primaryInv.allocatedInvoiceNumbers.length > 0 && (
+                  <div style={{ gridColumn: "1 / -1", fontSize: "12px", color: "#475569" }}>
+                    Allocated to invoice(s):{" "}
+                    <strong>{primaryInv.allocatedInvoiceNumbers.map((n) => `#${n}`).join(", ")}</strong>
+                  </div>
+                )}
               </div>
             ) : (
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
                 <div>
-                  <span style={{ color: "#64748b", fontSize: "12px" }}>Selected invoices</span>
+                  <span style={{ color: "#64748b", fontSize: "12px" }}>Selected items</span>
                   <div style={{ fontWeight: "700", color: "#0f172a" }}>{invoiceList.length} invoices</div>
                 </div>
                 <div>
                   <span style={{ color: "#64748b", fontSize: "12px" }}>Total (excl. VAT)</span>
-                  <div style={{ fontWeight: "700", color: "#16a34a" }}>{fmtGBP(invoiceAmount)}</div>
+                  <div style={{ fontWeight: "700", color: invoiceAmount < -0.005 ? "#dc2626" : "#16a34a" }}>{fmtGBP(invoiceAmount)}</div>
                 </div>
               </div>
             )}
@@ -1251,6 +1305,44 @@ export default function PlaceInvoiceModal({
                 </div>
               </div>
             )}
+          </div>
+        )}
+
+        {isCreditNote && invoiceAmount < -0.005 && !showVarRetRevenuePrompt && (
+          <div style={{ background: "#fff1f2", border: "1px solid #fecdd3", borderRadius: "8px", padding: "11px 14px", marginBottom: "14px", fontSize: "12.5px" }}>
+            <div style={{ fontWeight: "700", color: "#9f1239", marginBottom: "6px" }}>
+              How should this credit note affect job revenue?
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+              <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", cursor: "pointer", color: "#0f172a" }}>
+                <input
+                  type="radio"
+                  name="place_inv_credit_rev"
+                  checked={creditRevenueChoice === "reduce_revenue"}
+                  onChange={() => setCreditRevenueChoice("reduce_revenue")}
+                  style={{ accentColor: "#be123c", marginTop: "3px" }}
+                />
+                <span>
+                  Reduce job revenue (discount or write-off):{" "}
+                  <strong>{fmtGBP(Math.max(0, round2(jobFeeRevenue + (invoiceAmount - ofWhichNum))))}</strong>
+                  {ofWhichNum < -0.005 && (
+                    <> and recharged to <strong>{fmtGBP(Math.max(0, round2(jobRecharged + ofWhichNum)))}</strong></>
+                  )}
+                </span>
+              </label>
+              <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", cursor: "pointer", color: "#475569" }}>
+                <input
+                  type="radio"
+                  name="place_inv_credit_rev"
+                  checked={creditRevenueChoice === "keep_unchanged"}
+                  onChange={() => setCreditRevenueChoice("keep_unchanged")}
+                  style={{ accentColor: "#be123c", marginTop: "3px" }}
+                />
+                <span>
+                  Keep job revenue unchanged at <strong>{fmtGBP(jobFeeRevenue)}</strong> (credit and re-invoice)
+                </span>
+              </label>
+            </div>
           </div>
         )}
 

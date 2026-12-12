@@ -49,6 +49,12 @@ import {
   splitEntityFormulasAndNotes,
 } from "./phase8BridgeLayoutService.js";
 import {
+  ISO_YM_RE,
+  computeDerivedNbA12Flag,
+  normalizeTargetsConfig,
+  parseFiniteTargetNumber,
+} from "../utils/clientTargetsHelper.js";
+import {
   checkStage3SchemaStatus,
   parseOutgoingPeriodTransactionsJson,
   serializeOutgoingPeriodTransactionsJson,
@@ -3234,6 +3240,9 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
     if (Array.isArray(prevBudRollups?.salaryIncreaseRules) && prevBudRollups.salaryIncreaseRules.length > 0) {
       budRollups.salaryIncreaseRules = prevBudRollups.salaryIncreaseRules;
     }
+    if (prevBudRollups?.targetsConfig && typeof prevBudRollups.targetsConfig === "object") {
+      budRollups.targetsConfig = prevBudRollups.targetsConfig;
+    }
     if (prevBudRollups?._salaryRuleCells && typeof prevBudRollups._salaryRuleCells === "object") {
       budRollups._salaryRuleCells = prevBudRollups._salaryRuleCells;
     }
@@ -3357,20 +3366,67 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
         tabName: "NBtoFind",
         colToYm: nbLookups.NBtoFind.colToYm,
       });
+      const nextBudRollupsForNb = budRollups || existingNb?.budget_rollups || prevRollups._budgetRollups || {};
+      const nextYmTotalInc = preserveOutOfWindowYmKeys_(existingNb?.ym_total_income_targets, convertColMapToYmMap(mergedBaseNb.total_income_targets, nbLookups.NBtoFind.colToYm), nbLookups.NBtoFind.ymToCol);
+      let finalBudRollupsForNb = nextBudRollupsForNb;
+      let nextUseBudgetFlag = mergedBaseNb.use_budget_for_targets;
+      if (tabSet.has("NBtoFind") && nextBudRollupsForNb && typeof nextBudRollupsForNb === "object") {
+        const cfg = normalizeTargetsConfig(nextBudRollupsForNb.targetsConfig);
+        const colToYmMap = nbLookups.NBtoFind.colToYm;
+        const fyStartYms = [];
+        for (const bandStart of [6, 21, 36]) {
+          const fyYm = colToYmMap instanceof Map ? colToYmMap.get(bandStart) : "";
+          if (fyYm && ISO_YM_RE.test(fyYm)) fyStartYms.push(fyYm);
+        }
+        let cfgTouched = false;
+        for (let bIdx = 0; bIdx < YEAR_MONTH_BANDS.length; bIdx++) {
+          const band = YEAR_MONTH_BANDS[bIdx];
+          const fyYm = colToYmMap instanceof Map ? colToYmMap.get(band.startCol) : "";
+          if (!fyYm || !ISO_YM_RE.test(fyYm)) continue;
+          const prevFyUseBud = cfg.useBudgetByFy[fyYm];
+          let fyHasSheetR10 = false;
+          for (let j = 0; j < band.count; j++) {
+            const c = band.startCol + j;
+            const ym = colToYmMap.get(c);
+            const rawV = mergedBaseNb.total_income_targets?.[String(c)];
+            const num = parseFiniteTargetNumber(rawV);
+            if (ym && ISO_YM_RE.test(ym) && num !== null) {
+              if (cfg.customTargetsByYm[ym] !== num) {
+                cfg.customTargetsByYm[ym] = num;
+                cfgTouched = true;
+              }
+              fyHasSheetR10 = true;
+            }
+          }
+          if (fyHasSheetR10 && prevFyUseBud !== false) {
+            cfg.useBudgetByFy[fyYm] = false;
+            cfgTouched = true;
+          }
+        }
+        if (cfgTouched || nextBudRollupsForNb.targetsConfig) {
+          finalBudRollupsForNb = { ...nextBudRollupsForNb, targetsConfig: cfg };
+          nextUseBudgetFlag = computeDerivedNbA12Flag({
+            targetsConfig: cfg,
+            fyStartYms,
+            prevLegacyUseBudget: mergedBaseNb.use_budget_for_targets,
+          });
+        }
+      }
       const nbPayload = {
         ...(existingNb?.id ? { id: existingNb.id } : {}),
         ...mergedBaseNb,
+        use_budget_for_targets: nextUseBudgetFlag,
         client_id: ctx.clientId,
         client_name: ctx.clientName,
         reconciled_rollups: nextRollups,
         ym_manual_revenue_targets: preserveOutOfWindowYmKeys_(existingNb?.ym_manual_revenue_targets, convertColMapToYmMap(mergedBaseNb.manual_revenue_targets, nbLookups.NBtoFind.colToYm), nbLookups.NBtoFind.ymToCol),
         ym_manual_direct_costs: preserveOutOfWindowYmKeys_(existingNb?.ym_manual_direct_costs, convertColMapToYmMap(mergedBaseNb.manual_direct_costs, nbLookups.NBtoFind.colToYm), nbLookups.NBtoFind.ymToCol),
-        ym_total_income_targets: preserveOutOfWindowYmKeys_(existingNb?.ym_total_income_targets, convertColMapToYmMap(mergedBaseNb.total_income_targets, nbLookups.NBtoFind.colToYm), nbLookups.NBtoFind.ymToCol),
+        ym_total_income_targets: nextYmTotalInc,
         ym_budget_targets: preserveOutOfWindowYmKeys_(existingNb?.ym_budget_targets, convertColMapToYmMap(mergedBaseNb.budget_targets, nbLookups.NBtoFind.colToYm), nbLookups.NBtoFind.ymToCol),
         ym_use_nb_flags: preserveOutOfWindowYmKeys_(existingNb?.ym_use_nb_flags, convertColMapToYmMap(mergedBaseNb.use_nb_flags, nbLookups.NBtoFind.colToYm), nbLookups.NBtoFind.ymToCol),
         salaries_rollups: salRollups || existingNb?.salaries_rollups || prevRollups._salariesRollups || {},
         outgoings_rollups: outRollups || existingNb?.outgoings_rollups || prevRollups._outgoingsRollups || {},
-        budget_rollups: budRollups || existingNb?.budget_rollups || prevRollups._budgetRollups || {},
+        budget_rollups: finalBudRollupsForNb,
         field_formulas: nbSplit.fieldFormulas,
         field_notes: nbSplit.fieldNotes,
       };

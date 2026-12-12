@@ -2259,11 +2259,15 @@ export async function computeExpenseTransactionBreakdownEdits_({
           plMonthData = { categories: new Map(), depreciation: 0 };
           plDataByMonth.set(monthKey, plMonthData);
         }
-        freshPl.categories.forEach((item, norm) => {
-          if (validCategoriesMap.has(norm)) {
-            plMonthData.categories.set(norm, item.amount);
-          }
-        });
+        // Clear stale non-zero categories omitted when Xero/QuickBooks drops £0.00 accounts
+        if (freshPl.categories instanceof Map && freshPl.categories.size > 0) {
+          plMonthData.categories.clear();
+          freshPl.categories.forEach((item, norm) => {
+            if (validCategoriesMap.has(norm)) {
+              plMonthData.categories.set(norm, item.amount);
+            }
+          });
+        }
         if (freshPl.depreciation > 0) {
           plMonthData.depreciation = freshPl.depreciation;
         }

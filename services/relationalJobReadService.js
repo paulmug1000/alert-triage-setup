@@ -2344,6 +2344,8 @@ export async function loadAccountingCatalogDirect({
       byKey.add(key);
 
       const meta = lookupInvFromAppMeta(metaIndex, invoiceNo);
+      const netAmt = exclAmt !== 0 ? exclAmt : grossAmt;
+      const isCreditNote = Boolean(meta?.isCreditNote || netAmt < -0.005 || grossAmt < -0.005);
       items.push({
         key,
         itemType: "invoice",
@@ -2351,7 +2353,7 @@ export async function loadAccountingCatalogDirect({
         client: normalizeStr_(fmtRow[idxClient]),
         job: normalizeStr_(fmtRow[idxJob]),
         reference: normalizeStr_(fmtRow[idxJob]),
-        amount: exclAmt !== 0 ? exclAmt : grossAmt,
+        amount: netAmt,
         grossAmount: grossAmt,
         vatAmount: round2_(parseMoneySimple_(fmtRow[idxVat])),
         sentDate: formatCatalogDateDisplay_(fmtRow[idxSent]),
@@ -2362,10 +2364,27 @@ export async function loadAccountingCatalogDirect({
         currency: normalizeStr_(fmtRow[idxCurr]) || "GBP",
         dateTs: sentDateObj ? sentDateObj.getTime() : 0,
         monthKey: sentDateObj ? `${sentDateObj.getFullYear()}-${String(sentDateObj.getMonth() + 1).padStart(2, "0")}` : "",
+        isCreditNote,
+        invoiceType: meta?.invoiceType || (isCreditNote ? "ACCRECCREDIT" : "ACCREC"),
+        allocatedInvoiceNumbers: Array.isArray(meta?.allocatedInvoiceNumbers) ? meta.allocatedInvoiceNumbers : [],
+        hasCashRefund: Boolean(meta?.hasCashRefund),
+        remainingCredit: Number(meta?.remainingCredit) || 0,
         detectedRechargedAmount: round2_(meta?.rechargedAmountGbp || 0),
         lineItems: Array.isArray(meta?.lineItems) ? meta.lineItems : [],
       });
     }
+
+    const matchedJobRefs = [];
+    if (matchedCurrentJob) {
+      for (const [k, placements] of invoiceSlotMap.entries()) {
+        if (placements.some((p) => p.job.parentRowNum === matchedCurrentJob.parentRowNum)) {
+          matchedJobRefs.push(placements.find((p) => p.job.parentRowNum === matchedCurrentJob.parentRowNum)?.slot?.ref || k);
+        }
+      }
+    }
+    const scoringTargetJob = resolvedTargetJob
+      ? { ...resolvedTargetJob, invoiceRefs: matchedJobRefs.filter(Boolean) }
+      : resolvedTargetJob;
 
     const seenKeys = new Set();
     for (const item of items) {
@@ -2389,13 +2408,14 @@ export async function loadAccountingCatalogDirect({
         continue;
       }
       if (item.dateTs && item.dateTs < cutoffMs) continue;
-      const { score, isLikelyMatch } = scoreAccountingItemMatch(item, resolvedTargetJob, "invoice");
+      const { score, isLikelyMatch, matchReason } = scoreAccountingItemMatch(item, scoringTargetJob, "invoice");
       if (otherPlacements.length > 0) {
         const primaryJob = otherPlacements[0].job;
         assignedToOtherJobs.push({
           ...item,
           matchScore: score,
           isLikelyMatch,
+          ...(matchReason ? { matchReason } : {}),
           sourceType: "job",
           trancheCount: otherPlacements.length,
           isPartPaidSplit: otherPlacements.length > 1,
@@ -2407,7 +2427,12 @@ export async function loadAccountingCatalogDirect({
           },
         });
       } else {
-        unassigned.push({ ...item, matchScore: score, isLikelyMatch });
+        unassigned.push({
+          ...item,
+          matchScore: score,
+          isLikelyMatch,
+          ...(matchReason ? { matchReason } : {}),
+        });
       }
     }
 

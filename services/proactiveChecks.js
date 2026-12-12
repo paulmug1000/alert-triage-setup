@@ -26,7 +26,7 @@ import {
 import { getEomPayrollRunTargetMonthsForClient_ } from "./eomTools.js";
 import { pushOutgoingsAndExpenseBreakdownNative } from "./masterSyncEngine.js";
 import { loadRelationalDiscrepancies } from "./relationalComparisonEngine.js";
-import { loadClientCrmOverrides } from "./crmOverridesService.js";
+import { loadClientCrmOverrides, wasStageDealFoundAtOverride_ } from "./crmOverridesService.js";
 import { CRM_OVERRIDE_FIELD_LABELS, normalizeOverrideProjectCode } from "../utils/crmSyncPermissions.js";
 import {
   detectPLSectionForAccount,
@@ -1055,12 +1055,25 @@ export async function checkCrmOverrides_(clientName, masterSheetId, { clientId =
       if (conflict?.kind) {
         let heading = `CRM override conflict — ${jobLabel}`;
         let detail = "";
+        let metadataConflict = conflict;
         if (conflict.kind === "crm_marked_lost") {
           heading = `${toolLabel} status conflict — ${jobLabel}`;
           detail = `${toolLabel} updated this deal's status to "${conflict.crmStatus || "Lost/Excluded"}", but it was manually forced to Confirmed in Pulse.`;
-        } else if (conflict.kind === "crm_removed") {
-          heading = `${toolLabel} deal missing — ${jobLabel}`;
-          detail = `This deal no longer appears in active ${toolLabel} data, but was manually forced to Confirmed in Pulse.`;
+        } else if (conflict.kind === "crm_removed" || conflict.kind === "crm_not_found") {
+          const wasNeverMatched =
+            conflict.kind === "crm_not_found" ||
+            conflict.wasPresentAtOverride === false ||
+            (conflict.wasPresentAtOverride === undefined &&
+              row.stage_override &&
+              !wasStageDealFoundAtOverride_(row.stage_override));
+          if (wasNeverMatched) {
+            heading = `No matching ${toolLabel} deal — ${jobLabel}`;
+            detail = `No matching deal found in active ${toolLabel} data, but this job was manually forced to Confirmed in Pulse.`;
+            metadataConflict = { ...conflict, wasPresentAtOverride: false };
+          } else {
+            heading = `${toolLabel} deal missing — ${jobLabel}`;
+            detail = `This deal no longer appears in active ${toolLabel} data, but was manually forced to Confirmed in Pulse.`;
+          }
         } else if (conflict.kind === "delete_blocked_actuals") {
           heading = `Confirmed job protected from deletion — ${jobLabel}`;
           detail = `${toolLabel} no longer includes this confirmed job, but Pulse kept it because it has linked accounting invoices or expenses.`;
@@ -1082,7 +1095,7 @@ export async function checkCrmOverrides_(clientName, masterSheetId, { clientId =
             projectCode,
             crmTool: toolLabel,
             tabName: "Confirmed",
-            conflict,
+            conflict: metadataConflict,
             forcedBy: conflict.forcedBy || row.stage_override?.forcedBy || "",
             note: conflict.note || row.stage_override?.note || "",
           },

@@ -307,11 +307,12 @@ export async function assignInvoiceToJobDirect({
         const invStatus = sanitizeFormulaInput(cleanStatus);
         const hasAssignRech = isConfTab && inv.ofWhichRechgd !== undefined;
         const rechNum = hasAssignRech
-          ? Math.max(0, Math.round((parseFloat(String(inv.ofWhichRechgd || "").replace(/[£$€,\s]/g, "")) || 0) * 100) / 100)
+          ? Math.round((parseFloat(String(inv.ofWhichRechgd || "").replace(/[£$€,\s]/g, "")) || 0) * 100) / 100
           : 0;
-        const rechVal = hasAssignRech ? (rechNum > 0 ? rechNum : "") : undefined;
+        const cleanRechNum = invAmt < 0 ? rechNum : Math.max(0, rechNum);
+        const rechVal = hasAssignRech ? (Math.abs(cleanRechNum) > 0.004 ? cleanRechNum : "") : undefined;
         const cmVal = (isConfTab && inv.costMonth !== undefined)
-          ? (rechNum > 0 ? sanitizeFormulaInput(String(inv.costMonth || "").trim()) : "")
+          ? (Math.abs(cleanRechNum) > 0.004 ? sanitizeFormulaInput(String(inv.costMonth || "").trim()) : "")
           : undefined;
 
         writeCell(tVRow - 1, baseCol, invAmt);
@@ -361,7 +362,7 @@ export async function assignInvoiceToJobDirect({
             const refStr = String(rArr[bCol + 1] ?? "").trim();
             const rAmt = parseFloat(String(rArr[bCol + 5] ?? "").replace(/[£$€,\s]/g, "")) || 0;
             if (refStr && !isAutoInvoicePlaceholderRef_(refStr) && !isPlaceholderInvoice(refStr)) {
-              realFeeTotal += Math.max(0, amt - rAmt);
+              realFeeTotal += amt - rAmt;
               realInvCount++;
             }
           }

@@ -1713,14 +1713,24 @@ export default function InvoicesView({
                   <div className="pma-invoices-inbox-grid" style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
                     {invoicesInbox.map(inv => {
                       const isSelected = selectedInvoiceNos.has(inv.invoiceNo) || (!selectedInvoiceNos.size && invoicesPlacing?.invoiceNo === inv.invoiceNo);
+                      const isCreditNote = Boolean(
+                        inv.isCreditNote ||
+                        String(inv.invoiceType || "").toUpperCase() === "ACCRECCREDIT" ||
+                        String(inv.invoiceType || "").toUpperCase() === "CREDITMEMO" ||
+                        Number(inv.amount) < -0.005
+                      );
+                      const fmtSigned = (n) => {
+                        const num = Number(n) || 0;
+                        return num < -0.004 ? `-£${Math.abs(num).toFixed(2)}` : `£${num.toFixed(2)}`;
+                      };
                       return (
                         <div key={inv.invoiceNo}
                           onClick={() => toggleInvoiceSelection(inv)}
                           style={{
                             padding: "8px 12px", borderRadius: "8px",
-                            background: isSelected ? "#1a56db" : "#fff8e1",
+                            background: isSelected ? "#1a56db" : isCreditNote ? "#fff1f2" : "#fff8e1",
                             color: isSelected ? "#fff" : "#333",
-                            border: `1px solid ${isSelected ? "#1a56db" : "#ffe082"}`,
+                            border: `1px solid ${isSelected ? "#1a56db" : isCreditNote ? "#fecdd3" : "#ffe082"}`,
                             fontSize: "12px", minWidth: "160px",
                             cursor: "pointer",
                             transition: "all 0.15s ease",
@@ -1729,7 +1739,18 @@ export default function InvoicesView({
                           }}>
                           <div>
                             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px" }}>
-                              <div style={{ fontWeight: "700" }}>#{inv.invoiceNo} - £{inv.amount.toFixed(2)}</div>
+                              <div style={{ fontWeight: "700", display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                                <span>#{inv.invoiceNo} - {fmtSigned(inv.amount)}</span>
+                                {isCreditNote && (
+                                  <span style={{
+                                    fontSize: "10px", fontWeight: "700", padding: "1px 5px", borderRadius: "4px",
+                                    background: isSelected ? "rgba(255,255,255,0.22)" : "#fee2e2",
+                                    color: isSelected ? "#ffffff" : "#991b1b",
+                                  }}>
+                                    Credit note
+                                  </span>
+                                )}
+                              </div>
                               <input
                                 type="checkbox"
                                 checked={isSelected}
@@ -1740,7 +1761,12 @@ export default function InvoicesView({
                             </div>
                             <div style={{ opacity: 0.85 }}>{inv.client}{inv.job ? ` - ${inv.job}` : ""}</div>
                             <div style={{ opacity: 0.7 }}>{inv.sentDate}{inv.status ? ` · ${inv.status}` : ""}</div>
-                            {inv.detectedRechargedAmount > 0 && (
+                            {isCreditNote && Array.isArray(inv.allocatedInvoiceNumbers) && inv.allocatedInvoiceNumbers.length > 0 && (
+                              <div style={{ opacity: 0.85, fontSize: "11px", marginTop: "2px" }}>
+                                Allocated to: {inv.allocatedInvoiceNumbers.map((n) => `#${n}`).join(", ")}
+                              </div>
+                            )}
+                            {Math.abs(Number(inv.detectedRechargedAmount) || 0) > 0.005 && (
                               <div style={{
                                 display: "inline-block",
                                 marginTop: "4px",
@@ -1751,7 +1777,7 @@ export default function InvoicesView({
                                 background: isSelected ? "rgba(255,255,255,0.22)" : "#dbeafe",
                                 color: isSelected ? "#ffffff" : "#1d4ed8",
                               }}>
-                                Incl. £{Number(inv.detectedRechargedAmount).toFixed(2)} recharged
+                                Incl. {fmtSigned(inv.detectedRechargedAmount)} recharged
                               </div>
                             )}
                           </div>

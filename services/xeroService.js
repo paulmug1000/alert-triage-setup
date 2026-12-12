@@ -429,7 +429,8 @@ export async function fetchXeroAccountTransactions({ accessToken, tenantId, acco
           inAmount: !isSpend ? total : 0,
           rawType: tx.Type,
           accountCode,
-          isReconciled: true
+          isReconciled: true,
+          accountingReconciled: tx.IsReconciled !== false
         });
       });
       if (batch.length < XERO_PAGE_SIZE) break;
@@ -519,6 +520,7 @@ export async function fetchXeroAccountTransactions({ accessToken, tenantId, acco
           rawType: p.PaymentType,
           invoiceNumber: invoiceNum,
           isReconciled: true,
+          accountingReconciled: p.IsReconciled !== false,
           // Customer invoice payments are Revenue; supplier credit-note refunds offset Outgoings (never Revenue)
           suggestedCategory: isCustomerInvoicePayment ? "Revenue" : (isSupplierRefund ? "Outgoings" : null)
         });
@@ -591,6 +593,7 @@ export async function fetchXeroAccountTransactions({ accessToken, tenantId, acco
           inAmount: isTo ? total : 0,
           rawType: "TRANSFER",
           isReconciled: true,
+          accountingReconciled: isFrom ? xf.FromIsReconciled !== false : xf.ToIsReconciled !== false,
           suggestedCategory: "Transfer"
         });
       });
@@ -719,5 +722,364 @@ export function parseXeroBankSummaryReport(reportJson) {
 
   report.Rows.forEach(processRow);
   return accounts;
+}
+
+function normalizeXeroIsoDate_(val, dateString = "") {
+  if (!val && !dateString) return null;
+  const parsed = parseXeroDate(val, dateString);
+  return /^\d{4}-\d{2}-\d{2}$/.test(String(parsed || "")) ? parsed : null;
+}
+
+function isInternalPotTransfer_(fromNameRaw, toNameRaw) {
+  const fromName = String(fromNameRaw || "").trim();
+  const toName = String(toNameRaw || "").trim();
+  const isFromSub = fromName.includes(":") || fromName.includes(" - ");
+  const isToSub = toName.includes(":") || toName.includes(" - ");
+  const getParent = (n) => {
+    if (n.includes(":")) return n.split(":")[0].trim().toLowerCase();
+    if (n.includes(" - ")) return n.split(" - ")[0].trim().toLowerCase();
+    return n.toLowerCase();
+  };
+  const fromParent = getParent(fromName);
+  const toParent = getParent(toName);
+
+  return (isFromSub || isToSub) && (
+    fromParent === toParent ||
+    fromName.toLowerCase().startsWith(toName.toLowerCase() + ":") ||
+    toName.toLowerCase().startsWith(fromName.toLowerCase() + ":") ||
+    fromName.toLowerCase().startsWith(toName.toLowerCase() + " - ") ||
+    toName.toLowerCase().startsWith(fromName.toLowerCase() + " - ")
+  );
+}
+
+function computeXeroPaymentBaseAmount_(p, accountCurrency = "GBP") {
+  const isBaseAccount = !accountCurrency || String(accountCurrency).toUpperCase() === "GBP";
+  const rawBankAmt = p.BankAmount != null && p.BankAmount !== "" ? parseFloat(p.BankAmount) : null;
+  const rawInvAmt = parseFloat(p.Amount) || 0;
+  const fxRate = parseFloat(p.CurrencyRate);
+
+  if (rawBankAmt != null && !isNaN(rawBankAmt)) {
+    if (isBaseAccount) return Math.abs(rawBankAmt);
+    if (fxRate && !isNaN(fxRate) && fxRate > 0 && fxRate !== 1) {
+      return Math.round((Math.abs(rawBankAmt) / fxRate) * 100) / 100;
+    }
+    return Math.abs(rawBankAmt);
+  }
+  if (fxRate && !isNaN(fxRate) && fxRate > 0 && fxRate !== 1) {
+    return Math.round((Math.abs(rawInvAmt) / fxRate) * 100) / 100;
+  }
+  return Math.abs(rawInvAmt);
+}
+
+/**
+ * Fetches Organisation period & year-end lock dates from Xero.
+ *
+ * @param {string} accessToken
+ * @param {string} tenantId
+ * @returns {Promise<{ periodLockDate: string|null, endOfYearLockDate: string|null, effectiveLockDate: string|null, financialYearEndMonth: number|null }>}
+ */
+export async function fetchXeroOrganisationLockDates(accessToken, tenantId) {
+  if (!accessToken || !tenantId) {
+    throw new Error("Missing accessToken or tenantId for fetchXeroOrganisationLockDates");
+  }
+
+  const res = await fetchXeroWithRetry_(
+    "https://api.xero.com/api.xro/2.0/Organisation",
+    {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Xero-tenant-id": tenantId,
+        Accept: "application/json",
+      },
+    },
+    "Xero Organisation"
+  );
+
+  if (!res.ok) {
+    const errorText = await res.text();
+    throw new Error(`Xero Organisation API error (${res.status}): ${errorText}`);
+  }
+
+  const data = await res.json();
+  const org = data?.Organisations?.[0] || {};
+  const periodLockDate = normalizeXeroIsoDate_(org.PeriodLockDate);
+  const endOfYearLockDate = normalizeXeroIsoDate_(org.EndOfYearLockDate);
+
+  let effectiveLockDate = null;
+  if (periodLockDate && endOfYearLockDate) {
+    effectiveLockDate = periodLockDate >= endOfYearLockDate ? periodLockDate : endOfYearLockDate;
+  } else {
+    effectiveLockDate = periodLockDate || endOfYearLockDate || null;
+  }
+
+  const fyEndMonthRaw = Number(org.FinancialYearEndMonth);
+  const financialYearEndMonth = Number.isInteger(fyEndMonthRaw) && fyEndMonthRaw >= 1 && fyEndMonthRaw <= 12
+    ? fyEndMonthRaw
+    : null;
+
+  return {
+    periodLockDate,
+    endOfYearLockDate,
+    effectiveLockDate,
+    financialYearEndMonth,
+  };
+}
+
+/**
+ * Fetches unreconciled ledger transactions (BankTransactions, Payments on BANK accounts,
+ * and BankTransfers) from Xero for a given date range.
+ *
+ * @param {Object} params
+ * @param {string} params.accessToken
+ * @param {string} params.tenantId
+ * @param {string} params.startDate YYYY-MM-DD
+ * @param {string} params.endDate YYYY-MM-DD
+ * @param {Array<Object>} [params.accountsMeta] Bank accounts from fetchXeroBankAccounts
+ * @returns {Promise<{ items: Array<Object>, warnings: Array<string> }>}
+ */
+export async function fetchXeroUnreconciledLedgerItems({
+  accessToken,
+  tenantId,
+  startDate,
+  endDate,
+  accountsMeta = [],
+}) {
+  if (!accessToken || !tenantId) {
+    throw new Error("Missing accessToken or tenantId for fetchXeroUnreconciledLedgerItems");
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(startDate || "")) || !/^\d{4}-\d{2}-\d{2}$/.test(String(endDate || ""))) {
+    throw new Error("Invalid startDate or endDate format (expected YYYY-MM-DD).");
+  }
+
+  const [startY, startM, startD] = startDate.split("-").map(Number);
+  const [endY, endM, endD] = endDate.split("-").map(Number);
+  const dateClause = `Date>=DateTime(${startY},${startM},${startD}) AND Date<=DateTime(${endY},${endM},${endD})`;
+
+  const headers = {
+    Authorization: `Bearer ${accessToken}`,
+    "Xero-tenant-id": tenantId,
+    Accept: "application/json",
+  };
+
+  const bankMetaById = new Map();
+  for (const acc of Array.isArray(accountsMeta) ? accountsMeta : []) {
+    const id = String(acc?.id || acc?.AccountID || "").trim().toLowerCase();
+    if (!id) continue;
+    bankMetaById.set(id, {
+      id: acc.id || acc.AccountID,
+      name: acc.name || acc.Name || "",
+      currency: acc.currency || acc.CurrencyCode || "GBP",
+      status: acc.status || acc.Status || "ACTIVE",
+    });
+  }
+  const hasKnownBankMeta = bankMetaById.size > 0;
+
+  const MAX_PAGES = 10;
+  const PAGE_SIZE = 100;
+  const seenIds = new Set();
+  const items = [];
+  const warnings = [];
+
+  const fetchBankTransactions = async () => {
+    for (let page = 1; page <= MAX_PAGES; page++) {
+      const url = `https://api.xero.com/api.xro/2.0/BankTransactions?where=${encodeURIComponent(`IsReconciled==false AND ${dateClause}`)}&page=${page}`;
+      const res = await fetchXeroWithRetry_(url, { method: "GET", headers }, `Xero Unreconciled BankTransactions (p${page})`);
+      if (res.status === 401) throw new Error("Xero API error (401): Unauthorized");
+      if (!res.ok) {
+        warnings.push(`Could not read Xero bank transactions (HTTP ${res.status}).`);
+        break;
+      }
+      const data = await res.json();
+      const batch = data?.BankTransactions || [];
+      for (const tx of batch) {
+        const statusUpper = String(tx?.Status || "").toUpperCase();
+        if (statusUpper === "DELETED" || statusUpper === "VOIDED") continue;
+        if (String(tx?.Type || "").toUpperCase().includes("TRANSFER")) continue;
+        const txId = String(tx?.BankTransactionID || "").trim();
+        if (txId) {
+          if (seenIds.has(txId)) continue;
+          seenIds.add(txId);
+        }
+
+        let total = Math.abs(parseFloat(tx?.Total) || 0);
+        const fxRate = parseFloat(tx?.CurrencyRate);
+        if (fxRate && !isNaN(fxRate) && fxRate > 0 && fxRate !== 1) {
+          total = Math.round((total / fxRate) * 100) / 100;
+        }
+        total = Math.round(total * 100) / 100;
+        if (total < 0.005) continue;
+
+        const isSpend = String(tx?.Type || "").toUpperCase().startsWith("SPEND");
+        const direction = isSpend ? "out" : "in";
+        const accountId = String(tx?.BankAccount?.AccountID || "").trim();
+        const meta = accountId ? bankMetaById.get(accountId.toLowerCase()) : null;
+        const accountName = String(tx?.BankAccount?.Name || meta?.name || "").trim();
+        const contact = String(tx?.Contact?.Name || "").trim();
+        const firstDesc = (tx?.LineItems || []).map((li) => String(li?.Description || "").trim()).find(Boolean) || "";
+        const reference = String(tx?.Reference || "").trim();
+        const date = normalizeXeroIsoDate_(tx?.Date, tx?.DateString) || startDate;
+
+        items.push({
+          id: txId || `bt_${date}_${total}_${items.length}`,
+          sourceType: "bank_transaction",
+          typeLabel: isSpend ? "Spend money" : "Receive money",
+          date,
+          accountId,
+          accountName,
+          contact,
+          description: firstDesc || reference || (isSpend ? "Spend money" : "Receive money"),
+          reference,
+          direction,
+          amount: total,
+          signedAmount: direction === "out" ? -total : total,
+        });
+      }
+      if (batch.length < PAGE_SIZE) break;
+    }
+  };
+
+  const fetchPayments = async () => {
+    for (let page = 1; page <= MAX_PAGES; page++) {
+      const url = `https://api.xero.com/api.xro/2.0/Payments?where=${encodeURIComponent(`IsReconciled==false AND ${dateClause}`)}&page=${page}`;
+      const res = await fetchXeroWithRetry_(url, { method: "GET", headers }, `Xero Unreconciled Payments (p${page})`);
+      if (res.status === 401) throw new Error("Xero API error (401): Unauthorized");
+      if (!res.ok) {
+        warnings.push(`Could not read Xero payments (HTTP ${res.status}).`);
+        break;
+      }
+      const data = await res.json();
+      const batch = data?.Payments || [];
+      for (const p of batch) {
+        if (String(p?.Status || "").toUpperCase() === "DELETED") continue;
+        const acctId = String(p?.Account?.AccountID || "").trim();
+        const acctKey = acctId.toLowerCase();
+        // Filter strictly to BANK accounts when bank metadata is known (skip DLA / clearing accounts)
+        if (hasKnownBankMeta && (!acctKey || !bankMetaById.has(acctKey))) {
+          continue;
+        }
+        const payId = String(p?.PaymentID || "").trim();
+        if (payId) {
+          if (seenIds.has(payId)) continue;
+          seenIds.add(payId);
+        }
+
+        const meta = acctKey ? bankMetaById.get(acctKey) : null;
+        const total = Math.round(computeXeroPaymentBaseAmount_(p, meta?.currency || "GBP") * 100) / 100;
+        if (total < 0.005) continue;
+
+        const payType = String(p?.PaymentType || "").toUpperCase();
+        const isCustomerInvoicePayment = payType === "ACCRECPAYMENT";
+        const isSupplierRefund = payType === "APCREDITPAYMENT" || payType === "APOVERPAYMENTPAYMENT" || payType === "APPREPAYMENTPAYMENT";
+        const isCustomerRefund = payType === "ARCREDITPAYMENT" || payType === "AROVERPAYMENTPAYMENT" || payType === "ARPREPAYMENTPAYMENT";
+        const isReceive = isCustomerInvoicePayment || isSupplierRefund;
+        const direction = isReceive ? "in" : "out";
+
+        const docObj = p?.CreditNote || p?.Invoice || p?.Prepayment || p?.Overpayment || null;
+        const contact = String(docObj?.Contact?.Name || "").trim();
+        const invoiceNum = String(p?.CreditNote?.CreditNoteNumber || p?.Invoice?.InvoiceNumber || p?.Reference || "").trim();
+        let typeLabel = "Bill payment";
+        if (isCustomerInvoicePayment) typeLabel = "Invoice payment";
+        else if (isSupplierRefund) typeLabel = "Supplier refund";
+        else if (isCustomerRefund) typeLabel = "Customer refund";
+
+        let description = String(p?.Reference || "").trim();
+        if (!description) {
+          description = invoiceNum ? `${typeLabel} (${invoiceNum})` : typeLabel;
+        }
+        const date = normalizeXeroIsoDate_(p?.Date, p?.DateString) || startDate;
+
+        items.push({
+          id: payId || `pay_${date}_${total}_${items.length}`,
+          sourceType: "payment",
+          typeLabel,
+          date,
+          accountId: acctId,
+          accountName: String(p?.Account?.Name || meta?.name || "").trim(),
+          contact,
+          description,
+          reference: invoiceNum,
+          direction,
+          amount: total,
+          signedAmount: direction === "out" ? -total : total,
+        });
+      }
+      if (batch.length < PAGE_SIZE) break;
+    }
+  };
+
+  const fetchBankTransfers = async () => {
+    const url = `https://api.xero.com/api.xro/2.0/BankTransfers?where=${encodeURIComponent(dateClause)}`;
+    const res = await fetchXeroWithRetry_(url, { method: "GET", headers }, "Xero Unreconciled BankTransfers");
+    if (res.status === 401) throw new Error("Xero API error (401): Unauthorized");
+    if (!res.ok) {
+      warnings.push(`Could not read Xero bank transfers (HTTP ${res.status}).`);
+      return;
+    }
+    const data = await res.json();
+    for (const xf of data?.BankTransfers || []) {
+      const fromName = String(xf?.FromBankAccount?.Name || "").trim();
+      const toName = String(xf?.ToBankAccount?.Name || "").trim();
+      if (isInternalPotTransfer_(fromName, toName)) continue;
+
+      const baseAmount = Math.round(Math.abs(parseFloat(xf?.Amount) || 0) * 100) / 100;
+      const fxRate = parseFloat(xf?.CurrencyRate);
+      const date = normalizeXeroIsoDate_(xf?.Date, xf?.DateString) || startDate;
+      const reference = String(xf?.Reference || "").trim();
+      const xfId = String(xf?.BankTransferID || `xfer_${date}_${baseAmount}`).trim();
+
+      if (xf?.FromIsReconciled === false && baseAmount >= 0.005) {
+        const fromId = String(xf?.FromBankAccount?.AccountID || "").trim();
+        const meta = fromId ? bankMetaById.get(fromId.toLowerCase()) : null;
+        items.push({
+          id: `${xfId}:from`,
+          sourceType: "bank_transfer",
+          typeLabel: "Bank transfer",
+          date,
+          accountId: fromId,
+          accountName: fromName || meta?.name || "",
+          contact: toName ? `To ${toName}` : "Bank transfer",
+          description: `Transfer to ${toName || "other account"}`,
+          reference,
+          direction: "out",
+          amount: baseAmount,
+          signedAmount: -baseAmount,
+        });
+      }
+
+      if (xf?.ToIsReconciled === false && baseAmount >= 0.005) {
+        let toAmount = baseAmount;
+        if (fxRate && !isNaN(fxRate) && fxRate > 0 && fxRate !== 1) {
+          toAmount = Math.round((baseAmount * fxRate) * 100) / 100;
+        }
+        const toId = String(xf?.ToBankAccount?.AccountID || "").trim();
+        const meta = toId ? bankMetaById.get(toId.toLowerCase()) : null;
+        items.push({
+          id: `${xfId}:to`,
+          sourceType: "bank_transfer",
+          typeLabel: "Bank transfer",
+          date,
+          accountId: toId,
+          accountName: toName || meta?.name || "",
+          contact: fromName ? `From ${fromName}` : "Bank transfer",
+          description: `Transfer from ${fromName || "other account"}`,
+          reference,
+          direction: "in",
+          amount: toAmount,
+          signedAmount: toAmount,
+        });
+      }
+    }
+  };
+
+  await Promise.all([fetchBankTransactions(), fetchPayments(), fetchBankTransfers()]);
+
+  items.sort((a, b) => {
+    const dc = String(a.date || "").localeCompare(String(b.date || ""));
+    if (dc !== 0) return dc;
+    return String(a.accountName || "").localeCompare(String(b.accountName || ""));
+  });
+
+  return { items, warnings };
 }
 

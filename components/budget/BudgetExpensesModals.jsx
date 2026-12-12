@@ -128,11 +128,14 @@ export function PullCurrentExpensesModal({
   selectedClient,
   selectedFyIdx,
   activeFyLabel,
+  targetMonthIdx = null,
+  targetMonthLabel = "",
   currencySymbol = "£",
   formatMoney,
   onApplied,
   isSysAdmin = false,
 }) {
+  const isSingleMonth = Number.isInteger(targetMonthIdx) && targetMonthIdx >= 0 && targetMonthIdx < 12;
   const [loading, setLoading] = useState(false);
   const [applying, setApplying] = useState(false);
   const [error, setError] = useState("");
@@ -140,8 +143,21 @@ export function PullCurrentExpensesModal({
   const [selectedNames, setSelectedNames] = useState(new Set());
   const [overwriteMode, setOverwriteMode] = useState("overwrite");
   const [updateDeliveryPct, setUpdateDeliveryPct] = useState(true);
-  const [clearUnlisted, setClearUnlisted] = useState(true);
+  const [clearUnlisted, setClearUnlisted] = useState(!isSingleMonth);
   const [searchQuery, setSearchQuery] = useState("");
+
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const handleKey = (e) => {
+      if (e.key === "Escape" && !applying) {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose?.();
+      }
+    };
+    window.addEventListener("keydown", handleKey, true);
+    return () => window.removeEventListener("keydown", handleKey, true);
+  }, [isOpen, applying, onClose]);
 
   useEffect(() => {
     if (!isOpen || !selectedClient) return;
@@ -152,7 +168,7 @@ export function PullCurrentExpensesModal({
     setSearchQuery("");
     setOverwriteMode("overwrite");
     setUpdateDeliveryPct(true);
-    setClearUnlisted(true);
+    setClearUnlisted(!isSingleMonth);
     fetch("/api/pma/budget", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -180,7 +196,7 @@ export function PullCurrentExpensesModal({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, selectedClient, selectedFyIdx, isSysAdmin]);
+  }, [isOpen, selectedClient, selectedFyIdx, isSysAdmin, isSingleMonth]);
 
   const visibleItems = useMemo(() => {
     const items = preview?.items || [];
@@ -195,18 +211,28 @@ export function PullCurrentExpensesModal({
     return Array.from({ length: 12 }, (_, i) => `M${i + 1}`);
   }, [preview]);
 
+  const activeMonthLabel = isSingleMonth
+    ? targetMonthLabel || monthLabels[targetMonthIdx] || `M${targetMonthIdx + 1}`
+    : "";
+
   const selectedTotals = useMemo(() => {
     const monthly = new Array(12).fill(0);
     let annual = 0;
+    let singleMonthExpenseTotal = 0;
+    let singleMonthExistingTotal = 0;
     for (const it of preview?.items || []) {
       if (!selectedNames.has(it.name)) continue;
       for (let m = 0; m < 12; m++) {
         monthly[m] += Number(it.monthlyValues?.[m]) || 0;
       }
       annual += Number(it.annualTotal) || 0;
+      if (isSingleMonth) {
+        singleMonthExpenseTotal += Number(it.monthlyValues?.[targetMonthIdx]) || 0;
+        singleMonthExistingTotal += Number(it.existingMonthlyValues?.[targetMonthIdx]) || 0;
+      }
     }
-    return { monthly, annual };
-  }, [preview, selectedNames]);
+    return { monthly, annual, singleMonthExpenseTotal, singleMonthExistingTotal };
+  }, [preview, selectedNames, isSingleMonth, targetMonthIdx]);
 
   const unlistedToClear = overwriteMode === "overwrite" && clearUnlisted ? (preview?.unlistedWithBudget || []) : [];
   const unnamedToClear = overwriteMode === "overwrite" && clearUnlisted ? (preview?.unnamedWithBudget || []) : [];
@@ -229,10 +255,16 @@ export function PullCurrentExpensesModal({
           clientName: selectedClient.clientName,
           clientId: selectedClient.clientId,
           selectedFyIdx,
+          ...(isSingleMonth
+            ? {
+                targetMonthIndices: [targetMonthIdx],
+                targetMonthLabel: activeMonthLabel,
+              }
+            : {}),
           overwriteMode,
           updateDeliveryPct,
           zeroUnlistedCategories: overwriteMode === "overwrite" && clearUnlisted,
-          removeUnusedUnlistedCategories: overwriteMode === "overwrite" && clearUnlisted,
+          removeUnusedUnlistedCategories: !isSingleMonth && overwriteMode === "overwrite" && clearUnlisted,
           preserveUncheckedNames: (preview.items || [])
             .filter((it) => !selectedNames.has(it.name))
             .map((it) => it.name),
@@ -287,10 +319,12 @@ export function PullCurrentExpensesModal({
         <div style={{ padding: "14px 20px", background: "#334155", color: "#ffffff", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <div>
             <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700 }}>
-              Copy from actual expenses ({activeFyLabel})
+              {isSingleMonth ? `Copy from expenses (${activeMonthLabel})` : `Copy from actual expenses (${activeFyLabel})`}
             </h3>
             <div style={{ fontSize: "12px", color: "#cbd5e1", marginTop: "2px" }}>
-              Preview month-by-month expenses from the Expenses screen and copy selected categories into {activeFyLabel}
+              {isSingleMonth
+                ? `Preview ${activeMonthLabel} expenses from the Expenses screen and copy selected categories into ${activeMonthLabel} (${activeFyLabel})`
+                : `Preview month-by-month expenses from the Expenses screen and copy selected categories into ${activeFyLabel}`}
             </div>
           </div>
           <button
@@ -307,7 +341,11 @@ export function PullCurrentExpensesModal({
           {loading ? (
             <div style={{ display: "flex", alignItems: "center", gap: "10px", padding: "30px 0", justifyContent: "center", color: "#475569", fontSize: "13px" }}>
               <Spinner size={18} color="#334155" />
-              <span>Loading actual expenses for {activeFyLabel}...</span>
+              <span>
+                {isSingleMonth
+                  ? `Loading actual expenses for ${activeMonthLabel}...`
+                  : `Loading actual expenses for ${activeFyLabel}...`}
+              </span>
             </div>
           ) : error ? (
             <div style={{ padding: "12px 14px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", borderRadius: "6px", fontSize: "13px" }}>
@@ -325,7 +363,7 @@ export function PullCurrentExpensesModal({
                     </label>
                     <label style={{ display: "flex", alignItems: "center", gap: "5px", cursor: "pointer" }}>
                       <input type="radio" name="pullCurOv" checked={overwriteMode === "zero-only"} onChange={() => setOverwriteMode("zero-only")} />
-                      <span>Only fill zero months</span>
+                      <span>{isSingleMonth ? "Only fill zero cells" : "Only fill zero months"}</span>
                     </label>
                   </div>
                   <label style={{ display: "flex", alignItems: "center", gap: "6px", cursor: "pointer", fontWeight: 600, color: "#334155" }}>
@@ -348,7 +386,11 @@ export function PullCurrentExpensesModal({
                       disabled={overwriteMode !== "overwrite"}
                       onChange={(e) => setClearUnlisted(e.target.checked)}
                     />
-                    <span>Clear budget categories not in expenses</span>
+                    <span>
+                      {isSingleMonth
+                        ? `Zero budget categories not in expenses for ${activeMonthLabel}`
+                        : "Clear budget categories not in expenses"}
+                    </span>
                   </label>
                 </div>
                 <input
@@ -364,7 +406,11 @@ export function PullCurrentExpensesModal({
                 <div style={{ padding: "10px 12px", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "6px", fontSize: "12px", color: "#92400e", display: "flex", flexDirection: "column", gap: "4px" }}>
                   {unlistedToClear.length > 0 && (
                     <div>
-                      <strong>{unlistedToClear.length}</strong> budget categor{unlistedToClear.length === 1 ? "y is" : "ies are"} not in actual expenses and will be cleared in {activeFyLabel} (or removed if unused in other financial years):{" "}
+                      <strong>{unlistedToClear.length}</strong> budget categor{unlistedToClear.length === 1 ? "y is" : "ies are"} not in actual expenses and will be{" "}
+                      {isSingleMonth
+                        ? `zeroed in ${activeMonthLabel}`
+                        : `cleared in ${activeFyLabel} (or removed if unused in other financial years)`}
+                      :{" "}
                       <span>
                         {unlistedToClear.slice(0, 6).map((u) => u.name).join(", ")}
                         {unlistedToClear.length > 6 ? `, and ${unlistedToClear.length - 6} more` : ""}
@@ -375,7 +421,8 @@ export function PullCurrentExpensesModal({
                   {unnamedToClear.length > 0 && (
                     <div>
                       <strong>{unnamedToClear.length}</strong> unnamed budget expense line{unnamedToClear.length === 1 ? "" : "s"} totalling{" "}
-                      <strong>{formatMoney ? formatMoney(unnamedTotal) : `${currencySymbol}${unnamedTotal}`}</strong> in {activeFyLabel} will be cleared.
+                      <strong>{formatMoney ? formatMoney(unnamedTotal) : `${currencySymbol}${unnamedTotal}`}</strong> in {activeFyLabel} will be{" "}
+                      {isSingleMonth ? `zeroed in ${activeMonthLabel}` : "cleared"}.
                     </div>
                   )}
                 </div>
@@ -383,7 +430,9 @@ export function PullCurrentExpensesModal({
 
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: "12px" }}>
                 <span style={{ color: "#475569", fontWeight: 600 }}>
-                  {preview.items?.length || 0} categories available ({selectedNames.size} selected · annual total: <strong>{formatMoney(selectedTotals.annual)}</strong>)
+                  {preview.items?.length || 0} categories available ({selectedNames.size} selected ·{" "}
+                  {isSingleMonth ? `${activeMonthLabel} total` : "annual total"}:{" "}
+                  <strong>{formatMoney(isSingleMonth ? selectedTotals.singleMonthExpenseTotal : selectedTotals.annual)}</strong>)
                 </span>
                 <div style={{ display: "flex", gap: "8px" }}>
                   <button type="button" onClick={() => setSelectedNames(new Set((preview.items || []).map((i) => i.name)))} style={{ background: "none", border: "none", color: "#0047AB", fontWeight: 600, cursor: "pointer", padding: 0 }}>
@@ -397,6 +446,106 @@ export function PullCurrentExpensesModal({
               </div>
 
               <div style={{ border: "1px solid #e2e8f0", borderRadius: "6px", overflowX: "auto" }}>
+                {isSingleMonth ? (
+                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px", minWidth: "560px" }}>
+                    <thead>
+                      <tr style={{ background: "#f1f5f9", color: "#334155", textAlign: "left" }}>
+                        <th style={{ padding: "8px 6px", width: "30px", textAlign: "center" }} />
+                        <th style={{ padding: "8px 10px", minWidth: "200px" }}>Category</th>
+                        <th style={{ padding: "8px 6px", textAlign: "center", width: "65px" }}>Del %</th>
+                        <th style={{ padding: "8px 10px", textAlign: "right", borderLeft: "1px solid #e2e8f0" }}>
+                          Current budget ({activeMonthLabel})
+                        </th>
+                        <th style={{ padding: "8px 10px", textAlign: "right", borderLeft: "1px solid #e2e8f0" }}>
+                          Expenses ({activeMonthLabel})
+                        </th>
+                        <th style={{ padding: "8px 10px", textAlign: "right", borderLeft: "1px solid #cbd5e1", background: "#e2e8f0" }}>
+                          Change
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {visibleItems.map((it) => {
+                        const checked = selectedNames.has(it.name);
+                        const rowBg = checked ? "#ffffff" : "#f8fafc";
+                        const curVal = Number(it.existingMonthlyValues?.[targetMonthIdx]) || 0;
+                        const nextRaw = Number(it.monthlyValues?.[targetMonthIdx]) || 0;
+                        const effectiveNext = overwriteMode === "zero-only" && Math.abs(curVal) > 0.005 ? curVal : nextRaw;
+                        const delta = Math.round((effectiveNext - curVal) * 100) / 100;
+                        return (
+                          <tr key={it.name} style={{ borderTop: "1px solid #f1f5f9", background: rowBg, opacity: checked ? 1 : 0.65 }}>
+                            <td style={{ padding: "6px", textAlign: "center" }}>
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => {
+                                  setSelectedNames((prev) => {
+                                    const next = new Set(prev);
+                                    if (next.has(it.name)) next.delete(it.name);
+                                    else next.add(it.name);
+                                    return next;
+                                  });
+                                }}
+                              />
+                            </td>
+                            <td style={{ padding: "6px 10px", fontWeight: 600, color: "#1e293b" }}>
+                              <span>{it.name}</span>
+                              <span
+                                style={{
+                                  marginLeft: "6px",
+                                  fontSize: "10px",
+                                  fontWeight: 600,
+                                  padding: "1px 5px",
+                                  borderRadius: "4px",
+                                  background: it.isNew ? "#dcfce7" : "#eff6ff",
+                                  color: it.isNew ? "#166534" : "#1d4ed8",
+                                }}
+                              >
+                                {it.isNew ? "New" : "Matched"}
+                              </span>
+                            </td>
+                            <td style={{ padding: "6px", textAlign: "center", color: "#475569" }}>{it.deliveryPct}%</td>
+                            <td style={{ padding: "6px 10px", textAlign: "right", fontVariantNumeric: "tabular-nums", borderLeft: "1px solid #f1f5f9", color: curVal === 0 ? "#94a3b8" : "#475569" }}>
+                              {formatMoney(curVal)}
+                            </td>
+                            <td style={{ padding: "6px 10px", textAlign: "right", fontVariantNumeric: "tabular-nums", fontWeight: 600, borderLeft: "1px solid #f1f5f9", color: nextRaw === 0 ? "#94a3b8" : "#1e293b" }}>
+                              {formatMoney(nextRaw)}
+                            </td>
+                            <td
+                              style={{
+                                padding: "6px 10px",
+                                textAlign: "right",
+                                fontWeight: 700,
+                                fontVariantNumeric: "tabular-nums",
+                                borderLeft: "1px solid #cbd5e1",
+                                background: "#f8fafc",
+                                color: delta > 0.005 ? "#b45309" : delta < -0.005 ? "#15803d" : "#94a3b8",
+                              }}
+                            >
+                              {delta > 0.005 ? `+${formatMoney(delta)}` : delta < -0.005 ? formatMoney(delta) : "—"}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                    <tfoot>
+                      <tr style={{ borderTop: "2px solid #cbd5e1", background: "#f1f5f9", fontWeight: 700, color: "#0f172a" }}>
+                        <td style={{ padding: "8px 6px" }} />
+                        <td style={{ padding: "8px 10px" }}>Selected total ({selectedNames.size})</td>
+                        <td style={{ padding: "8px 6px" }} />
+                        <td style={{ padding: "8px 10px", textAlign: "right", fontVariantNumeric: "tabular-nums", borderLeft: "1px solid #e2e8f0" }}>
+                          {formatMoney(selectedTotals.singleMonthExistingTotal)}
+                        </td>
+                        <td style={{ padding: "8px 10px", textAlign: "right", fontVariantNumeric: "tabular-nums", borderLeft: "1px solid #e2e8f0" }}>
+                          {formatMoney(selectedTotals.singleMonthExpenseTotal)}
+                        </td>
+                        <td style={{ padding: "8px 10px", textAlign: "right", fontVariantNumeric: "tabular-nums", borderLeft: "1px solid #cbd5e1", background: "#e2e8f0" }}>
+                          {formatMoney(selectedTotals.singleMonthExpenseTotal - selectedTotals.singleMonthExistingTotal)}
+                        </td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                ) : (
                 <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "11.5px", minWidth: "1080px" }}>
                   <thead>
                     <tr style={{ background: "#f1f5f9", color: "#334155", textAlign: "left" }}>
@@ -548,6 +697,7 @@ export function PullCurrentExpensesModal({
                     </tr>
                   </tfoot>
                 </table>
+                )}
               </div>
             </div>
           ) : null}
@@ -583,8 +733,8 @@ export function PullCurrentExpensesModal({
             {applying && <Spinner size={13} color="#ffffff" />}
             <span>
               {selectedNames.size > 0
-                ? `Copy ${selectedNames.size} categor${selectedNames.size === 1 ? "y" : "ies"} to ${activeFyLabel}`
-                : `Clear unlisted categories in ${activeFyLabel}`}
+                ? `Copy ${selectedNames.size} categor${selectedNames.size === 1 ? "y" : "ies"} to ${isSingleMonth ? activeMonthLabel : activeFyLabel}`
+                : `${isSingleMonth ? `Zero unlisted categories in ${activeMonthLabel}` : `Clear unlisted categories in ${activeFyLabel}`}`}
             </span>
           </button>
         </div>
@@ -617,6 +767,19 @@ export function PullPrevFyActualsModal({
   const [clearUnlisted, setClearUnlisted] = useState(true);
   const [selectedNames, setSelectedNames] = useState(new Set());
   const [manualAmounts, setManualAmounts] = useState({}); // { [name]: string }
+
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const handleKey = (e) => {
+      if (e.key === "Escape" && !applying) {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose?.();
+      }
+    };
+    window.addEventListener("keydown", handleKey, true);
+    return () => window.removeEventListener("keydown", handleKey, true);
+  }, [isOpen, applying, onClose]);
 
   useEffect(() => {
     if (!isOpen || !selectedClient) return;

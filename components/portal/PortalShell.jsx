@@ -167,19 +167,27 @@ export default function PortalShell({
         setOpenDropdown(null);
       }
     }
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => {
+      document.removeEventListener("mousedown", handleClickOutside);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!openDropdown && !mobileMenuOpen) return undefined;
     function handleKeyDown(e) {
       if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
         setOpenDropdown(null);
         setMobileMenuOpen(false);
       }
     }
-    document.addEventListener("mousedown", handleClickOutside);
-    document.addEventListener("keydown", handleKeyDown);
+    document.addEventListener("keydown", handleKeyDown, true);
     return () => {
-      document.removeEventListener("mousedown", handleClickOutside);
-      document.removeEventListener("keydown", handleKeyDown);
+      document.removeEventListener("keydown", handleKeyDown, true);
     };
-  }, []);
+  }, [openDropdown, mobileMenuOpen]);
 
   const toggleDropdown = (name) => {
     setOpenDropdown(prev => (prev === name ? null : name));

@@ -655,6 +655,32 @@ function convertInvoiceAmountToHome_(rawAmt, ai, isQbTool = false) {
 // INVOICE SYNC & PAYROLL COMPONENT COMPARISON HELPERS
 // ============================================================================
 
+function parseCreditNoteMeta_(ai) {
+  const typeUpper = String(ai?.invoice_type || "").trim().toUpperCase();
+  const isCreditNoteType = typeUpper === "ACCRECCREDIT" || typeUpper === "CREDITMEMO";
+  let meta = null;
+  if (Array.isArray(ai?.raw_row) && ai.raw_row[19]) {
+    try {
+      const parsed = typeof ai.raw_row[19] === "string" ? JSON.parse(ai.raw_row[19]) : ai.raw_row[19];
+      if (parsed && typeof parsed === "object") meta = parsed;
+    } catch {}
+  }
+  const isCreditNote = Boolean(isCreditNoteType || meta?.isCreditNote || toNum_(ai?.sub_total) < -0.004);
+  const allocatedInvoiceNumbers = Array.isArray(meta?.allocatedInvoiceNumbers)
+    ? meta.allocatedInvoiceNumbers.map((x) => String(x || "").trim()).filter(Boolean)
+    : [];
+  return { isCreditNote, allocatedInvoiceNumbers };
+}
+
+function signedAcctInvAmount_(rawVal, ai) {
+  const n = toNum_(rawVal);
+  const typeUpper = String(ai?.invoice_type || "").trim().toUpperCase();
+  if (typeUpper === "ACCRECCREDIT" || typeUpper === "CREDITMEMO") {
+    return n > 0 ? -n : n;
+  }
+  return n;
+}
+
 function normalizeInvRefKeys_(rawRef) {
   const exact = String(rawRef || "").trim().toLowerCase();
   const stripped = exact
@@ -717,8 +743,9 @@ function buildMonthInvoiceComparison_(monthPulseInvs = [], acctInvsMonth = [], i
   }
 
   const acctList = (acctInvsMonth || []).map((ai, idx) => {
-    const sign = String(ai.invoice_type || "").toUpperCase() === "ACCRECCREDIT" ? -1 : 1;
+    const rawSub = signedAcctInvAmount_(ai.sub_total, ai);
     const rawNum = String(ai.invoice_number || "").trim();
+    const { isCreditNote, allocatedInvoiceNumbers } = parseCreditNoteMeta_(ai);
     return {
       idx,
       id: ai.id || null,
@@ -727,9 +754,11 @@ function buildMonthInvoiceComparison_(monthPulseInvs = [], acctInvsMonth = [], i
       issueDate: parseToIsoDate_(ai.issue_date) || String(ai.issue_date || ""),
       status: String(ai.status || "").trim(),
       invoiceType: String(ai.invoice_type || "").trim(),
+      isCreditNote,
+      allocatedInvoiceNumbers,
       currencyCode: String(ai.currency_code || "").trim(),
-      amountOriginal: round2_(sign * toNum_(ai.sub_total)),
-      amountHome: round2_(sign * convertInvoiceAmountToHome_(ai.sub_total, ai, isQbTool)),
+      amountOriginal: round2_(rawSub),
+      amountHome: round2_(convertInvoiceAmountToHome_(rawSub, ai, isQbTool)),
       refKeys: normalizeInvRefKeys_(rawNum),
     };
   });
@@ -775,6 +804,7 @@ function buildMonthInvoiceComparison_(monthPulseInvs = [], acctInvsMonth = [], i
     for (let aIdx = 0; aIdx < acctList.length; aIdx++) {
       if (matchedAcctIdx.has(aIdx)) continue;
       const a = acctList[aIdx];
+      if ((p.amount < -0.005) !== (a.isCreditNote || a.amountHome < -0.005)) continue;
       const exactMatch = p.refKeys.exact && a.refKeys.exact && p.refKeys.exact === a.refKeys.exact;
       const strippedMatch = p.refKeys.stripped && a.refKeys.stripped && p.refKeys.stripped === a.refKeys.stripped;
       if (exactMatch || strippedMatch) candidates.push(aIdx);
@@ -794,6 +824,7 @@ function buildMonthInvoiceComparison_(monthPulseInvs = [], acctInvsMonth = [], i
     for (let aIdx = 0; aIdx < acctList.length; aIdx++) {
       if (matchedAcctIdx.has(aIdx)) continue;
       const a = acctList[aIdx];
+      if ((p.amount < -0.005) !== (a.isCreditNote || a.amountHome < -0.005)) continue;
       if (!a.refKeys.right4 || a.refKeys.right4 !== p.refKeys.right4) continue;
       const amtOk = Math.abs(p.amount - a.amountHome) <= 1.0;
       const nameOk = contactNamesOverlap_(p.customerName, a.contactName);
@@ -840,6 +871,8 @@ function buildMonthInvoiceComparison_(monthPulseInvs = [], acctInvsMonth = [], i
       contactName: a.contactName,
       issueDate: a.issueDate,
       status: a.status,
+      isCreditNote: a.isCreditNote,
+      allocatedInvoiceNumbers: a.allocatedInvoiceNumbers,
       currencyCode: a.currencyCode,
       amountOriginal: a.amountOriginal,
       amountHome: a.amountHome,
@@ -857,6 +890,7 @@ function buildMonthInvoiceComparison_(monthPulseInvs = [], acctInvsMonth = [], i
       jobName: p.jobNames.join(" / "),
       sendDate: p.sendDate,
       amount: p.amount,
+      isCreditNote: p.amount < -0.005,
       sliceCount: p.sliceCount,
     });
   }
@@ -877,7 +911,10 @@ function classifyAccountingPayrollBucket_(accountName) {
   if (/\b(profit\s*share|bonus\s*accrual)\b/i.test(s)) {
     return "profitShareAccrual";
   }
-  if (/^tax(?:es)?$/i.test(s) || /\b(ni|nic|national\s+insurance|social\s+security|payroll\s+tax(?:es)?|employer'?s?\s+ni)\b/i.test(s)) {
+  if (
+    /^tax(?:es)?$/i.test(s) ||
+    /\b(ni|nic|national\s+insurance|social\s+security|payroll\s+tax(?:es)?|employer'?s?\s+ni|employment\s+allowance|ni\s+allowance|employer\s+allowance)\b/i.test(s)
+  ) {
     return "employerNi";
   }
   if (/\b(pensions?|superannuation|401k|retirement)\b/i.test(s)) {
@@ -925,6 +962,8 @@ function buildPayrollComponentComparison_({
   const pulseGrossSalaries = round2_(salRollup.totals?.salary || 0);
   const pulseErNiGross = round2_(salRollup.totals?.er_nic || 0);
   const eaClaimed = round2_(salRollup.eaClaimed || 0);
+  const eaClaimedIsActual = Boolean(salRollup.eaClaimedIsActual);
+  const eaAvailable = round2_(salRollup.eaAvailable || 0);
   const eaRemaining = round2_(salRollup.eaRemaining || 0);
   const pulseErNiNet = round2_(
     salRollup.erNicPayable !== undefined ? salRollup.erNicPayable : pulseErNiGross - eaClaimed
@@ -935,6 +974,23 @@ function buildPayrollComponentComparison_({
   const pulseProfitShareNet = round2_(psAccrual - psRelease);
   const pulseComputed = round2_(pulseGrossSalaries + pulseErNiNet + pulseErPension);
   const pulseOther = round2_(toNum_(pulsePayrollStaff) - pulseComputed - pulseProfitShareNet);
+
+  const suggestedEaAmount = Math.max(0, round2_(pulseErNiGross - acctBuckets.employerNi));
+  const hasEaSuggestion =
+    pulseErNiGross > 0.01 &&
+    acctBuckets.employerNi >= -0.01 &&
+    acctBuckets.employerNi <= pulseErNiGross + 1.0 &&
+    Math.abs(pulseErNiNet - acctBuckets.employerNi) > 0.5 &&
+    Math.abs(suggestedEaAmount - eaClaimed) > 0.5;
+  const eaSuggestion = hasEaSuggestion
+    ? {
+        impliedEaAmount: suggestedEaAmount,
+        currentPulseEaClaimed: eaClaimed,
+        varianceDelta: round2_(pulseErNiNet - acctBuckets.employerNi),
+        accountingEmployerNi: round2_(acctBuckets.employerNi),
+        pulseErNiGross,
+      }
+    : null;
 
   const rows = [
     {
@@ -952,8 +1008,8 @@ function buildPayrollComponentComparison_({
       accountingAmount: round2_(acctBuckets.employerNi),
       variance: round2_(pulseErNiNet - acctBuckets.employerNi),
       note:
-        eaClaimed > 0.005
-          ? `Pulse gross NI ${pulseErNiGross.toFixed(2)} less ${eaClaimed.toFixed(2)} Employment Allowance claimed (${eaRemaining.toFixed(2)} remaining)`
+        eaClaimed > 0.005 || eaClaimedIsActual
+          ? `Pulse gross NI ${pulseErNiGross.toFixed(2)} less ${eaClaimed.toFixed(2)} Employment Allowance (${eaClaimedIsActual ? "actual" : "modelled"}; ${eaRemaining.toFixed(2)} remaining)`
           : "",
     },
     {
@@ -1011,8 +1067,11 @@ function buildPayrollComponentComparison_({
   return {
     hasPulseBreakdown: true,
     eaClaimed,
+    eaClaimedIsActual,
+    eaAvailable,
     eaRemaining,
     pulseErNiGross,
+    eaSuggestion,
     rows,
   };
 }
@@ -1379,6 +1438,7 @@ export async function evaluateClientAccountingCrossCheck(
     bsSnapshots,
     signoffs,
     employeesRes,
+    nbToFindRes,
   ] = await Promise.all([
     loadTenantKeyInfo(ctx.clientId, { supabase: sb }).catch(() => ({})),
     loadTenantConnectorConfig(ctx, { supabase: sb }).catch(() => ({})),
@@ -1412,7 +1472,7 @@ export async function evaluateClientAccountingCrossCheck(
     fetchAllPages_(() =>
       sb
         .from("accounting_invoices")
-        .select("id, external_id, invoice_number, contact_name, issue_date, fully_paid_date, status, invoice_type, sub_total, tax_total, total, amount_due, currency_code, currency_rate, record_kind")
+        .select("id, external_id, invoice_number, contact_name, issue_date, fully_paid_date, status, invoice_type, sub_total, tax_total, total, amount_due, currency_code, currency_rate, record_kind, raw_row")
         .eq("client_id", ctx.clientId)
         .eq("record_kind", "invoice")
         .order("id", { ascending: true })
@@ -1510,12 +1570,31 @@ export async function evaluateClientAccountingCrossCheck(
       .limit(500)
       .then((r) => r)
       .catch(() => ({ data: [] })),
+    sb
+      .from("pulse_nb_to_find")
+      .select("salaries_rollups")
+      .eq("client_id", ctx.clientId)
+      .maybeSingle()
+      .then((r) => r)
+      .catch(() => ({ data: null })),
   ]);
 
   const safeTki = tki || {};
   const fyCount = Math.max(3, Number(safeTki?.fy_count) || 3);
   const fyCalendar = computeFyCalendar(safeTki?.fy_start_date || "", { fyCount });
   const currentLondonYm = getLondonCurrentYm_(nowDate);
+  const rawSalRollupsMeta =
+    nbToFindRes?.data?.salaries_rollups && typeof nbToFindRes.data.salaries_rollups === "object"
+      ? nbToFindRes.data.salaries_rollups
+      : {};
+  const eaActualsByYm =
+    rawSalRollupsMeta?.eaActualsByYm && typeof rawSalRollupsMeta.eaActualsByYm === "object"
+      ? rawSalRollupsMeta.eaActualsByYm
+      : {};
+  const eaOpeningBalance =
+    rawSalRollupsMeta?.eaOpeningBalance !== undefined && rawSalRollupsMeta?.eaOpeningBalance !== null
+      ? rawSalRollupsMeta.eaOpeningBalance
+      : null;
 
   let salariesResult = null;
   const pulseEmployees = Array.isArray(employeesRes?.data) ? employeesRes.data : [];
@@ -1525,6 +1604,8 @@ export async function evaluateClientAccountingCrossCheck(
         employees: pulseEmployees,
         tenantKeyInfo: safeTki,
         fyCalendar,
+        eaActualsByYm,
+        eaOpeningBalance,
       });
     } catch {
       salariesResult = null;
@@ -2077,8 +2158,8 @@ export async function evaluateClientAccountingCrossCheck(
     const acctInvsMonth = acctInvsByYm[ym] || [];
     const acctInvsSubTotal = round2_(
       acctInvsMonth.reduce((s, ai) => {
-        const sign = String(ai.invoice_type || "").toUpperCase() === "ACCRECCREDIT" ? -1 : 1;
-        return s + sign * convertInvoiceAmountToHome_(ai.sub_total, ai, isQbTool);
+        const signedSub = signedAcctInvAmount_(ai.sub_total, ai);
+        return s + convertInvoiceAmountToHome_(signedSub, ai, isQbTool);
       }, 0)
     );
 
@@ -2312,9 +2393,9 @@ export async function evaluateClientAccountingCrossCheck(
       if (!issIso || issIso > monthEndIso) continue;
       const paidIso = parseToIsoDate_(ai.fully_paid_date);
       if (!paidIso || paidIso > monthEndIso) {
-        const sign = String(ai.invoice_type || "").toUpperCase() === "ACCRECCREDIT" ? -1 : 1;
-        const rawOutstanding = toNum_(ai.amount_due) > 0 && !paidIso ? ai.amount_due : ai.total;
-        pulseArEstimated = round2_(pulseArEstimated + sign * convertInvoiceAmountToHome_(rawOutstanding, ai, isQbTool));
+        const rawOutstanding = Math.abs(toNum_(ai.amount_due)) > 0.005 && !paidIso ? ai.amount_due : ai.total;
+        const signedOut = signedAcctInvAmount_(rawOutstanding, ai);
+        pulseArEstimated = round2_(pulseArEstimated + convertInvoiceAmountToHome_(signedOut, ai, isQbTool));
       }
     }
 
@@ -3246,7 +3327,7 @@ export async function inspectAccountingNonInvoiceRevenueEntries(
     fetchAllPages_(() =>
       sb
         .from("accounting_invoices")
-        .select("id, invoice_number, contact_name, issue_date, status, invoice_type, sub_total, currency_code, currency_rate, record_kind, line_items")
+        .select("id, external_id, invoice_number, contact_name, issue_date, status, invoice_type, sub_total, currency_code, currency_rate, record_kind, line_items")
         .eq("client_id", ctx.clientId)
         .eq("record_kind", "invoice")
         .order("id", { ascending: true })
@@ -3257,6 +3338,25 @@ export async function inspectAccountingNonInvoiceRevenueEntries(
   const accountingTool = String(safeTki?.accounting_tool || "None").trim();
   const isQbTool = /^(quickbooks|qb|qbo)$/i.test(accountingTool);
   const isXeroTool = /^xero$/i.test(accountingTool);
+
+  const syncedCnExtIds = new Set();
+  const syncedCnMonthRefs = new Set();
+  for (const ai of acctInvoices || []) {
+    const st = String(ai.status || "").trim().toUpperCase();
+    if (st === "DRAFT" || st === "DELETED" || st === "VOIDED" || st === "SUBMITTED") continue;
+    const typeUpper = String(ai.invoice_type || "").trim().toUpperCase();
+    const isCn = typeUpper === "ACCRECCREDIT" || typeUpper === "CREDITMEMO" || toNum_(ai.sub_total) < -0.004;
+    if (!isCn) continue;
+    if (ai.external_id) syncedCnExtIds.add(String(ai.external_id).trim());
+    if (parseToYm_(ai.issue_date) === cleanYm) {
+      const refUpper = String(ai.invoice_number || "").trim().toUpperCase();
+      if (refUpper) {
+        syncedCnMonthRefs.add(refUpper);
+        syncedCnMonthRefs.add(refUpper.replace(/^CN[-_:\s]*/i, ""));
+      }
+    }
+  }
+
   if (!isQbTool && !isXeroTool) {
     throw new Error("Client does not have a Xero or QuickBooks connection configured.");
   }
@@ -3342,6 +3442,16 @@ export async function inspectAccountingNonInvoiceRevenueEntries(
       for (const cn of cnResp.data?.CreditNotes || []) {
         const st = String(cn.Status || "").trim().toUpperCase();
         if (st === "VOIDED" || st === "DELETED" || st === "DRAFT") continue;
+        const cnExtId = String(cn.CreditNoteID || "").trim();
+        const cnRefUpper = String(cn.CreditNoteNumber || "").trim().toUpperCase();
+        const cnStripped = cnRefUpper.replace(/^CN[-_:\s]*/i, "");
+        if (
+          (cnExtId && syncedCnExtIds.has(cnExtId)) ||
+          (cnRefUpper && syncedCnMonthRefs.has(cnRefUpper)) ||
+          (cnStripped && syncedCnMonthRefs.has(cnStripped))
+        ) {
+          continue;
+        }
         const rate = parseFloat(cn.CurrencyRate);
         const homeSub = convertInvoiceAmountToHome_(cn.SubTotal, { currency_rate: Number.isFinite(rate) && rate > 0 ? rate : 1 }, false);
         const plEffect = round2_(-homeSub);
@@ -3463,6 +3573,18 @@ export async function inspectAccountingNonInvoiceRevenueEntries(
 
     if (cmResp.ok) {
       for (const cm of cmResp.data?.QueryResponse?.CreditMemo || []) {
+        const cmId = String(cm.Id || "").trim();
+        const cmExtId = cmId ? `CM-${cmId}` : "";
+        const cmRefUpper = String(cm.DocNumber || "").trim().toUpperCase();
+        const cmStripped = cmRefUpper.replace(/^CN[-_:\s]*/i, "");
+        if (
+          (cmExtId && syncedCnExtIds.has(cmExtId)) ||
+          (cmId && syncedCnExtIds.has(cmId)) ||
+          (cmRefUpper && syncedCnMonthRefs.has(cmRefUpper)) ||
+          (cmStripped && syncedCnMonthRefs.has(cmStripped))
+        ) {
+          continue;
+        }
         const rate = parseFloat(cm.ExchangeRate);
         const homeAmt = convertInvoiceAmountToHome_(cm.TotalAmt, { currency_rate: Number.isFinite(rate) && rate > 0 ? rate : 1 }, true);
         const netExTax = round2_(-(homeAmt - convertInvoiceAmountToHome_(cm.TxnTaxDetail?.TotalTax || 0, { currency_rate: Number.isFinite(rate) && rate > 0 ? rate : 1 }, true)));
@@ -3537,7 +3659,7 @@ export async function inspectAccountingNonInvoiceRevenueEntries(
     if (st === "DRAFT" || st === "DELETED" || st === "VOIDED" || st === "SUBMITTED") continue;
     const invYm = parseToYm_(ai.issue_date);
     if (invYm !== cleanYm) continue;
-    const sign = String(ai.invoice_type || "").toUpperCase() === "ACCRECCREDIT" ? -1 : 1;
+    const signedVal = signedAcctInvAmount_(1, ai);
     const items = Array.isArray(ai.line_items) ? ai.line_items : [];
     for (const li of items) {
       const ac = String(li?.ac || "").trim();
@@ -3549,7 +3671,7 @@ export async function inspectAccountingNonInvoiceRevenueEntries(
       const isExplicitExcluded = Boolean(an && (matchesCategorySet_(an, nonOpIncSet) || matchesCategorySet_(an, ignoreSet)));
       const isNonRevAccountCode = Boolean(hasRevCodeCatalog && ac && !PROTOTYPE_KEYS.has(ac) && !revCodeMap[ac]);
       if (!isExplicitExcluded && !isNonRevAccountCode) continue;
-      const plExclusion = round2_(-sign * convertInvoiceAmountToHome_(li?.a, ai, isQbTool));
+      const plExclusion = round2_(-signedVal * convertInvoiceAmountToHome_(li?.a, ai, isQbTool));
       if (Math.abs(plExclusion) < 0.005) continue;
       entries.push({
         date: parseToIsoDate_(ai.issue_date) || firstDay,

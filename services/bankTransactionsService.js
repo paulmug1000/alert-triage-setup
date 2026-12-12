@@ -20,6 +20,7 @@ import { fetchQuickBooksBankAccounts, fetchQuickBooksAccountTransactions, refres
 import { syncReconBankTransactions, syncReconUnreconciledItems } from "./cashflowReconService.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive } from "./supabaseClient.js";
+import { fetchClientBankReconciliationStatus } from "./bankReconciliationStatusService.js";
 import { loadTenantReconMeta } from "./stage6SchemaStatus.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
 import {
@@ -3341,155 +3342,68 @@ export async function autoReconcileClientBankTransactions({
  * @returns {Promise<Object>} Reconciliation health check result
  */
 export async function checkClientBankReconciliationStatus({
+  clientId = "",
   clientName,
   masterSheetId,
   targetMonthKey,
-  trackedAccountNames = []
+  trackedAccountNames = [],
+  forceRefresh = false,
 }) {
-  if (!clientName) throw new Error("Missing clientName for checkClientBankReconciliationStatus");
+  if (!clientName && !clientId) throw new Error("Missing clientName for checkClientBankReconciliationStatus");
   if (!targetMonthKey || !/^\d{4}-\d{2}$/.test(targetMonthKey)) {
     throw new Error(`Invalid targetMonthKey '${targetMonthKey}'. Expected YYYY-MM.`);
   }
 
-  const cleanMasterId = extractSheetIdFromUrl(masterSheetId) || masterSheetId;
-
-  // Resolve target month dates (e.g. 2026-10-01 to 2026-10-31)
   const [targetYear, targetMonth] = targetMonthKey.split("-").map(Number);
   const fromDate = `${targetYear}-${String(targetMonth).padStart(2, "0")}-01`;
   const lastDay = new Date(targetYear, targetMonth, 0).getDate();
   const toDate = `${targetYear}-${String(targetMonth).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`;
 
-  // 1. Resolve Accounting Tool Tokens (Xero priority, then QuickBooks)
-  let activeTool = null;
-  let activeTokens = null;
+  const result = await fetchClientBankReconciliationStatus({
+    clientId,
+    clientName,
+    masterSheetId,
+    monthKey: targetMonthKey,
+    trackedAccountNames,
+    forceRefresh,
+  });
 
-  for (const candidateTool of ["xero", "quickbooks"]) {
-    const record = await getIntegrationTokens({ clientKey: clientName, masterSheetId: cleanMasterId, tool: candidateTool });
-    if (record && record.tokens?.accessToken) {
-      activeTool = candidateTool;
-      activeTokens = record;
-      break;
-    }
-  }
-
-  if (!activeTool) {
+  if (result.reconStatus === "no_integration") {
     return {
+      ...result,
       success: true,
       hasIntegration: false,
       tool: null,
       isSupported: false,
-      message: `No connected accounting tool found for ${clientName}.`
+      message: result.note || `No connected accounting tool found for ${clientName}.`,
     };
   }
 
-  // 2. QuickBooks Online Handling
-  if (activeTool === "quickbooks") {
-    return {
-      success: true,
-      hasIntegration: true,
-      tool: "quickbooks",
-      isSupported: false,
-      allAccountsReconciled: false,
-      message: "QuickBooks Online does not expose bank statement balances via its API. Please upload or paste your bank statement lines."
-    };
-  }
-
-  // 3. Xero BankSummary Handling
-  let accessToken = activeTokens.tokens?.accessToken;
-  let tenantId = activeTokens.tenantId;
-
-  const doRefreshXero = async (forceRefresh = false) => {
-    console.log(`🔄 Bank Recon Health: Refreshing Xero access token for ${clientName}...`);
-    const refreshed = await refreshStoredIntegrationToken({
-      clientKey: activeTokens.clientKey || clientName,
-      masterSheetId: cleanMasterId,
-      tool: "xero",
-      bufferSeconds: 300,
-      forceRefresh,
-      refreshFn: (latest) => {
-        if (!latest?.tokens?.refreshToken) {
-          throw new Error("No refresh token available to refresh Xero connection.");
-        }
-        return refreshXeroTokens(latest.tokens.refreshToken);
-      },
-    });
-    accessToken = refreshed.accessToken;
-    activeTokens.tokens = { ...(activeTokens.tokens || {}), accessToken: refreshed.accessToken };
-    return refreshed.accessToken;
-  };
-
-  // Check expiration timestamp
-  const nowMs = Date.now();
-  let expiresAtMs = activeTokens.expiresAt || 0;
-  if (!expiresAtMs && activeTokens.tokens?.expiresAt) {
-    expiresAtMs = activeTokens.tokens.expiresAt < 10000000000 ? activeTokens.tokens.expiresAt * 1000 : activeTokens.tokens.expiresAt;
-  }
-  const isExpiringSoon = !expiresAtMs || (expiresAtMs - nowMs) < 300000;
-
-  if (isExpiringSoon && activeTokens.tokens?.refreshToken) {
-    try {
-      await doRefreshXero(false);
-    } catch (refErr) {
-      console.warn("⚠️ Token pre-refresh failed, will attempt with existing token:", refErr.message);
-    }
-  }
-
-  let reportJson = null;
-  try {
-    reportJson = await fetchXeroBankSummaryReport({ accessToken, tenantId, fromDate, toDate });
-  } catch (err) {
-    if (String(err.message).includes("401") || String(err.message).includes("Unauthorized")) {
-      try {
-        const freshToken = await doRefreshXero(true);
-        reportJson = await fetchXeroBankSummaryReport({ accessToken: freshToken, tenantId, fromDate, toDate });
-      } catch (retryErr) {
-        throw new Error(`Xero Bank Summary failed after token refresh: ${retryErr.message}`);
-      }
-    } else {
-      throw err;
-    }
-  }
-
-  const allAccounts = parseXeroBankSummaryReport(reportJson);
-
-  // Filter or match against trackedAccountNames if provided
-  const norm = (s) => String(s || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
-  const trackedNorms = (trackedAccountNames || []).map(norm).filter(Boolean);
-
-  let accounts = allAccounts;
-  if (trackedNorms.length > 0) {
-    const matched = allAccounts.filter(acc => {
-      const aNorm = norm(acc.accountName);
-      return trackedNorms.some(tn => aNorm.includes(tn) || tn.includes(aNorm));
-    });
-    if (matched.length > 0) {
-      accounts = matched;
-    }
-  }
-
-  const accountsWithFeeds = accounts.filter(a => a.hasStatementBalance);
-  const evaluatedAccounts = accountsWithFeeds.length > 0 ? accountsWithFeeds : accounts;
-
-  const allAccountsReconciled = evaluatedAccounts.length > 0 && evaluatedAccounts.every(a => a.isReconciled);
-  const totalDifference = evaluatedAccounts.reduce((sum, a) => sum + Math.abs(a.difference || 0), 0);
-
-  const monthShortName = new Date(targetYear, targetMonth - 1, 1).toLocaleString("en-GB", { month: "short" });
+  const toolSlug = String(result.accountingTool || "").toLowerCase();
+  const activeAccounts = (result.accounts || []).filter((a) => a.included);
+  const allAccountsReconciled = result.reconStatus === "reconciled" || result.reconStatus === "ledger_clean";
+  const totalDifference = Math.round(
+    Math.abs(
+      result.hasBankVsLedgerDiff && result.bankVsLedgerDiff !== null
+        ? result.bankVsLedgerDiff
+        : (result.unreconciledAbsTotal || 0)
+    ) * 100
+  ) / 100;
 
   return {
+    ...result,
     success: true,
     hasIntegration: true,
-    tool: "xero",
+    tool: toolSlug,
     isSupported: true,
     fromDate,
     toDate,
     targetMonthKey,
     allAccountsReconciled,
-    totalDifference: Math.round(totalDifference * 100) / 100,
-    accounts: evaluatedAccounts,
-    allReportAccounts: allAccounts,
-    statusMessage: allAccountsReconciled
-      ? `All Xero bank accounts are 100% reconciled to the penny as of ${lastDay} ${monthShortName}. No bank statement upload is required.`
-      : `Xero statement balance differs from ledger by £${totalDifference.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} as of ${lastDay} ${monthShortName}. Please upload or paste unreconciled statement lines.`
+    totalDifference,
+    accounts: activeAccounts,
+    allReportAccounts: result.accounts || [],
+    statusMessage: result.statusSummary || result.note || "",
   };
 }
 

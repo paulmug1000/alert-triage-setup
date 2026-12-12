@@ -320,6 +320,15 @@ function resolveEmployeeOverrideValue_(emp, empCtx, ym, colIdx, fieldKey, monthl
   return Number.isFinite(n) ? n : null;
 }
 
+function resolveEaAnnualCapForTaxYear_(ukTaxYearCode, configuredAmount, eaEligible) {
+  const n = toNum_(configuredAmount, 0);
+  if (!eaEligible || n <= 0) return 0;
+  const ty = parseInt(String(ukTaxYearCode || "").replace(/[^\d]/g, ""), 10);
+  // UK statutory Employment Allowance cap was £5,000 for 2024/25 ("25") and earlier, rising to £10,500 from 2025/26 ("26")
+  if (Number.isFinite(ty) && ty <= 25 && n > 5000) return 5000;
+  return n;
+}
+
 /**
  * Computes all 36 months of `Salaries` rollups from `pulse_employees` + `tenant_key_info` + `fyCalendar`.
  */
@@ -329,6 +338,8 @@ export function computeSalariesRollups({
   fyCalendar,
   summaryOverrides = null,
   windowOffsetMonths = 0,
+  eaActualsByYm = null,
+  eaOpeningBalance = null,
 } = {}) {
   const getSummaryOverride_ = (mIdx, ym, fieldKey) => {
     if (!summaryOverrides || typeof summaryOverrides !== "object") return null;
@@ -349,6 +360,19 @@ export function computeSalariesRollups({
   const isMonthlyPaye = payeCycle.toLowerCase() === "monthly";
   const eaEligible = isYes_(tenantKeyInfo.employment_allowance_eligible);
   const eaAmount = toNum_(tenantKeyInfo.employment_allowance_amount, 0);
+  const rawOpeningCandidate =
+    eaOpeningBalance !== null && eaOpeningBalance !== undefined && eaOpeningBalance !== ""
+      ? eaOpeningBalance
+      : tenantKeyInfo?.key_info_extra?.employmentAllowanceOpeningBalance !== null &&
+          tenantKeyInfo?.key_info_extra?.employmentAllowanceOpeningBalance !== undefined &&
+          tenantKeyInfo?.key_info_extra?.employmentAllowanceOpeningBalance !== ""
+        ? tenantKeyInfo.key_info_extra.employmentAllowanceOpeningBalance
+        : tenantKeyInfo?.employment_allowance_opening_balance;
+  const rawOpeningEa =
+    rawOpeningCandidate !== null && rawOpeningCandidate !== undefined && rawOpeningCandidate !== ""
+      ? toNum_(rawOpeningCandidate, NaN)
+      : NaN;
+  const hasOpeningEa = Number.isFinite(rawOpeningEa) && rawOpeningEa >= 0;
 
   const sortedEmps = [...(employees || [])].sort((a, b) => {
     const sa = Number(a.sheet_row_num) || Number(a.sort_order) || 0;
@@ -431,20 +455,52 @@ export function computeSalariesRollups({
       nonDeliveryTotals.salary + nonDeliveryTotals.er_nic + nonDeliveryTotals.er_pension; // Q60
 
     // Employment Allowance (`R65..R69`)
-    const eaAnnualReset = mInfo.month1 === 4 ? eaAmount : 0; // R65
+    const eaYearCap = resolveEaAnnualCapForTaxYear_(mInfo.ukTaxYearCode, eaAmount, eaEligible);
+    const eaAnnualReset = mInfo.month1 === 4 ? eaYearCap : 0; // R65
     const prevEaRemaining = m > 0 ? monthlyRollups[m - 1].eaRemaining : 0;
     const eaAvailOverride = getSummaryOverride_(m, mInfo.ym, "eaAvailable");
     const eaAvailable =
       eaAvailOverride !== null
         ? eaAvailOverride
         : m === 0
-          ? eaAnnualReset
+          ? eaAnnualReset > 0
+            ? eaAnnualReset
+            : hasOpeningEa && eaEligible
+              ? rawOpeningEa
+              : 0
           : eaAnnualReset > 0
             ? eaAnnualReset
             : prevEaRemaining; // R66
-    const eaClaimed = eaEligible ? Math.min(totals.er_nic, eaAvailable) : 0; // R67
+    const eaClaimedModelled = eaEligible ? Math.min(totals.er_nic, eaAvailable) : 0;
+    const rawEaActualEntry =
+      eaActualsByYm &&
+      typeof eaActualsByYm === "object" &&
+      mInfo.ym &&
+      Object.prototype.hasOwnProperty.call(eaActualsByYm, mInfo.ym)
+        ? eaActualsByYm[mInfo.ym]
+        : undefined;
+    const rawEaActualVal =
+      rawEaActualEntry && typeof rawEaActualEntry === "object"
+        ? rawEaActualEntry.amount
+        : rawEaActualEntry;
+    const eaActualSource =
+      rawEaActualEntry && typeof rawEaActualEntry === "object" && rawEaActualEntry.source
+        ? String(rawEaActualEntry.source)
+        : "";
+    const parsedEaActual =
+      rawEaActualVal !== null && rawEaActualVal !== undefined && rawEaActualVal !== "" && Number.isFinite(Number(rawEaActualVal))
+        ? Math.max(0, Number(rawEaActualVal))
+        : null;
+    const eaClaimedSummaryOvr = parsedEaActual === null ? getSummaryOverride_(m, mInfo.ym, "eaClaimed") : null;
+    const eaClaimedIsActual = parsedEaActual !== null || eaClaimedSummaryOvr !== null;
+    const eaClaimed =
+      parsedEaActual !== null
+        ? parsedEaActual
+        : eaClaimedSummaryOvr !== null
+          ? Math.max(0, eaClaimedSummaryOvr)
+          : eaClaimedModelled; // R67
     const erNicPayable = totals.er_nic - eaClaimed; // R68
-    const eaRemaining = eaAvailable - eaClaimed; // R69
+    const eaRemaining = Math.max(0, eaAvailable - eaClaimed); // R69
 
     // Net Staff Cost split (`R62`, `R63`)
     const netDeliveryStaffCost =
@@ -512,6 +568,9 @@ export function computeSalariesRollups({
       eaAnnualReset, // R65
       eaAvailable, // R66
       eaClaimed, // R67
+      eaClaimedModelled,
+      eaClaimedIsActual,
+      eaActualSource,
       erNicPayable, // R68
       eaRemaining, // R69
       hmrcPayable, // R71

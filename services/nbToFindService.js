@@ -39,6 +39,13 @@ import {
   loadRelationalKeyInfoContext,
 } from "./relationalFinancialViewHelper.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
+import { getSupabaseAdmin } from "./supabaseClient.js";
+import {
+  ISO_YM_RE,
+  normalizeTargetsConfig,
+  parseFiniteTargetNumber,
+  resolveFyUseBudgetMode,
+} from "../utils/clientTargetsHelper.js";
 
 export function colIdxToLetter(colIdx) {
   let temp = colIdx + 1;
@@ -106,9 +113,12 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
     let currencyRows = [];
     let keyInfoD8 = "";
     let usedRelReads = false;
+    let relBundleRef = null;
+    let dash88Row = null;
 
     if (useRelReads && sbCtx?.clientId) {
-      const [keyInfoOrBatch, relBundle] = await Promise.all([
+      const sbAdmin = getSupabaseAdmin();
+      const [keyInfoOrBatch, relBundle, dash88Res] = await Promise.all([
         (useRelFinReads || isPureRel)
           ? loadRelationalKeyInfoContext(sbCtx).catch(() => null)
           : getSheetsClient().then((sheets) =>
@@ -121,7 +131,18 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
               )
             ),
         preloadClientRelationalInputsBundle(sbCtx, { includeNbToFind: true }),
+        sbAdmin
+          ? sbAdmin
+              .from("pulse_financial_statements")
+              .select("fy1_months, fy2_months, fy3_months, fy_months_by_index")
+              .eq("client_id", sbCtx.clientId)
+              .eq("statement_type", "dashboard")
+              .eq("row_index", 88)
+              .maybeSingle()
+          : Promise.resolve({ data: null }),
       ]);
+      relBundleRef = relBundle;
+      dash88Row = dash88Res?.data || null;
       if (keyInfoOrBatch && !keyInfoOrBatch.data) {
         keyInfoB15 = String(keyInfoOrBatch.revenueFocus || "").trim();
         currencyRows = [
@@ -276,6 +297,7 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
           }
         }
         fy.monthCols = monthCols;
+        fy.fyStartYm = monthCols[0]?.isoMonth || "";
       });
 
       // Extract cell A9 (Use targets?), cell A12 (Use budget for income targets?) and cell A21 (NB direct costs as a percentage?)
@@ -286,6 +308,29 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
       const useTargets = cellA9.toLowerCase() === "yes" ? "Yes" : "No";
       const useBudgetForIncomeTargets = cellA12.toLowerCase() === "yes" ? "Yes" : "No";
       const directCostsPercentage = cellA21 || "0%";
+
+      const targetsConfig = normalizeTargetsConfig(relBundleRef?.nbRecord?.budget_rollups?.targetsConfig);
+      const legacyUseBudgetBool = useBudgetForIncomeTargets === "Yes";
+      const useBudgetByFy = {};
+      for (const fy of fyConfigs) {
+        if (!fy.fyStartYm) continue;
+        const { useBudget: fyUseBud } = resolveFyUseBudgetMode({
+          targetsConfig,
+          fyStartYm: fy.fyStartYm,
+          legacyNbUseBudget: legacyUseBudgetBool,
+          scope: "nbtofind",
+        });
+        useBudgetByFy[fy.fyStartYm] = fyUseBud ? "Yes" : "No";
+      }
+
+      const formatNbAmtLocal_ = (num) => {
+        if (!Number.isFinite(num)) return "";
+        const absRounded = Math.round(Math.abs(num));
+        const parts = absRounded.toString().split(".");
+        parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, thousandsSeparator);
+        const core = `${currencySymbol}${parts.join(".")}`;
+        return num < 0 ? `-${core}` : core;
+      };
 
       // Helper to extract a row's data across each FY
       const extractRowData = (rowIdx, defaultLabel) => {
@@ -317,6 +362,46 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
       Object.values(row5.fyData).forEach((fy) => { fy.label = `NB to find ${dcTerm}`; });
       // Row 10: Total income/revenue target
       const row10 = extractRowData(9, `Total ${modeTerm.toLowerCase()} target`);
+      if (relBundleRef?.nbRecord) {
+        const dashBands = [dash88Row?.fy1_months, dash88Row?.fy2_months, dash88Row?.fy3_months];
+        fyConfigs.forEach((fy, fIdx) => {
+          const fyStartYm = fy.fyStartYm;
+          const { useBudget: fyUseBud, isExplicit } = resolveFyUseBudgetMode({
+            targetsConfig,
+            fyStartYm,
+            legacyNbUseBudget: legacyUseBudgetBool,
+            scope: "nbtofind",
+          });
+          if (fyUseBud) return;
+          const fyEntry = row10.fyData?.[fy.id];
+          if (!fyEntry || !Array.isArray(fyEntry.months)) return;
+          let sum = 0;
+          let hasAny = false;
+          fyEntry.months.forEach((mObj, mIdx) => {
+            const existingNum = parseFiniteTargetNumber(mObj.value);
+            if (existingNum !== null) {
+              sum += existingNum;
+              hasAny = true;
+              return;
+            }
+            const ym = mObj.isoMonth;
+            let fallbackNum = null;
+            if (ym && ISO_YM_RE.test(ym) && Object.prototype.hasOwnProperty.call(targetsConfig.customTargetsByYm, ym)) {
+              fallbackNum = targetsConfig.customTargetsByYm[ym];
+            } else if (isExplicit) {
+              fallbackNum = parseFiniteTargetNumber(dashBands[fIdx]?.[mIdx]);
+            }
+            if (fallbackNum !== null) {
+              mObj.value = formatNbAmtLocal_(fallbackNum);
+              sum += fallbackNum;
+              hasAny = true;
+            }
+          });
+          if (hasAny) {
+            fyEntry.total = formatNbAmtLocal_(sum);
+          }
+        });
+      }
       // Row 12: Use budget for income/revenue targets? (Budget values)
       const row12 = extractRowData(11, `Budget ${modeTerm.toLowerCase()} targets`);
       row12.label = `Budget ${modeTerm.toLowerCase()} target`;
@@ -367,6 +452,7 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
         settings: {
           useTargets,                // Cell A9
           useBudgetForIncomeTargets, // Cell A12
+          useBudgetByFy,
           directCostsPercentage,     // Cell A21
           revenueFocus,
           modeTerm,
@@ -415,6 +501,7 @@ export async function saveNBToFindSettings({
   clientSheetId,
   useTargets, // "Yes" | "No" (Cell A9)
   useBudgetForIncomeTargets, // "Yes" | "No" (Cell A12)
+  fyStartYm = "",
   directCostsPercentage, // e.g. "0%", "15%" (Cell A21)
   userEmail,
 }) {
@@ -425,18 +512,23 @@ export async function saveNBToFindSettings({
     clientSheetId,
     useTargets,
     useBudgetForIncomeTargets,
+    fyStartYm,
     directCostsPercentage,
   });
   if (directRes?.handled) {
     if (directRes.updated > 0) {
       const cleanId = unwrapSheetId(extractSheetIdFromUrl(clientSheetId) || clientSheetId);
-      const cacheKeys = new Set([`pma_nbtofind_${cleanId}`, `pma_nbtofind_${clientSheetId}`]);
+      const cacheKeys = new Set([
+        `pma_nbtofind_${cleanId}`,
+        `pma_nbtofind_${clientSheetId}`,
+        `pulse:view_data:${cleanId}:budget`,
+      ]);
       try {
         for (const k of cacheKeys) {
           memoryCache.del(k);
           if (redisClient?.isOpen) await redisClient.del(k);
         }
-        await invalidatePmaClientCache(cleanId, null, ["views", "jobs", "cash"]);
+        await invalidatePmaClientCache(cleanId, null, ["budget", "views", "jobs", "cash", "dashboard"]);
       } catch { }
       waitUntil(
         logPmaActivity({
@@ -560,13 +652,17 @@ export async function saveNBToFindMonthlyValues({
   if (directRes?.handled) {
     if (directRes.updated > 0 || (cellNotes && Object.keys(cellNotes).length > 0)) {
       const cleanId = unwrapSheetId(extractSheetIdFromUrl(clientSheetId) || clientSheetId);
-      const cacheKeys = new Set([`pma_nbtofind_${cleanId}`, `pma_nbtofind_${clientSheetId}`]);
+      const cacheKeys = new Set([
+        `pma_nbtofind_${cleanId}`,
+        `pma_nbtofind_${clientSheetId}`,
+        `pulse:view_data:${cleanId}:budget`,
+      ]);
       try {
         for (const k of cacheKeys) {
           memoryCache.del(k);
           if (redisClient?.isOpen) await redisClient.del(k);
         }
-        await invalidatePmaClientCache(cleanId, null, ["views", "jobs", "cash"]);
+        await invalidatePmaClientCache(cleanId, null, ["budget", "views", "jobs", "cash", "dashboard"]);
       } catch { }
       waitUntil(
         logPmaActivity({

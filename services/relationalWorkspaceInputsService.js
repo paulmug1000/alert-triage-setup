@@ -2197,6 +2197,189 @@ export async function saveProfitShareReleaseDirect({
   };
 }
 
+/**
+ * Persists or clears a per-month actual Employment Allowance override (`YYYY-MM`)
+ * in `pulse_nb_to_find.salaries_rollups.eaActualsByYm`, recomputes the relational
+ * model (Salaries -> Outgoings -> Performance/Cashflow), and syncs Bridge.
+ */
+export async function saveEmploymentAllowanceActualDirect({
+  clientSheetId,
+  masterSheetId = null,
+  clientName,
+  monthKey,
+  amount = 0,
+  source = "manual",
+  clear = false,
+}) {
+  const cleanYm = String(monthKey || "").trim();
+  if (!/^\d{4}-\d{2}$/.test(cleanYm)) {
+    const err = new Error("Invalid monthKey: expected YYYY-MM format.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const isClearing = Boolean(clear);
+  let numVal = 0;
+  if (!isClearing) {
+    if (amount === "" || amount === null || amount === undefined) {
+      const err = new Error("Employment Allowance actual amount is required (use 0 for none claimed, or clear to revert to modelled).");
+      err.statusCode = 400;
+      throw err;
+    }
+    const cleaned = typeof amount === "string" ? amount.replace(/[£$€,\s]/g, "").trim() : amount;
+    const parsed = Number(cleaned);
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100_000) {
+      const err = new Error("Employment Allowance actual must be a valid amount between £0 and £100,000.");
+      err.statusCode = 400;
+      throw err;
+    }
+    numVal = Math.round(parsed * 100) / 100;
+  }
+
+  const sbCtx = await resolveDirectWriteContext_({
+    spreadsheetId: clientSheetId || masterSheetId,
+    clientName,
+  });
+  if (!isDirectRelationalWriteEnabled(sbCtx, "inputs")) return { handled: false };
+
+  const supabase = getSupabaseAdmin();
+  const { data: nbRow, error: nbLoadErr } = await supabase
+    .from("pulse_nb_to_find")
+    .select("id, salaries_rollups")
+    .eq("client_id", sbCtx.clientId)
+    .maybeSingle();
+  if (nbLoadErr) {
+    throw new Error(`Failed loading Employment Allowance overrides: ${nbLoadErr.message}`);
+  }
+
+  const prevSalRollups =
+    nbRow?.salaries_rollups && typeof nbRow.salaries_rollups === "object"
+      ? JSON.parse(JSON.stringify(nbRow.salaries_rollups))
+      : { rowCount: 368, rows: {} };
+  const prevEaActuals =
+    prevSalRollups.eaActualsByYm && typeof prevSalRollups.eaActualsByYm === "object"
+      ? prevSalRollups.eaActualsByYm
+      : {};
+  const nextEaActuals = {};
+  for (const [k, v] of Object.entries(prevEaActuals)) {
+    if (!PROTOTYPE_KEYS.has(k) && /^\d{4}-\d{2}$/.test(k)) {
+      nextEaActuals[k] = v;
+    }
+  }
+
+  const cleanSource = String(source || "manual").trim().slice(0, 60) || "manual";
+  if (isClearing) {
+    delete nextEaActuals[cleanYm];
+  } else {
+    nextEaActuals[cleanYm] = {
+      amount: numVal,
+      source: cleanSource,
+      updatedAt: new Date().toISOString(),
+    };
+  }
+  prevSalRollups.eaActualsByYm = nextEaActuals;
+
+  if (nbRow?.id) {
+    const { error: updErr } = await supabase
+      .from("pulse_nb_to_find")
+      .update({ salaries_rollups: prevSalRollups, updated_at: new Date().toISOString() })
+      .eq("client_id", sbCtx.clientId);
+    if (updErr) {
+      throw new Error(`Failed saving Employment Allowance actual: ${updErr.message}`);
+    }
+  } else {
+    const { error: upsErr } = await supabase
+      .from("pulse_nb_to_find")
+      .upsert(
+        {
+          client_id: sbCtx.clientId,
+          client_name: sbCtx.clientName,
+          salaries_rollups: prevSalRollups,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "client_id" }
+      );
+    if (upsErr) {
+      throw new Error(`Failed saving Employment Allowance actual: ${upsErr.message}`);
+    }
+  }
+
+  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"], { skipPrimaryRelationalInputsSync: true });
+
+  return {
+    handled: true,
+    success: true,
+    monthKey: cleanYm,
+    amount: isClearing ? null : numVal,
+    cleared: isClearing,
+    source: cleanSource,
+    message: isClearing
+      ? `Reverted Employment Allowance for ${cleanYm} to modelled calculation.`
+      : `Saved actual Employment Allowance (£${numVal.toFixed(2)}) for ${cleanYm}.`,
+  };
+}
+
+/**
+ * Persists or clears the opening Employment Allowance brought-forward balance
+ * (for non-April FY1 starts) in `tenant_key_info.key_info_extra.employmentAllowanceOpeningBalance`
+ * and recomputes the relational financial model.
+ */
+export async function saveEmploymentAllowanceOpeningBalanceDirect({
+  clientSheetId,
+  masterSheetId = null,
+  clientName,
+  amount = null,
+  clear = false,
+}) {
+  let isClearing = Boolean(clear);
+  let numVal = null;
+  if (!isClearing) {
+    if (amount === "" || amount === null || amount === undefined) {
+      isClearing = true;
+    } else {
+      const cleaned = typeof amount === "string" ? amount.replace(/[£$€,\s]/g, "").trim() : amount;
+      const parsed = Number(cleaned);
+      if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100_000) {
+        const err = new Error("Opening Employment Allowance balance must be a valid amount between £0 and £100,000.");
+        err.statusCode = 400;
+        throw err;
+      }
+      numVal = Math.round(parsed * 100) / 100;
+    }
+  }
+
+  const sbCtx = await resolveDirectWriteContext_({
+    spreadsheetId: clientSheetId || masterSheetId,
+    clientName,
+  });
+  if (!isDirectRelationalWriteEnabled(sbCtx, "inputs")) return { handled: false };
+
+  const supabase = getSupabaseAdmin();
+  const tki = (await loadTenantKeyInfo(sbCtx.clientId, { supabase })) || {};
+  const existingExtra = tki.key_info_extra && typeof tki.key_info_extra === "object" ? tki.key_info_extra : {};
+  const nextTki = {
+    ...tki,
+    client_id: sbCtx.clientId,
+    client_name: sbCtx.clientName,
+    key_info_extra: {
+      ...existingExtra,
+      employmentAllowanceOpeningBalance: isClearing ? null : numVal,
+    },
+  };
+  await upsertTenantKeyInfo(sbCtx, nextTki, { supabase });
+  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"], { skipPrimaryRelationalInputsSync: true });
+
+  return {
+    handled: true,
+    success: true,
+    amount: isClearing ? null : numVal,
+    cleared: isClearing,
+    message: isClearing
+      ? "Cleared opening Employment Allowance balance."
+      : `Saved opening Employment Allowance balance (£${numVal.toFixed(2)}).`,
+  };
+}
+
 // ============================================================================
 // OUTGOINGS / EXPENSES / CONTRACTORS / MAKING UP COS DIRECT WRITERS
 // ============================================================================

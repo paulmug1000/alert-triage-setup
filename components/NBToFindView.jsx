@@ -39,7 +39,7 @@ export default function NBToFindView({
   const { user } = useAuth();
   const isAdmin = Boolean(!user?.isReadOnly && (user?.isAdmin || user?.role === "Admin" || user?.role === "ClientManager"));
   const isSysAdmin = Boolean(!user?.isReadOnly && (user?.isAdmin || user?.role === "Admin"));
-  const { getCachedClientData, setCachedClientData, getInFlightPrefetch, resolveClientCacheKey } = useAppGlobals();
+  const { getCachedClientData, setCachedClientData, invalidateCachedClientData, getInFlightPrefetch, resolveClientCacheKey } = useAppGlobals();
   const getClientId = useCallback((c) => (resolveClientCacheKey ? resolveClientCacheKey(c) : String(c?.clientId || "").trim()), [resolveClientCacheKey]);
 
   // Client Selection State (synchronous initial selection from managedClient or initialClient to eliminate flash)
@@ -298,6 +298,11 @@ export default function NBToFindView({
   }, [allOutgoingsClients, clientSearch]);
 
   const currentFy = nbData?.fyConfigs?.[selectedFyIdx] || null;
+  const activeFyStartYm = currentFy?.fyStartYm || currentFy?.monthCols?.[0]?.isoMonth || "";
+  const activeFyBudgetSetting =
+    (activeFyStartYm && nbData?.settings?.useBudgetByFy?.[activeFyStartYm]) ||
+    budgetSetting ||
+    "No";
   const revenueFocus = nbData?.revenueFocus || nbData?.settings?.revenueFocus || "Revenue";
   const modeTerm = revenueFocus === "Income" ? "Income" : "Revenue";
   const modeTermLower = modeTerm.toLowerCase();
@@ -337,24 +342,34 @@ export default function NBToFindView({
           action: "save_settings",
           clientName: selectedClient.clientName,
           clientId: getClientId(selectedClient),
-          useTargets: newTargets !== undefined ? newTargets : targetsSetting,
-          useBudgetForIncomeTargets: newBudget !== undefined ? newBudget : budgetSetting,
-          directCostsPercentage: newDirectPct !== undefined ? newDirectPct : directCostsPct,
+          ...(newTargets !== undefined ? { useTargets: newTargets } : {}),
+          ...(newBudget !== undefined ? { useBudgetForIncomeTargets: newBudget } : {}),
+          ...(newBudget !== undefined && activeFyStartYm ? { fyStartYm: activeFyStartYm } : {}),
+          ...(newDirectPct !== undefined ? { directCostsPercentage: newDirectPct } : {}),
         }),
       });
       const data = await res.json();
       if (!res.ok || !data.success) throw new Error(data.error || "Failed to save settings");
       if (newTargets !== undefined) setTargetsSetting(newTargets);
-      if (newBudget !== undefined) setBudgetSetting(newBudget);
+      if (newBudget !== undefined && !activeFyStartYm) setBudgetSetting(newBudget);
       if (newDirectPct !== undefined) setDirectCostsPct(newDirectPct);
+      const cid = getClientId(selectedClient);
+      if (cid && typeof invalidateCachedClientData === "function") {
+        invalidateCachedClientData(cid, ["budget", "views", "dashboard"]);
+      }
       setNbData((prev) => {
         if (!prev) return prev;
+        const nextUseBudgetByFy =
+          newBudget !== undefined && activeFyStartYm
+            ? { ...(prev.settings?.useBudgetByFy || {}), [activeFyStartYm]: newBudget }
+            : prev.settings?.useBudgetByFy;
         return {
           ...prev,
           settings: {
             ...prev.settings,
             useTargets: newTargets !== undefined ? newTargets : prev.settings?.useTargets,
-            useBudgetForIncomeTargets: newBudget !== undefined ? newBudget : prev.settings?.useBudgetForIncomeTargets,
+            useBudgetForIncomeTargets: newBudget !== undefined && !activeFyStartYm ? newBudget : prev.settings?.useBudgetForIncomeTargets,
+            ...(nextUseBudgetByFy ? { useBudgetByFy: nextUseBudgetByFy } : {}),
             directCostsPercentage: newDirectPct !== undefined ? newDirectPct : prev.settings?.directCostsPercentage,
           },
         };
@@ -527,6 +542,10 @@ export default function NBToFindView({
         };
       });
       setEditingTargets(false);
+      const cid = getClientId(selectedClient);
+      if (cid && typeof invalidateCachedClientData === "function") {
+        invalidateCachedClientData(cid, ["budget", "views", "dashboard"]);
+      }
       showSuccess(`Saved monthly ${modeTermLower} targets${isSysAdmin ? ` (Row ${editingTargetsRow})` : ""} successfully.`);
       fetchNBData(selectedClient, true, true);
     } catch (err) {
@@ -609,6 +628,10 @@ export default function NBToFindView({
         };
       });
       setEditingSingleCell(null);
+      const cid = getClientId(selectedClient);
+      if (cid && typeof invalidateCachedClientData === "function") {
+        invalidateCachedClientData(cid, ["budget", "views", "dashboard"]);
+      }
       showSuccess(`Updated ${editingSingleCell.label} amount.`);
       fetchNBData(selectedClient, true, true);
     } catch (err) {
@@ -719,6 +742,10 @@ export default function NBToFindView({
         setRecentlySavedCells(new Set());
       }, 1200);
 
+      const cid = getClientId(clientSnapshot);
+      if (cid && typeof invalidateCachedClientData === "function") {
+        invalidateCachedClientData(cid, ["budget", "views", "dashboard"]);
+      }
       showSuccess(successMessage);
       fetchNBData(clientSnapshot, true, true);
     } catch (err) {
@@ -737,7 +764,7 @@ export default function NBToFindView({
       setSaving(false);
       setSavingAction(null);
     }
-  }, [selectedClient, getClientId, isAdmin, currencySymbol, thousandsSeparator, fetchNBData]);
+  }, [selectedClient, getClientId, isAdmin, currencySymbol, thousandsSeparator, fetchNBData, invalidateCachedClientData]);
   saveRowMonthlyBatchRef.current = saveRowMonthlyBatch;
 
   // Drag-fill mousemove (vertical-drift tolerant), Escape cancel & mouseup commit
@@ -833,7 +860,7 @@ export default function NBToFindView({
   // Open multi-month target editor for current FY
   const startEditingAllTargets = () => {
     if (!currentFy) return;
-    const targetRow = targetsSetting === "Yes" && budgetSetting === "No" ? 10 : 3;
+    const targetRow = targetsSetting === "Yes" && activeFyBudgetSetting === "No" ? 10 : 3;
     const rowObj = targetRow === 10 ? nbData?.sections?.row10 : nbData?.sections?.row3;
     if (!rowObj?.fyData?.[currentFy.id]) return;
     const months = rowObj.fyData[currentFy.id].months;
@@ -857,10 +884,10 @@ export default function NBToFindView({
   const visibleEditableNbRowNums = useMemo(() => {
     const rows = [];
     if (targetsSetting === "No" && fyRow3) rows.push(3);
-    if (targetsSetting === "Yes" && budgetSetting === "No" && fyRow10) rows.push(10);
+    if (targetsSetting === "Yes" && activeFyBudgetSetting === "No" && fyRow10) rows.push(10);
     if (isRevenueMode && fyRow5) rows.push(5);
     return rows;
-  }, [targetsSetting, budgetSetting, isRevenueMode, fyRow3, fyRow10, fyRow5]);
+  }, [targetsSetting, activeFyBudgetSetting, isRevenueMode, fyRow3, fyRow10, fyRow5]);
 
   const getNbRowDataByNum = useCallback((rNum) => {
     if (rNum === 3) return fyRow3;
@@ -1578,9 +1605,9 @@ export default function NBToFindView({
               <button
                 type="button"
                 onClick={startEditingAllTargets}
-                disabled={loading || saving || !nbData || (targetsSetting === "Yes" && budgetSetting === "Yes")}
+                disabled={loading || saving || !nbData || (targetsSetting === "Yes" && activeFyBudgetSetting === "Yes")}
                 title={
-                  targetsSetting === "Yes" && budgetSetting === "Yes"
+                  targetsSetting === "Yes" && activeFyBudgetSetting === "Yes"
                     ? (isSysAdmin ? "Targets are derived from Budget!Row 26" : "Targets are derived from the budget")
                     : targetsSetting === "Yes"
                       ? `Edit monthly total ${modeTermLower} targets${isSysAdmin ? " (Row 10)" : ""}`
@@ -1588,13 +1615,13 @@ export default function NBToFindView({
                 }
                 style={{
                   padding: "7px 14px",
-                  background: targetsSetting === "Yes" && budgetSetting === "Yes" ? "#94a3b8" : "#0047AB",
-                  border: `1px solid ${targetsSetting === "Yes" && budgetSetting === "Yes" ? "#94a3b8" : "#0047AB"}`,
+                  background: targetsSetting === "Yes" && activeFyBudgetSetting === "Yes" ? "#94a3b8" : "#0047AB",
+                  border: `1px solid ${targetsSetting === "Yes" && activeFyBudgetSetting === "Yes" ? "#94a3b8" : "#0047AB"}`,
                   borderRadius: "6px",
                   fontSize: "13px",
                   fontWeight: 600,
                   color: "#ffffff",
-                  cursor: targetsSetting === "Yes" && budgetSetting === "Yes" ? "not-allowed" : "pointer",
+                  cursor: targetsSetting === "Yes" && activeFyBudgetSetting === "Yes" ? "not-allowed" : "pointer",
                   display: "inline-flex",
                   alignItems: "center",
                   gap: "6px",
@@ -1823,12 +1850,12 @@ export default function NBToFindView({
                       </div>
                     )}
                     <div style={{ fontSize: "14px", fontWeight: 700, color: "#1e293b", marginTop: isSysAdmin ? "4px" : 0 }}>
-                      Use budget to determine targets?
+                      Use budget to determine targets ({currentFy.label})?
                     </div>
                     <div style={{ fontSize: "12px", color: "#64748b", marginTop: "4px" }}>
-                      {budgetSetting === "Yes"
-                        ? `Targets dynamically populated from Budget${isSysAdmin ? " tab (Row 26)" : ""}.`
-                        : `Manual total ${modeTermLower} targets entered${isSysAdmin ? " in Row 10" : ""}.`}
+                      {activeFyBudgetSetting === "Yes"
+                        ? `Targets dynamically populated from Budget${isSysAdmin ? " tab (Row 26)" : ""}. Shared with Budget and management report targets.`
+                        : `Manual total ${modeTermLower} targets entered${isSysAdmin ? " in Row 10" : ""}. Shared with Budget and management report targets.`}
                     </div>
 
                     <div style={{ marginTop: "10px", display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
@@ -1839,7 +1866,6 @@ export default function NBToFindView({
                               type="button"
                               disabled={saving || loading}
                               onClick={() => {
-                                setBudgetSetting("Yes");
                                 handleSaveSettings(undefined, "Yes", undefined, "budget");
                               }}
                               style={{
@@ -1849,23 +1875,22 @@ export default function NBToFindView({
                                 borderRadius: "4px",
                                 border: "none",
                                 cursor: saving || loading ? "not-allowed" : "pointer",
-                                opacity: (saving || loading) && budgetSetting !== "Yes" ? 0.6 : 1,
-                                background: budgetSetting === "Yes" ? "#16a34a" : "transparent",
-                                color: budgetSetting === "Yes" ? "#ffffff" : "#475569",
-                                boxShadow: budgetSetting === "Yes" ? "0 1px 2px rgba(0,0,0,0.1)" : "none",
+                                opacity: (saving || loading) && activeFyBudgetSetting !== "Yes" ? 0.6 : 1,
+                                background: activeFyBudgetSetting === "Yes" ? "#16a34a" : "transparent",
+                                color: activeFyBudgetSetting === "Yes" ? "#ffffff" : "#475569",
+                                boxShadow: activeFyBudgetSetting === "Yes" ? "0 1px 2px rgba(0,0,0,0.1)" : "none",
                                 display: "inline-flex",
                                 alignItems: "center",
                                 gap: "5px",
                               }}
                             >
-                              {savingAction === "budget" && budgetSetting === "Yes" && <Spinner size={12} color="#ffffff" />}
+                              {savingAction === "budget" && activeFyBudgetSetting === "Yes" && <Spinner size={12} color="#ffffff" />}
                               <span>Yes</span>
                             </button>
                             <button
                               type="button"
                               disabled={saving || loading}
                               onClick={() => {
-                                setBudgetSetting("No");
                                 handleSaveSettings(undefined, "No", undefined, "budget");
                               }}
                               style={{
@@ -1875,16 +1900,16 @@ export default function NBToFindView({
                                 borderRadius: "4px",
                                 border: "none",
                                 cursor: saving || loading ? "not-allowed" : "pointer",
-                                opacity: (saving || loading) && budgetSetting !== "No" ? 0.6 : 1,
-                                background: budgetSetting === "No" ? "#dc2626" : "transparent",
-                                color: budgetSetting === "No" ? "#ffffff" : "#475569",
-                                boxShadow: budgetSetting === "No" ? "0 1px 2px rgba(0,0,0,0.1)" : "none",
+                                opacity: (saving || loading) && activeFyBudgetSetting !== "No" ? 0.6 : 1,
+                                background: activeFyBudgetSetting === "No" ? "#dc2626" : "transparent",
+                                color: activeFyBudgetSetting === "No" ? "#ffffff" : "#475569",
+                                boxShadow: activeFyBudgetSetting === "No" ? "0 1px 2px rgba(0,0,0,0.1)" : "none",
                                 display: "inline-flex",
                                 alignItems: "center",
                                 gap: "5px",
                               }}
                             >
-                              {savingAction === "budget" && budgetSetting === "No" && <Spinner size={12} color="#ffffff" />}
+                              {savingAction === "budget" && activeFyBudgetSetting === "No" && <Spinner size={12} color="#ffffff" />}
                               <span>No</span>
                             </button>
                           </div>
@@ -1909,7 +1934,7 @@ export default function NBToFindView({
                             </div>
                           ) : (
                             <span style={{ fontSize: "11px", color: "#64748b" }}>
-                              {budgetSetting === "Yes" ? "✓ Budget active" : `Manual ${modeTermLower} targets`}
+                              {activeFyBudgetSetting === "Yes" ? "✓ Budget active" : `Manual ${modeTermLower} targets`}
                             </span>
                           )}
                         </div>
@@ -1920,11 +1945,11 @@ export default function NBToFindView({
                             borderRadius: "6px",
                             fontSize: "13px",
                             fontWeight: 700,
-                            background: budgetSetting === "Yes" ? "#dcfce7" : "#fee2e2",
-                            color: budgetSetting === "Yes" ? "#166534" : "#991b1b",
+                            background: activeFyBudgetSetting === "Yes" ? "#dcfce7" : "#fee2e2",
+                            color: activeFyBudgetSetting === "Yes" ? "#166534" : "#991b1b",
                           }}
                         >
-                          {budgetSetting}
+                          {activeFyBudgetSetting}
                         </span>
                       )}
                     </div>
@@ -2123,7 +2148,7 @@ export default function NBToFindView({
                   })}
 
                   {/* Row 10: Total Income/Revenue Target (Visible & Editable when "Use targets?" is "Yes" and "Use budget?" is "No") */}
-                  {targetsSetting === "Yes" && budgetSetting === "No" && fyRow10 && renderEditableAmountRow({
+                  {targetsSetting === "Yes" && activeFyBudgetSetting === "No" && fyRow10 && renderEditableAmountRow({
                     rowNum: 10,
                     fyRow: fyRow10,
                     rowLabel: fyRow10.label,
@@ -2135,7 +2160,7 @@ export default function NBToFindView({
                   })}
 
                   {/* Row 12: Budget Targets (Visible when "Use targets?" is "Yes" and "Use budget?" is "Yes") */}
-                  {targetsSetting === "Yes" && budgetSetting === "Yes" && fyRow12 && (
+                  {targetsSetting === "Yes" && activeFyBudgetSetting === "Yes" && fyRow12 && (
                     <tr style={{ background: "#ffffff", borderBottom: "1px solid #e2e8f0", color: "#64748b" }}>
                       <td style={{ padding: "9px 14px", textAlign: "left", fontWeight: 600 }}>
                         <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>

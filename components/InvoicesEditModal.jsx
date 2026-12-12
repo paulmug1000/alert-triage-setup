@@ -263,8 +263,8 @@ export default function InvoicesEditModal({
     const rechNum = isConfirmedTab ? (Math.round((parseFloat(ofWhichRechgd) || 0) * 100) / 100) : 0;
     const rechPayload = isConfirmedTab
       ? {
-        ofWhichRechgd: rechNum > 0 ? rechNum : "",
-        costMonth: rechNum > 0 ? String(costMonth || "").trim() : "",
+        ofWhichRechgd: Math.abs(rechNum) > 0.004 ? rechNum : "",
+        costMonth: Math.abs(rechNum) > 0.004 ? String(costMonth || "").trim() : "",
       }
       : {};
     try {
@@ -327,16 +327,21 @@ export default function InvoicesEditModal({
     const oldAmtNum = parseFloat(stripCurrency(slot.amount)) || 0;
     const ofWhichNum = isConfirmedTab ? (Math.round((parseFloat(ofWhichRechgd) || 0) * 100) / 100) : 0;
 
-    if (isConfirmedTab && ofWhichNum > 0) {
-      if (ofWhichNum > newAmtNum + 0.01) {
+    if (isConfirmedTab && Math.abs(ofWhichNum) > 0.004) {
+      if (newAmtNum < -0.005) {
+        if (ofWhichNum > 0.005 || ofWhichNum < newAmtNum - 0.01) {
+          alert("For a credit note, of which recharged must be 0 or negative and within the credit note amount.");
+          return;
+        }
+      } else if (ofWhichNum > newAmtNum + 0.01) {
         alert("Of which recharged cannot exceed the invoice gross amount.");
         return;
       }
       if (String(costMonth || "").trim().toLowerCase().startsWith("[split]")) {
         const splitEntries = extractSplitMonths(costMonth);
         const splitSum = splitEntries.reduce((s, e) => s + (Number(e.amount) || 0), 0);
-        if (Math.abs(splitSum - ofWhichNum) > 0.02) {
-          alert(`Split cost months (£${splitSum.toFixed(2)}) must add up to the invoice recharged amount (£${ofWhichNum.toFixed(2)}).`);
+        if (Math.abs(splitSum - Math.abs(ofWhichNum)) > 0.02) {
+          alert(`Split cost months (£${splitSum.toFixed(2)}) must add up to the invoice recharged amount (£${Math.abs(ofWhichNum).toFixed(2)}).`);
           return;
         }
       }

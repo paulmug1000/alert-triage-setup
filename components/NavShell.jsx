@@ -407,6 +407,8 @@ export default function NavShell({
     };
     const handleKey = (e) => {
       if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
         setShowMore(false);
         setManageDropdownOpen(false);
         setPulseDropdownOpen(false);
@@ -416,10 +418,10 @@ export default function NavShell({
       }
     };
     document.addEventListener("mousedown", close);
-    document.addEventListener("keydown", handleKey);
+    document.addEventListener("keydown", handleKey, true);
     return () => {
       document.removeEventListener("mousedown", close);
-      document.removeEventListener("keydown", handleKey);
+      document.removeEventListener("keydown", handleKey, true);
     };
   }, [showMore, manageDropdownOpen, pulseDropdownOpen, profileDropdownOpen, editDropdownOpen, viewsDropdownOpen]);
 

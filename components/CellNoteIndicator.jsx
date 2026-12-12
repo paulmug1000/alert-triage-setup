@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 
 /**
  * CellNoteIndicator
@@ -16,6 +16,15 @@ export default function CellNoteIndicator({
 }) {
   const [isHovered, setIsHovered] = useState(false);
   const hasNote = Boolean(note && String(note).trim());
+
+  useEffect(() => {
+    if (!isHovered) return undefined;
+    const handleKey = (e) => {
+      if (e.key === "Escape") setIsHovered(false);
+    };
+    window.addEventListener("keydown", handleKey, true);
+    return () => window.removeEventListener("keydown", handleKey, true);
+  }, [isHovered]);
 
   if (!hasNote && !showAddOnHover) {
     return null;

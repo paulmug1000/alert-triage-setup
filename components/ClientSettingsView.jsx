@@ -3445,6 +3445,22 @@ export default function ClientSettingsView({
                         {renderCellRef("KeyInfo!B19")}
                       </div>
 
+                      <div data-setting-id="setting-main-employmentAllowanceOpeningBalance" style={settingHighlightStyle("setting-main-employmentAllowanceOpeningBalance")}>
+                        <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "block", marginBottom: "4px" }}>
+                          Opening employment allowance balance (non-April FY1)
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="Leave blank for April FY start"
+                          value={settings.main?.employmentAllowanceOpeningBalance ?? ""}
+                          onChange={(e) => updateSettingsField(prev => ({ ...prev, main: { ...prev.main, employmentAllowanceOpeningBalance: e.target.value } }))}
+                          style={{ width: "100%", padding: "8px 12px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", boxSizing: "border-box" }}
+                        />
+                        <div style={{ fontSize: "11px", color: "#64748b", marginTop: "4px", lineHeight: 1.35 }}>
+                          Remaining Employment Allowance brought forward at the start of FY1 if the financial year does not start in April.
+                        </div>
+                      </div>
+
                       <div data-setting-id="setting-main-contractorsHandling" style={settingHighlightStyle("setting-main-contractorsHandling")}>
                         <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>
                           <span>Contractors handling</span>

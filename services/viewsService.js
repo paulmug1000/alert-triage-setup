@@ -23,6 +23,8 @@ import {
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { buildClientHeaderYmLookups } from "./phase8BridgeLayoutService.js";
 import { extractPayrollTaxTable, formatBudgetDateDMmmYy, computeBudgetDefaultFyIndex, formatCleanFyLabel } from "../utils/budgetCalcHelper.js";
+import { getSupabaseAdmin } from "./supabaseClient.js";
+import { buildClientTargetsViewPayload } from "./budgetPmaService.js";
 import {
   buildFinancialSheetRowData,
   canUseRelationalFinancialViewReads,
@@ -548,8 +550,11 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
       let profitShareNone = true;
       let useGpMethod = true;
       let budgetItemMetaByRow = {};
+      let relBundleForTargets = null;
+      let dash88RowForTargets = null;
       if (useRelReads && sbCtx?.clientId) {
-        const [relBundle, kiCtx, tki] = await Promise.all([
+        const sbAdmin = getSupabaseAdmin();
+        const [relBundle, kiCtx, tki, dash88Res] = await Promise.all([
           preloadClientRelationalInputsBundle(sbCtx, { includeBudget: true }).catch(() => null),
           useRelFinReads
             ? loadRelationalKeyInfoContext(sbCtx).catch(() => null)
@@ -559,7 +564,18 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
                 valueRenderOption: "FORMATTED_VALUE",
               }))).catch(() => ({ data: { valueRanges: [] } })),
           loadTenantKeyInfo(sbCtx.clientId).catch(() => null),
+          sbAdmin
+            ? sbAdmin
+                .from("pulse_financial_statements")
+                .select("fy1_months, fy2_months, fy3_months, fy_months_by_index, raw_row")
+                .eq("client_id", sbCtx.clientId)
+                .eq("statement_type", "dashboard")
+                .eq("row_index", 88)
+                .maybeSingle()
+            : Promise.resolve({ data: null }),
         ]);
+        relBundleForTargets = relBundle;
+        dash88RowForTargets = dash88Res?.data || null;
         if (tki) {
           payrollTaxTable = extractPayrollTaxTable(tki.payroll_tax_tables);
           profitSharePct = Number(tki.profit_share_pct) || 0;
@@ -632,6 +648,14 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
           ? "Pass-through"
           : "Contractors";
 
+      const clientTargets = buildClientTargetsViewPayload({
+        nbRecord: relBundleForTargets?.nbRecord || null,
+        existingDashR88Row: dash88RowForTargets,
+        fyConfigs,
+        matrix,
+        isIncomeMode,
+      });
+
       return saveAndReturn({
         success: true,
         tab: "budget",
@@ -645,6 +669,7 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
         profitShareNone,
         useGpMethod,
         budgetItemMetaByRow,
+        clientTargets,
         matrix, // rows 0 to 252 (Budget rows 1 to 253)
       });
     }

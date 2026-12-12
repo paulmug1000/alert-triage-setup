@@ -72,6 +72,14 @@ import {
   parseBudgetDateToSerial,
   resolveEffectiveSalaryForMonth,
 } from "../utils/budgetCalcHelper.js";
+import {
+  ISO_YM_RE,
+  PROTOTYPE_KEYS as TARGET_PROTOTYPE_KEYS,
+  computeDerivedNbA12Flag,
+  normalizeTargetsConfig,
+  parseFiniteTargetNumber,
+  resolveEffectiveMonthlyTargets,
+} from "../utils/clientTargetsHelper.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/budgetPmaService.js must never run in browser code.");
@@ -159,17 +167,166 @@ function invalidateLocalBudgetViewCaches(cleanClientId, cleanMasterId) {
     memoryCache.del(`pulse:view_data:${id}:*`);
     memoryCache.del(`pulse:view_data:${id}:budget`);
     memoryCache.del(`pma_expenses_budget_${id}`);
+    memoryCache.del(`pma_nbtofind_${id}`);
     if (redisClient?.isOpen) {
       redisClient.del(`pulse:view_data:${id}:budget`).catch(() => {});
       redisClient.del(`pma_expenses_budget_${id}`).catch(() => {});
+      redisClient.del(`pma_nbtofind_${id}`).catch(() => {});
     }
   }
-  invalidatePmaClientCache(cleanClientId || "", cleanMasterId || null, ["budget", "views", "nbtofind", "expenses", "cash"]).catch(() => {});
+  invalidatePmaClientCache(cleanClientId || "", cleanMasterId || null, ["budget", "views", "nbtofind", "dashboard", "expenses", "cash"]).catch(() => {});
+}
+
+function extractDashR88ByYmFromStmtRow_(stmtRow, fyMonthYms = [], fyStartYms = []) {
+  const byYm = {};
+  if (!stmtRow || typeof stmtRow !== "object") return byYm;
+  const byIdx = stmtRow.fy_months_by_index && typeof stmtRow.fy_months_by_index === "object"
+    ? stmtRow.fy_months_by_index
+    : null;
+  if (byIdx && fyStartYms.length > 0) {
+    // Map window bands (fy1_months, fy2_months, fy3_months) directly onto fyMonthYms[0..35]
+    const bands = [stmtRow.fy1_months, stmtRow.fy2_months, stmtRow.fy3_months];
+    for (let f = 0; f < 3; f++) {
+      const arr = Array.isArray(bands[f]) ? bands[f] : [];
+      for (let m = 0; m < 12; m++) {
+        const ym = fyMonthYms[f * 12 + m];
+        const num = parseFiniteTargetNumber(arr[m]);
+        if (ym && ISO_YM_RE.test(ym) && num !== null) {
+          byYm[ym] = num;
+        }
+      }
+    }
+  } else {
+    const bands = [stmtRow.fy1_months, stmtRow.fy2_months, stmtRow.fy3_months];
+    for (let f = 0; f < 3; f++) {
+      const arr = Array.isArray(bands[f]) ? bands[f] : [];
+      for (let m = 0; m < 12; m++) {
+        const ym = fyMonthYms[f * 12 + m];
+        const num = parseFiniteTargetNumber(arr[m]);
+        if (ym && ISO_YM_RE.test(ym) && num !== null) {
+          byYm[ym] = num;
+        }
+      }
+    }
+  }
+  return byYm;
+}
+
+function extractBudgetR26VectorFromMatrix_(matrix = [], isIncomeMode = false) {
+  const out = [];
+  const rowCols = [
+    ...Array.from({ length: 12 }, (_, i) => 6 + i),
+    ...Array.from({ length: 12 }, (_, i) => 21 + i),
+    ...Array.from({ length: 12 }, (_, i) => 36 + i),
+  ];
+  const cellNum = (r0, c0) => parseFiniteTargetNumber(matrix?.[r0]?.[c0]?.v) ?? 0;
+  for (const c0 of rowCols) {
+    if (isIncomeMode) {
+      const r21 = cellNum(4, c0) - cellNum(12, c0);
+      const r22 = cellNum(5, c0) - cellNum(13, c0);
+      const r23 = cellNum(6, c0) - cellNum(14, c0);
+      const r24 = cellNum(23, c0);
+      const r25 = cellNum(24, c0);
+      out.push(r21 + r22 + r23 + r24 + r25);
+    } else {
+      const r5 = cellNum(4, c0);
+      const r6 = cellNum(5, c0);
+      const r7 = cellNum(6, c0);
+      const r8 = cellNum(7, c0);
+      const r9 = cellNum(8, c0);
+      out.push(r5 + r6 + r7 + r8 + r9);
+    }
+  }
+  return out;
+}
+
+export function buildClientTargetsViewPayload({
+  nbRecord = null,
+  existingDashR88Row = null,
+  fyConfigs = [],
+  matrix = [],
+  isIncomeMode = false,
+} = {}) {
+  const fyMonthYms = [];
+  const fyStartYms = [];
+  const row0 = Array.isArray(matrix?.[0]) ? matrix[0] : [];
+  const fyStartCols = [6, 21, 36];
+  for (let f = 0; f < 3; f++) {
+    const cfg = fyConfigs?.[f];
+    const mCols = Array.isArray(cfg?.months) && cfg.months.length === 12
+      ? cfg.months
+      : Array.from({ length: 12 }, (_, i) => {
+          const cIdx = fyStartCols[f] + i;
+          const lbl = row0[cIdx]?.v || "";
+          return { colIdx: cIdx, parsed: parseBudgetMonthHeader(lbl) };
+        });
+    let fyStart = "";
+    for (let m = 0; m < 12; m++) {
+      const mObj = mCols[m];
+      let ym = String(mObj?.parsed?.isoMonth || mObj?.isoMonth || "").trim();
+      if (!ISO_YM_RE.test(ym)) {
+        ym = headerValToIsoYm_(row0[fyStartCols[f] + m]?.v) || "";
+      }
+      if (m === 0 && ISO_YM_RE.test(ym)) fyStart = ym;
+      fyMonthYms.push(ym);
+    }
+    fyStartYms.push(fyStart);
+  }
+
+  const targetsConfig = normalizeTargetsConfig(nbRecord?.budget_rollups?.targetsConfig);
+  const dashByYm = extractDashR88ByYmFromStmtRow_(existingDashR88Row, fyMonthYms, fyStartYms);
+  const existingDashR88 = fyMonthYms.map((ym) => (ym && Object.prototype.hasOwnProperty.call(dashByYm, ym) ? dashByYm[ym] : 0));
+
+  // Prefer authoritative budget_rollups R26 when present, fallback to matrix rows
+  const budR26Row = nbRecord?.budget_rollups?.rows?.["25"];
+  const matrixR26 = extractBudgetR26VectorFromMatrix_(matrix, isIncomeMode);
+  const cols36 = [
+    ...Array.from({ length: 12 }, (_, i) => 6 + i),
+    ...Array.from({ length: 12 }, (_, i) => 21 + i),
+    ...Array.from({ length: 12 }, (_, i) => 36 + i),
+  ];
+  const budgetR26 = cols36.map((c0, idx) => {
+    const rVal = parseFiniteTargetNumber(budR26Row?.[String(c0)]);
+    return rVal !== null ? rVal : (matrixR26[idx] ?? 0);
+  });
+
+  const resolved = resolveEffectiveMonthlyTargets({
+    fyMonths: fyMonthYms,
+    targetsConfig,
+    budgetR26,
+    existingDashR88,
+    legacyNbTargetsByYm: nbRecord?.ym_total_income_targets || null,
+    legacyNbUseBudget: false,
+    scope: "ui",
+  });
+
+  return {
+    defaultUseBudget: targetsConfig.defaultUseBudget === true,
+    fyStartYms,
+    fyMonthYms,
+    useBudgetByFy: resolved.useBudgetByFy,
+    customTargetsByYm: resolved.customTargetsByYm,
+    effectiveTargetsByYm: resolved.effectiveByYm,
+    nbUseTargets: String(nbRecord?.use_targets || "").trim().toLowerCase() === "yes" ? "Yes" : "No",
+  };
 }
 
 async function rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId) {
   invalidateLocalBudgetViewCaches(cleanClientId, cleanMasterId);
-  const relBundle = await preloadClientRelationalInputsBundle(sbCtx, { includeBudget: true });
+  const sb = getSupabaseAdmin();
+  const [relBundle, dash88Res, tki] = await Promise.all([
+    preloadClientRelationalInputsBundle(sbCtx, { includeBudget: true }),
+    sb && sbCtx?.clientId
+      ? sb
+          .from("pulse_financial_statements")
+          .select("fy1_months, fy2_months, fy3_months, fy_months_by_index, raw_row")
+          .eq("client_id", sbCtx.clientId)
+          .eq("statement_type", "dashboard")
+          .eq("row_index", 88)
+          .maybeSingle()
+      : Promise.resolve({ data: null }),
+    sbCtx?.clientId ? loadTenantKeyInfo(sbCtx.clientId).catch(() => null) : Promise.resolve(null),
+  ]);
   const budState = reconstructRelationalTabFromBundle(relBundle, "Budget");
   const rowData = buildRelationalSheetRowData(budState, "Budget", {
     startRow0: 0,
@@ -192,7 +349,14 @@ async function rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId) {
     relBundle?.budgetItems || [],
     ymLookups?.Budget || null
   );
-  return { updatedMatrix, salaryIncreaseRules, budgetItemMetaByRow };
+  const isIncomeMode = String(tki?.revenue_or_income_mode || "Revenue").trim().toLowerCase() === "income";
+  const clientTargets = buildClientTargetsViewPayload({
+    nbRecord: relBundle?.nbRecord || null,
+    existingDashR88Row: dash88Res?.data || null,
+    matrix: updatedMatrix,
+    isIncomeMode,
+  });
+  return { updatedMatrix, salaryIncreaseRules, budgetItemMetaByRow, clientTargets };
 }
 
 function hasResidualBudgetRowData_(row, ymLookups = null) {
@@ -2205,6 +2369,8 @@ export async function applyPullExpensesToBudget({
   clientSheetId = "",
   masterSheetId = "",
   selectedFyIdx = 0,
+  targetMonthIndices = null,
+  targetMonthLabel = "",
   items = [],
   overwriteMode = "overwrite",
   updateDeliveryPct = true,
@@ -2216,6 +2382,25 @@ export async function applyPullExpensesToBudget({
   if (!Array.isArray(items) || items.length > 150) {
     throw new Error("Expense pull items must be an array of at most 150 categories.");
   }
+
+  let activeMonthIndices = Array.from({ length: 12 }, (_, m) => m);
+  if (targetMonthIndices !== null && targetMonthIndices !== undefined) {
+    if (!Array.isArray(targetMonthIndices)) {
+      throw new Error("targetMonthIndices must contain valid month indices between 0 and 11.");
+    }
+    const cleaned = Array.from(
+      new Set(
+        targetMonthIndices
+          .map((v) => (Number.isInteger(v) ? v : parseInt(String(v), 10)))
+          .filter((n) => Number.isInteger(n) && n >= 0 && n <= 11)
+      )
+    ).sort((a, b) => a - b);
+    if (cleaned.length === 0) {
+      throw new Error("targetMonthIndices must contain valid month indices between 0 and 11.");
+    }
+    activeMonthIndices = cleaned;
+  }
+  const isPartialMonthCopy = activeMonthIndices.length < 12;
 
   const { sbCtx, cleanClientId, cleanMasterId } = await resolveBudgetContext({
     clientName,
@@ -2320,7 +2505,7 @@ export async function applyPullExpensesToBudget({
       applyNormalizedCellWrite_(rawScalars, customFormulas, "4", "Budget", r0, 4, `${round2(delFrac * 100)}%`);
     }
 
-    for (let m = 0; m < 12; m++) {
+    for (const m of activeMonthIndices) {
       const cIdx = startCol + m;
       const curNum = parseNumericOrDefault_(monthlyValues[String(cIdx)], 0);
       if (existing && overwriteMode === "zero-only" && Math.abs(curNum) > 0.005) continue;
@@ -2391,7 +2576,7 @@ export async function applyPullExpensesToBudget({
       });
 
       let hasTargetNonZeroOrFormula = false;
-      for (let m = 0; m < 12; m++) {
+      for (const m of activeMonthIndices) {
         const cKey = String(startCol + m);
         if (
           Math.abs(parseNumericOrDefault_(monthlyValues[cKey], 0)) > 0.005 ||
@@ -2402,18 +2587,19 @@ export async function applyPullExpensesToBudget({
         }
       }
       const otherFyActive = hasOtherFyBudgetActivity_(r, fyIdx, ymLookups);
+      const allowRowRemoval = Boolean(removeUnusedUnlistedCategories && !isPartialMonthCopy);
 
       if (rName) {
         const norm = normalizeBudgetCategoryName(rName);
         if (norm && preservedNorms.has(norm)) continue;
 
-        if (removeUnusedUnlistedCategories && !otherFyActive) {
+        if (allowRowRemoval && !otherFyActive) {
           const rowNum = Number.isInteger(rn) ? rn : (Number(r.sort_order) || 149);
           toUpdate.push({ id: r.id, patch: buildClearedBudgetRowPatch_(rowNum, "expense") });
           removedCount++;
         } else if (hasTargetNonZeroOrFormula) {
           const r0 = Number.isInteger(rn) ? rn - 1 : 148;
-          for (let m = 0; m < 12; m++) {
+          for (const m of activeMonthIndices) {
             const cIdx = startCol + m;
             applyNormalizedCellWrite_(monthlyValues, customFormulas, String(cIdx), "Budget", r0, cIdx, 0);
           }
@@ -2448,12 +2634,12 @@ export async function applyPullExpensesToBudget({
           zeroedCount++;
         }
       } else if (hasTargetNonZeroOrFormula) {
-        if (!otherFyActive) {
+        if (!isPartialMonthCopy && !otherFyActive) {
           const rowNum = Number.isInteger(rn) ? rn : (Number(r.sort_order) || 149);
           toUpdate.push({ id: r.id, patch: buildClearedBudgetRowPatch_(rowNum, "expense") });
         } else {
           const r0 = Number.isInteger(rn) ? rn - 1 : 148;
-          for (let m = 0; m < 12; m++) {
+          for (const m of activeMonthIndices) {
             const cIdx = startCol + m;
             applyNormalizedCellWrite_(monthlyValues, customFormulas, String(cIdx), "Budget", r0, cIdx, 0);
           }
@@ -2500,11 +2686,13 @@ export async function applyPullExpensesToBudget({
   });
 
   const rebuilt = await rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId);
+  const cleanMonthLbl = stripSheetTextEscape(String(targetMonthLabel || "").trim().slice(0, 40));
+  const destLabel = isPartialMonthCopy && cleanMonthLbl ? `${cleanMonthLbl} (FY${fyIdx + 1})` : `FY${fyIdx + 1}`;
   logPmaActivity(null, {
     clientName: sbCtx.clientName,
     category: "BUDGET",
     action: "Budget Expenses Imported",
-    summary: `Applied ${updatedCount + addedCount} expense category line(s)${zeroedCount > 0 ? `, zeroed ${zeroedCount} inactive line(s)` : ""}${removedCount > 0 ? `, removed ${removedCount} unused line(s)` : ""} into FY${fyIdx + 1}`,
+    summary: `Applied ${updatedCount + addedCount} expense category line(s)${zeroedCount > 0 ? `, zeroed ${zeroedCount} inactive line(s)` : ""}${removedCount > 0 ? `, removed ${removedCount} unused line(s)` : ""} into ${destLabel}`,
     details: {
       updatedCount,
       addedCount,
@@ -2512,6 +2700,7 @@ export async function applyPullExpensesToBudget({
       removedCount,
       zeroedUnnamedCount,
       overwriteMode,
+      targetMonthIndices: isPartialMonthCopy ? activeMonthIndices : null,
       userEmail,
     },
   }).catch(() => {});
@@ -3452,5 +3641,281 @@ export async function importBudgetFySpreadsheet({
     success: true,
     importSummary: summary,
     ...rebuilt,
+  };
+}
+
+/**
+ * Saves per-FY client Targets (custom monthly values, spread annual total, or
+ * "Use budget figures" toggle) into `pulse_nb_to_find` (`budget_rollups.targetsConfig`
+ * + linked `NBtoFind` Row 10 / Cell A12) and recomputes `NBtoFind` + `Dashboard`
+ * (EoM Management Reporting rows 88-90 & 93-95) without touching Google Sheet Dashboard.
+ */
+export async function saveClientTargets({
+  clientName = "",
+  clientSheetId = "",
+  masterSheetId = "",
+  fyStartYm = "",
+  fyIdx = 0,
+  useBudget = undefined,
+  monthlyTargetsByYm = undefined,
+  spreadAnnualTotal = undefined,
+  userEmail = "",
+} = {}) {
+  const { sbCtx, cleanClientId, cleanMasterId } = await resolveBudgetContext({
+    clientName,
+    clientSheetId,
+    masterSheetId,
+  });
+  const supabase = getSupabaseAdmin();
+  if (!supabase) throw new Error("Supabase admin client unavailable.");
+
+  const cleanFyStartYm = String(fyStartYm || "").trim();
+  if (!ISO_YM_RE.test(cleanFyStartYm)) {
+    throw new Error("A valid financial year start month (YYYY-MM) is required.");
+  }
+
+  let [{ data: existingNb, error: nbErr }, dash88Res, ymLookups, tki] = await Promise.all([
+    supabase.from("pulse_nb_to_find").select("*").eq("client_id", sbCtx.clientId).maybeSingle(),
+    supabase
+      .from("pulse_financial_statements")
+      .select("fy1_months, fy2_months, fy3_months, fy_months_by_index, raw_row")
+      .eq("client_id", sbCtx.clientId)
+      .eq("statement_type", "dashboard")
+      .eq("row_index", 88)
+      .maybeSingle(),
+    loadClientYmLookups_(sbCtx, supabase).catch(() => null),
+    loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
+  ]);
+  if (nbErr) throw new Error(`Failed loading client targets: ${nbErr.message}`);
+  if (!existingNb?.id) {
+    const { ensureNbToFindRowDirect_ } = await import("./relationalWorkspaceCashService.js");
+    existingNb = await ensureNbToFindRowDirect_(supabase, sbCtx);
+  }
+
+  // Build 12 YYYY-MM keys for the target FY and resolve NBtoFind col mappings
+  const [fyStartYear, fyStartMon] = cleanFyStartYm.split("-").map(Number);
+  const targetFyMonthYms = [];
+  for (let m = 0; m < 12; m++) {
+    const d = new Date(Date.UTC(fyStartYear, fyStartMon - 1 + m, 1));
+    targetFyMonthYms.push(`${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`);
+  }
+
+  const nbtfYmToCol = new Map(ymLookups?.NBtoFind?.ymToCol || []);
+  const nbtfColToYm = new Map(ymLookups?.NBtoFind?.colToYm || []);
+  if ((nbtfYmToCol.size < 36 || nbtfColToYm.size < 36) && tki) {
+    const cal = tki.bridgeFyCalendar || tki.fyCalendar || (tki.fy_start_date ? computeFyCalendar(tki.sheet_fy_start_date || tki.fy_start_date) : null);
+    if (Array.isArray(cal?.months)) {
+      for (let i = 0; i < Math.min(36, cal.months.length); i++) {
+        const ym = cal.months[i]?.ym;
+        const c = MONTHLY_36_COLS[i];
+        if (ym && Number.isInteger(c)) {
+          if (!nbtfYmToCol.has(ym)) nbtfYmToCol.set(ym, c);
+          if (!nbtfColToYm.has(c)) nbtfColToYm.set(c, ym);
+        }
+      }
+    }
+  }
+
+  const activeFyStartYms = [6, 21, 36]
+    .map((c) => nbtfColToYm.get(c))
+    .filter((ym) => ym && ISO_YM_RE.test(ym));
+  if (!activeFyStartYms.includes(cleanFyStartYm)) {
+    activeFyStartYms.push(cleanFyStartYm);
+  }
+
+  const prevBudRollups =
+    existingNb.budget_rollups && typeof existingNb.budget_rollups === "object"
+      ? JSON.parse(JSON.stringify(existingNb.budget_rollups))
+      : {};
+  const targetsConfig = normalizeTargetsConfig(prevBudRollups.targetsConfig);
+
+  const rawCells = existingNb.raw_cells && typeof existingNb.raw_cells === "object" ? { ...existingNb.raw_cells } : {};
+  const { customFormulas, cellNotes } = hydrateEntityFormulasAndNotes_(existingNb, {
+    entityType: "nb_to_find",
+    ymLookup: { ymToCol: nbtfYmToCol, colToYm: nbtfColToYm },
+  });
+  const incTargets = resolveSemanticMonthlyColMap_(
+    existingNb,
+    "ym_total_income_targets",
+    "total_income_targets",
+    nbtfYmToCol
+  );
+  const ymTotalIncomeTargets =
+    existingNb.ym_total_income_targets && typeof existingNb.ym_total_income_targets === "object"
+      ? { ...existingNb.ym_total_income_targets }
+      : {};
+  const fieldFormulas =
+    existingNb.field_formulas && typeof existingNb.field_formulas === "object"
+      ? { ...existingNb.field_formulas }
+      : {};
+
+  const setCustomMonthTarget = (ym, numVal) => {
+    targetsConfig.customTargetsByYm[ym] = numVal;
+    ymTotalIncomeTargets[ym] = numVal;
+    const colIdx = nbtfYmToCol.get(ym);
+    if (Number.isInteger(colIdx)) {
+      applyNormalizedCellWrite_(rawCells, customFormulas, `9:${colIdx}`, "NBtoFind", 9, colIdx, numVal);
+      incTargets[String(colIdx)] = numVal;
+    } else {
+      delete fieldFormulas[`total_income_targets:${ym}`];
+      delete fieldFormulas[`total_income_targets:ym:${ym}`];
+    }
+  };
+
+  const clearR10Month = (ym) => {
+    delete ymTotalIncomeTargets[ym];
+    const colIdx = nbtfYmToCol.get(ym);
+    if (Number.isInteger(colIdx)) {
+      delete rawCells[`9:${colIdx}`];
+      delete incTargets[String(colIdx)];
+      delete customFormulas[`9:${colIdx}`];
+      delete customFormulas[`fg:9:${colIdx}`];
+      delete customFormulas[`total_income_targets:${colIdx}`];
+    }
+    delete fieldFormulas[`total_income_targets:${ym}`];
+    delete fieldFormulas[`total_income_targets:ym:${ym}`];
+  };
+
+  let activitySummary = "";
+  if (spreadAnnualTotal !== undefined && spreadAnnualTotal !== null) {
+    const cleanAnnual = parseFiniteTargetNumber(spreadAnnualTotal);
+    if (cleanAnnual === null) {
+      throw new Error("Invalid annual target amount provided for spread.");
+    }
+    const monthlyVal = Math.round(cleanAnnual / 12);
+    targetsConfig.useBudgetByFy[cleanFyStartYm] = false;
+    for (const ym of targetFyMonthYms) {
+      setCustomMonthTarget(ym, monthlyVal);
+    }
+    activitySummary = `Spread annual target (${Math.round(cleanAnnual)}) evenly across ${targetFyMonthYms[0]}..${targetFyMonthYms[11]}`;
+  } else if (useBudget === true) {
+    targetsConfig.useBudgetByFy[cleanFyStartYm] = true;
+    for (const ym of targetFyMonthYms) {
+      clearR10Month(ym);
+    }
+    activitySummary = `Enabled "Use budget figures" for targets (${cleanFyStartYm})`;
+  } else {
+    targetsConfig.useBudgetByFy[cleanFyStartYm] = false;
+    const incomingMap =
+      monthlyTargetsByYm && typeof monthlyTargetsByYm === "object" && !Array.isArray(monthlyTargetsByYm)
+        ? monthlyTargetsByYm
+        : {};
+    const incomingEntries = Object.entries(incomingMap);
+    if (incomingEntries.length > 60) {
+      throw new Error("Too many monthly target entries (max 60).");
+    }
+
+    // Build fallback lookup (existing custom -> Dashboard R88 -> Budget R26 -> 0) so unchecking never zeroes out months
+    const all36Yms = MONTHLY_36_COLS.map((c) => nbtfColToYm.get(c) || "");
+    const dashByYm = extractDashR88ByYmFromStmtRow_(dash88Res?.data || null, all36Yms, activeFyStartYms);
+    const budR26Row = prevBudRollups?.rows?.["25"] || {};
+    const budByYm = {};
+    for (const c of MONTHLY_36_COLS) {
+      const ym = nbtfColToYm.get(c);
+      const v = parseFiniteTargetNumber(budR26Row[String(c)]);
+      if (ym && v !== null) budByYm[ym] = v;
+    }
+
+    for (const [ym, rawV] of incomingEntries) {
+      if (TARGET_PROTOTYPE_KEYS.has(ym) || !ISO_YM_RE.test(ym)) continue;
+      const num = parseFiniteTargetNumber(rawV);
+      if (num === null) {
+        setCustomMonthTarget(ym, 0);
+      } else {
+        setCustomMonthTarget(ym, num);
+      }
+    }
+
+    for (const ym of targetFyMonthYms) {
+      if (Object.prototype.hasOwnProperty.call(incomingMap, ym)) continue;
+      if (Object.prototype.hasOwnProperty.call(targetsConfig.customTargetsByYm, ym)) {
+        setCustomMonthTarget(ym, targetsConfig.customTargetsByYm[ym]);
+        continue;
+      }
+      const existingR10 = parseFiniteTargetNumber(ymTotalIncomeTargets[ym]);
+      const fallback =
+        existingR10 !== null
+          ? existingR10
+          : Object.prototype.hasOwnProperty.call(dashByYm, ym)
+            ? dashByYm[ym]
+            : Object.prototype.hasOwnProperty.call(budByYm, ym)
+              ? budByYm[ym]
+              : 0;
+      setCustomMonthTarget(ym, fallback);
+    }
+    activitySummary = `Updated monthly targets for ${cleanFyStartYm}`;
+  }
+
+  const prevA12IsYes = String(existingNb.use_budget_for_targets || "").trim().toLowerCase() === "yes";
+  const nextA12 = computeDerivedNbA12Flag({
+    targetsConfig,
+    fyStartYms: activeFyStartYms,
+    prevLegacyUseBudget: existingNb.use_budget_for_targets || "No",
+  });
+  if (!prevA12IsYes && nextA12 === "Yes" && targetsConfig.defaultUseBudget === null) {
+    targetsConfig.defaultUseBudget = false;
+  }
+  applyNormalizedCellWrite_(rawCells, customFormulas, "11:0", "NBtoFind", 11, 0, nextA12);
+
+  prevBudRollups.targetsConfig = targetsConfig;
+
+  const splitNb = splitEntityFormulasAndNotes({
+    entityType: "nb_to_find",
+    record: {
+      custom_formulas: customFormulas,
+      cell_notes: cellNotes,
+      field_formulas: fieldFormulas,
+      field_notes: existingNb.field_notes,
+    },
+    tabName: "NBtoFind",
+    colToYm: nbtfColToYm,
+  });
+
+  const mergedYmTotalIncome = mergePreservedOutOfWindowYmMap_(
+    ymTotalIncomeTargets,
+    convertColMapToYmMap(incTargets, nbtfColToYm),
+    nbtfYmToCol
+  );
+  // Ensure cleared months stay deleted if useBudget === true for cleanFyStartYm
+  if (targetsConfig.useBudgetByFy[cleanFyStartYm] === true) {
+    for (const ym of targetFyMonthYms) {
+      delete mergedYmTotalIncome[ym];
+    }
+  }
+
+  const { error: updErr } = await supabase
+    .from("pulse_nb_to_find")
+    .update({
+      use_budget_for_targets: nextA12,
+      total_income_targets: incTargets,
+      ym_total_income_targets: mergedYmTotalIncome,
+      budget_rollups: prevBudRollups,
+      raw_cells: rawCells,
+      custom_formulas: customFormulas,
+      cell_notes: cellNotes,
+      field_formulas: splitNb.fieldFormulas,
+      field_notes: splitNb.fieldNotes,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", existingNb.id);
+  if (updErr) throw new Error(`Failed saving client targets: ${updErr.message}`);
+
+  await commitDirectRelationalProjectionToEngine_(sbCtx, ["NBtoFind", "Dashboard"], {
+    skipPrimaryRelationalInputsSync: true,
+    deferComparisonRecompute: true,
+  });
+
+  const rebuilt = await rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId);
+  logPmaActivity(null, {
+    clientName: sbCtx.clientName,
+    category: "BUDGET",
+    action: "Targets Updated",
+    summary: `${activitySummary} for ${sbCtx.clientName}`,
+    details: { fyStartYm: cleanFyStartYm, fyIdx: Number(fyIdx) || 0, useBudget: targetsConfig.useBudgetByFy[cleanFyStartYm], userEmail },
+  }).catch(() => {});
+
+  return {
+    success: true,
+    clientTargets: rebuilt.clientTargets,
   };
 }

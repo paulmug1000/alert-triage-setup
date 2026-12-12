@@ -678,6 +678,11 @@ function buildSettingsObjectFromRelational_({
         effectiveTki?.employment_allowance_amount !== undefined && effectiveTki?.employment_allowance_amount !== null
           ? String(effectiveTki.employment_allowance_amount)
           : "",
+      employmentAllowanceOpeningBalance:
+        effectiveTki?.key_info_extra?.employmentAllowanceOpeningBalance !== undefined &&
+        effectiveTki?.key_info_extra?.employmentAllowanceOpeningBalance !== null
+          ? String(effectiveTki.key_info_extra.employmentAllowanceOpeningBalance)
+          : "",
       contractorsHandling: normalizeContractorsHandling_(effectiveTki?.cashflow_contractors_method, "Notes metadata"),
       useGrossProfitMethod: normalizeYesNo_(effectiveTki?.use_gross_profit_method, "Yes"),
       revenueSpreadMethod: normalizeRevenueSpreadMethod_(effectiveTki?.revenue_spread_method, "EvenByMonth"),
@@ -1898,6 +1903,20 @@ async function saveClientSettingsRelational_({
     settings.main?.employmentAllowanceAmount !== undefined
       ? (sTrim(settings.main.employmentAllowanceAmount) === "" ? 0 : parseNumberLoose(settings.main.employmentAllowanceAmount, 0))
       : (tki.employment_allowance_amount ?? 0);
+  const existingOpeningEa = tki.key_info_extra?.employmentAllowanceOpeningBalance ?? null;
+  let employmentAllowanceOpeningBalance = existingOpeningEa;
+  if (settings.main?.employmentAllowanceOpeningBalance !== undefined) {
+    const rawOpeningStr = sTrim(settings.main.employmentAllowanceOpeningBalance);
+    if (rawOpeningStr === "") {
+      employmentAllowanceOpeningBalance = null;
+    } else {
+      const parsedOpening = parseNumberLoose(rawOpeningStr, NaN);
+      employmentAllowanceOpeningBalance =
+        Number.isFinite(parsedOpening) && parsedOpening >= 0
+          ? Math.round(parsedOpening * 100) / 100
+          : existingOpeningEa;
+    }
+  }
   const cashflowContractorsMethod = settings.main?.contractorsHandling !== undefined
     ? normalizeContractorsHandling_(settings.main.contractorsHandling, "Notes metadata")
     : normalizeContractorsHandling_(tki.cashflow_contractors_method, "Notes metadata");
@@ -2568,6 +2587,7 @@ async function saveClientSettingsRelational_({
       qbTaxRegion,
       clientLeadSources,
       kpiParentFormula,
+      employmentAllowanceOpeningBalance,
     },
   };
 

@@ -129,6 +129,17 @@ export function overrideValuesEqual_(fieldKey, val1, val2) {
   return !valuesAreDifferent_(formatIsoValForComparison_(n1), formatIsoValForComparison_(n2));
 }
 
+export function wasStageDealFoundAtOverride_(stageOverride) {
+  if (!stageOverride || typeof stageOverride !== "object") return false;
+  if (typeof stageOverride.crmFoundAtOverride === "boolean") {
+    return stageOverride.crmFoundAtOverride;
+  }
+  const hasBaselineStatus = String(stageOverride.crmBaselineStatus ?? "").trim() !== "";
+  const lik = stageOverride.crmBaselineLikelihood;
+  const hasBaselineLikelihood = lik !== "" && lik !== null && lik !== undefined;
+  return hasBaselineStatus || hasBaselineLikelihood;
+}
+
 export function isRowEmptyOfState_(row) {
   if (!row) return true;
   const fields = safeObj_(row.field_overrides);
@@ -245,14 +256,23 @@ export function serializeCrmOverridesForClient(overridesMap, { isPortal = false,
       formattedStage?.isStale || Object.values(fieldOverrides).some((ov) => ov?.isStale)
     );
     const note = formattedStage?.note || Object.values(fieldOverrides).find((ov) => ov?.note)?.note || "";
+    const isMissingNeverMatched =
+      conflictState?.kind === "crm_not_found" ||
+      (conflictState?.kind === "crm_removed" &&
+        (conflictState?.wasPresentAtOverride === false ||
+          (conflictState?.wasPresentAtOverride === undefined &&
+            formattedStage &&
+            !wasStageDealFoundAtOverride_(formattedStage))));
     const conflictReason =
       conflictState?.kind === "crm_marked_lost"
         ? `Marked '${conflictState.crmStatus || "Lost"}' in CRM`
-        : conflictState?.kind === "crm_removed"
-          ? "Deal removed from CRM"
-          : conflictState?.kind === "delete_blocked_actuals"
-            ? "Kept because linked invoices or expenses exist"
-            : "";
+        : isMissingNeverMatched
+          ? "No matching deal found in CRM"
+          : conflictState?.kind === "crm_removed"
+            ? "Deal removed from CRM"
+            : conflictState?.kind === "delete_blocked_actuals"
+              ? "Kept because linked invoices or expenses exist"
+              : "";
 
     out[codeKey] = {
       id: row.id || null,
@@ -530,6 +550,7 @@ export async function recordCrmStageOverride({
 
   const nextStageOverride = {
     forcedStage: cleanStage,
+    crmFoundAtOverride: Boolean(snap.found),
     crmBaselineStatus: snap.found ? String(snap.status ?? "") : String(existing?.stage_override?.crmBaselineStatus ?? ""),
     crmBaselineLikelihood: snap.found
       ? normalizeCrmOverrideScalarValue("likelihood", snap.likelihood)
@@ -659,9 +680,12 @@ export function reconcileCrmOverridesAgainstDeals({
     if (nextStage?.forcedStage === "confirmed") {
       if (!deal) {
         effectiveStage = nextStage;
-        if (nextConflict?.kind !== "crm_removed") {
+        const foundAtOverride = wasStageDealFoundAtOverride_(nextStage);
+        const missingKind = foundAtOverride ? "crm_removed" : "crm_not_found";
+        if (nextConflict?.kind !== missingKind || nextConflict?.wasPresentAtOverride !== foundAtOverride) {
           nextConflict = {
-            kind: "crm_removed",
+            kind: missingKind,
+            wasPresentAtOverride: foundAtOverride,
             detectedAt: nowIso,
             crmStatus: "",
             crmLikelihood: "",
@@ -671,7 +695,11 @@ export function reconcileCrmOverridesAgainstDeals({
             note: nextStage.note || "",
           };
           dirty = true;
-          logs.push(`[CRM Override Conflict] ${jobLabel} [${codeNorm}] is missing from CRM while forced Confirmed — kept in Pulse and raised conflict alert.`);
+          logs.push(
+            foundAtOverride
+              ? `[CRM Override Conflict] ${jobLabel} [${codeNorm}] is missing from CRM while forced Confirmed — kept in Pulse and raised conflict alert.`
+              : `[CRM Override Conflict] ${jobLabel} [${codeNorm}] was not found in active CRM data while forced Confirmed — kept in Pulse and raised conflict alert.`
+          );
         }
       } else {
         const isNowConfirmed = typeof confirmedRuleFn === "function" ? Boolean(confirmedRuleFn(deal)) : false;

@@ -24,8 +24,10 @@ import {
   pullNativeProfitAndLoss,
   pullNativeYear0ProfitAndLoss,
   pullHistoricalMonthsProfitAndLossArchive,
+  pullNativeAccountingInvoices,
 } from "../../../services/nativeAccountingPullService.js";
 import { pullNativeBalanceSheetSnapshots } from "../../../services/accountingBalanceSheetPullService.js";
+import { saveEmploymentAllowanceActual } from "../../../services/salariesService.js";
 import {
   evaluateClientAccountingCrossCheck,
   evaluateFleetCrossCheckSummary,
@@ -174,9 +176,13 @@ export default async function handler(req, res) {
 
     try {
       if (action === "refresh_accounting") {
-        const [plRes, bsRes] = await Promise.all([
+        const [plRes, bsRes, invRes] = await Promise.all([
           pullNativeProfitAndLoss(ctx, { persistToDb: true }),
           pullNativeBalanceSheetSnapshots(ctx, { persistToDb: true, force: true, includeYear0 }),
+          pullNativeAccountingInvoices(ctx, { persistToDb: true }).catch((e) => ({
+            success: false,
+            lastError: e?.message || String(e),
+          })),
         ]);
 
         let y0PlRes = null;
@@ -193,6 +199,9 @@ export default async function handler(req, res) {
         }
         if (bsRes && bsRes.success === false && !bsRes.skipped) {
           warnings.push(`Balance sheet refresh: ${bsRes.lastError || bsRes.reason || "Failed"}`);
+        }
+        if (invRes && invRes.success === false) {
+          warnings.push(`Invoices/credit notes refresh: ${invRes.lastError || invRes.error || "Failed"}`);
         }
         if (y0PlRes && y0PlRes.success === false) {
           warnings.push(`Prior FY P&L refresh: ${y0PlRes.lastError || "Failed"}`);
@@ -235,6 +244,7 @@ export default async function handler(req, res) {
           refreshSummary: {
             plSuccess: Boolean(plRes?.success),
             bsSuccess: Boolean(bsRes?.success),
+            invoicesSuccess: Boolean(invRes?.success),
             bsSnapshotsCount: bsRes?.snapshotsCount || 0,
             historicalPlMonthsFetched: histPlRes?.fetchedMonths?.length || 0,
           },
@@ -389,6 +399,33 @@ export default async function handler(req, res) {
         }
         const inspected = await inspectAccountingNonInvoiceRevenueEntries(ctx, { periodYm });
         return res.status(200).json({ success: true, ...inspected });
+      }
+
+      if (action === "apply_ea_actual") {
+        const periodYm = String(body.periodYm || "").trim();
+        const isClearing = Boolean(body.clear);
+        const amount = Number(body.amount);
+        if (!/^\d{4}-\d{2}$/.test(periodYm)) {
+          return res.status(400).json({ success: false, error: "Valid periodYm (YYYY-MM) is required." });
+        }
+        if (!isClearing && (!Number.isFinite(amount) || amount < 0 || amount > 100_000)) {
+          return res.status(400).json({ success: false, error: "Valid numeric amount between 0 and 100,000 is required." });
+        }
+
+        const eaResult = await saveEmploymentAllowanceActual({
+          clientSheetId: ctx.clientSheetId || ctx.masterSheetId,
+          masterSheetId: ctx.masterSheetId,
+          clientName: ctx.clientName,
+          monthKey: periodYm,
+          amount: isClearing ? 0 : amount,
+          source: "cross_check_sync",
+          clear: isClearing,
+          sessionUser,
+        });
+        invalidatePrecomputedMemoryCache();
+
+        const data = await evaluateClientAccountingCrossCheck(ctx, { includeYear0 });
+        return res.status(200).json({ success: true, eaResult, ...data });
       }
 
       return res.status(400).json({ success: false, error: `Unsupported action: ${action}` });

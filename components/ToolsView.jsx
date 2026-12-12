@@ -10,6 +10,12 @@ import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useTriage } from "../contexts/TriageContext";
 import { useAuth } from "../hooks/useAuth";
 import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
+import BankReconDetailModal, {
+  BankReconStatusBadge,
+  formatReconMoney,
+  formatReconSignedMoney,
+  formatReconDate,
+} from "./BankReconDetailModal";
 
 const PushOutgoingsTab = dynamic(() => import("./PushOutgoingsTab"), {
   ssr: false,
@@ -194,6 +200,26 @@ export default function ToolsView({
   const eomCashInFlightRef = useRef(new Set());
   const eomCashMonthRef = useRef(eomCashMonthKey);
 
+  // Bank reconciliation status state shared across EoM Overview & Cash balances
+  const [eomBankReconByMonth, setEomBankReconByMonth] = useState({});
+  const [eomBankReconChecking, setEomBankReconChecking] = useState(false);
+  const [eomBankReconError, setEomBankReconError] = useState("");
+  const [eomBankReconClientLoading, setEomBankReconClientLoading] = useState({});
+  const [eomBankReconFilter, setEomBankReconFilter] = useState("all"); // "all" | "attention"
+  const [bankReconModalCtx, setBankReconModalCtx] = useState(null); // { clientName, monthKey }
+  const eomBankReconInFlightRef = useRef(new Set());
+  const eomDetailReconAutoTriedRef = useRef(new Set());
+
+  const overviewReconTargetMonthKey = useMemo(() => {
+    return eomWorkMonthToTargetMonth(eomMonthKey) || eomMonthKey;
+  }, [eomMonthKey]);
+
+  const overviewReconTargetShortLabel = useMemo(() => {
+    if (!overviewReconTargetMonthKey || !/^\d{4}-\d{2}$/.test(overviewReconTargetMonthKey)) return "";
+    const [ry, rm] = overviewReconTargetMonthKey.split("-").map(Number);
+    return new Date(ry, rm - 1, 1).toLocaleDateString("en-GB", { month: "short", year: "numeric" });
+  }, [overviewReconTargetMonthKey]);
+
   useEffect(() => {
     eomCashMonthRef.current = eomCashMonthKey;
   }, [eomCashMonthKey]);
@@ -247,6 +273,8 @@ export default function ToolsView({
     resolvePayrollForecastEmployee,
     applyPayrollProfitShareRelease,
     dismissPayrollProfitSharePrompt,
+    applyPayrollEaActual,
+    dismissPayrollEaPrompt,
     toolsFileStats
   } = useTools({
     allOutgoingsClients,
@@ -261,6 +289,9 @@ export default function ToolsView({
   const [psReleaseInputs, setPsReleaseInputs] = useState({});
   const [applyingPsReleaseId, setApplyingPsReleaseId] = useState(null);
   const [psReleaseErrors, setPsReleaseErrors] = useState({});
+  const [eaInputs, setEaInputs] = useState({});
+  const [applyingEaId, setApplyingEaId] = useState(null);
+  const [eaErrors, setEaErrors] = useState({});
 
   const categoryLabels = {
     grossPay: "Gross pay", eeNic: "Ee NIC", erNic: "Er NIC",
@@ -631,7 +662,12 @@ export default function ToolsView({
       const d = await resp.json().catch(() => ({}));
       if (eomCashMonthRef.current !== monthKey) return;
       if (resp.ok && d?.success && Array.isArray(d.results) && d.results[0]) {
-        setEomCashAutofetchResults((prev) => ({ ...prev, [clientName]: d.results[0] }));
+        const resItem = d.results[0];
+        setEomCashAutofetchResults((prev) => ({ ...prev, [clientName]: resItem }));
+        setEomBankReconByMonth((prev) => ({
+          ...prev,
+          [monthKey]: { ...(prev[monthKey] || {}), [clientName]: resItem },
+        }));
       } else if (resp.status !== 403) {
         setEomCashAutofetchResults((prev) => ({
           ...prev,
@@ -681,6 +717,7 @@ export default function ToolsView({
         body: JSON.stringify({
           action: "eom_autofetch_cash_balances",
           monthKey: eomCashMonthKey,
+          forceRefresh: true,
           clients: eomCashEligibleClients.map((c) => ({
             ...(c.clientId ? { clientId: c.clientId } : {}),
             clientName: c.clientName,
@@ -697,12 +734,99 @@ export default function ToolsView({
         if (r?.clientName) nextMap[r.clientName] = r;
       });
       setEomCashAutofetchResults(nextMap);
+      setEomBankReconByMonth((prev) => ({
+        ...prev,
+        [eomCashMonthKey]: { ...(prev[eomCashMonthKey] || {}), ...nextMap },
+      }));
     } catch (err) {
       setEomCashAutofetchError(err?.message || "Failed to auto-fetch bank balances");
     } finally {
       setEomCashAutofetching(false);
     }
   };
+
+  const fetchBankReconForClients = useCallback(async (clientsList = [], targetMonthKey, { forceRefresh = false } = {}) => {
+    if (!targetMonthKey || isReadOnly) return;
+    const validClients = (clientsList || [])
+      .map((item) => {
+        const name = typeof item === "string" ? item : item?.clientName;
+        if (!name) return null;
+        const matched = (allOutgoingsClients || []).find(
+          (c) => c.clientName?.toLowerCase() === String(name).trim().toLowerCase()
+        );
+        return {
+          ...(matched?.clientId ? { clientId: matched.clientId } : (item?.clientId ? { clientId: item.clientId } : {})),
+          clientName: matched?.clientName || name,
+        };
+      })
+      .filter(Boolean);
+    if (validClients.length === 0) return;
+
+    const isBulk = validClients.length > 1;
+    const singleKey = !isBulk ? `${targetMonthKey}::${validClients[0].clientName}` : "";
+    if (!forceRefresh && singleKey && eomBankReconInFlightRef.current.has(singleKey)) {
+      return;
+    }
+
+    if (isBulk) {
+      setEomBankReconChecking(true);
+      setEomBankReconError("");
+    } else if (singleKey) {
+      eomBankReconInFlightRef.current.add(singleKey);
+      setEomBankReconClientLoading((prev) => ({ ...prev, [singleKey]: true }));
+    }
+
+    try {
+      const chunks = [];
+      for (let i = 0; i < validClients.length; i += 60) {
+        chunks.push(validClients.slice(i, i + 60));
+      }
+      const aggregated = {};
+      for (const chunk of chunks) {
+        const resp = await fetch("/api/triage", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "eom_get_bank_recon_status",
+            monthKey: targetMonthKey,
+            forceRefresh: Boolean(forceRefresh),
+            clients: chunk,
+          }),
+        });
+        const d = await resp.json().catch(() => ({}));
+        if (!resp.ok || !d?.success) {
+          throw new Error(d?.error || "Failed to check bank reconciliation status");
+        }
+        (d.results || []).forEach((r) => {
+          if (r?.clientName) aggregated[r.clientName] = r;
+        });
+      }
+
+      setEomBankReconByMonth((prev) => ({
+        ...prev,
+        [targetMonthKey]: { ...(prev[targetMonthKey] || {}), ...aggregated },
+      }));
+      if (targetMonthKey === eomCashMonthRef.current) {
+        setEomCashAutofetchResults((prev) => ({ ...prev, ...aggregated }));
+      }
+    } catch (err) {
+      if (isBulk) {
+        setEomBankReconError(err?.message || "Failed to check bank reconciliation status");
+      }
+    } finally {
+      if (isBulk) {
+        setEomBankReconChecking(false);
+      } else if (singleKey) {
+        eomBankReconInFlightRef.current.delete(singleKey);
+        setEomBankReconClientLoading((prev) => {
+          if (!prev[singleKey]) return prev;
+          const next = { ...prev };
+          delete next[singleKey];
+          return next;
+        });
+      }
+    }
+  }, [allOutgoingsClients, isReadOnly]);
 
   const handleApproveAllCleanCashBalances = async () => {
     const cleanQueue = eomCashEligibleClients.filter((c) => {
@@ -791,6 +915,26 @@ export default function ToolsView({
   }, [eomCashAccountsReady, eomCashPendingClient, selectSingleCashClient, setEomCashPendingClient]);
 
   useEffect(() => {
+    if (eomSubView !== "overview" || !eomDetailClient || !overviewReconTargetMonthKey || isReadOnly) return;
+    if (eomShowTemplateManager || eomShowExcludedManager || eomShowDefaultTasksManager) return;
+    const autoKey = `${overviewReconTargetMonthKey}::${eomDetailClient}`;
+    if (eomBankReconByMonth?.[overviewReconTargetMonthKey]?.[eomDetailClient]) return;
+    if (eomDetailReconAutoTriedRef.current.has(autoKey)) return;
+    eomDetailReconAutoTriedRef.current.add(autoKey);
+    fetchBankReconForClients([eomDetailClient], overviewReconTargetMonthKey, { forceRefresh: false });
+  }, [
+    eomBankReconByMonth,
+    eomDetailClient,
+    eomShowDefaultTasksManager,
+    eomShowExcludedManager,
+    eomShowTemplateManager,
+    eomSubView,
+    fetchBankReconForClients,
+    isReadOnly,
+    overviewReconTargetMonthKey,
+  ]);
+
+  useEffect(() => {
     if (eomSubView !== "cash") return;
     if (eomCashSubView !== "single" && eomCashSubView !== "flow") return;
     if (!eomCashEntryClient || !eomCashMonthKey) return;
@@ -845,6 +989,8 @@ export default function ToolsView({
         amount: val === "" || val === null || val === undefined ? 0 : parseFloat(val) || 0,
       };
     });
+    const savedClientName = eomCashEntryClient;
+    const savedMonthKey = eomCashMonthKey;
     setEomCashSaveStatus("saving");
     setEomCashSaveError("");
     fetch("/api/triage", {
@@ -852,19 +998,19 @@ export default function ToolsView({
       body: JSON.stringify({
         action: "eom_save_cash_balance",
         ...(client.clientId ? { clientId: client.clientId } : {}),
-        clientName: eomCashEntryClient, monthKey: eomCashMonthKey, amounts, bankBreakdown
+        clientName: savedClientName, monthKey: savedMonthKey, amounts, bankBreakdown
       })
     })
       .then(r => r.json())
       .then(d => {
         if (!d.success) { setEomCashSaveStatus("error"); setEomCashSaveError(d.error || "Failed to save"); return; }
-        setEomCashCompletedClients(prev => [...(prev || []), eomCashEntryClient]);
+        setEomCashCompletedClients(prev => [...(prev || []), savedClientName]);
 
         // Optimistically mark the task as done for this client in eomStatusOverrides
         const completedTaskId = d.completedTaskId;
         setEomStatusOverrides(prev => {
           const matchingTasks = (eomAllTasks || []).filter(
-            t => t.clientName === eomCashEntryClient && (
+            t => t.clientName === savedClientName && (
               t.linkedFunction === "cash_balance" ||
               (completedTaskId && t.taskId === completedTaskId) ||
               (t.name && t.name.toLowerCase().includes("closing balance"))
@@ -872,10 +1018,12 @@ export default function ToolsView({
           );
           const taskIds = new Set(matchingTasks.map(t => t.taskId));
           if (completedTaskId) taskIds.add(completedTaskId);
-          const withoutThese = (prev || []).filter(s => !(s.clientName === eomCashEntryClient && taskIds.has(s.taskId)));
-          const newOverrides = Array.from(taskIds).map(tId => ({ clientName: eomCashEntryClient, taskId: tId, status: "done" }));
+          const withoutThese = (prev || []).filter(s => !(s.clientName === savedClientName && taskIds.has(s.taskId)));
+          const newOverrides = Array.from(taskIds).map(tId => ({ clientName: savedClientName, taskId: tId, status: "done" }));
           return [...withoutThese, ...newOverrides];
         });
+
+        fetchSingleClientCashBalance(savedClientName, savedMonthKey, { force: true });
 
         if (eomCashSubView === "flow") handleCashSkip();
         else setEomCashSubView("list");
@@ -1618,53 +1766,144 @@ export default function ToolsView({
             return { clientName: c.clientName, ...counts, pendingAlertChecks, pct, sortOrder };
           }).sort((a, b) => a.sortOrder - b.sortOrder);
 
+        const overviewReconMap = eomBankReconByMonth?.[overviewReconTargetMonthKey] || {};
+        const overviewReconValues = clientRows
+          .map((c) => overviewReconMap[c.clientName])
+          .filter(Boolean);
+        const overviewReconCounts = {
+          reconciled: overviewReconValues.filter((r) => (r.reconStatus || r.status) === "reconciled").length,
+          ledgerClean: overviewReconValues.filter((r) => (r.reconStatus || r.status) === "ledger_clean").length,
+          attention: overviewReconValues.filter((r) => {
+            const st = r.reconStatus || r.status;
+            return st === "unreconciled" || st === "error";
+          }).length,
+        };
+        const displayedOverviewRows = eomBankReconFilter === "attention" && overviewReconValues.length > 0
+          ? clientRows.filter((c) => {
+              const st = overviewReconMap[c.clientName]?.reconStatus || overviewReconMap[c.clientName]?.status;
+              return st === "unreconciled" || st === "error";
+            })
+          : clientRows;
+
         return (
           <div>
-            <div className="eom-month-bar">
+            <div className="eom-month-bar" style={{ flexWrap: "wrap" }}>
               <button onClick={() => shiftMonth(-1)} style={{ padding: "4px 10px", background: "none", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "13px" }}>‹</button>
               <div style={{ fontSize: "15px", fontWeight: "700", minWidth: "140px", textAlign: "center" }}>{monthLabel}</div>
               <button onClick={() => shiftMonth(1)} style={{ padding: "4px 10px", background: "none", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "13px" }}>›</button>
               {eomStatusLoading && <Spinner />}
+              {!isReadOnly && clientRows.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => fetchBankReconForClients(clientRows, overviewReconTargetMonthKey, { forceRefresh: true })}
+                  disabled={eomBankReconChecking}
+                  style={{
+                    marginLeft: "auto",
+                    padding: "5px 12px",
+                    background: "#eff6ff",
+                    border: "1px solid #bfdbfe",
+                    borderRadius: "6px",
+                    color: "#1d4ed8",
+                    fontSize: "12px",
+                    fontWeight: 600,
+                    cursor: eomBankReconChecking ? "wait" : "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "6px",
+                  }}
+                >
+                  {eomBankReconChecking ? (
+                    <>
+                      <Spinner size={12} color="#1d4ed8" />
+                      <span>Checking bank recon ({overviewReconTargetShortLabel})...</span>
+                    </>
+                  ) : (
+                    <span>Check bank recon ({overviewReconTargetShortLabel})</span>
+                  )}
+                </button>
+              )}
             </div>
 
             {eomStatusError && <div style={{ color: "#dc2626", fontSize: "13px", marginBottom: "14px" }}>{eomStatusError}</div>}
+            {eomBankReconError && <div style={{ color: "#dc2626", fontSize: "12.5px", marginBottom: "12px" }}>{eomBankReconError}</div>}
+
+            {overviewReconValues.length > 0 && (
+              <div
+                style={{
+                  marginBottom: "12px",
+                  padding: "8px 14px",
+                  background: "#ffffff",
+                  border: "1px solid #e2e8f0",
+                  borderRadius: "8px",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: "10px",
+                  flexWrap: "wrap",
+                  fontSize: "12px",
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap", color: "#334155" }}>
+                  <span style={{ fontWeight: 700, color: "#0f172a" }}>{overviewReconTargetShortLabel} bank recon:</span>
+                  <span style={{ color: "#166534", fontWeight: 600 }}>{overviewReconCounts.reconciled} reconciled</span>
+                  <span>·</span>
+                  <span style={{ color: "#0369a1", fontWeight: 600 }}>{overviewReconCounts.ledgerClean} ledger clean</span>
+                  <span>·</span>
+                  <span style={{ color: overviewReconCounts.attention > 0 ? "#b45309" : "#64748b", fontWeight: 600 }}>
+                    {overviewReconCounts.attention} needs attention
+                  </span>
+                </div>
+                <div style={{ display: "inline-flex", gap: "6px" }}>
+                  {[
+                    ["all", "All"],
+                    ["attention", `Needs attention (${overviewReconCounts.attention})`],
+                  ].map(([val, lbl]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => setEomBankReconFilter(val)}
+                      style={{
+                        padding: "3px 9px",
+                        borderRadius: "999px",
+                        fontSize: "11px",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                        border: `1px solid ${eomBankReconFilter === val ? "#1d4ed8" : "#cbd5e1"}`,
+                        background: eomBankReconFilter === val ? "#eff6ff" : "#ffffff",
+                        color: eomBankReconFilter === val ? "#1d4ed8" : "#475569",
+                      }}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <div style={{ background: "#fff", borderRadius: "10px", border: "1px solid #e0e0e0", overflow: "hidden" }}>
-              {clientRows.map((c, i) => (
-                <div key={c.clientName} onClick={() => setEomDetailClient(c.clientName)}
-                  className="eom-client-row"
-                  style={{ borderTop: i > 0 ? "1px solid #f0f0f0" : "none" }}>
-                  <div className="eom-client-name" style={{ flex: "0 0 200px", fontSize: "13px", fontWeight: "600", color: "#1a1a1a" }}>{c.clientName}</div>
-                  {c.total === 0 ? (
-                    <div style={{ fontSize: "12px", color: "#aaa", display: "flex", alignItems: "center", gap: "6px" }}>
-                      <span>No tasks assigned yet</span>
-                      {c.pendingAlertChecks && c.pendingAlertChecks.length > 0 && (
-                        <span
-                          title={c.pendingAlertChecks.map(t => `${t.name || "Alert check"}: ${t.count} active alert${t.count !== 1 ? "s" : ""}`).join("\n")}
-                          style={{
-                            color: "#d97706",
-                            fontWeight: "700",
-                            fontSize: "15px",
-                            lineHeight: 1,
-                            cursor: "help"
-                          }}>
-                          *
-                        </span>
-                      )}
-                    </div>
-                  ) : (
-                    <>
-                      <div className="eom-client-progress" style={{ flex: 1, height: "8px", background: "#f0f0f0", borderRadius: "4px", overflow: "hidden" }}>
-                        <div style={{
-                          width: `${c.pct * 100}%`, height: "100%",
-                          background: c.pct === 1 ? "#16a34a" : c.pct === 0 ? "#dc2626" : "#f59e0b"
-                        }} />
+              {displayedOverviewRows.map((c, i) => {
+                const reconRes = overviewReconMap[c.clientName] || null;
+                return (
+                  <div key={c.clientName} onClick={() => setEomDetailClient(c.clientName)}
+                    className="eom-client-row"
+                    style={{ borderTop: i > 0 ? "1px solid #f0f0f0" : "none" }}>
+                    <div className="eom-client-name" style={{ flex: "0 0 200px", fontSize: "13px", fontWeight: "600", color: "#1a1a1a" }}>{c.clientName}</div>
+                    {(reconRes || eomBankReconChecking) && (
+                      <div style={{ flex: "0 0 auto" }}>
+                        <BankReconStatusBadge
+                          result={reconRes}
+                          loading={Boolean(eomBankReconChecking && !reconRes)}
+                          compact
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setBankReconModalCtx({ clientName: c.clientName, monthKey: overviewReconTargetMonthKey });
+                          }}
+                        />
                       </div>
-                      <div className="eom-client-counts" style={{
-                        flex: "0 0 85px", fontSize: "12px", color: "#666", textAlign: "right",
-                        display: "flex", alignItems: "center", justifyContent: "flex-end", gap: "4px"
-                      }}>
-                        <span>{c.done} of {c.total}</span>
+                    )}
+                    {c.total === 0 ? (
+                      <div style={{ fontSize: "12px", color: "#aaa", display: "flex", alignItems: "center", gap: "6px" }}>
+                        <span>No tasks assigned yet</span>
                         {c.pendingAlertChecks && c.pendingAlertChecks.length > 0 && (
                           <span
                             title={c.pendingAlertChecks.map(t => `${t.name || "Alert check"}: ${t.count} active alert${t.count !== 1 ? "s" : ""}`).join("\n")}
@@ -1673,19 +1912,47 @@ export default function ToolsView({
                               fontWeight: "700",
                               fontSize: "15px",
                               lineHeight: 1,
-                              cursor: "help",
-                              display: "inline-block",
-                              marginLeft: "1px"
+                              cursor: "help"
                             }}>
                             *
                           </span>
                         )}
                       </div>
-                    </>
-                  )}
-                </div>
-              ))}
-              {clientRows.length === 0 && (
+                    ) : (
+                      <>
+                        <div className="eom-client-progress" style={{ flex: 1, height: "8px", background: "#f0f0f0", borderRadius: "4px", overflow: "hidden" }}>
+                          <div style={{
+                            width: `${c.pct * 100}%`, height: "100%",
+                            background: c.pct === 1 ? "#16a34a" : c.pct === 0 ? "#dc2626" : "#f59e0b"
+                          }} />
+                        </div>
+                        <div className="eom-client-counts" style={{
+                          flex: "0 0 85px", fontSize: "12px", color: "#666", textAlign: "right",
+                          display: "flex", alignItems: "center", justifyContent: "flex-end", gap: "4px"
+                        }}>
+                          <span>{c.done} of {c.total}</span>
+                          {c.pendingAlertChecks && c.pendingAlertChecks.length > 0 && (
+                            <span
+                              title={c.pendingAlertChecks.map(t => `${t.name || "Alert check"}: ${t.count} active alert${t.count !== 1 ? "s" : ""}`).join("\n")}
+                              style={{
+                                color: "#d97706",
+                                fontWeight: "700",
+                                fontSize: "15px",
+                                lineHeight: 1,
+                                cursor: "help",
+                                display: "inline-block",
+                                marginLeft: "1px"
+                              }}>
+                              *
+                            </span>
+                          )}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                );
+              })}
+              {displayedOverviewRows.length === 0 && (
                 <div style={{ padding: "40px 20px", fontSize: "14px", color: "#666", textAlign: "center" }}>
                   {!allClientsLoaded || eomStatusLoading ? (
                     <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
@@ -1700,7 +1967,9 @@ export default function ToolsView({
                       ))}
                     </div>
                   ) : (
-                    "No clients found."
+                    eomBankReconFilter === "attention" && clientRows.length > 0
+                      ? "No clients needing bank reconciliation attention."
+                      : "No clients found."
                   )}
                 </div>
               )}
@@ -1785,9 +2054,19 @@ export default function ToolsView({
                   );
                 };
 
+                const inlineReconRes = overviewReconMap[c.clientName] || null;
                 return (
                   <div key={c.clientName} style={{ marginBottom: "24px" }}>
-                    <h3 style={{ fontSize: "16px", fontWeight: "700", color: "#1a1a1a", marginBottom: "12px", borderBottom: "2px solid #e0e0e0", paddingBottom: "6px" }}>{c.clientName}</h3>
+                    <h3 style={{ fontSize: "16px", fontWeight: "700", color: "#1a1a1a", marginBottom: "12px", borderBottom: "2px solid #e0e0e0", paddingBottom: "6px", display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                      <span>{c.clientName}</span>
+                      {inlineReconRes && (
+                        <BankReconStatusBadge
+                          result={inlineReconRes}
+                          compact
+                          onClick={() => setBankReconModalCtx({ clientName: c.clientName, monthKey: overviewReconTargetMonthKey })}
+                        />
+                      )}
+                    </h3>
                     <div style={{ background: "#fff", borderRadius: "10px", border: "1px solid #e0e0e0" }}>
                       {cTasks.map((t, i) => (
                         <div key={t.taskId}
@@ -2505,7 +2784,7 @@ export default function ToolsView({
               </button>
             )}
 
-            <div className="eom-detail-header" style={{ display: "flex", alignItems: "center", gap: "12px", marginBottom: "16px" }}>
+            <div className="eom-detail-header" style={{ display: "flex", alignItems: "center", gap: "12px", marginBottom: "12px" }}>
               <h3 style={{ margin: 0, fontSize: "16px", fontWeight: "700" }}>{eomDetailClient}</h3>
               <div style={{ flex: 1 }} />
               <button onClick={() => shiftMonth(-1)} style={{ padding: "4px 10px", background: "none", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "13px" }}>‹</button>
@@ -2513,6 +2792,82 @@ export default function ToolsView({
               <button onClick={() => shiftMonth(1)} style={{ padding: "4px 10px", background: "none", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "13px" }}>›</button>
               {(eomStatusLoading || eomClientTasksLoading) && <Spinner />}
             </div>
+
+            {(() => {
+              const detailRecon = eomBankReconByMonth?.[overviewReconTargetMonthKey]?.[eomDetailClient] || null;
+              const detailReconLoading = Boolean(eomBankReconClientLoading[`${overviewReconTargetMonthKey}::${eomDetailClient}`]);
+              return (
+                <div
+                  style={{
+                    marginBottom: "14px",
+                    padding: "8px 14px",
+                    borderRadius: "8px",
+                    border: "1px solid #e2e8f0",
+                    background: "#f8fafc",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: "10px",
+                    flexWrap: "wrap",
+                    fontSize: "12px",
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                    <span style={{ fontWeight: 700, color: "#334155" }}>{overviewReconTargetShortLabel} bank recon:</span>
+                    <BankReconStatusBadge
+                      result={detailRecon}
+                      loading={detailReconLoading && !detailRecon}
+                      onClick={detailRecon ? () => setBankReconModalCtx({ clientName: eomDetailClient, monthKey: overviewReconTargetMonthKey }) : null}
+                    />
+                    {detailRecon?.accountingTool && detailRecon.accountingTool !== "None" && (
+                      <span style={{ color: "#64748b", fontSize: "11.5px" }}>
+                        {detailRecon.accountingTool}
+                        {detailRecon.lockDate ? ` · Locked to ${formatReconDate(detailRecon.lockDate)}` : " · Not locked"}
+                      </span>
+                    )}
+                  </div>
+                  {!isReadOnly && (
+                    <div style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
+                      {detailRecon && (
+                        <button
+                          type="button"
+                          onClick={() => setBankReconModalCtx({ clientName: eomDetailClient, monthKey: overviewReconTargetMonthKey })}
+                          style={{
+                            padding: "3px 9px",
+                            background: "#ffffff",
+                            border: "1px solid #cbd5e1",
+                            borderRadius: "6px",
+                            fontSize: "11px",
+                            fontWeight: 600,
+                            color: "#334155",
+                            cursor: "pointer",
+                          }}
+                        >
+                          View details
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={detailReconLoading}
+                        onClick={() => fetchBankReconForClients([eomDetailClient], overviewReconTargetMonthKey, { forceRefresh: true })}
+                        style={{
+                          padding: "3px 9px",
+                          background: "#ffffff",
+                          border: "1px solid #cbd5e1",
+                          borderRadius: "6px",
+                          fontSize: "11px",
+                          fontWeight: 600,
+                          color: "#1d4ed8",
+                          cursor: detailReconLoading ? "wait" : "pointer",
+                        }}
+                      >
+                        {detailReconLoading ? "Refreshing..." : "Refresh"}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             {eomStatusError && <div style={{ color: "#dc2626", fontSize: "13px", marginBottom: "14px" }}>{eomStatusError}</div>}
             {eomClientTasksError && <div style={{ color: "#dc2626", fontSize: "13px", marginBottom: "14px" }}>{eomClientTasksError}</div>}
@@ -3013,6 +3368,109 @@ export default function ToolsView({
                                   style={{ padding: "5px 10px", background: "#fff", color: "#475569", border: "1px solid #cbd5e1", borderRadius: "5px", cursor: isBusy ? "default" : "pointer", fontSize: "12px", fontWeight: "600" }}
                                 >
                                   Skip
+                                </button>
+                                {errText && <span style={{ fontSize: "12px", color: "#dc2626", fontWeight: "600" }}>{errText}</span>}
+                              </div>
+                            </div>
+                          );
+                        })()}
+
+                        {f.result.eaPrompt && !f.result.eaPrompt.dismissed && (() => {
+                          const eap = f.result.eaPrompt;
+                          const isApplied = Boolean(eap.applied);
+                          const defaultSeed = isApplied && eap.amount !== null && eap.amount !== undefined
+                            ? Number(eap.amount)
+                            : Number(eap.modelledAmount ?? 0);
+                          const rawInput = eaInputs[f.id] !== undefined
+                            ? eaInputs[f.id]
+                            : (Number.isFinite(defaultSeed) ? defaultSeed.toFixed(2) : "0.00");
+                          const isBusy = applyingEaId === f.id;
+                          const errText = eaErrors[f.id];
+                          const runEaSave = async (val, { clear = false } = {}) => {
+                            setApplyingEaId(f.id);
+                            setEaErrors(prev => ({ ...prev, [f.id]: "" }));
+                            try {
+                              await applyPayrollEaActual(f.id, val, { clear });
+                            } catch (err) {
+                              setEaErrors(prev => ({ ...prev, [f.id]: err.message || "Failed to update actual Employment Allowance." }));
+                            } finally {
+                              setApplyingEaId(null);
+                            }
+                          };
+                          return (
+                            <div style={{ marginBottom: "14px", background: isApplied ? "#f0fdf4" : "#f8fafc", border: `1px solid ${isApplied ? "#bbf7d0" : "#cbd5e1"}`, borderRadius: "8px", padding: "11px 14px" }}>
+                              <div style={{ fontSize: "13px", fontWeight: "700", color: isApplied ? "#166534" : "#0f172a", marginBottom: "4px" }}>
+                                {isApplied
+                                  ? `Employment Allowance actual applied (${fmtCurrency(eap.amount)})`
+                                  : "Employment Allowance not found on document"}
+                              </div>
+                              <div style={{ fontSize: "12px", color: "#334155", lineHeight: "1.45", marginBottom: "9px" }}>
+                                {isApplied ? (
+                                  <>
+                                    Actual Employment Allowance claimed for <strong>{eap.monthLabel || eap.monthKey}</strong> is set to{" "}
+                                    <strong>{fmtCurrency(eap.amount)}</strong>
+                                    {eap.source ? ` (${eap.source})` : ""}. Pulse modelled figure:{" "}
+                                    <strong>{fmtCurrency(eap.modelledAmount ?? 0)}</strong>.
+                                  </>
+                                ) : (
+                                  <>
+                                    Actual Employment Allowance could not be extracted from this payroll document for{" "}
+                                    <strong>{eap.monthLabel || eap.monthKey}</strong>. Pulse currently models{" "}
+                                    <strong>{fmtCurrency(eap.modelledAmount ?? 0)}</strong>. Enter the actual amount claimed below, set to £0 if not claimed, or keep the modelled figure.
+                                  </>
+                                )}
+                              </div>
+                              <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                                <div style={{ display: "inline-flex", alignItems: "center", border: "1px solid #cbd5e1", borderRadius: "5px", background: "#ffffff", overflow: "hidden" }}>
+                                  <span style={{ padding: "4px 8px", fontSize: "12px", fontWeight: "600", color: "#64748b", background: "#f8fafc", borderRight: "1px solid #e2e8f0" }}>£</span>
+                                  <input
+                                    type="number"
+                                    step="0.01"
+                                    min="0"
+                                    value={rawInput}
+                                    disabled={isBusy}
+                                    onChange={(e) => setEaInputs(prev => ({ ...prev, [f.id]: e.target.value }))}
+                                    style={{ width: "120px", padding: "4px 8px", border: "none", fontSize: "12px", fontWeight: "600", color: "#0f172a", outline: "none" }}
+                                  />
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => runEaSave(rawInput, { clear: false })}
+                                  style={{ padding: "5px 12px", background: "#2563eb", color: "#fff", border: "none", borderRadius: "5px", cursor: isBusy ? "default" : "pointer", fontSize: "12px", fontWeight: "600", opacity: isBusy ? 0.65 : 1 }}
+                                >
+                                  {isBusy ? "Saving..." : (isApplied ? "Update" : "Save actual EA")}
+                                </button>
+                                {!isApplied && (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => {
+                                      setEaInputs(prev => ({ ...prev, [f.id]: "0.00" }));
+                                      runEaSave(0, { clear: false });
+                                    }}
+                                    style={{ padding: "5px 10px", background: "#fff", color: "#0f172a", border: "1px solid #cbd5e1", borderRadius: "5px", cursor: isBusy ? "default" : "pointer", fontSize: "12px", fontWeight: "600" }}
+                                  >
+                                    Set to £0 (not claimed)
+                                  </button>
+                                )}
+                                {isApplied && (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => runEaSave(0, { clear: true })}
+                                    style={{ padding: "5px 10px", background: "#fff", color: "#b91c1c", border: "1px solid #fca5a5", borderRadius: "5px", cursor: isBusy ? "default" : "pointer", fontSize: "12px", fontWeight: "600" }}
+                                  >
+                                    Revert to modelled
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => dismissPayrollEaPrompt(f.id)}
+                                  style={{ padding: "5px 10px", background: "#fff", color: "#475569", border: "1px solid #cbd5e1", borderRadius: "5px", cursor: isBusy ? "default" : "pointer", fontSize: "12px", fontWeight: "600" }}
+                                >
+                                  {isApplied ? "Dismiss" : "Keep modelled"}
                                 </button>
                                 {errText && <span style={{ fontSize: "12px", color: "#dc2626", fontWeight: "600" }}>{errText}</span>}
                               </div>
@@ -3595,25 +4053,15 @@ export default function ToolsView({
                       style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", padding: "10px 18px", borderTop: i > 0 ? "1px solid #f0f0f0" : "none", cursor: "pointer", flexWrap: "wrap" }}>
                       <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                         <span style={{ fontSize: "13px", fontWeight: "600", color: "#1a1a1a" }}>{c.clientName}</span>
-                        {fetched && fetched.status === "reconciled" && (
-                          <span style={{ padding: "1px 7px", borderRadius: "10px", fontSize: "11px", fontWeight: 600, background: "#dcfce7", color: "#166534", border: "1px solid #bbf7d0" }}>
-                            Reconciled (£{Number(fetched.suggestedTotal || 0).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })})
-                          </span>
-                        )}
-                        {fetched && fetched.status === "unreconciled" && (
-                          <span style={{ padding: "1px 7px", borderRadius: "10px", fontSize: "11px", fontWeight: 600, background: "#fef3c7", color: "#92400e", border: "1px solid #fde68a" }}>
-                            Unreconciled (£{Math.abs(Number(fetched.unreconciledTotal || 0)).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} diff)
-                          </span>
-                        )}
-                        {fetched && fetched.status === "no_integration" && (
-                          <span style={{ padding: "1px 7px", borderRadius: "10px", fontSize: "11px", fontWeight: 600, background: "#f1f5f9", color: "#64748b", border: "1px solid #cbd5e1" }}>
-                            No integration
-                          </span>
-                        )}
-                        {fetched && fetched.status === "error" && (
-                          <span title={fetched.note || ""} style={{ padding: "1px 7px", borderRadius: "10px", fontSize: "11px", fontWeight: 600, background: "#fee2e2", color: "#991b1b", border: "1px solid #fecaca" }}>
-                            Fetch error
-                          </span>
+                        {fetched && (
+                          <BankReconStatusBadge
+                            result={fetched}
+                            showAmount
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setBankReconModalCtx({ clientName: c.clientName, monthKey: eomCashMonthKey });
+                            }}
+                          />
                         )}
                       </div>
                       <div style={{ fontSize: "12px", color: done ? "#166534" : "#999" }}>{done ? "✓ Entered" : "Not yet entered"}</div>
@@ -3700,12 +4148,18 @@ export default function ToolsView({
             <div style={{ background: "#fff", borderRadius: "10px", border: "1px solid #e0e0e0", padding: "16px 20px", marginBottom: "16px" }}>
               {(isClientFetching || toolLabel || clientFetched?.status === "error" || clientFetched?.status === "no_integration") && (
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap", paddingBottom: "10px", marginBottom: "12px", borderBottom: "1px solid #f1f5f9" }}>
-                  <div style={{ fontSize: "12px", color: "#64748b", display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                  <div style={{ fontSize: "12px", color: "#64748b", display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                     {isClientFetching && (
                       <>
                         <Spinner size={12} color="#1d4ed8" />
                         <span>Fetching balances from accounting software...</span>
                       </>
+                    )}
+                    {!isClientFetching && clientFetched && (
+                      <BankReconStatusBadge
+                        result={clientFetched}
+                        onClick={() => setBankReconModalCtx({ clientName: eomCashEntryClient, monthKey: eomCashMonthKey })}
+                      />
                     )}
                     {!isClientFetching && clientFetched?.status === "no_integration" && (
                       <span>No accounting integration connected</span>
@@ -3726,8 +4180,34 @@ export default function ToolsView({
                               : `Connected to ${toolLabel}`}
                       </span>
                     )}
+                    {!isClientFetching && toolLabel && clientFetched?.status !== "error" && (
+                      <span style={{ fontSize: "11px", color: "#64748b" }}>
+                        {clientFetched?.lockDate ? `Locked to ${formatReconDate(clientFetched.lockDate)}` : "Not locked"}
+                        {toolLabel === "QuickBooks" && clientFetched?.qbBreakdown
+                          ? ` · ${clientFetched.qbBreakdown.clearedCount} cleared · ${clientFetched.qbBreakdown.reconciledCount} reconciled`
+                          : ""}
+                      </span>
+                    )}
                   </div>
                   <div style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
+                    {!isClientFetching && clientFetched && (
+                      <button
+                        type="button"
+                        onClick={() => setBankReconModalCtx({ clientName: eomCashEntryClient, monthKey: eomCashMonthKey })}
+                        style={{
+                          padding: "3px 9px",
+                          background: "#ffffff",
+                          border: "1px solid #cbd5e1",
+                          borderRadius: "6px",
+                          color: "#334155",
+                          fontSize: "11px",
+                          fontWeight: 600,
+                          cursor: "pointer",
+                        }}
+                      >
+                        View details
+                      </button>
+                    )}
                     {!isClientFetching && toolLabel && verifiedMatchedCount >= 2 && (
                       <button
                         type="button"
@@ -3771,23 +4251,53 @@ export default function ToolsView({
                 const matchedInfo = matchedByAccount[accountName] || null;
                 const currentRaw = eomCashEntryAmounts[accountName];
                 const currentNum = parseFloat(currentRaw);
+                const hasEnteredNum = String(currentRaw ?? "").trim() !== "" && Number.isFinite(currentNum);
+                const ledgerRefVal = matchedInfo?.match?.closingXeroBalance;
+                const hasLedgerRef = Number.isFinite(Number(ledgerRefVal));
+                const enteredVsLedgerDiff = hasEnteredNum && hasLedgerRef
+                  ? Math.round((currentNum - Number(ledgerRefVal)) * 100) / 100
+                  : null;
+                const accUnreconCount = Number(matchedInfo?.match?.unreconciledCount || 0);
+                const accUnreconAbs = Number(matchedInfo?.match?.unreconciledAbsTotal || 0);
                 const isPrimaryApplied = Boolean(
                   matchedInfo &&
-                  String(currentRaw ?? "").trim() !== "" &&
-                  Number.isFinite(currentNum) &&
+                  hasEnteredNum &&
                   Math.abs(currentNum - matchedInfo.primaryVal) < 0.005
                 );
                 const isLedgerApplied = Boolean(
                   matchedInfo?.hasDiffLedger &&
-                  String(currentRaw ?? "").trim() !== "" &&
-                  Number.isFinite(currentNum) &&
+                  hasEnteredNum &&
                   Math.abs(currentNum - matchedInfo.ledgerVal) < 0.005
                 );
 
                 return (
                   <div key={accountName} style={{ marginBottom: "12px" }}>
                     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap", marginBottom: "4px" }}>
-                      <label style={{ fontSize: "12px", color: "#475569", fontWeight: "600" }}>{accountName}</label>
+                      <div style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                        <label style={{ fontSize: "12px", color: "#475569", fontWeight: "600" }}>{accountName}</label>
+                        {matchedInfo && toolLabel && (
+                          <span
+                            style={{
+                              padding: "1px 7px",
+                              borderRadius: "999px",
+                              fontSize: "10.5px",
+                              fontWeight: 600,
+                              background: accUnreconCount > 0 ? "#fef3c7" : "#f0fdf4",
+                              color: accUnreconCount > 0 ? "#92400e" : "#166534",
+                              border: `1px solid ${accUnreconCount > 0 ? "#fcd34d" : "#bbf7d0"}`,
+                            }}
+                          >
+                            {accUnreconCount > 0
+                              ? `${accUnreconCount} unreconciled (${formatReconMoney(accUnreconAbs, currencySymbol)})`
+                              : "0 unreconciled"}
+                          </span>
+                        )}
+                        {matchedInfo && toolLabel === "QuickBooks" && matchedInfo.match.qbTotalTxnCount !== undefined && (
+                          <span style={{ fontSize: "10.5px", color: "#64748b" }}>
+                            ({matchedInfo.match.qbClearedCount ?? 0} cleared · {matchedInfo.match.qbReconciledCount ?? 0} reconciled)
+                          </span>
+                        )}
+                      </div>
                       {matchedInfo && toolLabel ? (
                         <div style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
                           <button
@@ -3843,6 +4353,18 @@ export default function ToolsView({
                       onChange={e => setEomCashEntryAmounts(prev => ({ ...prev, [accountName]: e.target.value }))}
                       placeholder="0.00"
                       style={{ width: "100%", padding: "8px 10px", border: "1px solid #ddd", borderRadius: "6px", fontSize: "14px", boxSizing: "border-box" }} />
+                    {enteredVsLedgerDiff !== null && toolLabel && (
+                      <div style={{
+                        marginTop: "4px",
+                        fontSize: "11px",
+                        fontWeight: 600,
+                        color: Math.abs(enteredVsLedgerDiff) < 0.01 ? "#166534" : "#b45309",
+                      }}>
+                        {Math.abs(enteredVsLedgerDiff) < 0.01
+                          ? `Matches ${toolLabel} ledger`
+                          : `Differs from ${toolLabel} ledger by ${formatReconSignedMoney(enteredVsLedgerDiff, currencySymbol)} — check for untouched bank feed items or unreconciled entries`}
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -4186,6 +4708,27 @@ export default function ToolsView({
           if (typeof actionFn === "function") actionFn();
         }}
       />
+
+      {bankReconModalCtx && (
+        <BankReconDetailModal
+          isOpen={Boolean(bankReconModalCtx)}
+          onClose={() => setBankReconModalCtx(null)}
+          clientName={bankReconModalCtx.clientName}
+          monthKey={bankReconModalCtx.monthKey}
+          result={
+            eomBankReconByMonth?.[bankReconModalCtx.monthKey]?.[bankReconModalCtx.clientName] ||
+            (bankReconModalCtx.monthKey === eomCashMonthKey ? eomCashAutofetchResults?.[bankReconModalCtx.clientName] : null) ||
+            null
+          }
+          loading={Boolean(
+            eomBankReconClientLoading[`${bankReconModalCtx.monthKey}::${bankReconModalCtx.clientName}`] ||
+            eomCashClientFetching[`${bankReconModalCtx.monthKey}::${bankReconModalCtx.clientName}`]
+          )}
+          onRefresh={() =>
+            fetchBankReconForClients([bankReconModalCtx.clientName], bankReconModalCtx.monthKey, { forceRefresh: true })
+          }
+        />
+      )}
     </div>
   );
 }

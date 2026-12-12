@@ -220,18 +220,34 @@ function normalizeInvNumberRaw_(rawN) {
   return String(rawN);
 }
 
-function formatInvNumber_(rawN, f1Format) {
+function isCreditNoteRecordOrNo_(invoiceType, rawN) {
+  const t = String(invoiceType ?? "").trim().toUpperCase();
+  if (t === "ACCRECCREDIT" || t === "CREDITMEMO") return true;
+  const n = String(rawN ?? "").replace(/^'/, "").trim();
+  return /^(?:CN|CR)(?:[-_\s#]|\d)/i.test(n);
+}
+
+export function formatInvNumber_(rawN, f1Format, invoiceType = "") {
   if (isBlankCell(rawN)) return "";
-  const nText = String(rawN);
-  if (gsEq(f1Format, "Full")) return nText;
-  if (gsEq(f1Format, "StripPre")) return nText.replace(/^[^-]+-/, "");
+  const nText = String(rawN).trim();
+  if (gsEq(f1Format, "Full") || isBlankCell(f1Format)) return nText;
+  const isCn = isCreditNoteRecordOrNo_(invoiceType, nText);
+  if (gsEq(f1Format, "StripPre")) {
+    const stripped = nText.replace(/^[^-]+-/, "");
+    return isCn ? `CN-${stripped}` : stripped;
+  }
   if (gsEq(f1Format, "Right4")) {
     const m = nText.match(/(\d+)/);
-    return m ? m[1].slice(-4) : "";
+    const digits = m ? m[1].slice(-4) : "";
+    return digits ? (isCn ? `CN-${digits}` : digits) : "";
   }
-  if (gsEq(f1Format, "Right5")) return nText.slice(-5);
+  if (gsEq(f1Format, "Right5")) {
+    const tail = nText.slice(-5);
+    return isCn && !/^(?:CN|CR)/i.test(tail) ? `CN-${tail}` : tail;
+  }
   const m = nText.match(/(\d+)/);
-  return m ? m[1].slice(-3) : "";
+  const digits = m ? m[1].slice(-3) : "";
+  return digits ? (isCn ? `CN-${digits}` : digits) : "";
 }
 
 function parsePaidDateCell_(rawO, accountingSystem) {
@@ -251,11 +267,13 @@ function parsePaidDateCell_(rawO, accountingSystem) {
   return ser !== null ? ser : oStr;
 }
 
-function normalizeAppInvoiceStatus_(rawStatus, sentToContact, accountingSystem) {
+function normalizeAppInvoiceStatus_(rawStatus, sentToContact, accountingSystem, invoiceType = "") {
   if (isBlankCell(rawStatus)) return "";
   const pStr = String(rawStatus);
-  const qBool = sentToContact === true || gsEq(sentToContact, "TRUE");
-  const qFalse = sentToContact === false || gsEq(sentToContact, "FALSE");
+  const invTypeUpper = String(invoiceType ?? "").trim().toUpperCase();
+  const isCn = invTypeUpper === "ACCRECCREDIT" || invTypeUpper === "CREDITMEMO";
+  const qBool = isCn || sentToContact === true || gsEq(sentToContact, "TRUE");
+  const qFalse = !isCn && (sentToContact === false || gsEq(sentToContact, "FALSE"));
   if (gsEq(accountingSystem, "Xero")) {
     if (gsEq(pStr, "Paid")) return "Paid";
     if (
@@ -418,9 +436,9 @@ export function buildInvCompLeftRows({
     const C = isBlankCell(R) ? "" : convInvHome(R);
     const D = isBlankCell(S) ? "" : convInvHome(S);
     const E = isBlankCell(T) ? "" : convInvHome(T);
-    const F = formatInvNumber_(N, f1Format);
+    const F = formatInvNumber_(N, f1Format, rec.invoice_type || B);
     const I = parsePaidDateCell_(O, accountingSystem);
-    const J = normalizeAppInvoiceStatus_(P, Q, accountingSystem);
+    const J = normalizeAppInvoiceStatus_(P, Q, accountingSystem, rec.invoice_type || B);
 
     const row20 = [A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T];
     invAppLeftRows.push(row20);

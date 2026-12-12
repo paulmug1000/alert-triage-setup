@@ -88,6 +88,7 @@ const SERVER_ONLY_IMPORTS = [
   "apiErrorTelemetryService",
   "accountingBalanceSheetPullService",
   "accountingCrossCheckService",
+  "bankReconciliationStatusService",
   "taxBillsService",
   "taxBillsSchemaStatus",
 ];
@@ -637,7 +638,34 @@ function scanClientBundleBoundaries(src, relPath) {
   return violations;
 }
 
-function validateFreshnessRegistry(appRoot, schema) {
+function walkFilesCached(dir, exts, dirCache) {
+  if (!dirCache) return walkFiles(dir, exts);
+  const key = `${dir}::${exts.join(",")}`;
+  if (!dirCache.has(key)) dirCache.set(key, walkFiles(dir, exts));
+  return dirCache.get(key);
+}
+
+function getCachedFile(absPath, fileCache) {
+  if (!fileCache) {
+    return { src: fs.readFileSync(absPath, "utf8"), codeOnly: null };
+  }
+  let entry = fileCache.get(absPath);
+  if (!entry) {
+    entry = { src: fs.readFileSync(absPath, "utf8"), codeOnly: null };
+    fileCache.set(absPath, entry);
+  }
+  return entry;
+}
+
+function getCachedCodeOnly(absPath, fileCache) {
+  const entry = getCachedFile(absPath, fileCache);
+  if (entry.codeOnly === null) {
+    entry.codeOnly = stripJsCommentsPreserveLines(entry.src);
+  }
+  return entry;
+}
+
+function validateFreshnessRegistry(appRoot, schema, fileCache = null) {
   const violations = [];
   const regPath = path.join(appRoot, "services", "relationalDomainTables.js");
   if (!fs.existsSync(regPath)) {
@@ -650,7 +678,7 @@ function validateFreshnessRegistry(appRoot, schema) {
     return violations;
   }
 
-  const regSrc = fs.readFileSync(regPath, "utf8");
+  const regSrc = getCachedFile(regPath, fileCache).src;
   const quotedTableRe = /["']([a-z][a-z0-9_]+)["']/g;
   const seenTables = new Map();
   let tm;
@@ -703,7 +731,7 @@ function validateFreshnessRegistry(appRoot, schema) {
   for (const rel of requiredConsumers) {
     const abs = path.join(appRoot, rel);
     if (!fs.existsSync(abs)) continue;
-    const cSrc = fs.readFileSync(abs, "utf8");
+    const cSrc = getCachedFile(abs, fileCache).src;
     if (!/from\s+["']\.\/relationalDomainTables\.js["']/.test(cSrc)) {
       violations.push({
         rule: "FRESHNESS_UNWIRED_CONSUMER",
@@ -857,7 +885,7 @@ export function scanConnectorContextCfgRowViolations({ utilsSource = "", consume
   return violations;
 }
 
-export function validateConnectorContextCfgRowColumns(appRoot) {
+export function validateConnectorContextCfgRowColumns(appRoot, { fileCache = null, dirCache = null } = {}) {
   const utilsRel = path.join("services", "nativeConnectorUtils.js");
   const utilsAbs = path.join(appRoot, utilsRel);
   if (!fs.existsSync(utilsAbs)) {
@@ -870,29 +898,27 @@ export function validateConnectorContextCfgRowColumns(appRoot) {
       },
     ];
   }
-  const utilsSource = fs.readFileSync(utilsAbs, "utf8");
-  const serviceFiles = walkFiles(path.join(appRoot, "services"), [".js"]);
+  const utilsSource = getCachedFile(utilsAbs, fileCache).src;
+  const serviceFiles = walkFilesCached(path.join(appRoot, "services"), [".js"], dirCache);
   const consumerFiles = [];
   for (const absPath of serviceFiles) {
     const relPath = path.relative(appRoot, absPath).replace(/\\/g, "/");
     if (relPath === "services/nativeConnectorUtils.js") continue;
     consumerFiles.push({
       relPath,
-      source: fs.readFileSync(absPath, "utf8"),
+      source: getCachedFile(absPath, fileCache).src,
     });
   }
   return scanConnectorContextCfgRowViolations({ utilsSource, consumerFiles });
 }
 
-function scanStage3AutomatorBoundaries(appRoot) {
+function scanStage3AutomatorBoundaries(appRoot, { fileCache = null, dirCache = null } = {}) {
   const violations = [];
   const automatorDir = path.join(appRoot, "services", "automators");
-  const files = walkFiles(automatorDir, [".js", ".mjs"]);
+  const files = walkFilesCached(automatorDir, [".js", ".mjs"], dirCache);
   for (const absPath of files) {
-    const src = fs.readFileSync(absPath, "utf8");
+    const { src, codeOnly } = getCachedCodeOnly(absPath, fileCache);
     const relPath = path.relative(appRoot, absPath).replace(/\\/g, "/");
-    // Strip block comments and line comments before scanning so doc headers mentioning architectural rules don't false-positive
-    const codeOnly = stripJsCommentsPreserveLines(src);
     for (const token of STAGE3_AUTOMATOR_FORBIDDEN_TOKENS) {
       const idx = codeOnly.indexOf(token);
       if (idx !== -1) {
@@ -915,13 +941,12 @@ const STAGE6_FORBIDDEN_SERVICE_TOKENS = [
   "jobCalcsGridSynthesizer",
 ];
 
-function scanStage6VirtualGridBoundaries(appRoot) {
+function scanStage6VirtualGridBoundaries(appRoot, { fileCache = null, dirCache = null } = {}) {
   const violations = [];
-  const files = walkFiles(path.join(appRoot, "services"), [".js", ".mjs"]);
+  const files = walkFilesCached(path.join(appRoot, "services"), [".js", ".mjs"], dirCache);
   for (const absPath of files) {
-    const src = fs.readFileSync(absPath, "utf8");
+    const { src, codeOnly } = getCachedCodeOnly(absPath, fileCache);
     const relPath = path.relative(appRoot, absPath).replace(/\\/g, "/");
-    const codeOnly = stripJsCommentsPreserveLines(src);
     for (const token of STAGE6_FORBIDDEN_SERVICE_TOKENS) {
       const idx = codeOnly.indexOf(token);
       if (idx !== -1) {
@@ -953,19 +978,18 @@ const STAGE7B_FORBIDDEN_PORTAL_TOKENS = [
   "NBtoFind!",
 ];
 
-export function scanStage7bPortalBoundaries(appRoot) {
+export function scanStage7bPortalBoundaries(appRoot, { fileCache = null, dirCache = null } = {}) {
   const violations = [];
   const portalFiles = [
     path.join(appRoot, "pages", "portal", "index.jsx"),
-    ...walkFiles(path.join(appRoot, "components", "portal"), [".js", ".jsx"]),
+    ...walkFilesCached(path.join(appRoot, "components", "portal"), [".js", ".jsx"], dirCache),
     path.join(appRoot, "contexts", "PulseNotesContext.jsx"),
     path.join(appRoot, "contexts", "PulseCompareContext.jsx"),
   ].filter((absPath) => fs.existsSync(absPath));
 
   for (const absPath of portalFiles) {
-    const src = fs.readFileSync(absPath, "utf8");
+    const { src, codeOnly } = getCachedCodeOnly(absPath, fileCache);
     const relPath = path.relative(appRoot, absPath).replace(/\\/g, "/");
-    const codeOnly = stripJsCommentsPreserveLines(src);
     for (const token of STAGE7B_FORBIDDEN_PORTAL_TOKENS) {
       const idx = codeOnly.indexOf(token);
       if (idx !== -1) {
@@ -1004,15 +1028,15 @@ export const STAGE7C_ADMIN_SHEET_BRIDGE_ALLOWLIST = new Set([
 const STAGE7C_FORBIDDEN_ID_RE = /\b(clientSheetId|masterSheetId|reconSheetId|automationCommanderSheetId|cleanSheetId)\b/;
 const STAGE7C_FORBIDDEN_TOKEN_RE = /["'`]ws_/;
 
-export function scanStage7cPmaBoundaries(appRoot) {
+export function scanStage7cPmaBoundaries(appRoot, { fileCache = null, dirCache = null } = {}) {
   const violations = [];
   const targetFiles = [
     path.join(appRoot, "pages", "triage.jsx"),
     path.join(appRoot, "pages", "alerts.jsx"),
     path.join(appRoot, "contexts", "TaskContext.js"),
-    ...walkFiles(path.join(appRoot, "pages", "PMA"), [".js", ".jsx"]),
-    ...walkFiles(path.join(appRoot, "hooks"), [".js", ".jsx"]),
-    ...walkFiles(path.join(appRoot, "components"), [".js", ".jsx"]).filter((absPath) => {
+    ...walkFilesCached(path.join(appRoot, "pages", "PMA"), [".js", ".jsx"], dirCache),
+    ...walkFilesCached(path.join(appRoot, "hooks"), [".js", ".jsx"], dirCache),
+    ...walkFilesCached(path.join(appRoot, "components"), [".js", ".jsx"], dirCache).filter((absPath) => {
       const relPath = path.relative(appRoot, absPath).replace(/\\/g, "/");
       if (relPath.startsWith("components/portal/")) return false;
       return !STAGE7C_ADMIN_SHEET_BRIDGE_ALLOWLIST.has(relPath);
@@ -1020,9 +1044,8 @@ export function scanStage7cPmaBoundaries(appRoot) {
   ].filter((absPath) => fs.existsSync(absPath));
 
   for (const absPath of targetFiles) {
-    const src = fs.readFileSync(absPath, "utf8");
+    const { codeOnly } = getCachedCodeOnly(absPath, fileCache);
     const relPath = path.relative(appRoot, absPath).replace(/\\/g, "/");
-    const codeOnly = stripJsCommentsPreserveLines(src);
     const lines = codeOnly.split(/\r?\n/);
 
     for (let i = 0; i < lines.length; i++) {
@@ -1105,13 +1128,13 @@ export const STAGE7D_PURE_CORE_NO_SHEETS_FILES = [
 const STAGE7D_FORBIDDEN_SHEETS_IMPORT_RE =
   /(?:from\s+["'`][^"'`]*sheetsClient(?:\.js)?["'`]|import\s*\(\s*["'`][^"'`]*sheetsClient(?:\.js)?["'`]\s*\)|from\s+["'`]googleapis["'`]|require\s*\(\s*["'`]googleapis["'`]\s*\))/;
 
-export function scanStage7dCoreSheetsFirewall(appRoot) {
+export function scanStage7dCoreSheetsFirewall(appRoot, { fileCache = null, dirCache = null } = {}) {
   const violations = [];
   const fileSet = new Set();
 
   for (const relDir of STAGE7D_PURE_CORE_NO_SHEETS_DIRS) {
     const absDir = path.join(appRoot, ...relDir.split("/"));
-    for (const absPath of walkFiles(absDir, [".js", ".jsx"])) {
+    for (const absPath of walkFilesCached(absDir, [".js", ".jsx"], dirCache)) {
       fileSet.add(path.resolve(absPath));
     }
   }
@@ -1121,9 +1144,8 @@ export function scanStage7dCoreSheetsFirewall(appRoot) {
   }
 
   for (const absPath of [...fileSet].sort()) {
-    const src = fs.readFileSync(absPath, "utf8");
+    const { codeOnly } = getCachedCodeOnly(absPath, fileCache);
     const relPath = path.relative(appRoot, absPath).replace(/\\/g, "/");
-    const codeOnly = stripJsCommentsPreserveLines(src);
     const lines = codeOnly.split(/\r?\n/);
 
     for (let i = 0; i < lines.length; i++) {
@@ -1143,18 +1165,18 @@ export function scanStage7dCoreSheetsFirewall(appRoot) {
 const BARE_SHEET_ROW_KEY_RE =
   /key\s*=\s*\{\s*(?:[A-Za-z0-9_?.]+\.sheetRow\s*\}|`[^`]*\$\{\s*[A-Za-z0-9_?.]+\.sheetRow\s*\}[^`]*`\s*\})/;
 
-export function scanEntityUuidReactKeys(appRoot) {
+export function scanEntityUuidReactKeys(appRoot, { fileCache = null, dirCache = null } = {}) {
   const uiDirs = [
-    ...walkFiles(path.join(appRoot, "components"), [".js", ".jsx"]),
-    ...walkFiles(path.join(appRoot, "pages"), [".js", ".jsx"]).filter(
+    ...walkFilesCached(path.join(appRoot, "components"), [".js", ".jsx"], dirCache),
+    ...walkFilesCached(path.join(appRoot, "pages"), [".js", ".jsx"], dirCache).filter(
       (f) => !path.relative(appRoot, f).replace(/\\/g, "/").startsWith("pages/api/")
     ),
   ];
   const violations = [];
   for (const absPath of uiDirs) {
-    const src = fs.readFileSync(absPath, "utf8");
+    const { codeOnly } = getCachedCodeOnly(absPath, fileCache);
     const relPath = path.relative(appRoot, absPath).replace(/\\/g, "/");
-    const lines = stripJsCommentsPreserveLines(src).split(/\r?\n/);
+    const lines = codeOnly.split(/\r?\n/);
     for (let i = 0; i < lines.length; i++) {
       if (BARE_SHEET_ROW_KEY_RE.test(lines[i])) {
         violations.push({
@@ -1169,46 +1191,62 @@ export function scanEntityUuidReactKeys(appRoot) {
   return violations;
 }
 
+const isDirectCli = Boolean(
+  process.argv[1] && path.resolve(process.argv[1]).endsWith("check-stage-static-guards.mjs")
+);
+
 export function runStaticStageGuards() {
   const appRoot = resolveAppRoot();
+  if (!isDirectCli && process.env.PULSE_OFFLINE_GATE_DEDUPE === "1") {
+    return {
+      appRoot,
+      filesScanned: 0,
+      tablesParsed: 0,
+      violations: [],
+      deduplicatedByOfflineGate: true,
+    };
+  }
+
   const schema = parseSupabaseMigrationsSchema(path.join(appRoot, "supabase", "migrations"));
+  const fileCache = new Map();
+  const dirCache = new Map();
 
   const serviceAndApiFiles = [
-    ...walkFiles(path.join(appRoot, "services"), [".js"]),
-    ...walkFiles(path.join(appRoot, "pages", "api"), [".js"]),
+    ...walkFilesCached(path.join(appRoot, "services"), [".js"], dirCache),
+    ...walkFilesCached(path.join(appRoot, "pages", "api"), [".js"], dirCache),
   ];
-  const scriptFiles = walkFiles(path.join(appRoot, "scripts"), [".mjs"]).filter(
+  const scriptFiles = walkFilesCached(path.join(appRoot, "scripts"), [".mjs"], dirCache).filter(
     (f) => !f.endsWith("check-stage-static-guards.mjs") && !f.endsWith("supabaseSchemaParser.mjs")
   );
   const clientFiles = [
-    ...walkFiles(path.join(appRoot, "components"), [".js", ".jsx"]),
-    ...walkFiles(path.join(appRoot, "hooks"), [".js", ".jsx"]),
+    ...walkFilesCached(path.join(appRoot, "components"), [".js", ".jsx"], dirCache),
+    ...walkFilesCached(path.join(appRoot, "hooks"), [".js", ".jsx"], dirCache),
   ];
 
   const violations = [];
-  violations.push(...validateFreshnessRegistry(appRoot, schema));
-  violations.push(...scanStage3AutomatorBoundaries(appRoot));
-  violations.push(...scanStage6VirtualGridBoundaries(appRoot));
-  violations.push(...scanStage7bPortalBoundaries(appRoot));
-  violations.push(...scanStage7cPmaBoundaries(appRoot));
-  violations.push(...scanStage7dCoreSheetsFirewall(appRoot));
-  violations.push(...validateConnectorContextCfgRowColumns(appRoot));
-  violations.push(...scanEntityUuidReactKeys(appRoot));
+  violations.push(...validateFreshnessRegistry(appRoot, schema, fileCache));
+  violations.push(...scanStage3AutomatorBoundaries(appRoot, { fileCache, dirCache }));
+  violations.push(...scanStage6VirtualGridBoundaries(appRoot, { fileCache, dirCache }));
+  violations.push(...scanStage7bPortalBoundaries(appRoot, { fileCache, dirCache }));
+  violations.push(...scanStage7cPmaBoundaries(appRoot, { fileCache, dirCache }));
+  violations.push(...scanStage7dCoreSheetsFirewall(appRoot, { fileCache, dirCache }));
+  violations.push(...validateConnectorContextCfgRowColumns(appRoot, { fileCache, dirCache }));
+  violations.push(...scanEntityUuidReactKeys(appRoot, { fileCache, dirCache }));
 
   for (const absPath of serviceAndApiFiles) {
-    const src = fs.readFileSync(absPath, "utf8");
+    const src = getCachedFile(absPath, fileCache).src;
     const relPath = path.relative(appRoot, absPath).replace(/\\/g, "/");
     violations.push(...scanSupabaseChains(src, relPath, { schema, enforcePaginationAndColumns: true }));
   }
 
   for (const absPath of scriptFiles) {
-    const src = fs.readFileSync(absPath, "utf8");
+    const src = getCachedFile(absPath, fileCache).src;
     const relPath = path.relative(appRoot, absPath).replace(/\\/g, "/");
     violations.push(...scanSupabaseChains(src, relPath, { schema, enforcePaginationAndColumns: true }));
   }
 
   for (const absPath of clientFiles) {
-    const src = fs.readFileSync(absPath, "utf8");
+    const src = getCachedFile(absPath, fileCache).src;
     const relPath = path.relative(appRoot, absPath).replace(/\\/g, "/");
     violations.push(...scanClientBundleBoundaries(src, relPath));
     violations.push(...scanSupabaseChains(src, relPath, { schema, enforcePaginationAndColumns: false }));
@@ -1222,7 +1260,6 @@ export function runStaticStageGuards() {
   };
 }
 
-const isDirectCli = process.argv[1] && path.resolve(process.argv[1]).endsWith("check-stage-static-guards.mjs");
 if (isDirectCli) {
   const res = runStaticStageGuards();
   if (res.violations.length > 0) {

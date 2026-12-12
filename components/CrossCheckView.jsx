@@ -134,6 +134,7 @@ export default function CrossCheckView({
   const [reclassLabel, setReclassLabel] = useState("Director lump-sum pension (non-operating)");
   const [reclassNote, setReclassNote] = useState("");
   const [savingReclass, setSavingReclass] = useState(false);
+  const [applyingEaSync, setApplyingEaSync] = useState(false);
 
   useEffect(() => {
     if (resolvedManagedName && resolvedManagedName !== selectedClientName) {
@@ -436,6 +437,41 @@ export default function CrossCheckView({
       setErrorMsg(err?.message || "Failed to remove reclassification.");
     } finally {
       setSavingReclass(false);
+    }
+  };
+
+  const handleApplyEaActual = async (amount, { clear = false } = {}) => {
+    if (!activeDrill || activeDrill.kind !== "cell" || !clientData?.clientId || applyingEaSync) return;
+    setApplyingEaSync(true);
+    setErrorMsg("");
+    try {
+      const res = await fetch("/api/pma/cross-check", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "apply_ea_actual",
+          clientId: clientData.clientId,
+          includeYear0,
+          periodYm: activeDrill.monthObj.ym,
+          amount: Number(amount),
+          clear: Boolean(clear),
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || "Failed to update actual Employment Allowance.");
+      }
+      refreshOpenDrillAfterPost(json);
+      setStatusBanner({
+        type: "success",
+        text: clear
+          ? `Reverted Employment Allowance to modelled calculation for ${activeDrill.monthObj.label}.`
+          : `Applied actual Employment Allowance (${fmtMoney(Number(amount), currency)}) for ${activeDrill.monthObj.label}.`,
+      });
+    } catch (err) {
+      setErrorMsg(err?.message || "Failed to update actual Employment Allowance.");
+    } finally {
+      setApplyingEaSync(false);
     }
   };
 
@@ -2194,7 +2230,7 @@ export default function CrossCheckView({
                           <div>
                             <div><strong>Step 2 — Accounting P&amp;L income total:</strong> {fmtMoney(invDet.accountingPlRevenue, currency)}</div>
                             <div style={{ fontWeight: 600, color: Math.abs(invDet.nonInvoicePlRevenue) > 1 ? "#b91c1c" : "#047857" }}>
-                              Non-invoice P&amp;L entries (credit notes, journals, direct receipts, non-op splits): {fmtMoney(invDet.nonInvoicePlRevenue, currency)}
+                              Non-invoice P&amp;L entries (unsynced credit notes, journals, direct receipts, non-op splits): {fmtMoney(invDet.nonInvoicePlRevenue, currency)}
                             </div>
                           </div>
                           <button
@@ -2235,7 +2271,21 @@ export default function CrossCheckView({
                             <tbody>
                               {acctOnly.map((ai, idx) => (
                                 <tr key={ai.id || `${ai.invoiceNumber}-${idx}`} style={{ borderBottom: "1px solid #f1f5f9" }}>
-                                  <td style={{ padding: "5px 6px", fontWeight: 600 }}>{ai.invoiceNumber}</td>
+                                  <td style={{ padding: "5px 6px", fontWeight: 600 }}>
+                                    <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                                      <span>{ai.invoiceNumber}</span>
+                                      {ai.isCreditNote && (
+                                        <span style={{ fontSize: "10px", fontWeight: 700, padding: "1px 5px", borderRadius: "4px", background: "#fee2e2", color: "#991b1b" }}>
+                                          Credit note
+                                        </span>
+                                      )}
+                                    </div>
+                                    {ai.isCreditNote && Array.isArray(ai.allocatedInvoiceNumbers) && ai.allocatedInvoiceNumbers.length > 0 && (
+                                      <div style={{ fontSize: "10.5px", fontWeight: 500, color: "#64748b", marginTop: "2px" }}>
+                                        Allocated to: {ai.allocatedInvoiceNumbers.map((n) => `#${n}`).join(", ")}
+                                      </div>
+                                    )}
+                                  </td>
                                   <td style={{ padding: "5px 6px", color: "#64748b" }}>{ai.issueDate}</td>
                                   <td style={{ padding: "5px 6px" }}>{ai.contactName}</td>
                                   <td style={{ padding: "5px 6px", color: "#64748b" }}>{ai.status}</td>
@@ -2266,7 +2316,16 @@ export default function CrossCheckView({
                             <tbody>
                               {pulseOnly.map((pi, idx) => (
                                 <tr key={`${pi.invoiceRef}-${idx}`} style={{ borderBottom: "1px solid #f1f5f9" }}>
-                                  <td style={{ padding: "5px 6px", fontWeight: 600 }}>{pi.invoiceRef}</td>
+                                  <td style={{ padding: "5px 6px", fontWeight: 600 }}>
+                                    <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                                      <span>{pi.invoiceRef}</span>
+                                      {pi.isCreditNote && (
+                                        <span style={{ fontSize: "10px", fontWeight: 700, padding: "1px 5px", borderRadius: "4px", background: "#fee2e2", color: "#991b1b" }}>
+                                          Credit note
+                                        </span>
+                                      )}
+                                    </div>
+                                  </td>
                                   <td style={{ padding: "5px 6px", color: "#64748b" }}>{pi.sendDate}</td>
                                   <td style={{ padding: "5px 6px" }}>{pi.customerName}{pi.jobName ? ` — ${pi.jobName}` : ""}</td>
                                   <td style={{ padding: "5px 6px", textAlign: "right", fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
@@ -2488,6 +2547,67 @@ export default function CrossCheckView({
                               </tr>
                             </tbody>
                           </table>
+                          {(stDet.payrollComponentComparison?.eaSuggestion || stDet.payrollComponentComparison?.eaClaimedIsActual) && (
+                            <div style={{ marginTop: "8px", padding: "10px 12px", borderRadius: "6px", background: stDet.payrollComponentComparison?.eaSuggestion ? "#eff6ff" : "#f0fdf4", border: `1px solid ${stDet.payrollComponentComparison?.eaSuggestion ? "#bfdbfe" : "#bbf7d0"}`, fontSize: "12px" }}>
+                              {stDet.payrollComponentComparison?.eaSuggestion && (
+                                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", flexWrap: "wrap", marginBottom: stDet.payrollComponentComparison?.eaClaimedIsActual ? "6px" : 0 }}>
+                                  <div style={{ color: "#1e3a8a", lineHeight: 1.45 }}>
+                                    Employer NI variance suggests actual Employment Allowance claimed in accounting is{" "}
+                                    <strong>{fmtMoney(stDet.payrollComponentComparison.eaSuggestion.impliedEaAmount, currency)}</strong>{" "}
+                                    (vs Pulse&apos;s{" "}
+                                    <strong>{fmtMoney(stDet.payrollComponentComparison.eaSuggestion.currentPulseEaClaimed, currency)}</strong>).
+                                  </div>
+                                  <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                                    <button
+                                      type="button"
+                                      disabled={applyingEaSync}
+                                      onClick={() => handleApplyEaActual(stDet.payrollComponentComparison.eaSuggestion.impliedEaAmount)}
+                                      style={{
+                                        padding: "5px 10px",
+                                        borderRadius: "5px",
+                                        border: "none",
+                                        background: "#2563eb",
+                                        color: "#fff",
+                                        fontSize: "11.5px",
+                                        fontWeight: 600,
+                                        cursor: applyingEaSync ? "wait" : "pointer",
+                                      }}
+                                    >
+                                      {applyingEaSync
+                                        ? "Applying..."
+                                        : stDet.payrollComponentComparison.eaSuggestion.impliedEaAmount === 0
+                                          ? "Set EA to £0"
+                                          : `Apply ${fmtMoney(stDet.payrollComponentComparison.eaSuggestion.impliedEaAmount, currency)} actual EA`}
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
+                              {stDet.payrollComponentComparison?.eaClaimedIsActual && (
+                                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
+                                  <span style={{ color: "#166534", fontWeight: 600 }}>
+                                    Actual EA override active ({fmtMoney(stDet.payrollComponentComparison.eaClaimed, currency)})
+                                  </span>
+                                  <button
+                                    type="button"
+                                    disabled={applyingEaSync}
+                                    onClick={() => handleApplyEaActual(0, { clear: true })}
+                                    style={{
+                                      padding: "4px 9px",
+                                      borderRadius: "5px",
+                                      border: "1px solid #cbd5e1",
+                                      background: "#fff",
+                                      color: "#475569",
+                                      fontSize: "11px",
+                                      fontWeight: 600,
+                                      cursor: applyingEaSync ? "wait" : "pointer",
+                                    }}
+                                  >
+                                    Revert to modelled
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          )}
                         </div>
                       )}
                       {(stDet.accountingStaffAccounts || []).length > 0 && (

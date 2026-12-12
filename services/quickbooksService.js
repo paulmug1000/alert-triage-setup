@@ -782,3 +782,388 @@ export async function fetchQuickBooksAccountTransactions({ accessToken, realmId,
   return results;
 }
 
+async function fetchQuickBooksWithRetry_(url, init = {}, label = "QuickBooks API", maxRetries = 4) {
+  let lastRes = null;
+  const reqInit = { redirect: "manual", ...init };
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    lastRes = await fetch(url, reqInit);
+    const status = lastRes.status;
+    if (status !== 429 && status !== 502 && status !== 503 && status !== 504) {
+      return lastRes;
+    }
+    if (attempt === maxRetries) {
+      return lastRes;
+    }
+    const retryAfterRaw = lastRes.headers?.get?.("retry-after");
+    const retryAfterSec = parseFloat(String(retryAfterRaw || "").trim());
+    const waitMs = (Number.isFinite(retryAfterSec) && retryAfterSec > 0)
+      ? Math.min(60000, Math.max(1000, Math.round(retryAfterSec * 1000) + 500))
+      : Math.min(60000, 1500 * Math.pow(2, attempt) + Math.floor(Math.random() * 500));
+    console.warn(`[${label}] HTTP ${status} rate-limited/transient (attempt ${attempt + 1}/${maxRetries}). Waiting ${waitMs}ms before retry...`);
+    await new Promise((resolve) => setTimeout(resolve, waitMs));
+  }
+  return lastRes;
+}
+
+function roundQb2_(n) {
+  return Math.round((Number(n) || 0) * 100) / 100;
+}
+
+function normalizeQbNameStr_(s) {
+  return String(s || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+/**
+ * Extracts cash/bank account rows from a QuickBooks BalanceSheet report JSON.
+ */
+export function parseQuickBooksBalanceSheetBankAccounts(reportJson) {
+  const accounts = [];
+  const rootRows = reportJson?.Rows?.Row || [];
+
+  const walk = (row, inBankSection = false) => {
+    if (!row) return;
+    const hdrTitle = String(row.Header?.ColData?.[0]?.value || "").trim().toLowerCase();
+    const isBankGroup =
+      inBankSection ||
+      row.group === "BankAccounts" ||
+      /\bbank\b|\bcash\b|\bcash at bank\b|\bchecking\b|\bsavings\b/i.test(hdrTitle);
+
+    if (row.type === "Section" && Array.isArray(row.Rows?.Row)) {
+      if (inBankSection && Array.isArray(row.Header?.ColData) && row.Header.ColData.length >= 2) {
+        const hdrId = String(row.Header.ColData[0]?.id || "").trim();
+        const hdrName = String(row.Header.ColData[0]?.value || "").trim();
+        const rawHdrVal = row.Header.ColData[row.Header.ColData.length - 1]?.value;
+        const hdrNum = parseFloat(String(rawHdrVal ?? "").replace(/,/g, ""));
+        if (hdrId && hdrName && !/^total\b/i.test(hdrName) && Number.isFinite(hdrNum)) {
+          accounts.push({
+            accountId: hdrId,
+            accountName: hdrName,
+            statementBalance: null,
+            closingXeroBalance: roundQb2_(hdrNum),
+            difference: 0,
+            hasStatementBalance: false,
+            isReconciled: false,
+            included: true,
+          });
+        }
+      }
+      row.Rows.Row.forEach((child) => walk(child, isBankGroup));
+      return;
+    }
+
+    if (inBankSection && Array.isArray(row.ColData) && row.ColData.length >= 2) {
+      const name = String(row.ColData[0]?.value || "").trim();
+      const id = String(row.ColData[0]?.id || "").trim();
+      const rawVal = row.ColData[row.ColData.length - 1]?.value;
+      const num = parseFloat(String(rawVal ?? "").replace(/,/g, ""));
+      if (name && !/^total\b/i.test(name) && Number.isFinite(num)) {
+        accounts.push({
+          accountId: id || normalizeQbNameStr_(name),
+          accountName: name,
+          statementBalance: null,
+          closingXeroBalance: roundQb2_(num),
+          difference: 0,
+          hasStatementBalance: false,
+          isReconciled: false,
+          included: true,
+        });
+      }
+    }
+  };
+
+  rootRows.forEach((r) => walk(r, false));
+  return accounts;
+}
+
+function parseQbReportAmount_(raw) {
+  if (raw === null || raw === undefined || raw === "") return NaN;
+  if (typeof raw === "number") return Number.isFinite(raw) ? raw : NaN;
+  let s = String(raw).trim();
+  if (!s) return NaN;
+  const isParen = /^\(.*\)$/.test(s);
+  s = s.replace(/[(),£$€\s]/g, "");
+  const n = Number(s);
+  if (!Number.isFinite(n)) return NaN;
+  return isParen ? -Math.abs(n) : n;
+}
+
+/**
+ * Fetches the QuickBooks company book close date from Preferences.
+ *
+ * @param {string} accessToken
+ * @param {string} realmId
+ * @returns {Promise<{ bookCloseDate: string|null }>}
+ */
+export async function fetchQuickBooksPreferencesLockDate(accessToken, realmId) {
+  if (!accessToken || !realmId) {
+    throw new Error("Missing accessToken or realmId for fetchQuickBooksPreferencesLockDate");
+  }
+  const safeRealmId = assertValidQBRealmId(realmId);
+  const url = `https://quickbooks.api.intuit.com/v3/company/${encodeURIComponent(safeRealmId)}/preferences?minorversion=73`;
+  const res = await fetchQuickBooksWithRetry_(
+    url,
+    {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        Accept: "application/json",
+      },
+    },
+    "QuickBooks Preferences"
+  );
+
+  if (!res.ok) {
+    const errorText = await res.text();
+    throw new Error(`QuickBooks Preferences API error (${res.status}): ${errorText}`);
+  }
+
+  const data = await res.json();
+  const rawClose = String(data?.Preferences?.AccountingInfoPrefs?.BookCloseDate || "").trim();
+  const m = rawClose.match(/^(\d{4}-\d{2}-\d{2})/);
+  return {
+    bookCloseDate: m ? m[1] : null,
+  };
+}
+
+/**
+ * Pure parser for a QuickBooks `TransactionList` report queried with `is_cleared`.
+ * Separates transactions into Uncleared, Cleared, and Reconciled buckets while
+ * skipping zero-amount rows and summary/total rows.
+ *
+ * @param {Object} reportJson
+ * @param {Object} [opts]
+ * @param {string} [opts.accountId]
+ * @param {string} [opts.accountName]
+ * @returns {Object}
+ */
+export function parseQuickBooksTransactionListReconciliation(
+  reportJson,
+  { accountId = "", accountName = "" } = {}
+) {
+  const columns = Array.isArray(reportJson?.Columns?.Column) ? reportJson.Columns.Column : [];
+  const getColKey = (col) =>
+    String(
+      (Array.isArray(col?.MetaData) ? col.MetaData : []).find((m) => m?.Name === "ColKey")?.Value || ""
+    )
+      .trim()
+      .toLowerCase();
+  const getColTitle = (col) => String(col?.ColTitle || "").trim().toLowerCase();
+
+  const findColIdx = (keys, titles) => {
+    const byKey = columns.findIndex((c) => keys.includes(getColKey(c)));
+    if (byKey !== -1) return byKey;
+    return columns.findIndex((c) => titles.some((t) => getColTitle(c) === t || getColTitle(c).includes(t)));
+  };
+
+  const colDate = findColIdx(["tx_date"], ["date"]);
+  const colType = findColIdx(["txn_type"], ["transaction type", "type"]);
+  const colNum = findColIdx(["doc_num"], ["num", "number", "no."]);
+  const colName = findColIdx(["name"], ["name"]);
+  const colMemo = findColIdx(["memo"], ["memo/description", "memo", "description"]);
+  const colClr = findColIdx(["is_cleared"], ["clr", "cleared"]);
+  const colAmt = findColIdx(["subt_nat_amount", "amount"], ["amount"]);
+
+  let unclearedCount = 0;
+  let unclearedAbsTotal = 0;
+  let unclearedNetTotal = 0;
+  let clearedCount = 0;
+  let clearedAbsTotal = 0;
+  let clearedNetTotal = 0;
+  let reconciledCount = 0;
+  let reconciledAbsTotal = 0;
+  let totalTxnCount = 0;
+  const unclearedItems = [];
+
+  const walkRows = (rows) => {
+    for (const row of Array.isArray(rows) ? rows : []) {
+      if (!row || typeof row !== "object") continue;
+      if (Array.isArray(row?.Rows?.Row)) {
+        walkRows(row.Rows.Row);
+        continue;
+      }
+      if (row.type === "Section" || row.Summary || !Array.isArray(row.ColData)) continue;
+
+      const firstVal = String(row.ColData[0]?.value || "").trim();
+      if (/^total\b/i.test(firstVal)) continue;
+
+      const rawAmt = colAmt !== -1 ? row.ColData[colAmt]?.value : row.ColData[row.ColData.length - 1]?.value;
+      const signedAmt = parseQbReportAmount_(rawAmt);
+      if (!Number.isFinite(signedAmt) || Math.abs(signedAmt) < 0.005) continue;
+
+      const absAmt = roundQb2_(Math.abs(signedAmt));
+      const clrRaw = String((colClr !== -1 ? row.ColData[colClr]?.value : "") || "")
+        .trim()
+        .toLowerCase();
+
+      totalTxnCount += 1;
+      if (clrRaw === "reconciled" || clrRaw === "r") {
+        reconciledCount += 1;
+        reconciledAbsTotal = roundQb2_(reconciledAbsTotal + absAmt);
+        continue;
+      }
+      if (clrRaw === "cleared" || clrRaw === "c") {
+        clearedCount += 1;
+        clearedAbsTotal = roundQb2_(clearedAbsTotal + absAmt);
+        clearedNetTotal = roundQb2_(clearedNetTotal + signedAmt);
+        continue;
+      }
+
+      unclearedCount += 1;
+      unclearedAbsTotal = roundQb2_(unclearedAbsTotal + absAmt);
+      unclearedNetTotal = roundQb2_(unclearedNetTotal + signedAmt);
+
+      const date = String((colDate !== -1 ? row.ColData[colDate]?.value : "") || "").trim();
+      const txnType = String((colType !== -1 ? row.ColData[colType]?.value : "") || "").trim();
+      const docNum = String((colNum !== -1 ? row.ColData[colNum]?.value : "") || "").trim();
+      const contact = String((colName !== -1 ? row.ColData[colName]?.value : "") || "").trim();
+      const memo = String((colMemo !== -1 ? row.ColData[colMemo]?.value : "") || "").trim();
+      const direction = signedAmt < 0 ? "out" : "in";
+
+      unclearedItems.push({
+        id: `${accountId || accountName}_${date}_${docNum || txnType}_${unclearedItems.length}`,
+        sourceType: "qb_transaction",
+        typeLabel: txnType || "Transaction",
+        date,
+        accountId: String(accountId || ""),
+        accountName: String(accountName || ""),
+        contact,
+        description: memo || txnType || "Transaction",
+        reference: docNum,
+        direction,
+        amount: absAmt,
+        signedAmount: roundQb2_(signedAmt),
+      });
+    }
+  };
+
+  walkRows(reportJson?.Rows?.Row || []);
+
+  return {
+    accountId: String(accountId || ""),
+    accountName: String(accountName || ""),
+    unclearedCount,
+    unclearedAbsTotal: roundQb2_(unclearedAbsTotal),
+    unclearedNetTotal: roundQb2_(unclearedNetTotal),
+    clearedCount,
+    clearedAbsTotal: roundQb2_(clearedAbsTotal),
+    clearedNetTotal: roundQb2_(clearedNetTotal),
+    reconciledCount,
+    reconciledAbsTotal: roundQb2_(reconciledAbsTotal),
+    totalTxnCount,
+    unclearedItems,
+  };
+}
+
+/**
+ * Fetches QuickBooks TransactionList reconciliation status (`Uncleared`, `Cleared`, `Reconciled`)
+ * across all included bank accounts for a date range.
+ *
+ * @param {Object} params
+ * @param {string} params.accessToken
+ * @param {string} params.realmId
+ * @param {Array<Object>} params.accounts
+ * @param {string} params.startDate YYYY-MM-DD
+ * @param {string} params.endDate YYYY-MM-DD
+ * @returns {Promise<{ byAccountId: Object, items: Array<Object>, qbBreakdown: Object, warnings: Array<string> }>}
+ */
+export async function fetchQuickBooksBankReconciliation({
+  accessToken,
+  realmId,
+  accounts = [],
+  startDate,
+  endDate,
+}) {
+  if (!accessToken || !realmId) {
+    throw new Error("Missing accessToken or realmId for fetchQuickBooksBankReconciliation");
+  }
+  const safeRealmId = assertValidQBRealmId(realmId);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(startDate || "")) || !/^\d{4}-\d{2}-\d{2}$/.test(String(endDate || ""))) {
+    throw new Error("Invalid startDate or endDate format (expected YYYY-MM-DD).");
+  }
+
+  const headers = {
+    Authorization: `Bearer ${accessToken}`,
+    Accept: "application/json",
+  };
+
+  const validAccounts = (Array.isArray(accounts) ? accounts : []).filter((a) =>
+    /^[a-zA-Z0-9_-]{1,64}$/.test(String(a?.accountId || a?.id || "").trim())
+  );
+
+  const byAccountId = Object.create(null);
+  const items = [];
+  const warnings = [];
+  const qbBreakdown = {
+    unclearedCount: 0,
+    unclearedAbsTotal: 0,
+    unclearedNetTotal: 0,
+    clearedCount: 0,
+    clearedAbsTotal: 0,
+    reconciledCount: 0,
+    reconciledAbsTotal: 0,
+    totalTxnCount: 0,
+  };
+
+  let nextIdx = 0;
+  const workerCount = Math.min(2, Math.max(1, validAccounts.length));
+
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIdx < validAccounts.length) {
+        const acc = validAccounts[nextIdx++];
+        const cleanAcctId = String(acc.accountId || acc.id).trim();
+        const acctName = String(acc.accountName || acc.name || "").trim();
+        const url =
+          `https://quickbooks.api.intuit.com/v3/company/${encodeURIComponent(safeRealmId)}/reports/TransactionList` +
+          `?start_date=${encodeURIComponent(startDate)}&end_date=${encodeURIComponent(endDate)}` +
+          `&account=${encodeURIComponent(cleanAcctId)}` +
+          `&columns=tx_date,txn_type,doc_num,name,memo,is_cleared,subt_nat_amount&minorversion=73`;
+
+        const res = await fetchQuickBooksWithRetry_(
+          url,
+          { method: "GET", headers },
+          `QuickBooks TransactionList (${acctName || cleanAcctId})`
+        );
+
+        if (res.status === 401) {
+          throw new Error("QuickBooks API error (401): Unauthorized");
+        }
+        if (!res.ok) {
+          warnings.push(`Could not read QuickBooks cleared status for ${acctName || cleanAcctId} (HTTP ${res.status}).`);
+          continue;
+        }
+
+        const reportJson = await res.json();
+        const parsed = parseQuickBooksTransactionListReconciliation(reportJson, {
+          accountId: cleanAcctId,
+          accountName: acctName,
+        });
+
+        byAccountId[cleanAcctId] = parsed;
+        items.push(...parsed.unclearedItems);
+        qbBreakdown.unclearedCount += parsed.unclearedCount;
+        qbBreakdown.unclearedAbsTotal = roundQb2_(qbBreakdown.unclearedAbsTotal + parsed.unclearedAbsTotal);
+        qbBreakdown.unclearedNetTotal = roundQb2_(qbBreakdown.unclearedNetTotal + parsed.unclearedNetTotal);
+        qbBreakdown.clearedCount += parsed.clearedCount;
+        qbBreakdown.clearedAbsTotal = roundQb2_(qbBreakdown.clearedAbsTotal + parsed.clearedAbsTotal);
+        qbBreakdown.reconciledCount += parsed.reconciledCount;
+        qbBreakdown.reconciledAbsTotal = roundQb2_(qbBreakdown.reconciledAbsTotal + parsed.reconciledAbsTotal);
+        qbBreakdown.totalTxnCount += parsed.totalTxnCount;
+      }
+    })
+  );
+
+  items.sort((a, b) => {
+    const dc = String(a.date || "").localeCompare(String(b.date || ""));
+    if (dc !== 0) return dc;
+    return String(a.accountName || "").localeCompare(String(b.accountName || ""));
+  });
+
+  return {
+    byAccountId,
+    items,
+    qbBreakdown,
+    warnings,
+  };
+}
+

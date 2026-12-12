@@ -185,3 +185,4 @@ test("Cat84 (5): regression guards for watchdog Dashboard rows <= 54 and static 
   assert.equal(jsonD6, jsD6);
   assert.equal(stripHighDashboardCurrencyRules(jsonD6, 57).changed, false);
 });
+

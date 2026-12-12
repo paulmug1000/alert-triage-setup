@@ -1032,12 +1032,23 @@ export async function handleGetInvoicesInbox(req, res, sheets) {
       const status = String(row[9] || "").trim();
       const currency = String(row[10] || "").trim() || "GBP";
       const meta = metaLookup(invoiceNo);
+      const isCreditNote = Boolean(
+        meta?.isCreditNote ||
+        invoiceAmt < -0.005 ||
+        totalExclVAT < -0.005 ||
+        /^(?:CN|CR)(?:[-_\s#]|\d)/i.test(invoiceNo)
+      );
 
       return {
         invoiceNo, client, job, currency, sentDate, dueDate, fullyPaidOn, status,
         amount: totalExclVAT !== 0 ? totalExclVAT : invoiceAmt,
         grossAmount: invoiceAmt, vatAmount: vatIncluded,
         isMissing,
+        isCreditNote,
+        invoiceType: meta?.invoiceType || (isCreditNote ? "ACCRECCREDIT" : "ACCREC"),
+        allocatedInvoiceNumbers: Array.isArray(meta?.allocatedInvoiceNumbers) ? meta.allocatedInvoiceNumbers : [],
+        hasCashRefund: Boolean(meta?.hasCashRefund),
+        remainingCredit: Number(meta?.remainingCredit) || 0,
         detectedRechargedAmount: meta?.rechargedAmountGbp || 0,
         lineItems: meta?.lineItems || [],
       };
@@ -1075,7 +1086,7 @@ export async function handleGetInvoicesInbox(req, res, sheets) {
             for (let i = 0; i < candArr.length; i += 200) {
               const { data, error } = await supabase
                 .from("accounting_invoices")
-                .select("invoice_number, currency_code, currency_rate, recharged_amount, line_items")
+                .select("invoice_number, invoice_type, currency_code, currency_rate, recharged_amount, line_items, raw_row")
                 .eq("client_id", sbCtx.clientId)
                 .eq("record_kind", "invoice")
                 .in("invoice_number", candArr.slice(i, i + 200));
@@ -1104,7 +1115,17 @@ export async function handleGetInvoicesInbox(req, res, sheets) {
               const matched = exactInvMap.get(clean) || matchInvoiceRowByNumberAndRule(dbInvRows, invFormatRule, invoiceNo);
               if (!matched) return null;
               const detail = normalizeAccountingInvoiceDbRow(matched);
-              return detail ? { rechargedAmountGbp: detail.rechargedAmountGbp || 0, lineItems: detail.lineItems || [] } : null;
+              return detail
+                ? {
+                  rechargedAmountGbp: detail.rechargedAmountGbp || 0,
+                  lineItems: detail.lineItems || [],
+                  isCreditNote: Boolean(detail.isCreditNote),
+                  invoiceType: detail.type || "ACCREC",
+                  allocatedInvoiceNumbers: detail.allocatedInvoiceNumbers || [],
+                  hasCashRefund: Boolean(detail.hasCashRefund),
+                  remainingCredit: Number(detail.remainingCredit) || 0,
+                }
+                : null;
             };
 
             const inbox = [];
@@ -1124,11 +1145,22 @@ export async function handleGetInvoicesInbox(req, res, sheets) {
               const status = String(snap.status || "").trim();
               const currency = String(snap.type || "").trim() || "GBP";
               const meta = lookupNativeMeta(invoiceNo);
+              const netAmt = totalExclVAT !== 0 ? totalExclVAT : invoiceAmt;
+              const isCreditNote = Boolean(
+                meta?.isCreditNote ||
+                netAmt < -0.005 ||
+                /^(?:CN|CR)(?:[-_\s#]|\d)/i.test(invoiceNo)
+              );
               inbox.push({
                 invoiceNo, client, job, currency, sentDate, dueDate, fullyPaidOn, status,
-                amount: totalExclVAT !== 0 ? totalExclVAT : invoiceAmt,
+                amount: netAmt,
                 grossAmount: invoiceAmt, vatAmount: vatIncluded,
                 isMissing: true,
+                isCreditNote,
+                invoiceType: meta?.invoiceType || (isCreditNote ? "ACCRECCREDIT" : "ACCREC"),
+                allocatedInvoiceNumbers: Array.isArray(meta?.allocatedInvoiceNumbers) ? meta.allocatedInvoiceNumbers : [],
+                hasCashRefund: Boolean(meta?.hasCashRefund),
+                remainingCredit: Number(meta?.remainingCredit) || 0,
                 detectedRechargedAmount: meta?.rechargedAmountGbp || 0,
                 lineItems: meta?.lineItems || [],
               });
@@ -1177,7 +1209,7 @@ export async function handleGetInvoicesInbox(req, res, sheets) {
               for (let i = 0; i < candArr.length; i += 200) {
                 const { data, error } = await supabase
                   .from("accounting_invoices")
-                  .select("invoice_number, currency_code, currency_rate, recharged_amount, line_items")
+                  .select("invoice_number, invoice_type, currency_code, currency_rate, recharged_amount, line_items, raw_row")
                   .eq("client_id", sbCtx.clientId)
                   .eq("record_kind", "invoice")
                   .in("invoice_number", candArr.slice(i, i + 200));
@@ -1207,7 +1239,17 @@ export async function handleGetInvoicesInbox(req, res, sheets) {
                 const matched = exactInvMap.get(clean) || matchInvoiceRowByNumberAndRule(dbInvRows, invFormatRule, invoiceNo);
                 if (!matched) return null;
                 const detail = normalizeAccountingInvoiceDbRow(matched);
-                return detail ? { rechargedAmountGbp: detail.rechargedAmountGbp || 0, lineItems: detail.lineItems || [] } : null;
+                return detail
+                  ? {
+                    rechargedAmountGbp: detail.rechargedAmountGbp || 0,
+                    lineItems: detail.lineItems || [],
+                    isCreditNote: Boolean(detail.isCreditNote),
+                    invoiceType: detail.type || "ACCREC",
+                    allocatedInvoiceNumbers: detail.allocatedInvoiceNumbers || [],
+                    hasCashRefund: Boolean(detail.hasCashRefund),
+                    remainingCredit: Number(detail.remainingCredit) || 0,
+                  }
+                  : null;
               };
 
               const inbox = [];

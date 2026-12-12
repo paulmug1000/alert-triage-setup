@@ -343,7 +343,7 @@ export async function probeExternalAccountingFingerprint({
     const entities =
       sequence === "invoice"
         ? "Invoice,CreditMemo,Payment"
-        : "Bill,Purchase,VendorCredit,BillPayment,JournalEntry";
+        : "Bill,Purchase,VendorCredit,BillPayment,JournalEntry,Deposit";
     const cdcUrl = `https://quickbooks.api.intuit.com/v3/company/${realmId}/cdc?entities=${encodeURIComponent(entities)}&changedSince=${encodeURIComponent(changedSinceIso)}`;
 
     const res = await fetchWithTimeout_(cdcUrl, {

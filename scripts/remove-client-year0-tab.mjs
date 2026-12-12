@@ -3,7 +3,7 @@
  * PULSE PHASE 2 (HORIZON EXTENSION): CLIENT SHEET RETIRED TABS CLEANUP CLI
  * ============================================================================
  * Removes deprecated legacy tabs (`Year0Data`, `Report`, `DataForReport`,
- * `Welcome`, `AppData`, `Monthly`) from an explicitly named Client Google Sheet
+ * `Welcome`, `AppData`, `Monthly`, `Sessions`, `AppLog`, `GPbyPL`) from an explicitly named Client Google Sheet
  * (`--client "<Name>"`), the Client Template (`--template`), and/or all linked
  * client Google Sheets (`--all-clients`) via the raw Google Sheets API
  * (`rawSheets`), and strips matching tab snapshots from
@@ -24,7 +24,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-export const RETIRED_CLIENT_TABS = ["Year0Data", "Report", "DataForReport", "Welcome", "AppData", "Monthly"];
+export const RETIRED_CLIENT_TABS = ["Year0Data", "Report", "DataForReport", "Welcome", "AppData", "Monthly", "Sessions", "AppLog", "GPbyPL"];
 
 function loadEnvLocalIfNeeded() {
   if (process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY) return;

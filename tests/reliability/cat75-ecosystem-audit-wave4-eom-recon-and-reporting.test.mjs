@@ -48,7 +48,7 @@ test("Cat75 Wave4: eomToolsCore & eomTasksService prefer bridgeFyCalendar and pa
   const eomTasksSrc = fs.readFileSync(path.join(REPO_ROOT, "services/eomTasksService.js"), "utf8");
   assert.match(eomTasksSrc, /periodYm:\s*String\(cashTargetMonthKey\s*\|\|\s*""\)\.trim\(\)/);
   assert.match(eomTasksSrc, /periodYm:\s*String\(targetMonthKey\s*\|\|\s*""\)\.trim\(\)/);
-  assert.match(eomTasksSrc, /const idsToBind = \[clientSheetId, masterSheetId\]\.filter\(Boolean\)/);
+  assert.match(eomTasksSrc, /await resolveAuthorizedApiTenant\(sessionUser,\s*\{/);
 });
 
 test("Cat75 Wave4: projectCashAdjustmentsToGrid materializes IMPORTRANGE only on outbound Sheet Bridge projection", async () => {

@@ -584,14 +584,14 @@ test("Cat60: handleEomGetBankReconStatus enforces auth, read-only lock, tenant s
     globalThis.fetch = async (url) => {
       const u = String(url);
       if (u.includes("/Accounts")) {
-        return makeJsonResponse(200, { Accounts: [{ AccountID: "acc-1", Name: "Starling Bank", Status: "ACTIVE" }] });
+        return makeJsonResponse(200, { Accounts: [{ AccountID: "acc-main-1", Name: "Main Bank", Status: "ACTIVE" }] });
       }
       if (u.includes("/Reports/BankSummary")) {
         return makeJsonResponse(200, {
           Reports: [{
             Rows: [
               { RowType: "Header", Cells: [{ Value: "Bank Accounts" }, { Value: "Opening Balance" }, { Value: "Cash Received" }, { Value: "Cash Spent" }, { Value: "Closing Balance" }] },
-              { RowType: "Section", Rows: [{ RowType: "Row", Cells: [{ Value: "Starling Bank", Attributes: [{ Id: "account", Value: "acc-1" }] }, { Value: "100.00" }, { Value: "50.00" }, { Value: "0.00" }, { Value: "150.00" }] }] },
+              { RowType: "Section", Rows: [{ RowType: "Row", Cells: [{ Value: "Main Bank", Attributes: [{ Id: "account", Value: "acc-main-1" }] }, { Value: "100.00" }, { Value: "50.00" }, { Value: "0.00" }, { Value: "150.00" }] }] },
             ],
           }],
         });
@@ -607,6 +607,7 @@ test("Cat60: handleEomGetBankReconStatus enforces auth, read-only lock, tenant s
 
     const first = await fetchClientBankReconciliationStatus({ clientName: "AlphaCo", monthKey: "2026-11" });
     assert.equal(first.fromCache, false);
+    assert.equal(first.reconStatus, "ledger_clean");
     assert.equal(first.accounts.length, 1);
     first.note = "MUTATED_NOTE";
     first.warnings.push("MUTATED_WARNING");
@@ -616,7 +617,7 @@ test("Cat60: handleEomGetBankReconStatus enforces auth, read-only lock, tenant s
     assert.equal(second.fromCache, true);
     assert.notEqual(second.note, "MUTATED_NOTE");
     assert.deepEqual(second.warnings, []);
-    assert.equal(second.accounts[0].accountName, "Starling Bank");
+    assert.equal(second.accounts[0].accountName, "Main Bank");
   } finally {
     globalThis.fetch = prevFetch;
     if (prevEncKey === undefined) {

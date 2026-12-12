@@ -117,7 +117,7 @@ function makeDummyCalcs(fyCalendar, { confRev = 50000, pipeRev = 10000, confDc =
   }));
 }
 
-test("Cat80.1: clientTargetsHelper preserves Day-1 legacy parity, supports new-client defaults, and blocks prototype keys", () => {
+test("Cat88.1: clientTargetsHelper preserves Day-1 legacy parity, supports new-client defaults, and blocks prototype keys", () => {
   const fyCalendar = computeFyCalendar(utcYmdToSerial(2025, 4, 1), { fyCount: 3 });
   const fyMonths = fyCalendar.months;
   const fy1 = fyMonths[0].ym; // "2025-04"
@@ -199,7 +199,7 @@ test("Cat80.1: clientTargetsHelper preserves Day-1 legacy parity, supports new-c
   assert.deepEqual(normalized.customTargetsByYm, { "2025-04": 12500 });
 });
 
-test("Cat80.2: computeNbToFind resolves mixed per-FY Budget vs Custom targets cleanly", () => {
+test("Cat88.2: computeNbToFind resolves mixed per-FY Budget vs Custom targets cleanly", () => {
   const tenantKeyInfo = makeBaseTenantKeyInfo();
   const fyCalendar = computeFyCalendar(tenantKeyInfo.fy_start_date, { fyCount: 3 });
   const fyMonths = fyCalendar.months;
@@ -250,7 +250,7 @@ test("Cat80.2: computeNbToFind resolves mixed per-FY Budget vs Custom targets cl
   assert.equal(res.R14[24], 60000);
 });
 
-test("Cat80.3: expandDirtyDagClosure_ propagates budget edits to NB and Dashboard whenever any FY uses budget targets", () => {
+test("Cat88.3: expandDirtyDagClosure_ propagates budget edits to NB and Dashboard whenever any FY uses budget targets", () => {
   const nbLinkedOffA9 = {
     use_targets: "No",
     use_budget_for_targets: "Yes",
@@ -284,7 +284,7 @@ test("Cat80.3: expandDirtyDagClosure_ propagates budget edits to NB and Dashboar
   );
 });
 
-test("Cat80.4: runPureRelationalCalculation updates Dashboard R88, R90, and quarterly R93 from unified per-FY targets", () => {
+test("Cat88.4: runPureRelationalCalculation updates Dashboard R88, R90, and quarterly R93 from unified per-FY targets", () => {
   const tenantKeyInfo = makeBaseTenantKeyInfo();
   const fyCalendar = computeFyCalendar(tenantKeyInfo.fy_start_date, { fyCount: 3 });
   const fyMonths = fyCalendar.months;
@@ -371,7 +371,7 @@ test("Cat80.4: runPureRelationalCalculation updates Dashboard R88, R90, and quar
   assert.equal(resMixed.dashboardResult.rows.R93[0], 165000); // 3 * 55,000
 });
 
-test("Cat80.5: static security, onboarding, Bridge, and Rule 11/13 contracts", () => {
+test("Cat88.5: static security, onboarding, Bridge, and Rule 11/13 contracts", () => {
   const root = path.resolve(process.cwd());
   const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
 

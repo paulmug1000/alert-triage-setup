@@ -4,7 +4,9 @@
  * ============================================================================
  * Preloads `tests/reliability/helpers/offline-harness.mjs` via `--import`,
  * orders test files largest-first (LPT scheduling) to minimize tail latency,
- * and scales `--test-concurrency` to available CPU cores.
+ * and runs each test file in its own isolated Node process using
+ * `--test-isolation=none` inside a bounded worker pool (avoiding Node v24's
+ * parent/child `#processRawBuffer` IPC deserialization bug on Windows).
  *
  * Usage:
  *   node scripts/run-tests.mjs
@@ -15,7 +17,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 
 function resolveAppRoot() {
@@ -29,7 +31,115 @@ function resolveAppRoot() {
   throw new Error("Run from pulse-management-system or pulse-ecosystem root.");
 }
 
-function main() {
+function parseFooterCounts(stdout) {
+  const counts = { tests: 0, pass: 0, fail: 0, skipped: 0, cancelled: 0 };
+  for (const line of String(stdout || "").split(/\r?\n/)) {
+    const trimmed = line.trim();
+    const m = trimmed.match(/^ℹ\s+(tests|pass|fail|skipped|cancelled)\s+(\d+)$/);
+    if (m) {
+      counts[m[1]] = Number(m[2]) || 0;
+    }
+  }
+  return counts;
+}
+
+function runSingleFileWorker({ testFile, appRoot, harnessUrl, flags, hasIsolationFlag, hasTimeoutFlag, fileTimeoutMs }) {
+  return new Promise((resolve) => {
+    const relPath = path.relative(appRoot, testFile).replace(/\\/g, "/");
+    if (!fs.existsSync(testFile)) {
+      resolve({
+        testFile,
+        relPath,
+        code: 1,
+        timedOut: false,
+        elapsedMs: 0,
+        stdout: "",
+        stderr: `Missing test file: ${testFile}`,
+        counts: { tests: 0, pass: 0, fail: 1, skipped: 0, cancelled: 0 },
+      });
+      return;
+    }
+
+    const nodeArgs = [
+      "--import",
+      harnessUrl,
+      "--test",
+      ...(hasIsolationFlag ? [] : ["--test-isolation=none"]),
+      ...(hasTimeoutFlag ? [] : ["--test-timeout=60000"]),
+      ...flags,
+      testFile,
+    ];
+
+    const start = performance.now();
+    const child = spawn(process.execPath, nodeArgs, {
+      cwd: appRoot,
+      env: process.env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+
+    child.stdout.on("data", (d) => {
+      stdout += d;
+    });
+    child.stderr.on("data", (d) => {
+      stderr += d;
+    });
+
+    const watchdog = setTimeout(() => {
+      timedOut = true;
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        try {
+          child.kill();
+        } catch {
+          // ignore
+        }
+      }
+    }, fileTimeoutMs);
+    if (typeof watchdog.unref === "function") watchdog.unref();
+
+    child.on("error", (err) => {
+      clearTimeout(watchdog);
+      const elapsedMs = performance.now() - start;
+      resolve({
+        testFile,
+        relPath,
+        code: 1,
+        timedOut,
+        elapsedMs,
+        stdout,
+        stderr: `${stderr}\n${err.message}`.trim(),
+        counts: { tests: 0, pass: 0, fail: 1, skipped: 0, cancelled: 0 },
+      });
+    });
+
+    child.on("close", (code) => {
+      clearTimeout(watchdog);
+      const elapsedMs = performance.now() - start;
+      const counts = parseFooterCounts(stdout);
+      const exitCode = timedOut ? 124 : (code ?? 1);
+      if (exitCode !== 0 && counts.fail === 0) {
+        counts.fail = 1;
+      }
+      resolve({
+        testFile,
+        relPath,
+        code: exitCode,
+        timedOut,
+        elapsedMs,
+        stdout,
+        stderr,
+        counts,
+      });
+    });
+  });
+}
+
+async function main() {
   const appRoot = resolveAppRoot();
   const rawArgs = process.argv.slice(2);
   const flags = [];
@@ -76,44 +186,117 @@ function main() {
     return sizeB - sizeA || a.localeCompare(b);
   });
 
-  const cpuCount = typeof os.availableParallelism === "function"
-    ? os.availableParallelism()
-    : (os.cpus()?.length || 4);
-  const envConcurrency = Number(process.env.PULSE_TEST_CONCURRENCY);
-  const defaultConcurrency = Math.min(10, Math.max(4, cpuCount - 4));
-  const concurrency = Math.min(
-    testFiles.length,
-    Number.isFinite(envConcurrency) && envConcurrency > 0 ? Math.floor(envConcurrency) : defaultConcurrency
-  );
-
-  const hasConcurrencyFlag = flags.some((f) => f.startsWith("--test-concurrency"));
+  const hasIsolationFlag = flags.some((f) => f.startsWith("--test-isolation"));
   const hasTimeoutFlag = flags.some((f) => f.startsWith("--test-timeout"));
+  const hasConcurrencyFlag = flags.find((f) => f.startsWith("--test-concurrency="));
+  const workerFlags = flags.filter((f) => !f.startsWith("--test-concurrency"));
 
   const harnessUrl = pathToFileURL(
     path.join(appRoot, "tests", "reliability", "helpers", "offline-harness.mjs")
   ).href;
 
-  const nodeArgs = [
-    "--import",
-    harnessUrl,
-    "--test",
-    ...(hasConcurrencyFlag ? [] : [`--test-concurrency=${concurrency}`]),
-    ...(hasTimeoutFlag ? [] : ["--test-timeout=60000"]),
-    ...flags,
-    ...testFiles,
-  ];
-
-  const res = spawnSync(process.execPath, nodeArgs, {
-    cwd: appRoot,
-    stdio: "inherit",
-    env: process.env,
-  });
-
-  if (res.error) {
-    console.error(res.error);
-    process.exit(1);
+  // Single-file fast path: stream full live output directly
+  if (testFiles.length === 1) {
+    const nodeArgs = [
+      "--import",
+      harnessUrl,
+      "--test",
+      ...(hasIsolationFlag ? [] : ["--test-isolation=none"]),
+      ...(hasTimeoutFlag ? [] : ["--test-timeout=60000"]),
+      ...workerFlags,
+      testFiles[0],
+    ];
+    const res = spawnSync(process.execPath, nodeArgs, {
+      cwd: appRoot,
+      stdio: "inherit",
+      env: process.env,
+    });
+    if (res.error) {
+      console.error(res.error);
+      process.exit(1);
+    }
+    process.exit(res.status ?? 1);
   }
-  process.exit(res.status ?? 1);
+
+  const cpuCount = typeof os.availableParallelism === "function"
+    ? os.availableParallelism()
+    : (os.cpus()?.length || 4);
+  const cliConcurrency = hasConcurrencyFlag ? Number(hasConcurrencyFlag.split("=")[1]) : NaN;
+  const envConcurrency = Number(process.env.PULSE_TEST_CONCURRENCY);
+  const defaultConcurrency = Math.min(8, Math.max(4, Math.floor(cpuCount / 2)));
+  const requestedConcurrency =
+    Number.isFinite(cliConcurrency) && cliConcurrency > 0
+      ? Math.floor(cliConcurrency)
+      : Number.isFinite(envConcurrency) && envConcurrency > 0
+        ? Math.floor(envConcurrency)
+        : defaultConcurrency;
+  const concurrency = Math.min(testFiles.length, requestedConcurrency);
+  const fileTimeoutMs = Number(process.env.PULSE_TEST_FILE_TIMEOUT_MS) || 180_000;
+
+  const wallStart = performance.now();
+  const results = new Array(testFiles.length);
+  let cursor = 0;
+
+  async function worker() {
+    while (true) {
+      const idx = cursor++;
+      if (idx >= testFiles.length) break;
+      results[idx] = await runSingleFileWorker({
+        testFile: testFiles[idx],
+        appRoot,
+        harnessUrl,
+        flags: workerFlags,
+        hasIsolationFlag,
+        hasTimeoutFlag,
+        fileTimeoutMs,
+      });
+    }
+  }
+
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
+  const wallMs = performance.now() - wallStart;
+
+  let filesPassed = 0;
+  let filesFailed = 0;
+  let totalTests = 0;
+  let totalPass = 0;
+  let totalFail = 0;
+  let totalSkipped = 0;
+  let totalCancelled = 0;
+
+  for (const r of results) {
+    if (r.code === 0) filesPassed++;
+    else filesFailed++;
+    totalTests += r.counts.tests;
+    totalPass += r.counts.pass;
+    totalFail += r.counts.fail;
+    totalSkipped += r.counts.skipped;
+    totalCancelled += r.counts.cancelled;
+  }
+
+  for (const r of results) {
+    if (r.code === 0) continue;
+    const reason = r.timedOut ? `TIMEOUT after ${Math.round(fileTimeoutMs / 1000)}s` : `exit ${r.code}`;
+    console.log(`\nFAIL ${r.relPath} (${reason}, ${(r.elapsedMs / 1000).toFixed(2)}s)`);
+    const combined = `${r.stdout}\n${r.stderr}`.trim();
+    if (combined) console.log(combined);
+  }
+
+  const slowest = [...results].sort((a, b) => b.elapsedMs - a.elapsedMs).slice(0, 5);
+  console.log("\nSlowest files:");
+  for (const r of slowest) {
+    console.log(`  ${(r.elapsedMs / 1000).toFixed(2)}s  ${r.relPath}`);
+  }
+
+  console.log(`ℹ files ${results.length} (passed ${filesPassed}, failed ${filesFailed})`);
+  console.log(`ℹ tests ${totalTests}`);
+  console.log(`ℹ pass ${totalPass}`);
+  console.log(`ℹ fail ${totalFail}`);
+  console.log(`ℹ skipped ${totalSkipped}`);
+  console.log(`ℹ cancelled ${totalCancelled}`);
+  console.log(`ℹ duration_ms ${wallMs.toFixed(4)}`);
+
+  process.exit(filesFailed === 0 ? 0 : 1);
 }
 
 main();

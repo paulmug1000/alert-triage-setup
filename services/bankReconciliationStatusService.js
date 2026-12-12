@@ -84,6 +84,21 @@ function getCacheKey_(clientName, monthKey) {
   return `${norm}::${monthKey}`;
 }
 
+function cloneReconPayload_(payload) {
+  if (!payload || typeof payload !== "object") return payload;
+  return {
+    ...payload,
+    accounts: Array.isArray(payload.accounts) ? payload.accounts.map((a) => ({ ...a })) : [],
+    unreconciledItems: Array.isArray(payload.unreconciledItems)
+      ? payload.unreconciledItems.map((it) => ({ ...it }))
+      : [],
+    warnings: Array.isArray(payload.warnings) ? payload.warnings.slice() : [],
+    qbBreakdown: payload.qbBreakdown && typeof payload.qbBreakdown === "object"
+      ? { ...payload.qbBreakdown }
+      : payload.qbBreakdown ?? null,
+  };
+}
+
 /**
  * Invalidates cached bank reconciliation status entries for a client (or specific month).
  */
@@ -425,7 +440,7 @@ export async function fetchClientBankReconciliationStatus({
   if (!forceRefresh && cacheKey && _reconStatusCache.has(cacheKey)) {
     const cached = _reconStatusCache.get(cacheKey);
     if (cached && Date.now() - cached.cachedAt < CACHE_TTL_MS) {
-      return { ...cached.payload, fromCache: true };
+      return cloneReconPayload_({ ...cached.payload, fromCache: true });
     }
     _reconStatusCache.delete(cacheKey);
   }
@@ -861,5 +876,5 @@ export async function fetchClientBankReconciliationStatus({
     });
   }
 
-  return payload;
+  return cloneReconPayload_(payload);
 }

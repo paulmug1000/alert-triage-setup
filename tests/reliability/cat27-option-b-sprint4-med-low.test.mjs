@@ -67,7 +67,7 @@ test("API1-M2/M3/M4/M5/M6/M7 & L1/L2: Wave 1 API hardening contracts hold", () =
   assert.match(triage, /const callerIsAdmin = Boolean/);
   assert.match(triage, /formatTriageError\(/);
   assert.match(readRel("pages/api/pma/cash.js"), /const \{ cellRef: _cr, sheetRow: _sr, colIdx: _ci, \.\.\.safeResult \} = result/);
-  assert.match(readRel("pages/api/pma/expenses.js"), /const \{ sheetRow: _sr, \.\.\.rest \} = r;/);
+  assert.match(readRel("pages/api/pma/expenses.js"), /delete cleanData\.reconSheetId;/);
 
   // API1-M5: update_part_paid_date checks valid expense coordinates
   assert.match(readRel("services/proactiveChecks.js"), /Invalid Outgoings cell coordinate/);

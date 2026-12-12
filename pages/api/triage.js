@@ -1551,7 +1551,17 @@ export default async function handler(req, res) {
           trackedAccountNames,
           forceRefresh: Boolean(forceRefresh),
         });
-        return res.status(200).json(result);
+        const safeResult = !sessionUser?.isAdmin && result && typeof result === "object"
+          ? {
+              ...result,
+              ...(typeof result.note === "string" ? { note: sanitizeSpreadsheetTerms(result.note) } : {}),
+              ...(typeof result.statusSummary === "string" ? { statusSummary: sanitizeSpreadsheetTerms(result.statusSummary) } : {}),
+              ...(Array.isArray(result.warnings)
+                ? { warnings: result.warnings.map((w) => (typeof w === "string" ? sanitizeSpreadsheetTerms(w) : w)) }
+                : {}),
+            }
+          : result;
+        return res.status(200).json(safeResult);
       } catch (err) {
         console.error("❌ check_bank_reconciliation_status error:", err);
         return res.status(500).json({ success: false, error: formatTriageError(err, "Failed to check bank reconciliation status.") });

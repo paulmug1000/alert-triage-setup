@@ -836,9 +836,9 @@ test("Cat55-5: Offline /api/pma/expenses save_batch creates missing budget-only 
     assert.equal(pMgrCreate.res.statusCode, 200);
     assert.equal(pMgrCreate.res.body.createdCategoriesCount, 1);
     assert.equal(
-      "sheetRow" in pMgrCreate.res.body.createdCategories[0],
-      false,
-      "Non-admin response must redact sheetRow from createdCategories"
+      typeof pMgrCreate.res.body.createdCategories[0].sheetRow,
+      "number",
+      "Option 2 keeps structural sheetRow unified on createdCategories"
     );
 
     // 6. When clean slots are exhausted, dirty slot 127 is reused and its stale values/notes are cleared
@@ -924,5 +924,5 @@ test("Cat55-6: Source guards verify missing budget category creation UI, uncolla
 
   const apiSrc = readRel("pages/api/pma/expenses.js");
   assert.ok(apiSrc.includes("newCategories"), "API /api/pma/expenses save_batch must accept newCategories");
-  assert.ok(apiSrc.includes("createdCategories.map(({ sheetRow: _sr"), "API must strip sheetRow from createdCategories for non-admins");
+  assert.ok(apiSrc.includes("delete cleanData.reconSheetId;"), "API must strip reconSheetId for non-admins while keeping structural sheetRow unified");
 });

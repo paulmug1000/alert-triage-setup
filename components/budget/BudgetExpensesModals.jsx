@@ -247,33 +247,36 @@ export function PullCurrentExpensesModal({
     setApplying(true);
     setError("");
     try {
+      const basePullPayload = {
+        action: "apply_pull_expenses",
+        clientName: selectedClient.clientName,
+        clientId: selectedClient.clientId,
+        selectedFyIdx,
+        overwriteMode,
+        updateDeliveryPct,
+        zeroUnlistedCategories: overwriteMode === "overwrite" && clearUnlisted,
+        removeUnusedUnlistedCategories: overwriteMode === "overwrite" && clearUnlisted,
+        preserveUncheckedNames: (preview.items || [])
+          .filter((it) => !selectedNames.has(it.name))
+          .map((it) => it.name),
+        items: chosen.map((it) => ({
+          name: it.name,
+          deliveryPct: it.deliveryPct,
+          monthlyValues: it.monthlyValues,
+        })),
+      };
+      const pullPayload = isSingleMonth
+        ? {
+            ...basePullPayload,
+            targetMonthIndices: [targetMonthIdx],
+            targetMonthLabel: activeMonthLabel,
+            removeUnusedUnlistedCategories: false,
+          }
+        : basePullPayload;
       const res = await fetch("/api/pma/budget", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "apply_pull_expenses",
-          clientName: selectedClient.clientName,
-          clientId: selectedClient.clientId,
-          selectedFyIdx,
-          ...(isSingleMonth
-            ? {
-                targetMonthIndices: [targetMonthIdx],
-                targetMonthLabel: activeMonthLabel,
-              }
-            : {}),
-          overwriteMode,
-          updateDeliveryPct,
-          zeroUnlistedCategories: overwriteMode === "overwrite" && clearUnlisted,
-          removeUnusedUnlistedCategories: !isSingleMonth && overwriteMode === "overwrite" && clearUnlisted,
-          preserveUncheckedNames: (preview.items || [])
-            .filter((it) => !selectedNames.has(it.name))
-            .map((it) => it.name),
-          items: chosen.map((it) => ({
-            name: it.name,
-            deliveryPct: it.deliveryPct,
-            monthlyValues: it.monthlyValues,
-          })),
-        }),
+        body: JSON.stringify(pullPayload),
       });
       const data = await res.json();
       if (!res.ok || !data.success) throw new Error(data?.error || "Failed to copy expenses to budget");

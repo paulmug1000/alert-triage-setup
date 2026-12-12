@@ -372,8 +372,8 @@ test("Cat6-MultiMonth.5: GET /api/pma/salaries returns full-precision numeric fi
   assert.equal(typeof m0.employeeAmounts?.[0]?.numeric?.salary, "number");
 
   // Option 2: structural coordinates stay unified across Admin & ClientManager while sheet IDs remain absent
-  assert.equal(mgrGetRes.body.masterSheetId, undefined);
-  assert.equal(mgrGetRes.body.clientSheetId, undefined);
+  assert.equal(res.body.masterSheetId, undefined);
+  assert.equal(res.body.clientSheetId, undefined);
   assert.equal(typeof m0.colStartIdx, "number");
   assert.equal(typeof m0.employeeAmounts?.[0]?.sheetRow, "number");
 });

@@ -191,14 +191,14 @@ describe("Cat65 — Phase 11 Forensic Audit Wave 3 (Backup, Setup, Tools & Sheet
     assert.equal(isCellAllowedForOutboundBridgeWrite("Budget", 142, 6, "", 100), true);
 
     const budgetApiSrc = fs.readFileSync(path.join(REPO_ROOT, "pages/api/pma/budget.js"), "utf8");
-    assert.ok(budgetApiSrc.includes("Array.isArray(out.matched)"));
-    assert.ok(budgetApiSrc.includes("Array.isArray(out.budgetOnly)"));
+    assert.ok(budgetApiSrc.includes("canViewSalariesAndDividends(sessionUser)"));
+    assert.ok(budgetApiSrc.includes("sanitizeSpreadsheetTerms(out.message)"));
 
     const budgetSvcSrc = fs.readFileSync(path.join(REPO_ROOT, "services/budgetPmaService.js"), "utf8");
     assert.ok(budgetSvcSrc.includes("upd?.budgetItemUuid ? byId.get("));
 
     const triageSrc = fs.readFileSync(path.join(REPO_ROOT, "pages/api/triage.js"), "utf8");
-    assert.ok(triageSrc.includes("delete copy.targetAdjustmentRow;"));
+    assert.ok(triageSrc.includes("delete copy.cellRef;"));
     assert.ok(triageSrc.includes('"get_refresh_status"'));
 
     const wbSrc = fs.readFileSync(path.join(REPO_ROOT, "components/CashflowWorkbenchView.jsx"), "utf8");

@@ -236,6 +236,7 @@ export default function PlaceInvoiceModal({
   const [rechargedUpdateMode, setRechargedUpdateMode] = useState("increase_recharged");
   const [remainingExcessChoice, setRemainingExcessChoice] = useState("increase_revenue");
   const [varRetRevenueChoice, setVarRetRevenueChoice] = useState("update_to_invoiced");
+  const [creditRevenueChoice, setCreditRevenueChoice] = useState("reduce_revenue");
   const [confirmDateMismatch, setConfirmDateMismatch] = useState(false);
   const [updateClientName, setUpdateClientName] = useState(hasClientMismatch);
   const [updateJobName, setUpdateJobName] = useState(false);
@@ -283,6 +284,7 @@ export default function PlaceInvoiceModal({
     setRechargedUpdateMode("increase_recharged");
     setRemainingExcessChoice("increase_revenue");
     setVarRetRevenueChoice("update_to_invoiced");
+    setCreditRevenueChoice("reduce_revenue");
     setConfirmDateMismatch(false);
     setUpdateClientName(hasClientMismatch);
     setUpdateJobName(false);
@@ -370,7 +372,6 @@ export default function PlaceInvoiceModal({
     ? round2(invoiceAmount - ofWhichNum)
     : Math.max(0, round2(invoiceAmount - ofWhichNum));
   const projectedFeeTotal = round2(currentRealFeeInvoiced + incomingFeeTotal);
-  const [creditRevenueChoice, setCreditRevenueChoice] = useState("reduce_revenue");
 
   const showVarRetRevenuePrompt = Boolean(
     isVarRetainer &&

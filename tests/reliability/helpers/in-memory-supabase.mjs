@@ -353,6 +353,7 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
   const schemaTables = strictSchema ? getMigrationSchema().tables : null;
   const tables = new Map();
   const conflictIndexes = new Map();
+  const scopeBuckets = new Map();
   const buckets = new Map();
   const failureQueue = [];
   const opLog = [];
@@ -360,6 +361,7 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
 
   function invalidateTableIndexes(tableName) {
     conflictIndexes.delete(tableName);
+    scopeBuckets.delete(tableName);
   }
 
   for (const [tableName, rows] of Object.entries(seedTables || {})) {
@@ -409,6 +411,7 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
       payload: null,
       upsertOpts: {},
       filters: [],
+      plainEqFilters: [],
       filterCols: [],
       orders: [],
       hasRange: false,
@@ -584,13 +587,43 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
             if (keep) joinedRows.push(enriched);
           }
         }
+        let sourceRows = joinedRows;
+        if (embeddedRels.length === 0 && rows.length >= 250 && state.plainEqFilters.length > 0) {
+          let scopeFilter = null;
+          for (let fi = 0; fi < state.plainEqFilters.length; fi++) {
+            if (state.plainEqFilters[fi].col === "statement_scope") {
+              scopeFilter = state.plainEqFilters[fi];
+              break;
+            }
+          }
+          if (scopeFilter) {
+            let sEntry = scopeBuckets.get(state.table);
+            if (!sEntry || sEntry.rowsRef !== rows || sEntry.rowsLen !== rows.length) {
+              const byScope = new Map();
+              for (let ri = 0; ri < rows.length; ri++) {
+                const r = rows[ri];
+                const sv = r?.statement_scope;
+                let arr = byScope.get(sv);
+                if (!arr) {
+                  arr = [];
+                  byScope.set(sv, arr);
+                }
+                arr.push(r);
+              }
+              sEntry = { rowsRef: rows, rowsLen: rows.length, byScope };
+              scopeBuckets.set(state.table, sEntry);
+            }
+            sourceRows = sEntry.byScope.get(scopeFilter.val) || [];
+          }
+        }
+
         let matched;
         if (filterLen === 0) {
-          matched = joinedRows;
+          matched = sourceRows;
         } else {
           matched = [];
-          for (let i = 0; i < joinedRows.length; i++) {
-            const row = joinedRows[i];
+          for (let i = 0; i < sourceRows.length; i++) {
+            const row = sourceRows[i];
             let ok = true;
             for (let j = 0; j < filterLen; j++) {
               if (!filters[j](row)) {
@@ -604,18 +637,37 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
         const totalMatched = matched.length;
 
         if (state.orders.length > 0) {
-          matched = [...matched].sort((a, b) => {
-            for (const ord of state.orders) {
-              const av = a?.[ord.col];
-              const bv = b?.[ord.col];
-              if (av === bv) continue;
-              if (av == null) return ord.nullsFirst ? -1 : 1;
-              if (bv == null) return ord.nullsFirst ? 1 : -1;
+          if (matched === sourceRows) matched = [...matched];
+          if (state.orders.length === 1) {
+            const ord = state.orders[0];
+            const col = ord.col;
+            const ascending = ord.ascending;
+            const nullsFirst = ord.nullsFirst;
+            matched.sort((a, b) => {
+              const av = a?.[col];
+              const bv = b?.[col];
+              if (av === bv) return 0;
+              if (av == null) return nullsFirst ? -1 : 1;
+              if (bv == null) return nullsFirst ? 1 : -1;
               const cmp = av < bv ? -1 : 1;
-              return ord.ascending ? cmp : -cmp;
-            }
-            return 0;
-          });
+              return ascending ? cmp : -cmp;
+            });
+          } else {
+            const orders = state.orders;
+            matched.sort((a, b) => {
+              for (let oi = 0; oi < orders.length; oi++) {
+                const ord = orders[oi];
+                const av = a?.[ord.col];
+                const bv = b?.[ord.col];
+                if (av === bv) continue;
+                if (av == null) return ord.nullsFirst ? -1 : 1;
+                if (bv == null) return ord.nullsFirst ? 1 : -1;
+                const cmp = av < bv ? -1 : 1;
+                return ord.ascending ? cmp : -cmp;
+              }
+              return 0;
+            });
+          }
         }
 
         if (state.selectOpts?.head === true) {
@@ -817,6 +869,7 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
           }
         }
         tblIdx.rowsLen = rows.length;
+        if (upserted.length > 0) scopeBuckets.delete(state.table);
         if (tblIdx.bySpec.size > 1) {
           for (const k of tblIdx.bySpec.keys()) {
             if (k !== specKey) tblIdx.bySpec.delete(k);
@@ -908,11 +961,12 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
       },
       eq(col, val) {
         state.filterCols.push(col);
-        state.filters.push(
-          isPlainCol(col)
-            ? (r) => r?.[col] === val
-            : (r) => matchSimpleCondition(r, col, "eq", val)
-        );
+        if (isPlainCol(col)) {
+          state.plainEqFilters.push({ col, val });
+          state.filters.push((r) => r?.[col] === val);
+        } else {
+          state.filters.push((r) => matchSimpleCondition(r, col, "eq", val));
+        }
         return builder;
       },
       neq(col, val) {

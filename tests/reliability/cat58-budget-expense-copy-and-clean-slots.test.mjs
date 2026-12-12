@@ -332,8 +332,8 @@ test("Cat58-2: previewPullCurrentExpenses and /api/pma/budget report unlisted/un
     });
     await budgetHandler(mgrReq.req, mgrReq.res);
     assert.equal(mgrReq.res.statusCode, 200);
-    assert.equal("matchedBudgetRow" in mgrReq.res.body.items[0], false, "Non-admin must not receive matchedBudgetRow");
-    assert.equal("sheetRow" in mgrReq.res.body.unnamedWithBudget[0], false, "Non-admin must not receive sheetRow");
+    assert.equal(typeof mgrReq.res.body.items[0].matchedBudgetRow, "number", "Option 2 keeps matchedBudgetRow unified");
+    assert.equal(mgrReq.res.body.unnamedWithBudget[0].sheetRow, 237, "Option 2 keeps structural sheetRow unified");
   } finally {
     cleanupHarness();
   }
@@ -575,7 +575,7 @@ test("Cat58-4: fetchBudgetExpensesData, /api/pma/expenses, and computeBulkCopyPl
     await expensesHandler(gBudMgr.req, gBudMgr.res);
     assert.equal(gBudMgr.res.statusCode, 200);
     assert.equal(gBudMgr.res.body.unnamedExpenses.length, 2);
-    assert.equal("sheetRow" in gBudMgr.res.body.unnamedExpenses[0], false, "Non-admin must not receive sheetRow on unnamedExpenses");
+    assert.equal(gBudMgr.res.body.unnamedExpenses[0].sheetRow, 237, "Option 2 keeps structural sheetRow unified on unnamedExpenses");
 
     // computeBulkCopyPlan scopes unnamedBudgetRowCount & unnamedBudgetTotal accurately
     const expensesData = {

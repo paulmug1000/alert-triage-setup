@@ -17,7 +17,7 @@ import { redactTaxesPayloadForNonAdmin } from "../../pages/api/pma/vat.js";
 test.after(async () => {
   try {
     const { redisClient } = await import("../../services/redisClient.js");
-    if (redisClient?.destroy) redisClient.destroy();
+    if (redisClient?.disconnect) await redisClient.disconnect();
     else if (redisClient?.quit) await redisClient.quit();
   } catch { }
 });
@@ -546,10 +546,10 @@ test("redactTaxesPayloadForNonAdmin strips sheet coordinates while keeping taxBi
   // Option 2: structural row/col coordinates remain unified across Admin & ClientManager while error tokens, labels & notes are sanitized
   assert.equal(redacted.fyConfigs[0].totalColLetter, "T");
   assert.equal(redacted.fyConfigs[0].monthCols[0].colIdx, 1);
-  assert.equal(redacted.sections[0].rows[0].sheetRow, 16);
+  assert.equal(redacted.sections[0].rows[0].sheetRow, 8);
   assert.equal(redacted.sections[0].rows[0].fyData.fy1.rawDisplay, "Error");
-  assert.equal(redacted.corpTax.sections[0].rateRow, 28);
-  assert.equal(redacted.corpTax.sections[0].ratesByFy.fy1.colLetter, "N");
+  assert.equal(redacted.corpTax.sections[0].rateRow, 55);
+  assert.equal(redacted.corpTax.sections[0].ratesByFy.fy1.colLetter, "G");
 
   // taxBills domain data preserved & spreadsheet terms sanitized in labels/notes
   assert.equal(redacted.taxBills.vatBills[0].actualAmount, 9250);

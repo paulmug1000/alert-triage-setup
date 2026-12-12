@@ -13,7 +13,7 @@ import {
 } from "./cashBankBreakdownService.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { getSessionUser } from "./authService.js";
-import { isUserAuthorizedForClient, getCanonicalAcSheetId, verifyUserAuthorizedForSheet, isReadOnlySession } from "./userPermissions.js";
+import { isUserAuthorizedForClient, getCanonicalAcSheetId, verifyUserAuthorizedForSheet, resolveAuthorizedApiTenant, isReadOnlySession } from "./userPermissions.js";
 import { fetchAccountingBankBalancesForMonth } from "./cashOpeningService.js";
 import {
   fetchClientBankReconciliationStatus,
@@ -1708,10 +1708,14 @@ export async function handleEomAutofetchCashBalances(req, res, sheets) {
           continue;
         }
 
-        const idsToBind = [clientSheetId, masterSheetId].filter(Boolean);
-        let bindingFailed = false;
-        for (const sheetIdToBind of idsToBind) {
-          const auth = await verifyUserAuthorizedForSheet(sessionUser, sheetIdToBind, cName, sheets);
+        if (cId || clientSheetId || masterSheetId || !cName) {
+          const auth = await resolveAuthorizedApiTenant(sessionUser, {
+            clientId: cId,
+            clientSheetId,
+            masterSheetId,
+            clientName: cName,
+            sheets,
+          });
           if (!auth.authorized) {
             results[curIdx] = {
               clientId: cId,
@@ -1727,11 +1731,9 @@ export async function handleEomAutofetchCashBalances(req, res, sheets) {
               suggestedTotal: 0,
               note: "Forbidden workspace binding.",
             };
-            bindingFailed = true;
-            break;
+            continue;
           }
         }
-        if (bindingFailed) continue;
 
         try {
           const fetched = await fetchAccountingBankBalancesForMonth({
@@ -1741,14 +1743,15 @@ export async function handleEomAutofetchCashBalances(req, res, sheets) {
             monthKey: cleanMonthKey,
             forceRefresh: Boolean(forceRefresh),
           });
-          if (!sessionUser.isAdmin && fetched) {
-            if (typeof fetched.note === "string") fetched.note = sanitizeSpreadsheetTerms(fetched.note);
-            if (typeof fetched.statusSummary === "string") fetched.statusSummary = sanitizeSpreadsheetTerms(fetched.statusSummary);
-            if (Array.isArray(fetched.warnings)) {
-              fetched.warnings = fetched.warnings.map((w) => (typeof w === "string" ? sanitizeSpreadsheetTerms(w) : w));
+          const out = fetched && typeof fetched === "object" ? { ...fetched } : fetched;
+          if (!sessionUser.isAdmin && out && typeof out === "object") {
+            if (typeof out.note === "string") out.note = sanitizeSpreadsheetTerms(out.note);
+            if (typeof out.statusSummary === "string") out.statusSummary = sanitizeSpreadsheetTerms(out.statusSummary);
+            if (Array.isArray(out.warnings)) {
+              out.warnings = out.warnings.map((w) => (typeof w === "string" ? sanitizeSpreadsheetTerms(w) : w));
             }
           }
-          results[curIdx] = fetched;
+          results[curIdx] = out;
         } catch (err) {
           results[curIdx] = {
             clientId: cId,
@@ -1858,10 +1861,14 @@ export async function handleEomGetBankReconStatus(req, res, sheets) {
           continue;
         }
 
-        const idsToBind = [clientSheetId, masterSheetId].filter(Boolean);
-        let bindingFailed = false;
-        for (const sheetIdToBind of idsToBind) {
-          const auth = await verifyUserAuthorizedForSheet(sessionUser, sheetIdToBind, cName, sheets);
+        if (cId || clientSheetId || masterSheetId || !cName) {
+          const auth = await resolveAuthorizedApiTenant(sessionUser, {
+            clientId: cId,
+            clientSheetId,
+            masterSheetId,
+            clientName: cName,
+            sheets,
+          });
           if (!auth.authorized) {
             results[curIdx] = {
               clientId: cId,
@@ -1876,11 +1883,9 @@ export async function handleEomGetBankReconStatus(req, res, sheets) {
               unreconciledItems: [],
               note: "Forbidden workspace binding.",
             };
-            bindingFailed = true;
-            break;
+            continue;
           }
         }
-        if (bindingFailed) continue;
 
         try {
           const resItem = await fetchClientBankReconciliationStatus({
@@ -1890,14 +1895,15 @@ export async function handleEomGetBankReconStatus(req, res, sheets) {
             monthKey: cleanMonthKey,
             forceRefresh,
           });
-          if (!sessionUser.isAdmin && resItem) {
-            if (typeof resItem.note === "string") resItem.note = sanitizeSpreadsheetTerms(resItem.note);
-            if (typeof resItem.statusSummary === "string") resItem.statusSummary = sanitizeSpreadsheetTerms(resItem.statusSummary);
-            if (Array.isArray(resItem.warnings)) {
-              resItem.warnings = resItem.warnings.map((w) => (typeof w === "string" ? sanitizeSpreadsheetTerms(w) : w));
+          const out = resItem && typeof resItem === "object" ? { ...resItem } : resItem;
+          if (!sessionUser.isAdmin && out && typeof out === "object") {
+            if (typeof out.note === "string") out.note = sanitizeSpreadsheetTerms(out.note);
+            if (typeof out.statusSummary === "string") out.statusSummary = sanitizeSpreadsheetTerms(out.statusSummary);
+            if (Array.isArray(out.warnings)) {
+              out.warnings = out.warnings.map((w) => (typeof w === "string" ? sanitizeSpreadsheetTerms(w) : w));
             }
           }
-          results[curIdx] = resItem;
+          results[curIdx] = out;
         } catch (err) {
           results[curIdx] = {
             clientId: cId,

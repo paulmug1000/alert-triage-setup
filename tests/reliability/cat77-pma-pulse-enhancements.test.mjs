@@ -336,7 +336,7 @@ test("Budget month-header Copy from expenses option and single-month targetMonth
 
   const modalsSrc = fs.readFileSync(path.join(ROOT, "components/budget/BudgetExpensesModals.jsx"), "utf8");
   assert.ok(modalsSrc.includes("targetMonthIndices: [targetMonthIdx]"));
-  assert.ok(modalsSrc.includes("removeUnusedUnlistedCategories: !isSingleMonth && overwriteMode === \"overwrite\" && clearUnlisted"));
+  assert.ok(modalsSrc.includes("removeUnusedUnlistedCategories: false"));
   assert.ok(modalsSrc.includes("Zero budget categories not in expenses for ${activeMonthLabel}"));
 
   const apiSrc = fs.readFileSync(path.join(ROOT, "pages/api/pma/budget.js"), "utf8");

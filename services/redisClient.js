@@ -31,16 +31,18 @@ if (!global._redisClient) {
   redisClient.on('end', () => console.log('⚪ REDIS: Connection closed.'));
   redisClient.on('reconnecting', () => console.log('🟠 REDIS: Attempting to reconnect...'));
 
-  console.log('🔄 REDIS: Initiating connection attempt...');
-  global._redisConnectPromise = redisClient
-    .connect()
-    .catch((err) => {
-      console.log('🔴 REDIS FATAL CONNECT ERROR:', err.message);
-      return null;
-    })
-    .finally(() => {
-      global._redisConnectPromise = null;
-    });
+  if (process.env.REDIS_URL) {
+    console.log('🔄 REDIS: Initiating connection attempt...');
+    global._redisConnectPromise = redisClient
+      .connect()
+      .catch((err) => {
+        console.log('🔴 REDIS FATAL CONNECT ERROR:', err.message);
+        return null;
+      })
+      .finally(() => {
+        global._redisConnectPromise = null;
+      });
+  }
 }
 
 /**

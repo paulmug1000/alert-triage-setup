@@ -822,6 +822,7 @@ export function findInvoiceDetailInInvFromApp(invFromAppRows, invFormatRule = ""
   const cRate = findCol(["currencyrate", "rate"], 16);
   const cRech = findCol(["rechargedamount"], 17);
   const cLines = findCol(["linebreakdown"], 18);
+  const cCreditMeta = findCol(["creditnotemeta"], 19);
 
   const rule = String(invFormatRule || "").trim().toLowerCase();
   let exactMatchRow = null;
@@ -879,7 +880,26 @@ export function findInvoiceDetailInInvFromApp(invFromAppRows, invFormatRule = ""
   const total = round2(parseInvDetailNum_(row[cTotal], 0));
   const amountPaid = round2(parseInvDetailNum_(row[cAmtPaid], 0));
   const amountDue = round2(parseInvDetailNum_(row[cAmtDue], 0));
-  const rechargedAmount = Math.max(0, round2(parseInvDetailNum_(row[cRech], 0)));
+  const rawType = String(row[cType] ?? "").replace(/^'/, "").trim();
+  const typeUpper = rawType.toUpperCase();
+  const rawCreditMetaStr = String(row[cCreditMeta] ?? "").replace(/^'/, "").trim();
+  let creditNoteMeta = null;
+  if (rawCreditMetaStr && rawCreditMetaStr.startsWith("{")) {
+    try {
+      const parsedMeta = JSON.parse(rawCreditMetaStr);
+      if (parsedMeta && typeof parsedMeta === "object") creditNoteMeta = parsedMeta;
+    } catch (_) {
+      creditNoteMeta = null;
+    }
+  }
+  const isCreditNote = Boolean(
+    creditNoteMeta?.isCreditNote ||
+    typeUpper === "ACCRECCREDIT" ||
+    typeUpper === "CREDITMEMO" ||
+    subTotal < -0.004
+  );
+  const rawRech = round2(parseInvDetailNum_(row[cRech], 0));
+  const rechargedAmount = isCreditNote ? rawRech : Math.max(0, rawRech);
 
   const rawBk = String(row[cLines] ?? "").replace(/^'/, "").trim();
   let lineItems = [];

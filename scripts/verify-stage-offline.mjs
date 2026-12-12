@@ -69,7 +69,7 @@ function printSummarySnippet(result) {
   }
   const lines = combined.split(/\r?\n/);
   const highlights = lines.filter((l) =>
-    /^(?:STATIC STAGE GUARD|UI files scanned:|Missing API routes:|ℹ tests |ℹ pass |ℹ fail |ℹ duration_ms |✔ No ESLint)/.test(
+    /^(?:STATIC STAGE GUARD|UI files scanned:|Missing API routes:|ℹ files |ℹ tests |ℹ pass |ℹ fail |ℹ duration_ms |✔ No ESLint)/.test(
       l.trim()
     )
   );
@@ -107,7 +107,11 @@ async function main() {
       cmd: process.execPath,
       args: [path.join(appRoot, "scripts", "run-tests.mjs")],
       cwd: appRoot,
-      env: { ...process.env, PULSE_OFFLINE_GATE_DEDUPE: "1" },
+      env: {
+        ...process.env,
+        PULSE_OFFLINE_GATE_DEDUPE: "1",
+        PULSE_TEST_CONCURRENCY: process.env.PULSE_TEST_CONCURRENCY || "6",
+      },
     },
     {
       name: "lint",

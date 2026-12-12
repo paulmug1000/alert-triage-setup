@@ -63,7 +63,7 @@ test("FE-W-C1 + FE-W-C5: CashEditView uses matrixRef/dragRangeRef synchronously 
   assert.doesNotMatch(cashViewSrc, /matrix\[`36_\$\{/);
 
   const cashApiSrc = readRel("pages/api/pma/cash.js");
-  assert.match(cashApiSrc, /monthCols:.*map\(\(\{\s*colLetter:\s*_cl/);
+  assert.match(cashApiSrc, /cells:\s*\(row\.cells\s*\|\|\s*\[\]\)\.map\(\(\{\s*formula:\s*_f,\s*cellRef:\s*_cr/);
   assert.match(cashApiSrc, /const rowKey = req\.body\?\.rowKey \|\| null/);
 });
 

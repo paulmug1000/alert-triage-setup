@@ -25,8 +25,10 @@ const {
 } = await import("../../services/quickbooksService.js");
 const {
   classifyBankReconciliationStatus,
+  fetchClientBankReconciliationStatus,
   invalidateBankReconStatusCache,
 } = await import("../../services/bankReconciliationStatusService.js");
+const { saveIntegrationTokens } = await import("../../services/vaultService.js");
 const { handleEomGetBankReconStatus } = await import("../../services/eomTools.js");
 
 function makeMockRes() {
@@ -526,6 +528,104 @@ test("Cat60: handleEomGetBankReconStatus enforces auth, read-only lock, tenant s
   assert.equal(cmRes.body?.results?.[1]?.clientName, "BetaCo");
   assert.equal(cmRes.body?.results?.[1]?.reconStatus, "error");
   assert.equal(cmRes.body?.results?.[1]?.note, "Not authorized for client.");
+
+  // 4. Blocks UUID-only cross-tenant request and clientId/clientName mismatch
+  const uuidRes = makeMockRes();
+  await handleEomGetBankReconStatus(
+    {
+      body: {
+        monthKey: "2026-11",
+        clients: [
+          { clientId: betaId },
+          { clientId: betaId, clientName: "AlphaCo" },
+        ],
+      },
+      _liveSessionUser: {
+        email: "cm@example.com",
+        role: "ClientManager",
+        isAdmin: false,
+        assignedClients: ["AlphaCo"],
+      },
+    },
+    uuidRes,
+    rawSheets
+  );
+  assert.equal(uuidRes.statusCode, 200);
+  assert.equal(uuidRes.body?.results?.[0]?.reconStatus, "error");
+  assert.equal(uuidRes.body?.results?.[0]?.note, "Forbidden workspace binding.");
+  assert.equal(uuidRes.body?.results?.[1]?.reconStatus, "error");
+  assert.equal(uuidRes.body?.results?.[1]?.note, "Forbidden workspace binding.");
+
+  // 5. Cache isolation: mutating returned accounts/warnings/note must not pollute subsequent cached reads
+  invalidateBankReconStatusCache("AlphaCo", "2026-11");
+  const prevFetch = globalThis.fetch;
+  const prevEncKey = process.env.INTEGRATION_ENCRYPTION_KEY;
+  if (!process.env.INTEGRATION_ENCRYPTION_KEY) {
+    process.env.INTEGRATION_ENCRYPTION_KEY = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+  }
+  try {
+    await saveIntegrationTokens({
+      clientKey: "AlphaCo",
+      clientName: "AlphaCo",
+      masterSheetId: fixture.masterSheetId,
+      tool: "xero",
+      tokens: {
+        accessToken: "tok-xero",
+        refreshToken: "ref-xero",
+        expiresIn: 3600,
+      },
+      metadata: {
+        tenantId: "org-alpha",
+        tenantName: "AlphaCo Ltd",
+      },
+    });
+    invalidateBankReconStatusCache("AlphaCo", "2026-11");
+
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.includes("/Accounts")) {
+        return makeJsonResponse(200, { Accounts: [{ AccountID: "acc-1", Name: "Starling Bank", Status: "ACTIVE" }] });
+      }
+      if (u.includes("/Reports/BankSummary")) {
+        return makeJsonResponse(200, {
+          Reports: [{
+            Rows: [
+              { RowType: "Header", Cells: [{ Value: "Bank Accounts" }, { Value: "Opening Balance" }, { Value: "Cash Received" }, { Value: "Cash Spent" }, { Value: "Closing Balance" }] },
+              { RowType: "Section", Rows: [{ RowType: "Row", Cells: [{ Value: "Starling Bank", Attributes: [{ Id: "account", Value: "acc-1" }] }, { Value: "100.00" }, { Value: "50.00" }, { Value: "0.00" }, { Value: "150.00" }] }] },
+            ],
+          }],
+        });
+      }
+      if (u.includes("/Organisation")) {
+        return makeJsonResponse(200, { Organisations: [{ PeriodLockDate: "2026-11-30" }] });
+      }
+      if (u.includes("/BankTransactions")) return makeJsonResponse(200, { BankTransactions: [] });
+      if (u.includes("/Payments")) return makeJsonResponse(200, { Payments: [] });
+      if (u.includes("/BankTransfers")) return makeJsonResponse(200, { BankTransfers: [] });
+      return makeJsonResponse(404, {});
+    };
+
+    const first = await fetchClientBankReconciliationStatus({ clientName: "AlphaCo", monthKey: "2026-11" });
+    assert.equal(first.fromCache, false);
+    assert.equal(first.accounts.length, 1);
+    first.note = "MUTATED_NOTE";
+    first.warnings.push("MUTATED_WARNING");
+    first.accounts[0].accountName = "MUTATED_ACCOUNT";
+
+    const second = await fetchClientBankReconciliationStatus({ clientName: "AlphaCo", monthKey: "2026-11" });
+    assert.equal(second.fromCache, true);
+    assert.notEqual(second.note, "MUTATED_NOTE");
+    assert.deepEqual(second.warnings, []);
+    assert.equal(second.accounts[0].accountName, "Starling Bank");
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevEncKey === undefined) {
+      delete process.env.INTEGRATION_ENCRYPTION_KEY;
+    } else {
+      process.env.INTEGRATION_ENCRYPTION_KEY = prevEncKey;
+    }
+  }
+
   assert.equal(rawSheets.__calls.length, 0);
 });
 

@@ -1464,7 +1464,16 @@ test("Cat19.5: Revenue comparison get -> run (Xero invoices + recharged expenses
     });
 
     globalThis.fetch = async (url) => {
-      assert.ok(String(url).includes("api.xero.com/api.xro/2.0/Invoices"), `Unexpected fetch URL: ${url}`);
+      const u = String(url);
+      if (u.includes("api.xero.com/api.xro/2.0/CreditNotes")) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ CreditNotes: [] }),
+          json: async () => ({ CreditNotes: [] }),
+        };
+      }
+      assert.ok(u.includes("api.xero.com/api.xro/2.0/Invoices"), `Unexpected fetch URL: ${url}`);
       return {
         ok: true,
         status: 200,

@@ -68,6 +68,11 @@ export function isBudgetSalaryTemplateFormula(formulaStr) {
   return false;
 }
 
+export function isBudgetMakingUpCosTemplateFormula(formulaStr) {
+  if (typeof formulaStr !== "string") return false;
+  return /^=\s*if\s*\(\s*KeyInfo!\$?B\$?15\s*=\s*"Income"/i.test(formulaStr.trim());
+}
+
 function utcYmdToSerial(year, month1, day = 1) {
   return Math.round((Date.UTC(year, month1 - 1, day) - EXCEL_EPOCH_UTC_MS) / MS_PER_DAY);
 }

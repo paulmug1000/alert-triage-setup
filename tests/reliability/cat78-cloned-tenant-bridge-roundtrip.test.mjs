@@ -1332,4 +1332,63 @@ describe("Cat78 — Track 2 Cloned-Tenant Multi-Profile Mutation & Bridge Round-
 
     await assertIncrementalEqualsCold(supabase, clientId, clientName, null);
   });
+
+  it("Fix7: Budget Row 142 (making_up_cos) projects fresh budget_rollups.rows['141'] values instead of stale monthly_values while preserving formula", async () => {
+    clearAllCaches();
+    const clientId = makeSyntheticUuid(780303);
+    const clientName = "Cloned MakingUpCos Tenant";
+    const clientSheetId = "sheet-clone-780303";
+    const fix = buildPureRelationalPhase9TenantFixture({
+      clientId,
+      clientName,
+      clientSheetId,
+    });
+    const seed = fix.tables;
+    const mukFormulaG = '=if(KeyInfo!$B$15="Income", if((G$26*$B$142)-G$30-G$113<0,0,(G$26*$B$142)-G$30-G$113), if((G$10*$B$142)-G$18<0,0,(G$10*$B$142)-G$18))';
+    seed.pulse_budget_items.push({
+      id: makeSyntheticUuid(780342),
+      client_id: clientId,
+      client_name: clientName,
+      section: "making_up_cos",
+      sheet_row_num: 142,
+      sort_order: 142,
+      name: "Making up CoS",
+      making_up_cos_pct: 0.5,
+      monthly_values: { "6": 9999, "7": 8888 },
+      monthly_ym_values: {},
+      custom_formulas: { "6": mukFormulaG },
+      field_formulas: {},
+      raw_scalars: { 0: "Making up CoS", 1: 0.5, 4: 1 },
+      cell_notes: {},
+    });
+    seed.pulse_nb_to_find[0].budget_rollups = {
+      rowCount: 260,
+      rows: {
+        "141": { "0": "Making up CoS", "1": 0.5, "4": 1, "6": 1234.56, "7": 2345.67, "19": 3580.23 },
+      },
+    };
+
+    resetOfflineHarness({
+      supabaseSeed: seed,
+      supabaseOptions: { strictSchema: true },
+      sheetsOptions: { emulateUserEnteredCoercion: true },
+    });
+
+    const projBoth = await projectRelationalTabsForBridge(
+      { clientId, clientName, clientSheetId },
+      ["Budget"],
+      { includeNotes: false, valuesOnly: false, bypassCache: true }
+    );
+    assert.equal(projBoth.Budget.values_grid[141]?.[6], 1234.56);
+    assert.equal(projBoth.Budget.values_grid[141]?.[7], 2345.67);
+    assert.equal(projBoth.Budget.formulas_grid[141]?.[6], mukFormulaG);
+
+    const projValuesOnly = await projectRelationalTabsForBridge(
+      { clientId, clientName, clientSheetId },
+      ["Budget"],
+      { includeNotes: false, valuesOnly: true, bypassCache: true }
+    );
+    assert.equal(projValuesOnly.Budget.values_grid[141]?.[6], 1234.56);
+    assert.equal(projValuesOnly.Budget.values_grid[141]?.[7], 2345.67);
+  });
 });

@@ -27,7 +27,10 @@ import {
   buildPlAddsGridFromAdjustments,
   rebuildReconPlAddsGridFromPeriods,
 } from "../relationalReconService.js";
-import { isBudgetSalaryTemplateFormula } from "../../utils/budgetCalcHelper.js";
+import {
+  isBudgetSalaryTemplateFormula,
+  isBudgetMakingUpCosTemplateFormula,
+} from "../../utils/budgetCalcHelper.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/sheetBridge/sheetBridgeTabReconstructor.js must never run in browser code.");
@@ -685,7 +688,10 @@ export function reconstructBridgeInputsTabFromBundle(
           (colYm && (fieldFormulas[colYm] ?? fieldFormulas[`ym:${colYm}`])) ||
           customFormulas[k] ||
           "";
-        if (it.section === "salary" && isBudgetSalaryTemplateFormula(fStr)) {
+        if (
+          (it.section === "salary" && isBudgetSalaryTemplateFormula(fStr)) ||
+          (it.section === "making_up_cos" && (!fStr || isBudgetMakingUpCosTemplateFormula(fStr)))
+        ) {
           continue;
         }
         const val = Object.prototype.hasOwnProperty.call(monthlyValues, k) ? monthlyValues[k] : "";

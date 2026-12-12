@@ -830,10 +830,13 @@ export function evaluateAutomationStatus_(alertType, category, clientMeta, detec
 
   let autoLastRun = 0;
   if (alertType.startsWith("invoice") || invoiceDependent.includes(alertType)) {
+    if (clientMeta.invFreq !== undefined && !isValidFrequency(clientMeta.invFreq)) return "cached";
     autoLastRun = clientMeta.invAutoLastRunMs;
   } else if (alertType.startsWith("crm") && alertType !== "crm_sync_blocked" && alertType !== "crm_data_auto_corrected") {
+    if (clientMeta.crmFreq !== undefined && !isValidFrequency(clientMeta.crmFreq)) return "cached";
     autoLastRun = clientMeta.crmAutoLastRunMs;
   } else if (alertType.startsWith("expense") || alertType === "contractorsDashboardDiscr" || alertType === "passThroughDashboardDiscr" || expenseDependent.includes(alertType)) {
+    if (clientMeta.expFreq !== undefined && !isValidFrequency(clientMeta.expFreq)) return "cached";
     autoLastRun = clientMeta.expAutoLastRunMs;
   } else {
     return "cached";
@@ -1212,7 +1215,7 @@ export async function handleGetPrecomputed(req, res, sheets) {
       const hash = alert.fingerprintHash || buildAlertFingerprint(alert);
       const status = handledMap[hash];
       if (!status) return true;
-      return status === "cached" || status === "pending_automation";
+      return status === "cached";
     });
 
     const filteredProactive = (data.proactiveAlerts || []).filter(alert => {
@@ -1220,7 +1223,7 @@ export async function handleGetPrecomputed(req, res, sheets) {
       const hash = alert.fingerprintHash || createHash("sha256").update(alert.alertKey || "").digest("hex").substring(0, 16);
       const status = handledMap[hash];
       if (status) {
-        return status === "cached" || status === "pending_automation";
+        return status === "cached";
       }
       if (alert.legacyAlertKey) {
         const legacyHash = createHash("sha256").update(alert.legacyAlertKey).digest("hex").substring(0, 16);
@@ -1242,7 +1245,7 @@ export async function handleGetPrecomputed(req, res, sheets) {
         status = handledMap[alert.legacyFingerprint];
       }
       if (!status) return true;
-      return status === "cached" || status === "pending_automation";
+      return status === "cached";
     });
 
     let scopedAlerts = filteredAlerts;

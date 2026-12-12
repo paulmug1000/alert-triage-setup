@@ -5,11 +5,12 @@ import assert from "node:assert/strict";
 const { reopenUnassignedAlertsInMemory, handleGetProactiveAlerts } = await import("../../services/alertState.js");
 const { queryAlertMemoryTargeted, findPreviousIgnoreReason, readAlertMemory } = await import("../../services/alertMemory.js");
 const { checkAllGASLocks } = await import("../../services/sharedHelpers.js");
-const { readCRMCompAlerts, isExpensePlaceholderStillActive_ } = await import("../../services/triageSweepService.js");
+const { readCRMCompAlerts, isExpensePlaceholderStillActive_, handleStorePrecomputed } = await import("../../services/triageSweepService.js");
 const { isExpensePlaceholderActiveFromBundle, buildInvCompCandidatesAndActiveRefs_ } = await import("../../services/relationalProactiveService.js");
 const { computeAndPersistNativeMasterComparisons } = await import("../../services/nativeMasterComparisonService.js");
 const { formatCellForDisplay } = await import("../../services/utils/sheetValueUtils.js");
 const { evaluateAutomationStatus_ } = await import("../../services/triageShared.js");
+const { filterAlertMemoryRowsForDigestFallback } = await import("../../services/dailyAlertsNotifier.js");
 const { checkRetainerInvoices_, checkDeletedInvoices_, checkDeletedExpenses_, checkPartPaidBalances_ } = await import("../../services/proactiveChecks.js");
 const { handleAnalyzeAlert } = await import("../../services/triageAnalyzerService.js");
 const { createTriageJobDirect } = await import("../../services/relationalTriageService.js");
@@ -582,7 +583,7 @@ test("Batch 2 Fix 2.7: crm_sync_blocked wakeup, placeholder matchers, retainer c
   );
   assert.equal(retAlerts.length, 0, "quarterly retainer covered for current period must not raise false monthly alert");
 
-  // handleGetProactiveAlerts includes pending_automation rows
+  // handleGetProactiveAlerts suppresses pending_automation rows while returning cached rows
   const nowIso = new Date().toISOString();
   const { rawSheets: proSheets } = resetOfflineHarness({
     supabaseSeed: makeBaseSupabaseSeed({
@@ -604,6 +605,23 @@ test("Batch 2 Fix 2.7: crm_sync_blocked wakeup, placeholder matchers, retainer c
           }),
           category: "proactive",
         },
+        {
+          id: "am-pa-2",
+          automation_commander_sheet_id: AC_SHEET_ID,
+          fingerprint_hash: "fp-pro-cached-1",
+          alert_type: "retainer_invoice",
+          client_name: CLIENT_NAME,
+          alert_summary: "Cached proactive",
+          status: "cached",
+          first_seen: nowIso,
+          last_seen: nowIso,
+          data_snapshot: JSON.stringify({
+            clientName: CLIENT_NAME,
+            alertType: "retainer_invoice",
+            jobName: "Cached Retainer",
+          }),
+          category: "proactive",
+        },
       ],
     }),
     sheetsBooks: makeEmptyAcBook(),
@@ -620,7 +638,7 @@ test("Batch 2 Fix 2.7: crm_sync_blocked wakeup, placeholder matchers, retainer c
   assert.equal(res.statusCode, 200);
   const proAlerts = res.body?.alerts || res.body?.proactiveAlerts || [];
   assert.equal(proAlerts.length, 1);
-  assert.equal(proAlerts[0].fingerprintHash, "fp-pro-pending-1");
+  assert.equal(proAlerts[0].fingerprintHash, "fp-pro-cached-1");
 });
 
 test("Batch 2 Fix 2.8: non-VAT Outgoings emits info review option (never dead existing_job), and CRM create_new passes directCosts + likelihood", async () => {
@@ -925,4 +943,164 @@ test("Cat6: checkDeletedInvoices_ suppresses historical active Xero invoices whi
   assert.equal(activeAccountingInvRefs.has("inv-0011"), true);
   assert.equal(activeAccountingInvRefs.has("1337"), false);
   assert.equal(activeAccountingInvRefs.has("inv-1337"), false);
+});
+
+test("Batch 2 Fix 2.11: pending_automation alerts are suppressed from triage_precomputed and digest fallback, and disabled frequencies skip delay", async () => {
+  const nowMs = Date.now();
+  assert.equal(
+    evaluateAutomationStatus_("invoiceDashboardDiscr", "discrepancy", {
+      invFreq: "",
+      invAutoLastRunMs: nowMs - 3600_000,
+    }, nowMs, nowMs),
+    "cached",
+    "disabled invoice automation frequency must return cached immediately"
+  );
+  assert.equal(
+    evaluateAutomationStatus_("invoiceDashboardDiscr", "discrepancy", {
+      invFreq: "2 hrs",
+      invAutoLastRunMs: nowMs - 3600_000,
+    }, nowMs, nowMs),
+    "pending_automation",
+    "enabled invoice automation awaiting next run must return pending_automation"
+  );
+
+  const prevCronSecret = process.env.CRON_SECRET;
+  const testCronSecret = "test-cat6-pending-suppression-secret";
+  process.env.CRON_SECRET = testCronSecret;
+
+  try {
+    const nowIso = new Date(nowMs).toISOString();
+    const { rawSheets, redis } = resetOfflineHarness({
+      supabaseSeed: makeBaseSupabaseSeed({
+        alert_memory: [
+          {
+            id: "am-sup-discr-pending",
+            automation_commander_sheet_id: AC_SHEET_ID,
+            fingerprint_hash: "fp-discr-pending",
+            alert_type: "invoiceDashboardDiscr",
+            client_name: CLIENT_NAME,
+            alert_summary: "Pending discrepancy",
+            cached_options_json: JSON.stringify([{ title: "Place in Job", action: "assign" }]),
+            status: "pending_automation",
+            first_seen: nowIso,
+            last_seen: nowIso,
+            data_snapshot: JSON.stringify({
+              clientName: CLIENT_NAME,
+              flagType: "invoiceDashboardDiscr",
+              summary: { invoiceNo: "INV-P1" },
+            }),
+            category: "discrepancy",
+          },
+          {
+            id: "am-sup-discr-cached",
+            automation_commander_sheet_id: AC_SHEET_ID,
+            fingerprint_hash: "fp-discr-cached",
+            alert_type: "invoiceDashboardDiscr",
+            client_name: CLIENT_NAME,
+            alert_summary: "Cached discrepancy",
+            cached_options_json: JSON.stringify([{ title: "Place in Job", action: "assign" }]),
+            status: "cached",
+            first_seen: nowIso,
+            last_seen: nowIso,
+            data_snapshot: JSON.stringify({
+              clientName: CLIENT_NAME,
+              flagType: "invoiceDashboardDiscr",
+              summary: { invoiceNo: "INV-C1" },
+            }),
+            category: "discrepancy",
+          },
+          {
+            id: "am-sup-pro-pending",
+            automation_commander_sheet_id: AC_SHEET_ID,
+            fingerprint_hash: "fp-pro-pending",
+            alert_type: "retainer_invoice",
+            client_name: CLIENT_NAME,
+            alert_summary: "Pending proactive",
+            status: "pending_automation",
+            first_seen: nowIso,
+            last_seen: nowIso,
+            data_snapshot: JSON.stringify({
+              clientName: CLIENT_NAME,
+              alertType: "retainer_invoice",
+              jobName: "Pending Retainer",
+            }),
+            category: "proactive",
+          },
+          {
+            id: "am-sup-pro-cached",
+            automation_commander_sheet_id: AC_SHEET_ID,
+            fingerprint_hash: "fp-pro-cached",
+            alert_type: "retainer_invoice",
+            client_name: CLIENT_NAME,
+            alert_summary: "Cached proactive",
+            status: "cached",
+            first_seen: nowIso,
+            last_seen: nowIso,
+            data_snapshot: JSON.stringify({
+              clientName: CLIENT_NAME,
+              alertType: "retainer_invoice",
+              jobName: "Cached Retainer",
+            }),
+            category: "proactive",
+          },
+        ],
+      }),
+      sheetsBooks: makeEmptyAcBook(),
+      redisOpen: true,
+      controlPlaneSource: "supabase",
+    });
+
+    const { req, res } = createMockReqRes({
+      method: "POST",
+      sessionUser: ADMIN_USER,
+      body: {
+        secret: testCronSecret,
+        automationCommanderSheetId: AC_SHEET_ID,
+      },
+    });
+    await handleStorePrecomputed(req, res, rawSheets);
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body?.success, true);
+
+    const rawPre = await redis.get("triage_precomputed");
+    assert.ok(rawPre, "triage_precomputed must be stored in Redis");
+    const parsedPre = JSON.parse(rawPre);
+    assert.deepEqual(
+      (parsedPre.alerts || []).map((a) => a.fingerprintHash),
+      ["fp-discr-cached"]
+    );
+    assert.deepEqual(
+      (parsedPre.proactiveAlerts || []).map((a) => a.fingerprintHash),
+      ["fp-pro-cached"]
+    );
+
+    const digestRows = filterAlertMemoryRowsForDigestFallback(
+      [
+        {
+          clientName: CLIENT_NAME,
+          alertType: "retainer_invoice",
+          alertSummary: "Pending proactive",
+          status: "pending_automation",
+          category: "proactive",
+          dataSnapshot: "{}",
+        },
+        {
+          clientName: CLIENT_NAME,
+          alertType: "retainer_invoice",
+          alertSummary: "Cached proactive",
+          status: "cached",
+          category: "proactive",
+          dataSnapshot: "{}",
+        },
+      ],
+      new Set()
+    );
+    assert.deepEqual(
+      digestRows.map((r) => r.summary),
+      ["Cached proactive"]
+    );
+  } finally {
+    if (prevCronSecret === undefined) delete process.env.CRON_SECRET;
+    else process.env.CRON_SECRET = prevCronSecret;
+  }
 });

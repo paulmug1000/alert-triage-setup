@@ -2414,7 +2414,7 @@ export async function handleStorePrecomputed(req, res, sheets) {
       };
 
       for (const row of memoryRowsForMerge) {
-        if (row.status !== "cached" && row.status !== "pending_automation") continue;
+        if (row.status !== "cached") continue;
         if (row.fingerprintHash) {
           const hStatus = existingHandledMap[row.fingerprintHash];
           if (hStatus === "accepted" || hStatus === "ignored" || hStatus === "task") continue;

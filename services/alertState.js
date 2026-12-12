@@ -213,7 +213,7 @@ export async function handleGetAlerts(req, res) {
           const legacyHash = pa.legacyAlertKey ? createHash("sha256").update(pa.legacyAlertKey).digest("hex").substring(0, 16) : null;
           const directStatus = handledMap[hash];
           const status = directStatus || (legacyHash && handledMap[legacyHash] === "ignored" ? "ignored" : null);
-          if (status && status !== "cached" && status !== "pending_automation") {
+          if (status && status !== "cached") {
             if (pa.alertKey) staleProactiveKeys.push(pa.alertKey);
             if (pa.fingerprintHash) staleProactiveKeys.push(pa.fingerprintHash);
             if (hash) staleProactiveKeys.push(hash);
@@ -2560,7 +2560,7 @@ export async function handleGetProactiveAlerts(req, res, sheets) {
     let active = all
       .filter(r => {
         if (isClientExcluded(r.clientName)) return false;
-        if (r.category !== "proactive" || (r.status !== "cached" && r.status !== "pending_automation") || !KNOWN_PROACTIVE_ALERT_TYPES.has(r.alertType)) return false;
+        if (r.category !== "proactive" || r.status !== "cached" || !KNOWN_PROACTIVE_ALERT_TYPES.has(r.alertType)) return false;
         if (r.fingerprintHash && PROACTIVE_HANDLED_STATUSES.has(handledMap?.[r.fingerprintHash])) return false;
         return true;
       })

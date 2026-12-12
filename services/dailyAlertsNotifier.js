@@ -404,12 +404,12 @@ export async function sendDailyAlertsSummary(sheetsOrOptions, maybeAcId) {
       const isAlertActiveInMemory = (a) => {
         const hash = a?.fingerprintHash || buildAlertFingerprint(a);
         const st = hash ? handledMap[hash] : null;
-        return !st || st === "cached" || st === "pending_automation";
+        return !st || st === "cached";
       };
       const isProactiveActiveInMemory = (pa) => {
         const hash = pa?.fingerprintHash || (pa?.alertKey ? createHash("sha256").update(pa.alertKey).digest("hex").substring(0, 16) : "");
         const st = hash ? handledMap[hash] : null;
-        if (st) return st === "cached" || st === "pending_automation";
+        if (st) return st === "cached";
         if (pa?.legacyAlertKey) {
           const legHash = createHash("sha256").update(pa.legacyAlertKey).digest("hex").substring(0, 16);
           if (handledMap[legHash] === "ignored") return false;
@@ -424,7 +424,7 @@ export async function sendDailyAlertsSummary(sheetsOrOptions, maybeAcId) {
         if (!na?.fingerprintHash) return true;
         let st = handledMap[na.fingerprintHash];
         if (!st && na.legacyFingerprint) st = handledMap[na.legacyFingerprint];
-        return !st || st === "cached" || st === "pending_automation";
+        return !st || st === "cached";
       };
 
       const combined = [

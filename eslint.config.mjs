@@ -17,7 +17,7 @@ const config = [
     },
     rules: {
       "no-undef": "error",
-      // Pulse uses React 18 (without React Compiler). Keep classic Hooks rules active
+      // Pulse does not enable React Compiler. Keep classic Hooks rules active
       // while disabling React Compiler v7-only rules bundled in eslint-config-next@16.
       "react-hooks/set-state-in-effect": "off",
       "react-hooks/refs": "off",

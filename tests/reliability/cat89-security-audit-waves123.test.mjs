@@ -318,11 +318,16 @@ test("Cat89 MED-01..MED-08 & LOW-01..LOW-05: Category restrictions, CSV neutrali
   assert.equal(track1Src.includes("execSync"), false);
   assert.match(track1Src, /execFileSync\("git"/);
 
-  // MED-08: Supported Next.js >=16 & locally vendored xlsx tarball
+  // MED-08: Supported Next.js >=16, React >=19 & locally vendored xlsx tarball
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
   const nextRange = String(pkg?.dependencies?.next || "");
   const nextMajorMatch = nextRange.match(/(\d+)/);
   assert.ok(nextMajorMatch && Number(nextMajorMatch[1]) >= 16, `Expected next >= 16, found ${nextRange}`);
+  for (const reactPkg of ["react", "react-dom"]) {
+    const rRange = String(pkg?.dependencies?.[reactPkg] || "");
+    const rMajorMatch = rRange.match(/(\d+)/);
+    assert.ok(rMajorMatch && Number(rMajorMatch[1]) >= 19, `Expected ${reactPkg} >= 19, found ${rRange}`);
+  }
   assert.equal(pkg?.dependencies?.xlsx, "file:./vendor/xlsx-0.20.3.tgz");
   assert.equal(
     fs.existsSync(path.join(ROOT, "vendor/xlsx-0.20.3.tgz")),

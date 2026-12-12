@@ -7,7 +7,6 @@ export {
   clearAllClientsMemoryCache,
   assignedExpensesTabVerified,
   ensureAssignedExpensesTab_,
-  getClientWebAppUrl,
   getAllClients,
   getClients,
   handleGetAllClients,

@@ -109,10 +109,6 @@ export default function OnboardingChecklistView({
   const [reconScriptId, setReconScriptId] = useState("");
   const [savingScriptIds, setSavingScriptIds] = useState(false);
 
-  // Deployment URL form state
-  const [deploymentUrl, setDeploymentUrl] = useState("");
-  const [savingDeploymentUrl, setSavingDeploymentUrl] = useState(false);
-
   // Completing setup & Stage 4 controls
   const [completingSetup, setCompletingSetup] = useState(false);
   const [makingPulseLive, setMakingPulseLive] = useState(false);
@@ -269,9 +265,6 @@ export default function OnboardingChecklistView({
           setToolAcc(data.config.accountingTool || "None");
           setToolCrm(data.config.crmTool || "None");
           setToolCrmDrives(data.config.crmDrives || "NA");
-        }
-        if (data.deploymentUrl || data.keyInfoSettings?.masterDeploymentUrl) {
-          setDeploymentUrl(data.deploymentUrl || data.keyInfoSettings.masterDeploymentUrl);
         }
         if (data.scriptIds) {
           setClientScriptId(data.scriptIds.clientScriptId || "");
@@ -451,41 +444,6 @@ export default function OnboardingChecklistView({
       setFeedback({ type: "error", message: err.message });
     } finally {
       setSavingScriptIds(false);
-    }
-  };
-
-  // Save Master GAS Deployment URL
-  const handleSaveDeploymentUrl = async (e) => {
-    e?.preventDefault();
-    if (!deploymentUrl.trim()) {
-      setFeedback({ type: "error", message: "Please paste a deployment URL or ID." });
-      return;
-    }
-    setSavingDeploymentUrl(true);
-    setFeedback(null);
-
-    try {
-      const res = await fetch("/api/setup/deployment-url", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          clientName,
-          ...(effectiveClientId ? { clientId: effectiveClientId } : {}),
-          deploymentUrl: deploymentUrl.trim()
-        })
-      });
-      const data = await res.json();
-      if (data.success) {
-        setFeedback({ type: "success", message: "Master GAS deployment URL saved to KeyInfo!X29 and tracker sheet." });
-        advanceTaskExpansion("p1_gas_deployment", checklist?.phases);
-        loadChecklist();
-      } else {
-        throw new Error(data.error || "Failed to save deployment URL.");
-      }
-    } catch (err) {
-      setFeedback({ type: "error", message: err.message });
-    } finally {
-      setSavingDeploymentUrl(false);
     }
   };
 
@@ -820,55 +778,6 @@ export default function OnboardingChecklistView({
                 </a>
               )}
             </div>
-          </div>
-        )}
-
-        {/* Step 0: Deploy Master sheet GAS and copy deployment URL (only when Master Google Sheet is used) */}
-        {isUserAdmin && task.id === "p1_gas_deployment" && effectiveMasterMode === "sheet" && (
-          <div style={{ padding: "16px", borderRadius: "10px", background: "#FFFBEB", border: "1px solid #FDE68A" }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px" }}>
-              <span style={{ fontSize: "13px", fontWeight: "700", color: "#B45309" }}>
-                Master sheet GAS deployment URL
-              </span>
-              {checklist?.hasRealMasterSheet && effectiveMasterSheetId && (
-                <a
-                  href={`https://docs.google.com/spreadsheets/d/${effectiveMasterSheetId}/edit`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  style={{ fontSize: "12px", fontWeight: "600", color: "#0284C7", textDecoration: "none" }}
-                >
-                  Open master script editor ↗
-                </a>
-              )}
-            </div>
-            <p style={{ margin: "0 0 10px", fontSize: "12px", color: "#92400E" }}>
-              Deploy the Master sheet GAS as a Web App (Deploy &gt; New deployment &gt; Web app), and paste the URL below:
-            </p>
-            <form onSubmit={handleSaveDeploymentUrl} style={{ display: "flex", gap: "10px" }}>
-              <input
-                type="text"
-                placeholder="https://app.pulsedashboard.co.uk/pulse"
-                value={deploymentUrl}
-                onChange={(e) => setDeploymentUrl(e.target.value)}
-                style={{ flex: 1, padding: "8px 12px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px" }}
-              />
-              <button
-                type="submit"
-                disabled={savingDeploymentUrl}
-                style={{
-                  padding: "8px 16px",
-                  borderRadius: "6px",
-                  border: "none",
-                  background: "#023f98",
-                  color: "#FFFFFF",
-                  fontWeight: "700",
-                  fontSize: "13px",
-                  cursor: savingDeploymentUrl ? "wait" : "pointer"
-                }}
-              >
-                {savingDeploymentUrl ? "Saving..." : "Save URL"}
-              </button>
-            </form>
           </div>
         )}
 

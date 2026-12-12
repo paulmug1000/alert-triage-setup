@@ -11,7 +11,7 @@
  */
 
 import { waitUntil } from "@vercel/functions";
-import { redisClient } from "../../services/redisClient";
+import { redisClient, ensureRedisConnected } from "../../services/redisClient";
 import { invalidatePmaClientCache } from "../../services/cacheService";
 import { getSheetsClient, withRetry, extractSheetIdFromUrl } from "../../services/sheetsClient";
 import {
@@ -26,10 +26,10 @@ import {
   handleSnoozeTask, handleRevertTaskToAlert, handleResolveTask, handleUpdateTask,
   handleCheckExistingTask
 } from "../../services/tasksController";
-import { sendDailyAlertsSummary } from "../../services/dailyAlertsNotifier";
+import { sendDailyAlertsSummary, checkAndNotifyClientParity } from "../../services/dailyAlertsNotifier";
 import {
   handleGetClaudeSettings, handleSaveClaudeSettings, handleCheckClaudeBudget,
-  handleLogClaudeUsage, handleGetAppLog, handleTriggerProactiveChecks,
+  handleLogClaudeUsage, handleGetAppLog,
   handleGetSweepSchedule, handleSaveSweepFrequency, handleTriggerAgentRun,
   handleAgentProgress, handleGetAgentRunProgress, handleGetActiveAgentRun,
   handleSyncAllMasterScriptSecrets, handleResolveCrmSyncBlock, handleResolveCrmDataCorrection, handleResolveCrmOverride
@@ -42,7 +42,7 @@ import {
   handleGetInvoiceJobs, handleGetAllClientJobs, handleUpdateJobField, handleUpdateJobFields,
   handleAssignExpenseToJob, handleUpdateExpenseSlot, handleMoveExpenseToJob, handleAssignInvoiceToJob,
   handleUpdateInvoiceSlot, handleMoveInvoiceToJob, handleVerifyInvoiceSlot, handleVerifyExpenseInPulse, handleCreateJobFromInvoice, handleAddNewJob, handleUpdateOutgoingNote, handleUpdateOutgoingNotesBatch, handleSetMakingUpCosZero, handleSetMakingUpCosTarget,
-  handleFireOutgoingsPull, handleMarkPipelineCopied, handleDeleteDirectJob, handleMarkPipelineAlreadyConfirmed, handleGetDefaultDaysToPay, handleTidyJobLayout, getClientWebAppUrl
+  handleFireOutgoingsPull, handleMarkPipelineCopied, handleDeleteDirectJob, handleMarkPipelineAlreadyConfirmed, handleGetDefaultDaysToPay, handleTidyJobLayout
 } from "../../services/workspaces";
 import {
   getAccountingCatalog,
@@ -101,7 +101,7 @@ import {
   handleRehashIgnoredAlerts, PRECOMPUTED_KEY,
   getTriageRefreshStatus, setTriageRefreshStatus, runBackgroundTriageRefresh, getBaseUrlFromReq
 } from "../../services/triageEngine";
-import { getSystemHealthSummary, checkAndNotifySystemHealth, invalidateSystemHealthCache } from "../../services/systemHealthWatchdog";
+import { getSystemHealthSummary, checkAndNotifySystemHealth, collectAndPersistSystemIntegrityTelemetry, invalidateSystemHealthCache } from "../../services/systemHealthWatchdog";
 import { installApi500TelemetryHook, clearApi500Telemetry } from "../../services/apiErrorTelemetryService";
 import { getClientViewData, handleUpdateViewCell, handleSpreadViewRow, handleUpdateCellNote } from "../../services/viewsService";
 import {
@@ -141,7 +141,6 @@ import {
 import { getSupabaseAdmin, isSupabaseControlPlaneActive } from "../../services/supabaseClient";
 import { getGlobalExecutionControls } from "../../services/globalExecutionControlsService";
 import { syncExpenseBreakdownToClientSheetNative } from "../../services/masterSyncEngine";
-import { loadQuarantinedPLCategoriesForClient } from "../../services/plQuarantineService";
 import { resolveLiveSessionUser, safeCompareSecret, sendOtp, verifyOtp, clearSessionCookie, revokeRequestSessionJti, getTrustedClientIp, checkRateLimit } from "../../services/authService";
 import {
   isUserAuthorizedForClient,
@@ -168,8 +167,6 @@ import {
   sanitizeTriageAlertCollectionForNonAdmin_,
   sanitizeClientsWithFlagsForNonAdmin_,
   assertTrustedOrigin,
-  isValidGoogleScriptUrl,
-  postGasWebAppLocked,
 } from "../../utils/helpers";
 
 async function checkTriageClientAuth(sheets, sessionUser, clientNameClaim, sheetIds = []) {
@@ -277,7 +274,6 @@ export default async function handler(req, res) {
     "run_flag_sweep",
     "build_cached_alert_options",
     "store_precomputed",
-    "trigger_proactive_checks",
     "cleanup_alert_memory",
     "rehash_alert_memory",
     "rehash_ignored_alerts",
@@ -665,6 +661,7 @@ export default async function handler(req, res) {
       "get_precomputed",
       "get_system_health",
       "clear_api_500_errors",
+      "rerun_health_checks",
       "get_reporting_allowlists",
     ]);
 
@@ -766,7 +763,8 @@ export default async function handler(req, res) {
         "eom_load_bank_accounts",
         "get_ignored_alerts",
         "unignore_alert",
-        "clear_api_500_errors"
+        "clear_api_500_errors",
+        "rerun_health_checks"
       ]);
       if (ADMIN_ONLY_TRIAGE_ACTIONS.has(action) && !sessionUser.isAdmin) {
         return res.status(403).json({ success: false, error: "Forbidden: Admin privileges required for this action." });
@@ -1792,38 +1790,7 @@ export default async function handler(req, res) {
             newlyQuarantinedCount: Number(nativeRes?.newlyQuarantinedCount || 0),
           });
         }
-        const webAppUrl = await getClientWebAppUrl(sheets, clientName, automationCommanderSheetId);
-
-        if (webAppUrl) {
-          if (!isValidGoogleScriptUrl(webAppUrl)) {
-            return res.status(400).json({ success: false, error: callerIsAdmin ? "Invalid Master Web App URL configured for client." : "Integration endpoint configuration error." });
-          }
-          const secret = (process.env.AGENT_TRIGGER_SECRET || "").trim();
-          if (!secret) {
-            return res.status(500).json({ success: false, error: callerIsAdmin ? "AGENT_TRIGGER_SECRET is not configured on server" : "Sync service is not configured." });
-          }
-          const gasResp = await postGasWebAppLocked(webAppUrl, { secret, action: "sync_expense_breakdown", clientName });
-          const gasText = await gasResp.text();
-          let gasData = null;
-          try { gasData = JSON.parse(gasText); } catch (e) { }
-
-          // Bust PMA & Portal caches so Outgoings, Expenses, and Cashflow immediately reflect updated actuals
-          await invalidatePmaClientCache(clientSheetId, masterSheetId, ["outgoings", "expenses", "cash", "views"]).catch(() => { });
-          const quarantinedCategories = await loadQuarantinedPLCategoriesForClient({
-            sbCtx: supaCtx,
-            clientName,
-            masterSheetId,
-            targetMonthKey,
-            sheets,
-          }).catch(() => []);
-
-          return res.status(200).json({
-            success: true,
-            quarantinedCategories,
-            ...(callerIsAdmin ? { gasResult: gasData || gasText } : {}),
-          });
-        }
-        return res.status(200).json({ success: true, quarantinedCategories: [], message: callerIsAdmin ? "No Master Web App URL configured" : "Sync service not configured." });
+        return res.status(404).json({ success: false, error: "Client is not registered in the Supabase master engine." });
       } catch (err) {
         console.error("❌ sync_client_expense_breakdown error:", err);
         return res.status(500).json({ success: false, error: formatTriageError(err, "Failed to sync expense breakdown.") });
@@ -1988,19 +1955,6 @@ export default async function handler(req, res) {
 
     } else if (action === "fire_outgoings_pull") {
       return await handleFireOutgoingsPull(req, res, sheets);
-    } else if (action === "trigger_proactive_checks") {
-      if (!sessionUser || !sessionUser.isAdmin) {
-        return res.status(403).json({ success: false, error: "Forbidden: Admin privileges required" });
-      }
-      const execControls = await getGlobalExecutionControls({ bypassCache: true });
-      if (!execControls.alertSweepsEnabled) {
-        return res.status(409).json({
-          success: false,
-          pausedByGlobalControl: true,
-          error: "Alert sweeps are currently paused globally. Switch the Alert sweeps toggle on from the Home page to run proactive checks.",
-        });
-      }
-      return await handleTriggerProactiveChecks(req, res);
     } else if (action === "get_sweep_schedule") {
       return await handleGetSweepSchedule(req, res, sheets);
     } else if (action === "save_sweep_frequency") {
@@ -2133,6 +2087,114 @@ export default async function handler(req, res) {
         includeIntegrityCollection: req.body?.includeIntegrityCollection !== false,
       });
       return res.status(200).json({ success: true, watchdogResult });
+    } else if (action === "rerun_health_checks") {
+      if (!isCronAuthorized && (!sessionUser || sessionUser.isReadOnly || !(sessionUser.isAdmin || sessionUser.role === "Admin"))) {
+        return res.status(403).json({ success: false, error: "Forbidden: Admin privileges required" });
+      }
+      if (!isCronAuthorized) {
+        const rlKey = sessionUser?.email || getTrustedClientIp(req);
+        const rl = await checkRateLimit("rerun-health-checks", rlKey, 4, 300);
+        if (!rl.allowed) {
+          return res.status(429).json({
+            success: false,
+            error: "Health checks were recently run. Please wait a moment before trying again.",
+          });
+        }
+      }
+      const startedAtMs = Date.now();
+      const PARITY_INFLIGHT_KEY = "pulse:cron:parity_monitor_inflight";
+      let parityLockAcquired = false;
+      let paritySkippedInFlight = false;
+      try {
+        await ensureRedisConnected().catch(() => { });
+        if (redisClient?.isOpen) {
+          const acquired = await redisClient
+            .set(PARITY_INFLIGHT_KEY, new Date().toISOString(), { EX: 240, NX: true })
+            .catch(() => null);
+          parityLockAcquired = Boolean(acquired);
+          paritySkippedInFlight = !parityLockAcquired;
+        }
+
+        const baseUrl = getBaseUrlFromReq(req);
+        const bypassToken = String(
+          req.headers["x-vercel-protection-bypass"] ||
+          process.env.VERCEL_BYPASS_TOKEN ||
+          process.env.VERCEL_AUTOMATION_BYPASS_SECRET ||
+          ""
+        ).trim();
+
+        const [parityOutcome, integrityOutcome] = await Promise.all([
+          paritySkippedInFlight
+            ? Promise.resolve({ skippedInFlight: true })
+            : checkAndNotifyClientParity({
+                dryRunEmail: true,
+                persistState: true,
+                persistTelemetry: true,
+                triggerSource: "pma_manual",
+                baseUrl,
+                cronSecret,
+                bypassToken,
+              }).catch((err) => ({ error: err?.message || "Parity check failed" })),
+          collectAndPersistSystemIntegrityTelemetry().catch((err) => ({
+            error: err?.message || "Integrity check failed",
+          })),
+        ]);
+
+        await checkAndNotifySystemHealth({
+          dryRunEmail: true,
+          persistState: true,
+          includeIntegrityCollection: false,
+        }).catch((err) => {
+          console.warn("⚠️ rerun_health_checks watchdog sync warning:", err?.message || err);
+        });
+        invalidateSystemHealthCache();
+        const systemHealth = await getSystemHealthSummary({ bypassCache: true });
+
+        const durationMs = Date.now() - startedAtMs;
+        const failedChecks = [];
+        if (parityOutcome?.error) failedChecks.push(`parity check (${parityOutcome.error})`);
+        if (integrityOutcome?.error) failedChecks.push(`integrity check (${integrityOutcome.error})`);
+
+        let message = "";
+        if (paritySkippedInFlight) {
+          message = "A scheduled parity check is already in progress. Integrity checks were refreshed — try again shortly if parity status has not updated.";
+        } else if (failedChecks.length > 0) {
+          message = `Completed with partial warnings: ${failedChecks.join("; ")}.`;
+        }
+
+        logPmaActivity({
+          user: sessionUser?.email || "System",
+          action: "Re-run system health checks",
+          summary: systemHealth?.healthy
+            ? "Manual health check run completed with all checks healthy"
+            : `Manual health check run completed (${systemHealth?.issues?.length || 0} active issue(s))`,
+          details: {
+            paritySkippedInFlight,
+            durationMs,
+            healthy: Boolean(systemHealth?.healthy),
+            issuesCount: systemHealth?.issues?.length || 0,
+            ...(failedChecks.length > 0 ? { failedChecks } : {}),
+          },
+        }).catch(() => { });
+
+        return res.status(200).json({
+          success: true,
+          systemHealth,
+          paritySkippedInFlight,
+          durationMs,
+          ...(message ? { message } : {}),
+        });
+      } catch (err) {
+        console.error("❌ rerun_health_checks error:", err);
+        return res.status(500).json({
+          success: false,
+          error: formatTriageError(err, "Failed to re-run health checks."),
+        });
+      } finally {
+        if (parityLockAcquired && redisClient?.isOpen) {
+          await redisClient.del(PARITY_INFLIGHT_KEY).catch(() => { });
+        }
+      }
     } else if (action === "build_cached_alert_options") {
       const execControls = await getGlobalExecutionControls({ bypassCache: true });
       if (!execControls.alertSweepsEnabled) {

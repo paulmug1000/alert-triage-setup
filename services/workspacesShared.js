@@ -76,53 +76,6 @@ export async function ensureAssignedExpensesTab_(sheets, spreadsheetId) {
   return;
 }
 
-export async function getClientWebAppUrl(sheets, clientName, acId = DEFAULT_AC_SHEET_ID) {
-  if (!clientName) return "";
-  const now = Date.now();
-  if (_allClientsMemoryCache && (now - _allClientsCachedAt < 600000)) {
-    const obj = _allClientsMemoryCache.clientsObj?.[clientName];
-    if (obj?.webAppUrl) return obj.webAppUrl;
-  }
-  if (redisClient?.isOpen) {
-    try {
-      const cacheKey = `pulse:all_clients:${acId || DEFAULT_AC_SHEET_ID}`;
-      const cached = await redisClient.get(cacheKey);
-      if (cached) {
-        const parsed = JSON.parse(cached);
-        const obj = parsed.clientsObj?.[clientName];
-        if (obj?.webAppUrl) return obj.webAppUrl;
-      }
-    } catch (e) { }
-  }
-  if (await isSupabaseControlPlaneActive()) {
-    try {
-      const sb = getSupabaseAdmin();
-      const { data: row, error } = await sb
-        .from("clients")
-        .select("metadata")
-        .eq("client_name", clientName)
-        .maybeSingle();
-      if (!error && row?.metadata?.webAppUrl) {
-        return String(row.metadata.webAppUrl).trim();
-      }
-    } catch (_) { }
-  }
-  try {
-    const resp = await withRetry(() =>
-      sheets.spreadsheets.values.get({
-        spreadsheetId: acId || DEFAULT_AC_SHEET_ID,
-        range: "AutoUpdates!A2:N500"
-      })
-    );
-    const rows = resp.data.values || [];
-    const clientRow = rows.find(r => String(r[0] || "").trim() === clientName);
-    return String(clientRow?.[13] || "").trim();
-  } catch (err) {
-    console.warn("⚠️ Error getting client webAppUrl:", err.message);
-    return "";
-  }
-}
-
 export async function getAllClients(sheets, sessionUser = { isAdmin: true }, bypassCache = false, _ignoredAcId = DEFAULT_AC_SHEET_ID) {
   const acId = process.env.AUTOMATION_COMMANDER_SHEET_ID || DEFAULT_AC_SHEET_ID;
   const cacheKey = `pulse:all_clients:${acId}`;

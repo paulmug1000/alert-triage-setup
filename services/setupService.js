@@ -17,7 +17,6 @@
 import { redisClient, scanRedisKeys, ensureRedisConnected } from "./redisClient.js";
 import { invalidateAllClientsRedisKeys } from "./cacheService.js";
 import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive, shouldDualWriteLegacyControlPlaneSheets } from "./supabaseClient.js";
-import { isValidGoogleScriptUrl } from "../utils/helpers.js";
 import { getIntegrationStatus, INTEGRATIONS_STATUS_CACHE_KEY } from "./vaultService.js";
 import { getSheetsClient, getDriveClient, withRetry, extractSheetIdFromUrl, sanitizeFormulaInput, getServiceAccountPoolEmails, getPrimaryRawGoogleClients } from "./sheetsClient.js";
 import { ensureOutboundOnlyTabProtections } from "./sheetBridge/sheetBridgeProtectionService.js";
@@ -88,7 +87,6 @@ export const SETUP_TASKS_CATALOG = [
   { id: "p1_bookmarks", phaseId: "phase_1", title: "Create bookmarks for all three new sheets" },
   { id: "p1_importrange_auth", phaseId: "phase_1", title: "Authorise IMPORTRANGE connections (Master, Client, Recon)" },
   { id: "p1_agent_secret", phaseId: "phase_1", title: "Add global variable to master sheet: AGENT_TRIGGER_SECRET" },
-  { id: "p1_gas_deployment", phaseId: "phase_1", title: "Deploy Master sheet GAS and copy deployment URL to KeyInfo!X29" },
   { id: "p1_rename_gas", phaseId: "phase_1", title: "Rename GAS file names" },
   { id: "p1_script_ids", phaseId: "phase_1", title: "Copy GAS script IDs into Client Version Tracker doc" },
 
@@ -1772,7 +1770,7 @@ export async function getClientChecklistState(sheets, clientName, masterSheetId)
     if (taskId === "p3_initial_tax_payments") {
       return !isTransfersTaxMethod;
     }
-    if (["p1_importrange_auth", "p1_agent_secret", "p1_gas_deployment"].includes(taskId)) {
+    if (["p1_importrange_auth", "p1_agent_secret"].includes(taskId)) {
       return masterMode === "sheet";
     }
     if (["p1_drive_folder", "p1_duplicate_templates", "p1_bookmarks", "p1_rename_gas", "p1_script_ids"].includes(taskId)) {
@@ -2634,62 +2632,6 @@ export async function saveScriptIdsToTracker(sheets, { clientName, clientScriptI
 }
 
 /**
- * Saves Master Sheet Deployment URL to Supabase `public.clients.metadata` (legacy script compatibility).
- */
-export async function saveDeploymentUrl(sheets, { clientName, masterSheetId, deploymentUrl, userEmail }) {
-  if (!clientName || !deploymentUrl) throw new Error("Missing clientName or deploymentUrl");
-
-  const trimmedUrl = String(deploymentUrl).trim();
-  if (!isValidGoogleScriptUrl(trimmedUrl)) {
-    throw new Error("Invalid deployment URL: Must be a deployed Google Apps Script Web App URL (https://script.google.com/macros/s/<id>/exec).");
-  }
-
-  if (isSupabaseConfigured()) {
-    try {
-      const sb = getSupabaseAdmin();
-      const norm = normalizeKey(clientName);
-      const { data: existingClient } = await sb
-        .from("clients")
-        .select("metadata")
-        .eq("normalized_key", norm)
-        .maybeSingle();
-      await sb
-        .from("clients")
-        .update({
-          metadata: {
-            ...(existingClient?.metadata || {}),
-            masterDeploymentUrl: trimmedUrl,
-          },
-        })
-        .eq("normalized_key", norm);
-    } catch (sbErr) {
-      console.warn("[saveDeploymentUrl] Supabase update warning:", sbErr.message);
-    }
-  }
-
-  // 3. Mark task p1_gas_deployment as complete
-  await updateClientChecklistTask(sheets, {
-    clientName,
-    taskId: "p1_gas_deployment",
-    isCompleted: true,
-    metadata: deploymentUrl,
-    userEmail
-  });
-
-  // 4. Global secret broadcasting (CRON_SECRET, PULSE_INTERNAL_SECRET, VERCEL_BYPASS_TOKEN, AGENT_TRIGGER_SECRET)
-  // via sync_script_secrets has been severed as Master Google Sheets retire in favour of Supabase Masters.
-
-  logPmaActivity({
-    action: "setup_deployment_url_saved",
-    details: `Saved Master GAS deployment URL for ${clientName}`,
-    clientName,
-    userEmail: userEmail || "Admin"
-  }).catch(() => { });
-
-  return { success: true };
-}
-
-/**
  * ============================================================================
  * FULL CLIENT PROVISIONING ENGINE (DRIVE + SHEETS + MULTI-REGISTRY ENROLLMENT)
  * ============================================================================
@@ -2907,7 +2849,7 @@ export async function provisionNewClientSystem({
 
   const isProvisionTaskApplicable = (t) => {
     if (["p2_connect_crm", "p4_crm_list_tab", "p4_review_crm"].includes(t.id)) return hasCrmOnProvision;
-    if (["p1_importrange_auth", "p1_agent_secret", "p1_gas_deployment"].includes(t.id)) return needsMasterSheet;
+    if (["p1_importrange_auth", "p1_agent_secret"].includes(t.id)) return needsMasterSheet;
     if (["p1_drive_folder", "p1_duplicate_templates", "p1_bookmarks", "p1_rename_gas", "p1_script_ids"].includes(t.id)) return needsDriveFolder;
     return true;
   };

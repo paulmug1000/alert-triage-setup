@@ -235,9 +235,9 @@ export async function getControlPlaneSource(bypassCache = false) {
     // Table may not be migrated yet
   }
 
-  _cachedControlPlaneSource = "sheets";
+  _cachedControlPlaneSource = "supabase";
   _cachedControlPlaneSourceAt = now;
-  return "sheets";
+  return "supabase";
 }
 
 /**

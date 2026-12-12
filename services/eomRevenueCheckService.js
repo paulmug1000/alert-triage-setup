@@ -27,7 +27,6 @@ import {
   eomErrorMsg_,
   eomTargetMonthToWorkMonth_,
   getEomSupabaseState_,
-  isValidGoogleScriptUrl,
   mirrorEomStatusSheetUpdate_,
   mutateEomClientMonthStatuses_,
   scheduleBg_,
@@ -39,7 +38,6 @@ import {
   assertPresentationOwnedByClient_,
   extractRealDriveId_,
   getEomReportingControlState,
-  postGasWebAppLocked_,
   resolveAcSheetId_,
 } from "./eomReportingControlService.js";
 
@@ -1260,7 +1258,6 @@ export async function handleEomRunRevenueComparison(req, res, sheets) {
   try {
     let clientSheetId = "";
     let masterSheetId = "";
-    let webAppUrl = "";
     let resolvedName = clientName;
 
     if (supaControlPlane && sb) {
@@ -1283,7 +1280,6 @@ export async function handleEomRunRevenueComparison(req, res, sheets) {
         masterSheetId =
           String(matched.master_sheet_id || "").trim() ||
           (norm ? `sb-master-${norm}` : "");
-        webAppUrl = "";
       }
     }
 
@@ -1294,57 +1290,14 @@ export async function handleEomRunRevenueComparison(req, res, sheets) {
     const supaCtx = await resolveSupabaseSheetContext({ clientName: resolvedName, spreadsheetId: masterSheetId });
     const isSupabaseMaster = Boolean(supaCtx && supaCtx.masterMode === "supabase");
 
-    if (!masterSheetId || (!webAppUrl && !isSupabaseMaster)) {
+    if (!isSupabaseMaster) {
       return res.status(400).json({ success: false, error: `Accounting sync service is not configured for "${resolvedName}".` });
     }
-    if (!isSupabaseMaster && !isValidGoogleScriptUrl(webAppUrl)) {
-      return res.status(400).json({ success: false, error: "Invalid accounting sync service endpoint." });
-    }
 
-    let gasData = null;
     let lastError = null;
-
-    if (isSupabaseMaster) {
-      gasData = await runNativeRevenueComparison(sheets, supaCtx.clientName || resolvedName, cleanMonthKey);
-      if (!gasData || !gasData.success) {
-        lastError = gasData?.error || "Native revenue comparison failed";
-      }
-    } else {
-      if (!webAppUrl || !isValidGoogleScriptUrl(webAppUrl)) {
-        return res.status(400).json({ success: false, error: "Invalid Master GAS Web App URL." });
-      }
-      const candidateSecrets = [
-        (process.env.AGENT_TRIGGER_SECRET || "").replace(/^["']|["']$/g, "").trim(),
-      ].filter(Boolean);
-      if (candidateSecrets.length === 0) {
-        return res.status(500).json({ success: false, error: "Agent trigger secret is not configured on the server." });
-      }
-
-      for (const secret of candidateSecrets) {
-        try {
-          const gasResp = await postGasWebAppLocked_(webAppUrl, {
-            secret,
-            action: "run_revenue_comparison",
-            targetMonth: cleanMonthKey,
-            clientName: resolvedName
-          });
-          const gasText = await gasResp.text();
-          let parsed = null;
-          try { parsed = JSON.parse(gasText); } catch (e) { }
-
-          if (parsed && parsed.success) {
-            gasData = parsed;
-            break;
-          }
-
-          lastError = parsed?.error || `Master Web App returned HTTP ${gasResp.status}`;
-          if (!String(lastError).toLowerCase().includes("invalid secret")) {
-            break;
-          }
-        } catch (fErr) {
-          lastError = fErr.message;
-        }
-      }
+    const gasData = await runNativeRevenueComparison(sheets, supaCtx.clientName || resolvedName, cleanMonthKey);
+    if (!gasData || !gasData.success) {
+      lastError = gasData?.error || "Native revenue comparison failed";
     }
 
     if (!gasData || !gasData.success) {

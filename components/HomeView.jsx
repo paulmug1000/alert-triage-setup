@@ -90,6 +90,9 @@ export default function HomeView({
   systemHealth = null,
   checkingSystemHealth = false,
   onRecheckSystemHealth,
+  rerunningHealthChecks = false,
+  onRerunHealthChecks,
+  healthCheckNotice = "",
   clearingApi500Errors = false,
   onClearApi500Errors,
   executionControls = null,
@@ -294,11 +297,38 @@ export default function HomeView({
             </div>
 
             <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+              {typeof onRerunHealthChecks === "function" && (
+                <button
+                  type="button"
+                  className="triage-btn"
+                  title="Run live parity and data integrity checks across all active clients"
+                  disabled={rerunningHealthChecks || checkingSystemHealth}
+                  onClick={() => onRerunHealthChecks()}
+                  style={{
+                    background: "#DC2626",
+                    color: "#FFFFFF",
+                    border: "1px solid #B91C1C",
+                    borderRadius: "6px",
+                    padding: "7px 12px",
+                    fontSize: "12.5px",
+                    fontWeight: "600",
+                    cursor: rerunningHealthChecks || checkingSystemHealth ? "wait" : "pointer",
+                    opacity: rerunningHealthChecks || checkingSystemHealth ? 0.75 : 1,
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "6px",
+                  }}
+                >
+                  {rerunningHealthChecks && <Spinner size={12} color="#FFFFFF" />}
+                  <span>{rerunningHealthChecks ? "Re-running checks..." : "Re-run health checks"}</span>
+                </button>
+              )}
               {typeof onRecheckSystemHealth === "function" && (
                 <button
                   type="button"
                   className="triage-btn"
-                  disabled={checkingSystemHealth}
+                  title="Refresh cached system health status"
+                  disabled={checkingSystemHealth || rerunningHealthChecks}
                   onClick={() => onRecheckSystemHealth()}
                   style={{
                     background: "#FFFFFF",
@@ -308,7 +338,8 @@ export default function HomeView({
                     padding: "7px 12px",
                     fontSize: "12.5px",
                     fontWeight: "600",
-                    cursor: checkingSystemHealth ? "wait" : "pointer",
+                    cursor: checkingSystemHealth || rerunningHealthChecks ? "wait" : "pointer",
+                    opacity: checkingSystemHealth || rerunningHealthChecks ? 0.75 : 1,
                     display: "inline-flex",
                     alignItems: "center",
                     gap: "6px",
@@ -320,6 +351,12 @@ export default function HomeView({
               )}
             </div>
           </div>
+
+          {healthCheckNotice && (
+            <div style={{ fontSize: "12px", color: "#7F1D1D", marginBottom: "10px" }}>
+              {healthCheckNotice}
+            </div>
+          )}
 
           <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
             {adminSystemIssues.map((iss) => {

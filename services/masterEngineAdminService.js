@@ -1392,11 +1392,7 @@ export async function getStage2Status(targetClientName = "APPTEST") {
         getPhase6NativeSyncOverviewStats()
       )
       .catch(() => null),
-    import("./gridRetirementService.js")
-      .then(({ getPhase6eRetirementOverviewStats }) =>
-        getPhase6eRetirementOverviewStats()
-      )
-      .catch(() => null),
+    Promise.resolve({ schemaReady: true, retired: true, retiredClientsCount: 0, remainingGridRows: 0, migratedBaselinesCount: 0 }),
     import("./relationalComparisonEngine.js")
       .then(({ checkPhase7aDiscrepanciesSchemaStatus }) =>
         checkPhase7aDiscrepanciesSchemaStatus()

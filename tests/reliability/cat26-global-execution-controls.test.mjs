@@ -337,16 +337,6 @@ test("Cat26.3: When Alert sweeps toggle is OFF, all alert sweep sequences and tr
     assert.equal(trigRefRes.statusCode, 409);
     assert.equal(trigRefRes.body?.pausedByGlobalControl, true);
 
-    // 6. /api/triage trigger_proactive_checks returns 409 pausedByGlobalControl
-    const { req: proReq, res: proRes } = createMockReqRes({
-      method: "POST",
-      body: { action: "trigger_proactive_checks", automationCommanderSheetId: TEST_AC_ID },
-      sessionUser: { email: "admin@pulsedashboard.co.uk", role: "Admin", isAdmin: true, assignedClients: "*" },
-    });
-    await triageHandler(proReq, proRes);
-    assert.equal(proRes.statusCode, 409);
-    assert.equal(proRes.body?.pausedByGlobalControl, true);
-
     // 7. /api/triage get_supabase_mode_clients reports both booleans accurately
     const { req: supaReq, res: supaRes } = createMockReqRes({
       method: "POST",

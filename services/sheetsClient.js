@@ -137,7 +137,6 @@ async function warnIfRetiredControlPlaneRead_(spreadsheetId, params) {
     if (!matchedRange) return;
 
     const stack = new Error().stack || "";
-    if (stack.includes("controlPlaneMigrationService")) return;
     if (!(await isSupabaseControlPlaneActive())) return;
 
     const callerLines = stack

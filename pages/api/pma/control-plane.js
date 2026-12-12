@@ -4,11 +4,9 @@ import {
   getSupabaseAdmin,
   isSupabaseConfigured,
   isSupabaseControlPlaneActive,
-  setControlPlaneSource,
   shouldDualWriteLegacyControlPlaneSheets,
 } from "../../../services/supabaseClient.js";
 import { redisClient } from "../../../services/redisClient.js";
-import { getControlPlaneStatus, syncControlPlaneToSupabase } from "../../../services/controlPlaneMigrationService.js";
 import { logPmaActivity } from "../../../services/pmaLogger.js";
 import { getAllUsers, createOrUpdateUser, deleteUserByEmail, getCanonicalAcSheetId, clearClientMappingCaches, invalidateUsersCache } from "../../../services/userPermissions.js";
 import { getAllClients, clearAllClientsMemoryCache } from "../../../services/workspaces.js";
@@ -386,8 +384,12 @@ export default async function handler(req, res) {
 
   try {
     if (req.method === "GET") {
-      const status = await getControlPlaneStatus();
-      return res.status(200).json({ success: true, ...status });
+      return res.status(200).json({
+        success: true,
+        supabaseConfigured: isSupabaseConfigured(),
+        activeSource: "supabase",
+        retiredControlPlaneSheetsMigration: true,
+      });
     }
 
     if (req.method !== "POST") {
@@ -395,51 +397,14 @@ export default async function handler(req, res) {
     }
     if (!assertTrustedOrigin(req, res)) return;
 
-    const { action, mode, automationCommanderSheetId } = req.body || {};
+    const { action, automationCommanderSheetId } = req.body || {};
 
     if (!action || action === "status") {
-      const status = await getControlPlaneStatus();
-      return res.status(200).json({ success: true, ...status });
-    }
-
-    if (action === "sync_to_supabase") {
-      const sheets = await getSheetsClient();
-      const acId = automationCommanderSheetId || getCanonicalAcSheetId();
-      const result = await syncControlPlaneToSupabase({
-        sheets,
-        automationCommanderSheetId: acId,
-        userEmail: sessionUser.email || "Admin",
-      });
-      await flushAllAlertMemoryCaches(acId);
-      await refreshPrecomputedAlerts_(sheets, acId);
-      const status = await getControlPlaneStatus();
-      return res.status(200).json({
-        ...result,
-        status,
-      });
-    }
-
-    if (action === "set_source") {
-      if (mode !== "sheets" && mode !== "supabase") {
-        return res.status(400).json({ success: false, error: "Invalid source mode. Expected 'sheets' or 'supabase'." });
-      }
-      const acId = automationCommanderSheetId || getCanonicalAcSheetId();
-      const newMode = await setControlPlaneSource(mode, sessionUser.email || "Admin");
-      await flushAllAlertMemoryCaches(acId);
-      invalidatePrecomputedMemoryCache();
-      await logPmaActivity({
-        automationCommanderSheetId: acId,
-        category: "SYSTEM",
-        action: "CONTROL_PLANE_SOURCE_CHANGED",
-        summary: `Switched active Control Plane source to "${newMode}"`,
-        details: { mode: newMode },
-        userEmail: sessionUser.email || "Admin",
-      });
-      const status = await getControlPlaneStatus();
       return res.status(200).json({
         success: true,
-        activeSource: newMode,
-        status,
+        supabaseConfigured: isSupabaseConfigured(),
+        activeSource: "supabase",
+        retiredControlPlaneSheetsMigration: true,
       });
     }
 

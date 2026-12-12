@@ -45,8 +45,11 @@ export function useTriageEngine({
   const [refreshStatus, setRefreshStatus] = useState("");
   const [systemHealth, setSystemHealth] = useState(null);
   const [checkingSystemHealth, setCheckingSystemHealth] = useState(false);
+  const [rerunningHealthChecks, setRerunningHealthChecks] = useState(false);
+  const [healthCheckNotice, setHealthCheckNotice] = useState("");
   const [clearingApi500Errors, setClearingApi500Errors] = useState(false);
   const latestSystemHealthReqIdRef = useRef(0);
+  const rerunningHealthChecksRef = useRef(false);
   const isAdminUser = Boolean(user && !user.isReadOnly && (user.isAdmin || user.role === "Admin"));
 
   const scopeClients = useCallback((clients) => {
@@ -1467,6 +1470,7 @@ export function useTriageEngine({
       if (latestSystemHealthReqIdRef.current !== reqId) return null;
       if (res.ok && data?.success && data.systemHealth && isMountedRef.current) {
         setSystemHealth(data.systemHealth);
+        if (bustCache) setHealthCheckNotice("");
         return data.systemHealth;
       }
     } catch (err) {
@@ -1474,6 +1478,41 @@ export function useTriageEngine({
       console.warn("Failed to check system health:", err.message);
     } finally {
       if (isMountedRef.current && latestSystemHealthReqIdRef.current === reqId) setCheckingSystemHealth(false);
+    }
+    return null;
+  }, [isAdminUser]);
+
+  const rerunHealthChecks = useCallback(async () => {
+    if (!isAdminUser || rerunningHealthChecksRef.current) return null;
+    const reqId = ++latestSystemHealthReqIdRef.current;
+    rerunningHealthChecksRef.current = true;
+    setRerunningHealthChecks(true);
+    setHealthCheckNotice("");
+    try {
+      const res = await fetch("/api/triage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "rerun_health_checks" }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (latestSystemHealthReqIdRef.current !== reqId) return null;
+      if (res.ok && data?.success && data.systemHealth && isMountedRef.current) {
+        setSystemHealth(data.systemHealth);
+        setHealthCheckNotice(data.message || "");
+        return data.systemHealth;
+      }
+      if (isMountedRef.current) {
+        setHealthCheckNotice(data?.error || "Failed to re-run health checks. Please try again.");
+      }
+    } catch (err) {
+      if (latestSystemHealthReqIdRef.current !== reqId) return null;
+      console.warn("Failed to re-run system health checks:", err?.message || err);
+      if (isMountedRef.current) {
+        setHealthCheckNotice("Failed to re-run health checks. Please try again.");
+      }
+    } finally {
+      rerunningHealthChecksRef.current = false;
+      if (isMountedRef.current) setRerunningHealthChecks(false);
     }
     return null;
   }, [isAdminUser]);
@@ -1503,7 +1542,10 @@ export function useTriageEngine({
   useEffect(() => {
     if (!isAdminUser) return undefined;
     const timer = setInterval(() => {
-      if (typeof document === "undefined" || document.visibilityState === "visible") {
+      if (
+        (typeof document === "undefined" || document.visibilityState === "visible") &&
+        !rerunningHealthChecksRef.current
+      ) {
         refreshSystemHealth(false);
       }
     }, 60000);
@@ -1523,6 +1565,7 @@ export function useTriageEngine({
   return {
     sessionId, setSessionId, totalAlerts, setTotalAlerts, noActionCount, setNoActionCount,
     systemHealth, setSystemHealth, checkingSystemHealth, refreshSystemHealth,
+    rerunningHealthChecks, rerunHealthChecks, healthCheckNotice,
     clearingApi500Errors, clearApi500Errors,
     acknowledgedNoAction, setAcknowledgedNoAction, triageComplete, setTriageComplete,
     claudeAnalysis, setClaudeAnalysis, isAnalyzing, setIsAnalyzing, refreshStatus, setRefreshStatus,

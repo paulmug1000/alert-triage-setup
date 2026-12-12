@@ -6,11 +6,9 @@ import { getSheetsClient, withRetry, extractSheetIdFromUrl } from "./sheetsClien
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { invalidateClientRelationalMasterCache } from "./relationalMasterService.js";
 import { runNativeMasterSync } from "./masterSyncEngine.js";
-import { isValidGoogleScriptUrl } from "./eomTools.js";
 import { getSessionUser, safeCompareSecret } from "./authService.js";
 import { isUserAuthorizedForClient, verifyUserAuthorizedForSheet, getCanonicalAcSheetId, isReadOnlySession } from "./userPermissions.js";
-import { getClientWebAppUrl } from "./workspaces.js";
-import { postGasWebAppLocked, validateDateRange, isNoEndDateSentinel, sanitizeSpreadsheetTerms, isPlaceholderInvoice, isPlaceholderExpense, toSheetDateFormat, NO_END_DATE_SHEET_VALUE } from "../utils/helpers.js";
+import { validateDateRange, isNoEndDateSentinel, sanitizeSpreadsheetTerms, isPlaceholderInvoice, isPlaceholderExpense, toSheetDateFormat, NO_END_DATE_SHEET_VALUE } from "../utils/helpers.js";
 import { colLetterToNum } from "./sheetUtils.js";
 import { canUserOverrideCrm, normalizeOverrideProjectCode } from "../utils/crmSyncPermissions.js";
 import {
@@ -509,22 +507,6 @@ export async function handleGetAppLog(req, res, sheets) {
   }
 }
 
-export async function handleTriggerProactiveChecks(req, res) {
-  try {
-    const gasUrl = (
-      process.env.AUTOMATION_COMMANDER_WEBAPP_URL ||
-      "https://script.google.com/macros/s/AKfycbzVvLSDtqWj3aHcn0UV9VPCybNm82sBNWynMo1-bMpvs3NzerPZXWkrpPJvVHaqDwwy/exec"
-    ).trim();
-    const gasResp = await postGasWebAppLocked(gasUrl, { action: "run_proactive_checks" });
-    const gasData = await gasResp.json().catch(() => ({}));
-    if (!gasData.success) throw new Error(gasData.error || "Failed to trigger Apps Script");
-    return res.status(200).json({ success: true });
-  } catch (err) {
-    console.error("❌ trigger_proactive_checks error:", err);
-    return res.status(500).json({ success: false, error: err.message });
-  }
-}
-
 export async function handleGetSweepSchedule(req, res, sheets) {
   if (!(await requireSystemOrAdmin_(req, res))) return;
   const { automationCommanderSheetId: acIdGetSchedule } = req.body;
@@ -719,94 +701,13 @@ export async function handleTriggerAgentRun(req, res, sheets) {
       return res.status(200).json({ success: true, triggered: types, runId, engine: "supabase" });
     }
 
-    const webAppUrl = await getClientWebAppUrl(sheets, targetClientName, acSheetId);
-    if (!webAppUrl || !isValidGoogleScriptUrl(webAppUrl)) {
-      return res.status(400).json({ success: false, error: `No valid Google Apps Script Web App URL configured for "${targetClientName}"` });
-    }
-
-    const runId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-
-    // Initialize Redis tracking so user can navigate away and return
-    const activeRunObj = { runId, clientName: targetClientName, types, startedAt: Date.now(), status: "running" };
-    await redisClient.set(`active_agent_run:${targetClientName}`, JSON.stringify(activeRunObj), { EX: 1800 });
-    await redisClient.set("active_agent_run:latest", JSON.stringify(activeRunObj), { EX: 1800 });
-
-    const progressKey = `agent_run:${targetClientName}:${runId}`;
-    await redisClient.set(progressKey, JSON.stringify({
-      entries: [{ stage: "init", message: "Contacting client Master Sheet Web App...", at: new Date().toISOString() }],
-      done: false
-    }), { EX: 1800 });
-
-    // Execute via Vercel Pro waitUntil so the response returns to the browser in < 300ms
-    const task = (async () => {
-      const startTime = Date.now();
-      try {
-        console.log(`[Agent run] Invoking Web App for ${targetClientName} (runId: ${runId})...`);
-        const gasResp = await postGasWebAppLocked(webAppUrl, {
-          secret: agentSecret,
-          types,
-          clientName: targetClientName,
-          runId
-        });
-        const gasData = await gasResp.json().catch(() => null);
-        if (gasData && gasData.success === false) {
-          const errMsg = gasData?.error || "Client Web App reported an error during execution";
-          console.error(`[Agent run] Web App reported failure for ${targetClientName}:`, errMsg);
-          const raw = await redisClient.get(progressKey).catch(() => null);
-          const existing = raw ? JSON.parse(raw) : { entries: [], done: false };
-          existing.entries.push({ stage: "error", message: errMsg, at: new Date().toISOString() });
-          existing.done = true;
-          await redisClient.set(progressKey, JSON.stringify(existing), { EX: 1800 }).catch(() => { });
-          await redisClient.set(`active_agent_run:${targetClientName}`, JSON.stringify({
-            runId, clientName: targetClientName, status: "error", error: errMsg, completedAt: Date.now()
-          }), { EX: 600 }).catch(() => { });
-        } else if (gasData && gasData.success) {
-          const raw = await redisClient.get(progressKey).catch(() => null);
-          const existing = raw ? JSON.parse(raw) : { entries: [], done: false };
-          if (!existing.done) {
-            existing.entries.push({ stage: "done", message: "All requested sequences complete.", at: new Date().toISOString() });
-            existing.done = true;
-            await redisClient.set(progressKey, JSON.stringify(existing), { EX: 1800 }).catch(() => { });
-            await redisClient.set(`active_agent_run:${targetClientName}`, JSON.stringify({
-              runId, clientName: targetClientName, status: "completed", done: true, completedAt: Date.now()
-            }), { EX: 600 }).catch(() => { });
-          }
-        }
-      } catch (fetchErr) {
-        const elapsedMs = Date.now() - startTime;
-        console.warn(`[Agent run] Background fetch connection closed for ${targetClientName} after ${elapsedMs}ms:`, fetchErr.message);
-        const raw = await redisClient.get(progressKey).catch(() => null);
-        const existing = raw ? JSON.parse(raw) : { entries: [], done: false };
-
-        // Google Apps Script Web Apps often drop the client HTTP connection after ~30-50s
-        // while the execution continues to completion inside Google Cloud.
-        // If the connection was open for >= 5s, the Web App already received the payload and is executing.
-        // Do NOT mark the run as fatal error / done = true.
-        if (elapsedMs >= 5000 && !existing.done) {
-          existing.entries.push({
-            stage: "info",
-            message: "Automation sequence in progress (Google Apps Script executing in background)...",
-            at: new Date().toISOString()
-          });
-          await redisClient.set(progressKey, JSON.stringify(existing), { EX: 1800 }).catch(() => { });
-        } else if (!existing.done) {
-          // Immediate failure (< 5s), e.g. invalid URL or DNS error
-          existing.entries.push({ stage: "error", message: `Failed to connect to client Web App: ${fetchErr.message}`, at: new Date().toISOString() });
-          existing.done = true;
-          await redisClient.set(progressKey, JSON.stringify(existing), { EX: 1800 }).catch(() => { });
-          await redisClient.set(`active_agent_run:${targetClientName}`, JSON.stringify({
-            runId, clientName: targetClientName, status: "error", error: fetchErr.message, completedAt: Date.now()
-          }), { EX: 600 }).catch(() => { });
-        }
-      }
-    })();
-
-    waitUntil(task);
-
-    return res.status(200).json({ success: true, triggered: types, runId });
+    return res.status(404).json({
+      success: false,
+      error: `Client "${targetClientName}" is not registered in the Supabase master engine.`,
+    });
   } catch (err) {
     console.error(`trigger_agent_run error for "${targetClientName}":`, err);
-    return res.status(500).json({ success: false, error: `Failed to reach client Web App: ${err.message}` });
+    return res.status(500).json({ success: false, error: err.message || "Failed to trigger agent run." });
   }
 }
 
@@ -1014,65 +915,9 @@ export async function handleResolveCrmSyncBlock(req, res, sheets) {
       });
     }
 
-    // Fallback for legacy GAS sheet masters
-    const rawSecret = process.env.CRON_SECRET || process.env.AGENT_TRIGGER_SECRET || "";
-    const agentSecret = String(rawSecret).replace(/^["']|["']$/g, "").trim();
-    if (!agentSecret) {
-      return res.status(500).json({ success: false, error: "Agent trigger secret is not configured on server." });
-    }
-
-    const webAppUrl = await getClientWebAppUrl(sheets, cleanClientName, acId);
-    if (!webAppUrl || !isValidGoogleScriptUrl(webAppUrl)) {
-      return res.status(400).json({ success: false, error: `No valid automation endpoint configured for "${cleanClientName}".` });
-    }
-
-    const gasResp = await postGasWebAppLocked(webAppUrl, {
-      secret: agentSecret,
-      types: ["crm"],
-      clientName: cleanClientName,
-      allowCrmSwingOverride: isOverride,
-      overrideApprovedBy: userEmail,
-    });
-    const gasData = await gasResp.json().catch(() => null);
-    if (!gasResp.ok || (gasData && gasData.success === false)) {
-      return res.status(500).json({
-        success: false,
-        error: gasData?.error || `CRM sync failed (HTTP ${gasResp.status}).`,
-      });
-    }
-
-    if (isOverride) {
-      await clearCachedProactiveTypeForClient({
-        sheets,
-        acId,
-        clientName: supaCtx?.clientName || cleanClientName,
-        alertType: "crm_sync_blocked",
-        alertKey: alertKey || `crm_sync_blocked|${supaCtx?.clientName || cleanClientName}`,
-        rowIndex,
-        sessionId,
-        sessionUser,
-        isSystemAuthorized: Boolean(req.isSystemAuthorized),
-      });
-    }
-
-    await logPmaActivity(sheets, {
-      automationCommanderSheetId: acId,
-      clientName: supaCtx?.clientName || cleanClientName,
-      category: "CRM",
-      action: isOverride ? "CRM Sync Override Approved" : "CRM Sync Retried",
-      summary: isOverride
-        ? `Approved CRM job-count swing override for ${cleanClientName} by ${userEmail}`
-        : `Triggered CRM sync retry for ${cleanClientName} by ${userEmail}`,
-      details: { mode: cleanMode, userEmail },
-    }).catch(() => { });
-
-    return res.status(200).json({
-      success: true,
-      resolved: isOverride,
-      stillBlocked: false,
-      message: isOverride
-        ? "Override approved and CRM sync completed."
-        : "CRM sync retry triggered. Refresh alerts once complete.",
+    return res.status(404).json({
+      success: false,
+      error: `Client "${cleanClientName}" is not registered in the Supabase master engine.`,
     });
   } catch (err) {
     console.error(`resolve_crm_sync_block error for "${cleanClientName}":`, err);

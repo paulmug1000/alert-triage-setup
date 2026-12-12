@@ -82,7 +82,6 @@ const {
 } = await import("../../services/clientSettingsService.js");
 const {
   saveClientSetupConfig,
-  saveDeploymentUrl,
   getClientSetupStatusForPortal,
 } = await import("../../services/setupService.js");
 const {
@@ -868,15 +867,6 @@ test("Cat16.S2: setupService guards sb- virtual IDs & Setup API routes execute z
     userEmail: ADMIN_USER.email,
   });
   assert.equal(Boolean(saveCfg?.success || saveCfg), true);
-
-  // saveDeploymentUrl updates Supabase cleanly without calling Sheets
-  const depRes = await saveDeploymentUrl(null, {
-    clientName: f.clientName,
-    masterSheetId: f.masterSheetId,
-    deploymentUrl: "https://script.google.com/macros/s/test/exec",
-    userEmail: ADMIN_USER.email,
-  });
-  assert.equal(Boolean(depRes?.success || depRes), true);
 
   // getClientSetupStatusForPortal checks Supabase first without Sheets
   const portalStatus = await getClientSetupStatusForPortal({

@@ -8,7 +8,7 @@ import {
   getSheetGid,
   applySheetFontFormat,
 } from "./sheetsClient.js";
-import { toSheetDateFormat, postGasWebAppLocked, sanitizeSpreadsheetTerms, formatSafeApiError } from "../utils/helpers.js";
+import { toSheetDateFormat, sanitizeSpreadsheetTerms, formatSafeApiError } from "../utils/helpers.js";
 import {
   sanitizeFormulaInput,
   formatTextForSheetUserEntered,
@@ -786,19 +786,7 @@ export async function syncOutgNotesAndTriggerRefresh_(sheets, { sheetIdClean, ta
       ? recomputeClientComparisonsInSupabase(sheets, supaCtx.clientName || tenantClient).catch((e) =>
         console.warn("Background refreshOutgoings call failed:", e.message)
       )
-      : (() => {
-        const cronSecret = process.env.CRON_SECRET || process.env.AGENT_TRIGGER_SECRET || "";
-        const acWebAppUrl = (process.env.AUTOMATION_COMMANDER_WEBAPP_URL || "").trim();
-        if (cronSecret && acWebAppUrl) {
-          return postGasWebAppLocked(acWebAppUrl, {
-            action: "refreshOutgoings",
-            clientSheetId: sheetIdClean,
-            masterSheetId: targetMasterId,
-            secret: cronSecret,
-          }).catch((e) => console.warn("Background refreshOutgoings call failed:", e.message));
-        }
-        return Promise.resolve();
-      })();
+      : Promise.resolve();
     try {
       waitUntil(refreshPromise);
     } catch (_) { }
@@ -1924,22 +1912,8 @@ export async function handleFireOutgoingsPull(req, res, sheets) {
       return res.status(200).json({ success: true, engine: "supabase" });
     }
 
-    const cronSecret = process.env.CRON_SECRET || process.env.AGENT_TRIGGER_SECRET || "";
-    const acWebAppUrl = (process.env.AUTOMATION_COMMANDER_WEBAPP_URL || "").trim();
-    if (!cronSecret || !acWebAppUrl) {
-      return res.status(500).json({ success: false, error: "Server CRON_SECRET or webhook endpoint is not configured." });
-    }
-    const gasResp = await postGasWebAppLocked(acWebAppUrl, {
-      action: "refreshOutgoings",
-      clientSheetId: pullClientIdClean,
-      masterSheetId: pullMasterIdClean,
-      secret: cronSecret,
-    });
-    const gasData = await gasResp.json().catch(() => ({}));
-    console.log(`  📋 fire_outgoings_pull GAS call: ${gasData.success ? "OK" : gasData.error || "no response"}`);
-    return res.status(200).json({ success: true });
+    return res.status(404).json({ success: false, error: "Client not found in Supabase master engine." });
   } catch (err) {
-    console.log(`  ⚠ fire_outgoings_pull GAS call failed (non-fatal): ${err.message}`);
     const callerUser = req?._liveSessionUser || getSessionUser(req);
     return res.status(200).json({ success: false, error: formatSafeApiError(err, callerUser, "Failed to refresh outgoings.") });
   }

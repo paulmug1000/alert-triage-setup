@@ -1,9 +1,9 @@
 import { createHash } from "crypto";
-import { isPlaceholderInvoice, isPlaceholderExpense, toSheetDateFormat, toInputDateFormat, postGasWebAppLocked, isVariableRetainerRow, isFixedScheduleRetainer, parseVariableRetainerTag, computeInclusiveRetainerMonths, sanitizeSpreadsheetTerms } from "../utils/helpers.js";
+import { isPlaceholderInvoice, isPlaceholderExpense, toSheetDateFormat, toInputDateFormat, isVariableRetainerRow, isFixedScheduleRetainer, parseVariableRetainerTag, computeInclusiveRetainerMonths, sanitizeSpreadsheetTerms } from "../utils/helpers.js";
 import { serialToDate, formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import { withRetry, colIndexToLetter, applySheetFontFormat, getSheetGid, sanitizeFormulaInput } from "./sheetsClient.js";
 import { formatTextForSheetUserEntered } from "../utils/helpers.js";
-import { getClientWebAppUrl, getAllClients } from "./workspaces.js";
+import { getAllClients } from "./workspaces.js";
 import { redisClient, scanRedisKeys } from "./redisClient.js";
 import { ensureAlertMemoryTab, queryAlertMemoryTargeted, updateAlertMemoryRowsBatch, appendAlertMemoryRow, updateHandledAlertHashesBatch, invalidateAlertMemoryCache } from "./alertMemory.js";
 import { applyAlertRemovalToTriageData, PRECOMPUTED_KEY, scheduleWaitUntil_, writePrecomputedCache, TRIAGE_SESSION_TTL_SECONDS, writeTriageSessionWithCappedTtl_ } from "./alertState.js";
@@ -4698,20 +4698,6 @@ export async function handleClassifyPLCategory(sheets, {
         supaCtx?.masterSheetId || masterSheetId || null,
         ["outgoings", "budget", "expenses", "cash", "views", "dashboard"]
       ).catch(() => { });
-    } else {
-      const webAppUrl = await getClientWebAppUrl(sheets, clientName, automationCommanderSheetId);
-      if (webAppUrl) {
-        const secret = (process.env.AGENT_TRIGGER_SECRET || "").trim();
-        if (secret) {
-          postGasWebAppLocked(webAppUrl, { secret, action: "push_outgoings", clientName }).catch(err => {
-            console.warn("⚠️ Master WebApp push_outgoings error:", err.message);
-          });
-
-          postGasWebAppLocked(webAppUrl, { secret, action: "sync_expense_breakdown", clientName }).catch(syncErr => {
-            console.warn("⚠️ Master WebApp sync_expense_breakdown error:", syncErr.message);
-          });
-        }
-      }
     }
   };
 

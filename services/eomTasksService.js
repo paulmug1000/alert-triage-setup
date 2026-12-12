@@ -19,7 +19,7 @@ import {
   fetchClientBankReconciliationStatus,
   invalidateBankReconStatusCache,
 } from "./bankReconciliationStatusService.js";
-import { matchesClientName, sanitizeSpreadsheetTerms, postGasWebAppLocked } from "../utils/helpers.js";
+import { matchesClientName, sanitizeSpreadsheetTerms } from "../utils/helpers.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { resolveSupabaseSheetContext, flushImmediateAndScheduleBackgroundClientRecomputes } from "./masterEngineService.js";
 import {
@@ -49,7 +49,6 @@ import {
   invalidateEomMemoryCache_,
   isDateMatchJs_,
   isEomSupabaseSeededV2_,
-  isValidGoogleScriptUrl,
   loadAllClientRoutingRows_,
   mergeCanonicalFyHeaderRow_,
   mirrorEomStatusSheetUpdate_,
@@ -3390,62 +3389,10 @@ export async function handleEomPullFreshPl(req, res, sheets) {
       return res.status(200).json({ success: true, message: "Fresh P&L pulled successfully" });
     }
 
-    const routing = await resolveClientRoutingRow_(sheets, automationCommanderSheetId, clientName);
-    if (!routing) {
-      return res.status(404).json({
-        success: false,
-        error: `Client "${clientName}" configuration not found.`
-      });
-    }
-    const webAppUrl = routing.webAppUrl;
-    if (!webAppUrl) {
-      return res.status(400).json({
-        success: false,
-        error: isAdmin ? `No Master Web App URL configured for "${clientName}"` : `Accounting sync service is not configured for "${clientName}".`
-      });
-    }
-    if (!isValidGoogleScriptUrl(webAppUrl)) {
-      return res.status(400).json({
-        success: false,
-        error: isAdmin ? "Invalid Master Web App URL: Target must be a Google Apps Script Web App ending with /exec." : "Invalid accounting sync service endpoint."
-      });
-    }
-
-    const secret = (process.env.AGENT_TRIGGER_SECRET || "").trim();
-    if (!secret) {
-      return res.status(500).json({
-        success: false,
-        error: isAdmin ? "AGENT_TRIGGER_SECRET is not configured on server" : "Accounting sync service is not configured."
-      });
-    }
-    const gasResp = await postGasWebAppLocked(webAppUrl, { secret, action: "pull_pl", clientName });
-
-    const gasText = await gasResp.text();
-    let gasData = null;
-    try { gasData = JSON.parse(gasText); } catch (e) { }
-    if (!gasData) {
-      console.error(`❌ Master Web App pull_pl failed (HTTP ${gasResp.status}):`, gasText.slice(0, 300));
-      return res.status(502).json({
-        success: false,
-        error: isAdmin
-          ? `Client Master Web App returned HTTP ${gasResp.status} (${gasText.slice(0, 120).replace(/<[^>]*>/g, '').trim() || 'non-JSON'}). Please verify deployment permissions.`
-          : "Accounting sync service returned an unexpected response. Please contact an administrator."
-      });
-    }
-    if (!gasData.success) {
-      return res.status(200).json({ success: false, error: isAdmin ? (gasData.error || "P&L pull failed") : sanitizeSpreadsheetTerms(gasData.error || "P&L pull failed") });
-    }
-
-    logPmaActivity(sheets, {
-      automationCommanderSheetId,
-      clientName,
-      category: "EOM",
-      action: "Pulled Fresh P&L",
-      summary: `Pulled fresh P&L data for ${clientName}`,
-      details: { clientName }
-    }).catch(e => console.error("PMA log failed:", e));
-
-    return res.status(200).json({ success: true, message: gasData.message || "Fresh P&L pulled successfully" });
+    return res.status(404).json({
+      success: false,
+      error: `Client "${clientName}" configuration not found.`,
+    });
   } catch (err) {
     console.error("❌ eom_pull_fresh_pl error:", err);
     return res.status(500).json({ success: false, error: isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message) });
@@ -3472,20 +3419,13 @@ export async function handleEomPushOutgoings(req, res, sheets) {
     }
     const clientSheetId = routing.clientSheetId;
     const masterSheetId = routing.masterSheetId;
-    const webAppUrl = routing.webAppUrl;
     const supaCtx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: masterSheetId });
     const isSupabaseMaster = Boolean(supaCtx && supaCtx.masterMode === "supabase");
 
-    if (!masterSheetId || (!webAppUrl && !isSupabaseMaster)) {
+    if (!masterSheetId || !isSupabaseMaster) {
       return res.status(400).json({
         success: false,
-        error: isAdmin ? `Missing master sheet ID or Web App URL for "${clientName}"` : `Accounting sync service is not configured for "${clientName}".`
-      });
-    }
-    if (!isSupabaseMaster && !isValidGoogleScriptUrl(webAppUrl)) {
-      return res.status(400).json({
-        success: false,
-        error: isAdmin ? "Invalid Master Web App URL: Target must be a Google Apps Script Web App ending with /exec." : "Invalid accounting sync service endpoint."
+        error: isAdmin ? `Client "${clientName}" is not registered in Supabase.` : `Accounting sync service is not configured for "${clientName}".`
       });
     }
 
@@ -3553,52 +3493,16 @@ export async function handleEomPushOutgoings(req, res, sheets) {
       }));
     }
 
-    // 2. Execute pushOutgoings natively when in Supabase engine mode, or via Master Web App otherwise
-    let gasData = null;
-    if (isSupabaseMaster) {
-      gasData = await pushOutgoingsToClientSheetNative(sheets, supaCtx.clientName || clientName, {
-        includeUnreconciled: isInclUnrec,
-        ...(isPureRelMaster ? { selectedCheckboxes: checkboxRow } : {}),
+    // 2. Execute pushOutgoings natively
+    const gasData = await pushOutgoingsToClientSheetNative(sheets, supaCtx.clientName || clientName, {
+      includeUnreconciled: isInclUnrec,
+      ...(isPureRelMaster ? { selectedCheckboxes: checkboxRow } : {}),
+    });
+    if (!gasData || gasData.success === false) {
+      return res.status(200).json({
+        success: false,
+        error: isAdmin ? (gasData?.error || "Push outgoings failed") : "Push outgoings failed.",
       });
-      if (!gasData || gasData.success === false) {
-        return res.status(200).json({
-          success: false,
-          error: isAdmin ? (gasData?.error || "Push outgoings failed") : "Push outgoings failed.",
-        });
-      }
-    } else {
-      const secret = (process.env.AGENT_TRIGGER_SECRET || "").trim();
-      if (!secret) {
-        return res.status(500).json({
-          success: false,
-          error: isAdmin ? "AGENT_TRIGGER_SECRET is not configured on server" : "Accounting sync service is not configured."
-        });
-      }
-      const action = isInclUnrec ? "push_outgoings_with_pl_adds" : "push_outgoings";
-      const functionName = isInclUnrec ? "pushOutgoingsWithPLAddsToClientSheet" : "pushOutgoingsToClientSheet";
-
-      const gasResp = await postGasWebAppLocked(webAppUrl, {
-        secret,
-        action,
-        functionName,
-        includeUnreconciled: isInclUnrec,
-        clientName
-      });
-
-      const gasText = await gasResp.text();
-      try { gasData = JSON.parse(gasText); } catch (e) { }
-      if (!gasData) {
-        console.error(`❌ Master Web App ${action} failed (HTTP ${gasResp.status}):`, gasText.slice(0, 300));
-        return res.status(502).json({
-          success: false,
-          error: isAdmin
-            ? `Client Master Web App returned HTTP ${gasResp.status} (${gasText.slice(0, 120).replace(/<[^>]*>/g, '').trim() || 'non-JSON'}). Please verify deployment permissions.`
-            : "Accounting sync service is temporarily unavailable. Please try again."
-        });
-      }
-      if (!gasData.success) {
-        return res.status(200).json({ success: false, error: isAdmin ? (gasData.error || "Push outgoings failed") : "Push outgoings failed." });
-      }
     }
 
     // 3. Check quarantined categories and whether the relevant EoM month was pushed

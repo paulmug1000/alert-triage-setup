@@ -98,11 +98,6 @@ const { loadRelationalKeyInfoContext } = await import("../../services/relational
 const { getMasterKeyInfoSettings } = await import("../../services/setupService.js");
 const { computePushOutgoingsGridEdits_ } = await import("../../services/nativeOutgoingsSyncService.js");
 const { handleEomGetPlCompData, handleEomLoadBankAccounts } = await import("../../services/eomTools.js");
-const {
-  verifyZeroGridReadiness,
-  verifyBlueprintRetirementReadiness,
-  retireClientTabBlueprints,
-} = await import("../../services/gridRetirementService.js");
 const { setControlPlaneSource } = await import("../../services/supabaseClient.js");
 
 function makeStrictHarness(fixture, extraOpts = {}) {
@@ -1825,23 +1820,6 @@ test("Cat8.12: Phase 9D zero-blueprint EoM, Setup, Bridge, Grid/Blueprint Retire
 
     assert.equal(blueprintQueryCount, 0, "Zero pulse_client_tab_blueprints queries across Phase 9D runtime");
     assert.equal(rawSheets.__calls.length, 0, "Zero Google Sheets calls across Phase 9D runtime");
-
-    // 2f. Grid & Blueprint Retirement readiness under empty pulse_client_tab_blueprints
-    forbidBlueprints = false;
-    const zeroGrid = await verifyZeroGridReadiness({ clientName: fixture.clientName });
-    assert.equal(zeroGrid.results[0]?.ready, true, `Zero-grid blockers: ${zeroGrid.results[0]?.blockers?.join(", ")}`);
-    assert.equal(zeroGrid.results[0]?.blueprintTabsCount, 0);
-    assert.equal(zeroGrid.results[0]?.blueprintRetired, true);
-
-    const bpReady = await verifyBlueprintRetirementReadiness({ clientName: fixture.clientName });
-    assert.equal(bpReady.results[0]?.ready, true, `Blueprint blockers: ${bpReady.results[0]?.blockers?.join(", ")}`);
-    assert.equal(bpReady.results[0]?.alreadyRetired, true);
-    assert.equal(bpReady.results[0]?.burnInBridgeActive, true);
-
-    const retireDry = await retireClientTabBlueprints(fixture.clientName);
-    assert.equal(retireDry.dryRun, true);
-    assert.equal(retireDry.wouldPurgeBlueprintRows, 0);
-    assert.equal(retireDry.ready, true);
   } finally {
     await setControlPlaneSource("sheets").catch(() => {});
   }

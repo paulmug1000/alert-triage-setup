@@ -4,7 +4,6 @@ import { getSheetsClient } from "../../../services/sheetsClient.js";
 import {
   resolveAuthorizedApiTenant,
   isReadOnlySession,
-  getCanonicalAcSheetId,
 } from "../../../services/userPermissions.js";
 import { redisClient, ensureRedisConnected } from "../../../services/redisClient.js";
 import { invalidatePmaClientCache } from "../../../services/cacheService.js";
@@ -12,15 +11,12 @@ import { resolveSupabaseSheetContext } from "../../../services/masterEngineServi
 import { runNativeMasterSync } from "../../../services/masterSyncEngine.js";
 import { getGlobalExecutionControls } from "../../../services/globalExecutionControlsService.js";
 import { getSupabaseAdmin } from "../../../services/supabaseClient.js";
-import { getClientWebAppUrl } from "../../../services/workspaces.js";
 import { logPulseActivity } from "../../../services/pulseLogger.js";
 import { assertClientPortalLive, getClientSetupConfig } from "../../../services/setupService.js";
 import {
   assertTrustedOrigin,
   getCrmDisplayName,
   sanitizeSpreadsheetTerms,
-  postGasWebAppLocked,
-  isValidGoogleScriptUrl,
 } from "../../../utils/helpers.js";
 
 export const config = {
@@ -524,111 +520,13 @@ export default async function handler(req, res) {
 
         waitUntil(nativeTask);
       } else {
-        const acSheetId = getCanonicalAcSheetId();
-        const webAppUrl = await getClientWebAppUrl(sheets, verifiedClientName, acSheetId);
-        const rawSecret = process.env.CRON_SECRET || process.env.AGENT_TRIGGER_SECRET || "";
-        const agentSecret = String(rawSecret).replace(/^["']|["']$/g, "").trim();
-
-        if (!webAppUrl || !isValidGoogleScriptUrl(webAppUrl) || !agentSecret) {
-          if (redisClient?.isOpen) {
-            await redisClient.del(activeKey).catch(() => {});
-          }
-          return res.status(400).json({
-            success: false,
-            error: `CRM sync is not configured for ${verifiedClientName}.`,
-          });
+        if (redisClient?.isOpen) {
+          await redisClient.del(activeKey).catch(() => {});
         }
-
-        const gasTask = (async () => {
-          const startTime = Date.now();
-          try {
-            const gasResp = await postGasWebAppLocked(webAppUrl, {
-              secret: agentSecret,
-              types: ["crm"],
-              clientName: verifiedClientName,
-              runId,
-            });
-            const gasData = await gasResp.json().catch(() => null);
-            await invalidatePortalClientCaches_(unwrapped, rawClientSheetId, supaCtx?.masterSheetId);
-
-            if (gasData && gasData.success === false) {
-              const errMsg = gasData?.error || `Could not complete ${displayCrm} sync.`;
-              if (redisClient?.isOpen) {
-                const raw = await redisClient.get(progressKey).catch(() => null);
-                const existing = raw ? JSON.parse(raw) : { entries: [], done: false };
-                existing.entries.push({ stage: "error", message: errMsg, at: new Date().toISOString() });
-                existing.done = true;
-                await redisClient.set(progressKey, JSON.stringify(existing), { EX: 1800 }).catch(() => {});
-                await redisClient
-                  .set(
-                    activeKey,
-                    JSON.stringify({
-                      runId,
-                      clientName: verifiedClientName,
-                      status: "error",
-                      error: errMsg,
-                      completedAt: Date.now(),
-                    }),
-                    { EX: 600 }
-                  )
-                  .catch(() => {});
-              }
-            } else if (gasData && gasData.success && redisClient?.isOpen) {
-              const raw = await redisClient.get(progressKey).catch(() => null);
-              const existing = raw ? JSON.parse(raw) : { entries: [], done: false };
-              if (!existing.done) {
-                existing.done = true;
-                await redisClient.set(progressKey, JSON.stringify(existing), { EX: 1800 }).catch(() => {});
-                await redisClient
-                  .set(
-                    activeKey,
-                    JSON.stringify({
-                      runId,
-                      clientName: verifiedClientName,
-                      status: "completed",
-                      done: true,
-                      completedAt: Date.now(),
-                    }),
-                    { EX: 600 }
-                  )
-                  .catch(() => {});
-              }
-            }
-          } catch (fetchErr) {
-            const elapsedMs = Date.now() - startTime;
-            if (redisClient?.isOpen) {
-              const raw = await redisClient.get(progressKey).catch(() => null);
-              const existing = raw ? JSON.parse(raw) : { entries: [], done: false };
-              if (elapsedMs >= 5000 && !existing.done) {
-                existing.entries.push({
-                  stage: "info",
-                  message: `Syncing with ${displayCrm}…`,
-                  at: new Date().toISOString(),
-                });
-                await redisClient.set(progressKey, JSON.stringify(existing), { EX: 1800 }).catch(() => {});
-              } else if (!existing.done) {
-                existing.entries.push({ stage: "error", message: fetchErr.message, at: new Date().toISOString() });
-                existing.done = true;
-                await redisClient.set(progressKey, JSON.stringify(existing), { EX: 1800 }).catch(() => {});
-                await redisClient
-                  .set(
-                    activeKey,
-                    JSON.stringify({
-                      runId,
-                      clientName: verifiedClientName,
-                      status: "error",
-                      error: fetchErr.message,
-                      completedAt: Date.now(),
-                    }),
-                    { EX: 600 }
-                  )
-                  .catch(() => {});
-              }
-            }
-          }
-        })();
-
-        waitUntil(gasTask);
+        return res.status(400).json({
+          success: false,
+          error: `CRM sync is not configured for ${verifiedClientName}.`,
+        });
       }
 
       logPulseActivity(sheets, {

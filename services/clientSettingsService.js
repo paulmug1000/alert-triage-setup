@@ -19,14 +19,13 @@ import { getSheetsClient, withRetry } from "./sheetsClient.js";
 import { redisClient, ensureRedisConnected } from "./redisClient.js";
 import { sanitizeFormulaInput, unwrapSheetId } from "./userPermissions.js";
 import {
-  postGasWebAppLocked,
   DEFAULT_STALE_PUSH_DAYS,
   parseStalePushDays,
   DEFAULT_AUTO_MATCH_DRAFTS,
   parseAutoMatchDrafts,
 } from "../utils/helpers.js";
 import { assertExternalCrmSpreadsheet } from "./googleSheetService.js";
-import { clearAllClientsMemoryCache, getClientWebAppUrl } from "./workspaces.js";
+import { clearAllClientsMemoryCache } from "./workspaces.js";
 import { clearSsrClientsMemoryCache } from "./ssrSession.js";
 import {
   resolveSupabaseSheetContext,
@@ -3914,61 +3913,13 @@ export async function refreshChartOfAccountsService({ clientName, masterSheetId 
   let refreshError = null;
   const resolvedName = supaCtx?.clientName || clientName;
 
-  if (supaCtx?.masterMode === "supabase" && supaCtx.clientId) {
-    try {
-      const legacySheets = supaCtx.clientMode === "supabase" ? null : await getSheetsClient();
-      gasResult = await refreshNativeChartOfAccounts(legacySheets, resolvedName);
-    } catch (err) {
-      refreshError = err;
-      console.warn("Could not refresh chart of accounts:", err.message);
-    }
-
-    if (gasResult && gasResult.success === false) {
-      throw new Error(gasResult.error || "Failed to refresh chart of accounts.");
-    }
-
-    const sb = getSupabaseAdmin();
-    let chartOfAccounts = [];
-    if (sb) {
-      const tki = await loadTenantKeyInfo(supaCtx.clientId, { bypassCache: true, supabase: sb }).catch(() => null);
-      chartOfAccounts = Array.isArray(tki?.chart_of_accounts) ? tki.chart_of_accounts.filter(Boolean) : [];
-      if (chartOfAccounts.length === 0) {
-        const syncCfg = await loadTenantConnectorConfig(supaCtx, { supabase: sb }).catch(() => null);
-        if (Array.isArray(syncCfg?.accounting_coa_categories) && syncCfg.accounting_coa_categories.length > 0) {
-          chartOfAccounts = syncCfg.accounting_coa_categories.map((c) => String(c || "").trim()).filter(Boolean);
-        }
-      }
-    }
-
-    if (refreshError && chartOfAccounts.length === 0) {
-      throw refreshError;
-    }
-
-    clearClientSettingsMemoryCache_(clientName, { includeCrmPreview: false });
-    if (redisClient?.isOpen && clientName) {
-      try {
-        await redisClient.del(getSettingsRedisKey(clientName));
-      } catch { }
-    }
-
-    return {
-      success: true,
-      message: gasResult?.message || "Successfully fetched chart of accounts.",
-      chartOfAccounts
-    };
+  if (!supaCtx || supaCtx.masterMode !== "supabase" || !supaCtx.clientId) {
+    throw new Error(`Client "${clientName}" is not registered in Supabase.`);
   }
 
-  const sheets = await getSheetsClient();
   try {
-    const webAppUrl = await getClientWebAppUrl(sheets, clientName, "12B2zv_2GVqFvjCECIPTF-CMzSwTAD3dZU-R5INy0X9M");
-
-    if (webAppUrl) {
-      const secret = (process.env.AGENT_TRIGGER_SECRET || "").trim();
-      if (secret) {
-        const resp = await postGasWebAppLocked(webAppUrl, { secret, action: "refresh_chart_of_accounts", clientName });
-        gasResult = await resp.json().catch(() => null);
-      }
-    }
+    const legacySheets = supaCtx.clientMode === "supabase" ? null : await getSheetsClient();
+    gasResult = await refreshNativeChartOfAccounts(legacySheets, resolvedName);
   } catch (err) {
     refreshError = err;
     console.warn("Could not refresh chart of accounts:", err.message);
@@ -3978,13 +3929,18 @@ export async function refreshChartOfAccountsService({ clientName, masterSheetId 
     throw new Error(gasResult.error || "Failed to refresh chart of accounts.");
   }
 
-  const coaResp = await withRetry(() => sheets.spreadsheets.values.get({
-    spreadsheetId: masterSheetId,
-    range: "KeyInfo!AW2:AW",
-    valueRenderOption: "FORMATTED_VALUE"
-  }));
-
-  const chartOfAccounts = (coaResp.data.values || []).map(r => String(r[0] || "").trim()).filter(Boolean);
+  const sb = getSupabaseAdmin();
+  let chartOfAccounts = [];
+  if (sb) {
+    const tki = await loadTenantKeyInfo(supaCtx.clientId, { bypassCache: true, supabase: sb }).catch(() => null);
+    chartOfAccounts = Array.isArray(tki?.chart_of_accounts) ? tki.chart_of_accounts.filter(Boolean) : [];
+    if (chartOfAccounts.length === 0) {
+      const syncCfg = await loadTenantConnectorConfig(supaCtx, { supabase: sb }).catch(() => null);
+      if (Array.isArray(syncCfg?.accounting_coa_categories) && syncCfg.accounting_coa_categories.length > 0) {
+        chartOfAccounts = syncCfg.accounting_coa_categories.map((c) => String(c || "").trim()).filter(Boolean);
+      }
+    }
+  }
 
   if (refreshError && chartOfAccounts.length === 0) {
     throw refreshError;
@@ -3994,7 +3950,7 @@ export async function refreshChartOfAccountsService({ clientName, masterSheetId 
   if (redisClient?.isOpen && clientName) {
     try {
       await redisClient.del(getSettingsRedisKey(clientName));
-    } catch (e) { }
+    } catch { }
   }
 
   return {
@@ -4015,67 +3971,31 @@ export async function pullFreshPlCategoriesService({ clientName, masterSheetId }
   let gasResult = null;
   const resolvedName = supaCtx?.clientName || clientName;
 
-  if (supaCtx?.masterMode === "supabase" && supaCtx.clientId) {
-    try {
-      gasResult = await pullLivePLToSupabaseNative(null, resolvedName);
-    } catch (err) {
-      console.warn("Could not pull fresh P&L categories:", err.message);
-    }
-
-    const sb = getSupabaseAdmin();
-    const tki = sb
-      ? await loadTenantKeyInfo(supaCtx.clientId, { bypassCache: true, supabase: sb }).catch(() => null)
-      : null;
-    const plCategories = Array.isArray(tki?.pl_categories) ? tki.pl_categories.filter(Boolean) : [];
-    const sheetRemainingCategories = computeRemainingPlCategories(
-      plCategories,
-      tki?.accounting_category_mappings || {}
-    );
-
-    clearClientSettingsMemoryCache_(clientName, { includeCrmPreview: false });
-    if (redisClient?.isOpen && clientName) {
-      try {
-        await redisClient.del(getSettingsRedisKey(clientName));
-      } catch { }
-    }
-
-    return {
-      success: true,
-      message: gasResult?.message || "Successfully pulled fresh P&L data.",
-      plCategories,
-      sheetRemainingCategories
-    };
+  if (!supaCtx || supaCtx.masterMode !== "supabase" || !supaCtx.clientId) {
+    throw new Error(`Client "${clientName}" is not registered in Supabase.`);
   }
 
-  const sheets = await getSheetsClient();
   try {
-    const webAppUrl = await getClientWebAppUrl(sheets, clientName, "12B2zv_2GVqFvjCECIPTF-CMzSwTAD3dZU-R5INy0X9M");
-
-    if (webAppUrl) {
-      const secret = (process.env.AGENT_TRIGGER_SECRET || "").trim();
-      if (secret) {
-        const resp = await postGasWebAppLocked(webAppUrl, { secret, action: "pull_pl", clientName });
-        gasResult = await resp.json().catch(() => null);
-      }
-    }
+    gasResult = await pullLivePLToSupabaseNative(null, resolvedName);
   } catch (err) {
     console.warn("Could not pull fresh P&L categories:", err.message);
   }
 
-  const plResp = await withRetry(() => sheets.spreadsheets.values.batchGet({
-    spreadsheetId: masterSheetId,
-    ranges: ["KeyInfo!BE2:BE", "KeyInfo!BG2:BG"],
-    valueRenderOption: "FORMATTED_VALUE"
-  }));
-
-  const plCategories = (plResp.data.valueRanges?.[0]?.values || []).map(r => String(r[0] || "").trim()).filter(Boolean);
-  const sheetRemainingCategories = (plResp.data.valueRanges?.[1]?.values || []).map(r => String(r[0] || "").trim()).filter(Boolean);
+  const sb = getSupabaseAdmin();
+  const tki = sb
+    ? await loadTenantKeyInfo(supaCtx.clientId, { bypassCache: true, supabase: sb }).catch(() => null)
+    : null;
+  const plCategories = Array.isArray(tki?.pl_categories) ? tki.pl_categories.filter(Boolean) : [];
+  const sheetRemainingCategories = computeRemainingPlCategories(
+    plCategories,
+    tki?.accounting_category_mappings || {}
+  );
 
   clearClientSettingsMemoryCache_(clientName, { includeCrmPreview: false });
   if (redisClient?.isOpen && clientName) {
     try {
       await redisClient.del(getSettingsRedisKey(clientName));
-    } catch (e) { }
+    } catch { }
   }
 
   return {
@@ -4093,83 +4013,32 @@ export async function pullCrmDataService({ clientName, masterSheetId, userEmail 
   if (!masterSheetId) throw new Error("Missing masterSheetId");
 
   const supaCtx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: masterSheetId }).catch(() => null);
-  let crmTool = "";
-  if (supaCtx?.masterMode === "supabase" && supaCtx.clientId) {
-    const sb = getSupabaseAdmin();
-    const tki = sb
-      ? await loadTenantKeyInfo(supaCtx.clientId, { bypassCache: true, supabase: sb }).catch(() => null)
-      : null;
-    crmTool = String(tki?.crm_tool || "").trim();
-  } else {
-    const sheetsPre = await getSheetsClient();
-    const crmToolResp = await withRetry(() => sheetsPre.spreadsheets.values.get({
-      spreadsheetId: masterSheetId,
-      range: "KeyInfo!Q8",
-      valueRenderOption: "FORMATTED_VALUE"
-    })).catch(() => ({ data: { values: [[""]] } }));
-    crmTool = String(crmToolResp.data?.values?.[0]?.[0] || "").trim();
+  if (!supaCtx || supaCtx.masterMode !== "supabase" || !supaCtx.clientId) {
+    throw new Error(`Client "${clientName}" is not registered in Supabase.`);
   }
+  const sb = getSupabaseAdmin();
+  const tki = sb
+    ? await loadTenantKeyInfo(supaCtx.clientId, { bypassCache: true, supabase: sb }).catch(() => null)
+    : null;
+  const crmTool = String(tki?.crm_tool || "").trim();
 
   if (!crmTool || crmTool.toLowerCase() === "none") {
     throw new Error("No CRM tool is configured for this client. Connect a CRM integration first.");
   }
 
-  let pullResult = null;
-  let availableCrmHeaders = [];
-  let rawCrmRows = [];
-  let previewMappedJobs = [];
-  let previewConfirmedJobs = [];
-  let previewPipelineJobs = [];
-
-  if (supaCtx && supaCtx.masterMode === "supabase") {
-    pullResult = await runNativeMasterAmdAction({
-      sheets: null,
-      clientName: supaCtx.clientName || clientName,
-      amdAction: "pull_crm",
-      userEmail: userEmail || "Admin",
-    });
-    invalidateClientRelationalMasterCache(supaCtx.clientName || clientName);
-    const { dfcGrid, crmListGrid } = await loadRelationalCrmPreviewGrids_(supaCtx);
-    availableCrmHeaders = (dfcGrid[0] || []).map(h => String(h || "").trim()).filter(Boolean);
-    rawCrmRows = dfcGrid.slice(1);
-    previewMappedJobs = sliceNonEmptyCrmColumns_(crmListGrid, 3, 0, 12);
-    previewConfirmedJobs = sliceNonEmptyCrmColumns_(crmListGrid, 3, 103, 115);
-    previewPipelineJobs = sliceNonEmptyCrmColumns_(crmListGrid, 3, 124, 136);
-  } else {
-    const sheets = await getSheetsClient();
-    const webAppUrl = await getClientWebAppUrl(sheets, clientName, "12B2zv_2GVqFvjCECIPTF-CMzSwTAD3dZU-R5INy0X9M");
-    if (!webAppUrl) {
-      throw new Error("Master sheet automation URL not found for this client.");
-    }
-    const secret = (process.env.AGENT_TRIGGER_SECRET || "").trim();
-    if (!secret) {
-      throw new Error("AGENT_TRIGGER_SECRET is not configured on server.");
-    }
-    const resp = await postGasWebAppLocked(webAppUrl, { secret, action: "pull_crm", clientName });
-    pullResult = await resp.json().catch(() => null);
-    if (!resp.ok || (pullResult && pullResult.success === false)) {
-      throw new Error(pullResult?.error || "Failed to pull CRM data from Master sheet.");
-    }
-
-    const crmResp = await withRetry(() => sheets.spreadsheets.values.batchGet({
-      spreadsheetId: masterSheetId,
-      ranges: [
-        "DataFromCRM!A1:ZZ",
-        "CRMList!A4:M",
-        "CRMList!CZ4:DL",
-        "CRMList!DU4:EG"
-      ],
-      valueRenderOption: "FORMATTED_VALUE"
-    }));
-
-    const cVals = crmResp.data.valueRanges || [];
-    const rawCrmData = cVals[0]?.values || [];
-    availableCrmHeaders = (rawCrmData[0] || []).map(h => String(h || "").trim()).filter(Boolean);
-    rawCrmRows = rawCrmData.slice(1);
-    previewMappedJobs = (cVals[1]?.values || []).filter(r => r && r.some(cell => String(cell).trim() !== ""));
-    previewConfirmedJobs = (cVals[2]?.values || []).filter(r => r && r.some(cell => String(cell).trim() !== ""));
-    previewPipelineJobs = (cVals[3]?.values || []).filter(r => r && r.some(cell => String(cell).trim() !== ""));
-  }
+  const pullResult = await runNativeMasterAmdAction({
+    sheets: null,
+    clientName: supaCtx.clientName || clientName,
+    amdAction: "pull_crm",
+    userEmail: userEmail || "Admin",
+  });
+  invalidateClientRelationalMasterCache(supaCtx.clientName || clientName);
+  const { dfcGrid, crmListGrid } = await loadRelationalCrmPreviewGrids_(supaCtx);
+  const availableCrmHeaders = (dfcGrid[0] || []).map(h => String(h || "").trim()).filter(Boolean);
+  const rawCrmRows = dfcGrid.slice(1);
+  const previewMappedJobs = sliceNonEmptyCrmColumns_(crmListGrid, 3, 0, 12);
+  const previewConfirmedJobs = sliceNonEmptyCrmColumns_(crmListGrid, 3, 103, 115);
+  const previewPipelineJobs = sliceNonEmptyCrmColumns_(crmListGrid, 3, 124, 136);
 
   clearClientSettingsMemoryCache_(clientName, { includeCrmPreview: true });
   if (redisClient?.isOpen && clientName) {

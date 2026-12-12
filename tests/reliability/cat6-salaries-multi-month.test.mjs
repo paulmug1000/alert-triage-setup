@@ -371,11 +371,11 @@ test("Cat6-MultiMonth.5: GET /api/pma/salaries returns full-precision numeric fi
   assert.equal(typeof m0.summaryNum?.totalCostBeforeEA, "number");
   assert.equal(typeof m0.employeeAmounts?.[0]?.numeric?.salary, "number");
 
-  // Rule 13 coordinate stripping preserved
-  assert.equal(m0.colStartIdx, undefined);
-  assert.equal(m0.colStartLetter, undefined);
-  assert.equal(m0.colEndLetter, undefined);
-  assert.equal(m0.employeeAmounts?.[0]?.sheetRow, undefined);
+  // Option 2: structural coordinates stay unified across Admin & ClientManager while sheet IDs remain absent
+  assert.equal(mgrGetRes.body.masterSheetId, undefined);
+  assert.equal(mgrGetRes.body.clientSheetId, undefined);
+  assert.equal(typeof m0.colStartIdx, "number");
+  assert.equal(typeof m0.employeeAmounts?.[0]?.sheetRow, "number");
 });
 
 test("Cat6-MultiMonth.6: SalariesView preserves Cat6 contracts, sentence case, and zero spreadsheet terms in new UI", () => {

@@ -1051,7 +1051,7 @@ export function SalaryIncreasesModal({
                     style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px", background: "#ffffff" }}
                   >
                     {activeEmployees.map((e) => (
-                      <option key={e.sheetRow} value={String(e.sheetRow)}>
+                      <option key={e.budgetItemUuid || e.employeeUuid || e.sheetRow} value={String(e.sheetRow ?? e.budgetItemUuid ?? "")}>
                         {e.name} ({formatMoney2(e.equivSalary)})
                       </option>
                     ))}

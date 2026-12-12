@@ -364,15 +364,12 @@ export default async function handler(req, res) {
       if (!val || typeof val !== "object") return val;
       if (Array.isArray(val)) return val.map((item) => redactNonAdminReconPayload_(item));
       const copy = { ...val };
-      delete copy.sheetRow;
-      delete copy.colLetter;
-      delete copy.rawVal;
+      if (typeof copy.rawVal === "string" && copy.rawVal.trim().startsWith("=")) {
+        delete copy.rawVal;
+      }
       delete copy.cellRef;
       delete copy.reconSheetId;
       delete copy.reconSheetUrl;
-      delete copy.requestedRowNum;
-      delete copy.targetAdjustmentRow;
-      delete copy.cashTabSheetId;
       if (typeof copy.formattedValue === "string" && copy.formattedValue.trim().startsWith("=")) {
         copy.formattedValue = "";
       }

@@ -85,20 +85,11 @@ export default async function handler(req, res) {
         if (!sessionUser.isAdmin && budgetData) {
           const cleanBudget = {
             ...budgetData,
-            ...(Array.isArray(budgetData.unnamedExpenses)
-              ? {
-                  unnamedExpenses: budgetData.unnamedExpenses.map((u) => {
-                    if (!u || typeof u !== "object") return u;
-                    const { sheetRow: _sr, ...uRest } = u;
-                    return uRest;
-                  }),
-                }
-              : {}),
             fyConfigs: Array.isArray(budgetData.fyConfigs)
-              ? budgetData.fyConfigs.map(({ totalCol, startCol, count, ...fyRest }) => ({
+              ? budgetData.fyConfigs.map((fyRest) => ({
                   ...fyRest,
                   monthCols: Array.isArray(fyRest.monthCols)
-                    ? fyRest.monthCols.map(({ colIdx, colLetter, tabName, ...mRest }) => mRest)
+                    ? fyRest.monthCols.map(({ tabName: _tn, ...mRest }) => mRest)
                     : fyRest.monthCols,
                 }))
               : budgetData.fyConfigs,
@@ -116,44 +107,9 @@ export default async function handler(req, res) {
       );
       if (!sessionUser.isAdmin && data) {
         const stripMonthTabNames = (months) =>
-          Array.isArray(months) ? months.map(({ tabName, colLetter, colIdx, ...mRest }) => mRest) : months;
-        const redactExpRow = (exp) => {
-          if (!exp || typeof exp !== "object") return exp;
-          const { sheetRow: _sr, fyData, ...expRest } = exp;
-          const cleanFyData = fyData && typeof fyData === "object"
-            ? Object.fromEntries(
-                Object.entries(fyData).map(([fyKey, fyEntry]) => [
-                  fyKey,
-                  fyEntry && typeof fyEntry === "object"
-                    ? {
-                        ...fyEntry,
-                        months: Array.isArray(fyEntry.months)
-                          ? fyEntry.months.map(({ colLetter: _cl, colIdx: _ci, ...mRest }) => mRest)
-                          : fyEntry.months,
-                      }
-                    : fyEntry,
-                ])
-              )
-            : fyData;
-          return {
-            ...expRest,
-            ...(cleanFyData !== undefined ? { fyData: cleanFyData } : {}),
-          };
-        };
+          Array.isArray(months) ? months.map(({ tabName: _tn, ...mRest }) => mRest) : months;
         const cleanData = {
           ...data,
-          fyConfigs: Array.isArray(data.fyConfigs)
-            ? data.fyConfigs.map(({ totalColLetter: _tcl, monthCols, ...fyRest }) => ({
-                ...fyRest,
-                monthCols: Array.isArray(monthCols)
-                  ? monthCols.map(({ colLetter: _cl, colIdx: _ci, ...mcRest }) => mcRest)
-                  : monthCols,
-              }))
-            : data.fyConfigs,
-          expenses: Array.isArray(data.expenses) ? data.expenses.map(redactExpRow) : data.expenses,
-          fyYears: Array.isArray(data.fyYears)
-            ? data.fyYears.map(({ totalColLetter: _tcl2, ...fyRest }) => fyRest)
-            : data.fyYears,
           months: stripMonthTabNames(data.months),
         };
         delete cleanData.reconSheetId;
@@ -223,8 +179,10 @@ export default async function handler(req, res) {
       const outgoingItemUuid = req.body?.outgoingItemUuid || null;
       const sanitizeExpResult = (r) => {
         if (sessionUser.isAdmin || !r || typeof r !== "object") return r;
-        const { sheetRow: _sr, ...rest } = r;
-        return rest;
+        const out = { ...r };
+        if (typeof out.message === "string") out.message = sanitizeSpreadsheetTerms(out.message);
+        if (typeof out.error === "string") out.error = sanitizeSpreadsheetTerms(out.error);
+        return out;
       };
       // Action: save_metadata (Category, VAT, Delivery %)
       if (action === "save_metadata") {
@@ -308,13 +266,7 @@ export default async function handler(req, res) {
         if (result?.requiresFormulaOverride) {
           return res.status(result.statusCode || 409).json(result);
         }
-        if (!sessionUser.isAdmin && Array.isArray(result?.createdCategories)) {
-          return res.status(200).json({
-            ...result,
-            createdCategories: result.createdCategories.map(({ sheetRow: _sr, ...rest }) => rest),
-          });
-        }
-        return res.status(200).json(result);
+        return res.status(200).json(sanitizeExpResult(result));
       }
 
       // Action: add_expense (add into first available empty row)

@@ -4284,7 +4284,7 @@ export default function OutgoingsView({
                       </td>
                     </tr>
                   ) : filteredContractors.map((contractor, rowIdx) => (
-                    <tr key={contractor.sheetRow} style={{ background: rowIdx % 2 === 0 ? "#fff" : "#fafbfd" }}>
+                    <tr key={contractor.outgoingItemUuid || contractor.sheetRow || rowIdx} style={{ background: rowIdx % 2 === 0 ? "#fff" : "#fafbfd" }}>
                       <td style={{ padding: "8px 12px", borderBottom: "1px solid #eee", borderRight: "1px solid #e0e0e0", fontSize: "12px", background: rowIdx % 2 === 0 ? "#fff" : "#fafbfd", position: "sticky", left: 0, zIndex: 10, verticalAlign: "top" }}>
                         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "6px" }}>
                           <div
@@ -4473,7 +4473,7 @@ export default function OutgoingsView({
                             )}
                             {isInlineEditing ? (
                               <input
-                                key={`outgoings-edit-${contractor.sheetRow}-${m.colLetter}`}
+                                key={`outgoings-edit-${contractor.outgoingItemUuid || contractor.sheetRow}-${m.isoMonth || m.monthKey || m.colLetter}`}
                                 data-pma-sum-ignore="true"
                                 type="text"
                                 inputMode="decimal"

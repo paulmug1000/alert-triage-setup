@@ -1549,7 +1549,9 @@ export async function handleUpdateCellNote(req, res, sheets) {
 
     return res.status(200).json({
       success: true,
-      ...(sessionUser.isAdmin ? { tab: targetTab, sheetRow: rowNum, colLetter: finalColLetter } : {}),
+      ...(sessionUser.isAdmin ? { tab: targetTab } : {}),
+      sheetRow: rowNum,
+      colLetter: finalColLetter,
       note: cleanNote,
     });
   } catch (err) {

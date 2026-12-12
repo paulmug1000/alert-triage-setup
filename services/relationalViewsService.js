@@ -2766,13 +2766,13 @@ export async function importPayrollMonthDirect({
       null;
     const outEmp = {
       ...emp,
+      sheetRow: emp.sheetRow ?? matchedEmp?.sheet_row_num ?? null,
       employeeUuid: matchedEmp?.id || null,
       employeeName: emp.name || matchedEmp?.employee_name || "",
       monthKey: targetMonthKey || null,
       monthLabel: targetMonthStr,
-      ...(isAdmin ? { colStartLetter: startColLetter } : {}),
+      colStartLetter: startColLetter,
     };
-    if (!isAdmin) delete outEmp.sheetRow;
     return outEmp;
   });
   const blockingNames = new Set(blockingForecastEmployees.map((e) => e.name));

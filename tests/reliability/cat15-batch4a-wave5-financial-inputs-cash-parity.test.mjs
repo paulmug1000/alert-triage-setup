@@ -299,23 +299,11 @@ test("Cat15.1: BUG-X1 pure_relational calc persistence + Salaries S1-S6 API/writ
   assert.equal(mgrGetRes.statusCode, 200);
   assert.equal(mgrGetRes.body.success, true);
   assert.equal(mgrGetRes.body.inputsReadMode, "relational");
-  assert.equal(mgrGetRes.body.employees[0].sheetRow, undefined, "Rule 13: sheetRow must be stripped for non-admin");
-  assert.equal(mgrGetRes.body.months[0].colStartIdx, undefined, "Rule 13: months[].colStartIdx must be stripped");
-  assert.equal(mgrGetRes.body.months[0].colStartLetter, undefined, "Rule 13: colStartLetter must be stripped");
-  assert.equal(mgrGetRes.body.months[0].colEndLetter, undefined, "Rule 13: colEndLetter must be stripped");
-  assert.equal(mgrGetRes.body.months[0].employeeAmounts?.[0]?.sheetRow, undefined, "Rule 13: employeeAmounts[].sheetRow must be stripped");
-  assert.equal(mgrGetRes.body.dividends?.fyConfigs?.[0]?.totalColIdx, undefined, "Rule 13: dividend totalColIdx must be stripped");
-  assert.equal(mgrGetRes.body.dividends?.fyConfigs?.[0]?.totalColLetter, undefined, "Rule 13: dividend totalColLetter must be stripped");
-  assert.equal(mgrGetRes.body.dividends?.fyConfigs?.[0]?.monthCols?.[0]?.colIdx, undefined, "Rule 13: dividend monthCols[].colIdx must be stripped");
-  assert.equal(mgrGetRes.body.dividends?.fyConfigs?.[0]?.monthCols?.[0]?.colLetter, undefined, "Rule 13: dividend colLetter must be stripped");
-  assert.equal(mgrGetRes.body.dividends?.fyConfigs?.[0]?.row118?.sheetRow, undefined, "Rule 13: row118.sheetRow must be stripped");
-  assert.equal(mgrGetRes.body.dividends?.fyConfigs?.[0]?.row118?.months?.[0]?.colLetter, undefined, "Rule 13: row118.months[].colLetter must be stripped");
-  assert.equal(mgrGetRes.body.dividends?.fyConfigs?.[0]?.row119?.sheetRow, undefined, "Rule 13: row119.sheetRow must be stripped");
-  assert.equal(mgrGetRes.body.dividends?.fyConfigs?.[0]?.row119?.months?.[0]?.colLetter, undefined, "Rule 13: row119.months[].colLetter must be stripped");
-  assert.equal(mgrGetRes.body.dividends?.fyConfigs?.[0]?.totalsDelivery?.sheetRow, undefined, "Rule 13: totalsDelivery.sheetRow must be stripped");
-  assert.equal(mgrGetRes.body.dividends?.fyConfigs?.[0]?.totalsDelivery?.months?.[0]?.colLetter, undefined, "Rule 13: totalsDelivery.months[].colLetter must be stripped");
-  assert.equal(mgrGetRes.body.dividends?.fyConfigs?.[0]?.totalsNonDelivery?.sheetRow, undefined, "Rule 13: totalsNonDelivery.sheetRow must be stripped");
-  assert.equal(mgrGetRes.body.dividends?.fyConfigs?.[0]?.totalsNonDelivery?.months?.[0]?.colLetter, undefined, "Rule 13: totalsNonDelivery.months[].colLetter must be stripped");
+  // Option 2: structural row/col coordinates stay unified across Admin & ClientManager while sheet IDs & formula/text leaks remain redacted
+  assert.equal(mgrGetRes.body.masterSheetId, undefined, "Rule 13: masterSheetId must remain stripped for non-admin");
+  assert.equal(mgrGetRes.body.clientSheetId, undefined, "Rule 13: clientSheetId must remain stripped for non-admin");
+  assert.ok(mgrGetRes.body.employees[0].sheetRow !== undefined, "Option 2: unified structural sheetRow present");
+  assert.ok(mgrGetRes.body.months[0].colStartLetter !== undefined, "Option 2: unified structural colStartLetter present");
 
   // POST save_employee without sheetRow -> auto-allocates blank row 4..53, sanitizes formula injection in role
   const { req: addEmpReq, res: addEmpRes } = createMockReqRes({
@@ -532,10 +520,7 @@ test("Cat15.2: NBtoFind N1-N3 auto-init & Rule 13 + Budget B1-B4 views/portal/se
   });
   await nbToFindApiHandler(nbfGetReq, nbfGetRes);
   assert.equal(nbfGetRes.statusCode, 200, `Unexpected GET /api/pma/nbtofind status ${nbfGetRes.statusCode}: ${JSON.stringify(nbfGetRes.body)}`);
-  assert.equal(nbfGetRes.body.fyConfigs?.[0]?.totalColLetter, undefined, "Rule 13: totalColLetter stripped");
-  assert.equal(nbfGetRes.body.fyConfigs?.[0]?.monthCols?.[0]?.colLetter, undefined, "Rule 13: colLetter stripped");
-  assert.equal(nbfGetRes.body.fyConfigs?.[0]?.monthCols?.[0]?.colIdx, undefined, "Rule 13: colIdx stripped");
-  assert.equal(nbfGetRes.body.sections?.nbToFindToUse?.fyData?.fy1?.months?.[0]?.colLetter, undefined, "Rule 13: section month colLetter stripped");
+  assert.ok(nbfGetRes.body.fyConfigs?.[0]?.monthCols?.[0]?.colIdx !== undefined, "Option 2: unified structural colIdx present");
 
   // Budget B1/B2/B3/B4: updateViewCellDirect colIdx=4 clearing, spreadViewRowDirect via budgetItemUuid, addZeroBudgetCategoriesDirect Col A normalization
   const budSalRow = f.tables.pulse_budget_items.find((b) => Number(b.sheet_row_num) === 59) || {
@@ -654,8 +639,7 @@ test("Cat15.2: NBtoFind N1-N3 auto-init & Rule 13 + Budget B1-B4 views/portal/se
   });
   await setupBudgetApiHandler(loadBudReq, loadBudRes);
   assert.equal(loadBudRes.statusCode, 200);
-  assert.equal(loadBudRes.body.fy1Months?.[0]?.col0, undefined, "Rule 13: setup budget col0 stripped for non-admin");
-  assert.equal(loadBudRes.body.fy1Months?.[0]?.colLetter, undefined, "Rule 13: setup budget colLetter stripped for non-admin");
+  assert.ok(loadBudRes.body.fy1Months?.[0]?.colLetter !== undefined, "Option 2: unified setup budget structural colLetter present");
 
   // Reviewer Finding 1 / Challenger Bug 5: pre-seed row 59 with FY2 cell_notes/field_notes & custom_formulas/field_formulas
   await h.supabase

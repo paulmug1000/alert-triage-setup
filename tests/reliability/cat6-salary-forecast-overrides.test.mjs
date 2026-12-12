@@ -296,7 +296,7 @@ test("Cat6.2: POST/GET /api/pma/salaries forecast overrides (single, range, onwa
   assert.equal(junEmp.isActual, false);
   assert.equal(junEmp.isForecastOverride, true);
   assert.equal(junEmp.type, "forecast_override");
-  assert.equal(junEmp.sheetRow, undefined, "Rule 13: sheetRow stripped for non-admin");
+  assert.equal(typeof junEmp.sheetRow, "number", "Option 2: unified structural sheetRow present");
   assert.ok(String(junEmp.defaultForecastSalary || "").includes("5,000"), "Default FTE forecast salary preserved");
 
   const aprMonth = mgrGetRes.body.months.find((m) => m.isoMonth === "2026-04");

@@ -2889,7 +2889,7 @@ export async function handleEomGetPlCompData(req, res, sheets) {
       const header = row1[monthIndicesStandard[idx]] || `Month ${idx + 1}`;
       return {
         colIndex: idx,
-        ...(isAdmin ? { colLetter } : {}),
+        colLetter,
         monthKey: toMonthKeyFromHdr(header),
         header,
         checked: String(f87Values[idx] || "").toUpperCase() === "TRUE"
@@ -2900,7 +2900,7 @@ export async function handleEomGetPlCompData(req, res, sheets) {
       const header = row1[monthIndicesWithAdds[idx]] || `Month ${idx + 1}`;
       return {
         colIndex: idx,
-        ...(isAdmin ? { colLetter } : {}),
+        colLetter,
         monthKey: toMonthKeyFromHdr(header),
         header,
         checked: String(t87Values[idx] || "").toUpperCase() === "TRUE"
@@ -3030,7 +3030,7 @@ export async function handleEomGetPlCompData(req, res, sheets) {
               const matchesIfExcluded = Math.abs(plT - outExcl) < 0.05;
               const remainingDiff = Math.round((plT - outExcl) * 100) / 100;
               return {
-                ...(isAdmin ? { colLetter: m.colLetter } : {}),
+                colLetter: m.colLetter,
                 monthHeader: m.header,
                 plTotal: plT,
                 plTotalFormatted: formatCurrencyNum(plT),
@@ -3096,7 +3096,7 @@ export async function handleEomGetPlCompData(req, res, sheets) {
                 const matchesIfExcluded = Math.abs(plT - outExcl) < 0.05;
                 const remainingDiff = Math.round((plT - outExcl) * 100) / 100;
                 return {
-                  ...(isAdmin ? { colLetter: m.colLetter } : {}),
+                  colLetter: m.colLetter,
                   monthHeader: m.header,
                   plTotal: plT,
                   plTotalFormatted: formatCurrencyNum(plT),

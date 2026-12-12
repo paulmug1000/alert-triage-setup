@@ -76,58 +76,9 @@ function sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin) {
     };
   }
   if (!isSysAdmin) {
-    const { sheetRow: _sr, ...rest } = out;
-    out = rest;
-    if (Array.isArray(out.unnamedWithBudget)) {
-      out = {
-        ...out,
-        unnamedWithBudget: out.unnamedWithBudget.map((entry) => {
-          if (!entry || typeof entry !== "object") return entry;
-          const { sheetRow: _entryRow, ...entryRest } = entry;
-          return entryRest;
-        }),
-      };
-    }
-    if (Array.isArray(out.items)) {
-      out = {
-        ...out,
-        items: out.items.map((entry) => {
-          if (!entry || typeof entry !== "object") return entry;
-          const { matchedBudgetRow: _mbr, ...entryRest } = entry;
-          return entryRest;
-        }),
-      };
-    }
-    if (Array.isArray(out.matched)) {
-      out = {
-        ...out,
-        matched: out.matched.map((entry) => {
-          if (!entry || typeof entry !== "object") return entry;
-          const { sheetRow: _msr, ...entryRest } = entry;
-          return entryRest;
-        }),
-      };
-    }
-    if (Array.isArray(out.budgetOnly)) {
-      out = {
-        ...out,
-        budgetOnly: out.budgetOnly.map((entry) => {
-          if (!entry || typeof entry !== "object") return entry;
-          const { sheetRow: _bsr, ...entryRest } = entry;
-          return entryRest;
-        }),
-      };
-    }
-    if (Array.isArray(out.categories)) {
-      out = {
-        ...out,
-        categories: out.categories.map((entry) => {
-          if (!entry || typeof entry !== "object") return entry;
-          const { matchedBudgetRow: _mbr, ...entryRest } = entry;
-          return entryRest;
-        }),
-      };
-    }
+    out = { ...out };
+    if (typeof out.message === "string") out.message = sanitizeSpreadsheetTerms(out.message);
+    if (typeof out.error === "string") out.error = sanitizeSpreadsheetTerms(out.error);
   }
   return out;
 }

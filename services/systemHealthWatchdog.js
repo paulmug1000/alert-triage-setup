@@ -840,6 +840,86 @@ export function compareStage5SeriesParity_({
   };
 }
 
+/**
+ * Evaluates pure-relational forensic invariants for a single client:
+ *   1. Orphaned foreign keys (`accounting_invoice_id`, `accounting_direct_cost_id`, `retainer_period_id`)
+ *   2. Stale `pulse_jobs` scalar columns vs `semantic_formulas._computed` (> 0.05)
+ */
+export function evaluateClientForensicInvariants_({
+  clientName = "",
+  jobs = [],
+  jobInvoices = [],
+  jobExpenses = [],
+  accountingInvoiceIds = new Set(),
+  accountingDirectCostIds = new Set(),
+  retainerPeriodIds = new Set(),
+} = {}) {
+  let orphanAccountingInvIds = 0;
+  let orphanRetainerPeriodIds = 0;
+  let orphanDirectCostIds = 0;
+  let formulaDriftCount = 0;
+  const samples = [];
+  const pushSample = (msg) => {
+    if (samples.length < 8) samples.push(msg);
+  };
+
+  for (const inv of jobInvoices || []) {
+    if (!inv) continue;
+    if (inv.accounting_invoice_id && !accountingInvoiceIds.has(inv.accounting_invoice_id)) {
+      orphanAccountingInvIds++;
+      pushSample(`inv(${String(inv.id || "").slice(0, 8)}): missing accounting_invoice_id ${inv.accounting_invoice_id}`);
+    }
+    if (inv.retainer_period_id && !retainerPeriodIds.has(inv.retainer_period_id)) {
+      orphanRetainerPeriodIds++;
+      pushSample(`inv(${String(inv.id || "").slice(0, 8)}): missing retainer_period_id ${inv.retainer_period_id}`);
+    }
+  }
+
+  for (const exp of jobExpenses || []) {
+    if (!exp) continue;
+    if (exp.accounting_direct_cost_id && !accountingDirectCostIds.has(exp.accounting_direct_cost_id)) {
+      orphanDirectCostIds++;
+      pushSample(`exp(${String(exp.id || "").slice(0, 8)}): missing accounting_direct_cost_id ${exp.accounting_direct_cost_id}`);
+    }
+  }
+
+  for (const j of jobs || []) {
+    if (!j || isBlankTemplatePulseJob_(j)) continue;
+    const computed =
+      j.semantic_formulas && typeof j.semantic_formulas === "object" && j.semantic_formulas._computed && typeof j.semantic_formulas._computed === "object"
+        ? j.semantic_formulas._computed
+        : null;
+    if (!computed) continue;
+    for (const field of ["revenue", "direct_costs", "recharged_expenses"]) {
+      const fStr = j.semantic_formulas?.[field] ?? j.field_formulas?.[field];
+      if (!fStr || (typeof fStr === "string" && fStr.trim() === "")) continue;
+      const rawComp = computed[field];
+      if (rawComp === undefined || rawComp === null || rawComp === "") continue;
+      const compNum = Number(rawComp);
+      if (!Number.isFinite(compNum)) continue;
+      const storedNum = Number(j[field] || 0);
+      if (Math.abs(storedNum - compNum) > 0.05) {
+        formulaDriftCount++;
+        const label = [j.customer_name, j.job_name].filter(Boolean).join(" — ") || String(j.id || "").slice(0, 8);
+        pushSample(`job(${label}).${field}: stored=${storedNum} vs _computed=${compNum}`);
+      }
+    }
+  }
+
+  const totalIssues =
+    orphanAccountingInvIds + orphanRetainerPeriodIds + orphanDirectCostIds + formulaDriftCount;
+  if (totalIssues === 0) return null;
+  return {
+    clientName,
+    orphanAccountingInvIds,
+    orphanRetainerPeriodIds,
+    orphanDirectCostIds,
+    formulaDriftCount,
+    totalIssues,
+    samples,
+  };
+}
+
 async function safeWatchdogQuery_(fn) {
   try {
     return await fn();
@@ -940,6 +1020,7 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
   const crmBurstClients = [];
   const stage5HealthIssues = [];
   const bridgeCapacityOverflowClients = [];
+  const forensicIntegrityIssues = [];
   const telemetryNowMs = Date.now();
 
   const addErrorSample = (clientName, loc, tabLabel = "") => {
@@ -986,7 +1067,7 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
     const cJobs = await fetchPagedWatchdogRows_(
       client,
       "pulse_jobs",
-      "id, client_id, tab_type, retainer_series_id, sheet_row_num, sheet_child_row_count, customer_name, job_name, project_code, revenue, direct_costs, recharged_expenses, jc_job_revenue, jc_start_date, jc_end_date, start_date, end_date, date_confirmed, is_job_costing, custom_formulas, extra_fields, created_at",
+      "id, client_id, tab_type, retainer_series_id, sheet_row_num, sheet_child_row_count, customer_name, job_name, project_code, start_date, end_date, revenue, direct_costs, recharged_expenses, jc_job_revenue, jc_start_date, jc_end_date, date_confirmed, is_job_costing, custom_formulas, field_formulas, semantic_formulas, extra_fields, created_at",
       (q) => q.eq("client_id", c.id)
     );
     if (!isTestWatchdogClient_(cName)) {
@@ -1134,22 +1215,28 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
       });
     }
 
-    // 2b. Ghost formula-only slots & duplicate =AG/=AH clones on the same job
+    // 2b. Ghost formula-only slots & duplicate =AG/=AH clones on the same job + 2c. Forensic FK/scalar invariants
+    let cInvs = [];
+    let cExps = [];
+    let slotTablesLoaded = false;
     try {
-      const [cInvs, cExps] = await Promise.all([
+      const [invsRes, expsRes] = await Promise.all([
         fetchPagedWatchdogRows_(
           client,
           "pulse_job_invoices",
-          "id, job_id, row_offset, slot_index, amount, invoice_ref, send_date, status, of_which_recharged, cost_month, is_placeholder, custom_formulas, cell_notes, field_notes",
+          "id, job_id, row_offset, slot_index, amount, invoice_ref, send_date, status, of_which_recharged, cost_month, is_placeholder, accounting_invoice_id, retainer_period_id, custom_formulas, cell_notes, field_notes",
           (q) => q.eq("client_id", c.id)
-        ).catch(() => []),
+        ),
         fetchPagedWatchdogRows_(
           client,
           "pulse_job_expenses",
-          "id, job_id, row_offset, slot_index, amount, external_app_id, description, received_date, status, is_placeholder, custom_formulas, cell_notes, field_notes",
+          "id, job_id, row_offset, slot_index, amount, external_app_id, description, received_date, status, is_placeholder, accounting_direct_cost_id, custom_formulas, cell_notes, field_notes",
           (q) => q.eq("client_id", c.id)
-        ).catch(() => []),
+        ),
       ]);
+      cInvs = invsRes;
+      cExps = expsRes;
+      slotTablesLoaded = true;
 
       let ghostCount = 0;
       let duplicateCloneCount = 0;
@@ -1222,6 +1309,35 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
       const prevClientIssues = (Array.isArray(prevTelemetry?.ghostSlotIssues) ? prevTelemetry.ghostSlotIssues : [])
         .filter((x) => x?.clientName === cName);
       ghostSlotIssues.push(...prevClientIssues);
+    }
+
+    // 2c. Forensic relational invariants (orphan FKs + stale job scalar vs semantic_formulas._computed)
+    try {
+      if (!slotTablesLoaded) throw new Error("Skipped forensic FK check because child slot tables failed to load");
+      const [acctInvs, acctExps, retPeriods] = await Promise.all([
+        fetchPagedWatchdogRows_(client, "accounting_invoices", "id", (q) => q.eq("client_id", c.id)),
+        fetchPagedWatchdogRows_(client, "accounting_direct_costs", "id", (q) => q.eq("client_id", c.id)),
+        fetchPagedWatchdogRows_(client, "pulse_retainer_periods", "id", (q) => q.eq("client_id", c.id)),
+      ]);
+      const forensicIssue = evaluateClientForensicInvariants_({
+        clientName: cName,
+        jobs: cJobs,
+        jobInvoices: cInvs,
+        jobExpenses: cExps,
+        accountingInvoiceIds: new Set((acctInvs || []).map((r) => r.id)),
+        accountingDirectCostIds: new Set((acctExps || []).map((r) => r.id)),
+        retainerPeriodIds: new Set((retPeriods || []).map((r) => r.id)),
+      });
+      if (forensicIssue) forensicIntegrityIssues.push(forensicIssue);
+    } catch (subErr) {
+      telemetryErrors.push({
+        clientName: cName,
+        check: "forensic_invariants",
+        error: String(subErr?.message || subErr).slice(0, 200),
+      });
+      const prevForensic = (Array.isArray(prevTelemetry?.forensicIntegrityIssues) ? prevTelemetry.forensicIntegrityIssues : [])
+        .filter((x) => x?.clientName === cName);
+      forensicIntegrityIssues.push(...prevForensic);
     }
 
     // 3 & 4. Critical Formula Errors Across Live Relational Statement & Rollup Tables
@@ -1672,6 +1788,7 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
     crmBurstClients,
     stage5HealthIssues,
     bridgeCapacityOverflowClients,
+    forensicIntegrityIssues,
     stuckRepackClients,
     telemetryErrors,
   };
@@ -2542,6 +2659,29 @@ export async function getSystemHealthSummary({ bypassCache = false, sb: sbOverri
   });
   if (api500Issue) {
     issues.push(api500Issue);
+  }
+
+  // 19. Relational forensic invariants (orphan accounting/retainer FKs & scalar vs _computed drift)
+  const forensicIssues = (
+    Array.isArray(integrityTelemetry?.forensicIntegrityIssues)
+      ? integrityTelemetry.forensicIntegrityIssues
+      : []
+  ).filter((f) => f?.clientName && !isTestWatchdogClient_(f.clientName));
+  if (forensicIssues.length > 0) {
+    issues.push({
+      id: "relational_forensic_integrity",
+      severity: "critical",
+      immediateEmail: true,
+      needsEmail: true,
+      title: `Relational FK or formula drift detected across ${forensicIssues.length} client(s)`,
+      detail: forensicIssues
+        .slice(0, 5)
+        .map(
+          (f) =>
+            `${f.clientName} (${f.totalIssues} issue(s): invFK=${f.orphanAccountingInvIds}, retFK=${f.orphanRetainerPeriodIds}, expFK=${f.orphanDirectCostIds}, formulaDrift=${f.formulaDriftCount})`
+        )
+        .join("; "),
+    });
   }
 
   const summary = {

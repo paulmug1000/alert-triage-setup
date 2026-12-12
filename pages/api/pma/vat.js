@@ -20,7 +20,7 @@ function redactFyDataMap_(fyData = {}) {
     out[fyId] = {
       ...fyRest,
       ...(totalRaw !== undefined ? { rawDisplay: maskTaxErrorDisplay_(totalRaw) } : {}),
-      months: (fyVal.months || []).map(({ colLetter, colIdx, rawDisplay, ...mRest }) => ({
+      months: (fyVal.months || []).map(({ rawDisplay, ...mRest }) => ({
         ...mRest,
         ...(rawDisplay !== undefined ? { rawDisplay: maskTaxErrorDisplay_(rawDisplay) } : {}),
       })),
@@ -32,7 +32,7 @@ function redactFyDataMap_(fyData = {}) {
 function redactVatSectionList_(sections = []) {
   return (sections || []).map((sec) => ({
     ...sec,
-    rows: (sec.rows || []).map(({ sheetRow, ...rRest }) => ({
+    rows: (sec.rows || []).map((rRest) => ({
       ...rRest,
       fyData: redactFyDataMap_(rRest.fyData),
     })),
@@ -43,22 +43,18 @@ export function redactTaxesPayloadForNonAdmin(data) {
   if (!data || typeof data !== "object") return data;
   return {
     ...data,
-    fyConfigs: (data.fyConfigs || []).map(({ totalColLetter, totalCol, ...fyRest }) => ({
-      ...fyRest,
-      monthCols: (fyRest.monthCols || []).map(({ colLetter, colIdx, ...mRest }) => mRest),
-    })),
     sections: redactVatSectionList_(data.sections),
     otherSections: redactVatSectionList_(data.otherSections),
     ...(data.corpTax
       ? {
           corpTax: {
             ...data.corpTax,
-            sections: (data.corpTax.sections || []).map(({ rateRow, ...cSec }) => ({
+            sections: (data.corpTax.sections || []).map((cSec) => ({
               ...cSec,
               ratesByFy: Object.fromEntries(
                 Object.entries(cSec.ratesByFy || {}).map(([fyId, rateObj]) => {
                   if (!rateObj) return [fyId, rateObj];
-                  const { colLetter, rawDisplay, ...rateRest } = rateObj;
+                  const { rawDisplay, ...rateRest } = rateObj;
                   return [
                     fyId,
                     {
@@ -68,7 +64,7 @@ export function redactTaxesPayloadForNonAdmin(data) {
                   ];
                 })
               ),
-              rows: (cSec.rows || []).map(({ sheetRow, ...rRest }) => ({
+              rows: (cSec.rows || []).map((rRest) => ({
                 ...rRest,
                 fyData: redactFyDataMap_(rRest.fyData),
               })),

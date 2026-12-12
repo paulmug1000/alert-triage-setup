@@ -129,6 +129,15 @@ async function resolveTargets(opts) {
 }
 
 async function inspectTarget(sheets, target) {
+  const metaResp = await withRetry(() =>
+    sheets.spreadsheets.get({
+      spreadsheetId: target.sheetId,
+      fields: "sheets.properties.title",
+    })
+  );
+  const existingTabs = new Set((metaResp?.data?.sheets || []).map((s) => s?.properties?.title).filter(Boolean));
+  const hasMonthlyTab = existingTabs.has("Monthly");
+
   const ranges = [
     "Budget!F58:F112",       // 0
     "Budget!T58:T251",       // 1
@@ -138,11 +147,19 @@ async function inspectTarget(sheets, target) {
     "Cash!B65:AK65",         // 5
     "Outgoings!A111",        // 6
     "Outgoings!G243:AV243",  // 7
-    "Monthly!E1:F3500",      // 8
-    "Monthly!FT1:FX3500",    // 9
   ];
+  let btbIdx = 8;
+  let monthlyEfIdx = -1;
+  let monthlyFtFxIdx = -1;
+  if (hasMonthlyTab) {
+    monthlyEfIdx = ranges.length;
+    ranges.push("Monthly!E1:F3500");
+    monthlyFtFxIdx = ranges.length;
+    ranges.push("Monthly!FT1:FX3500");
+    btbIdx = ranges.length;
+  }
   if (target.name === "Beyond the Blueprint") {
-    ranges.push("Dashboard!G211:H211"); // 10
+    ranges.push("Dashboard!G211:H211");
   }
 
   const [fRes, vRes] = await Promise.all([
@@ -153,17 +170,19 @@ async function inspectTarget(sheets, target) {
         valueRenderOption: "FORMULA",
       })
     ),
-    withRetry(() =>
-      sheets.spreadsheets.values.batchGet({
-        spreadsheetId: target.sheetId,
-        ranges: ["Monthly!E1:F3500"],
-        valueRenderOption: "FORMATTED_VALUE",
-      })
-    ),
+    hasMonthlyTab
+      ? withRetry(() =>
+          sheets.spreadsheets.values.batchGet({
+            spreadsheetId: target.sheetId,
+            ranges: ["Monthly!E1:F3500"],
+            valueRenderOption: "FORMATTED_VALUE",
+          })
+        )
+      : Promise.resolve({ data: { valueRanges: [] } }),
   ]);
 
   const vr = fRes.data.valueRanges || [];
-  const monthlyVals = vRes.data.valueRanges?.[0]?.values || [];
+  const monthlyVals = hasMonthlyTab ? vRes.data.valueRanges?.[0]?.values || [] : [];
   const edits = [];
 
   // 1. Budget boundary missing formulas
@@ -247,44 +266,46 @@ async function inspectTarget(sheets, target) {
     }
   }
 
-  // 3c. Monthly!FT:FX broken #REF! / mismatched header row references
-  const monthlyEfFormulas = vr[8]?.values || [];
-  const monthlyFtFx = vr[9]?.values || [];
-  const headerRows = [];
-  for (let r0 = 0; r0 < Math.max(monthlyEfFormulas.length, monthlyVals.length); r0++) {
-    const eForm = String(monthlyEfFormulas[r0]?.[0] ?? "");
-    const eVal = String(monthlyVals[r0]?.[0] ?? "");
-    const fVal = String(monthlyVals[r0]?.[1] ?? "");
-    if ((eForm.includes("EOMONTH") || /^1-[A-Z][a-z]{2}-\d{4}$/.test(eVal)) && fVal.trim() !== "") {
-      headerRows.push(r0 + 1);
+  // 3c. Monthly!FT:FX broken #REF! / mismatched header row references (only if Monthly tab still exists)
+  if (hasMonthlyTab && monthlyEfIdx >= 0 && monthlyFtFxIdx >= 0) {
+    const monthlyEfFormulas = vr[monthlyEfIdx]?.values || [];
+    const monthlyFtFx = vr[monthlyFtFxIdx]?.values || [];
+    const headerRows = [];
+    for (let r0 = 0; r0 < Math.max(monthlyEfFormulas.length, monthlyVals.length); r0++) {
+      const eForm = String(monthlyEfFormulas[r0]?.[0] ?? "");
+      const eVal = String(monthlyVals[r0]?.[0] ?? "");
+      const fVal = String(monthlyVals[r0]?.[1] ?? "");
+      if ((eForm.includes("EOMONTH") || /^1-[A-Z][a-z]{2}-\d{4}$/.test(eVal)) && fVal.trim() !== "") {
+        headerRows.push(r0 + 1);
+      }
     }
-  }
-  for (const H of headerRows) {
-    const dataRow1 = H + 4;
-    const rowArr = monthlyFtFx[dataRow1 - 1] || [];
-    for (let ci = 0; ci < MONTHLY_OG_COLS.length; ci++) {
-      const { col, srcCol } = MONTHLY_OG_COLS[ci];
-      const cellForm = String(rowArr[ci] ?? "").trim();
-      if (!cellForm.includes("OutgNotes!")) continue;
-      const hasRefErr = cellForm.includes("#REF!");
-      const refMatches = [...cellForm.matchAll(/\$[EF]\$?(\d+)\b/g)].map((m) => Number(m[1]));
-      const hasMismatchedHeader = refMatches.some((n) => n !== H);
-      if (hasRefErr || hasMismatchedHeader) {
-        const nextF = buildMonthlyFilterFormula(srcCol, H);
-        assertValidFormula(nextF, `${target.name} Monthly!${col}${dataRow1}`);
-        edits.push({
-          category: "monthly_og_filter_ref",
-          range: `Monthly!${col}${dataRow1}`,
-          formula: nextF,
-          prev: cellForm.slice(0, 60),
-        });
+    for (const H of headerRows) {
+      const dataRow1 = H + 4;
+      const rowArr = monthlyFtFx[dataRow1 - 1] || [];
+      for (let ci = 0; ci < MONTHLY_OG_COLS.length; ci++) {
+        const { col, srcCol } = MONTHLY_OG_COLS[ci];
+        const cellForm = String(rowArr[ci] ?? "").trim();
+        if (!cellForm.includes("OutgNotes!")) continue;
+        const hasRefErr = cellForm.includes("#REF!");
+        const refMatches = [...cellForm.matchAll(/\$[EF]\$?(\d+)\b/g)].map((m) => Number(m[1]));
+        const hasMismatchedHeader = refMatches.some((n) => n !== H);
+        if (hasRefErr || hasMismatchedHeader) {
+          const nextF = buildMonthlyFilterFormula(srcCol, H);
+          assertValidFormula(nextF, `${target.name} Monthly!${col}${dataRow1}`);
+          edits.push({
+            category: "monthly_og_filter_ref",
+            range: `Monthly!${col}${dataRow1}`,
+            formula: nextF,
+            prev: cellForm.slice(0, 60),
+          });
+        }
       }
     }
   }
 
   // 5. Beyond the Blueprint Dashboard!G211:H211 static label restore
-  if (target.name === "Beyond the Blueprint" && vr[10]) {
-    const row211 = vr[10].values?.[0] || [];
+  if (target.name === "Beyond the Blueprint" && vr[btbIdx]) {
+    const row211 = vr[btbIdx].values?.[0] || [];
     const curG = String(row211[0] ?? "").trim();
     const curH = String(row211[1] ?? "").trim();
     if (!curG.startsWith("=")) {

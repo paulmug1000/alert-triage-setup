@@ -12,14 +12,13 @@ import { flushImmediateAndScheduleBackgroundClientRecomputes } from "../../../se
 
 function sanitizeNbPostResponse_(result, isSysAdmin) {
   if (!result || typeof result !== "object" || isSysAdmin) return result;
-  const { sheetRow: _sr, colLetter: _cl, cellRef: _cr, ...rest } = result;
-  const out = { ...rest };
+  const out = { ...result };
   if (typeof out.message === "string") out.message = sanitizeSpreadsheetTerms(out.message);
   if (typeof out.error === "string") out.error = sanitizeSpreadsheetTerms(out.error);
   if (Array.isArray(out.formulaConflicts)) {
     out.formulaConflicts = out.formulaConflicts.map((c) => {
       if (!c || typeof c !== "object") return c;
-      const { sheetRow: _csr, colLetter: _ccl, cellRef: _ccr, ...cRest } = c;
+      const { cellRef: _ccr, formula: _cf, ...cRest } = c;
       return {
         ...cRest,
         ...(typeof cRest.fieldName === "string" ? { fieldName: sanitizeSpreadsheetTerms(cRest.fieldName) } : {}),
@@ -90,48 +89,6 @@ export default async function handler(req, res) {
         bypassCache === "true" || bypassCache === true,
         { minBypassAgeMs: sessionUser.isAdmin ? 0 : 15000 }
       );
-      if (!sessionUser.isAdmin && data) {
-        const redactedSections = data.sections && typeof data.sections === "object"
-          ? Object.fromEntries(
-              Object.entries(data.sections).map(([secKey, secVal]) => {
-                if (!secVal || typeof secVal !== "object") return [secKey, secVal];
-                const { sheetRow: _sr, fyData, ...secRest } = secVal;
-                const cleanFyData = fyData && typeof fyData === "object"
-                  ? Object.fromEntries(
-                      Object.entries(fyData).map(([fyId, fyObj]) => [
-                        fyId,
-                        fyObj && typeof fyObj === "object"
-                          ? {
-                              ...fyObj,
-                              months: Array.isArray(fyObj.months)
-                                ? fyObj.months.map(({ colLetter: _cl, ...mRest }) => mRest)
-                                : fyObj.months,
-                            }
-                          : fyObj,
-                      ])
-                    )
-                  : fyData;
-                return [secKey, { ...secRest, ...(cleanFyData !== undefined ? { fyData: cleanFyData } : {}) }];
-              })
-            )
-          : data.sections;
-        const cleanData = {
-          ...data,
-          fyConfigs: Array.isArray(data.fyConfigs)
-            ? data.fyConfigs.map(({ totalColLetter: _tcl, monthCols, ...fyRest }) => ({
-                ...fyRest,
-                monthCols: Array.isArray(monthCols)
-                  ? monthCols.map(({ colLetter: _cl, colIdx: _ci, ...mcRest }) => mcRest)
-                  : monthCols,
-              }))
-            : data.fyConfigs,
-          sections: redactedSections,
-          fyYears: Array.isArray(data.fyYears)
-            ? data.fyYears.map(({ totalColLetter: _tcl2, ...fyRest }) => fyRest)
-            : data.fyYears,
-        };
-        return res.status(200).json(cleanData);
-      }
       return res.status(200).json(data);
     } catch (err) {
       console.error("Error in GET /api/pma/nbtofind:", err);

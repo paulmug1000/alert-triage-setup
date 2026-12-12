@@ -68,7 +68,7 @@ export async function handleCreateOutgoingsVendor(req, res, sheets) {
       if (directVendorRes.alreadyExisted) {
         return res.status(200).json({
           success: true,
-          ...(isSysAdmin ? { sheetRow: directVendorRes.sheetRow } : {}),
+          sheetRow: directVendorRes.sheetRow,
           vendor: directVendorRes.vendor,
           alreadyExisted: true,
         });
@@ -91,7 +91,7 @@ export async function handleCreateOutgoingsVendor(req, res, sheets) {
           clientName: directVendorRes.tenantClient,
         },
       }).catch(e => console.error("PMA log failed:", e));
-      return res.status(200).json({ success: true, ...(isSysAdmin ? { sheetRow: directVendorRes.sheetRow } : {}), vendor: directVendorRes.vendor });
+      return res.status(200).json({ success: true, sheetRow: directVendorRes.sheetRow, vendor: directVendorRes.vendor });
     }
 
     const checkResp = await sheets.spreadsheets.values.get({
@@ -119,7 +119,7 @@ export async function handleCreateOutgoingsVendor(req, res, sheets) {
         };
         return res.status(200).json({
           success: true,
-          ...(Boolean(getSessionUser(req)?.isAdmin && !getSessionUser(req)?.isReadOnly) ? { sheetRow: existingRow } : {}),
+          sheetRow: existingRow,
           vendor: existingVendorObj,
           alreadyExisted: true,
         });

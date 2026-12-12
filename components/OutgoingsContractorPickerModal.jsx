@@ -603,7 +603,7 @@ export default function OutgoingsContractorPickerModal({
 
                       return (
                         <tr
-                          key={c.sheetRow}
+                          key={c.outgoingItemUuid || c.sheetRow || c.name}
                           style={{
                             borderBottom: "1px solid #e2e8f0",
                             background: isLikelyContractor ? "#f0fdf4" : "transparent"

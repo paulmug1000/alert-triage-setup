@@ -543,12 +543,13 @@ test("redactTaxesPayloadForNonAdmin strips sheet coordinates while keeping taxBi
   };
 
   const redacted = redactTaxesPayloadForNonAdmin(rawPayload);
-  assert.equal("totalColLetter" in redacted.fyConfigs[0], false);
-  assert.equal("colIdx" in redacted.fyConfigs[0].monthCols[0], false);
-  assert.equal("sheetRow" in redacted.sections[0].rows[0], false);
+  // Option 2: structural row/col coordinates remain unified across Admin & ClientManager while error tokens, labels & notes are sanitized
+  assert.equal(redacted.fyConfigs[0].totalColLetter, "T");
+  assert.equal(redacted.fyConfigs[0].monthCols[0].colIdx, 1);
+  assert.equal(redacted.sections[0].rows[0].sheetRow, 16);
   assert.equal(redacted.sections[0].rows[0].fyData.fy1.rawDisplay, "Error");
-  assert.equal("rateRow" in redacted.corpTax.sections[0], false);
-  assert.equal("colLetter" in redacted.corpTax.sections[0].ratesByFy.fy1, false);
+  assert.equal(redacted.corpTax.sections[0].rateRow, 28);
+  assert.equal(redacted.corpTax.sections[0].ratesByFy.fy1.colLetter, "N");
 
   // taxBills domain data preserved & spreadsheet terms sanitized in labels/notes
   assert.equal(redacted.taxBills.vatBills[0].actualAmount, 9250);

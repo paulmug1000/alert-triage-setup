@@ -1140,6 +1140,35 @@ export function scanStage7dCoreSheetsFirewall(appRoot) {
   return violations;
 }
 
+const BARE_SHEET_ROW_KEY_RE =
+  /key\s*=\s*\{\s*(?:[A-Za-z0-9_?.]+\.sheetRow\s*\}|`[^`]*\$\{\s*[A-Za-z0-9_?.]+\.sheetRow\s*\}[^`]*`\s*\})/;
+
+export function scanEntityUuidReactKeys(appRoot) {
+  const uiDirs = [
+    ...walkFiles(path.join(appRoot, "components"), [".js", ".jsx"]),
+    ...walkFiles(path.join(appRoot, "pages"), [".js", ".jsx"]).filter(
+      (f) => !path.relative(appRoot, f).replace(/\\/g, "/").startsWith("pages/api/")
+    ),
+  ];
+  const violations = [];
+  for (const absPath of uiDirs) {
+    const src = fs.readFileSync(absPath, "utf8");
+    const relPath = path.relative(appRoot, absPath).replace(/\\/g, "/");
+    const lines = stripJsCommentsPreserveLines(src).split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      if (BARE_SHEET_ROW_KEY_RE.test(lines[i])) {
+        violations.push({
+          rule: "ENTITY_UUID_REACT_KEY_REQUIRED",
+          file: relPath,
+          line: i + 1,
+          message: `Bare .sheetRow React key detected; key by entityUuid || sheetRow instead (${lines[i].trim().slice(0, 80)}).`,
+        });
+      }
+    }
+  }
+  return violations;
+}
+
 export function runStaticStageGuards() {
   const appRoot = resolveAppRoot();
   const schema = parseSupabaseMigrationsSchema(path.join(appRoot, "supabase", "migrations"));
@@ -1164,6 +1193,7 @@ export function runStaticStageGuards() {
   violations.push(...scanStage7cPmaBoundaries(appRoot));
   violations.push(...scanStage7dCoreSheetsFirewall(appRoot));
   violations.push(...validateConnectorContextCfgRowColumns(appRoot));
+  violations.push(...scanEntityUuidReactKeys(appRoot));
 
   for (const absPath of serviceAndApiFiles) {
     const src = fs.readFileSync(absPath, "utf8");

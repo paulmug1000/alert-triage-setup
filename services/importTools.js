@@ -426,7 +426,7 @@ async function writePayrollDataToSheet_(sheets, clientSheetId, extractedData, ta
     updateCount++;
     importedEmployees.push({
       name: emp.mappedName,
-      ...(isAdmin ? { sheetRow } : {}),
+      sheetRow,
       salary: emp.grossPay || 0,
       eeNic: emp.eeNic || 0,
       erNic: emp.erNic || 0,

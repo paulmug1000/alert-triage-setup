@@ -3422,7 +3422,7 @@ export default function ReportingTab({
                             </span>
                             {analysis.suggestedItems.map((item) => (
                               <span
-                                key={item.sheetRow}
+                                key={item.outgoingItemUuid || item.id || item.sheetRow}
                                 onClick={() => handleToggleOverheadRow(item.sheetRow)}
                                 title="Click to toggle this item"
                                 style={{
@@ -3450,7 +3450,7 @@ export default function ReportingTab({
                             <span style={{ fontWeight: 600 }}>Unchecked non-delivery items with actual amounts:</span>
                             {analysis.fallbackCandidates.map((item) => (
                               <span
-                                key={item.sheetRow}
+                                key={item.outgoingItemUuid || item.id || item.sheetRow}
                                 onClick={() => handleToggleOverheadRow(item.sheetRow)}
                                 title="Click to toggle this item"
                                 style={{
@@ -3678,7 +3678,7 @@ export default function ReportingTab({
 
                                           return (
                                             <tr
-                                              key={row.sheetRow}
+                                              key={row.outgoingItemUuid || row.id || row.sheetRow}
                                               onClick={() => !row.isTotalRow && handleToggleOverheadRow(row.sheetRow)}
                                               style={{
                                                 borderBottom: "1px solid #f1f5f9",
@@ -3803,7 +3803,7 @@ export default function ReportingTab({
                               ) : (
                                 (overheadData.rightRows || []).map((row) => (
                                   <tr
-                                    key={row.sheetRow}
+                                    key={row.outgoingItemUuid || row.id || row.sheetRow}
                                     style={{
                                       borderBottom: "1px solid #f1f5f9",
                                       background: row.hasDivZeroError ? "#fef2f2" : (row.isDelivery ? "#fffbeb" : "#ffffff")

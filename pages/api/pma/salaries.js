@@ -83,54 +83,8 @@ export default async function handler(req, res) {
       });
 
       if (!sessionUser.isAdmin && data) {
-        const stripDividendRowCoords = (sec) => {
-          if (!sec || typeof sec !== "object") return sec;
-          const { sheetRow: _sr, months: secMonths, ...rest } = sec;
-          return {
-            ...rest,
-            ...(Array.isArray(secMonths)
-              ? { months: secMonths.map(({ colLetter: _mcl, ...smRest }) => smRest) }
-              : secMonths !== undefined
-                ? { months: secMonths }
-                : {}),
-          };
-        };
         const { masterSheetId: _msId, clientSheetId: _csId, ...safeData } = data;
-        const cleanData = {
-          ...safeData,
-          employees: Array.isArray(data.employees)
-            ? data.employees.map(({ sheetRow: _sr, ...empRest }) => empRest)
-            : data.employees,
-          months: Array.isArray(data.months)
-            ? data.months.map(({ colStartIdx: _csi, colStartLetter: _csl, colEndLetter: _cel, employeeAmounts, ...mRest }) => ({
-                ...mRest,
-                employeeAmounts: Array.isArray(employeeAmounts)
-                  ? employeeAmounts.map(({ sheetRow: _esr, ...eaRest }) => eaRest)
-                  : employeeAmounts,
-              }))
-            : data.months,
-          dividends: data.dividends
-            ? {
-                ...data.dividends,
-                fyConfigs: Array.isArray(data.dividends.fyConfigs)
-                  ? data.dividends.fyConfigs.map(({ totalColIdx: _tci, totalColLetter: _tcl, monthCols, row118, row119, totalsDelivery, totalsNonDelivery, ...fyRest }) => ({
-                      ...fyRest,
-                      monthCols: Array.isArray(monthCols)
-                        ? monthCols.map(({ colIdx: _ci, colLetter: _cl, ...mcRest }) => mcRest)
-                        : monthCols,
-                      ...(row118 !== undefined ? { row118: stripDividendRowCoords(row118) } : {}),
-                      ...(row119 !== undefined ? { row119: stripDividendRowCoords(row119) } : {}),
-                      ...(totalsDelivery !== undefined ? { totalsDelivery: stripDividendRowCoords(totalsDelivery) } : {}),
-                      ...(totalsNonDelivery !== undefined ? { totalsNonDelivery: stripDividendRowCoords(totalsNonDelivery) } : {}),
-                    }))
-                  : data.dividends.fyConfigs,
-              }
-            : data.dividends,
-          fyYears: Array.isArray(data.fyYears)
-            ? data.fyYears.map(({ totalColLetter: _tcl2, ...fyRest }) => fyRest)
-            : data.fyYears,
-        };
-        return res.status(200).json(cleanData);
+        return res.status(200).json(safeData);
       }
 
       return res.status(200).json(data);

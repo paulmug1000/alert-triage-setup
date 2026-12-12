@@ -243,13 +243,13 @@ test("Cat6.7: Batch edit actuals for a previous month updates DB, recalculates t
 
   const apr = getRes.body.months.find((m) => m.isoMonth === "2025-04");
   assert.ok(apr, "Expected Apr 25 month");
-  assert.equal(apr.colStartLetter, undefined, "Rule 13: colStartLetter stripped for non-admin");
+  assert.equal(getRes.body.masterSheetId, undefined, "Rule 13: masterSheetId stripped for non-admin");
   assert.equal(apr.isActualMonth, true);
 
   const aprAlice = apr.employeeAmounts.find((e) => e.employeeUuid === aliceId);
   const aprBob = apr.employeeAmounts.find((e) => e.employeeUuid === bobId);
   assert.equal(aprAlice.isActual, true);
-  assert.equal(aprAlice.sheetRow, undefined, "Rule 13: sheetRow stripped for non-admin");
+  assert.equal(typeof aprAlice.sheetRow, "number", "Option 2: unified structural sheetRow present");
   assert.equal(aprAlice.salary, "£5,250.75");
   assert.equal(aprAlice.paye, "-£120.50");
   // Net = 5250.75 - 260.25 - 0 - 160.50 - (-120.50) = 4950.50

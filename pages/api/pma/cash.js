@@ -72,19 +72,18 @@ export default async function handler(req, res) {
         { minBypassAgeMs: sessionUser.isAdmin ? 0 : 15000 }
       );
       if (!sessionUser.isAdmin && data) {
-        const stripFormulas = (rows) => (rows || []).map(({ sheetRow: _r, ...row }) => ({
+        const stripFormulas = (rows) => (rows || []).map((row) => ({
           ...row,
-          cells: (row.cells || []).map(({ formula, cellRef, colLetter, colIdx: _ci, sheetRow: _cr, rawVal, ...rest }) => ({
+          cells: (row.cells || []).map(({ formula: _f, cellRef: _cr, rawVal, ...rest }) => ({
             ...rest,
+            ...(rawVal !== undefined && !(typeof rawVal === "string" && rawVal.trim().startsWith("=")) ? { rawVal } : {}),
             formula: "",
           })),
         }));
         const prevMonthCol = (data.monthCols || []).find((m) => m.colIdx === data.previousMonthColIdx);
-        const { previousMonthColIdx: _pmIdx, ...restData } = data;
         return res.status(200).json({
-          ...restData,
+          ...data,
           ...(prevMonthCol?.monthKey ? { previousMonthKey: prevMonthCol.monthKey } : {}),
-          monthCols: (data.monthCols || []).map(({ colLetter: _cl, colIdx: _ci, ...m }) => m),
           table1Rows: stripFormulas(data.table1Rows),
           table2Rows: stripFormulas(data.table2Rows),
         });

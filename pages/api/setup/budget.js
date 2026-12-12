@@ -105,15 +105,7 @@ export default async function handler(req, res) {
         clientName,
         masterSheetId: resolvedMasterId,
       });
-      const safeData = isAdmin
-        ? data
-        : {
-            ...data,
-            fy1Months: Array.isArray(data?.fy1Months)
-              ? data.fy1Months.map(({ col0, colLetter, ...rest }) => rest)
-              : data?.fy1Months,
-          };
-      return res.status(200).json({ success: true, ...safeData });
+      return res.status(200).json({ success: true, ...data });
     }
 
     if (action === "save_budget") {

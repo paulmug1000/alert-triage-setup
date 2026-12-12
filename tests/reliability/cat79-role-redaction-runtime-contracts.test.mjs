@@ -99,19 +99,10 @@ async function invokeHandler(handler, { method = "GET", cookie = "", query = {},
 }
 
 const FORBIDDEN_COORD_KEYS = new Set([
-  "sheetRow",
-  "matchedBudgetRow",
-  "colLetter",
-  "colIdx",
-  "totalColLetter",
-  "totalColIdx",
-  "colStartIdx",
-  "colStartLetter",
-  "colEndLetter",
   "reconSheetId",
+  "reconSheetUrl",
   "masterSheetId",
   "cellRef",
-  "rawVal",
 ]);
 
 const FORBIDDEN_SPREADSHEET_TEXT_RE =
@@ -522,6 +513,9 @@ describe("Cat79 — Track 5 Runtime Non-Admin Role-Redaction & Coordinate-Free M
     });
     await recalculateClientPureRelational({ clientId, clientName, persist: true });
 
+    const adminRes = makeMockRes();
+    await createSessionForVerifiedEmail("admin@gothrive.uk", adminRes, "Google", null, "127.0.0.1");
+    const adminCookie = adminRes.cookieHeader;
     const cmRes = makeMockRes();
     await createSessionForVerifiedEmail("cm@gothrive.uk", cmRes, "Google", null, "127.0.0.1");
     const cmCookie = cmRes.cookieHeader;
@@ -543,7 +537,7 @@ describe("Cat79 — Track 5 Runtime Non-Admin Role-Redaction & Coordinate-Free M
       },
     });
     assert.equal(expAmtRes.status, 200, JSON.stringify(expAmtRes.body));
-    assert.equal(expAmtRes.body?.sheetRow, undefined);
+    assert.deepEqual(scanForRule13Leaks(expAmtRes.body, "CM:expenses/save_amounts"), []);
 
     const expToggleRes = await invokeHandler(pmaExpensesHandler, {
       method: "POST",
@@ -558,7 +552,7 @@ describe("Cat79 — Track 5 Runtime Non-Admin Role-Redaction & Coordinate-Free M
       },
     });
     assert.equal(expToggleRes.status, 200, JSON.stringify(expToggleRes.body));
-    assert.equal(expToggleRes.body?.sheetRow, undefined);
+    assert.deepEqual(scanForRule13Leaks(expToggleRes.body, "CM:expenses/toggle_delivery"), []);
 
     // 2. Budget: save_batch + reorder_expense_rows via orderedBudgetItemUuids + delete_expense_category using budgetItemUuid & monthKey (sheetRow=null)
     const unpinnedBudUuid = makeSyntheticUuid(794001);
@@ -625,7 +619,7 @@ describe("Cat79 — Track 5 Runtime Non-Admin Role-Redaction & Coordinate-Free M
       },
     });
     assert.equal(budDelRes.status, 200, JSON.stringify(budDelRes.body));
-    assert.equal(budDelRes.body?.sheetRow, undefined);
+    assert.deepEqual(scanForRule13Leaks(budDelRes.body, "CM:budget/delete_expense_category"), []);
 
     // 3. Cash: save_batch + save_note using rowKey & monthKey (sheetRow=null)
     const cashSaveRes = await invokeHandler(pmaCashHandler, {
@@ -670,30 +664,58 @@ describe("Cat79 — Track 5 Runtime Non-Admin Role-Redaction & Coordinate-Free M
     assert.equal(nbSaveRes.status, 200, JSON.stringify(nbSaveRes.body));
     assert.deepEqual(scanForRule13Leaks(nbSaveRes.body, "CM:nbtofind/save_monthly_values"), []);
 
-    // 4B. Expenses GET (redacted sheetRow/colLetter) works cleanly for ClientManager without key collisions
-    const expGetRes = await invokeHandler(pmaExpensesHandler, {
-      method: "GET",
-      cookie: cmCookie,
-      query: { clientId, clientName },
-    });
+    // 4B. Expenses & Salaries GET preserve Option 2 unified structural coords matching Admin while keeping UUIDs & Rule 13 opacity
+    const [expGetRes, expAdminRes] = await Promise.all([
+      invokeHandler(pmaExpensesHandler, {
+        method: "GET",
+        cookie: cmCookie,
+        query: { clientId, clientName },
+      }),
+      invokeHandler(pmaExpensesHandler, {
+        method: "GET",
+        cookie: adminCookie,
+        query: { clientId, clientName },
+      }),
+    ]);
     assert.equal(expGetRes.status, 200);
+    assert.equal(expAdminRes.status, 200);
     assert.deepEqual(scanForRule13Leaks(expGetRes.body, "CM:expenses/get"), []);
     assert.ok(
-      (expGetRes.body?.expenses || []).every((e) => e.sheetRow === undefined && (e.isSystemRow || !e.isPopulated || Boolean(e.outgoingItemUuid))),
-      "ClientManager GET /api/pma/expenses must strip sheetRow on all rows and provide outgoingItemUuid on populated editable rows"
+      (expGetRes.body?.expenses || []).every((e) => e.isSystemRow || !e.isPopulated || Boolean(e.outgoingItemUuid)),
+      "ClientManager GET /api/pma/expenses must provide outgoingItemUuid on populated editable rows"
+    );
+    assert.equal(
+      expGetRes.body?.expenses?.[0]?.sheetRow,
+      expAdminRes.body?.expenses?.[0]?.sheetRow,
+      "Option 2: ClientManager & Admin must share identical structural sheetRow"
+    );
+    assert.equal(
+      expGetRes.body?.fyConfigs?.[0]?.monthCols?.[0]?.colLetter,
+      expAdminRes.body?.fyConfigs?.[0]?.monthCols?.[0]?.colLetter,
+      "Option 2: ClientManager & Admin must share identical structural colLetter"
     );
 
-    // 5. Salaries: read redacted salaries -> edit via employeeUuid & monthKey (sheetRow=null)
-    const salGet = await invokeHandler(pmaSalariesHandler, {
-      method: "GET",
-      cookie: cmCookie,
-      query: { clientId, clientName },
-    });
+    // 5. Salaries: read unified salaries -> edit via employeeUuid & monthKey (sheetRow=null)
+    const [salGet, salAdminGet] = await Promise.all([
+      invokeHandler(pmaSalariesHandler, {
+        method: "GET",
+        cookie: cmCookie,
+        query: { clientId, clientName },
+      }),
+      invokeHandler(pmaSalariesHandler, {
+        method: "GET",
+        cookie: adminCookie,
+        query: { clientId, clientName },
+      }),
+    ]);
     assert.equal(salGet.status, 200);
+    assert.equal(salAdminGet.status, 200);
     const empUuid = salGet.body?.employees?.[0]?.employeeUuid;
     const monthKey = salGet.body?.months?.[0]?.isoMonth;
     assert.ok(empUuid && monthKey);
-    assert.equal(salGet.body?.employees?.[0]?.sheetRow, undefined);
+    assert.equal(salGet.body?.masterSheetId, undefined);
+    assert.equal(salGet.body?.clientSheetId, undefined);
+    assert.equal(salGet.body?.employees?.[0]?.sheetRow, salAdminGet.body?.employees?.[0]?.sheetRow);
 
     const salEditRes = await invokeHandler(pmaSalariesHandler, {
       method: "POST",

@@ -3906,17 +3906,18 @@ export async function updateInvoiceSlotDirect({
         : "";
       const hasRechFieldsUpdate = isConfTab && !deleteSlot && invoice && (invoice.ofWhichRechgd !== undefined || invoice.costMonth !== undefined);
       const writeFull7Cols = isConfTab && (deleteSlot || hasRechFieldsUpdate);
-      const parsedRechNum = (!deleteSlot && hasRechFieldsUpdate)
-        ? Math.max(0, Math.round((parseFloat(String(invoice.ofWhichRechgd ?? "").replace(/[£$€,\s]/g, "")) || 0) * 100) / 100)
+      const cleanInvAmt = !deleteSlot ? (parseFloat(String(invoice?.amount ?? "0").replace(/[£$€,\s]/g, "")) || 0) : 0;
+      const rawRechNum = (!deleteSlot && hasRechFieldsUpdate)
+        ? Math.round((parseFloat(String(invoice.ofWhichRechgd ?? "").replace(/[£$€,\s]/g, "")) || 0) * 100) / 100
         : 0;
-      const rechCellVal = parsedRechNum > 0 ? parsedRechNum : "";
+      const parsedRechNum = cleanInvAmt < -0.005 ? rawRechNum : Math.max(0, rawRechNum);
+      const rechCellVal = Math.abs(parsedRechNum) > 0.004 ? parsedRechNum : "";
       const existingCmVal = valuesGrid[vTargetRowNum - 1]?.[baseCol + 6] ?? "";
-      const cmCellVal = (hasRechFieldsUpdate && parsedRechNum > 0 && invoice.costMonth !== undefined)
+      const cmCellVal = (hasRechFieldsUpdate && Math.abs(parsedRechNum) > 0.004 && invoice.costMonth !== undefined)
         ? sanitizeFormulaInput(String(invoice.costMonth || "").trim())
-        : (hasRechFieldsUpdate && parsedRechNum > 0 && invoice.costMonth === undefined
+        : (hasRechFieldsUpdate && Math.abs(parsedRechNum) > 0.004 && invoice.costMonth === undefined
           ? existingCmVal
           : "");
-      const cleanInvAmt = !deleteSlot ? (parseFloat(String(invoice?.amount ?? "0").replace(/[£$€,\s]/g, "")) || 0) : 0;
       const values = deleteSlot
         ? (isConfTab ? ["", "", "", "", "", "", ""] : ["", "", "", "", ""])
         : [

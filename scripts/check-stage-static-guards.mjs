@@ -58,6 +58,7 @@ const SERVER_ONLY_IMPORTS = [
   "calcEngine/year0Calc",
   "relationalAccountingInvariantsService",
   "relationalJobReadService",
+  "portalInvoicesService",
   "relationalMasterPlTimeService",
   "relationalAdminInspectorService",
   "jobItemsDomainService",

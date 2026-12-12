@@ -1,0 +1,1975 @@
+import React, { useState, useEffect, useMemo, useCallback } from "react";
+import { createPortal } from "react-dom";
+import Spinner from "../Spinner";
+import DateInput from "../DateInput";
+import DeferredSearchInput from "../DeferredSearchInput";
+import PlaceholderPill, { generatePlaceholderInvoiceRef, isAutoPlaceholder } from "../PlaceholderPill";
+import InvoicesNewJobModal from "../InvoicesNewJobModal";
+import PulseNoteTrigger from "./PulseNoteTrigger";
+import { usePulseNotes } from "../../contexts/PulseNotesContext";
+import { useMobileVisualViewport } from "../../hooks/useMobileVisualViewport";
+import { formatMoney as formatDeepMoney, parseMoney } from "../../services/deepDiveHelper";
+import {
+  getStatusPill,
+  toSheetDateFormat,
+  toInputDateFormat,
+  sanitizeSpreadsheetTerms,
+  isPlaceholderInvoice,
+  canonicalizeInvoiceStatus,
+} from "../../utils/helpers";
+import {
+  addDaysToYmd,
+  formatInvoiceDateDdMmmYy,
+  parseInvoiceDateToYmd,
+  normalizeInvRefKey,
+} from "../../utils/portalInvoicesHelpers";
+import {
+  buildInvoiceNoteKey,
+  buildInvoiceNoteLabel,
+  buildJobNoteKey,
+  normalizeAmountFingerprint,
+  normalizeDateFingerprint,
+} from "../../utils/pulseNotesKeys";
+
+const ROUND2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+
+function getCurrencySymbolFromCode(code, fallbackSym = "£") {
+  const c = String(code || "").trim().toUpperCase();
+  if (c === "GBP") return "£";
+  if (c === "USD") return "$";
+  if (c === "EUR") return "€";
+  if (c === "AUD") return "A$";
+  if (c === "CAD") return "C$";
+  return fallbackSym || "£";
+}
+
+function fmtCurrency(amount, symbol = "£", thousandsSep = ",") {
+  const n = Number(amount);
+  if (!Number.isFinite(n)) return "—";
+  return formatDeepMoney(n, 2, symbol, thousandsSep);
+}
+
+function computeSimpleJobMatchScore(invoice, job) {
+  if (!invoice || !job) return 0;
+  const invClient = String(invoice.client || "").trim().toLowerCase();
+  const jobClient = String(job.client || "").trim().toLowerCase();
+  const invHint = `${invoice.accountingJobHint || ""} ${invoice.reference || ""} ${invoice.displayDescription || ""}`.toLowerCase();
+  const jobName = String(job.jobName || "").trim().toLowerCase();
+  const jobCode = String(job.projectCode || "").trim().toLowerCase();
+
+  let score = 0;
+  if (invClient && jobClient) {
+    if (invClient === jobClient) score += 70;
+    else if (invClient.includes(jobClient) || jobClient.includes(invClient)) score += 45;
+  }
+  if (jobCode && jobCode !== "-" && invHint.includes(jobCode)) score += 30;
+  else if (jobName && invHint.includes(jobName)) score += 20;
+  return Math.min(100, score);
+}
+
+function resolveJobInvoicedExclDrafts(job, thousandsSep = ",") {
+  if (!job || !Array.isArray(job.invoices)) return 0;
+  let total = 0;
+  for (const inv of job.invoices) {
+    if (!inv) continue;
+    const ref = String(inv.ref || "").trim();
+    const st = String(inv.status || "").trim().toLowerCase();
+    if (ref && !isPlaceholderInvoice(ref, st) && st !== "draft") {
+      total += parseMoney(inv.amount, thousandsSep) || 0;
+    }
+  }
+  return ROUND2(total);
+}
+
+export default function PortalInvoiceDetailModal({
+  isOpen,
+  invoice,
+  allInvoicesById,
+  jobsById,
+  clientId,
+  clientName,
+  currencySymbol = "£",
+  thousandsSeparator = ",",
+  hasAccountingIntegration = false,
+  isReadOnly = false,
+  onClose,
+  onSelectInvoice,
+  onViewInJobs,
+  onMutated,
+}) {
+  const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
+  const { openNotes, getEntitySummary } = usePulseNotes();
+
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState("");
+  const [acctDetail, setAcctDetail] = useState(null);
+
+  // Action sub-views: null | "assign" | "move"
+  const [pickerMode, setPickerMode] = useState(null);
+  const [pickerSourceJob, setPickerSourceJob] = useState(null);
+  const [pickerSearch, setPickerSearch] = useState("");
+  const [overrunPrompt, setOverrunPrompt] = useState(null);
+  const [removeConfirmJob, setRemoveConfirmJob] = useState(null);
+  const [showNewJobModal, setShowNewJobModal] = useState(false);
+
+  // Inline edit state for attached invoice slots
+  const [isEditingSlot, setIsEditingSlot] = useState(false);
+  const [editJobId, setEditJobId] = useState("");
+  const [editDays, setEditDays] = useState("30");
+  const [editSendDate, setEditSendDate] = useState("");
+  const [editAmount, setEditAmount] = useState("");
+  const [editRef, setEditRef] = useState("");
+  const [editStatus, setEditStatus] = useState("");
+
+  const [actionBusy, setActionBusy] = useState(false);
+  const [actionError, setActionError] = useState("");
+  const [actionSuccess, setActionSuccess] = useState("");
+
+  const resetTransientStates = useCallback(() => {
+    setPickerMode(null);
+    setPickerSourceJob(null);
+    setPickerSearch("");
+    setOverrunPrompt(null);
+    setRemoveConfirmJob(null);
+    setShowNewJobModal(false);
+    setIsEditingSlot(false);
+    setActionError("");
+    setActionSuccess("");
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    resetTransientStates();
+  }, [isOpen, invoice?.id, resetTransientStates]);
+
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const handleKeyDown = (e) => {
+      if (e.key === "Escape" && !actionBusy && !showNewJobModal) {
+        e.stopPropagation();
+        if (pickerMode) {
+          setPickerMode(null);
+          setOverrunPrompt(null);
+        } else if (removeConfirmJob) {
+          setRemoveConfirmJob(null);
+        } else if (isEditingSlot) {
+          setIsEditingSlot(false);
+        } else {
+          onClose?.();
+        }
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => window.removeEventListener("keydown", handleKeyDown, true);
+  }, [isOpen, actionBusy, showNewJobModal, pickerMode, removeConfirmJob, isEditingSlot, onClose]);
+
+  // Load line-by-line accounting breakdown when opening a real invoice
+  useEffect(() => {
+    if (!isOpen || !invoice || invoice.isPlaceholder || (!invoice.invoiceNo && !invoice.accountingInvoiceId && !invoice.primaryInvoiceUuid)) {
+      setDetailLoading(false);
+      setDetailError("");
+      setAcctDetail(null);
+      return undefined;
+    }
+
+    let active = true;
+    setDetailLoading(true);
+    setDetailError("");
+
+    fetch("/api/portal/invoice-details", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        clientId,
+        clientName,
+        invoiceNo: invoice.invoiceNo || "",
+        invoiceUuid: invoice.primaryInvoiceUuid || "",
+        accountingInvoiceId: invoice.accountingInvoiceId || "",
+      }),
+    })
+      .then((res) => res.json())
+      .then((resData) => {
+        if (!active) return;
+        if (resData?.success) {
+          setAcctDetail(resData.detail || null);
+        } else {
+          setAcctDetail(null);
+          setDetailError(sanitizeSpreadsheetTerms(resData?.error || "Unable to load line breakdown."));
+        }
+      })
+      .catch((err) => {
+        if (!active) return;
+        setAcctDetail(null);
+        setDetailError(sanitizeSpreadsheetTerms(err?.message || "Unable to load line breakdown."));
+      })
+      .finally(() => {
+        if (active) setDetailLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [isOpen, invoice, clientId, clientName]);
+
+  const candidateConfirmedJobs = useMemo(() => {
+    const allJobs = Object.values(jobsById || {});
+    const q = pickerSearch.trim().toLowerCase();
+    const excludeJobIds = new Set(
+      (invoice?.attachedJobs || []).map((aj) => aj.jobId)
+    );
+    return allJobs
+      .filter((j) => {
+        if (!j || j.type !== "Confirmed") return false;
+        if (pickerMode === "move" && excludeJobIds.has(j.id)) return false;
+        if (!q) return true;
+        const hay = `${j.client || ""} ${j.jobName || ""} ${j.projectCode || ""}`.toLowerCase();
+        return hay.includes(q);
+      })
+      .map((j) => ({
+        job: j,
+        score: computeSimpleJobMatchScore(invoice, j),
+        invoicedSoFar: resolveJobInvoicedExclDrafts(j, thousandsSeparator),
+        billable: ROUND2((parseMoney(j.revenue, thousandsSeparator) || 0) + (parseMoney(j.rechargedExpenses, thousandsSeparator) || 0)),
+      }))
+      .sort((a, b) => {
+        if (b.score !== a.score) return b.score - a.score;
+        return String(a.job.jobName || "").localeCompare(String(b.job.jobName || ""));
+      });
+  }, [jobsById, pickerSearch, invoice, pickerMode, thousandsSeparator]);
+
+  const startEditingAttachedJob = useCallback((attJob) => {
+    if (!attJob || isReadOnly) return;
+    const balanceSlot = attJob.slots?.find((s) => String(s.status || "").toLowerCase().includes("balance"));
+    const primarySlot = balanceSlot || attJob.slots?.[0];
+    if (!primarySlot) return;
+
+    setEditJobId(attJob.jobId);
+    setEditDays(String(primarySlot.days ?? invoice?.termsDays ?? 30));
+    setEditSendDate(toInputDateFormat(primarySlot.sendDate || invoice?.sendDate || ""));
+    setEditAmount(String(primarySlot.amount ?? invoice?.netAmount ?? ""));
+    setEditRef(String(primarySlot.ref || ""));
+    setEditStatus(canonicalizeInvoiceStatus(primarySlot.status || "") || "");
+    setIsEditingSlot(true);
+    setActionError("");
+    setActionSuccess("");
+  }, [isReadOnly, invoice]);
+
+  const handleSaveSlotEdits = async (attJob) => {
+    const rawJob = jobsById?.[attJob.jobId];
+    if (!rawJob) {
+      setActionError("Unable to locate the attached job to save changes.");
+      return;
+    }
+
+    const isAccountingLocked = Boolean(
+      hasAccountingIntegration && !invoice.isPlaceholder && invoice.hasAccountingMatch
+    );
+    const balanceSlot = attJob.slots?.find((s) => String(s.status || "").toLowerCase().includes("balance"));
+    const targetSlot = balanceSlot || attJob.slots?.[0];
+    if (!targetSlot) return;
+
+    const updatedInvoices = (rawJob.invoices || []).map((slot, idx) => {
+      if (idx !== targetSlot.slotIndex) return slot;
+      if (isAccountingLocked) {
+        return {
+          ...slot,
+          days: String(editDays).trim() || "30",
+        };
+      }
+      return {
+        ...slot,
+        days: String(editDays).trim() || "30",
+        sendDate: editSendDate ? toSheetDateFormat(editSendDate) : "",
+        amount: editAmount,
+        ref: editRef,
+        status: editStatus === "None" ? "" : editStatus,
+      };
+    });
+
+    setActionBusy(true);
+    setActionError("");
+    try {
+      const res = await fetch("/api/portal/save-job", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          clientId,
+          clientName,
+          job: {
+            ...rawJob,
+            invoices: updatedInvoices,
+          },
+        }),
+      });
+      const resData = await res.json().catch(() => ({}));
+      if (!res.ok || !resData?.success) {
+        throw new Error(resData?.error || "Failed to update invoice.");
+      }
+      setIsEditingSlot(false);
+      setActionSuccess("Invoice changes saved.");
+      await onMutated?.();
+    } catch (err) {
+      setActionError(sanitizeSpreadsheetTerms(err?.message || "Failed to update invoice."));
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const executeAssignOrMoveToJob = async (targetJobObj, { updateJobRevenue = false, newJobRevenue = undefined } = {}) => {
+    if (!targetJobObj || !invoice) return;
+    setActionBusy(true);
+    setActionError("");
+    setOverrunPrompt(null);
+
+    try {
+      const targetPayload = {
+        jobUuid: targetJobObj.jobUuid || null,
+        rowNumber: targetJobObj.rowNumber,
+        client: targetJobObj.client,
+        jobName: targetJobObj.jobName,
+        projectCode: targetJobObj.projectCode || "",
+      };
+
+      const isAccountingConfirmedAction = Boolean(
+        hasAccountingIntegration &&
+        !invoice.isPlaceholder &&
+        invoice.hasAccountingMatch &&
+        !invoice.isMultiJobSplit &&
+        invoice.invoiceNo &&
+        (pickerMode === "assign" || pickerSourceJob?.type === "Confirmed")
+      );
+
+      if (isAccountingConfirmedAction) {
+        const cleanKey = normalizeInvRefKey(invoice.invoiceNo);
+        const moveItemKey = String(pickerSourceJob?.slots?.[0]?.ref || invoice.invoiceNo || "").trim().toLowerCase();
+        const body =
+          pickerMode === "move"
+            ? {
+                action: "move",
+                clientId,
+                clientName,
+                itemType: "invoice",
+                itemKey: moveItemKey,
+                targetJob: targetPayload,
+                ...(updateJobRevenue && newJobRevenue !== undefined ? { updateJobRevenue: true, newJobRevenue } : {}),
+              }
+            : {
+                action: "batch_assign",
+                clientId,
+                clientName,
+                itemType: "invoice",
+                targetJob: targetPayload,
+                assignItems: [
+                  {
+                    key: cleanKey,
+                    monthKey: invoice.sendDate ? invoice.sendDate.slice(0, 7) : "",
+                  },
+                ],
+                unassignKeys: [],
+                ...(updateJobRevenue && newJobRevenue !== undefined ? { updateJobRevenue: true, newJobRevenue } : {}),
+              };
+
+        const res = await fetch("/api/portal/assign-job-items", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        const resData = await res.json().catch(() => ({}));
+        if (!res.ok || !resData?.success) {
+          throw new Error(resData?.error || "Failed to update job assignment.");
+        }
+      } else {
+        // Manual / placeholder / pipeline slot move via save-job
+        const srcRawJob = pickerSourceJob ? jobsById?.[pickerSourceJob.jobId] : null;
+        const srcSlots = pickerSourceJob?.slots || [];
+        const srcSlot = srcSlots[0];
+        const newSlot = {
+          amount: srcSlot ? srcSlot.amount : invoice.netAmount,
+          ofWhichRechgd: srcSlot ? srcSlot.ofWhichRechgd : invoice.rechargedAmount || "",
+          costMonth: srcSlot?.costMonth || "",
+          ref: srcSlot ? srcSlot.ref : invoice.invoiceNo || "",
+          sendDate: srcSlot?.sendDate ? toSheetDateFormat(srcSlot.sendDate) : (invoice.sendDate ? toSheetDateFormat(invoice.sendDate) : ""),
+          days: String(srcSlot?.days ?? invoice.termsDays ?? 30),
+          status: srcSlot?.status && srcSlot.status !== "None" ? srcSlot.status : (invoice.status !== "None" ? invoice.status : ""),
+        };
+
+        const targetInvoices = [...(targetJobObj.invoices || []), newSlot];
+        const saveTargetPayload = {
+          ...targetJobObj,
+          invoices: targetInvoices,
+          ...(updateJobRevenue && newJobRevenue !== undefined ? { revenue: String(newJobRevenue) } : {}),
+        };
+        const resTarget = await fetch("/api/portal/save-job", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            clientId,
+            clientName,
+            job: saveTargetPayload,
+          }),
+        });
+        const targetData = await resTarget.json().catch(() => ({}));
+        if (!resTarget.ok || !targetData?.success) {
+          throw new Error(targetData?.error || "Failed to add invoice to destination job.");
+        }
+
+        if (srcRawJob) {
+          const removeIndices = new Set(srcSlots.map((s) => s.slotIndex));
+          const remaining = (srcRawJob.invoices || []).filter((_, idx) => !removeIndices.has(idx));
+          const resSrc = await fetch("/api/portal/save-job", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              clientId,
+              clientName,
+              job: {
+                ...srcRawJob,
+                invoices: remaining,
+              },
+            }),
+          });
+          const srcData = await resSrc.json().catch(() => ({}));
+          if (!resSrc.ok || !srcData?.success) {
+            throw new Error(srcData?.error || "Invoice added to destination job, but failed removing from source job.");
+          }
+        }
+      }
+
+      setPickerMode(null);
+      setPickerSourceJob(null);
+      setActionSuccess(pickerMode === "move" ? "Invoice moved to job." : "Invoice assigned to job.");
+      await onMutated?.();
+    } catch (err) {
+      setActionError(sanitizeSpreadsheetTerms(err?.message || "Failed to update job assignment."));
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handlePickJobForAssignOrMove = (candidate) => {
+    const targetJobObj = candidate.job;
+    const isRetainer = String(targetJobObj.projectRetainer || "").toLowerCase().includes("retainer");
+    const invNet = Number(invoice?.netAmount) || 0;
+    if (!isRetainer && candidate.billable > 0 && invNet > 0) {
+      const projected = ROUND2(candidate.invoicedSoFar + invNet);
+      if (projected > candidate.billable + 0.01) {
+        setOverrunPrompt({
+          candidate,
+          projectedTotal: projected,
+          currentBillable: candidate.billable,
+        });
+        return;
+      }
+    }
+    executeAssignOrMoveToJob(targetJobObj, { updateJobRevenue: false });
+  };
+
+  const handleRemoveFromJob = async (attJob) => {
+    const rawJob = jobsById?.[attJob.jobId];
+    if (!rawJob) {
+      setActionError("Unable to locate the attached job.");
+      return;
+    }
+
+    setActionBusy(true);
+    setActionError("");
+    try {
+      const canUnassignAccounting = Boolean(
+        hasAccountingIntegration &&
+        !invoice.isPlaceholder &&
+        invoice.hasAccountingMatch &&
+        invoice.invoiceNo &&
+        attJob.type === "Confirmed"
+      );
+
+      if (canUnassignAccounting) {
+        const unassignKeyList = Array.from(
+          new Set(
+            [
+              ...(attJob.slots || []).map((s) => String(s?.ref || "").trim().toLowerCase()),
+              normalizeInvRefKey(invoice.invoiceNo),
+            ].filter(Boolean)
+          )
+        );
+        const res = await fetch("/api/portal/assign-job-items", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "batch_assign",
+            clientId,
+            clientName,
+            itemType: "invoice",
+            targetJob: {
+              jobUuid: rawJob.jobUuid || null,
+              rowNumber: rawJob.rowNumber,
+              client: rawJob.client,
+              jobName: rawJob.jobName,
+              projectCode: rawJob.projectCode || "",
+            },
+            assignItems: [],
+            unassignKeys: unassignKeyList,
+          }),
+        });
+        const resData = await res.json().catch(() => ({}));
+        if (!res.ok || !resData?.success) {
+          throw new Error(resData?.error || "Failed to remove invoice from job.");
+        }
+      } else {
+        const removeIndices = new Set((attJob.slots || []).map((s) => s.slotIndex));
+        const remaining = (rawJob.invoices || []).filter((_, idx) => !removeIndices.has(idx));
+        const res = await fetch("/api/portal/save-job", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            clientId,
+            clientName,
+            job: {
+              ...rawJob,
+              invoices: remaining,
+            },
+          }),
+        });
+        const resData = await res.json().catch(() => ({}));
+        if (!res.ok || !resData?.success) {
+          throw new Error(resData?.error || "Failed to remove invoice from job.");
+        }
+      }
+
+      setRemoveConfirmJob(null);
+      setActionSuccess("Invoice removed from job.");
+      await onMutated?.();
+    } catch (err) {
+      setActionError(sanitizeSpreadsheetTerms(err?.message || "Failed to remove invoice from job."));
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  if (!isOpen || !invoice) return null;
+
+  const isForeign = Boolean(invoice.isForeignCurrency);
+  const nativeSym = getCurrencySymbolFromCode(invoice.currencyCode, currencySymbol);
+  const pillStyle = getStatusPill(invoice.status === "None" ? "" : invoice.status);
+  const lineItems = Array.isArray(acctDetail?.lineItems) ? acctDetail.lineItems : [];
+  const lineItemsTotalGbp = ROUND2(lineItems.reduce((s, li) => s + (Number(li?.amountGbp ?? li?.amount) || 0), 0));
+  const lineItemsTotalNative = ROUND2(lineItems.reduce((s, li) => s + (Number(li?.amount ?? li?.amountGbp) || 0), 0));
+
+  const primaryAttJob = invoice.attachedJobs?.[0] || null;
+  const primaryRawJob = primaryAttJob ? jobsById?.[primaryAttJob.jobId] : null;
+  const noteKey = primaryRawJob
+    ? buildInvoiceNoteKey(primaryRawJob, { ref: invoice.invoiceNo || primaryAttJob.slots?.[0]?.ref || "" }, (primaryAttJob.slots?.[0]?.slotIndex ?? 0) + 1)
+    : `invoice:ref:${normalizeInvRefKey(invoice.invoiceNo || invoice.id)}`;
+  const noteSum = getEntitySummary(noteKey);
+
+  const isAccountingLocked = Boolean(
+    hasAccountingIntegration && !invoice.isPlaceholder && invoice.hasAccountingMatch
+  );
+  const liveEditPreviewPaymentDate = editSendDate && !Number.isNaN(parseInt(editDays, 10))
+    ? addDaysToYmd(parseInvoiceDateToYmd(editSendDate), parseInt(editDays, 10))
+    : "";
+
+  const modalContent = (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Invoice details ${invoice.displayRef}`}
+      style={{
+        position: "fixed",
+        top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
+        left: 0,
+        right: 0,
+        bottom: mobileViewport ? "auto" : 0,
+        height: mobileViewport ? `${mobileViewport.height}px` : undefined,
+        background: "rgba(15, 23, 42, 0.55)",
+        zIndex: 10050,
+        display: "flex",
+        alignItems: mobileViewport ? "stretch" : "center",
+        justifyContent: "center",
+        padding: mobileViewport ? "8px" : "16px",
+        boxSizing: "border-box",
+      }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !actionBusy && !showNewJobModal) {
+          onClose?.();
+        }
+      }}
+    >
+      <div
+        style={{
+          background: "#ffffff",
+          borderRadius: "12px",
+          width: mobileViewport ? "100%" : "min(96vw, 860px)",
+          maxWidth: mobileViewport ? "100%" : "860px",
+          maxHeight: mobileViewport ? "100%" : "min(92dvh, calc(100vh - 32px))",
+          display: "flex",
+          flexDirection: "column",
+          overflow: "hidden",
+          boxShadow: "0 24px 64px rgba(15, 23, 42, 0.3)",
+          fontFamily: "var(--font-pulse-sans)",
+        }}
+      >
+        {/* Header */}
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "flex-start",
+            gap: "12px",
+            padding: mobileViewport ? "14px 16px" : "18px 24px",
+            borderBottom: "1px solid #e2e8f0",
+            background: "#f8fafc",
+            flexShrink: 0,
+          }}
+        >
+          <div style={{ display: "flex", flexDirection: "column", gap: "6px", minWidth: 0 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+              <h3 style={{ margin: 0, fontSize: "1.15rem", fontWeight: 700, color: "#0f172a" }}>
+                {invoice.isCreditNote
+                  ? `Credit note ${invoice.displayRef}`
+                  : invoice.isPlaceholder
+                    ? "Scheduled invoice"
+                    : `Invoice ${invoice.displayRef}`}
+              </h3>
+              <span
+                style={{
+                  ...pillStyle,
+                  padding: "2px 9px",
+                  borderRadius: "12px",
+                  fontSize: "11.5px",
+                  fontWeight: 700,
+                }}
+              >
+                {invoice.status}
+              </span>
+              {invoice.isCreditNote && (
+                <span
+                  style={{
+                    padding: "2px 8px",
+                    borderRadius: "12px",
+                    fontSize: "11px",
+                    fontWeight: 700,
+                    background: "#f3e8ff",
+                    color: "#7e22ce",
+                    border: "1px solid #e9d5ff",
+                  }}
+                >
+                  Credit note
+                </span>
+              )}
+              {invoice.isOverdue && (
+                <span
+                  style={{
+                    padding: "2px 8px",
+                    borderRadius: "12px",
+                    fontSize: "11px",
+                    fontWeight: 700,
+                    background: "#fee2e2",
+                    color: "#991b1b",
+                    border: "1px solid #fecaca",
+                  }}
+                >
+                  {invoice.overdueDays}d overdue
+                </span>
+              )}
+              {invoice.isOverdueToSend && (
+                <span
+                  style={{
+                    padding: "2px 8px",
+                    borderRadius: "12px",
+                    fontSize: "11px",
+                    fontWeight: 700,
+                    background: "#fffbeb",
+                    color: "#b45309",
+                    border: "1px solid #fde68a",
+                  }}
+                >
+                  {invoice.overdueToSendDays}d overdue to send
+                </span>
+              )}
+              {invoice.isUnassigned && (
+                <span
+                  style={{
+                    padding: "2px 8px",
+                    borderRadius: "12px",
+                    fontSize: "11px",
+                    fontWeight: 700,
+                    background: "#fff7ed",
+                    color: "#c2410c",
+                    border: "1px solid #fed7aa",
+                  }}
+                >
+                  Unassigned
+                </span>
+              )}
+              {isForeign && (
+                <span
+                  style={{
+                    padding: "2px 8px",
+                    borderRadius: "12px",
+                    fontSize: "11px",
+                    fontWeight: 600,
+                    background: "#eef2ff",
+                    color: "#3730a3",
+                    border: "1px solid #c7d2fe",
+                  }}
+                >
+                  {invoice.currencyCode}
+                </span>
+              )}
+            </div>
+            <div style={{ fontSize: "12.5px", color: "#475569" }}>
+              Client: <strong style={{ color: "#0f172a" }}>{invoice.client || "—"}</strong>
+              {invoice.displayDescription && (
+                <span> · {invoice.displayDescription}</span>
+              )}
+            </div>
+          </div>
+
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexShrink: 0 }}>
+            <PulseNoteTrigger
+              variant="inline"
+              label="Notes"
+              count={noteSum?.count || 0}
+              openNotifyCount={noteSum?.openNotifyCount || 0}
+              unreadReplyCount={noteSum?.unreadReplyCount || 0}
+              latestSnippet={noteSum?.latestSnippet || ""}
+              onClick={() =>
+                openNotes({
+                  scopeType: "entity",
+                  entityType: "invoice",
+                  entityKey: noteKey,
+                  ...(primaryRawJob ? { parentEntityKey: buildJobNoteKey(primaryRawJob) } : {}),
+                  entityLabel: primaryRawJob
+                    ? buildInvoiceNoteLabel(primaryRawJob, { ref: invoice.invoiceNo, amount: invoice.netAmount, sendDate: invoice.sendDate }, 1, currencySymbol)
+                    : `${invoice.client || clientName} — ${invoice.displayRef}`,
+                  drawerTitle: "Invoice notes",
+                  contextMeta: {
+                    ref: invoice.invoiceNo || "",
+                    amount: normalizeAmountFingerprint(invoice.netAmount),
+                    sendDate: normalizeDateFingerprint(invoice.sendDate),
+                  },
+                })
+              }
+            />
+            <button
+              type="button"
+              onClick={() => onClose?.()}
+              aria-label="Close"
+              style={{
+                background: "none",
+                border: "none",
+                fontSize: "22px",
+                cursor: "pointer",
+                color: "#64748b",
+                lineHeight: 1,
+                padding: "2px 4px",
+              }}
+            >
+              ×
+            </button>
+          </div>
+        </div>
+
+        {/* Body */}
+        <div
+          style={{
+            flex: 1,
+            minHeight: 0,
+            overflowY: "auto",
+            padding: mobileViewport ? "14px 16px" : "18px 24px",
+            display: "flex",
+            flexDirection: "column",
+            gap: "16px",
+          }}
+        >
+          {actionError && (
+            <div
+              role="alert"
+              style={{
+                padding: "10px 12px",
+                borderRadius: "8px",
+                background: "#fef2f2",
+                border: "1px solid #fecaca",
+                color: "#991b1b",
+                fontSize: "12.5px",
+                fontWeight: 600,
+              }}
+            >
+              {actionError}
+            </div>
+          )}
+          {actionSuccess && (
+            <div
+              role="status"
+              style={{
+                padding: "10px 12px",
+                borderRadius: "8px",
+                background: "#f0fdf4",
+                border: "1px solid #bbf7d0",
+                color: "#166534",
+                fontSize: "12.5px",
+                fontWeight: 600,
+              }}
+            >
+              {actionSuccess}
+            </div>
+          )}
+
+          {/* 5-card Totals Strip */}
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))",
+              gap: "10px",
+            }}
+          >
+            {[
+              {
+                label: "Amount (excl. VAT)",
+                value: fmtCurrency(invoice.netAmount, currencySymbol, thousandsSeparator),
+                sub: isForeign ? fmtCurrency(invoice.nativeNetAmount, nativeSym, thousandsSeparator) : null,
+                highlight: true,
+              },
+              {
+                label: invoice.vatEstimated ? "VAT (est.)" : "VAT / tax",
+                value: fmtCurrency(invoice.vatAmount, currencySymbol, thousandsSeparator),
+                sub: null,
+              },
+              {
+                label: "Total (incl. VAT)",
+                value: fmtCurrency(invoice.grossAmount, currencySymbol, thousandsSeparator),
+                sub: isForeign ? fmtCurrency(invoice.nativeGrossAmount, nativeSym, thousandsSeparator) : null,
+              },
+              {
+                label: "Amount paid (excl. VAT)",
+                value: fmtCurrency(invoice.paidNetAmount, currencySymbol, thousandsSeparator),
+                sub: invoice.status === "Part-paid" ? `${invoice.percentPaid.toFixed(0)}% paid` : null,
+              },
+              {
+                label: "Balance due (excl. VAT)",
+                value: fmtCurrency(invoice.balanceNetAmount, currencySymbol, thousandsSeparator),
+                sub: invoice.balanceGrossAmount !== invoice.balanceNetAmount
+                  ? `${fmtCurrency(invoice.balanceGrossAmount, currencySymbol, thousandsSeparator)} incl. VAT`
+                  : null,
+                accent: invoice.balanceNetAmount > 0.01 ? (invoice.isOverdue ? "#b91c1c" : "#b45309") : "#15803d",
+              },
+            ].map((card) => (
+              <div
+                key={card.label}
+                style={{
+                  padding: "10px 12px",
+                  borderRadius: "8px",
+                  background: card.highlight ? "#f0f7ff" : "#f8fafc",
+                  border: `1px solid ${card.highlight ? "#bfdbfe" : "#e2e8f0"}`,
+                }}
+              >
+                <div style={{ fontSize: "11px", fontWeight: 600, color: "#64748b", marginBottom: "3px" }}>
+                  {card.label}
+                </div>
+                <div
+                  style={{
+                    fontSize: "15px",
+                    fontWeight: 700,
+                    color: card.accent || (card.highlight ? "#0047AB" : "#0f172a"),
+                  }}
+                >
+                  {card.value}
+                </div>
+                {card.sub && (
+                  <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px" }}>
+                    {card.sub}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+
+          {/* Part-paid progress bar */}
+          {invoice.status === "Part-paid" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", fontSize: "11.5px", color: "#475569", fontWeight: 600 }}>
+                <span>Payment progress ({invoice.percentPaid.toFixed(1)}% received)</span>
+                <span>
+                  {fmtCurrency(invoice.paidNetAmount, currencySymbol, thousandsSeparator)} of{" "}
+                  {fmtCurrency(invoice.netAmount, currencySymbol, thousandsSeparator)}
+                </span>
+              </div>
+              <div style={{ width: "100%", height: "7px", background: "#f1f5f9", borderRadius: "4px", overflow: "hidden" }}>
+                <div
+                  style={{
+                    width: `${Math.min(100, Math.max(0, invoice.percentPaid))}%`,
+                    height: "100%",
+                    background: "#10b981",
+                  }}
+                />
+              </div>
+            </div>
+          )}
+
+          {/* Key Metadata Strip */}
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(145px, 1fr))",
+              gap: "12px",
+              padding: "12px 14px",
+              background: "#ffffff",
+              border: "1px solid #e2e8f0",
+              borderRadius: "8px",
+            }}
+          >
+            <div>
+              <div style={{ fontSize: "11px", fontWeight: 600, color: "#64748b", marginBottom: "2px" }}>Send date</div>
+              <div style={{ fontSize: "13px", fontWeight: 600, color: "#0f172a" }}>
+                {formatInvoiceDateDdMmmYy(invoice.sendDate)}
+              </div>
+            </div>
+            <div>
+              <div style={{ fontSize: "11px", fontWeight: 600, color: "#64748b", marginBottom: "2px" }}>
+                {invoice.status === "Paid" ? "Days taken to pay" : "Days to pay"}
+              </div>
+              <div style={{ fontSize: "13px", fontWeight: 600, color: "#0f172a" }}>
+                {invoice.sendDate ? `${invoice.daysToPay} days` : "—"}
+              </div>
+            </div>
+            <div>
+              <div style={{ fontSize: "11px", fontWeight: 600, color: "#64748b", marginBottom: "2px" }}>
+                {invoice.paymentDateKind === "actual" ? "Paid date" : "Expected payment date"}
+              </div>
+              <div
+                style={{
+                  fontSize: "13px",
+                  fontWeight: 600,
+                  color: invoice.paymentDateKind === "actual" ? "#15803d" : invoice.isOverdue ? "#b91c1c" : "#0f172a",
+                }}
+              >
+                {formatInvoiceDateDdMmmYy(invoice.paymentDate)}
+              </div>
+            </div>
+            <div>
+              <div style={{ fontSize: "11px", fontWeight: 600, color: "#64748b", marginBottom: "2px" }}>Reference</div>
+              <div style={{ fontSize: "13px", color: "#334155", wordBreak: "break-word" }}>
+                {acctDetail?.reference || invoice.reference || "—"}
+              </div>
+            </div>
+            {invoice.rechargedAmount > 0 && (
+              <div>
+                <div style={{ fontSize: "11px", fontWeight: 600, color: "#64748b", marginBottom: "2px" }}>Of which recharged</div>
+                <div style={{ fontSize: "13px", fontWeight: 600, color: "#1d4ed8" }}>
+                  {fmtCurrency(invoice.rechargedAmount, currencySymbol, thousandsSeparator)}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Unassigned Action Banner */}
+          {invoice.isUnassigned && !isReadOnly && (
+            <div
+              style={{
+                padding: "12px 14px",
+                borderRadius: "8px",
+                background: "#fff7ed",
+                border: "1px solid #fed7aa",
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                flexWrap: "wrap",
+                gap: "10px",
+              }}
+            >
+              <div>
+                <div style={{ fontSize: "13px", fontWeight: 700, color: "#9a3412" }}>
+                  This invoice is not attached to a job in Pulse
+                </div>
+                <div style={{ fontSize: "12px", color: "#c2410c", marginTop: "2px" }}>
+                  Assign it to an existing confirmed job or create a new job from this invoice.
+                </div>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  disabled={actionBusy}
+                  onClick={() => {
+                    setPickerMode("assign");
+                    setPickerSourceJob(null);
+                    setPickerSearch(invoice.client || "");
+                    setOverrunPrompt(null);
+                  }}
+                  style={{
+                    padding: "6px 12px",
+                    borderRadius: "6px",
+                    border: "none",
+                    background: "#0047AB",
+                    color: "#ffffff",
+                    fontSize: "12.5px",
+                    fontWeight: 700,
+                    cursor: "pointer",
+                  }}
+                >
+                  Assign to job
+                </button>
+                <button
+                  type="button"
+                  disabled={actionBusy}
+                  onClick={() => setShowNewJobModal(true)}
+                  style={{
+                    padding: "6px 12px",
+                    borderRadius: "6px",
+                    border: "1px solid #cbd5e1",
+                    background: "#ffffff",
+                    color: "#0f172a",
+                    fontSize: "12.5px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                  }}
+                >
+                  Create new job
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Job Picker (Assign / Move) */}
+          {pickerMode && (
+            <div
+              style={{
+                border: "1px solid #93c5fd",
+                background: "#f8fbff",
+                borderRadius: "8px",
+                padding: "12px 14px",
+                display: "flex",
+                flexDirection: "column",
+                gap: "10px",
+              }}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+                <span style={{ fontSize: "13px", fontWeight: 700, color: "#0047AB" }}>
+                  {pickerMode === "move"
+                    ? `Move ${invoice.displayRef} to another confirmed job`
+                    : `Assign ${invoice.displayRef} to a confirmed job`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPickerMode(null);
+                    setOverrunPrompt(null);
+                  }}
+                  style={{
+                    background: "none",
+                    border: "none",
+                    color: "#64748b",
+                    fontSize: "12px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+
+              {overrunPrompt ? (
+                <div
+                  style={{
+                    background: "#fffbeb",
+                    border: "1px solid #fcd34d",
+                    borderRadius: "8px",
+                    padding: "12px",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "10px",
+                  }}
+                >
+                  <div style={{ fontSize: "12.5px", color: "#92400e", lineHeight: 1.45 }}>
+                    Adding this invoice to <strong>{overrunPrompt.candidate.job.jobName}</strong> will take invoiced total to{" "}
+                    <strong>{fmtCurrency(overrunPrompt.projectedTotal, currencySymbol, thousandsSeparator)}</strong>, which exceeds the current job billable total of{" "}
+                    <strong>{fmtCurrency(overrunPrompt.currentBillable, currencySymbol, thousandsSeparator)}</strong>.
+                  </div>
+                  <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                    <button
+                      type="button"
+                      disabled={actionBusy}
+                      onClick={() =>
+                        executeAssignOrMoveToJob(overrunPrompt.candidate.job, {
+                          updateJobRevenue: true,
+                          newJobRevenue: overrunPrompt.projectedTotal,
+                        })
+                      }
+                      style={{
+                        padding: "6px 12px",
+                        borderRadius: "6px",
+                        border: "none",
+                        background: "#0047AB",
+                        color: "#ffffff",
+                        fontSize: "12px",
+                        fontWeight: 700,
+                        cursor: "pointer",
+                      }}
+                    >
+                      Increase job revenue to {fmtCurrency(overrunPrompt.projectedTotal, currencySymbol, thousandsSeparator)}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={actionBusy}
+                      onClick={() => executeAssignOrMoveToJob(overrunPrompt.candidate.job, { updateJobRevenue: false })}
+                      style={{
+                        padding: "6px 12px",
+                        borderRadius: "6px",
+                        border: "1px solid #cbd5e1",
+                        background: "#ffffff",
+                        color: "#334155",
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                      }}
+                    >
+                      Keep current job revenue
+                    </button>
+                    <button
+                      type="button"
+                      disabled={actionBusy}
+                      onClick={() => setOverrunPrompt(null)}
+                      style={{
+                        padding: "6px 10px",
+                        borderRadius: "6px",
+                        border: "none",
+                        background: "transparent",
+                        color: "#64748b",
+                        fontSize: "12px",
+                        cursor: "pointer",
+                      }}
+                    >
+                      Back
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <DeferredSearchInput
+                    type="text"
+                    value={pickerSearch}
+                    onChange={(e) => setPickerSearch(e.target.value)}
+                    placeholder="Search confirmed jobs by client, job name or code..."
+                    showClearButton
+                    style={{
+                      padding: "7px 10px",
+                      borderRadius: "6px",
+                      border: "1px solid #cbd5e1",
+                      fontSize: "12.5px",
+                      width: "100%",
+                      boxSizing: "border-box",
+                    }}
+                  />
+                  <div style={{ maxHeight: "210px", overflowY: "auto", border: "1px solid #e2e8f0", borderRadius: "6px", background: "#ffffff" }}>
+                    {candidateConfirmedJobs.length === 0 ? (
+                      <div style={{ padding: "14px", fontSize: "12.5px", color: "#64748b", textAlign: "center" }}>
+                        No confirmed jobs match your search.
+                      </div>
+                    ) : (
+                      candidateConfirmedJobs.slice(0, 40).map((cand) => {
+                        const j = cand.job;
+                        const remaining = ROUND2(cand.billable - cand.invoicedSoFar);
+                        return (
+                          <button
+                            key={j.id}
+                            type="button"
+                            disabled={actionBusy}
+                            onClick={() => handlePickJobForAssignOrMove(cand)}
+                            style={{
+                              width: "100%",
+                              textAlign: "left",
+                              padding: "9px 12px",
+                              border: "none",
+                              borderBottom: "1px solid #f1f5f9",
+                              background: "#ffffff",
+                              cursor: "pointer",
+                              display: "flex",
+                              justifyContent: "space-between",
+                              alignItems: "center",
+                              gap: "10px",
+                            }}
+                          >
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                                <span style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a" }}>
+                                  {j.client}
+                                </span>
+                                <span style={{ fontSize: "12.5px", color: "#334155" }}>· {j.jobName}</span>
+                                {cand.score >= 60 && (
+                                  <span
+                                    style={{
+                                      padding: "1px 6px",
+                                      borderRadius: "10px",
+                                      fontSize: "10px",
+                                      fontWeight: 700,
+                                      background: "#dcfce7",
+                                      color: "#166534",
+                                    }}
+                                  >
+                                    Likely match
+                                  </span>
+                                )}
+                              </div>
+                              <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px" }}>
+                                Revenue: {fmtCurrency(cand.billable, currencySymbol, thousandsSeparator)} · Invoiced:{" "}
+                                {fmtCurrency(cand.invoicedSoFar, currencySymbol, thousandsSeparator)} · Left:{" "}
+                                {fmtCurrency(remaining, currencySymbol, thousandsSeparator)}
+                              </div>
+                            </div>
+                            <span style={{ fontSize: "12px", fontWeight: 700, color: "#0047AB", whiteSpace: "nowrap" }}>
+                              Select →
+                            </span>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          {/* Line-by-line breakdown */}
+          {!invoice.isPlaceholder && (
+            <div
+              style={{
+                background: "#ffffff",
+                border: "1px solid #e2e8f0",
+                borderRadius: "8px",
+                overflow: "hidden",
+              }}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  padding: "10px 14px",
+                  background: "#f8fafc",
+                  borderBottom: "1px solid #e2e8f0",
+                }}
+              >
+                <span style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
+                  Line-by-line breakdown
+                </span>
+                {lineItems.length > 0 && (
+                  <span style={{ fontSize: "11.5px", color: "#64748b" }}>
+                    {lineItems.length} {lineItems.length === 1 ? "line" : "lines"}
+                  </span>
+                )}
+              </div>
+
+              {detailLoading ? (
+                <div style={{ padding: "14px", display: "flex", alignItems: "center", gap: "8px", fontSize: "12.5px", color: "#1e40af" }}>
+                  <Spinner size={14} color="#2563eb" />
+                  <span>Loading invoice lines...</span>
+                </div>
+              ) : detailError ? (
+                <div style={{ padding: "12px 14px", fontSize: "12.5px", color: "#991b1b" }}>
+                  {detailError}
+                </div>
+              ) : lineItems.length > 0 ? (
+                <div style={{ maxHeight: "260px", overflowY: "auto" }}>
+                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12.5px", textAlign: "left" }}>
+                    <thead>
+                      <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#64748b", fontSize: "11px" }}>
+                        <th style={{ padding: "7px 10px", width: "28px", fontWeight: 600 }}>#</th>
+                        <th style={{ padding: "7px 10px", fontWeight: 600 }}>Description</th>
+                        <th style={{ padding: "7px 10px", fontWeight: 600 }}>Account / category</th>
+                        <th style={{ padding: "7px 10px", textAlign: "right", fontWeight: 600, whiteSpace: "nowrap" }}>
+                          Amount (excl. VAT)
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {lineItems.map((li, idx) => {
+                        const amtBase = Number(li?.amountGbp ?? li?.amount) || 0;
+                        const amtNative = Number(li?.amount ?? li?.amountGbp) || 0;
+                        const acctLabel =
+                          li.accountCode && li.accountName
+                            ? `${li.accountCode} · ${li.accountName}`
+                            : li.accountName || li.accountCode || "—";
+                        return (
+                          <tr
+                            key={idx}
+                            style={{
+                              borderBottom: idx === lineItems.length - 1 ? "none" : "1px solid #f1f5f9",
+                              background: li.isRecharged ? "#f8fbff" : "#ffffff",
+                            }}
+                          >
+                            <td style={{ padding: "8px 10px", color: "#94a3b8", verticalAlign: "top" }}>{idx + 1}</td>
+                            <td style={{ padding: "8px 10px", color: "#0f172a", verticalAlign: "top", wordBreak: "break-word" }}>
+                              <div style={{ fontWeight: 500 }}>{li.description || "(No description)"}</div>
+                              {li.isRecharged && (
+                                <span
+                                  style={{
+                                    display: "inline-block",
+                                    marginTop: "3px",
+                                    padding: "1px 6px",
+                                    borderRadius: "10px",
+                                    fontSize: "10px",
+                                    fontWeight: 600,
+                                    background: "#dbeafe",
+                                    color: "#1d4ed8",
+                                  }}
+                                >
+                                  Recharged
+                                </span>
+                              )}
+                            </td>
+                            <td style={{ padding: "8px 10px", color: "#64748b", verticalAlign: "top", fontSize: "11.5px" }}>
+                              {acctLabel}
+                            </td>
+                            <td style={{ padding: "8px 10px", textAlign: "right", fontWeight: 600, color: "#0f172a", verticalAlign: "top", whiteSpace: "nowrap" }}>
+                              {isForeign && li.amount !== undefined ? (
+                                <div>
+                                  <div>{fmtCurrency(amtNative, nativeSym, thousandsSeparator)}</div>
+                                  <div style={{ fontSize: "10.5px", color: "#64748b", fontWeight: 500 }}>
+                                    {fmtCurrency(amtBase, currencySymbol, thousandsSeparator)}
+                                  </div>
+                                </div>
+                              ) : (
+                                fmtCurrency(amtBase, currencySymbol, thousandsSeparator)
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                    <tfoot>
+                      <tr style={{ background: "#f8fafc", borderTop: "1px solid #e2e8f0" }}>
+                        <td colSpan={3} style={{ padding: "8px 10px", fontWeight: 700, color: "#334155", textAlign: "right" }}>
+                          Line items total (excl. VAT)
+                        </td>
+                        <td style={{ padding: "8px 10px", textAlign: "right", fontWeight: 700, color: "#0f172a", whiteSpace: "nowrap" }}>
+                          {isForeign ? (
+                            <div>
+                              <div>{fmtCurrency(lineItemsTotalNative, nativeSym, thousandsSeparator)}</div>
+                              <div style={{ fontSize: "10.5px", color: "#64748b", fontWeight: 600 }}>
+                                {fmtCurrency(lineItemsTotalGbp, currencySymbol, thousandsSeparator)}
+                              </div>
+                            </div>
+                          ) : (
+                            fmtCurrency(lineItemsTotalGbp, currencySymbol, thousandsSeparator)
+                          )}
+                        </td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+              ) : (
+                <div style={{ padding: "14px", fontSize: "12.5px", color: "#64748b", textAlign: "center" }}>
+                  No accounting line breakdown was found for this invoice.
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Attached Jobs & Other Invoices on Each Job */}
+          {invoice.attachedJobs && invoice.attachedJobs.length > 0 && (
+            <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+              <div style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
+                {invoice.attachedJobs.length > 1
+                  ? `Attached jobs (${invoice.attachedJobs.length})`
+                  : "Attached job"}
+              </div>
+
+              {invoice.attachedJobs.map((attJob) => {
+                const totalBillable = ROUND2((attJob.revNum || 0) + (attJob.rechargedExpenses || 0));
+                const invoicedPct = totalBillable > 0 ? Math.min(100, Math.max(0, ROUND2((attJob.invoicedTotal / totalBillable) * 100))) : 0;
+                const siblingIds = invoice.siblingInvoiceIdsByJob?.[attJob.jobId] || [];
+                const siblingInvoices = siblingIds
+                  .map((sid) => allInvoicesById?.get(sid))
+                  .filter(Boolean);
+                const isThisEditing = isEditingSlot && editJobId === attJob.jobId;
+                const isThisRemoving = removeConfirmJob === attJob.jobId;
+                const canEditPaymentTerms =
+                  !isReadOnly && (invoice.status !== "Paid" || !isAccountingLocked);
+
+                return (
+                  <div
+                    key={attJob.jobId}
+                    style={{
+                      border: "1px solid #cbd5e1",
+                      borderRadius: "10px",
+                      background: "#ffffff",
+                      overflow: "hidden",
+                    }}
+                  >
+                    {/* Job Summary Header */}
+                    <div
+                      style={{
+                        padding: "12px 14px",
+                        background: "#f8fafc",
+                        borderBottom: "1px solid #e2e8f0",
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "flex-start",
+                        flexWrap: "wrap",
+                        gap: "10px",
+                      }}
+                    >
+                      <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                          <span style={{ fontSize: "14px", fontWeight: 700, color: "#0f172a" }}>
+                            {attJob.displayJobName || attJob.jobName}
+                          </span>
+                          <span
+                            style={{
+                              padding: "1px 7px",
+                              borderRadius: "10px",
+                              fontSize: "11px",
+                              fontWeight: 700,
+                              background: attJob.type === "Confirmed" ? "#dcfce7" : "#e0f2fe",
+                              color: attJob.type === "Confirmed" ? "#166534" : "#0369a1",
+                            }}
+                          >
+                            {attJob.type}
+                          </span>
+                          <span
+                            style={{
+                              padding: "1px 7px",
+                              borderRadius: "4px",
+                              fontSize: "11px",
+                              fontWeight: 600,
+                              background: "#f1f5f9",
+                              color: "#475569",
+                            }}
+                          >
+                            {attJob.projectRetainer}
+                          </span>
+                          {attJob.monthLabel && (
+                            <span
+                              style={{
+                                padding: "1px 7px",
+                                borderRadius: "10px",
+                                fontSize: "11px",
+                                fontWeight: 600,
+                                background: "#eff6ff",
+                                color: "#1d4ed8",
+                                border: "1px solid #bfdbfe",
+                              }}
+                            >
+                              {attJob.monthLabel}
+                            </span>
+                          )}
+                        </div>
+                        <div style={{ fontSize: "12px", color: "#64748b" }}>
+                          Client: <strong style={{ color: "#334155" }}>{attJob.client}</strong>
+                          {attJob.startDate && (
+                            <span>
+                              {" "}· {formatInvoiceDateDdMmmYy(attJob.startDate)} –{" "}
+                              {attJob.noEndDate ? "No end date" : formatInvoiceDateDdMmmYy(attJob.endDate)}
+                            </span>
+                          )}
+                          {(invoice.attachedJobs.length > 1 || Math.abs((attJob.allocatedNetAmount || 0) - (invoice.netAmount || 0)) > 0.05) && (
+                            <span>
+                              {" "}· Allocated on this job:{" "}
+                              <strong style={{ color: "#0047AB" }}>
+                                {fmtCurrency(attJob.allocatedNetAmount, currencySymbol, thousandsSeparator)}
+                              </strong>
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Job Actions */}
+                      <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                        {onViewInJobs && (
+                          <button
+                            type="button"
+                            onClick={() => onViewInJobs(attJob)}
+                            style={{
+                              padding: "4px 9px",
+                              borderRadius: "6px",
+                              border: "1px solid #cbd5e1",
+                              background: "#ffffff",
+                              color: "#0047AB",
+                              fontSize: "11.5px",
+                              fontWeight: 600,
+                              cursor: "pointer",
+                            }}
+                          >
+                            View in jobs →
+                          </button>
+                        )}
+                        {canEditPaymentTerms && !isThisEditing && (
+                          <button
+                            type="button"
+                            disabled={actionBusy}
+                            onClick={() => startEditingAttachedJob(attJob)}
+                            style={{
+                              padding: "4px 9px",
+                              borderRadius: "6px",
+                              border: "1px solid #cbd5e1",
+                              background: "#ffffff",
+                              color: "#334155",
+                              fontSize: "11.5px",
+                              fontWeight: 600,
+                              cursor: "pointer",
+                            }}
+                          >
+                            {isAccountingLocked ? "Edit days to pay" : "Edit invoice"}
+                          </button>
+                        )}
+                        {!isReadOnly && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={actionBusy}
+                              onClick={() => {
+                                setPickerMode("move");
+                                setPickerSourceJob(attJob);
+                                setPickerSearch(attJob.client || "");
+                                setOverrunPrompt(null);
+                              }}
+                              style={{
+                                padding: "4px 9px",
+                                borderRadius: "6px",
+                                border: "1px solid #cbd5e1",
+                                background: "#ffffff",
+                                color: "#334155",
+                                fontSize: "11.5px",
+                                fontWeight: 600,
+                                cursor: "pointer",
+                              }}
+                            >
+                              Move to job
+                            </button>
+                            <button
+                              type="button"
+                              disabled={actionBusy}
+                              onClick={() => setRemoveConfirmJob(isThisRemoving ? null : attJob.jobId)}
+                              style={{
+                                padding: "4px 9px",
+                                borderRadius: "6px",
+                                border: "1px solid #fecaca",
+                                background: "#fef2f2",
+                                color: "#b91c1c",
+                                fontSize: "11.5px",
+                                fontWeight: 600,
+                                cursor: "pointer",
+                              }}
+                            >
+                              Remove from job
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Inline Remove Confirmation */}
+                    {isThisRemoving && (
+                      <div
+                        style={{
+                          padding: "10px 14px",
+                          background: "#fef2f2",
+                          borderBottom: "1px solid #fecaca",
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          flexWrap: "wrap",
+                          gap: "8px",
+                        }}
+                      >
+                        <span style={{ fontSize: "12.5px", color: "#991b1b", fontWeight: 600 }}>
+                          {invoice.isPlaceholder
+                            ? `Remove this scheduled invoice from "${attJob.displayJobName || attJob.jobName}"?`
+                            : `Remove ${invoice.displayRef} from "${attJob.displayJobName || attJob.jobName}"?${isAccountingLocked ? " It will return to unassigned invoices." : ""}`}
+                        </span>
+                        <div style={{ display: "flex", gap: "8px" }}>
+                          <button
+                            type="button"
+                            disabled={actionBusy}
+                            onClick={() => handleRemoveFromJob(attJob)}
+                            style={{
+                              padding: "5px 10px",
+                              borderRadius: "6px",
+                              border: "none",
+                              background: "#dc2626",
+                              color: "#ffffff",
+                              fontSize: "12px",
+                              fontWeight: 700,
+                              cursor: "pointer",
+                            }}
+                          >
+                            {actionBusy ? "Removing..." : "Confirm removal"}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={actionBusy}
+                            onClick={() => setRemoveConfirmJob(null)}
+                            style={{
+                              padding: "5px 10px",
+                              borderRadius: "6px",
+                              border: "1px solid #cbd5e1",
+                              background: "#ffffff",
+                              color: "#475569",
+                              fontSize: "12px",
+                              fontWeight: 600,
+                              cursor: "pointer",
+                            }}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Inline Edit Panel */}
+                    {isThisEditing && (
+                      <div
+                        style={{
+                          padding: "12px 14px",
+                          background: "#f8fbff",
+                          borderBottom: "1px solid #bfdbfe",
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: "10px",
+                        }}
+                      >
+                        <div style={{ fontSize: "12px", fontWeight: 700, color: "#0047AB" }}>
+                          {isAccountingLocked
+                            ? "Edit payment terms (synced invoice number, amount and send date are managed in your accounting software)"
+                            : "Edit invoice details"}
+                        </div>
+                        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: "10px" }}>
+                          {!isAccountingLocked && (
+                            <>
+                              <div>
+                                <label style={{ display: "block", fontSize: "11px", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>
+                                  Invoice ref
+                                </label>
+                                {isPlaceholderInvoice(editRef, editStatus) && isAutoPlaceholder(editRef) ? (
+                                  <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                                    <PlaceholderPill
+                                      isAuto={true}
+                                      onToggle={() => setEditRef("")}
+                                    />
+                                  </div>
+                                ) : (
+                                  <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                                    <input
+                                      type="text"
+                                      placeholder="Optional ref"
+                                      value={editRef}
+                                      onChange={(e) => setEditRef(e.target.value)}
+                                      style={{ width: "100%", padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px", boxSizing: "border-box" }}
+                                    />
+                                    {isPlaceholderInvoice(editRef, editStatus) && (
+                                      <PlaceholderPill
+                                        isAuto={false}
+                                        onToggle={() => setEditRef(generatePlaceholderInvoiceRef(editSendDate))}
+                                      />
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                              <div>
+                                <label style={{ display: "block", fontSize: "11px", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>
+                                  Amount (excl. VAT)
+                                </label>
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  value={editAmount}
+                                  onChange={(e) => setEditAmount(e.target.value)}
+                                  style={{ width: "100%", padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px", boxSizing: "border-box" }}
+                                />
+                              </div>
+                              <div>
+                                <label style={{ display: "block", fontSize: "11px", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>
+                                  Status
+                                </label>
+                                <select
+                                  value={editStatus}
+                                  onChange={(e) => setEditStatus(e.target.value)}
+                                  style={{ width: "100%", padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px", boxSizing: "border-box", background: "#ffffff" }}
+                                >
+                                  <option value="">None</option>
+                                  <option value="Draft">Draft</option>
+                                  <option value="Sent">Sent</option>
+                                  <option value="Paid">Paid</option>
+                                </select>
+                              </div>
+                              <div>
+                                <label style={{ display: "block", fontSize: "11px", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>
+                                  Send date
+                                </label>
+                                <DateInput
+                                  value={editSendDate}
+                                  onChange={(e) => setEditSendDate(e.target.value)}
+                                  style={{ width: "100%", padding: "5px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px", boxSizing: "border-box" }}
+                                />
+                              </div>
+                            </>
+                          )}
+                          <div>
+                            <label style={{ display: "block", fontSize: "11px", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>
+                              Days to pay
+                            </label>
+                            <input
+                              type="number"
+                              min="0"
+                              max="3650"
+                              value={editDays}
+                              onChange={(e) => setEditDays(e.target.value)}
+                              style={{ width: "100%", padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px", boxSizing: "border-box" }}
+                            />
+                            {liveEditPreviewPaymentDate && (
+                              <div style={{ fontSize: "11px", color: "#64748b", marginTop: "3px" }}>
+                                Expected payment: <strong>{formatInvoiceDateDdMmmYy(liveEditPreviewPaymentDate)}</strong>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                        <div style={{ display: "flex", gap: "8px" }}>
+                          <button
+                            type="button"
+                            disabled={actionBusy}
+                            onClick={() => handleSaveSlotEdits(attJob)}
+                            style={{
+                              padding: "6px 12px",
+                              borderRadius: "6px",
+                              border: "none",
+                              background: "#0047AB",
+                              color: "#ffffff",
+                              fontSize: "12px",
+                              fontWeight: 700,
+                              cursor: "pointer",
+                            }}
+                          >
+                            {actionBusy ? "Saving..." : "Save changes"}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={actionBusy}
+                            onClick={() => setIsEditingSlot(false)}
+                            style={{
+                              padding: "6px 10px",
+                              borderRadius: "6px",
+                              border: "1px solid #cbd5e1",
+                              background: "#ffffff",
+                              color: "#475569",
+                              fontSize: "12px",
+                              fontWeight: 600,
+                              cursor: "pointer",
+                            }}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Job Financial Progress */}
+                    <div style={{ padding: "12px 14px", display: "flex", flexDirection: "column", gap: "10px" }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", fontSize: "12px" }}>
+                        <div style={{ display: "flex", gap: "14px", flexWrap: "wrap", color: "#475569" }}>
+                          <span>
+                            Job revenue:{" "}
+                            <strong style={{ color: "#0f172a" }}>
+                              {fmtCurrency(attJob.revNum, currencySymbol, thousandsSeparator)}
+                            </strong>
+                          </span>
+                          {attJob.rechargedExpenses > 0 && (
+                            <span>
+                              Recharged:{" "}
+                              <strong style={{ color: "#0f172a" }}>
+                                {fmtCurrency(attJob.rechargedExpenses, currencySymbol, thousandsSeparator)}
+                              </strong>
+                            </span>
+                          )}
+                          <span>
+                            Direct costs:{" "}
+                            <strong style={{ color: "#0f172a" }}>
+                              {fmtCurrency(attJob.dcNum, currencySymbol, thousandsSeparator)}
+                            </strong>
+                          </span>
+                        </div>
+                        <div style={{ color: "#475569" }}>
+                          Invoiced:{" "}
+                          <strong style={{ color: "#0047AB" }}>
+                            {fmtCurrency(attJob.invoicedTotal, currencySymbol, thousandsSeparator)}
+                          </strong>
+                          {" · "}
+                          Left to invoice:{" "}
+                          <strong style={{ color: attJob.leftToInvoice > 0.01 ? "#b45309" : "#15803d" }}>
+                            {fmtCurrency(attJob.leftToInvoice, currencySymbol, thousandsSeparator)}
+                          </strong>
+                        </div>
+                      </div>
+                      <div style={{ width: "100%", height: "6px", background: "#f1f5f9", borderRadius: "3px", overflow: "hidden" }}>
+                        <div
+                          style={{
+                            width: `${invoicedPct}%`,
+                            height: "100%",
+                            background: "#0047AB",
+                          }}
+                        />
+                      </div>
+
+                      {/* Sibling Invoices on This Job */}
+                      {siblingInvoices.length > 0 && (
+                        <div style={{ marginTop: "4px" }}>
+                          <div style={{ fontSize: "11.5px", fontWeight: 700, color: "#475569", marginBottom: "6px" }}>
+                            Invoices on this job ({siblingInvoices.length})
+                          </div>
+                          <div style={{ border: "1px solid #e2e8f0", borderRadius: "6px", overflow: "hidden" }}>
+                            {siblingInvoices.map((sib, sIdx) => {
+                              const isCurrent = sib.id === invoice.id;
+                              const sibPill = getStatusPill(sib.status === "None" ? "" : sib.status);
+                              const sibMonth = sib.attachedJobs?.find((j) => j.jobId === attJob.jobId)?.monthLabel || sib.attachedJobs?.[0]?.monthLabel;
+                              return (
+                                <button
+                                  key={sib.id}
+                                  type="button"
+                                  disabled={isCurrent}
+                                  onClick={() => {
+                                    if (!isCurrent) onSelectInvoice?.(sib);
+                                  }}
+                                  style={{
+                                    width: "100%",
+                                    textAlign: "left",
+                                    padding: "8px 10px",
+                                    border: "none",
+                                    borderBottom: sIdx === siblingInvoices.length - 1 ? "none" : "1px solid #f1f5f9",
+                                    background: isCurrent ? "#eff6ff" : "#ffffff",
+                                    cursor: isCurrent ? "default" : "pointer",
+                                    display: "flex",
+                                    justifyContent: "space-between",
+                                    alignItems: "center",
+                                    gap: "8px",
+                                    flexWrap: "wrap",
+                                  }}
+                                >
+                                  <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                                    <span style={{ fontSize: "12.5px", fontWeight: 700, color: isCurrent ? "#0047AB" : "#0f172a" }}>
+                                      {sib.displayRef}
+                                    </span>
+                                    <span
+                                      style={{
+                                        ...sibPill,
+                                        padding: "1px 7px",
+                                        borderRadius: "10px",
+                                        fontSize: "10.5px",
+                                        fontWeight: 600,
+                                      }}
+                                    >
+                                      {sib.status}
+                                    </span>
+                                    {sibMonth && (
+                                      <span style={{ fontSize: "11px", color: "#64748b" }}>{sibMonth}</span>
+                                    )}
+                                    <span style={{ fontSize: "11.5px", color: "#64748b" }}>
+                                      {formatInvoiceDateDdMmmYy(sib.sendDate)}
+                                    </span>
+                                    {isCurrent && (
+                                      <span
+                                        style={{
+                                          padding: "1px 6px",
+                                          borderRadius: "10px",
+                                          fontSize: "10px",
+                                          fontWeight: 700,
+                                          background: "#0047AB",
+                                          color: "#ffffff",
+                                        }}
+                                      >
+                                        Current
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                                    <span style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a" }}>
+                                      {fmtCurrency(sib.netAmount, currencySymbol, thousandsSeparator)}
+                                    </span>
+                                    {!isCurrent && (
+                                      <span style={{ fontSize: "11px", color: "#0047AB", fontWeight: 600 }}>
+                                        View →
+                                      </span>
+                                    )}
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Footer */}
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "flex-end",
+            padding: mobileViewport ? "12px 16px" : "14px 24px",
+            borderTop: "1px solid #e2e8f0",
+            background: "#f8fafc",
+            flexShrink: 0,
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => onClose?.()}
+            style={{
+              padding: "8px 18px",
+              background: "#ffffff",
+              border: "1px solid #cbd5e1",
+              borderRadius: "6px",
+              cursor: "pointer",
+              fontSize: "13px",
+              fontWeight: 600,
+              color: "#334155",
+            }}
+          >
+            Close
+          </button>
+        </div>
+      </div>
+
+      {showNewJobModal && (
+        <InvoicesNewJobModal
+          newJobData={{
+            inv: {
+              invoiceNo: invoice.invoiceNo || "",
+              client: invoice.client || clientName || "",
+              job: invoice.accountingJobHint || invoice.reference || "",
+              amount: invoice.netAmount,
+              vatAmount: invoice.vatAmount,
+              sentDate: invoice.sendDate ? toSheetDateFormat(invoice.sendDate) : "",
+              dueDate: invoice.accountingDueDate ? toSheetDateFormat(invoice.accountingDueDate) : "",
+              daysToPay: invoice.daysToPay ?? 30,
+              status: invoice.status || "",
+              isCreditNote: Boolean(invoice.isCreditNote),
+              detectedRechargedAmount: invoice.rechargedAmount || 0,
+            },
+          }}
+          invoicesClient={{
+            clientId,
+            clientName,
+            defaultDaysToPay: 30,
+          }}
+          surface="portal"
+          currencySymbol={currencySymbol}
+          onClose={() => setShowNewJobModal(false)}
+          onMarkPullPending={() => {}}
+          onSuccess={async () => {
+            setShowNewJobModal(false);
+            setActionSuccess("Job created and invoice assigned.");
+            await onMutated?.();
+          }}
+        />
+      )}
+    </div>
+  );
+
+  if (typeof document !== "undefined") {
+    return createPortal(modalContent, document.body);
+  }
+  return modalContent;
+}

@@ -46,6 +46,8 @@ test("Cat51.1: normalizePortalViewSlug resolves all canonical views and aliases"
   assert.equal(normalizePortalViewSlug("cashbreakdowns"), "cashBreakdown");
 
   assert.equal(normalizePortalViewSlug("jobs"), "jobs");
+  assert.equal(normalizePortalViewSlug("invoices"), "invoices");
+  assert.equal(normalizePortalViewSlug("invoice"), "invoices");
   assert.equal(normalizePortalViewSlug("contractors"), "contractors");
   assert.equal(normalizePortalViewSlug("outgoings"), "expenses");
   assert.equal(normalizePortalViewSlug("expenses"), "expenses");
@@ -226,6 +228,7 @@ test("Cat51.6: OAuth entry/callback routes and all 14 portal view components wir
     "components/portal/CashflowView.jsx",
     "components/portal/CashflowBreakdownView.jsx",
     "components/portal/PortalJobsView.jsx",
+    "components/portal/PortalInvoicesView.jsx",
     "components/portal/PortalOutgoingsView.jsx",
     "components/portal/PortalSalariesView.jsx",
     "components/portal/PortalNBToFindView.jsx",
@@ -241,8 +244,8 @@ test("Cat51.6: OAuth entry/callback routes and all 14 portal view components wir
     assert.ok(src.includes("usePortalPopstateTick"), `${viewRel} must import and call usePortalPopstateTick`);
   }
 
-  // Ensure all 16 portal view slugs exist in VIEW_ALLOWED_PARAM_KEYS
-  assert.equal(Object.keys(VIEW_ALLOWED_PARAM_KEYS).length, 16);
+  // Ensure all 17 portal view slugs exist in VIEW_ALLOWED_PARAM_KEYS
+  assert.equal(Object.keys(VIEW_ALLOWED_PARAM_KEYS).length, 17);
 
   // Ensure PortalOutgoingsView and PortalNBToFindView do not unconditionally overwrite selectedYear via useEffect
   const outgoingsSrc = readRel("components/portal/PortalOutgoingsView.jsx");

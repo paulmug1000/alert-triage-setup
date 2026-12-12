@@ -661,9 +661,9 @@ export default function PortalShell({
                   border: "none",
                   cursor: "pointer",
                   fontSize: "15px",
-                  fontWeight: isViewInGroup(["jobs", "contractors", "expenses", "salaries", "dividends", "nbtofind"]) ? 700 : 500,
-                  background: isViewInGroup(["jobs", "contractors", "expenses", "salaries", "dividends", "nbtofind"]) ? "#ffffff" : "transparent",
-                  color: isViewInGroup(["jobs", "contractors", "expenses", "salaries", "dividends", "nbtofind"]) ? "#0047AB" : "#ffffff",
+                  fontWeight: isViewInGroup(["jobs", "invoices", "contractors", "expenses", "salaries", "dividends", "nbtofind"]) ? 700 : 500,
+                  background: isViewInGroup(["jobs", "invoices", "contractors", "expenses", "salaries", "dividends", "nbtofind"]) ? "#ffffff" : "transparent",
+                  color: isViewInGroup(["jobs", "invoices", "contractors", "expenses", "salaries", "dividends", "nbtofind"]) ? "#0047AB" : "#ffffff",
                   display: "flex",
                   alignItems: "center",
                   gap: "6px",
@@ -683,6 +683,14 @@ export default function PortalShell({
                     style={dropdownItemStyle(activeView === "jobs")}
                   >
                     Jobs
+                  </a>
+                  <a
+                    href={getPortalViewHref("invoices")}
+                    className={`portal-dropdown-item${activeView === "invoices" ? " is-active" : ""}`}
+                    onClick={(e) => handleLinkClick(e, "invoices")}
+                    style={dropdownItemStyle(activeView === "invoices")}
+                  >
+                    Invoices
                   </a>
                   <a
                     href={getPortalViewHref("contractors")}
@@ -1354,6 +1362,9 @@ export default function PortalShell({
               <div style={mobileSectionHeaderStyle}>Key data</div>
               <a href={getPortalViewHref("jobs")} onClick={(e) => handleLinkClick(e, "jobs")} style={mobileSubItemStyle(activeView === "jobs")}>
                 Jobs
+              </a>
+              <a href={getPortalViewHref("invoices")} onClick={(e) => handleLinkClick(e, "invoices")} style={mobileSubItemStyle(activeView === "invoices")}>
+                Invoices
               </a>
               <a href={getPortalViewHref("contractors")} onClick={(e) => handleLinkClick(e, "contractors")} style={mobileSubItemStyle(activeView === "contractors")}>
                 Contractors

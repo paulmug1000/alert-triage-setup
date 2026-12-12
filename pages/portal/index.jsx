@@ -46,6 +46,9 @@ const CashflowBreakdownView = dynamic(() => import("../../components/portal/Cash
 const PortalJobsView = dynamic(() => import("../../components/portal/PortalJobsView"), {
   loading: () => <PortalTableSkeleton title="Jobs" columns={7} />,
 });
+const PortalInvoicesView = dynamic(() => import("../../components/portal/PortalInvoicesView"), {
+  loading: () => <PortalTableSkeleton title="Invoices" columns={8} />,
+});
 const PortalOutgoingsView = dynamic(() => import("../../components/portal/PortalOutgoingsView"), {
   loading: () => <PortalTableSkeleton title="Outgoings" columns={6} />,
 });
@@ -300,6 +303,11 @@ export default function PortalPage({
   const [loadingKeyData, setLoadingKeyData] = useState(false);
   const [keyDataError, setKeyDataError] = useState(null);
 
+  // Invoices view state
+  const [invoicesData, setInvoicesData] = useState(null);
+  const [loadingInvoices, setLoadingInvoices] = useState(false);
+  const [invoicesError, setInvoicesError] = useState(null);
+
   // Budget Views data state (Budget Overview, Budget Variance)
   const [budgetData, setBudgetData] = useState(null);
   const [loadingBudget, setLoadingBudget] = useState(false);
@@ -316,6 +324,9 @@ export default function PortalPage({
   const inFlightKeyDataClientIdRef = useRef(null);
   const keyDataLoadingVisibleRef = useRef(false);
   const keyDataReqSeqRef = useRef(0);
+  const inFlightInvoicesClientIdRef = useRef(null);
+  const invoicesLoadingVisibleRef = useRef(false);
+  const invoicesReqSeqRef = useRef(0);
   const inFlightBudgetClientIdRef = useRef(null);
   const inFlightLeadSourceClientIdRef = useRef(null);
 
@@ -408,9 +419,11 @@ export default function PortalPage({
       inFlightPerfClientIdRef.current = null;
       inFlightCashClientIdRef.current = null;
       inFlightKeyDataClientIdRef.current = null;
+      inFlightInvoicesClientIdRef.current = null;
       inFlightBudgetClientIdRef.current = null;
       inFlightLeadSourceClientIdRef.current = null;
       keyDataLoadingVisibleRef.current = false;
+      invoicesLoadingVisibleRef.current = false;
       setPayload(null);
       setPayloadError(null);
       setPerformanceData(null);
@@ -419,6 +432,9 @@ export default function PortalPage({
       setCashError(null);
       setKeyData(null);
       setKeyDataError(null);
+      setInvoicesData(null);
+      setLoadingInvoices(false);
+      setInvoicesError(null);
       setBudgetData(null);
       setBudgetError(null);
       setLeadSourceData(null);
@@ -670,9 +686,90 @@ export default function PortalPage({
     }
   };
 
+  const fetchInvoices = useCallback(async (client, bypassCache = false, isSilent = false) => {
+    if (!client || !client.clientId) return;
+    if (client.clientId !== activeClientIdRef.current) return;
+    if (!bypassCache && inFlightInvoicesClientIdRef.current === client.clientId) {
+      if (!isSilent) {
+        invoicesLoadingVisibleRef.current = true;
+        setLoadingInvoices(true);
+        setInvoicesError(null);
+      }
+      return;
+    }
+    const reqSeq = ++invoicesReqSeqRef.current;
+    inFlightInvoicesClientIdRef.current = client.clientId;
+    invoicesLoadingVisibleRef.current = !isSilent;
+    if (!isSilent) {
+      setLoadingInvoices(true);
+      setInvoicesError(null);
+    }
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), PORTAL_KEYDATA_TIMEOUT_MS);
+    try {
+      const url = `/api/portal/invoices?clientId=${encodeURIComponent(client.clientId)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true${isSilent ? "&autoRefresh=true" : ""}&_t=${Date.now()}` : ""}`;
+      const res = await fetch(url, { signal: controller.signal });
+      let data = null;
+      try {
+        data = await res.json();
+      } catch (jsonErr) {
+        if (!res.ok) throw new Error(`Server returned error (${res.status})`);
+        throw jsonErr;
+      }
+      if (client.clientId !== activeClientIdRef.current) return;
+      if (reqSeq !== invoicesReqSeqRef.current) return;
+      if (data.success && data.data) {
+        setInvoicesData(data.data);
+      } else if (!isSilent || invoicesLoadingVisibleRef.current) {
+        throw new Error(data.error || "Failed to load invoices");
+      }
+    } catch (err) {
+      if (client.clientId !== activeClientIdRef.current) return;
+      if (reqSeq !== invoicesReqSeqRef.current) return;
+      console.error("Invoices fetch error:", err);
+      if (!isSilent || invoicesLoadingVisibleRef.current) {
+        setInvoicesError(err.name === "AbortError" ? "Request timed out" : (err.message || "Failed to load invoices"));
+      }
+    } finally {
+      clearTimeout(timeoutId);
+      if (reqSeq === invoicesReqSeqRef.current) {
+        if (inFlightInvoicesClientIdRef.current === client.clientId) {
+          inFlightInvoicesClientIdRef.current = null;
+        }
+        const wasVisible = !isSilent || invoicesLoadingVisibleRef.current;
+        invoicesLoadingVisibleRef.current = false;
+        if (wasVisible) {
+          setLoadingInvoices(false);
+        }
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeView === "invoices" && selectedClient?.clientId) {
+      if (!invoicesData && !loadingInvoices && !invoicesError) {
+        fetchInvoices(selectedClient, false);
+      }
+    }
+  }, [activeView, selectedClient, invoicesData, loadingInvoices, invoicesError, fetchInvoices]);
+
+  const handleRefreshInvoices = () => {
+    if (selectedClient) {
+      fetchInvoices(selectedClient, true);
+      if (keyData) fetchKeyData(selectedClient, true, true);
+      fetchPayload(selectedClient, true, true);
+      if (performanceData) fetchPerformance(selectedClient, true, true);
+      if (cashflowData) fetchCashflow(selectedClient, true, true);
+      if (budgetData) fetchBudget(selectedClient, true, true);
+      if (leadSourceData) fetchLeadSourceAnalysis(selectedClient, true, true);
+    }
+  };
+
   const handleRefreshKeyData = () => {
     if (selectedClient) {
       fetchKeyData(selectedClient, true);
+      if (invoicesData) fetchInvoices(selectedClient, true, true);
+      else setInvoicesData(null);
       fetchPayload(selectedClient, true, true);
       if (performanceData) fetchPerformance(selectedClient, true, true);
       if (cashflowData) fetchCashflow(selectedClient, true, true);
@@ -684,6 +781,8 @@ export default function PortalPage({
   const handleAfterCrmSync = () => {
     if (!selectedClient) return;
     fetchKeyData(selectedClient, true, true);
+    if (invoicesData) fetchInvoices(selectedClient, true, true);
+    else setInvoicesData(null);
     fetchPayload(selectedClient, true, true);
     if (performanceData) fetchPerformance(selectedClient, true, true);
     if (cashflowData) fetchCashflow(selectedClient, true, true);
@@ -894,6 +993,9 @@ export default function PortalPage({
       if (["month", "dashboard", "ytd", "cash", "jobs", "contractors", "expenses", "salaries", "dividends", "nbtofind", "cashBreakdown", "scenarios", "perfBreakdown"].includes(activeView)) {
         fetchKeyData(selectedClient, false, true);
       }
+      if (activeView === "invoices") {
+        fetchInvoices(selectedClient, false, true);
+      }
       if (["viewBudget", "budgetVariance"].includes(activeView)) {
         fetchBudget(selectedClient, false, true);
       }
@@ -929,7 +1031,7 @@ export default function PortalPage({
         document.removeEventListener("visibilitychange", handleVisibilityChange);
       }
     };
-  }, [selectedClient, activeView, user, setupStatus?.setupMode, setupStatus?.pulseLive, fetchPayload, fetchPerformance, fetchCashflow, fetchKeyData, fetchBudget, fetchLeadSourceAnalysis]);
+  }, [selectedClient, activeView, user, setupStatus?.setupMode, setupStatus?.pulseLive, fetchPayload, fetchPerformance, fetchCashflow, fetchKeyData, fetchInvoices, fetchBudget, fetchLeadSourceAnalysis]);
 
   // Clear one-shot PMA -> Pulse handoff once mounted, and clear skeleton epoch once payload renders
   useEffect(() => {
@@ -1218,6 +1320,12 @@ export default function PortalPage({
     setLoadingKeyData(false);
     setKeyDataError(null);
 
+    inFlightInvoicesClientIdRef.current = null;
+    invoicesLoadingVisibleRef.current = false;
+    setInvoicesData(null);
+    setLoadingInvoices(false);
+    setInvoicesError(null);
+
     setBudgetData(null);
     setLoadingBudget(false);
     setBudgetError(null);
@@ -1328,6 +1436,12 @@ export default function PortalPage({
     setKeyData(null);
     setLoadingKeyData(false);
     setKeyDataError(null);
+
+    inFlightInvoicesClientIdRef.current = null;
+    invoicesLoadingVisibleRef.current = false;
+    setInvoicesData(null);
+    setLoadingInvoices(false);
+    setInvoicesError(null);
     setBudgetData(null);
     setLoadingBudget(false);
     setBudgetError(null);
@@ -1816,6 +1930,37 @@ export default function PortalPage({
                 />
               )}
 
+              {activeView === "invoices" && (
+                <PortalInvoicesView
+                  key={selectedClient?.clientId || "invoices"}
+                  clientName={selectedClient?.clientName || "Client"}
+                  clientId={selectedClient?.clientId}
+                  data={invoicesData}
+                  currencySymbol={currencySymbol}
+                  thousandsSeparator={thousandsSeparator}
+                  isLoading={loadingInvoices}
+                  error={invoicesError}
+                  onRefresh={handleRefreshInvoices}
+                  onNavigateToJob={(jobQuery) => {
+                    if (typeof window !== "undefined") {
+                      try {
+                        const baseUrl = buildPortalViewSwitchUrl(
+                          window.location.pathname,
+                          window.location.search,
+                          "jobs",
+                          { stripViewParams: true }
+                        );
+                        const u = new URL(baseUrl, window.location.origin);
+                        if (jobQuery) u.searchParams.set("q", String(jobQuery));
+                        window.history.pushState({ view: "jobs" }, "", `${u.pathname}${u.search}`);
+                      } catch { }
+                    }
+                    setActiveView("jobs");
+                  }}
+                  isReadOnly={isReadOnly}
+                />
+              )}
+
               {activeView === "contractors" && (
                 <PortalOutgoingsView
                   key={`${selectedClient?.clientId || "client"}_contractors`}
@@ -1974,7 +2119,7 @@ export default function PortalPage({
                 />
               )}
 
-              {!["month", "dashboard", "ytd", "perfBreakdown", "cash", "cashBreakdown", "jobs", "contractors", "expenses", "salaries", "dividends", "nbtofind", "scenarios", "leadSourceAnalysis", "viewBudget", "budgetVariance"].includes(activeView) && (
+              {!["month", "dashboard", "ytd", "perfBreakdown", "cash", "cashBreakdown", "jobs", "invoices", "contractors", "expenses", "salaries", "dividends", "nbtofind", "scenarios", "leadSourceAnalysis", "viewBudget", "budgetVariance"].includes(activeView) && (
                 <div
                   style={{
                     background: "#ffffff",
@@ -2031,6 +2176,7 @@ function getViewTitle(key) {
     cash: "Cashflow forecast",
     cashBreakdown: "Cash breakdowns",
     jobs: "Jobs",
+    invoices: "Invoices",
     contractors: "Contractors",
     expenses: "Expenses",
     salaries: "Salaries",

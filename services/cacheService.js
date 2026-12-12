@@ -430,6 +430,7 @@ export async function invalidatePmaClientCache(clientSheetId, masterSheetId, sco
     exactKeys.add(`pulse:portal:budget:${id}`);
     exactKeys.add(`pulse:portal:cash:${id}`);
     exactKeys.add(`pulse:portal:leadsource:${id}`);
+    exactKeys.add(`pulse:portal:invoices:${id}`);
     exactKeys.add(`portal_cash_${id}`);
     exactKeys.add(`pulse:portal:keydata:${id}`);
     exactKeys.add(`pulse:portal:key-data:${id}`);
@@ -498,6 +499,7 @@ export async function invalidatePmaClientCache(clientSheetId, masterSheetId, sco
       l1Patterns.push(
         `pulse:pma:invoice_jobs:${cleanClientId}*`,
         `pulse:pma:jobs:${cleanClientId}*`,
+        `pulse:portal:invoices:${cleanClientId}*`,
         `pulse:portal:keydata:${cleanClientId}*`,
         `pulse:portal:key-data:${cleanClientId}*`,
         `pulse:portal:payload:${cleanClientId}*`,
@@ -543,6 +545,7 @@ export async function invalidatePmaClientCache(clientSheetId, masterSheetId, sco
         `pulse:pma:retainer_jobs:${cleanClientId}*`,
         `pulse:pma:jobs:${cleanClientId}*`,
         `pulse:pma:invoice_jobs:${cleanClientId}*`,
+        `pulse:portal:invoices:${cleanClientId}*`,
         `pulse:portal:keydata:${cleanClientId}*`,
         `pulse:portal:key-data:${cleanClientId}*`,
         `pulse:portal:payload:${cleanClientId}*`,

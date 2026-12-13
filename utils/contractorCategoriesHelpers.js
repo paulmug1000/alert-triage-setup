@@ -381,3 +381,223 @@ export function computeCategoryMonthlySubtotals(
     fyTotal: Math.round(fyTotal * 100) / 100,
   };
 }
+
+/**
+ * Optimistically reorders contractor categories in-place (preserving any
+ * Uncategorised bucket position and keeping all members grouped under their category).
+ */
+export function applyOptimisticCategoryReorder(
+  contractors = [],
+  categories = [],
+  { draggedCategoryUuid = "", targetCategoryUuid = "", position = "before" } = {}
+) {
+  const srcList = Array.isArray(contractors) ? contractors : [];
+  const srcCats = Array.isArray(categories) ? categories : [];
+  if (!draggedCategoryUuid || !targetCategoryUuid || draggedCategoryUuid === targetCategoryUuid) {
+    return { changed: false, contractors: srcList, categories: srcCats, orderedCategoryUuids: [] };
+  }
+
+  const grouping = groupContractorsWithCategories(srcList, srcCats);
+  const cats = grouping.categories || [];
+  const fromIdx = cats.findIndex((c) => c.outgoingItemUuid === draggedCategoryUuid);
+  const toIdxRaw = cats.findIndex((c) => c.outgoingItemUuid === targetCategoryUuid);
+  if (fromIdx < 0 || toIdxRaw < 0 || fromIdx === toIdxRaw) {
+    return { changed: false, contractors: srcList, categories: srcCats, orderedCategoryUuids: [] };
+  }
+
+  const reorderedCats = [...cats];
+  const [movedCat] = reorderedCats.splice(fromIdx, 1);
+  const targetAfterRemoval = reorderedCats.findIndex((c) => c.outgoingItemUuid === targetCategoryUuid);
+  if (targetAfterRemoval < 0) {
+    return { changed: false, contractors: srcList, categories: srcCats, orderedCategoryUuids: [] };
+  }
+  const insertAt = position === "after" ? targetAfterRemoval + 1 : targetAfterRemoval;
+  reorderedCats.splice(insertAt, 0, movedCat);
+
+  const orderedCategoryUuids = reorderedCats.map((c) => c.outgoingItemUuid).filter(Boolean);
+  if (
+    orderedCategoryUuids.length !== cats.length ||
+    orderedCategoryUuids.every((id, idx) => id === cats[idx]?.outgoingItemUuid)
+  ) {
+    return { changed: false, contractors: srcList, categories: srcCats, orderedCategoryUuids: [] };
+  }
+
+  const origHeaderByUuid = new Map();
+  const origHeaderByLower = new Map();
+  for (const row of srcList) {
+    if (!row || !isContractorCategoryHeader(row)) continue;
+    const uuid = String(row.outgoingItemUuid || row.id || "");
+    const lower = String(row.name || "").trim().toLowerCase();
+    if (uuid) origHeaderByUuid.set(uuid, row);
+    if (lower && !origHeaderByLower.has(lower)) origHeaderByLower.set(lower, row);
+  }
+
+  const groupByLower = new Map();
+  let uncategorisedGroup = null;
+  let uncategorisedFirst = false;
+  grouping.groups.forEach((grp, idx) => {
+    if (grp.isUncategorised) {
+      uncategorisedGroup = grp;
+      if (idx === 0) uncategorisedFirst = true;
+    } else {
+      groupByLower.set(String(grp.name || "").trim().toLowerCase(), grp);
+    }
+  });
+
+  const nextContractors = [];
+  if (uncategorisedFirst && uncategorisedGroup?.items?.length) {
+    nextContractors.push(...uncategorisedGroup.items);
+  }
+  for (const cat of reorderedCats) {
+    const lower = String(cat.name || "").trim().toLowerCase();
+    const hdrObj =
+      (cat.outgoingItemUuid && origHeaderByUuid.get(cat.outgoingItemUuid)) ||
+      origHeaderByLower.get(lower) || {
+        outgoingItemUuid: cat.outgoingItemUuid || cat.id || null,
+        id: cat.id || cat.outgoingItemUuid || null,
+        name: cat.name,
+        rowType: "header",
+        row_type: "header",
+        isCategoryHeader: true,
+        categoryName: "",
+        category_name: "",
+      };
+    nextContractors.push(hdrObj);
+    const grp = groupByLower.get(lower);
+    if (grp?.items?.length) {
+      nextContractors.push(...grp.items);
+    }
+  }
+  if (!uncategorisedFirst && uncategorisedGroup?.items?.length) {
+    nextContractors.push(...uncategorisedGroup.items);
+  }
+
+  const nextCategories = reorderedCats.map((c) => ({
+    outgoingItemUuid: c.outgoingItemUuid || c.id || null,
+    id: c.id || c.outgoingItemUuid || null,
+    name: c.name,
+    sheetRow: c.sheetRow ?? null,
+  }));
+
+  return {
+    changed: true,
+    contractors: nextContractors,
+    categories: nextCategories,
+    orderedCategoryUuids,
+  };
+}
+
+/**
+ * Optimistically reorders a contractor within its category (or flat list) or moves it
+ * across categories / into an empty or Uncategorised section.
+ */
+export function applyOptimisticContractorReorder(
+  contractors = [],
+  categories = [],
+  {
+    contractorUuid = "",
+    targetCategoryName = "",
+    beforeContractorUuid = "",
+    afterContractorUuid = "",
+    insertPosition = "end",
+  } = {}
+) {
+  const srcList = Array.isArray(contractors) ? contractors : [];
+  const srcCats = Array.isArray(categories) ? categories : [];
+  const cleanUuid = String(contractorUuid || "").trim();
+  if (!cleanUuid) {
+    return { changed: false, contractors: srcList, categories: srcCats };
+  }
+
+  const getId = (it) => String(it?.outgoingItemUuid || it?.id || "").trim();
+  const origIdx = srcList.findIndex((it) => it && !isContractorCategoryHeader(it) && getId(it) === cleanUuid);
+  if (origIdx < 0) {
+    return { changed: false, contractors: srcList, categories: srcCats };
+  }
+
+  const cleanTargetCat = String(targetCategoryName || "").trim();
+  const normPos = String(insertPosition || "end").trim().toLowerCase() === "start" ? "start" : "end";
+  const remaining = srcList.filter((_, idx) => idx !== origIdx);
+  const movedItem = {
+    ...srcList[origIdx],
+    categoryName: cleanTargetCat,
+    category_name: cleanTargetCat,
+  };
+
+  let inserted = false;
+  const cleanBefore = String(beforeContractorUuid || "").trim();
+  const cleanAfter = String(afterContractorUuid || "").trim();
+  if (cleanBefore && cleanBefore !== cleanUuid) {
+    const tIdx = remaining.findIndex((it) => !isContractorCategoryHeader(it) && getId(it) === cleanBefore);
+    if (tIdx >= 0) {
+      remaining.splice(tIdx, 0, movedItem);
+      inserted = true;
+    }
+  } else if (cleanAfter && cleanAfter !== cleanUuid) {
+    const tIdx = remaining.findIndex((it) => !isContractorCategoryHeader(it) && getId(it) === cleanAfter);
+    if (tIdx >= 0) {
+      remaining.splice(tIdx + 1, 0, movedItem);
+      inserted = true;
+    }
+  }
+
+  if (!inserted) {
+    if (cleanTargetCat) {
+      const targetLow = cleanTargetCat.toLowerCase();
+      const hdrIdx = remaining.findIndex(
+        (it) => isContractorCategoryHeader(it) && String(it.name || "").trim().toLowerCase() === targetLow
+      );
+      if (normPos === "start") {
+        if (hdrIdx >= 0) {
+          remaining.splice(hdrIdx + 1, 0, movedItem);
+        } else {
+          remaining.unshift(movedItem);
+        }
+      } else {
+        let lastMemberIdx = -1;
+        for (let i = 0; i < remaining.length; i++) {
+          const r = remaining[i];
+          if (!isContractorCategoryHeader(r) && resolveContractorCategoryName(r).toLowerCase() === targetLow) {
+            lastMemberIdx = i;
+          }
+        }
+        if (lastMemberIdx >= 0) {
+          remaining.splice(lastMemberIdx + 1, 0, movedItem);
+        } else if (hdrIdx >= 0) {
+          remaining.splice(hdrIdx + 1, 0, movedItem);
+        } else {
+          remaining.push(movedItem);
+        }
+      }
+    } else if (normPos === "start") {
+      remaining.unshift(movedItem);
+    } else {
+      const firstHdrIdx = remaining.findIndex((it) => isContractorCategoryHeader(it));
+      if (firstHdrIdx >= 0) {
+        remaining.splice(firstHdrIdx, 0, movedItem);
+      } else {
+        remaining.push(movedItem);
+      }
+    }
+  }
+
+  const orderSignature = (arr) => {
+    const g = groupContractorsWithCategories(arr, srcCats);
+    if (!g.hasCategories) {
+      return g.realContractors.map((it) => getId(it)).join(",");
+    }
+    return g.groups
+      .map((grp) => `${grp.isUncategorised ? "__uncat__" : grp.name.toLowerCase()}:[${grp.items.map((it) => getId(it)).join(",")}]`)
+      .join("|");
+  };
+
+  if (orderSignature(remaining) === orderSignature(srcList)) {
+    return { changed: false, contractors: srcList, categories: srcCats };
+  }
+
+  return {
+    changed: true,
+    contractors: remaining,
+    categories: srcCats,
+  };
+}

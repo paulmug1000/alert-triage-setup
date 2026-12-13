@@ -55,6 +55,7 @@ import {
   renameContractorCategoryDirect,
   deleteContractorCategoryDirect,
   reorderContractorCategoriesDirect,
+  reorderContractorDirect,
 } from "./contractorCategoriesService.js";
 
 export async function handleCreateOutgoingsVendor(req, res, sheets) {
@@ -369,6 +370,11 @@ export async function handleManageContractorCategories(req, res, sheets) {
     newName = "",
     reassignToCategoryName = "",
     orderedCategoryUuids = [],
+    contractorUuid = "",
+    targetCategoryName = "",
+    beforeContractorUuid = "",
+    afterContractorUuid = "",
+    insertPosition = "end",
   } = req.body || {};
 
   if (!String(clientId || "").trim() && !String(clientSheetId || "").trim() && !String(clientName || "").trim()) {
@@ -419,6 +425,22 @@ export async function handleManageContractorCategories(req, res, sheets) {
         clientSheetId: sheetIdClean,
         clientName,
         orderedCategoryUuids: orderedCategoryUuids.map((v) => String(v || "").trim()).filter(Boolean),
+      });
+    } else if (op === "reorder_contractor") {
+      const cleanContractorUuid = String(contractorUuid || "").trim();
+      if (!cleanContractorUuid) {
+        return res.status(400).json({ success: false, error: "contractorUuid is required." });
+      }
+      const normInsertPos = String(insertPosition || "end").trim().toLowerCase() === "start" ? "start" : "end";
+      result = await reorderContractorDirect({
+        clientId,
+        clientSheetId: sheetIdClean,
+        clientName,
+        contractorUuid: cleanContractorUuid,
+        targetCategoryName: String(targetCategoryName || "").trim(),
+        beforeContractorUuid: String(beforeContractorUuid || "").trim(),
+        afterContractorUuid: String(afterContractorUuid || "").trim(),
+        insertPosition: normInsertPos,
       });
     } else {
       return res.status(400).json({ success: false, error: "Invalid category action." });

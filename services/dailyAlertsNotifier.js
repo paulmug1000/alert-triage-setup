@@ -1619,6 +1619,7 @@ export async function runParityMonitorWorkerSuite({
   suiteGroup,
   clientNames = null,
   hasUnretiredClients = false,
+  healStaleSheetRecalc = false,
   phaseFlags = {},
 } = {}) {
   const ALLOWED_GROUPS = new Set(["client_calc_part", "bridged_and_health", "relational_and_master"]);
@@ -1656,6 +1657,7 @@ export async function runParityMonitorWorkerSuite({
         verifyBridgedClientsParity({
           includePureSupabase: true,
           settleOnMismatch: true,
+          healStaleSheetRecalc: Boolean(healStaleSheetRecalc),
           skipRelationalSummary: true,
         })
       ),
@@ -1791,6 +1793,7 @@ async function runFullActiveClientsParityCheck_({
   baseUrl = "",
   cronSecret = "",
   bypassToken = "",
+  healStaleSheetRecalc = false,
 } = {}) {
   const checkStartMs = Date.now();
   const sb = getSupabaseAdmin();
@@ -2077,7 +2080,7 @@ async function runFullActiveClientsParityCheck_({
   };
 
   const [bridgedHealthRes, calcShardResults, relMasterRes] = await Promise.all([
-    invokeParityWorker_({ suiteGroup: "bridged_and_health" }),
+    invokeParityWorker_({ suiteGroup: "bridged_and_health", healStaleSheetRecalc: Boolean(healStaleSheetRecalc) }),
     runWithLimit(calcShards, 4, (shardNames) =>
       invokeParityWorker_({ suiteGroup: "client_calc_part", clientNames: shardNames, phaseFlags })
     ),
@@ -2469,8 +2472,17 @@ function buildParityFingerprint_(row) {
 }
 
 function buildParityAlertHtml_({ flaggedClients, checkedAt, clientsChecked, appUrl }) {
-  const clientCards = flaggedClients
+  const orderedClients = [
+    ...flaggedClients.filter((c) => !(c?.isTestClient || isTestParityClient(c?.clientName))),
+    ...flaggedClients.filter((c) => Boolean(c?.isTestClient || isTestParityClient(c?.clientName))),
+  ];
+  const prodCount = orderedClients.filter((c) => !(c?.isTestClient || isTestParityClient(c?.clientName))).length;
+  const testClients = orderedClients.filter((c) => Boolean(c?.isTestClient || isTestParityClient(c?.clientName)));
+  const testOnly = prodCount === 0 && testClients.length > 0;
+
+  const clientCards = orderedClients
     .map((c) => {
+      const isTest = Boolean(c?.isTestClient || isTestParityClient(c?.clientName));
       const counts = [];
       if (c.dashboardMismatchCount > 0) counts.push(`Dashboard: ${c.dashboardMismatchCount}`);
       if (c.cashMismatchCount > 0) counts.push(`Cashflow: ${c.cashMismatchCount}`);
@@ -2512,11 +2524,18 @@ function buildParityAlertHtml_({ flaggedClients, checkedAt, clientsChecked, appU
           ? `<div style="font-size:11px;color:#64748b;margin-top:6px;">Showing ${(c.sampleMismatches || []).length} of ${c.totalMismatchCount} detected cell differences.</div>`
           : "";
 
+      const testBadge = isTest
+        ? `<span style="background:#eef2ff;color:#3730a3;border:1px solid #c7d2fe;border-radius:12px;padding:2px 9px;font-size:11px;font-weight:700;margin-left:8px;">Test client</span>`
+        : "";
+
       return `
-        <div style="background:#ffffff;border:1px solid #e5e7eb;border-radius:8px;padding:16px;margin-bottom:14px;">
+        <div style="background:#ffffff;border:1px solid ${isTest ? "#c7d2fe" : "#e5e7eb"};border-radius:8px;padding:16px;margin-bottom:14px;">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-            <strong style="font-size:15px;color:#111827;">${escapeHtml(c.clientName)}</strong>
-            <span style="background:#fef2f2;color:#991b1b;border:1px solid #fecaca;border-radius:12px;padding:2px 9px;font-size:11px;font-weight:700;">
+            <div>
+              <strong style="font-size:15px;color:#111827;">${escapeHtml(isTest ? `${c.clientName} (test client)` : c.clientName)}</strong>
+              ${testBadge}
+            </div>
+            <span style="background:${isTest ? "#eef2ff" : "#fef2f2"};color:${isTest ? "#3730a3" : "#991b1b"};border:1px solid ${isTest ? "#c7d2fe" : "#fecaca"};border-radius:12px;padding:2px 9px;font-size:11px;font-weight:700;">
               ${escapeHtml(counts.join(" · "))}
             </span>
           </div>
@@ -2526,15 +2545,19 @@ function buildParityAlertHtml_({ flaggedClients, checkedAt, clientsChecked, appU
     })
     .join("");
 
+  const introSentence = testOnly
+    ? `The hourly parity check scanned ${clientsChecked} active client${clientsChecked === 1 ? "" : "s"}. All live clients matched; disparities were detected on test client ${escapeHtml(testClients.map((c) => c.clientName).join(", "))}:`
+    : `The hourly parity check scanned ${clientsChecked} active client${clientsChecked === 1 ? "" : "s"} and found new sheet or relational disparities on ${prodCount} client${prodCount === 1 ? "" : "s"}${testClients.length > 0 ? ` and ${testClients.length} test client${testClients.length === 1 ? "" : "s"} (${escapeHtml(testClients.map((c) => c.clientName).join(", "))})` : ""}.`;
+
   return `
     <div style="font-family:'Kumbh Sans',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;max-width:660px;margin:0 auto;background:#f9fafb;padding:24px;border-radius:10px;color:#1f2937;">
       <div style="background:#1a1a2e;color:#ffffff;padding:18px 24px;border-radius:8px 8px 0 0;">
-        <div style="font-size:16px;font-weight:700;">Pulse parity check</div>
+        <div style="font-size:16px;font-weight:700;">${testOnly ? "Pulse parity check (test client)" : "Pulse parity check"}</div>
         <div style="font-size:12px;color:#94a3b8;">Hourly sheet and relational parity alert · ${escapeHtml(checkedAt)}</div>
       </div>
       <div style="background:#f3f4f6;padding:20px 24px;border:1px solid #e5e7eb;border-top:none;">
         <p style="font-size:14px;color:#374151;line-height:1.5;margin-top:0;">
-          The hourly parity check scanned ${clientsChecked} active client${clientsChecked === 1 ? "" : "s"} and found new sheet or relational disparities on ${flaggedClients.length} client${flaggedClients.length === 1 ? "" : "s"}.
+          ${introSentence}
         </p>
         ${clientCards}
         <div style="text-align:center;margin:24px 0 10px 0;">
@@ -2596,6 +2619,7 @@ function buildNotifiedParityEntry_(fp, nowIso, enrichedRow, curTabs) {
   return {
     fingerprint: fp,
     notifiedAt: nowIso,
+    isTestClient: Boolean(enrichedRow?.isTestClient || isTestParityClient(enrichedRow?.clientName)),
     totalMismatchCount: enrichedRow.totalMismatchCount,
     dashboardMismatchCount: enrichedRow.dashboardMismatchCount,
     cashMismatchCount: enrichedRow.cashMismatchCount,
@@ -2758,6 +2782,10 @@ export async function checkAndNotifyClientParity({
   let finalMatchedClientsCount = 0;
   let finalMismatchClientsCount = 0;
   let finalErrorClientsCount = 0;
+  let finalProductionMismatchClientsCount = 0;
+  let finalTestMismatchClientsCount = 0;
+  let finalProductionErrorClientsCount = 0;
+  let finalTestErrorClientsCount = 0;
   let newlyFlagged = [];
   let nowIso = attemptStartedAt;
   let emailed = false;
@@ -2766,7 +2794,12 @@ export async function checkAndNotifyClientParity({
   let emailText = "";
 
   try {
-    report = parityReportOverride || await runFullActiveClientsParityCheck_({ baseUrl, cronSecret, bypassToken });
+    report = parityReportOverride || await runFullActiveClientsParityCheck_({
+      baseUrl,
+      cronSecret,
+      bypassToken,
+      healStaleSheetRecalc: shouldPersistState,
+    });
     nowIso = report?.checkedAt || new Date().toISOString();
     if (sb) {
       try {
@@ -2857,7 +2890,7 @@ export async function checkAndNotifyClientParity({
         nextBaselines[name] = nextClientBase;
       }
 
-      const enrichedRow = anomalyDiffs.length > 0
+      const baseEnrichedRow = anomalyDiffs.length > 0
         ? {
           ...row,
           relationalMismatchCount: (row.relationalMismatchCount || 0) + anomalyDiffs.length,
@@ -2865,15 +2898,9 @@ export async function checkAndNotifyClientParity({
           sampleMismatches: [...anomalyDiffs, ...(row.sampleMismatches || [])].slice(0, 12),
         }
         : row;
+      const isTestClient = isTestParityClient(name);
+      const enrichedRow = { ...baseEnrichedRow, isTestClient };
       evalResults.push(enrichedRow);
-
-      // Keep test clients (e.g. APPTEST) in telemetry, but never send production parity disparity emails for them.
-      if (isTestParityClient(name)) {
-        delete nextClients[name];
-        delete nextPendingMismatches[name];
-        delete nextTransientErrors[name];
-        continue;
-      }
 
       if (enrichedRow.error) {
         delete nextPendingMismatches[name];
@@ -2887,6 +2914,7 @@ export async function checkAndNotifyClientParity({
             nextClients[name] = {
               fingerprint: fp,
               notifiedAt: nowIso,
+              isTestClient,
               error: enrichedRow.error,
             };
           }
@@ -2930,6 +2958,10 @@ export async function checkAndNotifyClientParity({
     finalErrorClientsCount = evalResults.filter((r) => Boolean(r.error || r.lastError)).length;
     finalMismatchClientsCount = evalResults.filter((r) => !r.error && (r.totalMismatchCount || 0) > 0).length;
     finalMatchedClientsCount = evalResults.filter((r) => !r.error && !r.lastError && (r.totalMismatchCount || 0) === 0).length;
+    finalProductionErrorClientsCount = evalResults.filter((r) => !r.isTestClient && Boolean(r.error || r.lastError)).length;
+    finalTestErrorClientsCount = evalResults.filter((r) => Boolean(r.isTestClient) && Boolean(r.error || r.lastError)).length;
+    finalProductionMismatchClientsCount = evalResults.filter((r) => !r.isTestClient && !r.error && (r.totalMismatchCount || 0) > 0).length;
+    finalTestMismatchClientsCount = evalResults.filter((r) => Boolean(r.isTestClient) && !r.error && (r.totalMismatchCount || 0) > 0).length;
 
     if (sb && shouldPersistState) {
       try {
@@ -2940,6 +2972,11 @@ export async function checkAndNotifyClientParity({
             clientsChecked: evalResults.length,
             matchedClientsCount: finalMatchedClientsCount,
             mismatchClientsCount: finalMismatchClientsCount,
+            productionMismatchClientsCount: finalProductionMismatchClientsCount,
+            testMismatchClientsCount: finalTestMismatchClientsCount,
+            errorClientsCount: finalErrorClientsCount,
+            productionErrorClientsCount: finalProductionErrorClientsCount,
+            testErrorClientsCount: finalTestErrorClientsCount,
             clients: nextClients,
             pendingMismatches: nextPendingMismatches,
             transientErrors: nextTransientErrors,
@@ -2959,18 +2996,34 @@ export async function checkAndNotifyClientParity({
       const appUrl = normalizeDigestAppBaseUrl_(process.env.APP_BASE_URL);
       const recipient = String(recipientOverride || process.env.DAILY_ALERTS_RECIPIENT || process.env.WATCHDOG_ALERT_EMAIL || "").trim();
 
-      emailSubject = `Pulse parity check: disparities detected (${newlyFlagged.length} client${newlyFlagged.length === 1 ? "" : "s"})`;
+      const flaggedProd = newlyFlagged.filter((c) => !(c?.isTestClient || isTestParityClient(c?.clientName)));
+      const flaggedTest = newlyFlagged.filter((c) => Boolean(c?.isTestClient || isTestParityClient(c?.clientName)));
+      const orderedFlagged = [...flaggedProd, ...flaggedTest];
+
+      if (flaggedProd.length === 0 && flaggedTest.length > 0) {
+        emailSubject = `Pulse parity check (test client): disparities detected (${flaggedTest.map((c) => c.clientName).join(", ")})`;
+      } else if (flaggedProd.length > 0 && flaggedTest.length > 0) {
+        emailSubject = `Pulse parity check: disparities detected (${flaggedProd.length} client${flaggedProd.length === 1 ? "" : "s"}, ${flaggedTest.length} test client${flaggedTest.length === 1 ? "" : "s"})`;
+      } else {
+        emailSubject = `Pulse parity check: disparities detected (${flaggedProd.length} client${flaggedProd.length === 1 ? "" : "s"})`;
+      }
+
       emailHtml = buildParityAlertHtml_({
-        flaggedClients: newlyFlagged,
+        flaggedClients: orderedFlagged,
         checkedAt: nowIso,
         clientsChecked: report?.clientsChecked || 0,
         appUrl,
       });
+      const textIntro =
+        flaggedProd.length === 0 && flaggedTest.length > 0
+          ? `Pulse parity check scanned ${report?.clientsChecked || 0} client(s) at ${nowIso}. All live clients matched; disparities were detected on test client ${flaggedTest.map((c) => c.clientName).join(", ")}:`
+          : `Pulse parity check scanned ${report?.clientsChecked || 0} client(s) at ${nowIso} and detected disparities on ${flaggedProd.length} client(s)${flaggedTest.length > 0 ? ` and ${flaggedTest.length} test client(s) (${flaggedTest.map((c) => c.clientName).join(", ")})` : ""}:`;
       emailText =
-        `Pulse parity check scanned ${report?.clientsChecked || 0} client(s) at ${nowIso} and detected disparities on ${newlyFlagged.length} client(s):\n\n` +
-        newlyFlagged
+        `${textIntro}\n\n` +
+        orderedFlagged
           .map((c) => {
-            const header = `${c.clientName} (Dashboard: ${c.dashboardMismatchCount || 0}, Cashflow: ${c.cashMismatchCount || 0}, Relational: ${c.relationalMismatchCount || 0}${c.error ? `, Error: ${c.error}` : ""})`;
+            const label = (c?.isTestClient || isTestParityClient(c?.clientName)) ? `${c.clientName} (test client)` : c.clientName;
+            const header = `${label} (Dashboard: ${c.dashboardMismatchCount || 0}, Cashflow: ${c.cashMismatchCount || 0}, Relational: ${c.relationalMismatchCount || 0}${c.error ? `, Error: ${c.error}` : ""})`;
             const lines = (c.sampleMismatches || [])
               .slice(0, 10)
               .map((m) => `  - ${m.tab} | ${m.rowLabel || m.cell} | ${m.colLabel || m.cell}: Expected=${m.sheetValue} vs Actual=${m.supabaseValue}`);
@@ -3019,7 +3072,11 @@ export async function checkAndNotifyClientParity({
         clientsChecked: evalResults.length,
         matchedClientsCount: finalMatchedClientsCount,
         mismatchClientsCount: finalMismatchClientsCount,
+        productionMismatchClientsCount: finalProductionMismatchClientsCount,
+        testMismatchClientsCount: finalTestMismatchClientsCount,
         errorClientsCount: finalErrorClientsCount,
+        productionErrorClientsCount: finalProductionErrorClientsCount,
+        testErrorClientsCount: finalTestErrorClientsCount,
         triggerSource,
       });
     }
@@ -3043,7 +3100,11 @@ export async function checkAndNotifyClientParity({
     clientsChecked: evalResults.length,
     matchedClientsCount: finalMatchedClientsCount,
     mismatchClientsCount: finalMismatchClientsCount,
+    productionMismatchClientsCount: finalProductionMismatchClientsCount,
+    testMismatchClientsCount: finalTestMismatchClientsCount,
     errorClientsCount: finalErrorClientsCount,
+    productionErrorClientsCount: finalProductionErrorClientsCount,
+    testErrorClientsCount: finalTestErrorClientsCount,
     results: evalResults,
     newlyFlaggedCount: newlyFlagged.length,
     flaggedClients: newlyFlagged.map((c) => c.clientName),

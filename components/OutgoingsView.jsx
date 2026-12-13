@@ -13,6 +13,8 @@ import {
   groupContractorsWithCategories,
   isContractorCategoryHeader,
   resolveContractorCategoryName,
+  applyOptimisticCategoryReorder,
+  applyOptimisticContractorReorder,
 } from "../utils/contractorCategoriesHelpers";
 import JobDetailModal from "./JobDetailModal";
 import CellNoteIndicator from "./CellNoteIndicator";
@@ -53,6 +55,19 @@ const formatCurrency = (val) => {
   if (isNaN(num)) return s;
   return symbol + num.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 };
+
+function PmaDragGripIcon({ size = 12, color = "currentColor" }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 12 16" fill="none" aria-hidden="true">
+      <circle cx="3.5" cy="3" r="1.25" fill={color} />
+      <circle cx="8.5" cy="3" r="1.25" fill={color} />
+      <circle cx="3.5" cy="8" r="1.25" fill={color} />
+      <circle cx="8.5" cy="8" r="1.25" fill={color} />
+      <circle cx="3.5" cy="13" r="1.25" fill={color} />
+      <circle cx="8.5" cy="13" r="1.25" fill={color} />
+    </svg>
+  );
+}
 
 const getStatusPill = (status) => {
   const s = String(status || "").trim().toLowerCase();
@@ -643,7 +658,31 @@ export default function OutgoingsView({
   const [contractorSearch, setContractorSearch] = useState("");
   const [showCategoriesModal, setShowCategoriesModal] = useState(false);
   const [collapsedCategories, setCollapsedCategories] = useState(() => new Set());
+  const contractorDragArmedKeyRef = useRef(null);
+  const contractorRowDragRef = useRef(null);
+  const [contractorRowDrag, setContractorRowDrag] = useState(null);
+  const contractorReorderQueueRef = useRef(Promise.resolve());
+  const pendingReorderCountRef = useRef(0);
+  const [pendingReorderCount, setPendingReorderCount] = useState(0);
+  const preReorderSnapshotRef = useRef(null);
+  const [reorderSavedToast, setReorderSavedToast] = useState(false);
+  const reorderSavedTimerRef = useRef(null);
+  const [recentlyMovedId, setRecentlyMovedId] = useState(null);
+  const recentlyMovedTimerRef = useRef(null);
+  const [contractorReorderError, setContractorReorderError] = useState("");
   const [directCostsJobSearch, setDirectCostsJobSearch] = useState("");
+
+  useEffect(() => {
+    const clearDragArm = () => {
+      contractorDragArmedKeyRef.current = null;
+    };
+    window.addEventListener("mouseup", clearDragArm);
+    return () => {
+      window.removeEventListener("mouseup", clearDragArm);
+      if (reorderSavedTimerRef.current) clearTimeout(reorderSavedTimerRef.current);
+      if (recentlyMovedTimerRef.current) clearTimeout(recentlyMovedTimerRef.current);
+    };
+  }, []);
   const [selectedJobForDetail, setSelectedJobForDetail] = useState(null);
   const [placeholderChoicePrompt, setPlaceholderChoicePrompt] = useState(null);
   const [editingContractor, setEditingContractor] = useState(null);
@@ -748,6 +787,297 @@ export default function OutgoingsView({
       return allNow ? new Set() : new Set(allCategoryKeys);
     });
   }, [allCategoryKeys]);
+
+  const canDragContractors = Boolean(
+    canEditContractors &&
+      !contractorSearch.trim() &&
+      selectedInboxAppIds.size === 0 &&
+      !outgoingsPlacing &&
+      !contractorDragRange
+  );
+
+  const flashMovedIndicator = useCallback((movedId) => {
+    if (!movedId) return;
+    setRecentlyMovedId(movedId);
+    if (recentlyMovedTimerRef.current) clearTimeout(recentlyMovedTimerRef.current);
+    recentlyMovedTimerRef.current = window.setTimeout(() => {
+      setRecentlyMovedId(null);
+      recentlyMovedTimerRef.current = null;
+    }, 800);
+  }, []);
+
+  const triggerOrderSavedToast = useCallback(() => {
+    setReorderSavedToast(true);
+    if (reorderSavedTimerRef.current) clearTimeout(reorderSavedTimerRef.current);
+    reorderSavedTimerRef.current = window.setTimeout(() => {
+      setReorderSavedToast(false);
+      reorderSavedTimerRef.current = null;
+    }, 2000);
+  }, []);
+
+  const handleReorderCategoryDrag = useCallback(
+    (draggedCategoryUuid, targetCategoryUuid, position) => {
+      if (!draggedCategoryUuid || !targetCategoryUuid || draggedCategoryUuid === targetCategoryUuid) return;
+      const curData = outgoingsDataRef.current;
+      const curContractors = curData?.contractors || [];
+      const curCategories = curData?.contractorCategories || [];
+      const next = applyOptimisticCategoryReorder(curContractors, curCategories, {
+        draggedCategoryUuid,
+        targetCategoryUuid,
+        position,
+      });
+      if (!next.changed) return;
+
+      const cId = resolvedClientForVendor?.clientId || effectiveClientId || "";
+      const cName = resolvedClientForVendor?.clientName || effectiveClientName || "";
+      if (pendingReorderCountRef.current === 0 && curData) {
+        preReorderSnapshotRef.current = {
+          clientId: curData.clientId || cId,
+          contractors: curContractors,
+          contractorCategories: curCategories,
+        };
+      }
+
+      setOutgoingsData((prev) => {
+        if (!prev) return prev;
+        const updated = {
+          ...prev,
+          contractors: next.contractors,
+          contractorCategories: next.categories,
+        };
+        outgoingsDataRef.current = updated;
+        return updated;
+      });
+      flashMovedIndicator(draggedCategoryUuid);
+      setContractorReorderError("");
+      setReorderSavedToast(false);
+      if (reorderSavedTimerRef.current) {
+        clearTimeout(reorderSavedTimerRef.current);
+        reorderSavedTimerRef.current = null;
+      }
+
+      pendingReorderCountRef.current += 1;
+      setPendingReorderCount(pendingReorderCountRef.current);
+
+      const orderedCategoryUuids = next.orderedCategoryUuids;
+      contractorReorderQueueRef.current = contractorReorderQueueRef.current
+        .then(async () => {
+          const res = await fetch("/api/triage", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "manage_contractor_categories",
+              subAction: "reorder",
+              clientId: cId,
+              clientName: cName,
+              orderedCategoryUuids,
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data?.success) {
+            throw new Error(data?.error || "Failed to reorder categories.");
+          }
+        })
+        .then(async () => {
+          pendingReorderCountRef.current = Math.max(0, pendingReorderCountRef.current - 1);
+          setPendingReorderCount(pendingReorderCountRef.current);
+          if (pendingReorderCountRef.current === 0) {
+            preReorderSnapshotRef.current = null;
+            triggerOrderSavedToast();
+            const clientToReload = resolvedClientForVendor || effectiveClientObj || outgoingsClientRef.current;
+            if (clientToReload?.clientId && typeof invalidateCachedClientData === "function") {
+              invalidateCachedClientData(clientToReload.clientId, "outgoings");
+            }
+            if (clientToReload) {
+              await loadOutgoings(clientToReload, true, true);
+            }
+          }
+        })
+        .catch(async (err) => {
+          const msg = err?.message || "Failed to reorder categories.";
+          setContractorReorderError(isAdmin ? msg : sanitizeSpreadsheetTerms(msg));
+          pendingReorderCountRef.current = Math.max(0, pendingReorderCountRef.current - 1);
+          setPendingReorderCount(pendingReorderCountRef.current);
+          if (pendingReorderCountRef.current === 0) {
+            const snap = preReorderSnapshotRef.current;
+            preReorderSnapshotRef.current = null;
+            if (snap) {
+              setOutgoingsData((prev) => {
+                if (!prev || (snap.clientId && prev.clientId && prev.clientId !== snap.clientId)) return prev;
+                const reverted = {
+                  ...prev,
+                  contractors: snap.contractors,
+                  contractorCategories: snap.contractorCategories,
+                };
+                outgoingsDataRef.current = reverted;
+                return reverted;
+              });
+            }
+            const clientToReload = resolvedClientForVendor || effectiveClientObj || outgoingsClientRef.current;
+            if (clientToReload?.clientId && typeof invalidateCachedClientData === "function") {
+              invalidateCachedClientData(clientToReload.clientId, "outgoings");
+            }
+            if (clientToReload) {
+              await loadOutgoings(clientToReload, true, true);
+            }
+          }
+        });
+    },
+    [
+      resolvedClientForVendor,
+      effectiveClientId,
+      effectiveClientName,
+      effectiveClientObj,
+      setOutgoingsData,
+      invalidateCachedClientData,
+      loadOutgoings,
+      isAdmin,
+      flashMovedIndicator,
+      triggerOrderSavedToast,
+    ]
+  );
+
+  const handleReorderContractorDrag = useCallback(
+    ({
+      contractorUuid,
+      targetCategoryName = "",
+      beforeContractorUuid = "",
+      afterContractorUuid = "",
+      insertPosition = "end",
+      expandCategoryKey = "",
+    }) => {
+      if (!contractorUuid) return;
+      const curData = outgoingsDataRef.current;
+      const curContractors = curData?.contractors || [];
+      const curCategories = curData?.contractorCategories || [];
+      const next = applyOptimisticContractorReorder(curContractors, curCategories, {
+        contractorUuid,
+        targetCategoryName,
+        beforeContractorUuid,
+        afterContractorUuid,
+        insertPosition,
+      });
+      if (!next.changed) return;
+
+      const cId = resolvedClientForVendor?.clientId || effectiveClientId || "";
+      const cName = resolvedClientForVendor?.clientName || effectiveClientName || "";
+      if (pendingReorderCountRef.current === 0 && curData) {
+        preReorderSnapshotRef.current = {
+          clientId: curData.clientId || cId,
+          contractors: curContractors,
+          contractorCategories: curCategories,
+        };
+      }
+
+      setOutgoingsData((prev) => {
+        if (!prev) return prev;
+        const updated = {
+          ...prev,
+          contractors: next.contractors,
+          contractorCategories: next.categories,
+        };
+        outgoingsDataRef.current = updated;
+        return updated;
+      });
+      if (expandCategoryKey) {
+        setCollapsedCategories((prev) => {
+          if (!prev.has(expandCategoryKey)) return prev;
+          const n = new Set(prev);
+          n.delete(expandCategoryKey);
+          return n;
+        });
+      }
+      flashMovedIndicator(contractorUuid);
+      setContractorReorderError("");
+      setReorderSavedToast(false);
+      if (reorderSavedTimerRef.current) {
+        clearTimeout(reorderSavedTimerRef.current);
+        reorderSavedTimerRef.current = null;
+      }
+
+      pendingReorderCountRef.current += 1;
+      setPendingReorderCount(pendingReorderCountRef.current);
+
+      contractorReorderQueueRef.current = contractorReorderQueueRef.current
+        .then(async () => {
+          const res = await fetch("/api/triage", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "manage_contractor_categories",
+              subAction: "reorder_contractor",
+              clientId: cId,
+              clientName: cName,
+              contractorUuid,
+              targetCategoryName,
+              beforeContractorUuid,
+              afterContractorUuid,
+              insertPosition,
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data?.success) {
+            throw new Error(data?.error || "Failed to reorder contractor.");
+          }
+        })
+        .then(async () => {
+          pendingReorderCountRef.current = Math.max(0, pendingReorderCountRef.current - 1);
+          setPendingReorderCount(pendingReorderCountRef.current);
+          if (pendingReorderCountRef.current === 0) {
+            preReorderSnapshotRef.current = null;
+            triggerOrderSavedToast();
+            const clientToReload = resolvedClientForVendor || effectiveClientObj || outgoingsClientRef.current;
+            if (clientToReload?.clientId && typeof invalidateCachedClientData === "function") {
+              invalidateCachedClientData(clientToReload.clientId, "outgoings");
+            }
+            if (clientToReload) {
+              await loadOutgoings(clientToReload, true, true);
+            }
+          }
+        })
+        .catch(async (err) => {
+          const msg = err?.message || "Failed to reorder contractor.";
+          setContractorReorderError(isAdmin ? msg : sanitizeSpreadsheetTerms(msg));
+          pendingReorderCountRef.current = Math.max(0, pendingReorderCountRef.current - 1);
+          setPendingReorderCount(pendingReorderCountRef.current);
+          if (pendingReorderCountRef.current === 0) {
+            const snap = preReorderSnapshotRef.current;
+            preReorderSnapshotRef.current = null;
+            if (snap) {
+              setOutgoingsData((prev) => {
+                if (!prev || (snap.clientId && prev.clientId && prev.clientId !== snap.clientId)) return prev;
+                const reverted = {
+                  ...prev,
+                  contractors: snap.contractors,
+                  contractorCategories: snap.contractorCategories,
+                };
+                outgoingsDataRef.current = reverted;
+                return reverted;
+              });
+            }
+            const clientToReload = resolvedClientForVendor || effectiveClientObj || outgoingsClientRef.current;
+            if (clientToReload?.clientId && typeof invalidateCachedClientData === "function") {
+              invalidateCachedClientData(clientToReload.clientId, "outgoings");
+            }
+            if (clientToReload) {
+              await loadOutgoings(clientToReload, true, true);
+            }
+          }
+        });
+    },
+    [
+      resolvedClientForVendor,
+      effectiveClientId,
+      effectiveClientName,
+      effectiveClientObj,
+      setOutgoingsData,
+      invalidateCachedClientData,
+      loadOutgoings,
+      isAdmin,
+      flashMovedIndicator,
+      triggerOrderSavedToast,
+    ]
+  );
 
   const displayContractorGroups = React.useMemo(() => {
     const groups = contractorGrouping?.groups || [];
@@ -1710,6 +2040,15 @@ export default function OutgoingsView({
     setContractorRedoStack([]);
     setContractorSaveStatus("idle");
     setCollapsedCategories(new Set());
+    contractorDragArmedKeyRef.current = null;
+    contractorRowDragRef.current = null;
+    setContractorRowDrag(null);
+    preReorderSnapshotRef.current = null;
+    pendingReorderCountRef.current = 0;
+    setPendingReorderCount(0);
+    setReorderSavedToast(false);
+    setRecentlyMovedId(null);
+    setContractorReorderError("");
     pendingContractorUpdatesRef.current.clear();
     if (contractorSaveTimeoutRef.current) {
       clearTimeout(contractorSaveTimeoutRef.current);
@@ -4408,10 +4747,132 @@ export default function OutgoingsView({
                 </thead>
                 <tbody>
                   {(() => {
-                    const renderContractorRow = (contractor, rowIdx) => (
-                      <tr key={contractor.outgoingItemUuid || contractor.sheetRow || rowIdx} style={{ background: rowIdx % 2 === 0 ? "#fff" : "#fafbfd" }}>
-                        <td style={{ padding: "8px 12px", borderBottom: "1px solid #eee", borderRight: "1px solid #e0e0e0", fontSize: "12px", background: rowIdx % 2 === 0 ? "#fff" : "#fafbfd", position: "sticky", left: 0, zIndex: 10, verticalAlign: "top" }}>
+                    const renderContractorRow = (contractor, rowIdx) => {
+                      const itemUuid = contractor.outgoingItemUuid || "";
+                      const canDragThisItem = Boolean(canDragContractors && itemUuid);
+                      const isDraggingThisItem =
+                        contractorRowDrag?.kind === "contractor" && contractorRowDrag.id === itemUuid;
+                      const isItemDropTarget =
+                        contractorRowDrag?.kind === "contractor" &&
+                        contractorRowDrag.id !== itemUuid &&
+                        contractorRowDrag.overKind === "contractor" &&
+                        contractorRowDrag.overId === itemUuid;
+                      const dropItemBefore = isItemDropTarget && contractorRowDrag.position === "before";
+                      const dropItemAfter = isItemDropTarget && contractorRowDrag.position === "after";
+                      const itemDropBoxShadow = dropItemBefore
+                        ? "inset 0 2.5px 0 #2563eb"
+                        : dropItemAfter
+                          ? "inset 0 -2.5px 0 #2563eb"
+                          : undefined;
+                      const isRecentlyMoved = Boolean(itemUuid && recentlyMovedId === itemUuid);
+                      const rowBg = isDraggingThisItem
+                        ? "#eff6ff"
+                        : isRecentlyMoved
+                          ? "#dbeafe"
+                          : rowIdx % 2 === 0
+                            ? "#fff"
+                            : "#fafbfd";
+
+                      return (
+                      <tr
+                        key={itemUuid || contractor.sheetRow || rowIdx}
+                        draggable={canDragThisItem}
+                        onDragStart={(e) => {
+                          if (!canDragThisItem || contractorDragArmedKeyRef.current !== `item:${itemUuid}` || contractorDragRange) {
+                            e.preventDefault();
+                            return;
+                          }
+                          e.dataTransfer.effectAllowed = "move";
+                          e.dataTransfer.setData("text/plain", itemUuid);
+                          const dragPayload = {
+                            kind: "contractor",
+                            id: itemUuid,
+                            categoryName: resolveContractorCategoryName(contractor),
+                            overKind: null,
+                            overId: null,
+                            position: null,
+                          };
+                          contractorRowDragRef.current = dragPayload;
+                          setContractorRowDrag(dragPayload);
+                        }}
+                        onDragOver={(e) => {
+                          const activeDrag = contractorRowDragRef.current || contractorRowDrag;
+                          if (!canDragThisItem || activeDrag?.kind !== "contractor" || activeDrag.id === itemUuid) return;
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = "move";
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          const pos = e.clientY < rect.top + rect.height / 2 ? "before" : "after";
+                          if (
+                            activeDrag.overKind !== "contractor" ||
+                            activeDrag.overId !== itemUuid ||
+                            activeDrag.position !== pos
+                          ) {
+                            const updatedDrag = { ...activeDrag, overKind: "contractor", overId: itemUuid, position: pos };
+                            contractorRowDragRef.current = updatedDrag;
+                            setContractorRowDrag(updatedDrag);
+                          }
+                        }}
+                        onDrop={(e) => {
+                          const activeDrag = contractorRowDragRef.current || contractorRowDrag;
+                          if (!canDragThisItem || activeDrag?.kind !== "contractor" || activeDrag.id === itemUuid) return;
+                          e.preventDefault();
+                          contractorRowDragRef.current = null;
+                          setContractorRowDrag(null);
+                          contractorDragArmedKeyRef.current = null;
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          const pos = e.clientY < rect.top + rect.height / 2 ? "before" : "after";
+                          handleReorderContractorDrag({
+                            contractorUuid: activeDrag.id,
+                            targetCategoryName: contractorGrouping.hasCategories ? resolveContractorCategoryName(contractor) : "",
+                            beforeContractorUuid: pos === "before" ? itemUuid : "",
+                            afterContractorUuid: pos === "after" ? itemUuid : "",
+                          });
+                        }}
+                        onDragEnd={() => {
+                          contractorRowDragRef.current = null;
+                          setContractorRowDrag(null);
+                          contractorDragArmedKeyRef.current = null;
+                        }}
+                        style={{
+                          background: rowBg,
+                          opacity: isDraggingThisItem ? 0.45 : 1,
+                          boxShadow: itemDropBoxShadow,
+                          transition: "background-color 0.35s ease",
+                        }}
+                      >
+                        <td style={{ padding: "8px 12px", borderBottom: "1px solid #eee", borderRight: "1px solid #e0e0e0", fontSize: "12px", background: rowBg, position: "sticky", left: 0, zIndex: 10, verticalAlign: "top", boxShadow: itemDropBoxShadow, transition: "background-color 0.35s ease" }}>
                           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "6px", paddingLeft: contractorGrouping.hasCategories ? "10px" : 0 }}>
+                            {canEditContractors && itemUuid && (
+                              <span
+                                data-testid={`pma-contractor-grip-${itemUuid}`}
+                                onMouseDown={(e) => {
+                                  e.stopPropagation();
+                                  if (canDragThisItem) {
+                                    contractorDragArmedKeyRef.current = `item:${itemUuid}`;
+                                  }
+                                }}
+                                title={
+                                  contractorSearch.trim()
+                                    ? "Clear search to reorder"
+                                    : contractorGrouping.hasCategories
+                                      ? "Drag to reorder or move to another category"
+                                      : "Drag to reorder contractor"
+                                }
+                                style={{
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  justifyContent: "center",
+                                  padding: "3px 2px",
+                                  color: "#94a3b8",
+                                  opacity: contractorSearch.trim() ? 0.35 : 1,
+                                  cursor: contractorSearch.trim() ? "not-allowed" : "grab",
+                                  flexShrink: 0,
+                                  marginTop: "1px",
+                                }}
+                              >
+                                <PmaDragGripIcon size={11} />
+                              </span>
+                            )}
                             <div
                               onClick={() => setEditingContractor({ ...contractor, categoryName: resolveContractorCategoryName(contractor) })}
                               title="Click to edit contractor information"
@@ -4958,6 +5419,7 @@ export default function OutgoingsView({
                       })}
                     </tr>
                     );
+                    };
 
                     const currencySym = outgoingsData?.currencySymbol || "£";
                     const isSearching = Boolean(contractorSearch.trim());
@@ -4994,57 +5456,207 @@ export default function OutgoingsView({
 
                       return displayContractorGroups.map((grp) => {
                         const isExpanded = isSearching || !collapsedCategories.has(grp.key);
+                        const catUuid = grp.outgoingItemUuid || "";
+                        const canDragThisCat = Boolean(canDragContractors && !grp.isUncategorised && catUuid);
+                        const isDraggingThisCat =
+                          contractorRowDrag?.kind === "category" && contractorRowDrag.id === catUuid;
+                        const isCatReorderDropTarget =
+                          contractorRowDrag?.kind === "category" &&
+                          !grp.isUncategorised &&
+                          catUuid &&
+                          contractorRowDrag.id !== catUuid &&
+                          contractorRowDrag.overKind === "category" &&
+                          contractorRowDrag.overId === catUuid;
+                        const isContractorOverCatHeader =
+                          contractorRowDrag?.kind === "contractor" &&
+                          contractorRowDrag.overKind === "category" &&
+                          contractorRowDrag.overId === grp.key;
+                        const isContractorOverEmptyCat =
+                          contractorRowDrag?.kind === "contractor" &&
+                          contractorRowDrag.overKind === "category-empty" &&
+                          contractorRowDrag.overId === grp.key;
+                        const catDropBoxShadow = isContractorOverCatHeader
+                          ? "inset 0 0 0 2px #2563eb"
+                          : isCatReorderDropTarget && contractorRowDrag.position === "before"
+                            ? "inset 0 2.5px 0 #1d4ed8"
+                            : isCatReorderDropTarget && contractorRowDrag.position === "after"
+                              ? "inset 0 -2.5px 0 #1d4ed8"
+                              : undefined;
+                        const isRecentlyMovedCat = Boolean(catUuid && recentlyMovedId === catUuid);
+                        const catBg = isContractorOverCatHeader || isRecentlyMovedCat ? "#dbeafe" : "#eef4ff";
+
                         return (
                           <React.Fragment key={grp.key}>
-                            <tr style={{ background: "#eef4ff" }}>
+                            <tr
+                              draggable={canDragThisCat}
+                              onDragStart={(e) => {
+                                if (!canDragThisCat || contractorDragArmedKeyRef.current !== `cat:${catUuid}` || contractorDragRange) {
+                                  e.preventDefault();
+                                  return;
+                                }
+                                e.dataTransfer.effectAllowed = "move";
+                                e.dataTransfer.setData("text/plain", catUuid);
+                                const dragPayload = {
+                                  kind: "category",
+                                  id: catUuid,
+                                  overKind: null,
+                                  overId: null,
+                                  position: null,
+                                };
+                                contractorRowDragRef.current = dragPayload;
+                                setContractorRowDrag(dragPayload);
+                              }}
+                              onDragOver={(e) => {
+                                const activeDrag = contractorRowDragRef.current || contractorRowDrag;
+                                if (!canDragContractors || !activeDrag) return;
+                                if (activeDrag.kind === "category") {
+                                  if (grp.isUncategorised || !catUuid || activeDrag.id === catUuid) return;
+                                  e.preventDefault();
+                                  e.dataTransfer.dropEffect = "move";
+                                  const rect = e.currentTarget.getBoundingClientRect();
+                                  const pos = e.clientY < rect.top + rect.height / 2 ? "before" : "after";
+                                  if (
+                                    activeDrag.overKind !== "category" ||
+                                    activeDrag.overId !== catUuid ||
+                                    activeDrag.position !== pos
+                                  ) {
+                                    const updatedDrag = { ...activeDrag, overKind: "category", overId: catUuid, position: pos };
+                                    contractorRowDragRef.current = updatedDrag;
+                                    setContractorRowDrag(updatedDrag);
+                                  }
+                                } else if (activeDrag.kind === "contractor") {
+                                  e.preventDefault();
+                                  e.dataTransfer.dropEffect = "move";
+                                  if (
+                                    activeDrag.overKind !== "category" ||
+                                    activeDrag.overId !== grp.key ||
+                                    activeDrag.position !== "inside"
+                                  ) {
+                                    const updatedDrag = { ...activeDrag, overKind: "category", overId: grp.key, position: "inside" };
+                                    contractorRowDragRef.current = updatedDrag;
+                                    setContractorRowDrag(updatedDrag);
+                                  }
+                                }
+                              }}
+                              onDrop={(e) => {
+                                const activeDrag = contractorRowDragRef.current || contractorRowDrag;
+                                if (!canDragContractors || !activeDrag) return;
+                                if (activeDrag.kind === "category") {
+                                  if (grp.isUncategorised || !catUuid || activeDrag.id === catUuid) return;
+                                  e.preventDefault();
+                                  const draggedId = activeDrag.id;
+                                  const rect = e.currentTarget.getBoundingClientRect();
+                                  const pos = e.clientY < rect.top + rect.height / 2 ? "before" : "after";
+                                  contractorRowDragRef.current = null;
+                                  setContractorRowDrag(null);
+                                  contractorDragArmedKeyRef.current = null;
+                                  handleReorderCategoryDrag(draggedId, catUuid, pos);
+                                } else if (activeDrag.kind === "contractor") {
+                                  e.preventDefault();
+                                  const draggedId = activeDrag.id;
+                                  contractorRowDragRef.current = null;
+                                  setContractorRowDrag(null);
+                                  contractorDragArmedKeyRef.current = null;
+                                  handleReorderContractorDrag({
+                                    contractorUuid: draggedId,
+                                    targetCategoryName: grp.isUncategorised ? "" : grp.name,
+                                    insertPosition: "start",
+                                    expandCategoryKey: grp.key,
+                                  });
+                                }
+                              }}
+                              onDragEnd={() => {
+                                contractorRowDragRef.current = null;
+                                setContractorRowDrag(null);
+                                contractorDragArmedKeyRef.current = null;
+                              }}
+                              style={{
+                                background: catBg,
+                                opacity: isDraggingThisCat ? 0.45 : 1,
+                                boxShadow: catDropBoxShadow,
+                                transition: "background-color 0.35s ease",
+                              }}
+                            >
                               <td
                                 style={{
                                   padding: "8px 12px",
                                   borderTop: "1px solid #dbeafe",
                                   borderBottom: "1px solid #dbeafe",
                                   borderRight: "1px solid #dbeafe",
-                                  background: "#eef4ff",
+                                  background: catBg,
                                   position: "sticky",
                                   left: 0,
                                   zIndex: 10,
+                                  boxShadow: catDropBoxShadow,
+                                  transition: "background-color 0.35s ease",
                                 }}
                               >
                                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
-                                  <button
-                                    type="button"
-                                    onClick={() => toggleCategoryCollapse(grp.key)}
-                                    style={{
-                                      display: "inline-flex",
-                                      alignItems: "center",
-                                      gap: "6px",
-                                      background: "none",
-                                      border: "none",
-                                      padding: 0,
-                                      cursor: "pointer",
-                                      color: "#1e3a8a",
-                                      fontWeight: "700",
-                                      fontSize: "12.5px",
-                                      textAlign: "left",
-                                      minWidth: 0,
-                                    }}
-                                    title={isExpanded ? "Collapse category" : "Expand category"}
-                                  >
-                                    <span style={{ fontSize: "10px", lineHeight: 1 }}>{isExpanded ? "▼" : "▶"}</span>
-                                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{grp.name}</span>
-                                    <span
+                                  <div style={{ display: "inline-flex", alignItems: "center", gap: "5px", minWidth: 0, flex: 1 }}>
+                                    {canEditContractors && !grp.isUncategorised && catUuid && (
+                                      <span
+                                        data-testid={`pma-category-grip-${catUuid}`}
+                                        onMouseDown={(e) => {
+                                          e.stopPropagation();
+                                          if (canDragThisCat) {
+                                            contractorDragArmedKeyRef.current = `cat:${catUuid}`;
+                                          }
+                                        }}
+                                        title={
+                                          contractorSearch.trim()
+                                            ? "Clear search to reorder"
+                                            : "Drag to reorder category"
+                                        }
+                                        style={{
+                                          display: "inline-flex",
+                                          alignItems: "center",
+                                          justifyContent: "center",
+                                          padding: "2px 2px",
+                                          color: "#64748b",
+                                          opacity: contractorSearch.trim() ? 0.35 : 1,
+                                          cursor: contractorSearch.trim() ? "not-allowed" : "grab",
+                                          flexShrink: 0,
+                                        }}
+                                      >
+                                        <PmaDragGripIcon size={11} />
+                                      </span>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleCategoryCollapse(grp.key)}
                                       style={{
-                                        background: "#dbeafe",
-                                        color: "#1e40af",
-                                        borderRadius: "999px",
-                                        padding: "1px 6px",
-                                        fontSize: "10.5px",
+                                        display: "inline-flex",
+                                        alignItems: "center",
+                                        gap: "6px",
+                                        background: "none",
+                                        border: "none",
+                                        padding: 0,
+                                        cursor: "pointer",
+                                        color: "#1e3a8a",
                                         fontWeight: "700",
-                                        flexShrink: 0,
+                                        fontSize: "12.5px",
+                                        textAlign: "left",
+                                        minWidth: 0,
                                       }}
+                                      title={isExpanded ? "Collapse category" : "Expand category"}
                                     >
-                                      {grp.items.length}
-                                    </span>
-                                  </button>
+                                      <span style={{ fontSize: "10px", lineHeight: 1 }}>{isExpanded ? "▼" : "▶"}</span>
+                                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{grp.name}</span>
+                                      <span
+                                        style={{
+                                          background: "#dbeafe",
+                                          color: "#1e40af",
+                                          borderRadius: "999px",
+                                          padding: "1px 6px",
+                                          fontSize: "10.5px",
+                                          fontWeight: "700",
+                                          flexShrink: 0,
+                                        }}
+                                      >
+                                        {grp.items.length}
+                                      </span>
+                                    </button>
+                                  </div>
                                   {canEditContractors && !grp.isUncategorised && (
                                     <button
                                       type="button"
@@ -5081,7 +5693,7 @@ export default function OutgoingsView({
                                       borderTop: "1px solid #dbeafe",
                                       borderBottom: "1px solid #dbeafe",
                                       borderRight: monthIdx === visibleMonths.length - 1 ? "none" : "1px solid #dbeafe",
-                                      background: "#eef4ff",
+                                      background: catBg,
                                       color: "#1e3a8a",
                                       fontWeight: "700",
                                       fontSize: "11.5px",
@@ -5093,13 +5705,47 @@ export default function OutgoingsView({
                               })}
                             </tr>
                             {isExpanded && grp.items.length === 0 && (
-                              <tr style={{ background: "#fafcff" }}>
+                              <tr
+                                onDragOver={(e) => {
+                                  const activeDrag = contractorRowDragRef.current || contractorRowDrag;
+                                  if (!canDragContractors || activeDrag?.kind !== "contractor") return;
+                                  e.preventDefault();
+                                  e.dataTransfer.dropEffect = "move";
+                                  if (
+                                    activeDrag.overKind !== "category-empty" ||
+                                    activeDrag.overId !== grp.key
+                                  ) {
+                                    const updatedDrag = { ...activeDrag, overKind: "category-empty", overId: grp.key, position: "inside" };
+                                    contractorRowDragRef.current = updatedDrag;
+                                    setContractorRowDrag(updatedDrag);
+                                  }
+                                }}
+                                onDrop={(e) => {
+                                  const activeDrag = contractorRowDragRef.current || contractorRowDrag;
+                                  if (!canDragContractors || activeDrag?.kind !== "contractor") return;
+                                  e.preventDefault();
+                                  const draggedId = activeDrag.id;
+                                  contractorRowDragRef.current = null;
+                                  setContractorRowDrag(null);
+                                  contractorDragArmedKeyRef.current = null;
+                                  handleReorderContractorDrag({
+                                    contractorUuid: draggedId,
+                                    targetCategoryName: grp.isUncategorised ? "" : grp.name,
+                                    insertPosition: "start",
+                                    expandCategoryKey: grp.key,
+                                  });
+                                }}
+                                style={{
+                                  background: isContractorOverEmptyCat ? "#eff6ff" : "#fafcff",
+                                  boxShadow: isContractorOverEmptyCat ? "inset 0 0 0 2px #2563eb" : undefined,
+                                }}
+                              >
                                 <td
                                   colSpan={visibleMonths.length + 1}
                                   style={{
                                     padding: "8px 24px",
                                     borderBottom: "1px solid #eee",
-                                    color: "#64748b",
+                                    color: isContractorOverEmptyCat ? "#1d4ed8" : "#64748b",
                                     fontSize: "11.5px",
                                     fontStyle: "italic",
                                   }}
@@ -6684,6 +7330,69 @@ export default function OutgoingsView({
             <span>{contractorContextMenu.hasCellValueOnly && !contractorContextMenu.hasPlaceholders ? "Clear amount" : "Clear placeholders"}</span>
             <span style={{ fontSize: "11px", color: "#94a3b8" }}>Del</span>
           </button>
+        </div>
+      )}
+
+      {(pendingReorderCount > 0 || reorderSavedToast || contractorReorderError) && (
+        <div
+          role="status"
+          aria-live="polite"
+          style={{
+            position: "fixed",
+            bottom: "20px",
+            right: "20px",
+            zIndex: 2400,
+            display: "inline-flex",
+            alignItems: "center",
+            gap: "8px",
+            padding: "9px 14px",
+            borderRadius: "8px",
+            fontSize: "12.5px",
+            fontWeight: 600,
+            boxShadow: "0 10px 25px -5px rgba(15, 23, 42, 0.18), 0 4px 10px -2px rgba(15, 23, 42, 0.08)",
+            background: contractorReorderError ? "#fef2f2" : pendingReorderCount > 0 ? "#ffffff" : "#f0fdf4",
+            border: contractorReorderError
+              ? "1px solid #fecaca"
+              : pendingReorderCount > 0
+                ? "1px solid #bfdbfe"
+                : "1px solid #bbf7d0",
+            color: contractorReorderError ? "#b91c1c" : pendingReorderCount > 0 ? "#1e40af" : "#166534",
+          }}
+        >
+          {pendingReorderCount > 0 ? (
+            <>
+              <Spinner size={13} color="#1d4ed8" />
+              <span>Saving order...</span>
+            </>
+          ) : contractorReorderError ? (
+            <>
+              <span>{contractorReorderError}</span>
+              <button
+                type="button"
+                onClick={() => setContractorReorderError("")}
+                style={{
+                  background: "none",
+                  border: "none",
+                  color: "#b91c1c",
+                  cursor: "pointer",
+                  fontSize: "15px",
+                  fontWeight: 700,
+                  lineHeight: 1,
+                  padding: "0 2px",
+                }}
+                aria-label="Dismiss error"
+              >
+                ×
+              </button>
+            </>
+          ) : (
+            <>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <polyline points="20 6 9 17 4 12" />
+              </svg>
+              <span>Order saved</span>
+            </>
+          )}
         </div>
       )}
     </>

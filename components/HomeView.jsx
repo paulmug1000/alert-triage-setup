@@ -245,6 +245,10 @@ export default function HomeView({
     return systemHealth.issues;
   }, [isSysAdmin, systemHealth]);
 
+  const isTestOnlyBanner = useMemo(() => {
+    return adminSystemIssues.length > 0 && adminSystemIssues.every((iss) => Boolean(iss?.isTestClient));
+  }, [adminSystemIssues]);
+
   if (effectiveClients.length === 0 && !managedClient) {
     return <PmaHomeSkeleton />;
   }
@@ -257,12 +261,14 @@ export default function HomeView({
           role="alert"
           style={{
             marginBottom: "18px",
-            background: "#FEF2F2",
-            border: "1px solid #FECACA",
-            borderLeft: "4px solid #DC2626",
+            background: isTestOnlyBanner ? "#EEF2FF" : "#FEF2F2",
+            border: `1px solid ${isTestOnlyBanner ? "#C7D2FE" : "#FECACA"}`,
+            borderLeft: `4px solid ${isTestOnlyBanner ? "#4F46E5" : "#DC2626"}`,
             borderRadius: "10px",
             padding: "16px 20px",
-            boxShadow: "0 2px 6px rgba(220, 38, 38, 0.08)",
+            boxShadow: isTestOnlyBanner
+              ? "0 2px 6px rgba(79, 70, 229, 0.08)"
+              : "0 2px 6px rgba(220, 38, 38, 0.08)",
           }}
         >
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "12px", flexWrap: "wrap", marginBottom: "12px" }}>
@@ -275,23 +281,29 @@ export default function HomeView({
                   width: "26px",
                   height: "26px",
                   borderRadius: "50%",
-                  background: "#DC2626",
+                  background: isTestOnlyBanner ? "#4F46E5" : "#DC2626",
                   color: "#FFFFFF",
                   fontSize: "14px",
                   fontWeight: "800",
                   flexShrink: 0,
                 }}
               >
-                !
+                {isTestOnlyBanner ? "T" : "!"}
               </span>
               <div>
-                <h2 style={{ margin: 0, fontSize: "15.5px", fontWeight: "700", color: "#991B1B" }}>
-                  {adminSystemIssues.length === 1
-                    ? "System health issue needs attention"
-                    : `${adminSystemIssues.length} system health issues need attention`}
+                <h2 style={{ margin: 0, fontSize: "15.5px", fontWeight: "700", color: isTestOnlyBanner ? "#312E81" : "#991B1B" }}>
+                  {isTestOnlyBanner
+                    ? (adminSystemIssues.length === 1
+                        ? "Test client health warning (APPTEST)"
+                        : `${adminSystemIssues.length} test client health warnings (APPTEST)`)
+                    : (adminSystemIssues.length === 1
+                        ? "System health issue needs attention"
+                        : `${adminSystemIssues.length} system health issues need attention`)}
                 </h2>
-                <p style={{ margin: "2px 0 0 0", fontSize: "12.5px", color: "#7F1D1D" }}>
-                  Automated system checks detected a pipeline interruption, overdue task, or server error.
+                <p style={{ margin: "2px 0 0 0", fontSize: "12.5px", color: isTestOnlyBanner ? "#3730A3" : "#7F1D1D" }}>
+                  {isTestOnlyBanner
+                    ? "All live production clients are healthy. An automated check flagged a warning on the test client."
+                    : "Automated system checks detected a pipeline interruption, overdue task, or server error."}
                 </p>
               </div>
             </div>
@@ -305,9 +317,9 @@ export default function HomeView({
                   disabled={rerunningHealthChecks || checkingSystemHealth}
                   onClick={() => onRerunHealthChecks()}
                   style={{
-                    background: "#DC2626",
+                    background: isTestOnlyBanner ? "#4F46E5" : "#DC2626",
                     color: "#FFFFFF",
-                    border: "1px solid #B91C1C",
+                    border: `1px solid ${isTestOnlyBanner ? "#4338CA" : "#B91C1C"}`,
                     borderRadius: "6px",
                     padding: "7px 12px",
                     fontSize: "12.5px",
@@ -332,8 +344,8 @@ export default function HomeView({
                   onClick={() => onRecheckSystemHealth()}
                   style={{
                     background: "#FFFFFF",
-                    color: "#991B1B",
-                    border: "1px solid #FCA5A5",
+                    color: isTestOnlyBanner ? "#3730A3" : "#991B1B",
+                    border: `1px solid ${isTestOnlyBanner ? "#A5B4FC" : "#FCA5A5"}`,
                     borderRadius: "6px",
                     padding: "7px 12px",
                     fontSize: "12.5px",
@@ -345,7 +357,7 @@ export default function HomeView({
                     gap: "6px",
                   }}
                 >
-                  {checkingSystemHealth && <Spinner size={12} color="#991B1B" />}
+                  {checkingSystemHealth && <Spinner size={12} color={isTestOnlyBanner ? "#3730A3" : "#991B1B"} />}
                   <span>{checkingSystemHealth ? "Checking..." : "Re-check status"}</span>
                 </button>
               )}
@@ -353,20 +365,21 @@ export default function HomeView({
           </div>
 
           {healthCheckNotice && (
-            <div style={{ fontSize: "12px", color: "#7F1D1D", marginBottom: "10px" }}>
+            <div style={{ fontSize: "12px", color: isTestOnlyBanner ? "#3730A3" : "#7F1D1D", marginBottom: "10px" }}>
               {healthCheckNotice}
             </div>
           )}
 
           <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
             {adminSystemIssues.map((iss) => {
-              const isCritical = iss.severity === "critical";
+              const isTestIssue = Boolean(iss.isTestClient);
+              const isCritical = !isTestIssue && iss.severity === "critical";
               return (
                 <div
                   key={iss.id}
                   style={{
                     background: "#FFFFFF",
-                    border: `1px solid ${isCritical ? "#FECACA" : "#FDE68A"}`,
+                    border: `1px solid ${isTestIssue ? "#C7D2FE" : isCritical ? "#FECACA" : "#FDE68A"}`,
                     borderRadius: "8px",
                     padding: "10px 14px",
                     display: "flex",
@@ -376,9 +389,9 @@ export default function HomeView({
                 >
                   <span
                     style={{
-                      background: isCritical ? "#FEE2E2" : "#FEF3C7",
-                      color: isCritical ? "#991B1B" : "#92400E",
-                      border: `1px solid ${isCritical ? "#FCA5A5" : "#FCD34D"}`,
+                      background: isTestIssue ? "#EEF2FF" : isCritical ? "#FEE2E2" : "#FEF3C7",
+                      color: isTestIssue ? "#3730A3" : isCritical ? "#991B1B" : "#92400E",
+                      border: `1px solid ${isTestIssue ? "#C7D2FE" : isCritical ? "#FCA5A5" : "#FCD34D"}`,
                       borderRadius: "10px",
                       padding: "2px 8px",
                       fontSize: "11px",
@@ -387,7 +400,7 @@ export default function HomeView({
                       marginTop: "1px",
                     }}
                   >
-                    {isCritical ? "Critical" : "Warning"}
+                    {isTestIssue ? "Test client" : isCritical ? "Critical" : "Warning"}
                   </span>
                   <div style={{ fontSize: "13px", lineHeight: "1.45", color: "#1E293B", flex: 1, minWidth: 0 }}>
                     <div style={{ fontWeight: "700", color: "#0F172A" }}>{iss.title}</div>

@@ -11,6 +11,8 @@ import {
   computeCategoryMonthlySubtotals,
   isContractorCategoryHeader,
   resolveContractorCategoryName,
+  applyOptimisticCategoryReorder,
+  applyOptimisticContractorReorder,
 } from "../../utils/contractorCategoriesHelpers";
 import AddContractorModal from "./AddContractorModal";
 import AddExpenseModal from "./AddExpenseModal";
@@ -38,6 +40,19 @@ import {
 import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
 
 const CONTRACTOR_MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+function DragGripIcon({ size = 12, color = "currentColor" }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 12 16" fill="none" aria-hidden="true">
+      <circle cx="3.5" cy="3" r="1.25" fill={color} />
+      <circle cx="8.5" cy="3" r="1.25" fill={color} />
+      <circle cx="3.5" cy="8" r="1.25" fill={color} />
+      <circle cx="8.5" cy="8" r="1.25" fill={color} />
+      <circle cx="3.5" cy="13" r="1.25" fill={color} />
+      <circle cx="8.5" cy="13" r="1.25" fill={color} />
+    </svg>
+  );
+}
 
 function computeDefaultContractorDates(monthLabel, recTimingStr, payTimingStr) {
   const mMatch = String(monthLabel || "").trim().match(/([a-zA-Z]{3})[\s\-]?(\d{2,4})/);
@@ -203,7 +218,32 @@ export default function PortalOutgoingsView({
   const [addContractorDefaultCategory, setAddContractorDefaultCategory] = useState("");
   const [showCategoriesModal, setShowCategoriesModal] = useState(false);
   const [collapsedCategories, setCollapsedCategories] = useState(() => new Set());
+  const dragArmedKeyRef = useRef(null);
+  const contractorRowDragRef = useRef(null);
+  const [contractorRowDrag, setContractorRowDrag] = useState(null);
+  const [optimisticOrder, setOptimisticOrder] = useState(null);
+  const optimisticOrderRef = useRef(null);
+  const reorderQueueRef = useRef(Promise.resolve());
+  const pendingReorderCountRef = useRef(0);
+  const [pendingReorderCount, setPendingReorderCount] = useState(0);
+  const [reorderSavedToast, setReorderSavedToast] = useState(false);
+  const reorderSavedTimerRef = useRef(null);
+  const [recentlyMovedId, setRecentlyMovedId] = useState(null);
+  const recentlyMovedTimerRef = useRef(null);
+  const [reorderError, setReorderError] = useState("");
   const [showAddExpenseModal, setShowAddExpenseModal] = useState(false);
+
+  useEffect(() => {
+    const clearDragArm = () => {
+      dragArmedKeyRef.current = null;
+    };
+    window.addEventListener("mouseup", clearDragArm);
+    return () => {
+      window.removeEventListener("mouseup", clearDragArm);
+      if (reorderSavedTimerRef.current) clearTimeout(reorderSavedTimerRef.current);
+      if (recentlyMovedTimerRef.current) clearTimeout(recentlyMovedTimerRef.current);
+    };
+  }, []);
   const [localNewItems, setLocalNewItems] = useState([]);
   const [editingContractor, setEditingContractor] = useState(null);
   const [localContractorUpdates, setLocalContractorUpdates] = useState({});
@@ -233,6 +273,10 @@ export default function PortalOutgoingsView({
     setOptimisticDeliveryPcts({});
     setLocalNewItems([]);
     setLocalContractorUpdates({});
+    if (pendingReorderCountRef.current === 0) {
+      setOptimisticOrder(null);
+      optimisticOrderRef.current = null;
+    }
     if (!inlineContractorEditRef.current && !isEditing) {
       setActiveContractorCell(null);
       inlineContractorEditRef.current = null;
@@ -329,7 +373,7 @@ export default function PortalOutgoingsView({
 
   const rawContractorsList = useMemo(() => {
     if (category !== "contractors" || !outgoingsData) return [];
-    const list = outgoingsData.contractors || [];
+    const list = optimisticOrder?.contractors ?? outgoingsData.contractors ?? [];
     const relevantLocal = localNewItems.filter((it) => it.isContractor);
     return [...list, ...relevantLocal].map((it) => {
       if (isContractorCategoryHeader(it)) return it;
@@ -348,15 +392,15 @@ export default function PortalOutgoingsView({
       }
       return it;
     });
-  }, [outgoingsData, category, localNewItems, localContractorUpdates]);
+  }, [outgoingsData, optimisticOrder, category, localNewItems, localContractorUpdates]);
 
   const contractorGrouping = useMemo(() => {
     if (category !== "contractors") return null;
     return groupContractorsWithCategories(
       rawContractorsList,
-      outgoingsData?.contractorCategories || []
+      optimisticOrder?.categories ?? outgoingsData?.contractorCategories ?? []
     );
-  }, [category, rawContractorsList, outgoingsData?.contractorCategories]);
+  }, [category, rawContractorsList, optimisticOrder, outgoingsData?.contractorCategories]);
 
   const itemsList = useMemo(() => {
     if (!outgoingsData) return [];
@@ -1195,6 +1239,187 @@ export default function PortalOutgoingsView({
     });
   }, [allContractorCategoryKeys]);
 
+  const canDragContractors = Boolean(
+    category === "contractors" && !isReadOnly && !isEditing
+  );
+
+  const flashMovedIndicator = useCallback((movedId) => {
+    if (!movedId) return;
+    setRecentlyMovedId(movedId);
+    if (recentlyMovedTimerRef.current) clearTimeout(recentlyMovedTimerRef.current);
+    recentlyMovedTimerRef.current = window.setTimeout(() => {
+      setRecentlyMovedId(null);
+      recentlyMovedTimerRef.current = null;
+    }, 800);
+  }, []);
+
+  const triggerOrderSavedToast = useCallback(() => {
+    setReorderSavedToast(true);
+    if (reorderSavedTimerRef.current) clearTimeout(reorderSavedTimerRef.current);
+    reorderSavedTimerRef.current = window.setTimeout(() => {
+      setReorderSavedToast(false);
+      reorderSavedTimerRef.current = null;
+    }, 2000);
+  }, []);
+
+  const handleReorderCategoryDrag = useCallback(
+    (draggedCategoryUuid, targetCategoryUuid, position) => {
+      if (!draggedCategoryUuid || !targetCategoryUuid || draggedCategoryUuid === targetCategoryUuid) return;
+      const curState = optimisticOrderRef.current || {
+        contractors: outgoingsData?.contractors || [],
+        categories: outgoingsData?.contractorCategories || [],
+      };
+      const next = applyOptimisticCategoryReorder(curState.contractors, curState.categories, {
+        draggedCategoryUuid,
+        targetCategoryUuid,
+        position,
+      });
+      if (!next.changed) return;
+
+      const nextState = { contractors: next.contractors, categories: next.categories };
+      optimisticOrderRef.current = nextState;
+      setOptimisticOrder(nextState);
+      flashMovedIndicator(draggedCategoryUuid);
+      setReorderError("");
+      setReorderSavedToast(false);
+      if (reorderSavedTimerRef.current) {
+        clearTimeout(reorderSavedTimerRef.current);
+        reorderSavedTimerRef.current = null;
+      }
+
+      pendingReorderCountRef.current += 1;
+      setPendingReorderCount(pendingReorderCountRef.current);
+
+      const orderedCategoryUuids = next.orderedCategoryUuids;
+      reorderQueueRef.current = reorderQueueRef.current
+        .then(async () => {
+          const res = await fetch("/api/portal/contractor-categories", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              clientId,
+              clientName,
+              action: "reorder",
+              orderedCategoryUuids,
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data?.success) {
+            throw new Error(data?.error || "Failed to reorder categories.");
+          }
+        })
+        .then(async () => {
+          pendingReorderCountRef.current = Math.max(0, pendingReorderCountRef.current - 1);
+          setPendingReorderCount(pendingReorderCountRef.current);
+          if (pendingReorderCountRef.current === 0) {
+            triggerOrderSavedToast();
+            await onRefresh?.();
+          }
+        })
+        .catch(async (err) => {
+          const msg = err?.message || "Failed to reorder categories.";
+          setReorderError(isAdmin ? msg : sanitizeSpreadsheetTerms(msg));
+          pendingReorderCountRef.current = Math.max(0, pendingReorderCountRef.current - 1);
+          setPendingReorderCount(pendingReorderCountRef.current);
+          if (pendingReorderCountRef.current === 0) {
+            optimisticOrderRef.current = null;
+            setOptimisticOrder(null);
+            await onRefresh?.();
+          }
+        });
+    },
+    [outgoingsData?.contractors, outgoingsData?.contractorCategories, clientId, clientName, isAdmin, onRefresh, flashMovedIndicator, triggerOrderSavedToast]
+  );
+
+  const handleReorderContractorDrag = useCallback(
+    ({
+      contractorUuid,
+      targetCategoryName = "",
+      beforeContractorUuid = "",
+      afterContractorUuid = "",
+      insertPosition = "end",
+      expandCategoryKey = "",
+    }) => {
+      if (!contractorUuid) return;
+      const curState = optimisticOrderRef.current || {
+        contractors: outgoingsData?.contractors || [],
+        categories: outgoingsData?.contractorCategories || [],
+      };
+      const next = applyOptimisticContractorReorder(curState.contractors, curState.categories, {
+        contractorUuid,
+        targetCategoryName,
+        beforeContractorUuid,
+        afterContractorUuid,
+        insertPosition,
+      });
+      if (!next.changed) return;
+
+      const nextState = { contractors: next.contractors, categories: next.categories };
+      optimisticOrderRef.current = nextState;
+      setOptimisticOrder(nextState);
+      if (expandCategoryKey) {
+        setCollapsedCategories((prev) => {
+          if (!prev.has(expandCategoryKey)) return prev;
+          const n = new Set(prev);
+          n.delete(expandCategoryKey);
+          return n;
+        });
+      }
+      flashMovedIndicator(contractorUuid);
+      setReorderError("");
+      setReorderSavedToast(false);
+      if (reorderSavedTimerRef.current) {
+        clearTimeout(reorderSavedTimerRef.current);
+        reorderSavedTimerRef.current = null;
+      }
+
+      pendingReorderCountRef.current += 1;
+      setPendingReorderCount(pendingReorderCountRef.current);
+
+      reorderQueueRef.current = reorderQueueRef.current
+        .then(async () => {
+          const res = await fetch("/api/portal/contractor-categories", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              clientId,
+              clientName,
+              action: "reorder_contractor",
+              contractorUuid,
+              targetCategoryName,
+              beforeContractorUuid,
+              afterContractorUuid,
+              insertPosition,
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data?.success) {
+            throw new Error(data?.error || "Failed to reorder contractor.");
+          }
+        })
+        .then(async () => {
+          pendingReorderCountRef.current = Math.max(0, pendingReorderCountRef.current - 1);
+          setPendingReorderCount(pendingReorderCountRef.current);
+          if (pendingReorderCountRef.current === 0) {
+            triggerOrderSavedToast();
+            await onRefresh?.();
+          }
+        })
+        .catch(async (err) => {
+          const msg = err?.message || "Failed to reorder contractor.";
+          setReorderError(isAdmin ? msg : sanitizeSpreadsheetTerms(msg));
+          pendingReorderCountRef.current = Math.max(0, pendingReorderCountRef.current - 1);
+          setPendingReorderCount(pendingReorderCountRef.current);
+          if (pendingReorderCountRef.current === 0) {
+            optimisticOrderRef.current = null;
+            setOptimisticOrder(null);
+            await onRefresh?.();
+          }
+        });
+    },
+    [outgoingsData?.contractors, outgoingsData?.contractorCategories, clientId, clientName, isAdmin, onRefresh, flashMovedIndicator, triggerOrderSavedToast]
+  );
+
   if (error && !outgoingsData) {
     return <PortalErrorCard title={`Unable to load ${pageTitle.toLowerCase()} data`} error={error} onRetry={onRefresh} />;
   }
@@ -1345,13 +1570,98 @@ export default function PortalOutgoingsView({
                     ? (editDeliveryPcts[itemKey] ?? optimisticDeliveryPcts[itemKey] ?? item.deliveryPct ?? "0%")
                     : (optimisticDeliveryPcts[itemKey] || item.deliveryPct || "0%");
 
+                  const itemUuid = item.outgoingItemUuid || "";
+                  const canDragThisItem = Boolean(canDragContractors && itemUuid);
+                  const isDraggingThisItem =
+                    contractorRowDrag?.kind === "contractor" && contractorRowDrag.id === itemUuid;
+                  const isItemDropTarget =
+                    contractorRowDrag?.kind === "contractor" &&
+                    contractorRowDrag.id !== itemUuid &&
+                    contractorRowDrag.overKind === "contractor" &&
+                    contractorRowDrag.overId === itemUuid;
+                  const dropItemBefore = isItemDropTarget && contractorRowDrag.position === "before";
+                  const dropItemAfter = isItemDropTarget && contractorRowDrag.position === "after";
+                  const itemDropBoxShadow = dropItemBefore
+                    ? "inset 0 2.5px 0 #2563eb"
+                    : dropItemAfter
+                      ? "inset 0 -2.5px 0 #2563eb"
+                      : undefined;
+                  const isRecentlyMoved = Boolean(itemUuid && recentlyMovedId === itemUuid);
+                  const rowBg = isDraggingThisItem
+                    ? "#eff6ff"
+                    : isRecentlyMoved
+                      ? "#dbeafe"
+                      : idx % 2 === 0
+                        ? "#ffffff"
+                        : "#fbfcfe";
+
                   return (
                     <tr
                       key={itemKey || idx}
                       className="pulse-note-row"
+                      draggable={canDragThisItem}
+                      onDragStart={(e) => {
+                        if (!canDragThisItem || dragArmedKeyRef.current !== `item:${itemUuid}`) {
+                          e.preventDefault();
+                          return;
+                        }
+                        e.dataTransfer.effectAllowed = "move";
+                        e.dataTransfer.setData("text/plain", itemUuid);
+                        const dragPayload = {
+                          kind: "contractor",
+                          id: itemUuid,
+                          categoryName: resolveContractorCategoryName(item),
+                          overKind: null,
+                          overId: null,
+                          position: null,
+                        };
+                        contractorRowDragRef.current = dragPayload;
+                        setContractorRowDrag(dragPayload);
+                      }}
+                      onDragOver={(e) => {
+                        const activeDrag = contractorRowDragRef.current || contractorRowDrag;
+                        if (!canDragThisItem || activeDrag?.kind !== "contractor" || activeDrag.id === itemUuid) return;
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = "move";
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const pos = e.clientY < rect.top + rect.height / 2 ? "before" : "after";
+                        if (
+                          activeDrag.overKind !== "contractor" ||
+                          activeDrag.overId !== itemUuid ||
+                          activeDrag.position !== pos
+                        ) {
+                          const updatedDrag = { ...activeDrag, overKind: "contractor", overId: itemUuid, position: pos };
+                          contractorRowDragRef.current = updatedDrag;
+                          setContractorRowDrag(updatedDrag);
+                        }
+                      }}
+                      onDrop={(e) => {
+                        const activeDrag = contractorRowDragRef.current || contractorRowDrag;
+                        if (!canDragThisItem || activeDrag?.kind !== "contractor" || activeDrag.id === itemUuid) return;
+                        e.preventDefault();
+                        contractorRowDragRef.current = null;
+                        setContractorRowDrag(null);
+                        dragArmedKeyRef.current = null;
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const pos = e.clientY < rect.top + rect.height / 2 ? "before" : "after";
+                        handleReorderContractorDrag({
+                          contractorUuid: activeDrag.id,
+                          targetCategoryName: isGroupedContractors ? resolveContractorCategoryName(item) : "",
+                          beforeContractorUuid: pos === "before" ? itemUuid : "",
+                          afterContractorUuid: pos === "after" ? itemUuid : "",
+                        });
+                      }}
+                      onDragEnd={() => {
+                        contractorRowDragRef.current = null;
+                        setContractorRowDrag(null);
+                        dragArmedKeyRef.current = null;
+                      }}
                       style={{
                         borderBottom: "1px solid #f1f5f9",
-                        background: idx % 2 === 0 ? "#ffffff" : "#fbfcfe",
+                        background: rowBg,
+                        opacity: isDraggingThisItem ? 0.45 : 1,
+                        boxShadow: itemDropBoxShadow,
+                        transition: "background-color 0.35s ease",
                       }}
                     >
                       {/* Line Item name */}
@@ -1362,16 +1672,46 @@ export default function PortalOutgoingsView({
                           color: "#0f172a",
                           position: "sticky",
                           left: 0,
-                          background: idx % 2 === 0 ? "#ffffff" : "#fbfcfe",
+                          background: rowBg,
                           zIndex: 1,
                           overflow: "hidden",
                           textOverflow: "ellipsis",
                           whiteSpace: "nowrap",
                           verticalAlign: "top",
+                          boxShadow: itemDropBoxShadow,
+                          transition: "background-color 0.35s ease",
                         }}
                         title={item.name}
                       >
                         <div style={{ display: "flex", alignItems: "center", gap: "6px", paddingLeft: isGroupedContractors ? "8px" : 0 }}>
+                          {category === "contractors" && !isReadOnly && !isEditing && itemUuid && (
+                            <span
+                              data-testid={`portal-contractor-grip-${itemUuid}`}
+                              onMouseDown={(e) => {
+                                e.stopPropagation();
+                                if (canDragThisItem) {
+                                  dragArmedKeyRef.current = `item:${itemUuid}`;
+                                }
+                              }}
+                              title={
+                                isGroupedContractors
+                                  ? "Drag to reorder or move to another category"
+                                  : "Drag to reorder contractor"
+                              }
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                justifyContent: "center",
+                                padding: "2px 2px",
+                                color: "#94a3b8",
+                                cursor: "grab",
+                                flexShrink: 0,
+                                borderRadius: "3px",
+                              }}
+                            >
+                              <DragGripIcon size={11} />
+                            </span>
+                          )}
                           {category === "contractors" && (
                             <button
                               type="button"
@@ -1902,13 +2242,127 @@ export default function PortalOutgoingsView({
                       parseMoneyFn: parseMoney,
                     });
 
+                    const catUuid = grp.outgoingItemUuid || "";
+                    const canDragThisCat = Boolean(canDragContractors && !grp.isUncategorised && catUuid);
+                    const isDraggingThisCat =
+                      contractorRowDrag?.kind === "category" && contractorRowDrag.id === catUuid;
+                    const isCatReorderDropTarget =
+                      contractorRowDrag?.kind === "category" &&
+                      !grp.isUncategorised &&
+                      catUuid &&
+                      contractorRowDrag.id !== catUuid &&
+                      contractorRowDrag.overKind === "category" &&
+                      contractorRowDrag.overId === catUuid;
+                    const isContractorOverCatHeader =
+                      contractorRowDrag?.kind === "contractor" &&
+                      contractorRowDrag.overKind === "category" &&
+                      contractorRowDrag.overId === grp.key;
+                    const isContractorOverEmptyCat =
+                      contractorRowDrag?.kind === "contractor" &&
+                      contractorRowDrag.overKind === "category-empty" &&
+                      contractorRowDrag.overId === grp.key;
+                    const catDropBoxShadow = isContractorOverCatHeader
+                      ? "inset 0 0 0 2px #2563eb"
+                      : isCatReorderDropTarget && contractorRowDrag.position === "before"
+                        ? "inset 0 2.5px 0 #1d4ed8"
+                        : isCatReorderDropTarget && contractorRowDrag.position === "after"
+                          ? "inset 0 -2.5px 0 #1d4ed8"
+                          : undefined;
+                    const isRecentlyMovedCat = Boolean(catUuid && recentlyMovedId === catUuid);
+                    const catBg = isContractorOverCatHeader ? "#dbeafe" : isRecentlyMovedCat ? "#dbeafe" : "#eef4ff";
+
                     return (
                       <React.Fragment key={grp.key}>
                         <tr
+                          draggable={canDragThisCat}
+                          onDragStart={(e) => {
+                            if (!canDragThisCat || dragArmedKeyRef.current !== `cat:${catUuid}`) {
+                              e.preventDefault();
+                              return;
+                            }
+                            e.dataTransfer.effectAllowed = "move";
+                            e.dataTransfer.setData("text/plain", catUuid);
+                            const dragPayload = {
+                              kind: "category",
+                              id: catUuid,
+                              overKind: null,
+                              overId: null,
+                              position: null,
+                            };
+                            contractorRowDragRef.current = dragPayload;
+                            setContractorRowDrag(dragPayload);
+                          }}
+                          onDragOver={(e) => {
+                            const activeDrag = contractorRowDragRef.current || contractorRowDrag;
+                            if (!canDragContractors || !activeDrag) return;
+                            if (activeDrag.kind === "category") {
+                              if (grp.isUncategorised || !catUuid || activeDrag.id === catUuid) return;
+                              e.preventDefault();
+                              e.dataTransfer.dropEffect = "move";
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              const pos = e.clientY < rect.top + rect.height / 2 ? "before" : "after";
+                              if (
+                                activeDrag.overKind !== "category" ||
+                                activeDrag.overId !== catUuid ||
+                                activeDrag.position !== pos
+                              ) {
+                                const updatedDrag = { ...activeDrag, overKind: "category", overId: catUuid, position: pos };
+                                contractorRowDragRef.current = updatedDrag;
+                                setContractorRowDrag(updatedDrag);
+                              }
+                            } else if (activeDrag.kind === "contractor") {
+                              e.preventDefault();
+                              e.dataTransfer.dropEffect = "move";
+                              if (
+                                activeDrag.overKind !== "category" ||
+                                activeDrag.overId !== grp.key ||
+                                activeDrag.position !== "inside"
+                              ) {
+                                const updatedDrag = { ...activeDrag, overKind: "category", overId: grp.key, position: "inside" };
+                                contractorRowDragRef.current = updatedDrag;
+                                setContractorRowDrag(updatedDrag);
+                              }
+                            }
+                          }}
+                          onDrop={(e) => {
+                            const activeDrag = contractorRowDragRef.current || contractorRowDrag;
+                            if (!canDragContractors || !activeDrag) return;
+                            if (activeDrag.kind === "category") {
+                              if (grp.isUncategorised || !catUuid || activeDrag.id === catUuid) return;
+                              e.preventDefault();
+                              const draggedId = activeDrag.id;
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              const pos = e.clientY < rect.top + rect.height / 2 ? "before" : "after";
+                              contractorRowDragRef.current = null;
+                              setContractorRowDrag(null);
+                              dragArmedKeyRef.current = null;
+                              handleReorderCategoryDrag(draggedId, catUuid, pos);
+                            } else if (activeDrag.kind === "contractor") {
+                              e.preventDefault();
+                              const draggedId = activeDrag.id;
+                              contractorRowDragRef.current = null;
+                              setContractorRowDrag(null);
+                              dragArmedKeyRef.current = null;
+                              handleReorderContractorDrag({
+                                contractorUuid: draggedId,
+                                targetCategoryName: grp.isUncategorised ? "" : grp.name,
+                                insertPosition: "start",
+                                expandCategoryKey: grp.key,
+                              });
+                            }
+                          }}
+                          onDragEnd={() => {
+                            contractorRowDragRef.current = null;
+                            setContractorRowDrag(null);
+                            dragArmedKeyRef.current = null;
+                          }}
                           style={{
-                            background: "#eef4ff",
+                            background: catBg,
                             borderTop: "1px solid #dbeafe",
                             borderBottom: "1px solid #dbeafe",
+                            opacity: isDraggingThisCat ? 0.45 : 1,
+                            boxShadow: catDropBoxShadow,
+                            transition: "background-color 0.35s ease",
                           }}
                         >
                           <td
@@ -1916,49 +2370,77 @@ export default function PortalOutgoingsView({
                               padding: "7px 8px",
                               position: "sticky",
                               left: 0,
-                              background: "#eef4ff",
+                              background: catBg,
                               zIndex: 1,
                               color: "#1e3a8a",
                               fontWeight: 700,
                               fontSize: "12px",
+                              boxShadow: catDropBoxShadow,
+                              transition: "background-color 0.35s ease",
                             }}
                           >
                             <div style={{ display: "flex", alignItems: "center", gap: "6px", justifyContent: "space-between" }}>
-                              <button
-                                type="button"
-                                onClick={() => toggleCategoryCollapse(grp.key)}
-                                style={{
-                                  display: "inline-flex",
-                                  alignItems: "center",
-                                  gap: "6px",
-                                  background: "none",
-                                  border: "none",
-                                  padding: 0,
-                                  cursor: "pointer",
-                                  color: "#1e3a8a",
-                                  fontWeight: 700,
-                                  fontSize: "12px",
-                                  textAlign: "left",
-                                  minWidth: 0,
-                                }}
-                                title={isCollapsed ? "Expand category" : "Collapse category"}
-                              >
-                                <span style={{ fontSize: "10px", lineHeight: 1 }}>{isCollapsed ? "▶" : "▼"}</span>
-                                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{grp.name}</span>
-                                <span
+                              <div style={{ display: "inline-flex", alignItems: "center", gap: "5px", minWidth: 0, flex: 1 }}>
+                                {!isReadOnly && !isEditing && !grp.isUncategorised && catUuid && (
+                                  <span
+                                    data-testid={`portal-category-grip-${catUuid}`}
+                                    onMouseDown={(e) => {
+                                      e.stopPropagation();
+                                      if (canDragThisCat) {
+                                        dragArmedKeyRef.current = `cat:${catUuid}`;
+                                      }
+                                    }}
+                                    title="Drag to reorder category"
+                                    style={{
+                                      display: "inline-flex",
+                                      alignItems: "center",
+                                      justifyContent: "center",
+                                      padding: "2px 2px",
+                                      color: "#64748b",
+                                      cursor: "grab",
+                                      flexShrink: 0,
+                                      borderRadius: "3px",
+                                    }}
+                                  >
+                                    <DragGripIcon size={11} />
+                                  </span>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => toggleCategoryCollapse(grp.key)}
                                   style={{
-                                    background: "#dbeafe",
-                                    color: "#1e40af",
-                                    borderRadius: "999px",
-                                    padding: "1px 6px",
-                                    fontSize: "10px",
+                                    display: "inline-flex",
+                                    alignItems: "center",
+                                    gap: "6px",
+                                    background: "none",
+                                    border: "none",
+                                    padding: 0,
+                                    cursor: "pointer",
+                                    color: "#1e3a8a",
                                     fontWeight: 700,
-                                    flexShrink: 0,
+                                    fontSize: "12px",
+                                    textAlign: "left",
+                                    minWidth: 0,
                                   }}
+                                  title={isCollapsed ? "Expand category" : "Collapse category"}
                                 >
-                                  {grp.items.length}
-                                </span>
-                              </button>
+                                  <span style={{ fontSize: "10px", lineHeight: 1 }}>{isCollapsed ? "▶" : "▼"}</span>
+                                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{grp.name}</span>
+                                  <span
+                                    style={{
+                                      background: "#dbeafe",
+                                      color: "#1e40af",
+                                      borderRadius: "999px",
+                                      padding: "1px 6px",
+                                      fontSize: "10px",
+                                      fontWeight: 700,
+                                      flexShrink: 0,
+                                    }}
+                                  >
+                                    {grp.items.length}
+                                  </span>
+                                </button>
+                              </div>
                               {!isReadOnly && !grp.isUncategorised && (
                                 <button
                                   type="button"
@@ -1984,7 +2466,7 @@ export default function PortalOutgoingsView({
                               )}
                             </div>
                           </td>
-                          {showDeliveryPct && <td style={{ background: "#eef4ff" }} />}
+                          {showDeliveryPct && <td style={{ background: catBg }} />}
                           {monthHeaders.map((_, mIdx) => (
                             <td
                               key={mIdx}
@@ -2006,19 +2488,54 @@ export default function PortalOutgoingsView({
                               color: "#1e3a8a",
                               fontWeight: 800,
                               fontSize: "11.5px",
-                              background: "#eef4ff",
+                              background: catBg,
                             }}
                           >
                             {formatGBP(subtotals.fyTotal || 0)}
                           </td>
                         </tr>
                         {!isCollapsed && grp.items.length === 0 && (
-                          <tr style={{ background: "#fafcff", borderBottom: "1px solid #f1f5f9" }}>
+                          <tr
+                            onDragOver={(e) => {
+                              const activeDrag = contractorRowDragRef.current || contractorRowDrag;
+                              if (!canDragContractors || activeDrag?.kind !== "contractor") return;
+                              e.preventDefault();
+                              e.dataTransfer.dropEffect = "move";
+                              if (
+                                activeDrag.overKind !== "category-empty" ||
+                                activeDrag.overId !== grp.key
+                              ) {
+                                const updatedDrag = { ...activeDrag, overKind: "category-empty", overId: grp.key, position: "inside" };
+                                contractorRowDragRef.current = updatedDrag;
+                                setContractorRowDrag(updatedDrag);
+                              }
+                            }}
+                            onDrop={(e) => {
+                              const activeDrag = contractorRowDragRef.current || contractorRowDrag;
+                              if (!canDragContractors || activeDrag?.kind !== "contractor") return;
+                              e.preventDefault();
+                              const draggedId = activeDrag.id;
+                              contractorRowDragRef.current = null;
+                              setContractorRowDrag(null);
+                              dragArmedKeyRef.current = null;
+                              handleReorderContractorDrag({
+                                contractorUuid: draggedId,
+                                targetCategoryName: grp.isUncategorised ? "" : grp.name,
+                                insertPosition: "start",
+                                expandCategoryKey: grp.key,
+                              });
+                            }}
+                            style={{
+                              background: isContractorOverEmptyCat ? "#eff6ff" : "#fafcff",
+                              borderBottom: "1px solid #f1f5f9",
+                              boxShadow: isContractorOverEmptyCat ? "inset 0 0 0 2px #2563eb" : undefined,
+                            }}
+                          >
                             <td
                               colSpan={totalColSpan}
                               style={{
                                 padding: "8px 24px",
-                                color: "#64748b",
+                                color: isContractorOverEmptyCat ? "#1d4ed8" : "#64748b",
                                 fontSize: "11.5px",
                                 fontStyle: "italic",
                               }}
@@ -2317,25 +2834,23 @@ export default function PortalOutgoingsView({
                 type="button"
                 onClick={handleStartEdit}
                 title={`Edit ${pageTitle.toLowerCase()}`}
+                aria-label={`Edit ${pageTitle.toLowerCase()}`}
                 style={{
+                  background: "transparent",
+                  border: "none",
+                  cursor: "pointer",
+                  padding: "6px",
                   display: "flex",
                   alignItems: "center",
-                  gap: "6px",
-                  background: "#ffffff",
-                  border: "1px solid #cbd5e1",
-                  borderRadius: "6px",
-                  padding: "5px 12px",
-                  fontSize: "12.5px",
-                  fontWeight: 600,
+                  justifyContent: "center",
                   color: "#0047AB",
-                  cursor: "pointer",
+                  borderRadius: "50%",
                 }}
               >
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
-                  <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+                  <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
                 </svg>
-                <span>Edit</span>
               </button>
             )}
 
@@ -2982,6 +3497,69 @@ export default function PortalOutgoingsView({
             if (onRefresh) onRefresh();
           }}
         />
+      )}
+
+      {category === "contractors" && (pendingReorderCount > 0 || reorderSavedToast || reorderError) && (
+        <div
+          role="status"
+          aria-live="polite"
+          style={{
+            position: "fixed",
+            bottom: "20px",
+            right: "20px",
+            zIndex: 2400,
+            display: "inline-flex",
+            alignItems: "center",
+            gap: "8px",
+            padding: "9px 14px",
+            borderRadius: "8px",
+            fontSize: "12.5px",
+            fontWeight: 600,
+            boxShadow: "0 10px 25px -5px rgba(15, 23, 42, 0.18), 0 4px 10px -2px rgba(15, 23, 42, 0.08)",
+            background: reorderError ? "#fef2f2" : pendingReorderCount > 0 ? "#ffffff" : "#f0fdf4",
+            border: reorderError
+              ? "1px solid #fecaca"
+              : pendingReorderCount > 0
+                ? "1px solid #bfdbfe"
+                : "1px solid #bbf7d0",
+            color: reorderError ? "#b91c1c" : pendingReorderCount > 0 ? "#1e40af" : "#166534",
+          }}
+        >
+          {pendingReorderCount > 0 ? (
+            <>
+              <Spinner size={13} color="#1d4ed8" />
+              <span>Saving order...</span>
+            </>
+          ) : reorderError ? (
+            <>
+              <span>{reorderError}</span>
+              <button
+                type="button"
+                onClick={() => setReorderError("")}
+                style={{
+                  background: "none",
+                  border: "none",
+                  color: "#b91c1c",
+                  cursor: "pointer",
+                  fontSize: "15px",
+                  fontWeight: 700,
+                  lineHeight: 1,
+                  padding: "0 2px",
+                }}
+                aria-label="Dismiss message"
+              >
+                ×
+              </button>
+            </>
+          ) : (
+            <>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <polyline points="20 6 9 17 4 12" />
+              </svg>
+              <span>Order saved</span>
+            </>
+          )}
+        </div>
       )}
 
       <style jsx>{`

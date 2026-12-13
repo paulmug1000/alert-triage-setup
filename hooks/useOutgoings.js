@@ -158,6 +158,7 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
       setOutgoingsData({
         clientId: cid,
         contractors: cachedGrid.data.contractors,
+        contractorCategories: cachedGrid.data.contractorCategories || [],
         months: cachedGrid.data.months,
         directCostsMode: cachedGrid.data.directCostsMode || cachedInbox?.data?.directCostsMode || client?.directCostsMode || "Contractors",
         makingUpCos: cachedGrid.data.makingUpCos || null,
@@ -195,6 +196,10 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
         setOutgoingsData(prev => ({
           clientId: cid,
           contractors: fresh,
+          contractorCategories:
+            gridData.contractorCategories ||
+            (prev?.clientId === cid ? prev?.contractorCategories : []) ||
+            [],
           months: gridData.months,
           directCostsMode:
             gridData.directCostsMode ||

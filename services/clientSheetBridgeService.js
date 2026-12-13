@@ -5147,6 +5147,17 @@ export async function checkAndSyncClientSheetBridge(
           }
         }
 
+        await maybeHealStaleCashRecalcAfterOutboundPush_({
+          rawSheets,
+          spreadsheetId: ctx.clientSheetId,
+          clientName: ctx.clientName,
+          cashSheetId: sheetBundle?.sheetPropsByTitle?.Cash?.sheetId ?? null,
+          outboundValueRanges: safeOutboundValueRanges,
+          outboundNoteRequests: safeOutboundNoteRequests,
+          allOutboundDiffs,
+          touchedTabNames: tabsToProcess,
+        });
+
         const postMeta = await fetchDriveVersionMeta_(rawDrive, ctx.clientSheetId).catch(() => null);
         if (postMeta?.version) {
           finalDriveVersion = postMeta.version;
@@ -6061,6 +6072,19 @@ export async function pushSupabaseClientToSheet(clientName) {
 
     await clearPendingStructuralOpsById_(key, null, { clientName: ctx.clientName });
 
+    const outboundTabsChanged = [...new Set(allOutboundDiffs.map((d) => d.tabName).filter(Boolean))];
+
+    await maybeHealStaleCashRecalcAfterOutboundPush_({
+      rawSheets,
+      spreadsheetId: ctx.clientSheetId,
+      clientName: ctx.clientName,
+      cashSheetId: sheetBundle?.sheetPropsByTitle?.Cash?.sheetId ?? null,
+      outboundValueRanges,
+      outboundNoteRequests,
+      allOutboundDiffs,
+      touchedTabNames: outboundTabsChanged,
+    });
+
     const finalDriveMeta = await fetchDriveVersionMeta_(rawDrive, ctx.clientSheetId).catch(() => ({
       version: "",
       modifiedTime: "",
@@ -6075,7 +6099,6 @@ export async function pushSupabaseClientToSheet(clientName) {
     const nowIso = new Date().toISOString();
     const outReadable = buildHumanReadableBridgeRows(allOutboundDiffs, tabGridsMap, "Supabase → Sheet", 10);
     const readableRows = outReadable.items.slice(0, 12);
-    const outboundTabsChanged = [...new Set(allOutboundDiffs.map((d) => d.tabName).filter(Boolean))];
     const summaryText =
       outboundValueRanges.length > 0 || outboundNoteRequests.length > 0
         ? `Pushed Supabase data to Google Sheet: ${allOutboundDiffs.length} field(s) across ${outReadable.totalRowsChanged} row(s) (${outboundTabsChanged.join(", ")}) (Drive v${finalDriveMeta.version || "?"})`
@@ -6443,6 +6466,166 @@ export function computeSheetBridgePendingSync_({
   return Boolean(inFlightActive || recentSyncPendingBridge || sourceNewerThanOutbound);
 }
 
+const CASH_IMPACTING_RECALC_TABS = new Set(["Outgoings", "Confirmed", "Pipeline", "Salaries", "Budget", "Cash"]);
+
+/**
+ * Detects internally inconsistent `Cash` opening balance formulas (`row 4 = prev col row 34` and
+ * `row 45 = prev col row 76` whenever `prev col row 36` Actual closing balance is blank) caused
+ * when Google Sheets iterative recalculation stalls after large/rapid bridge pushes.
+ */
+export function detectStaleCashWaterfallCells_(cashValuesGrid = []) {
+  const stale = [];
+  if (!Array.isArray(cashValuesGrid) || cashValuesGrid.length < 45) return stale;
+  for (let col = 2; col <= 36; col++) {
+    const prev36 = cashValuesGrid[35]?.[col - 1];
+    const hasActualOverride =
+      prev36 !== undefined && prev36 !== null && String(prev36).trim() !== "";
+    if (hasActualOverride) continue;
+
+    const prev34 = cashValuesGrid[33]?.[col - 1];
+    const cur4 = cashValuesGrid[3]?.[col];
+    if (typeof prev34 === "number" && Number.isFinite(prev34) && typeof cur4 === "number" && Number.isFinite(cur4)) {
+      if (Math.abs(cur4 - prev34) > 0.05) {
+        stale.push({
+          row0: 3,
+          col0: col,
+          cellA1: `${colIdx0ToLetter(col)}4`,
+          prevCellA1: `${colIdx0ToLetter(col - 1)}34`,
+          expected: prev34,
+          actual: cur4,
+          diff: +(prev34 - cur4).toFixed(2),
+        });
+      }
+    }
+
+    const prev76 = cashValuesGrid[75]?.[col - 1];
+    const cur45 = cashValuesGrid[44]?.[col];
+    if (typeof prev76 === "number" && Number.isFinite(prev76) && typeof cur45 === "number" && Number.isFinite(cur45)) {
+      if (Math.abs(cur45 - prev76) > 0.05) {
+        stale.push({
+          row0: 44,
+          col0: col,
+          cellA1: `${colIdx0ToLetter(col)}45`,
+          prevCellA1: `${colIdx0ToLetter(col - 1)}76`,
+          expected: prev76,
+          actual: cur45,
+          diff: +(prev76 - cur45).toFixed(2),
+        });
+      }
+    }
+  }
+  return stale;
+}
+
+/**
+ * Forces Google Sheets to flush and recalculate stalled formulas on the `Cash` tab without
+ * altering any formula text or overwriting any formula with static values.
+ */
+export async function nudgeCashTabFormulaRecalc_({
+  rawSheets,
+  spreadsheetId,
+  cashSheetId = null,
+  loggerPrefix = "[SheetBridge]",
+} = {}) {
+  if (!rawSheets || !spreadsheetId) {
+    return { nudged: false, formulasChanged: 0 };
+  }
+  let targetSheetId = Number.isInteger(cashSheetId) ? cashSheetId : null;
+  if (targetSheetId === null) {
+    const meta = await withRetry(() =>
+      rawSheets.spreadsheets.get({
+        spreadsheetId,
+        fields: "sheets(properties(sheetId,title))",
+      })
+    );
+    const cashSheet = (meta?.data?.sheets || []).find(
+      (s) => String(s?.properties?.title || "").trim() === "Cash"
+    );
+    targetSheetId = Number.isInteger(cashSheet?.properties?.sheetId)
+      ? cashSheet.properties.sheetId
+      : null;
+  }
+  if (targetSheetId === null) {
+    return { nudged: false, formulasChanged: 0 };
+  }
+
+  const resp = await withRetry(() =>
+    rawSheets.spreadsheets.batchUpdate({
+      spreadsheetId,
+      requestBody: {
+        requests: [
+          {
+            findReplace: {
+              find: "^=",
+              replacement: "=",
+              searchByRegex: true,
+              includeFormulas: true,
+              sheetId: targetSheetId,
+            },
+          },
+        ],
+      },
+    })
+  );
+  const formulasChanged = Number(resp?.data?.replies?.[0]?.findReplace?.occurrencesChanged || 0);
+  console.log(`${loggerPrefix} Nudged Cash tab formula recalculation (${formulasChanged} formula(s) touched).`);
+  return { nudged: true, formulasChanged };
+}
+
+async function maybeHealStaleCashRecalcAfterOutboundPush_({
+  rawSheets,
+  spreadsheetId,
+  clientName = "",
+  cashSheetId = null,
+  outboundValueRanges = [],
+  outboundNoteRequests = [],
+  allOutboundDiffs = [],
+  touchedTabNames = [],
+} = {}) {
+  try {
+    const wroteValuesOrNotes = outboundValueRanges.length > 0 || outboundNoteRequests.length > 0;
+    if (!wroteValuesOrNotes || !rawSheets || !spreadsheetId) return { checked: false, healed: false };
+
+    const touchedCashImpacting = (touchedTabNames || []).some((t) => CASH_IMPACTING_RECALC_TABS.has(t));
+    const wroteOutgNotes = outboundValueRanges.some((vr) => String(vr?.range || "").startsWith("OutgNotes!"));
+    if (!touchedCashImpacting || (allOutboundDiffs.length < 10 && !wroteOutgNotes)) {
+      return { checked: false, healed: false };
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    const cashResp = await withRetry(() =>
+      rawSheets.spreadsheets.values.get({
+        spreadsheetId,
+        range: "Cash!A1:AK76",
+        valueRenderOption: "UNFORMATTED_VALUE",
+      })
+    );
+    const staleCells = detectStaleCashWaterfallCells_(cashResp?.data?.values || []);
+    if (staleCells.length === 0) {
+      return { checked: true, healed: false, staleCount: 0 };
+    }
+
+    const first = staleCells[0];
+    console.warn(
+      `[SheetBridge:${clientName || spreadsheetId}] Detected ${staleCells.length} stale Cash opening balance cell(s) after outbound push (${first.cellA1}: diff ${first.diff}); nudging Cash formula recalculation.`
+    );
+    await nudgeCashTabFormulaRecalc_({
+      rawSheets,
+      spreadsheetId,
+      cashSheetId,
+      loggerPrefix: `[SheetBridge:${clientName || spreadsheetId}]`,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    return { checked: true, healed: true, staleCount: staleCells.length };
+  } catch (err) {
+    console.warn(
+      `[SheetBridge:${clientName || spreadsheetId}] Non-fatal post-push Cash recalc check warning:`,
+      err?.message || err
+    );
+    return { checked: false, healed: false, error: err?.message || String(err) };
+  }
+}
+
 /**
  * Verifies live Google Sheet `Dashboard`, `Year0Data`, and `Cash` parity against Supabase
  * across active bridged clients (and internal consistency for pure-Supabase clients when requested).
@@ -6451,6 +6634,7 @@ export async function verifyBridgedClientsParity({
   clientName = null,
   includePureSupabase = false,
   settleOnMismatch = false,
+  healStaleSheetRecalc = false,
   skipRelationalSummary = false,
 } = {}) {
   if (!isSupabaseConfigured()) throw new Error("Supabase is not configured.");
@@ -6615,6 +6799,7 @@ export async function verifyBridgedClientsParity({
 
             return {
               driveMeta,
+              gCashVals,
               dashDiffs: mainDashDiffs,
               cashDiffs,
             };
@@ -6622,7 +6807,30 @@ export async function verifyBridgedClientsParity({
 
           let pair = await fetchLivePair();
           if (settleOnMismatch && (pair.dashDiffs.length + pair.cashDiffs.length) > 0) {
-            await new Promise((resolve) => setTimeout(resolve, 2500));
+            if (healStaleSheetRecalc && pair.cashDiffs.length > 0) {
+              const staleCashCells = detectStaleCashWaterfallCells_(pair.gCashVals);
+              if (staleCashCells.length > 0) {
+                const first = staleCashCells[0];
+                console.warn(
+                  `[verifyBridgedClientsParity:${c.client_name}] Detected ${staleCashCells.length} stale Cash opening balance cell(s) (${first.cellA1}: diff ${first.diff}); nudging Cash formula recalculation.`
+                );
+                await nudgeCashTabFormulaRecalc_({
+                  rawSheets,
+                  spreadsheetId: c.client_sheet_id,
+                  loggerPrefix: `[verifyBridgedClientsParity:${c.client_name}]`,
+                }).catch((healErr) => {
+                  console.warn(
+                    `[verifyBridgedClientsParity:${c.client_name}] Non-fatal Cash recalc nudge error:`,
+                    healErr?.message || healErr
+                  );
+                });
+                await new Promise((resolve) => setTimeout(resolve, 1500));
+              } else {
+                await new Promise((resolve) => setTimeout(resolve, 2500));
+              }
+            } else {
+              await new Promise((resolve) => setTimeout(resolve, 2500));
+            }
             invalidateMasterEngineCache(c.client_name, "client", ["Dashboard", "Year0Data", "Cash"]);
             pair = await fetchLivePair();
           }

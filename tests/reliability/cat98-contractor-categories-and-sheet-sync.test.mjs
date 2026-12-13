@@ -19,6 +19,8 @@ const {
   groupContractorsWithCategories,
   computeCategoryMonthlySubtotals,
   isContractorHeaderByLegacySignals,
+  applyOptimisticCategoryReorder,
+  applyOptimisticContractorReorder,
 } = await import("../../utils/contractorCategoriesHelpers.js");
 const {
   computeMonthlyContractorsKpis,
@@ -342,5 +344,219 @@ describe("Cat98 — Contractor Categories, Option A Sheet Sync & Layout Reflow",
     assert.equal(kpis.deliverySplit.deliveryCount, 2);
     assert.equal(kpis.deliverySplit.nonDeliveryCount, 0);
     assert.equal(kpis.selectedFy.netAmount, 1750);
+  });
+
+  it("planOutgoingsContractorCategoryLayout_ supports reorder_contractor within category, across categories, empty/Uncategorised, flat list, and no-op", () => {
+    const categorisedRows = [
+      { id: "h1", section: "contractor", sheet_row_num: 13, sort_order: 0, name: "PM/AM", row_type: "header", category_name: "" },
+      { id: "c1", section: "contractor", sheet_row_num: 14, sort_order: 1, name: "Alice", row_type: "item", category_name: "PM/AM", vat: "Yes" },
+      { id: "c2", section: "contractor", sheet_row_num: 15, sort_order: 2, name: "Bob", row_type: "item", category_name: "PM/AM", vat: "Yes" },
+      // Row 16 is a blank spacer slot inside PM/AM
+      { id: "h2", section: "contractor", sheet_row_num: 17, sort_order: 4, name: "Developers", row_type: "header", category_name: "" },
+      { id: "c3", section: "contractor", sheet_row_num: 18, sort_order: 5, name: "Charlie", row_type: "item", category_name: "Developers", vat: "Yes" },
+      { id: "h3", section: "contractor", sheet_row_num: 19, sort_order: 6, name: "Designers", row_type: "header", category_name: "" },
+    ];
+
+    // 1. Same-category slot-preserving swap (Bob before Alice): only c1/c2 move; h1/h2/c3/h3 & blank Row 16 untouched
+    const sameCat = planOutgoingsContractorCategoryLayout_({
+      existingRows: categorisedRows,
+      operation: {
+        type: "reorder_contractor",
+        itemId: "c2",
+        targetCategoryName: "PM/AM",
+        beforeItemId: "c1",
+      },
+    });
+    assert.equal(sameCat.resolvedCategoryName, "PM/AM");
+    assert.equal(sameCat.reordered, true);
+    assert.deepEqual(
+      sameCat.rowMoves.map((m) => ({ id: m.id, from: m.fromRow, to: m.toRow })),
+      [
+        { id: "c2", from: 15, to: 14 },
+        { id: "c1", from: 14, to: 15 },
+      ]
+    );
+    assert.equal(sameCat.itemUpdates.every((u) => u.id === "c1" || u.id === "c2"), true);
+
+    // 2. No-op drop (Alice before Bob when Alice is already before Bob)
+    const noOp = planOutgoingsContractorCategoryLayout_({
+      existingRows: categorisedRows,
+      operation: {
+        type: "reorder_contractor",
+        itemId: "c1",
+        targetCategoryName: "PM/AM",
+        beforeItemId: "c2",
+      },
+    });
+    assert.equal(noOp.reordered, false);
+    assert.equal(noOp.itemUpdates.length, 0);
+
+    // 3. Cross-category drop (Charlie from Developers -> PM/AM after Alice)
+    const crossCat = planOutgoingsContractorCategoryLayout_({
+      existingRows: categorisedRows,
+      operation: {
+        type: "reorder_contractor",
+        itemId: "c3",
+        targetCategoryName: "PM/AM",
+        afterItemId: "c1",
+      },
+    });
+    assert.equal(crossCat.resolvedCategoryName, "PM/AM");
+    const c3Upd = crossCat.itemUpdates.find((u) => u.id === "c3");
+    const c2Upd = crossCat.itemUpdates.find((u) => u.id === "c2");
+    assert.equal(c3Upd?.patch?.category_name, "PM/AM");
+    assert.equal(c3Upd?.patch?.sheet_row_num, 15);
+    assert.equal(c2Upd?.patch?.sheet_row_num, 16);
+
+    // 4. Drop onto an empty category (Designers)
+    const intoEmpty = planOutgoingsContractorCategoryLayout_({
+      existingRows: categorisedRows,
+      operation: {
+        type: "reorder_contractor",
+        itemId: "c1",
+        targetCategoryName: "Designers",
+        insertPosition: "start",
+      },
+    });
+    assert.equal(intoEmpty.resolvedCategoryName, "Designers");
+    const movedEmpty = intoEmpty.itemUpdates.find((u) => u.id === "c1");
+    assert.equal(movedEmpty?.patch?.category_name, "Designers");
+
+    // 5. Drop onto Uncategorised (targetCategoryName: "")
+    const intoUncat = planOutgoingsContractorCategoryLayout_({
+      existingRows: categorisedRows,
+      operation: {
+        type: "reorder_contractor",
+        itemId: "c3",
+        targetCategoryName: "",
+        insertPosition: "start",
+      },
+    });
+    assert.equal(intoUncat.resolvedCategoryName, "");
+    const uncatC3 = intoUncat.itemUpdates.find((u) => u.id === "c3");
+    assert.equal(uncatC3?.patch?.category_name, "");
+    assert.equal(uncatC3?.patch?.sheet_row_num, 13);
+
+    // 6. Flat list (no headers): slot-preserving swap across rows 13 and 15 (keeping gap at row 14)
+    const flatRows = [
+      { id: "f1", section: "contractor", sheet_row_num: 13, sort_order: 0, name: "Vendor A", row_type: "item", category_name: "", vat: "Yes" },
+      { id: "f2", section: "contractor", sheet_row_num: 15, sort_order: 2, name: "Vendor B", row_type: "item", category_name: "", vat: "Yes" },
+    ];
+    const flatReorder = planOutgoingsContractorCategoryLayout_({
+      existingRows: flatRows,
+      operation: {
+        type: "reorder_contractor",
+        itemId: "f2",
+        targetCategoryName: "",
+        beforeItemId: "f1",
+      },
+    });
+    assert.equal(flatReorder.reordered, true);
+    assert.deepEqual(
+      flatReorder.rowMoves.map((m) => ({ id: m.id, from: m.fromRow, to: m.toRow })),
+      [
+        { id: "f2", from: 15, to: 13 },
+        { id: "f1", from: 13, to: 15 },
+      ]
+    );
+  });
+
+  it("applyOptimisticCategoryReorder and applyOptimisticContractorReorder update UI state immediately and detect no-ops", () => {
+    // 1. Flat uncategorised list (like APPTEST)
+    const flatItems = [
+      { outgoingItemUuid: "u1", name: "Peter Robbins", rowType: "item" },
+      { outgoingItemUuid: "u2", name: "Pat Garrett", rowType: "item" },
+      { outgoingItemUuid: "u3", name: "Crispin Reece", rowType: "item" },
+    ];
+    const flatMove = applyOptimisticContractorReorder(flatItems, [], {
+      contractorUuid: "u3",
+      targetCategoryName: "",
+      beforeContractorUuid: "u1",
+    });
+    assert.equal(flatMove.changed, true);
+    assert.deepEqual(
+      flatMove.contractors.map((c) => c.outgoingItemUuid),
+      ["u3", "u1", "u2"]
+    );
+
+    const flatNoOp = applyOptimisticContractorReorder(flatItems, [], {
+      contractorUuid: "u1",
+      targetCategoryName: "",
+      beforeContractorUuid: "u2",
+    });
+    assert.equal(flatNoOp.changed, false);
+
+    // 2. Categorised list: same-category reorder, cross-category drop, empty category, Uncategorised, and category reorder
+    const catList = [
+      { outgoingItemUuid: "h1", name: "PM/AM", rowType: "header", isCategoryHeader: true },
+      { outgoingItemUuid: "c1", name: "Alice", rowType: "item", categoryName: "PM/AM" },
+      { outgoingItemUuid: "c2", name: "Bob", rowType: "item", categoryName: "PM/AM" },
+      { outgoingItemUuid: "h2", name: "Developers", rowType: "header", isCategoryHeader: true },
+      { outgoingItemUuid: "c3", name: "Charlie", rowType: "item", categoryName: "Developers" },
+      { outgoingItemUuid: "h3", name: "Pipeline Resource", rowType: "header", isCategoryHeader: true },
+    ];
+    const catsMeta = [
+      { outgoingItemUuid: "h1", name: "PM/AM" },
+      { outgoingItemUuid: "h2", name: "Developers" },
+      { outgoingItemUuid: "h3", name: "Pipeline Resource" },
+    ];
+
+    const sameCatOpt = applyOptimisticContractorReorder(catList, catsMeta, {
+      contractorUuid: "c2",
+      targetCategoryName: "PM/AM",
+      beforeContractorUuid: "c1",
+    });
+    assert.equal(sameCatOpt.changed, true);
+    const sameGrouped = groupContractorsWithCategories(sameCatOpt.contractors, sameCatOpt.categories);
+    assert.deepEqual(
+      sameGrouped.groups[0].items.map((i) => i.outgoingItemUuid),
+      ["c2", "c1"]
+    );
+
+    // Cross-category drop into empty category
+    const intoEmptyOpt = applyOptimisticContractorReorder(catList, catsMeta, {
+      contractorUuid: "c3",
+      targetCategoryName: "Pipeline Resource",
+      insertPosition: "start",
+    });
+    assert.equal(intoEmptyOpt.changed, true);
+    const emptyGrouped = groupContractorsWithCategories(intoEmptyOpt.contractors, intoEmptyOpt.categories);
+    assert.equal(emptyGrouped.groups[1].items.length, 0);
+    assert.deepEqual(
+      emptyGrouped.groups[2].items.map((i) => i.outgoingItemUuid),
+      ["c3"]
+    );
+
+    // Drop into Uncategorised
+    const intoUncatOpt = applyOptimisticContractorReorder(catList, catsMeta, {
+      contractorUuid: "c1",
+      targetCategoryName: "",
+      insertPosition: "start",
+    });
+    assert.equal(intoUncatOpt.changed, true);
+    const uncatGrouped = groupContractorsWithCategories(intoUncatOpt.contractors, intoUncatOpt.categories);
+    assert.equal(uncatGrouped.groups[0].isUncategorised, true);
+    assert.deepEqual(
+      uncatGrouped.groups[0].items.map((i) => i.outgoingItemUuid),
+      ["c1"]
+    );
+
+    // Category reorder moves Pipeline Resource before PM/AM
+    const catReorder = applyOptimisticCategoryReorder(catList, catsMeta, {
+      draggedCategoryUuid: "h3",
+      targetCategoryUuid: "h1",
+      position: "before",
+    });
+    assert.equal(catReorder.changed, true);
+    assert.deepEqual(catReorder.orderedCategoryUuids, ["h3", "h1", "h2"]);
+    const reGrouped = groupContractorsWithCategories(catReorder.contractors, catReorder.categories);
+    assert.deepEqual(
+      reGrouped.groups.map((g) => g.name),
+      ["Pipeline Resource", "PM/AM", "Developers"]
+    );
+    assert.deepEqual(
+      reGrouped.groups[1].items.map((i) => i.outgoingItemUuid),
+      ["c1", "c2"]
+    );
   });
 });

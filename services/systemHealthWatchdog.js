@@ -2218,21 +2218,58 @@ export async function getSystemHealthSummary({ bypassCache = false, sb: sbOverri
     });
   }
 
+function formatTestClientParityDetail_(clientName, entry) {
+  if (!entry || typeof entry !== "object") return `${clientName} parity drift detected.`;
+  if (entry.error) return `${clientName}: read error (${String(entry.error).slice(0, 120)}).`;
+  const parts = [];
+  if (Number(entry.dashboardMismatchCount) > 0) parts.push(`Dashboard=${entry.dashboardMismatchCount}`);
+  if (Number(entry.cashMismatchCount) > 0) parts.push(`Cashflow=${entry.cashMismatchCount}`);
+  if (Number(entry.relationalMismatchCount) > 0) parts.push(`Relational=${entry.relationalMismatchCount}`);
+  const tabsText = Array.isArray(entry.tabs) && entry.tabs.length > 0 ? entry.tabs.join(", ") : "";
+  const totalCount = Number(entry.totalMismatchCount || 0);
+  const firstSample = Array.isArray(entry.sampleMismatches) && entry.sampleMismatches.length > 0 ? entry.sampleMismatches[0] : null;
+  const sampleText = firstSample
+    ? ` (e.g. ${firstSample.tab ? `${firstSample.tab}!` : ""}${firstSample.cell || firstSample.rowLabel || "cell"}: Sheet=${firstSample.sheetValue} vs Pulse=${firstSample.supabaseValue})`
+    : "";
+  const breakdown = parts.length > 0 ? parts.join(", ") : `${totalCount} cell diff(s)${tabsText ? ` on ${tabsText}` : ""}`;
+  return `${clientName} (${breakdown})${sampleText}.`;
+}
+
   const parityMismatchClientsObj =
     parityState?.clients && typeof parityState.clients === "object" && !Array.isArray(parityState.clients)
       ? parityState.clients
       : {};
+  const parityPendingClientsObj =
+    parityState?.pendingMismatches && typeof parityState.pendingMismatches === "object" && !Array.isArray(parityState.pendingMismatches)
+      ? parityState.pendingMismatches
+      : {};
   const parityMismatchClientKeys = Object.keys(parityMismatchClientsObj).filter(
     (k) => !isTestWatchdogClient_(k)
   );
-  const parityMismatchCount = Math.max(
-    Number(parityState?.mismatchClientsCount) || 0,
-    parityMismatchClientKeys.length
+  const testParityClientKeys = Object.keys(parityMismatchClientsObj).filter((k) =>
+    isTestWatchdogClient_(k)
   );
+  const testParityPendingKeys = Object.keys(parityPendingClientsObj).filter(
+    (k) => isTestWatchdogClient_(k) && !testParityClientKeys.includes(k)
+  );
+  const allTestParityKeys = [...testParityClientKeys, ...testParityPendingKeys];
+
+  const hasSplitParityCounts =
+    typeof parityState?.productionMismatchClientsCount === "number" ||
+    typeof parityState?.testMismatchClientsCount === "number";
+
+  const rawReportedMismatchCount = Number(parityState?.mismatchClientsCount) || 0;
+  const parityMismatchCount = hasSplitParityCounts
+    ? Math.max(Number(parityState?.productionMismatchClientsCount) || 0, parityMismatchClientKeys.length)
+    : allTestParityKeys.length > 0 && parityMismatchClientKeys.length === 0
+      ? Math.max(0, rawReportedMismatchCount - allTestParityKeys.length)
+      : Math.max(rawReportedMismatchCount, parityMismatchClientKeys.length);
+
   if (parityMismatchCount > 0) {
     issues.push({
       id: "parity_monitor_mismatch",
       severity: "warning",
+      isTestClient: false,
       immediateEmail: true,
       needsEmail: true,
       title: `Hourly parity monitor detected drift across ${parityMismatchCount} client(s)`,
@@ -2240,6 +2277,26 @@ export async function getSystemHealthSummary({ bypassCache = false, sb: sbOverri
         parityMismatchClientKeys.length > 0
           ? `Clients with parity mismatches: ${parityMismatchClientKeys.slice(0, 6).join(", ")}${parityMismatchClientKeys.length > 6 ? ` (+${parityMismatchClientKeys.length - 6} more)` : ""}.`
           : `Reported mismatchClientsCount=${parityMismatchCount}.`,
+    });
+  }
+
+  const testParityMismatchCount = hasSplitParityCounts
+    ? Math.max(Number(parityState?.testMismatchClientsCount) || 0, allTestParityKeys.length)
+    : allTestParityKeys.length;
+  if (testParityMismatchCount > 0) {
+    const testNames = allTestParityKeys.length > 0 ? allTestParityKeys : ["APPTEST"];
+    const details = testNames.map((k) => {
+      const entry = parityMismatchClientsObj[k] || parityPendingClientsObj[k] || null;
+      return formatTestClientParityDetail_(k, entry);
+    });
+    issues.push({
+      id: "test_client_parity_mismatch",
+      severity: "warning",
+      isTestClient: true,
+      immediateEmail: true,
+      needsEmail: true,
+      title: `Test client parity drift detected (${testNames.join(", ")})`,
+      detail: `${details.join(" ")} Live production clients are unaffected.`,
     });
   }
 
@@ -2325,12 +2382,20 @@ export async function getSystemHealthSummary({ bypassCache = false, sb: sbOverri
   const driftClients = Array.isArray(integrityTelemetry?.driftClients) ? integrityTelemetry.driftClients : [];
   const stuckRepackClients = Array.isArray(integrityTelemetry?.stuckRepackClients) ? integrityTelemetry.stuckRepackClients : [];
   const liveBridgeErrors = [];
+  const testBridgeErrors = [];
   let hasNonTransientBridgeError = false;
   for (const c of clientsRes?.data || []) {
     const key = String(c?.client_name || "").trim().toLowerCase();
-    if (!key || !liveClientNames.has(key) || isTestWatchdogClient_(c?.client_name)) continue;
+    if (!key || !liveClientNames.has(key)) continue;
+    const isTestClient = isTestWatchdogClient_(c?.client_name);
     const bridgeState = c?.metadata?.sheet_bridge_state || {};
     const lastErr = String(bridgeState?.lastError || "").trim();
+    if (isTestClient) {
+      if (lastErr) {
+        testBridgeErrors.push(`${c.client_name}: ${lastErr.slice(0, 120)}`);
+      }
+      continue;
+    }
     if (lastErr) {
       liveBridgeErrors.push(`${c.client_name}: ${lastErr.slice(0, 120)}`);
       if (!isTransientBridgeNetworkError_(lastErr)) {
@@ -2358,7 +2423,11 @@ export async function getSystemHealthSummary({ bypassCache = false, sb: sbOverri
     }
   }
   for (const sr of stuckRepackClients) {
-    if (!sr?.clientName || isTestWatchdogClient_(sr.clientName)) continue;
+    if (!sr?.clientName) continue;
+    if (isTestWatchdogClient_(sr.clientName)) {
+      testBridgeErrors.push(`${sr.clientName}: bridge repack pending for ${sr.hrsPending ?? "?"}h (needs_repack=true)`);
+      continue;
+    }
     liveBridgeErrors.push(`${sr.clientName}: bridge repack pending for ${sr.hrsPending ?? "?"}h (needs_repack=true)`);
     hasNonTransientBridgeError = true;
   }
@@ -2384,10 +2453,22 @@ export async function getSystemHealthSummary({ bypassCache = false, sb: sbOverri
     issues.push({
       id: "bridge_alignment_drift",
       severity: hasCritDrift ? "critical" : "warning",
+      isTestClient: false,
       immediateEmail: hasCritDrift,
       needsEmail: hasStructuralDriftOrError,
       title: "Row-alignment drift or sync bridge lag detected",
       detail: parts.join(". "),
+    });
+  }
+  if (testBridgeErrors.length > 0) {
+    issues.push({
+      id: "test_client_bridge_drift",
+      severity: "warning",
+      isTestClient: true,
+      immediateEmail: false,
+      needsEmail: true,
+      title: "Test client bridge sync error detected (APPTEST)",
+      detail: `${testBridgeErrors.slice(0, 3).join("; ")}. Live production clients are unaffected.`,
     });
   }
 
@@ -2696,13 +2777,16 @@ export async function getSystemHealthSummary({ bypassCache = false, sb: sbOverri
     api500Count: api500Issue ? api500Issue.totalCount : 0,
     api500LatestAt: api500Issue ? api500Issue.latestAt : null,
     globalControls,
-    issues: issues.map(({ id, severity, title, detail, immediateEmail, needsEmail }) => ({
+    hasProductionIssues: issues.some((i) => !i.isTestClient),
+    hasTestClientIssues: issues.some((i) => Boolean(i.isTestClient)),
+    issues: issues.map(({ id, severity, title, detail, immediateEmail, needsEmail, isTestClient }) => ({
       id,
       severity,
       title,
       detail,
       immediateEmail: Boolean(immediateEmail),
       needsEmail: Boolean(needsEmail),
+      isTestClient: Boolean(isTestClient),
     })),
   };
 
@@ -2712,15 +2796,22 @@ export async function getSystemHealthSummary({ bypassCache = false, sb: sbOverri
 
 function buildWatchdogEmailHtml_({ issues = [], resolvedIds = [], checkedAt = "", appUrl = "" }) {
   const isRecoveryOnly = issues.length === 0 && resolvedIds.length > 0;
-  const issueCards = issues
+  const prodIssues = issues.filter((i) => !i?.isTestClient);
+  const testIssues = issues.filter((i) => Boolean(i?.isTestClient));
+  const isTestOnly = !isRecoveryOnly && prodIssues.length === 0 && testIssues.length > 0;
+  const orderedIssues = [...prodIssues, ...testIssues];
+
+  const issueCards = orderedIssues
     .map((iss) => {
-      const isCrit = iss.severity === "critical";
-      const badgeBg = isCrit ? "#fef2f2" : "#fffbeb";
-      const badgeFg = isCrit ? "#991b1b" : "#92400e";
-      const badgeBorder = isCrit ? "#fecaca" : "#fde68a";
-      const badgeLabel = isCrit ? "Critical" : "Warning";
+      const isTest = Boolean(iss?.isTestClient);
+      const isCrit = !isTest && iss.severity === "critical";
+      const borderLeftColor = isTest ? "#4f46e5" : isCrit ? "#dc2626" : "#d97706";
+      const badgeBg = isTest ? "#eef2ff" : isCrit ? "#fef2f2" : "#fffbeb";
+      const badgeFg = isTest ? "#3730a3" : isCrit ? "#991b1b" : "#92400e";
+      const badgeBorder = isTest ? "#c7d2fe" : isCrit ? "#fecaca" : "#fde68a";
+      const badgeLabel = isTest ? "Test client" : isCrit ? "Critical" : "Warning";
       return `
-        <div style="background:#ffffff;border:1px solid #e5e7eb;border-left:4px solid ${isCrit ? "#dc2626" : "#d97706"};border-radius:8px;padding:14px 16px;margin-bottom:10px;">
+        <div style="background:#ffffff;border:1px solid #e5e7eb;border-left:4px solid ${borderLeftColor};border-radius:8px;padding:14px 16px;margin-bottom:10px;">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
             <strong style="font-size:14px;color:#111827;">${escapeHtml_(iss.title)}</strong>
             <span style="background:${badgeBg};color:${badgeFg};border:1px solid ${badgeBorder};border-radius:12px;padding:2px 8px;font-size:11px;font-weight:700;">${badgeLabel}</span>
@@ -2736,17 +2827,27 @@ function buildWatchdogEmailHtml_({ issues = [], resolvedIds = [], checkedAt = ""
        </div>`
     : "";
 
+  const headerTitle = isRecoveryOnly
+    ? "Pulse system monitor: issues resolved"
+    : isTestOnly
+      ? "Pulse system monitor (test client)"
+      : "Pulse system monitor";
+
+  const introParagraph = isRecoveryOnly
+    ? "All previously flagged system health issues have now recovered."
+    : isTestOnly
+      ? `All live production clients are healthy. The automated system monitor detected ${testIssues.length} test client ${testIssues.length === 1 ? "issue" : "issues"}:`
+      : `The automated system monitor detected ${prodIssues.length} active pipeline ${prodIssues.length === 1 ? "issue" : "issues"}${testIssues.length > 0 ? ` and ${testIssues.length} test client ${testIssues.length === 1 ? "issue" : "issues"}` : ""} requiring attention:`;
+
   return `
     <div style="font-family:'Kumbh Sans',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;max-width:640px;margin:0 auto;background:#f9fafb;padding:24px;border-radius:10px;color:#1f2937;">
       <div style="background:#1a1a2e;color:#ffffff;padding:18px 24px;border-radius:8px 8px 0 0;">
-        <div style="font-size:16px;font-weight:700;">${isRecoveryOnly ? "Pulse system monitor: issues resolved" : "Pulse system monitor"}</div>
+        <div style="font-size:16px;font-weight:700;">${headerTitle}</div>
         <div style="font-size:12px;color:#94a3b8;">Automated pipeline health check · ${escapeHtml_(checkedAt)}</div>
       </div>
       <div style="background:#f3f4f6;padding:20px 24px;border:1px solid #e5e7eb;border-top:none;">
         <p style="font-size:14px;color:#374151;line-height:1.5;margin-top:0;">
-          ${isRecoveryOnly
-      ? "All previously flagged system health issues have now recovered."
-      : `The automated system monitor detected ${issues.length} active pipeline ${issues.length === 1 ? "issue" : "issues"} requiring attention:`}
+          ${introParagraph}
         </p>
         ${issueCards}
         ${resolvedSection}
@@ -2859,8 +2960,17 @@ export async function checkAndNotifySystemHealth({
     const appUrl = process.env.APP_BASE_URL || "https://app.pulsedashboard.co.uk";
     const recipient = String(recipientOverride || process.env.WATCHDOG_ALERT_EMAIL || process.env.DAILY_ALERTS_RECIPIENT || "").trim();
 
+    const prodIssuesToNotify = issuesToNotify.filter((i) => !i?.isTestClient);
+    const testIssuesToNotify = issuesToNotify.filter((i) => Boolean(i?.isTestClient));
+
     if (issuesToNotify.length > 0) {
-      emailSubject = `Pulse system monitor: ${issuesToNotify.length} pipeline ${issuesToNotify.length === 1 ? "issue" : "issues"} detected`;
+      if (prodIssuesToNotify.length === 0 && testIssuesToNotify.length > 0) {
+        emailSubject = `Pulse system monitor (test client): ${testIssuesToNotify.length} test client ${testIssuesToNotify.length === 1 ? "issue" : "issues"} detected`;
+      } else if (prodIssuesToNotify.length > 0 && testIssuesToNotify.length > 0) {
+        emailSubject = `Pulse system monitor: ${prodIssuesToNotify.length} pipeline ${prodIssuesToNotify.length === 1 ? "issue" : "issues"} and ${testIssuesToNotify.length} test client ${testIssuesToNotify.length === 1 ? "issue" : "issues"} detected`;
+      } else {
+        emailSubject = `Pulse system monitor: ${prodIssuesToNotify.length} pipeline ${prodIssuesToNotify.length === 1 ? "issue" : "issues"} detected`;
+      }
     } else {
       emailSubject = "Pulse system monitor: all pipeline issues resolved";
     }
@@ -2871,11 +2981,18 @@ export async function checkAndNotifySystemHealth({
       checkedAt: nowIso,
       appUrl,
     });
+    const textHeader = issuesToNotify.length === 0
+      ? `Pulse system monitor: all previously notified issues resolved as of ${nowIso}.`
+      : prodIssuesToNotify.length === 0 && testIssuesToNotify.length > 0
+        ? `Pulse system monitor (test client): all live production clients are healthy. Detected ${testIssuesToNotify.length} test client issue(s) at ${nowIso}:`
+        : `Pulse system monitor detected ${issuesToNotify.length} issue(s) at ${nowIso}:`;
     emailText =
       (issuesToNotify.length > 0
-        ? `Pulse system monitor detected ${issuesToNotify.length} issue(s) at ${nowIso}:\n\n` +
-        issuesToNotify.map((i) => `- [${i.severity}] ${i.title}: ${i.detail}`).join("\n")
-        : `Pulse system monitor: all previously notified issues resolved as of ${nowIso}.`) +
+        ? `${textHeader}\n\n` +
+        issuesToNotify
+          .map((i) => `- [${i.isTestClient ? "test client" : i.severity}] ${i.title}: ${i.detail}`)
+          .join("\n")
+        : textHeader) +
       (resolvedIncidents.length > 0 ? `\n\nResolved: ${resolvedIncidents.join(", ")}` : "") +
       `\n\nOpen Pulse Management Area: ${appUrl}/pma`;
 

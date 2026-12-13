@@ -674,6 +674,154 @@ export function planOutgoingsContractorCategoryLayout_({ existingRows = [], oper
     return packCanonical(orderedHeaders, items);
   }
 
+  if (opType === "reorder_contractor") {
+    const itemId = String(operation?.itemId || "").trim();
+    const targetItem = items.find((it) => String(it.id) === itemId);
+    if (!targetItem) {
+      throw Object.assign(new Error("Contractor item could not be found."), { statusCode: 404 });
+    }
+
+    const targetCat = String(operation?.targetCategoryName || "").trim();
+    const beforeItemId = String(operation?.beforeItemId || "").trim();
+    const afterItemId = String(operation?.afterItemId || "").trim();
+    const insertPosition = String(operation?.insertPosition || "end").trim().toLowerCase() === "start" ? "start" : "end";
+
+    let resolvedCategoryName = "";
+    let matchedHeaderIdx = -1;
+    if (headers.length === 0) {
+      if (targetCat) {
+        throw Object.assign(new Error(`Category "${targetCat}" was not found.`), { statusCode: 400 });
+      }
+      resolvedCategoryName = "";
+    } else if (targetCat) {
+      matchedHeaderIdx = headers.findIndex((h) => String(h.name || "").trim().toLowerCase() === targetCat.toLowerCase());
+      if (matchedHeaderIdx === -1) {
+        throw Object.assign(new Error(`Category "${targetCat}" was not found.`), { statusCode: 400 });
+      }
+      resolvedCategoryName = String(headers[matchedHeaderIdx].name || "").trim();
+    }
+
+    const headerLowerSet = new Set(headers.map((h) => String(h.name || "").trim().toLowerCase()).filter(Boolean));
+    const normItemCatLower = (it) => {
+      if (headers.length === 0) return "";
+      const low = String(it?.category_name || "").trim().toLowerCase();
+      return low && headerLowerSet.has(low) ? low : "";
+    };
+
+    const origCatLow = normItemCatLower(targetItem);
+    const targetCatLow = resolvedCategoryName.toLowerCase();
+
+    const remaining = items.filter((it) => String(it.id) !== itemId);
+    const movedItem = { ...targetItem, category_name: resolvedCategoryName };
+    const mutatedItems = [...remaining];
+
+    let inserted = false;
+    if (beforeItemId && beforeItemId !== itemId) {
+      const targetIdx = mutatedItems.findIndex((it) => String(it.id) === beforeItemId);
+      if (targetIdx >= 0) {
+        mutatedItems.splice(targetIdx, 0, movedItem);
+        inserted = true;
+      }
+    } else if (afterItemId && afterItemId !== itemId) {
+      const targetIdx = mutatedItems.findIndex((it) => String(it.id) === afterItemId);
+      if (targetIdx >= 0) {
+        mutatedItems.splice(targetIdx + 1, 0, movedItem);
+        inserted = true;
+      }
+    }
+    if (!inserted) {
+      if (insertPosition === "start") {
+        mutatedItems.unshift(movedItem);
+      } else {
+        mutatedItems.push(movedItem);
+      }
+    }
+
+    // Slot-preserving fast path when reordering within the same category (or flat uncategorised list)
+    if (origCatLow === targetCatLow) {
+      let minBand = MIN_CONTRACTOR_ROW;
+      let maxBand = MAX_CONTRACTOR_ROW;
+      if (headers.length > 0) {
+        if (matchedHeaderIdx >= 0) {
+          const hRow = headers[matchedHeaderIdx]?.sheet_row_num != null ? Number(headers[matchedHeaderIdx].sheet_row_num) : null;
+          const nextHRow = headers[matchedHeaderIdx + 1]?.sheet_row_num != null ? Number(headers[matchedHeaderIdx + 1].sheet_row_num) : MAX_CONTRACTOR_ROW + 1;
+          minBand = hRow !== null ? hRow + 1 : MAX_CONTRACTOR_ROW + 1;
+          maxBand = nextHRow - 1;
+        } else {
+          const firstHRow = headers[0]?.sheet_row_num != null ? Number(headers[0].sheet_row_num) : MAX_CONTRACTOR_ROW + 1;
+          minBand = MIN_CONTRACTOR_ROW;
+          maxBand = firstHRow - 1;
+        }
+      }
+
+      const sectionMembersOrig = items.filter((it) => normItemCatLower(it) === targetCatLow);
+      const sectionMembersNew = mutatedItems.filter((it) => normItemCatLower(it) === targetCatLow);
+      const allMembersInBand =
+        sectionMembersOrig.length > 0 &&
+        sectionMembersOrig.length === sectionMembersNew.length &&
+        maxBand >= minBand &&
+        sectionMembersOrig.every((it) => {
+          const rn = it.sheet_row_num != null ? Number(it.sheet_row_num) : null;
+          return rn !== null && Number.isInteger(rn) && rn >= minBand && rn <= maxBand;
+        });
+
+      if (allMembersInBand) {
+        const sortedSlots = sectionMembersOrig
+          .map((it) => Number(it.sheet_row_num))
+          .sort((a, b) => a - b);
+        const origSortById = new Map(sectionMembersOrig.map((it) => [it.id, Number(it.sort_order ?? -1)]));
+        const origRowById = new Map(sectionMembersOrig.map((it) => [it.id, Number(it.sheet_row_num)]));
+        const rowMoves = [];
+        const itemUpdates = [];
+
+        for (let i = 0; i < sectionMembersNew.length; i++) {
+          const entry = sectionMembersNew[i];
+          const assignedRow = sortedSlots[i];
+          const desiredSort = assignedRow - MIN_CONTRACTOR_ROW;
+          const oldRow = origRowById.get(entry.id) ?? null;
+          const oldSort = origSortById.get(entry.id) ?? -1;
+          const rowChanged = oldRow !== assignedRow;
+          const sortChanged = oldSort !== desiredSort;
+          const prevCat = origCategoryById.get(entry.id) ?? "";
+          const catChanged = prevCat !== resolvedCategoryName;
+
+          if (rowChanged) {
+            rowMoves.push({
+              id: entry.id,
+              fromRow: oldRow,
+              toRow: assignedRow,
+              sortOrder: desiredSort,
+            });
+          }
+          if (rowChanged || sortChanged || catChanged) {
+            itemUpdates.push({
+              id: entry.id,
+              patch: {
+                sheet_row_num: assignedRow,
+                sort_order: desiredSort,
+                ...(catChanged ? { category_name: resolvedCategoryName } : {}),
+              },
+            });
+          }
+        }
+
+        return {
+          resolvedCategoryName,
+          rowMoves,
+          itemUpdates,
+          obsoleteEmptyRowIds: [],
+          reordered: rowMoves.length > 0,
+        };
+      }
+    }
+
+    const packed = packCanonical(headers, mutatedItems);
+    return {
+      ...packed,
+      resolvedCategoryName,
+    };
+  }
+
   throw Object.assign(new Error(`Unsupported contractor category operation: ${opType}`), { statusCode: 400 });
 }
 
@@ -696,25 +844,41 @@ export async function applyContractorCategoryLayoutUpdates_({
     if (delErr) throw new Error(`Failed removing obsolete contractor rows: ${delErr.message}`);
   }
 
-  for (const upd of itemUpdates || []) {
-    if (!upd?.id || !upd?.patch) continue;
-    const { error: updErr } = await supabase
-      .from("pulse_outgoing_items")
-      .update(upd.patch)
-      .eq("client_id", sbCtx.clientId)
-      .eq("id", upd.id);
-    if (updErr) throw new Error(`Failed updating contractor layout item ${upd.id}: ${updErr.message}`);
+  const validUpdates = (itemUpdates || []).filter((upd) => upd?.id && upd?.patch);
+  for (let i = 0; i < validUpdates.length; i += 10) {
+    const chunk = validUpdates.slice(i, i + 10);
+    const results = await Promise.all(
+      chunk.map((upd) =>
+        supabase
+          .from("pulse_outgoing_items")
+          .update(upd.patch)
+          .eq("client_id", sbCtx.clientId)
+          .eq("id", upd.id)
+      )
+    );
+    for (let j = 0; j < results.length; j++) {
+      if (results[j]?.error) {
+        throw new Error(`Failed updating contractor layout item ${chunk[j].id}: ${results[j].error.message}`);
+      }
+    }
   }
 
-  for (const mv of rowMoves || []) {
-    if (!mv?.id || mv.fromRow === mv.toRow) continue;
-    const { error: entErr } = await supabase
-      .from("pulse_contractor_entries")
-      .update({ sheet_row_num: mv.toRow })
-      .eq("client_id", sbCtx.clientId)
-      .eq("outgoing_item_id", mv.id);
-    if (entErr) {
-      throw new Error(`Failed updating contractor entry row binding for ${mv.id}: ${entErr.message}`);
+  const validMoves = (rowMoves || []).filter((mv) => mv?.id && mv.fromRow !== mv.toRow);
+  for (let i = 0; i < validMoves.length; i += 10) {
+    const chunk = validMoves.slice(i, i + 10);
+    const results = await Promise.all(
+      chunk.map((mv) =>
+        supabase
+          .from("pulse_contractor_entries")
+          .update({ sheet_row_num: mv.toRow })
+          .eq("client_id", sbCtx.clientId)
+          .eq("outgoing_item_id", mv.id)
+      )
+    );
+    for (let j = 0; j < results.length; j++) {
+      if (results[j]?.error) {
+        throw new Error(`Failed updating contractor entry row binding for ${chunk[j].id}: ${results[j].error.message}`);
+      }
     }
   }
 
@@ -946,6 +1110,67 @@ export async function reorderContractorCategoriesDirect({
   return {
     handled: true,
     movedCount: (plan.rowMoves || []).length,
+    ...fin,
+  };
+}
+
+export async function reorderContractorDirect({
+  clientId = "",
+  clientSheetId = "",
+  clientName = "",
+  contractorUuid = "",
+  targetCategoryName = "",
+  beforeContractorUuid = "",
+  afterContractorUuid = "",
+  insertPosition = "end",
+}) {
+  const { sbCtx, supabase } = await resolveCategoryContext_({ clientId, clientSheetId, clientName });
+  const existingRows = await fetchContractorItemsForClient_(supabase, sbCtx.clientId);
+  const plan = planOutgoingsContractorCategoryLayout_({
+    existingRows,
+    operation: {
+      type: "reorder_contractor",
+      itemId: contractorUuid,
+      targetCategoryName,
+      beforeItemId: beforeContractorUuid,
+      afterItemId: afterContractorUuid,
+      insertPosition,
+    },
+  });
+
+  if ((plan.itemUpdates || []).length === 0 && (plan.obsoleteEmptyRowIds || []).length === 0) {
+    const categories = existingRows
+      .filter((r) => r.row_type === "header" && String(r.name || "").trim() !== "")
+      .sort(sortByRowThenOrder_)
+      .map((r) => ({
+        outgoingItemUuid: r.id,
+        sheetRow: r.sheet_row_num != null ? Number(r.sheet_row_num) : null,
+        name: String(r.name || "").trim(),
+      }));
+    return {
+      handled: true,
+      movedCount: 0,
+      noOp: true,
+      resolvedCategoryName: plan.resolvedCategoryName || "",
+      categories,
+      tenantClient: sbCtx.clientName,
+    };
+  }
+
+  await applyContractorCategoryLayoutUpdates_({
+    supabase,
+    sbCtx,
+    rowMoves: plan.rowMoves,
+    itemUpdates: plan.itemUpdates,
+    obsoleteEmptyRowIds: plan.obsoleteEmptyRowIds,
+    reordered: plan.reordered,
+  });
+
+  const fin = await finalizeCategoryMutation_(sbCtx, supabase);
+  return {
+    handled: true,
+    movedCount: (plan.rowMoves || []).length,
+    resolvedCategoryName: plan.resolvedCategoryName || "",
     ...fin,
   };
 }

@@ -104,6 +104,7 @@ export default async function handler(req, res) {
         suiteGroup,
         clientNames: rawClientNames,
         hasUnretiredClients: Boolean(req.body?.hasUnretiredClients),
+        healStaleSheetRecalc: Boolean(req.body?.healStaleSheetRecalc),
         phaseFlags:
           req.body?.phaseFlags && typeof req.body.phaseFlags === "object" && !Array.isArray(req.body.phaseFlags)
             ? req.body.phaseFlags

@@ -15,6 +15,16 @@ const HOVER_CSS = `
     opacity: 1 !important;
     pointer-events: auto !important;
   }
+  .pulse-note-cell .pulse-note-cell-btn-empty {
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.14s ease;
+  }
+  .pulse-note-cell:hover .pulse-note-cell-btn-empty,
+  .pulse-note-cell:focus-within .pulse-note-cell-btn-empty {
+    opacity: 1 !important;
+    pointer-events: auto !important;
+  }
   .pulse-note-cell .pulse-note-cell-add {
     opacity: 0;
     transition: opacity 0.14s ease;
@@ -23,13 +33,16 @@ const HOVER_CSS = `
   .pulse-note-cell:focus-within .pulse-note-cell-add {
     opacity: 1 !important;
   }
-  @media (hover: none) {
+  @media (hover: none), (pointer: coarse) {
     .pulse-note-row .pulse-note-hover-reveal {
       opacity: 0.78;
       pointer-events: auto;
     }
+    .pulse-note-cell .pulse-note-cell-btn-empty,
     .pulse-note-cell .pulse-note-cell-add {
-      opacity: 0.55;
+      display: none !important;
+      opacity: 0 !important;
+      pointer-events: none !important;
     }
   }
 `;

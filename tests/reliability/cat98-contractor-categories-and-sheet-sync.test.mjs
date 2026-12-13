@@ -1,6 +1,16 @@
 import "./helpers/offline-harness.mjs";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, "../..");
+
+function readRel(relPath) {
+  return fs.readFileSync(path.join(REPO_ROOT, relPath), "utf8");
+}
 
 const {
   parseOutgoingsTabToItems,
@@ -558,5 +568,33 @@ describe("Cat98 — Contractor Categories, Option A Sheet Sync & Layout Reflow",
       reGrouped.groups[1].items.map((i) => i.outgoingItemUuid),
       ["c1", "c2"]
     );
+  });
+
+  it("Mobile touch devices hide empty cell '+' note overlay and sticky first columns stack cleanly above cell overlays", () => {
+    const notesCtxSrc = readRel("contexts/PulseNotesContext.jsx");
+    const triggerSrc = readRel("components/portal/PulseNoteTrigger.jsx");
+    const outgoingsSrc = readRel("components/portal/PortalOutgoingsView.jsx");
+    const nbToFindSrc = readRel("components/portal/PortalNBToFindView.jsx");
+    const salariesSrc = readRel("components/portal/PortalSalariesView.jsx");
+
+    // Touch CSS must hide empty '+' cell badges/buttons rather than rendering them at 0.55 opacity
+    assert.ok(notesCtxSrc.includes("@media (hover: none), (pointer: coarse)"));
+    assert.ok(notesCtxSrc.includes(".pulse-note-cell .pulse-note-cell-btn-empty"));
+    assert.ok(notesCtxSrc.includes("display: none !important;"));
+    assert.equal(notesCtxSrc.includes("opacity: 0.55"), false);
+
+    // Cell trigger must tag empty vs filled buttons and keep zIndex: 1 (strictly below sticky columns)
+    assert.ok(triggerSrc.includes("pulse-note-cell-btn-empty"));
+    assert.ok(triggerSrc.includes("pulse-note-cell-btn-filled"));
+    assert.ok(triggerSrc.includes("zIndex: 1"));
+    assert.equal(triggerSrc.includes("zIndex: 3"), false);
+
+    // Key data table sticky first columns must sit cleanly above cell note overlays
+    assert.ok(outgoingsSrc.includes("zIndex: 6"));
+    assert.ok(outgoingsSrc.includes("zIndex: 5"));
+    assert.ok(nbToFindSrc.includes("zIndex: 6"));
+    assert.ok(nbToFindSrc.includes("zIndex: 5"));
+    assert.ok(salariesSrc.includes("zIndex: isFirstCol ? 6 : 1"));
+    assert.ok(salariesSrc.includes("zIndex: isFirstCol ? 5 : 0"));
   });
 });

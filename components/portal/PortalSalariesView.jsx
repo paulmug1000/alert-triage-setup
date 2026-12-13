@@ -775,7 +775,7 @@ export default function PortalSalariesView({
                         position: isFirstCol ? "sticky" : "static",
                         left: isFirstCol ? 0 : "auto",
                         background: "#0047AB",
-                        zIndex: isFirstCol ? 2 : 1,
+                        zIndex: isFirstCol ? 6 : 1,
                         whiteSpace: "nowrap",
                       }}
                     >
@@ -851,7 +851,7 @@ export default function PortalSalariesView({
                                   ? "#ffffff"
                                   : "#fbfcfe"
                                 : "transparent",
-                              zIndex: isFirstCol ? 1 : 0,
+                              zIndex: isFirstCol ? 5 : 0,
                               borderRight: isFirstCol ? "1px solid #e2e8f0" : "none",
                               whiteSpace: "nowrap",
                               overflow: "hidden",

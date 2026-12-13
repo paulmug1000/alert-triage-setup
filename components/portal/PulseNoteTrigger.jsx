@@ -48,6 +48,7 @@ export default function PulseNoteTrigger({
     return (
       <button
         type="button"
+        className={hasNotes ? "pulse-note-cell-btn-filled" : "pulse-note-cell-btn-empty"}
         onClick={handleClick}
         title={resolvedTitle}
         aria-label={resolvedTitle}
@@ -62,7 +63,7 @@ export default function PulseNoteTrigger({
           border: "none",
           background: "transparent",
           cursor: "pointer",
-          zIndex: 3,
+          zIndex: 1,
           display: "flex",
           alignItems: "flex-start",
           justifyContent: "flex-end",

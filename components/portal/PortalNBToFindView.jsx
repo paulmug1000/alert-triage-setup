@@ -372,7 +372,7 @@ export default function PortalNBToFindView({
                       position: "sticky",
                       left: 0,
                       background: "#0047AB",
-                      zIndex: 2,
+                      zIndex: 6,
                     }}
                   />
                   {monthHeaders.map((m, idx) => (
@@ -414,7 +414,8 @@ export default function PortalNBToFindView({
                       position: "sticky",
                       left: 0,
                       background: "#ffffff",
-                      zIndex: 1,
+                      zIndex: 5,
+                      borderRight: "1px solid #e2e8f0",
                     }}
                   >
                     New business to find {modeTermLower}
@@ -463,7 +464,8 @@ export default function PortalNBToFindView({
                         position: "sticky",
                         left: 0,
                         background: "#f8fafc",
-                        zIndex: 1,
+                        zIndex: 5,
+                        borderRight: "1px solid #e2e8f0",
                       }}
                     >
                       NB to find {dcTerm}

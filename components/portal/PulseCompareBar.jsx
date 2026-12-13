@@ -125,6 +125,7 @@ export default function PulseCompareBar({
     <div
       role="region"
       aria-label="Figure comparison tray"
+      className="pulse-compare-bar"
       style={{
         position: "fixed",
         bottom: "16px",
@@ -146,6 +147,7 @@ export default function PulseCompareBar({
       {/* Top Row: Selected chips */}
       {selectedFigures.length > 0 && (
         <div
+          className="pulse-compare-chips"
           style={{
             display: "flex",
             alignItems: "center",
@@ -321,6 +323,25 @@ export default function PulseCompareBar({
           </button>
         </div>
       </div>
+      <style jsx>{`
+        @media (max-width: 640px) {
+          .pulse-compare-bar {
+            bottom: max(8px, env(safe-area-inset-bottom)) !important;
+            width: calc(100vw - 16px) !important;
+            padding: 8px 10px !important;
+          }
+          .pulse-compare-chips {
+            flex-wrap: nowrap !important;
+            overflow-x: auto !important;
+            overflow-y: hidden !important;
+            max-height: none !important;
+            -webkit-overflow-scrolling: touch;
+          }
+          .pulse-compare-chips > div {
+            flex-shrink: 0 !important;
+          }
+        }
+      `}</style>
     </div>
   );
 }

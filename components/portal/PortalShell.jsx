@@ -20,6 +20,7 @@ export default function PortalShell({
   hasBudget = true,
   hasCash = true,
   hasLeadSourceAnalysis = false,
+  isPassThroughMode = false,
   setupStatus = null,
   onPreviewSetup = null,
   onRefreshSetupStatus = null,
@@ -661,9 +662,9 @@ export default function PortalShell({
                   border: "none",
                   cursor: "pointer",
                   fontSize: "15px",
-                  fontWeight: isViewInGroup(["jobs", "invoices", "contractors", "expenses", "salaries", "dividends", "nbtofind"]) ? 700 : 500,
-                  background: isViewInGroup(["jobs", "invoices", "contractors", "expenses", "salaries", "dividends", "nbtofind"]) ? "#ffffff" : "transparent",
-                  color: isViewInGroup(["jobs", "invoices", "contractors", "expenses", "salaries", "dividends", "nbtofind"]) ? "#0047AB" : "#ffffff",
+                  fontWeight: isViewInGroup(["jobs", "invoices", "passthrough", "contractors", "expenses", "salaries", "dividends", "nbtofind"]) ? 700 : 500,
+                  background: isViewInGroup(["jobs", "invoices", "passthrough", "contractors", "expenses", "salaries", "dividends", "nbtofind"]) ? "#ffffff" : "transparent",
+                  color: isViewInGroup(["jobs", "invoices", "passthrough", "contractors", "expenses", "salaries", "dividends", "nbtofind"]) ? "#0047AB" : "#ffffff",
                   display: "flex",
                   alignItems: "center",
                   gap: "6px",
@@ -692,6 +693,16 @@ export default function PortalShell({
                   >
                     Invoices
                   </a>
+                  {isPassThroughMode && (
+                    <a
+                      href={getPortalViewHref("passthrough")}
+                      className={`portal-dropdown-item${activeView === "passthrough" ? " is-active" : ""}`}
+                      onClick={(e) => handleLinkClick(e, "passthrough")}
+                      style={dropdownItemStyle(activeView === "passthrough")}
+                    >
+                      Pass-through costs
+                    </a>
+                  )}
                   <a
                     href={getPortalViewHref("contractors")}
                     className={`portal-dropdown-item${activeView === "contractors" ? " is-active" : ""}`}
@@ -1366,6 +1377,11 @@ export default function PortalShell({
               <a href={getPortalViewHref("invoices")} onClick={(e) => handleLinkClick(e, "invoices")} style={mobileSubItemStyle(activeView === "invoices")}>
                 Invoices
               </a>
+              {isPassThroughMode && (
+                <a href={getPortalViewHref("passthrough")} onClick={(e) => handleLinkClick(e, "passthrough")} style={mobileSubItemStyle(activeView === "passthrough")}>
+                  Pass-through costs
+                </a>
+              )}
               <a href={getPortalViewHref("contractors")} onClick={(e) => handleLinkClick(e, "contractors")} style={mobileSubItemStyle(activeView === "contractors")}>
                 Contractors
               </a>

@@ -797,21 +797,132 @@ export default function PerformanceYTDView({
         compareSnapshot={activePopover?.compareSnapshot || null}
       />
 
-      {/* Action Bar (Top header with Year Navigator, Cutoff Month Dropdown & Refresh) */}
+      {/* Action Bar (Top header with Title, Actions & Row 2 Year / Cutoff Controls) */}
       <div
+        className="portal-page-header"
         style={{
           display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          flexWrap: "wrap",
-          gap: "1rem",
+          flexDirection: "column",
+          gap: "8px",
           padding: "0.25rem 0",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+        <div
+          className="portal-title-row"
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "8px 12px",
+            width: "100%",
+          }}
+        >
           <h2 style={{ margin: 0, fontSize: "1.45rem", fontWeight: 700, color: "#0047AB" }}>
             YTD performance
           </h2>
+
+          {/* Actions */}
+          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+            <PulseCompareTrigger variant="toolbar" />
+            {(() => {
+              const fyStr = activeYear?.fyLabel || activeYear?.displayTitle || "Current year";
+              const noteKey = buildScreenNoteKey("performance", fyStr);
+              const noteSum = getEntitySummary(noteKey);
+              return (
+                <PulseNoteTrigger
+                  variant="toolbar"
+                  count={noteSum?.count || 0}
+                  openNotifyCount={noteSum?.openNotifyCount || 0}
+                  unreadReplyCount={noteSum?.unreadReplyCount || 0}
+                  latestSnippet={noteSum?.latestSnippet || ""}
+                  onClick={() =>
+                    openNotes({
+                      scopeType: "screen",
+                      entityType: "performance",
+                      entityKey: noteKey,
+                      entityLabel: `Performance — ${fyStr}`,
+                      drawerTitle: "Performance notes",
+                      contextMeta: { fyLabel: fyStr, subView: "ytd" },
+                    })
+                  }
+                />
+              );
+            })()}
+
+            <button
+              type="button"
+              className="refresh-btn no-click-spinner"
+              onClick={onRefresh}
+              disabled={isLoading}
+              title="Refresh data"
+              style={{
+                background: "transparent",
+                border: "none",
+                cursor: "pointer",
+                padding: "6px",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                color: "#0047AB",
+                borderRadius: "50%",
+              }}
+            >
+              <svg
+                width="22"
+                height="22"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                style={{
+                  animation: isLoading ? "spin 1s linear infinite" : "none",
+                }}
+              >
+                <path d="M23 4v6h-6" />
+                <path d="M1 20v-6h6" />
+                <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
+              </svg>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleDownloadCSV}
+              title="Download CSV"
+              style={{
+                background: "transparent",
+                border: "none",
+                cursor: "pointer",
+                padding: "6px",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                color: "#0047AB",
+                borderRadius: "50%",
+              }}
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" y1="15" x2="12" y2="3" />
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        {/* Row 2: Year Navigator, Period Badge & Cutoff Month Selector */}
+        <div
+          className="portal-subbar-row"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "8px 10px",
+            width: "100%",
+          }}
+        >
           {years.length > 1 ? (
             <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", padding: "2px 4px" }}>
               <button
@@ -864,10 +975,7 @@ export default function PerformanceYTDView({
           >
             Month 1 to {cutoffLabel}
           </span>
-        </div>
 
-        {/* Controls */}
-        <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
           {/* Month Cutoff selector */}
           <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
             <span style={{ fontSize: "12px", fontWeight: 600, color: "#64748b" }}>Through to:</span>
@@ -883,94 +991,11 @@ export default function PerformanceYTDView({
               ))}
             </select>
           </div>
-
-          <PulseCompareTrigger variant="toolbar" />
-          {(() => {
-            const fyStr = activeYear?.fyLabel || activeYear?.displayTitle || "Current year";
-            const noteKey = buildScreenNoteKey("performance", fyStr);
-            const noteSum = getEntitySummary(noteKey);
-            return (
-              <PulseNoteTrigger
-                variant="toolbar"
-                count={noteSum?.count || 0}
-                openNotifyCount={noteSum?.openNotifyCount || 0}
-                unreadReplyCount={noteSum?.unreadReplyCount || 0}
-                latestSnippet={noteSum?.latestSnippet || ""}
-                onClick={() =>
-                  openNotes({
-                    scopeType: "screen",
-                    entityType: "performance",
-                    entityKey: noteKey,
-                    entityLabel: `Performance — ${fyStr}`,
-                    drawerTitle: "Performance notes",
-                    contextMeta: { fyLabel: fyStr, subView: "ytd" },
-                  })
-                }
-              />
-            );
-          })()}
-
-          <button
-            type="button"
-            className="refresh-btn no-click-spinner"
-            onClick={onRefresh}
-            disabled={isLoading}
-            title="Refresh data"
-            style={{
-              background: "transparent",
-              border: "none",
-              cursor: "pointer",
-              padding: "6px",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              color: "#0047AB",
-              borderRadius: "50%",
-            }}
-          >
-            <svg
-              width="22"
-              height="22"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              style={{
-                animation: isLoading ? "spin 1s linear infinite" : "none",
-              }}
-            >
-              <path d="M23 4v6h-6" />
-              <path d="M1 20v-6h6" />
-              <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
-            </svg>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleDownloadCSV}
-            title="Download CSV"
-            style={{
-              background: "transparent",
-              border: "none",
-              cursor: "pointer",
-              padding: "6px",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              color: "#0047AB",
-              borderRadius: "50%",
-            }}
-          >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-              <polyline points="7 10 12 15 17 10" />
-              <line x1="12" y1="15" x2="12" y2="3" />
-            </svg>
-          </button>
         </div>
       </div>
+
+      {/* Mobile horizontal scroll hint */}
+      <div className="portal-table-scroll-hint">Scroll sideways to view all months →</div>
 
       {/* YTD Cumulative Table */}
       <div style={{ position: "relative", width: "fit-content", maxWidth: "100%", display: "flex", alignItems: "center" }}>
@@ -985,6 +1010,7 @@ export default function PerformanceYTDView({
             boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)",
             border: "1px solid #e2e8f0",
             overflowX: "auto",
+            WebkitOverflowScrolling: "touch",
             width: "fit-content",
             maxWidth: "100%",
           }}
@@ -1001,7 +1027,7 @@ export default function PerformanceYTDView({
           }}
         >
           <colgroup>
-            <col style={{ width: "200px", minWidth: "200px", maxWidth: "200px" }} />
+            <col className="ytd-col-first" style={{ width: "200px", minWidth: "200px", maxWidth: "200px" }} />
             {displayedMonths.map((_, idx) => (
               <col key={idx} style={{ width: "82px", minWidth: "82px", maxWidth: "82px" }} />
             ))}
@@ -1011,6 +1037,7 @@ export default function PerformanceYTDView({
             {/* Header Row: Line item, displayed months, YTD total */}
             <tr style={{ background: "#0047AB", color: "#ffffff" }}>
               <th
+                className="ytd-col-first"
                 style={{
                   padding: "6px 8px",
                   textAlign: "left",
@@ -1210,6 +1237,7 @@ export default function PerformanceYTDView({
                 >
                   {/* Sticky Line Item Column */}
                   <td
+                    className="ytd-col-first"
                     onClick={expType ? toggleYtdRow : undefined}
                     style={{
                       padding: rowStyle.isHeader ? "5px 10px" : isMarginRow ? "2px 10px" : "4.5px 10px",
@@ -1575,6 +1603,7 @@ export default function PerformanceYTDView({
                           : displayedMonths[mIdx] || `Month ${mIdx + 1}`;
                       return buildYtdSubCompareSnapshot(label, node, mIdx, rawVal, pLbl);
                     }}
+                    firstColClassName="ytd-col-first"
                     firstColBaseStyle={{ width: "200px", minWidth: "200px", maxWidth: "200px" }}
                     onCellPopoverClick={(e, node, mIdx, rawVal) => {
                       const pLbl =
@@ -1609,6 +1638,30 @@ export default function PerformanceYTDView({
       />
 
       <style jsx>{`
+        .portal-table-scroll-hint {
+          display: none;
+        }
+        @media (max-width: 768px) {
+          .portal-table-scroll-hint {
+            display: block;
+            font-size: 11.5px;
+            color: #64748b;
+            font-weight: 500;
+            margin-bottom: -6px;
+          }
+        }
+        @media (max-width: 640px) {
+          .portal-title-row h2 {
+            font-size: 1.25rem !important;
+            line-height: 1.25 !important;
+          }
+          .ytd-col-first,
+          :global(.ytd-col-first) {
+            width: 145px !important;
+            min-width: 145px !important;
+            max-width: 145px !important;
+          }
+        }
         @media (orientation: landscape) and (max-height: 600px) {
           .fy-table-scroll-wrapper,
           :global(.fy-chart-scroll-wrapper) {

@@ -895,7 +895,7 @@ export default function DeepDivePopover({
                             <span style={{ fontWeight: 600, color: "#0f172a" }}>
                               {item.vendor || item.name}
                             </span>
-                          ) : item.client ? (
+                          ) : item.client && item.client !== item.name ? (
                             <span>
                               <span style={{ fontWeight: 600, color: "#0f172a" }}>{item.client}</span>
                               <span style={{ color: "#64748b" }}> – {item.name}</span>

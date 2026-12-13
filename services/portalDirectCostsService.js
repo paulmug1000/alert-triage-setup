@@ -1,0 +1,607 @@
+/**
+ * ============================================================================
+ * PULSE PORTAL DIRECT COSTS SERVICE
+ * ============================================================================
+ * Server-only builder for `/api/portal/direct-costs`.
+ * Assembles unified, deduplicated direct cost rows from Confirmed jobs,
+ * Pipeline jobs (real bills only), and relational `accounting_direct_costs`
+ * (including unassigned bills matching the tenant's direct costs mode), while
+ * excluding bills already assigned to Monthly contractors on Outgoings.
+ * ============================================================================
+ */
+
+import { resolveSupabaseSheetContext } from "./masterEngineService.js";
+import { preloadClientRelationalJobsBundle } from "./relationalJobsService.js";
+import { buildPortalJobsDirectFromBundle } from "./relationalJobReadService.js";
+import { preloadClientRelationalMasterBundle } from "./relationalMasterService.js";
+import { preloadClientRelationalInputsBundle } from "./relationalInputsService.js";
+import { buildClientHeaderYmLookups } from "./phase8BridgeLayoutService.js";
+import { loadTenantKeyInfo, computeFyCalendar } from "./tenantKeyInfoService.js";
+import { getExternalSheetLinksMapForClient } from "./externalSheetLinksService.js";
+import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
+import { hasActiveAccountingIntegration, getTodayLocalIsoDate, isJobCostingStyle } from "../utils/helpers.js";
+import {
+  assembleUnifiedPortalDirectCosts,
+  computeCurrentFyBounds,
+  normalizeDirectCostAppIdKey,
+  parseInvoiceDateToYmd,
+} from "../utils/portalDirectCostsHelpers.js";
+import {
+  deriveLegacyContractorCategories,
+  isContractorCategoryHeader,
+  resolveContractorCategoryName,
+} from "../utils/contractorCategoriesHelpers.js";
+
+if (typeof window !== "undefined") {
+  throw new Error(
+    "SECURITY VIOLATION: services/portalDirectCostsService.js must never run in browser code."
+  );
+}
+
+const MONTH_NAMES_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const UUID_WITH_OPT_SUFFIX_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:-L[a-zA-Z0-9_]+|-\d{1,3}|-part\d+)?$/i;
+const QB_ID_WITH_OPT_SUFFIX_REGEX = /^\d{1,30}(?:-L[a-zA-Z0-9_]+|-\d{1,3}|-part\d+)?$/i;
+
+function round2(n) {
+  return Math.round((Number(n) || 0) * 100) / 100;
+}
+
+function parseNum(val, fallback = 0) {
+  if (typeof val === "number") return Number.isFinite(val) ? val : fallback;
+  const s = String(val ?? "").replace(/[£$€,\s]/g, "").trim();
+  if (!s) return fallback;
+  const n = parseFloat(s);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function normalizeBillDetailsObj(rawBd) {
+  if (!rawBd) return null;
+  if (typeof rawBd === "string") {
+    try {
+      const parsed = JSON.parse(rawBd);
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  return typeof rawBd === "object" && !Array.isArray(rawBd) ? rawBd : null;
+}
+
+function summarizeBillLines(billLines = [], fallbackLineDesc = "") {
+  if (Array.isArray(billLines) && billLines.length > 0) {
+    const seen = new Set();
+    const parts = [];
+    for (const li of billLines) {
+      const desc = String(li?.description || "").replace(/\s+/g, " ").trim();
+      if (!desc) continue;
+      const key = desc.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      parts.push(desc);
+      if (parts.length >= 3) break;
+    }
+    const joined = parts.join(" · ");
+    if (joined) {
+      return joined.length > 140 ? `${joined.slice(0, 137)}...` : joined;
+    }
+  }
+  const cleanFallback = String(fallbackLineDesc || "").replace(/\s+/g, " ").trim();
+  return cleanFallback.length > 140 ? `${cleanFallback.slice(0, 137)}...` : cleanFallback;
+}
+
+function resolveCurrencyMeta(tki) {
+  const rawCurr = String(tki?.primary_currency || "").trim().toUpperCase();
+  const rawSym = String(tki?.currency_symbol || "").trim();
+
+  let currencySymbol = rawSym || "£";
+  if (currencySymbol.toUpperCase() === "EUR" || currencySymbol === "€") currencySymbol = "€";
+  else if (currencySymbol.toUpperCase() === "USD" || currencySymbol === "$") currencySymbol = "$";
+  else if (currencySymbol.toUpperCase() === "GBP" || currencySymbol === "£") currencySymbol = "£";
+  else if (rawCurr === "EUR") currencySymbol = "€";
+  else if (rawCurr === "USD") currencySymbol = "$";
+  else if (rawCurr === "GBP") currencySymbol = "£";
+
+  const currencyCode =
+    rawCurr ||
+    (currencySymbol === "€" ? "EUR" : currencySymbol === "$" ? "USD" : "GBP");
+
+  const thousandsSeparator =
+    String(tki?.thousands_separator || "").trim() ||
+    (currencySymbol === "€" ? "." : ",");
+
+  return { currencySymbol, currencyCode, thousandsSeparator };
+}
+
+function normalizeProviderForCost(accountingTool = "", externalId = "", billDetails = null) {
+  const fromBd = String(billDetails?.provider || "").trim().toLowerCase();
+  if (fromBd === "xero" || fromBd === "quickbooks") return fromBd;
+  const t = String(accountingTool || "").trim().toLowerCase();
+  if (t.includes("xero")) return "xero";
+  if (t.includes("quickbooks") || t === "qb") return "quickbooks";
+  const ext = String(externalId || "").replace(/^'/, "").trim();
+  if (UUID_WITH_OPT_SUFFIX_REGEX.test(ext)) return "xero";
+  if (QB_ID_WITH_OPT_SUFFIX_REGEX.test(ext)) return "quickbooks";
+  return "";
+}
+
+function normalizeAccountingDirectCostDbRow(rec, accountingTool = "", baseCurrency = "GBP") {
+  const bd = normalizeBillDetailsObj(rec?.bill_details) || {};
+  const externalId = String(rec?.external_id ?? "").replace(/^'/, "").trim();
+  const provider = normalizeProviderForCost(accountingTool, externalId, bd);
+  const isQuickBooks = provider === "quickbooks";
+
+  const rateRaw = parseNum(bd.parentTotals?.currencyRate ?? rec?.currency_rate, 1);
+  const currencyRate = rateRaw > 0 ? rateRaw : 1;
+  const currencyCode =
+    String(bd.parentTotals?.currencyCode || rec?.currency_code || baseCurrency)
+      .replace(/^'/, "")
+      .trim()
+      .toUpperCase() || baseCurrency;
+
+  // QB ExchangeRate is GBP-per-foreign-unit (native * rate = GBP) and table stores native;
+  // Xero CurrencyRate is foreign-units-per-GBP (native / rate = GBP) and table stores GBP.
+  const toGbp = (val) =>
+    isQuickBooks ? round2((Number(val) || 0) * currencyRate) : round2((Number(val) || 0) / currencyRate);
+  const toNativeFromGbp = (val) =>
+    currencyRate === 1
+      ? round2(val)
+      : isQuickBooks
+        ? round2((Number(val) || 0) / currencyRate)
+        : round2((Number(val) || 0) * currencyRate);
+
+  const rawNet = round2(parseNum(rec?.net_amount, 0));
+  const rawVat = round2(parseNum(rec?.vat_amount, 0));
+  const rawGross = round2(parseNum(rec?.gross_amount, 0) || rawNet + rawVat);
+  const rawPaid = round2(parseNum(rec?.amount_paid, 0));
+  const rawDue = round2(parseNum(rec?.amount_due, 0));
+
+  const netAmountGbp = isQuickBooks ? toGbp(rawNet) : rawNet;
+  const vatAmountGbp = isQuickBooks ? toGbp(rawVat) : rawVat;
+  const grossAmountGbp = isQuickBooks ? toGbp(rawGross) : rawGross;
+  const amountPaidGbp = isQuickBooks ? toGbp(rawPaid) : rawPaid;
+  const amountDueGbp = isQuickBooks ? toGbp(rawDue) : rawDue;
+
+  const nativeNetAmount = isQuickBooks ? rawNet : toNativeFromGbp(rawNet);
+  const nativeGrossAmount = isQuickBooks ? rawGross : toNativeFromGbp(rawGross);
+
+  const bdLines = Array.isArray(bd.billLines) ? bd.billLines : [];
+  const lineSummary = summarizeBillLines(bdLines, bd.lineDescription || "");
+  const entityType = String(bd.entityType || rec?.source_type || "").trim().toUpperCase();
+  const isCreditNote = Boolean(
+    entityType.includes("CREDIT") ||
+    netAmountGbp < -0.005 ||
+    grossAmountGbp < -0.005
+  );
+
+  return {
+    id: rec.id,
+    externalId,
+    costType: String(rec.cost_type || "").trim(),
+    supplierName: String(
+      bd.supplierName ||
+      (String(rec.supplier_name || "").trim() !== String(rec.description || "").trim() ? rec.supplier_name : "") ||
+      ""
+    ).replace(/^'/, "").trim(),
+    description: String(rec.description || "").replace(/^'/, "").trim(),
+    accountCode: String(rec.account_code || "").replace(/^'/, "").trim(),
+    accountName: String(rec.account_name || "").replace(/^'/, "").trim(),
+    txnDate: String(rec.txn_date || "").replace(/^'/, "").trim(),
+    dueDate: String(rec.due_date || "").replace(/^'/, "").trim(),
+    paidDate: String(rec.paid_date || "").replace(/^'/, "").trim(),
+    status: String(rec.status || "").replace(/^'/, "").trim(),
+    reference: String(rec.reference || "").replace(/^'/, "").trim(),
+    currencyCode,
+    currencyRate,
+    netAmountGbp,
+    vatAmountGbp,
+    grossAmountGbp,
+    amountPaidGbp,
+    amountDueGbp,
+    nativeNetAmount,
+    nativeGrossAmount,
+    lineSummary,
+    lineCount: bdLines.length,
+    isCreditNote,
+  };
+}
+
+function parseOutgoingsBlocksLocal(rawNote) {
+  const s = String(rawNote || "").trim();
+  if (!s) return [];
+  const out = [];
+  const chunks = s.split(/\n\s*\n/).map((c) => c.trim()).filter(Boolean);
+  const linesList = chunks.length > 0 ? chunks : [s];
+  for (const chunk of linesList) {
+    const lines = chunk.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    if (lines.length === 0) continue;
+    let amount = "";
+    let description = "";
+    let appId = "";
+    let status = "";
+    let paidDate = "";
+    for (const line of lines) {
+      const mAmt = line.match(/^Amount:\s*(.+)$/i);
+      if (mAmt) { amount = mAmt[1].trim(); continue; }
+      const mDesc = line.match(/^Description:\s*(.+)$/i);
+      if (mDesc) { description = mDesc[1].trim(); continue; }
+      const mId = line.match(/^(?:App\s*ID|Transaction\s*ID|ID):\s*(.+)$/i);
+      if (mId) { appId = mId[1].trim(); continue; }
+      const mSt = line.match(/^Status:\s*(.+)$/i);
+      if (mSt) { status = mSt[1].trim(); continue; }
+      const mPaid = line.match(/^(?:Paid\s*Date|Date\s*Paid):\s*(.+)$/i);
+      if (mPaid) { paidDate = mPaid[1].trim(); continue; }
+    }
+    if (amount || description || appId || status) {
+      out.push({ amount, description, appId, status, paidDate });
+    }
+  }
+  return out;
+}
+
+function formatYmLabel(ym) {
+  const m = String(ym || "").match(/^(\d{4})-(\d{2})$/);
+  if (!m) return String(ym || "");
+  const mo = parseInt(m[2], 10);
+  const yr = m[1].slice(-2);
+  return `${MONTH_NAMES_SHORT[mo - 1] || m[2]} ${yr}`;
+}
+
+function extractOutgoingsAndMonthlyContractors(inputsBundle, tki, reconRows = []) {
+  const outgoingsAppIdSet = new Set();
+  const ymLookups = inputsBundle
+    ? buildClientHeaderYmLookups({ rollups: inputsBundle.rollups, inputsBundle })
+    : null;
+
+  const colToYm = new Map();
+  if (ymLookups?.Outgoings?.colToYm instanceof Map && ymLookups.Outgoings.colToYm.size > 0) {
+    for (const [cIdx, ym] of ymLookups.Outgoings.colToYm.entries()) {
+      colToYm.set(Number(cIdx), String(ym));
+    }
+  }
+
+  // Reconciled YYYY-MM lookup
+  const reconciledYmSet = new Set();
+  for (const r of reconRows || []) {
+    const tab = String(r?.month_key || "").trim();
+    if (!/^\d{4}$/.test(tab)) continue;
+    const rawCr2Val = r.raw_cr2 && typeof r.raw_cr2 === "object" ? r.raw_cr2.value : r.raw_cr2;
+    const isRecon = Boolean(
+      r.is_complete === true ||
+      String(r.completion_value || "").trim().toUpperCase() === "TRUE" ||
+      rawCr2Val === true ||
+      String(rawCr2Val || "").trim().toUpperCase() === "TRUE"
+    );
+    if (!isRecon) continue;
+    const yy = parseInt(tab.slice(0, 2), 10);
+    const mm = tab.slice(2, 4);
+    reconciledYmSet.add(`${yy < 50 ? 2000 + yy : 1900 + yy}-${mm}`);
+  }
+
+  // Build available 36-month list in calendar order
+  const availableContractorMonths = [];
+  const seenYms = new Set();
+  if (colToYm.size > 0) {
+    const sortedEntries = Array.from(colToYm.entries()).sort((a, b) => a[0] - b[0]);
+    for (const [, ym] of sortedEntries) {
+      if (!/^\d{4}-\d{2}$/.test(ym) || seenYms.has(ym)) continue;
+      seenYms.add(ym);
+      availableContractorMonths.push({
+        ym,
+        label: formatYmLabel(ym),
+        isReconciled: reconciledYmSet.has(ym),
+      });
+    }
+  } else {
+    const cal = computeFyCalendar(tki?.fy_start_date);
+    for (const m of cal?.months || []) {
+      if (!m?.ym || seenYms.has(m.ym)) continue;
+      seenYms.add(m.ym);
+      availableContractorMonths.push({
+        ym: m.ym,
+        label: m.label || formatYmLabel(m.ym),
+        isReconciled: reconciledYmSet.has(m.ym),
+      });
+    }
+  }
+
+  const contractorItemsMap = new Map();
+  const itemById = new Map();
+  const itemByRow = new Map();
+  const contractorEntries = inputsBundle?.contractorEntries || [];
+  const hasNormalizedEntries = contractorEntries.length > 0;
+
+  const rawContractorItems = [];
+  for (const it of inputsBundle?.outgoingItems || []) {
+    if (!it) continue;
+    if (it.id) itemById.set(it.id, it);
+    const hasValidRow = it.sheet_row_num != null && it.sheet_row_num !== "" && Number.isInteger(Number(it.sheet_row_num));
+    const rowNum = hasValidRow ? Number(it.sheet_row_num) : null;
+    if (rowNum !== null) itemByRow.set(rowNum, it);
+
+    const secLow = String(it.section || "").trim().toLowerCase();
+    if (rowNum === 111 || secLow === "making_up_cos") continue;
+    const isContractorRow =
+      secLow === "contractor" || (rowNum !== null && rowNum >= 13 && rowNum <= 110);
+    if (!isContractorRow) continue;
+    rawContractorItems.push(it);
+  }
+
+  rawContractorItems.sort((a, b) => {
+    const ra = a.sheet_row_num != null && Number.isInteger(Number(a.sheet_row_num)) ? Number(a.sheet_row_num) : 999999;
+    const rb = b.sheet_row_num != null && Number.isInteger(Number(b.sheet_row_num)) ? Number(b.sheet_row_num) : 999999;
+    if (ra !== rb) return ra - rb;
+    return (Number(a.sort_order ?? 0)) - (Number(b.sort_order ?? 0));
+  });
+  const hasExplicitTypes = rawContractorItems.some((it) => it.row_type !== undefined);
+  const normalizedContractorItems = hasExplicitTypes
+    ? rawContractorItems
+    : deriveLegacyContractorCategories(rawContractorItems);
+
+  for (const it of normalizedContractorItems) {
+    const hasValidRow = it.sheet_row_num != null && it.sheet_row_num !== "" && Number.isInteger(Number(it.sheet_row_num));
+    const rowNum = hasValidRow ? Number(it.sheet_row_num) : null;
+    if (isContractorCategoryHeader(it)) continue;
+
+    const cName = String(it.name || it.raw_scalars?.["0"] || "").trim();
+    if (!cName) continue;
+
+    contractorItemsMap.set(it.id || `row:${rowNum}`, {
+      outgoingItemUuid: it.id || "",
+      name: cName,
+      categoryName: resolveContractorCategoryName(it),
+      vat: String(it.vat_yn || it.raw_scalars?.["1"] || "Yes").trim() || "Yes",
+      blocksByYm: Object.create(null),
+    });
+
+    if (!hasNormalizedEntries) {
+      const targetEntry = contractorItemsMap.get(it.id || `row:${rowNum}`);
+      const notesObj = it.cell_notes && typeof it.cell_notes === "object" ? it.cell_notes : {};
+      for (const [colKey, noteVal] of Object.entries(notesObj)) {
+        const cIdx = Number(colKey);
+        if (!Number.isInteger(cIdx)) continue;
+        const ym = colToYm.get(cIdx) || "";
+        const blks = parseOutgoingsBlocksLocal(noteVal);
+        if (ym && blks.length > 0) {
+          targetEntry.blocksByYm[ym] = [...(targetEntry.blocksByYm[ym] || []), ...blks];
+        }
+        for (const blk of blks) {
+          const idKey = normalizeDirectCostAppIdKey(blk.appId);
+          if (idKey) outgoingsAppIdSet.add(idKey);
+        }
+      }
+      const fieldNotes = it.field_notes && typeof it.field_notes === "object" ? it.field_notes : {};
+      for (const [fKey, noteVal] of Object.entries(fieldNotes)) {
+        if (!fKey.startsWith("ym:")) continue;
+        const ym = fKey.slice(3).trim();
+        const blks = parseOutgoingsBlocksLocal(noteVal);
+        if (ym && blks.length > 0 && !targetEntry.blocksByYm[ym]) {
+          targetEntry.blocksByYm[ym] = blks;
+        }
+        for (const blk of blks) {
+          const idKey = normalizeDirectCostAppIdKey(blk.appId);
+          if (idKey) outgoingsAppIdSet.add(idKey);
+        }
+      }
+    }
+  }
+
+  for (const ce of contractorEntries) {
+    const hasCeRow = ce?.sheet_row_num != null && ce.sheet_row_num !== "" && Number.isInteger(Number(ce.sheet_row_num));
+    const ceRow = hasCeRow ? Number(ce.sheet_row_num) : null;
+    const parentItem =
+      (ce.outgoing_item_id && itemById.get(ce.outgoing_item_id)) ||
+      (ceRow !== null && itemByRow.get(ceRow)) ||
+      null;
+    const parentSecLow = String(parentItem?.section || "").trim().toLowerCase();
+    if (ceRow === 111 || parentSecLow === "making_up_cos") continue;
+
+    const ym = String(ce.period_ym || "").trim() || colToYm.get(Number(ce.sheet_col_idx)) || "";
+    const blks = parseOutgoingsBlocksLocal(ce.raw_block);
+    const parentKey = parentItem?.id || (ceRow !== null ? `row:${ceRow}` : "");
+    const targetEntry = parentKey ? contractorItemsMap.get(parentKey) : null;
+
+    if (blks.length > 0) {
+      if (targetEntry && ym) {
+        targetEntry.blocksByYm[ym] = [...(targetEntry.blocksByYm[ym] || []), ...blks];
+      }
+      for (const blk of blks) {
+        const idKey = normalizeDirectCostAppIdKey(blk.appId);
+        if (idKey) outgoingsAppIdSet.add(idKey);
+      }
+    } else if (ce.external_app_id) {
+      const idKey = normalizeDirectCostAppIdKey(ce.external_app_id);
+      if (idKey) outgoingsAppIdSet.add(idKey);
+      if (targetEntry && ym) {
+        targetEntry.blocksByYm[ym] = [
+          ...(targetEntry.blocksByYm[ym] || []),
+          {
+            amount: ce.amount !== undefined && ce.amount !== null ? String(ce.amount) : "",
+            description: String(ce.description || "").trim(),
+            appId: String(ce.external_app_id || "").trim(),
+            status: String(ce.status || "").trim(),
+            paidDate: String(ce.paid_date || "").trim(),
+          },
+        ];
+      }
+    }
+  }
+
+  return {
+    outgoingsAppIdSet,
+    monthlyContractors: Array.from(contractorItemsMap.values()),
+    availableContractorMonths,
+  };
+}
+
+export async function buildPortalDirectCostsPayload({
+  sheets,
+  clientSheetId,
+  clientName = "",
+}) {
+  const sbCtx = await resolveSupabaseSheetContext({
+    spreadsheetId: clientSheetId,
+    clientName,
+  }).catch(() => null);
+
+  let confirmedJobs = [];
+  let pipelineJobs = [];
+  let accountingDirectCosts = [];
+  let excludeDeleted = true;
+  let tki = null;
+  let outgoingsAppIdSet = new Set();
+  let monthlyContractors = [];
+  let availableContractorMonths = [];
+
+  const canUseRelationalJobs = Boolean(
+    sbCtx?.clientId && sbCtx?.jobsMode === "relational" && sbCtx?.jobsReadMode === "relational"
+  );
+
+  if (sbCtx?.clientId) {
+    const supabase = isSupabaseConfigured() ? getSupabaseAdmin() : null;
+    const [tkiRes, relBundleRes, extLinksRes, masterBundleRes, inputsBundleRes, reconRes] = await Promise.all([
+      loadTenantKeyInfo(sbCtx.clientId).catch(() => null),
+      canUseRelationalJobs
+        ? preloadClientRelationalJobsBundle(sbCtx, { includeConfirmed: true, includePipeline: true }).catch(() => null)
+        : Promise.resolve(null),
+      getExternalSheetLinksMapForClient(sbCtx.clientId).catch(() => ({ byJobId: {}, byTabRow: {} })),
+      preloadClientRelationalMasterBundle(sbCtx, { tables: ["directCosts"] }).catch(() => null),
+      preloadClientRelationalInputsBundle(sbCtx, { includeOutgoings: true, includeOutgNotes: true }).catch(() => null),
+      supabase
+        ? supabase
+            .from("bank_recon_periods")
+            .select("month_key, is_complete, raw_cr2, completion_value")
+            .eq("client_id", sbCtx.clientId)
+            .then((r) => r?.data || [])
+            .catch(() => [])
+        : Promise.resolve([]),
+    ]);
+
+    tki = tkiRes;
+
+    if (relBundleRes) {
+      const hasConf = Boolean(
+        relBundleRes.tabHeaders?.Confirmed || (relBundleRes.jobsByTab?.Confirmed || []).length > 0
+      );
+      const hasPipe = Boolean(
+        relBundleRes.tabHeaders?.Pipeline || (relBundleRes.jobsByTab?.Pipeline || []).length > 0
+      );
+      const isJobCosting = isJobCostingStyle({
+        d11Val: tki?.job_costing_style || "",
+        headers: [],
+      });
+      confirmedJobs = hasConf
+        ? buildPortalJobsDirectFromBundle(relBundleRes, "Confirmed", {
+            isJobCosting,
+            extLinksMap: extLinksRes,
+          })
+        : [];
+      pipelineJobs = hasPipe
+        ? buildPortalJobsDirectFromBundle(relBundleRes, "Pipeline", {
+            isJobCosting,
+            extLinksMap: extLinksRes,
+          })
+        : [];
+    } else if (sheets && clientSheetId) {
+      const { buildPortalKeyDataPayload } = await import("../pages/api/portal/key-data.js");
+      const kd = await buildPortalKeyDataPayload({ sheets, clientSheetId, clientName });
+      confirmedJobs = kd?.jobs?.confirmed || [];
+      pipelineJobs = kd?.jobs?.pipeline || [];
+    }
+
+    const accountingTool = String(tki?.accounting_tool || "None").trim() || "None";
+    const { currencyCode } = resolveCurrencyMeta(tki);
+
+    if (masterBundleRes) {
+      const cfg = masterBundleRes.config || {};
+      const rawCa1Excl =
+        cfg?.dir_comp_controls?.ca1Excl ??
+        cfg?.jnl_app_list_meta?.headerRows?.[0]?.[78] ??
+        "Yes";
+      excludeDeleted = String(rawCa1Excl).trim().toLowerCase() !== "no";
+
+      const rawAcctRows = Array.isArray(masterBundleRes.accountingDirectCosts)
+        ? masterBundleRes.accountingDirectCosts
+        : [];
+      accountingDirectCosts = rawAcctRows.map((rec) =>
+        normalizeAccountingDirectCostDbRow(rec, accountingTool, currencyCode)
+      );
+    }
+
+    const extracted = extractOutgoingsAndMonthlyContractors(inputsBundleRes, tki, reconRes);
+    outgoingsAppIdSet = extracted.outgoingsAppIdSet;
+    monthlyContractors = extracted.monthlyContractors;
+    availableContractorMonths = extracted.availableContractorMonths;
+  } else if (sheets && clientSheetId) {
+    const { buildPortalKeyDataPayload } = await import("../pages/api/portal/key-data.js");
+    const kd = await buildPortalKeyDataPayload({ sheets, clientSheetId, clientName });
+    confirmedJobs = kd?.jobs?.confirmed || [];
+    pipelineJobs = kd?.jobs?.pipeline || [];
+  }
+
+  const accountingTool = String(tki?.accounting_tool || "None").trim() || "None";
+  const { currencySymbol, currencyCode, thousandsSeparator } = resolveCurrencyMeta(tki);
+  const tenantVatRate =
+    tki?.vat_rate !== null && tki?.vat_rate !== undefined && Number.isFinite(Number(tki.vat_rate))
+      ? Number(tki.vat_rate)
+      : 0.2;
+  const todayYmd = getTodayLocalIsoDate();
+  const pulseStartYmd = parseInvoiceDateToYmd(tki?.fy_start_date || tki?.sheet_fy_start_date || "");
+  const fyBounds = computeCurrentFyBounds(tki?.fy_start_date || tki?.sheet_fy_start_date || "", todayYmd);
+
+  const mode = String(tki?.revenue_or_income_mode || "Revenue").trim() || "Revenue";
+  const rawDcMode = String(tki?.direct_costs_mode || "Contractors").trim();
+  const directCostsMode =
+    mode === "Income" || rawDcMode.toLowerCase().includes("pass")
+      ? "Pass-through"
+      : "Contractors";
+
+  const contractorCategories = Array.isArray(tki?.contractor_categories) ? tki.contractor_categories : [];
+  const passThroughCategories = Array.isArray(tki?.passthrough_categories) ? tki.passthrough_categories : [];
+
+  const assembled = assembleUnifiedPortalDirectCosts({
+    confirmedJobs,
+    pipelineJobs,
+    accountingDirectCosts,
+    outgoingsAppIdSet,
+    directCostsMode,
+    contractorCategories,
+    passThroughCategories,
+    excludeDeleted,
+    tenantVatRate,
+    tenantCurrencyCode: currencyCode,
+    thousandsSeparator,
+    todayYmd,
+    pulseStartYmd,
+  });
+
+  const jobsById = Object.create(null);
+  for (const j of [...confirmedJobs, ...pipelineJobs]) {
+    if (j?.id && !Object.prototype.hasOwnProperty.call(jobsById, j.id)) {
+      jobsById[j.id] = j;
+    }
+  }
+
+  return {
+    _schemaV: 1,
+    _cachedAt: new Date().toISOString(),
+    mode,
+    directCostsMode,
+    accountingTool,
+    hasAccountingIntegration: hasActiveAccountingIntegration(accountingTool),
+    currencySymbol,
+    currencyCode,
+    thousandsSeparator,
+    vatRate: tenantVatRate,
+    pulseStartYmd,
+    hasPrePulseItems: assembled.hasPrePulseItems,
+    fyStartYmd: fyBounds.fyStartYmd,
+    fyEndYmd: fyBounds.fyEndYmd,
+    todayYmd,
+    items: assembled.items,
+    jobEntriesCount: assembled.jobEntriesCount,
+    unassignedCount: assembled.unassignedCount,
+    jobsById,
+    monthlyContractors: directCostsMode === "Contractors" ? monthlyContractors : [],
+    availableContractorMonths: directCostsMode === "Contractors" ? availableContractorMonths : [],
+  };
+}

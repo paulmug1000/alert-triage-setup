@@ -52,6 +52,7 @@ export function ScenariosSavedToolbar({
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
       <div
+        className="scenarios-saved-card"
         style={{
           ...CARD_STYLE,
           padding: "12px 16px",
@@ -63,12 +64,16 @@ export function ScenariosSavedToolbar({
         }}
       >
         {/* Left: Saved Scenario Selector & Save Controls */}
-        <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+        <div
+          className="scenarios-saved-select-group"
+          style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}
+        >
           <label htmlFor="saved-scenario-select" style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>
             Saved scenario
           </label>
           <select
             id="saved-scenario-select"
+            className="scenarios-saved-select"
             value={activeScenarioId}
             onChange={(e) => onSelectScenario(e.target.value)}
             disabled={loadingScenarios}
@@ -124,6 +129,7 @@ export function ScenariosSavedToolbar({
 
         {/* Right: Mode Switcher */}
         <div
+          className="scenarios-mode-switcher"
           style={{
             display: "inline-flex",
             background: "#f1f5f9",
@@ -134,8 +140,8 @@ export function ScenariosSavedToolbar({
           }}
         >
           {[
-            { id: "pnl", label: "Annual P&L" },
-            { id: "runway", label: "Cash runway" },
+            { id: "pnl", label: "Performance" },
+            { id: "runway", label: "Cashflow" },
           ].map((tab) => {
             const active = viewMode === tab.id;
             return (
@@ -292,6 +298,30 @@ export function ScenariosSavedToolbar({
           {scenarioError || scenarioSuccess}
         </div>
       )}
+      <style jsx>{`
+        @media (max-width: 640px) {
+          .scenarios-saved-card {
+            padding: 10px 12px !important;
+            gap: 10px !important;
+          }
+          .scenarios-saved-select-group {
+            width: 100%;
+          }
+          .scenarios-saved-select {
+            min-width: 0 !important;
+            width: 100% !important;
+            flex: 1 1 160px;
+          }
+          .scenarios-mode-switcher {
+            width: 100%;
+            display: flex !important;
+          }
+          .scenarios-mode-switcher button {
+            flex: 1 1 0%;
+            text-align: center;
+          }
+        }
+      `}</style>
     </div>
   );
 }
@@ -367,7 +397,7 @@ export function ScenariosMultiYearPlanners({
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
       {!isSenior && (
-        <div style={CARD_STYLE}>
+        <div className="scenarios-planner-card" style={CARD_STYLE}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
             <button
               type="button"
@@ -412,7 +442,7 @@ export function ScenariosMultiYearPlanners({
           </div>
 
           {openHires && (
-            <div style={{ marginTop: "12px", overflowX: "auto" }}>
+            <div style={{ marginTop: "12px", overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
               {roleHires.length === 0 ? (
                 <div style={{ fontSize: "12.5px", color: "#64748b", padding: "8px 0" }}>
                   No planned roles yet. Add a role to model multi-year salary, employer NIC (13.8%), and pension (3%) costs across P&L and cashflow.
@@ -547,7 +577,7 @@ export function ScenariosMultiYearPlanners({
       )}
 
       {/* Recurring Multi-Year Adjustments */}
-      <div style={CARD_STYLE}>
+      <div className="scenarios-planner-card" style={CARD_STYLE}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
           <button
             type="button"
@@ -592,7 +622,7 @@ export function ScenariosMultiYearPlanners({
         </div>
 
         {openRec && (
-          <div style={{ marginTop: "12px", overflowX: "auto" }}>
+          <div style={{ marginTop: "12px", overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
             {recurringAdjustments.length === 0 ? (
               <div style={{ fontSize: "12.5px", color: "#64748b", padding: "8px 0" }}>
                 No recurring items yet. Add recurring revenue or expense changes spanning multiple months or financial years.
@@ -694,6 +724,13 @@ export function ScenariosMultiYearPlanners({
           </div>
         )}
       </div>
+      <style jsx>{`
+        @media (max-width: 640px) {
+          .scenarios-planner-card {
+            padding: 12px !important;
+          }
+        }
+      `}</style>
     </div>
   );
 }
@@ -778,13 +815,13 @@ export function ScenariosCashRunwayPanel({
       const baseLines =
         Math.abs(baseNet) >= 1
           ? [
-              {
-                key: "baseline_cash_flow",
-                label: baseNet >= 0 ? "Baseline forecast net inflow" : "Baseline forecast net outflow",
-                amount: baseNet,
-                entities: [],
-              },
-            ]
+            {
+              key: "baseline_cash_flow",
+              label: baseNet >= 0 ? "Baseline forecast net inflow" : "Baseline forecast net outflow",
+              amount: baseNet,
+              entities: [],
+            },
+          ]
           : [];
       return {
         monthIdx: tIdx,
@@ -840,14 +877,14 @@ export function ScenariosCashRunwayPanel({
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
       {/* Controls & KPI Summary */}
-      <div style={CARD_STYLE}>
+      <div className="scenarios-runway-card" style={CARD_STYLE}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "12px", marginBottom: "14px" }}>
           <div>
             <h3 style={{ margin: 0, fontSize: "15px", fontWeight: 700, color: "#0047AB" }}>
-              Multi-year cash runway
+              Cashflow forecast
             </h3>
             <p style={{ margin: "3px 0 0", fontSize: "12px", color: "#64748b" }}>
-              Baseline cash reflects the cashflow forecast (excluding NB to find). Scenario deltas include collection lag on revenue, payroll (0% VAT), supplier and direct costs (+VAT), quarterly VAT settlements, and Month-9 corporation tax.
+              Baseline cash reflects the cashflow forecast (excluding NB to find). Scenario deltas include collection lag on revenue, payroll, supplier and direct costs (+VAT), quarterly VAT settlements, and corporation tax.
             </p>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
@@ -896,7 +933,10 @@ export function ScenariosCashRunwayPanel({
           </div>
         )}
 
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: "10px", marginBottom: "14px" }}>
+        <div
+          className="scenarios-runway-kpis"
+          style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: "10px", marginBottom: "14px" }}
+        >
           <div style={{ padding: "10px 12px", borderRadius: "8px", border: "1px solid #e2e8f0", background: "#f8fafc" }}>
             <div style={{ fontSize: "11px", fontWeight: 600, color: "#64748b" }}>Ending scenario cash</div>
             <div style={{ fontSize: "16px", fontWeight: 800, color: summary.endScenarioCash < 0 ? "#b91c1c" : "#0f172a", marginTop: "2px" }}>
@@ -955,7 +995,10 @@ export function ScenariosCashRunwayPanel({
                 </g>
               ))}
             </svg>
-            <div style={{ display: "flex", gap: "18px", fontSize: "11.5px", color: "#475569", justifyContent: "center", marginTop: "4px" }}>
+            <div
+              className="scenarios-runway-legend"
+              style={{ display: "flex", flexWrap: "wrap", gap: "6px 14px", fontSize: "11.5px", color: "#475569", justifyContent: "center", marginTop: "4px" }}
+            >
               <span>— <strong style={{ color: "#0047AB" }}>Scenario closing balance</strong></span>
               <span>- - <strong style={{ color: "#64748b" }}>Baseline closing balance</strong></span>
               <span>- - <strong style={{ color: "#dc2626" }}>Zero cash line</strong></span>
@@ -965,15 +1008,18 @@ export function ScenariosCashRunwayPanel({
       </div>
 
       {/* Adjusted Cashflow Forecast Table */}
-      <div style={CARD_STYLE}>
+      <div className="scenarios-runway-card" style={CARD_STYLE}>
         <h4 style={{ margin: "0 0 10px", fontSize: "13.5px", fontWeight: 700, color: "#0f172a" }}>
           Adjusted cashflow forecast
         </h4>
-        <div style={{ overflowX: "auto", maxHeight: "420px" }}>
+        <div
+          className="scenarios-runway-scroll"
+          style={{ overflowX: "auto", maxHeight: "420px", WebkitOverflowScrolling: "touch" }}
+        >
           <table style={{ width: "100%", minWidth: "740px", borderCollapse: "collapse", fontSize: "12px" }}>
             <thead>
-              <tr style={{ background: "#0047AB", color: "#ffffff", position: "sticky", top: 0 }}>
-                <th style={{ padding: "8px 10px", textAlign: "left" }}>Month</th>
+              <tr style={{ background: "#0047AB", color: "#ffffff", position: "sticky", top: 0, zIndex: 3 }}>
+                <th style={{ padding: "8px 10px", textAlign: "left", position: "sticky", left: 0, zIndex: 4, background: "#0047AB", borderRight: "1px solid rgba(255,255,255,0.2)" }}>Month</th>
                 <th style={{ padding: "8px 10px", textAlign: "right" }}>Baseline closing</th>
                 <th style={{ padding: "8px 10px", textAlign: "right" }}>Rev cash delta</th>
                 <th style={{ padding: "8px 10px", textAlign: "right" }}>Staff & exp delta</th>
@@ -1002,29 +1048,29 @@ export function ScenariosCashRunwayPanel({
                       : null;
                   const snap = compareApi
                     ? createFigureSnapshot({
-                        sourceType: isBaseClosing ? "cash_excl" : "scenario",
-                        sourceBadge:
-                          isBaseClosing
-                            ? "Cashflow baseline"
-                            : cleanScenName
-                              ? `Scenario: ${cleanScenName}`
-                              : "Scenario",
-                        scenarioKey: isBaseClosing ? "base_runway" : `${scenarioSignature}_runway`,
-                        scenarioName: cleanScenName,
-                        label: isBaseClosing || isScenClosing ? "Closing balance" : colLabel,
-                        isCash: true,
-                        fyLabel: m.fyLabel,
-                        periodLabel: m.label,
-                        periodKey: `${m.fyLabel}::runway_${m.globalIdx}`,
-                        rawValue: valNum,
-                        displayValue: dispText,
-                        periodStatus: m.isActual ? "actual" : "scenario",
-                        monthIdx: isBaseClosing || isScenClosing ? tIdx : m.mIdx,
-                        currencySymbol,
-                        thousandsSeparator,
-                        isSenior,
-                        cashBridgeTimeline: closingTimeline,
-                      })
+                      sourceType: isBaseClosing ? "cash_excl" : "scenario",
+                      sourceBadge:
+                        isBaseClosing
+                          ? "Cashflow baseline"
+                          : cleanScenName
+                            ? `Scenario: ${cleanScenName}`
+                            : "Scenario",
+                      scenarioKey: isBaseClosing ? "base_runway" : `${scenarioSignature}_runway`,
+                      scenarioName: cleanScenName,
+                      label: isBaseClosing || isScenClosing ? "Closing balance" : colLabel,
+                      isCash: true,
+                      fyLabel: m.fyLabel,
+                      periodLabel: m.label,
+                      periodKey: `${m.fyLabel}::runway_${m.globalIdx}`,
+                      rawValue: valNum,
+                      displayValue: dispText,
+                      periodStatus: m.isActual ? "actual" : "scenario",
+                      monthIdx: isBaseClosing || isScenClosing ? tIdx : m.mIdx,
+                      currencySymbol,
+                      thousandsSeparator,
+                      isSenior,
+                      cashBridgeTimeline: closingTimeline,
+                    })
                     : null;
                   const ord = snap ? compareApi.getSelectionOrder(snap.id) : 0;
                   const cStyle = getCompareCellOverlayStyle({
@@ -1062,7 +1108,7 @@ export function ScenariosCashRunwayPanel({
                 };
                 return (
                   <tr key={m.globalIdx} style={{ borderBottom: "1px solid #f1f5f9", background: "#ffffff" }}>
-                    <td style={{ padding: "6px 10px", fontWeight: 600, color: "#0f172a" }}>{m.label} <span style={{ color: "#64748b", fontWeight: 400 }}>({m.fyLabel})</span></td>
+                    <td style={{ padding: "6px 10px", fontWeight: 600, color: "#0f172a", position: "sticky", left: 0, zIndex: 1, background: "#ffffff", borderRight: "1px solid #e2e8f0", whiteSpace: "nowrap" }}>{m.label} <span style={{ color: "#64748b", fontWeight: 400 }}>({m.fyLabel})</span></td>
                     {makeRunwayCell("Baseline closing", m.baselineClosing, fmtMoney(m.baselineClosing), { color: "#475569" })}
                     {makeRunwayCell("Rev cash delta", m.revCashInDelta || 0, m.revCashInDelta ? fmtMoney(m.revCashInDelta) : "—", { color: m.revCashInDelta >= 0 ? "#047857" : "#b91c1c" })}
                     {makeRunwayCell("Staff & exp delta", costDelta || 0, costDelta ? fmtMoney(costDelta) : "—", { color: costDelta >= 0 ? "#047857" : "#b91c1c" })}
@@ -1075,6 +1121,20 @@ export function ScenariosCashRunwayPanel({
           </table>
         </div>
       </div>
+      <style jsx>{`
+        @media (max-width: 640px) {
+          .scenarios-runway-card {
+            padding: 12px !important;
+          }
+          .scenarios-runway-kpis {
+            grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+            gap: 8px !important;
+          }
+          .scenarios-runway-legend {
+            font-size: 11px !important;
+          }
+        }
+      `}</style>
     </div>
   );
 }

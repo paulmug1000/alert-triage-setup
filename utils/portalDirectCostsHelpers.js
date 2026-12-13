@@ -1,0 +1,1583 @@
+import {
+  isPlaceholderExpense,
+  canonicalizeExpenseStatus,
+  classifyExpenseCategory,
+  getTodayLocalIsoDate,
+  isNoEndDateSentinel,
+} from "./helpers.js";
+import { isContractorCategoryHeader } from "./contractorCategoriesHelpers.js";
+import { parseMoney, extractDirectCostVendorInfo } from "../services/deepDiveHelper.js";
+import {
+  parseInvoiceDateToYmd,
+  formatInvoiceDateDdMmmYy,
+  formatJobDateRangeLabel,
+  addDaysToYmd,
+  diffDaysBetweenYmd,
+  getDefaultMonthBounds,
+  computeCurrentFyBounds,
+  resolveDateWindowBounds,
+  isAllDatesActionFilter,
+} from "./portalInvoicesHelpers.js";
+
+export {
+  parseInvoiceDateToYmd,
+  formatInvoiceDateDdMmmYy,
+  formatJobDateRangeLabel,
+  addDaysToYmd,
+  diffDaysBetweenYmd,
+  computeCurrentFyBounds,
+  resolveDateWindowBounds,
+  isAllDatesActionFilter,
+};
+
+const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+export const ALLOWED_DIRECT_COST_FILTERS = Object.freeze([
+  "all",
+  "none",
+  "received",
+  "partPaid",
+  "paid",
+  "overdue",
+  "overdueToReceive",
+  "unassigned",
+  "awaiting",
+  "attention",
+]);
+
+export const ALLOWED_DIRECT_COST_SORTS = Object.freeze([
+  "vendorAsc",
+  "vendorDesc",
+  "descriptionAsc",
+  "descriptionDesc",
+  "jobNameAsc",
+  "jobNameDesc",
+  "amountAsc",
+  "amountDesc",
+  "statusAsc",
+  "statusDesc",
+  "recDateAsc",
+  "recDateDesc",
+  "daysToPayAsc",
+  "daysToPayDesc",
+  "paymentDateAsc",
+  "paymentDateDesc",
+]);
+
+function round2(n) {
+  return Math.round((Number(n) || 0) * 100) / 100;
+}
+
+export function normalizeDirectCostAppIdKey(appId) {
+  return String(appId || "")
+    .replace(/^['#]+/, "")
+    .trim()
+    .toLowerCase();
+}
+
+export function isAutoPlaceholderExpenseId(appId) {
+  const s = String(appId || "").trim().toUpperCase();
+  return s.startsWith("PLACE");
+}
+
+function isInternalAppIdText(str) {
+  const s = String(str || "").replace(/^['#]+/, "").trim();
+  if (!s) return true;
+  if (/^(?:PLACE|MANUAL|UNRECON)[-_A-Z0-9]*$/i.test(s)) return true;
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:-L[a-zA-Z0-9_]+|-\d{1,3}|-part\d+)?$/i.test(s)) {
+    return true;
+  }
+  return false;
+}
+
+function parseDaysNumber(rawDays, fallback = 30) {
+  if (rawDays === null || rawDays === undefined || rawDays === "") return fallback;
+  const cleaned = String(rawDays).replace(/[^\d.-]/g, "").trim();
+  if (!cleaned) return fallback;
+  const n = parseInt(cleaned, 10);
+  if (!Number.isFinite(n) || n < 0 || n > 3650) return fallback;
+  return n;
+}
+
+function parseYesNoVat(vatVal, defaultYes = true) {
+  const s = String(vatVal ?? "").trim().toLowerCase();
+  if (!s) return defaultYes;
+  return s !== "no" && s !== "false" && s !== "0";
+}
+
+function resolveDisplayJobName(job) {
+  const metaSeries = String(job?.varRetainerMeta?.seriesName || "").trim();
+  if (metaSeries) return metaSeries;
+  const raw = String(job?.jobName || "").trim();
+  if (job?.isVariableRetainer) {
+    return raw.replace(/\s*-\s*[A-Za-z]{3}\s+\d{4}$/, "").trim() || raw;
+  }
+  return raw;
+}
+
+export function resolvePortalDirectCostCanonicalStatus({
+  isPlaceholder = false,
+  slotStatuses = [],
+  acctStatus = "",
+  amountPaid = 0,
+  amountDue = 0,
+  paidDate = "",
+  isCreditNote = false,
+  hasBalanceTranche = false,
+} = {}) {
+  const normalizedAcct = String(acctStatus || "").trim().toUpperCase();
+  const normalizedSlots = (slotStatuses || [])
+    .map((s) => canonicalizeExpenseStatus(s))
+    .filter(Boolean);
+
+  if (isPlaceholder) {
+    if (normalizedSlots.some((s) => s === "Paid")) return "Paid";
+    if (normalizedSlots.some((s) => s.toLowerCase().includes("part-paid"))) return "Part-paid";
+    if (normalizedSlots.some((s) => s === "Received")) return "Received";
+    return "None";
+  }
+
+  if (
+    hasBalanceTranche ||
+    normalizedSlots.some((s) => s.toLowerCase().includes("part-paid")) ||
+    (!isCreditNote && Math.abs(Number(amountPaid) || 0) > 0.01 && Math.abs(Number(amountDue) || 0) > 0.01)
+  ) {
+    const allSlotsPaid =
+      normalizedSlots.length > 0 &&
+      normalizedSlots.every((s) => s === "Paid" || s.toLowerCase().includes("part-paid (paid)"));
+    if (
+      normalizedAcct === "PAID" ||
+      (allSlotsPaid && Math.abs(Number(amountDue) || 0) <= 0.01 && !hasBalanceTranche)
+    ) {
+      return "Paid";
+    }
+    return "Part-paid";
+  }
+
+  if (
+    normalizedAcct === "PAID" ||
+    (Boolean(paidDate) && Math.abs(Number(amountDue) || 0) <= 0.01) ||
+    normalizedSlots.some((s) => s === "Paid")
+  ) {
+    return "Paid";
+  }
+
+  if (
+    normalizedAcct === "AUTHORISED" ||
+    normalizedAcct === "AUTHORIZED" ||
+    normalizedAcct === "SUBMITTED" ||
+    normalizedAcct === "DRAFT" ||
+    normalizedAcct === "OPEN" ||
+    normalizedAcct === "AWAITING PAYMENT" ||
+    normalizedAcct === "RECEIVED" ||
+    normalizedSlots.some((s) => s === "Received") ||
+    normalizedAcct !== ""
+  ) {
+    return "Received";
+  }
+
+  return normalizedSlots.length > 0 ? "Received" : "None";
+}
+
+function buildDirectCostLabels({
+  matchedAcct = null,
+  slotDesc = "",
+  rawSlotVendor = "",
+  isPlaceholder = false,
+  isPassThrough = false,
+}) {
+  const acctSupplier = String(matchedAcct?.supplierName || "").trim();
+  const acctDesc = String(matchedAcct?.description || "").trim();
+  const acctLineSummary = String(matchedAcct?.lineSummary || "").trim();
+  const acctRef = String(matchedAcct?.reference || "").trim();
+  const acctAccountName = String(matchedAcct?.accountName || "").trim();
+  const cleanSlotDesc = String(slotDesc || "").trim();
+
+  // When legacy/grid ingestion copied combined "Supplier (Bill desc)" into both supplier_name and description,
+  // let extractDirectCostVendorInfo split the trailing "(...)" cleanly rather than treating the whole string as vendor.
+  const isDuplicatedCombinedSupplier = Boolean(
+    acctSupplier &&
+    acctDesc &&
+    acctSupplier.toLowerCase() === acctDesc.toLowerCase() &&
+    /^.+\s*\([^()]+\)$/.test(acctSupplier)
+  );
+  const explicitVendorInput = (isDuplicatedCombinedSupplier ? "" : acctSupplier) || rawSlotVendor;
+
+  const vendorInfo = extractDirectCostVendorInfo(
+    {
+      vendor: explicitVendorInput,
+      desc: cleanSlotDesc || acctDesc,
+      costType: isPassThrough ? "pass_through" : (matchedAcct?.costType || ""),
+    },
+    isPassThrough
+  );
+
+  let supplier = vendorInfo.hasVendor ? vendorInfo.vendor : "";
+  if (isInternalAppIdText(supplier)) supplier = "";
+
+  if (isPlaceholder) {
+    const meaningfulDesc =
+      cleanSlotDesc &&
+      !/^placeholder(?:\s*-\s*(?:auto|manual))?$/i.test(cleanSlotDesc) &&
+      !isInternalAppIdText(cleanSlotDesc)
+        ? cleanSlotDesc
+        : "";
+    return {
+      supplier,
+      displayDescription: meaningfulDesc || "Placeholder cost",
+      secondaryDescription: "",
+      reference: "",
+      lineSummary: "",
+      accountName: "",
+    };
+  }
+
+  let primaryDesc =
+    acctLineSummary ||
+    vendorInfo.billDesc ||
+    (cleanSlotDesc && cleanSlotDesc.toLowerCase() !== supplier.toLowerCase() ? cleanSlotDesc : "") ||
+    (acctDesc && acctDesc.toLowerCase() !== supplier.toLowerCase() ? acctDesc : "") ||
+    acctRef ||
+    acctAccountName ||
+    "";
+
+  if (isInternalAppIdText(primaryDesc)) primaryDesc = acctRef || acctAccountName || "";
+
+  let secondaryDesc = "";
+  if (acctRef && primaryDesc && acctRef.toLowerCase() !== primaryDesc.toLowerCase() && !isInternalAppIdText(acctRef)) {
+    secondaryDesc = acctRef;
+  } else if (
+    acctAccountName &&
+    primaryDesc &&
+    acctAccountName.toLowerCase() !== primaryDesc.toLowerCase() &&
+    !isInternalAppIdText(acctAccountName)
+  ) {
+    secondaryDesc = acctAccountName;
+  }
+
+  if (!supplier && primaryDesc) {
+    // Keep supplier clean when only a description/vendor string exists on manual items
+    supplier = cleanSlotDesc || acctDesc || "";
+    if (isInternalAppIdText(supplier)) supplier = "";
+  }
+
+  return {
+    supplier,
+    displayDescription: primaryDesc || (supplier ? "" : "Direct cost"),
+    secondaryDescription: secondaryDesc,
+    reference: isInternalAppIdText(acctRef) ? "" : acctRef,
+    lineSummary: acctLineSummary,
+    accountName: acctAccountName,
+  };
+}
+
+/**
+ * Assembles the unified, deduplicated Portal Direct Costs list from Confirmed jobs,
+ * Pipeline jobs (real non-placeholder bills only), and relational `accounting_direct_costs`
+ * (including unassigned bills matching the tenant's direct costs mode and excluding bills
+ * already assigned to Monthly Contractors rows on Outgoings).
+ */
+export function assembleUnifiedPortalDirectCosts({
+  confirmedJobs = [],
+  pipelineJobs = [],
+  accountingDirectCosts = [],
+  outgoingsAppIdSet = new Set(),
+  directCostsMode = "Pass-through",
+  contractorCategories = [],
+  passThroughCategories = [],
+  excludeDeleted = true,
+  tenantVatRate = 0.2,
+  tenantCurrencyCode = "GBP",
+  thousandsSeparator = ",",
+  todayYmd = getTodayLocalIsoDate(),
+  pulseStartYmd = "",
+} = {}) {
+  const cleanToday = parseInvoiceDateToYmd(todayYmd) || getTodayLocalIsoDate();
+  const cleanPulseStart = parseInvoiceDateToYmd(pulseStartYmd);
+  const baseCurrency = String(tenantCurrencyCode || "GBP").trim().toUpperCase() || "GBP";
+  const safeVatRate = Number.isFinite(Number(tenantVatRate)) ? Math.max(0, Number(tenantVatRate)) : 0.2;
+  const effMode =
+    String(directCostsMode || "Pass-through").trim().toLowerCase().includes("pass")
+      ? "Pass-through"
+      : "Contractors";
+  const isPassThroughMode = effMode === "Pass-through";
+
+  const outgoingsKeys = new Set();
+  if (outgoingsAppIdSet instanceof Set || Array.isArray(outgoingsAppIdSet)) {
+    for (const k of outgoingsAppIdSet) {
+      const norm = normalizeDirectCostAppIdKey(k);
+      if (norm) outgoingsKeys.add(norm);
+    }
+  }
+
+  // 1. Index accounting direct costs (skipping VOIDED / DELETED when configured)
+  const visibleAcctRows = [];
+  const acctById = new Map();
+  const acctByAppIdKey = new Map();
+
+  for (const rawAcct of accountingDirectCosts || []) {
+    if (!rawAcct) continue;
+    const upperSt = String(rawAcct.status || "").trim().toUpperCase();
+    if (excludeDeleted && (upperSt === "VOIDED" || upperSt === "DELETED")) continue;
+
+    const cleanExtId = String(rawAcct.externalId ?? rawAcct.external_id ?? "").replace(/^['#]+/, "").trim();
+    const normKey = normalizeDirectCostAppIdKey(cleanExtId);
+
+    const normRec = {
+      ...rawAcct,
+      id: rawAcct.id || null,
+      externalId: cleanExtId,
+      appIdKey: normKey,
+      costType: rawAcct.costType ?? rawAcct.cost_type ?? "",
+      supplierName: String(rawAcct.supplierName ?? rawAcct.supplier_name ?? "").trim(),
+      description: String(rawAcct.description ?? "").trim(),
+      accountCode: String(rawAcct.accountCode ?? rawAcct.account_code ?? "").trim(),
+      accountName: String(rawAcct.accountName ?? rawAcct.account_name ?? "").trim(),
+      txnDate: rawAcct.txnDate ?? rawAcct.txn_date ?? "",
+      dueDate: rawAcct.dueDate ?? rawAcct.due_date ?? "",
+      paidDate: rawAcct.paidDate ?? rawAcct.paid_date ?? "",
+      reference: String(rawAcct.reference ?? "").trim(),
+      currencyCode: String(rawAcct.currencyCode ?? rawAcct.currency_code ?? baseCurrency).trim().toUpperCase() || baseCurrency,
+      currencyRate: Number(rawAcct.currencyRate ?? rawAcct.currency_rate ?? 1) || 1,
+      status: String(rawAcct.status ?? "").trim(),
+      netAmountGbp: Number(rawAcct.netAmountGbp ?? rawAcct.net_amount ?? 0) || 0,
+      vatAmountGbp: Number(rawAcct.vatAmountGbp ?? rawAcct.vat_amount ?? 0) || 0,
+      grossAmountGbp: Number(rawAcct.grossAmountGbp ?? rawAcct.gross_amount ?? 0) || 0,
+      amountPaidGbp: Number(rawAcct.amountPaidGbp ?? rawAcct.amount_paid ?? 0) || 0,
+      amountDueGbp: Number(rawAcct.amountDueGbp ?? rawAcct.amount_due ?? 0) || 0,
+      nativeNetAmount: Number(rawAcct.nativeNetAmount ?? rawAcct.net_amount ?? 0) || 0,
+      nativeGrossAmount: Number(rawAcct.nativeGrossAmount ?? rawAcct.gross_amount ?? 0) || 0,
+      lineSummary: String(rawAcct.lineSummary || "").trim(),
+      lineCount: Number(rawAcct.lineCount || 0),
+      isCreditNote: Boolean(rawAcct.isCreditNote),
+    };
+
+    visibleAcctRows.push(normRec);
+    if (normRec.id) acctById.set(String(normRec.id), normRec);
+    if (normKey && !acctByAppIdKey.has(normKey)) acctByAppIdKey.set(normKey, normRec);
+  }
+
+  const matchedAcctIds = new Set();
+  const matchedAppKeys = new Set();
+  const realCostGroups = new Map();
+  const placeholderItems = [];
+  const jobCostStatsMap = new Map(); // jobStatsKey -> { committedDirectCosts, siblingIds }
+
+  const getAcctGroupKey = (acct, fallbackAppKey = "") => {
+    if (acct?.id) return `acct:${acct.id}`;
+    if (acct?.appIdKey) return `appid:${acct.appIdKey}`;
+    return `appid:${fallbackAppKey}`;
+  };
+
+  // Precompute Variable Retainer series full date bounds (matching PortalInvoicesView)
+  const varSeriesRowsMap = new Map();
+  for (const job of confirmedJobs || []) {
+    if (!job?.isVariableRetainer) continue;
+    const sKey = `${String(job.client || "").trim().toLowerCase()}|||${resolveDisplayJobName(job).toLowerCase()}`;
+    if (!varSeriesRowsMap.has(sKey)) varSeriesRowsMap.set(sKey, []);
+    varSeriesRowsMap.get(sKey).push(job);
+  }
+  const varSeriesBoundsMap = new Map();
+  for (const [sKey, mList] of varSeriesRowsMap.entries()) {
+    const sorted = [...mList].sort((a, b) => {
+      const ya = parseInvoiceDateToYmd(a.startDate);
+      const yb = parseInvoiceDateToYmd(b.startDate);
+      if (ya && yb && ya !== yb) return ya < yb ? -1 : 1;
+      if (ya && !yb) return -1;
+      if (!ya && yb) return 1;
+      return (a.rowNumber || 0) - (b.rowNumber || 0);
+    });
+    const firstM = sorted[0];
+    const lastM = sorted[sorted.length - 1];
+    const meta = lastM.varRetainerMeta || firstM.varRetainerMeta || {};
+    const seriesStartDate = parseInvoiceDateToYmd(firstM.startDate);
+    const seriesNoEndDate = Boolean(
+      meta.noEndDate ||
+      isNoEndDateSentinel(meta.endDate) ||
+      (!meta.endDate && (lastM.noEndDate || isNoEndDateSentinel(lastM.endDate)))
+    );
+    const seriesEndDate = seriesNoEndDate
+      ? "No end date"
+      : (parseInvoiceDateToYmd(meta.endDate) || parseInvoiceDateToYmd(lastM.endDate));
+    varSeriesBoundsMap.set(sKey, {
+      startDate: seriesStartDate,
+      endDate: seriesEndDate,
+      noEndDate: seriesNoEndDate,
+    });
+  }
+
+  let manualSeq = 0;
+
+  const processJobList = (jobs, isPipeline) => {
+    for (const job of jobs || []) {
+      if (!job) continue;
+      const rawExps = Array.isArray(job.directExpenses) ? job.directExpenses : [];
+      const jStatsKey = String(job.jobUuid || job.id || `${job.type}:${job.rowNumber}:${job.jobName}`);
+      let committedDirectCosts = 0;
+
+      for (let slotIdx = 0; slotIdx < rawExps.length; slotIdx++) {
+        const exp = rawExps[slotIdx];
+        if (!exp) continue;
+
+        const rawDesc = String(exp.desc ?? exp.description ?? "").trim();
+        const rawAppId = String(exp.appId || "").replace(/^['#]+/, "").trim();
+        const rawStatus = canonicalizeExpenseStatus(exp.status || "");
+        const slotAmt = parseMoney(exp.amount, thousandsSeparator) || 0;
+        const slotRecYmd = parseInvoiceDateToYmd(exp.recDate || exp.sendDate || exp.date);
+        const slotDays = parseDaysNumber(exp.days, 30);
+        const slotVatYes = parseYesNoVat(exp.vat, true);
+
+        const isPlaceholder =
+          typeof exp.isPlaceholder === "boolean" && !rawAppId
+            ? exp.isPlaceholder
+            : isPlaceholderExpense(rawAppId, rawDesc, rawStatus);
+
+        // Pipeline jobs: ONLY include real bills (exclude placeholders / blank slots)
+        if (isPipeline && isPlaceholder) {
+          continue;
+        }
+
+        // Skip completely empty slots on Confirmed jobs
+        if (!rawDesc && !rawAppId && Math.abs(slotAmt) < 0.005 && !slotRecYmd) {
+          continue;
+        }
+
+        if (!isPlaceholder && rawStatus.toLowerCase() !== "draft") {
+          committedDirectCosts = round2(committedDirectCosts + slotAmt);
+        }
+
+        const slotRecord = {
+          slotIndex: slotIdx,
+          desc: rawDesc,
+          amount: slotAmt,
+          vat: slotVatYes ? "Yes" : "No",
+          recDate: slotRecYmd,
+          days: slotDays,
+          status: rawStatus || "None",
+          appId: rawAppId,
+          vendor: String(exp.vendor || "").trim(),
+          costType: String(exp.costType || "").trim(),
+          isChild: Boolean(exp.isChild),
+          expenseUuid: exp.expenseUuid || null,
+          accountingDirectCostId: exp.accountingDirectCostId || null,
+        };
+
+        if (isPlaceholder) {
+          placeholderItems.push({ job, slot: slotRecord });
+          continue;
+        }
+
+        const normKey = normalizeDirectCostAppIdKey(rawAppId);
+        const matchedAcct =
+          (exp.accountingDirectCostId && acctById.get(String(exp.accountingDirectCostId))) ||
+          (normKey ? acctByAppIdKey.get(normKey) : null) ||
+          null;
+
+        if (matchedAcct) {
+          if (matchedAcct.id) matchedAcctIds.add(String(matchedAcct.id));
+          if (matchedAcct.appIdKey) matchedAppKeys.add(matchedAcct.appIdKey);
+        }
+        if (normKey) matchedAppKeys.add(normKey);
+
+        const groupKey = matchedAcct
+          ? getAcctGroupKey(matchedAcct, normKey)
+          : normKey
+            ? `appid:${normKey}`
+            : `manual:${jStatsKey}:${slotIdx}:${manualSeq++}`;
+
+        if (!realCostGroups.has(groupKey)) {
+          realCostGroups.set(groupKey, {
+            id: groupKey,
+            matchedAcct: matchedAcct || null,
+            rawAppIds: new Set(),
+            jobEntriesMap: new Map(),
+            slotStatuses: [],
+            hasBalanceTranche: false,
+            firstRecDate: "",
+            firstDays: null,
+            balanceDays: null,
+            primaryExpenseUuid: null,
+            slotVendor: "",
+          });
+        }
+
+        const grp = realCostGroups.get(groupKey);
+        if (matchedAcct && !grp.matchedAcct) grp.matchedAcct = matchedAcct;
+        if (rawAppId) grp.rawAppIds.add(rawAppId);
+        if (rawStatus) grp.slotStatuses.push(rawStatus);
+        if (rawStatus.toLowerCase().includes("balance")) {
+          grp.hasBalanceTranche = true;
+          grp.balanceDays = slotDays;
+        }
+        if (slotRecYmd && !grp.firstRecDate) grp.firstRecDate = slotRecYmd;
+        if (grp.firstDays === null) grp.firstDays = slotDays;
+        if (!grp.primaryExpenseUuid && slotRecord.expenseUuid) grp.primaryExpenseUuid = slotRecord.expenseUuid;
+        if (!grp.slotVendor && slotRecord.vendor) grp.slotVendor = slotRecord.vendor;
+
+        if (!grp.jobEntriesMap.has(jStatsKey)) {
+          grp.jobEntriesMap.set(jStatsKey, {
+            job,
+            slots: [],
+            allocatedNetAmount: 0,
+            paidSlotAmount: 0,
+            balanceSlotAmount: 0,
+          });
+        }
+        const je = grp.jobEntriesMap.get(jStatsKey);
+        je.slots.push(slotRecord);
+        je.allocatedNetAmount = round2(je.allocatedNetAmount + slotAmt);
+        if (rawStatus.toLowerCase().includes("balance")) {
+          je.balanceSlotAmount = round2(je.balanceSlotAmount + slotAmt);
+        } else if (rawStatus.toLowerCase().includes("part-paid") || rawStatus === "Paid") {
+          je.paidSlotAmount = round2(je.paidSlotAmount + slotAmt);
+        }
+      }
+
+      jobCostStatsMap.set(jStatsKey, {
+        committedDirectCosts,
+        siblingIds: [],
+      });
+    }
+  };
+
+  processJobList(confirmedJobs, false);
+  processJobList(pipelineJobs, true);
+
+  const unifiedRows = [];
+  const seriesSiblingMap = new Map();
+
+  const attachJobSummary = (je) => {
+    const { job } = je;
+    const jStatsKey = String(job.jobUuid || job.id || `${job.type}:${job.rowNumber}:${job.jobName}`);
+    const dcNum = Number.isFinite(Number(job.dcNum))
+      ? Number(job.dcNum)
+      : (parseMoney(job.directCosts, thousandsSeparator) || 0);
+    const stats = jobCostStatsMap.get(jStatsKey) || { committedDirectCosts: 0 };
+    const remainingBudget = round2(dcNum - stats.committedDirectCosts);
+
+    const seriesKey = job.isVariableRetainer
+      ? `${String(job.client || "").trim().toLowerCase()}|||${resolveDisplayJobName(job).toLowerCase()}`
+      : "";
+    const seriesBounds = seriesKey ? varSeriesBoundsMap.get(seriesKey) : null;
+    const startDate = seriesBounds ? seriesBounds.startDate : parseInvoiceDateToYmd(job.startDate);
+    const noEndDate = seriesBounds
+      ? seriesBounds.noEndDate
+      : Boolean(job.noEndDate || isNoEndDateSentinel(job.endDate));
+    const endDate = noEndDate
+      ? "No end date"
+      : (seriesBounds ? seriesBounds.endDate : parseInvoiceDateToYmd(job.endDate));
+    const dateRangeLabel = formatJobDateRangeLabel({ startDate, endDate, noEndDate });
+
+    return {
+      jobId: job.id || jStatsKey,
+      statsKey: jStatsKey,
+      seriesKey,
+      jobUuid: job.jobUuid || null,
+      retainerSeriesId: job.retainerSeriesId || null,
+      rowNumber: job.rowNumber ?? null,
+      type: job.type || "Confirmed",
+      client: job.client || "",
+      jobName: String(job.jobName || "").trim(),
+      displayJobName: resolveDisplayJobName(job),
+      projectRetainer: job.projectRetainer || "Project",
+      isVariableRetainer: Boolean(job.isVariableRetainer),
+      projectCode: job.projectCode || "",
+      startDate,
+      endDate,
+      noEndDate,
+      dateRangeLabel,
+      vat: job.vat || "Yes",
+      dcNum,
+      committedDirectCosts: stats.committedDirectCosts,
+      remainingBudget,
+      allocatedNetAmount: je.allocatedNetAmount,
+      paidSlotAmount: je.paidSlotAmount,
+      balanceSlotAmount: je.balanceSlotAmount,
+      slots: je.slots,
+    };
+  };
+
+  const finalizeDirectCostRow = ({
+    id,
+    matchedAcct,
+    rawAppId,
+    isPlaceholder,
+    isAutoPlaceholderFlag,
+    isUnassigned,
+    jobEntries,
+    slotStatuses,
+    hasBalanceTranche,
+    slotRecDate,
+    slotDays,
+    balanceDays,
+    primaryExpenseUuid,
+    slotDesc = "",
+    slotVendor = "",
+  }) => {
+    const attachedJobs = (jobEntries || []).map(attachJobSummary);
+    const isMultiJobSplit = attachedJobs.length > 1;
+    const cleanAppId = String(matchedAcct?.externalId || rawAppId || "").replace(/^['#]+/, "").trim();
+
+    const currencyCode = String(matchedAcct?.currencyCode || baseCurrency).toUpperCase();
+    const currencyRate = Number(matchedAcct?.currencyRate || 1) > 0 ? Number(matchedAcct?.currencyRate || 1) : 1;
+    const isForeignCurrency = Boolean(matchedAcct && currencyCode !== baseCurrency && currencyRate !== 1);
+
+    const slotTotalNet = round2(attachedJobs.reduce((s, aj) => s + (aj.allocatedNetAmount || 0), 0));
+
+    let netAmount = 0;
+    let vatAmount = 0;
+    let grossAmount = 0;
+    let vatEstimated = false;
+    let nativeNetAmount = 0;
+    let nativeGrossAmount = 0;
+    let acctPaidGross = 0;
+    let acctDueGross = 0;
+
+    if (matchedAcct) {
+      const subBase = round2(Number(matchedAcct.netAmountGbp ?? 0));
+      const taxBase = round2(Number(matchedAcct.vatAmountGbp ?? 0));
+      const totBase = round2(Number(matchedAcct.grossAmountGbp ?? 0));
+      netAmount = subBase !== 0 ? subBase : round2(totBase - taxBase);
+      vatAmount = taxBase;
+      grossAmount = totBase !== 0 ? totBase : round2(netAmount + vatAmount);
+      nativeNetAmount = round2(Number(matchedAcct.nativeNetAmount ?? netAmount));
+      nativeGrossAmount = round2(Number(matchedAcct.nativeGrossAmount ?? grossAmount));
+      acctPaidGross = round2(Number(matchedAcct.amountPaidGbp ?? 0));
+      acctDueGross = round2(Number(matchedAcct.amountDueGbp ?? 0));
+    } else {
+      netAmount = slotTotalNet;
+      vatAmount = round2(
+        attachedJobs.reduce((sum, aj) => {
+          const allNoVat = (aj.slots || []).length > 0 && (aj.slots || []).every((sl) => String(sl.vat || "Yes").toLowerCase() === "no");
+          return sum + (allNoVat ? 0 : (aj.allocatedNetAmount || 0) * safeVatRate);
+        }, 0)
+      );
+      grossAmount = round2(netAmount + vatAmount);
+      nativeNetAmount = netAmount;
+      nativeGrossAmount = grossAmount;
+      vatEstimated = true;
+    }
+
+    const isCreditNote = Boolean(
+      !isPlaceholder &&
+      (matchedAcct?.isCreditNote ||
+        String(matchedAcct?.costType || "").toUpperCase().includes("CREDIT") ||
+        netAmount < -0.005 ||
+        grossAmount < -0.005)
+    );
+
+    const acctRecYmd = parseInvoiceDateToYmd(matchedAcct?.txnDate);
+    const acctDueYmd = parseInvoiceDateToYmd(matchedAcct?.dueDate);
+    const acctPaidYmd = parseInvoiceDateToYmd(matchedAcct?.paidDate);
+
+    const status = resolvePortalDirectCostCanonicalStatus({
+      isPlaceholder,
+      slotStatuses,
+      acctStatus: matchedAcct?.status || "",
+      amountPaid: acctPaidGross,
+      amountDue: acctDueGross,
+      paidDate: acctPaidYmd,
+      isCreditNote,
+      hasBalanceTranche,
+    });
+
+    let paidNetAmount = 0;
+    let balanceNetAmount = netAmount;
+    let paidGrossAmount = 0;
+    let balanceGrossAmount = grossAmount;
+
+    if (isCreditNote) {
+      if (status === "Paid") {
+        paidNetAmount = netAmount;
+        balanceNetAmount = 0;
+        paidGrossAmount = grossAmount;
+        balanceGrossAmount = 0;
+      } else {
+        paidNetAmount = 0;
+        balanceNetAmount = netAmount;
+        paidGrossAmount = 0;
+        balanceGrossAmount = grossAmount;
+      }
+    } else if (status === "Paid") {
+      paidNetAmount = netAmount;
+      balanceNetAmount = 0;
+      paidGrossAmount = grossAmount;
+      balanceGrossAmount = 0;
+    } else if (status === "Part-paid") {
+      const slotPaidSum = round2(attachedJobs.reduce((s, aj) => s + (aj.paidSlotAmount || 0), 0));
+      const slotBalSum = round2(attachedJobs.reduce((s, aj) => s + (aj.balanceSlotAmount || 0), 0));
+      if (matchedAcct && Math.abs(grossAmount) > 0.01 && acctPaidGross > 0) {
+        const ratio = Math.min(1, Math.max(0, acctPaidGross / grossAmount));
+        paidGrossAmount = acctPaidGross;
+        balanceGrossAmount = round2(Math.max(0, grossAmount - acctPaidGross));
+        paidNetAmount = round2(netAmount * ratio);
+        balanceNetAmount = round2(Math.max(0, netAmount - paidNetAmount));
+      } else if (slotPaidSum > 0 && Math.abs(slotPaidSum + slotBalSum - netAmount) <= 0.05) {
+        paidNetAmount = slotPaidSum;
+        balanceNetAmount = round2(Math.max(0, netAmount - slotPaidSum));
+        const ratio = netAmount > 0 ? paidNetAmount / netAmount : 0;
+        paidGrossAmount = round2(grossAmount * ratio);
+        balanceGrossAmount = round2(Math.max(0, grossAmount - paidGrossAmount));
+      } else if (slotPaidSum > 0) {
+        paidNetAmount = Math.min(netAmount, slotPaidSum);
+        balanceNetAmount = round2(Math.max(0, netAmount - paidNetAmount));
+        const ratio = netAmount > 0 ? paidNetAmount / netAmount : 0;
+        paidGrossAmount = round2(grossAmount * ratio);
+        balanceGrossAmount = round2(Math.max(0, grossAmount - paidGrossAmount));
+      }
+    }
+
+    const percentPaid =
+      status === "Paid"
+        ? 100
+        : netAmount > 0.005
+          ? Math.min(100, Math.max(0, round2((paidNetAmount / netAmount) * 100)))
+          : 0;
+
+    const recDate = acctRecYmd || slotRecDate || "";
+    const isPrePulse = Boolean(cleanPulseStart && recDate && recDate < cleanPulseStart);
+    const effectiveTermsDays = (() => {
+      if (hasBalanceTranche && balanceDays !== null) return balanceDays;
+      if (slotDays !== null && slotDays !== undefined) return slotDays;
+      if (recDate && acctDueYmd) {
+        const diff = diffDaysBetweenYmd(recDate, acctDueYmd);
+        if (diff !== null && diff >= 0 && diff <= 365) return diff;
+      }
+      return 30;
+    })();
+
+    let daysToPay = effectiveTermsDays;
+    let paymentDate = "";
+    let paymentDateKind = "";
+
+    if (status === "Paid") {
+      if (acctPaidYmd) {
+        paymentDate = acctPaidYmd;
+        paymentDateKind = "actual";
+        const actualDays = recDate ? diffDaysBetweenYmd(recDate, acctPaidYmd) : null;
+        if (actualDays !== null && actualDays >= 0) {
+          daysToPay = actualDays;
+        }
+      } else if (recDate) {
+        paymentDate = addDaysToYmd(recDate, effectiveTermsDays);
+        paymentDateKind = "actual";
+      }
+    } else {
+      if (attachedJobs.length > 0 && recDate) {
+        paymentDate = addDaysToYmd(recDate, effectiveTermsDays);
+        paymentDateKind = "due";
+      } else if (acctDueYmd) {
+        paymentDate = acctDueYmd;
+        paymentDateKind = "due";
+      } else if (recDate) {
+        paymentDate = addDaysToYmd(recDate, effectiveTermsDays);
+        paymentDateKind = "due";
+      }
+    }
+
+    let isOverdue = false;
+    let overdueDays = 0;
+    if (!isCreditNote && (status === "Received" || status === "Part-paid") && paymentDate && paymentDate < cleanToday) {
+      const diff = diffDaysBetweenYmd(paymentDate, cleanToday);
+      if (diff !== null && diff > 0) {
+        isOverdue = true;
+        overdueDays = diff;
+      }
+    }
+
+    let isOverdueToReceive = false;
+    let overdueToReceiveDays = 0;
+    if (!isCreditNote && status === "None" && recDate && recDate < cleanToday) {
+      const diff = diffDaysBetweenYmd(recDate, cleanToday);
+      if (diff !== null && diff > 0) {
+        isOverdueToReceive = true;
+        overdueToReceiveDays = diff;
+      }
+    }
+
+    const labelParts = buildDirectCostLabels({
+      matchedAcct,
+      slotDesc,
+      rawSlotVendor: slotVendor,
+      isPlaceholder,
+      isPassThrough: isPassThroughMode,
+    });
+
+    const jobNamesJoined = attachedJobs.map((aj) => aj.displayJobName || aj.jobName).filter(Boolean).join(", ");
+    const rowSearchText = [
+      isPlaceholder ? (isAutoPlaceholderFlag ? "placeholder - auto" : "placeholder - manual") : "",
+      labelParts.supplier,
+      labelParts.displayDescription,
+      labelParts.secondaryDescription,
+      labelParts.reference,
+      labelParts.accountName,
+      slotDesc,
+      jobNamesJoined,
+      ...attachedJobs.map((aj) => `${aj.client} ${aj.jobName} ${aj.dateRangeLabel || ""} ${aj.projectCode}`),
+      isUnassigned ? (isPrePulse ? "pre-pulse" : "unassigned") : (isPrePulse ? "pre-pulse" : ""),
+      isCreditNote ? "credit note" : "",
+      status,
+      currencyCode,
+      String(netAmount),
+      String(grossAmount),
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase();
+
+    const rowObj = {
+      id,
+      appId: cleanAppId,
+      appIdKey: normalizeDirectCostAppIdKey(cleanAppId),
+      isPlaceholder: Boolean(isPlaceholder),
+      isAutoPlaceholder: Boolean(isAutoPlaceholderFlag),
+      isUnassigned: Boolean(isUnassigned),
+      isPrePulse,
+      isCreditNote,
+      isMultiJobSplit,
+      hasAccountingMatch: Boolean(matchedAcct),
+      accountingDirectCostId: matchedAcct?.id || null,
+      primaryExpenseUuid: primaryExpenseUuid || null,
+      supplier: labelParts.supplier,
+      displayDescription: labelParts.displayDescription,
+      secondaryDescription: labelParts.secondaryDescription,
+      rawDescription: String(matchedAcct?.description || slotDesc || "").trim(),
+      reference: labelParts.reference,
+      lineSummary: labelParts.lineSummary,
+      lineCount: Number(matchedAcct?.lineCount || 0),
+      accountName: labelParts.accountName,
+      accountingStatus: String(matchedAcct?.status || "").trim(),
+      netAmount,
+      vatAmount,
+      grossAmount,
+      vatEstimated,
+      paidNetAmount,
+      balanceNetAmount,
+      paidGrossAmount,
+      balanceGrossAmount,
+      percentPaid,
+      currencyCode,
+      currencyRate,
+      isForeignCurrency,
+      nativeNetAmount,
+      nativeGrossAmount,
+      status,
+      recDate,
+      daysToPay,
+      termsDays: effectiveTermsDays,
+      paymentDate,
+      paymentDateKind,
+      dueDate: acctDueYmd,
+      paidDate: acctPaidYmd,
+      isOverdue,
+      overdueDays,
+      isOverdueToReceive,
+      overdueToReceiveDays,
+      attachedJobs,
+      siblingItemIdsByJob: {},
+      _searchText: rowSearchText,
+    };
+
+    unifiedRows.push(rowObj);
+
+    for (const aj of attachedJobs) {
+      const stats = jobCostStatsMap.get(aj.statsKey);
+      if (stats && !stats.siblingIds.includes(rowObj.id)) {
+        stats.siblingIds.push(rowObj.id);
+      }
+      if (aj.seriesKey) {
+        if (!seriesSiblingMap.has(aj.seriesKey)) seriesSiblingMap.set(aj.seriesKey, []);
+        const list = seriesSiblingMap.get(aj.seriesKey);
+        if (!list.includes(rowObj.id)) list.push(rowObj.id);
+      }
+    }
+  };
+
+  // Emit grouped real job-linked direct costs
+  for (const grp of realCostGroups.values()) {
+    const firstJe = Array.from(grp.jobEntriesMap.values())[0];
+    const firstSlotDesc = firstJe?.slots?.[0]?.desc || "";
+    const rawAppFallback = Array.from(grp.rawAppIds)[0] || "";
+    finalizeDirectCostRow({
+      id: grp.id,
+      matchedAcct: grp.matchedAcct,
+      rawAppId: rawAppFallback,
+      isPlaceholder: false,
+      isAutoPlaceholderFlag: false,
+      isUnassigned: false,
+      jobEntries: Array.from(grp.jobEntriesMap.values()),
+      slotStatuses: grp.slotStatuses,
+      hasBalanceTranche: grp.hasBalanceTranche,
+      slotRecDate: grp.firstRecDate,
+      slotDays: grp.firstDays,
+      balanceDays: grp.balanceDays,
+      primaryExpenseUuid: grp.primaryExpenseUuid,
+      slotDesc: firstSlotDesc,
+      slotVendor: grp.slotVendor,
+    });
+  }
+
+  // Emit placeholder direct-cost slots from Confirmed jobs
+  for (let i = 0; i < placeholderItems.length; i++) {
+    const { job, slot } = placeholderItems[i];
+    const jStatsKey = String(job.jobUuid || job.id || `${job.type}:${job.rowNumber}:${job.jobName}`);
+    const phId = `ph:${slot.expenseUuid || `${jStatsKey}:${slot.slotIndex}`}:${i}`;
+    const isAutoPh = isAutoPlaceholderExpenseId(slot.appId);
+
+    finalizeDirectCostRow({
+      id: phId,
+      matchedAcct: null,
+      rawAppId: slot.appId,
+      isPlaceholder: true,
+      isAutoPlaceholderFlag: isAutoPh,
+      isUnassigned: false,
+      jobEntries: [
+        {
+          job,
+          slots: [slot],
+          allocatedNetAmount: slot.amount,
+          paidSlotAmount: 0,
+          balanceSlotAmount: slot.amount,
+        },
+      ],
+      slotStatuses: [slot.status],
+      hasBalanceTranche: false,
+      slotRecDate: slot.recDate,
+      slotDays: slot.days,
+      balanceDays: null,
+      primaryExpenseUuid: slot.expenseUuid,
+      slotDesc: slot.desc || "",
+      slotVendor: slot.vendor || "",
+    });
+  }
+
+  // Emit unassigned accounting direct cost bills
+  for (const acct of visibleAcctRows) {
+    if (acct.id && matchedAcctIds.has(String(acct.id))) continue;
+    if (acct.appIdKey && matchedAppKeys.has(acct.appIdKey)) continue;
+    // Exclude bills already assigned to Monthly contractor rows on Outgoings
+    if (acct.appIdKey && outgoingsKeys.has(acct.appIdKey)) continue;
+
+    // In Pass-through mode, only surface pass-through category bills (keep monthly contractor category bills out)
+    if (isPassThroughMode) {
+      const hasCategoryRules =
+        (contractorCategories && contractorCategories.length > 0) ||
+        (passThroughCategories && passThroughCategories.length > 0);
+      if (hasCategoryRules) {
+        const cls = classifyExpenseCategory(
+          acct.accountName,
+          contractorCategories,
+          passThroughCategories,
+          "Pass-through"
+        );
+        if (cls.expenseCategoryType !== "passthrough") continue;
+      } else if (String(acct.costType || "").trim().toLowerCase() === "contractor") {
+        continue;
+      }
+    }
+
+    finalizeDirectCostRow({
+      id: `unassigned:${acct.id || acct.appIdKey || unifiedRows.length}`,
+      matchedAcct: acct,
+      rawAppId: acct.externalId,
+      isPlaceholder: false,
+      isAutoPlaceholderFlag: false,
+      isUnassigned: true,
+      jobEntries: [],
+      slotStatuses: [],
+      hasBalanceTranche: false,
+      slotRecDate: "",
+      slotDays: null,
+      balanceDays: null,
+      primaryExpenseUuid: null,
+    });
+  }
+
+  for (const row of unifiedRows) {
+    for (const aj of row.attachedJobs) {
+      const seriesList = aj.seriesKey ? seriesSiblingMap.get(aj.seriesKey) : null;
+      const directList = jobCostStatsMap.get(aj.statsKey)?.siblingIds || [];
+      row.siblingItemIdsByJob[aj.jobId] = seriesList && seriesList.length > 0 ? seriesList : directList;
+    }
+  }
+
+  const jobEntriesCount = unifiedRows.filter((r) => !r.isUnassigned && r.attachedJobs.length > 0).length;
+  const unassignedCount = unifiedRows.filter((r) => Boolean(r.isUnassigned)).length;
+  const hasPrePulseItems = unifiedRows.some((r) => Boolean(r.isPrePulse));
+
+  return {
+    items: unifiedRows,
+    jobEntriesCount,
+    unassignedCount,
+    hasPrePulseItems,
+  };
+}
+
+export function computePortalDirectCostsKpis(
+  items = [],
+  {
+    period = "thisMonth",
+    from = "",
+    to = "",
+    fyStartYmd = "",
+    fyEndYmd = "",
+    todayYmd = getTodayLocalIsoDate(),
+    includePrePulse = false,
+  } = {}
+) {
+  const b = getDefaultMonthBounds(todayYmd);
+  const windowBounds = resolveDateWindowBounds({ period, from, to, fyStartYmd, fyEndYmd, todayYmd: b.todayYmd });
+
+  const card1UsePeriod = Boolean(windowBounds.isBounded && period !== "thisMonth");
+  const card1From = card1UsePeriod ? windowBounds.fromYmd : b.monthStartYmd;
+  const card1To = card1UsePeriod ? windowBounds.toYmd : b.monthEndYmd;
+
+  let realNet = 0;
+  let realGross = 0;
+  let realCount = 0;
+  let placeholderNet = 0;
+  let placeholderGross = 0;
+  let placeholderCount = 0;
+
+  let awaitingNet = 0;
+  let awaitingGross = 0;
+  let awaitingCount = 0;
+
+  let overdueNet = 0;
+  let overdueGross = 0;
+  let overdueCount = 0;
+  let oldestOverdueDays = 0;
+
+  let overdueToReceiveNet = 0;
+  let overdueToReceiveCount = 0;
+  let unassignedNet = 0;
+  let unassignedCount = 0;
+
+  for (const item of items || []) {
+    if (!item) continue;
+    if (!includePrePulse && item.isPrePulse) continue;
+
+    if (item.recDate && (!card1From || item.recDate >= card1From) && (!card1To || item.recDate <= card1To)) {
+      if (item.status === "Received" || item.status === "Part-paid" || item.status === "Paid") {
+        realNet = round2(realNet + (Number(item.netAmount) || 0));
+        realGross = round2(realGross + (Number(item.grossAmount) || 0));
+        realCount++;
+      } else if (item.status === "None") {
+        placeholderNet = round2(placeholderNet + (Number(item.netAmount) || 0));
+        placeholderGross = round2(placeholderGross + (Number(item.grossAmount) || 0));
+        placeholderCount++;
+      }
+    }
+
+    if (!item.isCreditNote && (item.status === "Received" || item.status === "Part-paid")) {
+      const balNet = Number(item.balanceNetAmount ?? item.netAmount) || 0;
+      const balGross = Number(item.balanceGrossAmount ?? item.grossAmount) || 0;
+      if (balNet > 0.005 || balGross > 0.005) {
+        awaitingNet = round2(awaitingNet + balNet);
+        awaitingGross = round2(awaitingGross + balGross);
+        awaitingCount++;
+      }
+    }
+
+    if (item.isOverdue) {
+      overdueNet = round2(overdueNet + (Number(item.balanceNetAmount ?? item.netAmount) || 0));
+      overdueGross = round2(overdueGross + (Number(item.balanceGrossAmount ?? item.grossAmount) || 0));
+      overdueCount++;
+      if ((Number(item.overdueDays) || 0) > oldestOverdueDays) {
+        oldestOverdueDays = Number(item.overdueDays) || 0;
+      }
+    }
+
+    if (item.isOverdueToReceive) {
+      overdueToReceiveNet = round2(overdueToReceiveNet + (Number(item.netAmount) || 0));
+      overdueToReceiveCount++;
+    }
+    if (item.isUnassigned && !item.isPrePulse) {
+      unassignedNet = round2(unassignedNet + (Number(item.netAmount) || 0));
+      unassignedCount++;
+    }
+  }
+
+  return {
+    periodSpend: {
+      title: card1UsePeriod ? "Costs in period" : "Costs this month",
+      subtitle: card1UsePeriod
+        ? windowBounds.label
+        : `${SHORT_MONTHS[parseInt(b.monthStartYmd.split("-")[1], 10) - 1]} ${b.monthStartYmd.slice(0, 4)}`,
+      netAmount: round2(realNet + placeholderNet),
+      grossAmount: round2(realGross + placeholderGross),
+      count: realCount + placeholderCount,
+      billedNet: realNet,
+      billedGross: realGross,
+      billedCount: realCount,
+      placeholderNet,
+      placeholderGross,
+      placeholderCount,
+      totalCount: realCount + placeholderCount,
+      fromYmd: card1From,
+      toYmd: card1To,
+    },
+    awaitingPayment: {
+      title: "Awaiting payment",
+      netAmount: awaitingNet,
+      grossAmount: awaitingGross,
+      count: awaitingCount,
+    },
+    overdue: {
+      title: "Overdue",
+      netAmount: overdueNet,
+      grossAmount: overdueGross,
+      count: overdueCount,
+      oldestDays: oldestOverdueDays,
+    },
+    needsAttention: {
+      title: "Needs attention",
+      overdueToReceiveCount,
+      overdueToReceiveNet,
+      unassignedCount,
+      unassignedNet,
+      totalCount: overdueToReceiveCount + unassignedCount,
+    },
+  };
+}
+
+export function matchesPortalDirectCostFilter(item, filter = "all") {
+  if (!item) return false;
+  switch (filter) {
+    case "none":
+      return item.status === "None";
+    case "received":
+      return item.status === "Received";
+    case "partPaid":
+      return item.status === "Part-paid";
+    case "paid":
+      return item.status === "Paid";
+    case "overdue":
+      return Boolean(item.isOverdue);
+    case "overdueToReceive":
+      return Boolean(item.isOverdueToReceive);
+    case "unassigned":
+      return Boolean(item.isUnassigned && !item.isPrePulse);
+    case "awaiting":
+      return Boolean(!item.isCreditNote && (item.status === "Received" || item.status === "Part-paid"));
+    case "attention":
+      return Boolean(item.isOverdueToReceive || (item.isUnassigned && !item.isPrePulse));
+    case "all":
+    default:
+      return true;
+  }
+}
+
+export function isAllDatesDirectCostFilter(filter) {
+  const f = String(filter || "");
+  return f === "overdue" || f === "overdueToReceive" || f === "unassigned" || f === "awaiting" || f === "attention" || isAllDatesActionFilter(f);
+}
+
+export function comparePortalDirectCosts(a, b, sort = "recDateAsc") {
+  const dir = sort.endsWith("Desc") ? -1 : 1;
+  const col = sort.replace(/(Asc|Desc)$/, "");
+
+  const cmpStr = (sa, sb) => String(sa || "").localeCompare(String(sb || ""), undefined, { sensitivity: "base", numeric: true });
+  const cmpNum = (na, nb) => (Number(na) || 0) - (Number(nb) || 0);
+  const cmpDate = (da, db) => {
+    if (!da && !db) return 0;
+    if (!da) return 1;
+    if (!db) return -1;
+    return da < db ? -1 : da > db ? 1 : 0;
+  };
+
+  let res = 0;
+  switch (col) {
+    case "vendor":
+      res = cmpStr(a.supplier || a.displayDescription, b.supplier || b.displayDescription) * dir;
+      break;
+    case "description":
+      res = cmpStr(a.displayDescription || a.reference, b.displayDescription || b.reference) * dir;
+      break;
+    case "jobName": {
+      const ja = a.isUnassigned ? "zzz_unassigned" : a.attachedJobs.map((j) => j.displayJobName || j.jobName).join(", ");
+      const jb = b.isUnassigned ? "zzz_unassigned" : b.attachedJobs.map((j) => j.displayJobName || j.jobName).join(", ");
+      res = cmpStr(ja, jb) * dir;
+      break;
+    }
+    case "amount":
+      res = cmpNum(a.netAmount, b.netAmount) * dir;
+      break;
+    case "status": {
+      const rank = { Overdue: 0, "Part-paid": 1, Received: 2, None: 3, Paid: 4 };
+      const ra = a.isOverdue ? rank.Overdue : (rank[a.status] ?? 9);
+      const rb = b.isOverdue ? rank.Overdue : (rank[b.status] ?? 9);
+      res = (ra - rb) * dir;
+      break;
+    }
+    case "daysToPay":
+      res = cmpNum(a.daysToPay, b.daysToPay) * dir;
+      break;
+    case "paymentDate": {
+      const dRes = cmpDate(a.paymentDate, b.paymentDate);
+      res = (!a.paymentDate || !b.paymentDate) ? dRes : dRes * dir;
+      break;
+    }
+    case "recDate":
+    default: {
+      const dRes = cmpDate(a.recDate, b.recDate);
+      res = (!a.recDate || !b.recDate) ? dRes : dRes * dir;
+      break;
+    }
+  }
+
+  if (res !== 0) return res;
+  const tieDate = cmpDate(a.recDate, b.recDate);
+  if (tieDate !== 0) return tieDate;
+  return cmpStr(a.supplier || a.displayDescription, b.supplier || b.displayDescription);
+}
+
+function matchesRecDateRange(recDateYmd, fromYmd, toYmd) {
+  if (!fromYmd && !toYmd) return true;
+  if (!recDateYmd) return true;
+  if (fromYmd && recDateYmd < fromYmd) return false;
+  if (toYmd && recDateYmd > toYmd) return false;
+  return true;
+}
+
+export function filterAndSortPortalDirectCosts(
+  items = [],
+  {
+    filter = "all",
+    period = "thisMonth",
+    from = "",
+    to = "",
+    q = "",
+    sort = "recDateAsc",
+    fyStartYmd = "",
+    fyEndYmd = "",
+    todayYmd = getTodayLocalIsoDate(),
+    includePrePulse = false,
+  } = {}
+) {
+  const widenAllDates = isAllDatesDirectCostFilter(filter);
+  const windowBounds = widenAllDates
+    ? { fromYmd: "", toYmd: "" }
+    : resolveDateWindowBounds({ period, from, to, fyStartYmd, fyEndYmd, todayYmd });
+  const qLower = String(q || "").trim().toLowerCase();
+
+  const filtered = (items || []).filter((it) => {
+    if (!includePrePulse && it?.isPrePulse) return false;
+    if (!matchesPortalDirectCostFilter(it, filter)) return false;
+    if (!widenAllDates && !matchesRecDateRange(it.recDate, windowBounds.fromYmd, windowBounds.toYmd)) {
+      return false;
+    }
+    if (qLower) {
+      const hay = it._searchText || "";
+      if (!hay.includes(qLower)) return false;
+    }
+    return true;
+  });
+
+  filtered.sort((a, b) => comparePortalDirectCosts(a, b, sort));
+  return filtered;
+}
+
+export function findAllTimeDirectCostMonthStartAnchorIndex(
+  items = [],
+  { sort = "recDateAsc", todayYmd = getTodayLocalIsoDate() } = {}
+) {
+  if (!Array.isArray(items) || items.length === 0) return -1;
+  const { monthStartYmd, monthEndYmd } = getDefaultMonthBounds(todayYmd);
+
+  if (sort === "recDateDesc") {
+    const inCurrentMonthIdx = items.findIndex(
+      (it) => it?.recDate && it.recDate <= monthEndYmd && it.recDate >= monthStartYmd
+    );
+    if (inCurrentMonthIdx >= 0) return inCurrentMonthIdx;
+    const beforeMonthIdx = items.findIndex((it) => it?.recDate && it.recDate < monthStartYmd);
+    return beforeMonthIdx >= 0 ? beforeMonthIdx : 0;
+  }
+
+  const onOrAfterMonthStartIdx = items.findIndex(
+    (it) => it?.recDate && it.recDate >= monthStartYmd
+  );
+  if (onOrAfterMonthStartIdx >= 0) return onOrAfterMonthStartIdx;
+
+  for (let i = items.length - 1; i >= 0; i--) {
+    if (items[i]?.recDate) return i;
+  }
+  return 0;
+}
+
+function parseYmFromHeaderLabel(label) {
+  const raw = String(label || "").trim();
+  if (/^\d{4}-\d{2}$/.test(raw)) return raw;
+  const m = raw.match(/([a-zA-Z]{3})[\s'\-]*(\d{2,4})/);
+  if (!m) return "";
+  const mIdx = SHORT_MONTHS.findIndex((x) => x.toLowerCase() === m[1].toLowerCase());
+  if (mIdx === -1) return "";
+  let yr = parseInt(m[2], 10);
+  if (!Number.isFinite(yr)) return "";
+  if (yr < 100) yr += 2000;
+  return `${yr}-${String(mIdx + 1).padStart(2, "0")}`;
+}
+
+function formatYmShortLabel(ym) {
+  if (!/^\d{4}-\d{2}$/.test(String(ym || ""))) return String(ym || "");
+  const [yStr, mStr] = String(ym).split("-");
+  const mIdx = parseInt(mStr, 10) - 1;
+  return `${SHORT_MONTHS[mIdx] || mStr} ${yStr}`;
+}
+
+function addMonthsToYm(ym, delta) {
+  if (!/^\d{4}-\d{2}$/.test(String(ym || ""))) return "";
+  const [yStr, mStr] = String(ym).split("-");
+  const total = parseInt(yStr, 10) * 12 + (parseInt(mStr, 10) - 1) + Number(delta || 0);
+  const nextY = Math.floor(total / 12);
+  const nextM = ((total % 12) + 12) % 12;
+  return `${nextY}-${String(nextM + 1).padStart(2, "0")}`;
+}
+
+function resolveContractorVatMultiplier(item, vatRate) {
+  const raw = String(item?.vat ?? "Yes").trim().toLowerCase();
+  if (raw === "no" || raw === "false" || raw === "0" || raw === "exempt") return 1;
+  const rate = Number(vatRate);
+  return Number.isFinite(rate) && rate >= 0 ? 1 + rate : 1.2;
+}
+
+function resolveContractorDeliveryFraction(item) {
+  const raw = String(item?.deliveryPct ?? "").trim();
+  if (raw !== "") {
+    const pct = parseFloat(raw.replace(/%/g, ""));
+    if (Number.isFinite(pct)) {
+      return Math.max(0, Math.min(1, pct / 100));
+    }
+  }
+  if (item?.isDelivery === true) return 1;
+  if (item?.isDelivery === false) return 0;
+  return 1;
+}
+
+function summarizeMonthBlocks(blocks, cellNet, isMonthReconciled, thousandsSeparator) {
+  const clean = Array.isArray(blocks)
+    ? blocks.filter((b) => !String(b?.appId || "").startsWith("UNRECON-GAP"))
+    : [];
+  if (clean.length === 0) {
+    if (isMonthReconciled) {
+      return { billedNet: cellNet, placeholderNet: 0 };
+    }
+    return { billedNet: 0, placeholderNet: cellNet };
+  }
+  let rawBilled = 0;
+  for (const b of clean) {
+    if (!isPlaceholderExpense(b?.appId, b?.description, b?.status)) {
+      rawBilled += parseMoney(b?.amount, thousandsSeparator) || 0;
+    }
+  }
+  const billedNet = round2(Math.max(0, Math.min(cellNet, rawBilled)));
+  const placeholderNet = round2(Math.max(0, cellNet - billedNet));
+  return { billedNet, placeholderNet };
+}
+
+/**
+ * Computes the 4 Option A KPI summaries for the Monthly contractors view.
+ *
+ * Cards:
+ *   1. thisMonth     - Costs this month (net, gross, active count, billed vs placeholder)
+ *   2. nextMonth     - Next month forecast (net, gross, active count, MoM delta vs thisMonth)
+ *   3. selectedFy    - Selected FY total (net, gross, avg/month, actuals vs forecast remaining)
+ *   4. deliverySplit - Delivery vs non-delivery in selected FY (delivery net & %, non-delivery net, headcount split)
+ */
+export function computeMonthlyContractorsKpis({
+  contractors = [],
+  monthYms = {},
+  headers = {},
+  reconciledMonths = {},
+  selectedYear = 1,
+  fyLabel = "",
+  vatRate = 0.2,
+  thousandsSeparator = ",",
+  todayYmd = getTodayLocalIsoDate(),
+  getItemAllocations = null,
+  getItemBlocks = null,
+} = {}) {
+  const list = (Array.isArray(contractors) ? contractors : []).filter((it) => !isContractorCategoryHeader(it));
+  const curYmd = String(todayYmd || getTodayLocalIsoDate()).slice(0, 10);
+  const currentYm = /^\d{4}-\d{2}/.test(curYmd) ? curYmd.slice(0, 7) : "";
+  const nextYm = currentYm ? addMonthsToYm(currentYm, 1) : "";
+
+  const yearKeys = Array.from(
+    new Set([
+      ...Object.keys(monthYms || {}).map(Number),
+      ...Object.keys(headers || {}).map(Number),
+    ])
+  )
+    .filter((n) => Number.isInteger(n) && n >= 1)
+    .sort((a, b) => a - b);
+
+  const ymLocation = new Map();
+  for (const yr of yearKeys) {
+    const yms = monthYms?.[yr] || [];
+    const hdrs = headers?.[yr] || [];
+    const len = Math.max(yms.length, hdrs.length);
+    for (let mIdx = 0; mIdx < len; mIdx++) {
+      const ym = String(yms[mIdx] || "").trim() || parseYmFromHeaderLabel(hdrs[mIdx]);
+      if (ym && !ymLocation.has(ym)) {
+        ymLocation.set(ym, { yr, mIdx });
+      }
+    }
+  }
+
+  const computeCalendarMonthSummary = (targetYm) => {
+    const loc = targetYm ? ymLocation.get(targetYm) : null;
+    if (!loc) {
+      return {
+        ym: targetYm,
+        label: formatYmShortLabel(targetYm),
+        netAmount: 0,
+        grossAmount: 0,
+        activeCount: 0,
+        billedNet: 0,
+        placeholderNet: 0,
+        inWindow: false,
+      };
+    }
+    const { yr, mIdx } = loc;
+    const isMonthReconciled = Boolean(reconciledMonths?.[yr]?.[mIdx]);
+    let netAmount = 0;
+    let grossAmount = 0;
+    let activeCount = 0;
+    let billedNet = 0;
+    let placeholderNet = 0;
+
+    list.forEach((item, idx) => {
+      const allocs =
+        typeof getItemAllocations === "function"
+          ? getItemAllocations(item, yr, idx)
+          : item?.allocations?.[yr] || item?.monthlyAllocations || [];
+      const val = parseMoney(allocs?.[mIdx], thousandsSeparator) || 0;
+      if (Math.abs(val) < 0.005) return;
+      activeCount += 1;
+      netAmount += val;
+      grossAmount += val * resolveContractorVatMultiplier(item, vatRate);
+      const blocks =
+        typeof getItemBlocks === "function"
+          ? getItemBlocks(item, yr, idx, mIdx)
+          : item?.monthlyBlocks?.[yr]?.[mIdx];
+      const split = summarizeMonthBlocks(blocks, val, isMonthReconciled, thousandsSeparator);
+      billedNet += split.billedNet;
+      placeholderNet += split.placeholderNet;
+    });
+
+    return {
+      ym: targetYm,
+      label: formatYmShortLabel(targetYm),
+      netAmount: round2(netAmount),
+      grossAmount: round2(grossAmount),
+      activeCount,
+      billedNet: round2(billedNet),
+      placeholderNet: round2(placeholderNet),
+      inWindow: true,
+    };
+  };
+
+  const thisMonth = computeCalendarMonthSummary(currentYm);
+  const nextMonthRaw = computeCalendarMonthSummary(nextYm);
+  const deltaNet =
+    thisMonth.inWindow && nextMonthRaw.inWindow
+      ? round2(nextMonthRaw.netAmount - thisMonth.netAmount)
+      : 0;
+  const deltaPct =
+    thisMonth.inWindow && nextMonthRaw.inWindow && Math.abs(thisMonth.netAmount) >= 0.005
+      ? Math.round((deltaNet / thisMonth.netAmount) * 100)
+      : null;
+
+  const nextMonth = {
+    ...nextMonthRaw,
+    deltaNet,
+    deltaPct,
+  };
+
+  // Selected FY metrics & delivery split
+  const fyHeaders = headers?.[selectedYear] || monthYms?.[selectedYear] || [];
+  const fyMonthCount = Math.max(1, fyHeaders.length || 12);
+  let fyNet = 0;
+  let fyGross = 0;
+  let fyActualsNet = 0;
+  let fyForecastNet = 0;
+  let fyActiveCount = 0;
+  let deliveryNet = 0;
+  let nonDeliveryNet = 0;
+  let deliveryCount = 0;
+  let nonDeliveryCount = 0;
+
+  list.forEach((item, idx) => {
+    const allocs =
+      typeof getItemAllocations === "function"
+        ? getItemAllocations(item, selectedYear, idx)
+        : item?.allocations?.[selectedYear] || item?.monthlyAllocations || [];
+    const vatMult = resolveContractorVatMultiplier(item, vatRate);
+    const delivFrac = resolveContractorDeliveryFraction(item);
+
+    let rowFyNet = 0;
+    for (let mIdx = 0; mIdx < 12; mIdx++) {
+      const val = parseMoney(allocs?.[mIdx], thousandsSeparator) || 0;
+      if (Math.abs(val) < 0.005) continue;
+      rowFyNet += val;
+      fyNet += val;
+      fyGross += val * vatMult;
+
+      const isMonthReconciled = Boolean(reconciledMonths?.[selectedYear]?.[mIdx]);
+      const blocks =
+        typeof getItemBlocks === "function"
+          ? getItemBlocks(item, selectedYear, idx, mIdx)
+          : item?.monthlyBlocks?.[selectedYear]?.[mIdx];
+      const split = summarizeMonthBlocks(blocks, val, isMonthReconciled, thousandsSeparator);
+      fyActualsNet += split.billedNet;
+      fyForecastNet += split.placeholderNet;
+    }
+
+    if (Math.abs(rowFyNet) >= 0.005) {
+      fyActiveCount += 1;
+      deliveryNet += rowFyNet * delivFrac;
+      nonDeliveryNet += rowFyNet * (1 - delivFrac);
+      if (delivFrac >= 0.5) {
+        deliveryCount += 1;
+      } else {
+        nonDeliveryCount += 1;
+      }
+    }
+  });
+
+  const roundedFyNet = round2(fyNet);
+  const roundedDeliveryNet = round2(deliveryNet);
+  const roundedNonDeliveryNet = round2(nonDeliveryNet);
+  const deliverySharePct =
+    Math.abs(roundedFyNet) >= 0.005
+      ? Math.round((roundedDeliveryNet / roundedFyNet) * 100)
+      : 0;
+
+  const selectedFy = {
+    year: selectedYear,
+    fyLabel: fyLabel || `FY${selectedYear}`,
+    netAmount: roundedFyNet,
+    grossAmount: round2(fyGross),
+    avgMonthlyNet: round2(roundedFyNet / fyMonthCount),
+    actualsNet: round2(fyActualsNet),
+    forecastNet: round2(fyForecastNet),
+    activeCount: fyActiveCount,
+  };
+
+  const deliverySplit = {
+    year: selectedYear,
+    fyLabel: fyLabel || `FY${selectedYear}`,
+    deliveryNet: roundedDeliveryNet,
+    nonDeliveryNet: roundedNonDeliveryNet,
+    deliverySharePct,
+    deliveryCount,
+    nonDeliveryCount,
+  };
+
+  return {
+    thisMonth,
+    nextMonth,
+    selectedFy,
+    deliverySplit,
+  };
+}

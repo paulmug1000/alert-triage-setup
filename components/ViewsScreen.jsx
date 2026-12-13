@@ -62,12 +62,14 @@ export default function ViewsScreen({
   const [cashCache, setCashCache] = useState({});
   const [keyDataCache, setKeyDataCache] = useState({});
   const [budgetCache, setBudgetCache] = useState({});
+  const [directCostsCache, setDirectCostsCache] = useState({});
   const cacheRef = useRef({
     payload: {},
     perf: {},
     cash: {},
     keyData: {},
     budget: {},
+    directCosts: {},
   });
 
   // Loading States
@@ -76,6 +78,7 @@ export default function ViewsScreen({
   const [loadingCash, setLoadingCash] = useState(false);
   const [loadingKeyData, setLoadingKeyData] = useState(false);
   const [loadingBudget, setLoadingBudget] = useState(false);
+  const [loadingDirectCosts, setLoadingDirectCosts] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
   // Error States
@@ -84,6 +87,7 @@ export default function ViewsScreen({
   const [cashError, setCashError] = useState(null);
   const [keyDataError, setKeyDataError] = useState(null);
   const [budgetError, setBudgetError] = useState(null);
+  const [directCostsError, setDirectCostsError] = useState(null);
 
   // Auto-select managedClient or initialClient when active
   useEffect(() => {
@@ -377,6 +381,41 @@ export default function ViewsScreen({
     }
   }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch]);
 
+  const fetchDirectCosts = useCallback(async (client, bypassCache = false, silent = false) => {
+    const cid = getClientId(client);
+    if (!cid) return;
+
+    const cached = !bypassCache ? cacheRef.current.directCosts[cid] : null;
+    if (cached) {
+      setDirectCostsCache((prev) => (prev[cid] === cached ? prev : { ...prev, [cid]: cached }));
+      if (!silent) setLoadingDirectCosts(false);
+      return cached;
+    }
+
+    if (!silent) {
+      setLoadingDirectCosts(true);
+      setDirectCostsError(null);
+    }
+
+    try {
+      const url = `/api/portal/direct-costs?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true&_t=${Date.now()}` : ""}`;
+      const res = await fetch(url);
+      const data = await res.json();
+      if (data.success && data.data) {
+        cacheRef.current.directCosts[cid] = data.data;
+        setDirectCostsCache((prev) => ({ ...prev, [cid]: data.data }));
+        return data.data;
+      } else if (!silent) {
+        throw new Error(data.error || "Failed to load direct costs");
+      }
+    } catch (err) {
+      console.error("Direct costs fetch error:", err);
+      if (!silent) setDirectCostsError(err.message || "Failed to load direct costs");
+    } finally {
+      if (!silent) setLoadingDirectCosts(false);
+    }
+  }, [getClientId]);
+
   // Load needed data based on active tab and selected client
   useEffect(() => {
     if (!getClientId(selectedClient)) return;
@@ -398,8 +437,11 @@ export default function ViewsScreen({
       ["contractors", "expenses", "salaries", "dividends", "nbToFind"].includes(activeTab)
     ) {
       fetchKeyData(selectedClient);
+      if (activeTab === "contractors") {
+        fetchDirectCosts(selectedClient);
+      }
     }
-  }, [selectedClient, activeTab, getClientId, fetchPayload, fetchPerformance, fetchCashflow, fetchKeyData, fetchBudget]);
+  }, [selectedClient, activeTab, getClientId, fetchPayload, fetchPerformance, fetchCashflow, fetchKeyData, fetchBudget, fetchDirectCosts]);
 
   const handleRefreshCurrentView = useCallback(async (tabOverride, { silent = false } = {}) => {
     if (!selectedClient) return;
@@ -420,17 +462,20 @@ export default function ViewsScreen({
         );
       } else if (["contractors", "expenses", "salaries", "dividends", "nbToFind"].includes(tab)) {
         tasks.push(fetchKeyData(selectedClient, true, silent));
+        if (tab === "contractors") {
+          tasks.push(fetchDirectCosts(selectedClient, true, silent));
+        }
       }
       await Promise.all(tasks);
     } finally {
       if (!silent) setIsRefreshing(false);
     }
-  }, [selectedClient, activeTab, fetchPayload, fetchPerformance, fetchCashflow, fetchKeyData, fetchBudget]);
+  }, [selectedClient, activeTab, fetchPayload, fetchPerformance, fetchCashflow, fetchKeyData, fetchBudget, fetchDirectCosts]);
 
   useFocusRevalidate({
     enabled: Boolean(getClientId(selectedClient)),
     resetKey: `${getClientId(selectedClient)}_${activeTab}`,
-    canRevalidate: () => !isRefreshing && !loadingPayload && !loadingPerf && !loadingCash && !loadingKeyData && !loadingBudget,
+    canRevalidate: () => !isRefreshing && !loadingPayload && !loadingPerf && !loadingCash && !loadingKeyData && !loadingBudget && !loadingDirectCosts,
     onRevalidate: () => handleRefreshCurrentView(activeTab, { silent: true }),
   });
 
@@ -440,6 +485,18 @@ export default function ViewsScreen({
   const cashData = cid ? (cashCache[cid] || getCachedClientData(cid, "portal_cash")?.data) : null;
   const keyData = cid ? (keyDataCache[cid] || getCachedClientData(cid, "portal_key_data")?.data) : null;
   const budgetData = cid ? (budgetCache[cid] || getCachedClientData(cid, "portal_budget")?.data) : null;
+  const directCostsData = cid ? (directCostsCache[cid] || null) : null;
+
+  const isPassThroughMode = Boolean(
+    payload?.clientInfo?.mode === "Income" ||
+    payload?.mode === "Income" ||
+    String(
+      payload?.clientInfo?.directCostsMode ||
+      payload?.directCostsMode ||
+      directCostsData?.directCostsMode ||
+      "Contractors"
+    ).toLowerCase().includes("pass")
+  );
 
   const rawSymbol =
     payload?.clientInfo?.currencySymbol ||
@@ -598,6 +655,11 @@ export default function ViewsScreen({
                 isLoading={loadingKeyData || isRefreshing}
                 error={keyDataError}
                 onRefresh={() => handleRefreshCurrentView("contractors")}
+                directCostsData={directCostsData}
+                loadingDirectCosts={loadingDirectCosts || isRefreshing}
+                directCostsError={directCostsError}
+                onRefreshDirectCosts={() => fetchDirectCosts(selectedClient, true)}
+                isPassThroughMode={isPassThroughMode}
                 isReadOnly={Boolean(user?.isReadOnly)}
                 isAdmin={Boolean(isAdmin)}
               />

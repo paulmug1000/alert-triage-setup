@@ -4,8 +4,16 @@ import Spinner from "../Spinner";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
 
-export default function AddContractorModal({ clientId, clientName, onClose, onSuccess }) {
+export default function AddContractorModal({
+  clientId,
+  clientName,
+  categories = [],
+  defaultCategoryName = "",
+  onClose,
+  onSuccess,
+}) {
   const [name, setName] = useState("");
+  const [categoryName, setCategoryName] = useState(defaultCategoryName || "");
   const [vat, setVat] = useState("Yes");
   const [invoiceTiming, setInvoiceTiming] = useState("Curr"); // 'Curr' | 'Next'
   const [paymentTiming, setPaymentTiming] = useState("Next"); // 'Curr' | 'Next'
@@ -39,6 +47,7 @@ export default function AddContractorModal({ clientId, clientName, onClose, onSu
           paymentTiming,
           deliveryPct: workType === "delivery" ? "100%" : "0%",
           isDelivery: workType === "delivery",
+          ...(categories.length > 0 ? { categoryName: categoryName || "" } : {}),
         }),
       });
 
@@ -140,7 +149,7 @@ export default function AddContractorModal({ clientId, clientName, onClose, onSu
               +
             </div>
             <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700, color: "#0f172a" }}>
-              Add New Contractor
+              Add new contractor
             </h3>
           </div>
           <button
@@ -191,7 +200,7 @@ export default function AddContractorModal({ clientId, clientName, onClose, onSu
             {/* Contractor Name */}
             <div>
               <label style={labelStyle}>
-                Contractor Name <span style={{ color: "#ef4444" }}>*</span>
+                Contractor name <span style={{ color: "#ef4444" }}>*</span>
               </label>
               <input
                 type="text"
@@ -202,6 +211,24 @@ export default function AddContractorModal({ clientId, clientName, onClose, onSu
                 style={inputStyle}
               />
             </div>
+
+            {categories.length > 0 && (
+              <div>
+                <label style={labelStyle}>Category</label>
+                <select
+                  value={categoryName}
+                  onChange={(e) => setCategoryName(e.target.value)}
+                  style={selectStyle}
+                >
+                  <option value="">Uncategorised</option>
+                  {categories.map((cat) => (
+                    <option key={cat.outgoingItemUuid || cat.name} value={cat.name}>
+                      {cat.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             {/* VAT Status & Work Type */}
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
@@ -298,7 +325,7 @@ export default function AddContractorModal({ clientId, clientName, onClose, onSu
               }}
             >
               {isSubmitting ? <Spinner size={14} color="#ffffff" /> : null}
-              <span>{isSubmitting ? "Saving..." : "Save Contractor"}</span>
+              <span>{isSubmitting ? "Saving..." : "Save contractor"}</span>
             </button>
           </div>
         </form>

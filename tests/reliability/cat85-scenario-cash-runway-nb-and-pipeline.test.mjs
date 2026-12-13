@@ -703,6 +703,89 @@ test("Cat85 (7): computeScenarioCashRunway startYm starts at current month, pres
   assert.equal(afterEnd.summary.runwayMonths, 0);
 });
 
+test("Cat85 (7b): computeScenarioCashRunway maxFutureFys=2 caps chart and table at the end of the second future FY relative to startYm", () => {
+  const makeMutClean = (yr, idx) =>
+    mutateFYDataForScenarios(yr, {
+      adjs: makeEmptyAdjs(),
+      outgoingsMeta: { makingUpCosPct: 0, profitShareSwitch: "None", profitSharePct: 0 },
+      mode: "Revenue",
+      directCostsMode: "Pass-through",
+      yearIndex: idx,
+    });
+
+  // 5 FYs: FY27 (2026-27), FY28 (2027-28), FY29 (2028-29), FY30 (2029-30), FY31 (2030-31)
+  const fyYears = [2026, 2027, 2028, 2029, 2030].map((sy, i) =>
+    buildForecastYear({ yIdx: i + 1, startYear: sy, statuses: new Array(12).fill("Forecast") })
+  );
+  const mutByIdx = {};
+  fyYears.forEach((yr, i) => {
+    mutByIdx[i] = makeMutClean(yr, i);
+  });
+
+  const allMonths = fyYears.flatMap((y) => y.headerMonths);
+  const totalLen = allMonths.length; // 60 months
+  const closingArr = new Array(totalLen).fill(100000);
+  const netArr = new Array(totalLen).fill(0);
+  const openArr = new Array(totalLen).fill(100000);
+  // End of 2nd future FY (Mar 29, index 35) has 125000; 3rd future FY (FY30, index 40) goes negative (-25000); FY31 ends at 50000
+  netArr[35] = 25000;
+  closingArr[35] = 125000;
+  for (let i = 36; i < totalLen; i++) {
+    openArr[i] = closingArr[i - 1];
+    closingArr[i] = openArr[i];
+  }
+  netArr[40] = -150000;
+  closingArr[40] = -25000;
+  for (let i = 41; i < totalLen; i++) {
+    openArr[i] = closingArr[i - 1];
+    closingArr[i] = openArr[i];
+  }
+  netArr[59] = 75000;
+  closingArr[59] = 50000;
+
+  const cashData5 = {
+    allMonths,
+    includingPipeline: [
+      { label: "Opening bank balance", allRawValues: openArr },
+      { label: "Net cash movement", allRawValues: netArr },
+      { label: "Closing bank balance", allRawValues: closingArr },
+    ],
+  };
+
+  // Case A: startYm in current FY (Jul 26, fySeq=0) -> ends at Mar 29 (end of 2nd future FY, fySeq=2) = 9 + 12 + 12 = 33 months
+  const cappedFromFy0 = computeScenarioCashRunway({
+    years: fyYears,
+    mutatedYearsByIdx: mutByIdx,
+    cashData: cashData5,
+    keyData: TAX_KEY_DATA,
+    includePipeline: true,
+    startYm: "2026-07",
+    maxFutureFys: 2,
+  });
+  assert.equal(cappedFromFy0.months.length, 33);
+  assert.equal(cappedFromFy0.months[0].ym, "2026-07");
+  assert.equal(cappedFromFy0.months[cappedFromFy0.months.length - 1].ym, "2029-03");
+  assert.equal(cappedFromFy0.summary.horizonMonths, 33);
+  assert.equal(cappedFromFy0.summary.endScenarioCash, 125000);
+  assert.equal(cappedFromFy0.summary.zeroCashMonth, null);
+  assert.equal(cappedFromFy0.summary.runwayMonths, 33);
+
+  // Case B: startYm in FY28 (Jun 27, fySeq=1) when FY27 is a prior FY -> ends at Mar 30 (end of 2nd future FY, fySeq=3) = 10 + 12 + 12 = 34 months
+  const cappedFromFy1 = computeScenarioCashRunway({
+    years: fyYears,
+    mutatedYearsByIdx: mutByIdx,
+    cashData: cashData5,
+    keyData: TAX_KEY_DATA,
+    includePipeline: true,
+    startYm: "2027-06",
+    maxFutureFys: 2,
+  });
+  assert.equal(cappedFromFy1.months.length, 34);
+  assert.equal(cappedFromFy1.months[0].ym, "2027-06");
+  assert.equal(cappedFromFy1.months[cappedFromFy1.months.length - 1].ym, "2030-03");
+  assert.equal(cappedFromFy1.summary.horizonMonths, 34);
+});
+
 test("Cat85 (8): Source contracts enforce Adjusted cashflow forecast UI & removal of Multi-year summary and planners on runway tab", () => {
   const panelsSrc = fs.readFileSync(
     path.resolve(process.cwd(), "components/portal/ScenariosHorizonPanels.jsx"),
@@ -725,5 +808,6 @@ test("Cat85 (8): Source contracts enforce Adjusted cashflow forecast UI & remova
   assert.doesNotMatch(viewSrc, /ScenariosMultiYearSummaryPanel/);
   assert.match(viewSrc, /matchCaseInsensitiveOption\(sp\.get\("mode"\),\s*\["pnl",\s*"runway"\]\)/);
   assert.match(viewSrc, /startYm:\s*currentCalendarYm/);
+  assert.match(viewSrc, /maxFutureFys:\s*2/);
   assert.match(viewSrc, /\{viewMode === "pnl" && \(\s*<ScenariosMultiYearPlanners/);
 });

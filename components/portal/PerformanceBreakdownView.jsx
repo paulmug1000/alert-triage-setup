@@ -420,134 +420,158 @@ export default function PerformanceBreakdownView({
 
   return (
     <div style={{ display: "flex", flexDirection: "column", width: "100%", fontFamily: "var(--font-pulse-sans)" }}>
-      {/* Top Header Bar matching original app */}
+      {/* Top Header Bar */}
       <div
-        className="breakdown-header-bar"
+        className="portal-page-header breakdown-header-bar"
         style={{
           display: "flex",
-          alignItems: "center",
-          gap: "0.75rem",
-          flexWrap: "wrap",
-          marginBottom: "1.5rem",
+          flexDirection: "column",
+          gap: "8px",
+          padding: "0.25rem 0",
+          marginBottom: "1.25rem",
         }}
       >
-        <h1 style={{ margin: 0, fontSize: "1.45rem", fontWeight: 700, color: "#0047AB" }}>
-          Performance breakdowns
-        </h1>
-
-        {/* Metric Dropdown */}
-        <select
-          className="breakdown-select"
-          value={breakdownType}
-          onChange={(e) => setBreakdownType(e.target.value)}
-          style={dropdownStyle}
+        <div
+          className="portal-title-row"
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "8px 12px",
+            width: "100%",
+          }}
         >
-          <option value="confRev">{isIncomeMode ? "Confirmed income" : "Confirmed revenue"}</option>
-          <option value="pipeRev">{isIncomeMode ? "Pipeline income" : "Pipeline revenue"}</option>
-          {showDirectCostsOption && <option value="dirCosts">{directCostsLabel}</option>}
-          {!isSenior && <option value="staffDel">Delivery staff costs</option>}
-          {!isSenior && <option value="staffNonDel">Non-delivery staff costs</option>}
-          <option value="expDel">Delivery expenses</option>
-          <option value="expNonDel">Non-delivery expenses</option>
-        </select>
+          <h1 style={{ margin: 0, fontSize: "1.45rem", fontWeight: 700, color: "#0047AB" }}>
+            Performance breakdowns
+          </h1>
 
-        {/* Combined Month-Year Dropdown */}
-        <select
-          className="breakdown-select"
-          value={selectedPeriodKey}
-          onChange={(e) => setSelectedPeriodKey(e.target.value)}
-          style={dropdownStyle}
-        >
-          {periodOptions.map((opt) => (
-            <option key={opt.key} value={opt.key}>
-              {opt.label}
-            </option>
-          ))}
-        </select>
-
-        <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: "8px" }}>
-          {(() => {
-            const yrObj = activePeriod ? years[activePeriod.yearIdx] : years[0];
-            const fyStr = yrObj?.fyLabel || yrObj?.displayTitle || "Current year";
-            const noteKey = buildScreenNoteKey("performance", fyStr);
-            const noteSum = getEntitySummary(noteKey);
-            return (
-              <PulseNoteTrigger
-                variant="toolbar"
-                count={noteSum?.count || 0}
-                openNotifyCount={noteSum?.openNotifyCount || 0}
-                unreadReplyCount={noteSum?.unreadReplyCount || 0}
-                latestSnippet={noteSum?.latestSnippet || ""}
-                onClick={() =>
-                  openNotes({
-                    scopeType: "screen",
-                    entityType: "performance",
-                    entityKey: noteKey,
-                    entityLabel: `Performance — ${fyStr}`,
-                    drawerTitle: "Performance notes",
-                    contextMeta: { fyLabel: fyStr, subView: "perfBreakdown", period: activePeriod?.label || "" },
-                  })
-                }
-              />
-            );
-          })()}
-          <button
-            type="button"
-            className="refresh-btn no-click-spinner"
-            onClick={onRefresh}
-            disabled={isLoading}
-            title="Refresh data"
-            style={{
-              background: "transparent",
-              border: "none",
-              cursor: "pointer",
-              padding: "4px",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              color: "#0047AB",
-            }}
-          >
-            <svg
-              width="20"
-              height="20"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
+          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+            {(() => {
+              const yrObj = activePeriod ? years[activePeriod.yearIdx] : years[0];
+              const fyStr = yrObj?.fyLabel || yrObj?.displayTitle || "Current year";
+              const noteKey = buildScreenNoteKey("performance", fyStr);
+              const noteSum = getEntitySummary(noteKey);
+              return (
+                <PulseNoteTrigger
+                  variant="toolbar"
+                  count={noteSum?.count || 0}
+                  openNotifyCount={noteSum?.openNotifyCount || 0}
+                  unreadReplyCount={noteSum?.unreadReplyCount || 0}
+                  latestSnippet={noteSum?.latestSnippet || ""}
+                  onClick={() =>
+                    openNotes({
+                      scopeType: "screen",
+                      entityType: "performance",
+                      entityKey: noteKey,
+                      entityLabel: `Performance — ${fyStr}`,
+                      drawerTitle: "Performance notes",
+                      contextMeta: { fyLabel: fyStr, subView: "perfBreakdown", period: activePeriod?.label || "" },
+                    })
+                  }
+                />
+              );
+            })()}
+            <button
+              type="button"
+              className="refresh-btn no-click-spinner"
+              onClick={onRefresh}
+              disabled={isLoading}
+              title="Refresh data"
               style={{
-                animation: isLoading ? "spin 1s linear infinite" : "none",
+                background: "transparent",
+                border: "none",
+                cursor: "pointer",
+                padding: "4px",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                color: "#0047AB",
               }}
             >
-              <path d="M23 4v6h-6" />
-              <path d="M1 20v-6h6" />
-              <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
-            </svg>
-          </button>
+              <svg
+                width="20"
+                height="20"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                style={{
+                  animation: isLoading ? "spin 1s linear infinite" : "none",
+                }}
+              >
+                <path d="M23 4v6h-6" />
+                <path d="M1 20v-6h6" />
+                <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
+              </svg>
+            </button>
 
-          <button
-            type="button"
-            onClick={handleDownloadCSV}
-            title="Download CSV"
-            style={{
-              background: "transparent",
-              border: "none",
-              cursor: "pointer",
-              padding: "4px",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              color: "#0047AB",
-            }}
+            <button
+              type="button"
+              onClick={handleDownloadCSV}
+              title="Download CSV"
+              style={{
+                background: "transparent",
+                border: "none",
+                cursor: "pointer",
+                padding: "4px",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                color: "#0047AB",
+              }}
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" y1="15" x2="12" y2="3" />
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        {/* Row 2: Metric & Period Selectors */}
+        <div
+          className="portal-subbar-row breakdown-controls-row"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "8px 10px",
+            width: "100%",
+          }}
+        >
+          {/* Metric Dropdown */}
+          <select
+            className="breakdown-select"
+            value={breakdownType}
+            onChange={(e) => setBreakdownType(e.target.value)}
+            style={dropdownStyle}
           >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-              <polyline points="7 10 12 15 17 10" />
-              <line x1="12" y1="15" x2="12" y2="3" />
-            </svg>
-          </button>
+            <option value="confRev">{isIncomeMode ? "Confirmed income" : "Confirmed revenue"}</option>
+            <option value="pipeRev">{isIncomeMode ? "Pipeline income" : "Pipeline revenue"}</option>
+            {showDirectCostsOption && <option value="dirCosts">{directCostsLabel}</option>}
+            {!isSenior && <option value="staffDel">Delivery staff costs</option>}
+            {!isSenior && <option value="staffNonDel">Non-delivery staff costs</option>}
+            <option value="expDel">Delivery expenses</option>
+            <option value="expNonDel">Non-delivery expenses</option>
+          </select>
+
+          {/* Combined Month-Year Dropdown */}
+          <select
+            className="breakdown-select"
+            value={selectedPeriodKey}
+            onChange={(e) => setSelectedPeriodKey(e.target.value)}
+            style={dropdownStyle}
+          >
+            {periodOptions.map((opt) => (
+              <option key={opt.key} value={opt.key}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
         </div>
       </div>
 
@@ -1003,13 +1027,23 @@ export default function PerformanceBreakdownView({
 
       <style jsx>{`
         @media (max-width: 640px) {
+          .portal-title-row h1 {
+            font-size: 1.25rem !important;
+            line-height: 1.25 !important;
+          }
           .breakdown-header-bar {
             gap: 0.5rem !important;
           }
+          .breakdown-controls-row {
+            gap: 8px !important;
+          }
           .breakdown-select {
+            flex: 1 1 150px;
+            min-width: 0;
             max-width: 100%;
             box-sizing: border-box;
-            padding: 0.4rem 0.55rem !important;
+            padding: 0.45rem 0.6rem !important;
+            font-size: 0.85rem !important;
           }
         }
       `}</style>

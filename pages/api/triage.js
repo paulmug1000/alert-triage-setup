@@ -38,7 +38,7 @@ import {
   getAllClients,
   handleGetAllClients, handleGetAssignedExpenses, handleMarkExpenseAssigned,
   handlePruneAssignedExpenses, handleRemoveAssignedExpense, handleGetOutgoingsInbox, handleGetInvoicesInbox, handleGetInvoiceDetails, handleGetExpenseDetails,
-  handleCreateOutgoingsVendor, handleUpdateOutgoingsVendor, handleGetOutgoings, handleGetDirectCostsJobs,
+  handleCreateOutgoingsVendor, handleUpdateOutgoingsVendor, handleGetOutgoings, handleManageContractorCategories, handleGetDirectCostsJobs,
   handleGetInvoiceJobs, handleGetAllClientJobs, handleUpdateJobField, handleUpdateJobFields,
   handleAssignExpenseToJob, handleUpdateExpenseSlot, handleMoveExpenseToJob, handleAssignInvoiceToJob,
   handleUpdateInvoiceSlot, handleMoveInvoiceToJob, handleVerifyInvoiceSlot, handleVerifyExpenseInPulse, handleCreateJobFromInvoice, handleAddNewJob, handleUpdateOutgoingNote, handleUpdateOutgoingNotesBatch, handleSetMakingUpCosZero, handleSetMakingUpCosTarget,
@@ -329,6 +329,7 @@ export default async function handler(req, res) {
       convert_job_to_variable_retainer: ["retainers", "jobs", "invoices", "outgoings", "cash", "views"],
       create_outgoings_vendor: ["outgoings"],
       update_outgoings_vendor: ["outgoings"],
+      manage_contractor_categories: ["outgoings"],
       update_outgoing_note: ["outgoings", "cash"],
       update_outgoing_notes_batch: ["outgoings", "cash"],
       set_making_up_cos_zero: ["outgoings", "cash"],
@@ -1100,6 +1101,8 @@ export default async function handler(req, res) {
       return await handleCreateOutgoingsVendor(req, res, sheets);
     } else if (action === "update_outgoings_vendor") {
       return await handleUpdateOutgoingsVendor(req, res, sheets);
+    } else if (action === "manage_contractor_categories") {
+      return await handleManageContractorCategories(req, res, sheets);
     } else if (action === "get_outgoings") {
       return await handleGetOutgoings(req, res, sheets);
     } else if (action === "check_outgoings_cell") {

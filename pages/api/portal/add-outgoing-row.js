@@ -47,6 +47,7 @@ export default async function handler(req, res) {
     paymentTiming = "Curr",
     deliveryPct = "100%",
     isDelivery = true,
+    categoryName = "",
   } = req.body || {};
 
   if ((!String(reqClientId || "").trim() && !String(rawClientSheetId || "").trim()) || !name || !String(name).trim()) {
@@ -118,6 +119,7 @@ export default async function handler(req, res) {
         invTiming: invClean,
         payTiming: payClean,
         deliveryPct: pctClean,
+        categoryName: String(categoryName || "").trim(),
       })
       : await createOutgoingExpenseCategoryDirect({
         clientSheetId,
@@ -229,6 +231,13 @@ export default async function handler(req, res) {
         paymentTiming: payClean,
         deliveryPct: pctClean,
         isDelivery: isDeliveryBool,
+        ...(isContractor
+          ? {
+              categoryName: directRes?.vendor?.categoryName || String(categoryName || "").trim(),
+              rowType: "item",
+              isCategoryHeader: false,
+            }
+          : {}),
         allocations: {
           1: new Array(12).fill(zeroStr),
           2: new Array(12).fill(zeroStr),

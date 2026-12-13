@@ -58,7 +58,7 @@ describe("Cat69 — Phase 7–10 Forensic Audit Wave D (Automators, Bridge, Read
     const crmSrc = readRel("services/automators/pureCrmAutomatorService.js");
 
     assert.ok(bridgeSrc.includes("isManualPerfRow"));
-    assert.ok(bridgeSrc.includes("CURRENT_NOTE_BOUNDS_VERSION = 5"));
+    assert.ok(bridgeSrc.includes("CURRENT_NOTE_BOUNDS_VERSION = 6"));
     assert.ok(committerSrc.includes("formulas_grid"));
     assert.ok(projectorSrc.includes("formulas_grid"));
     assert.ok(relInputsSrc.includes("making_up_cos") && relInputsSrc.includes("rowNum === 111"));

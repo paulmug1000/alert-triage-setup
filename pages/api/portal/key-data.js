@@ -3,8 +3,13 @@ import { getSheetsClient, withRetry, extractSheetIdFromUrl, getSheetTitles } fro
 import { resolveAuthorizedApiTenant } from "../../../services/userPermissions.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { resolvePortalCache } from "../../../services/cacheService.js";
-import { parseMoney, formatMoney } from "../../../services/deepDiveHelper.js";
+import { parseMoney, formatMoney, normalizeMakingUpCosText, normalizeContractorCashTransaction } from "../../../services/deepDiveHelper.js";
 import { isPlaceholderExpense, isJobCostingStyle, hasActiveCrmIntegration, assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
+import {
+  deriveLegacyContractorCategories,
+  isContractorCategoryHeader,
+  resolveContractorCategoryName,
+} from "../../../utils/contractorCategoriesHelpers.js";
 import { resolveCrmFieldLocksForClient } from "../../../utils/crmSyncPermissions.js";
 import { loadTenantKeyInfo } from "../../../services/tenantKeyInfoService.js";
 import { loadClientCrmOverrides, serializeCrmOverridesForClient } from "../../../services/crmOverridesService.js";
@@ -1035,9 +1040,10 @@ export async function buildPortalKeyDataPayload({
       const totalY2 = sumAllocations(rawAllocationsY2);
       const totalY3 = sumAllocations(rawAllocationsY3);
 
+      const relOut = relInputsLookup?.outgoingsByRow?.get(r + 1) || null;
       items.push({
         rowNumber: r + 1,
-        outgoingItemUuid: relInputsLookup?.outgoingsByRow?.get(r + 1)?.id || null,
+        outgoingItemUuid: relOut?.id || null,
         name,
         vat,
         invoiceTiming,
@@ -1045,6 +1051,13 @@ export async function buildPortalKeyDataPayload({
         deliveryPct,
         isDelivery: deliveryPct === "100%" || (parseFloat(deliveryPct) || 0) > 0,
         isSystemRow: r === 224 || r === 225,
+        ...(relOut?.row_type !== undefined
+          ? {
+              rowType: relOut.row_type === "header" ? "header" : "item",
+              isCategoryHeader: relOut.row_type === "header",
+              categoryName: relOut.row_type === "header" ? "" : resolveContractorCategoryName(relOut),
+            }
+          : {}),
         allocations: {
           1: allocationsY1,
           2: allocationsY2,
@@ -1124,6 +1137,13 @@ export async function buildPortalKeyDataPayload({
         deliveryPct,
         isDelivery: deliveryPct === "100%" || (parseFloat(deliveryPct) || 0) > 0,
         isSystemRow: false,
+        ...(oe.row_type !== undefined
+          ? {
+              rowType: oe.row_type === "header" ? "header" : "item",
+              isCategoryHeader: oe.row_type === "header",
+              categoryName: oe.row_type === "header" ? "" : resolveContractorCategoryName(oe),
+            }
+          : {}),
         allocations: { 1: allocationsY1, 2: allocationsY2, 3: allocationsY3 },
         rawAllocations: { 1: rawAllocationsY1, 2: rawAllocationsY2, 3: rawAllocationsY3 },
         totals: { 1: totalY1, 2: totalY2, 3: totalY3 },
@@ -1135,8 +1155,18 @@ export async function buildPortalKeyDataPayload({
   };
 
   // Contractors: rows 13 to 110 (indices 12 to 109) + overflow sheet_row_num = null
-  const contractorsList = parseOutgoingsSection(12, 109);
-  appendOverflowOutgoingsSection("contractor", contractorsList);
+  const rawContractorsList = parseOutgoingsSection(12, 109);
+  appendOverflowOutgoingsSection("contractor", rawContractorsList);
+  const hasExplicitContractorTypes = rawContractorsList.some((c) => c.rowType !== undefined);
+  const contractorsList = hasExplicitContractorTypes
+    ? rawContractorsList
+    : deriveLegacyContractorCategories(rawContractorsList);
+  const contractorCategories = contractorsList
+    .filter(isContractorCategoryHeader)
+    .map((h) => ({
+      outgoingItemUuid: h.outgoingItemUuid || null,
+      name: h.name,
+    }));
   // Dividends: rows 118 to 121 (indices 117 to 120), strictly excluding summary/total rows as in original WebApp
   const dividendsList = parseOutgoingsSection(117, 120).filter((item) => !item.name.toLowerCase().includes("total"));
   // Expenses: rows 126 to 226 (indices 125 to 225; includes non-editable system rows 225 & 226 for reporting/deep-dive) + overflow sheet_row_num = null
@@ -1202,9 +1232,9 @@ export async function buildPortalKeyDataPayload({
       // Row 111 (index 110) is "Making up CoS amount"
       for (let r = 12; r <= 110 && r < notesRows.length; r++) {
         const contractorRow = outgoingsRows[r] || [];
-        const contractorName = String(
+        const contractorName = normalizeMakingUpCosText(String(
           contractorRow[0] || (r === 110 ? "Making up CoS amount" : `Contractor ${r - 11}`)
-        ).trim();
+        ).trim());
         if (!contractorName || contractorName.toLowerCase() === "hide") continue;
 
         // VAT setting from Col B of Outgoings (Row 111 VAT setting in Col B)
@@ -1273,7 +1303,7 @@ export async function buildPortalKeyDataPayload({
                 status: b.status,
                 recDate: b.recDate,
                 payDate: b.payDate,
-                description: b.rawDesc,
+                description: normalizeMakingUpCosText(b.rawDesc),
                 vat: isVat ? "Yes" : "No",
                 colLetter: colToLetter(c),
                 sheetRow: r + 1,
@@ -1293,19 +1323,12 @@ export async function buildPortalKeyDataPayload({
               // Add to contractorTransactions only in Notes metadata mode (preserves Cell Values cashflow behavior)
               if (isNotesMode) {
                 cellBlocks.forEach((b, bIdx) => {
-                  let vendor = contractorName;
-                  let itemDesc = b.rawDesc;
-                  const parenMatch = b.rawDesc.match(/^(.*?)\s*\((.*)\)$/);
-                  if (parenMatch && parenMatch[1].trim() && parenMatch[2].trim()) {
-                    vendor = parenMatch[1].trim();
-                    itemDesc = parenMatch[2].trim();
-                  } else if (b.rawDesc.startsWith("Placeholder Entry - ")) {
-                    vendor = b.rawDesc.replace("Placeholder Entry - ", "").trim() || vendor;
-                    itemDesc = "Placeholder Entry";
-                  } else if (b.rawDesc === "Placeholder Entry") {
-                    vendor = contractorName;
-                    itemDesc = "Placeholder Entry";
-                  }
+                  const normTx = normalizeContractorCashTransaction({
+                    rowNumber: r + 1,
+                    contractorName,
+                    rawDesc: b.rawDesc,
+                    appId: b.appId,
+                  });
 
                   const vatAmount = isVat ? Math.round(b.netAmount * effVatRate * 100) / 100 : 0;
                   const grossAmount = Math.round((b.netAmount + vatAmount) * 100) / 100;
@@ -1313,9 +1336,11 @@ export async function buildPortalKeyDataPayload({
                   contractorTransactions.push({
                     appId: b.appId,
                     contractorEntryUuid: resolveEntryUuid(b, bIdx),
-                    vendor,
-                    itemDesc,
-                    rawDesc: b.rawDesc,
+                    contractorKey: normTx.contractorKey,
+                    isPlaceholder: normTx.isPlaceholder,
+                    vendor: normTx.vendor,
+                    itemDesc: normTx.itemDesc,
+                    rawDesc: normTx.rawDesc,
                     contractorName,
                     netAmount: b.netAmount,
                     vatAmount,
@@ -1981,6 +2006,7 @@ export async function buildPortalKeyDataPayload({
       currentYear: currentOutgoingsYear,
       fyLabels,
       contractors: contractorsList,
+      contractorCategories,
       expenses: expensesList,
       dividends: dividendsList,
       contractorSource: contractorSource || "Cell Values",
@@ -2050,6 +2076,7 @@ export async function buildPortalKeyDataPayload({
     splitMethod,
     currencySymbol,
     thousandsSeparator,
+    vatRate: effVatRate,
     accountingTool,
     crmTool,
     crmDrives,
@@ -2059,6 +2086,7 @@ export async function buildPortalKeyDataPayload({
     clientInfo: {
       currencySymbol,
       thousandsSeparator,
+      vatRate: effVatRate,
       accountingTool,
       hasAccountingIntegration,
       isJobCosting,

@@ -5,14 +5,22 @@ import DateInput from "./DateInput";
 import { validateDateRange, sanitizeSpreadsheetTerms } from "../utils/helpers";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
 
-export default function CreateRetainerModal({ clientName: agencyClientName, clientId, onClose, onCreated }) {
+export default function CreateRetainerModal({
+  clientName: agencyClientName,
+  clientId,
+  currencySymbol = "£",
+  defaultVat = "Yes",
+  existingClients = [],
+  onClose,
+  onCreated,
+}) {
   const mobileViewport = useMobileVisualViewport(true);
   const bodyRef = React.useRef(null);
   const [endClientName, setEndClientName] = React.useState("");
   const [jobName, setJobName] = React.useState("");
   const [monthlyRevenue, setMonthlyRevenue] = React.useState("");
   const [monthlyDirectCosts, setMonthlyDirectCosts] = React.useState("");
-  const [vat, setVat] = React.useState("No");
+  const [vat, setVat] = React.useState(defaultVat || "Yes");
   const [startDate, setStartDate] = React.useState("");
   const [endDate, setEndDate] = React.useState("");
   const [noEndDate, setNoEndDate] = React.useState(false);
@@ -48,8 +56,13 @@ export default function CreateRetainerModal({ clientName: agencyClientName, clie
     let sendDay = null;
     if (invoiceSendDay !== "") {
       sendDay = parseInt(invoiceSendDay, 10);
-      if (isNaN(sendDay) || sendDay < 1 || sendDay > 31) {
-        setError("Please enter a valid day of the month (1-31) for invoices to be sent on.");
+      const maxSendDay = retainerMode === "variable" ? 28 : 31;
+      if (isNaN(sendDay) || sendDay < 1 || sendDay > maxSendDay) {
+        setError(
+          retainerMode === "variable"
+            ? "Please enter a valid day of the month (1-28) for variable retainer invoices."
+            : "Please enter a valid day of the month (1-31) for invoices to be sent on."
+        );
         return;
       }
     }
@@ -153,7 +166,20 @@ export default function CreateRetainerModal({ clientName: agencyClientName, clie
             <div style={{ display: "grid", gap: "12px" }}>
               <div>
                 <label style={labelStyle}>End client name</label>
-                <input style={inputStyle} value={endClientName} onChange={e => setEndClientName(e.target.value)} placeholder="e.g. Gong cha Ltd" />
+                <input
+                  style={inputStyle}
+                  list="create-retainer-existing-clients"
+                  value={endClientName}
+                  onChange={e => setEndClientName(e.target.value)}
+                  placeholder="e.g. Acme Ltd"
+                />
+                {Array.isArray(existingClients) && existingClients.length > 0 && (
+                  <datalist id="create-retainer-existing-clients">
+                    {existingClients.map((c) => (
+                      <option key={c} value={c} />
+                    ))}
+                  </datalist>
+                )}
               </div>
               <div>
                 <label style={labelStyle}>Job name</label>
@@ -207,11 +233,11 @@ export default function CreateRetainerModal({ clientName: agencyClientName, clie
               </div>
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
                 <div>
-                  <label style={labelStyle}>{retainerMode === "variable" ? "Base monthly revenue (£)" : "Monthly revenue (£)"}</label>
+                  <label style={labelStyle}>{retainerMode === "variable" ? `Base monthly revenue (${currencySymbol})` : `Monthly revenue (${currencySymbol})`}</label>
                   <input type="number" step="0.01" style={inputStyle} value={monthlyRevenue} onChange={e => setMonthlyRevenue(e.target.value)} />
                 </div>
                 <div>
-                  <label style={labelStyle}>{retainerMode === "variable" ? "Base monthly direct costs (£)" : "Monthly direct costs (£)"}</label>
+                  <label style={labelStyle}>{retainerMode === "variable" ? `Base monthly direct costs (${currencySymbol})` : `Monthly direct costs (${currencySymbol})`}</label>
                   <input type="number" step="0.01" style={inputStyle} value={monthlyDirectCosts} onChange={e => setMonthlyDirectCosts(e.target.value)} placeholder="0" />
                 </div>
               </div>
@@ -267,8 +293,18 @@ export default function CreateRetainerModal({ clientName: agencyClientName, clie
                 </div>
               </div>
               <div>
-                <label style={labelStyle}>Day of the month invoices are sent</label>
-                <input type="number" min="1" max="31" style={inputStyle} value={invoiceSendDay} onChange={e => setInvoiceSendDay(e.target.value)} placeholder="e.g. 1 or 28" />
+                <label style={labelStyle}>
+                  Day of the month invoices are sent ({retainerMode === "variable" ? "1-28" : "1-31"})
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  max={retainerMode === "variable" ? 28 : 31}
+                  style={inputStyle}
+                  value={invoiceSendDay}
+                  onChange={e => setInvoiceSendDay(e.target.value)}
+                  placeholder={retainerMode === "variable" ? "e.g. 1 or 28" : "e.g. 1 or 28"}
+                />
               </div>
             </div>
 

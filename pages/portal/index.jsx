@@ -49,6 +49,9 @@ const PortalJobsView = dynamic(() => import("../../components/portal/PortalJobsV
 const PortalInvoicesView = dynamic(() => import("../../components/portal/PortalInvoicesView"), {
   loading: () => <PortalTableSkeleton title="Invoices" columns={8} />,
 });
+const PortalDirectCostsView = dynamic(() => import("../../components/portal/PortalDirectCostsView"), {
+  loading: () => <PortalTableSkeleton title="Pass-through costs" columns={8} />,
+});
 const PortalOutgoingsView = dynamic(() => import("../../components/portal/PortalOutgoingsView"), {
   loading: () => <PortalTableSkeleton title="Outgoings" columns={6} />,
 });
@@ -308,6 +311,11 @@ export default function PortalPage({
   const [loadingInvoices, setLoadingInvoices] = useState(false);
   const [invoicesError, setInvoicesError] = useState(null);
 
+  // Direct costs view state (Pass-through costs view & Job-based contractors section)
+  const [directCostsData, setDirectCostsData] = useState(null);
+  const [loadingDirectCosts, setLoadingDirectCosts] = useState(false);
+  const [directCostsError, setDirectCostsError] = useState(null);
+
   // Budget Views data state (Budget Overview, Budget Variance)
   const [budgetData, setBudgetData] = useState(null);
   const [loadingBudget, setLoadingBudget] = useState(false);
@@ -327,6 +335,9 @@ export default function PortalPage({
   const inFlightInvoicesClientIdRef = useRef(null);
   const invoicesLoadingVisibleRef = useRef(false);
   const invoicesReqSeqRef = useRef(0);
+  const inFlightDirectCostsClientIdRef = useRef(null);
+  const directCostsLoadingVisibleRef = useRef(false);
+  const directCostsReqSeqRef = useRef(0);
   const inFlightBudgetClientIdRef = useRef(null);
   const inFlightLeadSourceClientIdRef = useRef(null);
 
@@ -756,6 +767,88 @@ export default function PortalPage({
   const handleRefreshInvoices = () => {
     if (selectedClient) {
       fetchInvoices(selectedClient, true);
+      if (directCostsData) fetchDirectCosts(selectedClient, true, true);
+      else setDirectCostsData(null);
+      if (keyData) fetchKeyData(selectedClient, true, true);
+      fetchPayload(selectedClient, true, true);
+      if (performanceData) fetchPerformance(selectedClient, true, true);
+      if (cashflowData) fetchCashflow(selectedClient, true, true);
+      if (budgetData) fetchBudget(selectedClient, true, true);
+      if (leadSourceData) fetchLeadSourceAnalysis(selectedClient, true, true);
+    }
+  };
+
+  const fetchDirectCosts = useCallback(async (client, bypassCache = false, isSilent = false) => {
+    if (!client || !client.clientId) return;
+    if (client.clientId !== activeClientIdRef.current) return;
+    if (!bypassCache && inFlightDirectCostsClientIdRef.current === client.clientId) {
+      if (!isSilent) {
+        directCostsLoadingVisibleRef.current = true;
+        setLoadingDirectCosts(true);
+        setDirectCostsError(null);
+      }
+      return;
+    }
+    const reqSeq = ++directCostsReqSeqRef.current;
+    inFlightDirectCostsClientIdRef.current = client.clientId;
+    directCostsLoadingVisibleRef.current = !isSilent;
+    if (!isSilent) {
+      setLoadingDirectCosts(true);
+      setDirectCostsError(null);
+    }
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), PORTAL_KEYDATA_TIMEOUT_MS);
+    try {
+      const url = `/api/portal/direct-costs?clientId=${encodeURIComponent(client.clientId)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true${isSilent ? "&autoRefresh=true" : ""}&_t=${Date.now()}` : ""}`;
+      const res = await fetch(url, { signal: controller.signal });
+      let data = null;
+      try {
+        data = await res.json();
+      } catch (jsonErr) {
+        if (!res.ok) throw new Error(`Server returned error (${res.status})`);
+        throw jsonErr;
+      }
+      if (client.clientId !== activeClientIdRef.current) return;
+      if (reqSeq !== directCostsReqSeqRef.current) return;
+      if (data.success && data.data) {
+        setDirectCostsData(data.data);
+      } else if (!isSilent || directCostsLoadingVisibleRef.current) {
+        throw new Error(data.error || "Failed to load direct costs");
+      }
+    } catch (err) {
+      if (client.clientId !== activeClientIdRef.current) return;
+      if (reqSeq !== directCostsReqSeqRef.current) return;
+      console.error("Direct costs fetch error:", err);
+      if (!isSilent || directCostsLoadingVisibleRef.current) {
+        setDirectCostsError(err.name === "AbortError" ? "Request timed out" : (err.message || "Failed to load direct costs"));
+      }
+    } finally {
+      clearTimeout(timeoutId);
+      if (reqSeq === directCostsReqSeqRef.current) {
+        if (inFlightDirectCostsClientIdRef.current === client.clientId) {
+          inFlightDirectCostsClientIdRef.current = null;
+        }
+        const wasVisible = !isSilent || directCostsLoadingVisibleRef.current;
+        directCostsLoadingVisibleRef.current = false;
+        if (wasVisible) {
+          setLoadingDirectCosts(false);
+        }
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const needDirectCosts = activeView === "passthrough" || activeView === "contractors";
+    if (needDirectCosts && selectedClient?.clientId) {
+      if ((!directCostsData || directCostsData._schemaV !== 1) && !loadingDirectCosts && !directCostsError) {
+        fetchDirectCosts(selectedClient, false);
+      }
+    }
+  }, [activeView, selectedClient, directCostsData, loadingDirectCosts, directCostsError, fetchDirectCosts]);
+
+  const handleRefreshDirectCosts = () => {
+    if (selectedClient) {
+      fetchDirectCosts(selectedClient, true);
       if (keyData) fetchKeyData(selectedClient, true, true);
       fetchPayload(selectedClient, true, true);
       if (performanceData) fetchPerformance(selectedClient, true, true);
@@ -770,6 +863,8 @@ export default function PortalPage({
       fetchKeyData(selectedClient, true);
       if (invoicesData) fetchInvoices(selectedClient, true, true);
       else setInvoicesData(null);
+      if (directCostsData) fetchDirectCosts(selectedClient, true, true);
+      else setDirectCostsData(null);
       fetchPayload(selectedClient, true, true);
       if (performanceData) fetchPerformance(selectedClient, true, true);
       if (cashflowData) fetchCashflow(selectedClient, true, true);
@@ -783,6 +878,8 @@ export default function PortalPage({
     fetchKeyData(selectedClient, true, true);
     if (invoicesData) fetchInvoices(selectedClient, true, true);
     else setInvoicesData(null);
+    if (directCostsData) fetchDirectCosts(selectedClient, true, true);
+    else setDirectCostsData(null);
     fetchPayload(selectedClient, true, true);
     if (performanceData) fetchPerformance(selectedClient, true, true);
     if (cashflowData) fetchCashflow(selectedClient, true, true);
@@ -996,6 +1093,9 @@ export default function PortalPage({
       if (activeView === "invoices") {
         fetchInvoices(selectedClient, false, true);
       }
+      if (activeView === "passthrough" || activeView === "contractors") {
+        fetchDirectCosts(selectedClient, false, true);
+      }
       if (["viewBudget", "budgetVariance"].includes(activeView)) {
         fetchBudget(selectedClient, false, true);
       }
@@ -1031,7 +1131,7 @@ export default function PortalPage({
         document.removeEventListener("visibilitychange", handleVisibilityChange);
       }
     };
-  }, [selectedClient, activeView, user, setupStatus?.setupMode, setupStatus?.pulseLive, fetchPayload, fetchPerformance, fetchCashflow, fetchKeyData, fetchInvoices, fetchBudget, fetchLeadSourceAnalysis]);
+  }, [selectedClient, activeView, user, setupStatus?.setupMode, setupStatus?.pulseLive, fetchPayload, fetchPerformance, fetchCashflow, fetchKeyData, fetchInvoices, fetchDirectCosts, fetchBudget, fetchLeadSourceAnalysis]);
 
   // Clear one-shot PMA -> Pulse handoff once mounted, and clear skeleton epoch once payload renders
   useEffect(() => {
@@ -1326,6 +1426,12 @@ export default function PortalPage({
     setLoadingInvoices(false);
     setInvoicesError(null);
 
+    inFlightDirectCostsClientIdRef.current = null;
+    directCostsLoadingVisibleRef.current = false;
+    setDirectCostsData(null);
+    setLoadingDirectCosts(false);
+    setDirectCostsError(null);
+
     setBudgetData(null);
     setLoadingBudget(false);
     setBudgetError(null);
@@ -1442,6 +1548,12 @@ export default function PortalPage({
     setInvoicesData(null);
     setLoadingInvoices(false);
     setInvoicesError(null);
+
+    inFlightDirectCostsClientIdRef.current = null;
+    directCostsLoadingVisibleRef.current = false;
+    setDirectCostsData(null);
+    setLoadingDirectCosts(false);
+    setDirectCostsError(null);
     setBudgetData(null);
     setLoadingBudget(false);
     setBudgetError(null);
@@ -1557,6 +1669,16 @@ export default function PortalPage({
   const hasLeadSourceAnalysis = payload
     ? Boolean(payload.clientInfo?.hasLeadSourceAnalysis ?? payload.hasLeadSourceAnalysis)
     : false;
+  const rawMode = payload?.clientInfo?.mode || payload?.mode || keyData?.mode || "Revenue";
+  const rawDirectCostsMode =
+    payload?.clientInfo?.directCostsMode ||
+    payload?.directCostsMode ||
+    keyData?.jobs?.directCostsMode ||
+    directCostsData?.directCostsMode ||
+    "Contractors";
+  const isPassThroughMode = Boolean(
+    rawMode === "Income" || String(rawDirectCostsMode).toLowerCase().includes("pass")
+  );
   const showExpansionBreakdowns =
     (payload?.clientInfo?.showExpansionBreakdowns ??
       payload?.showExpansionBreakdowns ??
@@ -1650,6 +1772,27 @@ export default function PortalPage({
       fallbackViewToMonth();
     }
   }, [isSeniorRestricted, activeView, fallbackViewToMonth]);
+
+  // Guard pass-through costs screen when client operates in Contractors mode
+  useEffect(() => {
+    if (payload && !isPassThroughMode && activeView === "passthrough") {
+      setActiveView("contractors");
+      if (typeof window !== "undefined") {
+        try {
+          const nextUrl = buildPortalViewSwitchUrl(
+            window.location.pathname,
+            window.location.search,
+            "contractors",
+            { stripViewParams: true }
+          );
+          const curUrl = `${window.location.pathname}${window.location.search}`;
+          if (nextUrl !== curUrl) {
+            window.history.replaceState(window.history.state, "", nextUrl);
+          }
+        } catch { }
+      }
+    }
+  }, [payload, isPassThroughMode, activeView]);
 
   // Not authenticated: Show the pixel-accurate Pulse login screen immediately.
   // Never render PortalShell or MonthViewSkeleton unless the user is authenticated.
@@ -1812,6 +1955,7 @@ export default function PortalPage({
         hasBudget={hasBudget}
         hasCash={hasCash}
         hasLeadSourceAnalysis={hasLeadSourceAnalysis}
+        isPassThroughMode={isPassThroughMode}
         setupStatus={setupStatus}
         onPreviewSetup={isAdminOrManager ? () => setIsPreviewSetup(true) : null}
         onRefreshSetupStatus={refreshSetupStatus}
@@ -1956,6 +2100,28 @@ export default function PortalPage({
                     }
                     setActiveView("invoices");
                   }}
+                  isPassThroughMode={isPassThroughMode}
+                  onNavigateToDirectCost={(searchQuery) => {
+                    const targetView = isPassThroughMode ? "passthrough" : "contractors";
+                    if (typeof window !== "undefined") {
+                      try {
+                        const baseUrl = buildPortalViewSwitchUrl(
+                          window.location.pathname,
+                          window.location.search,
+                          targetView,
+                          { stripViewParams: true }
+                        );
+                        const u = new URL(baseUrl, window.location.origin);
+                        if (targetView === "contractors") u.searchParams.set("mode", "jobs");
+                        u.searchParams.set("period", "all");
+                        u.searchParams.set("prePulse", "1");
+                        const cleanQ = String(searchQuery || "").trim();
+                        if (cleanQ) u.searchParams.set("q", cleanQ);
+                        window.history.pushState({ view: targetView }, "", `${u.pathname}${u.search}`);
+                      } catch { }
+                    }
+                    setActiveView(targetView);
+                  }}
                   isReadOnly={isReadOnly}
                 />
               )}
@@ -1992,6 +2158,41 @@ export default function PortalPage({
                 />
               )}
 
+              {activeView === "passthrough" && isPassThroughMode && (
+                <PortalDirectCostsView
+                  key={selectedClient?.clientId || "passthrough"}
+                  mode="passthrough"
+                  clientName={selectedClient?.clientName || "Client"}
+                  clientId={selectedClient?.clientId}
+                  data={directCostsData}
+                  currencySymbol={currencySymbol}
+                  thousandsSeparator={thousandsSeparator}
+                  isLoading={loadingDirectCosts}
+                  error={directCostsError}
+                  onRefresh={handleRefreshDirectCosts}
+                  onRefreshKeyData={handleRefreshKeyData}
+                  onNavigateToJob={(jobQuery) => {
+                    if (typeof window !== "undefined") {
+                      try {
+                        const baseUrl = buildPortalViewSwitchUrl(
+                          window.location.pathname,
+                          window.location.search,
+                          "jobs",
+                          { stripViewParams: true }
+                        );
+                        const u = new URL(baseUrl, window.location.origin);
+                        u.searchParams.set("completed", "1");
+                        if (jobQuery) u.searchParams.set("q", String(jobQuery));
+                        window.history.pushState({ view: "jobs" }, "", `${u.pathname}${u.search}`);
+                      } catch { }
+                    }
+                    setActiveView("jobs");
+                  }}
+                  isReadOnly={isReadOnly}
+                  isAdmin={Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin"))}
+                />
+              )}
+
               {activeView === "contractors" && (
                 <PortalOutgoingsView
                   key={`${selectedClient?.clientId || "client"}_contractors`}
@@ -2004,6 +2205,28 @@ export default function PortalPage({
                   isLoading={loadingKeyData}
                   error={keyDataError}
                   onRefresh={handleRefreshKeyData}
+                  directCostsData={directCostsData}
+                  loadingDirectCosts={loadingDirectCosts}
+                  directCostsError={directCostsError}
+                  onRefreshDirectCosts={handleRefreshDirectCosts}
+                  onNavigateToJob={(jobQuery) => {
+                    if (typeof window !== "undefined") {
+                      try {
+                        const baseUrl = buildPortalViewSwitchUrl(
+                          window.location.pathname,
+                          window.location.search,
+                          "jobs",
+                          { stripViewParams: true }
+                        );
+                        const u = new URL(baseUrl, window.location.origin);
+                        u.searchParams.set("completed", "1");
+                        if (jobQuery) u.searchParams.set("q", String(jobQuery));
+                        window.history.pushState({ view: "jobs" }, "", `${u.pathname}${u.search}`);
+                      } catch { }
+                    }
+                    setActiveView("jobs");
+                  }}
+                  isPassThroughMode={isPassThroughMode}
                   isReadOnly={isReadOnly}
                   isAdmin={Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin"))}
                 />
@@ -2150,7 +2373,7 @@ export default function PortalPage({
                 />
               )}
 
-              {!["month", "dashboard", "ytd", "perfBreakdown", "cash", "cashBreakdown", "jobs", "invoices", "contractors", "expenses", "salaries", "dividends", "nbtofind", "scenarios", "leadSourceAnalysis", "viewBudget", "budgetVariance"].includes(activeView) && (
+              {!["month", "dashboard", "ytd", "perfBreakdown", "cash", "cashBreakdown", "jobs", "invoices", "passthrough", "contractors", "expenses", "salaries", "dividends", "nbtofind", "scenarios", "leadSourceAnalysis", "viewBudget", "budgetVariance"].includes(activeView) && (
                 <div
                   style={{
                     background: "#ffffff",
@@ -2208,6 +2431,7 @@ function getViewTitle(key) {
     cashBreakdown: "Cash breakdowns",
     jobs: "Jobs",
     invoices: "Invoices",
+    passthrough: "Pass-through costs",
     contractors: "Contractors",
     expenses: "Expenses",
     salaries: "Salaries",

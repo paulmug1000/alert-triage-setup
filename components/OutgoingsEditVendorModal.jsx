@@ -10,6 +10,7 @@ export default function OutgoingsEditVendorModal({
   outgoingsClient,
   clientId = null,
   outgoingItemUuid = null,
+  categories = [],
   surface = "pma",
   isReadOnly = false,
   onClose,
@@ -19,6 +20,7 @@ export default function OutgoingsEditVendorModal({
   const isSysAdmin = Boolean(!user?.isReadOnly && (user?.isAdmin || user?.role === "Admin"));
   const effectiveReadOnly = Boolean(isReadOnly || user?.isReadOnly);
   const [vendorName, setVendorName] = useState(contractor?.name || "");
+  const [categoryName, setCategoryName] = useState(contractor?.categoryName || "");
   const [vatFlag, setVatFlag] = useState(
     String(contractor?.vatFlag || "").toLowerCase().startsWith("n") ? "No" : "Yes"
   );
@@ -77,6 +79,7 @@ export default function OutgoingsEditVendorModal({
           invTiming,
           payTiming,
           deliveryPct: pctNum,
+          ...(categories.length > 0 ? { categoryName } : {}),
         }),
       });
 
@@ -96,6 +99,7 @@ export default function OutgoingsEditVendorModal({
         invTiming,
         payTiming,
         deliveryPct: `${pctNum}%`,
+        ...(categories.length > 0 ? { categoryName } : {}),
       };
 
       if (typeof onUpdated === "function") {
@@ -234,6 +238,35 @@ export default function OutgoingsEditVendorModal({
               }}
             />
           </div>
+
+          {categories.length > 0 && (
+            <div>
+              <label style={{ fontSize: "12px", fontWeight: "600", color: "#475569", display: "block", marginBottom: "4px" }}>
+                Category
+              </label>
+              <select
+                value={categoryName}
+                onChange={(e) => setCategoryName(e.target.value)}
+                disabled={effectiveReadOnly || saving}
+                style={{
+                  width: "100%",
+                  padding: "8px",
+                  border: "1px solid #cbd5e1",
+                  borderRadius: "6px",
+                  fontSize: inputFont,
+                  background: "#ffffff",
+                  boxSizing: "border-box",
+                }}
+              >
+                <option value="">Uncategorised</option>
+                {categories.map((cat) => (
+                  <option key={cat.outgoingItemUuid || cat.name} value={cat.name}>
+                    {cat.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
             <div>

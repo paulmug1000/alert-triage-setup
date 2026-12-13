@@ -1,0 +1,166 @@
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import assert from "node:assert/strict";
+
+const appRoot = fs.existsSync(path.join(process.cwd(), "utils"))
+  ? process.cwd()
+  : path.join(process.cwd(), "pulse-management-system");
+const readRel = (rel) => fs.readFileSync(path.join(appRoot, rel), "utf8");
+
+const TWO_ROW_HEADER_VIEWS = [
+  "components/portal/PerformanceFYView.jsx",
+  "components/portal/PerformanceYTDView.jsx",
+  "components/portal/PerformanceBreakdownView.jsx",
+  "components/portal/CashflowBreakdownView.jsx",
+  "components/portal/PortalOutgoingsView.jsx",
+  "components/portal/PortalSalariesView.jsx",
+  "components/portal/PortalNBToFindView.jsx",
+  "components/portal/BudgetView.jsx",
+  "components/portal/BudgetVarianceView.jsx",
+  "components/portal/ScenariosView.jsx",
+  "components/portal/LeadSourceAnalysisView.jsx",
+];
+
+const MOBILE_CARD_LIST_VIEWS = [
+  {
+    file: "components/portal/PortalInvoicesView.jsx",
+    sortId: "portal-invoices-mobile-sort",
+  },
+  {
+    file: "components/portal/PortalDirectCostsView.jsx",
+    sortId: "portal-dc-mobile-sort-",
+  },
+  {
+    file: "components/portal/PortalJobsView.jsx",
+    sortId: "portal-jobs-mobile-sort",
+  },
+];
+
+const MODAL_AND_DRAWER_TABLE_FILES = [
+  "components/portal/PortalInvoiceDetailModal.jsx",
+  "components/portal/PortalDirectCostDetailModal.jsx",
+  "components/ExpenseDetailsModal.jsx",
+  "components/portal/PulseCompareDrawer.jsx",
+];
+
+const ALL_MODIFIED_PORTAL_FILES = [
+  ...TWO_ROW_HEADER_VIEWS,
+  "components/portal/PerformanceTrajectoryChartRow.jsx",
+  "components/portal/PortalInvoicesView.jsx",
+  "components/portal/PortalDirectCostsView.jsx",
+  "components/portal/PortalJobsView.jsx",
+  "components/portal/PortalInvoiceDetailModal.jsx",
+  "components/portal/PortalDirectCostDetailModal.jsx",
+  "components/ExpenseDetailsModal.jsx",
+  "components/portal/ScenariosHorizonPanels.jsx",
+  "components/portal/CashflowView.jsx",
+  "components/portal/PulseCompareBar.jsx",
+  "components/portal/PulseCompareDrawer.jsx",
+];
+
+test("Cat96.1: All 11 relevant Portal screens place FY and secondary controls on Row 2 below page title", () => {
+  for (const rel of TWO_ROW_HEADER_VIEWS) {
+    const src = readRel(rel);
+    assert.ok(
+      src.includes("portal-page-header"),
+      `${rel} must render .portal-page-header wrapper`
+    );
+    assert.ok(
+      src.includes("portal-title-row"),
+      `${rel} must render .portal-title-row for Row 1 (title + actions)`
+    );
+    assert.ok(
+      src.includes("portal-subbar-row"),
+      `${rel} must render .portal-subbar-row for Row 2 (FY selector / view controls)`
+    );
+
+    const titleIdx = src.indexOf("portal-title-row");
+    const subbarIdx = src.indexOf("portal-subbar-row");
+    assert.ok(
+      titleIdx !== -1 && subbarIdx !== -1 && titleIdx < subbarIdx,
+      `${rel} must place .portal-title-row before .portal-subbar-row`
+    );
+  }
+});
+
+test("Cat96.2: Invoices, Direct Costs, and Jobs views provide mobile card lists, mobile sort controls, and visible-anchor scroll guards", () => {
+  for (const { file, sortId } of MOBILE_CARD_LIST_VIEWS) {
+    const src = readRel(file);
+    assert.ok(
+      src.includes("portal-desktop-table"),
+      `${file} must scope the desktop table under .portal-desktop-table`
+    );
+    assert.ok(
+      src.includes("portal-mobile-card-list"),
+      `${file} must provide a dedicated .portal-mobile-card-list container for <= 768px`
+    );
+    assert.ok(
+      src.includes("portal-mobile-sort-row") && src.includes(sortId),
+      `${file} must render .portal-mobile-sort-row with #${sortId}`
+    );
+    assert.ok(
+      src.includes("offsetParent !== null"),
+      `${file} must filter All-time scroll anchor / thead checks by offsetParent !== null`
+    );
+    assert.ok(
+      !src.includes('behavior: "smooth"') && !src.includes("behavior: 'smooth'"),
+      `${file} must avoid smooth scrolling during synchronous All-time positioning`
+    );
+  }
+});
+
+test("Cat96.3: Detail modals and PulseCompareDrawer wrap wide tables in touch-friendly horizontal scroll containers", () => {
+  for (const rel of MODAL_AND_DRAWER_TABLE_FILES) {
+    const src = readRel(rel);
+    assert.ok(
+      src.includes('overflowX: "auto"') && src.includes('WebkitOverflowScrolling: "touch"'),
+      `${rel} must wrap wide tables with overflowX: "auto" and WebkitOverflowScrolling: "touch"`
+    );
+  }
+});
+
+test("Cat96.4: ScenariosHorizonPanels, CashflowView, PulseCompareBar, and PulseCompareDrawer include mobile responsive rules", () => {
+  const horizonSrc = readRel("components/portal/ScenariosHorizonPanels.jsx");
+  assert.ok(
+    horizonSrc.includes("@media (max-width: 640px)"),
+    "ScenariosHorizonPanels.jsx must define @media (max-width: 640px) responsive rules"
+  );
+  assert.ok(
+    horizonSrc.includes("scenarios-runway-legend") && horizonSrc.includes('flexWrap: "wrap"'),
+    "ScenariosHorizonPanels.jsx chart legend must wrap cleanly on narrow viewports"
+  );
+
+  const cashflowSrc = readRel("components/portal/CashflowView.jsx");
+  assert.ok(
+    cashflowSrc.includes("@media (max-width: 640px)") && cashflowSrc.includes("cashflow-col-first"),
+    "CashflowView.jsx must shrink sticky first column and KPI grid on <= 640px screens"
+  );
+
+  const compareBarSrc = readRel("components/portal/PulseCompareBar.jsx");
+  assert.ok(
+    compareBarSrc.includes("@media (max-width: 640px)") && compareBarSrc.includes("pulse-compare-chips"),
+    "PulseCompareBar.jsx must make compare chips single-row horizontally scrollable on <= 640px screens"
+  );
+
+  const compareDrawerSrc = readRel("components/portal/PulseCompareDrawer.jsx");
+  assert.ok(
+    compareDrawerSrc.includes("@media (max-width: 640px)") && compareDrawerSrc.includes("pulse-compare-pair-grid"),
+    "PulseCompareDrawer.jsx must include responsive padding and pair-grid stacking rules"
+  );
+});
+
+test("Cat96.5: Modified Portal views avoid decorative emojis and use sentence-case Sort labels", () => {
+  const emojiRegex = /[\u{1F300}-\u{1FAFF}]/u;
+  for (const rel of ALL_MODIFIED_PORTAL_FILES) {
+    const src = readRel(rel);
+    assert.ok(
+      !emojiRegex.test(src),
+      `${rel} must not contain decorative emojis`
+    );
+    assert.ok(
+      !src.includes(">Sort By<") && !src.includes("Sort By "),
+      `${rel} must use sentence-case "Sort by" rather than Title Case "Sort By"`
+    );
+  }
+});

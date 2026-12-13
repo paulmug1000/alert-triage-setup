@@ -95,6 +95,7 @@ export default function PortalInvoiceDetailModal({
   onClose,
   onSelectInvoice,
   onViewInJobs,
+  viewInJobsLabel = "View in jobs →",
   onMutated,
 }) {
   const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
@@ -1489,8 +1490,8 @@ export default function PortalInvoiceDetailModal({
                   {detailError}
                 </div>
               ) : lineItems.length > 0 ? (
-                <div style={{ maxHeight: "260px", overflowY: "auto" }}>
-                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12.5px", textAlign: "left" }}>
+                <div style={{ maxHeight: "260px", overflowY: "auto", overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
+                  <table style={{ width: "100%", minWidth: "460px", borderCollapse: "collapse", fontSize: "12.5px", textAlign: "left" }}>
                     <thead>
                       <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#64748b", fontSize: "11px" }}>
                         <th style={{ padding: "7px 10px", width: "28px", fontWeight: 600 }}>#</th>
@@ -1697,7 +1698,7 @@ export default function PortalInvoiceDetailModal({
                               cursor: "pointer",
                             }}
                           >
-                            View in jobs →
+                            {viewInJobsLabel}
                           </button>
                         )}
                         {canEditManualSlot && !isThisEditing && (
@@ -2022,8 +2023,8 @@ export default function PortalInvoiceDetailModal({
                           <div style={{ fontSize: "11.5px", fontWeight: 700, color: "#475569", marginBottom: "6px" }}>
                             Invoices on this job ({siblingInvoices.length})
                           </div>
-                          <div style={{ border: "1px solid #e2e8f0", borderRadius: "6px", overflow: "hidden", background: "#ffffff" }}>
-                            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px", tableLayout: "fixed" }}>
+                          <div style={{ border: "1px solid #e2e8f0", borderRadius: "6px", overflowX: "auto", overflowY: "hidden", WebkitOverflowScrolling: "touch", background: "#ffffff" }}>
+                            <table style={{ width: "100%", minWidth: "500px", borderCollapse: "collapse", fontSize: "12px", tableLayout: "fixed" }}>
                               <thead>
                                 <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#64748b", fontSize: "11px" }}>
                                   <th style={{ padding: "6px 10px", textAlign: "left", fontWeight: 600, width: "24%" }}>Invoice no.</th>

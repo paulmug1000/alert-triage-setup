@@ -36,6 +36,12 @@ import {
 } from "./tenantKeyInfoService.js";
 import { computePayrollTaxesForMonthlySalary, isEmployeeActiveInMonth } from "./calcEngine/salariesCalc.js";
 import { detectNonJobExternalFormulaConflicts_, recordNonJobFormulaOverrides_ } from "./formulaOverrideHelper.js";
+import { checkContractorCategoriesSchemaStatus } from "./contractorCategoriesSchemaStatus.js";
+import {
+  planOutgoingsContractorCategoryLayout_,
+  applyContractorCategoryLayoutUpdates_,
+} from "./contractorCategoriesService.js";
+import { isContractorHeaderByLegacySignals } from "../utils/contractorCategoriesHelpers.js";
 import {
   DANGEROUS_FORMULA_FN_RE,
   OUTGOINGS_MONTHLY_COL_SET,
@@ -3673,76 +3679,114 @@ export async function createOutgoingsVendorDirect({
   invTiming,
   payTiming,
   deliveryPct,
+  categoryName = "",
 }) {
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "inputs")) return { handled: false };
 
   const cleanVendorName = String(vendorName || "").trim();
   if (!cleanVendorName) throw Object.assign(new Error("Contractor name cannot be blank"), { statusCode: 400 });
+  const cleanCategoryName = String(categoryName || "").trim();
 
   const pctNum = parseFloat(String(deliveryPct !== undefined && deliveryPct !== "" ? deliveryPct : "100").replace(/%/g, ""));
   const pctString = `${Number.isFinite(pctNum) ? Math.max(0, Math.min(100, pctNum)) : 100}%`;
 
   const supabase = getSupabaseAdmin();
-  const { data: contractorsRaw, error: fetchErr } = await supabase
-    .from("pulse_outgoing_items")
-    .select("*")
-    .eq("client_id", sbCtx.clientId);
+  const [{ schemaReady: catSchemaReady }, { data: contractorsRaw, error: fetchErr }] = await Promise.all([
+    checkContractorCategoriesSchemaStatus(supabase),
+    supabase.from("pulse_outgoing_items").select("*").eq("client_id", sbCtx.clientId),
+  ]);
   if (fetchErr) throw new Error(`Failed loading Outgoings contractors: ${fetchErr.message}`);
   const contractors = (contractorsRaw || []).filter(
     (row) => row?.section === "contractor" || (Number(row?.sheet_row_num) >= 13 && Number(row?.sheet_row_num) <= 110)
   );
+  const hasAnyHeaders = contractors.some(
+    (row) => row?.row_type === "header" || (!row?.row_type && isContractorHeaderByLegacySignals(row))
+  );
 
   for (const existing of contractors) {
+    const isHdr = existing?.row_type === "header" || (!existing?.row_type && isContractorHeaderByLegacySignals(existing));
+    if (isHdr) continue;
     const exName = String(existing.name || "").trim();
-    if (exName && exName.toLowerCase() === cleanVendorName.toLowerCase()) {
-      const rawDel = existing.raw_scalars?.["4"];
-      let formattedDelPct = pctString;
-      if (rawDel !== undefined && rawDel !== null && String(rawDel).trim() !== "") {
-        const s = String(rawDel).trim();
-        if (s.endsWith("%")) {
-          formattedDelPct = s;
-        } else {
-          const n = Number(s);
-          formattedDelPct = Number.isFinite(n) ? `${Math.round((n <= 1 ? n * 100 : n) * 100) / 100}%` : pctString;
-        }
-      } else if (typeof existing.delivery_pct === "number" && Number.isFinite(existing.delivery_pct)) {
-        formattedDelPct = `${Math.round((existing.delivery_pct <= 1 ? existing.delivery_pct * 100 : existing.delivery_pct) * 100) / 100}%`;
+    if (!exName || exName.toLowerCase() !== cleanVendorName.toLowerCase()) continue;
+    if (hasAnyHeaders || cleanCategoryName) {
+      const exCat = String(existing.category_name || "").trim().toLowerCase();
+      if (exCat !== cleanCategoryName.toLowerCase()) continue;
+    }
+    const rawDel = existing.raw_scalars?.["4"];
+    let formattedDelPct = pctString;
+    if (rawDel !== undefined && rawDel !== null && String(rawDel).trim() !== "") {
+      const s = String(rawDel).trim();
+      if (s.endsWith("%")) {
+        formattedDelPct = s;
+      } else {
+        const n = Number(s);
+        formattedDelPct = Number.isFinite(n) ? `${Math.round((n <= 1 ? n * 100 : n) * 100) / 100}%` : pctString;
       }
-      const resolvedRow = existing.sheet_row_num != null ? Number(existing.sheet_row_num) : null;
-      return {
-        handled: true,
-        alreadyExisted: true,
+    } else if (typeof existing.delivery_pct === "number" && Number.isFinite(existing.delivery_pct)) {
+      formattedDelPct = `${Math.round((existing.delivery_pct <= 1 ? existing.delivery_pct * 100 : existing.delivery_pct) * 100) / 100}%`;
+    }
+    const resolvedRow = existing.sheet_row_num != null ? Number(existing.sheet_row_num) : null;
+    return {
+      handled: true,
+      alreadyExisted: true,
+      sheetRow: resolvedRow,
+      outgoingItemUuid: existing.id,
+      vendor: {
         sheetRow: resolvedRow,
         outgoingItemUuid: existing.id,
-        vendor: {
-          sheetRow: resolvedRow,
-          outgoingItemUuid: existing.id,
-          name: exName,
-          vatFlag: String(existing.vat_applicable || vatFlag || "Yes").trim(),
-          invTiming: String(existing.invoice_timing || invTiming || "Next").trim(),
-          payTiming: String(existing.payment_timing || payTiming || "Next").trim(),
-          deliveryPct: formattedDelPct,
-          cells: {},
-        },
-        tenantClient: sbCtx.clientName,
-      };
-    }
+        name: exName,
+        vatFlag: String(existing.vat_applicable || vatFlag || "Yes").trim(),
+        invTiming: String(existing.invoice_timing || invTiming || "Next").trim(),
+        payTiming: String(existing.payment_timing || payTiming || "Next").trim(),
+        deliveryPct: formattedDelPct,
+        categoryName: String(existing.category_name || "").trim(),
+        rowType: "item",
+        cells: {},
+      },
+      tenantClient: sbCtx.clientName,
+    };
   }
 
-  const softContractorRow = await tryAllocateTemplateSheetRow(sbCtx, "outgoings", 13, 110);
-  const newRow = softContractorRow;
-  let overflowContractorSortOrder = newRow;
-  if (overflowContractorSortOrder === null) {
-    const { data: maxContrSort } = await supabase
-      .from("pulse_outgoing_items")
-      .select("sort_order")
-      .eq("client_id", sbCtx.clientId)
-      .eq("section", "contractor")
-      .order("sort_order", { ascending: false })
-      .limit(1)
-      .maybeSingle();
-    overflowContractorSortOrder = Math.max(111, (Number(maxContrSort?.sort_order) || 110) + 1);
+  let newRow = null;
+  let overflowContractorSortOrder = null;
+  let resolvedCategoryName = "";
+  let reorderedOnSheet = false;
+
+  if (catSchemaReady && (hasAnyHeaders || cleanCategoryName)) {
+    const plan = planOutgoingsContractorCategoryLayout_({
+      existingRows: contractors,
+      operation: { type: "add_contractor", categoryName: cleanCategoryName },
+    });
+    newRow = plan.targetRow;
+    overflowContractorSortOrder = plan.sortOrder;
+    resolvedCategoryName = plan.resolvedCategoryName;
+    reorderedOnSheet = Boolean(plan.reordered);
+    if (plan.rowMoves.length > 0 || plan.itemUpdates.length > 0 || plan.obsoleteEmptyRowIds.length > 0) {
+      await applyContractorCategoryLayoutUpdates_({
+        supabase,
+        sbCtx,
+        rowMoves: plan.rowMoves,
+        itemUpdates: plan.itemUpdates,
+        obsoleteEmptyRowIds: plan.obsoleteEmptyRowIds,
+        reordered: plan.reordered,
+      });
+    }
+  } else {
+    const softContractorRow = await tryAllocateTemplateSheetRow(sbCtx, "outgoings", 13, 110);
+    newRow = softContractorRow;
+    overflowContractorSortOrder = newRow;
+    if (overflowContractorSortOrder === null) {
+      const { data: maxContrSort } = await supabase
+        .from("pulse_outgoing_items")
+        .select("sort_order")
+        .eq("client_id", sbCtx.clientId)
+        .eq("section", "contractor")
+        .order("sort_order", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      overflowContractorSortOrder = Math.max(111, (Number(maxContrSort?.sort_order) || 110) + 1);
+    }
   }
 
   const rawScalars = {};
@@ -3758,6 +3802,7 @@ export async function createOutgoingsVendorDirect({
     client_id: sbCtx.clientId,
     client_name: sbCtx.clientName,
     section: "contractor",
+    ...(catSchemaReady ? { row_type: "item", category_name: resolvedCategoryName } : {}),
     sort_order: overflowContractorSortOrder,
     sheet_row_num: newRow,
     name: cleanVendorName,
@@ -3781,7 +3826,11 @@ export async function createOutgoingsVendorDirect({
   if (insErr) throw new Error(`Failed inserting contractor: ${insErr.message}`);
   const savedUuid = inserted?.id || null;
 
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings"], { skipPrimaryRelationalInputsSync: true });
+  await commitDirectRelationalProjectionToEngine_(
+    sbCtx,
+    reorderedOnSheet ? ["Outgoings", "OutgNotes"] : ["Outgoings"],
+    { skipPrimaryRelationalInputsSync: true }
+  );
   return {
     handled: true,
     alreadyExisted: false,
@@ -3796,6 +3845,8 @@ export async function createOutgoingsVendorDirect({
       invTiming: invTiming || "Next",
       payTiming: payTiming || "Next",
       deliveryPct: pctString,
+      categoryName: resolvedCategoryName,
+      rowType: "item",
       cells: {},
     },
   };
@@ -3811,6 +3862,7 @@ export async function updateOutgoingsVendorDirect({
   invTiming,
   payTiming,
   deliveryPct,
+  categoryName = undefined,
 }) {
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "inputs")) return { handled: false };
@@ -3853,7 +3905,8 @@ export async function updateOutgoingsVendorDirect({
   const cleanPayTiming = String(payTiming || "Next").trim().toLowerCase().startsWith("cur") ? "Curr" : "Next";
 
   const supabase = getSupabaseAdmin();
-  const [ymLookups, directResp] = await Promise.all([
+  const [{ schemaReady: catSchemaReady }, ymLookups, directResp] = await Promise.all([
+    checkContractorCategoriesSchemaStatus(supabase),
     loadClientYmLookups_(sbCtx, supabase),
     resolvedUuid && UUID_REGEX.test(resolvedUuid)
       ? supabase.from("pulse_outgoing_items").select("*").eq("client_id", sbCtx.clientId).eq("id", resolvedUuid).maybeSingle()
@@ -3871,11 +3924,65 @@ export async function updateOutgoingsVendorDirect({
     if (fetchErr) throw new Error(`Failed loading contractor row ${rowNum}: ${fetchErr.message}`);
     existing = data;
   }
-  const effSheetRowNum = existing?.id
+  if (
+    existing &&
+    (existing.row_type === "header" || (!existing.row_type && isContractorHeaderByLegacySignals(existing)))
+  ) {
+    throw Object.assign(new Error("Category headers must be managed via category settings"), { statusCode: 400 });
+  }
+
+  let effSheetRowNum = existing?.id
     ? (existing.sheet_row_num != null ? Number(existing.sheet_row_num) : null)
     : (Number.isNaN(rowNum) ? null : rowNum);
   if (effSheetRowNum !== null && (effSheetRowNum < 13 || effSheetRowNum > 110)) {
     throw Object.assign(new Error("Invalid row for Outgoings contractor"), { statusCode: 400 });
+  }
+
+  let effSortOrder = existing?.sort_order ?? effSheetRowNum ?? 110;
+  let finalCategoryName = catSchemaReady ? String(existing?.category_name || "").trim() : "";
+  let reorderedOnSheet = false;
+
+  if (catSchemaReady && categoryName !== undefined && existing?.id) {
+    const requestedCat = String(categoryName || "").trim();
+    if (requestedCat.toLowerCase() !== finalCategoryName.toLowerCase()) {
+      const { data: allContractorRows, error: allErr } = await supabase
+        .from("pulse_outgoing_items")
+        .select("*")
+        .eq("client_id", sbCtx.clientId)
+        .eq("section", "contractor")
+        .order("sort_order", { ascending: true });
+      if (allErr) throw new Error(`Failed loading contractor rows for category move: ${allErr.message}`);
+
+      const plan = planOutgoingsContractorCategoryLayout_({
+        existingRows: allContractorRows || [],
+        operation: {
+          type: "move_contractor_category",
+          itemId: existing.id,
+          targetCategoryName: requestedCat,
+        },
+      });
+      finalCategoryName = plan.resolvedCategoryName;
+      reorderedOnSheet = Boolean(plan.reordered);
+      if (plan.rowMoves.length > 0 || plan.itemUpdates.length > 0 || plan.obsoleteEmptyRowIds.length > 0) {
+        await applyContractorCategoryLayoutUpdates_({
+          supabase,
+          sbCtx,
+          rowMoves: plan.rowMoves,
+          itemUpdates: plan.itemUpdates,
+          obsoleteEmptyRowIds: plan.obsoleteEmptyRowIds,
+          reordered: plan.reordered,
+        });
+      }
+      const selfUpd = (plan.itemUpdates || []).find((u) => String(u.id) === String(existing.id));
+      if (selfUpd?.patch) {
+        if (Object.prototype.hasOwnProperty.call(selfUpd.patch, "sheet_row_num")) {
+          effSheetRowNum = selfUpd.patch.sheet_row_num;
+        }
+        if (Object.prototype.hasOwnProperty.call(selfUpd.patch, "sort_order")) {
+          effSortOrder = selfUpd.patch.sort_order;
+        }
+      }
+    }
   }
 
   const rawScalars = existing?.raw_scalars && typeof existing.raw_scalars === "object" ? { ...existing.raw_scalars } : {};
@@ -3912,7 +4019,8 @@ export async function updateOutgoingsVendorDirect({
     client_id: sbCtx.clientId,
     client_name: sbCtx.clientName,
     section: "contractor",
-    sort_order: existing?.sort_order ?? effSheetRowNum ?? 110,
+    ...(catSchemaReady ? { row_type: "item", category_name: finalCategoryName } : {}),
+    sort_order: effSortOrder,
     sheet_row_num: effSheetRowNum,
     name: cleanVendorName,
     vat_applicable: cleanVat,
@@ -3941,7 +4049,11 @@ export async function updateOutgoingsVendorDirect({
     savedUuid = inserted?.id || null;
   }
 
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings"], { skipPrimaryRelationalInputsSync: true });
+  await commitDirectRelationalProjectionToEngine_(
+    sbCtx,
+    reorderedOnSheet ? ["Outgoings", "OutgNotes"] : ["Outgoings"],
+    { skipPrimaryRelationalInputsSync: true }
+  );
   return {
     handled: true,
     sheetRow: effSheetRowNum,
@@ -3955,6 +4067,8 @@ export async function updateOutgoingsVendorDirect({
       invTiming: cleanInvTiming,
       payTiming: cleanPayTiming,
       deliveryPct: pctString,
+      categoryName: finalCategoryName,
+      rowType: "item",
     },
   };
 }

@@ -45,9 +45,20 @@ import {
   canUseRelationalFinancialViewReads,
   loadRelationalKeyInfoContext,
 } from "./relationalFinancialViewHelper.js";
+import {
+  deriveLegacyContractorCategories,
+  isContractorCategoryHeader,
+  resolveContractorCategoryName,
+} from "../utils/contractorCategoriesHelpers.js";
+import {
+  createContractorCategoryDirect,
+  renameContractorCategoryDirect,
+  deleteContractorCategoryDirect,
+  reorderContractorCategoriesDirect,
+} from "./contractorCategoriesService.js";
 
 export async function handleCreateOutgoingsVendor(req, res, sheets) {
-  const { clientSheetId, masterSheetId, vendorName, vatFlag, invTiming, payTiming, deliveryPct } = req.body;
+  const { clientSheetId, masterSheetId, vendorName, vatFlag, invTiming, payTiming, deliveryPct, categoryName } = req.body;
   if (!clientSheetId || !vendorName) return res.status(400).json({ success: false, error: "Missing clientSheetId or vendorName" });
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
@@ -61,6 +72,7 @@ export async function handleCreateOutgoingsVendor(req, res, sheets) {
       invTiming,
       payTiming,
       deliveryPct,
+      categoryName: String(categoryName || "").trim(),
     });
     if (directVendorRes?.handled) {
       const sessionUser = getSessionUser(req);
@@ -198,7 +210,7 @@ export async function handleCreateOutgoingsVendor(req, res, sheets) {
 }
 
 export async function handleUpdateOutgoingsVendor(req, res, sheets) {
-  const { clientSheetId, masterSheetId, sheetRow, outgoingItemUuid, vendorName, vatFlag, invTiming, payTiming, deliveryPct } = req.body;
+  const { clientSheetId, masterSheetId, sheetRow, outgoingItemUuid, vendorName, vatFlag, invTiming, payTiming, deliveryPct, categoryName } = req.body;
   if (!clientSheetId || (!sheetRow && !outgoingItemUuid)) {
     return res.status(400).json({ success: false, error: "Missing clientSheetId or sheetRow" });
   }
@@ -239,6 +251,7 @@ export async function handleUpdateOutgoingsVendor(req, res, sheets) {
       invTiming,
       payTiming,
       deliveryPct,
+      ...(categoryName !== undefined ? { categoryName: String(categoryName || "").trim() } : {}),
     });
     if (directVendorUpd?.handled) {
       const cleanMasterId = masterSheetId ? (extractSheetIdFromUrl(masterSheetId) || masterSheetId) : null;
@@ -339,6 +352,114 @@ export async function handleUpdateOutgoingsVendor(req, res, sheets) {
     const vendorSession = getSessionUser(req);
     const isVendorSysAdmin = Boolean(vendorSession && !vendorSession.isReadOnly && (vendorSession.isAdmin || vendorSession.role === "Admin"));
     return res.status(err?.statusCode || 500).json({ success: false, error: isVendorSysAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed to update contractor.") });
+  }
+}
+
+export async function handleManageContractorCategories(req, res, sheets) {
+  const sessionUser = getSessionUser(req);
+  const isSysAdmin = Boolean(sessionUser && !sessionUser.isReadOnly && (sessionUser.isAdmin || sessionUser.role === "Admin"));
+  const {
+    clientId = "",
+    clientSheetId = "",
+    masterSheetId = "",
+    clientName = "",
+    subAction = "",
+    name = "",
+    categoryUuid = "",
+    newName = "",
+    reassignToCategoryName = "",
+    orderedCategoryUuids = [],
+  } = req.body || {};
+
+  if (!String(clientId || "").trim() && !String(clientSheetId || "").trim() && !String(clientName || "").trim()) {
+    return res.status(400).json({ success: false, error: "Client identifier is required." });
+  }
+
+  const op = String(subAction || "").trim().toLowerCase();
+  const sheetIdClean = clientSheetId ? (extractSheetIdFromUrl(clientSheetId) || String(clientSheetId).trim()) : "";
+  const masterIdClean = masterSheetId ? (extractSheetIdFromUrl(masterSheetId) || String(masterSheetId).trim()) : null;
+
+  try {
+    let result = null;
+    if (op === "create") {
+      result = await createContractorCategoryDirect({
+        clientId,
+        clientSheetId: sheetIdClean,
+        clientName,
+        name: sanitizeFormulaInput(String(name || "").trim()),
+      });
+    } else if (op === "rename") {
+      if (!categoryUuid) {
+        return res.status(400).json({ success: false, error: "categoryUuid is required." });
+      }
+      result = await renameContractorCategoryDirect({
+        clientId,
+        clientSheetId: sheetIdClean,
+        clientName,
+        categoryUuid: String(categoryUuid).trim(),
+        newName: sanitizeFormulaInput(String(newName || "").trim()),
+      });
+    } else if (op === "delete") {
+      if (!categoryUuid) {
+        return res.status(400).json({ success: false, error: "categoryUuid is required." });
+      }
+      result = await deleteContractorCategoryDirect({
+        clientId,
+        clientSheetId: sheetIdClean,
+        clientName,
+        categoryUuid: String(categoryUuid).trim(),
+        reassignToCategoryName: String(reassignToCategoryName || "").trim(),
+      });
+    } else if (op === "reorder") {
+      if (!Array.isArray(orderedCategoryUuids) || orderedCategoryUuids.length === 0 || orderedCategoryUuids.length > 60) {
+        return res.status(400).json({ success: false, error: "orderedCategoryUuids must contain between 1 and 60 categories." });
+      }
+      result = await reorderContractorCategoriesDirect({
+        clientId,
+        clientSheetId: sheetIdClean,
+        clientName,
+        orderedCategoryUuids: orderedCategoryUuids.map((v) => String(v || "").trim()).filter(Boolean),
+      });
+    } else {
+      return res.status(400).json({ success: false, error: "Invalid category action." });
+    }
+
+    if (sheetIdClean || masterIdClean) {
+      await invalidatePmaClientCache(sheetIdClean, masterIdClean, ["outgoings", "expenses", "views", "cash"]).catch(() => {});
+    }
+
+    logPmaActivity(sheets, {
+      automationCommanderSheetId: req.body?.automationCommanderSheetId,
+      clientName: result?.tenantClient || clientName || "Client",
+      category: "EXPENSES",
+      action: "Contractor Categories Updated",
+      summary: `Contractor category ${op} completed for ${result?.tenantClient || clientName || "Client"}`,
+      details: {
+        subAction: op,
+        name: name || newName || undefined,
+        categoryUuid: categoryUuid || undefined,
+        clientName: result?.tenantClient || clientName,
+      },
+    }).catch(() => {});
+
+    return res.status(200).json({
+      success: true,
+      ...result,
+      categories: isSysAdmin
+        ? result?.categories || []
+        : (result?.categories || []).map((c) => ({
+            outgoingItemUuid: c.outgoingItemUuid || null,
+            name: c.name,
+          })),
+    });
+  } catch (err) {
+    console.error("Error in handleManageContractorCategories:", err);
+    return res.status(err?.statusCode || 500).json({
+      success: false,
+      error: isSysAdmin
+        ? (err?.message || "Failed to update contractor categories.")
+        : sanitizeSpreadsheetTerms(err?.message || "Failed to update contractor categories."),
+    });
   }
 }
 
@@ -475,6 +596,13 @@ export async function handleGetOutgoings(req, res, sheets) {
           invTiming,
           payTiming,
           deliveryPct,
+          ...(relOut?.row_type !== undefined
+            ? {
+                rowType: relOut.row_type === "header" ? "header" : "item",
+                isCategoryHeader: relOut.row_type === "header",
+                categoryName: relOut.row_type === "header" ? "" : resolveContractorCategoryName(relOut),
+              }
+            : {}),
           cells,
         });
       }
@@ -529,10 +657,29 @@ export async function handleGetOutgoings(req, res, sheets) {
             invTiming: String(oe.invoice_timing || "").trim(),
             payTiming: String(oe.payment_timing || "").trim(),
             deliveryPct: oe.delivery_pct !== null && oe.delivery_pct !== undefined ? String(oe.delivery_pct) : "",
+            ...(oe.row_type !== undefined
+              ? {
+                  rowType: oe.row_type === "header" ? "header" : "item",
+                  isCategoryHeader: oe.row_type === "header",
+                  categoryName: oe.row_type === "header" ? "" : resolveContractorCategoryName(oe),
+                }
+              : {}),
             cells: uCells,
           });
         }
       }
+
+      const hasExplicitTypes = contractors.some((c) => c.rowType !== undefined);
+      const normalizedContractors = hasExplicitTypes
+        ? contractors
+        : deriveLegacyContractorCategories(contractors);
+      const contractorCategories = normalizedContractors
+        .filter(isContractorCategoryHeader)
+        .map((h) => ({
+          outgoingItemUuid: h.outgoingItemUuid || null,
+          sheetRow: h.sheetRow ?? null,
+          name: h.name,
+        }));
 
       const extraOutgoingsRows = [];
       for (let r = 0; r < extraRows.length; r++) {
@@ -601,7 +748,8 @@ export async function handleGetOutgoings(req, res, sheets) {
 
       return {
         success: true,
-        contractors,
+        contractors: normalizedContractors,
+        contractorCategories,
         extraOutgoingsRows,
         months,
         directCostsMode,

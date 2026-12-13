@@ -67,9 +67,14 @@ import {
   getSpecificAppAmount_,
   isFuzzyMatch_,
   isPlaceholderExpenseId_,
+  repairCrossMonthPlaceholderNote_,
   sanitizeOutgoingsNoteField_,
 } from "../nativeExpenseAutomatorService.js";
 import { DEFAULT_STALE_PUSH_DAYS, parseStalePushDays } from "../../utils/helpers.js";
+import {
+  isContractorCategoryHeader,
+  isContractorHeaderByLegacySignals,
+} from "../../utils/contractorCategoriesHelpers.js";
 
 if (typeof window !== "undefined") {
   throw new Error("services/automators/pureExpenseAutomatorService.js is server-only.");
@@ -341,7 +346,12 @@ function getAllActiveOutgoingItems_(repo) {
 }
 
 function getContractorItems_(repo) {
-  return getAllActiveOutgoingItems_(repo).filter((it) => it.section === "contractor");
+  return getAllActiveOutgoingItems_(repo).filter(
+    (it) =>
+      it.section === "contractor" &&
+      !isContractorCategoryHeader(it) &&
+      !(!it.row_type && isContractorHeaderByLegacySignals(it))
+  );
 }
 
 function getColIdxSetForItem_(repo, item, headerByCol) {
@@ -391,6 +401,9 @@ export function auditAllOutgoingsGapsOnRepo(
 
     for (const item of items) {
       const isContractor = item.section === "contractor";
+      if (isContractor && (isContractorCategoryHeader(item) || (!item.row_type && isContractorHeaderByLegacySignals(item)))) {
+        continue;
+      }
       const isMakingUpCos = item.section === "making_up_cos" || Number(item.sheet_row_num) === 111 || String(item.name || "").trim().toLowerCase().startsWith("making up cos");
       const isContractorZone = isContractor || isMakingUpCos;
       const recTiming = String(item.invoice_timing || "Curr");
@@ -424,6 +437,28 @@ export function auditAllOutgoingsGapsOnRepo(
           totalFixesCount++;
           logDetails.push(`[Outgoings] Cleared Zero Value - ${monthStr}, ${contractor}`);
           continue;
+        }
+
+        // Step 1B: Regenerate cross-month copied auto-placeholders / gaps (e.g. Nov-26 note copied into Dec-26)
+        if (!isZero && note && note.includes("{App ID:") && headerDate instanceof Date) {
+          const crossMonthRes = repairCrossMonthPlaceholderNote_(note, {
+            headerDate,
+            recTiming,
+            payTiming,
+            contractorName: contractor,
+            adjustEstDates,
+          });
+          if (crossMonthRes.changed) {
+            note = crossMonthRes.note;
+            writeOutgoingCell_(repo, item, c, { nextNote: note });
+            touchedItemIds.add(item.id);
+            totalFixesCount++;
+            for (const rep of crossMonthRes.repairedIds) {
+              logDetails.push(
+                `[Outgoings] Regenerated cross-month copied placeholder - ${monthStr}, ${contractor}: ${rep.oldId} -> ${rep.newId} (Rec: ${rep.rec}, Pay: ${rep.pay})`
+              );
+            }
+          }
         }
 
         // Step 2: Single Manual Gap Adjuster

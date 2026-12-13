@@ -312,6 +312,7 @@ export function computeScenarioCashRunway({
   includePipeline = true,
   includeNbInCash = false,
   startYm = "",
+  maxFutureFys = null,
   thousandsSeparator = ",",
 } = {}) {
   const forecastYears = [];
@@ -672,6 +673,17 @@ export function computeScenarioCashRunway({
     } else if (startIdx === -1 && months.length > 0 && months.some((m) => m.ym)) {
       visibleMonths = [];
     }
+  }
+
+  if (
+    visibleMonths.length > 0 &&
+    maxFutureFys !== null &&
+    maxFutureFys !== undefined &&
+    Number.isFinite(Number(maxFutureFys)) &&
+    Number(maxFutureFys) >= 0
+  ) {
+    const maxFySeq = visibleMonths[0].fySeq + Math.floor(Number(maxFutureFys));
+    visibleMonths = visibleMonths.filter((m) => m.fySeq <= maxFySeq);
   }
 
   let minScenarioCash = Infinity;

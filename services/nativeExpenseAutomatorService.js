@@ -9,6 +9,7 @@
  */
 
 import { fmtDate_ } from "./nativeOutgoingsSyncService.js";
+import { serialToDate } from "./utils/sheetValueUtils.js";
 import {
   parseSplitDateVal_,
   computeCalendarSpanMonths_,
@@ -146,6 +147,189 @@ export function calculateEstDates_(headerDateRaw, recTimingStr, payTimingStr) {
     rec: getTargetDate(headerDateRaw, recTimingStr || "Curr", 5),
     pay: getTargetDate(headerDateRaw, payTimingStr || "Curr", 28),
   };
+}
+
+const COMPLETED_PLACEHOLDER_STATUSES = new Set([
+  "paid",
+  "complete",
+  "part-paid (paid)",
+  "void",
+  "deleted",
+  "cancelled",
+]);
+
+/**
+ * Parses an `Outgoings` Row 1 month header cell into a local 1st-of-month `Date`.
+ * Never calls `new Date("Dec-26")` directly (V8 misparses `MMM-YY` as year 2001).
+ */
+export function parseOutgoingsHeaderMonthDate_(val) {
+  if (val === null || val === undefined || val === "") return null;
+  if (val instanceof Date) {
+    return Number.isNaN(val.getTime()) ? null : new Date(val.getFullYear(), val.getMonth(), 1);
+  }
+  if (typeof val === "number" && Number.isFinite(val) && val > 20000 && val < 100000) {
+    const d = serialToDate(val);
+    return d && !Number.isNaN(d.getTime()) ? new Date(d.getFullYear(), d.getMonth(), 1) : null;
+  }
+  const s = String(val).trim();
+  if (!s) return null;
+  if (/^\d{5}(\.\d+)?$/.test(s)) {
+    const ser = parseFloat(s);
+    if (ser > 20000 && ser < 100000) {
+      const d = serialToDate(ser);
+      return d && !Number.isNaN(d.getTime()) ? new Date(d.getFullYear(), d.getMonth(), 1) : null;
+    }
+  }
+  const isoMatch = s.match(/^(\d{4})-(\d{1,2})(?:-\d{1,2}(?:[T\s].*)?)?$/);
+  if (isoMatch) {
+    const yr = parseInt(isoMatch[1], 10);
+    const mo = parseInt(isoMatch[2], 10);
+    if (mo >= 1 && mo <= 12) return new Date(yr, mo - 1, 1);
+    return null;
+  }
+  const dmyMatch = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+  if (dmyMatch) {
+    const yr = parseInt(dmyMatch[3], 10);
+    const mo = parseInt(dmyMatch[2], 10);
+    if (mo >= 1 && mo <= 12) return new Date(yr, mo - 1, 1);
+    return null;
+  }
+  const mmmMatch = s.match(/^(?:\d{1,2}[\s/-]+)?([A-Za-z]{3,9})(?:\s*'\s*|[\s/-]+)(\d{2}|\d{4})$/);
+  if (mmmMatch) {
+    const mIdx = MONTHS_SHORT_3.findIndex((m) => m.toLowerCase() === mmmMatch[1].slice(0, 3).toLowerCase());
+    if (mIdx === -1) return null;
+    let yr = parseInt(mmmMatch[2], 10);
+    if (mmmMatch[2].length === 2) yr += yr >= 70 ? 1900 : 2000;
+    return new Date(yr, mIdx, 1);
+  }
+  return null;
+}
+
+/**
+ * Detects month-stamped auto-placeholder/gap blocks (`PLACE-EXP-Nov-26-...`, `UNRECON-GAP-Nov-26-...`, etc.)
+ * that were copied into a different month column, and regenerates their ID and estimated Rec/Pay dates
+ * for the target column's month and contractor `Curr`/`Next` timing settings.
+ */
+export function repairCrossMonthPlaceholderNote_(
+  noteText,
+  {
+    headerDate,
+    recTiming = "Curr",
+    payTiming = "Curr",
+    contractorName = "",
+    adjustEstDates = null,
+    nowDate = null,
+    randomFn = Math.random,
+  } = {}
+) {
+  if (!noteText || typeof noteText !== "string" || !noteText.includes("{App ID:")) {
+    return { note: noteText || "", changed: false, repairedIds: [] };
+  }
+  const hDate =
+    headerDate instanceof Date && !Number.isNaN(headerDate.getTime())
+      ? new Date(headerDate.getFullYear(), headerDate.getMonth(), 1)
+      : parseOutgoingsHeaderMonthDate_(headerDate);
+  if (!hDate || Number.isNaN(hDate.getTime())) {
+    return { note: noteText, changed: false, repairedIds: [] };
+  }
+
+  const targetYear = hDate.getFullYear();
+  const targetMonthIdx = hDate.getMonth();
+  const targetDateStr = `${MONTHS_SHORT_3[targetMonthIdx]}-${String(targetYear).slice(-2)}`;
+
+  let effectiveAdjust = typeof adjustEstDates === "function" ? adjustEstDates : null;
+  if (!effectiveAdjust && nowDate instanceof Date && !Number.isNaN(nowDate.getTime())) {
+    const today = new Date(nowDate);
+    const currentMonthStart = new Date(today.getFullYear(), today.getMonth(), 1);
+    const targetPayMonth = today.getDate() > 20 ? today.getMonth() + 1 : today.getMonth();
+    const currentPayDateStr = fmtDate_(new Date(today.getFullYear(), targetPayMonth, 28));
+    effectiveAdjust = (est) => {
+      const payCheck = parseShortDdMmmYyExp_(est.pay);
+      if (payCheck && payCheck < currentMonthStart) {
+        return { ...est, pay: currentPayDateStr };
+      }
+      return est;
+    };
+  }
+
+  const firstDataIdx = noteText.indexOf("{App ID:");
+  const topAuditText = firstDataIdx > 0 ? noteText.slice(0, firstDataIdx).trim() : "";
+  const bottomDataText = noteText.slice(firstDataIdx).trim();
+  const rawBlocks = bottomDataText
+    .split(/(?=\{App ID:)/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const shortCode = String(contractorName || "Row").trim().replace(/[^a-zA-Z0-9]/g, "").slice(0, 5) || "Row";
+  const repairedIds = [];
+  let anyChanged = false;
+
+  const insertTagBeforeDescOrEnd = (blk, tagStr) => {
+    if (/\{Description:/i.test(blk)) {
+      return blk.replace(/(\{Description:)/i, `${tagStr}$1`);
+    }
+    return `${blk}${tagStr}`;
+  };
+
+  for (let i = 0; i < rawBlocks.length; i++) {
+    const blk = rawBlocks[i];
+    const appIdMatch = blk.match(/\{App ID:\s*([^}]+?)\s*\}/i);
+    if (!appIdMatch) continue;
+    const appId = appIdMatch[1].trim();
+    const stampMatch = appId.match(
+      /^(PLACE-EXP|MANUAL-EXP|MANUAL-ENTRY|UNRECON-GAP|PLACE-GAP|MANUAL-GAP)-([A-Za-z]{3})-?(\d{2})(?:$|[-_])/i
+    );
+    if (!stampMatch) continue;
+
+    const stampedMonthIdx = MONTHS_SHORT_3.findIndex((m) => m.toLowerCase() === stampMatch[2].toLowerCase());
+    if (stampedMonthIdx === -1) continue;
+    const yy = parseInt(stampMatch[3], 10);
+    const stampedYear = yy >= 70 ? 1900 + yy : 2000 + yy;
+    if (stampedYear === targetYear && stampedMonthIdx === targetMonthIdx) continue;
+
+    const statusMatch = blk.match(/\{Status:\s*([^}]*)\}/i);
+    const statusLower = statusMatch ? statusMatch[1].trim().toLowerCase() : "";
+    if (COMPLETED_PLACEHOLDER_STATUSES.has(statusLower)) continue;
+
+    const prefix = stampMatch[1].toUpperCase();
+    const rand = Math.floor(1000 + randomFn() * 9000);
+    const nextId = `${prefix}-${targetDateStr}-${shortCode}-${rand}`;
+
+    let est = calculateEstDates_(hDate, recTiming, payTiming);
+    if (effectiveAdjust) est = effectiveAdjust({ ...est }) || est;
+
+    const safeId = sanitizeOutgoingsNoteField_(nextId);
+    const safeRec = sanitizeOutgoingsNoteField_(est.rec);
+    const safePay = sanitizeOutgoingsNoteField_(est.pay);
+
+    let nextBlk = blk.replace(/\{App ID:\s*[^}]+\}/i, `{App ID: ${safeId}}`);
+    if (/\{Rec date:[^}]*\}/i.test(nextBlk)) {
+      nextBlk = nextBlk.replace(/\{Rec date:[^}]*\}/i, `{Rec date: ${safeRec}}`);
+    } else if (/\{Pay date:/i.test(nextBlk)) {
+      nextBlk = nextBlk.replace(/(\{Pay date:)/i, `{Rec date: ${safeRec}}$1`);
+    } else {
+      nextBlk = insertTagBeforeDescOrEnd(nextBlk, `{Rec date: ${safeRec}}`);
+    }
+    if (/\{Pay date:[^}]*\}/i.test(nextBlk)) {
+      nextBlk = nextBlk.replace(/\{Pay date:[^}]*\}/i, `{Pay date: ${safePay}}`);
+    } else {
+      nextBlk = insertTagBeforeDescOrEnd(nextBlk, `{Pay date: ${safePay}}`);
+    }
+
+    if (nextBlk !== blk) {
+      rawBlocks[i] = nextBlk;
+      anyChanged = true;
+      repairedIds.push({ oldId: appId, newId: nextId, rec: est.rec, pay: est.pay });
+    }
+  }
+
+  if (!anyChanged) {
+    return { note: noteText, changed: false, repairedIds: [] };
+  }
+
+  const newBottom = rawBlocks.join("\n\n");
+  const finalNote = topAuditText ? `${topAuditText}\n\n${newBottom}` : newBottom;
+  return { note: finalNote, changed: true, repairedIds };
 }
 
 

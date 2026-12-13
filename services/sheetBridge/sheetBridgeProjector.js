@@ -500,6 +500,13 @@ export async function projectRelationalTabsForBridge(
           ...(projected.notesGrid?.__dateCells || {}),
         };
       }
+      const outgoingsHeaderRowNums = new Set();
+      for (const it of inputsBundle.outgoingItems || []) {
+        if (it?.section === "contractor" && it?.row_type === "header") {
+          const rn = Number(it.sheet_row_num);
+          if (Number.isInteger(rn) && rn >= 13 && rn <= 110) outgoingsHeaderRowNums.add(rn);
+        }
+      }
       outByTab[tabName] = {
         sheet_role: "client",
         tab_name: tabName,
@@ -508,6 +515,7 @@ export async function projectRelationalTabsForBridge(
         values_grid: finalVals,
         formulas_grid: !valuesOnly ? projected.formulasGrid : [],
         notes_grid: includeNotes ? finalNotes : extractMetaOnlyNotes_(finalNotes),
+        outgoingsHeaderRowNums,
         updated_at: new Date().toISOString(),
       };
       continue;

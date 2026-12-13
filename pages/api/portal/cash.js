@@ -158,6 +158,8 @@ export async function buildPortalCashPayload({
   let b146Val = "";
   let b10Val = "";
   let showExpVal = "";
+  let modeVal = "";
+  let dcModeVal = "";
   let usedRel = false;
   const horizonFyCount = 3;
 
@@ -195,6 +197,8 @@ export async function buildPortalCashPayload({
       b146Val = String(kiCtx?.portalFeatureFlags?.showCashflowChart || "yes").trim().toLowerCase();
       b10Val = String(kiCtx?.taxPaymentMethod || "").trim().toLowerCase();
       showExpVal = String(kiCtx?.portalFeatureFlags?.showExpansionBreakdowns || "yes").trim().toLowerCase();
+      modeVal = String(kiCtx?.revenueFocus || "Revenue").trim();
+      dcModeVal = String(kiCtx?.directCostsMode || "Contractors").trim();
     }
   }
 
@@ -203,7 +207,7 @@ export async function buildPortalCashPayload({
     const resp = await withRetry(() =>
       activeSheets.spreadsheets.get({
         spreadsheetId: cleanSheetId,
-        ranges: ["Cash!A1:AZ80", "KeyInfo!B146", "KeyInfo!B10"],
+        ranges: ["Cash!A1:AZ80", "KeyInfo!B146", "KeyInfo!B10", "KeyInfo!B15", "KeyInfo!D8"],
         fields: "sheets(properties.title,data.rowData.values(formattedValue,effectiveValue,note))",
       })
     );
@@ -216,28 +220,43 @@ export async function buildPortalCashPayload({
         const valStr = String(d?.rowData?.[0]?.values?.[0]?.formattedValue || "").trim().toLowerCase();
         if (d?.startRow === 145) b146Val = valStr;
         else if (d?.startRow === 9) b10Val = valStr;
+        else if (d?.startRow === 14) modeVal = valStr;
+        else if (d?.startRow === 7) dcModeVal = valStr;
       }
     }
     if (!b146Val && !b10Val && keyInfoSheets[0]?.data?.length >= 2) {
       b146Val = String(keyInfoSheets[0]?.data?.[0]?.rowData?.[0]?.values?.[0]?.formattedValue || "").trim().toLowerCase();
       b10Val = String(keyInfoSheets[0]?.data?.[1]?.rowData?.[0]?.values?.[0]?.formattedValue || "").trim().toLowerCase();
+      if (!modeVal && keyInfoSheets[0]?.data?.[2]) {
+        modeVal = String(keyInfoSheets[0]?.data?.[2]?.rowData?.[0]?.values?.[0]?.formattedValue || "").trim().toLowerCase();
+      }
+      if (!dcModeVal && keyInfoSheets[0]?.data?.[3]) {
+        dcModeVal = String(keyInfoSheets[0]?.data?.[3]?.rowData?.[0]?.values?.[0]?.formattedValue || "").trim().toLowerCase();
+      }
     }
-    if ((!b146Val || !showExpVal) && isSupabaseConfigured()) {
+    if ((!b146Val || !showExpVal || !modeVal || !dcModeVal) && isSupabaseConfigured()) {
       try {
         const sb = getSupabaseAdmin();
         const targetName = sbCtx?.clientName || clientName;
         if (sb && targetName) {
           const { data: tki } = await sb
             .from("tenant_key_info")
-            .select("portal_feature_flags")
+            .select("portal_feature_flags, revenue_or_income_mode, direct_costs_mode")
             .eq("client_name", targetName)
             .limit(1);
-          const pFlags = tki?.[0]?.portal_feature_flags || {};
+          const tkiRow = tki?.[0] || {};
+          const pFlags = tkiRow.portal_feature_flags || {};
           if (!b146Val && pFlags.showCashflowChart !== undefined && pFlags.showCashflowChart !== null && String(pFlags.showCashflowChart).trim() !== "") {
             b146Val = String(pFlags.showCashflowChart).trim().toLowerCase();
           }
           if (!showExpVal && pFlags.showExpansionBreakdowns !== undefined && pFlags.showExpansionBreakdowns !== null && String(pFlags.showExpansionBreakdowns).trim() !== "") {
             showExpVal = String(pFlags.showExpansionBreakdowns).trim().toLowerCase();
+          }
+          if (!modeVal && tkiRow.revenue_or_income_mode) {
+            modeVal = String(tkiRow.revenue_or_income_mode).trim();
+          }
+          if (!dcModeVal && tkiRow.direct_costs_mode) {
+            dcModeVal = String(tkiRow.direct_costs_mode).trim();
           }
         }
       } catch (_) { }
@@ -247,6 +266,13 @@ export async function buildPortalCashPayload({
   const showChart = (b146Val || "yes") === "yes";
   const showExpansionBreakdowns = (showExpVal || "yes") !== "no";
   const isTransfersMode = b10Val.includes("transfer");
+  const mode = String(modeVal || "").trim().toLowerCase().includes("income") ? "Income" : "Revenue";
+  const directCostsMode =
+    mode === "Income"
+      ? "Pass-through"
+      : String(dcModeVal || "").trim().toLowerCase().includes("pass")
+        ? "Pass-through"
+        : "Contractors";
   let cashGridCurrency = "£";
   let cashGridSep = ",";
   for (let sr = 0; sr < Math.min(rawRows.length, 40); sr++) {
@@ -381,6 +407,8 @@ export async function buildPortalCashPayload({
     showChart,
     showExpansionBreakdowns,
     isTransfersMode,
+    mode,
+    directCostsMode,
     taxBillMetaByMonth,
   };
 }
@@ -456,7 +484,7 @@ export default async function handler(req, res) {
       isReadOnly: Boolean(sessionUser.isReadOnly),
       l1TtlSecs: CASH_CACHE_TTL_SECS,
       redisTtlSecs: CASH_REDIS_TTL_SECS,
-      isValidPayload: (p) => Boolean(p && p._horizonV === 2 && (Array.isArray(p.allMonths) || p._notFound)),
+      isValidPayload: (p) => Boolean(p && p._horizonV === 2 && (p._notFound || (Array.isArray(p.allMonths) && p.directCostsMode))),
       fetchFreshFn: async () =>
         buildPortalCashPayload({
           sheets,

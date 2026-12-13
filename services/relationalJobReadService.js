@@ -1771,8 +1771,14 @@ export function buildRetainerJobsDirectFromBundle(relBundle) {
       jobName,
       projectCode: String(row[2] || "").trim(),
       revenue,
+      directCosts: String(row[33] || "").trim(),
       vat: String(row[34] || "").trim(),
       projectRetainer: type,
+      leadSrc: String(row[4] || "").trim(),
+      prodLine: String(row[36] || "").trim(),
+      startDate: getCellRawStr_(row, 37),
+      endDate: rawEnd,
+      noEndDate: isNoEnd,
       parentRowNum,
       ...(relJob ? { jobUuid: relJob.id, retainerSeriesId: relJob.retainer_series_id || parentPeriod?.retainer_series_id || null } : {}),
       ...(parentPeriod ? { retainerPeriodId: parentPeriod.id } : {}),
@@ -1914,6 +1920,8 @@ export function buildRetainerJobsDirectFromBundle(relBundle) {
       noEndDate: Boolean(meta.noEndDate),
       vat: String(latest?.cells?.[34] || first?.cells?.[34] || "Yes").trim(),
       projectRetainer: "Retainer",
+      leadSrc: String(latest?.cells?.[4] || first?.cells?.[4] || "").trim(),
+      prodLine: String(latest?.cells?.[36] || first?.cells?.[36] || "").trim(),
       parentRowNum: first ? first.rowNum : 2,
       ...(firstRelJob ? { jobUuid: firstRelJob.id, retainerSeriesId: firstRelJob.retainer_series_id || null } : {}),
       isCompleted,
@@ -1929,7 +1937,94 @@ export function buildRetainerJobsDirectFromBundle(relBundle) {
     return String(a.jobName || "").toLowerCase().localeCompare(String(b.jobName || "").toLowerCase());
   });
 
-  return { success: true, jobs, jobsReadMode: "relational" };
+  // 3. Pipeline jobs & existing clients list (for renewal matching and client autocomplete)
+  const typedPipe = buildTypedJobReadRecordsFromBundle(relBundle, "Pipeline", { maxColLimit: 108 });
+  let pipelineCopiedColIdx = 107;
+  if (typedPipe?.trimmedHeader?.length > 0) {
+    const found = typedPipe.trimmedHeader.findIndex((h) => {
+      const s = String(h || "").trim().toLowerCase();
+      return s.includes("copied") || s.includes("conf?");
+    });
+    if (found !== -1) pipelineCopiedColIdx = found;
+  }
+
+  const distinctClientsMap = Object.create(null);
+  const recordClient = (name) => {
+    const clean = String(name || "").trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (!PROTOTYPE_KEYS.has(key) && !Object.prototype.hasOwnProperty.call(distinctClientsMap, key)) {
+      distinctClientsMap[key] = clean;
+    }
+  };
+  for (const j of jobs) {
+    recordClient(j.client);
+  }
+
+  const pipelineJobs = [];
+  if (typedPipe?.rowsByRowNum) {
+    const pipeRowsByNum = typedPipe.rowsByRowNum;
+    const pipeMaxRow = typedPipe.maxRowNum || 0;
+    let pri = 2;
+    while (pri <= pipeMaxRow) {
+      const rec = pipeRowsByNum.get(pri);
+      if (!rec) {
+        pri++;
+        continue;
+      }
+      const cells = rec.cells;
+      const client = String(cells[0] || "").trim();
+      const jobName = String(cells[1] || "").trim();
+      if (!client && !jobName) {
+        pri++;
+        continue;
+      }
+      const relPipeJob = rec.relJob || relLookup?.jobsByTabAndRow?.get(`pipeline:${pri}`) || null;
+      const copiedVal = String(getCellRawStr_(cells, pipelineCopiedColIdx) || "").trim();
+      recordClient(client);
+      pipelineJobs.push({
+        rowNum: pri,
+        ...(relPipeJob?.id ? { jobUuid: relPipeJob.id } : {}),
+        client,
+        jobName,
+        projectCode: getCellRawStr_(cells, 2),
+        revenue: getCellRawStr_(cells, 32),
+        directCosts: getCellRawStr_(cells, 33),
+        vat: getCellRawStr_(cells, 34),
+        projectRetainer: getCellRawStr_(cells, 35),
+        prodLine: getCellRawStr_(cells, 36),
+        leadSrc: getCellRawStr_(cells, 4),
+        startDate: getCellRawStr_(cells, 37),
+        endDate: getCellRawStr_(cells, 38),
+        likelihood: formatLikelihood(getCellRawStr_(cells, 39)),
+        copiedToConf: Boolean(copiedVal || relPipeJob?.copied_to_confirmed),
+      });
+
+      let pcj = pri + 1;
+      while (pcj <= pipeMaxRow) {
+        const nextRec = pipeRowsByNum.get(pcj);
+        if (!nextRec) break;
+        if (rec.relJob?.id && nextRec.relJob?.id && nextRec.relJob.id !== rec.relJob.id) break;
+        const next = nextRec.cells;
+        const nc = String(next[0] || "").trim();
+        const nj = String(next[1] || "").trim();
+        const nRev = String(next[32] || "").trim();
+        const nStart = String(next[37] || "").trim();
+        if (nc === client && nj === jobName && !nRev && !nStart) {
+          pcj++;
+        } else {
+          break;
+        }
+      }
+      pri = pcj;
+    }
+  }
+
+  const existingClients = Object.values(distinctClientsMap).sort((a, b) =>
+    a.toLowerCase().localeCompare(b.toLowerCase())
+  );
+
+  return { success: true, _schemaV: 2, jobs, pipelineJobs, existingClients, jobsReadMode: "relational" };
 }
 
 function findCatalogHeaderCol_(headers, candidates, fallbackIdx) {

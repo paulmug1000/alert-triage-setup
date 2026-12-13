@@ -26,6 +26,15 @@ const {
 const { invalidateSheetContextCache } = await import("../../services/masterEngineService.js");
 const { getClientSettings, saveClientSettings } = await import("../../services/clientSettingsService.js");
 const {
+  buildDeepDiveData,
+  formatAdjustmentLabel,
+  normalizeMakingUpCosText,
+  normalizeContractorCashTransaction,
+} = await import("../../services/deepDiveHelper.js");
+const {
+  extractEntitiesFromDeepDive,
+} = await import("../../services/figureComparisonHelper.js");
+const {
   buildPortalHomeAndPerformanceFromSeries,
   buildPortalCashPayloadFromSeries,
 } = await import("../../services/metricSeriesService.js");
@@ -1227,4 +1236,547 @@ test("cat63: leaf expansion rows disable popovers and dashed underlines while pr
   assert.match(expRowsSrc, /canClickTotal\s*=\s*Boolean\([\s\S]*?hasNodeCellPopoverBreakdown\(node,\s*-1\)/);
   assert.match(expRowsSrc, /const canInteract = canClick \|\| isCompareActive;/);
   assert.match(expRowsSrc, /title=\{exactTitle\}/);
+});
+
+test("cat63: Cashflow Contractors mode merges job direct costs into single unified list while Pass-through mode separates & labels reliably", () => {
+  const mkMockCashSeries = (revMode, dcMode) => ({
+    fyCount: 3,
+    bridgeOffsetYears: 0,
+    fyCalendar: {
+      months: Array.from({ length: 36 }, (_, i) => {
+        const dt = new Date(Date.UTC(2025, 3 + i, 1));
+        return { ym: `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}` };
+      }),
+    },
+    tenantKeyInfo: {
+      revenue_or_income_mode: revMode,
+      direct_costs_mode: dcMode,
+      currency_symbol: "£",
+      thousands_separator: ",",
+    },
+    inputs: { cashAdjustments: [] },
+    scopes: {
+      cashflow: {
+        labelsByKey: {},
+        rowsByKey: {},
+      },
+    },
+  });
+
+  // 1. /api/portal/cash series payload emits mode and directCostsMode cleanly (Income forces Pass-through)
+  const contrCashPayload = buildPortalCashPayloadFromSeries({ series: mkMockCashSeries("Revenue", "Contractors") });
+  assert.equal(contrCashPayload.mode, "Revenue");
+  assert.equal(contrCashPayload.directCostsMode, "Contractors");
+
+  const ptCashPayload = buildPortalCashPayloadFromSeries({ series: mkMockCashSeries("Revenue", "Pass-through") });
+  assert.equal(ptCashPayload.mode, "Revenue");
+  assert.equal(ptCashPayload.directCostsMode, "Pass-through");
+
+  const incCashPayload = buildPortalCashPayloadFromSeries({ series: mkMockCashSeries("Income", "Contractors") });
+  assert.equal(incCashPayload.mode, "Income");
+  assert.equal(incCashPayload.directCostsMode, "Pass-through");
+
+  // 2. formatAdjustmentLabel joins distinct [Note: ...] tags cleanly
+  assert.equal(
+    formatAdjustmentLabel("Manual adjustment", "[Note: Contractor accrual]\n[Note: Job DC timing]\n[Note: Contractor accrual]"),
+    "Manual adjustment (Contractor accrual; Job DC timing)"
+  );
+
+  // 3. Build shared keyData with Outgoings contractor, Making up CoS, Confirmed job direct cost, and Pipeline job direct cost
+  const buildCashKeyData = (dcMode, revMode = "Revenue") => ({
+    currencySymbol: "£",
+    thousandsSeparator: ",",
+    vatRate: 0.2,
+    outgoingsMeta: {
+      mode: revMode,
+      directCostsMode: dcMode,
+      contractorSource: "Outgoings",
+      makingUpCosTiming: "Curr",
+      makingUpCosVat: "No",
+      makingUpCosBase: [[200, ...Array(11).fill(0)]],
+      makingUpCosBaseConf: [[200, ...Array(11).fill(0)]],
+    },
+    outgoings: {
+      headers: { 1: HEADER_MONTHS_12 },
+      contractors: [
+        {
+          name: "Freelance Dev",
+          paymentTiming: "Curr",
+          vat: "No",
+          allocations: { 1: [500, ...Array(11).fill(0)] },
+        },
+      ],
+      expenses: [],
+    },
+    jobs: {
+      all: [
+        {
+          id: 101,
+          jobUuid: "job-conf-1",
+          client: "Acme Ltd",
+          jobName: "Website Build",
+          type: "confirmed",
+          projectRetainer: "Project",
+          startDate: "2025-04-01",
+          endDate: "2025-04-30",
+          revenue: 5000,
+          directCosts: 300,
+          directExpenses: [
+            {
+              amount: 300,
+              vat: "No",
+              sendDate: "2025-04-10",
+              days: 0,
+              vendor: "Studio Sub",
+              desc: "Design sprint",
+              status: "Received",
+            },
+          ],
+        },
+        {
+          id: 102,
+          jobUuid: "job-pipe-1",
+          client: "Beta Co",
+          jobName: "Pitch Campaign",
+          type: "pipeline",
+          likelihood: "50%",
+          likelihoodNum: 0.5,
+          projectRetainer: "Project",
+          startDate: "2025-04-01",
+          endDate: "2025-04-30",
+          revenue: 4000,
+          directCosts: 800,
+          directExpenses: [
+            {
+              amount: 800,
+              vat: "No",
+              sendDate: "2025-04-12",
+              days: 0,
+              vendor: "Video Co",
+              desc: "Shoot day",
+            },
+          ],
+        },
+      ],
+    },
+  });
+
+  const contrKeyData = buildCashKeyData("Contractors");
+
+  // 4. Deep-dive popover in Contractors mode: conCash_excl excludes pipeline; conCash_incl / cashContractors includes pipeline (no _incl false-positive)
+  const ddExcl = buildDeepDiveData({
+    ddType: "conCash_excl",
+    periodLabel: "Apr 25",
+    monthIndex: 0,
+    cellValue: -1000,
+    yearIndex: 1,
+    targetDate: new Date(2025, 3, 1),
+    keyData: contrKeyData,
+  });
+  assert.equal(ddExcl.title, "Contractors outgoing");
+  assert.equal(ddExcl.sections, null);
+  assert.deepEqual(
+    ddExcl.items.map((i) => i.name),
+    ["Freelance Dev", "Studio Sub", "Making up CoS amount"]
+  );
+  assert.equal(ddExcl.items[1].jobLabel, "Acme Ltd – Website Build");
+  assert.equal(ddExcl.total, -1000);
+
+  const ddIncl = buildDeepDiveData({
+    ddType: "conCash_incl",
+    periodLabel: "Apr 25",
+    monthIndex: 0,
+    cellValue: -1400,
+    yearIndex: 1,
+    targetDate: new Date(2025, 3, 1),
+    keyData: contrKeyData,
+  });
+  assert.equal(ddIncl.title, "Contractors outgoing");
+  assert.equal(ddIncl.sections, null);
+  assert.deepEqual(
+    ddIncl.items.map((i) => i.name),
+    ["Freelance Dev", "Studio Sub", "Video Co", "Making up CoS amount"]
+  );
+  assert.equal(ddIncl.items[2].amount, -400);
+  assert.equal(ddIncl.total, -1400);
+
+  // extractEntitiesFromDeepDive extracts both Outgoings contractors and job-linked contractor entities
+  const ents = extractEntitiesFromDeepDive(ddIncl, "Contractors");
+  assert.equal(ents.length, 4);
+  assert.ok(ents.some((e) => e.name === "Freelance Dev" && e.staffKind === "contractor"));
+  assert.ok(ents.some((e) => e.vendor === "Studio Sub" && e.isJobDirectCost && e.jobLabel === "Acme Ltd – Website Build"));
+  assert.ok(ents.some((e) => e.vendor === "Video Co" && e.amount === -400));
+
+  // 5. Inline row expansions in Contractors mode: single unified vendor + Vendor (Client – Job) list + Making up CoS amount
+  const expContrExcl = buildCashflowExpansionNodes({
+    ddType: "conCash_excl",
+    rollingMonths: ["Apr 25", "May 25"],
+    parentValues: [-1000, 0],
+    keyData: contrKeyData,
+  });
+  assert.deepEqual(
+    expContrExcl.map((n) => n.label),
+    ["Freelance Dev", "Studio Sub (Acme Ltd – Website Build)", "Making up CoS amount"]
+  );
+  assert.equal(expContrExcl[0].monthlyValues[0], -500);
+  assert.equal(expContrExcl[1].monthlyValues[0], -300);
+  assert.equal(expContrExcl[2].monthlyValues[0], -200);
+
+  const expContrIncl = buildCashflowExpansionNodes({
+    ddType: "cashContractors",
+    rollingMonths: ["Apr 25", "May 25"],
+    parentValues: [-1400, 0],
+    keyData: contrKeyData,
+  });
+  assert.deepEqual(
+    expContrIncl.map((n) => n.label),
+    [
+      "Freelance Dev",
+      "Studio Sub (Acme Ltd – Website Build)",
+      "Video Co (Beta Co – Pitch Campaign)",
+      "Making up CoS amount",
+    ]
+  );
+  assert.equal(expContrIncl[2].subLabel, "Pipeline (50%)");
+  assert.equal(expContrIncl[2].monthlyValues[0], -400);
+
+  // 6. Pass-through mode keeps Contractors and Pass-through costs separate and labels Pass-through cost payments
+  const ptKeyData = buildCashKeyData("Pass-through");
+  const ddPtContr = buildDeepDiveData({
+    ddType: "cashContractors",
+    periodLabel: "Apr 25",
+    monthIndex: 0,
+    cellValue: -700,
+    yearIndex: 1,
+    targetDate: new Date(2025, 3, 1),
+    keyData: ptKeyData,
+  });
+  assert.deepEqual(
+    ddPtContr.items.map((i) => i.name),
+    ["Freelance Dev", "Making up CoS amount"]
+  );
+
+  const ddPtDir = buildDeepDiveData({
+    ddType: "cashDirCosts",
+    periodLabel: "Apr 25",
+    monthIndex: 0,
+    cellValue: -700,
+    yearIndex: 1,
+    targetDate: new Date(2025, 3, 1),
+    keyData: ptKeyData,
+  });
+  assert.equal(ddPtDir.title, "Pass-through cost payments");
+  assert.equal(ddPtDir.items[0].isPassThrough, true);
+
+  const expPtDir = buildCashflowExpansionNodes({
+    ddType: "cashDirCosts",
+    groupBy: "client",
+    rollingMonths: ["Apr 25", "May 25"],
+    parentValues: [-700, 0],
+    keyData: ptKeyData,
+  });
+  assert.deepEqual(expPtDir.map((n) => n.label), ["Acme Ltd", "Beta Co"]);
+});
+
+test("cat63: Notes-mode Making up CoS adjusts confirmed-only conCash_excl and normalizes % labels", () => {
+  assert.equal(normalizeMakingUpCosText("Making up CoS to 55.%"), "Making up CoS to 55%");
+  assert.equal(
+    normalizeMakingUpCosText("Placeholder Entry - Making up CoS to 55.00000000000001%"),
+    "Placeholder Entry - Making up CoS to 55%"
+  );
+  assert.equal(normalizeMakingUpCosText("Making up CoS to 42.5%"), "Making up CoS to 42.5%");
+
+  const notesCosKeyData = {
+    mode: "Revenue",
+    directCostsMode: "Contractors",
+    vatRate: 0.2,
+    jobs: [],
+    outgoingsMeta: {
+      contractorSource: "Notes metadata",
+      makingUpCosTiming: "Next",
+      makingUpCosVat: "Yes",
+      makingUpCosBase: [
+        new Array(12).fill(0),
+        new Array(12).fill(0),
+        [5637.81, 0, 0, 0, 0, 345.44, 0, 0, 0, 0, 0, 0],
+      ],
+      makingUpCosBaseConf: [
+        new Array(12).fill(0),
+        new Array(12).fill(0),
+        [4221.56, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      ],
+      contractorTransactions: [
+        {
+          appId: "PLACE-CON-1",
+          vendor: "Making up CoS to 55.%",
+          itemDesc: "Placeholder Entry",
+          rawDesc: "Placeholder Entry - Making up CoS to 55.%",
+          contractorName: "Making up CoS amount",
+          netAmount: 5637.81,
+          vatAmount: 1127.56,
+          grossAmount: 6765.37,
+          amount: -6765.37,
+          vatSetting: "Yes",
+          payDate: "28-Feb-27",
+          rowNumber: 111,
+        },
+        {
+          appId: "PLACE-CON-2",
+          vendor: "Making up CoS to 55.00000000000001%",
+          itemDesc: "Placeholder Entry",
+          rawDesc: "Placeholder Entry - Making up CoS to 55.00000000000001%",
+          contractorName: "Making up CoS amount",
+          netAmount: 345.44,
+          vatAmount: 69.09,
+          grossAmount: 414.53,
+          amount: -414.53,
+          vatSetting: "Yes",
+          payDate: "31-Jul-27",
+          rowNumber: 111,
+        },
+      ],
+    },
+    outgoings: {
+      contractorSource: "Notes metadata",
+      currentYear: 2,
+      headers: {
+        1: ["Jan 25", "Feb 25", "Mar 25", "Apr 25", "May 25", "Jun 25", "Jul 25", "Aug 25", "Sep 25", "Oct 25", "Nov 25", "Dec 25"],
+        2: ["Jan 26", "Feb 26", "Mar 26", "Apr 26", "May 26", "Jun 26", "Jul 26", "Aug 26", "Sep 26", "Oct 26", "Nov 26", "Dec 26"],
+        3: ["Jan 27", "Feb 27", "Mar 27", "Apr 27", "May 27", "Jun 27", "Jul 27", "Aug 27", "Sep 27", "Oct 27", "Nov 27", "Dec 27"],
+      },
+      contractors: [],
+    },
+  };
+
+  // Excluding pipeline (Feb 27): Row 111 adjusts from -6765.37 to confirmed-only -5065.87, zero rounding adj
+  const ddExclFeb = buildDeepDiveData({
+    ddType: "conCash_excl",
+    targetDate: new Date(2027, 1, 1),
+    periodLabel: "Feb 27",
+    cellValue: -5065.87,
+    keyData: notesCosKeyData,
+  });
+  assert.equal(ddExclFeb.items.length, 1);
+  assert.equal(ddExclFeb.items[0].name, "Making up CoS to 55%");
+  assert.equal(ddExclFeb.items[0].amount, -5065.87);
+  assert.ok(!ddExclFeb.items.some((i) => /adjustment/i.test(i.name)));
+
+  // Including pipeline (Feb 27): keeps full -6765.37 and normalized label, zero rounding adj
+  const ddInclFeb = buildDeepDiveData({
+    ddType: "cashContractors",
+    targetDate: new Date(2027, 1, 1),
+    periodLabel: "Feb 27",
+    cellValue: -6765.37,
+    keyData: notesCosKeyData,
+  });
+  assert.equal(ddInclFeb.items.length, 1);
+  assert.equal(ddInclFeb.items[0].name, "Making up CoS to 55%");
+  assert.equal(ddInclFeb.items[0].amount, -6765.37);
+  assert.ok(!ddInclFeb.items.some((i) => /adjustment/i.test(i.name)));
+
+  // Excluding pipeline (Jul 27): confirmed CoS is 0, so Row 111 placeholder is omitted cleanly
+  const ddExclJul = buildDeepDiveData({
+    ddType: "conCash_excl",
+    targetDate: new Date(2027, 6, 1),
+    periodLabel: "Jul 27",
+    cellValue: 0,
+    keyData: notesCosKeyData,
+  });
+  assert.equal(ddExclJul.items.length, 0);
+
+  // Expansion tree reflects confirmed-only value without adjustment nodes
+  const expExcl = buildCashflowExpansionNodes({
+    ddType: "conCash_excl",
+    groupBy: "client",
+    rollingMonths: ["Feb 27", "Jul 27"],
+    parentValues: [-5065.87, 0],
+    keyData: notesCosKeyData,
+  });
+  assert.equal(expExcl.length, 1);
+  assert.equal(expExcl[0].label, "Making up CoS to 55%");
+  assert.deepEqual(expExcl[0].monthlyValues, [-5065.87, 0]);
+});
+
+test("cat63: Option 2 canonical contractor grouping collapses Eleven-style duplicates and exposes 2-level transaction drill-down", () => {
+  const phParenthetical = normalizeContractorCashTransaction({
+    rowNumber: 23,
+    contractorName: "J1 Technology Ltd - James Bradford",
+    rawDesc: "Placeholder Entry - J1 Technology Ltd (James Bradford)",
+    appId: "PLACE-EXP-Dec-26-J1Te-5351",
+  });
+  assert.equal(phParenthetical.vendor, "J1 Technology Ltd - James Bradford");
+  assert.equal(phParenthetical.itemDesc, "Forecast");
+  assert.equal(phParenthetical.isPlaceholder, true);
+  assert.equal(phParenthetical.contractorKey, "con_23");
+
+  const actualJ1 = normalizeContractorCashTransaction({
+    rowNumber: 23,
+    contractorName: "J1 Technology Ltd - James Bradford",
+    rawDesc: "J1 Technology Ltd (November Dev Hours)",
+    appId: "6099d237-209a-4446-a8e9-e8b85b46816a",
+  });
+  assert.equal(actualJ1.vendor, "J1 Technology Ltd - James Bradford");
+  assert.equal(actualJ1.itemDesc, "November Dev Hours");
+
+  const noDescJ1 = normalizeContractorCashTransaction({
+    rowNumber: 23,
+    contractorName: "J1 Technology Ltd - James Bradford",
+    rawDesc: "No Desc (J1 Technology Ltd)",
+    appId: "4361b4d7-b889-4504-8205-f8df3c265c05",
+  });
+  assert.equal(noDescJ1.vendor, "J1 Technology Ltd - James Bradford");
+  assert.equal(noDescJ1.itemDesc, "");
+
+  const jdmcInvoice = normalizeContractorCashTransaction({
+    rowNumber: 37,
+    contractorName: "JDMC - Alex Mcliver",
+    rawDesc: "JDMC Consulting – Alexander McIver time, November 2026 (49.08 hrs at £40)",
+    appId: "4cd2d96e-6d9b-4721-8e98-70c54ef945c8",
+  });
+  assert.equal(jdmcInvoice.vendor, "JDMC - Alex Mcliver");
+  assert.equal(
+    jdmcInvoice.itemDesc,
+    "JDMC Consulting – Alexander McIver time, November 2026 (49.08 hrs at £40)"
+  );
+
+  const bobbyInvoice = normalizeContractorCashTransaction({
+    rowNumber: 15,
+    contractorName: "Bobby Ashman",
+    rawDesc: "Robert Ashman (Project management)",
+    appId: "ab625149-181f-4383-b847-a08476dd2301",
+  });
+  assert.equal(bobbyInvoice.vendor, "Bobby Ashman");
+  assert.equal(bobbyInvoice.itemDesc, "Project management");
+
+  const noughtsPlaceholder = normalizeContractorCashTransaction({
+    rowNumber: 85,
+    contractorName: "Noughts & Ones (Tom Locke consultancy)",
+    rawDesc: "Placeholder Entry - Noughts & Ones (Tom Locke consultancy)",
+    appId: "PLACE-EXP-Jan-27-Nough-7037",
+  });
+  assert.equal(noughtsPlaceholder.vendor, "Noughts & Ones (Tom Locke consultancy)");
+  assert.equal(noughtsPlaceholder.itemDesc, "Forecast");
+
+  const elevenLikeKeyData = {
+    mode: "Revenue",
+    directCostsMode: "Contractors",
+    vatRate: 0.2,
+    jobs: [],
+    outgoingsMeta: {
+      contractorSource: "Notes metadata",
+      contractorTransactions: [
+        {
+          appId: "c17e4996-e85f-4483-bf62-c9b89e50a3e3",
+          contractorName: "J1 Technology Ltd - James Bradford",
+          vendor: "J1 Technology Ltd",
+          rawDesc: "J1 Technology Ltd (Development hours, November 2026)",
+          netAmount: 2370,
+          vatAmount: 0,
+          grossAmount: 2370,
+          amount: -2370,
+          vatSetting: "No",
+          status: "Paid",
+          payDate: "28-Jan-27",
+          rowNumber: 23,
+        },
+        {
+          appId: "PLACE-EXP-Dec-26-J1Te-5351",
+          contractorName: "J1 Technology Ltd - James Bradford",
+          vendor: "Placeholder Entry - J1 Technology Ltd",
+          rawDesc: "Placeholder Entry - J1 Technology Ltd (James Bradford)",
+          netAmount: 4032,
+          vatAmount: 0,
+          grossAmount: 4032,
+          amount: -4032,
+          vatSetting: "No",
+          status: "",
+          payDate: "28-Jan-27",
+          rowNumber: 23,
+        },
+        {
+          appId: "PLACE-EXP-Jan-27-J1Te-2035",
+          contractorName: "J1 Technology Ltd - James Bradford",
+          vendor: "Placeholder Entry - J1 Technology Ltd",
+          rawDesc: "Placeholder Entry - J1 Technology Ltd (James Bradford)",
+          netAmount: 4032,
+          vatAmount: 0,
+          grossAmount: 4032,
+          amount: -4032,
+          vatSetting: "No",
+          status: "",
+          payDate: "28-Feb-27",
+          rowNumber: 23,
+        },
+        {
+          appId: "4cd2d96e-6d9b-4721-8e98-70c54ef945c8",
+          contractorName: "JDMC - Alex Mcliver",
+          vendor: "JDMC Consulting – Alexander McIver time, November 2026",
+          rawDesc: "JDMC Consulting – Alexander McIver time, November 2026 (49.08 hrs at £40)",
+          netAmount: 2400,
+          vatAmount: 0,
+          grossAmount: 2400,
+          amount: -2400,
+          vatSetting: "No",
+          status: "",
+          payDate: "28-Jan-27",
+          rowNumber: 37,
+        },
+      ],
+    },
+    outgoings: {
+      contractorSource: "Notes metadata",
+      currentYear: 2,
+      headers: {
+        3: ["Jan 27", "Feb 27", "Mar 27", "Apr 27", "May 27", "Jun 27", "Jul 27", "Aug 27", "Sep 27", "Oct 27", "Nov 27", "Dec 27"],
+      },
+      contractors: [],
+    },
+  };
+
+  // Expansion tree collapses 3 J1 transactions into 1 canonical row with 3 depth-2 children
+  const expNodes = buildCashflowExpansionNodes({
+    ddType: "cashContractors",
+    rollingMonths: ["Jan 27", "Feb 27"],
+    parentValues: [-8802, -4032],
+    keyData: elevenLikeKeyData,
+  });
+  assert.deepEqual(
+    expNodes.map((n) => n.label),
+    ["J1 Technology Ltd - James Bradford", "JDMC - Alex Mcliver"]
+  );
+  assert.deepEqual(expNodes[0].monthlyValues, [-6402, -4032]);
+  assert.equal(expNodes[0].children.length, 3);
+  assert.equal(expNodes[0].children[0].depth, 2);
+  assert.equal(expNodes[0].children[0].isTransaction, true);
+  assert.equal(expNodes[0].children[0].label, "28-Jan-27 · Development hours, November 2026");
+  assert.equal(expNodes[0].children[1].label, "28-Jan-27 · Forecast");
+  assert.equal(expNodes[0].children[2].label, "28-Feb-27 · Forecast");
+  assert.equal(hasNodeCellPopoverBreakdown(expNodes[0], 0), true);
+  assert.equal(hasNodeCellPopoverBreakdown(expNodes[0].children[0], 0), false);
+  const nodePopover = buildNodeCellPopoverData({
+    node: expNodes[0],
+    mIdx: 0,
+    periodLabel: "Jan 27",
+    cellVal: -6402,
+  });
+  assert.equal(nodePopover.items.length, 2);
+  assert.equal(nodePopover.items[0].amount, -2370);
+  assert.equal(nodePopover.items[1].amount, -4032);
+
+  // Cell popover groups 2 same-month payments for J1 into 1 accordion item, keeping 1-payment JDMC flat
+  const ddJan = buildDeepDiveData({
+    ddType: "cashContractors",
+    targetDate: new Date(2027, 0, 1),
+    periodLabel: "Jan 27",
+    cellValue: -8802,
+    keyData: elevenLikeKeyData,
+  });
+  assert.deepEqual(
+    ddJan.items.map((i) => i.name),
+    ["J1 Technology Ltd - James Bradford", "JDMC - Alex Mcliver"]
+  );
+  assert.equal(ddJan.items[0].amount, -6402);
+  assert.equal(ddJan.items[0].isCash, true);
+  assert.equal(ddJan.items[0].transactions.length, 2);
+  assert.equal(ddJan.items[1].transactions, undefined);
 });

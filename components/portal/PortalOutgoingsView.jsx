@@ -5,10 +5,19 @@ import DeepDivePopover from "./DeepDivePopover";
 import PortalErrorCard from "./PortalErrorCard";
 import { formatMoney, parseMoney, buildExpenseCategoryDeepDiveData } from "../../services/deepDiveHelper";
 import { downloadCsv, isPlaceholderExpense, sanitizeSpreadsheetTerms } from "../../utils/helpers";
+import { computeMonthlyContractorsKpis } from "../../utils/portalDirectCostsHelpers";
+import {
+  groupContractorsWithCategories,
+  computeCategoryMonthlySubtotals,
+  isContractorCategoryHeader,
+  resolveContractorCategoryName,
+} from "../../utils/contractorCategoriesHelpers";
 import AddContractorModal from "./AddContractorModal";
 import AddExpenseModal from "./AddExpenseModal";
 import ContractorExpenseModal from "./ContractorExpenseModal";
+import PortalDirectCostsView from "./PortalDirectCostsView";
 import OutgoingsEditVendorModal from "../OutgoingsEditVendorModal";
+import ContractorCategoriesModal from "../ContractorCategoriesModal";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import {
@@ -142,6 +151,12 @@ export default function PortalOutgoingsView({
   isLoading,
   error,
   onRefresh,
+  directCostsData = null,
+  loadingDirectCosts = false,
+  directCostsError = null,
+  onRefreshDirectCosts = null,
+  onNavigateToJob = null,
+  isPassThroughMode = false,
   isReadOnly = false,
   isAdmin = false,
 }) {
@@ -185,10 +200,15 @@ export default function PortalOutgoingsView({
 
   // Modals for adding items in edit mode
   const [showAddContractorModal, setShowAddContractorModal] = useState(false);
+  const [addContractorDefaultCategory, setAddContractorDefaultCategory] = useState("");
+  const [showCategoriesModal, setShowCategoriesModal] = useState(false);
+  const [collapsedCategories, setCollapsedCategories] = useState(() => new Set());
   const [showAddExpenseModal, setShowAddExpenseModal] = useState(false);
   const [localNewItems, setLocalNewItems] = useState([]);
   const [editingContractor, setEditingContractor] = useState(null);
   const [localContractorUpdates, setLocalContractorUpdates] = useState({});
+  const [contractorsSubMode, setContractorsSubMode] = useState("monthly"); // "monthly" | "jobs"
+  const jobCsvExportRef = useRef(null);
   const { openNotes, openAllNotes, getEntitySummary } = usePulseNotes();
 
   const rowEntityType = category === "contractors" ? "contractor" : category === "dividends" ? "dividend" : "outgoing";
@@ -290,15 +310,16 @@ export default function PortalOutgoingsView({
     } else if (popstateTick > 0) {
       setUserSelectedYear(null);
     }
+    if (category === "contractors") {
+      const rawMode = String(sp.get("mode") || sp.get("tab") || "").trim().toLowerCase();
+      if (rawMode === "jobs") {
+        setContractorsSubMode("jobs");
+      } else if (rawMode === "monthly" || popstateTick > 0) {
+        setContractorsSubMode("monthly");
+      }
+    }
     setUrlHydratedKey(hydrateKey);
-  }, [dataReady, urlHydratedKey, hydrateKey, popstateTick, fyLabels]);
-
-  useEffect(() => {
-    if (!dataReady || urlHydratedKey !== hydrateKey) return;
-    syncPortalViewParams(category, {
-      fy: formatFyParam(fyLabels?.[selectedYear] || ""),
-    });
-  }, [dataReady, urlHydratedKey, hydrateKey, category, fyLabels, selectedYear]);
+  }, [dataReady, urlHydratedKey, hydrateKey, popstateTick, fyLabels, category]);
 
   const maxOutgoingsYear = useMemo(() => {
     const k1 = Object.keys(outgoingsData?.headers || {}).length;
@@ -306,11 +327,43 @@ export default function PortalOutgoingsView({
     return Math.max(3, k1, k2);
   }, [outgoingsData?.headers, fyLabels]);
 
+  const rawContractorsList = useMemo(() => {
+    if (category !== "contractors" || !outgoingsData) return [];
+    const list = outgoingsData.contractors || [];
+    const relevantLocal = localNewItems.filter((it) => it.isContractor);
+    return [...list, ...relevantLocal].map((it) => {
+      if (isContractorCategoryHeader(it)) return it;
+      const itemKey = getOutgoingItemKey(it);
+      const update = localContractorUpdates[itemKey] || localContractorUpdates[it.name];
+      if (update) {
+        return {
+          ...it,
+          name: update.name || it.name,
+          vat: update.vatFlag || update.vat || it.vat,
+          invoiceTiming: update.invTiming || update.invoiceTiming || it.invoiceTiming,
+          paymentTiming: update.payTiming || update.paymentTiming || it.paymentTiming,
+          deliveryPct: update.deliveryPct || it.deliveryPct,
+          categoryName: update.categoryName !== undefined ? update.categoryName : it.categoryName,
+        };
+      }
+      return it;
+    });
+  }, [outgoingsData, category, localNewItems, localContractorUpdates]);
+
+  const contractorGrouping = useMemo(() => {
+    if (category !== "contractors") return null;
+    return groupContractorsWithCategories(
+      rawContractorsList,
+      outgoingsData?.contractorCategories || []
+    );
+  }, [category, rawContractorsList, outgoingsData?.contractorCategories]);
+
   const itemsList = useMemo(() => {
     if (!outgoingsData) return [];
     let list = [];
-    if (category === "contractors") list = outgoingsData.contractors || [];
-    else if (category === "expenses") {
+    if (category === "contractors") {
+      return contractorGrouping?.realContractors || [];
+    } else if (category === "expenses") {
       list = (outgoingsData.expenses || []).filter(
         (item) =>
           !item.isSystemRow &&
@@ -323,12 +376,7 @@ export default function PortalOutgoingsView({
       list = list.filter((item) => !String(item.name || "").toLowerCase().includes("total"));
     }
 
-    // Merge any locally added items for this category
-    const relevantLocal = localNewItems.filter((it) => {
-      if (category === "contractors") return it.isContractor;
-      if (category === "expenses") return !it.isContractor;
-      return false;
-    });
+    const relevantLocal = localNewItems.filter((it) => !it.isContractor);
 
     const combined = [...list, ...relevantLocal];
     return combined.map((it) => {
@@ -346,7 +394,7 @@ export default function PortalOutgoingsView({
       }
       return it;
     });
-  }, [outgoingsData, category, localNewItems, localContractorUpdates]);
+  }, [outgoingsData, category, contractorGrouping, localNewItems, localContractorUpdates]);
 
   const deliveryExpenses = useMemo(() => {
     if (category !== "expenses") return [];
@@ -872,6 +920,9 @@ export default function PortalOutgoingsView({
     };
     const newKey = getOutgoingItemKey(itemWithCategory);
     setLocalNewItems((prev) => [...prev, itemWithCategory]);
+    if (category === "contractors") {
+      setContractorsSubMode("monthly");
+    }
     // Initialize in editValues so user can immediately edit monthly values
     if (newKey) {
       setEditValues((prev) => ({
@@ -893,6 +944,9 @@ export default function PortalOutgoingsView({
     };
     const newKey = getOutgoingItemKey(itemWithCategory);
     setLocalNewItems((prev) => [...prev, itemWithCategory]);
+    if (category === "contractors") {
+      setContractorsSubMode("monthly");
+    }
     // Initialize in editValues so user can immediately edit monthly values
     if (newKey) {
       setEditValues((prev) => ({
@@ -961,8 +1015,10 @@ export default function PortalOutgoingsView({
     }
 
     const isDividends = category === "dividends";
+    const includeCategoryCol = category === "contractors" && Boolean(contractorGrouping?.hasCategories);
     const header = [
       pageTitle,
+      ...(includeCategoryCol ? ["Category"] : []),
       ...(isDividends ? ["Delivery %"] : []),
       ...(monthHeaders || []),
       "Total",
@@ -979,6 +1035,7 @@ export default function PortalOutgoingsView({
 
       return [
         item.name || "",
+        ...(includeCategoryCol ? [resolveContractorCategoryName(item) || "Uncategorised"] : []),
         ...(isDividends ? [delPct] : []),
         ...monthHeaders.map((_, mIdx) => currentAllocs[mIdx] || `${currencySymbol}0`),
         formatGBP(liveTotal),
@@ -1003,11 +1060,140 @@ export default function PortalOutgoingsView({
         return sum + cur.reduce((rSum, v) => rSum + parseMoney(v, thousandsSeparator), 0);
       }, 0);
 
-      rowsData.push(["Total", ...totalCols, formatGBP(grandTotal)]);
+      rowsData.push(["Total", ...(includeCategoryCol ? [""] : []), ...totalCols, formatGBP(grandTotal)]);
     }
 
     downloadCsv(`Pulse_${pageTitle}_${fyName}_${dateStr}.csv`, [header, ...rowsData]);
   };
+
+  const isContractorsStackedEligible = category === "contractors" && !isPassThroughMode;
+  const hasMonthlyContractors = itemsList.length > 0 || Boolean(contractorGrouping?.hasCategories);
+  const hasJobBasedContractors = Boolean(
+    isContractorsStackedEligible && Number(directCostsData?.jobEntriesCount || 0) > 0
+  );
+  const waitingForInitialDirectCostsCheck = Boolean(
+    isContractorsStackedEligible && !directCostsData && !directCostsError && loadingDirectCosts
+  );
+  const isWaitingForInitialDirectCostsCheck = Boolean(
+    isContractorsStackedEligible && !hasMonthlyContractors && !directCostsData && loadingDirectCosts && !directCostsError
+  );
+  const showContractorsSwitcher = Boolean(
+    isContractorsStackedEligible && hasMonthlyContractors && hasJobBasedContractors
+  );
+  const effectiveContractorsSubMode = useMemo(() => {
+    if (!isContractorsStackedEligible) return "monthly";
+    if (showContractorsSwitcher) return contractorsSubMode;
+    if (hasJobBasedContractors && !hasMonthlyContractors) return "jobs";
+    if (contractorsSubMode === "jobs" && waitingForInitialDirectCostsCheck) return "jobs";
+    return "monthly";
+  }, [
+    isContractorsStackedEligible,
+    showContractorsSwitcher,
+    contractorsSubMode,
+    hasJobBasedContractors,
+    hasMonthlyContractors,
+    waitingForInitialDirectCostsCheck,
+  ]);
+  const showMonthlyContractorsSection =
+    category !== "contractors" || (hasMonthlyContractors && effectiveContractorsSubMode === "monthly");
+
+  useEffect(() => {
+    if (!dataReady || urlHydratedKey !== hydrateKey) return;
+    if (category === "contractors") {
+      if (effectiveContractorsSubMode === "jobs") {
+        // PortalDirectCostsView owns the jobs URL parameters when mounted
+        return;
+      }
+      if (contractorsSubMode === "jobs" && waitingForInitialDirectCostsCheck) {
+        return;
+      }
+      syncPortalViewParams("contractors", {
+        fy: hasMonthlyContractors ? formatFyParam(fyLabels?.[selectedYear] || "") : "",
+      });
+      return;
+    }
+    syncPortalViewParams(category, {
+      fy: formatFyParam(fyLabels?.[selectedYear] || ""),
+    });
+  }, [
+    dataReady,
+    urlHydratedKey,
+    hydrateKey,
+    category,
+    fyLabels,
+    selectedYear,
+    effectiveContractorsSubMode,
+    contractorsSubMode,
+    waitingForInitialDirectCostsCheck,
+    hasMonthlyContractors,
+  ]);
+
+  const vatRate = Number(data?.vatRate ?? data?.clientInfo?.vatRate ?? 0.2);
+
+  const monthlyKpis = useMemo(() => {
+    if (!outgoingsData || category !== "contractors" || !hasMonthlyContractors) return null;
+    return computeMonthlyContractorsKpis({
+      contractors: itemsList,
+      monthYms: outgoingsData?.monthYms || {},
+      headers: outgoingsData?.headers || {},
+      reconciledMonths: outgoingsData?.reconciledMonths || {},
+      selectedYear,
+      fyLabel: fyLabels?.[selectedYear] || `FY${selectedYear}`,
+      vatRate,
+      thousandsSeparator,
+      getItemAllocations: (item, yr, idx) => {
+        const itemKey = getOutgoingItemKey(item, idx);
+        if (isEditing && yr === selectedYear && editValues[itemKey]) {
+          return editValues[itemKey];
+        }
+        return optimisticAllocs[yr]?.[itemKey] || item.allocations?.[yr] || item.monthlyAllocations || [];
+      },
+      getItemBlocks: (item, yr, idx, mIdx) => {
+        const itemKey = getOutgoingItemKey(item, idx);
+        return optimisticBlocks[yr]?.[itemKey]?.[mIdx] ?? item.monthlyBlocks?.[yr]?.[mIdx];
+      },
+    });
+  }, [
+    outgoingsData,
+    category,
+    hasMonthlyContractors,
+    itemsList,
+    selectedYear,
+    fyLabels,
+    vatRate,
+    thousandsSeparator,
+    isEditing,
+    editValues,
+    optimisticAllocs,
+    optimisticBlocks,
+  ]);
+
+  const toggleCategoryCollapse = useCallback((catKey) => {
+    setCollapsedCategories((prev) => {
+      const next = new Set(prev);
+      if (next.has(catKey)) next.delete(catKey);
+      else next.add(catKey);
+      return next;
+    });
+  }, []);
+
+  const allContractorCategoryKeys = useMemo(
+    () => (contractorGrouping?.groups || []).map((g) => g.key),
+    [contractorGrouping]
+  );
+
+  const allCategoriesCollapsed = useMemo(
+    () => allContractorCategoryKeys.length > 0 && allContractorCategoryKeys.every((k) => collapsedCategories.has(k)),
+    [allContractorCategoryKeys, collapsedCategories]
+  );
+
+  const toggleAllCategories = useCallback(() => {
+    if (allContractorCategoryKeys.length === 0) return;
+    setCollapsedCategories((prev) => {
+      const allNow = allContractorCategoryKeys.every((k) => prev.has(k));
+      return allNow ? new Set() : new Set(allContractorCategoryKeys);
+    });
+  }, [allContractorCategoryKeys]);
 
   if (error && !outgoingsData) {
     return <PortalErrorCard title={`Unable to load ${pageTitle.toLowerCase()} data`} error={error} onRetry={onRefresh} />;
@@ -1019,7 +1205,10 @@ export default function PortalOutgoingsView({
 
   // Helper component to render an outgoings table (supports top-left label, total row, and delivery % column)
   const renderTableSection = (tableItems, topLeftLabel = "", showTotalRow = false, showDeliveryPct = false) => {
-    // Grand total across all rows in this table
+    const isGroupedContractors = category === "contractors" && Boolean(contractorGrouping?.hasCategories);
+    const totalColSpan = showDeliveryPct ? 15 : 14;
+
+    // Grand total across all rows in this table (always excludes header rows because tableItems is real items)
     const grandTotal = tableItems.reduce((sum, item, idx) => {
       const itemKey = getOutgoingItemKey(item, idx);
       const optAllocs = optimisticAllocs[selectedYear]?.[itemKey];
@@ -1041,7 +1230,7 @@ export default function PortalOutgoingsView({
           width: "100%",
         }}
       >
-        <div style={{ overflowX: "auto", width: "100%" }}>
+        <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch", width: "100%" }}>
           <table
             style={{
               width: "100%",
@@ -1143,17 +1332,8 @@ export default function PortalOutgoingsView({
             </thead>
 
             <tbody>
-              {tableItems.length === 0 ? (
-                <tr>
-                  <td
-                    colSpan={showDeliveryPct ? 15 : 14}
-                    style={{ padding: "2.5rem", textAlign: "center", color: "#64748b" }}
-                  >
-                    No {topLeftLabel ? topLeftLabel.toLowerCase() : pageTitle.toLowerCase()} items found.
-                  </td>
-                </tr>
-              ) : (
-                tableItems.map((item, idx) => {
+              {(() => {
+                const renderSingleItemRow = (item, idx) => {
                   const itemKey = getOutgoingItemKey(item, idx);
                   const optAllocs = optimisticAllocs[selectedYear]?.[itemKey];
                   const origAllocs = optAllocs || item.allocations?.[selectedYear] || item.monthlyAllocations || [];
@@ -1191,7 +1371,7 @@ export default function PortalOutgoingsView({
                         }}
                         title={item.name}
                       >
-                        <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: "6px", paddingLeft: isGroupedContractors ? "8px" : 0 }}>
                           {category === "contractors" && (
                             <button
                               type="button"
@@ -1224,6 +1404,7 @@ export default function PortalOutgoingsView({
                                   invTiming: item.invoiceTiming || "Next",
                                   payTiming: item.paymentTiming || "Next",
                                   deliveryPct: item.deliveryPct || "100%",
+                                  categoryName: resolveContractorCategoryName(item),
                                 })
                               }
                               style={{
@@ -1702,8 +1883,175 @@ export default function PortalOutgoingsView({
                       </td>
                     </tr>
                   );
-                })
-              )}
+                };
+
+                if (isGroupedContractors) {
+                  return contractorGrouping.groups.map((grp) => {
+                    const isCollapsed = collapsedCategories.has(grp.key);
+                    const subtotals = computeCategoryMonthlySubtotals(grp.items, {
+                      selectedYear,
+                      monthCount: monthHeaders.length,
+                      isEditing,
+                      editValues,
+                      optimisticAllocs,
+                      thousandsSeparator,
+                      getItemKey: (c, localIdx) => {
+                        const globalIdx = tableItems.indexOf(c);
+                        return getOutgoingItemKey(c, globalIdx >= 0 ? globalIdx : localIdx);
+                      },
+                      parseMoneyFn: parseMoney,
+                    });
+
+                    return (
+                      <React.Fragment key={grp.key}>
+                        <tr
+                          style={{
+                            background: "#eef4ff",
+                            borderTop: "1px solid #dbeafe",
+                            borderBottom: "1px solid #dbeafe",
+                          }}
+                        >
+                          <td
+                            style={{
+                              padding: "7px 8px",
+                              position: "sticky",
+                              left: 0,
+                              background: "#eef4ff",
+                              zIndex: 1,
+                              color: "#1e3a8a",
+                              fontWeight: 700,
+                              fontSize: "12px",
+                            }}
+                          >
+                            <div style={{ display: "flex", alignItems: "center", gap: "6px", justifyContent: "space-between" }}>
+                              <button
+                                type="button"
+                                onClick={() => toggleCategoryCollapse(grp.key)}
+                                style={{
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: "6px",
+                                  background: "none",
+                                  border: "none",
+                                  padding: 0,
+                                  cursor: "pointer",
+                                  color: "#1e3a8a",
+                                  fontWeight: 700,
+                                  fontSize: "12px",
+                                  textAlign: "left",
+                                  minWidth: 0,
+                                }}
+                                title={isCollapsed ? "Expand category" : "Collapse category"}
+                              >
+                                <span style={{ fontSize: "10px", lineHeight: 1 }}>{isCollapsed ? "▶" : "▼"}</span>
+                                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{grp.name}</span>
+                                <span
+                                  style={{
+                                    background: "#dbeafe",
+                                    color: "#1e40af",
+                                    borderRadius: "999px",
+                                    padding: "1px 6px",
+                                    fontSize: "10px",
+                                    fontWeight: 700,
+                                    flexShrink: 0,
+                                  }}
+                                >
+                                  {grp.items.length}
+                                </span>
+                              </button>
+                              {!isReadOnly && !grp.isUncategorised && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setAddContractorDefaultCategory(grp.name);
+                                    setShowAddContractorModal(true);
+                                  }}
+                                  style={{
+                                    background: "#ffffff",
+                                    border: "1px solid #bfdbfe",
+                                    color: "#1d4ed8",
+                                    borderRadius: "4px",
+                                    padding: "1px 6px",
+                                    fontSize: "10.5px",
+                                    fontWeight: 600,
+                                    cursor: "pointer",
+                                    flexShrink: 0,
+                                  }}
+                                  title="Add contractor to this category"
+                                >
+                                  + Add
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                          {showDeliveryPct && <td style={{ background: "#eef4ff" }} />}
+                          {monthHeaders.map((_, mIdx) => (
+                            <td
+                              key={mIdx}
+                              style={{
+                                padding: "7px 4px",
+                                textAlign: "right",
+                                color: "#1e3a8a",
+                                fontWeight: 700,
+                                fontSize: "11px",
+                              }}
+                            >
+                              {formatGBP(subtotals.monthlyTotals[mIdx] || 0)}
+                            </td>
+                          ))}
+                          <td
+                            style={{
+                              padding: "7px 8px",
+                              textAlign: "right",
+                              color: "#1e3a8a",
+                              fontWeight: 800,
+                              fontSize: "11.5px",
+                              background: "#eef4ff",
+                            }}
+                          >
+                            {formatGBP(subtotals.fyTotal || 0)}
+                          </td>
+                        </tr>
+                        {!isCollapsed && grp.items.length === 0 && (
+                          <tr style={{ background: "#fafcff", borderBottom: "1px solid #f1f5f9" }}>
+                            <td
+                              colSpan={totalColSpan}
+                              style={{
+                                padding: "8px 24px",
+                                color: "#64748b",
+                                fontSize: "11.5px",
+                                fontStyle: "italic",
+                              }}
+                            >
+                              No contractors in this category yet.
+                            </td>
+                          </tr>
+                        )}
+                        {!isCollapsed &&
+                          grp.items.map((item) => {
+                            const globalIdx = tableItems.indexOf(item);
+                            return renderSingleItemRow(item, globalIdx >= 0 ? globalIdx : 0);
+                          })}
+                      </React.Fragment>
+                    );
+                  });
+                }
+
+                if (tableItems.length === 0) {
+                  return (
+                    <tr>
+                      <td
+                        colSpan={totalColSpan}
+                        style={{ padding: "2.5rem", textAlign: "center", color: "#64748b" }}
+                      >
+                        No {topLeftLabel ? topLeftLabel.toLowerCase() : pageTitle.toLowerCase()} items found.
+                      </td>
+                    </tr>
+                  );
+                }
+
+                return tableItems.map((item, idx) => renderSingleItemRow(item, idx));
+              })()}
 
               {/* Total Row */}
               {showTotalRow && tableItems.length > 0 && (
@@ -1799,91 +2147,39 @@ export default function PortalOutgoingsView({
 
       {/* Action Bar */}
       <div
+        className="portal-page-header"
         style={{
           display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          flexWrap: "wrap",
-          gap: "1rem",
+          flexDirection: "column",
+          gap: "8px",
           padding: "0.25rem 0",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+        <div
+          className="portal-title-row"
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "8px 12px",
+            width: "100%",
+          }}
+        >
           <h2 style={{ margin: 0, fontSize: "1.45rem", fontWeight: 700, color: "#0047AB" }}>
             {pageTitle}
           </h2>
-          <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", padding: "2px 4px" }}>
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedYear((prev) => Math.max(1, prev - 1));
-                setIsEditing(false);
-                setActiveContractorCell(null);
-                inlineContractorEditRef.current = null;
-                setInlineContractorEdit(null);
-              }}
-              disabled={selectedYear <= 1}
-              aria-label="Previous year"
-              title="Previous year"
-              style={{ width: "26px", height: "26px", border: "none", borderRadius: "4px", background: "transparent", color: selectedYear > 1 ? "#0047AB" : "#94a3b8", cursor: selectedYear > 1 ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
-            >
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="15 18 9 12 15 6" /></svg>
-            </button>
-            <span style={{ fontSize: "12px", fontWeight: 700, color: "#0047AB", padding: "0 6px", whiteSpace: "nowrap" }}>
-              {fyLabels[selectedYear]}
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedYear((prev) => Math.min(maxOutgoingsYear, prev + 1));
-                setIsEditing(false);
-                setActiveContractorCell(null);
-                inlineContractorEditRef.current = null;
-                setInlineContractorEdit(null);
-              }}
-              disabled={selectedYear >= maxOutgoingsYear}
-              aria-label="Next year"
-              title="Next year"
-              style={{ width: "26px", height: "26px", border: "none", borderRadius: "4px", background: "transparent", color: selectedYear < maxOutgoingsYear ? "#0047AB" : "#94a3b8", cursor: selectedYear < maxOutgoingsYear ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
-            >
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="9 18 15 12 9 6" /></svg>
-            </button>
-          </div>
-        </div>
 
-        {/* Controls */}
-        <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-          {category === "contractors" && !isReadOnly && (
-            <button
-              type="button"
-              onClick={() => setShowAddContractorModal(true)}
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: "6px",
-                background: "#ffffff",
-                border: "1px solid #0047AB",
-                color: "#0047AB",
-                padding: "5px 12px",
-                borderRadius: "6px",
-                fontSize: "12.5px",
-                fontWeight: 600,
-                cursor: "pointer",
-                boxShadow: "0 1px 2px rgba(0, 71, 171, 0.08)",
-              }}
-            >
-              <span style={{ fontSize: "15px", lineHeight: "1", fontWeight: 700 }}>+</span>
-              <span>Add new contractor</span>
-            </button>
-          )}
-
-          {isEditing && (
-            <>
-              {category === "expenses" && (
+          {/* Controls */}
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            {category === "contractors" && !isReadOnly && (
+              <>
                 <button
                   type="button"
-                  onClick={() => setShowAddExpenseModal(true)}
-                  disabled={isSaving}
+                  onClick={() => {
+                    setAddContractorDefaultCategory("");
+                    setShowAddContractorModal(true);
+                  }}
                   style={{
                     display: "flex",
                     alignItems: "center",
@@ -1900,151 +2196,352 @@ export default function PortalOutgoingsView({
                   }}
                 >
                   <span style={{ fontSize: "15px", lineHeight: "1", fontWeight: 700 }}>+</span>
-                  <span>Add new expense</span>
+                  <span>Add new contractor</span>
                 </button>
-              )}
+                <button
+                  type="button"
+                  onClick={() => setShowCategoriesModal(true)}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "6px",
+                    background: "#ffffff",
+                    border: "1px solid #cbd5e1",
+                    color: "#334155",
+                    padding: "5px 12px",
+                    borderRadius: "6px",
+                    fontSize: "12.5px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                    boxShadow: "0 1px 2px rgba(15, 23, 42, 0.05)",
+                  }}
+                >
+                  <span>Manage categories</span>
+                </button>
+              </>
+            )}
 
+            {category === "contractors" && contractorGrouping?.hasCategories && (
               <button
                 type="button"
-                onClick={handleCancelEdit}
-                disabled={isSaving}
+                onClick={toggleAllCategories}
                 style={{
-                  background: "#f1f5f9",
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "6px",
+                  background: "#f8fafc",
                   border: "1px solid #cbd5e1",
                   color: "#475569",
-                  padding: "5px 12px",
+                  padding: "5px 10px",
                   borderRadius: "6px",
-                  fontSize: "12.5px",
+                  fontSize: "12px",
                   fontWeight: 600,
                   cursor: "pointer",
                 }}
               >
-                Cancel
+                <span>{allCategoriesCollapsed ? "Expand all" : "Collapse all"}</span>
               </button>
+            )}
 
+            {isEditing && (
+              <>
+                {category === "expenses" && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAddExpenseModal(true)}
+                    disabled={isSaving}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "6px",
+                      background: "#ffffff",
+                      border: "1px solid #0047AB",
+                      color: "#0047AB",
+                      padding: "5px 12px",
+                      borderRadius: "6px",
+                      fontSize: "12.5px",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                      boxShadow: "0 1px 2px rgba(0, 71, 171, 0.08)",
+                    }}
+                  >
+                    <span style={{ fontSize: "15px", lineHeight: "1", fontWeight: 700 }}>+</span>
+                    <span>Add new expense</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleCancelEdit}
+                  disabled={isSaving}
+                  style={{
+                    background: "#f1f5f9",
+                    border: "1px solid #cbd5e1",
+                    color: "#475569",
+                    padding: "5px 12px",
+                    borderRadius: "6px",
+                    fontSize: "12.5px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                  }}
+                >
+                  Cancel
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleSaveData(false)}
+                  disabled={isSaving}
+                  style={{
+                    background: "#16a34a",
+                    border: "none",
+                    color: "#ffffff",
+                    padding: "5px 16px",
+                    borderRadius: "6px",
+                    fontSize: "12.5px",
+                    fontWeight: 700,
+                    cursor: isSaving ? "wait" : "pointer",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "6px",
+                  }}
+                >
+                  {isSaving ? <Spinner size={14} color="#ffffff" /> : <span>✓</span>}
+                  <span>{isSaving ? "Saving..." : "Save"}</span>
+                </button>
+              </>
+            )}
+
+            {!isEditing && !isReadOnly && showMonthlyContractorsSection && (
               <button
                 type="button"
-                onClick={() => handleSaveData(false)}
-                disabled={isSaving}
+                onClick={handleStartEdit}
+                title={`Edit ${pageTitle.toLowerCase()}`}
                 style={{
-                  background: "#16a34a",
-                  border: "none",
-                  color: "#ffffff",
-                  padding: "5px 16px",
-                  borderRadius: "6px",
-                  fontSize: "12.5px",
-                  fontWeight: 700,
-                  cursor: isSaving ? "wait" : "pointer",
                   display: "flex",
                   alignItems: "center",
                   gap: "6px",
+                  background: "#ffffff",
+                  border: "1px solid #cbd5e1",
+                  borderRadius: "6px",
+                  padding: "5px 12px",
+                  fontSize: "12.5px",
+                  fontWeight: 600,
+                  color: "#0047AB",
+                  cursor: "pointer",
                 }}
               >
-                {isSaving ? <Spinner size={14} color="#ffffff" /> : <span>✓</span>}
-                <span>{isSaving ? "Saving..." : "Save"}</span>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
+                  <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
+                </svg>
+                <span>Edit</span>
               </button>
-            </>
-          )}
+            )}
 
-          {!isEditing && !isReadOnly && (
+            <PulseNoteTrigger
+              variant="toolbar"
+              title={
+                category === "contractors"
+                  ? effectiveContractorsSubMode === "jobs"
+                    ? "Job-based contractor notes"
+                    : "Monthly contractor notes"
+                  : category === "dividends"
+                    ? "Dividend notes"
+                    : "Expense notes"
+              }
+              onClick={() =>
+                openAllNotes({
+                  entityType:
+                    category === "contractors" && effectiveContractorsSubMode === "jobs"
+                      ? "job_expense"
+                      : rowEntityType,
+                })
+              }
+            />
+
             <button
               type="button"
-              onClick={handleStartEdit}
-              title={`Edit ${pageTitle.toLowerCase()}`}
+              className="refresh-btn no-click-spinner"
+              onClick={() => {
+                if (category === "contractors" && effectiveContractorsSubMode === "jobs") {
+                  onRefreshDirectCosts?.();
+                } else {
+                  onRefresh?.();
+                  if (isContractorsStackedEligible) onRefreshDirectCosts?.();
+                }
+              }}
+              disabled={isLoading || isSaving || loadingDirectCosts}
+              title="Refresh data"
               style={{
+                background: "transparent",
+                border: "none",
+                cursor: "pointer",
+                padding: "6px",
                 display: "flex",
                 alignItems: "center",
-                gap: "6px",
-                background: "#ffffff",
-                border: "1px solid #cbd5e1",
-                borderRadius: "6px",
-                padding: "5px 12px",
-                fontSize: "12.5px",
-                fontWeight: 600,
+                justifyContent: "center",
                 color: "#0047AB",
-                cursor: "pointer",
+                borderRadius: "50%",
               }}
             >
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
-                <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
+              <svg
+                width="22"
+                height="22"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                style={{
+                  animation: (isLoading || loadingDirectCosts) ? "spin 1s linear infinite" : "none",
+                }}
+              >
+                <path d="M23 4v6h-6" />
+                <path d="M1 20v-6h6" />
+                <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
               </svg>
-              <span>Edit</span>
             </button>
-          )}
 
-          <PulseNoteTrigger
-            variant="toolbar"
-            title={
-              category === "contractors"
-                ? "Contractor notes"
-                : category === "dividends"
-                ? "Dividend notes"
-                : "Expense notes"
-            }
-            onClick={() => openAllNotes({ entityType: rowEntityType })}
-          />
-
-          <button
-            type="button"
-            className="refresh-btn no-click-spinner"
-            onClick={onRefresh}
-            disabled={isLoading || isSaving}
-            title="Refresh data"
-            style={{
-              background: "transparent",
-              border: "none",
-              cursor: "pointer",
-              padding: "6px",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              color: "#0047AB",
-              borderRadius: "50%",
-            }}
-          >
-            <svg
-              width="22"
-              height="22"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              style={{
-                animation: isLoading ? "spin 1s linear infinite" : "none",
-              }}
-            >
-              <path d="M23 4v6h-6" />
-              <path d="M1 20v-6h6" />
-              <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
-            </svg>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleDownloadCSV}
-            title="Download CSV"
-            style={{
-              background: "transparent",
-              border: "none",
-              cursor: "pointer",
-              padding: "6px",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              color: "#0047AB",
-              borderRadius: "50%",
-            }}
-          >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-              <polyline points="7 10 12 15 17 10" />
-              <line x1="12" y1="15" x2="12" y2="3" />
-            </svg>
-          </button>
+            {(showMonthlyContractorsSection || (category === "contractors" && effectiveContractorsSubMode === "jobs" && hasJobBasedContractors)) && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (category === "contractors" && effectiveContractorsSubMode === "jobs") {
+                    jobCsvExportRef.current?.download?.();
+                  } else {
+                    handleDownloadCSV();
+                  }
+                }}
+                title="Download CSV"
+                style={{
+                  background: "transparent",
+                  border: "none",
+                  cursor: "pointer",
+                  padding: "6px",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  color: "#0047AB",
+                  borderRadius: "50%",
+                }}
+              >
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="7 10 12 15 17 10" />
+                  <line x1="12" y1="15" x2="12" y2="3" />
+                </svg>
+              </button>
+            )}
+          </div>
         </div>
+
+        {/* Row 2: Contractors Mode Switcher & Financial Year Selector */}
+        {(showContractorsSwitcher || showMonthlyContractorsSection) && (
+          <div
+            className="portal-subbar-row"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: "8px 10px",
+              width: "100%",
+            }}
+          >
+            {showContractorsSwitcher && (
+              <div
+                className="portal-contractors-switcher"
+                role="tablist"
+                aria-label="Contractors view"
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "4px",
+                  background: "#f1f5f9",
+                  border: "1px solid #cbd5e1",
+                  borderRadius: "8px",
+                  padding: "3px",
+                }}
+              >
+                {[
+                  { id: "monthly", label: "Monthly contractors" },
+                  { id: "jobs", label: "Job-based contractors" },
+                ].map((opt) => {
+                  const active = effectiveContractorsSubMode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => {
+                        if (opt.id === "jobs" && isEditing) {
+                          handleCancelEdit();
+                        }
+                        setContractorsSubMode(opt.id);
+                      }}
+                      style={{
+                        border: "none",
+                        borderRadius: "6px",
+                        padding: "5px 12px",
+                        fontSize: "12.5px",
+                        fontWeight: active ? 700 : 600,
+                        color: active ? "#ffffff" : "#475569",
+                        background: active ? "#0047AB" : "transparent",
+                        cursor: "pointer",
+                        boxShadow: active ? "0 1px 2px rgba(0, 71, 171, 0.18)" : "none",
+                        whiteSpace: "nowrap",
+                        fontFamily: "inherit",
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            {showMonthlyContractorsSection && (
+              <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", padding: "2px 4px" }}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedYear((prev) => Math.max(1, prev - 1));
+                    setIsEditing(false);
+                    setActiveContractorCell(null);
+                    inlineContractorEditRef.current = null;
+                    setInlineContractorEdit(null);
+                  }}
+                  disabled={selectedYear <= 1}
+                  aria-label="Previous year"
+                  title="Previous year"
+                  style={{ width: "26px", height: "26px", border: "none", borderRadius: "4px", background: "transparent", color: selectedYear > 1 ? "#0047AB" : "#94a3b8", cursor: selectedYear > 1 ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+                >
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="15 18 9 12 15 6" /></svg>
+                </button>
+                <span style={{ fontSize: "12px", fontWeight: 700, color: "#0047AB", padding: "0 6px", whiteSpace: "nowrap" }}>
+                  {fyLabels[selectedYear]}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedYear((prev) => Math.min(maxOutgoingsYear, prev + 1));
+                    setIsEditing(false);
+                    setActiveContractorCell(null);
+                    inlineContractorEditRef.current = null;
+                    setInlineContractorEdit(null);
+                  }}
+                  disabled={selectedYear >= maxOutgoingsYear}
+                  aria-label="Next year"
+                  title="Next year"
+                  style={{ width: "26px", height: "26px", border: "none", borderRadius: "4px", background: "transparent", color: selectedYear < maxOutgoingsYear ? "#0047AB" : "#94a3b8", cursor: selectedYear < maxOutgoingsYear ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+                >
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="9 18 15 12 9 6" /></svg>
+                </button>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {saveError && (
@@ -2068,6 +2565,7 @@ export default function PortalOutgoingsView({
         <div style={{ display: "flex", flexDirection: "column", gap: "1.5rem", width: "100%" }}>
           {category === "expenses" ? (
             <>
+              <div className="portal-table-scroll-hint">Scroll sideways to view all months →</div>
               {/* Delivery expenses table */}
               {renderTableSection(deliveryExpenses, "Delivery expenses", true, false)}
 
@@ -2075,10 +2573,293 @@ export default function PortalOutgoingsView({
               {renderTableSection(nonDeliveryExpenses, "Non-delivery expenses", true, false)}
             </>
           ) : category === "contractors" ? (
-            renderTableSection(itemsList, "Contractors", true, false)
+            effectiveContractorsSubMode === "jobs" ? (
+              waitingForInitialDirectCostsCheck && !directCostsData ? (
+                <PortalTableSkeleton title="Job-based contractors" columns={8} />
+              ) : (
+                <PortalDirectCostsView
+                  mode="contractors"
+                  isStackedBelowMonthly={false}
+                  hideHeaderActions={true}
+                  hideTitleBar={true}
+                  preserveContractorsModeParam={showContractorsSwitcher}
+                  csvExportRef={jobCsvExportRef}
+                  clientName={clientName}
+                  clientId={clientId}
+                  data={directCostsData}
+                  currencySymbol={currencySymbol}
+                  thousandsSeparator={thousandsSeparator}
+                  isLoading={loadingDirectCosts}
+                  error={directCostsError}
+                  onRefresh={() => onRefreshDirectCosts?.()}
+                  onRefreshKeyData={() => onRefresh?.()}
+                  onNavigateToJob={onNavigateToJob}
+                  isReadOnly={isReadOnly}
+                  isAdmin={isAdmin}
+                />
+              )
+            ) : showMonthlyContractorsSection ? (
+              <div style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
+                {monthlyKpis && (
+                  <div
+                    className="portal-kpi-grid"
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+                      gap: "12px",
+                    }}
+                  >
+                    {/* Card 1: Costs this month */}
+                    <div
+                      className="portal-kpi-card"
+                      style={{
+                        background: "#ffffff",
+                        border: "1px solid #e2e8f0",
+                        borderRadius: "10px",
+                        padding: "14px 16px",
+                        minHeight: "116px",
+                        boxSizing: "border-box",
+                        boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: "4px",
+                      }}
+                    >
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+                        <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>
+                          Costs this month
+                        </span>
+                        <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>
+                          {monthlyKpis.thisMonth.label || "Current month"}
+                        </span>
+                      </div>
+                      <div className="portal-kpi-value" style={{ fontSize: "1.45rem", fontWeight: 800, color: "#0047AB", lineHeight: 1.2 }}>
+                        {formatGBP(monthlyKpis.thisMonth.netAmount)}
+                        <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
+                          excl. VAT
+                        </span>
+                      </div>
+                      <div style={{ fontSize: "12px", color: "#64748b" }}>
+                        {monthlyKpis.thisMonth.inWindow ? (
+                          <>
+                            {monthlyKpis.thisMonth.activeCount}{" "}
+                            {monthlyKpis.thisMonth.activeCount === 1 ? "contractor" : "contractors"} ·{" "}
+                            {formatGBP(monthlyKpis.thisMonth.grossAmount)} incl. VAT
+                          </>
+                        ) : (
+                          "Outside schedule window"
+                        )}
+                      </div>
+                      {monthlyKpis.thisMonth.inWindow && (
+                        <div style={{ fontSize: "11.5px", color: "#475569", marginTop: "2px", fontWeight: 600 }}>
+                          {formatGBP(monthlyKpis.thisMonth.billedNet)} billed ·{" "}
+                          {formatGBP(monthlyKpis.thisMonth.placeholderNet)} placeholder
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Card 2: Next month forecast */}
+                    <div
+                      className="portal-kpi-card"
+                      style={{
+                        background: "#ffffff",
+                        border: "1px solid #e2e8f0",
+                        borderRadius: "10px",
+                        padding: "14px 16px",
+                        minHeight: "116px",
+                        boxSizing: "border-box",
+                        boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: "4px",
+                      }}
+                    >
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+                        <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>
+                          Next month forecast
+                        </span>
+                        <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>
+                          {monthlyKpis.nextMonth.label || "Next month"}
+                        </span>
+                      </div>
+                      <div className="portal-kpi-value" style={{ fontSize: "1.45rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.2 }}>
+                        {formatGBP(monthlyKpis.nextMonth.netAmount)}
+                        <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
+                          excl. VAT
+                        </span>
+                      </div>
+                      <div style={{ fontSize: "12px", color: "#64748b" }}>
+                        {monthlyKpis.nextMonth.inWindow ? (
+                          <>
+                            {monthlyKpis.nextMonth.activeCount}{" "}
+                            {monthlyKpis.nextMonth.activeCount === 1 ? "contractor" : "contractors"} ·{" "}
+                            {formatGBP(monthlyKpis.nextMonth.grossAmount)} incl. VAT
+                          </>
+                        ) : (
+                          "Outside schedule window"
+                        )}
+                      </div>
+                      {monthlyKpis.thisMonth.inWindow && monthlyKpis.nextMonth.inWindow && (
+                        <div
+                          style={{
+                            fontSize: "11.5px",
+                            marginTop: "2px",
+                            fontWeight: 600,
+                            color:
+                              Math.abs(monthlyKpis.nextMonth.deltaNet) < 0.5
+                                ? "#64748b"
+                                : monthlyKpis.nextMonth.deltaNet > 0
+                                  ? "#b91c1c"
+                                  : "#15803d",
+                          }}
+                        >
+                          {Math.abs(monthlyKpis.nextMonth.deltaNet) < 0.5
+                            ? `Flat vs ${monthlyKpis.thisMonth.label || "this month"}`
+                            : `${monthlyKpis.nextMonth.deltaNet > 0 ? "+" : "-"}${formatGBP(Math.abs(monthlyKpis.nextMonth.deltaNet))}${
+                              monthlyKpis.nextMonth.deltaPct !== null
+                                ? ` (${monthlyKpis.nextMonth.deltaPct > 0 ? "+" : ""}${monthlyKpis.nextMonth.deltaPct}%)`
+                                : ""
+                            } vs ${monthlyKpis.thisMonth.label || "this month"}`}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Card 3: Selected FY total */}
+                    <div
+                      className="portal-kpi-card"
+                      style={{
+                        background: "#ffffff",
+                        border: "1px solid #e2e8f0",
+                        borderRadius: "10px",
+                        padding: "14px 16px",
+                        minHeight: "116px",
+                        boxSizing: "border-box",
+                        boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: "4px",
+                      }}
+                    >
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+                        <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>
+                          Selected FY total
+                        </span>
+                        <span style={{ fontSize: "11px", color: "#0369a1", fontWeight: 600 }}>
+                          {monthlyKpis.selectedFy.fyLabel}
+                        </span>
+                      </div>
+                      <div className="portal-kpi-value" style={{ fontSize: "1.45rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.2 }}>
+                        {formatGBP(monthlyKpis.selectedFy.netAmount)}
+                        <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
+                          excl. VAT
+                        </span>
+                      </div>
+                      <div style={{ fontSize: "12px", color: "#64748b" }}>
+                        Avg {formatGBP(monthlyKpis.selectedFy.avgMonthlyNet)} / month ·{" "}
+                        {formatGBP(monthlyKpis.selectedFy.grossAmount)} incl. VAT
+                      </div>
+                      <div style={{ fontSize: "11.5px", color: "#475569", marginTop: "2px", fontWeight: 600 }}>
+                        {formatGBP(monthlyKpis.selectedFy.actualsNet)} actuals ·{" "}
+                        {formatGBP(monthlyKpis.selectedFy.forecastNet)} forecast remaining
+                      </div>
+                    </div>
+
+                    {/* Card 4: Delivery vs non-delivery */}
+                    <div
+                      className="portal-kpi-card"
+                      style={{
+                        background: "#ffffff",
+                        border: "1px solid #e2e8f0",
+                        borderRadius: "10px",
+                        padding: "14px 16px",
+                        minHeight: "116px",
+                        boxSizing: "border-box",
+                        boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: "4px",
+                      }}
+                    >
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+                        <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>
+                          Delivery vs non-delivery
+                        </span>
+                        <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>
+                          {monthlyKpis.deliverySplit.fyLabel}
+                        </span>
+                      </div>
+                      <div className="portal-kpi-value" style={{ fontSize: "1.45rem", fontWeight: 800, color: "#0369a1", lineHeight: 1.2 }}>
+                        {formatGBP(monthlyKpis.deliverySplit.deliveryNet)}
+                        <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
+                          delivery ({monthlyKpis.deliverySplit.deliverySharePct}%)
+                        </span>
+                      </div>
+                      <div style={{ fontSize: "12px", color: "#64748b" }}>
+                        {formatGBP(monthlyKpis.deliverySplit.nonDeliveryNet)} non-delivery
+                      </div>
+                      <div style={{ fontSize: "11.5px", color: "#475569", marginTop: "2px", fontWeight: 600 }}>
+                        {monthlyKpis.deliverySplit.deliveryCount} delivery ·{" "}
+                        {monthlyKpis.deliverySplit.nonDeliveryCount} non-delivery
+                      </div>
+                    </div>
+                  </div>
+                )}
+                <div className="portal-table-scroll-hint">Scroll sideways to view all months →</div>
+                {renderTableSection(itemsList, "Contractors", true, false)}
+              </div>
+            ) : isWaitingForInitialDirectCostsCheck ? (
+              <PortalTableSkeleton title="Contractors" columns={7} />
+            ) : (
+              <div
+                style={{
+                  background: "#ffffff",
+                  border: "1px solid #e2e8f0",
+                  borderRadius: "10px",
+                  padding: "2.25rem 1.5rem",
+                  textAlign: "center",
+                  color: "#64748b",
+                  display: "flex",
+                  flexDirection: "column",
+                  alignItems: "center",
+                  gap: "12px",
+                }}
+              >
+                <div style={{ fontSize: "14px", fontWeight: 600, color: "#334155" }}>
+                  No contractors recorded yet.
+                </div>
+                {!isReadOnly && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAddContractorDefaultCategory("");
+                      setShowAddContractorModal(true);
+                    }}
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "6px",
+                      background: "#0047AB",
+                      border: "none",
+                      color: "#ffffff",
+                      padding: "7px 14px",
+                      borderRadius: "6px",
+                      fontSize: "13px",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                    }}
+                  >
+                    <span>+</span>
+                    <span>Add new contractor</span>
+                  </button>
+                )}
+              </div>
+            )
           ) : (
             // Dividends
-            renderTableSection(itemsList, "Dividends", false, true)
+            <>
+              <div className="portal-table-scroll-hint">Scroll sideways to view all months →</div>
+              {renderTableSection(itemsList, "Dividends", false, true)}
+            </>
           )}
         </div>
       </div>
@@ -2088,8 +2869,29 @@ export default function PortalOutgoingsView({
         <AddContractorModal
           clientId={clientId}
           clientName={clientName}
-          onClose={() => setShowAddContractorModal(false)}
+          categories={contractorGrouping?.categories || outgoingsData?.contractorCategories || []}
+          defaultCategoryName={addContractorDefaultCategory}
+          onClose={() => {
+            setShowAddContractorModal(false);
+            setAddContractorDefaultCategory("");
+          }}
           onSuccess={handleContractorCreated}
+        />
+      )}
+
+      {/* Manage Contractor Categories Modal */}
+      {showCategoriesModal && !isReadOnly && (
+        <ContractorCategoriesModal
+          isOpen={showCategoriesModal}
+          surface="portal"
+          clientId={clientId}
+          clientName={clientName}
+          categories={contractorGrouping?.categories || outgoingsData?.contractorCategories || []}
+          contractors={itemsList}
+          onClose={() => setShowCategoriesModal(false)}
+          onChanged={() => {
+            if (onRefresh) onRefresh();
+          }}
         />
       )}
 
@@ -2159,6 +2961,7 @@ export default function PortalOutgoingsView({
         <OutgoingsEditVendorModal
           contractor={editingContractor}
           outgoingItemUuid={editingContractor.outgoingItemUuid || null}
+          categories={contractorGrouping?.categories || outgoingsData?.contractorCategories || []}
           outgoingsClient={{
             clientId,
             clientName,
@@ -2182,6 +2985,53 @@ export default function PortalOutgoingsView({
       )}
 
       <style jsx>{`
+        .portal-table-scroll-hint {
+          display: none;
+        }
+        @media (max-width: 768px) {
+          .portal-table-scroll-hint {
+            display: block;
+            font-size: 11.5px;
+            color: #64748b;
+            font-weight: 500;
+            margin-bottom: -6px;
+          }
+          .portal-kpi-grid {
+            grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+            gap: 8px !important;
+          }
+          .portal-kpi-card {
+            min-height: auto !important;
+            padding: 11px 13px !important;
+          }
+          .portal-kpi-value {
+            font-size: 1.25rem !important;
+          }
+        }
+        @media (max-width: 640px) {
+          .portal-title-row h2 {
+            font-size: 1.25rem !important;
+            line-height: 1.25 !important;
+          }
+          .portal-contractors-switcher {
+            max-width: 100% !important;
+          }
+          .portal-contractors-switcher button {
+            padding: 5px 9px !important;
+            font-size: 12px !important;
+          }
+        }
+        @media (max-width: 479px) {
+          .portal-kpi-grid {
+            grid-template-columns: 1fr !important;
+          }
+          .portal-contractors-switcher {
+            width: 100% !important;
+          }
+          .portal-contractors-switcher button {
+            flex: 1 1 0 !important;
+          }
+        }
         @media (orientation: landscape) and (max-height: 600px) {
           .fy-table-scroll-wrapper {
             margin: 0 !important;

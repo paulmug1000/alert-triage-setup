@@ -317,10 +317,14 @@ export function PulseNotesProvider({
         invalidateNotesCache={invalidateNotesCache}
         onClose={closeNotes}
         onNotesChanged={refreshSummary}
-        onNavigateToView={(viewSlug) => {
-          closeNotes();
-          onNavigateToView?.(viewSlug);
-        }}
+        onNavigateToView={
+          onNavigateToView
+            ? (viewSlug) => {
+                closeNotes();
+                onNavigateToView(viewSlug);
+              }
+            : null
+        }
       />
     </PulseNotesContext.Provider>
   );

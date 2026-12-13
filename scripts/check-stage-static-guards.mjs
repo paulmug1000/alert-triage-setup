@@ -59,6 +59,7 @@ const SERVER_ONLY_IMPORTS = [
   "relationalAccountingInvariantsService",
   "relationalJobReadService",
   "portalInvoicesService",
+  "portalDirectCostsService",
   "relationalMasterPlTimeService",
   "relationalAdminInspectorService",
   "jobItemsDomainService",
@@ -92,6 +93,8 @@ const SERVER_ONLY_IMPORTS = [
   "bankReconciliationStatusService",
   "taxBillsService",
   "taxBillsSchemaStatus",
+  "contractorCategoriesSchemaStatus",
+  "contractorCategoriesService",
 ];
 
 const STAGE3_AUTOMATOR_FORBIDDEN_TOKENS = [

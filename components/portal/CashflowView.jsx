@@ -170,7 +170,8 @@ export default function CashflowView({
     return rollingMonths.map((_, mIdx) => {
       let sum = 0;
       matching.forEach((r) => {
-        sum += parseMoney(r.rollingValues?.[mIdx]);
+        const raw = r.rollingRawValues?.[mIdx];
+        sum += typeof raw === "number" && Number.isFinite(raw) ? raw : parseMoney(r.rollingValues?.[mIdx]);
       });
       return formatMoney(sum);
     });
@@ -190,30 +191,40 @@ export default function CashflowView({
     });
   };
 
-  // Helper to extract adjustment note for a category
+  // Helper to extract adjustment note(s) for a category
   const getAdjustmentNote = (rows, mIdx, metricKeys = [], labelPatterns = []) => {
-    // Check adjustment rows first (reversed order)
-    const reversed = [...metricKeys].reverse();
-    for (const mKey of reversed) {
-      const r = rows.find((row) => row?.metricKey === mKey);
-      const note = r?.rollingNotes?.[mIdx];
-      if (note && note.trim()) return note.trim();
-    }
-    if (reversed.length === 0 || !rows.some((row) => row?.metricKey && metricKeys.includes(row.metricKey))) {
+    const notes = [];
+    const seen = new Set();
+    const pushNote = (rawNote) => {
+      const n = typeof rawNote === "string" ? rawNote.trim() : "";
+      if (n && !seen.has(n)) {
+        seen.add(n);
+        notes.push(n);
+      }
+    };
+    const hasSemantic = metricKeys.length > 0 && rows.some((row) => row?.metricKey && metricKeys.includes(row.metricKey));
+    if (hasSemantic) {
+      for (const mKey of [...metricKeys].reverse()) {
+        const r = rows.find((row) => row?.metricKey === mKey);
+        const note = typeof r?.rollingNotes?.[mIdx] === "string" ? r.rollingNotes[mIdx].trim() : "";
+        if (note) {
+          pushNote(note);
+        } else if (rows === inclRows) {
+          const exclR = exclRows.find((row) => row?.metricKey === mKey);
+          pushNote(exclR?.rollingNotes?.[mIdx]);
+        }
+      }
+    } else {
       for (const r of findMatchingRows(rows, labelPatterns, []).slice().reverse()) {
-        const note = r?.rollingNotes?.[mIdx];
-        if (note && note.trim()) return note.trim();
+        pushNote(r?.rollingNotes?.[mIdx]);
+      }
+      if (notes.length === 0 && rows === inclRows) {
+        for (const r of findMatchingRows(exclRows, labelPatterns, []).slice().reverse()) {
+          pushNote(r?.rollingNotes?.[mIdx]);
+        }
       }
     }
-    // If in inclRows and no note found, fall back to exclRows (since = formula doesn't copy cell notes)
-    if (rows === inclRows) {
-      for (const mKey of reversed) {
-        const r = exclRows.find((row) => row?.metricKey === mKey);
-        const note = r?.rollingNotes?.[mIdx];
-        if (note && note.trim()) return note.trim();
-      }
-    }
-    return "";
+    return notes.join("\n");
   };
 
   // Helper to extract base forecast line(s) + manual adjustment amount for flat cash rows
@@ -436,10 +447,15 @@ export default function CashflowView({
     ? [parseMoney(actual0Raw), ...rawInclClosingNums.slice(1)]
     : rawInclClosingNums;
 
-  const isPassThrough =
-    String(keyData?.outgoingsMeta?.mode || "").toLowerCase().includes("income") ||
-    keyData?.outgoingsMeta?.directCostsMode === "Pass-through";
-  const directCostsLabel = isPassThrough ? "Pass-through costs" : "Direct costs";
+  const resolvedMode = String(data?.mode || keyData?.outgoingsMeta?.mode || "").trim().toLowerCase();
+  const rawDcMode = String(
+    data?.directCostsMode ||
+    keyData?.outgoingsMeta?.directCostsMode ||
+    keyData?.directCostsMode ||
+    keyData?.nbtofind?.directCostsMode ||
+    "Contractors"
+  ).trim();
+  const isPassThrough = resolvedMode.includes("income") || rawDcMode.toLowerCase().includes("pass");
 
   const makeDetail = (rows, label, labelPatterns, metricKeys, ddType, flatSpec = null) => ({
     label,
@@ -477,8 +493,20 @@ export default function CashflowView({
           ),
         ]
       : []),
-    makeDetail(exclRows, "Contractors", ["contractors outgoing", "contractors adjustment"], ["contractors_outgoing", "contractors_adjustment"], "conCash_excl"),
-    makeDetail(exclRows, directCostsLabel, ["direct costs outgoing", "direct costs adjustment", "pass-through costs outgoing", "pass-through costs adjustment"], ["direct_costs_outgoing", "direct_costs_adjustment"], "dirCash_excl"),
+    ...(isPassThrough
+      ? [
+          makeDetail(exclRows, "Contractors", ["contractors outgoing", "contractors adjustment"], ["contractors_outgoing", "contractors_adjustment"], "conCash_excl"),
+          makeDetail(exclRows, "Pass-through costs", ["direct costs outgoing", "direct costs adjustment", "pass-through costs outgoing", "pass-through costs adjustment"], ["direct_costs_outgoing", "direct_costs_adjustment"], "dirCash_excl"),
+        ]
+      : [
+          makeDetail(
+            exclRows,
+            "Contractors",
+            ["contractors outgoing", "contractors adjustment", "direct costs outgoing", "direct costs adjustment"],
+            ["contractors_outgoing", "contractors_adjustment", "direct_costs_outgoing", "direct_costs_adjustment"],
+            "conCash_excl"
+          ),
+        ]),
     makeDetail(exclRows, "Other expenses", ["other expenses outgoing", "other expenses adjustment"], ["other_expenses_outgoing", "other_expenses_adjustment"], "cashOutgoings"),
     makeDetail(
       exclRows,
@@ -543,8 +571,20 @@ export default function CashflowView({
           ),
         ]
       : []),
-    makeDetail(inclRows, "Contractors", ["contractors outgoing", "contractors adjustment"], ["contractors_outgoing", "contractors_adjustment"], "cashContractors"),
-    makeDetail(inclRows, directCostsLabel, ["direct costs outgoing", "direct costs adjustment", "pass-through costs outgoing", "pass-through costs adjustment"], ["direct_costs_outgoing", "direct_costs_adjustment"], "cashDirCosts"),
+    ...(isPassThrough
+      ? [
+          makeDetail(inclRows, "Contractors", ["contractors outgoing", "contractors adjustment"], ["contractors_outgoing", "contractors_adjustment"], "cashContractors"),
+          makeDetail(inclRows, "Pass-through costs", ["direct costs outgoing", "direct costs adjustment", "pass-through costs outgoing", "pass-through costs adjustment"], ["direct_costs_outgoing", "direct_costs_adjustment"], "cashDirCosts"),
+        ]
+      : [
+          makeDetail(
+            inclRows,
+            "Contractors",
+            ["contractors outgoing", "contractors adjustment", "direct costs outgoing", "direct costs adjustment"],
+            ["contractors_outgoing", "contractors_adjustment", "direct_costs_outgoing", "direct_costs_adjustment"],
+            "cashContractors"
+          ),
+        ]),
     makeDetail(inclRows, "Other expenses", ["other expenses outgoing", "other expenses adjustment"], ["other_expenses_outgoing", "other_expenses_adjustment"], "cashOutgoings"),
     makeDetail(
       inclRows,
@@ -946,6 +986,7 @@ export default function CashflowView({
 
       {/* Action Bar */}
       <div
+        className="cashflow-action-bar"
         style={{
           display: "flex",
           justifyContent: "space-between",
@@ -1122,7 +1163,7 @@ export default function CashflowView({
               maxWidth: "100%",
             }}
           >
-            <div style={{ overflowX: "auto", width: "100%" }}>
+            <div style={{ overflowX: "auto", width: "100%", WebkitOverflowScrolling: "touch" }}>
               <table
                 className="cashflow-main-table"
                 style={{
@@ -1135,7 +1176,7 @@ export default function CashflowView({
                 }}
               >
                 <colgroup>
-                  <col style={{ width: "190px", minWidth: "190px", maxWidth: "190px" }} />
+                  <col className="cashflow-col-first" style={{ width: "190px", minWidth: "190px", maxWidth: "190px" }} />
                   {rollingMonths.map((_, idx) => (
                     <col key={idx} style={{ width: "68px", minWidth: "68px" }} />
                   ))}
@@ -1143,6 +1184,7 @@ export default function CashflowView({
                 <thead>
                   <tr style={{ background: "#0047AB", color: "#ffffff", height: "44px" }}>
                     <th
+                      className="cashflow-col-first"
                       style={{
                         background: "#0047AB",
                         color: "#ffffff",
@@ -1208,7 +1250,7 @@ export default function CashflowView({
 
                   {/* Opening balance */}
                   <tr style={{ background: "#ffffff", borderBottom: "1px solid #f1f5f9", height: "42px" }}>
-                    <td style={{ ...stickyColStyle, background: "#ffffff", color: "#334155" }}>Opening balance</td>
+                    <td className="cashflow-col-first" style={{ ...stickyColStyle, background: "#ffffff", color: "#334155" }}>Opening balance</td>
                     {exclOpening.map((val, idx) => {
                       const snap = buildCashCompareSnapshot({
                         sectionKey: "excl",
@@ -1267,6 +1309,7 @@ export default function CashflowView({
                     onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = "#f8fafc")}
                   >
                     <td
+                      className="cashflow-col-first"
                       style={{
                         ...stickyColStyle,
                         background: "inherit",
@@ -1353,6 +1396,7 @@ export default function CashflowView({
                             onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = "#ffffff")}
                           >
                             <td
+                              className="cashflow-col-first"
                               onClick={canExpand ? toggleDetail : undefined}
                               style={{
                                 ...stickyColStyle,
@@ -1466,6 +1510,7 @@ export default function CashflowView({
                               }}
                               onCellPopoverClick={handleExpandedCashCellClick}
                               underlineColor="#0047AB"
+                              firstColClassName="cashflow-col-first"
                               firstColBaseStyle={{
                                 width: "190px",
                                 minWidth: "190px",
@@ -1484,6 +1529,7 @@ export default function CashflowView({
                   {/* Closing balance (Milestone row) */}
                   <tr style={{ background: "rgba(0, 71, 171, 0.04)", borderTop: "2px solid #cbd5e1", borderBottom: "2px solid #cbd5e1", height: "46px" }}>
                     <td
+                      className="cashflow-col-first"
                       style={{
                         ...stickyColStyle,
                         background: "#f5f8fc",
@@ -1573,7 +1619,7 @@ export default function CashflowView({
 
                   {/* Opening balance */}
                   <tr style={{ background: "#ffffff", borderBottom: "1px solid #f1f5f9", height: "42px" }}>
-                    <td style={{ ...stickyColStyle, background: "#ffffff", color: "#334155" }}>Opening balance</td>
+                    <td className="cashflow-col-first" style={{ ...stickyColStyle, background: "#ffffff", color: "#334155" }}>Opening balance</td>
                     {inclOpening.map((val, idx) => {
                       const snap = buildCashCompareSnapshot({
                         sectionKey: "incl",
@@ -1632,6 +1678,7 @@ export default function CashflowView({
                     onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = "#f8fafc")}
                   >
                     <td
+                      className="cashflow-col-first"
                       style={{
                         ...stickyColStyle,
                         background: "inherit",
@@ -1718,6 +1765,7 @@ export default function CashflowView({
                             onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = "#ffffff")}
                           >
                             <td
+                              className="cashflow-col-first"
                               onClick={canExpand ? toggleDetail : undefined}
                               style={{
                                 ...stickyColStyle,
@@ -1831,6 +1879,7 @@ export default function CashflowView({
                               }}
                               onCellPopoverClick={handleExpandedCashCellClick}
                               underlineColor="#0047AB"
+                              firstColClassName="cashflow-col-first"
                               firstColBaseStyle={{
                                 width: "190px",
                                 minWidth: "190px",
@@ -1849,6 +1898,7 @@ export default function CashflowView({
                   {/* Closing balance (Milestone row) */}
                   <tr style={{ background: "rgba(0, 71, 171, 0.04)", borderTop: "2px solid #cbd5e1", borderBottom: "2px solid #cbd5e1", height: "46px" }}>
                     <td
+                      className="cashflow-col-first"
                       style={{
                         ...stickyColStyle,
                         background: "#f5f8fc",
@@ -2269,6 +2319,22 @@ export default function CashflowView({
             height: 300px !important;
             min-height: 260px !important;
             padding: 12px 14px !important;
+          }
+        }
+        @media (max-width: 640px) {
+          .cashflow-action-bar h2 {
+            font-size: 1.25rem !important;
+          }
+          .cashflow-kpi-strip {
+            grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+            gap: 8px !important;
+          }
+          .cashflow-col-first,
+          :global(.cashflow-col-first) {
+            width: 145px !important;
+            min-width: 145px !important;
+            max-width: 145px !important;
+            font-size: 12px !important;
           }
         }
       `}</style>

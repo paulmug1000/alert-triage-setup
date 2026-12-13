@@ -56,7 +56,17 @@ function isoToSheetDate(iso) {
   return `${d}-${months[m - 1]}-${y}`;
 }
 
-export default function RetainersEditModal({ job, clientName, clientId, onClose, onRenamedInPlace, onNeedsReload }) {
+export default function RetainersEditModal({
+  job,
+  clientName,
+  clientId,
+  currencySymbol = "£",
+  thousandsSeparator = ",",
+  onOpenChangeSendDates = null,
+  onClose,
+  onRenamedInPlace,
+  onNeedsReload,
+}) {
   const mobileViewport = useMobileVisualViewport(true);
   const bodyRef = React.useRef(null);
   const auth = useAuth();
@@ -130,8 +140,14 @@ export default function RetainersEditModal({ job, clientName, clientId, onClose,
   }, [job, jobStartISO]);
 
   const currentRevenueClean = String(job.revenue || "").replace(/[^\d.-]/g, "");
+  const initialDirectCostsClean = String(job.directCosts ?? job.rows?.[0]?.directCosts ?? "0").replace(/[^\d.-]/g, "") || "0";
+  const initialVat = String(job.vat || job.rows?.[0]?.vat || "Yes").trim() || "Yes";
+  const initialProjectCode = String(job.projectCode || "").trim();
 
   const [jobName, setJobName] = React.useState(job.jobName || "");
+  const [projectCode, setProjectCode] = React.useState(initialProjectCode);
+  const [directCosts, setDirectCosts] = React.useState(initialDirectCostsClean);
+  const [vat, setVat] = React.useState(initialVat);
   const [startDate, setStartDate] = React.useState(jobStartISO);
   const [endDate, setEndDate] = React.useState(jobEndISO);
   const [noEndDate, setNoEndDate] = React.useState(initialNoEndDate);
@@ -142,6 +158,7 @@ export default function RetainersEditModal({ job, clientName, clientId, onClose,
   const [changeMonth, setChangeMonth] = React.useState("");
   const [saving, setSaving] = React.useState(false);
   const [deleting, setDeleting] = React.useState(false);
+  const [confirmDelete, setConfirmDelete] = React.useState(false);
   const [savingMessage, setSavingMessage] = React.useState("");
   const [error, setError] = React.useState("");
 
@@ -169,15 +186,14 @@ export default function RetainersEditModal({ job, clientName, clientId, onClose,
 
   const close = () => { if (!saving && !deleting) onClose(); };
 
-  const handleDeleteRetainer = async () => {
+  const executeDeleteRetainer = async () => {
     if (hasRealInvoices) {
       setError("Cannot delete retainer: Job has real invoices.");
       return;
     }
-    const ok = window.confirm(`Are you sure you want to delete this retainer ("${job.jobName}")?\n\nThis will permanently remove all monthly entries for this retainer from Confirmed jobs.`);
-    if (!ok) return;
 
     setError("");
+    setConfirmDelete(false);
     setDeleting(true);
     setSavingMessage("Deleting retainer...");
 
@@ -210,7 +226,8 @@ export default function RetainersEditModal({ job, clientName, clientId, onClose,
     }
   };
 
-  const saveNameAndDate = async () => {
+  const saveNameAndDate = async (confirmFormulaOverride = false) => {
+    const isConfirmedOverride = confirmFormulaOverride === true;
     setError("");
     const activeJobName = currentJobNameRef.current || job.jobName;
     const nameChanged = jobName.trim() !== activeJobName;
@@ -222,7 +239,18 @@ export default function RetainersEditModal({ job, clientName, clientId, onClose,
     const originalRevenueNum = parseFloat(currentRevenueClean) || 0;
     const amountChanged = !hasRealInvoices && !isNaN(parsedWholeAmount) && parsedWholeAmount > 0 && Math.abs(parsedWholeAmount - originalRevenueNum) > 0.001;
 
+    const parsedDirectCosts = directCosts === "" ? 0 : parseFloat(directCosts);
+    const originalDirectCostsNum = parseFloat(initialDirectCostsClean) || 0;
+    const directCostsChanged = !isNaN(parsedDirectCosts) && Math.abs(parsedDirectCosts - originalDirectCostsNum) > 0.001;
+    const vatChanged = String(vat || "Yes").trim() !== initialVat;
+    const projectCodeChanged = projectCode.trim() !== initialProjectCode;
+    const extraFieldsChanged = directCostsChanged || vatChanged || projectCodeChanged;
+
     if (!jobName.trim()) { setError("Job name cannot be blank."); return; }
+    if (isNaN(parsedDirectCosts) || parsedDirectCosts < 0) {
+      setError("Monthly direct costs must be zero or greater.");
+      return;
+    }
     const dateCheck = validateDateRange(startDate, endDate, {
       allowNoEndDate: noEndDate,
       requireStart: true,
@@ -237,7 +265,7 @@ export default function RetainersEditModal({ job, clientName, clientId, onClose,
       return;
     }
 
-    if (!nameChanged && !startChanged && !endChanged && !amountChanged) {
+    if (!nameChanged && !startChanged && !endChanged && !amountChanged && !extraFieldsChanged) {
       onClose();
       return;
     }
@@ -263,6 +291,83 @@ export default function RetainersEditModal({ job, clientName, clientId, onClose,
         latestJobName = jobName.trim();
         currentJobNameRef.current = latestJobName;
         if (onRenamedInPlace) onRenamedInPlace(latestJobName);
+      }
+
+      if (extraFieldsChanged) {
+        setSavingMessage("Updating retainer details...");
+        const pRow = job.parentRowNum || job.rows?.[0]?.rowNum;
+        const updates = [];
+        if (projectCodeChanged) {
+          updates.push({
+            colLetter: "C",
+            rowNum: pRow,
+            cellRef: `C${pRow}`,
+            fieldName: "Project Code",
+            value: projectCode.trim(),
+          });
+        }
+        if (directCostsChanged) {
+          updates.push({
+            colLetter: "AH",
+            rowNum: pRow,
+            cellRef: `AH${pRow}`,
+            fieldName: "Direct Costs",
+            value: parsedDirectCosts,
+          });
+        }
+        if (vatChanged) {
+          updates.push({
+            colLetter: "AI",
+            rowNum: pRow,
+            cellRef: `AI${pRow}`,
+            fieldName: "VAT",
+            value: vat,
+          });
+          (job.rows || []).slice(1).forEach((childRow) => {
+            updates.push({
+              colLetter: "AI",
+              rowNum: childRow.rowNum,
+              cellRef: `AI${childRow.rowNum}`,
+              fieldName: "VAT",
+              value: vat,
+            });
+          });
+        }
+
+        const fieldsRes = await fetch("/api/triage", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "update_job_fields",
+            clientId,
+            clientName: clientName || "",
+            tabName: "Confirmed",
+            rowNum: pRow,
+            ...(job.jobUuid ? { jobUuid: job.jobUuid } : {}),
+            endClientName: job.client,
+            jobName: latestJobName,
+            isRetainer: true,
+            updates,
+            ...(isConfirmedOverride ? { confirmFormulaOverride: true } : {}),
+          }),
+        });
+        const fieldsData = await fieldsRes.json().catch(() => ({}));
+        if (fieldsData?.requiresFormulaOverride) {
+          setFormulaOverridePrompt({
+            mode: "fixedFields",
+            conflicts: fieldsData.formulaConflicts || [],
+            message: fmtErr(fieldsData.error || ""),
+          });
+          setSaving(false);
+          setSavingMessage("");
+          return;
+        }
+        if (!fieldsRes.ok || !fieldsData?.success) {
+          setError(fmtErr(fieldsData?.error || "Failed to update retainer details."));
+          setSaving(false);
+          setSavingMessage("");
+          return;
+        }
       }
 
       if (startChanged) {
@@ -326,7 +431,7 @@ export default function RetainersEditModal({ job, clientName, clientId, onClose,
         if (!res.ok || !data?.success) { setError(fmtErr(data?.error || "Failed to change monthly amount")); setSaving(false); setSavingMessage(""); return; }
       }
 
-      if (endChanged || amountChanged) {
+      if (endChanged || amountChanged || extraFieldsChanged) {
         onClose();
         if (onNeedsReload) onNeedsReload();
         return;
@@ -667,11 +772,11 @@ export default function RetainersEditModal({ job, clientName, clientId, onClose,
                     <div style={{ fontSize: "13px", fontWeight: "600", color: "#0369a1", marginBottom: "8px" }}>Base forecasts from selected month onward</div>
                     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
                       <div>
-                        <label style={labelStyle}>Base monthly revenue (£)</label>
+                        <label style={labelStyle}>Base monthly revenue ({currencySymbol})</label>
                         <input type="number" step="0.01" style={inputStyle} value={varBaseRev} onChange={e => setVarBaseRev(e.target.value)} />
                       </div>
                       <div>
-                        <label style={labelStyle}>Base monthly direct costs (£)</label>
+                        <label style={labelStyle}>Base monthly direct costs ({currencySymbol})</label>
                         <input type="number" step="0.01" style={inputStyle} value={varBaseDc} onChange={e => setVarBaseDc(e.target.value)} />
                       </div>
                       <div>
@@ -690,25 +795,37 @@ export default function RetainersEditModal({ job, clientName, clientId, onClose,
 
                   {error && <div style={{ fontSize: "12px", color: "#d32f2f", background: "#fff5f5", padding: "8px", borderRadius: "4px", marginTop: "12px" }}>{error}</div>}
 
-                  <div style={{ display: "flex", gap: "8px", marginTop: "18px", alignItems: "center", justifyContent: "space-between" }}>
+                  <div style={{ display: "flex", gap: "8px", marginTop: "18px", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap" }}>
                     {!hasRealInvoices && (
-                      <button
-                        type="button"
-                        onClick={handleDeleteRetainer}
-                        disabled={saving || deleting}
-                        style={{
-                          padding: "8px 14px",
-                          background: "#fff",
-                          border: "1px solid #fca5a5",
-                          color: "#dc2626",
-                          borderRadius: "6px",
-                          cursor: saving || deleting ? "not-allowed" : "pointer",
-                          fontSize: "13px",
-                          fontWeight: "600",
-                        }}
-                      >
-                        {deleting ? "Deleting..." : "Delete retainer"}
-                      </button>
+                      confirmDelete ? (
+                        <div style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap", background: "#fef2f2", border: "1px solid #fecaca", padding: "6px 10px", borderRadius: "6px" }}>
+                          <span style={{ fontSize: "12px", fontWeight: "600", color: "#991b1b" }}>Delete this retainer?</span>
+                          <button type="button" onClick={() => setConfirmDelete(false)} disabled={deleting} style={{ padding: "4px 8px", borderRadius: "4px", border: "1px solid #cbd5e1", background: "#fff", color: "#475569", fontSize: "11.5px", cursor: "pointer" }}>
+                            Cancel
+                          </button>
+                          <button type="button" onClick={executeDeleteRetainer} disabled={deleting} style={{ padding: "4px 10px", borderRadius: "4px", border: "none", background: "#dc2626", color: "#fff", fontSize: "11.5px", fontWeight: "600", cursor: "pointer" }}>
+                            {deleting ? "Deleting..." : "Confirm delete"}
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDelete(true)}
+                          disabled={saving || deleting}
+                          style={{
+                            padding: "8px 14px",
+                            background: "#fff",
+                            border: "1px solid #fca5a5",
+                            color: "#dc2626",
+                            borderRadius: "6px",
+                            cursor: saving || deleting ? "not-allowed" : "pointer",
+                            fontSize: "13px",
+                            fontWeight: "600",
+                          }}
+                        >
+                          Delete retainer
+                        </button>
+                      )
                     )}
                     <div style={{ marginLeft: !hasRealInvoices ? "0" : "auto", display: "flex", gap: "8px" }}>
                       <button onClick={close} disabled={saving || deleting}
@@ -752,7 +869,7 @@ export default function RetainersEditModal({ job, clientName, clientId, onClose,
                             )}
                           </div>
                           <div>
-                            <label style={{ ...labelStyle, marginBottom: "2px" }}>Revenue (£)</label>
+                            <label style={{ ...labelStyle, marginBottom: "2px" }}>Revenue ({currencySymbol})</label>
                             <input
                               type="number"
                               step="0.01"
@@ -763,7 +880,7 @@ export default function RetainersEditModal({ job, clientName, clientId, onClose,
                             />
                           </div>
                           <div>
-                            <label style={{ ...labelStyle, marginBottom: "2px" }}>Direct costs (£)</label>
+                            <label style={{ ...labelStyle, marginBottom: "2px" }}>Direct costs ({currencySymbol})</label>
                             <input
                               type="number"
                               step="0.01"
@@ -818,6 +935,23 @@ export default function RetainersEditModal({ job, clientName, clientId, onClose,
                 <label style={labelStyle}>Job name</label>
                 <input style={inputStyle} value={jobName} onChange={e => setJobName(e.target.value)} />
               </div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "10px" }}>
+                <div>
+                  <label style={labelStyle}>Monthly direct costs ({currencySymbol})</label>
+                  <input type="number" step="0.01" style={inputStyle} value={directCosts} onChange={e => setDirectCosts(e.target.value)} />
+                </div>
+                <div>
+                  <label style={labelStyle}>VAT?</label>
+                  <select style={inputStyle} value={vat} onChange={e => setVat(e.target.value)}>
+                    <option value="No">No</option>
+                    <option value="Yes">Yes</option>
+                  </select>
+                </div>
+                <div>
+                  <label style={labelStyle}>Project code</label>
+                  <input style={inputStyle} value={projectCode} onChange={e => setProjectCode(e.target.value)} placeholder="Optional" />
+                </div>
+              </div>
               <div>
                 <label style={labelStyle}>Start date</label>
                 <DateInput
@@ -855,11 +989,31 @@ export default function RetainersEditModal({ job, clientName, clientId, onClose,
             </div>
 
             <div style={{ marginTop: "16px", padding: "14px", background: "#f5f3ff", borderRadius: "8px", border: "1px solid #ddd6fe" }}>
-              <div style={{ fontSize: "13px", fontWeight: "600", color: "#5b21b6", marginBottom: "6px" }}>Monthly amount</div>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", marginBottom: "6px", flexWrap: "wrap" }}>
+                <div style={{ fontSize: "13px", fontWeight: "600", color: "#5b21b6" }}>Monthly amount</div>
+                {typeof onOpenChangeSendDates === "function" && !isReadOnly && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenChangeSendDates(job)}
+                    style={{
+                      padding: "4px 10px",
+                      borderRadius: "6px",
+                      border: "1px solid #c4b5fd",
+                      background: "#ffffff",
+                      color: "#5b21b6",
+                      fontSize: "11.5px",
+                      fontWeight: "600",
+                      cursor: "pointer",
+                    }}
+                  >
+                    Change expected send dates
+                  </button>
+                )}
+              </div>
               {!hasRealInvoices ? (
                 <div>
                   <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "6px" }}>
-                    <span style={{ fontSize: "15px", fontWeight: "600", color: "#374151" }}>£</span>
+                    <span style={{ fontSize: "15px", fontWeight: "600", color: "#374151" }}>{currencySymbol}</span>
                     <input
                       type="number"
                       step="0.01"
@@ -883,7 +1037,7 @@ export default function RetainersEditModal({ job, clientName, clientId, onClose,
               ) : (
                 <div>
                   <div style={{ fontSize: "13px", color: "#333", marginBottom: "8px" }}>
-                    Current: {/^[£$€]/.test(String(job.revenue)) ? job.revenue : `£${job.revenue}`}/month
+                    Current: {/^[£$€]/.test(String(job.revenue)) ? job.revenue : `${currencySymbol}${job.revenue}`}/month
                   </div>
                   <button
                     onClick={() => { setChangingAmount(true); setError(""); }}
@@ -952,35 +1106,57 @@ export default function RetainersEditModal({ job, clientName, clientId, onClose,
 
             {error && <div style={{ fontSize: "12px", color: "#d32f2f", background: "#fff5f5", padding: "8px", borderRadius: "4px", marginTop: "12px" }}>{error}</div>}
 
-            <div style={{ display: "flex", gap: "8px", marginTop: "20px", alignItems: "center", justifyContent: "space-between" }}>
+            <div style={{ display: "flex", gap: "8px", marginTop: "20px", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap" }}>
               {!hasRealInvoices && (
-                <button
-                  type="button"
-                  onClick={handleDeleteRetainer}
-                  disabled={saving || deleting}
-                  style={{
-                    padding: "8px 14px",
-                    background: "#fff",
-                    border: "1px solid #fca5a5",
-                    color: "#dc2626",
-                    borderRadius: "6px",
-                    cursor: saving || deleting ? "not-allowed" : "pointer",
-                    fontSize: "13px",
-                    fontWeight: "600",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "6px",
-                    transition: "all 0.15s ease"
-                  }}
-                  title="Delete this retainer (only available when there are no real invoices)"
-                >
-                  {deleting ? <><Spinner size={12} color="#dc2626" /> Deleting...</> : "🗑️ Delete retainer"}
-                </button>
+                confirmDelete ? (
+                  <div style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap", background: "#fef2f2", border: "1px solid #fecaca", padding: "6px 10px", borderRadius: "6px" }}>
+                    <span style={{ fontSize: "12px", fontWeight: "600", color: "#991b1b" }}>Delete this retainer and all entries?</span>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDelete(false)}
+                      disabled={deleting}
+                      style={{ padding: "4px 8px", borderRadius: "4px", border: "1px solid #cbd5e1", background: "#fff", color: "#475569", fontSize: "11.5px", cursor: "pointer" }}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={executeDeleteRetainer}
+                      disabled={deleting}
+                      style={{ padding: "4px 10px", borderRadius: "4px", border: "none", background: "#dc2626", color: "#fff", fontSize: "11.5px", fontWeight: "600", cursor: "pointer" }}
+                    >
+                      {deleting ? "Deleting..." : "Confirm delete"}
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDelete(true)}
+                    disabled={saving || deleting}
+                    style={{
+                      padding: "8px 14px",
+                      background: "#fff",
+                      border: "1px solid #fca5a5",
+                      color: "#dc2626",
+                      borderRadius: "6px",
+                      cursor: saving || deleting ? "not-allowed" : "pointer",
+                      fontSize: "13px",
+                      fontWeight: "600",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "6px",
+                      transition: "all 0.15s ease"
+                    }}
+                    title="Delete this retainer (only available when there are no real invoices)"
+                  >
+                    {deleting ? <><Spinner size={12} color="#dc2626" /> Deleting...</> : "Delete retainer"}
+                  </button>
+                )
               )}
               <div style={{ marginLeft: !hasRealInvoices ? "0" : "auto", display: "flex", gap: "8px" }}>
                 <button onClick={close} disabled={saving || deleting}
                   style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "13px" }}>Cancel</button>
-                <button onClick={saveNameAndDate} disabled={saving || deleting}
+                <button onClick={() => saveNameAndDate(false)} disabled={saving || deleting}
                   style={{ padding: "8px 22px", background: saving ? "#4caf50" : "#0066cc", color: "#fff", border: "none", borderRadius: "6px", cursor: saving || deleting ? "default" : "pointer", fontSize: "13px", fontWeight: "600", opacity: saving || deleting ? 0.8 : 1 }}>
                   {saving ? "Saving..." : "Save changes"}
                 </button>
@@ -1014,7 +1190,7 @@ export default function RetainersEditModal({ job, clientName, clientId, onClose,
                 ) : null}
               </div>
               <div>
-                <label style={labelStyle}>New monthly amount (£)</label>
+                <label style={labelStyle}>New monthly amount ({currencySymbol})</label>
                 <input type="number" step="0.01" style={inputStyle} value={newAmount} onChange={e => setNewAmount(e.target.value)} />
               </div>
             </div>
@@ -1077,7 +1253,9 @@ export default function RetainersEditModal({ job, clientName, clientId, onClose,
         onConfirm={() => {
           const prompt = formulaOverridePrompt;
           setFormulaOverridePrompt(null);
-          if (prompt?.mr) {
+          if (prompt?.mode === "fixedFields") {
+            saveNameAndDate(true);
+          } else if (prompt?.mr) {
             saveVariableMonthOverride(prompt.mr, Boolean(prompt.resetToBase), true);
           }
         }}

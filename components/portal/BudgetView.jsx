@@ -786,15 +786,25 @@ export default function BudgetView({
     >
       {/* Action Bar Header */}
       <div
+        className="portal-page-header"
         style={{
           display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          flexWrap: "wrap",
-          gap: "12px",
+          flexDirection: "column",
+          gap: "8px",
+          padding: "0.25rem 0",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+        <div
+          className="portal-title-row"
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "8px 12px",
+            width: "100%",
+          }}
+        >
           <h2
             style={{
               fontSize: "1.4rem",
@@ -806,6 +816,106 @@ export default function BudgetView({
           >
             Budget overview
           </h2>
+
+          {/* Controls */}
+          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+            <PulseCompareTrigger variant="toolbar" />
+            {(() => {
+              const noteKey = buildScreenNoteKey("budget", activeFyLabel);
+              const noteSum = getEntitySummary(noteKey);
+              return (
+                <PulseNoteTrigger
+                  variant="toolbar"
+                  count={noteSum?.count || 0}
+                  openNotifyCount={noteSum?.openNotifyCount || 0}
+                  unreadReplyCount={noteSum?.unreadReplyCount || 0}
+                  latestSnippet={noteSum?.latestSnippet || ""}
+                  onClick={() =>
+                    openNotes({
+                      scopeType: "screen",
+                      entityType: "budget",
+                      entityKey: noteKey,
+                      entityLabel: `Budget — ${activeFyLabel}`,
+                      drawerTitle: "Budget notes",
+                      contextMeta: { fyLabel: activeFyLabel, subView: "viewBudget" },
+                    })
+                  }
+                />
+              );
+            })()}
+            <button
+              type="button"
+              className="refresh-btn no-click-spinner"
+              onClick={onRefresh}
+              disabled={isLoading}
+              title="Refresh budget data"
+              style={{
+                background: "transparent",
+                border: "none",
+                cursor: "pointer",
+                padding: "6px",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                color: "#0047AB",
+                borderRadius: "50%",
+              }}
+            >
+              <svg
+                width="22"
+                height="22"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                style={{
+                  animation: isLoading ? "spin 1s linear infinite" : "none",
+                }}
+              >
+                <path d="M23 4v6h-6" />
+                <path d="M1 20v-6h6" />
+                <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
+              </svg>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleDownloadCSV}
+              title="Download CSV"
+              style={{
+                background: "transparent",
+                border: "none",
+                cursor: "pointer",
+                padding: "6px",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                color: "#0047AB",
+                borderRadius: "50%",
+              }}
+            >
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" y1="15" x2="12" y2="3" />
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        {/* Row 2: Financial Year Selector */}
+        <div
+          className="portal-subbar-row"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "8px 10px",
+            width: "100%",
+          }}
+        >
           <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", padding: "2px 4px" }}>
             <button
               type="button"
@@ -832,94 +942,10 @@ export default function BudgetView({
             </button>
           </div>
         </div>
-
-        {/* Controls */}
-        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-          <PulseCompareTrigger variant="toolbar" />
-          {(() => {
-            const noteKey = buildScreenNoteKey("budget", activeFyLabel);
-            const noteSum = getEntitySummary(noteKey);
-            return (
-              <PulseNoteTrigger
-                variant="toolbar"
-                count={noteSum?.count || 0}
-                openNotifyCount={noteSum?.openNotifyCount || 0}
-                unreadReplyCount={noteSum?.unreadReplyCount || 0}
-                latestSnippet={noteSum?.latestSnippet || ""}
-                onClick={() =>
-                  openNotes({
-                    scopeType: "screen",
-                    entityType: "budget",
-                    entityKey: noteKey,
-                    entityLabel: `Budget — ${activeFyLabel}`,
-                    drawerTitle: "Budget notes",
-                    contextMeta: { fyLabel: activeFyLabel, subView: "viewBudget" },
-                  })
-                }
-              />
-            );
-          })()}
-          <button
-            type="button"
-            className="refresh-btn no-click-spinner"
-            onClick={onRefresh}
-            disabled={isLoading}
-            title="Refresh budget data"
-            style={{
-              background: "transparent",
-              border: "none",
-              cursor: "pointer",
-              padding: "6px",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              color: "#0047AB",
-              borderRadius: "50%",
-            }}
-          >
-            <svg
-              width="22"
-              height="22"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              style={{
-                animation: isLoading ? "spin 1s linear infinite" : "none",
-              }}
-            >
-              <path d="M23 4v6h-6" />
-              <path d="M1 20v-6h6" />
-              <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
-            </svg>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleDownloadCSV}
-            title="Download CSV"
-            style={{
-              background: "transparent",
-              border: "none",
-              cursor: "pointer",
-              padding: "6px",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              color: "#0047AB",
-              borderRadius: "50%",
-            }}
-          >
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-              <polyline points="7 10 12 15 17 10" />
-              <line x1="12" y1="15" x2="12" y2="3" />
-            </svg>
-          </button>
-        </div>
       </div>
+
+      {/* Mobile horizontal scroll hint */}
+      <div className="portal-table-scroll-hint">Scroll sideways to view all months →</div>
 
       {/* Main Budget Table */}
       <div style={{ position: "relative", width: "100%", display: "flex", alignItems: "center" }}>
@@ -935,7 +961,7 @@ export default function BudgetView({
             width: "100%",
           }}
         >
-          <div style={{ overflowX: "auto", width: "100%" }}>
+          <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch", width: "100%" }}>
             <table
               className="fy-main-table"
               style={{
@@ -1456,6 +1482,24 @@ export default function BudgetView({
       />
 
       <style jsx>{`
+      .portal-table-scroll-hint {
+        display: none;
+      }
+      @media (max-width: 768px) {
+        .portal-table-scroll-hint {
+          display: block;
+          font-size: 11.5px;
+          color: #64748b;
+          font-weight: 500;
+          margin-bottom: -6px;
+        }
+      }
+      @media (max-width: 640px) {
+        .portal-title-row h2 {
+          font-size: 1.25rem !important;
+          line-height: 1.25 !important;
+        }
+      }
       @media (orientation: landscape) and (max-height: 600px) {
         .fy-table-scroll-wrapper {
           margin: 0 !important;

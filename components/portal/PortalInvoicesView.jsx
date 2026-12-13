@@ -107,6 +107,11 @@ export default function PortalInvoicesView({
   onRefresh,
   onNavigateToJob,
   isReadOnly = false,
+  embedded = false,
+  syncUrl = true,
+  useViewportTop = false,
+  viewInJobsLabel = "View in jobs →",
+  showKpis = true,
 }) {
   const popstateTick = usePortalPopstateTick();
   const hydrateKey = String(popstateTick);
@@ -138,6 +143,7 @@ export default function PortalInvoicesView({
 
   // Hydrate state from URL query on mount and browser Back/Forward without SSR divergence
   useEffect(() => {
+    if (!syncUrl) return;
     if (urlHydratedKey === hydrateKey) return;
     const p = readPortalSearchParams();
     const nextPeriod = matchCaseInsensitiveOption(p.get("period"), ALLOWED_PERIODS) || "thisMonth";
@@ -154,11 +160,11 @@ export default function PortalInvoicesView({
     const n = parseInt(p.get("page") || "1", 10);
     setCurrentPage(Number.isFinite(n) && n >= 1 ? n : 1);
     setUrlHydratedKey(hydrateKey);
-  }, [urlHydratedKey, hydrateKey]);
+  }, [syncUrl, urlHydratedKey, hydrateKey]);
 
   // Keep URL parameters synced cleanly after initial hydration
   useEffect(() => {
-    if (urlHydratedKey !== hydrateKey) return;
+    if (!syncUrl || urlHydratedKey !== hydrateKey) return;
     syncPortalViewParams("invoices", {
       filter: filterType === "all" ? "" : filterType,
       period: periodPreset === "thisMonth" ? "" : periodPreset,
@@ -169,7 +175,7 @@ export default function PortalInvoicesView({
       prePulse: showPrePulse ? "1" : "",
       page: currentPage > 1 ? String(currentPage) : "",
     });
-  }, [urlHydratedKey, hydrateKey, filterType, periodPreset, customFrom, customTo, searchTerm, sortBy, showPrePulse, currentPage]);
+  }, [syncUrl, urlHydratedKey, hydrateKey, filterType, periodPreset, customFrom, customTo, searchTerm, sortBy, showPrePulse, currentPage]);
 
   const currencySymbol = data?.currencySymbol || propCurrencySymbol || "£";
   const thousandsSeparator = data?.thousandsSeparator || propThousandsSeparator || ",";
@@ -337,7 +343,7 @@ export default function PortalInvoicesView({
     hasAccountingIntegration
   )}`;
   const { maxHeightStyle: tableMaxHeightStyle, measureAndApplyMaxHeight } =
-    usePortalTableViewportMaxHeight(tableScrollRef, invoicesViewportLayoutKey);
+    usePortalTableViewportMaxHeight(tableScrollRef, invoicesViewportLayoutKey, { useViewportTop });
 
   useIsomorphicLayoutEffect(() => {
     measureAndApplyMaxHeight();
@@ -351,14 +357,18 @@ export default function PortalInvoicesView({
     if (!pendingAllTimeScrollRef.current || paginatedInvoices.length === 0) {
       return;
     }
-    const rowEl = containerEl.querySelector('[data-month-start-anchor="true"]');
+    const rowEl =
+      Array.from(containerEl.querySelectorAll('[data-month-start-anchor="true"]')).find(
+        (el) => el.offsetParent !== null
+      ) || containerEl.querySelector('[data-month-start-anchor="true"]');
     pendingAllTimeScrollRef.current = false;
     if (!rowEl) {
       containerEl.scrollTop = 0;
       return;
     }
     const theadEl = containerEl.querySelector("thead");
-    const theadHeight = theadEl ? theadEl.getBoundingClientRect().height : 42;
+    const theadHeight =
+      theadEl && theadEl.offsetParent !== null ? theadEl.getBoundingClientRect().height : 0;
     const containerRect = containerEl.getBoundingClientRect();
     const rowRect = rowEl.getBoundingClientRect();
     const targetScrollTop = Math.max(
@@ -493,94 +503,98 @@ export default function PortalInvoicesView({
       }}
     >
       {/* Action Bar */}
-      <div
-        className="portal-action-bar"
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          flexWrap: "wrap",
-          gap: "1rem",
-          padding: "0.25rem 0",
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
-          <h2 style={{ margin: 0, fontSize: "1.45rem", fontWeight: 700, color: "#0047AB" }}>
-            Invoices
-          </h2>
-        </div>
+      {!embedded && (
+        <div
+          className="portal-action-bar"
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "1rem",
+            padding: "0.25rem 0",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+            <h2 style={{ margin: 0, fontSize: "1.45rem", fontWeight: 700, color: "#0047AB" }}>
+              Invoices
+            </h2>
+          </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-          <button
-            type="button"
-            className="refresh-btn no-click-spinner"
-            onClick={onRefresh}
-            disabled={isLoading}
-            title="Refresh data"
-            style={{
-              background: "transparent",
-              border: "none",
-              cursor: "pointer",
-              padding: "6px",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              color: "#0047AB",
-              borderRadius: "50%",
-            }}
-          >
-            <svg
-              width="22"
-              height="22"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
+          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+            <button
+              type="button"
+              className="refresh-btn no-click-spinner"
+              onClick={onRefresh}
+              disabled={isLoading}
+              title="Refresh data"
               style={{
-                animation: isLoading ? "spin 1s linear infinite" : "none",
+                background: "transparent",
+                border: "none",
+                cursor: "pointer",
+                padding: "6px",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                color: "#0047AB",
+                borderRadius: "50%",
               }}
             >
-              <path d="M23 4v6h-6" />
-              <path d="M1 20v-6h6" />
-              <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
-            </svg>
-          </button>
+              <svg
+                width="22"
+                height="22"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                style={{
+                  animation: isLoading ? "spin 1s linear infinite" : "none",
+                }}
+              >
+                <path d="M23 4v6h-6" />
+                <path d="M1 20v-6h6" />
+                <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
+              </svg>
+            </button>
 
-          <button
-            type="button"
-            onClick={handleDownloadCsv}
-            title="Download CSV"
-            style={{
-              background: "transparent",
-              border: "none",
-              cursor: "pointer",
-              padding: "6px",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              color: "#0047AB",
-              borderRadius: "50%",
-            }}
-          >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-              <polyline points="7 10 12 15 17 10" />
-              <line x1="12" y1="15" x2="12" y2="3" />
-            </svg>
-          </button>
+            <button
+              type="button"
+              onClick={handleDownloadCsv}
+              title="Download CSV"
+              style={{
+                background: "transparent",
+                border: "none",
+                cursor: "pointer",
+                padding: "6px",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                color: "#0047AB",
+                borderRadius: "50%",
+              }}
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" y1="15" x2="12" y2="3" />
+              </svg>
+            </button>
 
-          <PulseNoteTrigger
-            variant="toolbar"
-            title="Invoice notes"
-            onClick={() => openAllNotes({ entityType: "invoice" })}
-          />
+            <PulseNoteTrigger
+              variant="toolbar"
+              title="Invoice notes"
+              onClick={() => openAllNotes({ entityType: "invoice" })}
+            />
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Option A: 4 Bounded Actionable Summary Cards */}
+      {showKpis && (
       <div
+        className="portal-kpi-grid"
         style={{
           display: "grid",
           gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
@@ -589,6 +603,7 @@ export default function PortalInvoicesView({
       >
         {/* Card 1: Invoiced this month / period */}
         <div
+          className="portal-kpi-card"
           style={{
             background: "#ffffff",
             border: "1px solid #e2e8f0",
@@ -610,7 +625,7 @@ export default function PortalInvoicesView({
               {kpis.invoicedPeriod.subtitle}
             </span>
           </div>
-          <div style={{ fontSize: "1.45rem", fontWeight: 800, color: "#0047AB", lineHeight: 1.2 }}>
+          <div className="portal-kpi-value" style={{ fontSize: "1.45rem", fontWeight: 800, color: "#0047AB", lineHeight: 1.2 }}>
             {fmtMoney(kpis.invoicedPeriod.netAmount, currencySymbol, thousandsSeparator, 0)}
             <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
               excl. VAT
@@ -630,6 +645,7 @@ export default function PortalInvoicesView({
         {/* Card 2: Awaiting payment */}
         <button
           type="button"
+          className="portal-kpi-card"
           onClick={() => {
             setFilterType((prev) => (prev === "awaiting" ? "all" : "awaiting"));
             setCurrentPage(1);
@@ -658,7 +674,7 @@ export default function PortalInvoicesView({
               All time
             </span>
           </div>
-          <div style={{ fontSize: "1.45rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.2 }}>
+          <div className="portal-kpi-value" style={{ fontSize: "1.45rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.2 }}>
             {fmtMoney(kpis.awaitingPayment.netAmount, currencySymbol, thousandsSeparator, 0)}
             <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
               excl. VAT
@@ -673,6 +689,7 @@ export default function PortalInvoicesView({
         {/* Card 3: Overdue */}
         <button
           type="button"
+          className="portal-kpi-card"
           onClick={() => {
             setFilterType((prev) => (prev === "overdue" ? "all" : "overdue"));
             setCurrentPage(1);
@@ -706,6 +723,7 @@ export default function PortalInvoicesView({
             </span>
           </div>
           <div
+            className="portal-kpi-value"
             style={{
               fontSize: "1.45rem",
               fontWeight: 800,
@@ -727,6 +745,7 @@ export default function PortalInvoicesView({
 
         {/* Card 4: Needs attention */}
         <div
+          className="portal-kpi-card"
           style={{
             background: "#ffffff",
             border: kpis.needsAttention.totalCount > 0 ? "1px solid #fde68a" : "1px solid #e2e8f0",
@@ -808,158 +827,198 @@ export default function PortalInvoicesView({
           </div>
         </div>
       </div>
+      )}
 
       {/* Prominent Send Date Selector Bar (left-aligned directly beneath first KPI card) */}
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-start", flexWrap: "wrap", gap: "10px" }}>
-        <div
-          className="portal-invoices-send-date-bar"
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: "10px",
-            flexWrap: "wrap",
-            background: "#ffffff",
-            border: "1.5px solid #cbd5e1",
-            borderLeft: "4px solid #0047AB",
-            borderRadius: "8px",
-            padding: "8px 14px",
-            boxShadow: "0 1px 3px rgba(15, 23, 42, 0.06)",
-          }}
-        >
-          <svg
-            width="17"
-            height="17"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="#0047AB"
-            strokeWidth="2.1"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
-            <line x1="16" y1="2" x2="16" y2="6" />
-            <line x1="8" y1="2" x2="8" y2="6" />
-            <line x1="3" y1="10" x2="21" y2="10" />
-          </svg>
-          <label
-            htmlFor="portal-invoices-period"
-            style={{ fontSize: "14.5px", fontWeight: 700, color: "#0f172a" }}
-          >
-            Time period:
-          </label>
-          <select
-            id="portal-invoices-period"
-            value={periodPreset}
-            disabled={allDatesActive}
-            onChange={(e) => {
-              const nextVal = e.target.value;
-              if (nextVal === "all") {
-                pendingAllTimeScrollRef.current = true;
-              }
-              setPeriodPreset(nextVal);
-              setCurrentPage(1);
-            }}
-            style={{
-              padding: "6px 12px",
-              borderRadius: "6px",
-              border: allDatesActive ? "1px solid #cbd5e1" : "1px solid #93c5fd",
-              fontSize: "14.5px",
-              fontWeight: 700,
-              background: allDatesActive ? "#f1f5f9" : "#f8fbff",
-              color: allDatesActive ? "#64748b" : "#0047AB",
-              cursor: allDatesActive ? "not-allowed" : "pointer",
-            }}
-          >
-            {PERIOD_OPTIONS.map((opt) => (
-              <option key={opt.id} value={opt.id}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
-
-          {!allDatesActive && periodPreset === "custom" && (
-            <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-              <DateInput
-                value={customFrom}
-                outputFormat="iso"
-                onChange={(e) => {
-                  setCustomFrom(e.target.value);
-                  setCurrentPage(1);
-                }}
-                aria-label="From date"
-                style={{ padding: "5px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13.5px" }}
-              />
-              <span style={{ fontSize: "13.5px", color: "#64748b", fontWeight: 600 }}>to</span>
-              <DateInput
-                value={customTo}
-                outputFormat="iso"
-                onChange={(e) => {
-                  setCustomTo(e.target.value);
-                  setCurrentPage(1);
-                }}
-                aria-label="To date"
-                style={{ padding: "5px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13.5px" }}
-              />
-            </div>
-          )}
-
-          {allDatesActive && (
-            <span
-              style={{
-                padding: "4px 9px",
-                borderRadius: "6px",
-                fontSize: "12.5px",
-                fontWeight: 600,
-                background: "#eff6ff",
-                color: "#1d4ed8",
-                border: "1px solid #bfdbfe",
-              }}
-            >
-              Showing all time
-            </span>
-          )}
-        </div>
-
-        {showPrePulseToggle && (
-          <label
+      <div style={{ display: "flex", alignItems: "center", justifyContent: embedded ? "space-between" : "flex-start", flexWrap: "wrap", gap: "10px" }}>
+        <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
+          <div
+            className="portal-invoices-send-date-bar"
             style={{
               display: "inline-flex",
               alignItems: "center",
-              gap: "6px",
-              fontSize: "12px",
-              fontWeight: 500,
-              color: showPrePulse ? "#0047AB" : "#475569",
-              cursor: "pointer",
-              userSelect: "none",
-              padding: "5px 10px",
-              borderRadius: "6px",
-              background: showPrePulse ? "#eff6ff" : "#ffffff",
-              border: `1px solid ${showPrePulse ? "#93c5fd" : "#cbd5e1"}`,
+              gap: "10px",
+              flexWrap: "wrap",
+              background: "#ffffff",
+              border: "1.5px solid #cbd5e1",
+              borderLeft: "4px solid #0047AB",
+              borderRadius: "8px",
+              padding: "8px 14px",
+              boxShadow: "0 1px 3px rgba(15, 23, 42, 0.06)",
             }}
-            title={
-              pulseStartYmd
-                ? `Include historical invoices sent before ${formatInvoiceDateDdMmmYy(pulseStartYmd)}`
-                : "Include historical invoices sent prior to Pulse"
-            }
           >
-            <input
-              type="checkbox"
-              checked={showPrePulse}
+            <svg
+              width="17"
+              height="17"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="#0047AB"
+              strokeWidth="2.1"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
+              <line x1="16" y1="2" x2="16" y2="6" />
+              <line x1="8" y1="2" x2="8" y2="6" />
+              <line x1="3" y1="10" x2="21" y2="10" />
+            </svg>
+            <label
+              htmlFor="portal-invoices-period"
+              style={{ fontSize: "14.5px", fontWeight: 700, color: "#0f172a" }}
+            >
+              Time period:
+            </label>
+            <select
+              id="portal-invoices-period"
+              value={periodPreset}
+              disabled={allDatesActive}
               onChange={(e) => {
-                setShowPrePulse(e.target.checked);
+                const nextVal = e.target.value;
+                if (nextVal === "all") {
+                  pendingAllTimeScrollRef.current = true;
+                }
+                setPeriodPreset(nextVal);
                 setCurrentPage(1);
               }}
               style={{
-                cursor: "pointer",
-                accentColor: "#0047AB",
-                width: "13px",
-                height: "13px",
-                margin: 0,
+                padding: "6px 12px",
+                borderRadius: "6px",
+                border: allDatesActive ? "1px solid #cbd5e1" : "1px solid #93c5fd",
+                fontSize: "14.5px",
+                fontWeight: 700,
+                background: allDatesActive ? "#f1f5f9" : "#f8fbff",
+                color: allDatesActive ? "#64748b" : "#0047AB",
+                cursor: allDatesActive ? "not-allowed" : "pointer",
               }}
+            >
+              {PERIOD_OPTIONS.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+
+            {!allDatesActive && periodPreset === "custom" && (
+              <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                <DateInput
+                  value={customFrom}
+                  outputFormat="iso"
+                  onChange={(e) => {
+                    setCustomFrom(e.target.value);
+                    setCurrentPage(1);
+                  }}
+                  aria-label="From date"
+                  style={{ padding: "5px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13.5px" }}
+                />
+                <span style={{ fontSize: "13.5px", color: "#64748b", fontWeight: 600 }}>to</span>
+                <DateInput
+                  value={customTo}
+                  outputFormat="iso"
+                  onChange={(e) => {
+                    setCustomTo(e.target.value);
+                    setCurrentPage(1);
+                  }}
+                  aria-label="To date"
+                  style={{ padding: "5px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13.5px" }}
+                />
+              </div>
+            )}
+
+            {allDatesActive && (
+              <span
+                style={{
+                  padding: "4px 9px",
+                  borderRadius: "6px",
+                  fontSize: "12.5px",
+                  fontWeight: 600,
+                  background: "#eff6ff",
+                  color: "#1d4ed8",
+                  border: "1px solid #bfdbfe",
+                }}
+              >
+                Showing all time
+              </span>
+            )}
+          </div>
+
+          {showPrePulseToggle && (
+            <label
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "6px",
+                fontSize: "12px",
+                fontWeight: 500,
+                color: showPrePulse ? "#0047AB" : "#475569",
+                cursor: "pointer",
+                userSelect: "none",
+                padding: "5px 10px",
+                borderRadius: "6px",
+                background: showPrePulse ? "#eff6ff" : "#ffffff",
+                border: `1px solid ${showPrePulse ? "#93c5fd" : "#cbd5e1"}`,
+              }}
+              title={
+                pulseStartYmd
+                  ? `Include historical invoices sent before ${formatInvoiceDateDdMmmYy(pulseStartYmd)}`
+                  : "Include historical invoices sent prior to Pulse"
+              }
+            >
+              <input
+                type="checkbox"
+                checked={showPrePulse}
+                onChange={(e) => {
+                  setShowPrePulse(e.target.checked);
+                  setCurrentPage(1);
+                }}
+                style={{
+                  cursor: "pointer",
+                  accentColor: "#0047AB",
+                  width: "13px",
+                  height: "13px",
+                  margin: 0,
+                }}
+              />
+              <span>Show pre-Pulse invoices</span>
+            </label>
+          )}
+        </div>
+
+        {embedded && (
+          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+            <button
+              type="button"
+              onClick={handleDownloadCsv}
+              disabled={filteredInvoices.length === 0}
+              title="Download CSV"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "6px",
+                padding: "6px 11px",
+                borderRadius: "6px",
+                border: "1px solid #cbd5e1",
+                background: "#ffffff",
+                color: filteredInvoices.length === 0 ? "#94a3b8" : "#0047AB",
+                fontSize: "12.5px",
+                fontWeight: 600,
+                cursor: filteredInvoices.length === 0 ? "not-allowed" : "pointer",
+              }}
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" y1="15" x2="12" y2="3" />
+              </svg>
+              <span>Download CSV</span>
+            </button>
+
+            <PulseNoteTrigger
+              variant="toolbar"
+              title="Invoice notes"
+              onClick={() => openAllNotes({ entityType: "invoice" })}
             />
-            <span>Show pre-Pulse invoices</span>
-          </label>
+          </div>
         )}
       </div>
 
@@ -1092,6 +1151,7 @@ export default function PortalInvoicesView({
       >
         {/* Search Bar + Filtered Rows Inline Summary */}
         <div
+          className="portal-list-search-bar"
           style={{
             display: "flex",
             alignItems: "center",
@@ -1122,6 +1182,48 @@ export default function PortalInvoicesView({
               maxWidth: "360px",
             }}
           />
+
+          <div className="portal-mobile-sort-row">
+            <label
+              htmlFor="portal-invoices-mobile-sort"
+              style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap" }}
+            >
+              Sort by
+            </label>
+            <select
+              id="portal-invoices-mobile-sort"
+              value={sortBy}
+              onChange={(e) => {
+                setSortBy(e.target.value);
+                setCurrentPage(1);
+              }}
+              style={{
+                flex: 1,
+                minWidth: 0,
+                padding: "6px 10px",
+                borderRadius: "6px",
+                border: "1px solid #cbd5e1",
+                background: "#f8fafc",
+                color: "#0f172a",
+                fontSize: "12.5px",
+                fontWeight: 600,
+                fontFamily: "inherit",
+              }}
+            >
+              <option value="sendDateAsc">Send date (oldest first)</option>
+              <option value="sendDateDesc">Send date (newest first)</option>
+              <option value="amountDesc">Amount (highest first)</option>
+              <option value="amountAsc">Amount (lowest first)</option>
+              <option value="clientAsc">Client (A–Z)</option>
+              <option value="clientDesc">Client (Z–A)</option>
+              <option value="invoiceNoAsc">Invoice no. (A–Z)</option>
+              <option value="invoiceNoDesc">Invoice no. (Z–A)</option>
+              <option value="statusAsc">Status</option>
+              <option value="daysToPayDesc">Days to pay (highest first)</option>
+              <option value="paymentDateAsc">Payment date (oldest first)</option>
+              <option value="paymentDateDesc">Payment date (newest first)</option>
+            </select>
+          </div>
 
           <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap", fontSize: "12.5px", color: "#475569" }}>
             <span>
@@ -1166,7 +1268,7 @@ export default function PortalInvoicesView({
           }}
         >
           <table
-            className="portal-data-table"
+            className="portal-data-table portal-desktop-table"
             style={{
               width: "100%",
               minWidth: "1100px",
@@ -1638,6 +1740,331 @@ export default function PortalInvoicesView({
               )}
             </tbody>
           </table>
+
+          {/* Dedicated Mobile Card View (<= 768px) */}
+          <div className="portal-mobile-card-list">
+            {paginatedInvoices.length === 0 ? (
+              <div style={{ padding: "2.25rem 1rem", textAlign: "center", color: "#64748b", fontSize: "13.5px" }}>
+                <div>No invoices match your search or filter criteria.</div>
+                {!allDatesActive && periodPreset !== "all" && (
+                  <div style={{ marginTop: "8px" }}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        pendingAllTimeScrollRef.current = true;
+                        setPeriodPreset("all");
+                        setFilterType("all");
+                        setSearchTerm("");
+                        setCurrentPage(1);
+                      }}
+                      style={{
+                        padding: "6px 12px",
+                        borderRadius: "6px",
+                        border: "1px solid #cbd5e1",
+                        background: "#f8fafc",
+                        color: "#0047AB",
+                        fontSize: "12.5px",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                      }}
+                    >
+                      Show all time ({windowBounds.label} active)
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : (
+              paginatedInvoices.map((inv, idx) => {
+                const statusPill = getStatusPill(inv.status === "None" ? "" : inv.status);
+                const nativeSym = getCurrencySymbolFromCode(inv.currencyCode, currencySymbol);
+                const primaryAttJob = inv.attachedJobs?.[0] || null;
+                const primaryRawJob = primaryAttJob ? jobsById?.[primaryAttJob.jobId] : null;
+                const noteKey = primaryRawJob
+                  ? buildInvoiceNoteKey(primaryRawJob, { ref: inv.invoiceNo || primaryAttJob.slots?.[0]?.ref || "" }, (primaryAttJob.slots?.[0]?.slotIndex ?? 0) + 1)
+                  : `invoice:ref:${normalizeInvRefKey(inv.invoiceNo || inv.id)}`;
+                const noteSum = getEntitySummary(noteKey);
+
+                return (
+                  <div
+                    key={`m-${inv.id}`}
+                    data-month-start-anchor={isContinuousAllTime && idx === monthStartAnchorIdx ? "true" : undefined}
+                    onClick={() => setSelectedModalRef({ id: inv.id, invoiceNo: inv.invoiceNo })}
+                    style={{
+                      padding: "12px 14px",
+                      borderBottom: idx === paginatedInvoices.length - 1 ? "none" : "1px solid #e2e8f0",
+                      background: idx % 2 === 0 ? "#ffffff" : "#fbfcfe",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: "6px",
+                      cursor: "pointer",
+                    }}
+                  >
+                    {/* Top row: Invoice no. & pills | Amount */}
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "10px" }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", minWidth: 0 }}>
+                        {inv.isPlaceholder ? (
+                          <span
+                            style={{
+                              display: "inline-flex",
+                              alignItems: "center",
+                              padding: "2px 8px",
+                              borderRadius: "12px",
+                              fontSize: "11px",
+                              fontWeight: 600,
+                              background: "#f5f3ff",
+                              color: "#6b21a8",
+                              border: "1px solid #ddd6fe",
+                              lineHeight: 1.3,
+                            }}
+                          >
+                            Placeholder
+                          </span>
+                        ) : (
+                          <span style={{ fontWeight: 700, fontSize: "13.5px", color: "#0047AB" }}>
+                            {String(inv.displayRef || "").replace(/^#/, "")}
+                          </span>
+                        )}
+                        {inv.isCreditNote && (
+                          <span
+                            style={{
+                              padding: "1px 6px",
+                              borderRadius: "10px",
+                              fontSize: "10px",
+                              fontWeight: 700,
+                              background: "#f3e8ff",
+                              color: "#7e22ce",
+                              border: "1px solid #e9d5ff",
+                            }}
+                          >
+                            Credit note
+                          </span>
+                        )}
+                        {inv.isMultiJobSplit && (
+                          <span
+                            style={{
+                              padding: "1px 6px",
+                              borderRadius: "10px",
+                              fontSize: "10px",
+                              fontWeight: 700,
+                              background: "#eff6ff",
+                              color: "#1d4ed8",
+                              border: "1px solid #bfdbfe",
+                            }}
+                          >
+                            Split ({inv.attachedJobs.length} jobs)
+                          </span>
+                        )}
+                      </div>
+
+                      <div style={{ textAlign: "right", flexShrink: 0 }}>
+                        <div style={{ fontWeight: 700, color: inv.isCreditNote ? "#7e22ce" : "#0047AB", fontSize: "14px", fontVariantNumeric: "tabular-nums" }}>
+                          {fmtMoney(inv.netAmount, currencySymbol, thousandsSeparator)}
+                        </div>
+                        <div style={{ fontSize: "11px", color: "#64748b" }}>
+                          {fmtMoney(inv.grossAmount, currencySymbol, thousandsSeparator)} incl. VAT
+                        </div>
+                        {inv.status === "Part-paid" && inv.balanceNetAmount > 0.01 && (
+                          <div style={{ fontSize: "10.5px", fontWeight: 600, color: "#b45309" }}>
+                            {fmtMoney(inv.balanceNetAmount, currencySymbol, thousandsSeparator)} due
+                          </div>
+                        )}
+                        {inv.rechargedAmount > 0 && (
+                          <div style={{ fontSize: "10.5px", fontWeight: 600, color: "#1d4ed8" }}>
+                            + {fmtMoney(inv.rechargedAmount, currencySymbol, thousandsSeparator)} rechgd
+                          </div>
+                        )}
+                        {inv.isForeignCurrency && (
+                          <div style={{ fontSize: "10.5px", color: "#4338ca" }}>
+                            {fmtMoney(inv.nativeNetAmount, nativeSym, thousandsSeparator)} {inv.currencyCode}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Client & Status row */}
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                      <div style={{ fontWeight: 700, color: "#0f172a", fontSize: "13.5px", lineHeight: 1.3 }}>
+                        {inv.client || "—"}
+                      </div>
+                      <div style={{ display: "flex", alignItems: "center", gap: "4px", flexWrap: "wrap" }}>
+                        <span
+                          style={{
+                            ...statusPill,
+                            padding: "2px 8px",
+                            borderRadius: "10px",
+                            fontSize: "11px",
+                            fontWeight: 700,
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          {inv.status}
+                        </span>
+                        {inv.isOverdue && (
+                          <span
+                            style={{
+                              padding: "1px 6px",
+                              borderRadius: "8px",
+                              fontSize: "10px",
+                              fontWeight: 700,
+                              background: "#fee2e2",
+                              color: "#991b1b",
+                              border: "1px solid #fecaca",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {inv.overdueDays}d overdue
+                          </span>
+                        )}
+                        {inv.isOverdueToSend && (
+                          <span
+                            style={{
+                              padding: "1px 6px",
+                              borderRadius: "8px",
+                              fontSize: "10px",
+                              fontWeight: 700,
+                              background: "#fffbeb",
+                              color: "#92400e",
+                              border: "1px solid #fde68a",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {inv.overdueToSendDays}d to send
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Description & Job summary */}
+                    {(inv.displayDescription || inv.secondaryDescription) && (
+                      <div style={{ fontSize: "12.5px", color: "#475569", lineHeight: 1.35 }}>
+                        <span>{inv.displayDescription}</span>
+                        {inv.secondaryDescription && (
+                          <span style={{ color: "#64748b", fontSize: "11.5px" }}> · {inv.secondaryDescription}</span>
+                        )}
+                      </div>
+                    )}
+
+                    <div>
+                      {inv.isUnassigned ? (
+                        <span
+                          style={{
+                            display: "inline-block",
+                            padding: "2px 8px",
+                            borderRadius: "10px",
+                            fontSize: "11px",
+                            fontWeight: 700,
+                            background: inv.isPrePulse ? "#f1f5f9" : "#fff7ed",
+                            color: inv.isPrePulse ? "#475569" : "#c2410c",
+                            border: inv.isPrePulse ? "1px solid #cbd5e1" : "1px solid #fed7aa",
+                          }}
+                        >
+                          {inv.isPrePulse ? "Pre-Pulse" : "Unassigned"}
+                        </span>
+                      ) : (
+                        <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                          {inv.attachedJobs.map((aj) => {
+                            const jobDateLabel =
+                              aj.dateRangeLabel ||
+                              formatJobDateRangeLabel({
+                                startDate: aj.startDate,
+                                endDate: aj.endDate,
+                                noEndDate: aj.noEndDate,
+                              });
+                            return (
+                              <div key={aj.jobId} style={{ display: "flex", alignItems: "center", gap: "5px", flexWrap: "wrap" }}>
+                                <span style={{ fontSize: "12.5px", fontWeight: 600, color: "#1e293b" }}>
+                                  {aj.displayJobName || aj.jobName}
+                                </span>
+                                {jobDateLabel && (
+                                  <span
+                                    style={{
+                                      padding: "1px 6px",
+                                      borderRadius: "8px",
+                                      fontSize: "10.5px",
+                                      fontWeight: 600,
+                                      background: "#f1f5f9",
+                                      color: "#475569",
+                                      border: "1px solid #e2e8f0",
+                                    }}
+                                  >
+                                    {jobDateLabel}
+                                  </span>
+                                )}
+                                {aj.type === "Pipeline" && (
+                                  <span
+                                    style={{
+                                      padding: "1px 6px",
+                                      borderRadius: "8px",
+                                      fontSize: "10px",
+                                      fontWeight: 700,
+                                      background: "#e0f2fe",
+                                      color: "#0369a1",
+                                    }}
+                                  >
+                                    Pipeline
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Footer meta row + Touch-friendly Note trigger */}
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", paddingTop: "4px", borderTop: "1px solid #f1f5f9", fontSize: "11.5px", color: "#64748b" }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                        <span>Send: {formatInvoiceDateDdMmmYy(inv.sendDate)}</span>
+                        <span>·</span>
+                        <span>Days: {inv.sendDate ? `${inv.daysToPay}d` : "—"}</span>
+                        <span>·</span>
+                        <span
+                          style={{
+                            fontWeight: inv.paymentDateKind === "actual" || inv.isOverdue ? 700 : 500,
+                            color: inv.paymentDateKind === "actual" ? "#15803d" : inv.isOverdue ? "#b91c1c" : "#475569",
+                          }}
+                        >
+                          Pay: {formatInvoiceDateDdMmmYy(inv.paymentDate)}
+                          {inv.paymentDate && inv.paymentDateKind === "due" ? " (Expected)" : ""}
+                        </span>
+                      </div>
+
+                      <PulseNoteTrigger
+                        variant="inline"
+                        label=""
+                        count={noteSum?.count || 0}
+                        openNotifyCount={noteSum?.openNotifyCount || 0}
+                        unreadReplyCount={noteSum?.unreadReplyCount || 0}
+                        latestSnippet={noteSum?.latestSnippet || ""}
+                        onClick={() =>
+                          openNotes({
+                            scopeType: "entity",
+                            entityType: "invoice",
+                            entityKey: noteKey,
+                            ...(primaryRawJob ? { parentEntityKey: buildJobNoteKey(primaryRawJob) } : {}),
+                            entityLabel: primaryRawJob
+                              ? buildInvoiceNoteLabel(
+                                  primaryRawJob,
+                                  { ref: inv.invoiceNo, amount: inv.netAmount, sendDate: inv.sendDate },
+                                  1,
+                                  currencySymbol
+                                )
+                              : `${inv.client || clientName} — ${inv.displayRef}`,
+                            drawerTitle: "Invoice notes",
+                            contextMeta: {
+                              ref: inv.invoiceNo || "",
+                              amount: normalizeAmountFingerprint(inv.netAmount),
+                              sendDate: normalizeDateFingerprint(inv.sendDate),
+                            },
+                          })
+                        }
+                      />
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
         </div>
 
         {/* Pagination */}
@@ -1712,13 +2139,96 @@ export default function PortalInvoicesView({
           isReadOnly={isReadOnly}
           onClose={() => setSelectedModalRef(null)}
           onSelectInvoice={(sib) => setSelectedModalRef({ id: sib.id, invoiceNo: sib.invoiceNo })}
-          onViewInJobs={(attJob) => {
-            setSelectedModalRef(null);
-            onNavigateToJob?.(attJob.displayJobName || attJob.jobName || attJob.client || "");
-          }}
+          viewInJobsLabel={viewInJobsLabel}
+          onViewInJobs={
+            onNavigateToJob
+              ? (attJob) => {
+                  setSelectedModalRef(null);
+                  onNavigateToJob(attJob.displayJobName || attJob.jobName || attJob.client || "", attJob);
+                }
+              : undefined
+          }
           onMutated={onRefresh}
         />
       )}
+
+      <style jsx>{`
+        .portal-mobile-sort-row,
+        .portal-mobile-card-list {
+          display: none;
+        }
+        @media (max-width: 768px) {
+          .portal-desktop-table {
+            display: none !important;
+          }
+          .portal-mobile-card-list {
+            display: flex !important;
+            flex-direction: column;
+          }
+          .portal-mobile-sort-row {
+            display: flex !important;
+            align-items: center;
+            gap: 8px;
+            width: 100%;
+          }
+          .portal-kpi-grid {
+            grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+            gap: 8px !important;
+          }
+          .portal-kpi-card {
+            min-height: auto !important;
+            padding: 11px 13px !important;
+          }
+          .portal-kpi-value {
+            font-size: 1.25rem !important;
+          }
+        }
+        @media (max-width: 640px) {
+          .portal-action-bar h2 {
+            font-size: 1.25rem !important;
+            line-height: 1.25 !important;
+          }
+          .portal-invoices-send-date-bar {
+            width: 100% !important;
+            padding: 8px 10px !important;
+            gap: 8px !important;
+          }
+          .portal-invoices-send-date-bar label,
+          .portal-invoices-send-date-bar select {
+            font-size: 13px !important;
+          }
+          .portal-invoices-send-date-bar select {
+            flex: 1 1 150px;
+            min-width: 0;
+          }
+          .portal-filter-container {
+            padding: 0.6rem 0.75rem !important;
+          }
+          .portal-filter-pills {
+            overflow-x: auto !important;
+            flex-wrap: nowrap !important;
+            white-space: nowrap !important;
+            width: 100% !important;
+            padding-bottom: 4px !important;
+            -webkit-overflow-scrolling: touch !important;
+          }
+          .portal-filter-pills > * {
+            flex-shrink: 0 !important;
+          }
+          .portal-list-search-bar {
+            padding: 0.65rem 0.75rem !important;
+          }
+          .portal-list-search-bar :global(input) {
+            max-width: 100% !important;
+            width: 100% !important;
+          }
+        }
+        @media (max-width: 479px) {
+          .portal-kpi-grid {
+            grid-template-columns: 1fr !important;
+          }
+        }
+      `}</style>
     </div>
   );
 }

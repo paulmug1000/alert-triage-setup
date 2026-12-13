@@ -7,7 +7,10 @@ import {
   isNoEndDateSentinel,
   parseVariableRetainerTag,
   sanitizeSpreadsheetTerms,
+  formatLikelihood,
+  hasActiveAccountingIntegration,
 } from "../utils/helpers.js";
+import { loadTenantKeyInfo, PROTOTYPE_KEYS } from "./tenantKeyInfoService.js";
 import { getSessionUser } from "./authService.js";
 import { resolvePortalCache, invalidatePmaClientCache } from "./cacheService.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
@@ -335,6 +338,8 @@ export function retFindVariableRetainerSeries(rows) {
       seriesName: group.seriesName,
       projectCode: String(latest?.row?.[2] || first?.row?.[2] || "").trim(),
       vat: String(latest?.row?.[34] || first?.row?.[34] || "Yes").trim(),
+      leadSrc: String(latest?.row?.[4] || first?.row?.[4] || "").trim(),
+      prodLine: String(latest?.row?.[36] || first?.row?.[36] || "").trim(),
       baseRev: meta.baseRev ?? 0,
       baseDC: meta.baseDC ?? 0,
       endDate: meta.endDate || "31-Dec-2050",
@@ -611,6 +616,109 @@ export function resolveRetainerParentRow_(rows, parentRowNum, client, jobName) {
   return null;
 }
 
+function resolveRetainerCurrencyMeta_(tki) {
+  const rawCurr = String(tki?.primary_currency || "").trim().toUpperCase();
+  const rawSym = String(tki?.currency_symbol || "").trim();
+
+  let currencySymbol = rawSym || "£";
+  if (currencySymbol.toUpperCase() === "EUR" || currencySymbol === "€") currencySymbol = "€";
+  else if (currencySymbol.toUpperCase() === "USD" || currencySymbol === "$") currencySymbol = "$";
+  else if (currencySymbol.toUpperCase() === "GBP" || currencySymbol === "£") currencySymbol = "£";
+  else if (rawCurr === "EUR") currencySymbol = "€";
+  else if (rawCurr === "USD") currencySymbol = "$";
+  else if (rawCurr === "GBP") currencySymbol = "£";
+
+  const currencyCode =
+    rawCurr ||
+    (currencySymbol === "€" ? "EUR" : currencySymbol === "$" ? "USD" : "GBP");
+
+  const thousandsSeparator =
+    String(tki?.thousands_separator || "").trim() ||
+    (currencySymbol === "€" ? "." : ",");
+
+  return { currencySymbol, currencyCode, thousandsSeparator };
+}
+
+function buildPipelineJobsAndClientsFromRows_(retainerJobsList, pipeRows, relLookup) {
+  const distinctClientsMap = Object.create(null);
+  const recordClient = (name) => {
+    const clean = String(name || "").trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (!PROTOTYPE_KEYS.has(key) && !Object.prototype.hasOwnProperty.call(distinctClientsMap, key)) {
+      distinctClientsMap[key] = clean;
+    }
+  };
+  for (const j of retainerJobsList || []) {
+    recordClient(j.client);
+  }
+
+  let pipelineCopiedColIdx = 107;
+  const headerRow = pipeRows?.[0] || [];
+  if (headerRow.length > 0) {
+    const found = headerRow.findIndex((h) => {
+      const s = String(h || "").trim().toLowerCase();
+      return s.includes("copied") || s.includes("conf?");
+    });
+    if (found !== -1) pipelineCopiedColIdx = found;
+  }
+
+  const colStr = (row, idx) => (row[idx] !== undefined && row[idx] !== null ? String(row[idx]).trim() : "");
+  const pipelineJobs = [];
+  let ri = 1;
+  while (ri < (pipeRows?.length || 0)) {
+    const row = pipeRows[ri] || [];
+    const client = String(row[0] || "").trim();
+    const jobName = String(row[1] || "").trim();
+    if (!client && !jobName) {
+      ri++;
+      continue;
+    }
+    const rowNum = ri + 1;
+    const relPipeJob = relLookup?.jobsByTabAndRow?.get(`pipeline:${rowNum}`) || null;
+    const copiedVal = colStr(row, pipelineCopiedColIdx);
+    recordClient(client);
+    pipelineJobs.push({
+      rowNum,
+      ...(relPipeJob?.id ? { jobUuid: relPipeJob.id } : {}),
+      client,
+      jobName,
+      projectCode: colStr(row, 2),
+      revenue: colStr(row, 32),
+      directCosts: colStr(row, 33),
+      vat: colStr(row, 34),
+      projectRetainer: colStr(row, 35),
+      prodLine: colStr(row, 36),
+      leadSrc: colStr(row, 4),
+      startDate: colStr(row, 37),
+      endDate: colStr(row, 38),
+      likelihood: formatLikelihood(colStr(row, 39)),
+      copiedToConf: Boolean(copiedVal || relPipeJob?.copied_to_confirmed),
+    });
+
+    let cj = ri + 1;
+    while (cj < pipeRows.length) {
+      const next = pipeRows[cj] || [];
+      const nc = colStr(next, 0);
+      const nj = colStr(next, 1);
+      const nRev = colStr(next, 32);
+      const nStart = colStr(next, 37);
+      if (nc === client && nj === jobName && !nRev && !nStart) {
+        cj++;
+      } else {
+        break;
+      }
+    }
+    ri = cj;
+  }
+
+  const existingClients = Object.values(distinctClientsMap).sort((a, b) =>
+    a.toLowerCase().localeCompare(b.toLowerCase())
+  );
+
+  return { pipelineJobs, existingClients };
+}
+
 export async function handleGetRetainerJobs(req, res, sheets) {
   const { clientSheetId, bypassCache, _forceJobsReadMode, _forceStage1ReadMode } = req.body;
   if (!clientSheetId) return res.status(400).json({ success: false, error: "Missing clientSheetId" });
@@ -638,9 +746,32 @@ export async function handleGetRetainerJobs(req, res, sheets) {
       bypassCache: Boolean(bypassCache || _forceJobsReadMode || _forceStage1ReadMode),
       l1TtlSecs: 120,
       redisTtlSecs: _forceJobsReadMode ? 10 : 86400,
-      isValidPayload: (c) => c && Array.isArray(c.jobs),
+      isValidPayload: (c) => Boolean(c && c._schemaV === 2 && Array.isArray(c.jobs)),
       fetchFreshFn: async () => {
+        const tki = sbCtx?.clientId ? await loadTenantKeyInfo(sbCtx.clientId).catch(() => null) : null;
+        const currMeta = resolveRetainerCurrencyMeta_(tki);
+        const attachTenantMeta_ = (payload, fallbackAccountingTool = "None") => {
+          const effAccountingTool = tki?.accounting_tool || fallbackAccountingTool || "None";
+          const defaultVat =
+            tki && tki.vat_rate !== undefined && tki.vat_rate !== null
+              ? Number(tki.vat_rate) > 0
+                ? "Yes"
+                : "No"
+              : "Yes";
+          return {
+            ...payload,
+            _schemaV: 2,
+            currencySymbol: currMeta.currencySymbol,
+            currencyCode: currMeta.currencyCode,
+            thousandsSeparator: currMeta.thousandsSeparator,
+            hasAccountingIntegration: hasActiveAccountingIntegration(effAccountingTool),
+            defaultVat,
+          };
+        };
+
         let rows = [];
+        let pipeRows = [];
+        let sharedAccountingTool = "None";
         let usedRelationalReadPath = false;
         let relBundle = null;
         if (useRelationalReads && sbCtx?.clientId) {
@@ -658,18 +789,21 @@ export async function handleGetRetainerJobs(req, res, sheets) {
             (isPureRel || (relBundle.tabHeaders?.Confirmed && Object.keys(relBundle.tabHeaders.Confirmed).length > 0))
           ) {
             if (effStage1Mode === "pure_entity") {
-              return buildRetainerJobsDirectFromBundle(relBundle);
+              return attachTenantMeta_(buildRetainerJobsDirectFromBundle(relBundle));
             }
             rows = buildRelationalFormattedTabRowsFromBundle(relBundle, "Confirmed", { maxColLimit: 107 }).rows;
+            pipeRows = buildRelationalFormattedTabRowsFromBundle(relBundle, "Pipeline", { maxColLimit: 108 }).rows;
             usedRelationalReadPath = true;
           }
         }
         if (!usedRelationalReadPath) {
           const shared = await getSharedClientConfirmedAndKeyInfo(sheets, sheetIdClean, {
-            includePipeline: false,
+            includePipeline: true,
             bypassCache: Boolean(bypassCache),
           });
           rows = shared.confRows || [];
+          pipeRows = shared.pipeRows || [];
+          sharedAccountingTool = shared.accountingTool || "None";
         }
         const retainerJobs = retFindRetainerJobs(rows, { onlyActiveOrRecentlyEnded: false });
         const relLookup =
@@ -680,7 +814,7 @@ export async function handleGetRetainerJobs(req, res, sheets) {
         const todayStart = new Date();
         todayStart.setHours(0, 0, 0, 0);
 
-        const colVal = (row, idx) => row[idx] !== undefined ? row[idx] : "";
+        const colVal = (row, idx) => (row[idx] !== undefined && row[idx] !== null ? String(row[idx]).trim() : "");
         const buildRowData = (rowNum, row, isParent, relJob = null, parentRowNumRef = null) => {
           const offset = relJob?.id
             ? Math.max(0, Number(rowNum) - Number(parentRowNumRef != null ? parentRowNumRef : rowNum))
@@ -741,7 +875,15 @@ export async function handleGetRetainerJobs(req, res, sheets) {
             : null;
           return {
             client: job.client, jobName: job.jobName, projectCode: job.projectCode,
-            revenue: job.revenue, vat: job.vat, projectRetainer: job.projectRetainer,
+            revenue: job.revenue,
+            directCosts: String(job.parentRow?.[33] || "").trim(),
+            vat: job.vat,
+            projectRetainer: job.projectRetainer,
+            leadSrc: String(job.parentRow?.[4] || "").trim(),
+            prodLine: String(job.parentRow?.[36] || "").trim(),
+            startDate: colVal(job.parentRow, 37),
+            endDate: rawEnd,
+            noEndDate: isNoEnd,
             parentRowNum: job.parentRowNum,
             ...(relJob ? { jobUuid: relJob.id, retainerSeriesId: relJob.retainer_series_id || parentPeriod?.retainer_series_id || null } : {}),
             ...(parentPeriod ? { retainerPeriodId: parentPeriod.id } : {}),
@@ -815,6 +957,8 @@ export async function handleGetRetainerJobs(req, res, sheets) {
             noEndDate: series.noEndDate,
             vat: series.vat,
             projectRetainer: "Retainer",
+            leadSrc: series.leadSrc || "",
+            prodLine: series.prodLine || "",
             parentRowNum: firstMonth ? firstMonth.rowNum : 2,
             ...(firstRelJob ? { jobUuid: firstRelJob.id, retainerSeriesId: firstRelJob.retainer_series_id || null } : {}),
             isCompleted,
@@ -830,7 +974,18 @@ export async function handleGetRetainerJobs(req, res, sheets) {
           return String(a.jobName || "").toLowerCase().localeCompare(String(b.jobName || "").toLowerCase());
         });
 
-        return { success: true, jobs, jobsReadMode: usedRelationalReadPath ? "relational" : "grid" };
+        const { pipelineJobs, existingClients } = buildPipelineJobsAndClientsFromRows_(jobs, pipeRows, relLookup);
+
+        return attachTenantMeta_(
+          {
+            success: true,
+            jobs,
+            pipelineJobs,
+            existingClients,
+            jobsReadMode: usedRelationalReadPath ? "relational" : "grid",
+          },
+          sharedAccountingTool
+        );
       },
     });
 

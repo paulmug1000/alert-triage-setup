@@ -1754,29 +1754,34 @@ export function computePortalJobsKpis(
 }
 
 /**
- * Finds the 0-based row index in `jobs` nearest today's start date when viewing "All time"
- * so the list can open immediately positioned at today's jobs.
+ * Finds the 0-based row index in `jobs` corresponding to the 1st of the current month
+ * or later when viewing "All time" so the list opens positioned at the current month's jobs.
  */
 export function findAllTimeJobsTodayAnchorIndex(
   jobs = [],
   { sort = "startDateAsc", todayYmd = getTodayLocalIsoDate() } = {}
 ) {
   if (!Array.isArray(jobs) || jobs.length === 0) return -1;
-  const cleanToday = parseInvoiceDateToYmd(todayYmd) || getTodayLocalIsoDate();
+  const { monthStartYmd, monthEndYmd } = getDefaultMonthBounds(todayYmd);
 
   if (sort === "startDateDesc") {
-    const idx = jobs.findIndex((j) => {
+    const inCurrentMonthIdx = jobs.findIndex((j) => {
       const y = parseInvoiceDateToYmd(j?.startDate);
-      return Boolean(y && y <= cleanToday);
+      return Boolean(y && y <= monthEndYmd && y >= monthStartYmd);
     });
-    return idx >= 0 ? idx : 0;
+    if (inCurrentMonthIdx >= 0) return inCurrentMonthIdx;
+    const beforeMonthIdx = jobs.findIndex((j) => {
+      const y = parseInvoiceDateToYmd(j?.startDate);
+      return Boolean(y && y < monthStartYmd);
+    });
+    return beforeMonthIdx >= 0 ? beforeMonthIdx : 0;
   }
 
-  const onOrAfterTodayIdx = jobs.findIndex((j) => {
+  const onOrAfterMonthStartIdx = jobs.findIndex((j) => {
     const y = parseInvoiceDateToYmd(j?.startDate);
-    return Boolean(y && y >= cleanToday);
+    return Boolean(y && y >= monthStartYmd);
   });
-  if (onOrAfterTodayIdx >= 0) return onOrAfterTodayIdx;
+  if (onOrAfterMonthStartIdx >= 0) return onOrAfterMonthStartIdx;
 
   for (let i = jobs.length - 1; i >= 0; i--) {
     if (parseInvoiceDateToYmd(jobs[i]?.startDate)) return i;

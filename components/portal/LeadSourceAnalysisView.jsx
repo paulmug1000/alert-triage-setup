@@ -1607,12 +1607,109 @@ export default function LeadSourceAnalysisView({
 
   return (
     <div style={{ width: "100%", display: "flex", flexDirection: "column", gap: "0.85rem", padding: "0.25rem 0 2rem 0", fontFamily: "var(--font-pulse-sans)" }}>
-      {/* Action Bar Header (Matches standard unboxed Pulse portal pages) */}
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "12px", padding: "0.25rem 0" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+      {/* Action Bar Header */}
+      <div
+        className="portal-page-header"
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          gap: "8px",
+          padding: "0.25rem 0",
+        }}
+      >
+        <div
+          className="portal-title-row"
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "8px 12px",
+            width: "100%",
+          }}
+        >
           <h2 style={{ fontSize: "1.4rem", fontWeight: 700, color: "#0047AB", margin: 0, fontFamily: "var(--font-pulse-sans)" }}>
             Bookings &amp; pipeline
           </h2>
+
+          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+            {typeof onRefresh === "function" && (
+              <button
+                type="button"
+                className="refresh-btn no-click-spinner"
+                onClick={onRefresh}
+                disabled={isLoading}
+                title="Refresh data"
+                style={{
+                  background: "transparent",
+                  border: "none",
+                  cursor: isLoading ? "wait" : "pointer",
+                  padding: "6px",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  color: "#0047AB",
+                  borderRadius: "50%",
+                }}
+              >
+                <svg
+                  width="22"
+                  height="22"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  style={{
+                    animation: isLoading ? "spin 1s linear infinite" : "none",
+                  }}
+                >
+                  <path d="M23 4v6h-6" />
+                  <path d="M1 20v-6h6" />
+                  <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
+                </svg>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={handleExportSummaryCsv}
+              disabled={!viewData || viewData.activeSources.length === 0}
+              title="Download CSV"
+              style={{
+                background: "transparent",
+                border: "none",
+                cursor: !viewData || viewData.activeSources.length === 0 ? "default" : "pointer",
+                padding: "6px",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                color: "#0047AB",
+                borderRadius: "50%",
+                opacity: !viewData || viewData.activeSources.length === 0 ? 0.45 : 1,
+              }}
+            >
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" y1="15" x2="12" y2="3" />
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        {/* Row 2: Ending Month Navigator, Metric Toggle, Chart View Toggle & Period */}
+        <div
+          className="portal-subbar-row ls-controls-row"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "8px 10px",
+            width: "100%",
+          }}
+        >
           <div style={{ display: "inline-flex", alignItems: "center", gap: "3px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", padding: "2px 4px" }}>
             <button
               type="button"
@@ -1684,10 +1781,7 @@ export default function LeadSourceAnalysisView({
               </svg>
             </button>
           </div>
-        </div>
 
-        {/* Controls */}
-        <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
           <div style={{ display: "inline-flex", background: "#f1f5f9", borderRadius: "6px", padding: "2px" }}>
             {[
               { id: "bookings", label: "Bookings" },
@@ -1754,76 +1848,12 @@ export default function LeadSourceAnalysisView({
               </option>
             ))}
           </select>
-
-          {typeof onRefresh === "function" && (
-            <button
-              type="button"
-              className="refresh-btn no-click-spinner"
-              onClick={onRefresh}
-              disabled={isLoading}
-              title="Refresh data"
-              style={{
-                background: "transparent",
-                border: "none",
-                cursor: isLoading ? "wait" : "pointer",
-                padding: "6px",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                color: "#0047AB",
-                borderRadius: "50%",
-              }}
-            >
-              <svg
-                width="22"
-                height="22"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                style={{
-                  animation: isLoading ? "spin 1s linear infinite" : "none",
-                }}
-              >
-                <path d="M23 4v6h-6" />
-                <path d="M1 20v-6h6" />
-                <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
-              </svg>
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={handleExportSummaryCsv}
-            disabled={!viewData || viewData.activeSources.length === 0}
-            title="Download CSV"
-            style={{
-              background: "transparent",
-              border: "none",
-              cursor: !viewData || viewData.activeSources.length === 0 ? "default" : "pointer",
-              padding: "6px",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              color: "#0047AB",
-              borderRadius: "50%",
-              opacity: !viewData || viewData.activeSources.length === 0 ? 0.45 : 1,
-            }}
-          >
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-              <polyline points="7 10 12 15 17 10" />
-              <line x1="12" y1="15" x2="12" y2="3" />
-            </svg>
-          </button>
         </div>
       </div>
 
       {/* Summary KPI Strip */}
       {viewData && (
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: "10px" }}>
+        <div className="portal-kpi-grid" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: "10px" }}>
           <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "9px 14px" }}>
             <div style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b" }}>
               Total {metric === "pipeline" ? "pipeline additions" : "bookings"}
@@ -2023,6 +2053,29 @@ export default function LeadSourceAnalysisView({
         onShowFullMonth={(monthYm) => openMonthPopover(monthYm, popover?.targetRect)}
         onClose={() => setPopover(null)}
       />
+
+      <style jsx>{`
+        @media (max-width: 768px) {
+          .portal-kpi-grid {
+            grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+            gap: 8px !important;
+          }
+        }
+        @media (max-width: 640px) {
+          .portal-title-row h2 {
+            font-size: 1.25rem !important;
+            line-height: 1.25 !important;
+          }
+          .ls-controls-row {
+            gap: 6px 8px !important;
+          }
+        }
+        @media (max-width: 479px) {
+          .portal-kpi-grid {
+            grid-template-columns: 1fr !important;
+          }
+        }
+      `}</style>
     </div>
   );
 }

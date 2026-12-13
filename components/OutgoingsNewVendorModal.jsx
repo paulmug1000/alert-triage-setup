@@ -5,7 +5,14 @@ import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/u
 import { useAuth } from "../hooks/useAuth";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 
-export default function OutgoingsNewVendorModal({ newVendorData = {}, outgoingsClient, onClose, onCreated }) {
+export default function OutgoingsNewVendorModal({
+  newVendorData = {},
+  outgoingsClient,
+  categories = [],
+  defaultCategoryName = "",
+  onClose,
+  onCreated,
+}) {
   const auth = useAuth?.() || {};
   const isAdmin = Boolean(!auth?.user?.isReadOnly && (auth?.user?.isAdmin || auth?.user?.role === "Admin"));
   const mobileViewport = useMobileVisualViewport(true);
@@ -26,6 +33,7 @@ export default function OutgoingsNewVendorModal({ newVendorData = {}, outgoingsC
     return "Yes";
   })();
   const [vendorName, setVendorName] = useState(defaultName);
+  const [categoryName, setCategoryName] = useState(newVendorData?.categoryName || defaultCategoryName || "");
   const [vatFlag, setVatFlag] = useState(defaultVatFlag);
   const [invTiming, setInvTiming] = useState("Next");
   const [payTiming, setPayTiming] = useState("Next");
@@ -51,6 +59,7 @@ export default function OutgoingsNewVendorModal({ newVendorData = {}, outgoingsC
           clientName: outgoingsClient?.clientName || outgoingsClient?.name || "",
           vendorName: vendorName.trim(),
           vatFlag, invTiming, payTiming, deliveryPct: parsedPct,
+          ...(categories.length > 0 ? { categoryName } : {}),
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -68,6 +77,7 @@ export default function OutgoingsNewVendorModal({ newVendorData = {}, outgoingsC
         invTiming,
         payTiming,
         deliveryPct: `${parsedPct}%`,
+        ...(categories.length > 0 ? { categoryName } : {}),
         cells: {}
       };
       if (typeof onCreated === "function") {
@@ -152,6 +162,23 @@ export default function OutgoingsNewVendorModal({ newVendorData = {}, outgoingsC
             <input type="text" value={vendorName} onChange={e => setVendorName(e.target.value)} autoFocus
               style={{ width: "100%", padding: "9px 11px", border: "1px solid #ddd", borderRadius: "6px", fontSize: inputFont, boxSizing: "border-box" }} />
           </div>
+          {categories.length > 0 && (
+            <div>
+              <label style={{ fontSize: "12px", color: "#666", display: "block", marginBottom: "4px" }}>Category</label>
+              <select
+                value={categoryName}
+                onChange={(e) => setCategoryName(e.target.value)}
+                style={{ width: "100%", padding: "8px", border: "1px solid #ddd", borderRadius: "6px", fontSize: inputFont, background: "#fff", boxSizing: "border-box" }}
+              >
+                <option value="">Uncategorised</option>
+                {categories.map((cat) => (
+                  <option key={cat.outgoingItemUuid || cat.name} value={cat.name}>
+                    {cat.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
             <div>
               <label style={{ fontSize: "11px", color: "#666", display: "block", marginBottom: "3px" }}>VAT?</label>

@@ -119,8 +119,9 @@ export default function CashflowBreakdownView({
   };
 
   const isIncomeMode = useMemo(() => {
-    if (keyData?.outgoingsMeta?.mode) {
-      return keyData.outgoingsMeta.mode.toLowerCase().includes("income");
+    const rawMode = data?.mode || keyData?.outgoingsMeta?.mode;
+    if (rawMode) {
+      return String(rawMode).toLowerCase().includes("income");
     }
     const allLabels = [
       ...(data?.excludingPipeline || []).map((r) => String(r.label || "").toLowerCase()),
@@ -130,21 +131,33 @@ export default function CashflowBreakdownView({
   }, [keyData, data]);
 
   const isPassThrough = useMemo(() => {
-    return isIncomeMode || keyData?.outgoingsMeta?.directCostsMode === "Pass-through";
-  }, [isIncomeMode, keyData]);
+    if (isIncomeMode) return true;
+    const rawDc =
+      data?.directCostsMode ||
+      keyData?.outgoingsMeta?.directCostsMode ||
+      keyData?.directCostsMode ||
+      keyData?.nbtofind?.directCostsMode ||
+      "";
+    return String(rawDc).trim().toLowerCase().includes("pass");
+  }, [isIncomeMode, data?.directCostsMode, keyData]);
 
   const cashCategories = useMemo(() => {
-    return [
+    const cats = [
       { id: "cashConfInc", name: "Confirmed cash incoming" },
       { id: "cashPipeInc", name: "Pipeline cash incoming" },
       { id: "cashInvoicesSent", name: "Invoices sent" },
       { id: "cashSalaries", name: "Salary payments" },
       { id: "cashContractors", name: "Contractor payments" },
-      { id: "cashDirCosts", name: isPassThrough ? "Pass-through cost payments" : "Direct cost payments" },
+    ];
+    if (isPassThrough) {
+      cats.push({ id: "cashDirCosts", name: "Pass-through cost payments" });
+    }
+    cats.push(
       { id: "cashOutgoings", name: "Other expenses" },
       { id: "cashTaxes", name: "Tax payments" },
-      { id: "cashOther", name: "Other cash movements" },
-    ];
+      { id: "cashOther", name: "Other cash movements" }
+    );
+    return cats;
   }, [isPassThrough]);
 
   // Determine initial month: closest to current calendar date
@@ -185,9 +198,12 @@ export default function CashflowBreakdownView({
     if (!dataReady || urlHydratedKey === hydrateKey) return;
     const sp = readPortalSearchParams();
     const validCategories = cashCategories.map((c) => c.id);
-    const matchedCat = matchCaseInsensitiveOption(sp.get("category"), validCategories);
+    const rawCategory = sp.get("category");
+    const matchedCat = matchCaseInsensitiveOption(rawCategory, validCategories);
     if (matchedCat) {
       setActiveCategory(matchedCat);
+    } else if (String(rawCategory || "").trim().toLowerCase() === "cashdircosts" && !isPassThrough) {
+      setActiveCategory("cashContractors");
     } else if (popstateTick > 0) {
       setActiveCategory("cashConfInc");
     }
@@ -203,7 +219,13 @@ export default function CashflowBreakdownView({
     }
 
     setUrlHydratedKey(hydrateKey);
-  }, [dataReady, urlHydratedKey, hydrateKey, popstateTick, cashCategories, availableMonths, defaultMonthIdx, hasUserSelectedMonth]);
+  }, [dataReady, urlHydratedKey, hydrateKey, popstateTick, cashCategories, availableMonths, defaultMonthIdx, hasUserSelectedMonth, isPassThrough]);
+
+  useEffect(() => {
+    if (!isPassThrough && activeCategory === "cashDirCosts") {
+      setActiveCategory("cashContractors");
+    }
+  }, [isPassThrough, activeCategory]);
 
   useEffect(() => {
     if (!dataReady || urlHydratedKey !== hydrateKey) return;
@@ -273,12 +295,19 @@ export default function CashflowBreakdownView({
       const divVal = sumRows(["dividends as salary outgoing", "dividends as salary adjustment"], ["dividends_outgoing", "dividends_adjustment"]);
       return salVal + divVal;
     }
-    if (activeCategory === "cashContractors") return sumRows(["contractors outgoing", "contractors adjustment"], ["contractors_outgoing", "contractors_adjustment"]);
+    if (activeCategory === "cashContractors") {
+      return isPassThrough
+        ? sumRows(["contractors outgoing", "contractors adjustment"], ["contractors_outgoing", "contractors_adjustment"])
+        : sumRows(
+            ["contractors outgoing", "contractors adjustment", "direct costs outgoing", "direct costs adjustment"],
+            ["contractors_outgoing", "contractors_adjustment", "direct_costs_outgoing", "direct_costs_adjustment"]
+          );
+    }
     if (activeCategory === "cashOutgoings") return sumRows(["other expenses outgoing", "other expenses adjustment"], ["other_expenses_outgoing", "other_expenses_adjustment"]);
     if (activeCategory === "cashTaxes") return sumRows(["corporation tax", "corporation tax adjustment", "vat", "vat adjustment"], ["corp_tax", "corp_tax_adjustment", "vat", "vat_adjustment"]);
     if (activeCategory === "cashOther") return sumRows(["non-operating income", "non-operating expenses", "other cash movements", "other adjustments"], ["non_op_income", "non_op_income_adjustment", "non_op_expenses", "non_op_expenses_adjustment", "other_cash_movements", "other_cash_adjustments"]);
     return null;
-  }, [data, activeCategory, selectedMonthIdx, availableMonths, getRowValue]);
+  }, [data, activeCategory, selectedMonthIdx, availableMonths, getRowValue, isPassThrough]);
 
   // Invoices Sent Data (Confirmed & Pipeline lists)
   const invoicesSentData = useMemo(() => {
@@ -339,7 +368,51 @@ export default function CashflowBreakdownView({
     }
 
     if (activeCategory === "cashContractors" && isNotesMode) {
-      return CashDeepDiveEngine.getOutgoingsCash(targetDate, "cashContractors", keyData);
+      const rawVat = Number(keyData?.taxMeta?.vatRate ?? keyData?.vatRate);
+      const vatRate = Number.isFinite(rawVat) ? (rawVat > 1 ? rawVat / 100 : rawVat) : 0.2;
+      const outgTxns = CashDeepDiveEngine.getOutgoingsCash(targetDate, "cashContractors", keyData, vatRate);
+      const jobCash = isPassThrough
+        ? []
+        : CashDeepDiveEngine.getJobCash(allJobs, targetDate, "cashDirCosts", vatRate, false);
+      const mappedJobs = jobCash.map((j, jIdx) => {
+        const jobCtx = j.jobLabel || (j.client ? `${j.client} – ${j.name || ""}` : (j.name || ""));
+        const baseDesc = jobCtx && j.billDesc && j.billDesc !== jobCtx
+          ? `${jobCtx} — ${j.billDesc}`
+          : (jobCtx || j.billDesc || j.desc || "—");
+        const pipeTag = j.jobStatus === "pipeline" ? ` (${j.likelihood || "50%"} pipeline)` : "";
+        return {
+          payDate: j.payDate,
+          vendor: j.vendor || j.name || "—",
+          contractorName: j.vendor || j.name || "—",
+          contractorKey: `job_${String(j.jobKey || jobCtx || jIdx).toLowerCase()}_${String(j.vendor || j.name || "").toLowerCase()}`,
+          isJobDirectCost: true,
+          itemDesc: `${baseDesc}${pipeTag}`,
+          amountNet: j.amountNet ?? j.amount,
+          vatAmount: j.vatAmount ?? 0,
+          amount: j.amount,
+          recDate: j.recDate || "",
+          status: j.status || "",
+          isPartPayment: Boolean(j.isPartPayment),
+        };
+      });
+      const toTs = (d) => {
+        if (d instanceof Date && !isNaN(d.getTime())) return d.getTime();
+        const parsed = CashDeepDiveEngine.parsePayDate(d);
+        return parsed && !isNaN(parsed.getTime()) ? parsed.getTime() : 0;
+      };
+      return [...outgTxns, ...mappedJobs].sort((a, b) => {
+        const aCos = /^making\s+up\s+cos\b/i.test(String(a.vendor || a.contractorName || "").trim());
+        const bCos = /^making\s+up\s+cos\b/i.test(String(b.vendor || b.contractorName || "").trim());
+        if (aCos !== bCos) return aCos ? 1 : -1;
+        const ta = toTs(a.payDate);
+        const tb = toTs(b.payDate);
+        if (ta !== tb) return ta - tb;
+        return String(a.vendor || a.contractorName || "").localeCompare(
+          String(b.vendor || b.contractorName || ""),
+          undefined,
+          { sensitivity: "base" }
+        );
+      });
     }
 
     if (activeCategory === "cashOutgoings") {
@@ -348,6 +421,7 @@ export default function CashflowBreakdownView({
 
     if (activeCategory === "cashContractors") {
       const results = [];
+      let makingUpCosItem = null;
       const isCon = true;
       const items = keyData?.outgoings?.contractors || [];
       const headers = keyData?.outgoings?.headers || {};
@@ -438,14 +512,44 @@ export default function CashflowBreakdownView({
                   cosAmount *= 1 + (Number(keyData?.taxMeta?.vatRate ?? keyData?.vatRate) || 0.2);
                 }
                 cosAmount = -Math.abs(cosAmount);
-                results.push({
+                makingUpCosItem = {
                   name: "Making up CoS amount",
                   amount: Math.round(cosAmount),
-                });
+                };
               }
             }
           }
         }
+      }
+
+      if (!isPassThrough) {
+        const rawVat = Number(keyData?.taxMeta?.vatRate ?? keyData?.vatRate);
+        const vatRate = Number.isFinite(rawVat) ? (rawVat > 1 ? rawVat / 100 : rawVat) : 0.2;
+        const jobCash = CashDeepDiveEngine.getJobCash(allJobs, targetDate, "cashDirCosts", vatRate, false);
+        for (const j of jobCash) {
+          const jobCtx = j.jobLabel || (j.client ? `${j.client} – ${j.name || ""}` : (j.name || ""));
+          const subParts = [
+            jobCtx,
+            j.billDesc && j.billDesc !== jobCtx ? j.billDesc : "",
+            j.payDate ? `Expected ${DeepDiveEngine.formatShortDate(j.payDate)}` : "",
+            j.jobStatus === "pipeline" ? `${j.likelihood || "50%"} pipeline` : "",
+            j.status || "",
+          ].filter(Boolean);
+          const subText = subParts.join(" • ");
+          results.push({
+            name: j.vendor || j.name || "Contractor TBC",
+            subLabel: subText,
+            desc: subText,
+            amount: Math.round((Number(j.amount) || 0) * 100) / 100,
+          });
+        }
+        results.sort((a, b) =>
+          String(a.name || "").localeCompare(String(b.name || ""), undefined, { sensitivity: "base" })
+        );
+      }
+
+      if (makingUpCosItem) {
+        results.push(makingUpCosItem);
       }
 
       return results;
@@ -537,6 +641,65 @@ export default function CashflowBreakdownView({
     return listData.reduce((acc, i) => acc + (i.amount || 0), 0);
   }, [activeCategory, invoicesSentData, listData]);
 
+  // Group Notes-mode contractor payments by canonical contractor so multi-payment months expand cleanly
+  const groupedNotesContractors = useMemo(() => {
+    if (activeCategory !== "cashContractors" || !isNotesMode || !Array.isArray(listData)) return [];
+    const groupsMap = new Map();
+    listData.forEach((item, idx) => {
+      const vendorName = String(item.vendor || item.contractorName || "—").trim();
+      const isCos = /^making\s+up\s+cos\b/i.test(vendorName);
+      const groupKey = isCos
+        ? "making_up_cos"
+        : (item.contractorKey || (item.isJobDirectCost ? `job_${idx}` : `vendor_${vendorName.toLowerCase()}`));
+      if (!groupsMap.has(groupKey)) {
+        groupsMap.set(groupKey, {
+          key: `cf_con_grp_${groupKey}`,
+          groupKey,
+          vendor: vendorName,
+          isCos,
+          items: [],
+        });
+      }
+      groupsMap.get(groupKey).items.push(item);
+    });
+
+    const round2 = (v) => Math.round((Number(v) || 0) * 100) / 100;
+    const toTs = (d) => {
+      if (d instanceof Date && !isNaN(d.getTime())) return d.getTime();
+      const parsed = CashDeepDiveEngine.parsePayDate(d);
+      return parsed && !isNaN(parsed.getTime()) ? parsed.getTime() : 0;
+    };
+
+    const groups = Array.from(groupsMap.values()).map((g) => {
+      const sortedItems = [...g.items].sort((a, b) => toTs(a.payDate) - toTs(b.payDate));
+      const amountNet = round2(sortedItems.reduce((s, it) => s + (Number(it.amountNet) || 0), 0));
+      const vatAmount = round2(sortedItems.reduce((s, it) => s + (Number(it.vatAmount) || 0), 0));
+      const amount = round2(sortedItems.reduce((s, it) => s + (Number(it.amount) || 0), 0));
+      const formattedDates = sortedItems
+        .map((it) => DeepDiveEngine.formatShortDate(it.payDate))
+        .filter(Boolean);
+      const uniqueDates = Array.from(new Set(formattedDates));
+      const payDateSummary = uniqueDates.length === 1
+        ? uniqueDates[0]
+        : (formattedDates.length > 1 ? `${formattedDates[0]} – ${formattedDates[formattedDates.length - 1]}` : "—");
+      return {
+        ...g,
+        items: sortedItems,
+        amountNet,
+        vatAmount,
+        amount,
+        payDateSummary,
+        earliestTs: toTs(sortedItems[0]?.payDate),
+      };
+    });
+
+    return groups.sort((a, b) => {
+      if (a.isCos !== b.isCos) return a.isCos ? 1 : -1;
+      if (a.earliestTs !== b.earliestTs) return a.earliestTs - b.earliestTs;
+      return a.vendor.localeCompare(b.vendor, undefined, { sensitivity: "base" });
+    });
+  }, [activeCategory, isNotesMode, listData]);
+
   // Final Total to display: Use sheet target if available, otherwise computed sum
   const finalDisplayTotal = sheetTargetTotal !== null ? sheetTargetTotal : computedSum;
   const manualAdjustment = finalDisplayTotal - computedSum;
@@ -550,7 +713,9 @@ export default function CashflowBreakdownView({
       cashConfInc: ["cash_incoming_adjustment", "confirmed_cash_incoming"],
       cashPipeInc: ["pipeline_cash_incoming"],
       cashSalaries: ["salaries_adjustment", "dividends_adjustment", "salaries_outgoing", "dividends_outgoing"],
-      cashContractors: ["contractors_adjustment", "contractors_outgoing"],
+      cashContractors: isPassThrough
+        ? ["contractors_adjustment", "contractors_outgoing"]
+        : ["contractors_adjustment", "direct_costs_adjustment", "contractors_outgoing", "direct_costs_outgoing"],
       cashDirCosts: ["direct_costs_adjustment", "direct_costs_outgoing"],
       cashOutgoings: ["other_expenses_adjustment", "other_expenses_outgoing"],
       cashTaxes: ["corp_tax_adjustment", "vat_adjustment", "corp_tax", "vat"],
@@ -558,38 +723,32 @@ export default function CashflowBreakdownView({
     };
 
     const targetKeys = categoryMetricMap[activeCategory];
-    let note = "";
-    if (targetKeys) {
-      // 1. Check inclRows
-      for (const mKey of targetKeys) {
-        const r = inclRows.find((row) => row?.metricKey === mKey);
-        const cellNote = getRowNote(r, selectedMonthIdx);
-        if (cellNote) {
-          note = cellNote;
-          break;
+    const uniqueNotes = [];
+    const seen = new Set();
+    const pushExtractedNotes = (cellNote) => {
+      if (!cellNote) return;
+      for (const m of String(cellNote).matchAll(/\[Note:\s*([^\]]+)\]/gi)) {
+        const txt = m[1]?.trim();
+        if (txt && !seen.has(txt)) {
+          seen.add(txt);
+          uniqueNotes.push(txt);
         }
       }
-      // 2. Fall back to exclRows
-      if (!note) {
-        for (const mKey of targetKeys) {
-          const r = exclRows.find((row) => row?.metricKey === mKey);
-          const cellNote = getRowNote(r, selectedMonthIdx);
-          if (cellNote) {
-            note = cellNote;
-            break;
-          }
-        }
+    };
+    if (targetKeys) {
+      for (const mKey of targetKeys) {
+        const inclR = inclRows.find((row) => row?.metricKey === mKey);
+        const exclR = exclRows.find((row) => row?.metricKey === mKey);
+        const noteText = getRowNote(inclR, selectedMonthIdx) || getRowNote(exclR, selectedMonthIdx);
+        pushExtractedNotes(noteText);
       }
     }
 
-    if (note) {
-      const match = note.match(/\[Note:\s*([^\]]+)\]/i);
-      if (match && match[1]?.trim()) {
-        return `Manual adjustment (${match[1].trim()})`;
-      }
+    if (uniqueNotes.length > 0) {
+      return `Manual adjustment (${uniqueNotes.join("; ")})`;
     }
     return "Manual adjustment";
-  }, [data, activeCategory, selectedMonthIdx]);
+  }, [data, activeCategory, selectedMonthIdx, isPassThrough]);
 
   const isTableLayout = ["cashConfInc", "cashPipeInc", "cashDirCosts"].includes(activeCategory);
 
@@ -663,7 +822,7 @@ export default function CashflowBreakdownView({
         rows.push([
           DeepDiveEngine.formatShortDate(item.payDate),
           item.vendor || item.contractorName || "",
-          item.itemDesc || item.rawDesc || "",
+          item.itemDesc || "",
           item.amountNet || 0,
           item.vatAmount || 0,
           item.amount || 0,
@@ -752,135 +911,159 @@ export default function CashflowBreakdownView({
 
   return (
     <div style={{ display: "flex", flexDirection: "column", width: "100%", fontFamily: "var(--font-pulse-sans)" }}>
-      {/* Top Header Bar matching original app */}
+      {/* Top Header Bar */}
       <div
-        className="breakdown-header-bar"
+        className="portal-page-header breakdown-header-bar"
         style={{
           display: "flex",
-          alignItems: "center",
-          gap: "0.75rem",
-          flexWrap: "wrap",
-          marginBottom: "1.5rem",
+          flexDirection: "column",
+          gap: "8px",
+          padding: "0.25rem 0",
+          marginBottom: "1.25rem",
         }}
       >
-        <h1 style={{ margin: 0, fontSize: "1.45rem", fontWeight: 700, color: "#0047AB" }}>
-          Cash breakdowns
-        </h1>
-
-        {/* Category Dropdown */}
-        <select
-          className="breakdown-select"
-          value={activeCategory}
-          onChange={(e) => setActiveCategory(e.target.value)}
-          style={dropdownStyle}
-        >
-          {cashCategories.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.name}
-            </option>
-          ))}
-        </select>
-
-        {/* Month Dropdown */}
-        <select
-          className="breakdown-select"
-          value={selectedMonthIdx}
-          onChange={(e) => {
-            setHasUserSelectedMonth(true);
-            setSelectedMonthIdx(parseInt(e.target.value, 10));
+        <div
+          className="portal-title-row"
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "8px 12px",
+            width: "100%",
           }}
-          style={dropdownStyle}
         >
-          {availableMonths.map((m, idx) => (
-            <option key={idx} value={idx}>
-              {m}
-            </option>
-          ))}
-        </select>
+          <h1 style={{ margin: 0, fontSize: "1.45rem", fontWeight: 700, color: "#0047AB" }}>
+            Cash breakdowns
+          </h1>
 
-        <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: "10px" }}>
-          {(() => {
-            const noteKey = buildScreenNoteKey("cash");
-            const noteSum = getEntitySummary(noteKey);
-            return (
-              <PulseNoteTrigger
-                variant="toolbar"
-                count={noteSum?.count || 0}
-                openNotifyCount={noteSum?.openNotifyCount || 0}
-                unreadReplyCount={noteSum?.unreadReplyCount || 0}
-                latestSnippet={noteSum?.latestSnippet || ""}
-                onClick={() =>
-                  openNotes({
-                    scopeType: "screen",
-                    entityType: "cash",
-                    entityKey: noteKey,
-                    entityLabel: "Cashflow forecast",
-                    drawerTitle: "Cashflow notes",
-                    contextMeta: { subView: "cashBreakdown" },
-                  })
-                }
-              />
-            );
-          })()}
-          {/* CSV Download Button */}
-          <button
-            type="button"
-            onClick={handleDownloadCSV}
-            title="Download CSV"
-            style={{
-              background: "transparent",
-              border: "none",
-              cursor: "pointer",
-              padding: "4px",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              color: "#0047AB",
-            }}
-          >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-              <polyline points="7 10 12 15 17 10" />
-              <line x1="12" y1="15" x2="12" y2="3" />
-            </svg>
-          </button>
-
-          {/* Refresh Button */}
-          <button
-            type="button"
-            className="refresh-btn no-click-spinner"
-            onClick={onRefresh}
-            disabled={isLoading}
-            title="Refresh data"
-            style={{
-              background: "transparent",
-              border: "none",
-              cursor: "pointer",
-              padding: "4px",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              color: "#0047AB",
-            }}
-          >
-            <svg
-              width="20"
-              height="20"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
+          <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+            {(() => {
+              const noteKey = buildScreenNoteKey("cash");
+              const noteSum = getEntitySummary(noteKey);
+              return (
+                <PulseNoteTrigger
+                  variant="toolbar"
+                  count={noteSum?.count || 0}
+                  openNotifyCount={noteSum?.openNotifyCount || 0}
+                  unreadReplyCount={noteSum?.unreadReplyCount || 0}
+                  latestSnippet={noteSum?.latestSnippet || ""}
+                  onClick={() =>
+                    openNotes({
+                      scopeType: "screen",
+                      entityType: "cash",
+                      entityKey: noteKey,
+                      entityLabel: "Cashflow forecast",
+                      drawerTitle: "Cashflow notes",
+                      contextMeta: { subView: "cashBreakdown" },
+                    })
+                  }
+                />
+              );
+            })()}
+            {/* CSV Download Button */}
+            <button
+              type="button"
+              onClick={handleDownloadCSV}
+              title="Download CSV"
               style={{
-                animation: isLoading ? "spin 1s linear infinite" : "none",
+                background: "transparent",
+                border: "none",
+                cursor: "pointer",
+                padding: "4px",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                color: "#0047AB",
               }}
             >
-              <path d="M23 4v6h-6" />
-              <path d="M1 20v-6h6" />
-              <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
-            </svg>
-          </button>
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" y1="15" x2="12" y2="3" />
+              </svg>
+            </button>
+
+            {/* Refresh Button */}
+            <button
+              type="button"
+              className="refresh-btn no-click-spinner"
+              onClick={onRefresh}
+              disabled={isLoading}
+              title="Refresh data"
+              style={{
+                background: "transparent",
+                border: "none",
+                cursor: "pointer",
+                padding: "4px",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                color: "#0047AB",
+              }}
+            >
+              <svg
+                width="20"
+                height="20"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                style={{
+                  animation: isLoading ? "spin 1s linear infinite" : "none",
+                }}
+              >
+                <path d="M23 4v6h-6" />
+                <path d="M1 20v-6h6" />
+                <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        {/* Row 2: Category & Month Selectors */}
+        <div
+          className="portal-subbar-row breakdown-controls-row"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "8px 10px",
+            width: "100%",
+          }}
+        >
+          {/* Category Dropdown */}
+          <select
+            className="breakdown-select"
+            value={activeCategory}
+            onChange={(e) => setActiveCategory(e.target.value)}
+            style={dropdownStyle}
+          >
+            {cashCategories.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+
+          {/* Month Dropdown */}
+          <select
+            className="breakdown-select"
+            value={selectedMonthIdx}
+            onChange={(e) => {
+              setHasUserSelectedMonth(true);
+              setSelectedMonthIdx(parseInt(e.target.value, 10));
+            }}
+            style={dropdownStyle}
+          >
+            {availableMonths.map((m, idx) => (
+              <option key={idx} value={idx}>
+                {m}
+              </option>
+            ))}
+          </select>
         </div>
       </div>
 
@@ -891,7 +1074,7 @@ export default function CashflowBreakdownView({
         {activeCategory === "cashInvoicesSent" ? (
           <div>
             {(invoicesSentData?.confirmed?.length > 0 || invoicesSentData?.pipeline?.length > 0) ? (
-              <div className="breakdown-scroll-wrapper" style={{ width: "100%", maxWidth: "100%", marginTop: "1rem", marginBottom: "2rem", overflowX: "auto" }}>
+              <div className="breakdown-scroll-wrapper" style={{ width: "100%", maxWidth: "100%", marginTop: "1rem", marginBottom: "2rem", overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
                 <table style={{ width: "100%", minWidth: "640px", borderCollapse: "collapse", fontSize: "14px" }}>
                   {/* Confirmed Section */}
                   {invoicesSentData?.confirmed?.length > 0 && (
@@ -995,13 +1178,13 @@ export default function CashflowBreakdownView({
           </div>
         ) : (activeCategory === "cashContractors" && isNotesMode) ? (
           /* Detailed Contractor Payments Table (Notes Metadata Mode) */
-          <div className="breakdown-scroll-wrapper" style={{ width: "100%", maxWidth: "100%", overflowX: "auto", paddingBottom: "10px" }}>
+          <div className="breakdown-scroll-wrapper" style={{ width: "100%", maxWidth: "100%", overflowX: "auto", WebkitOverflowScrolling: "touch", paddingBottom: "10px" }}>
             <table style={{ width: "100%", minWidth: "860px", borderCollapse: "collapse", textAlign: "left", fontSize: "0.95em" }}>
               <thead>
                 {/* Header Total Row */}
                 <tr>
                   <td colSpan={3} style={{ fontWeight: 700, color: "#0047AB", fontSize: "1.1rem", textAlign: "left", padding: "10px 10px 10px 0", borderBottom: "1px solid #e5e7eb" }}>
-                    Contractor payments ({listData.length} {listData.length === 1 ? "transaction" : "transactions"})
+                    Contractor payments ({groupedNotesContractors.length} {groupedNotesContractors.length === 1 ? "contractor" : "contractors"})
                   </td>
                   <td style={{ fontWeight: 600, color: "#111827", fontSize: "1rem", textAlign: "right", padding: "10px 10px", borderBottom: "1px solid #e5e7eb", whiteSpace: "nowrap" }}>
                     {formatMoney(listData.reduce((sum, item) => sum + (item.amountNet || 0), 0))}
@@ -1036,43 +1219,147 @@ export default function CashflowBreakdownView({
                       </p>
                     </td>
                   </tr>
-                ) : listData.length === 0 ? (
+                ) : groupedNotesContractors.length === 0 ? (
                   <tr>
                     <td colSpan={8} style={{ padding: "2.5rem 0", textAlign: "center", color: "#94a3b8", fontSize: "14px" }}>
                       No contractor transactions in this period.
                     </td>
                   </tr>
                 ) : (
-                  listData.map((item, idx) => (
-                    <tr key={idx} style={{ borderBottom: "1px solid #f1f5f9" }}>
-                      <td style={{ padding: "12px 10px 12px 0", color: "#6b7280", whiteSpace: "nowrap" }}>
-                        {DeepDiveEngine.formatShortDate(item.payDate)}
-                      </td>
-                      <td style={{ padding: "12px 10px", fontWeight: 600, color: "#111827", whiteSpace: "nowrap" }}>
-                        {item.vendor || item.contractorName || "—"}
-                      </td>
-                      <td style={{ padding: "12px 10px", color: "#475569", minWidth: "220px" }}>
-                        {item.itemDesc || item.rawDesc || "—"}
-                      </td>
-                      <td style={{ padding: "12px 10px", textAlign: "right", color: "#111827", whiteSpace: "nowrap" }}>
-                        <div>{formatMoney(item.amountNet)}</div>
-                        <div style={{ fontSize: "0.78em", color: "#94a3b8", marginTop: "2px" }}>ex</div>
-                      </td>
-                      <td style={{ padding: "12px 10px", textAlign: "right", color: "#475569", whiteSpace: "nowrap" }}>
-                        <div>{formatMoney(item.vatAmount)}</div>
-                        <div style={{ fontSize: "0.78em", color: "#94a3b8", marginTop: "2px" }}>VAT</div>
-                      </td>
-                      <td style={{ padding: "12px 10px", textAlign: "right", fontWeight: 700, color: "#0047AB", whiteSpace: "nowrap" }}>
-                        {formatMoney(item.amount)}
-                      </td>
-                      <td style={{ padding: "12px 10px", color: "#6b7280", whiteSpace: "nowrap" }}>
-                        {item.recDate ? DeepDiveEngine.formatShortDate(item.recDate) : "—"}
-                      </td>
-                      <td style={{ padding: "12px 0 12px 10px", textAlign: "right", whiteSpace: "nowrap" }}>
-                        {renderStatusBadge(item.status, item.isPartPayment)}
-                      </td>
-                    </tr>
-                  ))
+                  groupedNotesContractors.map((group) => {
+                    if (group.items.length === 1) {
+                      const item = group.items[0];
+                      return (
+                        <tr key={group.key} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                          <td style={{ padding: "12px 10px 12px 0", color: "#6b7280", whiteSpace: "nowrap" }}>
+                            {DeepDiveEngine.formatShortDate(item.payDate)}
+                          </td>
+                          <td style={{ padding: "12px 10px", fontWeight: 600, color: "#111827", whiteSpace: "nowrap" }}>
+                            {item.vendor || item.contractorName || "—"}
+                          </td>
+                          <td style={{ padding: "12px 10px", color: "#475569", minWidth: "220px" }}>
+                            {item.itemDesc || "—"}
+                          </td>
+                          <td style={{ padding: "12px 10px", textAlign: "right", color: "#111827", whiteSpace: "nowrap" }}>
+                            <div>{formatMoney(item.amountNet)}</div>
+                            <div style={{ fontSize: "0.78em", color: "#94a3b8", marginTop: "2px" }}>ex</div>
+                          </td>
+                          <td style={{ padding: "12px 10px", textAlign: "right", color: "#475569", whiteSpace: "nowrap" }}>
+                            <div>{formatMoney(item.vatAmount)}</div>
+                            <div style={{ fontSize: "0.78em", color: "#94a3b8", marginTop: "2px" }}>VAT</div>
+                          </td>
+                          <td style={{ padding: "12px 10px", textAlign: "right", fontWeight: 700, color: "#0047AB", whiteSpace: "nowrap" }}>
+                            {formatMoney(item.amount)}
+                          </td>
+                          <td style={{ padding: "12px 10px", color: "#6b7280", whiteSpace: "nowrap" }}>
+                            {item.recDate ? DeepDiveEngine.formatShortDate(item.recDate) : "—"}
+                          </td>
+                          <td style={{ padding: "12px 0 12px 10px", textAlign: "right", whiteSpace: "nowrap" }}>
+                            {renderStatusBadge(item.status, item.isPartPayment)}
+                          </td>
+                        </tr>
+                      );
+                    }
+
+                    const isExpanded = Boolean(openAccordions[group.key]);
+                    return (
+                      <React.Fragment key={group.key}>
+                        <tr
+                          onClick={() => toggleAccordion(group.key)}
+                          style={{
+                            borderBottom: isExpanded ? "1px solid #e2e8f0" : "1px solid #f1f5f9",
+                            cursor: "pointer",
+                            background: isExpanded ? "#f8fafc" : "transparent",
+                            transition: "background 0.15s ease",
+                            userSelect: "none",
+                          }}
+                        >
+                          <td style={{ padding: "12px 10px 12px 0", color: "#6b7280", whiteSpace: "nowrap" }}>
+                            {group.payDateSummary}
+                          </td>
+                          <td style={{ padding: "12px 10px", fontWeight: 600, color: "#111827", whiteSpace: "nowrap" }}>
+                            <div style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
+                              <span
+                                style={{
+                                  fontSize: "10px",
+                                  color: "#64748b",
+                                  transition: "transform 0.15s ease",
+                                  transform: isExpanded ? "rotate(0deg)" : "rotate(-90deg)",
+                                  display: "inline-block",
+                                }}
+                              >
+                                ▼
+                              </span>
+                              <span>{group.vendor}</span>
+                              <span
+                                style={{
+                                  fontSize: "11px",
+                                  padding: "1px 7px",
+                                  borderRadius: "10px",
+                                  background: "#e2e8f0",
+                                  color: "#475569",
+                                  fontWeight: 500,
+                                }}
+                              >
+                                {group.items.length} payments
+                              </span>
+                            </div>
+                          </td>
+                          <td style={{ padding: "12px 10px", color: "#64748b", fontSize: "0.9em", minWidth: "220px" }}>
+                            {isExpanded ? "Multiple payments" : "Multiple payments — select to expand"}
+                          </td>
+                          <td style={{ padding: "12px 10px", textAlign: "right", color: "#111827", whiteSpace: "nowrap" }}>
+                            <div>{formatMoney(group.amountNet)}</div>
+                            <div style={{ fontSize: "0.78em", color: "#94a3b8", marginTop: "2px" }}>ex</div>
+                          </td>
+                          <td style={{ padding: "12px 10px", textAlign: "right", color: "#475569", whiteSpace: "nowrap" }}>
+                            <div>{formatMoney(group.vatAmount)}</div>
+                            <div style={{ fontSize: "0.78em", color: "#94a3b8", marginTop: "2px" }}>VAT</div>
+                          </td>
+                          <td style={{ padding: "12px 10px", textAlign: "right", fontWeight: 700, color: "#0047AB", whiteSpace: "nowrap" }}>
+                            {formatMoney(group.amount)}
+                          </td>
+                          <td style={{ padding: "12px 10px", color: "#94a3b8", whiteSpace: "nowrap" }}>—</td>
+                          <td style={{ padding: "12px 0 12px 10px", textAlign: "right", color: "#94a3b8", whiteSpace: "nowrap" }}>—</td>
+                        </tr>
+                        {isExpanded && group.items.map((tx, tIdx) => (
+                          <tr
+                            key={`${group.key}-tx-${tIdx}`}
+                            style={{
+                              borderBottom: tIdx === group.items.length - 1 ? "1px solid #cbd5e1" : "1px dashed #e2e8f0",
+                              background: "#f8fafc",
+                            }}
+                          >
+                            <td style={{ padding: "9px 10px 9px 14px", color: "#64748b", fontSize: "0.9em", whiteSpace: "nowrap" }}>
+                              <span style={{ color: "#94a3b8", marginRight: "6px" }}>↳</span>
+                              {DeepDiveEngine.formatShortDate(tx.payDate)}
+                            </td>
+                            <td style={{ padding: "9px 10px", color: "#475569", fontSize: "0.9em", whiteSpace: "nowrap" }}>
+                              {tx.vendor || tx.contractorName || "—"}
+                            </td>
+                            <td style={{ padding: "9px 10px", color: "#475569", fontSize: "0.9em", minWidth: "220px" }}>
+                              {tx.itemDesc || "—"}
+                            </td>
+                            <td style={{ padding: "9px 10px", textAlign: "right", color: "#334155", fontSize: "0.9em", whiteSpace: "nowrap" }}>
+                              {formatMoney(tx.amountNet)}
+                            </td>
+                            <td style={{ padding: "9px 10px", textAlign: "right", color: "#64748b", fontSize: "0.9em", whiteSpace: "nowrap" }}>
+                              {formatMoney(tx.vatAmount)}
+                            </td>
+                            <td style={{ padding: "9px 10px", textAlign: "right", fontWeight: 600, color: "#0047AB", fontSize: "0.92em", whiteSpace: "nowrap" }}>
+                              {formatMoney(tx.amount)}
+                            </td>
+                            <td style={{ padding: "9px 10px", color: "#64748b", fontSize: "0.9em", whiteSpace: "nowrap" }}>
+                              {tx.recDate ? DeepDiveEngine.formatShortDate(tx.recDate) : "—"}
+                            </td>
+                            <td style={{ padding: "9px 0 9px 10px", textAlign: "right", fontSize: "0.9em", whiteSpace: "nowrap" }}>
+                              {renderStatusBadge(tx.status, tx.isPartPayment)}
+                            </td>
+                          </tr>
+                        ))}
+                      </React.Fragment>
+                    );
+                  })
                 )}
                 {/* Manual Adjustment Row if applicable */}
                 {Math.abs(manualAdjustment) > 2 && (
@@ -1091,7 +1378,7 @@ export default function CashflowBreakdownView({
           </div>
         ) : isTableLayout ? (
           /* 2. Confirmed Cash / Pipeline Cash / Direct Cost Payments: Table matching original buildJobCashHtml */
-          <div className="breakdown-scroll-wrapper" style={{ width: "100%", maxWidth: "100%", overflowX: "auto", paddingBottom: "10px" }}>
+          <div className="breakdown-scroll-wrapper" style={{ width: "100%", maxWidth: "100%", overflowX: "auto", WebkitOverflowScrolling: "touch", paddingBottom: "10px" }}>
             <table style={{ width: "100%", minWidth: "600px", borderCollapse: "collapse", textAlign: "left", fontSize: "0.95em", whiteSpace: "nowrap" }}>
               <thead>
                 <tr style={{ background: "#f8fafc", color: "#64748b", borderBottom: "2px solid #e2e8f0", fontSize: "12px" }}>
@@ -1320,7 +1607,7 @@ export default function CashflowBreakdownView({
                       </div>
 
                       {isExpanded && (
-                        <div style={{ borderTop: "1px solid #e2e8f0", background: "#ffffff", overflowX: "auto" }}>
+                        <div className="breakdown-scroll-wrapper" style={{ borderTop: "1px solid #e2e8f0", background: "#ffffff", overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
                           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12.5px" }}>
                             <thead>
                               <tr style={{ background: "#f8fafc", color: "#64748b", borderBottom: "1px solid #e2e8f0", textAlign: "left" }}>
@@ -1445,8 +1732,8 @@ export default function CashflowBreakdownView({
           </div>
         ) : (
           /* 3. Simple List (Salaries, Contractors, Outgoings, Taxes) matching original buildSimpleListHtml */
-          <div className="breakdown-scroll-wrapper" style={{ width: "100%", maxWidth: "100%", overflowX: "auto" }}>
-            <table style={{ width: "100%", minWidth: "320px", borderCollapse: "collapse", fontSize: "14px" }}>
+          <div className="breakdown-scroll-wrapper" style={{ width: "100%", maxWidth: "100%", overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
+            <table className="cash-simple-list-table" style={{ width: "100%", minWidth: "320px", borderCollapse: "collapse", fontSize: "14px" }}>
               <thead>
                 <tr>
                   <th style={{ padding: "10px 48px 10px 0", borderBottom: "1px solid #e5e7eb", textAlign: "left" }}></th>
@@ -1475,7 +1762,12 @@ export default function CashflowBreakdownView({
                   listData.map((item, idx) => (
                     <tr key={idx} style={{ borderBottom: "1px solid #f1f5f9" }}>
                       <td style={{ padding: "12px 48px 12px 0", fontSize: "15px", fontWeight: 500, color: "#111827", textAlign: "left" }}>
-                        {item.name || item.client}
+                        <div>{item.name || item.client}</div>
+                        {item.subLabel && (
+                          <div style={{ fontSize: "12.5px", color: "#64748b", fontWeight: 400, marginTop: "2px" }}>
+                            {item.subLabel}
+                          </div>
+                        )}
                       </td>
                       <td style={{ padding: "12px 0", fontSize: "15px", fontWeight: 700, color: "#0047AB", textAlign: "right", whiteSpace: "nowrap" }}>
                         {formatMoney(item.amount)}
@@ -1501,13 +1793,27 @@ export default function CashflowBreakdownView({
 
       <style jsx>{`
         @media (max-width: 640px) {
+          .portal-title-row h1 {
+            font-size: 1.25rem !important;
+            line-height: 1.25 !important;
+          }
           .breakdown-header-bar {
             gap: 0.5rem !important;
           }
+          .breakdown-controls-row {
+            gap: 8px !important;
+          }
           .breakdown-select {
+            flex: 1 1 150px;
+            min-width: 0;
             max-width: 100%;
             box-sizing: border-box;
             padding: 0.45rem 0.65rem !important;
+            font-size: 0.92rem !important;
+          }
+          .cash-simple-list-table th:first-child,
+          .cash-simple-list-table td:first-child {
+            padding-right: 16px !important;
           }
         }
       `}</style>

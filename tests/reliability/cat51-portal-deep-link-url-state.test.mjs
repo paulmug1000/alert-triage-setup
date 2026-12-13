@@ -229,6 +229,7 @@ test("Cat51.6: OAuth entry/callback routes and all 14 portal view components wir
     "components/portal/CashflowBreakdownView.jsx",
     "components/portal/PortalJobsView.jsx",
     "components/portal/PortalInvoicesView.jsx",
+    "components/portal/PortalDirectCostsView.jsx",
     "components/portal/PortalOutgoingsView.jsx",
     "components/portal/PortalSalariesView.jsx",
     "components/portal/PortalNBToFindView.jsx",
@@ -244,8 +245,8 @@ test("Cat51.6: OAuth entry/callback routes and all 14 portal view components wir
     assert.ok(src.includes("usePortalPopstateTick"), `${viewRel} must import and call usePortalPopstateTick`);
   }
 
-  // Ensure all 17 portal view slugs exist in VIEW_ALLOWED_PARAM_KEYS
-  assert.equal(Object.keys(VIEW_ALLOWED_PARAM_KEYS).length, 17);
+  // Ensure all 18 portal view slugs exist in VIEW_ALLOWED_PARAM_KEYS
+  assert.equal(Object.keys(VIEW_ALLOWED_PARAM_KEYS).length, 18);
 
   // Ensure PortalOutgoingsView and PortalNBToFindView do not unconditionally overwrite selectedYear via useEffect
   const outgoingsSrc = readRel("components/portal/PortalOutgoingsView.jsx");

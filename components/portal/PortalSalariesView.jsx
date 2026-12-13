@@ -501,20 +501,181 @@ export default function PortalSalariesView({
     <div style={{ display: "flex", flexDirection: "column", gap: "1rem", width: "100%", fontFamily: "var(--font-pulse-sans)" }}>
       {/* Action Bar */}
       <div
+        className="portal-page-header"
         style={{
           display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          flexWrap: "wrap",
-          gap: "1rem",
+          flexDirection: "column",
+          gap: "8px",
           padding: "0.25rem 0",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: "14px" }}>
+        <div
+          className="portal-title-row"
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "8px 12px",
+            width: "100%",
+          }}
+        >
           <h2 style={{ margin: 0, fontSize: "1.45rem", fontWeight: 700, color: "#0047AB" }}>
             Salaries
           </h2>
 
+          {/* Actions */}
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            {isEditing ? (
+              <>
+                <button
+                  type="button"
+                  onClick={handleCancelEdit}
+                  disabled={isSaving}
+                  style={{
+                    background: "#f1f5f9",
+                    border: "1px solid #cbd5e1",
+                    color: "#475569",
+                    padding: "5px 12px",
+                    borderRadius: "6px",
+                    fontSize: "12.5px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                  }}
+                >
+                  Cancel
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleSaveData(false)}
+                  disabled={isSaving}
+                  style={{
+                    background: "#16a34a",
+                    border: "none",
+                    color: "#ffffff",
+                    padding: "5px 16px",
+                    borderRadius: "6px",
+                    fontSize: "12.5px",
+                    fontWeight: 700,
+                    cursor: isSaving ? "wait" : "pointer",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "6px",
+                  }}
+                >
+                  {isSaving ? <Spinner size={14} color="#ffffff" /> : <span>✓</span>}
+                  <span>{isSaving ? "Saving..." : "Save"}</span>
+                </button>
+              </>
+            ) : (
+              !isReadOnly && (
+                <button
+                  type="button"
+                  onClick={handleStartEdit}
+                  title="Edit salaries"
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "6px",
+                    background: "#ffffff",
+                    border: "1px solid #cbd5e1",
+                    borderRadius: "6px",
+                    padding: "5px 12px",
+                    fontSize: "12.5px",
+                    fontWeight: 600,
+                    color: "#0047AB",
+                    cursor: "pointer",
+                  }}
+                >
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
+                    <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
+                  </svg>
+                  <span>Edit</span>
+                </button>
+              )
+            )}
+
+            <PulseNoteTrigger
+              variant="toolbar"
+              title="Employee notes"
+              onClick={() => openAllNotes({ entityType: "employee" })}
+            />
+
+            <button
+              type="button"
+              className="refresh-btn no-click-spinner"
+              onClick={onRefresh}
+              disabled={isLoading || isSaving}
+              title="Refresh data"
+              style={{
+                background: "transparent",
+                border: "none",
+                cursor: "pointer",
+                padding: "6px",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                color: "#0047AB",
+                borderRadius: "50%",
+              }}
+            >
+              <svg
+                width="22"
+                height="22"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                style={{
+                  animation: isLoading ? "spin 1s linear infinite" : "none",
+                }}
+              >
+                <path d="M23 4v6h-6" />
+                <path d="M1 20v-6h6" />
+                <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
+              </svg>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleDownloadCSV}
+              title="Download CSV"
+              style={{
+                background: "transparent",
+                border: "none",
+                cursor: "pointer",
+                padding: "6px",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                color: "#0047AB",
+                borderRadius: "50%",
+              }}
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" y1="15" x2="12" y2="3" />
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        {/* Row 2: Former Employees Toggle */}
+        <div
+          className="portal-subbar-row"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "8px 10px",
+            width: "100%",
+          }}
+        >
           {/* Subtle option to Display Former Employees */}
           <label
             style={{
@@ -556,146 +717,6 @@ export default function PortalSalariesView({
             )}
           </label>
         </div>
-
-        {/* Actions */}
-        <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-          {isEditing ? (
-            <>
-              <button
-                type="button"
-                onClick={handleCancelEdit}
-                disabled={isSaving}
-                style={{
-                  background: "#f1f5f9",
-                  border: "1px solid #cbd5e1",
-                  color: "#475569",
-                  padding: "5px 12px",
-                  borderRadius: "6px",
-                  fontSize: "12.5px",
-                  fontWeight: 600,
-                  cursor: "pointer",
-                }}
-              >
-                Cancel
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleSaveData(false)}
-                disabled={isSaving}
-                style={{
-                  background: "#16a34a",
-                  border: "none",
-                  color: "#ffffff",
-                  padding: "5px 16px",
-                  borderRadius: "6px",
-                  fontSize: "12.5px",
-                  fontWeight: 700,
-                  cursor: isSaving ? "wait" : "pointer",
-                  display: "flex",
-                  alignItems: "center",
-                  gap: "6px",
-                }}
-              >
-                {isSaving ? <Spinner size={14} color="#ffffff" /> : <span>✓</span>}
-                <span>{isSaving ? "Saving..." : "Save"}</span>
-              </button>
-            </>
-          ) : (
-            !isReadOnly && (
-              <button
-                type="button"
-                onClick={handleStartEdit}
-                title="Edit salaries"
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: "6px",
-                  background: "#ffffff",
-                  border: "1px solid #cbd5e1",
-                  borderRadius: "6px",
-                  padding: "5px 12px",
-                  fontSize: "12.5px",
-                  fontWeight: 600,
-                  color: "#0047AB",
-                  cursor: "pointer",
-                }}
-              >
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
-                  <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
-                </svg>
-                <span>Edit</span>
-              </button>
-            )
-          )}
-
-          <PulseNoteTrigger
-            variant="toolbar"
-            title="Employee notes"
-            onClick={() => openAllNotes({ entityType: "employee" })}
-          />
-
-          <button
-            type="button"
-            className="refresh-btn no-click-spinner"
-            onClick={onRefresh}
-            disabled={isLoading || isSaving}
-            title="Refresh data"
-            style={{
-              background: "transparent",
-              border: "none",
-              cursor: "pointer",
-              padding: "6px",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              color: "#0047AB",
-              borderRadius: "50%",
-            }}
-          >
-            <svg
-              width="22"
-              height="22"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              style={{
-                animation: isLoading ? "spin 1s linear infinite" : "none",
-              }}
-            >
-              <path d="M23 4v6h-6" />
-              <path d="M1 20v-6h6" />
-              <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
-            </svg>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleDownloadCSV}
-            title="Download CSV"
-            style={{
-              background: "transparent",
-              border: "none",
-              cursor: "pointer",
-              padding: "6px",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              color: "#0047AB",
-              borderRadius: "50%",
-            }}
-          >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-              <polyline points="7 10 12 15 17 10" />
-              <line x1="12" y1="15" x2="12" y2="3" />
-            </svg>
-          </button>
-        </div>
       </div>
 
       {saveError && (
@@ -713,6 +734,9 @@ export default function PortalSalariesView({
         </div>
       )}
 
+      {/* Mobile horizontal scroll hint */}
+      <div className="portal-table-scroll-hint">Scroll sideways to view all columns →</div>
+
       {/* Main Sheet Table */}
       <div
         style={{
@@ -724,7 +748,7 @@ export default function PortalSalariesView({
           width: "100%",
         }}
       >
-        <div style={{ overflowX: "auto", width: "100%" }}>
+        <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch", width: "100%" }}>
           <table
             style={{
               width: "100%",
@@ -956,6 +980,26 @@ export default function PortalSalariesView({
           </table>
         </div>
       </div>
+      <style jsx>{`
+        .portal-table-scroll-hint {
+          display: none;
+        }
+        @media (max-width: 768px) {
+          .portal-table-scroll-hint {
+            display: block;
+            font-size: 11.5px;
+            color: #64748b;
+            font-weight: 500;
+            margin-bottom: -6px;
+          }
+        }
+        @media (max-width: 640px) {
+          .portal-title-row h2 {
+            font-size: 1.25rem !important;
+            line-height: 1.25 !important;
+          }
+        }
+      `}</style>
     </div>
   );
 }

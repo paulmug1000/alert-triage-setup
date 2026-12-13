@@ -12,7 +12,7 @@ import { ExpenseDetailsContent } from "../ExpenseDetailsModal";
 
 const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-function computeDefaultContractorDates(monthLabel, recTimingStr, payTimingStr) {
+export function computeDefaultContractorDates(monthLabel, recTimingStr, payTimingStr, nowDate = new Date()) {
   const mMatch = String(monthLabel || "").trim().match(/([a-zA-Z]{3})[\s\-]?(\d{2,4})/);
   if (!mMatch) return { rec: "", pay: "" };
   const mIdx = MONTH_NAMES.findIndex((m) => m.toLowerCase() === mMatch[1].toLowerCase());
@@ -20,7 +20,7 @@ function computeDefaultContractorDates(monthLabel, recTimingStr, payTimingStr) {
   if (yr < 100) yr += 2000;
   if (mIdx === -1 || isNaN(yr)) return { rec: "", pay: "" };
 
-  const today = new Date();
+  const today = nowDate instanceof Date && !Number.isNaN(nowDate.getTime()) ? nowDate : new Date();
   const currentMonthStart = new Date(today.getFullYear(), today.getMonth(), 1);
 
   const recDate = new Date(yr, mIdx, 1);
@@ -44,6 +44,23 @@ function computeDefaultContractorDates(monthLabel, recTimingStr, payTimingStr) {
 
   const fmt = (d) => `${d.getDate()}-${MONTH_NAMES[d.getMonth()]}-${String(d.getFullYear()).slice(-2)}`;
   return { rec: fmt(recDate), pay: fmt(payDate) };
+}
+
+export function resolveContractorExpenseDefaults(contractor, monthLabel, item = null, nowDate = new Date()) {
+  const invTiming = contractor?.invoiceTiming || contractor?.invTiming || contractor?.recTiming || "Curr";
+  const payTiming = contractor?.paymentTiming || contractor?.payTiming || "Curr";
+  const defaults = computeDefaultContractorDates(monthLabel, invTiming, payTiming, nowDate);
+  const rawVat = String(
+    item?.vat || contractor?.vat || contractor?.vatFlag || contractor?.vatSetting || "Yes"
+  ).trim();
+  const vat = rawVat.toLowerCase().startsWith("n") ? "No" : "Yes";
+  return {
+    invTiming,
+    payTiming,
+    vat,
+    recDate: item?.recDate || defaults.rec,
+    payDate: item?.payDate || defaults.pay,
+  };
 }
 
 function generatePlaceholderId(contractorName, dateStr) {
@@ -91,16 +108,12 @@ export default function ContractorExpenseModal({
       setViewingDetails(false);
     }
     if (isOpen && contractor) {
-      const defaults = computeDefaultContractorDates(
-        monthLabel,
-        contractor?.invTiming || contractor?.recTiming || "Curr",
-        contractor?.payTiming || "Curr"
-      );
+      const defaults = resolveContractorExpenseDefaults(contractor, monthLabel, item);
       setDescription(item?.description || item?.rawDesc || "");
       setAmount(item?.amount !== undefined ? String(item.amount) : "");
-      setVat(item?.vat || contractor?.vatSetting || "Yes");
-      setRecDate(toInputDateFormat(item?.recDate || defaults.rec) || "");
-      setPayDate(toInputDateFormat(item?.payDate || defaults.pay) || "");
+      setVat(defaults.vat);
+      setRecDate(toInputDateFormat(defaults.recDate) || "");
+      setPayDate(toInputDateFormat(defaults.payDate) || "");
       const dateMatch = String(monthLabel || "").match(/([a-zA-Z]{3})[\s\-]?(\d{2,4})/);
       const dateStr = dateMatch ? `${dateMatch[1]}-${dateMatch[2].slice(-2)}` : "Entry";
       setCurrentAppId(item?.appId !== undefined ? item.appId : generatePlaceholderId(contractor.name, dateStr));

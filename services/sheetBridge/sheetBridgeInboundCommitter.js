@@ -634,6 +634,9 @@ export async function commitInboundBridgeMergesDirect({
       notes: item.merge.mergedNotes || {},
       notes_grid: item.merge.mergedNotes || {},
       _notesLoaded: !sheetNotesFetchFailed,
+      ...(item.tabName === "Outgoings" && item.sheetTab?.colABoldRows instanceof Set
+        ? { colABoldRows: item.sheetTab.colABoldRows }
+        : {}),
     };
   }
 
@@ -648,6 +651,9 @@ export async function commitInboundBridgeMergesDirect({
         notes: outgItem.merge.mergedNotes || {},
         notes_grid: outgItem.merge.mergedNotes || {},
         _notesLoaded: !sheetNotesFetchFailed,
+        ...(outgItem.sheetTab?.colABoldRows instanceof Set
+          ? { colABoldRows: outgItem.sheetTab.colABoldRows }
+          : {}),
       };
     } else {
       const freshOutg = await projectRelationalTabForBridge(ctx, "Outgoings", { includeNotes: true });

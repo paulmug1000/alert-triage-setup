@@ -1,7 +1,7 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
-import Skeleton, { PmaInvoicesTableSkeleton } from "./Skeleton";
+import { PmaInvoicesTableSkeleton, PortalTableSkeleton } from "./Skeleton";
 import InvoicesEditModal from "./InvoicesEditModal";
 import InvoicesNewJobModal from "./InvoicesNewJobModal";
 import EditClientSelector from "./EditClientSelector";
@@ -10,6 +10,8 @@ import PlaceholderChoiceModal from "./PlaceholderChoiceModal";
 import PlaceholderPill, { isAutoPlaceholder } from "./PlaceholderPill";
 import PlaceInvoiceModal from "./PlaceInvoiceModal";
 import InvoiceDetailsModal from "./InvoiceDetailsModal";
+import PortalInvoicesView from "./portal/PortalInvoicesView";
+import { PulseNotesProvider } from "../contexts/PulseNotesContext";
 import {
   getJobInvoiceItems,
   groupAssignmentJobsForDisplay,
@@ -44,72 +46,6 @@ const getStatusPill = (status) => {
   }
   return { backgroundColor: "#f1f5f9", color: "#475569", border: "1px solid #e2e8f0" };
 };
-
-const rowHasInvoice = (r) => r.invoiceSlots && r.invoiceSlots.some(s => {
-  const hasRef = !!(s.ref && String(s.ref).trim() !== "");
-  const hasAmt = !!(s.amount && parseFloat(String(s.amount).replace(/[£$€,\s]/g, "")) > 0);
-  return hasRef || hasAmt;
-});
-
-const parseDateString = (dStr) => {
-  if (!dStr) return null;
-  const s = String(dStr).trim();
-  if (!s || s === "-") return null;
-
-  // Try YYYY-MM-DD
-  const isoMatch = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
-  if (isoMatch) {
-    const d = new Date(parseInt(isoMatch[1], 10), parseInt(isoMatch[2], 10) - 1, parseInt(isoMatch[3], 10));
-    if (!isNaN(d.getTime())) return d;
-  }
-
-  // Try DD-Mon-YY or DD-Mon-YYYY (e.g. 15-Jan-25 or 15-Jan-2025)
-  const dmyMatch = s.match(/^(\d{1,2})[-\/ ]([A-Za-z]{3})[-\/ ](\d{2,4})$/);
-  if (dmyMatch) {
-    const months = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
-    const mIdx = months[dmyMatch[2].toLowerCase()];
-    if (mIdx !== undefined) {
-      const yr = dmyMatch[3].length === 2 ? 2000 + parseInt(dmyMatch[3], 10) : parseInt(dmyMatch[3], 10);
-      const d = new Date(yr, mIdx, parseInt(dmyMatch[1], 10));
-      if (!isNaN(d.getTime())) return d;
-    }
-  }
-
-  // Fallback to Date constructor
-  const native = new Date(s);
-  if (!isNaN(native.getTime())) return native;
-
-  return null;
-};
-
-const formatDisplayDate = (dateObj) => {
-  if (!dateObj || isNaN(dateObj.getTime())) return "-";
-  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-  const day = String(dateObj.getDate()).padStart(2, "0");
-  const month = months[dateObj.getMonth()];
-  const year = dateObj.getFullYear();
-  return `${day}-${month}-${year}`;
-};
-
-const calculateExpectedPaymentDate = (sentDateStr, daysToPay) => {
-  const sent = parseDateString(sentDateStr);
-  if (!sent) return "-";
-  const days = parseInt(String(daysToPay).replace(/[^\d.-]/g, ""), 10);
-  const addDays = (!isNaN(days) && days > 0) ? days : 30;
-  const payDate = new Date(sent.getTime() + addDays * 86400000);
-  return formatDisplayDate(payDate);
-};
-
-const INVOICE_SORT_OPTIONS = [
-  { value: "inv_desc", label: "Invoice no. (descending)" },
-  { value: "inv_asc", label: "Invoice no. (ascending)" },
-  { value: "client_name", label: "Client name" },
-  { value: "sent_desc", label: "Sent date (descending)" },
-  { value: "sent_asc", label: "Sent date (ascending)" },
-  { value: "pay_desc", label: "Payment date (descending)" },
-  { value: "pay_asc", label: "Payment date (ascending)" },
-  { value: "status", label: "Status" },
-];
 
 export default function InvoicesView({
   allOutgoingsClients,
@@ -187,12 +123,26 @@ export default function InvoicesView({
     invoicesShowAll, setInvoicesShowAll,
     invoicesSavingCell, setInvoicesSavingCell,
     hasAccountingIntegration,
-    loadInvoicesInbox, loadInvoicesJobs
+    portalInvoicesData, setPortalInvoicesData,
+    portalInvoicesLoading,
+    portalInvoicesError, setPortalInvoicesError,
+    loadInvoicesInbox, loadInvoicesJobs, loadPortalInvoices
   } = useInvoices(assignedAppIds, managedClient || initialClient);
 
   const prevInitialClientRef = React.useRef(null);
   const prevManagedClientRef = React.useRef(null);
   const lastTriggeredClientKeyRef = React.useRef("");
+  const prevPortalClientIdRef = React.useRef(invoicesClient?.clientId || "");
+
+  useEffect(() => {
+    const nextCid = invoicesClient?.clientId || "";
+    if (prevPortalClientIdRef.current !== nextCid) {
+      prevPortalClientIdRef.current = nextCid;
+      setPortalInvoicesData(null);
+      setPortalInvoicesError(null);
+    }
+  }, [invoicesClient?.clientId, setPortalInvoicesData, setPortalInvoicesError]);
+
   // Auto-select managedClient when in manage mode, or initialClient when passed, or clear when cancelled
   useEffect(() => {
     if (managedClient) {
@@ -240,6 +190,8 @@ export default function InvoicesView({
       setInvoicesClient(null);
       setInvoicesInbox([]);
       setInvoicesJobs(null);
+      setPortalInvoicesData(null);
+      setPortalInvoicesError(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [managedClient, initialClient, allOutgoingsClients, clientsWithFlags, invoicesClient?.clientId, invoicesJobs]);
@@ -254,9 +206,6 @@ export default function InvoicesView({
     return "byJob";
   }); // "byJob" | "byInvoiceNo"
   const [jobsSearchTerm, setJobsSearchTerm] = useState("");
-  const [invoiceSearchTerm, setInvoiceSearchTerm] = useState("");
-  const [invoiceSortOrder, setInvoiceSortOrder] = useState("inv_desc");
-  const [overdueOnly, setOverdueOnly] = useState(false);
   const [expandedRetainerKeys, setExpandedRetainerKeys] = useState(() => new Set());
   const [expandedAllFutureSeriesKeys, setExpandedAllFutureSeriesKeys] = useState(() => new Set());
   const [placementToast, setPlacementToast] = useState(null);
@@ -333,12 +282,36 @@ export default function InvoicesView({
     setInvoicesPlacing(null);
   };
 
+  useEffect(() => {
+    if (invoicesSubTab === "byInvoiceNo" && invoicesClient?.clientId) {
+      loadPortalInvoices(invoicesClient, false, false);
+    }
+  }, [invoicesSubTab, invoicesClient, loadPortalInvoices]);
+
+  const refreshPortalInvoicesAfterPmaMutation = useCallback(() => {
+    if (!invoicesClient?.clientId) return;
+    if (invoicesSubTab === "byInvoiceNo") {
+      loadPortalInvoices(invoicesClient, true, false);
+    } else if (portalInvoicesData) {
+      loadPortalInvoices(invoicesClient, true, true);
+    }
+  }, [invoicesSubTab, invoicesClient, portalInvoicesData, loadPortalInvoices]);
+
+  const handleRefreshPortalInvoices = useCallback(async () => {
+    if (!invoicesClient?.clientId) return;
+    invalidateCachedClientData?.(invoicesClient.clientId);
+    await loadPortalInvoices(invoicesClient, true, false);
+    loadInvoicesInbox(invoicesClient, true, true);
+    loadInvoicesJobs(invoicesClient, invoicesShowAll, true, true);
+  }, [invoicesClient, invoicesShowAll, invalidateCachedClientData, loadPortalInvoices, loadInvoicesInbox, loadInvoicesJobs]);
+
   useFocusRevalidate({
     enabled: Boolean(invoicesClient?.clientId),
     resetKey: `${invoicesClient?.clientId || ""}_${invoicesShowAll ? "all" : "active"}`,
     canRevalidate: () =>
       !invoicesJobsLoading &&
       !invoicesInboxLoading &&
+      !portalInvoicesLoading &&
       !invoicesSavingCell &&
       !invoicesPlacing &&
       !placeModalState &&
@@ -350,6 +323,9 @@ export default function InvoicesView({
       if (invoicesClient?.clientId) {
         loadInvoicesInbox(invoicesClient, true, true);
         loadInvoicesJobs(invoicesClient, invoicesShowAll, true, true);
+        if (invoicesSubTab === "byInvoiceNo" || portalInvoicesData) {
+          loadPortalInvoices(invoicesClient, true, true);
+        }
       }
     },
   });
@@ -392,130 +368,6 @@ export default function InvoicesView({
     }
     return keys;
   }, [selectedInvoices, invoicesPlacing]);
-
-  const allInvoices = React.useMemo(() => {
-    if (!invoicesJobs || !Array.isArray(invoicesJobs)) return [];
-    const list = [];
-    invoicesJobs.forEach(job => {
-      (job.rows || []).forEach(r => {
-        (r.invoiceSlots || []).forEach(slot => {
-          const hasRef = !!(slot.ref && String(slot.ref).trim() !== "");
-          const hasAmt = !!(slot.amount && parseFloat(String(slot.amount).replace(/[£$€,\s]/g, "")) > 0);
-          if (hasRef || hasAmt) {
-            const sentDateStr = slot.sentDate || "";
-            const expectedPaymentDate = calculateExpectedPaymentDate(sentDateStr, slot.daysToPay);
-            const sentDateObj = parseDateString(sentDateStr);
-            const expectedPayDateObj = parseDateString(expectedPaymentDate);
-
-            list.push({
-              id: `${r.rowNum}-${slot.slotNum}-${slot.ref || ""}`,
-              rowNum: r.rowNum,
-              slotNum: slot.slotNum,
-              client: r.client || job.client || "",
-              jobName: r.jobName || job.jobName || "",
-              projectCode: r.projectCode || job.projectCode || "",
-              invoiceNo: String(slot.ref || "").trim(),
-              amount: slot.amount || 0,
-              description: slot.description || "",
-              sentDate: sentDateStr,
-              sentDateObj,
-              daysToPay: slot.daysToPay,
-              expectedPaymentDate,
-              expectedPayDateObj,
-              status: slot.status || "",
-              slot,
-            });
-          }
-        });
-      });
-    });
-    return list;
-  }, [invoicesJobs]);
-
-  const isInvoiceOverdueRow = React.useCallback((inv) => {
-    if (!inv) return false;
-    if (isPlaceholderInvoice(inv.invoiceNo, inv.status)) return false;
-    const st = String(inv.status || "").trim().toLowerCase();
-    if (st === "paid" || st === "paid in full" || st === "voided" || st === "deleted" || st === "draft" || st === "submitted") {
-      return false;
-    }
-    const amt = parseFloat(String(inv.amount ?? 0).replace(/[£$€,\s]/g, "")) || 0;
-    if (amt <= 0.01) return false;
-    const payDate = inv.expectedPayDateObj || null;
-    if (!payDate || isNaN(payDate.getTime())) return false;
-    const todayMid = new Date();
-    todayMid.setHours(0, 0, 0, 0);
-    const payMid = new Date(payDate.getFullYear(), payDate.getMonth(), payDate.getDate());
-    return payMid < todayMid;
-  }, []);
-
-  const overdueInvoicesCount = React.useMemo(
-    () => allInvoices.filter(isInvoiceOverdueRow).length,
-    [allInvoices, isInvoiceOverdueRow]
-  );
-
-  const filteredAndSortedInvoices = React.useMemo(() => {
-    let list = overdueOnly ? allInvoices.filter(isInvoiceOverdueRow) : allInvoices;
-    if (invoiceSearchTerm.trim()) {
-      const q = invoiceSearchTerm.toLowerCase().trim();
-      list = list.filter(inv =>
-        (inv.invoiceNo || "").toLowerCase().includes(q) ||
-        (inv.client || "").toLowerCase().includes(q) ||
-        (inv.jobName || "").toLowerCase().includes(q) ||
-        (inv.projectCode || "").toLowerCase().includes(q) ||
-        (inv.description || "").toLowerCase().includes(q) ||
-        (inv.status || "").toLowerCase().includes(q) ||
-        (inv.sentDate || "").toLowerCase().includes(q) ||
-        (inv.expectedPaymentDate || "").toLowerCase().includes(q) ||
-        String(inv.amount || "").toLowerCase().includes(q)
-      );
-    }
-
-    return [...list].sort((a, b) => {
-      switch (invoiceSortOrder) {
-        case "inv_desc":
-          return String(b.invoiceNo || "").localeCompare(String(a.invoiceNo || ""), undefined, { numeric: true, sensitivity: "base" });
-        case "inv_asc":
-          return String(a.invoiceNo || "").localeCompare(String(b.invoiceNo || ""), undefined, { numeric: true, sensitivity: "base" });
-        case "client_name": {
-          const cComp = String(a.client || "").localeCompare(String(b.client || ""), undefined, { sensitivity: "base" });
-          if (cComp !== 0) return cComp;
-          return String(b.invoiceNo || "").localeCompare(String(a.invoiceNo || ""), undefined, { numeric: true, sensitivity: "base" });
-        }
-        case "sent_desc": {
-          const ta = a.sentDateObj ? a.sentDateObj.getTime() : -Infinity;
-          const tb = b.sentDateObj ? b.sentDateObj.getTime() : -Infinity;
-          if (ta !== tb) return tb - ta;
-          return String(b.invoiceNo || "").localeCompare(String(a.invoiceNo || ""), undefined, { numeric: true, sensitivity: "base" });
-        }
-        case "sent_asc": {
-          const ta = a.sentDateObj ? a.sentDateObj.getTime() : Infinity;
-          const tb = b.sentDateObj ? b.sentDateObj.getTime() : Infinity;
-          if (ta !== tb) return ta - tb;
-          return String(a.invoiceNo || "").localeCompare(String(b.invoiceNo || ""), undefined, { numeric: true, sensitivity: "base" });
-        }
-        case "pay_desc": {
-          const ta = a.expectedPayDateObj ? a.expectedPayDateObj.getTime() : -Infinity;
-          const tb = b.expectedPayDateObj ? b.expectedPayDateObj.getTime() : -Infinity;
-          if (ta !== tb) return tb - ta;
-          return String(b.invoiceNo || "").localeCompare(String(a.invoiceNo || ""), undefined, { numeric: true, sensitivity: "base" });
-        }
-        case "pay_asc": {
-          const ta = a.expectedPayDateObj ? a.expectedPayDateObj.getTime() : Infinity;
-          const tb = b.expectedPayDateObj ? b.expectedPayDateObj.getTime() : Infinity;
-          if (ta !== tb) return ta - tb;
-          return String(a.invoiceNo || "").localeCompare(String(b.invoiceNo || ""), undefined, { numeric: true, sensitivity: "base" });
-        }
-        case "status": {
-          const sComp = String(a.status || "").localeCompare(String(b.status || ""), undefined, { sensitivity: "base" });
-          if (sComp !== 0) return sComp;
-          return String(b.invoiceNo || "").localeCompare(String(a.invoiceNo || ""), undefined, { numeric: true, sensitivity: "base" });
-        }
-        default:
-          return String(b.invoiceNo || "").localeCompare(String(a.invoiceNo || ""), undefined, { numeric: true, sensitivity: "base" });
-      }
-    });
-  }, [allInvoices, overdueOnly, isInvoiceOverdueRow, invoiceSearchTerm, invoiceSortOrder]);
 
   const initiatePlacement = (promptPayload) => {
     setPlaceModalError("");
@@ -989,6 +841,7 @@ export default function InvoicesView({
         invalidateCachedClientData?.(invoicesClient.clientId);
       }
       loadInvoicesJobs(invoicesClient, invoicesShowAll, true, true);
+      refreshPortalInvoicesAfterPmaMutation();
     } catch (e) {
       console.error("assign_invoice_to_job error:", e);
       setPlaceModalError(e.message || "Failed to place invoice");
@@ -998,6 +851,10 @@ export default function InvoicesView({
   };
 
   const noInvClient = !invoicesClient && !managedClient && !initialClient;
+  const isAnyInvoicesRefreshing =
+    invoicesJobsLoading ||
+    invoicesInboxLoading ||
+    (invoicesSubTab === "byInvoiceNo" && portalInvoicesLoading);
 
   return (
     <>
@@ -1096,15 +953,20 @@ export default function InvoicesView({
               invalidateCachedClientData?.(invoicesClient.clientId);
             }
             await loadInvoicesJobs(invoicesClient, invoicesShowAll, true, true);
+            refreshPortalInvoicesAfterPmaMutation();
           }}
           onInvoiceDeleted={() => {
             if (invoicesClient?.clientId) {
               invalidateCachedClientData?.(invoicesClient.clientId);
               loadInvoicesInbox(invoicesClient, true, true);
               loadInvoicesJobs(invoicesClient, invoicesShowAll, true, true);
+              refreshPortalInvoicesAfterPmaMutation();
             }
           }}
           onUpdateInvoiceJobs={(rNum, sNum, newData, resData) => {
+            if (invoicesClient?.clientId) {
+              invalidateCachedClientData?.(invoicesClient.clientId);
+            }
             setInvoicesJobs(prev => prev && prev.map(j => {
               const hasRow = j.rows?.some(r => r.rowNum === rNum);
               let updatedJob = j;
@@ -1187,6 +1049,7 @@ export default function InvoicesView({
                 }),
               };
             }));
+            refreshPortalInvoicesAfterPmaMutation();
           }}
         />
       )}
@@ -1201,6 +1064,7 @@ export default function InvoicesView({
               invalidateCachedClientData?.(invoicesClient.clientId);
               loadInvoicesInbox(invoicesClient, true, true);
               loadInvoicesJobs(invoicesClient, invoicesShowAll, true, true);
+              refreshPortalInvoicesAfterPmaMutation();
             }
           }}
           onJobSaved={(info) => {
@@ -1271,6 +1135,7 @@ export default function InvoicesView({
                 invalidateCachedClientData?.(invoicesClient.clientId);
               }
               loadInvoicesJobs(invoicesClient, invoicesShowAll, true, true);
+              refreshPortalInvoicesAfterPmaMutation();
             }
           }}
           onMarkPullPending={(pending) => {
@@ -1399,6 +1264,7 @@ export default function InvoicesView({
               invalidateCachedClientData?.(invoicesClient.clientId);
             }
             loadInvoicesJobs(invoicesClient, invoicesShowAll, true, true);
+            refreshPortalInvoicesAfterPmaMutation();
           }}
         />
       )}
@@ -1500,6 +1366,8 @@ export default function InvoicesView({
                       setInvoicesClient(null);
                       setInvoicesInbox([]);
                       setInvoicesJobs(null);
+                      setPortalInvoicesData(null);
+                      setPortalInvoicesError(null);
                       onSelectClient?.(null);
                     }
                   }}
@@ -1549,15 +1417,18 @@ export default function InvoicesView({
               <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
                 <button
                   className="triage-btn"
-                  disabled={invoicesJobsLoading || invoicesInboxLoading}
+                  disabled={isAnyInvoicesRefreshing}
                   onClick={() => {
                     loadInvoicesInbox(invoicesClient, true);
                     loadInvoicesJobs(invoicesClient, invoicesShowAll, false, true);
+                    if (invoicesSubTab === "byInvoiceNo" || portalInvoicesData) {
+                      loadPortalInvoices(invoicesClient, true, invoicesSubTab !== "byInvoiceNo");
+                    }
                   }}
-                  style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "6px 12px", display: "inline-flex", alignItems: "center", gap: "6px", opacity: (invoicesJobsLoading || invoicesInboxLoading) ? 0.7 : 1 }}
+                  style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "6px 12px", display: "inline-flex", alignItems: "center", gap: "6px", opacity: isAnyInvoicesRefreshing ? 0.7 : 1 }}
                   title={isAdmin ? "Refresh jobs and invoices from live sheets" : "Refresh jobs and invoices"}
                 >
-                  {(invoicesJobsLoading || invoicesInboxLoading) ? <><Spinner size={12} color="#475569" /> Refreshing...</> : "↻ Refresh"}
+                  {isAnyInvoicesRefreshing ? <><Spinner size={12} color="#475569" /> Refreshing...</> : "↻ Refresh"}
                 </button>
               </div>
             )}
@@ -1577,6 +1448,8 @@ export default function InvoicesView({
               setInvoicesClient(fullC);
               setInvoicesJobs(null);
               setInvoicesInbox([]);
+              setPortalInvoicesData(null);
+              setPortalInvoicesError(null);
               setInvoicesJobsLoading(true);
               onSelectClient?.(fullC);
               setInvoicesShowAll(false);
@@ -1637,10 +1510,6 @@ export default function InvoicesView({
                       e.preventDefault();
                       setInvoicesSubTab("byInvoiceNo");
                       clearInvoiceSelection();
-                      if (!invoicesShowAll && invoicesClient) {
-                        setInvoicesShowAll(true);
-                        loadInvoicesJobs(invoicesClient, true);
-                      }
                     }
                   }}
                   style={{
@@ -1664,15 +1533,18 @@ export default function InvoicesView({
                 <div style={{ display: "flex", gap: "8px", alignItems: "center", paddingBottom: "6px" }}>
                   <button
                     className="triage-btn"
-                    disabled={invoicesJobsLoading || invoicesInboxLoading}
+                    disabled={isAnyInvoicesRefreshing}
                     onClick={() => {
                       loadInvoicesInbox(invoicesClient, true);
                       loadInvoicesJobs(invoicesClient, invoicesShowAll, false, true);
+                      if (invoicesSubTab === "byInvoiceNo" || portalInvoicesData) {
+                        loadPortalInvoices(invoicesClient, true, invoicesSubTab !== "byInvoiceNo");
+                      }
                     }}
-                    style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "6px 12px", display: "inline-flex", alignItems: "center", gap: "6px", opacity: (invoicesJobsLoading || invoicesInboxLoading) ? 0.7 : 1 }}
+                    style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "6px 12px", display: "inline-flex", alignItems: "center", gap: "6px", opacity: isAnyInvoicesRefreshing ? 0.7 : 1 }}
                     title={isAdmin ? "Refresh jobs and invoices from live sheets" : "Refresh jobs and invoices"}
                   >
-                    {(invoicesJobsLoading || invoicesInboxLoading) ? <><Spinner size={12} color="#475569" /> Refreshing...</> : "↻ Refresh"}
+                    {isAnyInvoicesRefreshing ? <><Spinner size={12} color="#475569" /> Refreshing...</> : "↻ Refresh"}
                   </button>
                 </div>
               )}
@@ -1858,7 +1730,7 @@ export default function InvoicesView({
               </div>
             )}
 
-            {(invoicesJobsLoading || !invoicesJobs) && !invoicesJobs && (
+            {invoicesSubTab === "byJob" && (invoicesJobsLoading || !invoicesJobs) && !invoicesJobs && (
               <div>
                 <div style={{ display: "flex", alignItems: "center", gap: "10px", padding: "10px 16px", marginBottom: "12px", background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: "8px", color: "#1e40af", fontSize: "13px", fontWeight: 600 }}>
                   <Spinner size={14} color="#2563eb" />
@@ -1867,11 +1739,9 @@ export default function InvoicesView({
                 <PmaInvoicesTableSkeleton />
               </div>
             )}
-            {invoicesJobs && (
+            {invoicesSubTab === "byJob" && invoicesJobs && (
               <>
-                {invoicesSubTab === "byJob" && (
-                  <>
-                    {/* Description Banner & Toggle */}
+                {/* Description Banner & Toggle */}
                     <div
                       style={{
                         display: "flex",
@@ -3355,249 +3225,53 @@ export default function InvoicesView({
                   </>
                 )}
 
-                {invoicesSubTab === "byInvoiceNo" && (
-                  <div>
-                    {/* Controls Bar: Search & Sort */}
-                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "12px", marginBottom: "14px" }}>
-                      <div style={{ position: "relative", width: "100%", maxWidth: "340px" }}>
-                        <span style={{ position: "absolute", left: "10px", top: "50%", transform: "translateY(-50%)", color: "#94a3b8", fontSize: "14px", pointerEvents: "none" }}>🔍</span>
-                        <DeferredSearchInput
-                          bare
-                          className="pma-invoices-search-input"
-                          type="text"
-                          placeholder="Search invoices..."
-                          value={invoiceSearchTerm}
-                          onChange={e => setInvoiceSearchTerm(e.target.value)}
-                          showClearButton
-                          spinnerSize={12}
-                          spinnerRight="8px"
-                          style={{
-                            width: "100%",
-                            padding: "7px 44px 7px 32px",
-                            borderRadius: "6px",
-                            border: "1px solid #cbd5e1",
-                            fontSize: "13px",
-                            outline: "none",
-                            boxSizing: "border-box",
-                            backgroundColor: "#ffffff",
-                          }}
-                        />
-                      </div>
-
-                      <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                        <button
-                          type="button"
-                          onClick={() => setOverdueOnly(prev => !prev)}
-                          style={{
-                            padding: "6px 12px",
-                            borderRadius: "6px",
-                            border: `1px solid ${overdueOnly ? "#dc2626" : "#cbd5e1"}`,
-                            background: overdueOnly ? "#fef2f2" : "#ffffff",
-                            color: overdueOnly ? "#b91c1c" : "#475569",
-                            fontSize: "12.5px",
-                            fontWeight: overdueOnly ? "700" : "600",
-                            cursor: "pointer",
-                            whiteSpace: "nowrap",
-                          }}
-                        >
-                          Overdue only ({overdueInvoicesCount})
-                        </button>
-                        <span style={{ fontSize: "13px", color: "#475569", fontWeight: "600" }}>Sort by:</span>
-                        <select
-                          value={invoiceSortOrder}
-                          onChange={e => setInvoiceSortOrder(e.target.value)}
-                          style={{
-                            padding: "6px 12px",
-                            borderRadius: "6px",
-                            border: "1px solid #cbd5e1",
-                            background: "#ffffff",
-                            fontSize: "13px",
-                            color: "#1e293b",
-                            fontWeight: "500",
-                            cursor: "pointer",
-                            outline: "none",
-                          }}
-                        >
-                          {INVOICE_SORT_OPTIONS.map(opt => (
-                            <option key={opt.value} value={opt.value}>{opt.label}</option>
-                          ))}
-                        </select>
-                        <span style={{ fontSize: "12px", color: "#64748b", marginLeft: "4px" }}>
-                          ({filteredAndSortedInvoices.length} {filteredAndSortedInvoices.length === 1 ? "invoice" : "invoices"})
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Invoices List Table */}
-                    <div style={{ background: "#ffffff", borderRadius: "8px", border: "1px solid #e2e8f0", overflowX: "auto", boxShadow: "0 1px 3px rgba(0,0,0,0.04)" }}>
-                      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "13px", textAlign: "left" }}>
-                        <thead>
-                          <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#475569", fontSize: "12px", fontWeight: "600" }}>
-                            <th style={{ padding: "10px 12px", whiteSpace: "nowrap" }}>Invoice No.</th>
-                            <th style={{ padding: "10px 12px", whiteSpace: "nowrap" }}>Client Name</th>
-                            <th style={{ padding: "10px 12px", whiteSpace: "nowrap" }}>Job Name</th>
-                            <th style={{ padding: "10px 12px", whiteSpace: "nowrap" }}>Project Code</th>
-                            <th style={{ padding: "10px 12px", textAlign: "right", whiteSpace: "nowrap" }}>Amount</th>
-                            <th style={{ padding: "10px 12px", minWidth: "160px" }}>Description</th>
-                            <th style={{ padding: "10px 12px", whiteSpace: "nowrap" }}>Sent Date</th>
-                            <th style={{ padding: "10px 12px", whiteSpace: "nowrap" }}>Expected Pay Date</th>
-                            <th style={{ padding: "10px 12px", textAlign: "center", whiteSpace: "nowrap" }}>Status</th>
-                            <th style={{ padding: "10px 12px", textAlign: "center", whiteSpace: "nowrap" }}>Action</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {filteredAndSortedInvoices.length === 0 ? (
-                            <tr>
-                              <td colSpan={10} style={{ padding: "36px", textAlign: "center", color: "#94a3b8" }}>
-                                {invoiceSearchTerm ? `No invoices match "${invoiceSearchTerm}"` : "No invoices found for this client."}
-                              </td>
-                            </tr>
-                          ) : (
-                            filteredAndSortedInvoices.map((inv, idx) => {
-                              const isPlaceholder = isPlaceholderInvoice(inv.invoiceNo, inv.status);
-                              return (
-                                <tr
-                                  key={inv.id || idx}
-                                  style={{
-                                    borderBottom: "1px solid #f1f5f9",
-                                    backgroundColor: idx % 2 === 0 ? "#ffffff" : "#fafafa",
-                                    transition: "background 0.15s ease",
-                                  }}
-                                  onMouseEnter={e => { e.currentTarget.style.backgroundColor = "#f0f7ff"; }}
-                                  onMouseLeave={e => { e.currentTarget.style.backgroundColor = idx % 2 === 0 ? "#ffffff" : "#fafafa"; }}
-                                >
-                                  {/* Invoice No. */}
-                                  <td style={{ padding: "10px 12px", fontWeight: "700", color: isPlaceholder ? "#9333ea" : "#1e293b", whiteSpace: "nowrap" }}>
-                                    {isPlaceholder
-                                      ? (isAdmin && inv.invoiceNo ? `⚠️ ${inv.invoiceNo.startsWith("#") ? inv.invoiceNo : `#${inv.invoiceNo}`}` : "⚠️ Placeholder")
-                                      : (inv.invoiceNo ? (inv.invoiceNo.startsWith("#") ? inv.invoiceNo : `#${inv.invoiceNo}`) : "-")}
-                                  </td>
-
-                                  {/* Client Name */}
-                                  <td style={{ padding: "10px 12px", color: "#334155", fontWeight: "500", whiteSpace: "nowrap" }}>
-                                    {inv.client || "-"}
-                                  </td>
-
-                                  {/* Job Name */}
-                                  <td style={{ padding: "10px 12px", color: "#0f172a", fontWeight: "600" }}>
-                                    {inv.jobName || "-"}
-                                  </td>
-
-                                  {/* Project Code */}
-                                  <td style={{ padding: "10px 12px", color: "#64748b", fontFamily: "monospace", fontSize: "12px", whiteSpace: "nowrap" }}>
-                                    {inv.projectCode || "-"}
-                                  </td>
-
-                                  {/* Invoice Amount */}
-                                  <td style={{ padding: "10px 12px", textAlign: "right", fontWeight: "700", color: "#0f172a", whiteSpace: "nowrap" }}>
-                                    {formatCurrency(inv.amount) || (inv.amount ? `£${inv.amount}` : "£0.00")}
-                                  </td>
-
-                                  {/* Description */}
-                                  <td style={{ padding: "10px 12px", color: "#475569", fontSize: "12px", maxWidth: "240px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={inv.description}>
-                                    {inv.description || "-"}
-                                  </td>
-
-                                  {/* Sent Date */}
-                                  <td style={{ padding: "10px 12px", color: "#475569", fontSize: "12px", whiteSpace: "nowrap" }}>
-                                    {inv.sentDate || "-"}
-                                  </td>
-
-                                  {/* Expected Pay Date */}
-                                  <td style={{ padding: "10px 12px", color: "#475569", fontSize: "12px", whiteSpace: "nowrap" }}>
-                                    {inv.expectedPaymentDate || "-"}
-                                  </td>
-
-                                  {/* Status */}
-                                  <td style={{ padding: "10px 12px", textAlign: "center", whiteSpace: "nowrap" }}>
-                                    {inv.status ? (
-                                      <span style={{ ...getStatusPill(inv.status), padding: "2px 8px", borderRadius: "12px", fontSize: "11px", fontWeight: "600" }}>
-                                        {inv.status}
-                                      </span>
-                                    ) : (
-                                      <span style={{ color: "#94a3b8", fontSize: "12px" }}>-</span>
-                                    )}
-                                  </td>
-
-                                  {/* Action */}
-                                  <td style={{ padding: "10px 12px", textAlign: "center", whiteSpace: "nowrap" }}>
-                                    <div style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
-                                      {!isPlaceholder && inv.invoiceNo && (
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            setViewingInvoiceDetails({
-                                              invoiceNo: inv.invoiceNo,
-                                              fallbackSummary: {
-                                                client: inv.client,
-                                                jobName: inv.jobName,
-                                                amount: inv.amount,
-                                                sentDate: inv.sentDate,
-                                                dueDate: inv.expectedPaymentDate && inv.expectedPaymentDate !== "-" ? inv.expectedPaymentDate : "",
-                                                status: inv.status,
-                                              },
-                                            });
-                                          }}
-                                          style={{
-                                            padding: "4px 10px",
-                                            borderRadius: "5px",
-                                            background: "#ffffff",
-                                            border: "1px solid #cbd5e1",
-                                            color: "#334155",
-                                            fontSize: "11px",
-                                            fontWeight: "600",
-                                            cursor: "pointer",
-                                          }}
-                                          title="View invoice details and line breakdown"
-                                        >
-                                          Details
-                                        </button>
-                                      )}
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          const matchedJob = (invoicesJobs || []).find((j) =>
-                                            (inv.jobUuid && j.jobUuid)
-                                              ? j.jobUuid === inv.jobUuid
-                                              : (inv.rowNum && j.rows?.some((r) => Number(r.rowNum) === Number(inv.rowNum)))
-                                                ? true
-                                                : (!inv.jobUuid && !inv.rowNum && j.client === inv.client && j.jobName === inv.jobName)
-                                          );
-                                          setInvoicesEditSlot({
-                                            rowNum: inv.rowNum,
-                                            slotNum: inv.slotNum,
-                                            slot: inv.slot,
-                                            jobClient: inv.client,
-                                            jobName: inv.jobName,
-                                            job: matchedJob
-                                          });
-                                        }}
-                                        style={{
-                                          padding: "4px 10px",
-                                          borderRadius: "5px",
-                                          background: "#eff6ff",
-                                          border: "1px solid #bfdbfe",
-                                          color: "#1d4ed8",
-                                          fontSize: "11px",
-                                          fontWeight: "600",
-                                          cursor: "pointer",
-                                        }}
-                                        title="Edit invoice details"
-                                      >
-                                        Edit
-                                      </button>
-                                    </div>
-                                  </td>
-                                </tr>
-                              );
-                            })
-                          )}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                )}
-              </>
+            {invoicesSubTab === "byInvoiceNo" && (
+              invoicesClient?.clientId ? (
+                <PulseNotesProvider
+                  key={`notes-${invoicesClient.clientId}`}
+                  clientName={invoicesClient.clientName || ""}
+                  clientId={invoicesClient.clientId}
+                  user={auth.user}
+                  isReadOnly={Boolean(auth.user?.isReadOnly)}
+                  onNavigateToView={null}
+                >
+                  <PortalInvoicesView
+                    key={`pma-inv-${invoicesClient.clientId}`}
+                    clientName={invoicesClient.clientName || "Client"}
+                    clientId={invoicesClient.clientId}
+                    data={portalInvoicesData}
+                    isLoading={portalInvoicesLoading}
+                    error={portalInvoicesError}
+                    onRefresh={handleRefreshPortalInvoices}
+                    onNavigateToJob={(_jobQuery, attJob) => {
+                      if (!attJob) return;
+                      const rawCode = String(attJob.projectCode || "").trim();
+                      const cleanCode = ["-", "n/a", "none"].includes(rawCode.toLowerCase()) ? "" : rawCode;
+                      setSelectedJobForDetail({
+                        client: attJob.client,
+                        endClientName: attJob.client,
+                        jobName: attJob.jobName || attJob.displayJobName,
+                        projectCode: cleanCode,
+                        jobUuid: attJob.jobUuid || null,
+                        rowNum: attJob.rowNumber || null,
+                        tabName: attJob.type === "Pipeline" ? "Pipeline" : "Confirmed",
+                        clientId: invoicesClient?.clientId,
+                        clientName: invoicesClient?.clientName,
+                        crmTool: invoicesClient?.crmTool,
+                        crmDrives: invoicesClient?.crmDrives,
+                      });
+                    }}
+                    viewInJobsLabel="Open job →"
+                    isReadOnly={Boolean(auth.user?.isReadOnly)}
+                    embedded={true}
+                    syncUrl={false}
+                    showKpis={false}
+                    useViewportTop={Boolean(isModalOverlay)}
+                  />
+                </PulseNotesProvider>
+              ) : (
+                <PortalTableSkeleton title="Invoices" columns={8} />
+              )
             )}
           </>
         )}

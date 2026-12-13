@@ -914,8 +914,17 @@ test("Cat94.8: Jobs helpers evaluate completion, active-period overlap, KPIs, an
   assert.equal(kpis.leftToInvoice.endedToInvoiceCount, 1);
   assert.equal(kpis.leftToInvoice.endedAwaitingPaymentCount, 1);
 
-  // Today anchor index on All time ascending
-  const ordered = [endedUnpaidProject, endedToInvoiceProject, futurePipeline];
+  // 1st-of-current-month anchor index on All time ascending
+  const earlyDecemberProject = {
+    id: "j-dec-early",
+    type: "Confirmed",
+    client: "Zeta Ltd",
+    jobName: "Early December kickoff",
+    projectRetainer: "Project",
+    startDate: "2026-12-03",
+    endDate: "2026-12-30",
+  };
+  const ordered = [endedUnpaidProject, endedToInvoiceProject, earlyDecemberProject, futurePipeline];
   assert.equal(findAllTimeJobsTodayAnchorIndex(ordered, { sort: "startDateAsc", todayYmd: "2026-12-12" }), 2);
 });
 
@@ -983,9 +992,10 @@ test("Cat94.10: Invoice numbers omit '#', Jobs/Invoices share matching tall tabl
 
   const hookSrc = readRel("hooks/usePortalTableViewportMaxHeight.js");
   assert.ok(
-    hookSrc.includes("PORTAL_TABLE_SSR_FALLBACK_MAX_HEIGHT") &&
-      hookSrc.includes("viewportH - topInDoc - bottomOffsetPx"),
-    "usePortalTableViewportMaxHeight must compute viewport-fitted maxHeight with SSR-safe fallback"
+    hookSrc.includes("PORTAL_TABLE_SHARED_MAX_HEIGHT") &&
+      hookSrc.includes("clamp(560px, calc(100vh - 180px), 840px)") &&
+      !hookSrc.includes("topInDoc"),
+    "usePortalTableViewportMaxHeight must use shared clamp(560px, calc(100vh - 180px), 840px) without topInDoc starvation"
   );
 
   const invSrc = readRel("components/portal/PortalInvoicesView.jsx");
@@ -1003,4 +1013,32 @@ test("Cat94.10: Invoice numbers omit '#', Jobs/Invoices share matching tall tabl
   assert.ok(modalSrc.includes("are synced from your accounting software"), "Focused Days to pay editor must explain synced fields");
   assert.ok(!modalSrc.includes('isCurrent ? "#eff6ff"'), "Invoices on this job rows must not apply confusing blue shading");
   assert.ok(modalSrc.includes("tabular-nums"), "Invoices on this job amount column must align cleanly with tabular-nums");
+});
+
+test("Cat94.11: PMA Invoices 'By invoice no.' tab embeds PortalInvoicesView cleanly with PulseNotesProvider and /api/portal/invoices", () => {
+  const pmaInvSrc = readRel("components/InvoicesView.jsx");
+  assert.ok(pmaInvSrc.includes('import PortalInvoicesView from "./portal/PortalInvoicesView"'), "InvoicesView must import PortalInvoicesView");
+  assert.ok(pmaInvSrc.includes("<PortalInvoicesView"), "InvoicesView must render PortalInvoicesView in byInvoiceNo subtab");
+  assert.ok(pmaInvSrc.includes("embedded={true}"), "InvoicesView must pass embedded={true} to PortalInvoicesView");
+  assert.ok(pmaInvSrc.includes("syncUrl={false}"), "InvoicesView must pass syncUrl={false} to PortalInvoicesView");
+  assert.ok(pmaInvSrc.includes("showKpis={false}"), "InvoicesView must pass showKpis={false} to hide top KPI cards in PMA");
+  assert.ok(pmaInvSrc.includes("<PulseNotesProvider"), "InvoicesView must wrap PortalInvoicesView in PulseNotesProvider");
+  assert.ok(pmaInvSrc.includes("onNavigateToView={null}"), "InvoicesView PulseNotesProvider must pass onNavigateToView={null}");
+
+  const useInvSrc = readRel("hooks/useInvoices.js");
+  assert.ok(useInvSrc.includes("loadPortalInvoices"), "useInvoices must expose loadPortalInvoices");
+  assert.ok(useInvSrc.includes("/api/portal/invoices"), "useInvoices must fetch /api/portal/invoices");
+
+  const portalInvSrc = readRel("components/portal/PortalInvoicesView.jsx");
+  assert.ok(portalInvSrc.includes("embedded = false"), "PortalInvoicesView must expose embedded prop");
+  assert.ok(portalInvSrc.includes("syncUrl = true"), "PortalInvoicesView must expose syncUrl prop");
+  assert.ok(portalInvSrc.includes("showKpis = true"), "PortalInvoicesView must expose showKpis prop");
+  assert.ok(portalInvSrc.includes("useViewportTop = false"), "PortalInvoicesView must expose useViewportTop prop");
+  assert.ok(portalInvSrc.includes('viewInJobsLabel = "View in jobs →"'), "PortalInvoicesView must expose viewInJobsLabel prop");
+
+  const notesCtxSrc = readRel("contexts/PulseNotesContext.jsx");
+  assert.ok(
+    /onNavigateToView=\{[\s\S]{0,160}onNavigateToView\s*\?/.test(notesCtxSrc),
+    "PulseNotesContext must pass null onNavigateToView to PulseNotesDrawer when no handler is provided"
+  );
 });

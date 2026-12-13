@@ -2453,7 +2453,8 @@ export function buildCashflowExpansionNodes({
 
   const monthCount = rollingMonths.length;
   const monthDates = rollingMonths.map((m) => DeepDiveEngine.parseHeaderDate(m) || new Date());
-  const { tenantVatRate } = getEffectiveClientConfig(keyData, false);
+  const { effectiveIncomeMode, directCostsMode, tenantVatRate } = getEffectiveClientConfig(keyData, false);
+  const isPassThroughMode = effectiveIncomeMode || directCostsMode === "Pass-through";
   const allJobs = keyData?.jobs?.all || [
     ...(keyData?.jobs?.confirmed || []),
     ...(keyData?.jobs?.pipeline || []),
@@ -2492,7 +2493,7 @@ export function buildCashflowExpansionNodes({
   // 2. Direct / Pass-through Costs Outgoing
   if (ddType === "dirCash_excl" || ddType === "cashDirCosts") {
     const monthlyJobLists = monthDates.map((d) =>
-      CashDeepDiveEngine.getJobCash(allJobs, d, ddType, tenantVatRate).map((j) => ({
+      CashDeepDiveEngine.getJobCash(allJobs, d, ddType, tenantVatRate, isPassThroughMode).map((j) => ({
         ...j,
         type: j.jobType || j.type || "Project",
         isRetainer: String(j.jobType || j.type || "").toLowerCase().includes("retainer"),
@@ -2528,33 +2529,129 @@ export function buildCashflowExpansionNodes({
     });
   }
 
-  // 4. Contractors Outgoing
+  // 4. Contractors Outgoing (merges job direct costs into a single unified list in Contractors mode)
   if (ddType === "conCash_excl" || ddType === "cashContractors") {
     const conType = ddType === "conCash_excl" ? "conCash_excl" : "conCash_incl";
+    const isNotesMode = String(
+      keyData?.outgoingsMeta?.contractorSource || keyData?.outgoings?.contractorSource || ""
+    ).toLowerCase().includes("notes");
     const vendorMap = new Map();
     for (let m = 0; m < monthCount; m++) {
       const list = CashDeepDiveEngine.getOutgoingsCash(monthDates[m], conType, keyData, tenantVatRate);
       for (const item of list) {
         const name = String(item.vendor || item.name || "Contractor").trim();
-        let rec = vendorMap.get(name);
+        const isMakingUpCos = /^making\s+up\s+cos\b/i.test(name);
+        const recKey = isMakingUpCos
+          ? "outg::making_up_cos"
+          : `outg::${item.contractorKey || name.toLowerCase()}`;
+        let rec = vendorMap.get(recKey);
         if (!rec) {
-          rec = { label: name, monthlyValues: new Array(monthCount).fill(0) };
-          vendorMap.set(name, rec);
+          rec = {
+            label: name,
+            isMakingUpCos,
+            staffKind: isMakingUpCos ? "" : "contractor",
+            monthlyValues: new Array(monthCount).fill(0),
+            txns: [],
+          };
+          vendorMap.set(recKey, rec);
+        } else if (isMakingUpCos && name) {
+          rec.label = name;
         }
-        rec.monthlyValues[m] = round2(rec.monthlyValues[m] + (Number(item.amount) || 0));
+        const amt = Number(item.amount) || 0;
+        rec.monthlyValues[m] = round2(rec.monthlyValues[m] + amt);
+        if (isNotesMode && !isMakingUpCos && (item.payDateStr || item.payDate || item.desc || item.isPlaceholder)) {
+          rec.txns.push({
+            monthIdx: m,
+            payDate: item.payDate || "",
+            payDateStr: item.payDateStr || "",
+            desc: item.desc || (item.isPlaceholder ? "Forecast" : ""),
+            status: item.status || "",
+            isPartPayment: Boolean(item.isPartPayment),
+            amount: round2(amt),
+          });
+        }
+      }
+
+      if (!isPassThroughMode) {
+        const dirType = ddType === "conCash_excl" ? "dirCash_excl" : "cashDirCosts";
+        const jobList = CashDeepDiveEngine.getJobCash(allJobs, monthDates[m], dirType, tenantVatRate, false);
+        for (const j of jobList) {
+          const vendor = String(j.vendor || j.name || "Contractor TBC").trim();
+          const jobLabel = j.jobLabel || (j.client ? `${j.client} – ${j.name || ""}` : (j.name || ""));
+          const displayLabel = jobLabel ? `${vendor} (${jobLabel})` : vendor;
+          const recKey = `jobdc::${j.jobKey || jobLabel}|${vendor.toLowerCase()}|${j.jobStatus || ""}`;
+          let rec = vendorMap.get(recKey);
+          if (!rec) {
+            rec = {
+              label: displayLabel,
+              clientLabel: j.client || "",
+              jobName: j.jobName || j.name || "",
+              subLabel: ddType === "cashContractors" && j.jobStatus === "pipeline"
+                ? `Pipeline (${j.likelihood || "50%"})`
+                : undefined,
+              isMakingUpCos: false,
+              monthlyValues: new Array(monthCount).fill(0),
+              txns: [],
+            };
+            vendorMap.set(recKey, rec);
+          }
+          rec.monthlyValues[m] = round2(rec.monthlyValues[m] + (Number(j.amount) || 0));
+        }
       }
     }
     const nodes = Array.from(vendorMap.values())
       .filter((n) => hasNonZero(n.monthlyValues))
-      .sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" }))
-      .map((n, idx) => ({
-        key: `${prefix}:con:${idx}:${n.label}`,
-        label: n.label,
-        depth: 1,
-        monthlyValues: n.monthlyValues,
-        totalValue: round2(sumArr(n.monthlyValues)),
-        children: [],
-      }));
+      .sort((a, b) => {
+        if (a.isMakingUpCos !== b.isMakingUpCos) return a.isMakingUpCos ? 1 : -1;
+        return a.label.localeCompare(b.label, undefined, { sensitivity: "base" });
+      })
+      .map((n, idx) => {
+        const nodeKey = `${prefix}:con:${idx}:${n.label}`;
+        let children = [];
+        if (Array.isArray(n.txns) && n.txns.length > 0 && !n.isMakingUpCos) {
+          const sortedTxns = [...n.txns].sort((a, b) => {
+            if (a.monthIdx !== b.monthIdx) return a.monthIdx - b.monthIdx;
+            const da = CashDeepDiveEngine.parsePayDate(a.payDate);
+            const db = CashDeepDiveEngine.parsePayDate(b.payDate);
+            const ta = da ? da.getTime() : 0;
+            const tb = db ? db.getTime() : 0;
+            if (ta !== tb) return ta - tb;
+            return String(a.desc || "").localeCompare(String(b.desc || ""), undefined, { sensitivity: "base" });
+          });
+          children = sortedTxns.map((tx, tIdx) => {
+            const mv = new Array(monthCount).fill(0);
+            mv[tx.monthIdx] = tx.amount;
+            const datePart = tx.payDateStr || "Payment";
+            const descPart = tx.desc || "Payment";
+            const st = String(tx.status || "").trim();
+            const subLbl = st
+              ? (tx.isPartPayment && st.toLowerCase() === "paid" ? "Paid (part)" : st)
+              : undefined;
+            return {
+              key: `${nodeKey}:txn:${tIdx}`,
+              label: `${datePart} · ${descPart}`,
+              ...(subLbl ? { subLabel: subLbl } : {}),
+              depth: 2,
+              monthlyValues: mv,
+              totalValue: tx.amount,
+              isTransaction: true,
+              children: [],
+            };
+          });
+        }
+        return {
+          key: nodeKey,
+          label: n.label,
+          ...(n.clientLabel ? { clientLabel: n.clientLabel } : {}),
+          ...(n.jobName ? { jobName: n.jobName } : {}),
+          ...(n.subLabel ? { subLabel: n.subLabel } : {}),
+          ...(n.staffKind ? { staffKind: n.staffKind } : {}),
+          depth: 1,
+          monthlyValues: n.monthlyValues,
+          totalValue: round2(sumArr(n.monthlyValues)),
+          children,
+        };
+      });
     appendMonthlyAdjustmentNodes({
       nodes,
       prefix,

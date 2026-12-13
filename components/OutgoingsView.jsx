@@ -8,6 +8,12 @@ import DirectCostsEditModal from "./DirectCostsEditModal";
 import OutgoingsEstimateModal from "./OutgoingsEstimateModal";
 import OutgoingsNewVendorModal from "./OutgoingsNewVendorModal";
 import OutgoingsEditVendorModal from "./OutgoingsEditVendorModal";
+import ContractorCategoriesModal from "./ContractorCategoriesModal";
+import {
+  groupContractorsWithCategories,
+  isContractorCategoryHeader,
+  resolveContractorCategoryName,
+} from "../utils/contractorCategoriesHelpers";
 import JobDetailModal from "./JobDetailModal";
 import CellNoteIndicator from "./CellNoteIndicator";
 import EditClientSelector from "./EditClientSelector";
@@ -635,6 +641,8 @@ export default function OutgoingsView({
   const [targetInputValue, setTargetInputValue] = useState("");
   const [isSavingTarget, setIsSavingTarget] = useState(false);
   const [contractorSearch, setContractorSearch] = useState("");
+  const [showCategoriesModal, setShowCategoriesModal] = useState(false);
+  const [collapsedCategories, setCollapsedCategories] = useState(() => new Set());
   const [directCostsJobSearch, setDirectCostsJobSearch] = useState("");
   const [selectedJobForDetail, setSelectedJobForDetail] = useState(null);
   const [placeholderChoicePrompt, setPlaceholderChoicePrompt] = useState(null);
@@ -705,12 +713,71 @@ export default function OutgoingsView({
     }
   }, [directCostsJobSearch, scrollSearchIntoViewOnMobile]);
 
-  const filteredContractors = React.useMemo(() => {
-    const list = outgoingsData?.contractors || [];
-    if (!contractorSearch.trim()) return list;
+  const contractorGrouping = React.useMemo(
+    () =>
+      groupContractorsWithCategories(
+        outgoingsData?.contractors || [],
+        outgoingsData?.contractorCategories || []
+      ),
+    [outgoingsData?.contractors, outgoingsData?.contractorCategories]
+  );
+
+  const allCategoryKeys = React.useMemo(
+    () => (contractorGrouping?.groups || []).map((g) => g.key),
+    [contractorGrouping]
+  );
+
+  const allCategoriesCollapsed = React.useMemo(
+    () => allCategoryKeys.length > 0 && allCategoryKeys.every((k) => collapsedCategories.has(k)),
+    [allCategoryKeys, collapsedCategories]
+  );
+
+  const toggleCategoryCollapse = useCallback((catKey) => {
+    setCollapsedCategories((prev) => {
+      const next = new Set(prev);
+      if (next.has(catKey)) next.delete(catKey);
+      else next.add(catKey);
+      return next;
+    });
+  }, []);
+
+  const toggleAllCategories = useCallback(() => {
+    if (allCategoryKeys.length === 0) return;
+    setCollapsedCategories((prev) => {
+      const allNow = allCategoryKeys.every((k) => prev.has(k));
+      return allNow ? new Set() : new Set(allCategoryKeys);
+    });
+  }, [allCategoryKeys]);
+
+  const displayContractorGroups = React.useMemo(() => {
+    const groups = contractorGrouping?.groups || [];
     const q = contractorSearch.toLowerCase().trim();
-    return list.filter(c => (c.name || "").toLowerCase().includes(q));
-  }, [outgoingsData?.contractors, contractorSearch]);
+    if (!q) return groups;
+    return groups
+      .map((grp) => {
+        if ((grp.name || "").toLowerCase().includes(q)) return grp;
+        const matchingItems = grp.items.filter((c) => (c.name || "").toLowerCase().includes(q));
+        return { ...grp, items: matchingItems };
+      })
+      .filter((grp) => grp.items.length > 0 || (grp.name || "").toLowerCase().includes(q));
+  }, [contractorGrouping, contractorSearch]);
+
+  const filteredContractors = React.useMemo(() => {
+    if (!contractorGrouping?.hasCategories) {
+      const list = (outgoingsData?.contractors || []).filter((c) => !isContractorCategoryHeader(c));
+      if (!contractorSearch.trim()) return list;
+      const q = contractorSearch.toLowerCase().trim();
+      return list.filter((c) => (c.name || "").toLowerCase().includes(q));
+    }
+    const isSearching = Boolean(contractorSearch.trim());
+    const out = [];
+    for (const grp of displayContractorGroups) {
+      if (isSearching || !collapsedCategories.has(grp.key)) {
+        out.push(...grp.items);
+      }
+    }
+    return out;
+  }, [contractorGrouping, outgoingsData?.contractors, contractorSearch, displayContractorGroups, collapsedCategories]);
 
   const filteredDirectCostsJobs = React.useMemo(() => {
     const list = directCostsJobs || [];
@@ -1642,6 +1709,7 @@ export default function OutgoingsView({
     setContractorUndoStack([]);
     setContractorRedoStack([]);
     setContractorSaveStatus("idle");
+    setCollapsedCategories(new Set());
     pendingContractorUpdatesRef.current.clear();
     if (contractorSaveTimeoutRef.current) {
       clearTimeout(contractorSaveTimeoutRef.current);
@@ -1672,6 +1740,7 @@ export default function OutgoingsView({
 
   const hasAnyCellValueOnly = useMemo(() => {
     return (outgoingsData?.contractors || []).some(c =>
+      !isContractorCategoryHeader(c) &&
       Object.keys(c.cells || {}).some(col => analyzeContractorCell(c, col).hasCellValueOnly)
     );
   }, [outgoingsData?.contractors]);
@@ -2821,13 +2890,19 @@ export default function OutgoingsView({
         <OutgoingsNewVendorModal
           newVendorData={outgoingsNewVendor}
           outgoingsClient={resolvedClientForVendor || effectiveClientObj || outgoingsClient}
+          categories={contractorGrouping.categories}
+          defaultCategoryName={outgoingsNewVendor?.categoryName || ""}
           onClose={() => setOutgoingsNewVendor(null)}
           onCreated={async (newVendor) => {
             if (newVendor?.name) {
               setOutgoingsData(prev => {
                 if (!prev) return prev;
                 const existing = prev.contractors || [];
-                if (existing.some(c => c.sheetRow === newVendor.sheetRow || (c.name || "").toLowerCase().trim() === (newVendor.name || "").toLowerCase().trim())) {
+                const alreadyExists = existing.some(c =>
+                  (newVendor.outgoingItemUuid && c.outgoingItemUuid === newVendor.outgoingItemUuid) ||
+                  (newVendor.sheetRow != null && c.sheetRow === newVendor.sheetRow)
+                );
+                if (alreadyExists) {
                   return prev;
                 }
                 return {
@@ -2852,6 +2927,7 @@ export default function OutgoingsView({
         <OutgoingsEditVendorModal
           contractor={editingContractor}
           outgoingsClient={resolvedClientForVendor || effectiveClientObj || outgoingsClient}
+          categories={contractorGrouping.categories}
           onClose={() => setEditingContractor(null)}
           onUpdated={async (updatedVendor) => {
             if (updatedVendor) {
@@ -2860,7 +2936,8 @@ export default function OutgoingsView({
                 return {
                   ...prev,
                   contractors: (prev.contractors || []).map(c =>
-                    c.sheetRow === updatedVendor.sheetRow
+                    (updatedVendor.outgoingItemUuid && c.outgoingItemUuid === updatedVendor.outgoingItemUuid) ||
+                    (updatedVendor.sheetRow != null && c.sheetRow === updatedVendor.sheetRow)
                       ? {
                         ...c,
                         name: updatedVendor.name,
@@ -2868,6 +2945,7 @@ export default function OutgoingsView({
                         invTiming: updatedVendor.invTiming,
                         payTiming: updatedVendor.payTiming,
                         deliveryPct: updatedVendor.deliveryPct,
+                        categoryName: updatedVendor.categoryName !== undefined ? updatedVendor.categoryName : c.categoryName,
                       }
                       : c
                   )
@@ -2878,9 +2956,29 @@ export default function OutgoingsView({
             if (clientToReload?.clientId && typeof invalidateCachedClientData === "function") {
               invalidateCachedClientData(clientToReload.clientId, "outgoings");
             }
+            if (clientToReload) {
+              loadOutgoings(clientToReload, true);
+            }
           }}
         />
       )}
+      <ContractorCategoriesModal
+        isOpen={showCategoriesModal}
+        surface="pma"
+        clientId={resolvedClientForVendor?.clientId || effectiveClientId || ""}
+        clientName={resolvedClientForVendor?.clientName || effectiveClientName || ""}
+        categories={contractorGrouping.categories}
+        contractors={contractorGrouping.realContractors}
+        isReadOnly={!canEditContractors}
+        onClose={() => setShowCategoriesModal(false)}
+        onChanged={() => {
+          const c = resolvedClientForVendor || effectiveClientObj || outgoingsClient;
+          if (c?.clientId && typeof invalidateCachedClientData === "function") {
+            invalidateCachedClientData(c.clientId, "outgoings");
+          }
+          if (c) loadOutgoings(c, true);
+        }}
+      />
       {vendorMismatchPrompt && (
         <div
           role="dialog"
@@ -3894,6 +3992,48 @@ export default function OutgoingsView({
                 >
                   <span style={{ fontSize: "14px", lineHeight: "1" }}>+</span> Add new vendor
                 </button>
+                {canEditContractors && (
+                  <button
+                    type="button"
+                    onClick={() => setShowCategoriesModal(true)}
+                    style={{
+                      padding: "7px 12px",
+                      background: "#ffffff",
+                      color: "#334155",
+                      border: "1px solid #cbd5e1",
+                      borderRadius: "6px",
+                      fontSize: "12px",
+                      fontWeight: "600",
+                      cursor: "pointer",
+                      whiteSpace: "nowrap",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "6px",
+                      boxShadow: "0 1px 2px rgba(0,0,0,0.04)"
+                    }}
+                  >
+                    Manage categories
+                  </button>
+                )}
+                {contractorGrouping.hasCategories && (
+                  <button
+                    type="button"
+                    onClick={toggleAllCategories}
+                    style={{
+                      padding: "7px 10px",
+                      background: "#f8fafc",
+                      color: "#475569",
+                      border: "1px solid #cbd5e1",
+                      borderRadius: "6px",
+                      fontSize: "12px",
+                      fontWeight: "600",
+                      cursor: "pointer",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {allCategoriesCollapsed ? "Expand all" : "Collapse all"}
+                  </button>
+                )}
               </div>
 
               <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
@@ -4267,38 +4407,14 @@ export default function OutgoingsView({
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredContractors.length === 0 ? (
-                    <tr>
-                      <td colSpan={visibleMonths.length + 1} style={{ padding: "32px", textAlign: "center", color: "#64748b" }}>
-                        <div style={{ marginBottom: "10px" }}>No matching vendors found.</div>
-                        <button
-                          type="button"
-                          onClick={() => setOutgoingsNewVendor({})}
-                          style={{
-                            display: "inline-flex",
-                            alignItems: "center",
-                            gap: "6px",
-                            padding: "6px 14px",
-                            background: "#f0f4ff",
-                            border: "1px solid #c5cff0",
-                            borderRadius: "6px",
-                            color: "#1a56db",
-                            fontSize: "12px",
-                            fontWeight: "600",
-                            cursor: "pointer"
-                          }}
-                        >
-                          <span style={{ fontSize: "14px", lineHeight: "1" }}>+</span> Add new vendor
-                        </button>
-                      </td>
-                    </tr>
-                  ) : filteredContractors.map((contractor, rowIdx) => (
-                    <tr key={contractor.outgoingItemUuid || contractor.sheetRow || rowIdx} style={{ background: rowIdx % 2 === 0 ? "#fff" : "#fafbfd" }}>
-                      <td style={{ padding: "8px 12px", borderBottom: "1px solid #eee", borderRight: "1px solid #e0e0e0", fontSize: "12px", background: rowIdx % 2 === 0 ? "#fff" : "#fafbfd", position: "sticky", left: 0, zIndex: 10, verticalAlign: "top" }}>
-                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "6px" }}>
-                          <div
-                            onClick={() => setEditingContractor(contractor)}
-                            title="Click to edit contractor information"
+                  {(() => {
+                    const renderContractorRow = (contractor, rowIdx) => (
+                      <tr key={contractor.outgoingItemUuid || contractor.sheetRow || rowIdx} style={{ background: rowIdx % 2 === 0 ? "#fff" : "#fafbfd" }}>
+                        <td style={{ padding: "8px 12px", borderBottom: "1px solid #eee", borderRight: "1px solid #e0e0e0", fontSize: "12px", background: rowIdx % 2 === 0 ? "#fff" : "#fafbfd", position: "sticky", left: 0, zIndex: 10, verticalAlign: "top" }}>
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "6px", paddingLeft: contractorGrouping.hasCategories ? "10px" : 0 }}>
+                            <div
+                              onClick={() => setEditingContractor({ ...contractor, categoryName: resolveContractorCategoryName(contractor) })}
+                              title="Click to edit contractor information"
                             style={{
                               cursor: "pointer",
                               flex: 1,
@@ -4841,7 +4957,200 @@ export default function OutgoingsView({
                         );
                       })}
                     </tr>
-                  ))}
+                    );
+
+                    const currencySym = outgoingsData?.currencySymbol || "£";
+                    const isSearching = Boolean(contractorSearch.trim());
+
+                    if (contractorGrouping.hasCategories) {
+                      if (isSearching && filteredContractors.length === 0 && displayContractorGroups.length === 0) {
+                        return (
+                          <tr>
+                            <td colSpan={visibleMonths.length + 1} style={{ padding: "32px", textAlign: "center", color: "#64748b" }}>
+                              <div style={{ marginBottom: "10px" }}>No matching vendors found.</div>
+                              <button
+                                type="button"
+                                onClick={() => setOutgoingsNewVendor({})}
+                                style={{
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: "6px",
+                                  padding: "6px 14px",
+                                  background: "#f0f4ff",
+                                  border: "1px solid #c5cff0",
+                                  borderRadius: "6px",
+                                  color: "#1a56db",
+                                  fontSize: "12px",
+                                  fontWeight: "600",
+                                  cursor: "pointer"
+                                }}
+                              >
+                                <span style={{ fontSize: "14px", lineHeight: "1" }}>+</span> Add new vendor
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      }
+
+                      return displayContractorGroups.map((grp) => {
+                        const isExpanded = isSearching || !collapsedCategories.has(grp.key);
+                        return (
+                          <React.Fragment key={grp.key}>
+                            <tr style={{ background: "#eef4ff" }}>
+                              <td
+                                style={{
+                                  padding: "8px 12px",
+                                  borderTop: "1px solid #dbeafe",
+                                  borderBottom: "1px solid #dbeafe",
+                                  borderRight: "1px solid #dbeafe",
+                                  background: "#eef4ff",
+                                  position: "sticky",
+                                  left: 0,
+                                  zIndex: 10,
+                                }}
+                              >
+                                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleCategoryCollapse(grp.key)}
+                                    style={{
+                                      display: "inline-flex",
+                                      alignItems: "center",
+                                      gap: "6px",
+                                      background: "none",
+                                      border: "none",
+                                      padding: 0,
+                                      cursor: "pointer",
+                                      color: "#1e3a8a",
+                                      fontWeight: "700",
+                                      fontSize: "12.5px",
+                                      textAlign: "left",
+                                      minWidth: 0,
+                                    }}
+                                    title={isExpanded ? "Collapse category" : "Expand category"}
+                                  >
+                                    <span style={{ fontSize: "10px", lineHeight: 1 }}>{isExpanded ? "▼" : "▶"}</span>
+                                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{grp.name}</span>
+                                    <span
+                                      style={{
+                                        background: "#dbeafe",
+                                        color: "#1e40af",
+                                        borderRadius: "999px",
+                                        padding: "1px 6px",
+                                        fontSize: "10.5px",
+                                        fontWeight: "700",
+                                        flexShrink: 0,
+                                      }}
+                                    >
+                                      {grp.items.length}
+                                    </span>
+                                  </button>
+                                  {canEditContractors && !grp.isUncategorised && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setOutgoingsNewVendor({ categoryName: grp.name })}
+                                      style={{
+                                        background: "#ffffff",
+                                        border: "1px solid #bfdbfe",
+                                        color: "#1d4ed8",
+                                        borderRadius: "4px",
+                                        padding: "1px 6px",
+                                        fontSize: "10.5px",
+                                        fontWeight: "600",
+                                        cursor: "pointer",
+                                        flexShrink: 0,
+                                      }}
+                                      title="Add vendor to this category"
+                                    >
+                                      + Add
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                              {visibleMonths.map((m, monthIdx) => {
+                                const sub = grp.items.reduce(
+                                  (sum, c) => sum + (analyzeContractorCell(c, m.colLetter).total || 0),
+                                  0
+                                );
+                                return (
+                                  <td
+                                    key={m.colLetter}
+                                    style={{
+                                      padding: "8px 10px",
+                                      textAlign: "right",
+                                      borderTop: "1px solid #dbeafe",
+                                      borderBottom: "1px solid #dbeafe",
+                                      borderRight: monthIdx === visibleMonths.length - 1 ? "none" : "1px solid #dbeafe",
+                                      background: "#eef4ff",
+                                      color: "#1e3a8a",
+                                      fontWeight: "700",
+                                      fontSize: "11.5px",
+                                    }}
+                                  >
+                                    {sub > 0 ? `${currencySym}${Math.round(sub).toLocaleString("en-GB")}` : "—"}
+                                  </td>
+                                );
+                              })}
+                            </tr>
+                            {isExpanded && grp.items.length === 0 && (
+                              <tr style={{ background: "#fafcff" }}>
+                                <td
+                                  colSpan={visibleMonths.length + 1}
+                                  style={{
+                                    padding: "8px 24px",
+                                    borderBottom: "1px solid #eee",
+                                    color: "#64748b",
+                                    fontSize: "11.5px",
+                                    fontStyle: "italic",
+                                  }}
+                                >
+                                  No contractors in this category yet.
+                                </td>
+                              </tr>
+                            )}
+                            {isExpanded &&
+                              grp.items.map((contractor) =>
+                                renderContractorRow(
+                                  contractor,
+                                  contractorRowIndexMap.get(getContractorRowKey(contractor)) ?? 0
+                                )
+                              )}
+                          </React.Fragment>
+                        );
+                      });
+                    }
+
+                    if (filteredContractors.length === 0) {
+                      return (
+                        <tr>
+                          <td colSpan={visibleMonths.length + 1} style={{ padding: "32px", textAlign: "center", color: "#64748b" }}>
+                            <div style={{ marginBottom: "10px" }}>No matching vendors found.</div>
+                            <button
+                              type="button"
+                              onClick={() => setOutgoingsNewVendor({})}
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: "6px",
+                                padding: "6px 14px",
+                                background: "#f0f4ff",
+                                border: "1px solid #c5cff0",
+                                borderRadius: "6px",
+                                color: "#1a56db",
+                                fontSize: "12px",
+                                fontWeight: "600",
+                                cursor: "pointer"
+                              }}
+                            >
+                              <span style={{ fontSize: "14px", lineHeight: "1" }}>+</span> Add new vendor
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    }
+
+                    return filteredContractors.map((contractor, rowIdx) => renderContractorRow(contractor, rowIdx));
+                  })()}
                   {filteredContractors.length > 0 && (
                     <tr style={{ background: "#ffffff" }}>
                       <td style={{

@@ -64,6 +64,10 @@ import {
   buildCanonicalInsertedRowFormulaRequests_,
   extractCanonicalJobTabFormulaTemplates_,
 } from "./sheetBridge/sheetBridgeFormattingSync.js";
+import {
+  parseOutgoingsHeaderMonthDate_,
+  repairCrossMonthPlaceholderNote_,
+} from "./nativeExpenseAutomatorService.js";
 
 export { BRIDGE_RELATIONAL_SYNC_TABLES };
 
@@ -195,7 +199,7 @@ export function isBridgeTextOnlyCell_(tabName, row0, col0) {
   return false;
 }
 const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-const AUTHORIZED_ROW_REORDER_TABS = new Set(["Budget"]);
+export const AUTHORIZED_ROW_REORDER_TABS = new Set(["Budget", "Outgoings"]);
 const AUTHORIZED_ROW_REORDER_DEFAULT_TTL_MS = 30 * 60 * 1000;
 const AUTHORIZED_ROW_REORDER_MAX_TTL_MS = 2 * 60 * 60 * 1000;
 const STRUCT_OPS_BASELINE_KEY = "__pending_structural_ops";
@@ -265,7 +269,7 @@ async function isSheetBridgeBaselinesTableReady_(supabase, retryOpts = {}) {
   throw new Error(`pulse_sheet_bridge_baselines readiness check failed: ${error.message}`);
 }
 
-const CURRENT_NOTE_BOUNDS_VERSION = 5;
+export const CURRENT_NOTE_BOUNDS_VERSION = 6;
 
 function isNewlyAddedNoteCoordForMigration_(tabName, r0, c0, fromVer = 1) {
   const v = Number(fromVer || 1);
@@ -288,6 +292,9 @@ function isNewlyAddedNoteCoordForMigration_(tabName, r0, c0, fromVer = 1) {
   if (v < 5) {
     if (tabName === "Salaries" && c0 >= 61 && c0 <= 263) return true;
   }
+  if (v < 6) {
+    if (tabName === "Outgoings" && r0 >= 12 && r0 <= 109 && c0 === 0) return true;
+  }
   return false;
 }
 
@@ -302,7 +309,7 @@ export function isCoordWithinFetchedNoteBounds_(tabName, r0, c0, fetchedNoteBoun
     return c0 >= Number(custom.startCol0 ?? 0) && c0 <= Number(custom.endCol0 ?? 1000);
   }
   if (tabName === "Outgoings") {
-    return r0 >= 12 && r0 <= 290 && c0 >= 6 && c0 <= 47;
+    return r0 >= 12 && r0 <= 290 && (c0 === 0 || (c0 >= 6 && c0 <= 47));
   }
   if (tabName === "Confirmed") {
     return r0 >= 1 && r0 <= 24999 && (c0 === 0 || (c0 >= 41 && c0 <= 95));
@@ -771,7 +778,7 @@ export async function clearConsumedAuthorizedRowReorders_(supabase, clientId, co
 }
 
 const NOTE_FETCH_RANGES = {
-  Outgoings: { range: "Outgoings!G13:AV291", startRow0: 12, endRow0: 290, startCol0: 6, endCol0: 47 },
+  Outgoings: { range: "Outgoings!G13:AV291", startRow0: 12, endRow0: 290, cols: [[0, 0], [6, 47]] },
   Confirmed: { range: "Confirmed!AP2:CR1000", startRow0: 1, endRow0: 999, cols: [[0, 0], [41, 95]] },
   Pipeline: { range: "Pipeline!AP2:CR600", startRow0: 1, endRow0: 599, cols: [[0, 0], [41, 95]] },
   Cash: { range: "Cash!B1:AK76", startRow0: 0, endRow0: 75, startCol0: 1, endCol0: 36 },
@@ -1348,6 +1355,7 @@ export function computeThreeWayTabMerge({
   formulaOverrideCells = null,
   directRelationalProjection = false,
   sheetUnchanged = false,
+  authorizedRowReorder = null,
 }) {
   const isOutboundOnly = !allowInbound || BRIDGE_OUTBOUND_ONLY_SET.has(tabName);
   const effectiveForceHeal =
@@ -1481,6 +1489,18 @@ export function computeThreeWayTabMerge({
         (!formulaOverrideEntry.formula ||
           String(sheetForm || "").trim() === String(formulaOverrideEntry.formula).trim())
       );
+      const isSystemFormulaCell = isSheetFormula && !isEditablePos;
+      const isExternalSheetFormula = isSheetFormula && formulaRefsExternalOrCustomTab_(sheetForm);
+      const isAuthorizedReorderEditableFormulaCell = Boolean(
+        authorizedRowReorder &&
+        isEditablePos &&
+        isSheetFormula &&
+        !isExternalSheetFormula &&
+        (!isSupaFormula || String(supaForm || "").trim() !== String(sheetForm || "").trim()) &&
+        r >= Number(authorizedRowReorder.minRow0) &&
+        r <= Number(authorizedRowReorder.maxRow0) &&
+        (!authorizedRowReorder.expiresAt || Date.parse(authorizedRowReorder.expiresAt) > Date.now())
+      );
       if (
         formulaOverrideEntry &&
         (formulaOverrideEntry.jobId || formulaOverrideEntry.source === "client_metadata") &&
@@ -1508,8 +1528,6 @@ export function computeThreeWayTabMerge({
             }
         );
       }
-      const isSystemFormulaCell = isSheetFormula && !isEditablePos;
-      const isExternalSheetFormula = isSheetFormula && formulaRefsExternalOrCustomTab_(sheetForm);
       const isSheetErrorVal = typeof sheetVal === "string" && sheetVal.trim().startsWith("#");
       const isSupaErrorVal = typeof supaVal === "string" && supaVal.trim().startsWith("#");
       const hasExplicitCashStaticOverride = Boolean(
@@ -1568,6 +1586,7 @@ export function computeThreeWayTabMerge({
         !isCanonicalCashTemplateFormula &&
         (isExternallyLinkedCell ||
           isAuthorizedFormulaOverride ||
+          isAuthorizedReorderEditableFormulaCell ||
           isEomonthInvoiceDateReplacement ||
           (!isExternalSheetFormula &&
             !areBridgeCellsEquivalent(supaVal, baseVal, eqOpts) &&
@@ -1693,6 +1712,7 @@ export function computeThreeWayTabMerge({
         !isSheetTextCurrencyArtifact &&
         !isExternallyLinkedCell &&
         !isAuthorizedFormulaOverride &&
+        !isAuthorizedReorderEditableFormulaCell &&
         !isEomonthInvoiceDateReplacement &&
         !isBrokenJcContractorDependency &&
         !didSupaEditFormula &&
@@ -1709,6 +1729,7 @@ export function computeThreeWayTabMerge({
         !isSheetTextCurrencyArtifact &&
         !isExternallyLinkedCell &&
         !isAuthorizedFormulaOverride &&
+        !isAuthorizedReorderEditableFormulaCell &&
         !isEomonthInvoiceDateReplacement &&
         !didSupaEditFormula &&
         !allowInbound &&
@@ -1740,6 +1761,7 @@ export function computeThreeWayTabMerge({
         isOutboundBudgetDriftHeal ||
         isMissingBudgetColFHealCandidate ||
         isAuthorizedFormulaOverride ||
+        isAuthorizedReorderEditableFormulaCell ||
         isEomonthInvoiceDateReplacement ||
         (!isPureFormulaRecalcDrift &&
           !unpulledHumanSheetEdit &&
@@ -1809,7 +1831,10 @@ export function computeThreeWayTabMerge({
           isJobCosting,
           headerRow,
           allowOverrideEditableFormula:
-            didSupaOverrideEditableFormula || isExternallyLinkedCell || isAuthorizedFormulaOverride,
+            didSupaOverrideEditableFormula ||
+            isExternallyLinkedCell ||
+            isAuthorizedFormulaOverride ||
+            isAuthorizedReorderEditableFormulaCell,
         });
         if (!allowed) {
           if (isSheetFormula) {
@@ -1977,6 +2002,102 @@ export function computeThreeWayTabMerge({
     formulaCellsProtectedCount,
     consumedFormulaOverrides,
   };
+}
+
+const OUTGOINGS_MONTHLY_COL_SET_BRIDGE_ = new Set([
+  ...Array.from({ length: 12 }, (_, i) => 6 + i),
+  ...Array.from({ length: 12 }, (_, i) => 21 + i),
+  ...Array.from({ length: 12 }, (_, i) => 36 + i),
+]);
+
+/**
+ * Normalizes inbound `Outgoings` contractor / Making-up-CoS notes when a month-stamped
+ * placeholder (`PLACE-EXP-Nov-26-...`, `UNRECON-GAP-Nov-26-...`, etc.) was copied from another
+ * month column in Google Sheets, regenerating the ID and `Rec date` / `Pay date` for the
+ * target column and contractor `Curr`/`Next` timing, and queueing the repaired note back to Sheets.
+ */
+export function normalizeInboundOutgoingsCopiedPlaceholders_(
+  merge,
+  {
+    supaValues = [],
+    sheetValues = [],
+    wantsOutbound = false,
+    effectiveMode = "live",
+    nowDate = new Date(),
+    randomFn = Math.random,
+  } = {}
+) {
+  const inboundNotes = Array.isArray(merge?.inboundNoteChanges) ? merge.inboundNoteChanges : [];
+  if (inboundNotes.length === 0) return { repairedCount: 0, repaired: [] };
+
+  const repaired = [];
+  for (const nChg of inboundNotes) {
+    if (!nChg || !Number.isInteger(nChg.row0) || !Number.isInteger(nChg.col0)) continue;
+    const { row0, col0 } = nChg;
+    if (row0 < 12 || row0 > 110) continue;
+    if (!OUTGOINGS_MONTHLY_COL_SET_BRIDGE_.has(col0)) continue;
+    if (!nChg.to || typeof nChg.to !== "string" || !nChg.to.includes("{App ID:")) continue;
+
+    const rawHeaderVal =
+      merge.mergedValues?.[0]?.[col0] ?? supaValues?.[0]?.[col0] ?? sheetValues?.[0]?.[col0];
+    const headerDate = parseOutgoingsHeaderMonthDate_(rawHeaderVal);
+    if (!headerDate) continue;
+
+    const rowVals = merge.mergedValues?.[row0] || supaValues?.[row0] || sheetValues?.[row0] || [];
+    const contractorName = String(rowVals[0] ?? "").trim();
+    const recTiming = String(rowVals[2] ?? "").trim() || "Curr";
+    const payTiming = String(rowVals[3] ?? "").trim() || "Curr";
+
+    const res = repairCrossMonthPlaceholderNote_(nChg.to, {
+      headerDate,
+      recTiming,
+      payTiming,
+      contractorName,
+      nowDate,
+      randomFn,
+    });
+    if (!res.changed) continue;
+
+    const originalSheetNote = nChg.to;
+    const coordKey = `${row0}:${col0}`;
+    nChg.to = res.note;
+    if (merge.mergedNotes && typeof merge.mergedNotes === "object") {
+      merge.mergedNotes[coordKey] = res.note;
+    }
+
+    if (wantsOutbound && effectiveMode === "live") {
+      if (!Array.isArray(merge.outboundNoteChanges)) merge.outboundNoteChanges = [];
+      const existingOutIdx = merge.outboundNoteChanges.findIndex(
+        (o) => o && o.row0 === row0 && o.col0 === col0
+      );
+      const outEntry = {
+        tabName: "Outgoings",
+        row0,
+        col0,
+        cellA1: nChg.cellA1,
+        from: originalSheetNote,
+        to: res.note,
+      };
+      if (existingOutIdx >= 0) merge.outboundNoteChanges[existingOutIdx] = outEntry;
+      else merge.outboundNoteChanges.push(outEntry);
+
+      if (merge.nextBaselineNotes && typeof merge.nextBaselineNotes === "object") {
+        merge.nextBaselineNotes[coordKey] = res.note;
+      }
+    } else if (merge.nextBaselineNotes && typeof merge.nextBaselineNotes === "object") {
+      merge.nextBaselineNotes[coordKey] = originalSheetNote;
+    }
+
+    repaired.push({
+      row0,
+      col0,
+      cellA1: nChg.cellA1,
+      contractorName,
+      repairedIds: res.repairedIds,
+    });
+  }
+
+  return { repairedCount: repaired.length, repaired };
 }
 
 const DATE_COL_INDICES_CONF_PIPE = new Set([3, 37, 38, 43, 50, 57, 76, 83, 90]);
@@ -2185,6 +2306,49 @@ export function buildHumanReadableBridgeRows(diffs = [], tabGridsMap = {}, direc
  * formula escaping used in client-GAS-scripts/Code.gs (line 575), leaving parser
  * columns OutgNotes!CH:HG completely untouched.
  */
+export function buildOutboundOutgoingsCategoryFormattingRequests({
+  sheetId,
+  outboundCellChanges = [],
+  headerRowNums = null,
+  maxRowCount = null,
+} = {}) {
+  if (!Number.isInteger(sheetId) || !Array.isArray(outboundCellChanges) || outboundCellChanges.length === 0) {
+    return [];
+  }
+  const touchedRows0 = new Set();
+  for (const ch of outboundCellChanges) {
+    if (!ch || ch.col0 !== 0 || !Number.isInteger(ch.row0)) continue;
+    if (ch.row0 < 12 || ch.row0 > 109) continue;
+    if (Number.isInteger(maxRowCount) && ch.row0 >= maxRowCount) continue;
+    touchedRows0.add(ch.row0);
+  }
+  if (touchedRows0.size === 0) return [];
+  const headerSet = headerRowNums instanceof Set ? headerRowNums : new Set();
+  const requests = [];
+  for (const row0 of [...touchedRows0].sort((a, b) => a - b)) {
+    requests.push({
+      repeatCell: {
+        range: {
+          sheetId,
+          startRowIndex: row0,
+          endRowIndex: row0 + 1,
+          startColumnIndex: 0,
+          endColumnIndex: 1,
+        },
+        cell: {
+          userEnteredFormat: {
+            textFormat: {
+              bold: headerSet.has(row0 + 1),
+            },
+          },
+        },
+        fields: "userEnteredFormat.textFormat.bold",
+      },
+    });
+  }
+  return requests;
+}
+
 export function buildOutgNotesMirrorUpdates(outboundOutgoingsNoteChanges = [], currentOutgNotesValues = []) {
   const cellChanges = [];
   for (const ch of outboundOutgoingsNoteChanges) {
@@ -2657,7 +2821,9 @@ export async function fetchRealSheetTabsAndNotes_(
       noteRangesToFetch.push(`'Pipeline'!A2:A${endRow1}`, `'Pipeline'!AP2:CR${endRow1}`);
     } else if (t === "Outgoings") {
       const endRow1 = Math.min(291, rowCap);
-      fetchedNoteBoundsByTab.Outgoings = { startRow0: 12, endRow0: endRow1 - 1, startCol0: 6, endCol0: 47 };
+      const colARowEnd = Math.min(110, rowCap);
+      fetchedNoteBoundsByTab.Outgoings = { startRow0: 12, endRow0: endRow1 - 1, cols: [[0, 0], [6, 47]] };
+      if (colARowEnd >= 13) noteRangesToFetch.push(`'Outgoings'!A13:A${colARowEnd}`);
       noteRangesToFetch.push(`'Outgoings'!G13:AV${endRow1}`);
     } else if (t === "Cash") {
       const endRow1 = Math.min(76, rowCap);
@@ -2712,7 +2878,7 @@ export async function fetchRealSheetTabsAndNotes_(
         rawSheets.spreadsheets.get({
           spreadsheetId,
           ranges: noteRangesToFetch,
-          fields: "sheets(properties.title,data(startRow,startColumn,rowData.values.note))",
+          fields: "sheets(properties.title,data(startRow,startColumn,rowData.values(note,userEnteredFormat.textFormat.bold)))",
         })
       ).catch((noteErr) => {
         notesFetchFailed = true;
@@ -2741,6 +2907,7 @@ export async function fetchRealSheetTabsAndNotes_(
     const cfg = NOTE_FETCH_RANGES[tName];
     if (!tName || !cfg || !resultByTab[tName]) continue;
     const notesOut = resultByTab[tName].notes || createSafeMap_();
+    const outgBoldRows = tName === "Outgoings" && !notesFetchFailed ? new Set() : null;
     for (const gridData of sheetObj?.data || []) {
       const sR = Number(gridData?.startRow ?? cfg.startRow0 ?? 0);
       const sC = Number(gridData?.startColumn ?? cfg.startCol0 ?? 0);
@@ -2749,10 +2916,15 @@ export async function fetchRealSheetTabsAndNotes_(
           if (cellObj?.note) {
             notesOut[`${sR + rOff}:${sC + cOff}`] = String(cellObj.note);
           }
+          if (outgBoldRows && sC + cOff === 0 && cellObj?.userEnteredFormat?.textFormat?.bold === true) {
+            const row1 = sR + rOff + 1;
+            if (row1 >= 13 && row1 <= 110) outgBoldRows.add(row1);
+          }
         });
       });
     }
     resultByTab[tName].notes = notesOut;
+    if (outgBoldRows) resultByTab[tName].colABoldRows = outgBoldRows;
   }
 
   return { sheetPropsByTitle, resultByTab, fetchedNoteBoundsByTab, notesFetchFailed };
@@ -4553,7 +4725,16 @@ export async function checkAndSyncClientSheetBridge(
           formulaOverrideCells: formulaOverridesByTab[tabName]?.size ? formulaOverridesByTab[tabName] : null,
           directRelationalProjection: isDirectSqlCodec,
           sheetUnchanged: Boolean(hasExistingBaselineTab && initialSheetUnchanged),
+          authorizedRowReorder: activeReordersByTab?.[tabName] || null,
         });
+        if (tabName === "Outgoings" && Array.isArray(merge.inboundNoteChanges) && merge.inboundNoteChanges.length > 0) {
+          normalizeInboundOutgoingsCopiedPlaceholders_(merge, {
+            supaValues: supaRec.values_grid || [],
+            sheetValues: sheetTab.values || [],
+            wantsOutbound,
+            effectiveMode,
+          });
+        }
         mergeResults.push({ tabName, merge, supaRec, sheetTab });
         if (Array.isArray(merge.consumedFormulaOverrides) && merge.consumedFormulaOverrides.length > 0) {
           allConsumedFormulaOverrides.push(...merge.consumedFormulaOverrides);
@@ -4631,8 +4812,10 @@ export async function checkAndSyncClientSheetBridge(
         if (outgMr?.merge?.mergedNotes) {
           const authOutNotes = outgMr.merge.mergedNotes;
           const curOutgNotesVals = sheetBundle.resultByTab.OutgNotes.values || [];
+          const outgNoteMirrorCols = [0];
+          for (let c0 = 6; c0 <= 47; c0++) outgNoteMirrorCols.push(c0);
           for (let r0 = 12; r0 <= 110; r0++) {
-            for (let c0 = 6; c0 <= 47; c0++) {
+            for (const c0 of outgNoteMirrorCols) {
               const coordKey = `${r0}:${c0}`;
               if (outgMirrorByCoord.has(coordKey)) continue;
               const expectedNote = String(authOutNotes[coordKey] || "");
@@ -4835,20 +5018,29 @@ export async function checkAndSyncClientSheetBridge(
         try {
           const slotFormatRequests = [];
           for (const mr of mergeResults) {
-            if ((mr.tabName !== "Confirmed" && mr.tabName !== "Pipeline") || !mr.merge.outboundCellChanges?.length) {
-              continue;
-            }
+            if (!mr.merge.outboundCellChanges?.length) continue;
             const realGid = mr.sheetTab?.sheetId ?? (await resolveRealGid_(mr.tabName));
             if (!Number.isInteger(realGid)) continue;
-            slotFormatRequests.push(
-              ...buildOutboundSlotFormattingRequests({
-                tabName: mr.tabName,
-                sheetId: realGid,
-                outboundCellChanges: mr.merge.outboundCellChanges,
-                supaValues: mr.supaRec?.values_grid || [],
-                maxRowCount: effectiveRowCountByTab[mr.tabName] || null,
-              })
-            );
+            if (mr.tabName === "Confirmed" || mr.tabName === "Pipeline") {
+              slotFormatRequests.push(
+                ...buildOutboundSlotFormattingRequests({
+                  tabName: mr.tabName,
+                  sheetId: realGid,
+                  outboundCellChanges: mr.merge.outboundCellChanges,
+                  supaValues: mr.supaRec?.values_grid || [],
+                  maxRowCount: effectiveRowCountByTab[mr.tabName] || null,
+                })
+              );
+            } else if (mr.tabName === "Outgoings") {
+              slotFormatRequests.push(
+                ...buildOutboundOutgoingsCategoryFormattingRequests({
+                  sheetId: realGid,
+                  outboundCellChanges: mr.merge.outboundCellChanges,
+                  headerRowNums: mr.supaRec?.outgoingsHeaderRowNums || null,
+                  maxRowCount: effectiveRowCountByTab[mr.tabName] || null,
+                })
+              );
+            }
           }
           for (let i = 0; i < slotFormatRequests.length; i += 100) {
             const fmtChunk = slotFormatRequests.slice(i, i + 100);
@@ -5653,7 +5845,7 @@ export async function pushSupabaseClientToSheet(clientName) {
         formulaOverrideCells: formulaOverridesByTab[tabName]?.size ? formulaOverridesByTab[tabName] : null,
         directRelationalProjection: true,
       });
-      if (tabName === "Confirmed" || tabName === "Pipeline") {
+      if (tabName === "Confirmed" || tabName === "Pipeline" || tabName === "Outgoings") {
         pushJobMergeResults.push({ tabName, merge, supaRec, sheetTab });
       }
       if (Array.isArray(merge.consumedFormulaOverrides) && merge.consumedFormulaOverrides.length > 0) {
@@ -5681,8 +5873,10 @@ export async function pushSupabaseClientToSheet(clientName) {
       if (tabName === "Outgoings" && sheetBundle?.resultByTab?.OutgNotes) {
         const supaOutNotes = cloneSafeNotes_(supaRec.notes_grid);
         const fullOutgMirrorChanges = [];
+        const outgMirrorCols = [0];
+        for (let c0 = 6; c0 <= 47; c0++) outgMirrorCols.push(c0);
         for (let r0 = 12; r0 <= 110; r0++) {
-          for (let c0 = 6; c0 <= 47; c0++) {
+          for (const c0 of outgMirrorCols) {
             fullOutgMirrorChanges.push({
               row0: r0,
               col0: c0,
@@ -5784,14 +5978,24 @@ export async function pushSupabaseClientToSheet(clientName) {
         for (const mr of pushJobMergeResults) {
           const sId = mr.sheetTab?.sheetId;
           if (!Number.isInteger(sId) || !mr.merge.outboundCellChanges?.length) continue;
-          pushFmtReqs.push(
-            ...buildOutboundSlotFormattingRequests({
-              tabName: mr.tabName,
-              sheetId: sId,
-              outboundCellChanges: mr.merge.outboundCellChanges,
-              supaValues: mr.supaRec?.values_grid || [],
-            })
-          );
+          if (mr.tabName === "Confirmed" || mr.tabName === "Pipeline") {
+            pushFmtReqs.push(
+              ...buildOutboundSlotFormattingRequests({
+                tabName: mr.tabName,
+                sheetId: sId,
+                outboundCellChanges: mr.merge.outboundCellChanges,
+                supaValues: mr.supaRec?.values_grid || [],
+              })
+            );
+          } else if (mr.tabName === "Outgoings") {
+            pushFmtReqs.push(
+              ...buildOutboundOutgoingsCategoryFormattingRequests({
+                sheetId: sId,
+                outboundCellChanges: mr.merge.outboundCellChanges,
+                headerRowNums: mr.supaRec?.outgoingsHeaderRowNums || null,
+              })
+            );
+          }
         }
         for (let i = 0; i < pushFmtReqs.length; i += 100) {
           const fmtChunk = pushFmtReqs.slice(i, i + 100);
@@ -5803,47 +6007,51 @@ export async function pushSupabaseClientToSheet(clientName) {
           );
         }
 
-        const [liveMeta, jBundle] = await Promise.all([
-          withRetry(() =>
-            rawSheets.spreadsheets.get({
-              spreadsheetId: ctx.clientSheetId,
-              fields: "sheets(properties.sheetId,properties.title,rowGroups)",
-            })
-          ),
-          preloadClientRelationalJobsBundle(ctx, { includeConfirmed: true, includePipeline: true }).catch(() => null),
-        ]);
-        const liveGroupsMap = new Map();
-        for (const sh of liveMeta?.data?.sheets || []) {
-          const sId = sh.properties?.sheetId;
-          if (sId !== undefined && sId !== null) {
-            liveGroupsMap.set(sId, sh.rowGroups || []);
-          }
-        }
-        if (jBundle) {
-          const fullGroupReqs = [];
-          for (const mr of pushJobMergeResults) {
-            const sId = mr.sheetTab?.sheetId;
-            if (!Number.isInteger(sId)) continue;
-            fullGroupReqs.push(
-              ...buildJobRowGroupSyncRequests({
-                tabName: mr.tabName,
-                sheetId: sId,
-                jobs: mr.tabName === "Pipeline" ? jBundle.jobsByTab?.Pipeline || [] : jBundle.jobsByTab?.Confirmed || [],
-                bridgeLayoutByEntityKey: jBundle.bridgeLayoutByTab?.[mr.tabName] || null,
-                supaValues: mr.supaRec?.values_grid || [],
-                liveRowGroups: liveGroupsMap.get(sId) || [],
-                fullSweep: true,
-              })
-            );
-          }
-          const reconciledFullGroups = reconcileCosmeticGroupRequestsAgainstLiveGroups(fullGroupReqs, liveGroupsMap);
-          if (reconciledFullGroups.length > 0) {
-            await withRetry(() =>
-              rawSheets.spreadsheets.batchUpdate({
+        const hasPushJobTabs = pushJobMergeResults.some((mr) => mr.tabName === "Confirmed" || mr.tabName === "Pipeline");
+        if (hasPushJobTabs) {
+          const [liveMeta, jBundle] = await Promise.all([
+            withRetry(() =>
+              rawSheets.spreadsheets.get({
                 spreadsheetId: ctx.clientSheetId,
-                requestBody: { requests: reconciledFullGroups },
+                fields: "sheets(properties.sheetId,properties.title,rowGroups)",
               })
-            );
+            ),
+            preloadClientRelationalJobsBundle(ctx, { includeConfirmed: true, includePipeline: true }).catch(() => null),
+          ]);
+          const liveGroupsMap = new Map();
+          for (const sh of liveMeta?.data?.sheets || []) {
+            const sId = sh.properties?.sheetId;
+            if (sId !== undefined && sId !== null) {
+              liveGroupsMap.set(sId, sh.rowGroups || []);
+            }
+          }
+          if (jBundle) {
+            const fullGroupReqs = [];
+            for (const mr of pushJobMergeResults) {
+              if (mr.tabName !== "Confirmed" && mr.tabName !== "Pipeline") continue;
+              const sId = mr.sheetTab?.sheetId;
+              if (!Number.isInteger(sId)) continue;
+              fullGroupReqs.push(
+                ...buildJobRowGroupSyncRequests({
+                  tabName: mr.tabName,
+                  sheetId: sId,
+                  jobs: mr.tabName === "Pipeline" ? jBundle.jobsByTab?.Pipeline || [] : jBundle.jobsByTab?.Confirmed || [],
+                  bridgeLayoutByEntityKey: jBundle.bridgeLayoutByTab?.[mr.tabName] || null,
+                  supaValues: mr.supaRec?.values_grid || [],
+                  liveRowGroups: liveGroupsMap.get(sId) || [],
+                  fullSweep: true,
+                })
+              );
+            }
+            const reconciledFullGroups = reconcileCosmeticGroupRequestsAgainstLiveGroups(fullGroupReqs, liveGroupsMap);
+            if (reconciledFullGroups.length > 0) {
+              await withRetry(() =>
+                rawSheets.spreadsheets.batchUpdate({
+                  spreadsheetId: ctx.clientSheetId,
+                  requestBody: { requests: reconciledFullGroups },
+                })
+              );
+            }
           }
         }
       } catch (pushCosErr) {

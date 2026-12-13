@@ -4,6 +4,165 @@
  */
 import { isNoEndDateSentinel, NO_END_DATE_DISPLAY_LABEL } from "../utils/helpers.js";
 
+/**
+ * Normalizes float/formatting artifacts in auto-generated Making up CoS labels
+ * (e.g. "Making up CoS to 55.%" or "Making up CoS to 55.00000000000001%" -> "Making up CoS to 55%")
+ * while preserving legitimate decimals such as "42.5%".
+ */
+export function normalizeMakingUpCosText(str) {
+  if (!str) return "";
+  return String(str).replace(/(Making up CoS to )(\d+(?:\.\d*)?)%/gi, (_, prefix, numStr) => {
+    const num = Number(numStr);
+    if (!Number.isFinite(num)) return `${prefix}${numStr}%`;
+    return `${prefix}${Math.round(num * 1000) / 1000}%`;
+  });
+}
+
+const CONTRACTOR_IDENTITY_STOPWORDS = new Set([
+  "ltd", "limited", "inc", "llc", "plc", "co", "the", "and",
+]);
+
+function isNoDescMarker_(s) {
+  return /^no\s+desc(?:ription)?\.?$/i.test(String(s || "").trim());
+}
+
+function matchesContractorIdentity_(candidate, canonicalVendor) {
+  const c = String(candidate || "").trim();
+  const v = String(canonicalVendor || "").trim();
+  if (!c || !v || c.length > 55) return false;
+  if (/\s[–—]\s|@|£|\binvoice\b|\bretainer\b|\bhours?\b|\bhrs\b|\bdays?\b|\bworks?\b|\bref:|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\s+20\d{2}|\b20\d{2}\b/i.test(c)) {
+    return false;
+  }
+
+  const extractWords = (str) =>
+    String(str)
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, " ")
+      .split(/\s+/)
+      .filter((w) => w.length >= 2 && !CONTRACTOR_IDENTITY_STOPWORDS.has(w));
+
+  const cWords = extractWords(c);
+  const vSet = new Set(extractWords(v));
+  if (cWords.some((w) => vSet.has(w))) return true;
+
+  const cAlpha = c.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const vAlpha = v.toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (cAlpha.length >= 4 && vAlpha.length >= 4) {
+    if (cAlpha.startsWith(vAlpha) || vAlpha.startsWith(cAlpha)) return true;
+  }
+  return false;
+}
+
+/**
+ * Normalizes a Notes-metadata contractor payment transaction to its canonical
+ * Pulse contractor name and opaque row key, removing "Placeholder Entry - ..."
+ * wrappers before parenthetical parsing and replacing raw placeholders with "Forecast".
+ */
+export function normalizeContractorCashTransaction(tx = {}) {
+  const rawContractorName = normalizeMakingUpCosText(String(tx.contractorName || "").trim());
+  const rawVendorInput = normalizeMakingUpCosText(String(tx.vendor || "").trim());
+  const rawDescSource = tx.rawDesc !== undefined && tx.rawDesc !== null && tx.rawDesc !== ""
+    ? tx.rawDesc
+    : (tx.itemDesc || "");
+  const rawDescClean = normalizeMakingUpCosText(String(rawDescSource || "").trim());
+  const appId = String(tx.appId || "").trim();
+  const rowNum = Number(tx.rowNumber) || null;
+
+  const isMakingUpCosRow =
+    rowNum === 111 ||
+    /^making\s+up\s+cos\b/i.test(rawContractorName) ||
+    /^making\s+up\s+cos\b/i.test(rawVendorInput) ||
+    /^(?:placeholder\s+entry\s*-\s*)?making\s+up\s+cos\b/i.test(rawDescClean);
+
+  const isPlaceholder =
+    !isMakingUpCosRow && (
+      /^placeholder\s+entry(?:\s*-\s*[\s\S]*)?$/i.test(rawDescClean) ||
+      (/^placeholder\s+entry(?:\s*-\s*[\s\S]*)?$/i.test(rawVendorInput) && (!rawDescClean || /^placeholder\s+entry/i.test(rawDescClean))) ||
+      (appId.startsWith("PLACE-EXP-") && (!rawDescClean || /^placeholder\s+entry/i.test(rawDescClean) || /^forecast$/i.test(String(tx.itemDesc || "").trim())))
+    );
+
+  const isGap =
+    /^(?:UNRECON-GAP|PLACE-GAP|MANUAL-GAP)/i.test(appId) ||
+    /^manual\/unaccounted balance$/i.test(rawDescClean);
+
+  const stripPlaceholderPrefix = (s) =>
+    String(s || "").replace(/^placeholder\s+entry\s*(?:-\s*)?/i, "").trim();
+
+  let vendor = "";
+  if (isMakingUpCosRow) {
+    const descPctMatch =
+      rawDescClean.match(/(Making up CoS to \d+(?:\.\d+)?%)/i) ||
+      rawVendorInput.match(/(Making up CoS to \d+(?:\.\d+)?%)/i);
+    if (/making\s+up\s+cos\s+to\s+\d/i.test(rawContractorName)) {
+      vendor = rawContractorName;
+    } else if (descPctMatch) {
+      vendor = normalizeMakingUpCosText(descPctMatch[1]);
+    } else {
+      vendor = rawContractorName || "Making up CoS amount";
+    }
+  } else {
+    const cleanRowName = stripPlaceholderPrefix(rawContractorName);
+    const cleanVendorIn = stripPlaceholderPrefix(rawVendorInput);
+    const cleanDescVendor = isPlaceholder ? stripPlaceholderPrefix(rawDescClean) : "";
+    if (cleanRowName && cleanRowName.toLowerCase() !== "contractor") {
+      vendor = cleanRowName;
+    } else if (cleanVendorIn && !isNoDescMarker_(cleanVendorIn)) {
+      vendor = cleanVendorIn;
+    } else if (cleanDescVendor && !isNoDescMarker_(cleanDescVendor)) {
+      vendor = cleanDescVendor;
+    } else {
+      vendor = "Contractor";
+    }
+  }
+
+  const contractorKey = isMakingUpCosRow
+    ? "making_up_cos"
+    : (rowNum && rowNum >= 13 && rowNum <= 110
+      ? `con_${rowNum}`
+      : `con_${vendor.toLowerCase()}`);
+
+  let itemDesc = "";
+  if (isMakingUpCosRow) {
+    itemDesc = /^placeholder\s+entry/i.test(rawDescClean) ? "Forecast" : rawDescClean;
+  } else if (isPlaceholder) {
+    itemDesc = "Forecast";
+  } else if (isGap) {
+    itemDesc = "Unallocated forecast balance";
+  } else {
+    const cleaned = rawDescClean.replace(/\s+ref:\s*$/i, "").trim();
+    const parenMatch = cleaned.match(/^(.*?)\s*\(([\s\S]+)\)$/);
+    if (parenMatch) {
+      const prefix = parenMatch[1].trim();
+      const inner = parenMatch[2].trim();
+      if (isNoDescMarker_(prefix) && matchesContractorIdentity_(inner, vendor)) {
+        itemDesc = "";
+      } else if (isNoDescMarker_(inner) && matchesContractorIdentity_(prefix, vendor)) {
+        itemDesc = "";
+      } else if (matchesContractorIdentity_(prefix, vendor)) {
+        itemDesc = isNoDescMarker_(inner) ? "" : inner;
+      } else if (matchesContractorIdentity_(inner, vendor)) {
+        itemDesc = isNoDescMarker_(prefix) ? "" : prefix;
+      } else {
+        itemDesc = cleaned;
+      }
+    } else if (isNoDescMarker_(cleaned) || matchesContractorIdentity_(cleaned, vendor)) {
+      itemDesc = "";
+    } else {
+      itemDesc = cleaned;
+    }
+  }
+
+  return {
+    vendor,
+    contractorKey,
+    itemDesc,
+    rawDesc: rawDescClean,
+    isPlaceholder,
+    isGap,
+    isMakingUpCosRow,
+  };
+}
+
 const SHORT_DATE_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const SHORT_DATE_MONTH_MAP = {
   jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5,
@@ -1277,8 +1436,10 @@ export const CashDeepDiveEngine = {
           const amountRaw = item?.amount;
           if (!amountRaw) continue;
 
-          const multiplier = isDirCash ? (item?.vat === "Yes" ? (1 + vatRate) : 1) : vatMultiplier;
-          let amount = parseMoney(amountRaw) * multiplier * likelihood;
+          const rawBaseAmount = parseMoney(amountRaw) * likelihood;
+          const itemVatYes = isDirCash ? item?.vat === "Yes" : job.vat === "Yes";
+          const multiplier = isDirCash ? (itemVatYes ? (1 + vatRate) : 1) : vatMultiplier;
+          let amount = rawBaseAmount * multiplier;
           if (isDirCash) amount = -Math.abs(amount);
 
           if (Math.abs(amount) < 0.01) continue;
@@ -1307,24 +1468,34 @@ export const CashDeepDiveEngine = {
               actualDesc = `${actualDesc} (part payment)`;
             }
             const jobLabel = job.client ? `${job.client} – ${job.jobName || ""}` : (job.jobName || "");
+            const grossRounded = Math.round(amount * 100) / 100;
+            const netRounded = Math.round(-Math.abs(rawBaseAmount) * 100) / 100;
+            const vatRounded = itemVatYes ? Math.round((grossRounded - netRounded) * 100) / 100 : 0;
             results.push({
               jobKey: String(job.jobUuid || job.id || `${job.client || "General"}|${job.jobName || ""}|${job.rowNumber || ""}`),
               client: job.client,
               name: job.jobName,
               desc: isPipelineType ? "" : actualDesc,
-              ...(isDirCash && vendorInfo
+              ...(isDirCash
                 ? {
                     isDirectCost: true,
-                    vendor: vendorInfo.vendor,
-                    isVendorTbc: vendorInfo.isVendorTbc,
-                    isPassThrough: vendorInfo.isPassThrough,
-                    billDesc: isPipelineType ? "" : vendorInfo.billDesc,
+                    vendor: vendorInfo ? vendorInfo.vendor : (job.jobName || ""),
+                    isVendorTbc: vendorInfo ? vendorInfo.isVendorTbc : false,
+                    isPassThrough: vendorInfo ? vendorInfo.isPassThrough : Boolean(isPassThrough),
+                    billDesc: isPipelineType ? "" : (vendorInfo?.billDesc || ""),
                     jobClient: job.client || "",
                     jobName: job.jobName || "",
                     jobLabel,
+                    amountNet: netRounded,
+                    vatAmount: vatRounded,
+                    grossAmount: grossRounded,
+                    vatSetting: itemVatYes ? "Yes" : "No",
+                    recDate: item?.recDate || item?.sendDate || item?.date || "",
+                    payDateStr: DeepDiveEngine.formatShortDate(payDate),
+                    jobStatus: isJobPipeline ? "pipeline" : "confirmed",
                   }
                 : {}),
-              amount: Math.round(amount * 100) / 100,
+              amount: grossRounded,
               payDate,
               status: statusVal,
               isPipeline: isPipelineType,
@@ -1452,30 +1623,32 @@ export const CashDeepDiveEngine = {
           const netAmt = -Math.abs(tx.netAmount || tx.amountNet || 0);
           const vatAmt = tx.vatAmount > 0 || tx.vatSetting === "Yes" ? -Math.abs(tx.vatAmount || 0) : 0;
 
+          const norm = normalizeContractorCashTransaction(tx);
           const cleanId = String(tx.appId || "").trim().replace(/-bal$|-P1$/i, "");
           const rawStatus = String(tx.status || "").toLowerCase();
-          const rawDesc = String(tx.itemDesc || tx.rawDesc || "").trim();
           const isSplit = (cleanId && (appIdCounts.get(cleanId) || 0) > 1) ||
             rawStatus.includes("part") ||
             rawStatus.includes("balance") ||
-            rawDesc.toLowerCase().includes("part payment") ||
-            rawDesc.toLowerCase().includes("(balance)");
+            norm.rawDesc.toLowerCase().includes("part payment") ||
+            norm.rawDesc.toLowerCase().includes("(balance)");
 
-          let displayDesc = rawDesc;
+          let displayDesc = norm.itemDesc;
           if (rawStatus.includes("balance") && !displayDesc.toLowerCase().includes("bal")) {
-            displayDesc = `${displayDesc} (balance)`;
+            displayDesc = displayDesc ? `${displayDesc} (balance)` : "Balance payment";
           } else if (isSplit && !displayDesc.toLowerCase().includes("part") && !displayDesc.toLowerCase().includes("bal")) {
-            displayDesc = `${displayDesc} (part payment)`;
+            displayDesc = displayDesc ? `${displayDesc} (part payment)` : "Part payment";
           }
 
           results.push({
             appId: tx.appId || "",
-            vendor: tx.vendor || tx.contractorName || "",
-            client: tx.vendor || tx.contractorName || "",
-            name: tx.vendor || tx.contractorName || "",
+            contractorKey: tx.contractorKey || norm.contractorKey,
+            vendor: norm.vendor,
+            client: norm.vendor,
+            name: norm.vendor,
             desc: displayDesc,
             itemDesc: displayDesc,
-            rawDesc: tx.rawDesc || "",
+            rawDesc: norm.rawDesc,
+            isPlaceholder: norm.isPlaceholder,
             amountNet: netAmt,
             vatAmount: vatAmt,
             grossAmount: rawAmt,
@@ -1483,6 +1656,7 @@ export const CashDeepDiveEngine = {
             vatSetting: tx.vatSetting || "No",
             status: tx.status || "",
             isPartPayment: isSplit,
+            isMakingUpCosRow: norm.isMakingUpCosRow,
             recDate: tx.recDate || "",
             payDate: tx.payDate || "",
             payDateStr: DeepDiveEngine.formatShortDate(tx.payDate),
@@ -1491,8 +1665,97 @@ export const CashDeepDiveEngine = {
         }
       });
 
+      let filteredResults = results;
+      if (type === "conCash_excl" && keyData?.outgoingsMeta && results.some((r) => r.isMakingUpCosRow)) {
+        let foundY = -1;
+        let foundC = -1;
+        const headersObj = keyData.outgoings.headers || {};
+        const headerYmMap = this.getOutgoingsHeaderYmMap(headersObj);
+        const hitYm = headerYmMap.get(`${targetYear}-${targetMonth}`);
+        if (hitYm) {
+          foundY = hitYm.y;
+          foundC = hitYm.c;
+        }
+        if (foundY === -1) {
+          const curY = keyData.outgoings.currentYear || 2;
+          const todayYear = new Date().getFullYear();
+          foundY = Math.min(3, Math.max(1, curY + (targetYear - todayYear)));
+          foundC = targetMonth;
+        }
+
+        const payTiming = String(keyData.outgoingsMeta.makingUpCosTiming || "Curr").trim().toLowerCase();
+        const pay111Next = payTiming === "next";
+        const vatStatus = keyData.outgoingsMeta.makingUpCosVat || "";
+        const vatMult111 = vatStatus === "Yes" ? 1 + vatRate : 1;
+
+        let colToRead = foundC;
+        let yearToRead = foundY;
+        if (pay111Next) {
+          if (foundC === 0) {
+            yearToRead = foundY - 1;
+            colToRead = 11;
+          } else {
+            colToRead = foundC - 1;
+          }
+        }
+
+        const mIdx = colToRead;
+        const yArrIdx = yearToRead - 1;
+        const isFirstMonthNext = foundY === 1 && foundC === 0 && pay111Next;
+        if (!isFirstMonthNext && yArrIdx >= 0) {
+          const baseVal = parseMoney(keyData.outgoingsMeta.makingUpCosBase?.[yArrIdx]?.[mIdx] || 0);
+          const confVal = parseMoney(keyData.outgoingsMeta.makingUpCosBaseConf?.[yArrIdx]?.[mIdx] || 0);
+          const diffNetRaw = baseVal - confVal;
+          const adjGross111 = Math.round(diffNetRaw * vatMult111 * 100) / 100;
+          if (Math.abs(adjGross111) >= 0.01) {
+            let remainingGross = adjGross111;
+            let remainingNet = Math.round(diffNetRaw * 100) / 100;
+
+            const row111Indices = results
+              .map((item, idx) => (item.isMakingUpCosRow ? idx : -1))
+              .filter((idx) => idx >= 0)
+              .sort((ia, ib) => {
+                const aPlace = String(results[ia].appId || "").startsWith("PLACE-") || String(results[ia].rawDesc || "").includes("Placeholder Entry") ? 0 : 1;
+                const bPlace = String(results[ib].appId || "").startsWith("PLACE-") || String(results[ib].rawDesc || "").includes("Placeholder Entry") ? 0 : 1;
+                return aPlace - bPlace;
+              });
+
+            row111Indices.forEach((idx) => {
+              const item = results[idx];
+              if (Math.abs(remainingGross) < 0.01) return;
+              const maxAbsReduce = item.amount < 0 ? Math.abs(item.amount) : Infinity;
+              const appliedGross = remainingGross > 0
+                ? Math.min(remainingGross, maxAbsReduce)
+                : remainingGross;
+              const nextGross = Math.round((item.amount + appliedGross) * 100) / 100;
+              const maxAbsNetReduce = item.amountNet < 0 ? Math.abs(item.amountNet) : Infinity;
+              const appliedNet = remainingNet > 0
+                ? Math.min(remainingNet, maxAbsNetReduce)
+                : remainingNet;
+              const nextNet = Math.round((item.amountNet + appliedNet) * 100) / 100;
+              const hasVat = item.vatSetting === "Yes" || Math.abs(item.vatAmount) > 0;
+              const nextVat = hasVat ? Math.round((nextGross - nextNet) * 100) / 100 : 0;
+
+              item.amount = nextGross;
+              item.grossAmount = nextGross;
+              item.amountNet = nextNet;
+              item.vatAmount = nextVat;
+
+              remainingGross = Math.round((remainingGross - appliedGross) * 100) / 100;
+              remainingNet = Math.round((remainingNet - appliedNet) * 100) / 100;
+            });
+
+            filteredResults = results.filter((item) => !item.isMakingUpCosRow || Math.abs(item.amount) >= 0.01);
+          }
+        }
+      }
+
+      filteredResults.forEach((item) => {
+        delete item.isMakingUpCosRow;
+      });
+
       // Sort by payDate ascending, then vendor name
-      results.sort((a, b) => {
+      filteredResults.sort((a, b) => {
         const da = CashDeepDiveEngine.parsePayDate(a.payDate);
         const db = CashDeepDiveEngine.parsePayDate(b.payDate);
         const ta = da ? da.getTime() : 0;
@@ -1501,7 +1764,7 @@ export const CashDeepDiveEngine = {
         return String(a.vendor || "").localeCompare(String(b.vendor || ""));
       });
 
-      return results;
+      return filteredResults;
     }
 
     // Strict Transaction Extraction for Other Expenses (expCash / cashOutgoings)
@@ -2021,9 +2284,18 @@ export function getDeepDiveType(rowLabel = "") {
 
 export function formatAdjustmentLabel(defaultLabel = "Manual adjustment", note = "") {
   if (!note) return defaultLabel;
-  const match = String(note).match(/\[Note:\s*([^\]]+)\]/i);
-  if (match && match[1]?.trim()) {
-    return `${defaultLabel} (${match[1].trim()})`;
+  const matches = Array.from(String(note).matchAll(/\[Note:\s*([^\]]+)\]/gi));
+  const uniqueNotes = [];
+  const seen = new Set();
+  for (const m of matches) {
+    const txt = m[1]?.trim();
+    if (txt && !seen.has(txt)) {
+      seen.add(txt);
+      uniqueNotes.push(txt);
+    }
+  }
+  if (uniqueNotes.length > 0) {
+    return `${defaultLabel} (${uniqueNotes.join("; ")})`;
   }
   return defaultLabel;
 }
@@ -2076,7 +2348,7 @@ export function buildDeepDiveData({
     Boolean(isIncomeMode) ||
     String(keyData?.outgoingsMeta?.mode || "").toLowerCase() === "income" ||
     String(periodLabel || "").toLowerCase().includes("income") ||
-    String(ddType || "").toLowerCase().includes("inc");
+    String(ddType || "").toLowerCase().replace(/_incl\b|cash(?:conf|pipe)inc\b|nonopinccash\b/g, "").includes("inc");
   const rawDirectCostsMode =
     keyData?.outgoingsMeta?.directCostsMode ||
     keyData?.directCostsMode ||
@@ -3042,10 +3314,123 @@ export function buildDeepDiveData({
     };
   }
 
-  // 11. Cash Contractors (Matching WebApp.html lines 17132-17149)
+  // 11. Cash Contractors (Matching WebApp.html lines 17132-17149; merges job direct costs in Contractors mode)
   if (ddType === "cashContractors" || ddType === "conCash" || ddType === "conCash_incl" || ddType === "conCash_excl") {
     const actualConType = ddType === "conCash_excl" ? "conCash_excl" : "conCash_incl";
-    const list = CashDeepDiveEngine.getOutgoingsCash(effectiveDate, actualConType, keyData, tenantVatRate);
+    const outgoingsItemsRaw = CashDeepDiveEngine.getOutgoingsCash(effectiveDate, actualConType, keyData, tenantVatRate);
+    const isNotesMode = String(
+      keyData?.outgoingsMeta?.contractorSource || keyData?.outgoings?.contractorSource || ""
+    ).toLowerCase().includes("notes");
+
+    let outgoingsItems = outgoingsItemsRaw;
+    if (isNotesMode && outgoingsItemsRaw.length > 0) {
+      const groupedMap = new Map();
+      for (const it of outgoingsItemsRaw) {
+        const isCos = /^making\s+up\s+cos\b/i.test(String(it?.name || "").trim());
+        const gKey = isCos ? "making_up_cos" : (it.contractorKey || String(it.vendor || it.name || "").trim().toLowerCase());
+        if (!groupedMap.has(gKey)) groupedMap.set(gKey, []);
+        groupedMap.get(gKey).push(it);
+      }
+      outgoingsItems = [];
+      for (const groupItems of groupedMap.values()) {
+        if (groupItems.length === 1) {
+          outgoingsItems.push(groupItems[0]);
+          continue;
+        }
+        const sortedGroup = [...groupItems].sort((a, b) => {
+          const da = CashDeepDiveEngine.parsePayDate(a.payDate);
+          const db = CashDeepDiveEngine.parsePayDate(b.payDate);
+          const ta = da ? da.getTime() : 0;
+          const tb = db ? db.getTime() : 0;
+          return ta - tb;
+        });
+        const first = sortedGroup[0];
+        const sumGross = Math.round(sortedGroup.reduce((s, x) => s + (Number(x.amount) || 0), 0) * 100) / 100;
+        const sumNet = Math.round(sortedGroup.reduce((s, x) => s + (Number(x.amountNet) || 0), 0) * 100) / 100;
+        const sumVat = Math.round(sortedGroup.reduce((s, x) => s + (Number(x.vatAmount) || 0), 0) * 100) / 100;
+        outgoingsItems.push({
+          ...first,
+          name: first.vendor || first.name,
+          vendor: first.vendor || first.name,
+          client: first.vendor || first.name,
+          desc: "",
+          itemDesc: "",
+          status: "",
+          amount: sumGross,
+          grossAmount: sumGross,
+          amountNet: sumNet,
+          vatAmount: sumVat,
+          isCash: true,
+          transactions: sortedGroup.map((tx) => {
+            const st = String(tx.status || "").trim();
+            const isPaid = st.toLowerCase() === "paid" || st.toLowerCase() === "complete";
+            const statusLabel = st
+              ? (tx.isPartPayment && st.toLowerCase() === "paid" ? "Paid (part)" : st)
+              : "";
+            const baseDesc = tx.desc || (tx.isPlaceholder ? "Forecast" : "Payment");
+            return {
+              date: isPaid ? (tx.payDateStr || "") : (tx.payDateStr ? `Expected: ${tx.payDateStr}` : "—"),
+              paidDate: isPaid ? (tx.payDateStr || "") : "",
+              supplier: statusLabel && !isPaid ? `${baseDesc} (${statusLabel})` : baseDesc,
+              ref: "",
+              net: Math.abs(Number(tx.amountNet) || 0),
+              vat: Math.abs(Number(tx.vatAmount) || 0),
+              gross: Math.abs(Number(tx.amount) || 0),
+              amount: Number(tx.amount) || 0,
+              isCash: true,
+            };
+          }),
+        });
+      }
+      outgoingsItems.sort((a, b) => {
+        const aCos = /^making\s+up\s+cos\b/i.test(String(a?.name || "").trim());
+        const bCos = /^making\s+up\s+cos\b/i.test(String(b?.name || "").trim());
+        if (aCos !== bCos) return aCos ? 1 : -1;
+        return String(a.vendor || a.name || "").localeCompare(String(b.vendor || b.name || ""), undefined, { sensitivity: "base" });
+      });
+    }
+
+    const isContractorsMode = !effectiveIncomeMode && directCostsMode === "Contractors";
+    let list = outgoingsItems;
+
+    if (isContractorsMode) {
+      const allJobs = keyData.jobs?.all || [...(keyData.jobs?.confirmed || []), ...(keyData.jobs?.pipeline || [])];
+      const actualDirType = ddType === "conCash_excl" ? "dirCash_excl" : "cashDirCosts";
+      const jobCash = CashDeepDiveEngine.getJobCash(allJobs, effectiveDate, actualDirType, tenantVatRate, false);
+      if (jobCash.length > 0) {
+        const mappedJobItems = jobCash.map((j) => ({
+          isDirectCost: true,
+          isJobDirectCost: true,
+          name: j.vendor || j.name,
+          vendor: j.vendor || "",
+          isVendorTbc: Boolean(j.isVendorTbc),
+          isPassThrough: false,
+          billDesc: j.billDesc || "",
+          client: j.client,
+          jobName: j.name || "",
+          jobLabel: j.jobLabel || (j.client ? `${j.client} – ${j.name || ""}` : (j.name || "")),
+          desc: j.billDesc || "",
+          payDate: j.payDate,
+          payDateStr: DeepDiveEngine.formatShortDate(j.payDate),
+          status: j.status || "",
+          amount: j.amount,
+          isPipeline: false,
+          isPartPayment: j.isPartPayment || false,
+        }));
+        const combined = [...outgoingsItems, ...mappedJobItems];
+        const operational = [];
+        const makingUpCosItems = [];
+        for (const it of combined) {
+          if (/^making\s+up\s+cos\b/i.test(String(it?.name || "").trim())) makingUpCosItems.push(it);
+          else operational.push(it);
+        }
+        operational.sort((a, b) => {
+          return String(a.vendor || a.name || "").localeCompare(String(b.vendor || b.name || ""), undefined, { sensitivity: "base" });
+        });
+        list = [...operational, ...makingUpCosItems];
+      }
+    }
+
     const targetCellVal = parseMoney(cellValue);
     const total = list.reduce((sum, item) => sum + item.amount, 0);
     const drift = Math.round((targetCellVal - total) * 100) / 100;

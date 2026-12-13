@@ -8,6 +8,7 @@ export function useInvoices(assignedAppIds, initialClient = null) {
   const [invoicesClient, setInvoicesClient] = useState(initialClient);
   const latestInboxReqIdRef = useRef(0);
   const latestJobsReqIdRef = useRef(0);
+  const latestPortalInvoicesReqIdRef = useRef(0);
 
   const isInvoiceAssigned = useCallback((invNo, clientObj) => {
     if (!invNo || !assignedAppIds) return false;
@@ -83,6 +84,18 @@ export function useInvoices(assignedAppIds, initialClient = null) {
   const [invoicesSavingCell, setInvoicesSavingCell] = useState(null);
   const [invoicesEditSlot, setInvoicesEditSlot] = useState(null);
   const [invoicesNewJob, setInvoicesNewJob] = useState(null);
+  const [portalInvoicesData, setPortalInvoicesData] = useState(() => {
+    const cid = resolveClientCacheKey ? resolveClientCacheKey(initialClient) : String(initialClient?.clientId || "").trim();
+    if (cid) {
+      const cached = getCachedClientData(cid, "portal_invoices");
+      if (cached?.data?._schemaV === 5 && Array.isArray(cached.data.invoices)) {
+        return cached.data;
+      }
+    }
+    return null;
+  });
+  const [portalInvoicesLoading, setPortalInvoicesLoading] = useState(false);
+  const [portalInvoicesError, setPortalInvoicesError] = useState(null);
   const [hasAccountingIntegration, setHasAccountingIntegration] = useState(() => {
     const cid = resolveClientCacheKey ? resolveClientCacheKey(initialClient) : String(initialClient?.clientId || "").trim();
     if (cid) {
@@ -218,6 +231,60 @@ export function useInvoices(assignedAppIds, initialClient = null) {
     }
   }, [getClientKey, getCachedClientData, setCachedClientData, getCacheEpoch, getInFlightPrefetch]);
 
+  const loadPortalInvoices = useCallback(async (client, bypassCache = false, silent = false) => {
+    const cid = getClientKey(client);
+    if (!cid) return;
+    const reqId = ++latestPortalInvoicesReqIdRef.current;
+    const cacheKey = "portal_invoices";
+
+    if (!bypassCache && !silent) {
+      const cached = getCachedClientData(cid, cacheKey);
+      if (cached?.data?._schemaV === 5 && Array.isArray(cached.data.invoices)) {
+        setPortalInvoicesData(cached.data);
+        setPortalInvoicesError(null);
+        setPortalInvoicesLoading(false);
+        if (!cached.isStale) return;
+      } else {
+        setPortalInvoicesLoading(true);
+        setPortalInvoicesError(null);
+      }
+    } else if (!silent) {
+      setPortalInvoicesLoading(true);
+      setPortalInvoicesError(null);
+    }
+
+    const fetchEpoch = typeof getCacheEpoch === "function" ? getCacheEpoch() : null;
+    try {
+      const url = `/api/portal/invoices?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(client?.clientName || "")}${bypassCache ? `&bypassCache=true&_t=${Date.now()}` : ""}`;
+      const res = await fetch(url);
+      let data = null;
+      try {
+        data = await res.json();
+      } catch (jsonErr) {
+        if (!res.ok) throw new Error(`Server returned error (${res.status})`);
+        throw jsonErr;
+      }
+      if (latestPortalInvoicesReqIdRef.current !== reqId) return;
+      if (res.ok && data?.success && data?.data) {
+        setCachedClientData(cid, cacheKey, data.data, fetchEpoch);
+        setPortalInvoicesData(data.data);
+        setPortalInvoicesError(null);
+      } else if (!silent) {
+        setPortalInvoicesError(data?.error || "Failed to load invoices");
+      }
+    } catch (e) {
+      if (latestPortalInvoicesReqIdRef.current !== reqId) return;
+      console.error("loadPortalInvoices error:", e);
+      if (!silent) {
+        setPortalInvoicesError(e?.message || "Failed to load invoices");
+      }
+    } finally {
+      if (!silent && latestPortalInvoicesReqIdRef.current === reqId) {
+        setPortalInvoicesLoading(false);
+      }
+    }
+  }, [getClientKey, getCachedClientData, setCachedClientData, getCacheEpoch]);
+
   return {
     invoicesClient, setInvoicesClient,
     invoicesInbox, setInvoicesInbox,
@@ -230,6 +297,9 @@ export function useInvoices(assignedAppIds, initialClient = null) {
     invoicesEditSlot, setInvoicesEditSlot,
     invoicesNewJob, setInvoicesNewJob,
     hasAccountingIntegration,
-    loadInvoicesInbox, loadInvoicesJobs
+    portalInvoicesData, setPortalInvoicesData,
+    portalInvoicesLoading,
+    portalInvoicesError, setPortalInvoicesError,
+    loadInvoicesInbox, loadInvoicesJobs, loadPortalInvoices
   };
 }

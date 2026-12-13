@@ -946,8 +946,8 @@ export function ExpenseDetailsContent({
 
         {lineItems.length > 0 ? (
           <>
-            <div style={{ maxHeight: "260px", overflowY: "auto" }}>
-              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px", textAlign: "left" }}>
+            <div style={{ maxHeight: "260px", overflowY: "auto", overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
+              <table style={{ width: "100%", minWidth: "460px", borderCollapse: "collapse", fontSize: "12px", textAlign: "left" }}>
                 <thead>
                   <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#64748b", fontSize: "11px" }}>
                     <th style={{ padding: "7px 10px", width: "28px", fontWeight: "600" }}>#</th>

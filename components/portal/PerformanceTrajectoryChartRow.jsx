@@ -810,9 +810,9 @@ export default function PerformanceTrajectoryChartRow({
         }
         @media (max-width: 768px) and (orientation: portrait) {
           .fy-chart-scroll-wrapper {
-            margin: 38px 24px 0 24px !important;
-            width: calc(100% - 48px) !important;
-            max-width: calc(100% - 48px) !important;
+            margin: 20px 0 0 0 !important;
+            width: 100% !important;
+            max-width: 100% !important;
           }
         }
       `}</style>

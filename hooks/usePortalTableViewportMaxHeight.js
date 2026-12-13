@@ -1,65 +1,18 @@
-import { useState, useEffect, useLayoutEffect, useCallback } from "react";
+import { useCallback } from "react";
 
-const useIsomorphicLayoutEffect =
-  typeof window !== "undefined" ? useLayoutEffect : useEffect;
-
-const DEFAULT_BOTTOM_OFFSET_PX = 26; // 24px PortalShell main bottom padding + 1px card border + 1px buffer
-const DEFAULT_MIN_HEIGHT_PX = 300;
-export const PORTAL_TABLE_SSR_FALLBACK_MAX_HEIGHT = "calc(100vh - 440px)";
+export const PORTAL_TABLE_SHARED_MAX_HEIGHT = "clamp(560px, calc(100vh - 180px), 840px)";
+export const PORTAL_TABLE_SSR_FALLBACK_MAX_HEIGHT = PORTAL_TABLE_SHARED_MAX_HEIGHT;
 
 /**
- * Dynamically sizes a Portal table scroll container's `maxHeight` so its bottom edge
- * sits ~24px above the bottom of the browser viewport (zero outer page scrollbar when
- * full, while shrinking cleanly around shorter lists via `max-height`).
+ * Shared `maxHeight` for Portal Jobs & Invoices sticky-header scroll containers across
+ * all time periods. Uses pure CSS `clamp(560px, calc(100vh - 180px), 840px)` so laptop /
+ * DPI-scaled viewports never starve below 560px (~8-11 visible rows) while scaling cleanly
+ * on larger desktop monitors and shrinking naturally around short filtered lists.
  */
-export function usePortalTableViewportMaxHeight(
-  scrollContainerRef,
-  layoutKey = "",
-  {
-    bottomOffsetPx = DEFAULT_BOTTOM_OFFSET_PX,
-    minHeightPx = DEFAULT_MIN_HEIGHT_PX,
-  } = {}
-) {
-  const [measuredMaxHeightPx, setMeasuredMaxHeightPx] = useState(null);
-
-  const measureAndApplyMaxHeight = useCallback(() => {
-    if (typeof window === "undefined") return null;
-    const el = scrollContainerRef?.current;
-    if (!el) return null;
-    const rect = el.getBoundingClientRect();
-    const topInDoc = rect.top + (window.scrollY || window.pageYOffset || 0);
-    const viewportH = window.innerHeight || document.documentElement?.clientHeight || 800;
-    const computed = Math.max(minHeightPx, Math.floor(viewportH - topInDoc - bottomOffsetPx));
-    el.style.maxHeight = `${computed}px`;
-    setMeasuredMaxHeightPx((prev) =>
-      prev === null || Math.abs(prev - computed) >= 1 ? computed : prev
-    );
-    return computed;
-  }, [scrollContainerRef, bottomOffsetPx, minHeightPx]);
-
-  useIsomorphicLayoutEffect(() => {
-    measureAndApplyMaxHeight();
-  }, [measureAndApplyMaxHeight, layoutKey]);
-
-  useEffect(() => {
-    if (typeof window === "undefined") return undefined;
-    const onResize = () => {
-      measureAndApplyMaxHeight();
-    };
-    window.addEventListener("resize", onResize);
-    const vv = window.visualViewport;
-    if (vv) vv.addEventListener("resize", onResize);
-    return () => {
-      window.removeEventListener("resize", onResize);
-      if (vv) vv.removeEventListener("resize", onResize);
-    };
-  }, [measureAndApplyMaxHeight]);
-
+export function usePortalTableViewportMaxHeight() {
+  const measureAndApplyMaxHeight = useCallback(() => null, []);
   return {
-    maxHeightStyle:
-      measuredMaxHeightPx !== null
-        ? `${measuredMaxHeightPx}px`
-        : PORTAL_TABLE_SSR_FALLBACK_MAX_HEIGHT,
+    maxHeightStyle: PORTAL_TABLE_SHARED_MAX_HEIGHT,
     measureAndApplyMaxHeight,
   };
 }

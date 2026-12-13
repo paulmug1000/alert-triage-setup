@@ -1444,6 +1444,15 @@ export function buildPortalCashPayloadFromSeries({
   const showChart = String(kiCtx?.portalFeatureFlags?.showCashflowChart || "yes").trim().toLowerCase() === "yes";
   const showExpansionBreakdowns = String(kiCtx?.portalFeatureFlags?.showExpansionBreakdowns || "yes").trim().toLowerCase() !== "no";
   const isTransfersMode = String(kiCtx?.taxPaymentMethod || "").trim().toLowerCase().includes("transfer");
+  const rawMode = String(kiCtx?.revenueFocus || series.tenantKeyInfo?.revenue_or_income_mode || "Revenue").trim();
+  const mode = rawMode.toLowerCase().includes("income") ? "Income" : "Revenue";
+  const rawDirectCostsMode = String(kiCtx?.directCostsMode || series.tenantKeyInfo?.direct_costs_mode || "Contractors").trim();
+  const directCostsMode =
+    mode === "Income"
+      ? "Pass-through"
+      : rawDirectCostsMode.toLowerCase().includes("pass")
+        ? "Pass-through"
+        : "Contractors";
   const ccy = kiCtx?.currencySymbol || series.tenantKeyInfo?.currency_symbol || "£";
   const sep = kiCtx?.thousandsSeparator || series.tenantKeyInfo?.thousands_separator || ",";
   const zeroCcy = formatCurrencyString("£0", null, ccy, sep);
@@ -1570,6 +1579,8 @@ export function buildPortalCashPayloadFromSeries({
     showChart,
     showExpansionBreakdowns,
     isTransfersMode,
+    mode,
+    directCostsMode,
     taxBillMetaByMonth: taxBillMetaByMonth || {},
   };
 }

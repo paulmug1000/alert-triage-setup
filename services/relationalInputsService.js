@@ -59,6 +59,7 @@ import {
   parseOutgoingPeriodTransactionsJson,
   serializeOutgoingPeriodTransactionsJson,
 } from "./stage3SchemaStatus.js";
+import { checkContractorCategoriesSchemaStatus } from "./contractorCategoriesSchemaStatus.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/relationalInputsService.js must never run in browser code.");
@@ -912,8 +913,24 @@ export function parseOutgoingsTabToItems({
   formulasGrid = [],
   notesGrid = {},
   includeNonOp = false,
+  colABoldRows = null,
+  existingItems = null,
 }) {
   const notesByRow = parseNotesByRowCol_(notesGrid);
+  const existingByRowNum = new Map();
+  const existingBySectionName = new Map();
+  if (Array.isArray(existingItems)) {
+    for (const ex of existingItems) {
+      if (!ex || ex.section !== "contractor") continue;
+      if (ex.sheet_row_num != null && Number.isInteger(Number(ex.sheet_row_num))) {
+        existingByRowNum.set(Number(ex.sheet_row_num), ex);
+      }
+      const exNameLow = String(ex.name || "").trim().toLowerCase();
+      if (exNameLow && !existingBySectionName.has(exNameLow)) {
+        existingBySectionName.set(exNameLow, ex);
+      }
+    }
+  }
   const items = [];
 
   for (let r0 = 12; r0 <= 290; r0++) {
@@ -996,10 +1013,85 @@ export function parseOutgoingsTabToItems({
     }
 
     const name = String(vRow[0] ?? "").trim();
+    let rowType = "item";
+    if (section === "contractor" && name && name.toLowerCase() !== "hide") {
+      const hasMetadata = Boolean(
+        String(vRow[1] ?? "").trim() ||
+        String(vRow[2] ?? "").trim() ||
+        String(vRow[3] ?? "").trim()
+      );
+      let hasAmountsOrNotes = false;
+      for (const [cIdx, nStr] of rowNotes.entries()) {
+        if (MONTHLY_48_COL_SET.has(cIdx) && String(nStr ?? "").trim() !== "") {
+          hasAmountsOrNotes = true;
+          break;
+        }
+      }
+      if (!hasAmountsOrNotes) {
+        for (const c of MONTHLY_48_COLS) {
+          const mVal = vRow[c];
+          if (isFormulaStr_(fRow[c])) {
+            hasAmountsOrNotes = true;
+            break;
+          }
+          if (typeof mVal === "number" && Math.abs(mVal) >= 0.005) {
+            hasAmountsOrNotes = true;
+            break;
+          }
+          const mStr = String(mVal ?? "").trim();
+          if (mStr) {
+            const num = Number(mStr.replace(/[£$€,\s]/g, ""));
+            if (!Number.isFinite(num) || Math.abs(num) >= 0.005) {
+              hasAmountsOrNotes = true;
+              break;
+            }
+          }
+        }
+      }
+      if (!hasAmountsOrNotes) {
+        for (const b of YEAR_MONTH_BANDS) {
+          const tVal = vRow[b.totalCol];
+          if (typeof tVal === "number" && Math.abs(tVal) >= 0.005) {
+            hasAmountsOrNotes = true;
+            break;
+          }
+          const tStr = String(tVal ?? "").trim();
+          if (tStr) {
+            const num = Number(tStr.replace(/[£$€,\s]/g, ""));
+            if (Number.isFinite(num) && Math.abs(num) >= 0.005) {
+              hasAmountsOrNotes = true;
+              break;
+            }
+          }
+        }
+      }
+
+      if (!hasMetadata && !hasAmountsOrNotes) {
+        const atRow = existingByRowNum.get(rowNum);
+        const existingMatch =
+          atRow && String(atRow.name || "").trim().toLowerCase() === name.toLowerCase()
+            ? atRow
+            : existingBySectionName.get(name.toLowerCase()) || null;
+        if (colABoldRows instanceof Set) {
+          const wasNamedItem =
+            existingMatch &&
+            existingMatch.row_type === "item" &&
+            String(existingMatch.name || "").trim().toLowerCase() === name.toLowerCase();
+          if (colABoldRows.has(rowNum) && !wasNamedItem) {
+            rowType = "header";
+          }
+        } else if (existingMatch?.row_type === "header") {
+          rowType = "header";
+        }
+      }
+    }
+
     items.push({
       client_id: clientId,
       client_name: clientName,
       section,
+      row_type: rowType,
+      category_name: "",
       sort_order: items.length,
       sheet_row_num: rowNum,
       name,
@@ -1015,6 +1107,18 @@ export function parseOutgoingsTabToItems({
       custom_formulas: customFormulas,
       cell_notes: cellNotes,
     });
+  }
+
+  // Second pass: propagate category_name across contractor rows in sheet row order
+  let currentContractorCategory = "";
+  for (const it of items) {
+    if (it.section !== "contractor") continue;
+    if (it.row_type === "header") {
+      currentContractorCategory = String(it.name || "").trim();
+      it.category_name = "";
+    } else if (String(it.name || "").trim() !== "") {
+      it.category_name = currentContractorCategory;
+    }
   }
 
   return items;
@@ -1144,18 +1248,26 @@ export function projectOutgoingItemsToGrid({
 
     const useScalarFallback = !Object.keys(rawScalars).some((k) => !k.startsWith("_"));
 
+    const isHeaderRow = it.row_type === "header";
     const scalarFallback = {
       0: it.name || "",
-      1: it.vat_applicable || "",
-      2: it.invoice_timing || "",
-      3: it.payment_timing || "",
+      1: isHeaderRow ? "" : it.vat_applicable || "",
+      2: isHeaderRow ? "" : it.invoice_timing || "",
+      3: isHeaderRow ? "" : it.payment_timing || "",
       4: it.delivery_pct ?? "",
     };
 
     for (let c = 0; c <= 5; c++) {
       const k = String(c);
       const hasRaw = Object.prototype.hasOwnProperty.call(rawScalars, k);
-      const val = hasRaw ? rawScalars[k] : useScalarFallback && c <= 4 ? scalarFallback[c] : "";
+      const val =
+        isHeaderRow && c >= 1 && c <= 3
+          ? ""
+          : hasRaw
+            ? rawScalars[k]
+            : useScalarFallback && c <= 4
+              ? scalarFallback[c]
+              : "";
       const fStr = Object.prototype.hasOwnProperty.call(customFormulas, k) ? customFormulas[k] : undefined;
       const fgOverride = Object.prototype.hasOwnProperty.call(customFormulas, `fg:${k}`) ? customFormulas[`fg:${k}`] : undefined;
       const nStr = Object.prototype.hasOwnProperty.call(cellNotes, k) ? cellNotes[k] : "";
@@ -2743,6 +2855,7 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
           formulas_grid: preloaded[tabName].formulas || preloaded[tabName].formulas_grid || [],
           notes_grid: preloaded[tabName].notes || preloaded[tabName].notes_grid || {},
           _notesLoaded: preloaded[tabName]._notesLoaded !== false,
+          ...(preloaded[tabName].colABoldRows instanceof Set ? { colABoldRows: preloaded[tabName].colABoldRows } : {}),
         };
       } else {
         const strictNative = Boolean(ctx.gridStorageRetired || ctx.clientComputeMode === "native");
@@ -2956,6 +3069,7 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
         : await fetchAllRowsForClient_(supabase, "pulse_outgoing_items", ctx.clientId);
     if (tabSet.has("Outgoings")) {
       const g = loadedGrids.Outgoings || {};
+      const { schemaReady: catSchemaReady } = await checkContractorCategoriesSchemaStatus(supabase);
       const desiredOuts = parseOutgoingsTabToItems({
         clientId: ctx.clientId,
         clientName: ctx.clientName,
@@ -2963,7 +3077,15 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
         formulasGrid: g.formulas_grid,
         notesGrid: g.notes_grid,
         includeNonOp: Boolean(stage3Status.nonOpSectionsReady),
+        colABoldRows: g.colABoldRows || null,
+        existingItems: existingOuts,
       });
+      if (!catSchemaReady) {
+        for (const item of desiredOuts) {
+          delete item.row_type;
+          delete item.category_name;
+        }
+      }
       if (!options?.allowClearAllNotes) {
         const countCellNotes = (list) =>
           (list || []).reduce((sum, item) => {
@@ -3016,12 +3138,21 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
         item.field_formulas = split.fieldFormulas;
         item.field_notes = split.fieldNotes;
       }
+      const outMatchKey = (x) => {
+        if (!x?.name) return `${x.section}::row:${x.sheet_row_num}`;
+        if (x.section === "contractor") {
+          const rt = x.row_type || "item";
+          const cn = normalizeTextKey_(x.category_name || "");
+          return `${x.section}::${rt}::${cn}::${normalizeTextKey_(x.name)}`;
+        }
+        return `${x.section}::${normalizeTextKey_(x.name)}`;
+      };
       const r = await reconcileRowBasedTable_(
         supabase,
         "pulse_outgoing_items",
         desiredOuts,
         existingOuts,
-        (x) => (x.name ? `${x.section}::${normalizeTextKey_(x.name)}` : `${x.section}::row:${x.sheet_row_num}`),
+        outMatchKey,
         ["sort_order", "sheet_row_num", "delivery_pct"],
         [
           "monthly_amounts",

@@ -3,6 +3,12 @@ import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import { formatCurrency } from "./JobsView";
 import { isPlaceholderExpense, toSheetDateFormat, sanitizeSpreadsheetTerms } from "../utils/helpers";
+import {
+  groupContractorsWithCategories,
+  isContractorCategoryHeader,
+  isContractorHeaderByLegacySignals,
+  resolveContractorCategoryName,
+} from "../utils/contractorCategoriesHelpers";
 import OutgoingsNewVendorModal from "./OutgoingsNewVendorModal";
 
 export default function OutgoingsContractorPickerModal({
@@ -137,16 +143,22 @@ export default function OutgoingsContractorPickerModal({
     return null;
   }, [expense?.date, months]);
 
-  // Identify likely matching contractor
+  const groupedContractorsInfo = useMemo(
+    () => groupContractorsWithCategories(contractors),
+    [contractors]
+  );
+
+  // Identify likely matching contractor (strictly excluding category headers)
   const likelyContractorRow = useMemo(() => {
-    if (!contractors.length) return null;
+    const realList = groupedContractorsInfo.realContractors || [];
+    if (!realList.length) return null;
     const rawTarget = String(expense?.vendor || expense?.description || expense?.reference || "").toLowerCase();
     if (!rawTarget) return null;
 
     let bestScore = 0;
     let bestRow = null;
 
-    contractors.forEach(c => {
+    realList.forEach(c => {
       const cName = String(c.name || "").toLowerCase().trim();
       if (!cName || cName === "contractors") return;
 
@@ -160,14 +172,34 @@ export default function OutgoingsContractorPickerModal({
     });
 
     return bestRow;
-  }, [contractors, expense]);
+  }, [groupedContractorsInfo.realContractors, expense]);
 
-  // Filter contractors by search query
+  // Filter real contractors by search query
   const filteredContractors = useMemo(() => {
-    if (!searchQuery.trim()) return contractors;
+    const realList = groupedContractorsInfo.realContractors || [];
+    if (!searchQuery.trim()) return realList;
     const q = searchQuery.toLowerCase().trim();
-    return contractors.filter(c => (c.name || "").toLowerCase().includes(q));
-  }, [contractors, searchQuery]);
+    return realList.filter(c => {
+      if (isContractorCategoryHeader(c) || (!c.rowType && isContractorHeaderByLegacySignals(c))) return false;
+      const cat = resolveContractorCategoryName(c).toLowerCase();
+      return (c.name || "").toLowerCase().includes(q) || cat.includes(q);
+    });
+  }, [groupedContractorsInfo.realContractors, searchQuery]);
+
+  const pickerDisplayRows = useMemo(() => {
+    if (!groupedContractorsInfo.hasCategories || searchQuery.trim()) {
+      return filteredContractors.map((c) => ({ kind: "item", item: c }));
+    }
+    const out = [];
+    for (const grp of groupedContractorsInfo.groups) {
+      if (grp.items.length === 0) continue;
+      out.push({ kind: "header", key: grp.key, name: grp.name, count: grp.items.length });
+      for (const c of grp.items) {
+        out.push({ kind: "item", item: c });
+      }
+    }
+    return out;
+  }, [groupedContractorsInfo, filteredContractors, searchQuery]);
 
   // Visible window of months (e.g. 6 months at a time)
   const VISIBLE_MONTHS_COUNT = 6;
@@ -598,7 +630,27 @@ export default function OutgoingsContractorPickerModal({
                       </td>
                     </tr>
                   ) : (
-                    filteredContractors.map((c) => {
+                    pickerDisplayRows.map((entry) => {
+                      if (entry.kind === "header") {
+                        return (
+                          <tr key={`hdr-${entry.key}`} style={{ background: "#f1f5f9" }}>
+                            <td
+                              colSpan={visibleMonths.length + 1}
+                              style={{
+                                padding: "7px 14px",
+                                fontWeight: "700",
+                                fontSize: "11.5px",
+                                color: "#1e3a8a",
+                                borderBottom: "1px solid #cbd5e1",
+                                borderTop: "1px solid #cbd5e1",
+                              }}
+                            >
+                              {entry.name} ({entry.count})
+                            </td>
+                          </tr>
+                        );
+                      }
+                      const c = entry.item;
                       const isLikelyContractor = c.sheetRow === likelyContractorRow;
 
                       return (

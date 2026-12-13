@@ -1326,7 +1326,7 @@ export async function updateAlertMemoryRowsBatch(sheets, automationCommanderShee
   const normalizedUpdateItems = updateItems.map(({ rowIndex, updates }) => {
     const { preserveHandledStatus, _previousFingerprintHash, ...cleanUpdates } = updates || {};
     let effectiveStatus = cleanUpdates.status;
-    if ((preserveHandledStatus || effectiveStatus === "cached" || effectiveStatus === "pending_automation") && cleanUpdates.fingerprintHash) {
+    if (preserveHandledStatus !== false && (preserveHandledStatus || effectiveStatus === "cached" || effectiveStatus === "pending_automation") && cleanUpdates.fingerprintHash) {
       const existingHandled = handledMap[cleanUpdates.fingerprintHash] || (_previousFingerprintHash ? handledMap[_previousFingerprintHash] : undefined);
       if ((effectiveStatus === "cached" || effectiveStatus === "pending_automation") && (existingHandled === "accepted" || existingHandled === "ignored" || existingHandled === "task" || existingHandled === "task_resolved")) {
         console.log(`  🛡️ [updateAlertMemoryRowsBatch] Preserving handled status "${existingHandled}" for ${cleanUpdates.fingerprintHash} (row ${rowIndex}) instead of overwriting to "${effectiveStatus}"`);

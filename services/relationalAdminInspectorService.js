@@ -109,6 +109,22 @@ export const INSPECTABLE_RELATIONAL_TABLES = Object.freeze({
     orderBy: [{ col: "period_ym", ascending: true }, { col: "period_index", ascending: true }],
     searchCols: ["customer_name", "job_name", "period_ym"],
   }),
+  pulse_pipeline_snapshots: Object.freeze({
+    group: "Jobs & retainers",
+    scope: "client_id",
+    label: "Weekly pipeline snapshots",
+    cols: "id, client_id, week_start_date, captured_at, capture_source, revenue_or_income_mode, deal_count, project_count, retainer_count, unweighted_revenue, weighted_revenue, unweighted_income, weighted_income, nb_to_find_fy_label, nb_to_find_fy_remaining, pipeline_in_fy_weighted, updated_at",
+    orderBy: [{ col: "week_start_date", ascending: false }],
+    searchCols: ["week_start_date", "capture_source", "nb_to_find_fy_label"],
+  }),
+  pulse_pipeline_snapshot_items: Object.freeze({
+    group: "Jobs & retainers",
+    scope: "client_id",
+    label: "Weekly pipeline snapshot items",
+    cols: "id, snapshot_id, client_id, week_start_date, job_id, customer_name, job_name, project_code, job_type, product_line, lead_source, likelihood_pct, unweighted_revenue, weighted_revenue, unweighted_income, weighted_income, updated_at",
+    orderBy: [{ col: "week_start_date", ascending: false }],
+    searchCols: ["week_start_date", "customer_name", "job_name", "project_code", "product_line", "lead_source"],
+  }),
 
   // Operating inputs & cash
   pulse_employees: Object.freeze({

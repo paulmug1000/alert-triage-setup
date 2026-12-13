@@ -24,6 +24,12 @@ import { collectAndPersistPhase9BurnInTelemetry, PHASE9_BURNIN_TELEMETRY_KEY } f
 import { syncAllExternalSheetLinks } from "../../services/externalSheetLinksService";
 import { getGlobalExecutionControls } from "../../services/globalExecutionControlsService";
 import { installApi500TelemetryHook } from "../../services/apiErrorTelemetryService";
+import { checkPipelineSnapshotsSchemaStatus } from "../../services/pipelineSnapshotsSchemaStatus";
+import {
+  evaluateWeeklySnapshotDue,
+  getLondonDateTimeParts,
+  runWeeklyPipelineSnapshotSweep,
+} from "../../services/pipelineSnapshotsService";
 
 export const config = {
   maxDuration: 300,
@@ -42,6 +48,8 @@ const PHASE9_BURNIN_CRON_LAST_KEY = "pulse:cron:phase9_burnin_last";
 const PHASE9_BURNIN_INFLIGHT_KEY = "pulse:cron:phase9_burnin_inflight";
 const EXTERNAL_SHEET_LINKS_CRON_LAST_KEY = "pulse:cron:external_sheet_links_last";
 const EXTERNAL_SHEET_LINKS_INFLIGHT_KEY = "pulse:cron:external_sheet_links_inflight";
+const PIPELINE_SNAPSHOTS_INFLIGHT_KEY = "pulse:cron:pipeline_snapshots_inflight";
+const PIPELINE_SNAPSHOTS_STATE_KEY = "weekly_pipeline_snapshot_state";
 
 export default async function handler(req, res) {
   installApi500TelemetryHook(req, res);
@@ -142,6 +150,9 @@ export default async function handler(req, res) {
   );
   const onlyPhase9BurnIn = Boolean(
     req.body?.onlyPhase9BurnIn === true || req.query?.onlyPhase9BurnIn === "true"
+  );
+  const onlyPipelineSnapshots = Boolean(
+    req.body?.onlyPipelineSnapshots === true || req.query?.onlyPipelineSnapshots === "true"
   );
 
   if (onlyParityMonitor) {
@@ -292,6 +303,54 @@ export default async function handler(req, res) {
       }
     })();
     waitUntil(isolatedBurnInTask);
+    return;
+  }
+
+  if (onlyPipelineSnapshots) {
+    const captureSource = String(req.body?.captureSource || req.query?.captureSource || "weekly_cron").trim();
+    const targetWeekStart = String(req.body?.weekStartDate || req.query?.weekStartDate || "").trim() || null;
+    const isolatedSnapTask = (async () => {
+      try {
+        const execControls = await getGlobalExecutionControls({ bypassCache: true });
+        if (!execControls.automationsEnabled) {
+          console.log("CRON (isolated): Skipping weekly pipeline snapshots (global Automations toggle is off).");
+          return;
+        }
+        const sbSnap = getSupabaseAdmin();
+        const snapRes = await runWeeklyPipelineSnapshotSweep({
+          supabase: sbSnap,
+          weekStartDate: targetWeekStart,
+          captureSource,
+          force: forceAll,
+        });
+        if (sbSnap && !snapRes?.skipped && (snapRes?.errors?.length || 0) === 0) {
+          await sbSnap.from("system_config").upsert({
+            key: PIPELINE_SNAPSHOTS_STATE_KEY,
+            value: {
+              lastCapturedWeekStart: snapRes.weekStartDate,
+              lastCapturedAt: new Date().toISOString(),
+              clientsChecked: snapRes.clientsChecked || 0,
+              snapshotsCaptured: snapRes.snapshotsCaptured || 0,
+              skippedExisting: snapRes.skippedExisting || 0,
+              source: captureSource,
+            },
+            description: "Tracks once-per-week Monday 02:00-04:00 UK open pipeline snapshot capture",
+            updated_by: "System (Cron)",
+          });
+        }
+        console.log(
+          `CRON (isolated): Weekly pipeline snapshot sweep week=${snapRes?.weekStartDate || ""} checked=${snapRes?.clientsChecked || 0} captured=${snapRes?.snapshotsCaptured || 0} skipped=${snapRes?.skippedExisting || 0} errors=${snapRes?.errors?.length || 0}.`
+        );
+      } catch (snapErr) {
+        console.warn("⚠️ CRON (isolated pipeline snapshots) warning:", snapErr?.message || snapErr);
+      } finally {
+        await ensureRedisConnected().catch(() => { });
+        if (redisClient?.isOpen) {
+          await redisClient.del(PIPELINE_SNAPSHOTS_INFLIGHT_KEY).catch(() => { });
+        }
+      }
+    })();
+    waitUntil(isolatedSnapTask);
     return;
   }
 
@@ -816,6 +875,99 @@ export default async function handler(req, res) {
         }
       } catch (burnDispErr) {
         console.warn("⚠️ CRON: Non-fatal error dispatching Phase 9 burn-in worker:", burnDispErr.message);
+      }
+
+      // Weekly open pipeline snapshots: initial seed on first run after Migration 0049,
+      // then every Monday 02:00-04:00 UK time (Europe/London) with automatic catch-up.
+      try {
+        const snapControls = await getGlobalExecutionControls({ bypassCache: true });
+        if (!snapControls.automationsEnabled) {
+          console.log("CRON: Skipping weekly pipeline snapshot sweep (global Automations toggle is off).");
+        } else {
+          const sbSnap = getSupabaseAdmin();
+          const snapSchema = sbSnap ? await checkPipelineSnapshotsSchemaStatus(sbSnap) : { schemaReady: false };
+          if (snapSchema.schemaReady) {
+            const londonParts = getLondonDateTimeParts();
+            const { data: stateRow } = await sbSnap
+              .from("system_config")
+              .select("value")
+              .eq("key", PIPELINE_SNAPSHOTS_STATE_KEY)
+              .maybeSingle();
+            const dueCheck = evaluateWeeklySnapshotDue({
+              londonParts,
+              lastCapturedWeekStart: stateRow?.value?.lastCapturedWeekStart || "",
+              force: forceAll,
+            });
+            if (dueCheck.due) {
+              await ensureRedisConnected().catch(() => { });
+              let snapLockAcquired = true;
+              if (redisClient?.isOpen && !forceAll) {
+                const locked = await redisClient
+                  .set(PIPELINE_SNAPSHOTS_INFLIGHT_KEY, triggerSource, { NX: true, EX: 900 })
+                  .catch(() => null);
+                snapLockAcquired = locked === "OK";
+              }
+              if (snapLockAcquired) {
+                let dispatchedSnap = false;
+                try {
+                  const snapRes = await fetch(`${baseUrl}/api/cron?onlyPipelineSnapshots=true`, {
+                    method: "POST",
+                    headers: cronHeaders,
+                    redirect: "manual",
+                    body: JSON.stringify({
+                      onlyPipelineSnapshots: true,
+                      weekStartDate: dueCheck.currentWeekMondayYmd,
+                      captureSource: dueCheck.captureSource,
+                      forceAll,
+                      secret: cronSecret,
+                    }),
+                  });
+                  if (snapRes && snapRes.ok) {
+                    dispatchedSnap = true;
+                    console.log(
+                      `CRON: Dispatched isolated weekly pipeline snapshot sweep (week=${dueCheck.currentWeekMondayYmd}, reason=${dueCheck.reason}).`
+                    );
+                  } else {
+                    console.warn(`⚠️ CRON: Isolated weekly pipeline snapshot dispatch returned HTTP ${snapRes?.status}; falling back inline.`);
+                  }
+                } catch (dispSnapErr) {
+                  console.warn(`⚠️ CRON: Isolated weekly pipeline snapshot dispatch failed (${dispSnapErr.message}); falling back inline.`);
+                }
+                if (!dispatchedSnap) {
+                  try {
+                    const inlineSnapRes = await runWeeklyPipelineSnapshotSweep({
+                      supabase: sbSnap,
+                      weekStartDate: dueCheck.currentWeekMondayYmd,
+                      captureSource: dueCheck.captureSource,
+                      force: forceAll,
+                    });
+                    if (!inlineSnapRes?.skipped && (inlineSnapRes?.errors?.length || 0) === 0) {
+                      await sbSnap.from("system_config").upsert({
+                        key: PIPELINE_SNAPSHOTS_STATE_KEY,
+                        value: {
+                          lastCapturedWeekStart: inlineSnapRes.weekStartDate,
+                          lastCapturedAt: new Date().toISOString(),
+                          clientsChecked: inlineSnapRes.clientsChecked || 0,
+                          snapshotsCaptured: inlineSnapRes.snapshotsCaptured || 0,
+                          skippedExisting: inlineSnapRes.skippedExisting || 0,
+                          source: dueCheck.captureSource,
+                        },
+                        description: "Tracks once-per-week Monday 02:00-04:00 UK open pipeline snapshot capture",
+                        updated_by: "System (Cron)",
+                      });
+                    }
+                  } finally {
+                    if (redisClient?.isOpen) {
+                      await redisClient.del(PIPELINE_SNAPSHOTS_INFLIGHT_KEY).catch(() => { });
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      } catch (snapDispErr) {
+        console.warn("⚠️ CRON: Non-fatal error in weekly pipeline snapshot check:", snapDispErr.message);
       }
 
       // Run automated daily retention sweep once per UK calendar day (after 03:00 UK):

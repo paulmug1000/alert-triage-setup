@@ -298,9 +298,9 @@ if (typeof document !== "undefined") {
 // Persistent top bar - rendered around every screen
 export default function NavShell({
   activeNav, activeViewTab = "fyPerformance", onSelectViewTab,
-  onHome, onAlerts, onOverview, onTasks, onNotes, onActivity, onAppLog,
+  onHome, onAlerts, onOverview, onNotes, onActivity, onAppLog,
   onOutgoings, onPassThrough, onInvoices, onRetainers, onJobs, onSalaries, onExpenses, onNBToFind, onBudget, onCash, onVat, onViews, onTools, onIntegrations, onSetup, onSettings, onCrossCheck, onDb,
-  homeAlertCount, homeWarning = false, taskCount, notesCount = 0, integrationsCount, user, onLogout, clients = [],
+  homeAlertCount, homeWarning = false, notesCount = 0, integrationsCount, user, onLogout, clients = [],
   managedClient, activeEditClient, onSelectManagedClient, onClearManagedClient,
   isSingleClientUser: propIsSingleClientUser, singleClient: propSingleClient,
   onBeforeNavigateToPulse,
@@ -553,7 +553,6 @@ export default function NavShell({
   const allNavItems = [
     { key: "home", label: "Home", handler: onHome, warning: isAdmin && homeWarning },
     { key: "alerts", label: "Alerts", handler: onAlerts, badge: homeAlertCount },
-    { key: "tasks", label: "Tasks", handler: onTasks, badge: taskCount },
     { key: "notes", label: "Notes", handler: onNotes, badge: notesCount },
     {
       key: "edit",
@@ -1296,11 +1295,7 @@ export default function NavShell({
               Alerts
               {homeAlertCount !== undefined && <Badge count={homeAlertCount} />}
             </a>
-            <a href={getNavHref("tasks")} className="triage-btn pulse-nav-item" onClick={(e) => handleNavClick(e, onTasks)} style={navBtnStyle("tasks")}>
-              Tasks
-              {taskCount !== undefined && <Badge count={taskCount} />}
-            </a>
-            {activeNav !== "home" && activeNav !== "alerts" && activeNav !== "tasks" && (
+            {activeNav !== "home" && activeNav !== "alerts" && (
               (() => {
                 let current = allNavItems.find((n) => !n.isDropdown && isTabActive(n.key));
                 if (!current) {

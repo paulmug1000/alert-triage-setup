@@ -73,12 +73,12 @@ export default function HomeView({
   proactiveCountsByClient = {},
   assignedByClient = {},
   assignedAppIds = new Set(),
-  navTaskCount = 0,
+  snoozedAlertCount = 0,
   notesCount = 0,
   user,
   isAdmin = false,
   onGoToAlerts,
-  onGoToTasks,
+  onGoToSnoozedAlerts,
   onGoToNotes,
   onGoToSetup,
   onGoToIntegrations,
@@ -715,96 +715,35 @@ export default function HomeView({
             <span>Go to alerts</span>
             <span style={{ fontSize: "14px" }}>→</span>
           </a>
-        </div>
-
-        {/* 2. Task Summary Card */}
-        <div
-          style={{
-            background: "#FFFFFF",
-            borderRadius: "12px",
-            border: "1px solid #E2E8F0",
-            padding: "20px 22px",
-            boxShadow: "0 1px 3px rgba(0,0,0,0.04)",
-            display: "flex",
-            flexDirection: "column",
-            justifyContent: "space-between",
-            transition: "box-shadow 0.15s ease",
-          }}
-        >
-          <div>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
-              <span style={{ fontSize: "12px", fontWeight: "700", textTransform: "uppercase", letterSpacing: "0.6px", color: "#64748B" }}>
-                Active tasks
-              </span>
-              <span
+          {typeof snoozedAlertCount === "number" && snoozedAlertCount > 0 && (
+            <div style={{ marginTop: "8px", textAlign: "center" }}>
+              <a
+                href={managedClient?.clientName ? `/pma?nav=alerts&tab=snoozed&client=${encodeURIComponent(managedClient.clientName)}` : "/pma?nav=alerts&tab=snoozed"}
+                onClick={(e) => {
+                  if (!e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                    e.preventDefault();
+                    onGoToSnoozedAlerts?.();
+                  }
+                }}
                 style={{
                   display: "inline-flex",
                   alignItems: "center",
-                  justifyContent: "center",
-                  width: "28px",
-                  height: "28px",
-                  borderRadius: "50%",
-                  background: navTaskCount > 0 ? "rgba(245, 158, 11, 0.12)" : "rgba(34, 197, 94, 0.12)",
-                  color: navTaskCount > 0 ? "#D97706" : "#16A34A",
-                  fontSize: "14px",
-                  fontWeight: "700",
+                  gap: "6px",
+                  padding: "3px 10px",
+                  borderRadius: "9999px",
+                  background: "#FEF3C7",
+                  color: "#92400E",
+                  border: "1px solid #FCD34D",
+                  fontSize: "12px",
+                  fontWeight: "600",
+                  textDecoration: "none",
                 }}
               >
-                {navTaskCount > 0 ? (
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path>
-                    <rect x="8" y="2" width="8" height="4" rx="1" ry="1"></rect>
-                  </svg>
-                ) : "✓"}
-              </span>
+                <span>{snoozedAlertCount} snoozed</span>
+                <span>→</span>
+              </a>
             </div>
-
-            <div style={{ display: "flex", alignItems: "baseline", gap: "10px", marginBottom: "8px" }}>
-              <span style={{ fontSize: "36px", fontWeight: "800", color: navTaskCount > 0 ? "#D97706" : "#0F172A", lineHeight: 1 }}>
-                {navTaskCount}
-              </span>
-              <span style={{ fontSize: "14px", color: "#64748B", fontWeight: "500" }}>
-                active {navTaskCount === 1 ? "task" : "tasks"}
-              </span>
-            </div>
-
-            <p style={{ margin: "0 0 16px 0", fontSize: "13px", color: "#64748B", lineHeight: "1.4" }}>
-              {navTaskCount === 0
-                ? "No active follow-up tasks."
-                : "Deferred items and follow-up tasks awaiting action."}
-            </p>
-          </div>
-
-          <a
-            href={managedClient?.clientName ? `/pma?nav=tasks&client=${encodeURIComponent(managedClient.clientName)}` : "/pma?nav=tasks"}
-            className="triage-btn"
-            onClick={(e) => {
-              if (!e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && e.button === 0) {
-                e.preventDefault();
-                onGoToTasks?.();
-              }
-            }}
-            style={{
-              background: "#F8FAFC",
-              color: "#1E293B",
-              border: "1px solid #CBD5E1",
-              borderRadius: "8px",
-              padding: "10px 16px",
-              fontSize: "13.5px",
-              fontWeight: "600",
-              cursor: "pointer",
-              display: "inline-flex",
-              alignItems: "center",
-              justifyContent: "center",
-              gap: "8px",
-              width: "100%",
-              textDecoration: "none",
-              boxSizing: "border-box"
-            }}
-          >
-            <span>Go to tasks</span>
-            <span style={{ fontSize: "14px" }}>→</span>
-          </a>
+          )}
         </div>
 
         {/* 3. Client Notes Summary Card */}

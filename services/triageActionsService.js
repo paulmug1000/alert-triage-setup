@@ -36,7 +36,7 @@ import {
   sanitizeOutgNotesVal_,
 } from "./workspaces.js";
 import { provisionRetainerScheduleInBackground } from "./retainers.js";
-import { applyAlertRemovalToTriageData, prunePrecomputedInBackground_, buildScopedPrecomputedRemovalTargetIds_, buildClientScopedRemovalCheck_, scheduleWaitUntil_, reopenUnassignedAlertsInMemory, TRIAGE_SESSION_TTL_SECONDS } from "./alertState.js";
+import { applyAlertRemovalToTriageData, prunePrecomputedInBackground_, buildScopedPrecomputedRemovalTargetIds_, buildClientScopedRemovalCheck_, scheduleWaitUntil_, reopenUnassignedAlertsInMemory, mergeActionedSnapshotJson_, TRIAGE_SESSION_TTL_SECONDS } from "./alertState.js";
 import { getToleranceValues } from "./sharedHelpers.js";
 import { toSerialOrNull } from "./utils/sheetPrimitives.js";
 import { redisClient } from "./redisClient.js";
@@ -89,6 +89,7 @@ async function upsertScopedAlertMemoryAccepted_({
   alertSummary,
   callerUser,
   isSystemAuthorized = false,
+  actionTaken = "",
 }) {
   await ensureAlertMemoryTab(sheets, acId);
   const memRows = await queryAlertMemoryTargeted(sheets, acId, { hashes: [fp] });
@@ -103,8 +104,12 @@ async function upsertScopedAlertMemoryAccepted_({
     err.statusCode = ownership.status;
     throw err;
   }
+  const snapStr = mergeActionedSnapshotJson_(mr?.dataSnapshot || alert, {}, callerUser, {
+    actionKind: "actioned",
+    actionTaken: actionTaken || "Applied option",
+  });
   if (mr) {
-    await updateAlertMemoryRow(sheets, acId, mr.rowIndex, { ...mr, status: "accepted" });
+    await updateAlertMemoryRow(sheets, acId, mr.rowIndex, { ...mr, status: "accepted", dataSnapshot: snapStr });
   } else {
     await appendAlertMemoryRow(sheets, acId, {
       fingerprintHash: fp,
@@ -114,7 +119,7 @@ async function upsertScopedAlertMemoryAccepted_({
       cachedOptionsJSON: "",
       status: "accepted",
       ignoreReason: "",
-      dataSnapshot: "",
+      dataSnapshot: snapStr,
     });
   }
 }
@@ -810,6 +815,7 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
             alertSummary: summary2,
             callerUser: acceptDirectSessionUser,
             isSystemAuthorized: Boolean(req?.isSystemAuthorized),
+            actionTaken: option?.title || `Removed job "${option.jobName || ""}"`.trim(),
           });
         } catch (ownErr) {
           if (ownErr?.statusCode === 403) {
@@ -983,6 +989,7 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
           alertSummary: summary2,
           callerUser: legacyCaller,
           isSystemAuthorized: Boolean(req?.isSystemAuthorized),
+          actionTaken: option?.title || `Removed job "${option.jobName || ""}"`.trim(),
         });
       } catch (ownErr) {
         if (ownErr?.statusCode === 403) {
@@ -1064,6 +1071,7 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
             alertSummary: summary2,
             callerUser: acceptDirectSessionUser,
             isSystemAuthorized: Boolean(req?.isSystemAuthorized),
+            actionTaken: option?.title || `Deleted extra job and adjusted invoice #${keepInv.invoiceNo}`,
           });
         } catch (ownErr) {
           if (ownErr?.statusCode === 403) {
@@ -1245,6 +1253,7 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
           alertSummary: summary2,
           callerUser: legacyCallerDelUpd,
           isSystemAuthorized: Boolean(req?.isSystemAuthorized),
+          actionTaken: option?.title || `Deleted extra job and adjusted invoice #${keepInv.invoiceNo}`,
         });
       } catch (ownErr) {
         if (ownErr?.statusCode === 403) {
@@ -1338,6 +1347,7 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
           alertSummary,
           callerUser: outgCaller,
           isSystemAuthorized: Boolean(req?.isSystemAuthorized),
+          actionTaken: option?.title || `Recorded under ${outgoingsData.category || "Outgoings"}`,
         });
       } catch (memErr) {
         if (memErr?.statusCode === 403) {
@@ -1547,13 +1557,17 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
             });
             const memoryRow2 = findMemoryRow(memoryRows2, fingerprintHash2);
             const alertSummary2 = alert.summary?.summary || `${alert.type} ${fingerprintHash2}`;
+            const snap2 = mergeActionedSnapshotJson_(memoryRow2?.dataSnapshot || alert, {}, createCaller, {
+              actionKind: "actioned",
+              actionTaken: option?.title || option?.label || "Created new job",
+            });
             if (memoryRow2 && (!memoryRow2.clientName || !alert.clientName || matchesClientName(alert.clientName, memoryRow2.clientName))) {
-              await updateAlertMemoryRow(sheets, automationCommanderSheetId, memoryRow2.rowIndex, { ...memoryRow2, status: "accepted" });
+              await updateAlertMemoryRow(sheets, automationCommanderSheetId, memoryRow2.rowIndex, { ...memoryRow2, status: "accepted", dataSnapshot: snap2 });
             } else {
               await appendAlertMemoryRow(sheets, automationCommanderSheetId, {
                 fingerprintHash: fingerprintHash2, alertType: alert.type || alert.flagType || "unknown",
                 clientName: alert.clientName || "", alertSummary: alertSummary2,
-                cachedOptionsJSON: "", status: "accepted", ignoreReason: "",
+                cachedOptionsJSON: "", status: "accepted", ignoreReason: "", dataSnapshot: snap2,
               });
             }
           } catch (postWriteErr) {
@@ -1921,13 +1935,17 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
           });
           const memoryRow2 = findMemoryRow(memoryRows2, fingerprintHash2);
           const alertSummary2 = alert.summary?.summary || `${alert.type} ${fingerprintHash2}`;
+          const snap2 = mergeActionedSnapshotJson_(memoryRow2?.dataSnapshot || alert, {}, legacyCreateCaller, {
+            actionKind: "actioned",
+            actionTaken: option?.title || option?.label || "Created new job",
+          });
           if (memoryRow2 && (!memoryRow2.clientName || !alert.clientName || matchesClientName(alert.clientName, memoryRow2.clientName))) {
-            await updateAlertMemoryRow(sheets, automationCommanderSheetId, memoryRow2.rowIndex, { ...memoryRow2, status: "accepted" });
+            await updateAlertMemoryRow(sheets, automationCommanderSheetId, memoryRow2.rowIndex, { ...memoryRow2, status: "accepted", dataSnapshot: snap2 });
           } else {
             await appendAlertMemoryRow(sheets, automationCommanderSheetId, {
               fingerprintHash: fingerprintHash2, alertType: alert.type || alert.flagType || "unknown",
               clientName: alert.clientName || "", alertSummary: alertSummary2,
-              cachedOptionsJSON: "", status: "accepted", ignoreReason: "",
+              cachedOptionsJSON: "", status: "accepted", ignoreReason: "", dataSnapshot: snap2,
             });
           }
         } catch (postWriteErr) {
@@ -2012,11 +2030,16 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
         const memRowsSplit = await queryAlertMemoryTargeted(sheets, automationCommanderSheetId, { hashes: [splitFpHash] });
         const memRowSplit = findMemoryRow(memRowsSplit, splitFpHash);
         const splitSummaryText = alert.summary?.summary || `Invoice ${splitInvNo} split`;
+        const splitActionSnap = mergeActionedSnapshotJson_(memRowSplit?.dataSnapshot || alert, {}, acceptDirectSessionUser, {
+          actionKind: "actioned",
+          actionTaken: `Split invoice #${splitInvNo} across ${splitRes.allocationsWritten} job(s)`,
+        });
         if (splitRes.isFullSplit) {
           if (memRowSplit && (!memRowSplit.clientName || !alert.clientName || matchesClientName(alert.clientName, memRowSplit.clientName))) {
             await updateAlertMemoryRow(sheets, automationCommanderSheetId, memRowSplit.rowIndex, {
               ...memRowSplit,
               status: "accepted",
+              dataSnapshot: splitActionSnap,
             });
           } else {
             await appendAlertMemoryRow(sheets, automationCommanderSheetId, {
@@ -2027,6 +2050,7 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
               cachedOptionsJSON: "",
               status: "accepted",
               ignoreReason: "",
+              dataSnapshot: splitActionSnap,
             });
           }
         } else if (memRowSplit && (!memRowSplit.clientName || !alert.clientName || matchesClientName(alert.clientName, memRowSplit.clientName))) {
@@ -2136,9 +2160,13 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
         const memoryRowsFinal = await queryAlertMemoryTargeted(sheets, automationCommanderSheetId, { hashes: [fpHashFinal] });
         const memRowFinal = findMemoryRow(memoryRowsFinal, fpHashFinal);
         const alertSummaryFinal = alert.summary?.summary || `${alert.type || alert.flagType} ${fpHashFinal}`;
+        const directSnapFinal = mergeActionedSnapshotJson_(memRowFinal?.dataSnapshot || alert, {}, acceptDirectSessionUser, {
+          actionKind: "actioned",
+          actionTaken: option.title || option.label || "Applied option",
+        });
         if (memRowFinal && (!memRowFinal.clientName || !alert.clientName || matchesClientName(alert.clientName, memRowFinal.clientName))) {
           await updateAlertMemoryRow(sheets, automationCommanderSheetId, memRowFinal.rowIndex, {
-            ...memRowFinal, status: "accepted",
+            ...memRowFinal, status: "accepted", dataSnapshot: directSnapFinal,
           });
         } else {
           await appendAlertMemoryRow(sheets, automationCommanderSheetId, {
@@ -2146,7 +2174,7 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
             alertType: alert.type || alert.flagType || "unknown",
             clientName: alert.clientName || "",
             alertSummary: alertSummaryFinal,
-            cachedOptionsJSON: "", status: "accepted", ignoreReason: "",
+            cachedOptionsJSON: "", status: "accepted", ignoreReason: "", dataSnapshot: directSnapFinal,
           });
         }
       } catch (memErr) {
@@ -2183,7 +2211,9 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
           clientName: alert.clientName,
           cellsWritten: directCellRes.cellsWritten,
           updatedJobRevenue: Boolean(directCellRes.updatedJobRevenue),
-        }
+        },
+        userEmail: acceptDirectSessionUser?.email || "",
+        fingerprintHash: fpHashFinal,
       }).catch(e => console.error("PMA log failed:", e));
       await invalidatePmaClientCache(
         directCellRes.clientSheetId || alert?.clientId || alert?.clientSheetId || null,
@@ -3110,9 +3140,14 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
       const memoryRowsFinal = await queryAlertMemoryTargeted(sheets, automationCommanderSheetId, { hashes: [fpHashFinal] });
       const memRowFinal = findMemoryRow(memoryRowsFinal, fpHashFinal);
       const alertSummaryFinal = alert.summary?.summary || `${alert.type || alert.flagType} ${fpHashFinal}`;
+      const finalCaller = req?._liveSessionUser || sessionUserArg || getSessionUser(req);
+      const finalSnap = mergeActionedSnapshotJson_(memRowFinal?.dataSnapshot || alert, {}, finalCaller, {
+        actionKind: "actioned",
+        actionTaken: option.title || option.label || "Applied option",
+      });
       if (memRowFinal && (!memRowFinal.clientName || !alert.clientName || matchesClientName(alert.clientName, memRowFinal.clientName))) {
         await updateAlertMemoryRow(sheets, automationCommanderSheetId, memRowFinal.rowIndex, {
-          ...memRowFinal, status: "accepted",
+          ...memRowFinal, status: "accepted", dataSnapshot: finalSnap,
         });
       } else {
         await appendAlertMemoryRow(sheets, automationCommanderSheetId, {
@@ -3120,7 +3155,7 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
           alertType: alert.type || alert.flagType || "unknown",
           clientName: alert.clientName || "",
           alertSummary: alertSummaryFinal,
-          cachedOptionsJSON: "", status: "accepted", ignoreReason: "",
+          cachedOptionsJSON: "", status: "accepted", ignoreReason: "", dataSnapshot: finalSnap,
         });
       }
       console.log(`  ✅ AlertMemory updated to accepted`);
@@ -3161,7 +3196,9 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
         matchType: option.matchType,
         clientName: alert.clientName,
         cellsWritten: cellUpdates.length
-      }
+      },
+      userEmail: (req?._liveSessionUser || sessionUserArg || getSessionUser(req))?.email || "",
+      fingerprintHash: fpHashFinal,
     }).catch(e => console.error("PMA log failed:", e));
 
     await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, alert?.clientName || "").catch(() => { });
@@ -3292,9 +3329,14 @@ export async function handleDeleteJob(req, res, sheets) {
           await ensureAlertMemoryTab(sheets, automationCommanderSheetId);
           const memoryRows = await queryAlertMemoryTargeted(sheets, automationCommanderSheetId, { hashes: [delFpHash] });
           const memoryRow = findMemoryRow(memoryRows, delFpHash);
+          const delCaller = req?._liveSessionUser || getSessionUser(req);
+          const delSnap = mergeActionedSnapshotJson_(memoryRow?.dataSnapshot || alert, {}, delCaller, {
+            actionKind: "actioned",
+            actionTaken: option?.title || `Deleted job "${deletedLabel}"`,
+          });
           if (memoryRow && (!memoryRow.clientName || !alert.clientName || matchesClientName(alert.clientName, memoryRow.clientName))) {
             await updateAlertMemoryRow(sheets, automationCommanderSheetId, memoryRow.rowIndex, {
-              ...memoryRow, status: "accepted",
+              ...memoryRow, status: "accepted", dataSnapshot: delSnap,
             });
           } else {
             await appendAlertMemoryRow(sheets, automationCommanderSheetId, {
@@ -3302,7 +3344,7 @@ export async function handleDeleteJob(req, res, sheets) {
               alertType: alert.alertType || alert.type || "crm",
               clientName: alert.clientName || "",
               alertSummary: `Deleted: ${deletedLabel}`,
-              cachedOptionsJSON: "", status: "accepted", ignoreReason: "",
+              cachedOptionsJSON: "", status: "accepted", ignoreReason: "", dataSnapshot: delSnap,
             });
           }
         } catch (memErr) {
@@ -3499,9 +3541,14 @@ export async function handleDeleteJob(req, res, sheets) {
       await ensureAlertMemoryTab(sheets, automationCommanderSheetId);
       const memoryRows = await queryAlertMemoryTargeted(sheets, automationCommanderSheetId, { hashes: [delFpHash] });
       const memoryRow = findMemoryRow(memoryRows, delFpHash);
+      const delCaller2 = req?._liveSessionUser || getSessionUser(req);
+      const delSnap2 = mergeActionedSnapshotJson_(memoryRow?.dataSnapshot || alert, {}, delCaller2, {
+        actionKind: "actioned",
+        actionTaken: option?.title || `Deleted job "${option.jobName || ""}"`,
+      });
       if (memoryRow && (!memoryRow.clientName || !alert.clientName || matchesClientName(alert.clientName, memoryRow.clientName))) {
         await updateAlertMemoryRow(sheets, automationCommanderSheetId, memoryRow.rowIndex, {
-          ...memoryRow, status: "accepted",
+          ...memoryRow, status: "accepted", dataSnapshot: delSnap2,
         });
       } else {
         await appendAlertMemoryRow(sheets, automationCommanderSheetId, {
@@ -3509,7 +3556,7 @@ export async function handleDeleteJob(req, res, sheets) {
           alertType: alert.alertType || alert.type || "crm",
           clientName: alert.clientName || "",
           alertSummary: `Deleted: ${option.jobName}`,
-          cachedOptionsJSON: "", status: "accepted", ignoreReason: "",
+          cachedOptionsJSON: "", status: "accepted", ignoreReason: "", dataSnapshot: delSnap2,
         });
       }
     } catch (memErr) {

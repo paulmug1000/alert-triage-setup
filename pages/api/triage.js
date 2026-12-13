@@ -24,7 +24,9 @@ import { logPmaActivity } from "../../services/pmaLogger";
 import {
   handleBulkCreateTasks, handleCreateTask, handleGetTasks, handleAddTaskNote,
   handleSnoozeTask, handleRevertTaskToAlert, handleResolveTask, handleUpdateTask,
-  handleCheckExistingTask
+  handleCheckExistingTask,
+  handleGetSnoozedAlerts, handleUnsnoozeAlerts, handleAddAlertNote,
+  handleGetAlertNotes, handleGetActionedAlerts
 } from "../../services/tasksController";
 import { sendDailyAlertsSummary, checkAndNotifyClientParity } from "../../services/dailyAlertsNotifier";
 import {
@@ -497,6 +499,9 @@ export default async function handler(req, res) {
       "get_users",
       "get_user_preferences",
       "get_tasks",
+      "get_snoozed_alerts",
+      "get_alert_notes",
+      "get_actioned_alerts",
       "check_existing_task",
       "get_app_log",
       "get_flag_sweep_log",
@@ -2475,6 +2480,16 @@ export default async function handler(req, res) {
       return await handleUpdateTask(req, res, sheets);
     } else if (action === "check_existing_task") {
       return await handleCheckExistingTask(req, res, sheets);
+    } else if (action === "get_snoozed_alerts") {
+      return await handleGetSnoozedAlerts(req, res, sheets);
+    } else if (action === "unsnooze_alerts") {
+      return await handleUnsnoozeAlerts(req, res, sheets);
+    } else if (action === "add_alert_note") {
+      return await handleAddAlertNote(req, res, sheets);
+    } else if (action === "get_alert_notes") {
+      return await handleGetAlertNotes(req, res, sheets);
+    } else if (action === "get_actioned_alerts") {
+      return await handleGetActionedAlerts(req, res, sheets);
     } else if (action === "upload_payroll_chunk") {
       if (!canViewSalariesAndDividends(sessionUser)) {
         return res.status(403).json({ success: false, error: "Forbidden: Payroll access restricted." });

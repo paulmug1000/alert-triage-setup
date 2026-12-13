@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
 import Link from "next/link";
 import Spinner from "./Spinner";
 import DateInput from "./DateInput";
@@ -26,7 +26,7 @@ import { useTasks } from "../contexts/TaskContext";
 import { useTriage } from "../contexts/TriageContext";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useAuth } from "../hooks/useAuth";
-import { ADMIN_ONLY_ALERT_TYPES, KNOWN_PROACTIVE_ALERT_TYPES, INFO_ALERT_TYPE_ORDER, PROACTIVE_ALERT_TYPE_ORDER, ALERT_PRIORITY_TIERS, ALERT_PRIORITY_META, getAlertPriorityTier, computeSnoozePresetIso, formatSnoozePresetShortDate, groupAlertsDeterministically, getProactiveAlertBulkKey, stripRowInfo, sanitizeSpreadsheetTerms, parseRetroactiveOutgoingsDetail, parseUnreceivedExpensesDetail, parseStaleExpenseDetail, parseInfoAlertDetail, getInfoCardTitle, getProactiveCardTitle, filterAnalysisResultsForAlert, getNoActionAnalysisBanner, getCleanPLCategoryName, getAlertJobTarget, formatSeenTimestamp, formatLikelihood, parseRevenueMismatchDetail, parseDirectCostsMismatchDetail, toInputDateFormat, parseSheetDate, toSheetDateFormat, isNoEndDateSentinel, formatJobEndDateDisplay, isStaleInvoiceSuppressedByRetainerAlert, isCreditNoteAlert, formatSignedGbp } from "../utils/helpers";
+import { ADMIN_ONLY_ALERT_TYPES, KNOWN_PROACTIVE_ALERT_TYPES, INFO_ALERT_TYPE_ORDER, PROACTIVE_ALERT_TYPE_ORDER, ALERT_PRIORITY_TIERS, ALERT_PRIORITY_META, getAlertPriorityTier, computeSnoozePresetIso, formatSnoozePresetShortDate, formatAlertNoteDate, groupAlertsDeterministically, getProactiveAlertBulkKey, stripRowInfo, sanitizeSpreadsheetTerms, parseRetroactiveOutgoingsDetail, parseUnreceivedExpensesDetail, parseStaleExpenseDetail, parseInfoAlertDetail, getInfoCardTitle, getProactiveCardTitle, filterAnalysisResultsForAlert, getNoActionAnalysisBanner, getCleanPLCategoryName, getAlertJobTarget, formatSeenTimestamp, formatLikelihood, parseRevenueMismatchDetail, parseDirectCostsMismatchDetail, toInputDateFormat, parseSheetDate, toSheetDateFormat, isNoEndDateSentinel, formatJobEndDateDisplay, isStaleInvoiceSuppressedByRetainerAlert, isCreditNoteAlert, formatSignedGbp } from "../utils/helpers";
 
 const RICH_NOACTION_FLAG_GROUP = {
   crmCopiedConfChecked: "crm",
@@ -68,7 +68,7 @@ function AdminBadge({ style = {}, show = true }) {
 
 export default function AlertSelectionView({
   styles, setScreen, getFlagName, getAlertSummary,
-  PROACTIVE_TYPE_LABELS, openCreateTaskModal, setActiveNav,
+  PROACTIVE_TYPE_LABELS, openCreateTaskModal: propOpenCreateTaskModal, setActiveNav,
   onNavInvoices, onNavOutgoings, onNavPassThrough,
   isAdmin: propIsAdmin, user,
   managedClient, onClearManagedClient,
@@ -147,7 +147,100 @@ export default function AlertSelectionView({
     });
   };
 
-  const { setNavTaskCount, setSnoozedTaskCount, refreshTaskCount } = useTasks();
+  const {
+    setSnoozedTaskCount,
+    refreshTaskCount,
+    openSnoozeModal: ctxOpenSnoozeModal,
+    openAlertNotesModal,
+    getAlertNotesForItem,
+    loadClientAlertNotes,
+  } = useTasks();
+  const handleOpenSnoozeModal = ctxOpenSnoozeModal || propOpenCreateTaskModal;
+
+  const lastNotesClientRef = React.useRef("");
+  useEffect(() => {
+    const cName = selectedClient?.clientName || "";
+    if (!cName || lastNotesClientRef.current === cName) return;
+    lastNotesClientRef.current = cName;
+    loadClientAlertNotes?.(cName);
+  }, [selectedClient?.clientName, loadClientAlertNotes]);
+
+  const renderNotesPreviewAndButton = (item, isProactive = false, isInfo = false, stopProp = false) => {
+    const notes = getAlertNotesForItem ? getAlertNotesForItem(item) : [];
+    const latestNote = notes.length > 0 ? notes[notes.length - 1] : null;
+    const handleOpen = (e) => {
+      if (stopProp) {
+        e.stopPropagation();
+        e.preventDefault();
+      }
+      if (openAlertNotesModal) {
+        openAlertNotesModal(item, isProactive, isInfo);
+      }
+    };
+    return (
+      <div
+        style={{
+          marginTop: "6px",
+          display: "flex",
+          alignItems: "center",
+          gap: "8px",
+          flexWrap: "wrap",
+          pointerEvents: stopProp ? "auto" : undefined,
+        }}
+      >
+        <button
+          type="button"
+          className="triage-btn"
+          onClick={handleOpen}
+          onKeyDown={(e) => {
+            if (stopProp && (e.key === "Enter" || e.key === " ")) {
+              handleOpen(e);
+            }
+          }}
+          style={{
+            ...styles.buttonSecondary,
+            fontSize: "11.5px",
+            padding: "3px 10px",
+            color: notes.length > 0 ? "#4338ca" : "#475569",
+            background: notes.length > 0 ? "#eef2ff" : "#ffffff",
+            borderColor: notes.length > 0 ? "#c7d2fe" : "#cbd5e1",
+            whiteSpace: "nowrap",
+          }}
+          title={notes.length > 0 ? `View or add notes (${notes.length})` : "Add a note to this alert"}
+        >
+          {notes.length > 0 ? `Notes (${notes.length})` : "Notes"}
+        </button>
+        {latestNote && (
+          <span
+            role="button"
+            tabIndex={0}
+            onClick={handleOpen}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") handleOpen(e);
+            }}
+            style={{
+              fontSize: "11.5px",
+              color: "#4338ca",
+              background: "#f5f3ff",
+              border: "1px solid #e0e7ff",
+              borderRadius: "5px",
+              padding: "2px 8px",
+              cursor: "pointer",
+              maxWidth: "420px",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              whiteSpace: "nowrap",
+            }}
+            title={sanitizeSpreadsheetTerms(stripRowInfo(latestNote.text || ""))}
+          >
+            {latestNote.authorName || latestNote.author || latestNote.authorEmail ? `${latestNote.authorName || latestNote.author || latestNote.authorEmail}: ` : ""}
+            {sanitizeSpreadsheetTerms(stripRowInfo(latestNote.text || ""))}
+            {latestNote.timestamp || latestNote.createdAt ? ` · ${formatAlertNoteDate(latestNote.timestamp || latestNote.createdAt)}` : ""}
+          </span>
+        )}
+      </div>
+    );
+  };
   const { allClientsMap, invalidateCachedClientData } = useAppGlobals();
 
   const {
@@ -160,7 +253,7 @@ export default function AlertSelectionView({
   } = useTriage();
 
   const resolvedNoActionFlagsRef = React.useRef(resolvedNoActionFlags);
-  React.useEffect(() => {
+  useEffect(() => {
     resolvedNoActionFlagsRef.current = resolvedNoActionFlags;
   }, [resolvedNoActionFlags]);
 
@@ -1380,8 +1473,7 @@ export default function AlertSelectionView({
       }));
 
       const tasksAdded = (data.results || []).filter(r => !r.error).length;
-      if (!bulkTaskSnoozeDate) setNavTaskCount(prev => prev + tasksAdded);
-      else setSnoozedTaskCount(prev => prev + tasksAdded);
+      setSnoozedTaskCount(prev => prev + tasksAdded);
       refreshTaskCount?.(true);
 
       setClientAlerts(updatedAlerts);
@@ -1389,14 +1481,14 @@ export default function AlertSelectionView({
       setBulkMode(false);
       setShowBulkTaskModal(false);
       setBulkTaskNote("");
-      setBulkTaskSnoozeDate("");
+      setBulkTaskSnoozeDate(computeSnoozePresetIso("1_week").slice(0, 10));
       setBulkTaskSnoozeTime("07:00");
 
       if (updatedAlerts.length === 0 && allNoActionResolved()) {
         handlePostClear([], resolvedNoActionFlags);
       }
     } catch (err) {
-      setAcceptError(`Bulk task error: ${err.message}`);
+      setAcceptError(`Bulk snooze error: ${err.message}`);
     } finally {
       setBulkSubmitting(false);
     }
@@ -1522,7 +1614,7 @@ export default function AlertSelectionView({
       }
 
       if (successCount === 0) {
-        setAcceptError("Failed to create tasks for selected alerts");
+        setAcceptError("Failed to snooze selected alerts");
         return;
       }
 
@@ -1566,8 +1658,7 @@ export default function AlertSelectionView({
         }).catch(err => console.error("Failed to bulk resolve flags:", err));
       }
 
-      if (!infoBulkTaskSnoozeDate) setNavTaskCount(prev => prev + successCount);
-      else setSnoozedTaskCount(prev => prev + successCount);
+      setSnoozedTaskCount(prev => prev + successCount);
       refreshTaskCount?.(true);
 
       const remainingClientProactive = proactiveAlerts.filter(a => a.clientName === selectedClient?.clientName);
@@ -1581,11 +1672,11 @@ export default function AlertSelectionView({
       setInfoBulkMode(false);
       setShowInfoBulkTaskModal(false);
       setInfoBulkTaskNote("");
-      setInfoBulkTaskSnoozeDate("");
+      setInfoBulkTaskSnoozeDate(computeSnoozePresetIso("1_week").slice(0, 10));
       setInfoBulkTaskSnoozeTime("07:00");
 
     } catch (err) {
-      setAcceptError(`Bulk task error: ${err.message}`);
+      setAcceptError(`Bulk snooze error: ${err.message}`);
     } finally {
       setInfoBulkSubmitting(false);
     }
@@ -1699,7 +1790,7 @@ export default function AlertSelectionView({
       }
 
       if (successCount === 0) {
-        setAcceptError("Failed to create tasks for selected alerts");
+        setAcceptError("Failed to snooze selected alerts");
         return;
       }
 
@@ -1737,15 +1828,14 @@ export default function AlertSelectionView({
       const remainingClientProactive = remaining.filter(a => a.clientName === selectedClient?.clientName);
       const remainingProactiveCount = remainingClientProactive.length;
 
-      if (!proactiveBulkTaskSnoozeDate) setNavTaskCount(prev => prev + successCount);
-      else setSnoozedTaskCount(prev => prev + successCount);
+      setSnoozedTaskCount(prev => prev + successCount);
       refreshTaskCount?.(true);
 
       setProactiveBulkSelected(new Set());
       setProactiveBulkMode(false);
       setShowProactiveBulkTaskModal(false);
       setProactiveBulkTaskNote("");
-      setProactiveBulkTaskSnoozeDate("");
+      setProactiveBulkTaskSnoozeDate(computeSnoozePresetIso("1_week").slice(0, 10));
       setProactiveBulkTaskSnoozeTime("07:00");
 
       const infoDone = clientNoActionAlerts.every(na => isNoActionResolved(na) || isStaleInvoiceSuppressedByRetainerAlert(na, remainingClientProactive));
@@ -1753,7 +1843,7 @@ export default function AlertSelectionView({
         handlePostClear([], resolvedNoActionFlags);
       }
     } catch (err) {
-      setAcceptError(`Bulk task error: ${err.message}`);
+      setAcceptError(`Bulk snooze error: ${err.message}`);
     } finally {
       setProactiveBulkSubmitting(false);
     }
@@ -1990,6 +2080,7 @@ export default function AlertSelectionView({
           )}
           {ignoreBanner}
           {alertDates}
+          {renderNotesPreviewAndButton(alert, false, false, true)}
         </div>
       );
     }
@@ -2026,6 +2117,7 @@ export default function AlertSelectionView({
           )}
           {ignoreBanner}
           {alertDates}
+          {renderNotesPreviewAndButton(alert, false, false, true)}
         </div>
       );
     }
@@ -2190,6 +2282,7 @@ export default function AlertSelectionView({
           ) : null}
           {ignoreBanner}
           {alertDates}
+          {renderNotesPreviewAndButton(alert, false, false, true)}
         </div>
       );
     }
@@ -2337,6 +2430,7 @@ export default function AlertSelectionView({
           ) : null}
           {ignoreBanner}
           {alertDates}
+          {renderNotesPreviewAndButton(alert, false, false, true)}
         </div>
       );
     }
@@ -2350,6 +2444,7 @@ export default function AlertSelectionView({
         {detailSub && <div style={{ fontSize: "12px", fontWeight: "600", color: "#d97706", marginTop: "4px", wordBreak: "break-word" }}>⚠ {detailSub}</div>}
         {ignoreBanner}
         {alertDates}
+        {renderNotesPreviewAndButton(alert, false, false, true)}
       </div>
     );
   };
@@ -2357,7 +2452,7 @@ export default function AlertSelectionView({
   const totalVisibleAlertsCount = Object.values(rawGroupedAlerts || {}).reduce((sum, arr) => sum + arr.length, 0) + visibleNoActionAlerts.length + clientProactiveAlertsList.length;
 
   const enrichedNoActionRef = React.useRef(new Set());
-  React.useEffect(() => {
+  useEffect(() => {
     visibleNoActionAlerts.forEach((na) => {
       if (na.flagType !== "crmCopiedConfChecked" && na.flagType !== "crmCopiedConfUnchecked" && na.flagType !== "invoiceStaleUnsentChanges") return;
       const alertId = na.fingerprintHash || `${na.flagType}-${na.flagDetail || ""}`;
@@ -2377,7 +2472,7 @@ export default function AlertSelectionView({
     });
   }, [visibleNoActionAlerts, noActionAnalysis, noActionAnalysisLoading, analyzeNoActionFlag]);
 
-  React.useEffect(() => {
+  useEffect(() => {
     if (totalVisibleAlertsCount === 0 && !isLoading && !selectingClient && !isAssignOverlayOpen) {
       handlePostClear([], resolvedNoActionFlags);
     }
@@ -2524,7 +2619,10 @@ export default function AlertSelectionView({
             noActionAnalysisLoading={noActionAnalysisLoading}
             analyzeNoActionFlag={analyzeNoActionFlag}
             handleMarkNoActionResolved={handleMarkNoActionResolved}
-            openCreateTaskModal={openCreateTaskModal}
+            openCreateTaskModal={handleOpenSnoozeModal}
+            openSnoozeModal={handleOpenSnoozeModal}
+            openAlertNotesModal={openAlertNotesModal}
+            getAlertNotesForItem={getAlertNotesForItem}
             clientsWithFlags={clientsWithFlags}
             allClientsMap={allClientsMap}
             allClients={allClients}
@@ -2725,10 +2823,10 @@ export default function AlertSelectionView({
                     </button>
                     <button className="triage-btn" onClick={() => setShowBulkTaskModal(true)}
                       style={{
-                        background: "#7c3aed", color: "white", border: "none", borderRadius: "6px",
+                        background: "#d97706", color: "white", border: "none", borderRadius: "6px",
                         padding: "6px 12px", fontWeight: "600", fontSize: "12px", cursor: "pointer"
                       }}>
-                      Create tasks
+                      Snooze...
                     </button>
                   </div>
                 )}
@@ -2990,15 +3088,10 @@ export default function AlertSelectionView({
                                           isReadOnly={Boolean(currentUser?.isReadOnly)}
                                           refreshTaskCount={refreshTaskCount}
                                           onSnoozed={() => handleInfoAlertSnoozed(na)}
-                                          onCustomTask={() => openCreateTaskModal(na, false, true)}
+                                          onCustomTask={() => handleOpenSnoozeModal(na, false, true)}
                                           buttonStyle={{ fontSize: "12px", padding: "4px 10px" }}
                                         />
-                                        <button className="triage-btn"
-                                          onClick={() => openCreateTaskModal(na, false, true)}
-                                          style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px", color: "#7c3aed", borderColor: "#c4b5fd" }}
-                                        >
-                                          Create task
-                                        </button>
+                                        {renderNotesPreviewAndButton(na, false, true, false)}
                                         <button className="triage-btn no-click-spinner"
                                           onClick={() => handleMarkNoActionResolved(na)}
                                           disabled={isExiting}
@@ -3044,59 +3137,53 @@ export default function AlertSelectionView({
                     </button>
                     <button className="triage-btn" onClick={() => setShowInfoBulkTaskModal(true)} disabled={infoBulkSubmitting}
                       style={{
-                        background: "#7c3aed", color: "white", border: "none", borderRadius: "6px",
+                        background: "#d97706", color: "white", border: "none", borderRadius: "6px",
                         padding: "6px 12px", fontWeight: "600", fontSize: "12px", cursor: "pointer",
                         opacity: infoBulkSubmitting ? 0.5 : 1
                       }}>
-                      Create tasks
+                      Snooze...
                     </button>
                   </div>
                 )}
               </div>
             )}
 
-            {/* Info bulk create tasks modal */}
+            {/* Info bulk snooze modal */}
             {showInfoBulkTaskModal && (
               <div style={styles.modalOverlay} onClick={e => { if (e.target === e.currentTarget) setShowInfoBulkTaskModal(false); }}>
                 <div style={styles.modalCard}>
-                  <h3 style={styles.modalTitle}>Create {infoBulkSelected.size} task{infoBulkSelected.size !== 1 ? "s" : ""}</h3>
-                  <p style={styles.modalSubtitle}>These informational alerts will be added to your task list for follow-up.</p>
+                  <h3 style={styles.modalTitle}>Snooze {infoBulkSelected.size} alert{infoBulkSelected.size !== 1 ? "s" : ""}</h3>
+                  <p style={styles.modalSubtitle}>Snoozed alerts move to the Snoozed tab and are shared with everyone assigned to this client. They will return automatically when the snooze date arrives.</p>
                   <textarea value={infoBulkTaskNote} onChange={e => setInfoBulkTaskNote(e.target.value)}
-                    placeholder="Shared note for all tasks (optional)..." style={styles.modalTextarea} autoFocus />
+                    placeholder="Optional note for these alerts..." style={styles.modalTextarea} autoFocus />
                   <div style={{ marginTop: "12px", borderTop: "1px solid #eee", paddingTop: "12px" }}>
-                    <div style={{ fontSize: "13px", fontWeight: "600", color: "#444", marginBottom: "8px" }}>Snooze until (optional)</div>
+                    <div style={{ fontSize: "13px", fontWeight: "600", color: "#444", marginBottom: "8px" }}>Snooze until</div>
                     <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
                       <DateInput outputFormat="iso" value={infoBulkTaskSnoozeDate}
                         min={new Date().toISOString().split("T")[0]}
                         onChange={e => setInfoBulkTaskSnoozeDate(e.target.value)}
                         style={{ width: "auto", fontSize: "13px", padding: "6px 8px", border: "1px solid #ddd", borderRadius: "4px" }} />
                       {infoBulkTaskSnoozeDate && (
-                        <>
-                          <input type="time" value={infoBulkTaskSnoozeTime}
-                            onChange={e => setInfoBulkTaskSnoozeTime(e.target.value)}
-                            style={{ fontSize: "13px", padding: "6px 8px", border: "1px solid #ddd", borderRadius: "4px", width: "100px" }} />
-                          <button className="triage-btn" onClick={() => { setInfoBulkTaskSnoozeDate(""); setInfoBulkTaskSnoozeTime("07:00"); }}
-                            style={{ fontSize: "12px", padding: "5px 8px", color: "#888", borderColor: "#ddd" }}>Clear</button>
-                        </>
+                        <input type="time" value={infoBulkTaskSnoozeTime}
+                          onChange={e => setInfoBulkTaskSnoozeTime(e.target.value)}
+                          style={{ fontSize: "13px", padding: "6px 8px", border: "1px solid #ddd", borderRadius: "4px", width: "100px" }} />
                       )}
                     </div>
                     {infoBulkTaskSnoozeDate && (
                       <div style={{ fontSize: "12px", color: "#d97706", marginTop: "6px" }}>
-                        Tasks will be snoozed until {new Date(`${infoBulkTaskSnoozeDate}T${infoBulkTaskSnoozeTime}:00`).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}.
+                        Alerts will be snoozed until {new Date(`${infoBulkTaskSnoozeDate}T${infoBulkTaskSnoozeTime}:00`).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}.
                       </div>
                     )}
                   </div>
                   <div style={styles.modalButtons}>
                     <button className="triage-btn" onClick={() => setShowInfoBulkTaskModal(false)} style={styles.buttonSecondary}>Cancel</button>
-                    <button className="triage-btn" onClick={infoBulkCreateTasks} disabled={infoBulkSubmitting}
+                    <button className="triage-btn" onClick={infoBulkCreateTasks} disabled={infoBulkSubmitting || !infoBulkTaskSnoozeDate}
                       style={{
-                        background: infoBulkTaskSnoozeDate ? "#d97706" : "#7c3aed", color: "white", border: "none",
+                        background: "#d97706", color: "white", border: "none",
                         borderRadius: "6px", padding: "9px 18px", fontWeight: "600", fontSize: "13px",
-                        cursor: "pointer", opacity: infoBulkSubmitting ? 0.5 : 1
+                        cursor: infoBulkSubmitting || !infoBulkTaskSnoozeDate ? "not-allowed" : "pointer", opacity: infoBulkSubmitting || !infoBulkTaskSnoozeDate ? 0.5 : 1
                       }}>
-                      {infoBulkSubmitting ? <><Spinner />Creating...</> : infoBulkTaskSnoozeDate
-                        ? `Create & snooze ${infoBulkSelected.size} task${infoBulkSelected.size !== 1 ? "s" : ""}`
-                        : `Create ${infoBulkSelected.size} task${infoBulkSelected.size !== 1 ? "s" : ""}`}
+                      {infoBulkSubmitting ? <><Spinner />Snoozing...</> : `Snooze ${infoBulkSelected.size} alert${infoBulkSelected.size !== 1 ? "s" : ""}`}
                     </button>
                   </div>
                 </div>
@@ -4676,10 +4763,10 @@ export default function AlertSelectionView({
                                           isReadOnly={Boolean(currentUser?.isReadOnly)}
                                           refreshTaskCount={refreshTaskCount}
                                           onSnoozed={() => handleProactiveAlertSnoozed(alert)}
-                                          onCustomTask={() => openCreateTaskModal(alert, true)}
+                                          onCustomTask={() => handleOpenSnoozeModal(alert, true)}
                                           buttonStyle={{ fontSize: "12px", padding: "4px 10px" }}
                                         />
-                                        <button className="triage-btn" onClick={() => openCreateTaskModal(alert, true)} style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px", color: "#7c3aed", borderColor: "#c4b5fd", whiteSpace: "nowrap" }}>Create task</button>
+                                        {renderNotesPreviewAndButton(alert, true, false, false)}
                                         <button
                                           className="triage-btn no-click-spinner"
                                           onClick={() => acknowledgeProactiveAlert(alert.alertKey, alert.rowIndex)}
@@ -4742,11 +4829,11 @@ export default function AlertSelectionView({
                     </button>
                     <button className="triage-btn" onClick={() => setShowProactiveBulkTaskModal(true)} disabled={proactiveBulkSubmitting}
                       style={{
-                        background: "#7c3aed", color: "white", border: "none", borderRadius: "6px",
+                        background: "#d97706", color: "white", border: "none", borderRadius: "6px",
                         padding: "6px 12px", fontWeight: "600", fontSize: "12px", cursor: "pointer",
                         opacity: proactiveBulkSubmitting ? 0.5 : 1
                       }}>
-                      Create tasks
+                      Snooze...
                     </button>
                   </div>
                 )}
@@ -4755,48 +4842,42 @@ export default function AlertSelectionView({
           </>
         )}
 
-        {/* Proactive bulk create tasks modal */}
+        {/* Proactive bulk snooze modal */}
         {showProactiveBulkTaskModal && (
           <div style={styles.modalOverlay} onClick={e => { if (e.target === e.currentTarget) setShowProactiveBulkTaskModal(false); }}>
             <div style={styles.modalCard}>
-              <h3 style={styles.modalTitle}>Create {proactiveBulkSelected.size} task{proactiveBulkSelected.size !== 1 ? "s" : ""}</h3>
-              <p style={styles.modalSubtitle}>These proactive alerts will be added to your task list for follow-up.</p>
+              <h3 style={styles.modalTitle}>Snooze {proactiveBulkSelected.size} alert{proactiveBulkSelected.size !== 1 ? "s" : ""}</h3>
+              <p style={styles.modalSubtitle}>Snoozed alerts move to the Snoozed tab and are shared with everyone assigned to this client. They will return automatically when the snooze date arrives.</p>
               <textarea value={proactiveBulkTaskNote} onChange={e => setProactiveBulkTaskNote(e.target.value)}
-                placeholder="Shared note for all tasks (optional)..." style={styles.modalTextarea} autoFocus />
+                placeholder="Optional note for these alerts..." style={styles.modalTextarea} autoFocus />
               <div style={{ marginTop: "12px", borderTop: "1px solid #eee", paddingTop: "12px" }}>
-                <div style={{ fontSize: "13px", fontWeight: "600", color: "#444", marginBottom: "8px" }}>Snooze until (optional)</div>
+                <div style={{ fontSize: "13px", fontWeight: "600", color: "#444", marginBottom: "8px" }}>Snooze until</div>
                 <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
                   <DateInput outputFormat="iso" value={proactiveBulkTaskSnoozeDate}
                     min={new Date().toISOString().split("T")[0]}
                     onChange={e => setProactiveBulkTaskSnoozeDate(e.target.value)}
                     style={{ width: "auto", fontSize: "13px", padding: "6px 8px", border: "1px solid #ddd", borderRadius: "4px" }} />
                   {proactiveBulkTaskSnoozeDate && (
-                    <>
-                      <input type="time" value={proactiveBulkTaskSnoozeTime}
-                        onChange={e => setProactiveBulkTaskSnoozeTime(e.target.value)}
-                        style={{ fontSize: "13px", padding: "6px 8px", border: "1px solid #ddd", borderRadius: "4px", width: "100px" }} />
-                      <button className="triage-btn" onClick={() => { setProactiveBulkTaskSnoozeDate(""); setProactiveBulkTaskSnoozeTime("07:00"); }}
-                        style={{ fontSize: "12px", padding: "5px 8px", color: "#888", borderColor: "#ddd" }}>Clear</button>
-                    </>
+                    <input type="time" value={proactiveBulkTaskSnoozeTime}
+                      onChange={e => setProactiveBulkTaskSnoozeTime(e.target.value)}
+                      style={{ fontSize: "13px", padding: "6px 8px", border: "1px solid #ddd", borderRadius: "4px", width: "100px" }} />
                   )}
                 </div>
                 {proactiveBulkTaskSnoozeDate && (
                   <div style={{ fontSize: "12px", color: "#d97706", marginTop: "6px" }}>
-                    Tasks will be snoozed until {new Date(`${proactiveBulkTaskSnoozeDate}T${proactiveBulkTaskSnoozeTime}:00`).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}.
+                    Alerts will be snoozed until {new Date(`${proactiveBulkTaskSnoozeDate}T${proactiveBulkTaskSnoozeTime}:00`).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}.
                   </div>
                 )}
               </div>
               <div style={styles.modalButtons}>
                 <button className="triage-btn" onClick={() => setShowProactiveBulkTaskModal(false)} style={styles.buttonSecondary}>Cancel</button>
-                <button className="triage-btn" onClick={proactiveBulkCreateTasks} disabled={proactiveBulkSubmitting}
+                <button className="triage-btn" onClick={proactiveBulkCreateTasks} disabled={proactiveBulkSubmitting || !proactiveBulkTaskSnoozeDate}
                   style={{
-                    background: proactiveBulkTaskSnoozeDate ? "#d97706" : "#7c3aed", color: "white", border: "none",
+                    background: "#d97706", color: "white", border: "none",
                     borderRadius: "6px", padding: "9px 18px", fontWeight: "600", fontSize: "13px",
-                    cursor: "pointer", opacity: proactiveBulkSubmitting ? 0.5 : 1
+                    cursor: proactiveBulkSubmitting || !proactiveBulkTaskSnoozeDate ? "not-allowed" : "pointer", opacity: proactiveBulkSubmitting || !proactiveBulkTaskSnoozeDate ? 0.5 : 1
                   }}>
-                  {proactiveBulkSubmitting ? <><Spinner />Creating...</> : proactiveBulkTaskSnoozeDate
-                    ? `Create & snooze ${proactiveBulkSelected.size} task${proactiveBulkSelected.size !== 1 ? "s" : ""}`
-                    : `Create ${proactiveBulkSelected.size} task${proactiveBulkSelected.size !== 1 ? "s" : ""}`}
+                  {proactiveBulkSubmitting ? <><Spinner />Snoozing...</> : `Snooze ${proactiveBulkSelected.size} alert${proactiveBulkSelected.size !== 1 ? "s" : ""}`}
                 </button>
               </div>
             </div>
@@ -4845,48 +4926,42 @@ export default function AlertSelectionView({
           </div>
         )}
 
-        {/* Bulk create tasks modal */}
+        {/* Bulk snooze modal */}
         {showBulkTaskModal && (
           <div style={styles.modalOverlay} onClick={e => { if (e.target === e.currentTarget) setShowBulkTaskModal(false); }}>
             <div style={styles.modalCard}>
-              <h3 style={styles.modalTitle}>Create {bulkSelected.size} task{bulkSelected.size !== 1 ? "s" : ""}</h3>
-              <p style={styles.modalSubtitle}>These alerts will be added to your task list for follow-up.</p>
+              <h3 style={styles.modalTitle}>Snooze {bulkSelected.size} alert{bulkSelected.size !== 1 ? "s" : ""}</h3>
+              <p style={styles.modalSubtitle}>Snoozed alerts move to the Snoozed tab and are shared with everyone assigned to this client. They will return automatically when the snooze date arrives.</p>
               <textarea value={bulkTaskNote} onChange={e => setBulkTaskNote(e.target.value)}
-                placeholder="Shared note for all tasks (optional)..." style={styles.modalTextarea} autoFocus />
+                placeholder="Optional note for these alerts..." style={styles.modalTextarea} autoFocus />
               <div style={{ marginTop: "12px", borderTop: "1px solid #eee", paddingTop: "12px" }}>
-                <div style={{ fontSize: "13px", fontWeight: "600", color: "#444", marginBottom: "8px" }}>Snooze until (optional)</div>
+                <div style={{ fontSize: "13px", fontWeight: "600", color: "#444", marginBottom: "8px" }}>Snooze until</div>
                 <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
                   <DateInput outputFormat="iso" value={bulkTaskSnoozeDate}
                     min={new Date().toISOString().split("T")[0]}
                     onChange={e => setBulkTaskSnoozeDate(e.target.value)}
                     style={{ width: "auto", fontSize: "13px", padding: "6px 8px", border: "1px solid #ddd", borderRadius: "4px" }} />
                   {bulkTaskSnoozeDate && (
-                    <>
-                      <input type="time" value={bulkTaskSnoozeTime}
-                        onChange={e => setBulkTaskSnoozeTime(e.target.value)}
-                        style={{ fontSize: "13px", padding: "6px 8px", border: "1px solid #ddd", borderRadius: "4px", width: "100px" }} />
-                      <button className="triage-btn" onClick={() => { setBulkTaskSnoozeDate(""); setBulkTaskSnoozeTime("07:00"); }}
-                        style={{ fontSize: "12px", padding: "5px 8px", color: "#888", borderColor: "#ddd" }}>Clear</button>
-                    </>
+                    <input type="time" value={bulkTaskSnoozeTime}
+                      onChange={e => setBulkTaskSnoozeTime(e.target.value)}
+                      style={{ fontSize: "13px", padding: "6px 8px", border: "1px solid #ddd", borderRadius: "4px", width: "100px" }} />
                   )}
                 </div>
                 {bulkTaskSnoozeDate && (
                   <div style={{ fontSize: "12px", color: "#d97706", marginTop: "6px" }}>
-                    Tasks will be snoozed until {new Date(`${bulkTaskSnoozeDate}T${bulkTaskSnoozeTime}:00`).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}.
+                    Alerts will be snoozed until {new Date(`${bulkTaskSnoozeDate}T${bulkTaskSnoozeTime}:00`).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}.
                   </div>
                 )}
               </div>
               <div style={styles.modalButtons}>
                 <button className="triage-btn" onClick={() => setShowBulkTaskModal(false)} style={styles.buttonSecondary}>Cancel</button>
-                <button className="triage-btn" onClick={bulkCreateTasks} disabled={bulkSubmitting}
+                <button className="triage-btn" onClick={bulkCreateTasks} disabled={bulkSubmitting || !bulkTaskSnoozeDate}
                   style={{
-                    background: bulkTaskSnoozeDate ? "#d97706" : "#7c3aed", color: "white", border: "none",
+                    background: "#d97706", color: "white", border: "none",
                     borderRadius: "6px", padding: "9px 18px", fontWeight: "600", fontSize: "13px",
-                    cursor: "pointer", opacity: bulkSubmitting ? 0.5 : 1
+                    cursor: bulkSubmitting || !bulkTaskSnoozeDate ? "not-allowed" : "pointer", opacity: bulkSubmitting || !bulkTaskSnoozeDate ? 0.5 : 1
                   }}>
-                  {bulkSubmitting ? <><Spinner />Creating...</> : bulkTaskSnoozeDate
-                    ? `Create & snooze ${bulkSelected.size} task${bulkSelected.size !== 1 ? "s" : ""}`
-                    : `Create ${bulkSelected.size} task${bulkSelected.size !== 1 ? "s" : ""}`}
+                  {bulkSubmitting ? <><Spinner />Snoozing...</> : `Snooze ${bulkSelected.size} alert${bulkSelected.size !== 1 ? "s" : ""}`}
                 </button>
               </div>
             </div>

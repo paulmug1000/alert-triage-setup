@@ -817,7 +817,6 @@ export function useTriageEngine({
         const formattedPir = pir && typeof pir === "object" ? pir : pir ? { ignoreReason: pir, changeReason: null } : null;
         setPreviousIgnoreReason(formattedPir);
         setIsAnalyzing(false);
-        checkExistingTask(alert);
         return;
       }
 
@@ -882,7 +881,6 @@ export function useTriageEngine({
 
       setClaudeAnalysis(JSON.stringify(data.options || [], null, 2));
       setIsAnalyzing(false);
-      checkExistingTask(alert);
     } catch (err) {
       if (selectAlertSeqRef.current !== seq) return;
       const safeErrMsg = isAdminUser ? err.message : sanitizeSpreadsheetTerms(err.message);

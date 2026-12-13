@@ -487,22 +487,14 @@ test("Cat41.5: resolveLiveInvoiceSlot_ normalizes leading # on invoice refs", as
   assert.equal(resolved.slotNum, 1);
 });
 
-test("Cat41.6: Structural guard verifies Alert and Task revenue-match modals read currentInvoiceAmount, newInvoiceAmount, and invoiceNo", () => {
+test("Cat41.6: Structural guard verifies Alert revenue-match modal reads currentInvoiceAmount, newInvoiceAmount, and invoiceNo (and TasksView is retired)", () => {
   const triageView = fs.readFileSync(
     path.join(process.cwd(), "components/TriageAnalysisView.jsx"),
     "utf8"
   );
-  const tasksView = fs.readFileSync(
-    path.join(process.cwd(), "components/TasksView.jsx"),
-    "utf8"
-  );
+  assert.equal(fs.existsSync(path.join(process.cwd(), "components/TasksView.jsx")), false, "TasksView.jsx must be retired");
 
-  for (const [label, src] of [
-    ["TriageAnalysisView.jsx", triageView],
-    ["TasksView.jsx", tasksView],
-  ]) {
-    assert.match(src, /prompt\?\.currentInvoiceAmount/, `${label} must read prompt?.currentInvoiceAmount`);
-    assert.match(src, /prompt\?\.newInvoiceAmount/, `${label} must read prompt?.newInvoiceAmount`);
-    assert.match(src, /prompt\?\.invoiceNo/, `${label} must read prompt?.invoiceNo`);
-  }
+  assert.match(triageView, /prompt\?\.currentInvoiceAmount/, "TriageAnalysisView.jsx must read prompt?.currentInvoiceAmount");
+  assert.match(triageView, /prompt\?\.newInvoiceAmount/, "TriageAnalysisView.jsx must read prompt?.newInvoiceAmount");
+  assert.match(triageView, /prompt\?\.invoiceNo/, "TriageAnalysisView.jsx must read prompt?.invoiceNo");
 });

@@ -6,6 +6,7 @@ import CellNoteIndicator from "./CellNoteIndicator";
 import EditClientSelector from "./EditClientSelector";
 import DeepDivePopover from "./portal/DeepDivePopover";
 import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
+import ImportExpensesSpreadsheetModal from "./expenses/ImportExpensesSpreadsheetModal";
 import {
   parseMoney,
   buildExpenseCategoryDeepDiveData,
@@ -653,6 +654,7 @@ export default function ExpensesView({
     newCategoryVatMap: {},
     showUnmatchedDetails: false,
   });
+  const [importSpreadsheetOpen, setImportSpreadsheetOpen] = useState(false);
   const budgetFetchedForClientRef = useRef(null);
 
   const expensesDataRef = useRef(expensesData);
@@ -758,6 +760,7 @@ export default function ExpensesView({
       createMissingCategories: true,
       newCategoryVatMap: {},
     }));
+    setImportSpreadsheetOpen(false);
     budgetFetchedForClientRef.current = null;
     inFlightSavesRef.current = 0;
     mutationSeqRef.current += 1;
@@ -1491,7 +1494,7 @@ export default function ExpensesView({
     };
 
     const handleKeyDown = (e) => {
-      if (editingCell || editingCategory || isTypingInFormControl()) return;
+      if (editingCell || editingCategory || importSpreadsheetOpen || isTypingInFormControl()) return;
 
       // Close menus/modals or clear selection on Escape
       if (e.key === "Escape") {
@@ -1525,7 +1528,7 @@ export default function ExpensesView({
         return;
       }
 
-      if (copyModal.isOpen || activePopover?.isOpen) return;
+      if (copyModal.isOpen || importSpreadsheetOpen || activePopover?.isOpen) return;
 
       // Undo: Ctrl+Z / Cmd+Z
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !e.shiftKey) {
@@ -1711,6 +1714,7 @@ export default function ExpensesView({
     columnMenu,
     contextMenu,
     copyModal.isOpen,
+    importSpreadsheetOpen,
     currentFy,
     editingCell,
     editingCategory,
@@ -3403,31 +3407,60 @@ export default function ExpensesView({
             )}
 
             {isAdmin && expensesData && currentFy && (
-              <button
-                type="button"
-                onClick={() => openCopyModal()}
-                disabled={loading || saving}
-                style={{
-                  padding: "7px 12px",
-                  background: "#ffffff",
-                  border: "1px solid #93c5fd",
-                  borderRadius: "6px",
-                  fontSize: "13px",
-                  fontWeight: 600,
-                  color: "#0047AB",
-                  cursor: loading || saving ? "not-allowed" : "pointer",
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "6px",
-                }}
-                title="Copy a month column, full financial year, or budget figures into this financial year"
-              >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-                </svg>
-                <span>Copy expenses</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => openCopyModal()}
+                  disabled={loading || saving}
+                  style={{
+                    padding: "7px 12px",
+                    background: "#ffffff",
+                    border: "1px solid #93c5fd",
+                    borderRadius: "6px",
+                    fontSize: "13px",
+                    fontWeight: 600,
+                    color: "#0047AB",
+                    cursor: loading || saving ? "not-allowed" : "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "6px",
+                  }}
+                  title="Copy a month column, full financial year, or budget figures into this financial year"
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                  </svg>
+                  <span>Copy expenses</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setImportSpreadsheetOpen(true)}
+                  disabled={loading || saving}
+                  style={{
+                    padding: "7px 12px",
+                    background: "#ffffff",
+                    border: "1px solid #93c5fd",
+                    borderRadius: "6px",
+                    fontSize: "13px",
+                    fontWeight: 600,
+                    color: "#0047AB",
+                    cursor: loading || saving ? "not-allowed" : "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "6px",
+                  }}
+                  title={`Import expenses for ${currentFy.label} from an Excel or CSV file`}
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                    <polyline points="17 8 12 3 7 8" />
+                    <line x1="12" y1="3" x2="12" y2="15" />
+                  </svg>
+                  <span>Import spreadsheet</span>
+                </button>
+              </>
             )}
 
             <button
@@ -3739,6 +3772,23 @@ export default function ExpensesView({
                     Copy from budget ({currentFy.label})
                   </button>
                 )}
+
+                <button
+                  type="button"
+                  onClick={() => setImportSpreadsheetOpen(true)}
+                  style={{
+                    padding: "6px 10px",
+                    background: "#ffffff",
+                    color: "#1e40af",
+                    border: "1px solid #93c5fd",
+                    borderRadius: "6px",
+                    fontSize: "12px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                  }}
+                >
+                  Import spreadsheet
+                </button>
 
                 <button
                   type="button"
@@ -5825,6 +5875,51 @@ export default function ExpensesView({
           const actionFn = formulaOverridePrompt?.onConfirmAction;
           setFormulaOverridePrompt(null);
           if (typeof actionFn === "function") actionFn();
+        }}
+      />
+
+      <ImportExpensesSpreadsheetModal
+        isOpen={importSpreadsheetOpen}
+        onClose={() => setImportSpreadsheetOpen(false)}
+        selectedClient={selectedClient}
+        clientId={getClientId(selectedClient)}
+        selectedFyIdx={selectedFyIdx}
+        activeFyLabel={currentFy?.label || ""}
+        fyMonthCols={currentFy?.monthCols || []}
+        existingExpenses={(expensesData?.expenses || []).filter((e) => e.isPopulated && !e.isSystemRow)}
+        formatMoney={(n) => formatMoneyRounded(n, currencySymbol)}
+        isSysAdmin={isSysAdmin}
+        onImported={(data) => {
+          const client = selectedClientRef.current;
+          const cid = getClientId(client);
+          mutationSeqRef.current += 1;
+          const nextSeq = mutationSeqRef.current;
+          if (cid) invalidateCachedClientData?.(cid, "expenses");
+          setUndoStack([]);
+          setRedoStack([]);
+          const sum = data?.importSummary || {};
+          const parts = [];
+          if (sum.updatedCategories > 0) {
+            parts.push(`${sum.updatedCategories} updated`);
+          }
+          if (sum.createdCategories > 0) {
+            parts.push(`${sum.createdCategories} new ${sum.createdCategories === 1 ? "category" : "categories"}`);
+          }
+          if (sum.metadataUpdated > 0) {
+            parts.push(`${sum.metadataUpdated} VAT/delivery updated`);
+          }
+          if (sum.clearedUnlisted > 0) {
+            parts.push(`${sum.clearedUnlisted} unlisted zeroed`);
+          }
+          const detailText = parts.length > 0 ? parts.join(", ") : "expenses saved";
+          const lockedNote =
+            sum.skippedReconciledMonths > 0
+              ? ` (${sum.skippedReconciledMonths} reconciled ${sum.skippedReconciledMonths === 1 ? "month" : "months"} skipped)`
+              : "";
+          showSuccess(`Imported into ${currentFy?.label || "selected financial year"}: ${detailText}${lockedNote}.`);
+          if (client) {
+            fetchExpenses(client, true, true, nextSeq);
+          }
         }}
       />
       <style jsx>{`

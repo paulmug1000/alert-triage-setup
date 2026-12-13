@@ -64,6 +64,7 @@ export function getPmaPageTitle({
   singleAssignedName = "",
   activeNav = "home",
   screen = "initial",
+  alertsTab = "alerts",
   activeViewTab = "fyPerformance",
   eomSubView = "overview",
   isAdmin = false,
@@ -84,9 +85,14 @@ export function getPmaPageTitle({
     case "home":
       return "PMA - Home";
     case "alerts":
-      return screen === "ignoredAlerts" && isAdmin
-        ? "PMA - Ignored alerts"
-        : "PMA - Alerts";
+      if ((screen === "ignoredAlerts" || alertsTab === "ignored") && isAdmin) {
+        return "PMA - Ignored alerts";
+      }
+      if (alertsTab === "snoozed") return "PMA - Snoozed alerts";
+      if (alertsTab === "actioned") return "PMA - Actioned alerts";
+      if (alertsTab === "overdue") return "PMA - Overdue invoices";
+      if (alertsTab === "stale") return "PMA - Stale pipeline";
+      return "PMA - Alerts";
     case "tasks":
       return "PMA - Tasks";
     case "notes":

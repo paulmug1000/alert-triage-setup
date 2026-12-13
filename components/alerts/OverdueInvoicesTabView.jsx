@@ -26,7 +26,6 @@ export default function OverdueInvoicesTabView({
   managedClient = null,
   isAdmin = false,
   user = null,
-  openCreateTaskModal,
   onCountsLoaded,
 }) {
   const { allClientsMap, invalidateCachedClientData } = useAppGlobals();
@@ -319,25 +318,6 @@ export default function OverdueInvoicesTabView({
                               style={{ ...styles.buttonSecondary, fontSize: "11px", padding: "3px 8px", color: "#0284c7", borderColor: "#bae6fd" }}
                             >
                               View job
-                            </button>
-                          )}
-                          {!isReadOnly && typeof openCreateTaskModal === "function" && (
-                            <button
-                              type="button"
-                              className="triage-btn"
-                              onClick={() => openCreateTaskModal({
-                                clientName: it.clientName,
-                                alertType: "overdue_invoice",
-                                alertKey: `overdue_invoice|${it.clientName}|${it.invoiceNo || it.id}`,
-                                heading: `Follow up overdue invoice ${it.invoiceNo}`,
-                                detail: `${it.endClientName || it.contactName} — Invoice ${it.invoiceNo} (${formatMoney(it.amountDue, it.currencyCode)} due ${it.dueDate}, ${it.daysOverdue} days overdue)`,
-                                summary: {
-                                  summary: `Overdue invoice ${it.invoiceNo}: ${formatMoney(it.amountDue, it.currencyCode)} (${it.daysOverdue} days overdue)`,
-                                },
-                              }, false)}
-                              style={{ ...styles.buttonSecondary, fontSize: "11px", padding: "3px 8px", color: "#7c3aed", borderColor: "#c4b5fd" }}
-                            >
-                              Create task
                             </button>
                           )}
                         </div>

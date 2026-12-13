@@ -75,7 +75,7 @@ export default async function handler(req, res) {
       isReadOnly: Boolean(sessionUser.isReadOnly),
       l1TtlSecs: LEAD_SOURCE_L1_TTL_SECS,
       redisTtlSecs: LEAD_SOURCE_REDIS_TTL_SECS,
-      isValidPayload: (p) => Boolean(p && p.enabled === true && p.schemaVersion === 2 && p.bookings && p.pipeline),
+      isValidPayload: (p) => Boolean(p && p.enabled === true && p.schemaVersion === 2 && p.bookings && p.pipeline && p.pipelineTrends),
       fetchFreshFn: async () =>
         buildLeadSourceAnalysisPayload({
           clientSheetId: cleanClientId,

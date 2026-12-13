@@ -68,7 +68,7 @@ export default function AlertSnoozeMenu({
         body: JSON.stringify({
           action: "create_task",
           alert: payloadAlert,
-          taskNote: `Snoozed (${preset.label})`,
+          taskNote: "",
           snoozedUntil,
           sessionId: sessionId || "",
           isProactive: Boolean(isProactive),
@@ -118,7 +118,7 @@ export default function AlertSnoozeMenu({
           whiteSpace: "nowrap",
           ...buttonStyle,
         }}
-        title="Snooze alert as a snoozed task"
+        title="Snooze alert"
       >
         {busyPreset ? <><Spinner size={11} color="#b45309" /> Snoozing...</> : "Snooze ▾"}
       </button>
@@ -191,7 +191,7 @@ export default function AlertSnoozeMenu({
                 onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = "#f5f3ff"; }}
                 onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = "transparent"; }}
               >
-                Custom date (create task)...
+                Custom date & note...
               </button>
             </>
           )}

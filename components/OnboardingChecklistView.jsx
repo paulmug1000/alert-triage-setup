@@ -69,7 +69,6 @@ export default function OnboardingChecklistView({
   onOpenSheetEditor,
   onGoToBudget,
   onGoToYear0,
-  onGoToTasks,
   onSetupModeToggled,
   onClientsChanged
 }) {

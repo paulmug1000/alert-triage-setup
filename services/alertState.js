@@ -30,6 +30,32 @@ export const PRECOMPUTED_KEY = "triage_precomputed";
 export const TRIAGE_SESSION_TTL_SECONDS = 3600;
 const MAX_SESSION_PRUNE_KEYS = 50;
 
+export function buildActionedSnapshotMeta_(sessionUser, { actionKind = "acknowledged", actionTaken = "Acknowledged" } = {}) {
+  return {
+    actionedAt: new Date().toISOString(),
+    actionedByEmail: String(sessionUser?.email || "").trim(),
+    actionedByName: String(sessionUser?.name || "").trim(),
+    actionKind: actionKind === "actioned" ? "actioned" : "acknowledged",
+    actionTaken: String(actionTaken || "").trim() || (actionKind === "actioned" ? "Actioned" : "Acknowledged"),
+  };
+}
+
+export function mergeActionedSnapshotJson_(existingDataSnapshot, extraObj = {}, sessionUser = null, opts = {}) {
+  let snap = {};
+  try {
+    if (existingDataSnapshot) {
+      const parsed = typeof existingDataSnapshot === "string" ? JSON.parse(existingDataSnapshot) : existingDataSnapshot;
+      if (parsed && typeof parsed === "object") snap = parsed;
+    }
+  } catch (_) { }
+  const merged = {
+    ...snap,
+    ...(extraObj && typeof extraObj === "object" ? extraObj : {}),
+    ...buildActionedSnapshotMeta_(sessionUser, opts),
+  };
+  return JSON.stringify(merged);
+}
+
 /**
  * Persists a `triage_alerts:*` session entry with a short bounded TTL so interactive
  * sessions never silently retain megabytes of Redis state for 7 days. Background
@@ -1214,6 +1240,7 @@ const getMemoryRowIdentity_ = (r) =>
 export async function handleResolveNoActionFlag(req, res, sheets) {
   const { sessionId, clientName, flagType, fingerprintHash, preserveTaskStatus, automationCommanderSheetId: acIdResolve } = req.body;
   if (!sessionId || !clientName || !flagType) return res.status(400).json({ success: false, error: "Missing required fields" });
+  const sessionUser = getSessionUser(req, res);
   try {
     const targetIds = fingerprintHash ? [fingerprintHash] : [`${clientName}___${flagType}`];
     const canRemoveFlagClient = (cName) => !cName || matchesClientName(cName, clientName);
@@ -1255,7 +1282,14 @@ export async function handleResolveNoActionFlag(req, res, sheets) {
         });
         const validUpdates = toAccept
           .filter(row => !(preserveTaskStatus && row.fingerprintHash && handledMap?.[row.fingerprintHash] === "task"))
-          .map(row => ({ rowIndex: row.rowIndex, updates: { ...row, status: "accepted" } }));
+          .map(row => ({
+            rowIndex: row.rowIndex,
+            updates: {
+              ...row,
+              status: "accepted",
+              dataSnapshot: mergeActionedSnapshotJson_(row.dataSnapshot, {}, sessionUser, { actionKind: "acknowledged", actionTaken: "Acknowledged" }),
+            },
+          }));
         if (validUpdates.length > 0) {
           await updateAlertMemoryRowsBatch(sheets, acIdClean, validUpdates);
         }
@@ -1282,7 +1316,9 @@ export async function handleResolveNoActionFlag(req, res, sheets) {
       category: flagCat,
       action: "Flag Resolved",
       summary: `Resolved flag: ${flagType} for ${clientName}`,
-      details: { flagType, fingerprintHash, clientName }
+      details: { flagType, fingerprintHash, clientName },
+      userEmail: sessionUser?.email || "",
+      fingerprintHash: fingerprintHash || "",
     });
 
     return res.status(200).json({ success: true });
@@ -1301,6 +1337,7 @@ export async function handleBulkResolveNoActionFlags(req, res, sheets) {
     return res.status(400).json({ success: false, error: "Too many flag keys in batch (max 500)." });
   }
   if (!Array.isArray(flags) || flags.length === 0) return res.status(200).json({ success: true, count: 0 });
+  const sessionUser = getSessionUser(req, res);
 
   try {
     const flagTargetIds = flags
@@ -1419,7 +1456,11 @@ export async function handleBulkResolveNoActionFlags(req, res, sheets) {
         if (toAccept.length > 0) {
           const updateItems = toAccept.map(row => ({
             rowIndex: row.rowIndex,
-            updates: { ...row, status: "accepted" },
+            updates: {
+              ...row,
+              status: "accepted",
+              dataSnapshot: mergeActionedSnapshotJson_(row.dataSnapshot, {}, sessionUser, { actionKind: "acknowledged", actionTaken: "Acknowledged" }),
+            },
           }));
           await updateAlertMemoryRowsBatch(sheets, acIdClean, updateItems);
         }
@@ -1447,7 +1488,8 @@ export async function handleBulkResolveNoActionFlags(req, res, sheets) {
       category: "TRIAGE",
       action: "Flags Resolved",
       summary: `Resolved ${flags.length} flag${flags.length > 1 ? "s" : ""} for ${clientName}`,
-      details: { count: flags.length, clientName }
+      details: { count: flags.length, clientName },
+      userEmail: sessionUser?.email || "",
     });
 
     return res.status(200).json({ success: true, count: flags.length });
@@ -1480,7 +1522,14 @@ export async function handleRecordDecision(req, res, sheets) {
             : (mr.clientName && alert.clientName && matchesClientName(alert.clientName, mr.clientName))
         );
         if (mr && isMrClientMatch) {
-          await updateAlertMemoryRow(sheets, automationCommanderSheetId, mr.rowIndex, { ...mr, status: "accepted" });
+          await updateAlertMemoryRow(sheets, automationCommanderSheetId, mr.rowIndex, {
+            ...mr,
+            status: "accepted",
+            dataSnapshot: mergeActionedSnapshotJson_(mr.dataSnapshot, {}, sessionUser, {
+              actionKind: decision?.option ? "actioned" : "acknowledged",
+              actionTaken: decision?.option || "Accepted",
+            }),
+          });
         } else if (!mr) {
           await appendAlertMemoryRow(sheets, automationCommanderSheetId, {
             fingerprintHash: fp,
@@ -1490,7 +1539,10 @@ export async function handleRecordDecision(req, res, sheets) {
             cachedOptionsJSON: "",
             status: "accepted",
             ignoreReason: "",
-            dataSnapshot: "",
+            dataSnapshot: mergeActionedSnapshotJson_(alert, {}, sessionUser, {
+              actionKind: decision?.option ? "actioned" : "acknowledged",
+              actionTaken: decision?.option || "Accepted",
+            }),
           });
         }
         await updateHandledAlertHash(automationCommanderSheetId, fp, "accepted");
@@ -1887,6 +1939,10 @@ export async function clearCachedProactiveTypeForClient({
           ...r,
           status: "accepted",
           clientName: cleanClient || r.clientName || "",
+          dataSnapshot: mergeActionedSnapshotJson_(r.dataSnapshot, {}, sessionUser, {
+            actionKind: "actioned",
+            actionTaken: "Resolved",
+          }),
         },
       });
     }
@@ -1903,7 +1959,10 @@ export async function clearCachedProactiveTypeForClient({
       cachedOptionsJSON: "",
       status: "accepted",
       ignoreReason: "",
-      dataSnapshot: JSON.stringify({ alertKey, alertType: cleanType, clientName: cleanClient }),
+      dataSnapshot: mergeActionedSnapshotJson_({ alertKey, alertType: cleanType, clientName: cleanClient }, {}, sessionUser, {
+        actionKind: "actioned",
+        actionTaken: "Resolved",
+      }),
     });
   }
 
@@ -1989,7 +2048,10 @@ export async function resolveSingleProactiveAlertInMemoryAndCache({
           ...r,
           status: "accepted",
           clientName: cleanClient || r.clientName || "",
-          dataSnapshot: JSON.stringify(snap),
+          dataSnapshot: mergeActionedSnapshotJson_(snap, {}, sessionUser, {
+            actionKind: "actioned",
+            actionTaken: resolution || "Resolved",
+          }),
         },
       });
     }
@@ -2006,11 +2068,14 @@ export async function resolveSingleProactiveAlertInMemoryAndCache({
       cachedOptionsJSON: "",
       status: "accepted",
       ignoreReason: "",
-      dataSnapshot: JSON.stringify({
+      dataSnapshot: mergeActionedSnapshotJson_({
         alertKey: cleanAlertKey,
         alertType: cleanType || cleanAlertKey.split("|")[0] || "proactive",
         clientName: cleanClient,
         resolution,
+      }, {}, sessionUser, {
+        actionKind: "actioned",
+        actionTaken: resolution || "Resolved",
       }),
     });
   }
@@ -2108,15 +2173,21 @@ export async function handleAcknowledgeProactiveAlert(req, res, sheets) {
           fingerprintHash,
           status: "accepted",
           clientName: clientName || primaryRow.clientName || "",
-          dataSnapshot: JSON.stringify(snap),
+          dataSnapshot: mergeActionedSnapshotJson_(snap, {}, sessionUser, {
+            actionKind: "acknowledged",
+            actionTaken: "Acknowledged",
+          }),
         },
       });
       await updateAlertMemoryRowsBatch(sheets, acId, batchUpdates);
     } else {
-      const snapStr = alertData ? JSON.stringify(alertData) : "";
+      const ackSummary = alertData?.heading || alertData?.detail || alertData?.summary?.summary || "Acknowledged proactive alert";
       await appendAlertMemoryRow(sheets, acId, {
-        fingerprintHash, alertType: alertData?.alertType || effectiveAlertKey.split("|")[0] || "proactive", clientName: clientName || "", alertSummary: "Acknowledged proactive alert",
-        cachedOptionsJSON: "", status: "accepted", ignoreReason: "", dataSnapshot: snapStr
+        fingerprintHash, alertType: alertData?.alertType || effectiveAlertKey.split("|")[0] || "proactive", clientName: clientName || "", alertSummary: ackSummary,
+        cachedOptionsJSON: "", status: "accepted", ignoreReason: "", dataSnapshot: mergeActionedSnapshotJson_(alertData || { alertKey: effectiveAlertKey }, {}, sessionUser, {
+          actionKind: "acknowledged",
+          actionTaken: "Acknowledged",
+        })
       });
     }
 
@@ -2137,7 +2208,10 @@ export async function handleAcknowledgeProactiveAlert(req, res, sheets) {
       category: getProactiveActivityCategory_(effectiveAlertKey),
       action: "Proactive Alert Acknowledged",
       summary: `Acknowledged proactive alert (${effectiveAlertKey}) for ${clientName || "Client"}`,
-      details: { alertKey: effectiveAlertKey, clientName }
+      details: { alertKey: effectiveAlertKey, clientName },
+      userEmail: sessionUser?.email || "",
+      fingerprintHash,
+      alertKey: effectiveAlertKey,
     });
 
     return res.status(200).json({ success: true });
@@ -2223,15 +2297,22 @@ export async function handleResolveProactiveAlert(req, res, sheets) {
           fingerprintHash,
           status: "accepted",
           clientName: clientName || primaryRow.clientName || "",
-          dataSnapshot: JSON.stringify(snapObj),
+          dataSnapshot: mergeActionedSnapshotJson_(snapObj, {}, sessionUser, {
+            actionKind: "actioned",
+            actionTaken: resolution || "Resolved",
+          }),
         },
       });
       await updateAlertMemoryRowsBatch(sheets, acId, batchUpdates);
     } else {
-      const snapObj = alertData ? { ...alertData, resolution } : { resolution };
+      const snapObj = alertData ? { ...alertData, resolution } : { resolution, alertKey: effectiveAlertKey };
+      const resSummary = alertData?.heading || alertData?.detail || resolution || "Resolved proactive alert";
       await appendAlertMemoryRow(sheets, acId, {
-        fingerprintHash, alertType: alertData?.alertType || effectiveAlertKey.split("|")[0] || "proactive", clientName: clientName || "", alertSummary: resolution || "Resolved proactive alert",
-        cachedOptionsJSON: "", status: "accepted", ignoreReason: "", dataSnapshot: JSON.stringify(snapObj)
+        fingerprintHash, alertType: alertData?.alertType || effectiveAlertKey.split("|")[0] || "proactive", clientName: clientName || "", alertSummary: resSummary,
+        cachedOptionsJSON: "", status: "accepted", ignoreReason: "", dataSnapshot: mergeActionedSnapshotJson_(snapObj, {}, sessionUser, {
+          actionKind: "actioned",
+          actionTaken: resolution || "Resolved",
+        })
       });
     }
 
@@ -2252,7 +2333,10 @@ export async function handleResolveProactiveAlert(req, res, sheets) {
       category: getProactiveActivityCategory_(effectiveAlertKey),
       action: "Proactive Alert Resolved",
       summary: `Resolved proactive alert (${effectiveAlertKey}) for ${clientName || "Client"}: ${resolution || "Resolved"}`,
-      details: { alertKey: effectiveAlertKey, resolution, clientName }
+      details: { alertKey: effectiveAlertKey, resolution, clientName },
+      userEmail: sessionUser?.email || "",
+      fingerprintHash,
+      alertKey: effectiveAlertKey,
     });
 
     return res.status(200).json({ success: true });
@@ -2405,20 +2489,27 @@ export async function handleBulkAcknowledgeProactiveAlerts(req, res, sheets) {
               fingerprintHash: fingerprintHash || primaryRow.fingerprintHash,
               status: "accepted",
               clientName: item.clientName || clientName || primaryRow.clientName || "",
-              ...(item.alertData ? { dataSnapshot: JSON.stringify(snap) } : {}),
+              dataSnapshot: mergeActionedSnapshotJson_(snap, {}, sessionUser, {
+                actionKind: "acknowledged",
+                actionTaken: "Acknowledged",
+              }),
             }
           });
         }
       } else if (fingerprintHash) {
+        const bulkAckSummary = item.alertData?.heading || item.alertData?.detail || item.alertData?.summary?.summary || "Acknowledged proactive alert";
         appendItems.push({
           fingerprintHash,
           alertType: item.alertData?.alertType || (effectiveAlertKey ? effectiveAlertKey.split("|")[0] : "") || "proactive",
           clientName: item.clientName || clientName || "",
-          alertSummary: "Acknowledged proactive alert",
+          alertSummary: bulkAckSummary,
           cachedOptionsJSON: "",
           status: "accepted",
           ignoreReason: "",
-          dataSnapshot: item.alertData ? JSON.stringify(item.alertData) : "",
+          dataSnapshot: mergeActionedSnapshotJson_(item.alertData || { alertKey: effectiveAlertKey }, {}, sessionUser, {
+            actionKind: "acknowledged",
+            actionTaken: "Acknowledged",
+          }),
         });
       }
     }
@@ -2442,7 +2533,8 @@ export async function handleBulkAcknowledgeProactiveAlerts(req, res, sheets) {
       category: "TRIAGE",
       action: "Proactive Alerts Acknowledged",
       summary: `Acknowledged ${itemsToProcess.length} proactive alerts for ${clientName || "Client"}`,
-      details: { alertKeysCount: itemsToProcess.length, clientName }
+      details: { alertKeysCount: itemsToProcess.length, clientName },
+      userEmail: sessionUser?.email || "",
     });
 
     return res.status(200).json({ success: true, count: itemsToProcess.length });

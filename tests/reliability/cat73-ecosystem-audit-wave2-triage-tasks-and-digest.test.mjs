@@ -170,7 +170,7 @@ test("Cat73 Wave2: dailyAlertsNotifier URL normalization & Redis-miss filtering 
   assert.equal(filtered[0].isAdminOnly, true);
 });
 
-test("Cat73 Wave2: static structural contracts (no 409 fallthrough, TasksView write filter, TriageAnalysisView info decision, singular data.alert scrub)", () => {
+test("Cat73 Wave2: static structural contracts (no 409 fallthrough, TriageAnalysisView write filter & info decision, TasksView retired, singular data.alert scrub)", () => {
   const actionsSrc = fs.readFileSync(path.join(REPO_ROOT, "services/triageActionsService.js"), "utf8");
   assert.doesNotMatch(actionsSrc, /if \(directErr\?\.statusCode === 409\) return \{ handled: false \}/);
   assert.match(actionsSrc, /directDelUpd\.unassignedInvoices/);
@@ -178,10 +178,10 @@ test("Cat73 Wave2: static structural contracts (no 409 fallthrough, TasksView wr
   const triageApiSrc = fs.readFileSync(path.join(REPO_ROOT, "pages/api/triage.js"), "utf8");
   assert.match(triageApiSrc, /if \(data\.alert && typeof data\.alert === "object"\)/);
 
-  const tasksViewSrc = fs.readFileSync(path.join(REPO_ROOT, "components/TasksView.jsx"), "utf8");
-  assert.match(tasksViewSrc, /blank all cells/);
+  assert.equal(fs.existsSync(path.join(REPO_ROOT, "components/TasksView.jsx")), false);
 
   const triageAnalysisSrc = fs.readFileSync(path.join(REPO_ROOT, "components/TriageAnalysisView.jsx"), "utf8");
+  assert.match(triageAnalysisSrc, /blank all cells/);
   assert.match(triageAnalysisSrc, /const scopedInfoId =[\s\S]{0,2500}record_decision/);
 
   const alertStateSrc = fs.readFileSync(path.join(REPO_ROOT, "services/alertState.js"), "utf8");

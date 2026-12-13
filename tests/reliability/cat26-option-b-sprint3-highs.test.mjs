@@ -274,15 +274,15 @@ test("FE-W-H6 & FE-W-H7: Request-sequence guards across workspaces & enforced is
   assert.ok(engine.includes("selectClientSeqRef") && engine.includes("selectAlertSeqRef"), "useTriageEngine guards selectClient/selectAlert");
 });
 
-test("FE-M-H4..H7: PushOutgoingsTab banner & keys, TasksView sanitization & unsnooze check, UnevenSplitModal & Outgoings modals", () => {
+test("FE-M-H4..H7: PushOutgoingsTab banner & keys, SnoozedAlertsTabView sanitization & unsnooze check, UnevenSplitModal & Outgoings modals", () => {
   const pushTab = readRel("components/PushOutgoingsTab.jsx");
   assert.ok(pushTab.includes("{ keepStatus = false }"), "loadPlCompData supports keepStatus");
   assert.ok(pushTab.includes("{ keepStatus: true }"), "Push/Pull preserve status banner across reload");
   assert.ok(!pushTab.includes("currentChecked[colLetter]") && !pushTab.includes("key={pm.colLetter}"), "No stripped colLetter indexing or keys");
 
-  const tasks = readRel("components/TasksView.jsx");
-  assert.ok(tasks.includes("sanitizeTaskTextForUser"), "TasksView routes all non-admin strings through sanitizeSpreadsheetTerms(stripRowInfo(...))");
-  assert.ok(tasks.includes("if (!res.ok || !data?.success)") && tasks.includes("catch (err)"), "TasksView checks unsnooze response & catches errors");
+  const snoozed = readRel("components/alerts/SnoozedAlertsTabView.jsx");
+  assert.ok(snoozed.includes("sanitizeSpreadsheetTerms(stripRowInfo("), "SnoozedAlertsTabView routes non-admin strings through sanitizeSpreadsheetTerms(stripRowInfo(...))");
+  assert.ok(snoozed.includes("if (!res.ok || !data?.success)") && snoozed.includes("catch (err)"), "SnoozedAlertsTabView checks unsnooze response & catches errors");
 
   const split = readRel("components/UnevenSplitModal.jsx");
   assert.ok(split.includes("if (isActive && validationError) return;"), "UnevenSplitModal only blocks Save on client validationError");

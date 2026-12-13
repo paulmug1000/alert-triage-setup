@@ -22,7 +22,6 @@ export default function StalePipelineTabView({
   managedClient = null,
   isAdmin = false,
   user = null,
-  openCreateTaskModal,
   onCountsLoaded,
 }) {
   const { allClientsMap, invalidateCachedClientData } = useAppGlobals();
@@ -311,25 +310,6 @@ export default function StalePipelineTabView({
                           >
                             Edit job
                           </button>
-                          {!isReadOnly && typeof openCreateTaskModal === "function" && (
-                            <button
-                              type="button"
-                              className="triage-btn"
-                              onClick={() => openCreateTaskModal({
-                                clientName: it.clientName,
-                                alertType: "stale_pipeline_job",
-                                alertKey: `stale_pipeline|${it.clientName}|${it.id}`,
-                                heading: `Review stale pipeline job: ${it.jobName}`,
-                                detail: `${it.endClientName} — ${it.jobName} (${it.likelihoodPct}%, ${formatMoney(it.revenue)}, start ${it.startDate || "unset"})`,
-                                summary: {
-                                  summary: `Stale pipeline job ${it.jobName} (${it.daysStale}d stale)`,
-                                },
-                              }, false)}
-                              style={{ ...styles.buttonSecondary, fontSize: "11px", padding: "3px 8px", color: "#7c3aed", borderColor: "#c4b5fd" }}
-                            >
-                              Create task
-                            </button>
-                          )}
                         </div>
                       </td>
                     </tr>

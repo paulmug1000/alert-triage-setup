@@ -7,6 +7,7 @@ import {
   saveExpenseAmount,
   saveExpenseBatch,
   addExpenseCategory,
+  importExpensesFySpreadsheet,
 } from "../../../services/expensesService.js";
 import { getClients } from "../../../services/workspaces.js";
 import { verifyUserAuthorizedForSheet, assertSetupClientSheetBinding, canAccessPma, isReadOnlySession } from "../../../services/userPermissions.js";
@@ -289,6 +290,49 @@ export default async function handler(req, res) {
           monthlyAmounts,
           userEmail: sessionUser.email,
         });
+        return res.status(200).json(sanitizeExpResult(result));
+      }
+
+      // Action: import_expenses_spreadsheet (import parsed FY expenses from Excel/CSV)
+      if (action === "import_expenses_spreadsheet") {
+        const fyIdx = req.body?.fyIdx ?? 0;
+        const mode = req.body?.mode === "fill_zeros_only" ? "fill_zeros_only" : "overwrite";
+        const clearUnlisted = Boolean(req.body?.clearUnlisted);
+        const syncMetadata = Boolean(req.body?.syncMetadata);
+        const matchedMonthIndices = Array.isArray(req.body?.matchedMonthIndices)
+          ? req.body.matchedMonthIndices
+          : null;
+        const items = Array.isArray(req.body?.items) ? req.body.items : [];
+        if (items.length === 0) {
+          return res.status(400).json({ success: false, error: "At least one expense row is required to import." });
+        }
+        if (items.length > 99) {
+          return res.status(400).json({ success: false, error: "Cannot import more than 99 expense categories in one request." });
+        }
+        if (matchedMonthIndices && matchedMonthIndices.length > 12) {
+          return res.status(400).json({ success: false, error: "matchedMonthIndices cannot exceed 12 months." });
+        }
+        for (const it of items) {
+          if (Array.isArray(it?.months) && it.months.length > 12) {
+            return res.status(400).json({ success: false, error: "Monthly values per category cannot exceed 12." });
+          }
+        }
+        const result = await importExpensesFySpreadsheet({
+          clientName: clientName || "Client",
+          clientSheetId,
+          fyIdx,
+          mode,
+          clearUnlisted,
+          syncMetadata,
+          matchedMonthIndices,
+          items,
+          userEmail: sessionUser.email || "",
+          confirmFormulaOverride: Boolean(req.body?.confirmFormulaOverride),
+          isSysAdmin: Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin")),
+        });
+        if (result?.requiresFormulaOverride) {
+          return res.status(result.statusCode || 409).json(sanitizeExpResult(result));
+        }
         return res.status(200).json(sanitizeExpResult(result));
       }
 

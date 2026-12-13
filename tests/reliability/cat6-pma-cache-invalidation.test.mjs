@@ -327,7 +327,7 @@ test("Backend invalidatePmaClientCache clears Stage 1 mode-prefixed jobs keys an
   assert.equal(await redisClient.get(invJobsActiveKey), null);
 });
 
-test("Structural guard: Alert and Task accept handlers invalidate frontend cached client data on success", () => {
+test("Structural guard: Alert accept and unsnooze handlers invalidate/reload frontend cached client data on success", () => {
   const triagePage = fs.readFileSync(
     path.join(process.cwd(), "pages/triage.jsx"),
     "utf8"
@@ -336,12 +336,13 @@ test("Structural guard: Alert and Task accept handlers invalidate frontend cache
     path.join(process.cwd(), "hooks/useTriageEngine.js"),
     "utf8"
   );
-  const tasksView = fs.readFileSync(
-    path.join(process.cwd(), "components/TasksView.jsx"),
+  const snoozedView = fs.readFileSync(
+    path.join(process.cwd(), "components/alerts/SnoozedAlertsTabView.jsx"),
     "utf8"
   );
 
+  assert.equal(fs.existsSync(path.join(process.cwd(), "components/TasksView.jsx")), false, "TasksView.jsx must be retired");
   assert.match(triagePage, /invalidateCachedClientData/, "pages/triage.jsx must destructure invalidateCachedClientData");
   assert.match(triageHook, /invalidateCachedClientData\(/, "hooks/useTriageEngine.js must invoke invalidateCachedClientData after accepting an option");
-  assert.match(tasksView, /invalidateCachedClientData\(/, "components/TasksView.jsx must invoke invalidateCachedClientData after accepting a task option");
+  assert.match(snoozedView, /reloadFromCache/, "components/alerts/SnoozedAlertsTabView.jsx must invoke reloadFromCache after unsnoozing");
 });

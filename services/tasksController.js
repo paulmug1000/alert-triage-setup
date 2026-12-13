@@ -7,12 +7,22 @@ import {
   appendAlertMemoryRowsBatch, updateHandledAlertHash, updateHandledAlertHashesBatch,
   updateAlertMemoryCacheInPlace
 } from "./alertMemory";
-import { logPmaActivity } from "./pmaLogger";
-import { getSessionUser } from "./authService";
+import { logPmaActivity, fetchPmaActivity } from "./pmaLogger";
+import { getSessionUser, resolveLiveSessionUser } from "./authService";
 import { matchesClientName, isUserAuthorizedForClient, canViewSalariesAndDividends } from "./userPermissions";
-import { ADMIN_ONLY_ALERT_TYPES, KNOWN_PROACTIVE_ALERT_TYPES, sanitizeSpreadsheetTerms, sanitizeTriageOptionsForNonAdmin_, sanitizeTriageAlertCollectionForNonAdmin_ } from "../utils/helpers";
+import {
+  ADMIN_ONLY_ALERT_TYPES,
+  KNOWN_PROACTIVE_ALERT_TYPES,
+  sanitizeSpreadsheetTerms,
+  sanitizeTriageOptionsForNonAdmin_,
+  sanitizeTriageAlertCollectionForNonAdmin_,
+  normalizeAlertNotesFromSnapshot,
+  getReadableAlertTypeLabel,
+  getAlertPriorityTier,
+  stripRowInfo,
+} from "../utils/helpers";
 import { restoreAlertToCacheAndSession, applyAlertRemovalToTriageData, PRECOMPUTED_KEY, prunePrecomputedInBackground_, buildScopedPrecomputedRemovalTargetIds_, buildClientScopedRemovalCheck_, TRIAGE_SESSION_TTL_SECONDS } from "./alertState";
-import { invalidatePrecomputedMemoryCache } from "./triageEngine";
+import { invalidatePrecomputedMemoryCache, getExcludedClientNamesSet } from "./triageEngine";
 
 async function assertAlertHashesOwnedByClient_({ sheets, acId, expectedByHash, sessionUser }) {
   if (!sheets || !acId || !expectedByHash || expectedByHash.size === 0) return;
@@ -184,6 +194,9 @@ export async function invalidateTasksCache() {
 export async function handleBulkCreateTasks(req, res, sheets) {
   const { alerts: alertsToTask, taskNote, snoozedUntil, automationCommanderSheetId: acId, sessionId } = req.body;
   if (!alertsToTask?.length || !acId) return res.status(400).json({ success: false, error: "Missing alerts or automationCommanderSheetId" });
+  if (alertsToTask.length > 500) {
+    return res.status(400).json({ success: false, error: "Too many alerts in batch (max 500)." });
+  }
 
   const sessionUser = getSessionUser(req);
   if (!sessionUser) return res.status(401).json({ success: false, error: "Unauthorized: Active session required" });
@@ -238,6 +251,9 @@ export async function handleBulkCreateTasks(req, res, sheets) {
             taskCreatedAt: now,
             createdByEmail,
             createdByName,
+            snoozedByEmail: createdByEmail,
+            snoozedByName: createdByName,
+            snoozedAt: now,
             isAdminOnly,
             taskKey,
             snoozedUntil: snoozedUntil || "",
@@ -306,7 +322,6 @@ export async function handleBulkCreateTasks(req, res, sheets) {
         const memoryRows = await queryAlertMemoryTargeted(sheets, acId, {
           hashes: taskHashes,
           clientNames: taskClients,
-          statuses: ["task", "task_resolved"],
         });
         const toUpdate = [];
         const toAppend = [];
@@ -337,6 +352,10 @@ export async function handleBulkCreateTasks(req, res, sheets) {
               try { prevSnap = JSON.parse(primaryRow.dataSnapshot || "{}"); } catch (_) { }
               let newSnap = {};
               try { newSnap = JSON.parse(taskRow.dataSnapshot || "{}"); } catch (_) { }
+              const mergedFurtherNotes = [
+                ...(Array.isArray(prevSnap.furtherNotes) ? prevSnap.furtherNotes : []),
+                ...(Array.isArray(newSnap.furtherNotes) ? newSnap.furtherNotes : []),
+              ];
               toUpdate.push({
                 rowIndex: primaryRow.rowIndex,
                 updates: {
@@ -344,7 +363,7 @@ export async function handleBulkCreateTasks(req, res, sheets) {
                   ...taskRow,
                   _previousFingerprintHash: primaryRow.fingerprintHash,
                   cachedOptionsJSON: primaryRow.cachedOptionsJSON || "",
-                  dataSnapshot: JSON.stringify({ ...prevSnap, ...newSnap }),
+                  dataSnapshot: JSON.stringify({ ...prevSnap, ...newSnap, furtherNotes: mergedFurtherNotes }),
                 }
               });
             }
@@ -454,6 +473,9 @@ export async function handleCreateTask(req, res, sheets) {
       taskCreatedAt: now,
       createdByEmail,
       createdByName,
+      snoozedByEmail: createdByEmail,
+      snoozedByName: createdByName,
+      snoozedAt: now,
       isAdminOnly,
       snoozedUntil: snoozedUntil || "",
       furtherNotes: [],
@@ -527,7 +549,7 @@ export async function handleCreateTask(req, res, sheets) {
         await ensureAlertMemoryTab(sheets, acId);
         const memoryRows = await queryAlertMemoryTargeted(sheets, acId, {
           hashes: [matchCriteria.fingerprintHash, matchCriteria.legacyHash].filter(Boolean),
-          ...(matchCriteria.clientName ? { clientName: matchCriteria.clientName, statuses: ["task", "task_resolved"] } : {}),
+          ...(matchCriteria.clientName ? { clientName: matchCriteria.clientName } : {}),
         });
         const candidates = findMatchingTaskMemoryCandidates_(memoryRows, matchCriteria);
 
@@ -549,6 +571,10 @@ export async function handleCreateTask(req, res, sheets) {
           }
           let prevSnap = {};
           try { prevSnap = JSON.parse(primaryRow.dataSnapshot || "{}"); } catch (_) { }
+          const mergedFurtherNotes = [
+            ...(Array.isArray(prevSnap.furtherNotes) ? prevSnap.furtherNotes : []),
+            ...(Array.isArray(taskMeta.furtherNotes) ? taskMeta.furtherNotes : []),
+          ];
           const updatedRow = {
             ...primaryRow,
             _previousFingerprintHash: primaryRow.fingerprintHash,
@@ -558,7 +584,7 @@ export async function handleCreateTask(req, res, sheets) {
             snoozedUntil: snoozedUntil || primaryRow.snoozedUntil || "",
             ignoreReason: "",
             cachedOptionsJSON: primaryRow.cachedOptionsJSON || "",
-            dataSnapshot: JSON.stringify({ ...prevSnap, ...alertFieldsSnapshot, ...taskMeta }),
+            dataSnapshot: JSON.stringify({ ...prevSnap, ...alertFieldsSnapshot, ...taskMeta, furtherNotes: mergedFurtherNotes }),
           };
           await updateAlertMemoryRow(sheets, acId, primaryRow.rowIndex, updatedRow);
         } else {
@@ -799,6 +825,7 @@ export async function handleGetTasks(req, res, sheets) {
   }
 }
 
+
 export async function handleAddTaskNote(req, res, sheets) {
   const { fingerprintHash, noteText, automationCommanderSheetId: acId } = req.body;
   if (!fingerprintHash || !noteText || !acId) return res.status(400).json({ success: false, error: "Missing required fields" });
@@ -847,6 +874,7 @@ export async function handleAddTaskNote(req, res, sheets) {
   }
 }
 
+
 export async function handleSnoozeTask(req, res, sheets) {
   const { fingerprintHash, fingerprintHashes, snoozedUntil, automationCommanderSheetId: acId, unsnooze, updateCachedOptions, newCachedOptionsJSON, alertData } = req.body;
   if (Array.isArray(fingerprintHashes) && fingerprintHashes.length > 500) {
@@ -878,10 +906,14 @@ export async function handleSnoozeTask(req, res, sheets) {
       if (isTaskRestrictedForUser_(memoryRow.alertType, taskMeta, sessionUser)) {
         continue;
       }
-      if (!sessionUser.isAdmin && !isTaskOwnedByUser_(taskMeta, sessionUser)) {
-        continue;
+      if (unsnooze) {
+        taskMeta.snoozedUntil = "";
+      } else {
+        taskMeta.snoozedUntil = snoozedUntil || "";
+        taskMeta.snoozedByEmail = sessionUser.email || taskMeta.snoozedByEmail || "";
+        taskMeta.snoozedByName = sessionUser.name || (sessionUser.email ? sessionUser.email.split("@")[0] : "") || taskMeta.snoozedByName || "";
+        taskMeta.snoozedAt = new Date().toISOString();
       }
-      if (unsnooze) { taskMeta.snoozedUntil = ""; } else { taskMeta.snoozedUntil = snoozedUntil || ""; }
 
       if (updateCachedOptions && newCachedOptionsJSON) {
         taskMeta.furtherNotes = [...(taskMeta.furtherNotes || []), { text: `Alert data changed - analysis updated${unsnooze ? " and task unsnoozed" : ""}`, timestamp: new Date().toISOString(), system: true }];
@@ -937,6 +969,7 @@ export async function handleSnoozeTask(req, res, sheets) {
   }
 }
 
+
 export async function handleRevertTaskToAlert(req, res, sheets) {
   const { fingerprintHash, automationCommanderSheetId: acId, sessionId } = req.body;
   if (!fingerprintHash || !acId) return res.status(400).json({ success: false, error: "Missing required fields" });
@@ -956,10 +989,7 @@ export async function handleRevertTaskToAlert(req, res, sheets) {
     let taskMeta = {};
     try { taskMeta = JSON.parse(memoryRow.dataSnapshot || "{}"); } catch (e) { }
     if (isTaskRestrictedForUser_(memoryRow.alertType, taskMeta, sessionUser)) {
-      return res.status(403).json({ success: false, error: "Access denied: task belongs to a restricted alert" });
-    }
-    if (!sessionUser.isAdmin && !isTaskOwnedByUser_(taskMeta, sessionUser)) {
-      return res.status(403).json({ success: false, error: "Access denied: you may only revert tasks you created" });
+      return res.status(403).json({ success: false, error: "Access denied: alert belongs to a restricted alert" });
     }
 
     let originalAlert = null;
@@ -997,12 +1027,49 @@ export async function handleRevertTaskToAlert(req, res, sheets) {
 
     const category = memoryRow.category || (taskMeta.isProactive ? "proactive" : (originalAlert.isNoAction ? "informational" : "discrepancy"));
 
+    const preservedNotes = Array.isArray(taskMeta.furtherNotes) ? [...taskMeta.furtherNotes] : [];
+    if (taskMeta.taskNote && !/^Snoozed\s*\(/i.test(String(taskMeta.taskNote).trim())) {
+      const legacyTs = taskMeta.taskCreatedAt || taskMeta.snoozedAt || memoryRow.firstSeen || "";
+      const alreadyHas = preservedNotes.some(n => String(n?.text || "").trim() === String(taskMeta.taskNote).trim());
+      if (!alreadyHas) {
+        preservedNotes.unshift({
+          text: String(taskMeta.taskNote).trim(),
+          timestamp: legacyTs,
+          authorName: taskMeta.createdByName || taskMeta.snoozedByName || "",
+          authorEmail: taskMeta.createdByEmail || taskMeta.snoozedByEmail || "",
+          system: false,
+        });
+      }
+    }
+    const actorName = sessionUser.name || (sessionUser.email ? sessionUser.email.split("@")[0] : "");
+    preservedNotes.push({
+      text: actorName ? `Unsnoozed by ${actorName} — returned to active alerts.` : "Unsnoozed — returned to active alerts.",
+      timestamp: new Date().toISOString(),
+      authorName: actorName,
+      authorEmail: sessionUser.email || "",
+      system: true,
+    });
+
+    const restoredSnapObj = { ...(originalAlert && typeof originalAlert === "object" ? originalAlert : {}) };
+    if (preservedNotes.length > 0) restoredSnapObj.furtherNotes = preservedNotes;
+    delete restoredSnapObj.snoozedUntil;
+    delete restoredSnapObj.snoozedByEmail;
+    delete restoredSnapObj.snoozedByName;
+    delete restoredSnapObj.snoozedAt;
+    delete restoredSnapObj.taskNote;
+
+    const restoredNotesForUi = normalizeAlertNotesFromSnapshot(restoredSnapObj, { isAdmin: Boolean(sessionUser.isAdmin) });
+    if (restoredNotesForUi.length > 0) {
+      originalAlert.alertNotes = restoredNotesForUi;
+    }
+
     const restoredRow = {
       ...memoryRow,
       status: "cached",
       snoozedUntil: "",
       ignoreReason: "",
-      dataSnapshot: taskMeta.alertData ? (typeof taskMeta.alertData === "string" ? taskMeta.alertData : JSON.stringify(taskMeta.alertData)) : memoryRow.dataSnapshot,
+      preserveHandledStatus: false,
+      dataSnapshot: JSON.stringify(restoredSnapObj),
     };
 
     await updateAlertMemoryRow(sheets, acId, memoryRow.rowIndex, restoredRow);
@@ -1032,6 +1099,7 @@ export async function handleRevertTaskToAlert(req, res, sheets) {
     return res.status(500).json({ success: false, error: err.message });
   }
 }
+
 
 export async function handleResolveTask(req, res, sheets) {
   const { fingerprintHash, fingerprintHashes, automationCommanderSheetId: acId } = req.body;
@@ -1110,6 +1178,7 @@ export async function handleResolveTask(req, res, sheets) {
   }
 }
 
+
 export async function handleUpdateTask(req, res, sheets) {
   const { fingerprintHash, newCachedOptionsJSON, newAlertData, unsnooze, automationCommanderSheetId: acId } = req.body;
   if (!fingerprintHash || !acId) return res.status(400).json({ success: false, error: "Missing required fields" });
@@ -1151,6 +1220,7 @@ export async function handleUpdateTask(req, res, sheets) {
     return res.status(500).json({ success: false, error: err.message });
   }
 }
+
 
 export async function handleCheckExistingTask(req, res, sheets) {
   const { alert, automationCommanderSheetId: acId } = req.body;
@@ -1209,6 +1279,758 @@ export async function handleCheckExistingTask(req, res, sheets) {
         furtherNotes: taskMeta.furtherNotes || [],
         dataChanged: match.fingerprintHash !== (alert.fingerprintHash || buildAlertFingerprint(alert)),
       },
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+}
+
+
+function scrubAlertTextForUser_(text, isAdmin) {
+  const raw = String(text ?? "").trim();
+  if (!raw) return "";
+  if (isAdmin) return raw;
+  return sanitizeSpreadsheetTerms(stripRowInfo(raw));
+}
+
+function scrubActionTakenForUser_(text, isAdmin) {
+  const raw = String(text ?? "").trim();
+  if (!raw) return "";
+  if (/^\s*(?:write\s+.+?\s+to\s+[A-Z]{1,3}\d+|blank all cells\b)/i.test(raw)) {
+    return "Updated record in Pulse";
+  }
+  return isAdmin ? raw : sanitizeSpreadsheetTerms(stripRowInfo(raw));
+}
+
+function resolveCategoryGroup_(alertType = "", category = "") {
+  const t = String(alertType || "").toLowerCase();
+  const c = String(category || "").toLowerCase();
+  if (t.includes("inv") || t.includes("credit_note") || t.includes("part_paid")) return "invoices";
+  if (t.includes("retainer")) return "retainers";
+  if (t.includes("exp") || t.includes("dir") || t.includes("cost") || t.includes("contractor") || t.includes("passthrough") || t.includes("unrecon") || t.includes("outgoings") || t.includes("unmapped_pl")) return "expenses";
+  if (t.includes("crm") || t.includes("pipeline")) return "crm";
+  if (t.includes("autolog") || t.includes("infinite_loop") || t.includes("external_sheet") || t.includes("cross_check")) return "system";
+  if (t.includes("job") || t.includes("revenue") || t.includes("salary") || c === "proactive") return "jobs";
+  return "general";
+}
+
+function buildUserFriendlyActionedHeadline_(row, snap, parsedAlert, isAdmin) {
+  const alertType = row?.alertType || snap?.alertType || snap?.flagType || "";
+  const rawSummary = String(
+    parsedAlert?.heading ||
+    parsedAlert?.summary?.summary ||
+    snap?.heading ||
+    snap?.summary?.summary ||
+    row?.alertSummary ||
+    ""
+  ).trim();
+  const invNo = parsedAlert?.summary?.invoiceNo || snap?.invoiceNo || snap?.summary?.invoiceNo || "";
+  const jobName = parsedAlert?.jobName || parsedAlert?.summary?.jobName || parsedAlert?.summary?.job || snap?.jobName || snap?.job || "";
+  const endClient = parsedAlert?.endClientName || parsedAlert?.summary?.client || snap?.endClientName || snap?.client || "";
+  if (rawSummary && !/^(?:crmPipe|crmConf|invoiceDashboardDiscr|contractorsDashboardDiscr|passThroughDashboardDiscr|expenseDashboardDiscr)\b/i.test(rawSummary)) {
+    return scrubAlertTextForUser_(rawSummary, isAdmin);
+  }
+  const readable = getReadableAlertTypeLabel(alertType, parsedAlert || snap);
+  const parts = [readable];
+  if (invNo) parts.push(`Invoice #${String(invNo).replace(/^#/, "")}`);
+  if (endClient) parts.push(endClient);
+  if (jobName) parts.push(jobName);
+  return scrubAlertTextForUser_(parts.join(" — "), isAdmin);
+}
+
+export async function handleGetSnoozedAlerts(req, res, sheets) {
+  const { automationCommanderSheetId: acId, clientName = "", countsOnly = false } = req.body || {};
+  if (!acId) return res.status(400).json({ success: false, error: "Missing automationCommanderSheetId" });
+
+  const sessionUser = req._liveSessionUser || (await resolveLiveSessionUser(req, res)) || getSessionUser(req);
+  if (!sessionUser) {
+    return res.status(401).json({ success: false, error: "Unauthorized: Active session required" });
+  }
+
+  try {
+    await ensureAlertMemoryTab(sheets, acId);
+    const [rows, excludedClientNamesSet] = await Promise.all([
+      queryAlertMemoryTargeted(sheets, acId, {
+        statuses: ["task"],
+        ...(clientName && typeof clientName === "string" && clientName.trim() ? { clientName: clientName.trim() } : {}),
+      }),
+      getExcludedClientNamesSet().catch(() => new Set()),
+    ]);
+
+    const isAdmin = !!(sessionUser.isAdmin || sessionUser.role === "Admin");
+    const assignedList = Array.isArray(sessionUser.assignedClients) ? sessionUser.assignedClients : [];
+    const nowMs = Date.now();
+
+    const mapped = [];
+    for (const r of rows || []) {
+      if (r.status !== "task") continue;
+      const cLower = String(r.clientName || "").trim().toLowerCase();
+      if (cLower && excludedClientNamesSet.has(cLower)) continue;
+      if (!isAdmin && !assignedList.some((assigned) => matchesClientName(assigned, r.clientName))) {
+        continue;
+      }
+
+      let snap = {};
+      try { snap = JSON.parse(r.dataSnapshot || "{}"); } catch (_) { snap = {}; }
+      let parsedAlert = {};
+      try {
+        if (snap.alertData) {
+          parsedAlert = typeof snap.alertData === "string" ? JSON.parse(snap.alertData) : snap.alertData;
+        }
+      } catch (_) { parsedAlert = {}; }
+
+      const alertType = r.alertType || snap.alertType || parsedAlert?.alertType || parsedAlert?.flagType || "";
+      if (isTaskRestrictedForUser_(alertType, snap, sessionUser)) continue;
+
+      if (countsOnly) {
+        mapped.push(1);
+        continue;
+      }
+
+      const isProactive = Boolean(snap.isProactive || r.category === "proactive" || KNOWN_PROACTIVE_ALERT_TYPES.has(alertType));
+      const isInfo = Boolean(!isProactive && (r.category === "informational" || parsedAlert?.isNoAction));
+      const snoozedUntil = snap.snoozedUntil || "";
+      const snoozeMs = snoozedUntil ? Date.parse(snoozedUntil) : NaN;
+      const isDueNow = !snoozedUntil || (Number.isFinite(snoozeMs) && snoozeMs <= nowMs);
+      const notes = normalizeAlertNotesFromSnapshot(snap, { isAdmin });
+
+      const rawHeading = parsedAlert?.heading || snap.heading || r.alertSummary || "";
+      const rawDetail = parsedAlert?.detail || parsedAlert?.flagDetail || snap.detail || "";
+      const rawSummary = r.alertSummary || parsedAlert?.summary?.summary || rawHeading || "";
+
+      mapped.push({
+        fingerprintHash: r.fingerprintHash,
+        alertKey: snap.alertKey || snap.proactiveAlertKey || parsedAlert?.alertKey || "",
+        clientName: r.clientName || "",
+        alertType,
+        flagType: snap.flagType || parsedAlert?.flagType || alertType,
+        readableType: getReadableAlertTypeLabel(alertType, parsedAlert || snap),
+        category: r.category || (isProactive ? "proactive" : (isInfo ? "informational" : "discrepancy")),
+        categoryGroup: resolveCategoryGroup_(alertType, r.category),
+        isProactive,
+        isInfo,
+        isAdminOnly: Boolean(snap.isAdminOnly || ADMIN_ONLY_ALERT_TYPES.has(alertType)),
+        priorityTier: getAlertPriorityTier(parsedAlert && Object.keys(parsedAlert).length > 0 ? parsedAlert : alertType),
+        alertSummary: scrubAlertTextForUser_(rawSummary, isAdmin),
+        heading: scrubAlertTextForUser_(rawHeading || rawSummary, isAdmin),
+        detail: scrubAlertTextForUser_(rawDetail, isAdmin),
+        snoozedUntil,
+        isDueNow,
+        snoozedByName: String(snap.snoozedByName || snap.createdByName || "").trim(),
+        snoozedByEmail: String(snap.snoozedByEmail || snap.createdByEmail || "").trim(),
+        snoozedAt: snap.snoozedAt || snap.taskCreatedAt || r.firstSeen || "",
+        notes,
+        firstSeen: r.firstSeen || "",
+        lastSeen: r.lastSeen || "",
+      });
+    }
+
+    if (countsOnly) {
+      return res.status(200).json({ success: true, count: mapped.length });
+    }
+
+    mapped.sort((a, b) => {
+      const ams = a.snoozedUntil ? Date.parse(a.snoozedUntil) : 0;
+      const bms = b.snoozedUntil ? Date.parse(b.snoozedUntil) : 0;
+      const aVal = Number.isFinite(ams) ? ams : Number.MAX_SAFE_INTEGER;
+      const bVal = Number.isFinite(bms) ? bms : Number.MAX_SAFE_INTEGER;
+      return aVal - bVal;
+    });
+
+    return res.status(200).json({
+      success: true,
+      count: mapped.length,
+      snoozedAlerts: mapped,
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+}
+
+export async function handleUnsnoozeAlerts(req, res, sheets) {
+  const { fingerprintHash, fingerprintHashes, automationCommanderSheetId: acId, sessionId } = req.body || {};
+  if (Array.isArray(fingerprintHashes) && fingerprintHashes.length > 500) {
+    return res.status(400).json({ success: false, error: "Too many alert fingerprints in batch (max 500)." });
+  }
+  const hashes = Array.isArray(fingerprintHashes) && fingerprintHashes.length > 0
+    ? fingerprintHashes.filter(Boolean)
+    : (fingerprintHash ? [fingerprintHash] : []);
+  if (hashes.length === 0 || !acId) {
+    return res.status(400).json({ success: false, error: "Missing fingerprintHash(es) or automationCommanderSheetId" });
+  }
+
+  const sessionUser = req._liveSessionUser || (await resolveLiveSessionUser(req, res)) || getSessionUser(req);
+  if (!sessionUser) return res.status(401).json({ success: false, error: "Unauthorized" });
+
+  try {
+    await ensureAlertMemoryTab(sheets, acId);
+    const memoryRows = await queryAlertMemoryTargeted(sheets, acId, { hashes });
+    const isAdmin = !!(sessionUser.isAdmin || sessionUser.role === "Admin");
+    const actorName = sessionUser.name || (sessionUser.email ? sessionUser.email.split("@")[0] : "");
+    const nowIso = new Date().toISOString();
+
+    const batchUpdates = [];
+    const removedCacheRows = [];
+    const handledStatusReset = {};
+    const restoredItems = [];
+
+    for (const hash of hashes) {
+      const memoryRow = findMemoryRow(memoryRows, hash);
+      if (!memoryRow || (memoryRow.status !== "task" && memoryRow.status !== "task_resolved")) continue;
+      if (!isAdmin && !isUserAuthorizedForClient(sessionUser, memoryRow.clientName)) {
+        continue;
+      }
+
+      let taskMeta = {};
+      try { taskMeta = JSON.parse(memoryRow.dataSnapshot || "{}"); } catch (_) { }
+      if (isTaskRestrictedForUser_(memoryRow.alertType, taskMeta, sessionUser)) {
+        continue;
+      }
+
+      let originalAlert = null;
+      if (taskMeta.alertData) {
+        try {
+          originalAlert = typeof taskMeta.alertData === "string" ? JSON.parse(taskMeta.alertData) : taskMeta.alertData;
+        } catch (_) { originalAlert = null; }
+      }
+      if (!originalAlert || typeof originalAlert !== "object") {
+        originalAlert = {
+          fingerprintHash: memoryRow.fingerprintHash,
+          type: memoryRow.alertType || taskMeta.alertType || "alert",
+          flagType: taskMeta.flagType || memoryRow.alertType || "",
+          clientName: memoryRow.clientName || "",
+          heading: memoryRow.alertSummary || "Alert",
+          summary: {
+            summary: memoryRow.alertSummary || "",
+            invoiceNo: taskMeta.invoiceNo || "",
+            reference: taskMeta.reference || "",
+            amount: taskMeta.amount || "",
+            status: taskMeta.status || "",
+          },
+          masterSheetId: taskMeta.masterSheetId || "",
+          isProactive: Boolean(taskMeta.isProactive || memoryRow.category === "proactive"),
+          proactiveAlertKey: taskMeta.proactiveAlertKey || "",
+        };
+      }
+      if (!originalAlert.fingerprintHash) originalAlert.fingerprintHash = memoryRow.fingerprintHash;
+
+      const preservedNotes = Array.isArray(taskMeta.furtherNotes) ? [...taskMeta.furtherNotes] : [];
+      if (taskMeta.taskNote && !/^Snoozed\s*\(/i.test(String(taskMeta.taskNote).trim())) {
+        const legacyText = String(taskMeta.taskNote).trim();
+        if (!preservedNotes.some(n => String(n?.text || "").trim() === legacyText)) {
+          preservedNotes.unshift({
+            text: legacyText,
+            timestamp: taskMeta.taskCreatedAt || taskMeta.snoozedAt || memoryRow.firstSeen || "",
+            authorName: taskMeta.createdByName || taskMeta.snoozedByName || "",
+            authorEmail: taskMeta.createdByEmail || taskMeta.snoozedByEmail || "",
+            system: false,
+          });
+        }
+      }
+      preservedNotes.push({
+        text: actorName ? `Unsnoozed by ${actorName} — returned to active alerts.` : "Unsnoozed — returned to active alerts.",
+        timestamp: nowIso,
+        authorName: actorName,
+        authorEmail: sessionUser.email || "",
+        system: true,
+      });
+
+      const restoredSnapObj = { ...originalAlert, furtherNotes: preservedNotes };
+      delete restoredSnapObj.snoozedUntil;
+      delete restoredSnapObj.snoozedByEmail;
+      delete restoredSnapObj.snoozedByName;
+      delete restoredSnapObj.snoozedAt;
+      delete restoredSnapObj.taskNote;
+
+      const normalizedNotes = normalizeAlertNotesFromSnapshot(restoredSnapObj, { isAdmin });
+      if (normalizedNotes.length > 0) {
+        originalAlert.alertNotes = normalizedNotes;
+      }
+
+      const category = memoryRow.category || (taskMeta.isProactive ? "proactive" : (originalAlert.isNoAction ? "informational" : "discrepancy"));
+
+      batchUpdates.push({
+        rowIndex: memoryRow.rowIndex,
+        updates: {
+          ...memoryRow,
+          status: "cached",
+          snoozedUntil: "",
+          ignoreReason: "",
+          preserveHandledStatus: false,
+          dataSnapshot: JSON.stringify(restoredSnapObj),
+        },
+      });
+      removedCacheRows.push({ fingerprintHash: memoryRow.fingerprintHash, clientName: memoryRow.clientName });
+      handledStatusReset[memoryRow.fingerprintHash] = "cached";
+      restoredItems.push({ alert: originalAlert, category, clientName: memoryRow.clientName, fingerprintHash: memoryRow.fingerprintHash });
+    }
+
+    if (batchUpdates.length === 0) {
+      return res.status(404).json({ success: false, error: "No eligible snoozed alerts found to unsnooze" });
+    }
+
+    await updateAlertMemoryRowsBatch(sheets, acId, batchUpdates);
+    await updateTasksInCache(removedCacheRows, true);
+    await updateHandledAlertHashesBatch(acId, handledStatusReset);
+
+    for (const item of restoredItems) {
+      await restoreAlertToCacheAndSession(item.alert, item.category, sessionId);
+    }
+
+    logPmaActivity(sheets, {
+      automationCommanderSheetId: acId,
+      clientName: restoredItems.length === 1 ? (restoredItems[0].clientName || "") : "Multiple Clients",
+      category: "TRIAGE",
+      action: restoredItems.length === 1 ? "Alert Unsnoozed" : "Alerts Unsnoozed (Bulk)",
+      summary: restoredItems.length === 1
+        ? `Unsnoozed alert for ${restoredItems[0].clientName || "Client"}`
+        : `Unsnoozed ${restoredItems.length} alerts in bulk`,
+      details: { count: restoredItems.length, hashes: restoredItems.map(i => i.fingerprintHash) },
+      userEmail: sessionUser.email || "",
+      fingerprintHash: restoredItems.length === 1 ? restoredItems[0].fingerprintHash : "",
+    });
+
+    const responseAlerts = restoredItems.map(item => {
+      const safeAlert = isAdmin
+        ? item.alert
+        : (sanitizeTriageAlertCollectionForNonAdmin_([item.alert])[0] || {
+            fingerprintHash: item.fingerprintHash,
+            clientName: item.clientName,
+            alertNotes: item.alert.alertNotes || [],
+          });
+      return {
+        alert: safeAlert,
+        category: item.category,
+        clientName: item.clientName,
+        fingerprintHash: item.fingerprintHash,
+      };
+    });
+
+    return res.status(200).json({
+      success: true,
+      count: restoredItems.length,
+      restoredAlerts: responseAlerts,
+      ...(responseAlerts.length === 1 ? responseAlerts[0] : {}),
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+}
+
+export async function handleAddAlertNote(req, res, sheets) {
+  const { fingerprintHash, alert, clientName, noteText, isProactive, isInfo, automationCommanderSheetId: acId, sessionId } = req.body || {};
+  const trimmedNote = String(noteText || "").trim();
+  if (!trimmedNote) return res.status(400).json({ success: false, error: "Note text is required" });
+  if (trimmedNote.length > 2000) return res.status(400).json({ success: false, error: "Note exceeds 2000 characters" });
+  if (!acId) return res.status(400).json({ success: false, error: "Missing automationCommanderSheetId" });
+
+  const sessionUser = req._liveSessionUser || (await resolveLiveSessionUser(req, res)) || getSessionUser(req);
+  if (!sessionUser) return res.status(401).json({ success: false, error: "Unauthorized" });
+
+  const isAdmin = !!(sessionUser.isAdmin || sessionUser.role === "Admin");
+  const targetClientName = String(clientName || alert?.clientName || "").trim();
+  const rawAlertKey = alert?.alertKey || alert?.proactiveAlertKey || "";
+  const effectiveHash = String(
+    fingerprintHash ||
+    alert?.fingerprintHash ||
+    (rawAlertKey ? createHash("sha256").update(rawAlertKey).digest("hex").substring(0, 16) : "") ||
+    (alert ? buildAlertFingerprint(alert) : "")
+  ).trim();
+  if (!effectiveHash) return res.status(400).json({ success: false, error: "Missing fingerprintHash or alert" });
+
+  const alertType = alert?.type || alert?.flagType || alert?.alertType || "";
+  if (!isAdmin && targetClientName && !isUserAuthorizedForClient(sessionUser, targetClientName)) {
+    return res.status(403).json({ success: false, error: "Forbidden: Access denied to this client." });
+  }
+  if (alertType && isTaskRestrictedForUser_(alertType, { isAdminOnly: ADMIN_ONLY_ALERT_TYPES.has(alertType) }, sessionUser)) {
+    return res.status(403).json({ success: false, error: "Forbidden: Access denied to restricted alert." });
+  }
+
+  try {
+    await ensureAlertMemoryTab(sheets, acId);
+    const rawLegacyKey = alert?.legacyAlertKey || alert?.metadata?.legacyAlertKey || "";
+    const legacyHash = rawLegacyKey ? createHash("sha256").update(rawLegacyKey).digest("hex").substring(0, 16) : null;
+    const effectiveIsProactive = Boolean(isProactive || alert?.isProactive || rawAlertKey || KNOWN_PROACTIVE_ALERT_TYPES.has(alertType));
+
+    const memoryRows = await queryAlertMemoryTargeted(sheets, acId, {
+      hashes: [effectiveHash, legacyHash].filter(Boolean),
+      ...(targetClientName ? { clientName: targetClientName } : {}),
+    });
+    const candidates = findMatchingTaskMemoryCandidates_(memoryRows, {
+      fingerprintHash: effectiveHash,
+      legacyHash,
+      alertKey: rawAlertKey,
+      legacyAlertKey: rawLegacyKey,
+      rowIndex: alert?.rowIndex ?? null,
+      clientName: targetClientName,
+      alertType,
+      isProactive: effectiveIsProactive,
+    });
+    const memoryRow = candidates[0] || findMemoryRow(memoryRows, effectiveHash);
+
+    if (memoryRow) {
+      if (!isAdmin && (!memoryRow.clientName || !isUserAuthorizedForClient(sessionUser, memoryRow.clientName))) {
+        return res.status(403).json({ success: false, error: "Forbidden: Access denied to this client." });
+      }
+      if (targetClientName && memoryRow.clientName && !matchesClientName(targetClientName, memoryRow.clientName)) {
+        return res.status(403).json({ success: false, error: "Forbidden: Alert identifier does not match target client." });
+      }
+    }
+
+    const authorName = sessionUser.name || (sessionUser.email ? sessionUser.email.split("@")[0] : "");
+    const authorEmail = sessionUser.email || "";
+    const nowIso = new Date().toISOString();
+    const newNoteObj = {
+      text: trimmedNote,
+      timestamp: nowIso,
+      authorName,
+      authorEmail,
+      system: false,
+    };
+
+    let snap = {};
+    let resolvedHash = effectiveHash;
+    let resolvedClient = targetClientName;
+
+    if (memoryRow) {
+      try { snap = JSON.parse(memoryRow.dataSnapshot || "{}"); } catch (_) { snap = {}; }
+      if (isTaskRestrictedForUser_(memoryRow.alertType, snap, sessionUser)) {
+        return res.status(403).json({ success: false, error: "Forbidden: Access denied to restricted alert." });
+      }
+      const notesArr = Array.isArray(snap.furtherNotes) ? [...snap.furtherNotes] : [];
+      notesArr.push(newNoteObj);
+      snap.furtherNotes = notesArr;
+      resolvedHash = memoryRow.fingerprintHash || effectiveHash;
+      resolvedClient = memoryRow.clientName || targetClientName;
+
+      const updatedRow = {
+        ...memoryRow,
+        preserveHandledStatus: false,
+        dataSnapshot: JSON.stringify(snap),
+      };
+      await updateAlertMemoryRow(sheets, acId, memoryRow.rowIndex, updatedRow);
+      if (memoryRow.status === "task" || memoryRow.status === "task_resolved") {
+        await updateTaskInCache(updatedRow);
+      }
+    } else {
+      if (!targetClientName) {
+        return res.status(400).json({ success: false, error: "Missing clientName for new alert note" });
+      }
+      const alertSummary = alert?.summary?.summary || alert?.heading || alert?.flagDetail || `${alertType || "alert"}`;
+      const category = effectiveIsProactive ? "proactive" : (isInfo || alert?.isNoAction ? "informational" : "discrepancy");
+      snap = {
+        ...(alert && typeof alert === "object" ? alert : {}),
+        ...(rawAlertKey ? { alertKey: rawAlertKey } : {}),
+        furtherNotes: [newNoteObj],
+      };
+      await appendAlertMemoryRow(sheets, acId, {
+        fingerprintHash: effectiveHash,
+        alertType: alertType || "alert",
+        clientName: targetClientName,
+        alertSummary,
+        cachedOptionsJSON: "",
+        status: "cached",
+        ignoreReason: "",
+        category,
+        dataSnapshot: JSON.stringify(snap),
+      });
+    }
+
+    const normalizedNotes = normalizeAlertNotesFromSnapshot(snap, { isAdmin });
+
+    // Best-effort update to active Redis session alertNotes
+    if (sessionId && redisClient?.isOpen) {
+      try {
+        const sRaw = await redisClient.get(`triage_alerts:${sessionId}`);
+        if (sRaw) {
+          const parsed = JSON.parse(sRaw);
+          const patchList = (arr) => (Array.isArray(arr) ? arr.map(item => {
+            if (!item) return item;
+            const matchFp = item.fingerprintHash && item.fingerprintHash === resolvedHash;
+            const matchKey = rawAlertKey && item.alertKey && item.alertKey === rawAlertKey;
+            return (matchFp || matchKey) ? { ...item, alertNotes: normalizedNotes } : item;
+          }) : arr);
+          parsed.alerts = patchList(parsed.alerts);
+          parsed.noActionAlerts = patchList(parsed.noActionAlerts);
+          parsed.proactiveAlerts = patchList(parsed.proactiveAlerts);
+          await redisClient.set(`triage_alerts:${sessionId}`, JSON.stringify(parsed), { EX: TRIAGE_SESSION_TTL_SECONDS });
+        }
+      } catch (_) { }
+    }
+
+    logPmaActivity(sheets, {
+      automationCommanderSheetId: acId,
+      clientName: resolvedClient || "",
+      category: "TRIAGE",
+      action: "Alert Note Added",
+      summary: `Added note to alert for ${resolvedClient || "Client"}: "${trimmedNote}"`,
+      details: { fingerprintHash: resolvedHash, noteText: trimmedNote, clientName: resolvedClient },
+      userEmail: authorEmail,
+      fingerprintHash: resolvedHash,
+      alertKey: rawAlertKey,
+    });
+
+    return res.status(200).json({
+      success: true,
+      fingerprintHash: resolvedHash,
+      alertKey: rawAlertKey,
+      note: normalizedNotes[normalizedNotes.length - 1] || newNoteObj,
+      notes: normalizedNotes,
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+}
+
+export async function handleGetAlertNotes(req, res, sheets) {
+  const { clientName = "", hashes = [], automationCommanderSheetId: acId } = req.body || {};
+  if (!acId) return res.status(400).json({ success: false, error: "Missing automationCommanderSheetId" });
+  if (Array.isArray(hashes) && hashes.length > 500) {
+    return res.status(400).json({ success: false, error: "Too many hashes in batch (max 500)." });
+  }
+
+  const sessionUser = req._liveSessionUser || (await resolveLiveSessionUser(req, res)) || getSessionUser(req);
+  if (!sessionUser) return res.status(401).json({ success: false, error: "Unauthorized" });
+
+  const isAdmin = !!(sessionUser.isAdmin || sessionUser.role === "Admin");
+  const cleanClient = typeof clientName === "string" ? clientName.trim() : "";
+  const cleanHashes = Array.isArray(hashes) ? hashes.filter(Boolean) : [];
+  if (!cleanClient && cleanHashes.length === 0) {
+    return res.status(400).json({ success: false, error: "Missing clientName or hashes" });
+  }
+  if (!isAdmin && cleanClient && !isUserAuthorizedForClient(sessionUser, cleanClient)) {
+    return res.status(403).json({ success: false, error: "Forbidden: Access denied to this client." });
+  }
+
+  try {
+    await ensureAlertMemoryTab(sheets, acId);
+    const [rows, excludedClientNamesSet] = await Promise.all([
+      queryAlertMemoryTargeted(sheets, acId, {
+        ...(cleanClient ? { clientName: cleanClient } : {}),
+        ...(cleanHashes.length > 0 ? { hashes: cleanHashes } : {}),
+      }),
+      getExcludedClientNamesSet().catch(() => new Set()),
+    ]);
+
+    const assignedList = Array.isArray(sessionUser.assignedClients) ? sessionUser.assignedClients : [];
+    const notesByHash = {};
+    const notesByAlertKey = {};
+
+    for (const r of rows || []) {
+      const cLower = String(r.clientName || "").trim().toLowerCase();
+      if (cLower && excludedClientNamesSet.has(cLower)) continue;
+      if (!isAdmin && !assignedList.some(a => matchesClientName(a, r.clientName))) continue;
+      let snap = {};
+      try { snap = JSON.parse(r.dataSnapshot || "{}"); } catch (_) { snap = {}; }
+      if (isTaskRestrictedForUser_(r.alertType, snap, sessionUser)) continue;
+
+      const notes = normalizeAlertNotesFromSnapshot(snap, { isAdmin });
+      if (notes.length === 0) continue;
+      if (r.fingerprintHash) notesByHash[r.fingerprintHash] = notes;
+      const aKey = snap.alertKey || snap.proactiveAlertKey || "";
+      if (aKey) notesByAlertKey[aKey] = notes;
+    }
+
+    return res.status(200).json({ success: true, notesByHash, notesByAlertKey });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+}
+
+const ACTIONED_ACTIVITY_ACTIONS = new Set([
+  "Alert Option Accepted",
+  "Split invoice placed",
+  "Job Deleted via Triage",
+  "Proactive Alert Resolved",
+  "Proactive Alert Acknowledged",
+  "Proactive Alerts Acknowledged",
+  "Flag Resolved",
+  "Flags Resolved",
+  "Task Resolved",
+]);
+
+export async function handleGetActionedAlerts(req, res, sheets) {
+  const { clientName = "", days = 90, automationCommanderSheetId: acId } = req.body || {};
+  if (!acId) return res.status(400).json({ success: false, error: "Missing automationCommanderSheetId" });
+
+  const sessionUser = req._liveSessionUser || (await resolveLiveSessionUser(req, res)) || getSessionUser(req);
+  if (!sessionUser) return res.status(401).json({ success: false, error: "Unauthorized" });
+
+  const isAdmin = !!(sessionUser.isAdmin || sessionUser.role === "Admin");
+  const cleanClient = typeof clientName === "string" ? clientName.trim() : "";
+  if (!isAdmin && cleanClient && !isUserAuthorizedForClient(sessionUser, cleanClient)) {
+    return res.status(403).json({ success: false, error: "Forbidden: Access denied to this client." });
+  }
+
+  const parsedDays = Number(days);
+  const cutoffMs = Number.isFinite(parsedDays) && parsedDays > 0
+    ? Date.now() - parsedDays * 86400000
+    : 0;
+
+  try {
+    await ensureAlertMemoryTab(sheets, acId);
+    const [memoryRows, pmaActivity, excludedClientNamesSet] = await Promise.all([
+      queryAlertMemoryTargeted(sheets, acId, {
+        statuses: ["accepted", "task_resolved", "auto_resolved"],
+        ...(cleanClient ? { clientName: cleanClient } : {}),
+      }),
+      fetchPmaActivity(sheets, acId, cleanClient || null).catch(() => []),
+      getExcludedClientNamesSet().catch(() => new Set()),
+    ]);
+
+    const activityByHash = new Map();
+    const activityByAlertKey = new Map();
+    const actionedActivityEvents = [];
+
+    for (const act of Array.isArray(pmaActivity) ? pmaActivity : []) {
+      if (!act || !ACTIONED_ACTIVITY_ACTIONS.has(act.action)) continue;
+      const details = act.structuredDetails && typeof act.structuredDetails === "object" ? act.structuredDetails : {};
+      const fp = String(details.fingerprintHash || act.fingerprintHash || "").trim();
+      const aKey = String(details.alertKey || act.alertKey || "").trim();
+      if (fp && !activityByHash.has(fp)) activityByHash.set(fp, act);
+      if (aKey && !activityByAlertKey.has(aKey)) activityByAlertKey.set(aKey, act);
+      actionedActivityEvents.push(act);
+    }
+
+    const assignedList = Array.isArray(sessionUser.assignedClients) ? sessionUser.assignedClients : [];
+    const isClientAllowed = (cName) => {
+      const cLower = String(cName || "").trim().toLowerCase();
+      if (cLower && excludedClientNamesSet.has(cLower)) return false;
+      if (isAdmin) return true;
+      return assignedList.some(a => matchesClientName(a, cName));
+    };
+
+    const items = [];
+    const seenFingerprints = new Set();
+    const seenAlertKeys = new Set();
+
+    for (const r of memoryRows || []) {
+      if (!isClientAllowed(r.clientName)) continue;
+
+      let snap = {};
+      try { snap = JSON.parse(r.dataSnapshot || "{}"); } catch (_) { snap = {}; }
+
+      const isManualTaskResolved = r.status === "task_resolved" && !snap.autoResolvedReason;
+      const isAcceptedAutoResolved = r.status === "auto_resolved" && snap.wasAccepted === true;
+      if (r.status !== "accepted" && !isManualTaskResolved && !isAcceptedAutoResolved) continue;
+
+      let parsedAlert = {};
+      try {
+        if (snap.alertData) {
+          parsedAlert = typeof snap.alertData === "string" ? JSON.parse(snap.alertData) : snap.alertData;
+        }
+      } catch (_) { parsedAlert = {}; }
+
+      const alertType = r.alertType || snap.alertType || parsedAlert?.alertType || parsedAlert?.flagType || "";
+      if (isTaskRestrictedForUser_(alertType, snap, sessionUser)) continue;
+
+      const aKey = String(snap.alertKey || snap.proactiveAlertKey || parsedAlert?.alertKey || "").trim();
+      const matchedAct = (r.fingerprintHash && activityByHash.get(r.fingerprintHash)) || (aKey && activityByAlertKey.get(aKey)) || null;
+      const actDetails = matchedAct?.structuredDetails || {};
+
+      const actionedAt = snap.actionedAt || snap.resolvedAt || matchedAct?.timestamp || r.lastSeen || r.firstSeen || "";
+      const actionedMs = actionedAt ? Date.parse(actionedAt) : NaN;
+      if (cutoffMs > 0 && Number.isFinite(actionedMs) && actionedMs < cutoffMs) continue;
+
+      const rawActionTaken = snap.actionTaken || snap.resolution || actDetails.optionTitle || "";
+      const isAckAction =
+        snap.actionKind === "acknowledged" ||
+        (!snap.actionKind && !rawActionTaken && (
+          r.category === "informational" ||
+          String(r.alertSummary || "").toLowerCase().includes("acknowledged") ||
+          matchedAct?.action === "Proactive Alert Acknowledged" ||
+          matchedAct?.action === "Flag Resolved" ||
+          matchedAct?.action === "Flags Resolved"
+        ));
+      const actionKind = isAckAction ? "acknowledged" : "actioned";
+      const actionTaken = scrubActionTakenForUser_(
+        rawActionTaken || (actionKind === "acknowledged" ? "Acknowledged" : "Resolved"),
+        isAdmin
+      );
+
+      const actionedBy = String(
+        snap.actionedByName ||
+        snap.actionedByEmail ||
+        matchedAct?.userEmail ||
+        snap.createdByName ||
+        snap.createdByEmail ||
+        ""
+      ).trim();
+
+      const headline = buildUserFriendlyActionedHeadline_(r, snap, parsedAlert, isAdmin);
+      const rawDetail = parsedAlert?.detail || snap.detail || "";
+      const detail = rawDetail && rawDetail !== headline ? scrubAlertTextForUser_(rawDetail, isAdmin) : "";
+      const notes = normalizeAlertNotesFromSnapshot(snap, { isAdmin });
+
+      if (r.fingerprintHash) seenFingerprints.add(r.fingerprintHash);
+      if (aKey) seenAlertKeys.add(aKey);
+
+      items.push({
+        id: r.fingerprintHash || aKey || `${r.clientName}-${actionedAt}`,
+        fingerprintHash: r.fingerprintHash || "",
+        alertKey: aKey,
+        clientName: r.clientName || "",
+        alertType,
+        readableType: getReadableAlertTypeLabel(alertType, parsedAlert || snap),
+        categoryGroup: resolveCategoryGroup_(alertType, r.category),
+        actionKind,
+        headline: headline || getReadableAlertTypeLabel(alertType, snap),
+        detail,
+        actionTaken,
+        actionedAt,
+        actionedBy,
+        notes,
+      });
+    }
+
+    // Include historical PMA alert-resolution events from activity_logs if not already represented in AlertMemory
+    for (const act of actionedActivityEvents) {
+      if (!isClientAllowed(act.clientName)) continue;
+      const actMs = act.timestamp ? Date.parse(act.timestamp) : NaN;
+      if (cutoffMs > 0 && Number.isFinite(actMs) && actMs < cutoffMs) continue;
+
+      const details = act.structuredDetails && typeof act.structuredDetails === "object" ? act.structuredDetails : {};
+      const fp = String(details.fingerprintHash || act.fingerprintHash || "").trim();
+      const aKey = String(details.alertKey || act.alertKey || "").trim();
+      if (fp && seenFingerprints.has(fp)) continue;
+      if (aKey && seenAlertKeys.has(aKey)) continue;
+
+      const alertType = String(details.alertType || details.flagType || (aKey ? aKey.split("|")[0] : "") || "").trim();
+      if (isTaskRestrictedForUser_(alertType, { isAdminOnly: ADMIN_ONLY_ALERT_TYPES.has(alertType) }, sessionUser)) {
+        continue;
+      }
+
+      const isAck = act.action === "Proactive Alert Acknowledged" || act.action === "Proactive Alerts Acknowledged" || act.action === "Flag Resolved" || act.action === "Flags Resolved";
+      const rawActionTaken = details.optionTitle || details.resolution || (act.action === "Split invoice placed" ? "Split invoice across jobs" : act.action === "Job Deleted via Triage" ? `Removed job ${details.jobName || ""}`.trim() : "");
+
+      items.push({
+        id: act.id || fp || aKey || `${act.clientName}-${act.timestamp}`,
+        fingerprintHash: fp,
+        alertKey: aKey,
+        clientName: act.clientName || "",
+        alertType,
+        readableType: getReadableAlertTypeLabel(alertType),
+        categoryGroup: resolveCategoryGroup_(alertType, act.category),
+        actionKind: isAck ? "acknowledged" : "actioned",
+        headline: scrubAlertTextForUser_(act.summary || getReadableAlertTypeLabel(alertType), isAdmin),
+        detail: "",
+        actionTaken: scrubActionTakenForUser_(rawActionTaken || (isAck ? "Acknowledged" : "Resolved"), isAdmin),
+        actionedAt: act.timestamp || "",
+        actionedBy: String(act.userEmail || "").trim(),
+        notes: [],
+      });
+    }
+
+    items.sort((a, b) => {
+      const ams = a.actionedAt ? Date.parse(a.actionedAt) : 0;
+      const bms = b.actionedAt ? Date.parse(b.actionedAt) : 0;
+      return (Number.isFinite(bms) ? bms : 0) - (Number.isFinite(ams) ? ams : 0);
+    });
+
+    return res.status(200).json({
+      success: true,
+      count: items.length,
+      actionedAlerts: items,
     });
   } catch (err) {
     return res.status(500).json({ success: false, error: err.message });

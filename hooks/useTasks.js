@@ -29,6 +29,8 @@ export function useTasks() {
   const [taskSnoozeSubmitting, setTaskSnoozeSubmitting] = useState(false);
   const [taskActionError, setTaskActionError] = useState("");
   const [existingTaskBanner, setExistingTaskBanner] = useState(null);
+  const [snoozeModalEditMeta, setSnoozeModalEditMeta] = useState(null);
+  const [notesModalTarget, setNotesModalTarget] = useState(null);
 
   return {
     tasks, setTasks, tasksLoading, setTasksLoading, tasksFilter, setTasksFilter,
@@ -41,6 +43,8 @@ export function useTasks() {
     taskModalSnoozeDate, setTaskModalSnoozeDate, taskModalSnoozeTime, setTaskModalSnoozeTime,
     taskSnoozeDate, setTaskSnoozeDate, taskSnoozeTime, setTaskSnoozeTime,
     taskSnoozeSubmitting, setTaskSnoozeSubmitting, taskActionError, setTaskActionError,
-    existingTaskBanner, setExistingTaskBanner
+    existingTaskBanner, setExistingTaskBanner,
+    snoozeModalEditMeta, setSnoozeModalEditMeta,
+    notesModalTarget, setNotesModalTarget
   };
 }

@@ -17,7 +17,7 @@
 import { waitUntil } from "@vercel/functions";
 import { getSheetsClient, withRetry, getSheetGid, getSheetTitles, colLetterToNum, extractSheetIdFromUrl } from "./sheetsClient.js";
 import { logPmaActivity } from "./pmaLogger.js";
-import { sanitizeFormulaInput, formatTextForSheetUserEntered, unwrapSheetId } from "./userPermissions.js";
+import { sanitizeFormulaInput, formatTextForSheetUserEntered, stripSheetTextEscape, unwrapSheetId } from "./userPermissions.js";
 import { memoryCache, resolvePortalCache, invalidatePmaClientCache } from "./cacheService.js";
 import { redisClient, ensureRedisConnected } from "./redisClient.js";
 import { getClients } from "./workspaces.js";
@@ -881,6 +881,8 @@ export async function saveExpenseMetadata({
   deliveryPct,
   userEmail,
   _skipFormulaRecompute = false,
+  _suppressActivityLog = false,
+  _skipCacheInvalidate = false,
 }) {
   if (!clientSheetId) throw new Error("Client identifier is required.");
 
@@ -895,15 +897,19 @@ export async function saveExpenseMetadata({
     _skipProjection: Boolean(_skipFormulaRecompute),
   });
   if (directRes?.handled) {
-    await invalidateExpensesCaches(clientSheetId);
-    waitUntil(
-      logPmaActivity({
-        userEmail: userEmail || "system",
-        action: "UPDATE_EXPENSE_ROW",
-        clientName,
-        details: `Updated expense entry "${directRes.cleanCategory}" (VAT: ${directRes.cleanVat}, Del: ${directRes.cleanDelPct})`,
-      }).catch(() => { })
-    );
+    if (!_skipCacheInvalidate) {
+      await invalidateExpensesCaches(clientSheetId);
+    }
+    if (!_suppressActivityLog) {
+      waitUntil(
+        logPmaActivity({
+          userEmail: userEmail || "system",
+          action: "UPDATE_EXPENSE_ROW",
+          clientName,
+          details: `Updated expense entry "${directRes.cleanCategory}" (VAT: ${directRes.cleanVat}, Del: ${directRes.cleanDelPct})`,
+        }).catch(() => { })
+      );
+    }
     return {
       success: true,
       sheetRow: directRes.sheetRow,
@@ -963,16 +969,20 @@ export async function saveExpenseMetadata({
     });
   });
 
-  await invalidateExpensesCaches(clientSheetId);
+  if (!_skipCacheInvalidate) {
+    await invalidateExpensesCaches(clientSheetId);
+  }
 
-  waitUntil(
-    logPmaActivity({
-      userEmail: userEmail || "system",
-      action: "UPDATE_EXPENSE_ROW",
-      clientName,
-      details: `Updated expense entry "${cleanCategory}" (VAT: ${cleanVat}, Del: ${cleanDelPct})`,
-    }).catch(() => { })
-  );
+  if (!_suppressActivityLog) {
+    waitUntil(
+      logPmaActivity({
+        userEmail: userEmail || "system",
+        action: "UPDATE_EXPENSE_ROW",
+        clientName,
+        details: `Updated expense entry "${cleanCategory}" (VAT: ${cleanVat}, Del: ${cleanDelPct})`,
+      }).catch(() => { })
+    );
+  }
 
   return { success: true, sheetRow: rowNum };
 }
@@ -1292,10 +1302,13 @@ export async function saveExpenseBatch({
   userEmail,
   confirmFormulaOverride = false,
   isSysAdmin = false,
+  _suppressActivityLog = false,
+  _skipCacheInvalidate = false,
+  _prefetchedData = null,
 }) {
   if (!clientSheetId) throw new Error("Client identifier is required.");
 
-  const currentData = await fetchExpensesData(clientName, clientSheetId, false);
+  const currentData = _prefetchedData || (await fetchExpensesData(clientName, clientSheetId, false));
   const reconciledColLetters = new Set();
   const reconciledMonths = new Set();
   const isoToColLetter = new Map();
@@ -1336,25 +1349,29 @@ export async function saveExpenseBatch({
   if (directBatchRes?.handled) {
     const createdCount = Number(directBatchRes.createdCategoriesCount || 0);
     if (directBatchRes.savedValuesCount > 0 || directBatchRes.savedNotesCount > 0 || createdCount > 0) {
-      await invalidateExpensesCaches(clientSheetId);
-      const summary = [];
-      if (createdCount > 0) {
-        summary.push(`created ${createdCount} ${createdCount === 1 ? "category" : "categories"}`);
+      if (!_skipCacheInvalidate) {
+        await invalidateExpensesCaches(clientSheetId);
       }
-      if (directBatchRes.savedValuesCount > 0) {
-        summary.push(`${directBatchRes.savedValuesCount} amount${directBatchRes.savedValuesCount > 1 ? "s" : ""}`);
+      if (!_suppressActivityLog) {
+        const summary = [];
+        if (createdCount > 0) {
+          summary.push(`created ${createdCount} ${createdCount === 1 ? "category" : "categories"}`);
+        }
+        if (directBatchRes.savedValuesCount > 0) {
+          summary.push(`${directBatchRes.savedValuesCount} amount${directBatchRes.savedValuesCount > 1 ? "s" : ""}`);
+        }
+        if (directBatchRes.savedNotesCount > 0) {
+          summary.push(`${directBatchRes.savedNotesCount} note${directBatchRes.savedNotesCount > 1 ? "s" : ""}`);
+        }
+        waitUntil(
+          logPmaActivity({
+            userEmail: userEmail || "system",
+            action: "UPDATE_EXPENSE_AMOUNTS",
+            clientName,
+            details: `Batch updated ${summary.join(" and ")} in expenses`,
+          }).catch(() => { })
+        );
       }
-      if (directBatchRes.savedNotesCount > 0) {
-        summary.push(`${directBatchRes.savedNotesCount} note${directBatchRes.savedNotesCount > 1 ? "s" : ""}`);
-      }
-      waitUntil(
-        logPmaActivity({
-          userEmail: userEmail || "system",
-          action: "UPDATE_EXPENSE_AMOUNTS",
-          clientName,
-          details: `Batch updated ${summary.join(" and ")} in expenses`,
-        }).catch(() => { })
-      );
     }
     if (rawNewCategories.length === 0) {
       return {
@@ -1660,28 +1677,32 @@ export async function saveExpenseBatch({
     });
   }
 
-  await invalidateExpensesCaches(clientSheetId);
+  if (!_skipCacheInvalidate) {
+    await invalidateExpensesCaches(clientSheetId);
+  }
 
   const totalSavedValues = existingValueUpdatesCount + createdValuesCount;
-  const summary = [];
-  if (createdCategories.length > 0) {
-    summary.push(`created ${createdCategories.length} ${createdCategories.length === 1 ? "category" : "categories"}`);
-  }
-  if (totalSavedValues > 0) {
-    summary.push(`${totalSavedValues} amount${totalSavedValues > 1 ? "s" : ""}`);
-  }
-  if (noteItems.length > 0) {
-    summary.push(`${noteItems.length} note${noteItems.length > 1 ? "s" : ""}`);
-  }
+  if (!_suppressActivityLog) {
+    const summary = [];
+    if (createdCategories.length > 0) {
+      summary.push(`created ${createdCategories.length} ${createdCategories.length === 1 ? "category" : "categories"}`);
+    }
+    if (totalSavedValues > 0) {
+      summary.push(`${totalSavedValues} amount${totalSavedValues > 1 ? "s" : ""}`);
+    }
+    if (noteItems.length > 0) {
+      summary.push(`${noteItems.length} note${noteItems.length > 1 ? "s" : ""}`);
+    }
 
-  waitUntil(
-    logPmaActivity({
-      userEmail: userEmail || "system",
-      action: "UPDATE_EXPENSE_AMOUNTS",
-      clientName,
-      details: `Batch updated ${summary.join(" and ")} in expenses`,
-    }).catch(() => { })
-  );
+    waitUntil(
+      logPmaActivity({
+        userEmail: userEmail || "system",
+        action: "UPDATE_EXPENSE_AMOUNTS",
+        clientName,
+        details: `Batch updated ${summary.join(" and ")} in expenses`,
+      }).catch(() => { })
+    );
+  }
 
   if (rawNewCategories.length === 0) {
     return {
@@ -1795,5 +1816,314 @@ export async function addExpenseCategory({
     sheetRow: targetRow,
     ...(metaRes?.outgoingItemUuid ? { outgoingItemUuid: metaRes.outgoingItemUuid } : {}),
     category: cleanCategory,
+  };
+}
+
+/**
+ * Import parsed FY expenses from a spreadsheet upload (.xlsx / .xls / .csv).
+ * Matches existing categories case-insensitively, creates new categories in empty slots (126..224),
+ * skips CR2 reconciled/locked months automatically, and enforces formula-override checks.
+ */
+export async function importExpensesFySpreadsheet({
+  clientName,
+  clientSheetId,
+  fyIdx = 0,
+  mode = "overwrite",
+  clearUnlisted = false,
+  syncMetadata = false,
+  matchedMonthIndices = null,
+  items = [],
+  userEmail = "",
+  confirmFormulaOverride = false,
+  isSysAdmin = false,
+}) {
+  if (!clientSheetId) {
+    const err = new Error("Client identifier is required.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const cleanFyIdx = parseInt(fyIdx, 10);
+  if (!Number.isInteger(cleanFyIdx) || cleanFyIdx < 0 || cleanFyIdx > 2) {
+    const err = new Error("fyIdx must be 0, 1, or 2.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  if (!Array.isArray(items) || items.length === 0) {
+    const err = new Error("At least one expense category is required to import.");
+    err.statusCode = 400;
+    throw err;
+  }
+  if (items.length > 99) {
+    const err = new Error("Cannot import more than 99 expense categories in one request.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const currentData = await fetchExpensesData(clientName, clientSheetId, true);
+  const targetFy = currentData?.fyConfigs?.[cleanFyIdx];
+  if (!targetFy || !Array.isArray(targetFy.monthCols) || targetFy.monthCols.length === 0) {
+    const err = new Error("Target financial year configuration could not be resolved.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  let candidateIndices;
+  if (Array.isArray(matchedMonthIndices) && matchedMonthIndices.length > 0) {
+    const seen = new Set();
+    candidateIndices = [];
+    for (const rawIdx of matchedMonthIndices) {
+      const mIdx = parseInt(rawIdx, 10);
+      if (Number.isInteger(mIdx) && mIdx >= 0 && mIdx < targetFy.monthCols.length && !seen.has(mIdx)) {
+        seen.add(mIdx);
+        candidateIndices.push(mIdx);
+      }
+    }
+    if (candidateIndices.length === 0) {
+      const err = new Error("matchedMonthIndices did not match any valid months in this financial year.");
+      err.statusCode = 400;
+      throw err;
+    }
+  } else {
+    candidateIndices = targetFy.monthCols.map((_, idx) => idx);
+  }
+
+  const unlockedTargetCols = [];
+  const skippedReconciledCols = [];
+  for (const monthIdx of candidateIndices) {
+    const mc = targetFy.monthCols[monthIdx];
+    if (!mc) continue;
+    if (mc.isReconciled) {
+      skippedReconciledCols.push({ monthIdx, label: mc.label, colLetter: mc.colLetter, isoMonth: mc.isoMonth || null });
+    } else {
+      unlockedTargetCols.push({ monthIdx, label: mc.label, colLetter: mc.colLetter, isoMonth: mc.isoMonth || null });
+    }
+  }
+
+  if (unlockedTargetCols.length === 0) {
+    const err = new Error("All matched months in this financial year are reconciled and locked for editing.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const normCategoryName = (name) => String(name || "").trim().toLowerCase().replace(/\s+/g, " ");
+  const existingPopulated = [];
+  const existingByNorm = new Map();
+  for (const exp of currentData?.expenses || []) {
+    const rawCat = String(exp?.category || "").trim();
+    if (!rawCat || exp?.isSystemRow || rawCat.toLowerCase() === "hide" || /^recharged expenses/i.test(rawCat)) {
+      continue;
+    }
+    existingPopulated.push(exp);
+    const norm = normCategoryName(rawCat);
+    if (norm && !existingByNorm.has(norm)) {
+      existingByNorm.set(norm, exp);
+    }
+  }
+
+  // Deduplicate incoming rows by normalized category name (last wins)
+  const incomingMap = new Map();
+  for (const rawItem of items) {
+    const rawClean = stripSheetTextEscape(String(rawItem?.name || "").trim()).slice(0, 150);
+    if (!rawClean || rawClean.toLowerCase() === "hide" || /^recharged expenses/i.test(rawClean)) {
+      continue;
+    }
+    const cleanCategory = sanitizeFormulaInput(rawClean);
+    const norm = normCategoryName(stripSheetTextEscape(cleanCategory));
+    if (!norm) continue;
+
+    const vatVal = rawItem?.vat === "Yes" ? "Yes" : rawItem?.vat === "No" ? "No" : null;
+    const rawDel = rawItem?.deliveryPct;
+    const delParsed =
+      rawDel !== undefined && rawDel !== null && rawDel !== "" && Number.isFinite(Number(rawDel))
+        ? Math.max(0, Math.min(100, Math.round(Number(rawDel) * 100) / 100))
+        : null;
+    const months = Array.isArray(rawItem?.months) ? rawItem.months : [];
+
+    incomingMap.set(norm, {
+      norm,
+      cleanCategory,
+      vat: vatVal,
+      deliveryPctNum: delParsed,
+      forceSyncMetadata: Boolean(rawItem?.forceSyncMetadata),
+      months,
+    });
+  }
+
+  const normalizedItems = [...incomingMap.values()];
+  if (normalizedItems.length === 0) {
+    const err = new Error("No valid expense category rows found to import.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const overwriteMode = mode === "fill_zeros_only" ? "fill_zeros_only" : "overwrite";
+  const updates = [];
+  const newCategories = [];
+  const metadataUpdates = [];
+  const matchedKeys = new Set();
+  const updatedCategoriesSet = new Set();
+  const clearedCategoriesSet = new Set();
+  let skippedNonZeroCells = 0;
+
+  for (const item of normalizedItems) {
+    const existingMatch = existingByNorm.get(item.norm) || null;
+    if (existingMatch) {
+      const expKey = existingMatch.outgoingItemUuid || `row:${existingMatch.sheetRow}`;
+      matchedKeys.add(expKey);
+
+      const existingMonths = existingMatch.fyData?.[targetFy.id]?.months || [];
+      for (const tc of unlockedTargetCols) {
+        const curNum = parseNum(existingMonths[tc.monthIdx]?.value);
+        if (overwriteMode === "fill_zeros_only" && Math.abs(curNum) > 0.005) {
+          skippedNonZeroCells += 1;
+          continue;
+        }
+        const rawIncoming = Number(item.months[tc.monthIdx]);
+        const valNum = Number.isFinite(rawIncoming) ? Math.round(rawIncoming * 100) / 100 : 0;
+        updates.push({
+          ...(existingMatch.sheetRow != null ? { sheetRow: existingMatch.sheetRow } : {}),
+          ...(existingMatch.outgoingItemUuid ? { outgoingItemUuid: existingMatch.outgoingItemUuid } : {}),
+          colLetter: tc.colLetter,
+          ...(tc.isoMonth ? { monthKey: tc.isoMonth } : {}),
+          value: String(valNum),
+        });
+        updatedCategoriesSet.add(expKey);
+      }
+
+      if (syncMetadata || item.forceSyncMetadata) {
+        const currentVat = String(existingMatch.vat || "").toLowerCase() === "yes" ? "Yes" : "No";
+        const nextVat = item.vat || currentVat;
+        const curDelNum = Math.max(0, Math.min(100, Math.round(parseNum(existingMatch.deliveryPct) * 100) / 100));
+        const nextDelNum = item.deliveryPctNum !== null ? item.deliveryPctNum : curDelNum;
+        if (nextVat !== currentVat || Math.abs(nextDelNum - curDelNum) > 0.005) {
+          metadataUpdates.push({
+            sheetRow: existingMatch.sheetRow,
+            outgoingItemUuid: existingMatch.outgoingItemUuid || null,
+            category: existingMatch.category,
+            vat: nextVat,
+            deliveryPct: `${nextDelNum}%`,
+          });
+        }
+      }
+    } else {
+      const monthlyEntries = unlockedTargetCols.map((tc) => {
+        const rawIncoming = Number(item.months[tc.monthIdx]);
+        const valNum = Number.isFinite(rawIncoming) ? Math.round(rawIncoming * 100) / 100 : 0;
+        return {
+          colLetter: tc.colLetter,
+          ...(tc.isoMonth ? { monthKey: tc.isoMonth } : {}),
+          value: String(valNum),
+        };
+      });
+      newCategories.push({
+        category: item.cleanCategory,
+        vat: item.vat || "No",
+        deliveryPct: `${item.deliveryPctNum !== null ? item.deliveryPctNum : 0}%`,
+        monthlyEntries,
+      });
+    }
+  }
+
+  if (clearUnlisted && overwriteMode === "overwrite") {
+    for (const exp of existingPopulated) {
+      const expKey = exp.outgoingItemUuid || `row:${exp.sheetRow}`;
+      if (matchedKeys.has(expKey)) continue;
+      const existingMonths = exp.fyData?.[targetFy.id]?.months || [];
+      for (const tc of unlockedTargetCols) {
+        const curNum = parseNum(existingMonths[tc.monthIdx]?.value);
+        if (Math.abs(curNum) > 0.005) {
+          updates.push({
+            ...(exp.sheetRow != null ? { sheetRow: exp.sheetRow } : {}),
+            ...(exp.outgoingItemUuid ? { outgoingItemUuid: exp.outgoingItemUuid } : {}),
+            colLetter: tc.colLetter,
+            ...(tc.isoMonth ? { monthKey: tc.isoMonth } : {}),
+            value: "0",
+          });
+          clearedCategoriesSet.add(expKey);
+        }
+      }
+    }
+  }
+
+  // Run batch amount/new-category writes FIRST so formula override 409 returns cleanly before any metadata mutation
+  let batchRes = { success: true, savedValuesCount: 0, createdCategoriesCount: 0, createdCategories: [] };
+  if (updates.length > 0 || newCategories.length > 0) {
+    batchRes = await saveExpenseBatch({
+      clientName,
+      clientSheetId,
+      updates,
+      cellNotes: [],
+      newCategories,
+      userEmail,
+      confirmFormulaOverride,
+      isSysAdmin,
+      _suppressActivityLog: true,
+      _skipCacheInvalidate: metadataUpdates.length > 0,
+      _prefetchedData: currentData,
+    });
+    if (batchRes?.requiresFormulaOverride) {
+      return batchRes;
+    }
+  }
+
+  for (let i = 0; i < metadataUpdates.length; i++) {
+    const mu = metadataUpdates[i];
+    const isLast = i === metadataUpdates.length - 1;
+    await saveExpenseMetadata({
+      clientName,
+      clientSheetId,
+      sheetRow: mu.sheetRow,
+      outgoingItemUuid: mu.outgoingItemUuid,
+      category: mu.category,
+      vat: mu.vat,
+      deliveryPct: mu.deliveryPct,
+      userEmail,
+      _skipFormulaRecompute: !isLast,
+      _suppressActivityLog: true,
+      _skipCacheInvalidate: !isLast,
+    });
+  }
+
+  const createdCount = Number(batchRes.createdCategoriesCount || 0);
+  if (updates.length > 0 || createdCount > 0 || metadataUpdates.length > 0) {
+    waitUntil(
+      logPmaActivity({
+        userEmail: userEmail || "system",
+        clientName,
+        category: "EXPENSES",
+        action: "IMPORT_EXPENSES_SPREADSHEET",
+        summary: `Imported expenses into ${targetFy.label} (${updatedCategoriesSet.size} updated, ${createdCount} new)`,
+        details: {
+          fyIdx: cleanFyIdx,
+          fyLabel: targetFy.label,
+          mode: overwriteMode,
+          clearUnlisted: Boolean(clearUnlisted && overwriteMode === "overwrite"),
+          syncMetadata: Boolean(syncMetadata),
+          updatedCategories: updatedCategoriesSet.size,
+          createdCategories: createdCount,
+          metadataUpdated: metadataUpdates.length,
+          clearedUnlisted: clearedCategoriesSet.size,
+          unlockedMonthsImported: unlockedTargetCols.length,
+          skippedReconciledMonths: skippedReconciledCols.length,
+        },
+      }).catch(() => { })
+    );
+  }
+
+  return {
+    success: true,
+    fyLabel: targetFy.label,
+    importSummary: {
+      updatedCategories: updatedCategoriesSet.size,
+      createdCategories: createdCount,
+      metadataUpdated: metadataUpdates.length,
+      clearedUnlisted: clearedCategoriesSet.size,
+      savedValuesCount: Number(batchRes.savedValuesCount || 0),
+      unlockedMonthsImported: unlockedTargetCols.length,
+      skippedReconciledMonths: skippedReconciledCols.length,
+      skippedNonZeroCells,
+    },
   };
 }

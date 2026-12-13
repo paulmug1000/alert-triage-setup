@@ -21,6 +21,11 @@ const {
   isPrintableQuickEntryKey,
 } = await import("../../utils/spreadsheetNav.js");
 const { parseBudgetSpreadsheetRows } = await import("../../utils/budgetSpreadsheetImport.js");
+const {
+  parseExpensesSpreadsheetRows,
+  parseExpenseVatCell,
+  parseExpenseDeliveryPctCell,
+} = await import("../../utils/expensesSpreadsheetImport.js");
 const { buildClearedBudgetRowPatch_ } = await import("../../services/budgetPmaService.js");
 const {
   classifyActivityEventType,
@@ -375,4 +380,125 @@ test("Dropdowns and floating menus across Pulse & PMA dismiss on Escape key", ()
     const src = fs.readFileSync(path.join(ROOT, rel), "utf8");
     assert.match(src, /addEventListener\(\s*"keydown",\s*\w+,\s*true\s*\)/, `Expected capture-phase keydown Escape handler in ${rel}`);
   }
+});
+
+test("Expenses spreadsheet parser handles VAT, Delivery %, reconciled locks, sections, and 99-slot limits", async () => {
+  assert.equal(parseExpenseVatCell("Yes"), "Yes");
+  assert.equal(parseExpenseVatCell("20%"), "Yes");
+  assert.equal(parseExpenseVatCell("Exempt"), "No");
+  assert.equal(parseExpenseVatCell("0%"), "No");
+  assert.equal(parseExpenseVatCell("-"), null);
+
+  assert.equal(parseExpenseDeliveryPctCell("100%"), 100);
+  assert.equal(parseExpenseDeliveryPctCell(0.5), 50);
+  assert.equal(parseExpenseDeliveryPctCell("Delivery"), 100);
+  assert.equal(parseExpenseDeliveryPctCell("Non-delivery"), 0);
+  assert.equal(parseExpenseDeliveryPctCell(""), null);
+
+  const fyMonthCols = [
+    { label: "Apr 26", isoMonth: "2026-04", isReconciled: true },
+    { label: "May 26", isoMonth: "2026-05", isReconciled: true },
+    { label: "Jun 26", isoMonth: "2026-06", isReconciled: false },
+    { label: "Jul 26", isoMonth: "2026-07", isReconciled: false },
+    { label: "Aug 26", isoMonth: "2026-08", isReconciled: false },
+    { label: "Sep 26", isoMonth: "2026-09", isReconciled: false },
+    { label: "Oct 26", isoMonth: "2026-10", isReconciled: false },
+    { label: "Nov 26", isoMonth: "2026-11", isReconciled: false },
+    { label: "Dec 26", isoMonth: "2026-12", isReconciled: false },
+    { label: "Jan 27", isoMonth: "2027-01", isReconciled: false },
+    { label: "Feb 27", isoMonth: "2027-02", isReconciled: false },
+    { label: "Mar 27", isoMonth: "2027-03", isReconciled: false },
+  ];
+
+  const existingExpenses = [
+    { category: "Software & Subscriptions", vat: "Yes", deliveryPct: "0%", isDelivery: false, isSystemRow: false },
+  ];
+
+  const rows = [
+    ["FY 2026/27 Expenses Upload"],
+    ["Expense category", "VAT", "Delivery %", "Apr 26", "May 26", "Jun 26", "Jul 26"],
+    ["Delivery expenses"],
+    ["Freelance Design", "20%", "", 500, 600, 750, "£800.00"],
+    ["Non-delivery expenses"],
+    ["  software  &  subscriptions ", "", "", 100, 100, 200, 250],
+    ["New Office Supplies", "No", "0%", 0, 0, 50, 75],
+    ["Recharged expenses", "No", "0%", 10, 10, 10, 10],
+    ["Total other expenses", "", "", 600, 700, 1000, 1125],
+    ["Salaries"],
+    ["John Doe", "", "", 3000, 3000, 3000, 3000],
+  ];
+
+  const parsed = parseExpensesSpreadsheetRows(rows, { fyMonthCols, existingExpenses });
+  assert.equal(parsed.matchedMonths.length, 4);
+  assert.equal(parsed.stats.reconciledMonthsCount, 2);
+  assert.equal(parsed.stats.unlockedMonthsCount, 2);
+  assert.ok(parsed.warnings.some((w) => /2 reconciled months.*locked and will be skipped/i.test(w)));
+  assert.ok(parsed.warnings.some((w) => /Skipped 1 non-expense row/i.test(w)));
+
+  const byName = new Map(parsed.items.map((it) => [it.name, it]));
+  assert.equal(byName.has("Recharged expenses"), false);
+  assert.equal(byName.has("Total other expenses"), false);
+  assert.equal(byName.has("John Doe"), false);
+
+  const freelance = byName.get("Freelance Design");
+  assert.ok(freelance);
+  assert.equal(freelance.vat, "Yes");
+  assert.equal(freelance.deliveryPct, 100);
+  assert.equal(freelance.lockedTotal, 1100);
+  assert.equal(freelance.unlockedTotal, 1550);
+
+  const software = byName.get("software  &  subscriptions");
+  assert.ok(software);
+  assert.equal(software.matchedExisting, true);
+  assert.equal(software.vat, "Yes");
+  assert.equal(software.deliveryPct, 0);
+  assert.equal(software.unlockedTotal, 450);
+
+  // Left-to-right fallback + duplicate detection + 99-slot warning (using unlocked FY months)
+  const genericRows = [
+    ["Category", "May 29", "Jun 29"],
+    ["Travel", 100, 200],
+    ["Travel", 150, 250],
+  ];
+  const unlockedFyCols = fyMonthCols.map((m) => ({ ...m, isReconciled: false }));
+  const manyExisting = Array.from({ length: 99 }, (_, i) => ({
+    category: `Existing Cat ${i + 1}`,
+    vat: "No",
+    deliveryPct: "0%",
+    isSystemRow: false,
+  }));
+  const fallbackParsed = parseExpensesSpreadsheetRows(genericRows, {
+    fyMonthCols: unlockedFyCols,
+    existingExpenses: manyExisting,
+  });
+  assert.ok(fallbackParsed.warnings.some((w) => /mapped left-to-right/i.test(w)));
+  assert.ok(fallbackParsed.warnings.some((w) => /Duplicate category name detected/i.test(w)));
+  assert.ok(fallbackParsed.warnings.some((w) => /Up to 99 expense categories are supported/i.test(w)));
+});
+
+test("Expenses spreadsheet import API, service, and UI contracts satisfy hardening guards", () => {
+  const apiSrc = fs.readFileSync(path.join(ROOT, "pages/api/pma/expenses.js"), "utf8");
+  assert.ok(apiSrc.includes('action === "import_expenses_spreadsheet"'));
+  assert.ok(apiSrc.includes("Cannot import more than 99 expense categories in one request."));
+  assert.ok(apiSrc.includes("Monthly values per category cannot exceed 12."));
+  assert.ok(apiSrc.includes("result?.requiresFormulaOverride"));
+  assert.ok(apiSrc.includes("sanitizeExpResult(result)"));
+
+  const svcSrc = fs.readFileSync(path.join(ROOT, "services/expensesService.js"), "utf8");
+  assert.ok(svcSrc.includes("export async function importExpensesFySpreadsheet("));
+  assert.ok(svcSrc.includes("if (mc.isReconciled)"));
+  assert.ok(svcSrc.includes("All matched months in this financial year are reconciled and locked for editing."));
+
+  const modalSrc = fs.readFileSync(
+    path.join(ROOT, "components/expenses/ImportExpensesSpreadsheetModal.jsx"),
+    "utf8"
+  );
+  assert.ok(modalSrc.includes("MAX_UPLOAD_BYTES"));
+  assert.ok(modalSrc.includes("FormulaOverrideConfirmModal"));
+  assert.ok(modalSrc.includes("sanitizeSpreadsheetTerms"));
+  assert.match(modalSrc, /addEventListener\(\s*"keydown",\s*\w+,\s*true\s*\)/);
+
+  const viewSrc = fs.readFileSync(path.join(ROOT, "components/ExpensesView.jsx"), "utf8");
+  assert.ok(viewSrc.includes("ImportExpensesSpreadsheetModal"));
+  assert.ok(viewSrc.includes("Import spreadsheet"));
 });

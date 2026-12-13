@@ -13,7 +13,6 @@ export default function SetupView({
   onSelectClient,
   onGoToBudget,
   onGoToYear0,
-  onGoToTasks,
   user,
   isAdmin,
   managedClient,
@@ -1081,7 +1080,6 @@ export default function SetupView({
               onOpenSheetEditor={(editor) => setActiveSheetEditor(editor)}
               onGoToBudget={onGoToBudget}
               onGoToYear0={onGoToYear0}
-              onGoToTasks={onGoToTasks}
               onSetupModeToggled={(nextState) => {
                 if (nextState && typeof nextState === "object") {
                   if (nextState.setupMode !== undefined) setSetupMode(Boolean(nextState.setupMode));
@@ -1349,7 +1347,6 @@ export default function SetupView({
                         onOpenSheetEditor={(editor) => setActiveSheetEditor(editor)}
                         onGoToBudget={onGoToBudget}
                         onGoToYear0={onGoToYear0}
-                        onGoToTasks={onGoToTasks}
                         onSetupModeToggled={(newMode) => {
                           setSetupMode(newMode);
                           if (selectedClient) loadConfig(selectedClient);

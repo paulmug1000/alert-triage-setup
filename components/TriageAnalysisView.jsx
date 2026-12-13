@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Spinner from "./Spinner";
 import DateInput from "./DateInput";
 import TruncatedCode from "./TruncatedCode";
@@ -19,7 +19,7 @@ import ExpenseDetailsModal from "./ExpenseDetailsModal";
 import AlertSnoozeMenu from "./alerts/AlertSnoozeMenu";
 
 export default function TriageAnalysisView({
-  styles, setScreen, getFlagName, setActiveNav, handleNavTasks,
+  styles, setScreen, getFlagName, setActiveNav,
   isAdmin: propIsAdmin, user
 }) {
   const auth = useAuth();
@@ -32,19 +32,25 @@ export default function TriageAnalysisView({
     (propIsAdmin === undefined || propIsAdmin === true)
   );
   const isAdmin = isSysAdmin;
-  const { openCreateTaskModal, setSnoozedTaskCount, refreshTaskCount } = useTasks();
+  const { openSnoozeModal, openAlertNotesModal, getAlertNotesForItem, loadClientAlertNotes, setSnoozedTaskCount, refreshTaskCount } = useTasks();
   const {
     selectedClient, clientAlerts, currentClientAlertIndex, setCurrentClientAlertIndex,
     acceptError, setAcceptError, clientsWithFlags, setClientsWithFlags, fromCache, setFromCache,
     selectAlert, setClientAlerts, claudeAnalysis, setClaudeAnalysis,
     previousIgnoreReason, setPreviousIgnoreReason, acceptOption, isAccepting,
-    isAnalyzing, setIsAnalyzing, existingTaskBanner, setExistingTaskBanner,
+    isAnalyzing, setIsAnalyzing,
     showIgnoreModal, setShowIgnoreModal, ignoreReason, setIgnoreReason,
     ignoreReviewAfterDate, setIgnoreReviewAfterDate,
     isIgnoring, ignoreAlert, sessionId, processedAlerts, setProcessedAlerts,
     allNoActionResolved, resolvedNoActionFlags, handlePostClear,
     navigateAlertByDelta,
   } = useTriage();
+
+  useEffect(() => {
+    if (selectedClient?.clientName) {
+      loadClientAlertNotes(selectedClient.clientName);
+    }
+  }, [selectedClient?.clientName, loadClientAlertNotes]);
 
   const { allClientsMap, addAssignedAppId, invalidateCachedClientData } = useAppGlobals();
 
@@ -752,7 +758,6 @@ export default function TriageAnalysisView({
     }
   };
   const [isRefreshingCache, setIsRefreshingCache] = useState(false);
-  const [updatingTaskAction, setUpdatingTaskAction] = useState(null); // "update" | "unsnooze" | null
   const [analyzingSource, setAnalyzingSource] = useState(null); // "rerun" | "ai" | null
 
   const progress = currentClientAlertIndex + 1;
@@ -2949,7 +2954,7 @@ export default function TriageAnalysisView({
             sessionId={sessionId}
             isReadOnly={Boolean(effectiveUser?.isReadOnly)}
             refreshTaskCount={refreshTaskCount}
-            onCustomTask={() => openCreateTaskModal(clientAlerts[currentClientAlertIndex], false)}
+            onCustomTask={() => openSnoozeModal(clientAlerts[currentClientAlertIndex], false)}
             onSnoozed={(snoozedAlert) => {
               const target = snoozedAlert || clientAlerts[currentClientAlertIndex];
               if (!target) return;
@@ -2980,12 +2985,33 @@ export default function TriageAnalysisView({
               }
             }}
           />
-          <button className="triage-btn"
-            onClick={() => openCreateTaskModal(clientAlerts[currentClientAlertIndex], false)}
-            style={{ ...styles.buttonSecondary, color: "#7c3aed", borderColor: "#c4b5fd" }}
-          >
-            Create task
-          </button>
+          {(() => {
+            const curAlert = clientAlerts[currentClientAlertIndex];
+            const notesCount = getAlertNotesForItem(curAlert).length;
+            return (
+              <button
+                type="button"
+                className="triage-btn"
+                onClick={() => openAlertNotesModal({
+                  alert: curAlert,
+                  fingerprintHash: curAlert?.fingerprintHash || "",
+                  clientName: curAlert?.clientName || selectedClient?.clientName || "",
+                  alertType: curAlert?.flagType || curAlert?.alertType || curAlert?.type || "",
+                  isProactive: false,
+                  isInfo: false,
+                  notes: getAlertNotesForItem(curAlert),
+                })}
+                style={{
+                  ...styles.buttonSecondary,
+                  color: notesCount > 0 ? "#6d28d9" : "#475569",
+                  borderColor: notesCount > 0 ? "#c4b5fd" : "#cbd5e1",
+                  backgroundColor: notesCount > 0 ? "#faf5ff" : "#ffffff",
+                }}
+              >
+                {notesCount > 0 ? `Notes (${notesCount})` : "Notes"}
+              </button>
+            );
+          })()}
 
           {/* Re-run analysis button */}
           <button className="triage-btn" disabled={isAnalyzing}
@@ -3087,79 +3113,43 @@ export default function TriageAnalysisView({
           })()}
         </div>
 
-        {/* Existing task banner */}
-        {existingTaskBanner && (
-          <div style={{ marginTop: "12px", padding: "12px 16px", background: "#f3e8ff", border: "1px solid #c4b5fd", borderRadius: "6px" }}>
-            <div style={{ fontSize: "13px", fontWeight: "600", color: "#7c3aed", marginBottom: "6px" }}>
-              📋 This alert has an existing task{existingTaskBanner.dataChanged ? " - underlying data has changed since the task was created" : ""}
-            </div>
-            <div style={{ fontSize: "12px", color: "#555", marginBottom: "8px" }}>
-              Created: {existingTaskBanner.taskCreatedAt ? new Date(existingTaskBanner.taskCreatedAt).toLocaleDateString("en-GB") : "unknown"}
-              {existingTaskBanner.taskNote ? ` · Note: "${existingTaskBanner.taskNote}"` : ""}
-              {existingTaskBanner.isSnoozed ? ` · Snoozed until ${new Date(existingTaskBanner.snoozedUntil).toLocaleString("en-GB")}` : ""}
-            </div>
-            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-              <button className="triage-btn" onClick={() => { handleNavTasks(); setActiveNav("tasks"); }}
-                style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "6px 12px", color: "#7c3aed", borderColor: "#c4b5fd" }}>
-                View task
+        {/* Alert notes preview banner */}
+        {(() => {
+          const curAlert = clientAlerts[currentClientAlertIndex];
+          const curNotes = getAlertNotesForItem(curAlert);
+          if (!curNotes.length) return null;
+          const latest = curNotes[curNotes.length - 1];
+          const rawLatest = String(latest?.text || "").trim();
+          const cleanLatest = isAdmin ? rawLatest : sanitizeSpreadsheetTerms(stripRowInfo(rawLatest));
+          return (
+            <div style={{ marginTop: "12px", padding: "10px 14px", background: "#faf5ff", border: "1px solid #ddd6fe", borderRadius: "6px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", flexWrap: "wrap" }}>
+              <div style={{ fontSize: "12.5px", color: "#4c1d95", flex: 1 }}>
+                <strong>Latest note ({curNotes.length}):</strong> {cleanLatest}
+                {latest?.authorName || latest?.authorEmail ? (
+                  <span style={{ color: "#6d28d9", marginLeft: "8px", fontSize: "12px" }}>
+                    — {latest.authorName || latest.authorEmail}
+                  </span>
+                ) : null}
+              </div>
+              <button
+                type="button"
+                className="triage-btn"
+                onClick={() => openAlertNotesModal({
+                  alert: curAlert,
+                  fingerprintHash: curAlert?.fingerprintHash || "",
+                  clientName: curAlert?.clientName || selectedClient?.clientName || "",
+                  alertType: curAlert?.flagType || curAlert?.alertType || curAlert?.type || "",
+                  isProactive: false,
+                  isInfo: false,
+                  notes: curNotes,
+                })}
+                style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 10px", color: "#6d28d9", borderColor: "#c4b5fd" }}
+              >
+                View notes
               </button>
-              {existingTaskBanner.dataChanged && (
-                <>
-                  <button className="triage-btn"
-                    disabled={updatingTaskAction !== null}
-                    onClick={async () => {
-                      setUpdatingTaskAction("update");
-                      try {
-                        const alert = clientAlerts[currentClientAlertIndex];
-                        await fetch("/api/triage", {
-                          method: "POST", headers: { "Content-Type": "application/json" },
-                          body: JSON.stringify({
-                            action: "update_task",
-                            fingerprintHash: existingTaskBanner.fingerprintHash,
-                            newCachedOptionsJSON: claudeAnalysis,
-                            newAlertData: JSON.stringify(alert),
-                            unsnooze: false,
-                          }),
-                        });
-                        setExistingTaskBanner(prev => ({ ...prev, dataChanged: false }));
-                      } finally {
-                        setUpdatingTaskAction(null);
-                      }
-                    }}
-                    style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "6px 12px", display: "inline-flex", alignItems: "center", gap: "6px", opacity: updatingTaskAction !== null ? 0.7 : 1 }}>
-                    {updatingTaskAction === "update" ? <><Spinner size={11} /> Updating...</> : "Update task"}
-                  </button>
-                  {existingTaskBanner.isSnoozed && (
-                    <button className="triage-btn"
-                      disabled={updatingTaskAction !== null}
-                      onClick={async () => {
-                        setUpdatingTaskAction("unsnooze");
-                        try {
-                          const alert = clientAlerts[currentClientAlertIndex];
-                          await fetch("/api/triage", {
-                            method: "POST", headers: { "Content-Type": "application/json" },
-                            body: JSON.stringify({
-                              action: "update_task",
-                              fingerprintHash: existingTaskBanner.fingerprintHash,
-                              newCachedOptionsJSON: claudeAnalysis,
-                              newAlertData: JSON.stringify(alert),
-                              unsnooze: true,
-                            }),
-                          });
-                          setExistingTaskBanner(prev => ({ ...prev, dataChanged: false, isSnoozed: false }));
-                        } finally {
-                          setUpdatingTaskAction(null);
-                        }
-                      }}
-                      style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "6px 12px", color: "#7c3aed", borderColor: "#c4b5fd", display: "inline-flex", alignItems: "center", gap: "6px", opacity: updatingTaskAction !== null ? 0.7 : 1 }}>
-                      {updatingTaskAction === "unsnooze" ? <><Spinner size={11} color="#7c3aed" /> Updating...</> : "Update & unsnooze"}
-                    </button>
-                  )}
-                </>
-              )}
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* Ignore reason modal */}
         {showIgnoreModal && (

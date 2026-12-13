@@ -1,53 +1,130 @@
 import React from "react";
-import Spinner from "./Spinner";
-import DateInput from "./DateInput";
-import { useTasks } from "../contexts/TaskContext";
-import { useTriage } from "../contexts/TriageContext";
-import { useAppGlobals } from "../hooks/useAppGlobals";
-import { getAlertSummary, getFlagName, stripRowInfo } from "../utils/helpers";
-import { styles } from "../utils/styles";
+import Spinner from "../Spinner";
+import DateInput from "../DateInput";
+import { useTasks } from "../../contexts/TaskContext";
+import { useTriage } from "../../contexts/TriageContext";
+import { useAppGlobals } from "../../hooks/useAppGlobals";
+import {
+  getAlertSummary,
+  getFlagName,
+  stripRowInfo,
+  sanitizeSpreadsheetTerms,
+  computeSnoozePresetIso,
+  formatSnoozePresetShortDate,
+} from "../../utils/helpers";
+import { styles } from "../../utils/styles";
 
-export default function CreateTaskModal() {
+export default function SnoozeAlertModal({ onSnoozeUpdated }) {
   const {
-    navTaskCount, setNavTaskCount, snoozedTaskCount, setSnoozedTaskCount,
+    setSnoozedTaskCount,
     showTaskModal, setShowTaskModal, taskModalAlert,
     taskModalIsProactive, taskModalIsInfo, taskModalNote, setTaskModalNote,
     taskModalSnoozeDate, setTaskModalSnoozeDate, taskModalSnoozeTime, setTaskModalSnoozeTime,
     taskModalSubmitting, setTaskModalSubmitting, taskActionError, setTaskActionError,
-    refreshTaskCount
+    snoozeModalEditMeta, setSnoozeModalEditMeta,
+    refreshTaskCount, loadTasks,
   } = useTasks();
 
   const {
     sessionId, selectedClient, clientAlerts, setClientAlerts, setProcessedAlerts,
-    setClientsWithFlags, allNoActionResolved, resolvedNoActionFlags, setResolvedNoActionFlags, setScreen,
+    setClientsWithFlags, resolvedNoActionFlags, setResolvedNoActionFlags, setScreen,
     handlePostClear, proactiveAlerts, setProactiveAlerts, setProactiveCountsByClient, clientNoActionAlerts,
     setCurrentClientAlertIndex, markProactiveAlertDismissed
   } = useTriage();
 
   const { user } = useAppGlobals();
   const isAdmin = Boolean(user?.isAdmin || user?.role === "Admin");
-  const cleanText = (txt) => (isAdmin ? txt : stripRowInfo(txt));
+  const cleanText = (txt) => (isAdmin ? String(txt ?? "") : sanitizeSpreadsheetTerms(stripRowInfo(String(txt ?? ""))));
 
   if (!showTaskModal) return null;
 
+  const isEditingExisting = Boolean(snoozeModalEditMeta?.fingerprintHash);
   const isInfo = !taskModalIsProactive && !!(taskModalIsInfo || (taskModalAlert && (taskModalAlert.isNoAction || taskModalAlert.noAction || (!taskModalAlert.sheetName && taskModalAlert.flagType))));
 
-  const submitCreateTask = async () => {
-    if (!taskModalAlert) return;
+  const applyPreset = (presetKey) => {
+    if (presetKey === "tomorrow") {
+      const d = new Date();
+      d.setDate(d.getDate() + 1);
+      setTaskModalSnoozeDate(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`);
+      setTaskModalSnoozeTime("07:00");
+      return;
+    }
+    const iso = computeSnoozePresetIso(presetKey);
+    if (iso) {
+      setTaskModalSnoozeDate(iso.slice(0, 10));
+      setTaskModalSnoozeTime("07:00");
+    }
+  };
+
+  const closeModal = () => {
+    setShowTaskModal(false);
+    setTaskModalNote("");
+    setTaskModalSnoozeDate("");
+    setTaskModalSnoozeTime("07:00");
+    setSnoozeModalEditMeta(null);
+    setTaskActionError("");
+  };
+
+  const submitSnooze = async () => {
+    if (!taskModalAlert || !taskModalSnoozeDate) {
+      setTaskActionError("Please select a snooze date.");
+      return;
+    }
     try {
       setTaskModalSubmitting(true);
       setTaskActionError("");
 
-      const snoozedUntil = taskModalSnoozeDate
-        ? new Date(`${taskModalSnoozeDate}T${taskModalSnoozeTime || "07:00"}:00`).toISOString()
-        : null;
+      const snoozedUntil = new Date(`${taskModalSnoozeDate}T${taskModalSnoozeTime || "07:00"}:00`).toISOString();
+
+      if (isEditingExisting) {
+        const res = await fetch("/api/triage", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "snooze_task",
+            fingerprintHash: snoozeModalEditMeta.fingerprintHash,
+            snoozedUntil,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.success) {
+          setTaskActionError(cleanText(data?.error || "Failed to update snooze date."));
+          return;
+        }
+        if (taskModalNote.trim()) {
+          await fetch("/api/triage", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "add_alert_note",
+              fingerprintHash: snoozeModalEditMeta.fingerprintHash,
+              clientName: taskModalAlert.clientName || "",
+              noteText: taskModalNote.trim(),
+            }),
+          }).catch(() => {});
+        }
+        closeModal();
+        void loadTasks("snoozed", true);
+        refreshTaskCount?.(true);
+        if (typeof onSnoozeUpdated === "function") onSnoozeUpdated(snoozeModalEditMeta.fingerprintHash, snoozedUntil);
+        return;
+      }
+
+      const payloadAlert = isInfo && !taskModalAlert.heading
+        ? {
+            ...taskModalAlert,
+            heading: taskModalAlert.flagName || taskModalAlert.flagType,
+            detail: taskModalAlert.flagDetail,
+            summary: { summary: taskModalAlert.flagDetail || taskModalAlert.flagName || taskModalAlert.flagType },
+          }
+        : taskModalAlert;
 
       const res = await fetch("/api/triage", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "create_task",
-          alert: taskModalAlert,
-          taskNote: taskModalNote,
+          alert: payloadAlert,
+          taskNote: taskModalNote.trim(),
           snoozedUntil,
           sessionId,
           clientId: taskModalAlert?.pulseClientId || taskModalAlert?.clientId || selectedClient?.clientId || "",
@@ -57,10 +134,12 @@ export default function CreateTaskModal() {
           isInfo,
         }),
       });
-      const data = await res.json();
-      if (!data.success) { setTaskActionError(data.error || "Failed to create task"); return; }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        setTaskActionError(cleanText(data.error || "Failed to snooze alert."));
+        return;
+      }
 
-      // Snooze fallback if backend did not handle it directly
       if (snoozedUntil && data.fingerprintHash && !data.snoozedHandled) {
         await fetch("/api/triage", {
           method: "POST", headers: { "Content-Type": "application/json" },
@@ -71,8 +150,6 @@ export default function CreateTaskModal() {
       if (isInfo) {
         const na = taskModalAlert;
         const infoKey = na.fingerprintHash || `${na.flagType}-${na.flagDetail || ""}`;
-
-        // Optimistically record as resolved with this item's specific identifiers so sibling alerts of the same flagType stay visible
         const newResolved = new Set(resolvedNoActionFlags);
         newResolved.add(infoKey);
         if (na.fingerprintHash) newResolved.add(na.fingerprintHash);
@@ -97,7 +174,6 @@ export default function CreateTaskModal() {
         }));
         setResolvedNoActionFlags(newResolved);
 
-        // Fire-and-forget background sync (DO NOT AWAIT after task created!)
         if (sessionId && selectedClient) {
           fetch("/api/triage", {
             method: "POST", headers: { "Content-Type": "application/json" },
@@ -120,9 +196,8 @@ export default function CreateTaskModal() {
           }
         }
 
-        // Close modal and update task counts synchronously
-        setShowTaskModal(false); setTaskModalNote(""); setTaskModalSnoozeDate(""); setTaskModalSnoozeTime("07:00");
-        if (!taskModalSnoozeDate) setNavTaskCount(prev => prev + 1); else setSnoozedTaskCount(prev => prev + 1);
+        closeModal();
+        setSnoozedTaskCount(prev => prev + 1);
         refreshTaskCount?.(true);
 
         const checkInfoDone = (resolvedSet) => (clientNoActionAlerts || []).every(item => {
@@ -147,14 +222,12 @@ export default function CreateTaskModal() {
         const alertId = `${taskModalAlert.sheetName}-${taskModalAlert.rowNumber}`;
         const uniqueId = taskModalAlert.fingerprintHash || `${taskModalAlert.flagType || taskModalAlert.type}-${alertId}`;
         setProcessedAlerts(prev => new Set([...prev, uniqueId, alertId, taskModalAlert.fingerprintHash].filter(Boolean)));
-        
-        // Fire-and-forget backend removal
+
         if (sessionId) {
           const alertIds = [alertId, uniqueId, taskModalAlert.fingerprintHash, taskModalAlert.id].filter(Boolean);
           fetch("/api/triage", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "remove_alert", sessionId, alertIds }) }).catch(() => {});
         }
 
-        // Multi-key filter to remove from clientAlerts immediately
         const updatedAlerts = (clientAlerts || []).filter(a => {
           if (taskModalAlert.fingerprintHash && a.fingerprintHash && a.fingerprintHash === taskModalAlert.fingerprintHash) return false;
           if (taskModalAlert.sheetName && taskModalAlert.rowNumber && a.sheetName === taskModalAlert.sheetName && String(a.rowNumber) === String(taskModalAlert.rowNumber)) return false;
@@ -170,7 +243,7 @@ export default function CreateTaskModal() {
           ft = taskModalAlert.expenseCategoryType === "passthrough" ? "passThroughDashboardDiscr" : "contractorsDashboardDiscr";
         }
         if (ft === "crm") ft = "crmPipeAppDiscr";
-        
+
         setClientsWithFlags(prev => (prev || []).map(c => {
           if (c.clientName !== selectedClient?.clientName) return c;
           const updatedCounts = { ...c.alertCounts };
@@ -180,9 +253,8 @@ export default function CreateTaskModal() {
           return { ...c, alertCounts: updatedCounts, flags: updatedFlags };
         }));
 
-        // Close modal and update task counts synchronously
-        setShowTaskModal(false); setTaskModalNote(""); setTaskModalSnoozeDate(""); setTaskModalSnoozeTime("07:00");
-        if (!taskModalSnoozeDate) setNavTaskCount(prev => prev + 1); else setSnoozedTaskCount(prev => prev + 1);
+        closeModal();
+        setSnoozedTaskCount(prev => prev + 1);
         refreshTaskCount?.(true);
 
         const checkInfoDone = (resolvedSet) => (clientNoActionAlerts || []).every(na => {
@@ -246,9 +318,8 @@ export default function CreateTaskModal() {
           return remaining;
         });
 
-        // Close modal and update task counts synchronously
-        setShowTaskModal(false); setTaskModalNote(""); setTaskModalSnoozeDate(""); setTaskModalSnoozeTime("07:00");
-        if (!taskModalSnoozeDate) setNavTaskCount(prev => prev + 1); else setSnoozedTaskCount(prev => prev + 1);
+        closeModal();
+        setSnoozedTaskCount(prev => prev + 1);
         refreshTaskCount?.(true);
 
         const checkInfoDone = (resolvedSet) => (clientNoActionAlerts || []).every(na => {
@@ -270,33 +341,63 @@ export default function CreateTaskModal() {
           setScreen("alertSelection");
         }
       }
-    } catch (e) { setTaskActionError(e.message); } finally { setTaskModalSubmitting(false); }
+    } catch (e) {
+      setTaskActionError(cleanText(e?.message || "Failed to snooze alert."));
+    } finally {
+      setTaskModalSubmitting(false);
+    }
   };
 
+  const oneWeekIso = computeSnoozePresetIso("1_week");
+  const monthEndIso = computeSnoozePresetIso("month_end");
+  const nextMonthIso = computeSnoozePresetIso("next_month");
+
   return (
-    <div style={styles.modalOverlay} onClick={e => { if (e.target === e.currentTarget) { setShowTaskModal(false); setTaskModalSnoozeDate(""); setTaskModalSnoozeTime("07:00"); } }}>
+    <div style={styles.modalOverlay} onClick={e => { if (e.target === e.currentTarget && !taskModalSubmitting) closeModal(); }}>
       <div style={styles.modalCard}>
-        <h3 style={styles.modalTitle}>Create task</h3>
+        <h3 style={styles.modalTitle}>{isEditingExisting ? "Update snooze" : "Snooze alert"}</h3>
         <p style={styles.modalSubtitle}>
-          This alert will be marked as resolved and added to your task list for follow-up.
-          {taskModalIsProactive ? " (Proactive alert)" : isInfo ? " (Informational alert)" : ""}
+          {isEditingExisting
+            ? "Choose a new date for this alert to return to active alerts."
+            : "Temporarily hide this alert until the selected date. It will automatically return to active alerts when the snooze expires."}
         </p>
+
         {taskModalAlert && (
-          <div style={{ fontSize: "13px", color: "#555", marginBottom: "12px", padding: "8px 10px", background: "#f5f5f5", borderRadius: "4px" }}>
-            <strong>{taskModalAlert.clientName}</strong>
+          <div style={{ fontSize: "13px", color: "#475569", marginBottom: "14px", padding: "9px 12px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "6px" }}>
+            <strong style={{ color: "#0f172a" }}>{taskModalAlert.clientName}</strong>
             {taskModalIsProactive
-              ? ` · ${cleanText(taskModalAlert.heading || taskModalAlert.alertType || "Proactive alert")}`
+              ? ` · ${cleanText(taskModalAlert.heading || taskModalAlert.alertSummary || taskModalAlert.alertType || "Proactive alert")}`
               : isInfo
               ? ` · ${taskModalAlert.flagDetail ? `${getFlagName(taskModalAlert.flagType, taskModalAlert)}: ${cleanText(taskModalAlert.flagDetail)}` : (getFlagName(taskModalAlert.flagType, taskModalAlert) || taskModalAlert.flagType)}`
-              : ` · ${cleanText(getAlertSummary(taskModalAlert))}`}
+              : ` · ${cleanText(taskModalAlert.heading || taskModalAlert.alertSummary || getAlertSummary(taskModalAlert))}`}
           </div>
         )}
-        <textarea value={taskModalNote} onChange={e => setTaskModalNote(e.target.value)}
-          placeholder="Add a note for this task (optional)..." style={styles.modalTextarea} autoFocus />
 
-        <div style={{ marginTop: "12px", borderTop: "1px solid #eee", paddingTop: "12px" }}>
-          <div style={{ fontSize: "13px", fontWeight: "600", color: "#444", marginBottom: "8px" }}>
-            Snooze until (optional)
+        <div style={{ marginBottom: "14px" }}>
+          <div style={{ fontSize: "12px", fontWeight: "600", color: "#475569", marginBottom: "6px" }}>Quick presets</div>
+          <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+            {[
+              { key: "tomorrow", label: "Tomorrow" },
+              { key: "1_week", label: `In 1 week (${formatSnoozePresetShortDate(oneWeekIso)})` },
+              { key: "month_end", label: `Month-end (${formatSnoozePresetShortDate(monthEndIso)})` },
+              { key: "next_month", label: `1st next month (${formatSnoozePresetShortDate(nextMonthIso)})` },
+            ].map((p) => (
+              <button
+                key={p.key}
+                type="button"
+                className="triage-btn"
+                onClick={() => applyPreset(p.key)}
+                style={{ fontSize: "12px", padding: "5px 10px", borderRadius: "6px", background: "#fef3c7", color: "#92400e", border: "1px solid #fcd34d", fontWeight: "600", cursor: "pointer" }}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div style={{ marginBottom: "14px" }}>
+          <div style={{ fontSize: "13px", fontWeight: "600", color: "#334155", marginBottom: "6px" }}>
+            Snooze until
           </div>
           <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
             <DateInput
@@ -304,36 +405,53 @@ export default function CreateTaskModal() {
               value={taskModalSnoozeDate}
               min={new Date().toISOString().split("T")[0]}
               onChange={e => setTaskModalSnoozeDate(e.target.value)}
-              style={{ width: "auto", fontSize: "13px", padding: "6px 8px", border: "1px solid #ddd", borderRadius: "4px", color: taskModalSnoozeDate ? "#333" : "#999" }}
+              style={{ width: "auto", fontSize: "13px", padding: "6px 10px", border: "1px solid #cbd5e1", borderRadius: "6px", color: "#1e293b" }}
             />
-            {taskModalSnoozeDate && (
-              <>
-                <input
-                  type="time"
-                  value={taskModalSnoozeTime}
-                  onChange={e => setTaskModalSnoozeTime(e.target.value)}
-                  style={{ fontSize: "13px", padding: "6px 8px", border: "1px solid #ddd", borderRadius: "4px", width: "100px" }}
-                />
-                <button className="triage-btn" onClick={() => { setTaskModalSnoozeDate(""); setTaskModalSnoozeTime("07:00"); }}
-                  style={{ fontSize: "12px", padding: "5px 8px", color: "#888", borderColor: "#ddd" }}>
-                  Clear
-                </button>
-              </>
-            )}
+            <input
+              type="time"
+              value={taskModalSnoozeTime}
+              onChange={e => setTaskModalSnoozeTime(e.target.value)}
+              style={{ fontSize: "13px", padding: "6px 10px", border: "1px solid #cbd5e1", borderRadius: "6px", width: "110px", color: "#1e293b" }}
+            />
           </div>
           {taskModalSnoozeDate && (
-            <div style={{ fontSize: "12px", color: "#d97706", marginTop: "6px" }}>
-              Task will be created and immediately snoozed until {new Date(`${taskModalSnoozeDate}T${taskModalSnoozeTime}:00`).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}.
+            <div style={{ fontSize: "12px", color: "#b45309", marginTop: "6px" }}>
+              Alert will return on {new Date(`${taskModalSnoozeDate}T${taskModalSnoozeTime || "07:00"}:00`).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}.
             </div>
           )}
         </div>
 
+        <textarea
+          value={taskModalNote}
+          onChange={e => setTaskModalNote(e.target.value)}
+          placeholder="Add an optional note (visible to everyone assigned to this client)..."
+          style={styles.modalTextarea}
+        />
+
         {taskActionError && <div style={{ ...styles.errorBanner, marginTop: "8px" }}>{taskActionError}</div>}
         <div style={styles.modalButtons}>
-          <button className="triage-btn" onClick={() => { setShowTaskModal(false); setTaskModalNote(""); setTaskModalSnoozeDate(""); setTaskModalSnoozeTime("07:00"); setTaskActionError(""); }} style={styles.buttonSecondary}>Cancel</button>
-          <button className="triage-btn" onClick={submitCreateTask} disabled={taskModalSubmitting}
-            style={{ background: taskModalSnoozeDate ? "#d97706" : "#7c3aed", color: "white", border: "none", borderRadius: "6px", padding: "9px 18px", fontWeight: "600", fontSize: "13px", cursor: "pointer", opacity: taskModalSubmitting ? 0.5 : 1 }}>
-            {taskModalSubmitting ? <><Spinner />Creating...</> : taskModalSnoozeDate ? "Create & snooze" : "Create task"}
+          <button type="button" className="triage-btn" onClick={closeModal} disabled={taskModalSubmitting} style={styles.buttonSecondary}>Cancel</button>
+          <button
+            type="button"
+            className="triage-btn"
+            onClick={submitSnooze}
+            disabled={taskModalSubmitting || !taskModalSnoozeDate}
+            style={{
+              background: taskModalSnoozeDate ? "#d97706" : "#cbd5e1",
+              color: "white",
+              border: "none",
+              borderRadius: "6px",
+              padding: "9px 18px",
+              fontWeight: "600",
+              fontSize: "13px",
+              cursor: taskModalSubmitting || !taskModalSnoozeDate ? "not-allowed" : "pointer",
+              opacity: taskModalSubmitting ? 0.6 : 1,
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "6px",
+            }}
+          >
+            {taskModalSubmitting ? <><Spinner size={12} color="#fff" /> Saving...</> : isEditingExisting ? "Update snooze" : "Snooze alert"}
           </button>
         </div>
       </div>

@@ -95,6 +95,8 @@ const SERVER_ONLY_IMPORTS = [
   "taxBillsSchemaStatus",
   "contractorCategoriesSchemaStatus",
   "contractorCategoriesService",
+  "pipelineSnapshotsSchemaStatus",
+  "pipelineSnapshotsService",
 ];
 
 const STAGE3_AUTOMATOR_FORBIDDEN_TOKENS = [
@@ -1127,6 +1129,8 @@ export const STAGE7D_PURE_CORE_NO_SHEETS_FILES = [
   "services/relationalWorkspaceJobsCoreService.js",
   "services/taxBillsSchemaStatus.js",
   "services/taxBillsService.js",
+  "services/pipelineSnapshotsSchemaStatus.js",
+  "services/pipelineSnapshotsService.js",
 ];
 
 const STAGE7D_FORBIDDEN_SHEETS_IMPORT_RE =

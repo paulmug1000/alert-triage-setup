@@ -209,6 +209,7 @@ export default function ClientSelectionView({
             {managedClient ? `All alerts for ${managedClient.clientName} have been resolved` : "All alerts have been resolved"}
           </p>
         </div>
+        {topTabsBar}
         <div style={styles.card}>
           {error && <div style={styles.errorBanner}>{error}</div>}
           <div style={styles.successBanner}>
@@ -254,6 +255,7 @@ export default function ClientSelectionView({
             {error ? "Could not load alerts right now" : (managedClient ? `No outstanding alerts for ${managedClient.clientName}` : "No outstanding alerts")}
           </p>
         </div>
+        {topTabsBar}
         <div style={styles.card}>
           {acceptError && <div style={styles.errorBanner}>{acceptError}</div>}
           {error ? (

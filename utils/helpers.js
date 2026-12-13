@@ -5682,5 +5682,79 @@ export function formatSnoozePresetShortDate(isoStr) {
   return d.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
 }
 
+export function formatAlertNoteDate(note, includeTime = true) {
+  const rawTs =
+    note && typeof note === "object" && !(note instanceof Date)
+      ? note.timestamp || note.date || note.createdAt
+      : note;
+  if (!rawTs) return "-";
+  const d = new Date(rawTs);
+  if (Number.isNaN(d.getTime())) return "-";
+  return includeTime
+    ? d.toLocaleString("en-GB", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })
+    : d.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
+}
+
+export function normalizeAlertNotesFromSnapshot(snap, { isAdmin = true } = {}) {
+  if (!snap || typeof snap !== "object") return [];
+  const out = [];
+  const seen = new Set();
+  const cleanText = (raw) => {
+    const str = String(raw ?? "").trim();
+    if (!str) return "";
+    return isAdmin ? str : sanitizeSpreadsheetTerms(stripRowInfo(str));
+  };
+
+  const legacyInitial = String(snap.taskNote || "").trim();
+  if (legacyInitial && !/^Snoozed\s*\(/i.test(legacyInitial)) {
+    const text = cleanText(legacyInitial);
+    if (text) {
+      const ts = snap.taskCreatedAt || snap.snoozedAt || "";
+      const key = `${ts}:::${text}`;
+      seen.add(key);
+      out.push({
+        text,
+        timestamp: ts,
+        authorName: String(snap.createdByName || snap.snoozedByName || "").trim(),
+        authorEmail: String(snap.createdByEmail || snap.snoozedByEmail || "").trim(),
+        system: false,
+      });
+    }
+  }
+
+  const further = Array.isArray(snap.furtherNotes) ? snap.furtherNotes : [];
+  for (const item of further) {
+    if (!item || typeof item !== "object") continue;
+    const text = cleanText(item.text || item.note || "");
+    if (!text) continue;
+    const ts = String(item.timestamp || item.date || item.createdAt || "").trim();
+    const key = `${ts}:::${text}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      text,
+      timestamp: ts,
+      authorName: String(item.authorName || item.createdByName || "").trim(),
+      authorEmail: String(item.authorEmail || item.createdByEmail || "").trim(),
+      system: Boolean(item.system),
+    });
+  }
+
+  return out;
+}
+
+export function getReadableAlertTypeLabel(rawType, alertOrSubType = null) {
+  const key = String(rawType || "").trim();
+  if (!key) return "Alert";
+  if (PROACTIVE_TYPE_LABELS[key]) return PROACTIVE_TYPE_LABELS[key];
+  const flagLabel = getFlagName(key, alertOrSubType);
+  if (flagLabel && flagLabel !== key) return flagLabel;
+  if (key === "overdue_invoice") return "Overdue invoice";
+  if (key === "stale_pipeline_job") return "Stale pipeline job";
+  if (key === "proactive") return "Proactive alert";
+  return key.replace(/_/g, " ");
+}
+
+
 
 

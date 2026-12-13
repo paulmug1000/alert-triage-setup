@@ -38,9 +38,11 @@ const IgnoredAlertsView = dynamic(() => import("../components/IgnoredAlertsView"
 const OverdueInvoicesTabView = dynamic(() => import("../components/alerts/OverdueInvoicesTabView"), { ssr: false, loading: () => <PmaAlertsSkeleton /> });
 const StalePipelineTabView = dynamic(() => import("../components/alerts/StalePipelineTabView"), { ssr: false, loading: () => <PmaAlertsSkeleton /> });
 import AlertsTopTabBar from "../components/alerts/AlertsTopTabBar";
-const TasksView = dynamic(() => import("../components/TasksView"), { loading: () => <PmaTasksSkeleton standalone /> });
+const SnoozedAlertsTabView = dynamic(() => import("../components/alerts/SnoozedAlertsTabView"), { ssr: false, loading: () => <PmaAlertsSkeleton /> });
+const ActionedAlertsTabView = dynamic(() => import("../components/alerts/ActionedAlertsTabView"), { ssr: false, loading: () => <PmaAlertsSkeleton /> });
+const SnoozeAlertModal = dynamic(() => import("../components/alerts/SnoozeAlertModal"), { ssr: false });
+const AlertNotesModal = dynamic(() => import("../components/alerts/AlertNotesModal"), { ssr: false });
 const ClientNotesView = dynamic(() => import("../components/ClientNotesView"), { loading: () => <PmaTasksSkeleton standalone /> });
-const CreateTaskModal = dynamic(() => import("../components/CreateTaskModal"));
 const ToolsView = dynamic(() => import("../components/ToolsView"), { loading: () => <PmaSetupOverviewSkeleton standalone /> });
 const SettingsView = dynamic(() => import("../components/SettingsView"), { loading: () => <PmaSetupOverviewSkeleton standalone /> });
 const CrossCheckView = dynamic(() => import("../components/CrossCheckView"), { ssr: false, loading: () => <PmaSetupOverviewSkeleton standalone /> });
@@ -169,7 +171,7 @@ function TriageSystemContent({
 
   const [screen, setScreen] = useState("initial");
   const [activeNav, setActiveNav] = useState(() => {
-    const normalizeNav = (n) => (n === "vat" ? "taxes" : n);
+    const normalizeNav = (n) => (n === "vat" ? "taxes" : n === "tasks" ? "alerts" : n);
     if (initialNav) return normalizeNav(initialNav);
     if (initialQuery && typeof initialQuery === "object") {
       if (initialQuery.integration) return "integrations";
@@ -294,7 +296,15 @@ function TriageSystemContent({
     if (query.integration) {
       setActiveNav("integrations");
     } else if (query.nav && typeof query.nav === "string") {
-      setActiveNav(query.nav === "vat" ? "taxes" : query.nav);
+      if (query.nav === "tasks") {
+        setActiveNav("alerts");
+        setAlertsTab(query.filter === "resolved" ? "actioned" : "snoozed");
+      } else {
+        setActiveNav(query.nav === "vat" ? "taxes" : query.nav);
+        if ((query.nav === "alerts" || asPath.toLowerCase().includes("/alerts")) && typeof query.tab === "string" && VALID_ALERTS_TABS.has(query.tab)) {
+          setAlertsTab(query.tab);
+        }
+      }
     }
     if (query.client && typeof query.client === "string") {
       setSetupClientName(query.client);
@@ -466,14 +476,14 @@ function TriageSystemContent({
   };
 
   const {
-    navTaskCount, setNavTaskCount, snoozedTaskCount, setSnoozedTaskCount,
-    showTaskModal, setShowTaskModal, taskModalAlert, setTaskModalAlert,
-    taskModalIsProactive, setTaskModalIsProactive, taskModalIsInfo, setTaskModalIsInfo, taskModalNote, setTaskModalNote,
-    taskModalSnoozeDate, setTaskModalSnoozeDate, taskModalSnoozeTime, setTaskModalSnoozeTime,
-    taskModalSubmitting, setTaskModalSubmitting, taskActionError, setTaskActionError,
-    existingTaskBanner, setExistingTaskBanner,
-    setTasksFilter, loadTasks, refreshTaskCount
+    snoozedTaskCount,
+    openSnoozeModal,
+    existingTaskBanner,
+    setExistingTaskBanner,
+    refreshTaskCount,
   } = useTasks();
+
+  const [snoozedRefreshKey, setSnoozedRefreshKey] = useState(0);
 
   const triageEngine = useTriageEngine({
     screen, setScreen, activeNav, assignedAppIds,
@@ -487,7 +497,7 @@ function TriageSystemContent({
   const {
     sessionId, selectedClient, clientAlerts, proactiveAlerts,
     liveAlertCount, startTriage, acceptError, setAcceptError,
-    isAccepting, setIsAccepting, refreshTriage, reloadFromCache
+    reloadFromCache
   } = triageEngine;
 
   const [executionControls, setExecutionControls] = useState(
@@ -862,15 +872,24 @@ function TriageSystemContent({
   };
 
   const { ignoredAlerts, isLoadingIgnored, isUnignoring, loadIgnoredAlerts, unignoreAlert } = useIgnoredAlerts(setAcceptError);
-  const VALID_ALERTS_TABS = useMemo(() => new Set(["alerts", "overdue", "stale", "ignored"]), []);
+  const VALID_ALERTS_TABS = useMemo(() => new Set(["alerts", "snoozed", "actioned", "overdue", "stale", "ignored"]), []);
   const [alertsTab, setAlertsTab] = useState(() => {
-    if (initialQuery && typeof initialQuery === "object" && initialQuery.tab && ["alerts", "overdue", "stale", "ignored"].includes(String(initialQuery.tab))) {
-      return String(initialQuery.tab);
+    const allowedTabs = ["alerts", "snoozed", "actioned", "overdue", "stale", "ignored"];
+    if (initialQuery && typeof initialQuery === "object") {
+      if (initialQuery.nav === "tasks") {
+        return initialQuery.filter === "resolved" ? "actioned" : "snoozed";
+      }
+      if (initialQuery.tab && allowedTabs.includes(String(initialQuery.tab))) {
+        return String(initialQuery.tab);
+      }
     }
     if (typeof window !== "undefined") {
       const p = new URLSearchParams(window.location.search);
+      if (p.get("nav") === "tasks") {
+        return p.get("filter") === "resolved" ? "actioned" : "snoozed";
+      }
       const t = p.get("tab") || "";
-      if (["alerts", "overdue", "stale", "ignored"].includes(t) && (window.location.pathname.toLowerCase().includes("/alerts") || p.get("nav") === "alerts")) {
+      if (allowedTabs.includes(t) && (window.location.pathname.toLowerCase().includes("/alerts") || p.get("nav") === "alerts")) {
         return t;
       }
     }
@@ -934,15 +953,6 @@ function TriageSystemContent({
       setScreen("clientSelection");
     }
   }, [VALID_ALERTS_TABS, isAdmin, screen, setScreen, loadIgnoredAlerts]);
-
-  const openCreateTaskModal = (alert, isProactive = false, isInfo = false) => {
-    setTaskModalAlert(alert);
-    setTaskModalIsProactive(isProactive);
-    setTaskModalIsInfo(isInfo);
-    setTaskModalNote("");
-    setShowTaskModal(true);
-    setTaskActionError("");
-  };
 
   // ── Navigation helpers ──────────────────────────────────────────────────
 
@@ -1160,7 +1170,12 @@ function TriageSystemContent({
   }, [refreshPmaNotesCount]);
 
   const handleNavOverview = () => navigateWithGuard(() => { fireOutgoingsPullIfPending(); setActiveNav("overview"); loadOverview(); });
-  const handleNavTasks = () => navigateWithGuard(() => { fireOutgoingsPullIfPending(); setActiveNav("tasks"); setTasksFilter("active"); loadTasks("active", true); });
+  const handleNavSnoozedAlerts = () => navigateWithGuard(() => {
+    fireOutgoingsPullIfPending();
+    if (screen === "ignoredAlerts") setScreen("clientSelection");
+    setAlertsTab("snoozed");
+    setActiveNav("alerts");
+  });
   const handleNavNotes = () => navigateWithGuard(() => { fireOutgoingsPullIfPending(); setActiveNav("notes"); loadClients(); refreshPmaNotesCount(); });
   const handleNavActivity = () => navigateWithGuard(() => { fireOutgoingsPullIfPending(); setActiveNav("activity"); loadClients(); });
   const handleNavAppLog = handleNavActivity;
@@ -1353,7 +1368,10 @@ function TriageSystemContent({
         const p = new URLSearchParams(window.location.search);
         const navFromState = e.state?.nav || p.get("nav") || "";
         const path = window.location.pathname.toLowerCase();
-        if (navFromState) {
+        if (navFromState === "tasks") {
+          setActiveNav("alerts");
+          setAlertsTab(p.get("filter") === "resolved" ? "actioned" : "snoozed");
+        } else if (navFromState) {
           setActiveNav(navFromState === "vat" ? "taxes" : navFromState);
         } else if (path.includes("/alerts")) {
           setActiveNav("alerts");
@@ -1377,7 +1395,11 @@ function TriageSystemContent({
         }
         setCrossCheckMonth(p.get("month") || "");
         const tabParam = e.state?.tab || p.get("tab");
-        if (tabParam) setActiveViewTab(tabParam);
+        if (navFromState === "alerts" || (!navFromState && path.includes("/alerts"))) {
+          setAlertsTab(tabParam && VALID_ALERTS_TABS.has(tabParam) ? tabParam : "alerts");
+        } else if (tabParam) {
+          setActiveViewTab(tabParam);
+        }
         const subParam = e.state?.subview || p.get("subview") || "overview";
         setEomSubView(VALID_PMA_EOM_SUBVIEWS.has(subParam) ? subParam : "overview");
         setSetupEditingProcess(p.get("action") === "edit-process" || p.get("mode") === "edit-process");
@@ -1392,7 +1414,7 @@ function TriageSystemContent({
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, [allOutgoingsClients]);
+  }, [allOutgoingsClients, VALID_ALERTS_TABS]);
 
   // Check URL query parameters and initialNav on mount to deep-link
   useEffect(() => {
@@ -1424,7 +1446,7 @@ function TriageSystemContent({
           setManagedClient(manageParam);
         }
       }
-      if (tabParam) setActiveViewTab(tabParam);
+      if (tabParam && navParam === "views") setActiveViewTab(tabParam);
       if (subviewParam && VALID_PMA_EOM_SUBVIEWS.has(subviewParam)) {
         setEomSubView(subviewParam);
       }
@@ -1435,17 +1457,26 @@ function TriageSystemContent({
       if (subsectionParam) setSettingsSubsection(subsectionParam);
       const path = window.location.pathname.toLowerCase();
       if (initialNav) {
-        setActiveNav(initialNav === "vat" ? "taxes" : initialNav);
+        const normalizedInitial = initialNav === "vat" ? "taxes" : initialNav === "tasks" ? "alerts" : initialNav;
+        setActiveNav(normalizedInitial);
+        if (initialNav === "tasks") {
+          setAlertsTab(p.get("filter") === "resolved" ? "actioned" : "snoozed");
+        } else if (normalizedInitial === "alerts" && tabParam && VALID_ALERTS_TABS.has(tabParam)) {
+          setAlertsTab(tabParam);
+        }
       } else if (path.includes("/alerts") || navParam === "alerts") {
         setActiveNav("alerts");
+        if (tabParam && VALID_ALERTS_TABS.has(tabParam)) {
+          setAlertsTab(tabParam);
+        }
       } else if (navParam === "integrations" || p.get("integration") === "xero") {
         setActiveNav("integrations");
       } else if (navParam === "setup") {
         setActiveNav("setup");
       } else if (navParam === "tasks") {
         const filterParam = p.get("filter");
-        if (filterParam) setTasksFilter(filterParam);
-        setActiveNav("tasks");
+        setActiveNav("alerts");
+        setAlertsTab(filterParam === "resolved" ? "actioned" : "snoozed");
       } else if (navParam) {
         setActiveNav(navParam === "vat" ? "taxes" : navParam);
       }
@@ -1480,6 +1511,7 @@ function TriageSystemContent({
         singleAssignedName,
         activeNav: hasMounted ? activeNav : (initialNav || activeNav),
         screen,
+        alertsTab: screen === "ignoredAlerts" ? "ignored" : alertsTab,
         activeViewTab,
         eomSubView,
         isAdmin,
@@ -1495,6 +1527,7 @@ function TriageSystemContent({
       activeNav,
       initialNav,
       screen,
+      alertsTab,
       activeViewTab,
       eomSubView,
       isAdmin,
@@ -1545,7 +1578,8 @@ function TriageSystemContent({
           <title key="title">{pageTitle}</title>
         </Head>
         <TriageProvider value={triageEngine}>
-          <CreateTaskModal />
+          <SnoozeAlertModal onSnoozeUpdated={() => setSnoozedRefreshKey((k) => k + 1)} />
+          <AlertNotesModal />
           <NavShell activeNav={ssrNav} user={user} isAdmin={isAdmin} clients={initialClients}>
             {ssrNav === "alerts" ? (
               <PmaAlertsSkeleton />
@@ -1613,12 +1647,12 @@ function TriageSystemContent({
           proactiveCountsByClient={triageEngine.proactiveCountsByClient}
           assignedByClient={assignedByClient}
           assignedAppIds={assignedAppIds}
-          navTaskCount={navTaskCount}
+          snoozedAlertCount={snoozedTaskCount}
           notesCount={pmaNotesCount}
           user={user}
           isAdmin={isAdmin}
           onGoToAlerts={handleNavAlerts}
-          onGoToTasks={handleNavTasks}
+          onGoToSnoozedAlerts={handleNavSnoozedAlerts}
           onGoToNotes={handleNavNotes}
           onGoToSetup={(clientName) => {
             handleNavSetup(clientName);
@@ -1662,6 +1696,7 @@ function TriageSystemContent({
           activeTab={effectiveTab}
           onSelectTab={handleSelectAlertsTab}
           alertsCount={triageEngine.triageComplete ? (managedClient ? (managedClientAlertCount ?? 0) : currentLiveAlertCount) : null}
+          snoozedCount={snoozedTaskCount > 0 ? snoozedTaskCount : null}
           overdueCount={overdueInvoicesCount}
           staleCount={stalePipelineCount}
           ignoredCount={Array.isArray(ignoredAlerts) && ignoredAlerts.length > 0 ? ignoredAlerts.length : null}
@@ -1691,6 +1726,44 @@ function TriageSystemContent({
         );
       }
 
+      // Tab: Snoozed alerts (shared per client)
+      if (effectiveTab === "snoozed") {
+        return (
+          <SnoozedAlertsTabView
+            styles={styles}
+            topTabsBar={topAlertsTabBar}
+            allClients={allOutgoingsClients}
+            managedClient={managedClient}
+            isAdmin={isAdmin}
+            user={user}
+            refreshKey={snoozedRefreshKey}
+            onSwitchToActiveAlerts={(clientName) => {
+              handleSelectAlertsTab("alerts");
+              if (clientName) {
+                const target = String(clientName).trim().toLowerCase();
+                const match =
+                  (triageEngine.clientsWithFlags || []).find(c => String(c.clientName || "").trim().toLowerCase() === target) ||
+                  (allOutgoingsClients || []).find(c => String(c.clientName || "").trim().toLowerCase() === target);
+                if (match) triageEngine.selectClient(match);
+              }
+            }}
+          />
+        );
+      }
+
+      // Tab: Actioned & acknowledged alerts history
+      if (effectiveTab === "actioned") {
+        return (
+          <ActionedAlertsTabView
+            styles={styles}
+            topTabsBar={topAlertsTabBar}
+            allClients={allOutgoingsClients}
+            managedClient={managedClient}
+            isAdmin={isAdmin}
+          />
+        );
+      }
+
       // Operational Tab: Overdue invoices (excluded from red nav Alerts badge)
       if (effectiveTab === "overdue") {
         return (
@@ -1701,7 +1774,7 @@ function TriageSystemContent({
             managedClient={managedClient}
             isAdmin={isAdmin}
             user={user}
-            openCreateTaskModal={openCreateTaskModal}
+            openCreateTaskModal={openSnoozeModal}
             onCountsLoaded={(cnt) => setOverdueInvoicesCount(cnt)}
           />
         );
@@ -1717,7 +1790,7 @@ function TriageSystemContent({
             managedClient={managedClient}
             isAdmin={isAdmin}
             user={user}
-            openCreateTaskModal={openCreateTaskModal}
+            openCreateTaskModal={openSnoozeModal}
             onCountsLoaded={(cnt) => setStalePipelineCount(cnt)}
           />
         );
@@ -1730,9 +1803,7 @@ function TriageSystemContent({
             styles={styles}
             setScreen={setScreen}
             getFlagName={getFlagName}
-            openCreateTaskModal={openCreateTaskModal}
             setActiveNav={setActiveNav}
-            handleNavTasks={handleNavTasks}
             isAdmin={isAdmin}
             user={user}
           />
@@ -1748,7 +1819,7 @@ function TriageSystemContent({
             getFlagName={getFlagName}
             getAlertSummary={getAlertSummary}
             PROACTIVE_TYPE_LABELS={PROACTIVE_TYPE_LABELS}
-            openCreateTaskModal={openCreateTaskModal}
+            openCreateTaskModal={openSnoozeModal}
             setActiveNav={setActiveNav}
             onNavInvoices={handleNavInvoicesForClient}
             onNavOutgoings={handleNavOutgoingsForClient}
@@ -2049,7 +2120,6 @@ function TriageSystemContent({
           onSelectClient={setSetupClientName}
           onGoToBudget={handleNavBudget}
           onGoToYear0={handleNavYear0}
-          onGoToTasks={handleNavTasks}
           user={user}
           isAdmin={isAdmin}
           managedClient={managedClient}
@@ -2153,23 +2223,6 @@ function TriageSystemContent({
       );
     }
 
-    // ── TASKS SCREEN ────────────────────────────────────────────────────────────
-    if (activeNav === "tasks") {
-      return (
-        <TasksView
-          styles={styles}
-          allClientsMap={allClientsMap}
-          isAccepting={isAccepting}
-          setIsAccepting={setIsAccepting}
-          refreshTriage={refreshTriage}
-          isAdmin={isAdmin}
-          user={user}
-          managedClient={managedClient}
-          onClearManagedClient={handleClearManagedClient}
-        />
-      );
-    }
-
     // ── CLIENT NOTES SCREEN ─────────────────────────────────────────────────────
     if (activeNav === "notes") {
       return (
@@ -2208,7 +2261,8 @@ function TriageSystemContent({
         <title key="title">{pageTitle}</title>
       </Head>
       <TriageProvider value={triageEngine}>
-      <CreateTaskModal />
+      <SnoozeAlertModal onSnoozeUpdated={() => setSnoozedRefreshKey((k) => k + 1)} />
+      <AlertNotesModal />
       <NavShell
         activeNav={activeNav}
         activeViewTab={activeViewTab}
@@ -2216,7 +2270,6 @@ function TriageSystemContent({
         onHome={handleNavHome}
         onAlerts={handleNavAlerts}
         onOverview={handleNavOverview}
-        onTasks={handleNavTasks}
         onNotes={handleNavNotes}
         onActivity={handleNavActivity}
         onAppLog={handleNavAppLog}
@@ -2240,7 +2293,6 @@ function TriageSystemContent({
         onDb={handleNavDb}
         homeAlertCount={triageEngine.triageComplete ? (managedClient ? (managedClientAlertCount ?? 0) : currentLiveAlertCount) : undefined}
         homeWarning={Boolean(isAdmin && triageEngine.systemHealth && !triageEngine.systemHealth.healthy && triageEngine.systemHealth.issues?.length > 0)}
-        taskCount={navTaskCount}
         notesCount={pmaNotesCount}
         integrationsCount={integrationsAttentionCount}
         user={user}

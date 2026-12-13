@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from "react";
+import React, { useState, useMemo, useEffect, useRef, useCallback } from "react";
 import Spinner from "../Spinner";
 import DateInput from "../DateInput";
 import PortalErrorCard from "./PortalErrorCard";
@@ -10,6 +10,22 @@ import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { buildEmployeeNoteKey } from "../../utils/pulseNotesKeys";
 import { readPortalSearchParams, syncPortalViewParams, parseBoolParam } from "../../utils/portalUrlState";
 import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
+import {
+  resolveSpreadsheetKeyAction,
+  findNextGridCoordinate,
+  handleAlwaysRenderedGridKeyDown,
+  isPrintableQuickEntryKey,
+} from "../../utils/spreadsheetNav";
+import {
+  parseClipboardTsvGrid,
+  computeDragFillRange,
+  isCellInDragFillRange,
+  buildDragFillTargets,
+  buildTsvPasteTargets,
+  normalizeSalaryGridValue,
+  resolveSalaryDragConstraints,
+} from "../../utils/portalGridHelpers";
+import PmaQuickSumBar from "../PmaQuickSumBar";
 
 /**
  * Robust date parser to determine if an employee's end date is earlier than today
@@ -207,18 +223,68 @@ export default function PortalSalariesView({
     });
   }, [urlHydratedKey, hydrateKey, showFormer]);
 
-  // Edit mode states
+  // Edit mode & grid states
   const [isEditing, setIsEditing] = useState(false);
   const [editValues, setEditValues] = useState({}); // { [empKey]: string[] (9 cols) }
   const [optimisticRows, setOptimisticRows] = useState({}); // { [empKey]: string[] }
   const [isSaving, setIsSaving] = useState(false);
   const [saveError, setSaveError] = useState(null);
+  const [activeCell, setActiveCell] = useState(null); // { empKey, colIdx }
+  const [inlineEdit, setInlineEdit] = useState(null); // { empKey, colIdx, emp, quickEntry, selectAllOnOpen, caretAtEnd }
+  const [inlineEditValue, setInlineEditValue] = useState("");
+  const [copiedCell, setCopiedCell] = useState(null); // { empKey, colIdx, value }
+  const [dragRange, setDragRange] = useState(null); // { startRow, startCol, endRow, endCol, axis }
+  const [savingRowKeys, setSavingRowKeys] = useState(() => new Set());
+  const [undoStack, setUndoStack] = useState([]);
+  const [redoStack, setRedoStack] = useState([]);
+  const [focusedEditCell, setFocusedEditCell] = useState(null); // { rowIdx, colIdx, empKey }
+  const [editUndoStack, setEditUndoStack] = useState([]);
+  const [editRedoStack, setEditRedoStack] = useState([]);
+  const [gridNotice, setGridNotice] = useState("");
+  const quickSumScopeRef = useRef(null);
+  const tableScrollRef = useRef(null);
+  const inlineEditRef = useRef(null);
+  const inlineEditValueRef = useRef("");
+  const inlineEditCancelledRef = useRef(false);
+  const committedByKeyRef = useRef(false);
+  const internalClipboardRef = useRef(null);
+  const isDraggingFillRef = useRef(false);
+  const latestDragRangeRef = useRef(null);
+  const pendingDirectSavesRef = useRef(0);
+  const [pendingDirectSavesCount, setPendingDirectSavesCount] = useState(0);
+  const refreshDebounceTimerRef = useRef(null);
+  const gridNoticeTimerRef = useRef(null);
+  const applyDirectSalaryChangesRef = useRef(null);
+  const commitInlineSalaryEditRef = useRef(null);
   const { openNotes, openAllNotes, getEntitySummary } = usePulseNotes();
 
-  // Clear optimistic changes on fresh server data
   useEffect(() => {
-    setOptimisticRows({});
+    return () => {
+      if (refreshDebounceTimerRef.current) clearTimeout(refreshDebounceTimerRef.current);
+      if (gridNoticeTimerRef.current) clearTimeout(gridNoticeTimerRef.current);
+    };
+  }, []);
+
+  // Clear optimistic changes on fresh server data unless direct saves are in flight
+  useEffect(() => {
+    if (pendingDirectSavesRef.current === 0) {
+      setOptimisticRows({});
+    }
   }, [salariesData]);
+
+  useEffect(() => {
+    setActiveCell(null);
+    inlineEditRef.current = null;
+    setInlineEdit(null);
+    setCopiedCell(null);
+    setDragRange(null);
+    setFocusedEditCell(null);
+    setUndoStack([]);
+    setRedoStack([]);
+    setEditUndoStack([]);
+    setEditRedoStack([]);
+    setGridNotice("");
+  }, [clientId]);
 
   // Headers: 9 columns from salaries payload or standard defaults
   const headers = useMemo(() => {
@@ -288,6 +354,485 @@ export default function PortalSalariesView({
     return [...current, ...former];
   }, [allEmployees, showFormer]);
 
+  const empOrderMap = useMemo(() => {
+    const map = new Map();
+    displayedEmployees.forEach((emp, idx) => {
+      map.set(emp.empKey, idx);
+    });
+    return map;
+  }, [displayedEmployees]);
+
+  const showGridNotice = useCallback((msg) => {
+    setGridNotice(msg);
+    if (gridNoticeTimerRef.current) clearTimeout(gridNoticeTimerRef.current);
+    gridNoticeTimerRef.current = window.setTimeout(() => {
+      setGridNotice("");
+      gridNoticeTimerRef.current = null;
+    }, 2800);
+  }, []);
+
+  const scheduleDebouncedRefresh = useCallback(() => {
+    if (refreshDebounceTimerRef.current) {
+      clearTimeout(refreshDebounceTimerRef.current);
+    }
+    refreshDebounceTimerRef.current = window.setTimeout(() => {
+      refreshDebounceTimerRef.current = null;
+      if (pendingDirectSavesRef.current === 0 && !inlineEditRef.current) {
+        onRefresh?.();
+      }
+    }, 450);
+  }, [onRefresh]);
+
+  const serializeSalaryForSave = useCallback((val) => {
+    if (val === undefined || val === null) return "";
+    const s = String(val).trim();
+    if (!s || s === "—" || s === "-") return "";
+    if (isAdmin && s.startsWith("=")) return s;
+    const num = Math.round((parseMoney(s, thousandsSeparator) || 0) * 100) / 100;
+    return Number.isFinite(num) ? String(num) : "";
+  }, [isAdmin, thousandsSeparator]);
+
+  const formatSalaryCellDisplay = useCallback((emp, colIdx) => {
+    if (!emp) return "";
+    const raw = isEditing ? (editValues[emp.empKey]?.[colIdx] ?? emp.cells[colIdx]) : emp.cells[colIdx];
+    const str = raw !== undefined && raw !== null ? String(raw) : "";
+    if (colIdx === 2) {
+      if (isAdmin && str.trim().startsWith("=")) return str.trim();
+      const n = parseMoney(str, thousandsSeparator);
+      return formatMoney(n, 0, currencySymbol, thousandsSeparator);
+    }
+    if (colIdx === 4 || colIdx === 5) {
+      return formatToDMmmYy(str);
+    }
+    if (colIdx === 7 || colIdx === 8) {
+      return str.toLowerCase().startsWith("y") ? "Yes" : "No";
+    }
+    return str;
+  }, [isEditing, editValues, isAdmin, thousandsSeparator, currencySymbol]);
+
+  const applyDirectSalaryChanges = useCallback(async (
+    rawChanges,
+    { recordUndo = true, confirmFormulaOverride = false, prebuiltSnapshots = null } = {}
+  ) => {
+    if (isReadOnly || !Array.isArray(rawChanges) || rawChanges.length === 0) return false;
+
+    const rowSnapshots = prebuiltSnapshots || [];
+    if (!prebuiltSnapshots) {
+      const groupedByEmp = new Map();
+      for (const ch of rawChanges) {
+        const emp = ch?.emp || allEmployees.find((e) => e.empKey === ch?.empKey);
+        const colIdx = Number(ch?.colIdx);
+        if (!emp || !Number.isInteger(colIdx) || colIdx < 0 || colIdx >= headers.length) continue;
+        let bucket = groupedByEmp.get(emp.empKey);
+        if (!bucket) {
+          bucket = { emp, prevCells: [...emp.cells], nextCells: [...emp.cells] };
+          groupedByEmp.set(emp.empKey, bucket);
+        }
+        bucket.nextCells[colIdx] = String(ch.nextValue ?? "");
+      }
+
+      for (const bucket of groupedByEmp.values()) {
+        const { emp, prevCells, nextCells } = bucket;
+        if (!String(nextCells[0] || "").trim()) {
+          showGridNotice("Employee name cannot be blank.");
+          continue;
+        }
+        if (!isDelPctValid(nextCells[6])) {
+          setSaveError(`Delivery % must be between 0 and 100 for ${nextCells[0] || prevCells[0] || "Employee"}.`);
+          return false;
+        }
+        const cleanDel = String(nextCells[6] || "").replace(/%/g, "").trim();
+        const delNum = cleanDel === "" ? 0 : Number(cleanDel);
+        nextCells[6] = `${delNum}%`;
+        nextCells[4] = nextCells[4] ? formatToDMmmYy(nextCells[4]) : "";
+        nextCells[5] = nextCells[5] ? formatToDMmmYy(nextCells[5]) : "";
+        nextCells[7] = String(nextCells[7] || "").toLowerCase().startsWith("y") ? "Yes" : "No";
+        nextCells[8] = String(nextCells[8] || "").toLowerCase().startsWith("y") ? "Yes" : "No";
+        if (!(isAdmin && String(nextCells[2] || "").trim().startsWith("="))) {
+          const salNum = parseMoney(nextCells[2], thousandsSeparator);
+          nextCells[2] = formatMoney(salNum, 0, currencySymbol, thousandsSeparator);
+        }
+
+        const preparedEdits = [
+          nextCells[0] || "",
+          nextCells[1] || "",
+          serializeSalaryForSave(nextCells[2]),
+          nextCells[3] || "1.00",
+          nextCells[4],
+          nextCells[5],
+          nextCells[6],
+          nextCells[7],
+          nextCells[8],
+        ];
+        const origPreparedSalary = serializeSalaryForSave(prevCells[2]);
+        const hasChanged = preparedEdits.some((v, idx) => {
+          const origV = idx === 2 ? origPreparedSalary : prevCells[idx];
+          return String(v || "").trim() !== String(origV || "").trim();
+        });
+        if (!hasChanged) continue;
+
+        rowSnapshots.push({
+          empKey: emp.empKey,
+          employeeUuid: emp.employeeUuid || null,
+          prevCells,
+          nextCells,
+          employeeData: {
+            name: preparedEdits[0],
+            role: preparedEdits[1],
+            fteSalary: preparedEdits[2],
+            fte: preparedEdits[3],
+            startDate: preparedEdits[4],
+            endDate: preparedEdits[5],
+            deliveryPct: preparedEdits[6],
+            studentLoan: preparedEdits[7],
+            pension: preparedEdits[8],
+          },
+        });
+      }
+    }
+
+    if (rowSnapshots.length === 0) return false;
+
+    const applyOptimisticSnapshots = (snaps, usePrev = false) => {
+      setOptimisticRows((prev) => {
+        const next = { ...prev };
+        for (const s of snaps) {
+          next[s.empKey] = usePrev ? s.prevCells : s.nextCells;
+        }
+        return next;
+      });
+    };
+
+    if (!prebuiltSnapshots) {
+      applyOptimisticSnapshots(rowSnapshots, false);
+    }
+
+    const keysToMark = rowSnapshots.map((s) => s.empKey);
+    setSavingRowKeys((prev) => {
+      const next = new Set(prev);
+      for (const k of keysToMark) next.add(k);
+      return next;
+    });
+    pendingDirectSavesRef.current += 1;
+    setPendingDirectSavesCount(pendingDirectSavesRef.current);
+    setSaveError(null);
+
+    let anySuccess = false;
+    try {
+      const entityWrites = rowSnapshots.map((s) => ({
+        employeeUuid: s.employeeUuid,
+        employeeData: s.employeeData,
+      }));
+      const res = await fetch("/api/portal/save-table-data", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          clientId,
+          clientName,
+          section: "salaries",
+          entityWrites,
+          ...(confirmFormulaOverride === true ? { confirmFormulaOverride: true } : {}),
+        }),
+      });
+      const resData = await res.json().catch(() => ({}));
+      if (
+        res.status === 409 &&
+        (resData?.requiresFormulaOverride || resData?.formulaOverrideWarning) &&
+        confirmFormulaOverride !== true
+      ) {
+        const rawMsg =
+          resData?.error ||
+          resData?.formulaOverrideWarning ||
+          "This change will overwrite an automatically linked value. Do you want to continue?";
+        const promptMsg = isAdmin ? rawMsg : sanitizeSpreadsheetTerms(rawMsg);
+        if (typeof window !== "undefined" && window.confirm(promptMsg)) {
+          return await applyDirectSalaryChanges(rawChanges, {
+            recordUndo,
+            confirmFormulaOverride: true,
+            prebuiltSnapshots: rowSnapshots,
+          });
+        }
+        applyOptimisticSnapshots(rowSnapshots, true);
+        return false;
+      }
+      if (!res.ok || !resData?.success) {
+        throw new Error(resData?.error || "Failed to save salaries data");
+      }
+
+      anySuccess = true;
+      if (recordUndo) {
+        setUndoStack((prev) => [...prev.slice(-29), rowSnapshots]);
+        setRedoStack([]);
+      }
+      return true;
+    } catch (err) {
+      console.error("Direct save salaries error:", err);
+      applyOptimisticSnapshots(rowSnapshots, true);
+      setSaveError(isAdmin ? (err?.message || "Failed to save salaries.") : sanitizeSpreadsheetTerms(err?.message || "Failed to save salaries."));
+      return false;
+    } finally {
+      setSavingRowKeys((prev) => {
+        const next = new Set(prev);
+        for (const k of keysToMark) next.delete(k);
+        return next;
+      });
+      pendingDirectSavesRef.current = Math.max(0, pendingDirectSavesRef.current - 1);
+      setPendingDirectSavesCount(pendingDirectSavesRef.current);
+      if (anySuccess) {
+        scheduleDebouncedRefresh();
+      }
+    }
+  }, [
+    isReadOnly,
+    allEmployees,
+    headers.length,
+    showGridNotice,
+    isAdmin,
+    thousandsSeparator,
+    currencySymbol,
+    serializeSalaryForSave,
+    clientId,
+    clientName,
+    scheduleDebouncedRefresh,
+  ]);
+
+  useEffect(() => {
+    applyDirectSalaryChangesRef.current = applyDirectSalaryChanges;
+  }, [applyDirectSalaryChanges]);
+
+  const handleDirectUndo = useCallback(async () => {
+    if (isReadOnly || undoStack.length === 0) return;
+    const lastBatch = undoStack[undoStack.length - 1];
+    setUndoStack((prev) => prev.slice(0, -1));
+    const changes = [];
+    for (const snap of lastBatch) {
+      const freshEmp = allEmployees.find((e) => e.empKey === snap.empKey);
+      if (!freshEmp) continue;
+      snap.prevCells.forEach((val, colIdx) => {
+        changes.push({ emp: freshEmp, empKey: snap.empKey, colIdx, nextValue: val });
+      });
+    }
+    if (changes.length === 0) return;
+    const ok = await applyDirectSalaryChanges(changes, { recordUndo: false });
+    if (ok) {
+      setRedoStack((prev) => [...prev.slice(-29), lastBatch]);
+    }
+  }, [isReadOnly, undoStack, allEmployees, applyDirectSalaryChanges]);
+
+  const handleDirectRedo = useCallback(async () => {
+    if (isReadOnly || redoStack.length === 0) return;
+    const nextBatch = redoStack[redoStack.length - 1];
+    setRedoStack((prev) => prev.slice(0, -1));
+    const changes = [];
+    for (const snap of nextBatch) {
+      const freshEmp = allEmployees.find((e) => e.empKey === snap.empKey);
+      if (!freshEmp) continue;
+      snap.nextCells.forEach((val, colIdx) => {
+        changes.push({ emp: freshEmp, empKey: snap.empKey, colIdx, nextValue: val });
+      });
+    }
+    if (changes.length === 0) return;
+    const ok = await applyDirectSalaryChanges(changes, { recordUndo: false });
+    if (ok) {
+      setUndoStack((prev) => [...prev.slice(-29), nextBatch]);
+    }
+  }, [isReadOnly, redoStack, allEmployees, applyDirectSalaryChanges]);
+
+  const startInlineSalaryEdit = useCallback((emp, colIdx, {
+    initialText = null,
+    quickEntry = false,
+    selectAllOnOpen = true,
+    caretAtEnd = false,
+  } = {}) => {
+    if (isReadOnly || isEditing || !emp || colIdx < 0 || colIdx >= headers.length) return;
+    const curDisplay = formatSalaryCellDisplay(emp, colIdx);
+    let seedVal = curDisplay;
+    if (initialText !== null) {
+      seedVal = String(initialText);
+    } else if (colIdx === 2) {
+      if (isAdmin && String(curDisplay).trim().startsWith("=")) {
+        seedVal = String(curDisplay).trim();
+      } else {
+        const curNum = Math.round(parseMoney(curDisplay, thousandsSeparator) * 100) / 100;
+        seedVal = curNum > 0 ? String(curNum) : "";
+      }
+    }
+
+    const nextEdit = {
+      empKey: emp.empKey,
+      colIdx,
+      emp,
+      quickEntry,
+      selectAllOnOpen,
+      caretAtEnd,
+    };
+    inlineEditCancelledRef.current = false;
+    committedByKeyRef.current = false;
+    inlineEditRef.current = nextEdit;
+    inlineEditValueRef.current = seedVal;
+    setInlineEdit(nextEdit);
+    setInlineEditValue(seedVal);
+    setSaveError(null);
+  }, [isReadOnly, isEditing, headers.length, formatSalaryCellDisplay, isAdmin, thousandsSeparator]);
+
+  const commitInlineSalaryEdit = useCallback((navDir = null, { wrapHorizontal = false } = {}) => {
+    const active = inlineEditRef.current;
+    if (!active) return;
+    inlineEditRef.current = null;
+    setInlineEdit(null);
+
+    if (inlineEditCancelledRef.current) {
+      inlineEditCancelledRef.current = false;
+      return;
+    }
+
+    const { empKey, colIdx, emp } = active;
+    const rawVal = String(inlineEditValueRef.current ?? "");
+    const norm = normalizeSalaryGridValue(colIdx, rawVal, {
+      currencySymbol,
+      thousandsSeparator,
+      formatMoneyFn: formatMoney,
+      parseMoneyFn: parseMoney,
+      toInputDateYmdFn: toInputDateYMD,
+      formatToDMmmYyFn: formatToDMmmYy,
+      allowFormula: Boolean(isAdmin),
+    });
+
+    if (!norm.valid) {
+      if (colIdx === 0 && norm.reason === "empty_name") {
+        showGridNotice("Employee name cannot be blank.");
+      } else if (colIdx === 6) {
+        setSaveError("Delivery % must be between 0 and 100.");
+      } else {
+        showGridNotice("Enter a valid value for this column.");
+      }
+    } else {
+      applyDirectSalaryChangesRef.current?.([{ emp, empKey, colIdx, nextValue: norm.value }]);
+    }
+
+    if (navDir) {
+      const curRowIdx = empOrderMap.get(empKey);
+      if (curRowIdx !== undefined && headers.length > 0) {
+        const nextCoord = findNextGridCoordinate({
+          row: curRowIdx,
+          col: colIdx,
+          rowCount: displayedEmployees.length,
+          colCount: headers.length,
+          dir: navDir,
+          wrapHorizontal,
+          isEditable: () => true,
+        });
+        if (nextCoord) {
+          const nextEmp = displayedEmployees[nextCoord.row];
+          if (nextEmp) {
+            setActiveCell({ empKey: nextEmp.empKey, colIdx: nextCoord.col });
+            startInlineSalaryEdit(nextEmp, nextCoord.col, {
+              quickEntry: true,
+              selectAllOnOpen: true,
+              caretAtEnd: false,
+            });
+          }
+        }
+      }
+    }
+  }, [
+    currencySymbol,
+    thousandsSeparator,
+    isAdmin,
+    showGridNotice,
+    empOrderMap,
+    headers.length,
+    displayedEmployees,
+    startInlineSalaryEdit,
+  ]);
+
+  useEffect(() => {
+    commitInlineSalaryEditRef.current = commitInlineSalaryEdit;
+  }, [commitInlineSalaryEdit]);
+
+  const handleCopyActiveCell = useCallback((target = activeCell, writeSystemClipboard = true) => {
+    if (!target) return false;
+    const rIdx = empOrderMap.get(target.empKey);
+    const emp = rIdx !== undefined ? displayedEmployees[rIdx] : null;
+    if (!emp || target.colIdx < 0 || target.colIdx >= headers.length) return false;
+    const copyStr = formatSalaryCellDisplay(emp, target.colIdx);
+    const clipEntry = { value: copyStr, colIdx: target.colIdx, syncedToSystem: false };
+    internalClipboardRef.current = clipEntry;
+    setCopiedCell({ empKey: target.empKey, colIdx: target.colIdx, value: copyStr });
+    if (writeSystemClipboard && typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(copyStr).then(() => {
+        if (internalClipboardRef.current === clipEntry) {
+          clipEntry.syncedToSystem = true;
+        }
+      }).catch(() => { });
+    }
+    return true;
+  }, [activeCell, empOrderMap, displayedEmployees, headers.length, formatSalaryCellDisplay]);
+
+  const applyPasteToActiveCell = useCallback((clipText = "") => {
+    if (isReadOnly || !activeCell) return;
+    const startRow = empOrderMap.get(activeCell.empKey);
+    if (startRow === undefined) return;
+    const startCol = activeCell.colIdx;
+    const internal = internalClipboardRef.current;
+    const trimmedClip = String(clipText ?? "").trim();
+
+    let effectiveText = clipText;
+    if ((!trimmedClip || (internal && (!internal.syncedToSystem || trimmedClip === String(internal.value).trim()))) && internal) {
+      effectiveText = internal.value;
+    }
+
+    const { grid, truncated } = parseClipboardTsvGrid(effectiveText);
+    if (grid.length === 0) return;
+
+    const { targets } = buildTsvPasteTargets(grid, {
+      startRow,
+      startCol,
+      rowCount: displayedEmployees.length,
+      colCount: headers.length,
+      isEditable: () => true,
+    });
+
+    const changes = [];
+    let skippedInvalid = 0;
+    for (const t of targets) {
+      const emp = displayedEmployees[t.row];
+      if (!emp) continue;
+      const norm = normalizeSalaryGridValue(t.col, t.rawValue, {
+        currencySymbol,
+        thousandsSeparator,
+        formatMoneyFn: formatMoney,
+        parseMoneyFn: parseMoney,
+        toInputDateYmdFn: toInputDateYMD,
+        formatToDMmmYyFn: formatToDMmmYy,
+        allowFormula: Boolean(isAdmin),
+      });
+      if (!norm.valid) {
+        skippedInvalid += 1;
+        continue;
+      }
+      changes.push({ emp, empKey: emp.empKey, colIdx: t.col, nextValue: norm.value });
+    }
+
+    if (changes.length > 0) {
+      applyDirectSalaryChangesRef.current?.(changes);
+    }
+    const notes = [];
+    if (skippedInvalid > 0) notes.push(`Skipped ${skippedInvalid} invalid ${skippedInvalid === 1 ? "value" : "values"}`);
+    if (truncated) notes.push("Paste capped at 500 entries");
+    if (notes.length > 0) showGridNotice(notes.join(" · "));
+  }, [
+    isReadOnly,
+    activeCell,
+    empOrderMap,
+    displayedEmployees,
+    headers.length,
+    currencySymbol,
+    thousandsSeparator,
+    isAdmin,
+    showGridNotice,
+  ]);
+
   const handleStartEdit = () => {
     if (isReadOnly) return;
     const initial = {};
@@ -304,6 +849,14 @@ export default function PortalSalariesView({
       copy[8] = String(copy[8] || "").toLowerCase().startsWith("y") ? "Yes" : "No";
       initial[emp.empKey] = copy;
     });
+    setActiveCell(null);
+    inlineEditRef.current = null;
+    setInlineEdit(null);
+    setCopiedCell(null);
+    setDragRange(null);
+    setFocusedEditCell(null);
+    setEditUndoStack([]);
+    setEditRedoStack([]);
     setEditValues(initial);
     setIsEditing(true);
     setSaveError(null);
@@ -312,6 +865,10 @@ export default function PortalSalariesView({
   const handleCancelEdit = () => {
     setIsEditing(false);
     setEditValues({});
+    setEditUndoStack([]);
+    setEditRedoStack([]);
+    setFocusedEditCell(null);
+    setDragRange(null);
     setSaveError(null);
   };
 
@@ -327,14 +884,408 @@ export default function PortalSalariesView({
     });
   };
 
-  const serializeSalaryForSave = (val) => {
-    if (val === undefined || val === null) return "";
-    const s = String(val).trim();
-    if (!s || s === "—" || s === "-") return "";
-    if (isAdmin && s.startsWith("=")) return s;
-    const num = Math.round((parseMoney(s, thousandsSeparator) || 0) * 100) / 100;
-    return Number.isFinite(num) ? String(num) : "";
-  };
+  const pushEditSnapshot = useCallback((snapshot) => {
+    setEditUndoStack((prev) => [
+      ...prev.slice(-29),
+      structuredClone ? structuredClone(snapshot) : JSON.parse(JSON.stringify(snapshot)),
+    ]);
+    setEditRedoStack([]);
+  }, []);
+
+  const handleBatchEditUndo = useCallback(() => {
+    if (!isEditing || editUndoStack.length === 0) return;
+    const prevSnap = editUndoStack[editUndoStack.length - 1];
+    setEditUndoStack((prev) => prev.slice(0, -1));
+    setEditRedoStack((prev) => [
+      ...prev.slice(-29),
+      structuredClone ? structuredClone(editValues) : JSON.parse(JSON.stringify(editValues)),
+    ]);
+    setEditValues(prevSnap || {});
+  }, [isEditing, editUndoStack, editValues]);
+
+  const handleBatchEditRedo = useCallback(() => {
+    if (!isEditing || editRedoStack.length === 0) return;
+    const nextSnap = editRedoStack[editRedoStack.length - 1];
+    setEditRedoStack((prev) => prev.slice(0, -1));
+    setEditUndoStack((prev) => [
+      ...prev.slice(-29),
+      structuredClone ? structuredClone(editValues) : JSON.parse(JSON.stringify(editValues)),
+    ]);
+    setEditValues(nextSnap || {});
+  }, [isEditing, editRedoStack, editValues]);
+
+  const applyBatchEditUpdates = useCallback((updates) => {
+    if (!isEditing || isReadOnly || updates.length === 0) return;
+    pushEditSnapshot(editValues);
+    const next = { ...editValues };
+    for (const u of updates) {
+      const curRow = next[u.empKey] ? [...next[u.empKey]] : [...(u.emp?.cells || new Array(9).fill(""))];
+      curRow[u.colIdx] = u.value;
+      next[u.empKey] = curRow;
+    }
+    setEditValues(next);
+  }, [isEditing, isReadOnly, pushEditSnapshot, editValues]);
+
+  const handleBatchEditPaste = useCallback((e, startRow, startCol) => {
+    const clipText = e.clipboardData?.getData("text/plain") ?? "";
+    if (!clipText.includes("\t") && !clipText.includes("\n") && !clipText.includes("\r")) {
+      return;
+    }
+    e.preventDefault();
+    const { grid, truncated } = parseClipboardTsvGrid(clipText);
+    if (grid.length === 0) return;
+
+    const { targets } = buildTsvPasteTargets(grid, {
+      startRow,
+      startCol,
+      rowCount: displayedEmployees.length,
+      colCount: headers.length,
+      isEditable: () => true,
+    });
+
+    const updates = [];
+    let skippedInvalid = 0;
+    for (const t of targets) {
+      const emp = displayedEmployees[t.row];
+      if (!emp) continue;
+      const norm = normalizeSalaryGridValue(t.col, t.rawValue, {
+        currencySymbol,
+        thousandsSeparator,
+        formatMoneyFn: formatMoney,
+        parseMoneyFn: parseMoney,
+        toInputDateYmdFn: toInputDateYMD,
+        formatToDMmmYyFn: formatToDMmmYy,
+        allowFormula: Boolean(isAdmin),
+      });
+      if (!norm.valid) {
+        skippedInvalid += 1;
+        continue;
+      }
+      updates.push({ emp, empKey: emp.empKey, colIdx: t.col, value: norm.value });
+    }
+    if (updates.length > 0) {
+      applyBatchEditUpdates(updates);
+    }
+    const notes = [];
+    if (skippedInvalid > 0) notes.push(`Skipped ${skippedInvalid} invalid ${skippedInvalid === 1 ? "value" : "values"}`);
+    if (truncated) notes.push("Paste capped at 500 entries");
+    if (notes.length > 0) showGridNotice(notes.join(" · "));
+  }, [
+    displayedEmployees,
+    headers.length,
+    currencySymbol,
+    thousandsSeparator,
+    isAdmin,
+    applyBatchEditUpdates,
+    showGridNotice,
+  ]);
+
+  const handleDragFillMouseDown = useCallback((e, emp, rowIdx, colIdx) => {
+    if (isReadOnly || rowIdx === undefined || rowIdx < 0) return;
+    const constraints = resolveSalaryDragConstraints(colIdx);
+    if (!constraints.allowed) return;
+    e.stopPropagation();
+    e.preventDefault();
+
+    const scroller = tableScrollRef.current;
+    isDraggingFillRef.current = true;
+    const initialRange = {
+      startRow: rowIdx,
+      startCol: colIdx,
+      endRow: rowIdx,
+      endCol: colIdx,
+      axis: "col",
+    };
+    latestDragRangeRef.current = initialRange;
+    setDragRange(initialRange);
+
+    const handleWindowMouseMove = (moveEvent) => {
+      if (!isDraggingFillRef.current) return;
+      if (scroller) {
+        const rect = scroller.getBoundingClientRect();
+        if (moveEvent.clientX > rect.right - 40) scroller.scrollLeft += 18;
+        else if (moveEvent.clientX < rect.left + 40) scroller.scrollLeft -= 18;
+      }
+      if (typeof window !== "undefined") {
+        if (moveEvent.clientY > window.innerHeight - 48) window.scrollBy(0, 18);
+        else if (moveEvent.clientY < 64) window.scrollBy(0, -18);
+      }
+
+      const targetElem = document.elementFromPoint(moveEvent.clientX, moveEvent.clientY);
+      const cellElem = targetElem?.closest("[data-portal-sal-row][data-portal-sal-col]");
+      if (cellElem) {
+        const hoverRow = parseInt(cellElem.getAttribute("data-portal-sal-row"), 10);
+        const hoverCol = parseInt(cellElem.getAttribute("data-portal-sal-col"), 10);
+        if (!Number.isNaN(hoverRow) && !Number.isNaN(hoverCol)) {
+          const nextRange = computeDragFillRange(rowIdx, colIdx, hoverRow, hoverCol, constraints);
+          latestDragRangeRef.current = nextRange;
+          setDragRange(nextRange);
+        }
+      }
+    };
+
+    const handleWindowMouseUp = () => {
+      isDraggingFillRef.current = false;
+      window.removeEventListener("mousemove", handleWindowMouseMove);
+      window.removeEventListener("mouseup", handleWindowMouseUp);
+
+      const finalRange = latestDragRangeRef.current;
+      latestDragRangeRef.current = null;
+      setDragRange(null);
+      if (!finalRange) return;
+
+      const srcDisplay = formatSalaryCellDisplay(emp, colIdx);
+      const { targets } = buildDragFillTargets(finalRange, {
+        rowCount: displayedEmployees.length,
+        colCount: headers.length,
+        isEditable: (_, c) => c > 0,
+      });
+      if (targets.length === 0) return;
+
+      if (isEditing) {
+        const updates = targets.map((t) => {
+          const tgtEmp = displayedEmployees[t.row];
+          return { emp: tgtEmp, empKey: tgtEmp.empKey, colIdx: t.col, value: srcDisplay };
+        });
+        applyBatchEditUpdates(updates);
+      } else {
+        const changes = targets.map((t) => {
+          const tgtEmp = displayedEmployees[t.row];
+          return { emp: tgtEmp, empKey: tgtEmp.empKey, colIdx: t.col, nextValue: srcDisplay };
+        });
+        applyDirectSalaryChangesRef.current?.(changes);
+      }
+    };
+
+    window.addEventListener("mousemove", handleWindowMouseMove);
+    window.addEventListener("mouseup", handleWindowMouseUp);
+  }, [isReadOnly, formatSalaryCellDisplay, displayedEmployees, headers.length, isEditing, applyBatchEditUpdates]);
+
+  // Keyboard navigation, copy/paste, direct typing & undo/redo for Salaries (default view)
+  useEffect(() => {
+    if (isEditing) return undefined;
+
+    const hasOpenDialog = () =>
+      Boolean(
+        inlineEdit ||
+        (typeof document !== "undefined" && document.querySelector('[role="dialog"]'))
+      );
+
+    const isTypingInFormControl = () => {
+      const el = typeof document !== "undefined" ? document.activeElement : null;
+      if (!el) return false;
+      const tag = el.tagName;
+      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;
+    };
+
+    const handleKeyDown = (e) => {
+      if (hasOpenDialog() || isTypingInFormControl()) return;
+
+      if (e.key === "Escape") {
+        if (copiedCell) {
+          setCopiedCell(null);
+          return;
+        }
+        if (activeCell) {
+          setActiveCell(null);
+        }
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !e.shiftKey) {
+        if (isReadOnly) return;
+        e.preventDefault();
+        handleDirectUndo();
+        return;
+      }
+
+      if (
+        ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") ||
+        ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "z")
+      ) {
+        if (isReadOnly) return;
+        e.preventDefault();
+        handleDirectRedo();
+        return;
+      }
+
+      if (!activeCell) return;
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c") {
+        const selection = typeof window !== "undefined" ? window.getSelection()?.toString() : "";
+        if (!selection) {
+          handleCopyActiveCell(activeCell, true);
+        }
+        return;
+      }
+
+      const curRowIdx = empOrderMap.get(activeCell.empKey);
+      if (curRowIdx !== undefined && headers.length > 0) {
+        let navDir = null;
+        if (e.key === "Tab") navDir = e.shiftKey ? "left" : "right";
+        else if (e.key === "ArrowRight") navDir = "right";
+        else if (e.key === "ArrowLeft") navDir = "left";
+        else if (e.key === "ArrowDown") navDir = "down";
+        else if (e.key === "ArrowUp") navDir = "up";
+
+        if (navDir) {
+          const nextCoord = findNextGridCoordinate({
+            row: curRowIdx,
+            col: activeCell.colIdx,
+            rowCount: displayedEmployees.length,
+            colCount: headers.length,
+            dir: navDir,
+            wrapHorizontal: e.key === "Tab",
+            isEditable: () => true,
+          });
+          if (nextCoord) {
+            e.preventDefault();
+            const nextEmp = displayedEmployees[nextCoord.row];
+            if (nextEmp) {
+              setActiveCell({ empKey: nextEmp.empKey, colIdx: nextCoord.col });
+            }
+          }
+          return;
+        }
+      }
+
+      if (isReadOnly || curRowIdx === undefined) return;
+      const emp = displayedEmployees[curRowIdx];
+      if (!emp) return;
+      const cIdx = activeCell.colIdx;
+
+      if (e.key === "Enter" || e.key === "F2") {
+        e.preventDefault();
+        startInlineSalaryEdit(emp, cIdx, {
+          quickEntry: e.key === "Enter",
+          selectAllOnOpen: e.key === "Enter",
+          caretAtEnd: e.key === "F2",
+        });
+        return;
+      }
+
+      if (e.key === "Delete" || e.key === "Backspace") {
+        e.preventDefault();
+        if (cIdx === 0) {
+          showGridNotice("Employee name cannot be cleared with Delete.");
+          return;
+        }
+        const clearVal = cIdx === 2
+          ? formatMoney(0, 0, currencySymbol, thousandsSeparator)
+          : cIdx === 3
+            ? "1.00"
+            : cIdx === 6
+              ? "0%"
+              : (cIdx === 7 || cIdx === 8)
+                ? "No"
+                : "";
+        applyDirectSalaryChangesRef.current?.([{ emp, empKey: emp.empKey, colIdx: cIdx, nextValue: clearVal }]);
+        return;
+      }
+
+      if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (cIdx === 7 || cIdx === 8) {
+          const kLower = e.key.toLowerCase();
+          if (kLower === "y" || kLower === "n") {
+            e.preventDefault();
+            applyDirectSalaryChangesRef.current?.([{
+              emp,
+              empKey: emp.empKey,
+              colIdx: cIdx,
+              nextValue: kLower === "y" ? "Yes" : "No",
+            }]);
+          }
+          return;
+        }
+        if (cIdx === 0 || cIdx === 1) {
+          if (isPrintableQuickEntryKey(e)) {
+            e.preventDefault();
+            startInlineSalaryEdit(emp, cIdx, {
+              initialText: e.key,
+              quickEntry: true,
+              selectAllOnOpen: false,
+              caretAtEnd: true,
+            });
+          }
+          return;
+        }
+        if (cIdx === 2) {
+          if (/^[0-9.]$/.test(e.key) || e.key === currencySymbol || (isAdmin && e.key === "=")) {
+            e.preventDefault();
+            startInlineSalaryEdit(emp, cIdx, {
+              initialText: e.key === currencySymbol ? "" : e.key,
+              quickEntry: true,
+              selectAllOnOpen: false,
+              caretAtEnd: true,
+            });
+          }
+          return;
+        }
+        if (cIdx === 3 || cIdx === 6) {
+          if (/^[0-9.%]$/.test(e.key)) {
+            e.preventDefault();
+            startInlineSalaryEdit(emp, cIdx, {
+              initialText: e.key,
+              quickEntry: true,
+              selectAllOnOpen: false,
+              caretAtEnd: true,
+            });
+          }
+        }
+      }
+    };
+
+    const handleCopyEvent = (e) => {
+      if (hasOpenDialog() || isTypingInFormControl() || !activeCell) return;
+      const selection = typeof window !== "undefined" ? window.getSelection()?.toString() : "";
+      if (selection) return;
+      const rIdx = empOrderMap.get(activeCell.empKey);
+      const emp = rIdx !== undefined ? displayedEmployees[rIdx] : null;
+      if (!emp) return;
+      const copyStr = formatSalaryCellDisplay(emp, activeCell.colIdx);
+      if (e.clipboardData) {
+        e.preventDefault();
+        e.clipboardData.setData("text/plain", copyStr);
+      }
+      internalClipboardRef.current = { value: copyStr, colIdx: activeCell.colIdx, syncedToSystem: true };
+      setCopiedCell({ empKey: activeCell.empKey, colIdx: activeCell.colIdx, value: copyStr });
+    };
+
+    const handlePasteEvent = (e) => {
+      if (hasOpenDialog() || isTypingInFormControl() || !activeCell || isReadOnly) return;
+      e.preventDefault();
+      const clipText = e.clipboardData?.getData("text/plain") ?? "";
+      applyPasteToActiveCell(clipText);
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("copy", handleCopyEvent);
+    window.addEventListener("paste", handlePasteEvent);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("copy", handleCopyEvent);
+      window.removeEventListener("paste", handlePasteEvent);
+    };
+  }, [
+    isEditing,
+    inlineEdit,
+    copiedCell,
+    activeCell,
+    isReadOnly,
+    handleDirectUndo,
+    handleDirectRedo,
+    handleCopyActiveCell,
+    empOrderMap,
+    headers.length,
+    displayedEmployees,
+    startInlineSalaryEdit,
+    showGridNotice,
+    currencySymbol,
+    thousandsSeparator,
+    isAdmin,
+    formatSalaryCellDisplay,
+    applyPasteToActiveCell,
+  ]);
 
   const handleSaveData = async (confirmFormulaOverride = false) => {
     if (isReadOnly) return;
@@ -498,7 +1449,7 @@ export default function PortalSalariesView({
   const colWidths = ["18%", "18%", "11%", "7%", "11%", "11%", "8%", "8%", "8%"];
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "1rem", width: "100%", fontFamily: "var(--font-pulse-sans)" }}>
+    <div ref={quickSumScopeRef} style={{ display: "flex", flexDirection: "column", gap: "1rem", width: "100%", fontFamily: "var(--font-pulse-sans)" }}>
       {/* Action Bar */}
       <div
         className="portal-page-header"
@@ -526,6 +1477,84 @@ export default function PortalSalariesView({
 
           {/* Actions */}
           <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            {!isReadOnly && pendingDirectSavesCount > 0 && (
+              <span
+                style={{
+                  fontSize: "11.5px",
+                  fontWeight: 600,
+                  color: "#0047AB",
+                  background: "#eff6ff",
+                  border: "1px solid #bfdbfe",
+                  borderRadius: "999px",
+                  padding: "3px 9px",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "5px",
+                }}
+              >
+                <Spinner size={11} color="#0047AB" />
+                <span>Saving...</span>
+              </span>
+            )}
+
+            {!isReadOnly && (
+              isEditing ? (editUndoStack.length > 0 || editRedoStack.length > 0) : (undoStack.length > 0 || redoStack.length > 0)
+            ) && (
+              <div style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                <button
+                  type="button"
+                  onClick={isEditing ? handleBatchEditUndo : handleDirectUndo}
+                  disabled={isEditing ? editUndoStack.length === 0 : undoStack.length === 0}
+                  title="Undo (Ctrl+Z)"
+                  aria-label="Undo"
+                  style={{
+                    background: "#ffffff",
+                    border: "1px solid #cbd5e1",
+                    color: (isEditing ? editUndoStack.length === 0 : undoStack.length === 0) ? "#94a3b8" : "#334155",
+                    padding: "4px 8px",
+                    borderRadius: "6px",
+                    fontSize: "12px",
+                    fontWeight: 600,
+                    cursor: (isEditing ? editUndoStack.length === 0 : undoStack.length === 0) ? "default" : "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "4px",
+                  }}
+                >
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M3 7v6h6" />
+                    <path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13" />
+                  </svg>
+                  <span>Undo</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={isEditing ? handleBatchEditRedo : handleDirectRedo}
+                  disabled={isEditing ? editRedoStack.length === 0 : redoStack.length === 0}
+                  title="Redo (Ctrl+Y)"
+                  aria-label="Redo"
+                  style={{
+                    background: "#ffffff",
+                    border: "1px solid #cbd5e1",
+                    color: (isEditing ? editRedoStack.length === 0 : redoStack.length === 0) ? "#94a3b8" : "#334155",
+                    padding: "4px 8px",
+                    borderRadius: "6px",
+                    fontSize: "12px",
+                    fontWeight: 600,
+                    cursor: (isEditing ? editRedoStack.length === 0 : redoStack.length === 0) ? "default" : "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "4px",
+                  }}
+                >
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M21 7v6h-6" />
+                    <path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3L21 13" />
+                  </svg>
+                  <span>Redo</span>
+                </button>
+              </div>
+            )}
             {isEditing ? (
               <>
                 <button
@@ -732,6 +1761,24 @@ export default function PortalSalariesView({
         </div>
       )}
 
+      {gridNotice && (
+        <div
+          role="status"
+          aria-live="polite"
+          style={{
+            background: "#fffbeb",
+            border: "1px solid #fde68a",
+            borderRadius: "6px",
+            padding: "0.5rem 0.85rem",
+            color: "#92400e",
+            fontSize: "12px",
+            fontWeight: 600,
+          }}
+        >
+          {gridNotice}
+        </div>
+      )}
+
       {/* Mobile horizontal scroll hint */}
       <div className="portal-table-scroll-hint">Scroll sideways to view all columns →</div>
 
@@ -746,7 +1793,7 @@ export default function PortalSalariesView({
           width: "100%",
         }}
       >
-        <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch", width: "100%" }}>
+        <div ref={tableScrollRef} style={{ overflowX: "auto", WebkitOverflowScrolling: "touch", width: "100%" }}>
           <table
             style={{
               width: "100%",
@@ -833,39 +1880,116 @@ export default function PortalSalariesView({
                         const isDelCol = cIdx === 6;
                         const delInvalid = isEditing && isDelCol && !isDelPctValid(cellVal);
 
+                        const isActiveBox = !isEditing && activeCell?.empKey === emp.empKey && activeCell?.colIdx === cIdx;
+                        const isInlineEditingBox = !isEditing && inlineEdit?.empKey === emp.empKey && inlineEdit?.colIdx === cIdx;
+                        const isCopiedBox = !isEditing && copiedCell?.empKey === emp.empKey && copiedCell?.colIdx === cIdx;
+                        const isSavingRow = savingRowKeys.has(emp.empKey);
+                        const dragState = isCellInDragFillRange(dragRange, rIdx, cIdx);
+                        const isDragTarget = dragState.isTarget;
+                        const isFocusedEdit = isEditing && focusedEditCell?.empKey === emp.empKey && focusedEditCell?.colIdx === cIdx;
+                        const canDragFromCol = resolveSalaryDragConstraints(cIdx).allowed;
+                        const showFillHandle = !isReadOnly && canDragFromCol && !isInlineEditingBox && (isActiveBox || isFocusedEdit);
+                        const dragPreviewVal = isDragTarget && dragRange
+                          ? formatSalaryCellDisplay(displayedEmployees[dragRange.startRow], dragRange.startCol)
+                          : null;
+
+                        const sumProps = cIdx === 2
+                          ? {
+                              "data-sum-key": `sal_amt:${emp.empKey}`,
+                              "data-sum-value": parseMoney(cellVal, thousandsSeparator),
+                              "data-sum-currency": currencySymbol,
+                              "data-sum-thousands": thousandsSeparator,
+                              "data-sum-decimals": "0",
+                            }
+                          : cIdx === 6
+                            ? {
+                                "data-sum-key": `sal_del:${emp.empKey}`,
+                                "data-sum-value": parseFloat(String(cellVal || "0").replace(/%/g, "")) || 0,
+                                "data-sum-unit": "percent",
+                                "data-sum-decimals": "0",
+                              }
+                            : {};
+
                         return (
                           <td
                             key={cIdx}
+                            data-portal-sal-row={rIdx}
+                            data-portal-sal-col={cIdx}
+                            {...sumProps}
+                            onClick={() => {
+                              if (isEditing || isInlineEditingBox) return;
+                              const wasActive = isActiveBox;
+                              setActiveCell({ empKey: emp.empKey, colIdx: cIdx });
+                              if (wasActive && !isReadOnly) {
+                                startInlineSalaryEdit(emp, cIdx);
+                              }
+                            }}
+                            onDoubleClick={() => {
+                              if (isEditing || isReadOnly) return;
+                              setActiveCell({ empKey: emp.empKey, colIdx: cIdx });
+                              startInlineSalaryEdit(emp, cIdx);
+                            }}
                             style={{
-                              padding: isEditing ? "3px 4px" : "6px 8px",
-                              textAlign: isCenter ? "center" : isRight ? "right" : "left",
-                              color: isFirstCol ? "#0f172a" : "#334155",
-                              fontWeight: isFirstCol ? 600 : 400,
-                              fontSize: "12px",
-                              position: isFirstCol ? "sticky" : "static",
+                              position: isFirstCol ? "sticky" : "relative",
                               left: isFirstCol ? 0 : "auto",
-                              background: isFirstCol
-                                ? isFormer
-                                  ? "#f8fafc"
-                                  : rIdx % 2 === 0
-                                  ? "#ffffff"
-                                  : "#fbfcfe"
-                                : "transparent",
+                              padding: (isEditing || isInlineEditingBox) ? "3px 4px" : "6px 8px",
+                              textAlign: isCenter ? "center" : isRight ? "right" : "left",
+                              color: isDragTarget ? "#1d4ed8" : isFirstCol ? "#0f172a" : "#334155",
+                              fontWeight: isDragTarget ? 700 : isFirstCol ? 600 : 400,
+                              fontSize: "12px",
+                              background: isDragTarget
+                                ? "#dbeafe"
+                                : isActiveBox
+                                  ? "#eff6ff"
+                                  : isFirstCol
+                                    ? isFormer
+                                      ? "#f8fafc"
+                                      : rIdx % 2 === 0
+                                        ? "#ffffff"
+                                        : "#fbfcfe"
+                                    : "transparent",
+                              boxShadow: isDragTarget
+                                ? "inset 0 0 0 1.5px #2563eb"
+                                : isActiveBox
+                                  ? "inset 0 0 0 1.5px #0047AB"
+                                  : "none",
+                              outline: isCopiedBox && !isActiveBox ? "1.5px dashed #0047AB" : "none",
+                              outlineOffset: "-2px",
                               zIndex: isFirstCol ? 5 : 0,
                               borderRight: isFirstCol ? "1px solid #e2e8f0" : "none",
                               whiteSpace: "nowrap",
-                              overflow: "hidden",
-                              textOverflow: "ellipsis",
+                              cursor: isEditing || isReadOnly ? undefined : "pointer",
+                              userSelect: "none",
                             }}
+                            title={
+                              isEditing || isReadOnly
+                                ? undefined
+                                : "Click to select, double-click or type to edit, Ctrl+C/V to copy & paste"
+                            }
                           >
                             {isEditing ? (
                               cIdx === 4 || cIdx === 5 ? (
                                 // Start date & End date calendar selector (ensures valid dates chosen, formatted as d-Mmm-yy)
                                 <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "2px", width: "100%" }}>
                                   <DateInput
+                                    data-grid-id="portal-salaries"
+                                    data-grid-row={rIdx}
+                                    data-grid-col={cIdx}
                                     outputFormat="sheet"
-                                    value={cellVal || ""}
+                                    value={(isDragTarget && dragPreviewVal !== null ? dragPreviewVal : cellVal) || ""}
+                                    onFocus={() => setFocusedEditCell({ rowIdx: rIdx, colIdx: cIdx, empKey: emp.empKey })}
                                     onChange={(e) => handleCellChange(emp.empKey, cIdx, e.target.value)}
+                                    onKeyDown={(e) => {
+                                      handleAlwaysRenderedGridKeyDown(e, {
+                                        row: rIdx,
+                                        col: cIdx,
+                                        rowCount: displayedEmployees.length,
+                                        colCount: headers.length,
+                                        gridId: "portal-salaries",
+                                        allowVertical: true,
+                                        wrapHorizontal: e.key === "Tab",
+                                      });
+                                    }}
                                     title={cellVal ? formatToDMmmYy(cellVal) : "Select date"}
                                     style={{
                                       ...inlineInputStyle,
@@ -884,8 +2008,23 @@ export default function PortalSalariesView({
                               ) : cIdx === 7 || cIdx === 8 ? (
                                 // St loan? & Pens? simple Yes/No drop-down boxes
                                 <select
-                                  value={String(cellVal || "").toLowerCase().startsWith("y") ? "Yes" : "No"}
+                                  data-grid-id="portal-salaries"
+                                  data-grid-row={rIdx}
+                                  data-grid-col={cIdx}
+                                  value={String((isDragTarget && dragPreviewVal !== null ? dragPreviewVal : cellVal) || "").toLowerCase().startsWith("y") ? "Yes" : "No"}
+                                  onFocus={() => setFocusedEditCell({ rowIdx: rIdx, colIdx: cIdx, empKey: emp.empKey })}
                                   onChange={(e) => handleCellChange(emp.empKey, cIdx, e.target.value)}
+                                  onKeyDown={(e) => {
+                                    handleAlwaysRenderedGridKeyDown(e, {
+                                      row: rIdx,
+                                      col: cIdx,
+                                      rowCount: displayedEmployees.length,
+                                      colCount: headers.length,
+                                      gridId: "portal-salaries",
+                                      allowVertical: true,
+                                      wrapHorizontal: e.key === "Tab",
+                                    });
+                                  }}
                                   style={{
                                     ...inlineInputStyle,
                                     padding: "3px 4px",
@@ -901,12 +2040,33 @@ export default function PortalSalariesView({
                                 // Text/Currency/Number inputs
                                 <input
                                   type="text"
+                                  data-grid-id="portal-salaries"
+                                  data-grid-row={rIdx}
+                                  data-grid-col={cIdx}
                                   value={
-                                    cIdx === 2 && typeof cellVal === "string" && cellVal.includes("£") && currencySymbol !== "£"
-                                      ? formatMoney(parseMoney(cellVal, thousandsSeparator), 0, currencySymbol, thousandsSeparator)
-                                      : cellVal
+                                    isDragTarget && dragPreviewVal !== null
+                                      ? dragPreviewVal
+                                      : cIdx === 2 && typeof cellVal === "string" && cellVal.includes("£") && currencySymbol !== "£"
+                                        ? formatMoney(parseMoney(cellVal, thousandsSeparator), 0, currencySymbol, thousandsSeparator)
+                                        : cellVal
                                   }
+                                  onFocus={(e) => {
+                                    setFocusedEditCell({ rowIdx: rIdx, colIdx: cIdx, empKey: emp.empKey });
+                                    e.target.select();
+                                  }}
                                   onChange={(e) => handleCellChange(emp.empKey, cIdx, e.target.value)}
+                                  onKeyDown={(e) => {
+                                    handleAlwaysRenderedGridKeyDown(e, {
+                                      row: rIdx,
+                                      col: cIdx,
+                                      rowCount: displayedEmployees.length,
+                                      colCount: headers.length,
+                                      gridId: "portal-salaries",
+                                      allowVertical: true,
+                                      wrapHorizontal: e.key === "Tab",
+                                    });
+                                  }}
+                                  onPaste={(e) => handleBatchEditPaste(e, rIdx, cIdx)}
                                   placeholder={isDelCol ? "e.g. 100%" : ""}
                                   style={{
                                     ...inlineInputStyle,
@@ -917,16 +2077,188 @@ export default function PortalSalariesView({
                                   title={delInvalid ? "Delivery % must be between 0 and 100" : undefined}
                                 />
                               )
+                            ) : isInlineEditingBox ? (
+                              cIdx === 4 || cIdx === 5 ? (
+                                <DateInput
+                                  key={`sal-inline-date-${emp.empKey}-${cIdx}`}
+                                  outputFormat="sheet"
+                                  autoFocus
+                                  value={inlineEditValue || ""}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onDoubleClick={(e) => e.stopPropagation()}
+                                  onChange={(e, formatted) => {
+                                    const nextVal = formatted !== undefined ? formatted : e.target.value;
+                                    inlineEditValueRef.current = nextVal;
+                                    setInlineEditValue(nextVal);
+                                  }}
+                                  onKeyDown={(e) => {
+                                    const navAction = resolveSpreadsheetKeyAction(e, {
+                                      quickEntryMode: false,
+                                      allowVertical: true,
+                                      allowTab: true,
+                                    });
+                                    if (!navAction) return;
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    committedByKeyRef.current = true;
+                                    if (navAction.action === "cancel") {
+                                      inlineEditCancelledRef.current = true;
+                                      inlineEditRef.current = null;
+                                      setInlineEdit(null);
+                                      return;
+                                    }
+                                    commitInlineSalaryEditRef.current?.(navAction.dir, { wrapHorizontal: e.key === "Tab" });
+                                  }}
+                                  onBlur={() => {
+                                    if (committedByKeyRef.current) {
+                                      committedByKeyRef.current = false;
+                                      return;
+                                    }
+                                    commitInlineSalaryEditRef.current?.(null);
+                                  }}
+                                  style={{
+                                    ...inlineInputStyle,
+                                    padding: "2px 3px",
+                                    fontSize: "11px",
+                                    cursor: "pointer",
+                                    textAlign: "center",
+                                    border: "1.5px solid #0047AB",
+                                  }}
+                                />
+                              ) : cIdx === 7 || cIdx === 8 ? (
+                                <select
+                                  autoFocus
+                                  value={String(inlineEditValue || "").toLowerCase().startsWith("y") ? "Yes" : "No"}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onDoubleClick={(e) => e.stopPropagation()}
+                                  onChange={(e) => {
+                                    inlineEditValueRef.current = e.target.value;
+                                    setInlineEditValue(e.target.value);
+                                  }}
+                                  onKeyDown={(e) => {
+                                    const navAction = resolveSpreadsheetKeyAction(e, {
+                                      quickEntryMode: false,
+                                      allowVertical: true,
+                                      allowTab: true,
+                                    });
+                                    if (!navAction) return;
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    committedByKeyRef.current = true;
+                                    if (navAction.action === "cancel") {
+                                      inlineEditCancelledRef.current = true;
+                                      inlineEditRef.current = null;
+                                      setInlineEdit(null);
+                                      return;
+                                    }
+                                    commitInlineSalaryEditRef.current?.(navAction.dir, { wrapHorizontal: e.key === "Tab" });
+                                  }}
+                                  onBlur={() => {
+                                    if (committedByKeyRef.current) {
+                                      committedByKeyRef.current = false;
+                                      return;
+                                    }
+                                    commitInlineSalaryEditRef.current?.(null);
+                                  }}
+                                  style={{
+                                    ...inlineInputStyle,
+                                    padding: "3px 4px",
+                                    cursor: "pointer",
+                                    textAlign: "center",
+                                    border: "1.5px solid #0047AB",
+                                    fontWeight: 600,
+                                  }}
+                                >
+                                  <option value="No">No</option>
+                                  <option value="Yes">Yes</option>
+                                </select>
+                              ) : (
+                                <input
+                                  type="text"
+                                  autoFocus
+                                  value={inlineEditValue}
+                                  onMouseDown={() => {
+                                    setInlineEdit((prev) =>
+                                      prev ? { ...prev, quickEntry: false, selectAllOnOpen: false, caretAtEnd: false } : prev
+                                    );
+                                  }}
+                                  onFocus={(e) => {
+                                    if (inlineEdit?.selectAllOnOpen) {
+                                      e.target.select();
+                                    } else if (inlineEdit?.caretAtEnd) {
+                                      const len = e.target.value.length;
+                                      try {
+                                        e.target.setSelectionRange(len, len);
+                                      } catch { }
+                                    }
+                                  }}
+                                  onChange={(e) => {
+                                    inlineEditValueRef.current = e.target.value;
+                                    setInlineEditValue(e.target.value);
+                                  }}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onDoubleClick={(e) => e.stopPropagation()}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "F2") {
+                                      e.preventDefault();
+                                      setInlineEdit((prev) =>
+                                        prev ? { ...prev, quickEntry: false, selectAllOnOpen: false, caretAtEnd: true } : prev
+                                      );
+                                      return;
+                                    }
+                                    const navAction = resolveSpreadsheetKeyAction(e, {
+                                      quickEntryMode: Boolean(inlineEdit?.quickEntry),
+                                      allowVertical: true,
+                                      allowTab: true,
+                                    });
+                                    if (!navAction) return;
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    committedByKeyRef.current = true;
+                                    if (navAction.action === "cancel") {
+                                      inlineEditCancelledRef.current = true;
+                                      inlineEditRef.current = null;
+                                      setInlineEdit(null);
+                                      return;
+                                    }
+                                    commitInlineSalaryEditRef.current?.(navAction.dir, { wrapHorizontal: e.key === "Tab" });
+                                  }}
+                                  onBlur={() => {
+                                    if (committedByKeyRef.current) {
+                                      committedByKeyRef.current = false;
+                                      return;
+                                    }
+                                    commitInlineSalaryEditRef.current?.(null);
+                                  }}
+                                  placeholder={isDelCol ? "0%" : ""}
+                                  style={{
+                                    ...inlineInputStyle,
+                                    textAlign: isCenter ? "center" : isRight ? "right" : "left",
+                                    border: "1.5px solid #0047AB",
+                                    fontWeight: 600,
+                                  }}
+                                />
+                              )
                             ) : (
                               <div
                                 style={{
                                   display: "flex",
                                   alignItems: "center",
                                   gap: "6px",
+                                  minWidth: 0,
+                                  overflow: "hidden",
                                   justifyContent: isCenter ? "center" : isRight ? "flex-end" : "flex-start",
                                 }}
                               >
-                                <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{displayContent}</span>
+                                <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+                                  {isSavingRow && isFirstCol ? (
+                                    displayContent
+                                  ) : isDragTarget && dragPreviewVal !== null ? (
+                                    dragPreviewVal
+                                  ) : (
+                                    displayContent
+                                  )}
+                                </span>
                                 {isFirstCol && isFormer && (
                                   <span
                                     style={{
@@ -967,6 +2299,38 @@ export default function PortalSalariesView({
                                 })()}
                               </div>
                             )}
+
+                            {showFillHandle && (
+                              <div
+                                data-pma-sum-ignore="true"
+                                onClick={(e) => e.stopPropagation()}
+                                onMouseDown={(e) => handleDragFillMouseDown(e, emp, rIdx, cIdx)}
+                                style={{
+                                  position: "absolute",
+                                  bottom: "-3px",
+                                  right: "-3px",
+                                  width: "12px",
+                                  height: "12px",
+                                  display: "flex",
+                                  alignItems: "center",
+                                  justifyContent: "center",
+                                  cursor: "crosshair",
+                                  zIndex: 4,
+                                }}
+                                title="Drag to copy value"
+                              >
+                                <div
+                                  style={{
+                                    width: "7px",
+                                    height: "7px",
+                                    background: "#0047AB",
+                                    border: "1.5px solid #ffffff",
+                                    borderRadius: "1px",
+                                    boxShadow: "0 1px 2px rgba(0,0,0,0.25)",
+                                  }}
+                                />
+                              </div>
+                            )}
                           </td>
                         );
                       })}
@@ -978,6 +2342,23 @@ export default function PortalSalariesView({
           </table>
         </div>
       </div>
+      <PmaQuickSumBar
+        scopeRef={quickSumScopeRef}
+        resetKey={`${clientId || ""}_salaries_${showFormer}_${isEditing}`}
+      />
+
+      <style jsx global>{`
+        body.pma-quick-sum-dragging,
+        body.pma-quick-sum-dragging * {
+          user-select: none !important;
+          -webkit-user-select: none !important;
+        }
+        td[data-pma-sum-selected="true"] {
+          background-image: linear-gradient(rgba(37, 99, 235, 0.16), rgba(37, 99, 235, 0.16)) !important;
+          box-shadow: inset 0 0 0 1.5px #2563eb !important;
+        }
+      `}</style>
+
       <style jsx>{`
         .portal-table-scroll-hint {
           display: none;

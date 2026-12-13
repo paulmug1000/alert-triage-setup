@@ -65,6 +65,7 @@ import {
   resolveCanonicalOAuthHost,
   DEFAULT_STALE_PUSH_DAYS,
   parseStalePushDays,
+  normalizeAlertNotesFromSnapshot,
 } from "../utils/helpers.js";
 import { safeCompareSecret } from "./authService.js";
 import { getCanonicalAcSheetId } from "./userPermissions.js";
@@ -2677,6 +2678,7 @@ export async function handleStorePrecomputed(req, res, sheets) {
             });
           }
 
+          const alertNotes = normalizeAlertNotesFromSnapshot(alertObj, { isAdmin: true });
           newAlertsFromMemory.push({
             ...alertObj,
             flagType: mappedFlagType,
@@ -2688,7 +2690,8 @@ export async function handleStorePrecomputed(req, res, sheets) {
             options,
             previousIgnoreReason: resolvedPreviousIgnore,
             firstSeen: row.firstSeen,
-            lastSeen: row.lastSeen
+            lastSeen: row.lastSeen,
+            ...(alertNotes.length > 0 ? { alertNotes } : {}),
           });
 
           if (!extraFlagsByClient.has(row.clientName)) extraFlagsByClient.set(row.clientName, {});
@@ -2723,11 +2726,13 @@ export async function handleStorePrecomputed(req, res, sheets) {
               const metadata = { ...(alertObj.metadata || {}) };
               for (const f of metaFields) { if (alertObj[f] !== undefined) metadata[f] = alertObj[f]; }
               const liveProactiveMeta = getLiveClientMeta(alertObj.clientName || row.clientName) || {};
+              const proactiveNotes = normalizeAlertNotesFromSnapshot(alertObj, { isAdmin: true });
               newProactiveFromMemory.push({
                 ...alertObj,
                 clientSheetId: alertObj.clientSheetId || liveProactiveMeta.clientSheetId || "",
                 masterSheetId: alertObj.masterSheetId || liveProactiveMeta.masterSheetId || "",
-                fingerprintHash: row.fingerprintHash, rowIndex: row.rowIndex, clientName: alertObj.clientName || row.clientName, alertType: alertObj.alertType || row.alertType, metadata, firstSeen: row.firstSeen, lastSeen: row.lastSeen
+                fingerprintHash: row.fingerprintHash, rowIndex: row.rowIndex, clientName: alertObj.clientName || row.clientName, alertType: alertObj.alertType || row.alertType, metadata, firstSeen: row.firstSeen, lastSeen: row.lastSeen,
+                ...(proactiveNotes.length > 0 ? { alertNotes: proactiveNotes } : {}),
               });
               if (!finalClientsWithFlags.some(c => c.clientName === row.clientName) && !newClientMeta.has(row.clientName)) {
                 newClientMeta.set(row.clientName, {
@@ -2756,6 +2761,9 @@ export async function handleStorePrecomputed(req, res, sheets) {
           if (row.cachedOptionsJSON) {
             try { analysisResult = JSON.parse(row.cachedOptionsJSON); } catch (e) { analysisResult = null; }
           }
+          let infoSnap = {};
+          try { infoSnap = JSON.parse(row.dataSnapshot || "{}"); } catch (e) { infoSnap = {}; }
+          const infoNotes = normalizeAlertNotesFromSnapshot(infoSnap, { isAdmin: true });
           if (row.fingerprintHash) oldPathFingerprints.add(row.fingerprintHash);
           newNoActionFromMemory.push({
             clientId: clientMeta.masterSheetId,
@@ -2772,6 +2780,7 @@ export async function handleStorePrecomputed(req, res, sheets) {
             analysisResult,
             firstSeen: row.firstSeen,
             lastSeen: row.lastSeen,
+            ...(infoNotes.length > 0 ? { alertNotes: infoNotes } : {}),
           });
 
           if (!extraFlagsByClient.has(row.clientName)) extraFlagsByClient.set(row.clientName, {});
@@ -4296,7 +4305,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
             const isEligibleStatus = (
               r.status === "cached" ||
               r.status === "pending_automation" ||
-              (item.category === "proactive" && r.status === "task") ||
+              r.status === "task" ||
               (item.category === "discrepancy" && r.status === "accepted" && !String(r.ignoreReason || "").trim())
             );
             if (!isEligibleStatus) return false;
@@ -4318,7 +4327,14 @@ export async function handleRunFlagSweep(req, res, sheets) {
                 try {
                   const snap = JSON.parse(stale.dataSnapshot || "{}");
                   snap.resolvedAt = new Date().toISOString();
-                  snap.autoResolvedReason = "Underlying proactive alert condition no longer detected";
+                  snap.autoResolvedReason = "Underlying alert condition no longer detected";
+                  updatedSnapshot = JSON.stringify(snap);
+                } catch (e) { }
+              } else if (stale.status === "accepted") {
+                try {
+                  const snap = JSON.parse(stale.dataSnapshot || "{}");
+                  snap.wasAccepted = true;
+                  if (!snap.actionedAt) snap.actionedAt = stale.lastSeen || new Date().toISOString();
                   updatedSnapshot = JSON.stringify(snap);
                 } catch (e) { }
               }
@@ -4565,6 +4581,15 @@ export async function handleRunFlagSweep(req, res, sheets) {
               if ((exRow.status === "auto_resolved" || exRow.status === "superseded") && !exRow.ignoreReason) {
                 const clientMeta = clientMetaMap.get(item.clientName);
                 const newStatus = evaluateAutomationStatus_(item.alertType, item.category, clientMeta, new Date(detectedAtIso).getTime(), null);
+                let prevSnapForNotes = {};
+                try { prevSnapForNotes = JSON.parse(exRow.dataSnapshot || "{}"); } catch (e) { }
+                const revivedSnapshot = { ...alertForSnapshot };
+                if (Array.isArray(prevSnapForNotes.furtherNotes) && prevSnapForNotes.furtherNotes.length > 0) {
+                  revivedSnapshot.furtherNotes = prevSnapForNotes.furtherNotes;
+                }
+                if (prevSnapForNotes.taskNote && !/^Snoozed\s*\(/i.test(String(prevSnapForNotes.taskNote))) {
+                  revivedSnapshot.taskNote = prevSnapForNotes.taskNote;
+                }
 
                 await updateAlertMemoryRow(sheets, acIdSweep, exRow.rowIndex, {
                   ...exRow,
@@ -4573,7 +4598,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
                   status: newStatus,
                   alertSummary: summary,
                   lastRechecked: detectedAtIso,
-                  dataSnapshot: JSON.stringify(alertForSnapshot)
+                  dataSnapshot: JSON.stringify(revivedSnapshot)
                 });
                 exRow.status = newStatus;
                 exRow.fingerprintHash = alert._fingerprint;
@@ -4695,15 +4720,40 @@ export async function handleRunFlagSweep(req, res, sheets) {
                 continue;
               }
 
-              // Case 4: Already active (cached, task, pending_automation)
+              // Case 4: Already active (cached, task/snoozed, pending_automation)
               let oldSnap = {};
               try { oldSnap = JSON.parse(exRow.dataSnapshot || "{}"); } catch (e) { }
               const preservedDetectedAt = oldSnap.detectedAt || detectedAtIso;
               const snapshotToSave = { ...alertForSnapshot, detectedAt: preservedDetectedAt };
               if (oldSnap._pipelineChecked) snapshotToSave._pipelineChecked = true;
+              if (Array.isArray(oldSnap.furtherNotes) && oldSnap.furtherNotes.length > 0) {
+                snapshotToSave.furtherNotes = oldSnap.furtherNotes;
+              }
+              if (oldSnap.taskNote && !/^Snoozed\s*\(/i.test(String(oldSnap.taskNote))) {
+                snapshotToSave.taskNote = oldSnap.taskNote;
+              }
+
+              // Check if a snoozed alert ("task") has reached its snooze expiry time (or has no snooze date)
+              let nextStatus = exRow.status;
+              let preserveHandled = true;
+              if (exRow.status === "task") {
+                const snoozeMs = oldSnap.snoozedUntil ? Date.parse(oldSnap.snoozedUntil) : NaN;
+                const isExpiredSnooze = !oldSnap.snoozedUntil || (Number.isFinite(snoozeMs) && snoozeMs <= Date.now());
+                if (isExpiredSnooze) {
+                  nextStatus = "cached";
+                  preserveHandled = false;
+                  const notesArr = Array.isArray(snapshotToSave.furtherNotes) ? [...snapshotToSave.furtherNotes] : [];
+                  notesArr.push({
+                    timestamp: detectedAtIso,
+                    text: "Snooze expired — returned to active alerts.",
+                    system: true,
+                  });
+                  snapshotToSave.furtherNotes = notesArr;
+                }
+              }
 
               let newSnapshotStr;
-              if (exRow.status === "task") {
+              if (exRow.status === "task" && nextStatus === "task") {
                 newSnapshotStr = JSON.stringify({ ...oldSnap, ...snapshotToSave });
               } else {
                 newSnapshotStr = JSON.stringify(snapshotToSave);
@@ -4711,10 +4761,11 @@ export async function handleRunFlagSweep(req, res, sheets) {
 
               const hashNeedsMigration = exRow.fingerprintHash !== alert._fingerprint;
               const typeNeedsMigration = exRow.alertType !== item.alertType;
+              const statusNeedsWake = nextStatus !== exRow.status;
               const isStaleSummaryChanged =
                 (item.alertType === "invoiceStaleUnsentChanges" || item.alertType === "expenseUnreconGaps") &&
                 exRow.alertSummary !== summary;
-              if (exRow.dataSnapshot !== newSnapshotStr || exRow.alertSummary !== summary || hashNeedsMigration || typeNeedsMigration) {
+              if (statusNeedsWake || exRow.dataSnapshot !== newSnapshotStr || exRow.alertSummary !== summary || hashNeedsMigration || typeNeedsMigration) {
                 try {
                   await updateAlertMemoryRow(sheets, acIdSweep, exRow.rowIndex, {
                     ...exRow,
@@ -4722,17 +4773,26 @@ export async function handleRunFlagSweep(req, res, sheets) {
                     alertType: item.alertType,
                     fingerprintHash: alert._fingerprint,
                     alertSummary: summary,
+                    status: nextStatus,
                     ...(isStaleSummaryChanged ? { cachedOptionsJSON: "" } : {}),
                     dataSnapshot: newSnapshotStr,
                     lastRechecked: detectedAtIso,
-                    preserveHandledStatus: true,
+                    preserveHandledStatus: preserveHandled,
                   });
+                  exRow.status = nextStatus;
                   exRow.alertType = item.alertType;
                   exRow.fingerprintHash = alert._fingerprint;
                   exRow.alertSummary = summary;
                   if (isStaleSummaryChanged) exRow.cachedOptionsJSON = "";
                   exRow.dataSnapshot = newSnapshotStr;
-                  console.log(`  🔄 Updated active alert for ${item.clientName}: ${exRow.fingerprintHash}`);
+                  if (statusNeedsWake) {
+                    alertsWoken++;
+                    await redisClient.del("triage_tasks_cache").catch(() => { });
+                    raisedDetail.push({ clientName: item.clientName, flagKey: item.alertType, status: "snooze_expired" });
+                    console.log(`  ⏰ Snooze expired — woke alert for ${item.clientName}: ${exRow.fingerprintHash}`);
+                  } else {
+                    console.log(`  🔄 Updated active alert for ${item.clientName}: ${exRow.fingerprintHash}`);
+                  }
                 } catch (e) {
                   console.log(`  ⚠️ Failed to update snapshot: ${e.message}`);
                 }

@@ -178,13 +178,15 @@ test("P0-3, P0-8b/c/d, P0-9: Portal & PMA hotfixes invariants hold in source", (
   const crmAutoSrc = readRel("services/automators/pureCrmAutomatorService.js");
   assert.ok(crmAutoSrc.includes("resolvePureAutomatorConfig(repo,"));
 
-  // P0-9a: TasksView safe note date formatting & triageSweepService timestamp/text schema
+  // P0-9a: SnoozedAlertsTabView safe note date formatting & triageSweepService timestamp/text schema
   const sweepSrc = readRel("services/triageSweepService.js");
   assert.ok(!sweepSrc.includes("detected again on sheet"), "triageSweepService must not emit sheet term in auto-reopen note");
   assert.ok(sweepSrc.includes("timestamp: detectedAtIso"), "triageSweepService auto-reopen note must emit timestamp");
-  const tasksSrc = readRel("components/TasksView.jsx");
-  assert.ok(tasksSrc.includes("function formatTaskNoteDate("), "TasksView must use formatTaskNoteDate");
-  assert.ok(tasksSrc.includes("sanitizeSpreadsheetTerms(task.alertSummary"), "TasksView must sanitize alertSummary for non-admins");
+  const helpersSrc = readRel("utils/helpers.js");
+  assert.ok(helpersSrc.includes("export function formatAlertNoteDate("), "utils/helpers must export formatAlertNoteDate");
+  const snoozedSrc = readRel("components/alerts/SnoozedAlertsTabView.jsx");
+  assert.ok(snoozedSrc.includes("formatAlertNoteDate("), "SnoozedAlertsTabView must use formatAlertNoteDate");
+  assert.ok(snoozedSrc.includes("sanitizeSpreadsheetTerms(stripRowInfo("), "SnoozedAlertsTabView must sanitize alert text for non-admins");
 
   // P0-9b: Portal budget empty state & BudgetView/BudgetVarianceView check order
   const budgetApiSrc = readRel("pages/api/portal/budget.js");

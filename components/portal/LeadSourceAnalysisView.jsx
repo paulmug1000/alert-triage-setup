@@ -11,15 +11,25 @@ import { downloadCsv } from "../../utils/helpers";
 import {
   NO_LEAD_SOURCE_KEY,
   NO_LEAD_SOURCE_LABEL,
+  NO_PRODUCT_LINE_KEY,
   PERIOD_OPTIONS,
+  TREND_WEEKS_OPTIONS,
   buildAvailableEndMonths,
   buildLeadSourceWindowView,
+  buildPipelineTrendsWindowView,
+  classifyLikelihoodBandKey,
   computePie3DLayout,
   formatLongMonthYm,
   getLondonLastCompletedYm,
   isLightHexColor,
   normalizeLeadSourceLabel,
 } from "../../utils/leadSourceAnalysisMath";
+import {
+  PipelineTrendsKpiStrip,
+  PipelineTrendsMainChart,
+  PipelineTrendsBreakdownTable,
+  PipelineTrendsWeekPopover,
+} from "./PipelineTrendsSection";
 import {
   readPortalSearchParams,
   syncPortalViewParams,
@@ -1360,13 +1370,21 @@ export default function LeadSourceAnalysisView({
   onRefresh,
   isAdmin = false,
 }) {
-  const [metric, setMetric] = useState("bookings"); // 'bookings' | 'pipeline'
+  const [metric, setMetric] = useState("bookings"); // 'bookings' | 'pipeline' | 'trends'
   const [chartView, setChartView] = useState("both"); // 'monthly' | 'source' | 'both'
   const [periodMonths, setPeriodMonths] = useState(12);
   const [selectedEndYm, setSelectedEndYm] = useState(null);
   const [hoveredSourceKey, setHoveredSourceKey] = useState(null);
   const [hoverTooltip, setHoverTooltip] = useState(null);
   const [popover, setPopover] = useState(null);
+
+  const [trendBreakdown, setTrendBreakdown] = useState("total");
+  const [trendWeighting, setTrendWeighting] = useState("weighted");
+  const [trendWeeks, setTrendWeeks] = useState(26);
+  const [trendPlFilter, setTrendPlFilter] = useState("all");
+  const [trendSourceFilter, setTrendSourceFilter] = useState("all");
+  const [trendHoveredCat, setTrendHoveredCat] = useState(null);
+  const [trendPopover, setTrendPopover] = useState(null);
 
   const currencySymbol = getCurrencySymbol(data?.currencySymbol || propCurrencySymbol);
   const thousandsSeparator = getThousandsSeparator(data?.thousandsSeparator || propThousandsSeparator);
@@ -1380,10 +1398,14 @@ export default function LeadSourceAnalysisView({
       const hadPrev = Boolean(prevClientNameRef.current);
       prevClientNameRef.current = clientName;
       setPopover(null);
+      setTrendPopover(null);
       setHoverTooltip(null);
       setHoveredSourceKey(null);
+      setTrendHoveredCat(null);
       if (hadPrev) {
         setSelectedEndYm(null);
+        setTrendPlFilter("all");
+        setTrendSourceFilter("all");
       }
     }
   }, [clientName]);
@@ -1420,10 +1442,21 @@ export default function LeadSourceAnalysisView({
   useEffect(() => {
     if (!dataReady || urlHydratedKey === hydrateKey) return;
     const sp = readPortalSearchParams();
-    const targetMetric = matchCaseInsensitiveOption(sp.get("metric"), ["bookings", "pipeline"]) || "bookings";
+    const targetMetric = matchCaseInsensitiveOption(sp.get("metric"), ["bookings", "pipeline", "trends"]) || "bookings";
     const targetChart = matchCaseInsensitiveOption(sp.get("chart"), ["both", "monthly", "source"]) || "both";
     const parsedMonths = parseInt(sp.get("months") || "", 10);
     const targetPeriodMonths = PERIOD_OPTIONS.includes(parsedMonths) ? parsedMonths : 12;
+
+    const targetBreakdown =
+      matchCaseInsensitiveOption(sp.get("breakdown"), ["total", "productLine", "leadSource", "likelihood", "jobType"]) ||
+      "total";
+    const targetWeighting =
+      matchCaseInsensitiveOption(sp.get("weighting"), ["weighted", "unweighted"]) || "weighted";
+    const rawWeeks = sp.get("weeks");
+    const parsedWeeks = rawWeeks === "all" ? 0 : parseInt(rawWeeks || "", 10);
+    const targetWeeks = TREND_WEEKS_OPTIONS.includes(parsedWeeks) ? parsedWeeks : 26;
+    const targetPl = String(sp.get("pl") || "").trim() || "all";
+    const targetSource = String(sp.get("source") || "").trim() || "all";
 
     const targetDataset =
       targetMetric === "pipeline"
@@ -1449,25 +1482,62 @@ export default function LeadSourceAnalysisView({
     setMetric(targetMetric);
     setChartView(targetChart);
     setPeriodMonths(targetPeriodMonths);
+    setTrendBreakdown(targetBreakdown);
+    setTrendWeighting(targetWeighting);
+    setTrendWeeks(targetWeeks);
+    setTrendPlFilter(targetPl);
+    setTrendSourceFilter(targetSource);
     setUrlHydratedKey(hydrateKey);
   }, [dataReady, urlHydratedKey, hydrateKey, popstateTick, data]);
 
   useEffect(() => {
     if (!dataReady || urlHydratedKey !== hydrateKey) return;
-    syncPortalViewParams("leadSourceAnalysis", {
-      metric,
-      chart: chartView === "both" ? null : chartView,
-      months: String(periodMonths),
-      endMonth: resolvedEndYm,
-    });
-  }, [dataReady, urlHydratedKey, hydrateKey, metric, chartView, periodMonths, resolvedEndYm]);
+    if (metric === "trends") {
+      syncPortalViewParams("leadSourceAnalysis", {
+        metric: "trends",
+        chart: null,
+        months: null,
+        endMonth: null,
+        breakdown: trendBreakdown === "total" ? null : trendBreakdown,
+        weighting: trendBreakdown !== "total" && trendWeighting !== "weighted" ? trendWeighting : null,
+        weeks: trendWeeks === 26 ? null : (trendWeeks === 0 ? "all" : String(trendWeeks)),
+        pl: trendPlFilter === "all" ? null : trendPlFilter,
+        source: trendSourceFilter === "all" ? null : trendSourceFilter,
+      });
+    } else {
+      syncPortalViewParams("leadSourceAnalysis", {
+        metric,
+        chart: chartView === "both" ? null : chartView,
+        months: String(periodMonths),
+        endMonth: resolvedEndYm,
+        breakdown: null,
+        weighting: null,
+        weeks: null,
+        pl: null,
+        source: null,
+      });
+    }
+  }, [
+    dataReady,
+    urlHydratedKey,
+    hydrateKey,
+    metric,
+    chartView,
+    periodMonths,
+    resolvedEndYm,
+    trendBreakdown,
+    trendWeighting,
+    trendWeeks,
+    trendPlFilter,
+    trendSourceFilter,
+  ]);
 
   const endMonthIndex = availableEndMonths.findIndex((m) => m.ym === resolvedEndYm);
   const canGoNewer = endMonthIndex > 0;
   const canGoOlder = endMonthIndex >= 0 && endMonthIndex < availableEndMonths.length - 1;
 
   const viewData = useMemo(() => {
-    if (!data) return null;
+    if (!data || metric === "trends") return null;
     return buildLeadSourceWindowView({
       items: metricDataset.items,
       excludedItems: metricDataset.excludedItems,
@@ -1475,13 +1545,26 @@ export default function LeadSourceAnalysisView({
       endYm: resolvedEndYm,
       periodMonths,
     });
-  }, [data, metricDataset, resolvedEndYm, periodMonths]);
+  }, [data, metric, metricDataset, resolvedEndYm, periodMonths]);
 
-  // Clear popover when controls change
+  const trendsView = useMemo(() => {
+    if (!data?.pipelineTrends) return null;
+    return buildPipelineTrendsWindowView({
+      pipelineTrends: data.pipelineTrends,
+      breakdown: trendBreakdown,
+      weighting: trendWeighting,
+      weeksWindow: trendWeeks,
+      plFilter: trendPlFilter,
+      sourceFilter: trendSourceFilter,
+    });
+  }, [data?.pipelineTrends, trendBreakdown, trendWeighting, trendWeeks, trendPlFilter, trendSourceFilter]);
+
+  // Clear popovers when controls change
   useEffect(() => {
     setPopover(null);
+    setTrendPopover(null);
     setHoverTooltip(null);
-  }, [metric, periodMonths, resolvedEndYm]);
+  }, [metric, periodMonths, resolvedEndYm, trendBreakdown, trendWeighting, trendWeeks, trendPlFilter, trendSourceFilter]);
 
   const openMonthSourcePopover = useCallback(
     (monthYm, sourceKey, targetRect) => {
@@ -1545,7 +1628,82 @@ export default function LeadSourceAnalysisView({
     [viewData, metricLabel, periodMonths, resolvedEndYm]
   );
 
+  const openTrendPointPopover = useCallback(
+    (point, priorPoint, targetRect) => {
+      if (!point) return;
+      setHoverTooltip(null);
+      setTrendPopover({
+        point,
+        priorPoint: priorPoint || null,
+        color: point.isLiveCurrent ? "#1d4ed8" : "#0047AB",
+        title: point.isLiveCurrent ? "Current open pipeline" : `Open pipeline · Week of ${point.label}`,
+        subtitle: priorPoint
+          ? `Includes deal-level movement vs ${priorPoint.label}`
+          : "All active pipeline deals in snapshot",
+        items: point.items || [],
+        initialTab: "deals",
+        targetRect,
+      });
+    },
+    []
+  );
+
+  const openTrendSegmentPopover = useCallback(
+    (point, priorPoint, catKey, catLabel, catColor, targetRect) => {
+      if (!point || !trendsView) return;
+      const bd = trendsView.breakdown;
+      const filtered = (point.items || []).filter((it) => {
+        if (bd === "productLine") return (it.productLineKey || NO_PRODUCT_LINE_KEY) === catKey;
+        if (bd === "leadSource") return (it.leadSourceKey || NO_LEAD_SOURCE_KEY) === catKey;
+        if (bd === "likelihood") return classifyLikelihoodBandKey(it.likelihoodPct) === catKey;
+        if (bd === "jobType") return (it.isRetainer || it.jobType === "Retainer" ? "Retainer" : "Project") === catKey;
+        return true;
+      });
+      setHoverTooltip(null);
+      setTrendPopover({
+        point,
+        priorPoint: priorPoint || null,
+        color: catColor || null,
+        title: `${point.isLiveCurrent ? "Current" : `Week of ${point.label}`} — ${catLabel}`,
+        subtitle: `Filtered to ${catLabel} (${filtered.length} ${filtered.length === 1 ? "deal" : "deals"})`,
+        items: filtered,
+        initialTab: "deals",
+        targetRect,
+      });
+    },
+    [trendsView]
+  );
+
   const handleExportSummaryCsv = () => {
+    if (metric === "trends") {
+      if (!trendsView || (trendsView.points || []).length === 0) return;
+      const cats = trendsView.breakdown !== "total" ? (trendsView.activeCategories || []) : [];
+      const headers = [
+        "Week",
+        "Type",
+        "Deals",
+        `Weighted ${amountLabel.toLowerCase()}`,
+        `Unweighted ${amountLabel.toLowerCase()}`,
+        "Avg likelihood %",
+        ...cats.map((c) => `${c.label} (${trendsView.weighting})`),
+      ];
+      const rows = [headers];
+      for (const pt of trendsView.points) {
+        const segMap = new Map((pt.segments || []).map((s) => [s.key, s.value]));
+        rows.push([
+          pt.isLiveCurrent ? `Current (${pt.weekStartDate})` : pt.weekStartDate,
+          pt.isLiveCurrent ? "Live" : "Weekly snapshot",
+          pt.dealCount,
+          pt.weightedTotal,
+          pt.unweightedTotal,
+          `${pt.avgLikelihoodPct.toFixed(1)}%`,
+          ...cats.map((c) => segMap.get(c.key) || 0),
+        ]);
+      }
+      downloadCsv(`Pulse_pipeline_over_time_${trendsView.breakdown}.csv`, rows);
+      return;
+    }
+
     if (!viewData) return;
     const headers = [
       "Lead source",
@@ -1589,6 +1747,10 @@ export default function LeadSourceAnalysisView({
     );
   }
 
+  const canDownloadCsv =
+    metric === "trends"
+      ? Boolean(trendsView && (trendsView.points || []).length > 0)
+      : Boolean(viewData && viewData.activeSources.length > 0);
   const fmtMoney = (v) => universalFormatMoney(v, 0, currencySymbol, thousandsSeparator);
   const showMonthly = chartView === "monthly" || chartView === "both";
   const showBySource = chartView === "source" || chartView === "both";
@@ -1675,19 +1837,19 @@ export default function LeadSourceAnalysisView({
             <button
               type="button"
               onClick={handleExportSummaryCsv}
-              disabled={!viewData || viewData.activeSources.length === 0}
+              disabled={!canDownloadCsv}
               title="Download CSV"
               style={{
                 background: "transparent",
                 border: "none",
-                cursor: !viewData || viewData.activeSources.length === 0 ? "default" : "pointer",
+                cursor: !canDownloadCsv ? "default" : "pointer",
                 padding: "6px",
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
                 color: "#0047AB",
                 borderRadius: "50%",
-                opacity: !viewData || viewData.activeSources.length === 0 ? 0.45 : 1,
+                opacity: !canDownloadCsv ? 0.45 : 1,
               }}
             >
               <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
@@ -1699,7 +1861,7 @@ export default function LeadSourceAnalysisView({
           </div>
         </div>
 
-        {/* Row 2: Ending Month Navigator, Metric Toggle, Chart View Toggle & Period */}
+        {/* Row 2: Metric Toggle + Mode-Specific Controls */}
         <div
           className="portal-subbar-row ls-controls-row"
           style={{
@@ -1710,82 +1872,85 @@ export default function LeadSourceAnalysisView({
             width: "100%",
           }}
         >
-          <div style={{ display: "inline-flex", alignItems: "center", gap: "3px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", padding: "2px 4px" }}>
-            <button
-              type="button"
-              disabled={!canGoOlder}
-              onClick={() => canGoOlder && setSelectedEndYm(availableEndMonths[endMonthIndex + 1].ym)}
-              aria-label="Previous ending month"
-              title="Previous ending month"
-              style={{
-                width: "26px",
-                height: "26px",
-                border: "none",
-                borderRadius: "4px",
-                background: "transparent",
-                color: canGoOlder ? "#0047AB" : "#94a3b8",
-                cursor: canGoOlder ? "pointer" : "default",
-                display: "inline-flex",
-                alignItems: "center",
-                justifyContent: "center",
-              }}
-            >
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
-                <polyline points="15 18 9 12 15 6" />
-              </svg>
-            </button>
-            <select
-              id="ls-end-month-select"
-              aria-label="Ending month"
-              value={resolvedEndYm}
-              onChange={(e) => setSelectedEndYm(e.target.value)}
-              style={{
-                border: "none",
-                background: "transparent",
-                fontSize: "12px",
-                fontWeight: 700,
-                color: "#0047AB",
-                padding: "2px 4px",
-                cursor: "pointer",
-                outline: "none",
-                fontFamily: "var(--font-pulse-sans)",
-              }}
-            >
-              {availableEndMonths.map((m) => (
-                <option key={m.ym} value={m.ym}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              disabled={!canGoNewer}
-              onClick={() => canGoNewer && setSelectedEndYm(availableEndMonths[endMonthIndex - 1].ym)}
-              aria-label="Next ending month"
-              title="Next ending month"
-              style={{
-                width: "26px",
-                height: "26px",
-                border: "none",
-                borderRadius: "4px",
-                background: "transparent",
-                color: canGoNewer ? "#0047AB" : "#94a3b8",
-                cursor: canGoNewer ? "pointer" : "default",
-                display: "inline-flex",
-                alignItems: "center",
-                justifyContent: "center",
-              }}
-            >
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
-                <polyline points="9 18 15 12 9 6" />
-              </svg>
-            </button>
-          </div>
+          {metric !== "trends" && (
+            <div style={{ display: "inline-flex", alignItems: "center", gap: "3px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", padding: "2px 4px" }}>
+              <button
+                type="button"
+                disabled={!canGoOlder}
+                onClick={() => canGoOlder && setSelectedEndYm(availableEndMonths[endMonthIndex + 1].ym)}
+                aria-label="Previous ending month"
+                title="Previous ending month"
+                style={{
+                  width: "26px",
+                  height: "26px",
+                  border: "none",
+                  borderRadius: "4px",
+                  background: "transparent",
+                  color: canGoOlder ? "#0047AB" : "#94a3b8",
+                  cursor: canGoOlder ? "pointer" : "default",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                  <polyline points="15 18 9 12 15 6" />
+                </svg>
+              </button>
+              <select
+                id="ls-end-month-select"
+                aria-label="Ending month"
+                value={resolvedEndYm}
+                onChange={(e) => setSelectedEndYm(e.target.value)}
+                style={{
+                  border: "none",
+                  background: "transparent",
+                  fontSize: "12px",
+                  fontWeight: 700,
+                  color: "#0047AB",
+                  padding: "2px 4px",
+                  cursor: "pointer",
+                  outline: "none",
+                  fontFamily: "var(--font-pulse-sans)",
+                }}
+              >
+                {availableEndMonths.map((m) => (
+                  <option key={m.ym} value={m.ym}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={!canGoNewer}
+                onClick={() => canGoNewer && setSelectedEndYm(availableEndMonths[endMonthIndex - 1].ym)}
+                aria-label="Next ending month"
+                title="Next ending month"
+                style={{
+                  width: "26px",
+                  height: "26px",
+                  border: "none",
+                  borderRadius: "4px",
+                  background: "transparent",
+                  color: canGoNewer ? "#0047AB" : "#94a3b8",
+                  cursor: canGoNewer ? "pointer" : "default",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                  <polyline points="9 18 15 12 9 6" />
+                </svg>
+              </button>
+            </div>
+          )}
 
           <div style={{ display: "inline-flex", background: "#f1f5f9", borderRadius: "6px", padding: "2px" }}>
             {[
               { id: "bookings", label: "Bookings" },
               { id: "pipeline", label: "Pipeline additions" },
+              { id: "trends", label: "Pipeline over time" },
             ].map((opt) => (
               <button
                 key={opt.id}
@@ -1808,48 +1973,224 @@ export default function LeadSourceAnalysisView({
             ))}
           </div>
 
-          <div style={{ display: "inline-flex", background: "#f1f5f9", borderRadius: "6px", padding: "2px" }}>
-            {[
-              { id: "both", label: "Both" },
-              { id: "monthly", label: "Per month" },
-              { id: "source", label: "By source" },
-            ].map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setChartView(opt.id)}
-                style={{
-                  padding: "4px 10px",
-                  fontSize: "12px",
-                  fontWeight: 600,
-                  border: "none",
-                  borderRadius: "4px",
-                  cursor: "pointer",
-                  background: chartView === opt.id ? "#0047AB" : "transparent",
-                  color: chartView === opt.id ? "#ffffff" : "#64748b",
-                  fontFamily: "var(--font-pulse-sans)",
-                }}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
+          {metric === "trends" ? (
+            <>
+              <div style={{ display: "inline-flex", background: "#f1f5f9", borderRadius: "6px", padding: "2px", flexWrap: "wrap" }}>
+                {[
+                  { id: "total", label: "Total" },
+                  ...(trendsView?.hasProductLines ? [{ id: "productLine", label: "By product line" }] : []),
+                  { id: "leadSource", label: "By lead source" },
+                  { id: "likelihood", label: "By likelihood" },
+                  { id: "jobType", label: "By type" },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setTrendBreakdown(opt.id)}
+                    style={{
+                      padding: "4px 10px",
+                      fontSize: "12px",
+                      fontWeight: 600,
+                      border: "none",
+                      borderRadius: "4px",
+                      cursor: "pointer",
+                      background: trendBreakdown === opt.id ? "#0047AB" : "transparent",
+                      color: trendBreakdown === opt.id ? "#ffffff" : "#64748b",
+                      fontFamily: "var(--font-pulse-sans)",
+                    }}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
 
-          <select
-            id="ls-period-select"
-            aria-label="Period"
-            value={periodMonths}
-            onChange={(e) => setPeriodMonths(Number(e.target.value))}
-            style={selectStyle}
-          >
-            {PERIOD_OPTIONS.map((p) => (
-              <option key={p} value={p}>
-                {p === 1 ? "1 month" : `Last ${p} months`}
-              </option>
-            ))}
-          </select>
+              {trendBreakdown !== "total" && (
+                <div style={{ display: "inline-flex", background: "#f1f5f9", borderRadius: "6px", padding: "2px" }}>
+                  {[
+                    { id: "weighted", label: "Weighted" },
+                    { id: "unweighted", label: "Unweighted" },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setTrendWeighting(opt.id)}
+                      style={{
+                        padding: "4px 10px",
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        border: "none",
+                        borderRadius: "4px",
+                        cursor: "pointer",
+                        background: trendWeighting === opt.id ? "#0047AB" : "transparent",
+                        color: trendWeighting === opt.id ? "#ffffff" : "#64748b",
+                        fontFamily: "var(--font-pulse-sans)",
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {trendsView?.hasProductLines && (trendsView.availableProductLines || []).length > 0 && (
+                <select
+                  aria-label="Filter by product line"
+                  value={trendPlFilter}
+                  onChange={(e) => setTrendPlFilter(e.target.value)}
+                  style={selectStyle}
+                >
+                  <option value="all">All product lines</option>
+                  {trendsView.availableProductLines.map((pl) => (
+                    <option key={pl.key} value={pl.key}>
+                      {pl.label}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {(trendsView?.availableLeadSources || []).length > 0 && (
+                <select
+                  aria-label="Filter by lead source"
+                  value={trendSourceFilter}
+                  onChange={(e) => setTrendSourceFilter(e.target.value)}
+                  style={selectStyle}
+                >
+                  <option value="all">All lead sources</option>
+                  {trendsView.availableLeadSources.map((ls) => (
+                    <option key={ls.key} value={ls.key}>
+                      {ls.label}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              <select
+                aria-label="Weeks window"
+                value={trendWeeks}
+                onChange={(e) => setTrendWeeks(Number(e.target.value))}
+                style={selectStyle}
+              >
+                {TREND_WEEKS_OPTIONS.map((w) => (
+                  <option key={w} value={w}>
+                    {w === 0 ? "All history" : `Last ${w} weeks`}
+                  </option>
+                ))}
+              </select>
+            </>
+          ) : (
+            <>
+              <div style={{ display: "inline-flex", background: "#f1f5f9", borderRadius: "6px", padding: "2px" }}>
+                {[
+                  { id: "both", label: "Both" },
+                  { id: "monthly", label: "Per month" },
+                  { id: "source", label: "By source" },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setChartView(opt.id)}
+                    style={{
+                      padding: "4px 10px",
+                      fontSize: "12px",
+                      fontWeight: 600,
+                      border: "none",
+                      borderRadius: "4px",
+                      cursor: "pointer",
+                      background: chartView === opt.id ? "#0047AB" : "transparent",
+                      color: chartView === opt.id ? "#ffffff" : "#64748b",
+                      fontFamily: "var(--font-pulse-sans)",
+                    }}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              <select
+                id="ls-period-select"
+                aria-label="Period"
+                value={periodMonths}
+                onChange={(e) => setPeriodMonths(Number(e.target.value))}
+                style={selectStyle}
+              >
+                {PERIOD_OPTIONS.map((p) => (
+                  <option key={p} value={p}>
+                    {p === 1 ? "1 month" : `Last ${p} months`}
+                  </option>
+                ))}
+              </select>
+            </>
+          )}
         </div>
       </div>
+
+      {metric === "trends" && trendsView ? (
+        <>
+          <PipelineTrendsKpiStrip
+            trendsView={trendsView}
+            currencySymbol={currencySymbol}
+            thousandsSeparator={thousandsSeparator}
+          />
+
+          {(trendsView.points || []).length === 0 ? (
+            <div
+              style={{
+                background: "#ffffff",
+                border: "1px solid #e2e8f0",
+                borderRadius: "8px",
+                padding: "3rem 1.5rem",
+                textAlign: "center",
+                color: "#64748b",
+                boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)",
+              }}
+            >
+              <div style={{ fontSize: "15px", fontWeight: 700, color: "#1e293b", marginBottom: "6px" }}>
+                No open pipeline deals recorded
+              </div>
+              <div style={{ fontSize: "13px" }}>
+                Add open pipeline deals or adjust the active filters to see weekly trends.
+              </div>
+            </div>
+          ) : (
+            <>
+              <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "12px 16px", boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: "6px", gap: "8px", flexWrap: "wrap" }}>
+                  <h3 style={{ margin: 0, fontSize: "14px", fontWeight: 700, color: "#0f172a" }}>
+                    {trendBreakdown === "total"
+                      ? `Open pipeline over time (weighted vs unweighted ${amountLabel.toLowerCase()})`
+                      : `Open pipeline over time (${trendWeighting})`}
+                  </h3>
+                  <span style={{ fontSize: "11.5px", color: "#64748b" }}>
+                    Click any week or segment to inspect deals and week-on-week movement
+                  </span>
+                </div>
+                <PipelineTrendsMainChart
+                  trendsView={trendsView}
+                  amountLabel={amountLabel}
+                  currencySymbol={currencySymbol}
+                  thousandsSeparator={thousandsSeparator}
+                  hoveredCategoryKey={trendHoveredCat}
+                  onHoverCategory={setTrendHoveredCat}
+                  onHoverTooltip={setHoverTooltip}
+                  onLeaveHover={() => setHoverTooltip(null)}
+                  onClickPoint={openTrendPointPopover}
+                  onClickSegment={openTrendSegmentPopover}
+                />
+              </div>
+
+              <PipelineTrendsBreakdownTable
+                trendsView={trendsView}
+                currencySymbol={currencySymbol}
+                thousandsSeparator={thousandsSeparator}
+                hoveredCategoryKey={trendHoveredCat}
+                onHoverCategory={setTrendHoveredCat}
+                onClickCategory={openTrendSegmentPopover}
+              />
+            </>
+          )}
+        </>
+      ) : (
+        <>
 
       {/* Summary KPI Strip */}
       {viewData && (
@@ -1999,6 +2340,8 @@ export default function LeadSourceAnalysisView({
           )}
         </div>
       )}
+        </>
+      )}
 
       {/* Hover Tooltip */}
       {hoverTooltip && typeof document !== "undefined" && createPortal(
@@ -2052,6 +2395,17 @@ export default function LeadSourceAnalysisView({
         activeSources={viewData?.activeSources || []}
         onShowFullMonth={(monthYm) => openMonthPopover(monthYm, popover?.targetRect)}
         onClose={() => setPopover(null)}
+      />
+
+      <PipelineTrendsWeekPopover
+        popover={trendPopover}
+        hasProductLines={Boolean(trendsView?.hasProductLines)}
+        confirmedMatchers={data?.pipelineTrends?.confirmedDealMatchers || null}
+        weighting={trendWeighting}
+        amountLabel={amountLabel}
+        currencySymbol={currencySymbol}
+        thousandsSeparator={thousandsSeparator}
+        onClose={() => setTrendPopover(null)}
       />
 
       <style jsx>{`

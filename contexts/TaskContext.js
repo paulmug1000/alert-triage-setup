@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { useTasks as useBaseTasks } from '../hooks/useTasks';
+import { computeSnoozePresetIso } from '../utils/helpers';
 
 const TaskContext = createContext();
 
@@ -15,25 +16,92 @@ export function TaskProvider({ children, managedClient }) {
   const [otherSnoozedTaskCount, setOtherSnoozedTaskCount] = useState(0);
   const [resolvedTaskCount, setResolvedTaskCount] = useState(0);
   const [tasksLoadedAt, setTasksLoadedAt] = useState(0);
+  const [alertNotesByKey, setAlertNotesByKey] = useState({});
 
-  const openCreateTaskModal = (alert, isProactive = false, isInfo = false) => {
+  const openSnoozeModal = useCallback((alert, isProactive = false, isInfo = false, editSnoozeMeta = null) => {
     taskState.setTaskModalAlert(alert);
     taskState.setTaskModalIsProactive(isProactive);
     taskState.setTaskModalIsInfo(isInfo);
     taskState.setTaskModalNote("");
+    taskState.setSnoozeModalEditMeta(editSnoozeMeta || null);
+    let defaultDate = "";
+    let defaultTime = "07:00";
+    if (editSnoozeMeta?.snoozedUntil) {
+      const d = new Date(editSnoozeMeta.snoozedUntil);
+      if (!Number.isNaN(d.getTime())) {
+        defaultDate = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+        defaultTime = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+      }
+    }
+    if (!defaultDate) {
+      const oneWeek = computeSnoozePresetIso("1_week");
+      defaultDate = oneWeek ? oneWeek.slice(0, 10) : "";
+    }
+    taskState.setTaskModalSnoozeDate(defaultDate);
+    taskState.setTaskModalSnoozeTime(defaultTime);
     taskState.setShowTaskModal(true);
     taskState.setTaskActionError("");
-  };
+  }, [taskState]);
+
+  const openCreateTaskModal = openSnoozeModal;
+
+  const openAlertNotesModal = useCallback((target) => {
+    if (!target) return;
+    taskState.setNotesModalTarget(target);
+  }, [taskState]);
+
+  const updateLocalAlertNotes = useCallback((keys, notes) => {
+    const keyList = (Array.isArray(keys) ? keys : [keys]).filter(Boolean);
+    if (keyList.length === 0) return;
+    setAlertNotesByKey((prev) => {
+      const next = { ...prev };
+      for (const k of keyList) {
+        next[k] = Array.isArray(notes) ? notes : [];
+      }
+      return next;
+    });
+  }, []);
+
+  const loadClientAlertNotes = useCallback(async (clientName) => {
+    const cleanClient = String(clientName || "").trim();
+    if (!cleanClient) return;
+    try {
+      const res = await fetch("/api/triage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "get_alert_notes", clientName: cleanClient }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.success) {
+        setAlertNotesByKey((prev) => ({
+          ...prev,
+          ...(data.notesByHash || {}),
+          ...(data.notesByAlertKey || {}),
+        }));
+      }
+    } catch (_) { }
+  }, []);
+
+  const getAlertNotesForItem = useCallback((alert) => {
+    if (!alert) return [];
+    const fp = alert.fingerprintHash || "";
+    const aKey = alert.alertKey || alert.proactiveAlertKey || "";
+    if (fp && Array.isArray(alertNotesByKey[fp])) return alertNotesByKey[fp];
+    if (aKey && Array.isArray(alertNotesByKey[aKey])) return alertNotesByKey[aKey];
+    if (Array.isArray(alert.alertNotes)) return alert.alertNotes;
+    if (Array.isArray(alert.notes)) return alert.notes;
+    return [];
+  }, [alertNotesByKey]);
 
   const applyCountsFromResponse_ = useCallback((data) => {
-    if (data?.counts) {
+    if (typeof data?.count === "number") {
+      setSnoozedTaskCount(data.count);
+    } else if (data?.counts) {
       setNavTaskCount(data.counts.active || 0);
       setSnoozedTaskCount(data.counts.snoozed || 0);
       setOtherActiveTaskCount(data.counts.otherActive || 0);
       setOtherSnoozedTaskCount(data.counts.otherSnoozed || 0);
       setResolvedTaskCount(data.counts.resolved || 0);
-    } else if (Array.isArray(data?.tasks)) {
-      setNavTaskCount(data.tasks.length);
     }
   }, []);
 
@@ -53,12 +121,10 @@ export function TaskProvider({ children, managedClient }) {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            action: "get_tasks",
-            filter: "active",
+            action: "get_snoozed_alerts",
             ...(managedClient?.clientId ? { clientId: managedClient.clientId } : {}),
             clientName: managedClient?.clientName || "",
-            bypassCache,
-            countsOnly: true
+            countsOnly: true,
           }),
         });
         const data = await res.json();
@@ -67,7 +133,7 @@ export function TaskProvider({ children, managedClient }) {
           lastFetchedAtRef.current = Date.now();
         }
       } catch (e) {
-        console.error("Failed to load task counts:", e);
+        console.error("Failed to load snoozed alert count:", e);
       } finally {
         if (inFlightCountRef.current === p) inFlightCountRef.current = null;
       }
@@ -77,14 +143,13 @@ export function TaskProvider({ children, managedClient }) {
   }, [managedClient?.clientId, managedClient?.clientName, applyCountsFromResponse_]);
 
   const {
-    tasksFilter,
     setTasks,
     setTasksLoading,
     setTaskActionError
   } = taskState;
 
-  const loadTasks = useCallback(async (filter = "active", bypassCache = false) => {
-    const reqKey = `${filter || "active"}:${managedClient?.clientId || managedClient?.clientName || ""}`;
+  const loadTasks = useCallback(async (_filter = "snoozed", bypassCache = false) => {
+    const reqKey = `snoozed:${managedClient?.clientId || managedClient?.clientName || ""}`;
     if (!bypassCache && inFlightLoadRef.current && inFlightLoadRef.current._reqKey === reqKey) {
       return inFlightLoadRef.current;
     }
@@ -96,23 +161,19 @@ export function TaskProvider({ children, managedClient }) {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            action: "get_tasks",
-            filter,
+            action: "get_snoozed_alerts",
             ...(managedClient?.clientId ? { clientId: managedClient.clientId } : {}),
             clientName: managedClient?.clientName || "",
-            bypassCache
           }),
         });
         const data = await res.json();
         if (data.success) {
-          setTasks(data.tasks || []);
+          setTasks(data.snoozedAlerts || []);
           applyCountsFromResponse_(data);
           lastFetchedAtRef.current = Date.now();
         } else {
-          setTaskActionError(data.error || "Failed to load tasks");
+          setTaskActionError(data.error || "Failed to load snoozed alerts");
         }
-
-        // Always update timestamp to prevent infinite retry loops on API failure
         setTasksLoadedAt(Date.now());
       } catch (e) {
         setTaskActionError(e.message);
@@ -127,8 +188,8 @@ export function TaskProvider({ children, managedClient }) {
   }, [managedClient?.clientId, managedClient?.clientName, setTasks, setTasksLoading, setTaskActionError, applyCountsFromResponse_]);
 
   useEffect(() => {
-    loadTasks(tasksFilter || "active", false);
-  }, [managedClient?.clientId, managedClient?.clientName, loadTasks, tasksFilter]);
+    refreshTaskCount(false);
+  }, [managedClient?.clientId, managedClient?.clientName, refreshTaskCount]);
 
   useEffect(() => {
     const interval = setInterval(() => {
@@ -145,7 +206,14 @@ export function TaskProvider({ children, managedClient }) {
     otherSnoozedTaskCount, setOtherSnoozedTaskCount,
     resolvedTaskCount, setResolvedTaskCount,
     tasksLoadedAt, setTasksLoadedAt,
-    loadTasks, openCreateTaskModal,
+    loadTasks,
+    openSnoozeModal,
+    openCreateTaskModal,
+    openAlertNotesModal,
+    alertNotesByKey,
+    loadClientAlertNotes,
+    updateLocalAlertNotes,
+    getAlertNotesForItem,
     refreshTaskCount
   };
 

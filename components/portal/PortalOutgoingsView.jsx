@@ -38,6 +38,21 @@ import {
   findYearNumberByParam,
 } from "../../utils/portalUrlState";
 import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
+import {
+  resolveSpreadsheetKeyAction,
+  findNextGridCoordinate,
+  handleAlwaysRenderedGridKeyDown,
+} from "../../utils/spreadsheetNav";
+import {
+  parseClipboardTsvGrid,
+  computeDragFillRange,
+  isCellInDragFillRange,
+  buildDragFillTargets,
+  buildTsvPasteTargets,
+  normalizeOutgoingGridValue,
+  normalizeDeliveryPctValue,
+} from "../../utils/portalGridHelpers";
+import PmaQuickSumBar from "../PmaQuickSumBar";
 
 const CONTRACTOR_MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -95,6 +110,17 @@ function generateContractorPlaceholderId(contractorName, monthLabel) {
   const dateStr = dateMatch ? `${dateMatch[1]}-${dateMatch[2].slice(-2)}` : "Entry";
   const rand = Math.floor(1000 + Math.random() * 9000);
   return `PLACE-EXP-${dateStr}-${shortCode}-${rand}`;
+}
+
+function resolvePortalHeaderYm(hdr) {
+  const s = String(hdr || "").trim();
+  const m = /^([A-Za-z]{3})[\s-]+(\d{2,4})$/.exec(s);
+  if (!m) return null;
+  const mNames = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+  const mIdx = mNames.indexOf(m[1].toLowerCase());
+  if (mIdx < 0) return null;
+  const yr = m[2].length === 2 ? 2000 + parseInt(m[2], 10) : parseInt(m[2], 10);
+  return `${yr}-${String(mIdx + 1).padStart(2, "0")}`;
 }
 
 function resolveContractorPeriodYm(monthLabel) {
@@ -205,13 +231,32 @@ export default function PortalOutgoingsView({
   const [saveError, setSaveError] = useState(null);
   const [optimisticAllocs, setOptimisticAllocs] = useState({}); // { [year]: { [itemKey]: string[] } }
   const [optimisticBlocks, setOptimisticBlocks] = useState({}); // { [year]: { [itemKey]: { [mIdx]: blocks[] } } }
-  const [activeContractorCell, setActiveContractorCell] = useState(null); // { itemKey, mIdx }
-  const [inlineContractorEdit, setInlineContractorEdit] = useState(null); // { itemKey, mIdx, contractor, monthLabel }
+  const [activeCell, setActiveCell] = useState(null); // { itemKey, colIdx }
+  const [inlineContractorEdit, setInlineContractorEdit] = useState(null); // { itemKey, colIdx, mIdx, item, contractor, monthLabel, isDeliveryPct, quickEntry, selectAllOnOpen, caretAtEnd }
   const [inlineContractorValue, setInlineContractorValue] = useState("");
-  const [savingInlineCellKey, setSavingInlineCellKey] = useState(null);
+  const [savingCellKeys, setSavingCellKeys] = useState(() => new Set());
+  const [copiedCell, setCopiedCell] = useState(null); // { itemKey, colIdx, value, isDeliveryPct }
+  const [dragRange, setDragRange] = useState(null); // { startRow, startCol, endRow, endCol, axis }
+  const [focusedEditCell, setFocusedEditCell] = useState(null); // { rowIdx, colIdx, itemKey }
+  const [undoStack, setUndoStack] = useState([]);
+  const [redoStack, setRedoStack] = useState([]);
+  const [editUndoStack, setEditUndoStack] = useState([]);
+  const [editRedoStack, setEditRedoStack] = useState([]);
+  const [gridNotice, setGridNotice] = useState("");
+  const quickSumScopeRef = useRef(null);
   const inlineContractorEditRef = useRef(null);
   const inlineContractorValueRef = useRef("");
   const inlineEditCancelledRef = useRef(false);
+  const committedByKeyRef = useRef(false);
+  const internalClipboardRef = useRef(null);
+  const isDraggingFillRef = useRef(false);
+  const latestDragRangeRef = useRef(null);
+  const pendingDirectSavesRef = useRef(0);
+  const [pendingDirectSavesCount, setPendingDirectSavesCount] = useState(0);
+  const refreshDebounceTimerRef = useRef(null);
+  const gridNoticeTimerRef = useRef(null);
+  const applyDirectChangesRef = useRef(null);
+  const commitInlineCellEditRef = useRef(null);
 
   // Modals for adding items in edit mode
   const [showAddContractorModal, setShowAddContractorModal] = useState(false);
@@ -242,6 +287,8 @@ export default function PortalOutgoingsView({
       window.removeEventListener("mouseup", clearDragArm);
       if (reorderSavedTimerRef.current) clearTimeout(reorderSavedTimerRef.current);
       if (recentlyMovedTimerRef.current) clearTimeout(recentlyMovedTimerRef.current);
+      if (refreshDebounceTimerRef.current) clearTimeout(refreshDebounceTimerRef.current);
+      if (gridNoticeTimerRef.current) clearTimeout(gridNoticeTimerRef.current);
     };
   }, []);
   const [localNewItems, setLocalNewItems] = useState([]);
@@ -266,19 +313,20 @@ export default function PortalOutgoingsView({
         : buildOutgoingCellNoteKey(name, monthLabel);
 
   // Clear optimistic allocations and local new items when fresh server data arrives,
-  // without wiping active inline edits or bulk edit mode mid-typing.
+  // without wiping active inline edits, in-flight direct saves, or bulk edit mode mid-typing.
   useEffect(() => {
-    setOptimisticAllocs({});
-    setOptimisticBlocks({});
-    setOptimisticDeliveryPcts({});
-    setLocalNewItems([]);
-    setLocalContractorUpdates({});
+    if (pendingDirectSavesRef.current === 0) {
+      setOptimisticAllocs({});
+      setOptimisticBlocks({});
+      setOptimisticDeliveryPcts({});
+      setLocalNewItems([]);
+      setLocalContractorUpdates({});
+    }
     if (pendingReorderCountRef.current === 0) {
       setOptimisticOrder(null);
       optimisticOrderRef.current = null;
     }
     if (!inlineContractorEditRef.current && !isEditing) {
-      setActiveContractorCell(null);
       inlineContractorEditRef.current = null;
       setInlineContractorEdit(null);
     }
@@ -480,9 +528,98 @@ export default function PortalOutgoingsView({
     propThousandsSeparator ||
     (currencySymbol === "€" ? "." : ",");
 
-  const formatGBP = (val) => {
+  const formatGBP = useCallback((val) => {
     return formatMoney(val, 0, currencySymbol, thousandsSeparator);
-  };
+  }, [currencySymbol, thousandsSeparator]);
+
+  const showGridNotice = useCallback((msg) => {
+    setGridNotice(msg);
+    if (gridNoticeTimerRef.current) clearTimeout(gridNoticeTimerRef.current);
+    gridNoticeTimerRef.current = window.setTimeout(() => {
+      setGridNotice("");
+      gridNoticeTimerRef.current = null;
+    }, 2800);
+  }, []);
+
+  const hasDeliveryPctCol = category === "dividends";
+  const colCount = hasDeliveryPctCol ? monthHeaders.length + 1 : monthHeaders.length;
+  const colIdxToMonthIdx = useCallback((colIdx) => (hasDeliveryPctCol ? colIdx - 1 : colIdx), [hasDeliveryPctCol]);
+
+  const itemKeyByRef = useMemo(() => {
+    const map = new Map();
+    itemsList.forEach((item, idx) => {
+      map.set(item, getOutgoingItemKey(item, idx));
+    });
+    return map;
+  }, [itemsList]);
+
+  const resolveItemKey = useCallback((item, fallbackIdx = 0) => {
+    if (!item) return String(fallbackIdx);
+    return itemKeyByRef.get(item) || getOutgoingItemKey(item, fallbackIdx);
+  }, [itemKeyByRef]);
+
+  const orderedVisibleItems = useMemo(() => {
+    if (category === "expenses") {
+      return [...deliveryExpenses, ...nonDeliveryExpenses];
+    }
+    if (category === "contractors" && contractorGrouping?.hasCategories) {
+      const out = [];
+      for (const grp of contractorGrouping.groups) {
+        if (collapsedCategories.has(grp.key)) continue;
+        for (const it of grp.items) out.push(it);
+      }
+      return out;
+    }
+    return itemsList;
+  }, [category, deliveryExpenses, nonDeliveryExpenses, contractorGrouping, collapsedCategories, itemsList]);
+
+  const itemOrderMap = useMemo(() => {
+    const map = new Map();
+    orderedVisibleItems.forEach((item, idx) => {
+      map.set(resolveItemKey(item, idx), idx);
+    });
+    return map;
+  }, [orderedVisibleItems, resolveItemKey]);
+
+  const isCellLockedAt = useCallback((item, itemKey, colIdx) => {
+    if (isReadOnly || !item) return true;
+    if (hasDeliveryPctCol && colIdx === 0) return false;
+    const mIdx = colIdxToMonthIdx(colIdx);
+    if (mIdx < 0 || mIdx >= monthHeaders.length) return true;
+    if (category === "expenses") {
+      return Boolean(outgoingsData?.reconciledMonths?.[selectedYear]?.[mIdx]);
+    }
+    if (category === "contractors") {
+      const isExpanded = !isEditing && expandedRows.has(itemKey);
+      return (
+        Boolean(item.lockedCells?.[selectedYear]?.[mIdx]) ||
+        (!isAdmin && Boolean(outgoingsData?.reconciledMonths?.[selectedYear]?.[mIdx])) ||
+        isExpanded
+      );
+    }
+    return false;
+  }, [isReadOnly, hasDeliveryPctCol, colIdxToMonthIdx, monthHeaders.length, category, outgoingsData?.reconciledMonths, selectedYear, isEditing, expandedRows, isAdmin]);
+
+  const getCurrentCellDisplayValue = useCallback((item, itemKey, colIdx) => {
+    if (!item) return "";
+    if (hasDeliveryPctCol && colIdx === 0) {
+      if (isEditing) {
+        return editDeliveryPcts[itemKey] ?? optimisticDeliveryPcts[itemKey] ?? item.deliveryPct ?? "0%";
+      }
+      return optimisticDeliveryPcts[itemKey] ?? item.deliveryPct ?? "0%";
+    }
+    const mIdx = colIdxToMonthIdx(colIdx);
+    if (mIdx < 0) return "";
+    const optAllocs = optimisticAllocs[selectedYear]?.[itemKey];
+    const origAllocs = optAllocs || item.allocations?.[selectedYear] || item.monthlyAllocations || [];
+    if (isEditing) {
+      const rawCell = editValues[itemKey]?.[mIdx] ?? origAllocs[mIdx] ?? `${currencySymbol}0`;
+      return (typeof rawCell === "string" && rawCell.includes("£") && currencySymbol !== "£")
+        ? formatMoney(parseMoney(rawCell, thousandsSeparator), 0, currencySymbol, thousandsSeparator)
+        : rawCell;
+    }
+    return origAllocs[mIdx] !== undefined ? origAllocs[mIdx] : `${currencySymbol}0`;
+  }, [hasDeliveryPctCol, isEditing, editDeliveryPcts, optimisticDeliveryPcts, colIdxToMonthIdx, optimisticAllocs, selectedYear, editValues, currencySymbol, thousandsSeparator]);
 
   const handleStartEdit = () => {
     if (isReadOnly) return;
@@ -504,10 +641,16 @@ export default function PortalOutgoingsView({
 
     if (category === "contractors") {
       setExpandedRows(new Set());
-      setActiveContractorCell(null);
-      inlineContractorEditRef.current = null;
-      setInlineContractorEdit(null);
     }
+
+    setActiveCell(null);
+    setCopiedCell(null);
+    setDragRange(null);
+    setFocusedEditCell(null);
+    setEditUndoStack([]);
+    setEditRedoStack([]);
+    inlineContractorEditRef.current = null;
+    setInlineContractorEdit(null);
 
     setEditValues(initial);
     setEditDeliveryPcts(initialDeliveryPcts);
@@ -519,6 +662,10 @@ export default function PortalOutgoingsView({
     setIsEditing(false);
     setEditValues({});
     setEditDeliveryPcts({});
+    setEditUndoStack([]);
+    setEditRedoStack([]);
+    setFocusedEditCell(null);
+    setDragRange(null);
     setSaveError(null);
   };
 
@@ -552,30 +699,445 @@ export default function PortalOutgoingsView({
     }));
   };
 
-  const startInlineContractorCellEdit = useCallback((contractor, mIdx, monthLabel, initialText = null) => {
-    if (isReadOnly || !contractor) return;
-    const isLocked =
-      Boolean(contractor.lockedCells?.[selectedYear]?.[mIdx]) ||
-      (!isAdmin && Boolean(outgoingsData?.reconciledMonths?.[selectedYear]?.[mIdx]));
-    if (isLocked) return;
+  const serializeOutgoingAmountForSave = useCallback((val) => {
+    if (val === undefined || val === null) return "";
+    const s = String(val).trim();
+    if (!s || s === "—" || s === "-") return "";
+    if (isAdmin && s.startsWith("=")) return s;
+    const num = Math.round((parseMoney(s, thousandsSeparator) || 0) * 100) / 100;
+    return Number.isFinite(num) ? String(num) : "";
+  }, [isAdmin, thousandsSeparator]);
 
-    const itemKey = getOutgoingItemKey(contractor);
-    const optAllocs = optimisticAllocs[selectedYear]?.[itemKey];
-    const origAllocs = optAllocs || contractor.allocations?.[selectedYear] || contractor.monthlyAllocations || [];
-    const curVal = origAllocs[mIdx] !== undefined ? origAllocs[mIdx] : `${currencySymbol}0`;
-    const curNum = Math.round(parseMoney(curVal, thousandsSeparator) * 100) / 100;
-    const seedVal = initialText !== null ? String(initialText) : (curNum > 0 ? String(curNum) : "");
+  const scheduleDebouncedRefresh = useCallback(() => {
+    if (refreshDebounceTimerRef.current) {
+      clearTimeout(refreshDebounceTimerRef.current);
+    }
+    refreshDebounceTimerRef.current = window.setTimeout(() => {
+      refreshDebounceTimerRef.current = null;
+      if (pendingDirectSavesRef.current === 0 && !inlineContractorEditRef.current) {
+        onRefresh?.();
+      }
+    }, 450);
+  }, [onRefresh]);
 
-    const nextEdit = { itemKey, mIdx, contractor, monthLabel };
+  const applyDirectChanges = useCallback(async (
+    rawChanges,
+    { recordUndo = true, confirmFormulaOverride = false, prebuiltEntries = null } = {}
+  ) => {
+    if (isReadOnly || !Array.isArray(rawChanges) || rawChanges.length === 0) return false;
+
+    const entries = prebuiltEntries || [];
+    if (!prebuiltEntries) {
+      for (const ch of rawChanges) {
+        const item = ch?.item;
+        const itemKey = ch?.itemKey || resolveItemKey(item);
+        const colIdx = Number(ch?.colIdx);
+        if (!item || !itemKey || !Number.isInteger(colIdx) || colIdx < 0 || colIdx >= colCount) continue;
+        if (isCellLockedAt(item, itemKey, colIdx)) continue;
+
+        const isDeliveryPct = hasDeliveryPctCol && colIdx === 0;
+        const mIdx = colIdxToMonthIdx(colIdx);
+        const prevValue = getCurrentCellDisplayValue(item, itemKey, colIdx);
+
+        if (isDeliveryPct) {
+          const norm = normalizeDeliveryPctValue(ch.nextValue);
+          if (!norm.valid) continue;
+          const prevNorm = normalizeDeliveryPctValue(prevValue);
+          if (prevNorm.valid && norm.formatted === prevNorm.formatted) continue;
+          entries.push({
+            item,
+            itemKey,
+            colIdx,
+            mIdx: -1,
+            isDeliveryPct: true,
+            prevValue: prevNorm.valid ? prevNorm.formatted : String(prevValue || "0%"),
+            nextValue: norm.formatted,
+            displayValue: norm.formatted,
+          });
+        } else {
+          const norm = normalizeOutgoingGridValue(ch.nextValue, {
+            thousandsSeparator,
+            parseMoneyFn: parseMoney,
+            allowNegative: category !== "contractors",
+            allowFormula: Boolean(isAdmin && category !== "contractors"),
+          });
+          if (!norm.valid) continue;
+
+          if (category === "contractors") {
+            const mLabel = monthHeaders[mIdx] || "";
+            const prevBlocks = optimisticBlocks[selectedYear]?.[itemKey]?.[mIdx] ?? item.monthlyBlocks?.[selectedYear]?.[mIdx] ?? [];
+            const prevNum = Math.round(parseMoney(prevValue, thousandsSeparator) * 100) / 100;
+            const nextBlocks = Array.isArray(ch.nextBlocks)
+              ? ch.nextBlocks
+              : buildInlineContractorBlocks(prevBlocks, norm.numeric, item, mLabel);
+            if (!Array.isArray(ch.nextBlocks) && Math.abs(norm.numeric - prevNum) < 0.005) continue;
+            if (Array.isArray(ch.nextBlocks) && JSON.stringify(prevBlocks) === JSON.stringify(nextBlocks)) continue;
+            const displayAmount = nextBlocks.reduce((s, b) => s + (parseFloat(b?.amount) || 0), 0);
+            entries.push({
+              item,
+              itemKey,
+              colIdx,
+              mIdx,
+              mLabel,
+              isDeliveryPct: false,
+              prevValue: formatGBP(prevNum),
+              nextValue: formatGBP(displayAmount),
+              displayValue: formatGBP(displayAmount),
+              prevBlocks,
+              nextBlocks,
+              numericAmount: displayAmount,
+            });
+          } else {
+            const prevTrim = String(prevValue ?? "").trim();
+            const isPrevFormula = Boolean(isAdmin && prevTrim.startsWith("="));
+            const prevNum = isPrevFormula ? NaN : Math.round((parseMoney(prevTrim, thousandsSeparator) || 0) * 100) / 100;
+            if (norm.isFormula) {
+              if (norm.raw === prevTrim) continue;
+            } else if (!isPrevFormula && Math.abs(norm.numeric - prevNum) < 0.005) {
+              continue;
+            }
+            const displayValue = norm.isFormula ? norm.raw : formatGBP(norm.numeric);
+            entries.push({
+              item,
+              itemKey,
+              colIdx,
+              mIdx,
+              isDeliveryPct: false,
+              prevValue: isPrevFormula ? prevTrim : formatGBP(prevNum),
+              nextValue: norm.isFormula ? norm.raw : String(norm.numeric),
+              displayValue,
+            });
+          }
+        }
+      }
+    }
+
+    if (entries.length === 0) return false;
+
+    const applyOptimisticEntries = (list, usePrev = false) => {
+      const allocList = list.filter((e) => !e.isDeliveryPct && e.mIdx >= 0);
+      const pctList = list.filter((e) => e.isDeliveryPct);
+      const blockList = list.filter((e) => category === "contractors" && e.mIdx >= 0);
+
+      if (allocList.length > 0) {
+        setOptimisticAllocs((prev) => {
+          const yrAllocs = { ...(prev[selectedYear] || {}) };
+          for (const e of allocList) {
+            const baseArr = [...(yrAllocs[e.itemKey] || e.item.allocations?.[selectedYear] || e.item.monthlyAllocations || [])];
+            baseArr[e.mIdx] = usePrev ? e.prevValue : e.displayValue;
+            yrAllocs[e.itemKey] = baseArr;
+          }
+          return { ...prev, [selectedYear]: yrAllocs };
+        });
+      }
+      if (pctList.length > 0) {
+        setOptimisticDeliveryPcts((prev) => {
+          const next = { ...prev };
+          for (const e of pctList) {
+            next[e.itemKey] = usePrev ? e.prevValue : e.nextValue;
+          }
+          return next;
+        });
+      }
+      if (blockList.length > 0) {
+        setOptimisticBlocks((prev) => {
+          const yrBlocks = { ...(prev[selectedYear] || {}) };
+          for (const e of blockList) {
+            yrBlocks[e.itemKey] = {
+              ...(yrBlocks[e.itemKey] || {}),
+              [e.mIdx]: usePrev ? e.prevBlocks : e.nextBlocks,
+            };
+          }
+          return { ...prev, [selectedYear]: yrBlocks };
+        });
+      }
+    };
+
+    if (!prebuiltEntries) {
+      applyOptimisticEntries(entries, false);
+    }
+
+    const keysToMark = entries.map((e) => `${e.itemKey}:${e.colIdx}`);
+    setSavingCellKeys((prev) => {
+      const next = new Set(prev);
+      for (const k of keysToMark) next.add(k);
+      return next;
+    });
+    pendingDirectSavesRef.current += 1;
+    setPendingDirectSavesCount(pendingDirectSavesRef.current);
+    setSaveError(null);
+
+    let anySuccess = false;
+    try {
+      if (category === "contractors") {
+        const succeeded = [];
+        const failed = [];
+        const queue = [...entries];
+        const workerCount = Math.min(3, queue.length);
+        const runWorker = async () => {
+          while (queue.length > 0) {
+            const e = queue.shift();
+            if (!e) break;
+            const periodYm = outgoingsData?.monthYms?.[selectedYear]?.[e.mIdx] || resolveContractorPeriodYm(e.mLabel);
+            try {
+              const res = await fetch("/api/portal/update-outgoing-note", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  clientId,
+                  clientName,
+                  contractorName: e.item.name,
+                  ...(e.item.outgoingItemUuid ? { outgoingItemUuid: e.item.outgoingItemUuid } : {}),
+                  ...(periodYm ? { periodYm } : {}),
+                  blocks: e.nextBlocks,
+                }),
+              });
+              const resData = await res.json().catch(() => ({}));
+              if (!res.ok || !resData?.success) {
+                throw new Error(resData?.error || "Failed to update contractor expense.");
+              }
+              succeeded.push(e);
+            } catch (err) {
+              failed.push({ entry: e, err });
+            }
+          }
+        };
+        await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+
+        if (failed.length > 0) {
+          applyOptimisticEntries(failed.map((f) => f.entry), true);
+          const firstMsg = failed[0]?.err?.message || "Failed to update contractor expense.";
+          setSaveError(isAdmin ? firstMsg : sanitizeSpreadsheetTerms(firstMsg));
+        }
+        if (succeeded.length > 0) {
+          anySuccess = true;
+          if (recordUndo) {
+            setUndoStack((prev) => [...prev.slice(-29), { year: selectedYear, entries: succeeded }]);
+            setRedoStack([]);
+          }
+        }
+        return failed.length === 0;
+      }
+
+      // Expenses or Dividends: single batched write via /api/portal/save-table-data
+      const monthYmsForYr = outgoingsData?.monthYms?.[selectedYear] || [];
+      const monthHeadersForYr = outgoingsData?.headers?.[selectedYear] || [];
+      const writesByKey = new Map();
+      for (const e of entries) {
+        let bucket = writesByKey.get(e.itemKey);
+        if (!bucket) {
+          const itemIdx = itemsList.indexOf(e.item);
+          bucket = {
+            outgoingItemUuid: e.item.outgoingItemUuid || "",
+            monthlyYmValues: {},
+            ...(category === "dividends" ? { isDividend: true, dividendSlot: (itemIdx >= 0 ? itemIdx : 0) + 1 } : {}),
+          };
+          writesByKey.set(e.itemKey, bucket);
+        }
+        if (e.isDeliveryPct) {
+          bucket.deliveryPct = e.nextValue;
+        } else if (e.mIdx >= 0) {
+          const ym = monthYmsForYr[e.mIdx] || resolvePortalHeaderYm(monthHeadersForYr[e.mIdx]);
+          if (ym) {
+            bucket.monthlyYmValues[ym] = serializeOutgoingAmountForSave(e.nextValue);
+          }
+        }
+      }
+      const entityWrites = Array.from(writesByKey.values()).filter(
+        (ew) => (ew.outgoingItemUuid || category === "dividends") && (Object.keys(ew.monthlyYmValues).length > 0 || ew.deliveryPct !== undefined)
+      );
+
+      if (entityWrites.length === 0) {
+        applyOptimisticEntries(entries, true);
+        return false;
+      }
+
+      const res = await fetch("/api/portal/save-table-data", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          clientId,
+          clientName,
+          section: "outgoings",
+          entityWrites,
+          ...(confirmFormulaOverride === true ? { confirmFormulaOverride: true } : {}),
+        }),
+      });
+      const resData = await res.json().catch(() => ({}));
+      if (
+        res.status === 409 &&
+        (resData?.requiresFormulaOverride || resData?.formulaOverrideWarning) &&
+        confirmFormulaOverride !== true
+      ) {
+        const rawMsg =
+          resData?.error ||
+          resData?.formulaOverrideWarning ||
+          "This change will overwrite an automatically linked value. Do you want to continue?";
+        const promptMsg = isAdmin ? rawMsg : sanitizeSpreadsheetTerms(rawMsg);
+        if (typeof window !== "undefined" && window.confirm(promptMsg)) {
+          return await applyDirectChanges(rawChanges, {
+            recordUndo,
+            confirmFormulaOverride: true,
+            prebuiltEntries: entries,
+          });
+        }
+        applyOptimisticEntries(entries, true);
+        return false;
+      }
+      if (!res.ok || !resData?.success) {
+        throw new Error(resData?.error || "Failed to save changes.");
+      }
+
+      anySuccess = true;
+      if (recordUndo) {
+        setUndoStack((prev) => [...prev.slice(-29), { year: selectedYear, entries }]);
+        setRedoStack([]);
+      }
+      return true;
+    } catch (err) {
+      console.error("Direct save outgoings error:", err);
+      applyOptimisticEntries(entries, true);
+      setSaveError(isAdmin ? (err?.message || "Failed to save changes.") : sanitizeSpreadsheetTerms(err?.message || "Failed to save changes."));
+      return false;
+    } finally {
+      setSavingCellKeys((prev) => {
+        const next = new Set(prev);
+        for (const k of keysToMark) next.delete(k);
+        return next;
+      });
+      pendingDirectSavesRef.current = Math.max(0, pendingDirectSavesRef.current - 1);
+      setPendingDirectSavesCount(pendingDirectSavesRef.current);
+      if (anySuccess) {
+        scheduleDebouncedRefresh();
+      }
+    }
+  }, [
+    isReadOnly,
+    resolveItemKey,
+    colCount,
+    isCellLockedAt,
+    hasDeliveryPctCol,
+    colIdxToMonthIdx,
+    getCurrentCellDisplayValue,
+    thousandsSeparator,
+    category,
+    isAdmin,
+    monthHeaders,
+    optimisticBlocks,
+    selectedYear,
+    formatGBP,
+    outgoingsData?.monthYms,
+    outgoingsData?.headers,
+    clientId,
+    clientName,
+    itemsList,
+    serializeOutgoingAmountForSave,
+    scheduleDebouncedRefresh,
+  ]);
+
+  useEffect(() => {
+    applyDirectChangesRef.current = applyDirectChanges;
+  }, [applyDirectChanges]);
+
+  const handleDirectUndo = useCallback(async () => {
+    if (isReadOnly || undoStack.length === 0) return;
+    const lastBatch = undoStack[undoStack.length - 1];
+    setUndoStack((prev) => prev.slice(0, -1));
+    if (!lastBatch || lastBatch.year !== selectedYear) return;
+    const inverseChanges = lastBatch.entries.map((e) => {
+      const freshItem = orderedVisibleItems.find((it, idx) => resolveItemKey(it, idx) === e.itemKey) || e.item;
+      return {
+        item: freshItem,
+        itemKey: e.itemKey,
+        colIdx: e.colIdx,
+        nextValue: e.prevValue,
+        ...(category === "contractors" ? { nextBlocks: e.prevBlocks } : {}),
+      };
+    });
+    const ok = await applyDirectChanges(inverseChanges, { recordUndo: false });
+    if (ok) {
+      setRedoStack((prev) => [...prev.slice(-29), lastBatch]);
+    }
+  }, [isReadOnly, undoStack, selectedYear, orderedVisibleItems, resolveItemKey, category, applyDirectChanges]);
+
+  const handleDirectRedo = useCallback(async () => {
+    if (isReadOnly || redoStack.length === 0) return;
+    const nextBatch = redoStack[redoStack.length - 1];
+    setRedoStack((prev) => prev.slice(0, -1));
+    if (!nextBatch || nextBatch.year !== selectedYear) return;
+    const forwardChanges = nextBatch.entries.map((e) => {
+      const freshItem = orderedVisibleItems.find((it, idx) => resolveItemKey(it, idx) === e.itemKey) || e.item;
+      return {
+        item: freshItem,
+        itemKey: e.itemKey,
+        colIdx: e.colIdx,
+        nextValue: e.nextValue,
+        ...(category === "contractors" ? { nextBlocks: e.nextBlocks } : {}),
+      };
+    });
+    const ok = await applyDirectChanges(forwardChanges, { recordUndo: false });
+    if (ok) {
+      setUndoStack((prev) => [...prev.slice(-29), nextBatch]);
+    }
+  }, [isReadOnly, redoStack, selectedYear, orderedVisibleItems, resolveItemKey, category, applyDirectChanges]);
+
+  const startInlineCellEdit = useCallback((item, itemKey, colIdx, {
+    initialText = null,
+    quickEntry = false,
+    selectAllOnOpen = true,
+    caretAtEnd = false,
+  } = {}) => {
+    if (isReadOnly || isEditing || !item || isCellLockedAt(item, itemKey, colIdx)) return;
+    const isDeliveryPct = hasDeliveryPctCol && colIdx === 0;
+    const mIdx = colIdxToMonthIdx(colIdx);
+    const monthLabel = isDeliveryPct ? "Delivery %" : (monthHeaders[mIdx] || "");
+    const curVal = getCurrentCellDisplayValue(item, itemKey, colIdx);
+
+    let seedVal = "";
+    if (initialText !== null) {
+      seedVal = String(initialText);
+    } else if (isDeliveryPct) {
+      seedVal = String(curVal || "0%");
+    } else if (isAdmin && String(curVal ?? "").trim().startsWith("=")) {
+      seedVal = String(curVal).trim();
+    } else {
+      const curNum = Math.round(parseMoney(curVal, thousandsSeparator) * 100) / 100;
+      seedVal = Math.abs(curNum) >= 0.005 ? String(curNum) : "";
+    }
+
+    const nextEdit = {
+      itemKey,
+      colIdx,
+      mIdx,
+      item,
+      contractor: item,
+      monthLabel,
+      isDeliveryPct,
+      quickEntry,
+      selectAllOnOpen,
+      caretAtEnd,
+    };
+    setActivePopover(null);
     inlineEditCancelledRef.current = false;
+    committedByKeyRef.current = false;
     inlineContractorEditRef.current = nextEdit;
     inlineContractorValueRef.current = seedVal;
     setInlineContractorEdit(nextEdit);
     setInlineContractorValue(seedVal);
     setSaveError(null);
-  }, [isReadOnly, selectedYear, isAdmin, outgoingsData?.reconciledMonths, optimisticAllocs, currencySymbol, thousandsSeparator]);
+  }, [
+    isReadOnly,
+    isEditing,
+    isCellLockedAt,
+    hasDeliveryPctCol,
+    colIdxToMonthIdx,
+    monthHeaders,
+    getCurrentCellDisplayValue,
+    isAdmin,
+    thousandsSeparator,
+  ]);
 
-  const commitInlineContractorCellEdit = useCallback(async (navDir = null) => {
+  const commitInlineCellEdit = useCallback((navDir = null, { wrapHorizontal = false } = {}) => {
     const activeEdit = inlineContractorEditRef.current;
     if (!activeEdit) return;
     inlineContractorEditRef.current = null;
@@ -587,152 +1149,464 @@ export default function PortalOutgoingsView({
     }
 
     const rawVal = String(inlineContractorValueRef.current ?? "").trim();
-    const { itemKey, mIdx, contractor, monthLabel } = activeEdit;
-    const isEmptyInput = rawVal === "";
-    const hasDigit = /[0-9]/.test(rawVal);
+    const { itemKey, colIdx, item, isDeliveryPct } = activeEdit;
 
-    if (isEmptyInput || hasDigit) {
-      const parsedNum = isEmptyInput ? 0 : Math.round(parseMoney(rawVal, thousandsSeparator) * 100) / 100;
-      const optAllocs = optimisticAllocs[selectedYear]?.[itemKey];
-      const origAllocs = optAllocs || contractor.allocations?.[selectedYear] || contractor.monthlyAllocations || [];
-      const prevRaw = origAllocs[mIdx] !== undefined ? origAllocs[mIdx] : `${currencySymbol}0`;
-      const prevNum = Math.round(parseMoney(prevRaw, thousandsSeparator) * 100) / 100;
+    if (isDeliveryPct) {
+      const norm = normalizeDeliveryPctValue(rawVal);
+      if (!norm.valid) {
+        setSaveError("Delivery % must be between 0 and 100.");
+      } else {
+        applyDirectChangesRef.current?.([{ item, itemKey, colIdx, nextValue: norm.formatted }]);
+      }
+    } else {
+      const norm = normalizeOutgoingGridValue(rawVal, {
+        thousandsSeparator,
+        parseMoneyFn: parseMoney,
+        allowNegative: category !== "contractors",
+        allowFormula: Boolean(isAdmin && category !== "contractors"),
+      });
+      if (!norm.valid) {
+        if (rawVal !== "") showGridNotice("Enter a valid numeric amount.");
+      } else {
+        applyDirectChangesRef.current?.([{
+          item,
+          itemKey,
+          colIdx,
+          nextValue: norm.isFormula ? norm.raw : String(norm.numeric),
+        }]);
+      }
+    }
 
-      if (parsedNum >= 0 && Math.abs(parsedNum - prevNum) >= 0.005) {
-        const existingBlocks = optimisticBlocks[selectedYear]?.[itemKey]?.[mIdx] ?? contractor.monthlyBlocks?.[selectedYear]?.[mIdx] ?? [];
-        const updatedBlocks = buildInlineContractorBlocks(existingBlocks, parsedNum, contractor, monthLabel);
-        const periodYm = outgoingsData?.monthYms?.[selectedYear]?.[mIdx] || resolveContractorPeriodYm(monthLabel);
-        const cellKey = `${itemKey}-${mIdx}`;
-        setSavingInlineCellKey(cellKey);
-        setSaveError(null);
-        try {
-          const res = await fetch("/api/portal/update-outgoing-note", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              clientId,
-              clientName,
-              contractorName: contractor.name,
-              ...(contractor.outgoingItemUuid ? { outgoingItemUuid: contractor.outgoingItemUuid } : {}),
-              ...(periodYm ? { periodYm } : {}),
-              blocks: updatedBlocks,
-            }),
+    if (navDir) {
+      const curRowIdx = itemOrderMap.get(itemKey);
+      if (curRowIdx !== undefined && colCount > 0) {
+        const nextCoord = findNextGridCoordinate({
+          row: curRowIdx,
+          col: colIdx,
+          rowCount: orderedVisibleItems.length,
+          colCount,
+          dir: navDir,
+          wrapHorizontal,
+          isEditable: (r, c) => {
+            const candItem = orderedVisibleItems[r];
+            return Boolean(candItem && !isCellLockedAt(candItem, resolveItemKey(candItem, r), c));
+          },
+        });
+        if (nextCoord) {
+          const nextItem = orderedVisibleItems[nextCoord.row];
+          const nextKey = resolveItemKey(nextItem, nextCoord.row);
+          setActiveCell({ itemKey: nextKey, colIdx: nextCoord.col });
+          startInlineCellEdit(nextItem, nextKey, nextCoord.col, {
+            quickEntry: true,
+            selectAllOnOpen: true,
+            caretAtEnd: false,
           });
-          const data = await res.json().catch(() => ({}));
-          if (!res.ok || !data?.success) {
-            throw new Error(data?.error || "Failed to update contractor expense");
-          }
-          setOptimisticBlocks((prev) => ({
-            ...prev,
-            [selectedYear]: {
-              ...(prev[selectedYear] || {}),
-              [itemKey]: {
-                ...(prev[selectedYear]?.[itemKey] || {}),
-                [mIdx]: updatedBlocks,
-              },
-            },
-          }));
-          setOptimisticAllocs((prev) => {
-            const yrAllocs = prev[selectedYear] || {};
-            const curRowAllocs = [...(yrAllocs[itemKey] || contractor.allocations?.[selectedYear] || contractor.monthlyAllocations || [])];
-            curRowAllocs[mIdx] = formatMoney(parsedNum, 0, currencySymbol, thousandsSeparator);
-            return {
-              ...prev,
-              [selectedYear]: {
-                ...yrAllocs,
-                [itemKey]: curRowAllocs,
-              },
-            };
-          });
-          if (onRefresh) onRefresh();
-        } catch (err) {
-          console.error("Inline contractor save error:", err);
-          setSaveError(isAdmin ? (err?.message || "Failed to update contractor expense.") : sanitizeSpreadsheetTerms(err?.message || "Failed to update contractor expense."));
-        } finally {
-          setSavingInlineCellKey((prev) => (prev === cellKey ? null : prev));
         }
       }
     }
-
-    if (navDir === "down") {
-      const curIdx = itemsList.findIndex((it, idx) => getOutgoingItemKey(it, idx) === itemKey);
-      if (curIdx >= 0 && curIdx + 1 < itemsList.length) {
-        setActiveContractorCell({ itemKey: getOutgoingItemKey(itemsList[curIdx + 1], curIdx + 1), mIdx });
-      }
-    } else if (navDir === "right" && mIdx + 1 < monthHeaders.length) {
-      setActiveContractorCell({ itemKey, mIdx: mIdx + 1 });
-    } else if (navDir === "left" && mIdx > 0) {
-      setActiveContractorCell({ itemKey, mIdx: mIdx - 1 });
-    }
   }, [
     thousandsSeparator,
-    optimisticAllocs,
-    optimisticBlocks,
-    selectedYear,
-    currencySymbol,
-    clientId,
-    clientName,
+    category,
     isAdmin,
-    outgoingsData?.monthYms,
-    onRefresh,
-    itemsList,
-    monthHeaders.length,
+    showGridNotice,
+    itemOrderMap,
+    colCount,
+    orderedVisibleItems,
+    isCellLockedAt,
+    resolveItemKey,
+    startInlineCellEdit,
   ]);
 
   useEffect(() => {
-    if (category !== "contractors" || isEditing || isReadOnly) return;
-    const anyModalOpen = Boolean(contractorModalConfig || showAddContractorModal || editingContractor || inlineContractorEdit);
-    const isTyping = () => {
-      const el = document.activeElement;
-      if (!el) return false;
-      const tag = el.tagName;
-      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;
-    };
-    const handleKeyDown = (e) => {
-      if (anyModalOpen || isTyping() || !activeContractorCell) return;
-      if (e.key === "Escape") {
-        setActiveContractorCell(null);
-        return;
+    commitInlineCellEditRef.current = commitInlineCellEdit;
+  }, [commitInlineCellEdit]);
+
+  const handleCopyActiveCell = useCallback((target = activeCell, writeSystemClipboard = true) => {
+    if (!target) return false;
+    const rIdx = itemOrderMap.get(target.itemKey);
+    const item = rIdx !== undefined ? orderedVisibleItems[rIdx] : null;
+    if (!item || target.colIdx < 0 || target.colIdx >= colCount) return false;
+    const isDeliveryPct = hasDeliveryPctCol && target.colIdx === 0;
+    const rawVal = getCurrentCellDisplayValue(item, target.itemKey, target.colIdx);
+    const copyStr = isDeliveryPct
+      ? String(rawVal || "0%")
+      : (isAdmin && String(rawVal ?? "").trim().startsWith("="))
+        ? String(rawVal).trim()
+        : formatGBP(parseMoney(rawVal, thousandsSeparator));
+
+    const clipEntry = { value: copyStr, isDeliveryPct, syncedToSystem: false };
+    internalClipboardRef.current = clipEntry;
+    setCopiedCell({
+      itemKey: target.itemKey,
+      colIdx: target.colIdx,
+      value: copyStr,
+      isDeliveryPct,
+    });
+    if (writeSystemClipboard && typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(copyStr).then(() => {
+        if (internalClipboardRef.current === clipEntry) {
+          clipEntry.syncedToSystem = true;
+        }
+      }).catch(() => { });
+    }
+    return true;
+  }, [activeCell, itemOrderMap, orderedVisibleItems, colCount, hasDeliveryPctCol, getCurrentCellDisplayValue, isAdmin, formatGBP, thousandsSeparator]);
+
+  const applyPasteToActiveCell = useCallback((clipText = "") => {
+    if (isReadOnly || !activeCell) return;
+    const startRow = itemOrderMap.get(activeCell.itemKey);
+    if (startRow === undefined) return;
+    const startCol = activeCell.colIdx;
+    const internal = internalClipboardRef.current;
+    const trimmedClip = String(clipText ?? "").trim();
+
+    let effectiveText = clipText;
+    if ((!trimmedClip || (internal && (!internal.syncedToSystem || trimmedClip === String(internal.value).trim()))) && internal) {
+      effectiveText = internal.value;
+    }
+
+    const { grid, truncated } = parseClipboardTsvGrid(effectiveText);
+    if (grid.length === 0) return;
+
+    const { targets, skippedLocked } = buildTsvPasteTargets(grid, {
+      startRow,
+      startCol,
+      rowCount: orderedVisibleItems.length,
+      colCount,
+      isEditable: (r, c) => {
+        const it = orderedVisibleItems[r];
+        return Boolean(it && !isCellLockedAt(it, resolveItemKey(it, r), c));
+      },
+    });
+
+    const changes = [];
+    let skippedInvalid = 0;
+    for (const t of targets) {
+      const it = orderedVisibleItems[t.row];
+      const itKey = resolveItemKey(it, t.row);
+      if (hasDeliveryPctCol && t.col === 0) {
+        const norm = normalizeDeliveryPctValue(t.rawValue);
+        if (!norm.valid) {
+          skippedInvalid += 1;
+          continue;
+        }
+        changes.push({ item: it, itemKey: itKey, colIdx: t.col, nextValue: norm.formatted });
+      } else {
+        const norm = normalizeOutgoingGridValue(t.rawValue, {
+          thousandsSeparator,
+          parseMoneyFn: parseMoney,
+          allowNegative: category !== "contractors",
+          allowFormula: Boolean(isAdmin && category !== "contractors"),
+        });
+        if (!norm.valid) {
+          skippedInvalid += 1;
+          continue;
+        }
+        changes.push({ item: it, itemKey: itKey, colIdx: t.col, nextValue: norm.isFormula ? norm.raw : String(norm.numeric) });
       }
-      const contractor = itemsList.find((it, idx) => getOutgoingItemKey(it, idx) === activeContractorCell.itemKey);
-      if (!contractor) return;
-      const mIdx = activeContractorCell.mIdx;
-      const mLabel = monthHeaders[mIdx] || "";
-      if (e.key === "Enter" || e.key === "F2") {
-        e.preventDefault();
-        startInlineContractorCellEdit(contractor, mIdx, mLabel, null);
-        return;
-      }
-      if (!e.ctrlKey && !e.metaKey && !e.altKey && (/^[0-9.]$/.test(e.key) || e.key === currencySymbol)) {
-        e.preventDefault();
-        startInlineContractorCellEdit(contractor, mIdx, mLabel, e.key === currencySymbol ? "" : e.key);
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    }
+
+    if (changes.length > 0) {
+      applyDirectChangesRef.current?.(changes);
+    }
+
+    const notes = [];
+    if (skippedLocked > 0) notes.push(`Skipped ${skippedLocked} locked ${skippedLocked === 1 ? "entry" : "entries"}`);
+    if (skippedInvalid > 0) notes.push(`Skipped ${skippedInvalid} invalid ${skippedInvalid === 1 ? "value" : "values"}`);
+    if (truncated) notes.push("Paste capped at 500 entries");
+    if (notes.length > 0) {
+      showGridNotice(notes.join(" · "));
+    }
   }, [
-    category,
-    isEditing,
     isReadOnly,
-    contractorModalConfig,
-    showAddContractorModal,
-    editingContractor,
-    inlineContractorEdit,
-    activeContractorCell,
-    itemsList,
-    monthHeaders,
-    currencySymbol,
-    startInlineContractorCellEdit,
+    activeCell,
+    itemOrderMap,
+    orderedVisibleItems,
+    colCount,
+    isCellLockedAt,
+    resolveItemKey,
+    hasDeliveryPctCol,
+    thousandsSeparator,
+    category,
+    isAdmin,
+    showGridNotice,
   ]);
 
-  const serializeOutgoingAmountForSave = (val) => {
-    if (val === undefined || val === null) return "";
-    const s = String(val).trim();
-    if (!s || s === "—" || s === "-") return "";
-    if (isAdmin && s.startsWith("=")) return s;
-    const num = Math.round((parseMoney(s, thousandsSeparator) || 0) * 100) / 100;
-    return Number.isFinite(num) ? String(num) : "";
-  };
+  const pushEditSnapshot = useCallback((snapshotEditValues, snapshotEditDeliveryPcts) => {
+    setEditUndoStack((prev) => [
+      ...prev.slice(-29),
+      {
+        editValues: structuredClone ? structuredClone(snapshotEditValues) : JSON.parse(JSON.stringify(snapshotEditValues)),
+        editDeliveryPcts: { ...snapshotEditDeliveryPcts },
+      },
+    ]);
+    setEditRedoStack([]);
+  }, []);
+
+  const handleBatchEditUndo = useCallback(() => {
+    if (!isEditing || editUndoStack.length === 0) return;
+    const prevSnap = editUndoStack[editUndoStack.length - 1];
+    setEditUndoStack((prev) => prev.slice(0, -1));
+    setEditRedoStack((prev) => [
+      ...prev.slice(-29),
+      {
+        editValues: structuredClone ? structuredClone(editValues) : JSON.parse(JSON.stringify(editValues)),
+        editDeliveryPcts: { ...editDeliveryPcts },
+      },
+    ]);
+    setEditValues(prevSnap.editValues || {});
+    setEditDeliveryPcts(prevSnap.editDeliveryPcts || {});
+  }, [isEditing, editUndoStack, editValues, editDeliveryPcts]);
+
+  const handleBatchEditRedo = useCallback(() => {
+    if (!isEditing || editRedoStack.length === 0) return;
+    const nextSnap = editRedoStack[editRedoStack.length - 1];
+    setEditRedoStack((prev) => prev.slice(0, -1));
+    setEditUndoStack((prev) => [
+      ...prev.slice(-29),
+      {
+        editValues: structuredClone ? structuredClone(editValues) : JSON.parse(JSON.stringify(editValues)),
+        editDeliveryPcts: { ...editDeliveryPcts },
+      },
+    ]);
+    setEditValues(nextSnap.editValues || {});
+    setEditDeliveryPcts(nextSnap.editDeliveryPcts || {});
+  }, [isEditing, editRedoStack, editValues, editDeliveryPcts]);
+
+  const applyBatchEditUpdates = useCallback((updates) => {
+    if (!isEditing || isReadOnly || updates.length === 0) return;
+    pushEditSnapshot(editValues, editDeliveryPcts);
+    const nextVals = { ...editValues };
+    const nextPcts = { ...editDeliveryPcts };
+    for (const u of updates) {
+      if (u.isDeliveryPct) {
+        nextPcts[u.itemKey] = u.formattedValue;
+      } else if (u.mIdx >= 0) {
+        const curArr = nextVals[u.itemKey]
+          ? [...nextVals[u.itemKey]]
+          : [...(optimisticAllocs[selectedYear]?.[u.itemKey] || u.item.allocations?.[selectedYear] || u.item.monthlyAllocations || new Array(12).fill(`${currencySymbol}0`))];
+        curArr[u.mIdx] = u.formattedValue;
+        nextVals[u.itemKey] = curArr;
+      }
+    }
+    setEditValues(nextVals);
+    setEditDeliveryPcts(nextPcts);
+  }, [isEditing, isReadOnly, pushEditSnapshot, editValues, editDeliveryPcts, optimisticAllocs, selectedYear, currencySymbol]);
+
+  const handleBatchEditPaste = useCallback((e, startRow, startCol) => {
+    const clipText = e.clipboardData?.getData("text/plain") ?? "";
+    if (!clipText.includes("\t") && !clipText.includes("\n") && !clipText.includes("\r")) {
+      return;
+    }
+    e.preventDefault();
+    const { grid, truncated } = parseClipboardTsvGrid(clipText);
+    if (grid.length === 0) return;
+
+    const { targets, skippedLocked } = buildTsvPasteTargets(grid, {
+      startRow,
+      startCol,
+      rowCount: orderedVisibleItems.length,
+      colCount,
+      isEditable: (r, c) => {
+        const it = orderedVisibleItems[r];
+        return Boolean(it && !isCellLockedAt(it, resolveItemKey(it, r), c));
+      },
+    });
+
+    const updates = [];
+    let skippedInvalid = 0;
+    for (const t of targets) {
+      const it = orderedVisibleItems[t.row];
+      const itKey = resolveItemKey(it, t.row);
+      if (hasDeliveryPctCol && t.col === 0) {
+        const norm = normalizeDeliveryPctValue(t.rawValue);
+        if (!norm.valid) {
+          skippedInvalid += 1;
+          continue;
+        }
+        updates.push({ item: it, itemKey: itKey, mIdx: -1, isDeliveryPct: true, formattedValue: norm.formatted });
+      } else {
+        const norm = normalizeOutgoingGridValue(t.rawValue, {
+          thousandsSeparator,
+          parseMoneyFn: parseMoney,
+          allowNegative: category !== "contractors",
+          allowFormula: Boolean(isAdmin && category !== "contractors"),
+        });
+        if (!norm.valid) {
+          skippedInvalid += 1;
+          continue;
+        }
+        updates.push({
+          item: it,
+          itemKey: itKey,
+          mIdx: colIdxToMonthIdx(t.col),
+          isDeliveryPct: false,
+          formattedValue: norm.isFormula ? norm.raw : formatGBP(norm.numeric),
+        });
+      }
+    }
+
+    if (updates.length > 0) {
+      applyBatchEditUpdates(updates);
+    }
+    const notes = [];
+    if (skippedLocked > 0) notes.push(`Skipped ${skippedLocked} locked ${skippedLocked === 1 ? "entry" : "entries"}`);
+    if (skippedInvalid > 0) notes.push(`Skipped ${skippedInvalid} invalid ${skippedInvalid === 1 ? "value" : "values"}`);
+    if (truncated) notes.push("Paste capped at 500 entries");
+    if (notes.length > 0) showGridNotice(notes.join(" · "));
+  }, [
+    orderedVisibleItems,
+    colCount,
+    isCellLockedAt,
+    resolveItemKey,
+    hasDeliveryPctCol,
+    thousandsSeparator,
+    category,
+    isAdmin,
+    colIdxToMonthIdx,
+    formatGBP,
+    applyBatchEditUpdates,
+    showGridNotice,
+  ]);
+
+  const handleDragFillMouseDown = useCallback((e, item, itemKey, rowIdx, colIdx) => {
+    if (isReadOnly || rowIdx === undefined || rowIdx < 0) return;
+    e.stopPropagation();
+    e.preventDefault();
+    setActivePopover(null);
+    dragArmedKeyRef.current = null;
+
+    const startTd = e.currentTarget.closest("td");
+    const startTable = startTd?.closest("table") || null;
+    const scroller = startTd?.closest("[data-portal-scroll-wrap]") || null;
+
+    const dragOpts = hasDeliveryPctCol
+      ? (colIdx === 0
+        ? { allowHorizontal: false, allowVertical: true, clampColMin: 0, clampColMax: 0 }
+        : { allowHorizontal: true, allowVertical: true, clampColMin: 1, clampColMax: colCount - 1 })
+      : { allowHorizontal: true, allowVertical: true, clampColMin: 0, clampColMax: colCount - 1 };
+
+    isDraggingFillRef.current = true;
+    const initialRange = {
+      startRow: rowIdx,
+      startCol: colIdx,
+      endRow: rowIdx,
+      endCol: colIdx,
+      axis: "row",
+    };
+    latestDragRangeRef.current = initialRange;
+    setDragRange(initialRange);
+
+    const handleWindowMouseMove = (moveEvent) => {
+      if (!isDraggingFillRef.current) return;
+      if (scroller) {
+        const rect = scroller.getBoundingClientRect();
+        if (moveEvent.clientX > rect.right - 40) scroller.scrollLeft += 18;
+        else if (moveEvent.clientX < rect.left + 40) scroller.scrollLeft -= 18;
+      }
+      if (typeof window !== "undefined") {
+        if (moveEvent.clientY > window.innerHeight - 48) window.scrollBy(0, 18);
+        else if (moveEvent.clientY < 64) window.scrollBy(0, -18);
+      }
+
+      const targetElem = document.elementFromPoint(moveEvent.clientX, moveEvent.clientY);
+      const cellElem = targetElem?.closest("[data-portal-row-idx][data-portal-col-idx]");
+      if (cellElem && (!startTable || cellElem.closest("table") === startTable)) {
+        const hoverRow = parseInt(cellElem.getAttribute("data-portal-row-idx"), 10);
+        const hoverCol = parseInt(cellElem.getAttribute("data-portal-col-idx"), 10);
+        if (!Number.isNaN(hoverRow) && !Number.isNaN(hoverCol)) {
+          const nextRange = computeDragFillRange(rowIdx, colIdx, hoverRow, hoverCol, dragOpts);
+          latestDragRangeRef.current = nextRange;
+          setDragRange(nextRange);
+        }
+      }
+    };
+
+    const handleWindowMouseUp = () => {
+      isDraggingFillRef.current = false;
+      window.removeEventListener("mousemove", handleWindowMouseMove);
+      window.removeEventListener("mouseup", handleWindowMouseUp);
+
+      const finalRange = latestDragRangeRef.current;
+      latestDragRangeRef.current = null;
+      setDragRange(null);
+
+      if (!finalRange) return;
+      const srcVal = getCurrentCellDisplayValue(item, itemKey, colIdx);
+      const { targets, skippedLocked } = buildDragFillTargets(finalRange, {
+        rowCount: orderedVisibleItems.length,
+        colCount,
+        isEditable: (r, c) => {
+          const cand = orderedVisibleItems[r];
+          if (!cand) return false;
+          if (startTable && category === "expenses") {
+            const sameDelivery = Boolean(cand.isDelivery) === Boolean(item.isDelivery);
+            if (!sameDelivery) return false;
+          }
+          return !isCellLockedAt(cand, resolveItemKey(cand, r), c);
+        },
+      });
+
+      if (targets.length > 0) {
+        if (isEditing) {
+          const isPct = hasDeliveryPctCol && colIdx === 0;
+          const updates = targets.map((t) => {
+            const tgtItem = orderedVisibleItems[t.row];
+            const tgtKey = resolveItemKey(tgtItem, t.row);
+            return {
+              item: tgtItem,
+              itemKey: tgtKey,
+              mIdx: colIdxToMonthIdx(t.col),
+              isDeliveryPct: isPct,
+              formattedValue: isPct ? String(srcVal || "0%") : formatGBP(parseMoney(srcVal, thousandsSeparator)),
+            };
+          });
+          applyBatchEditUpdates(updates);
+        } else {
+          const isPct = hasDeliveryPctCol && colIdx === 0;
+          const normVal = isPct
+            ? String(srcVal || "0%")
+            : (isAdmin && String(srcVal ?? "").trim().startsWith("="))
+              ? String(srcVal).trim()
+              : String(Math.round(parseMoney(srcVal, thousandsSeparator) * 100) / 100);
+          const changes = targets.map((t) => {
+            const tgtItem = orderedVisibleItems[t.row];
+            const tgtKey = resolveItemKey(tgtItem, t.row);
+            return {
+              item: tgtItem,
+              itemKey: tgtKey,
+              colIdx: t.col,
+              nextValue: normVal,
+            };
+          });
+          applyDirectChangesRef.current?.(changes);
+        }
+      }
+
+      if (skippedLocked > 0) {
+        showGridNotice(`Skipped ${skippedLocked} locked ${skippedLocked === 1 ? "entry" : "entries"}`);
+      }
+    };
+
+    window.addEventListener("mousemove", handleWindowMouseMove);
+    window.addEventListener("mouseup", handleWindowMouseUp);
+  }, [
+    isReadOnly,
+    hasDeliveryPctCol,
+    colCount,
+    getCurrentCellDisplayValue,
+    orderedVisibleItems,
+    category,
+    isCellLockedAt,
+    resolveItemKey,
+    isEditing,
+    colIdxToMonthIdx,
+    formatGBP,
+    thousandsSeparator,
+    applyBatchEditUpdates,
+    isAdmin,
+    showGridNotice,
+  ]);
 
   const handleSaveData = async (confirmFormulaOverride = false) => {
     if (isReadOnly) return;
@@ -829,16 +1703,6 @@ export default function PortalOutgoingsView({
       const entityWrites = [];
       const monthYmsForYr = outgoingsData?.monthYms?.[selectedYear] || [];
       const monthHeadersForYr = outgoingsData?.headers?.[selectedYear] || [];
-      const resolvePortalHeaderYm = (hdr) => {
-        const s = String(hdr || "").trim();
-        const m = /^([A-Za-z]{3})[\s-]+(\d{2,4})$/.exec(s);
-        if (!m) return null;
-        const mNames = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
-        const mIdx = mNames.indexOf(m[1].toLowerCase());
-        if (mIdx < 0) return null;
-        const yr = m[2].length === 2 ? 2000 + parseInt(m[2], 10) : parseInt(m[2], 10);
-        return `${yr}-${String(mIdx + 1).padStart(2, "0")}`;
-      };
 
       itemsList.forEach((item, itemIdx) => {
         const itemKey = getOutgoingItemKey(item, itemIdx);
@@ -1140,6 +2004,261 @@ export default function PortalOutgoingsView({
   ]);
   const showMonthlyContractorsSection =
     category !== "contractors" || (hasMonthlyContractors && effectiveContractorsSubMode === "monthly");
+
+  useEffect(() => {
+    setActiveCell(null);
+    inlineContractorEditRef.current = null;
+    setInlineContractorEdit(null);
+    setCopiedCell(null);
+    setDragRange(null);
+    setFocusedEditCell(null);
+    setUndoStack([]);
+    setRedoStack([]);
+    setEditUndoStack([]);
+    setEditRedoStack([]);
+    setGridNotice("");
+  }, [clientId, category, selectedYear, effectiveContractorsSubMode]);
+
+  // Unified keyboard navigation, direct-type editing, copy/paste, and undo/redo (default view)
+  useEffect(() => {
+    if (isEditing || (category === "contractors" && effectiveContractorsSubMode === "jobs")) return undefined;
+
+    const hasOpenDialog = () =>
+      Boolean(
+        contractorModalConfig ||
+        showAddContractorModal ||
+        showCategoriesModal ||
+        showAddExpenseModal ||
+        editingContractor ||
+        inlineContractorEdit ||
+        (typeof document !== "undefined" && document.querySelector('[role="dialog"]'))
+      );
+
+    const isTypingInFormControl = () => {
+      const el = typeof document !== "undefined" ? document.activeElement : null;
+      if (!el) return false;
+      const tag = el.tagName;
+      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;
+    };
+
+    const handleKeyDown = (e) => {
+      if (hasOpenDialog() || isTypingInFormControl()) return;
+
+      if (e.key === "Escape") {
+        if (activePopover?.isOpen) {
+          setActivePopover(null);
+          return;
+        }
+        if (copiedCell) {
+          setCopiedCell(null);
+          return;
+        }
+        if (activeCell) {
+          setActiveCell(null);
+        }
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !e.shiftKey) {
+        if (isReadOnly) return;
+        e.preventDefault();
+        handleDirectUndo();
+        return;
+      }
+
+      if (
+        ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") ||
+        ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "z")
+      ) {
+        if (isReadOnly) return;
+        e.preventDefault();
+        handleDirectRedo();
+        return;
+      }
+
+      if (!activeCell) return;
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c") {
+        const selection = typeof window !== "undefined" ? window.getSelection()?.toString() : "";
+        if (!selection) {
+          handleCopyActiveCell(activeCell, true);
+        }
+        return;
+      }
+
+      if (activePopover?.isOpen) return;
+
+      const curRowIdx = itemOrderMap.get(activeCell.itemKey);
+      if (curRowIdx !== undefined && colCount > 0) {
+        let navDir = null;
+        if (e.key === "Tab") navDir = e.shiftKey ? "left" : "right";
+        else if (e.key === "ArrowRight") navDir = "right";
+        else if (e.key === "ArrowLeft") navDir = "left";
+        else if (e.key === "ArrowDown") navDir = "down";
+        else if (e.key === "ArrowUp") navDir = "up";
+
+        if (navDir) {
+          const nextCoord = findNextGridCoordinate({
+            row: curRowIdx,
+            col: activeCell.colIdx,
+            rowCount: orderedVisibleItems.length,
+            colCount,
+            dir: navDir,
+            wrapHorizontal: e.key === "Tab",
+            isEditable: () => true,
+          });
+          if (nextCoord) {
+            e.preventDefault();
+            const nextItem = orderedVisibleItems[nextCoord.row];
+            setActiveCell({
+              itemKey: resolveItemKey(nextItem, nextCoord.row),
+              colIdx: nextCoord.col,
+            });
+          }
+          return;
+        }
+      }
+
+      if (isReadOnly || curRowIdx === undefined) return;
+      const item = orderedVisibleItems[curRowIdx];
+      if (!item) return;
+
+      if (e.key === "Enter" || e.key === "F2") {
+        if (isCellLockedAt(item, activeCell.itemKey, activeCell.colIdx)) {
+          if (category === "contractors" && e.key === "Enter") {
+            e.preventDefault();
+            toggleRowExpand(activeCell.itemKey);
+          }
+          return;
+        }
+        e.preventDefault();
+        startInlineCellEdit(item, activeCell.itemKey, activeCell.colIdx, {
+          quickEntry: e.key === "Enter",
+          selectAllOnOpen: e.key === "Enter",
+          caretAtEnd: e.key === "F2",
+        });
+        return;
+      }
+
+      if (e.key === "Delete" || e.key === "Backspace") {
+        e.preventDefault();
+        if (isCellLockedAt(item, activeCell.itemKey, activeCell.colIdx)) {
+          showGridNotice("This entry is locked and cannot be cleared.");
+          return;
+        }
+        const isPct = hasDeliveryPctCol && activeCell.colIdx === 0;
+        applyDirectChangesRef.current?.([{
+          item,
+          itemKey: activeCell.itemKey,
+          colIdx: activeCell.colIdx,
+          nextValue: isPct ? "0%" : "0",
+        }]);
+        return;
+      }
+
+      if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+        const isPct = hasDeliveryPctCol && activeCell.colIdx === 0;
+        const canStartDirect = isPct
+          ? /^[0-9.%]$/.test(e.key)
+          : (
+            /^[0-9.]$/.test(e.key) ||
+            e.key === currencySymbol ||
+            (category !== "contractors" && e.key === "-") ||
+            (isAdmin && category !== "contractors" && e.key === "=")
+          );
+        if (canStartDirect) {
+          if (isCellLockedAt(item, activeCell.itemKey, activeCell.colIdx)) {
+            showGridNotice("This entry is locked.");
+            return;
+          }
+          e.preventDefault();
+          startInlineCellEdit(item, activeCell.itemKey, activeCell.colIdx, {
+            initialText: e.key === currencySymbol ? "" : e.key,
+            quickEntry: true,
+            selectAllOnOpen: false,
+            caretAtEnd: true,
+          });
+        }
+      }
+    };
+
+    const handleCopyEvent = (e) => {
+      if (hasOpenDialog() || isTypingInFormControl() || !activeCell) return;
+      const selection = typeof window !== "undefined" ? window.getSelection()?.toString() : "";
+      if (selection) return;
+
+      const rIdx = itemOrderMap.get(activeCell.itemKey);
+      const item = rIdx !== undefined ? orderedVisibleItems[rIdx] : null;
+      if (!item) return;
+
+      const isPct = hasDeliveryPctCol && activeCell.colIdx === 0;
+      const rawVal = getCurrentCellDisplayValue(item, activeCell.itemKey, activeCell.colIdx);
+      const copyStr = isPct
+        ? String(rawVal || "0%")
+        : (isAdmin && String(rawVal ?? "").trim().startsWith("="))
+          ? String(rawVal).trim()
+          : formatGBP(parseMoney(rawVal, thousandsSeparator));
+
+      if (e.clipboardData) {
+        e.preventDefault();
+        e.clipboardData.setData("text/plain", copyStr);
+      }
+      internalClipboardRef.current = { value: copyStr, isDeliveryPct: isPct, syncedToSystem: true };
+      setCopiedCell({
+        itemKey: activeCell.itemKey,
+        colIdx: activeCell.colIdx,
+        value: copyStr,
+        isDeliveryPct: isPct,
+      });
+    };
+
+    const handlePasteEvent = (e) => {
+      if (hasOpenDialog() || isTypingInFormControl() || !activeCell || isReadOnly) return;
+      e.preventDefault();
+      const clipText = e.clipboardData?.getData("text/plain") ?? "";
+      applyPasteToActiveCell(clipText);
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("copy", handleCopyEvent);
+    window.addEventListener("paste", handlePasteEvent);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("copy", handleCopyEvent);
+      window.removeEventListener("paste", handlePasteEvent);
+    };
+  }, [
+    isEditing,
+    category,
+    effectiveContractorsSubMode,
+    contractorModalConfig,
+    showAddContractorModal,
+    showCategoriesModal,
+    showAddExpenseModal,
+    editingContractor,
+    inlineContractorEdit,
+    activePopover?.isOpen,
+    copiedCell,
+    activeCell,
+    isReadOnly,
+    handleDirectUndo,
+    handleDirectRedo,
+    handleCopyActiveCell,
+    itemOrderMap,
+    colCount,
+    orderedVisibleItems,
+    resolveItemKey,
+    isCellLockedAt,
+    startInlineCellEdit,
+    showGridNotice,
+    hasDeliveryPctCol,
+    currencySymbol,
+    isAdmin,
+    getCurrentCellDisplayValue,
+    formatGBP,
+    thousandsSeparator,
+    applyPasteToActiveCell,
+  ]);
 
   useEffect(() => {
     if (!dataReady || urlHydratedKey !== hydrateKey) return;
@@ -1455,7 +2574,7 @@ export default function PortalOutgoingsView({
           width: "100%",
         }}
       >
-        <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch", width: "100%" }}>
+        <div data-portal-scroll-wrap="true" style={{ overflowX: "auto", WebkitOverflowScrolling: "touch", width: "100%" }}>
           <table
             style={{
               width: "100%",
@@ -1559,7 +2678,8 @@ export default function PortalOutgoingsView({
             <tbody>
               {(() => {
                 const renderSingleItemRow = (item, idx) => {
-                  const itemKey = getOutgoingItemKey(item, idx);
+                  const itemKey = resolveItemKey(item, idx);
+                  const rowIdx = itemOrderMap.get(itemKey);
                   const optAllocs = optimisticAllocs[selectedYear]?.[itemKey];
                   const origAllocs = optAllocs || item.allocations?.[selectedYear] || item.monthlyAllocations || [];
                   const currentAllocs = isEditing ? editValues[itemKey] || origAllocs : origAllocs;
@@ -1688,6 +2808,7 @@ export default function PortalOutgoingsView({
                           {category === "contractors" && !isReadOnly && !isEditing && itemUuid && (
                             <span
                               data-testid={`portal-contractor-grip-${itemUuid}`}
+                              data-pma-sum-ignore="true"
                               onMouseDown={(e) => {
                                 e.stopPropagation();
                                 if (canDragThisItem) {
@@ -1791,33 +2912,199 @@ export default function PortalOutgoingsView({
                       </td>
 
                       {/* Delivery % column for Dividends */}
-                      {showDeliveryPct && (
-                        <td
-                          style={{
-                            padding: "4px 6px",
-                            textAlign: "center",
-                            fontSize: "11px",
-                            fontWeight: 500,
-                            color: "#334155",
-                            verticalAlign: "top",
-                          }}
-                        >
-                          {isEditing ? (
-                            <input
-                              type="text"
-                              value={delPct}
-                              onChange={(e) => handleDeliveryPctChange(itemKey, e.target.value)}
-                              placeholder="e.g. 50%"
-                              style={{ ...inlineInputStyle, textAlign: "center" }}
-                            />
-                          ) : (
-                            delPct
-                          )}
-                        </td>
-                      )}
+                      {showDeliveryPct && (() => {
+                        const delColIdx = 0;
+                        const isDelActive = !isEditing && activeCell?.itemKey === itemKey && activeCell?.colIdx === delColIdx;
+                        const isDelInlineEditing = !isEditing && inlineContractorEdit?.itemKey === itemKey && inlineContractorEdit?.colIdx === delColIdx;
+                        const isDelCopied = !isEditing && copiedCell?.itemKey === itemKey && copiedCell?.colIdx === delColIdx;
+                        const isDelSaving = savingCellKeys.has(`${itemKey}:${delColIdx}`);
+                        const delDragState = rowIdx !== undefined ? isCellInDragFillRange(dragRange, rowIdx, delColIdx) : { inRange: false, isSource: false, isTarget: false };
+                        const isDelDragTarget = delDragState.isTarget;
+                        const isDelFocusedEdit = isEditing && focusedEditCell?.itemKey === itemKey && focusedEditCell?.colIdx === delColIdx;
+                        const delDragPreview = isDelDragTarget && dragRange
+                          ? getCurrentCellDisplayValue(orderedVisibleItems[dragRange.startRow], resolveItemKey(orderedVisibleItems[dragRange.startRow], dragRange.startRow), dragRange.startCol)
+                          : null;
+                        const showDelFillHandle = !isReadOnly && !isDelInlineEditing && (isDelActive || isDelFocusedEdit);
+                        const delNumVal = parseFloat(String(delPct || "0").replace(/%/g, "")) || 0;
+
+                        return (
+                          <td
+                            data-portal-row-idx={rowIdx}
+                            data-portal-col-idx={delColIdx}
+                            data-sum-key={`div_pct:${selectedYear}:${itemKey}`}
+                            data-sum-value={delNumVal}
+                            data-sum-unit="percent"
+                            data-sum-decimals="0"
+                            onClick={() => {
+                              if (isEditing || isDelInlineEditing) return;
+                              const wasActive = isDelActive;
+                              setActiveCell({ itemKey, colIdx: delColIdx });
+                              if (wasActive && !isReadOnly) {
+                                startInlineCellEdit(item, itemKey, delColIdx);
+                              }
+                            }}
+                            onDoubleClick={() => {
+                              if (isEditing || isReadOnly) return;
+                              setActiveCell({ itemKey, colIdx: delColIdx });
+                              startInlineCellEdit(item, itemKey, delColIdx);
+                            }}
+                            style={{
+                              position: "relative",
+                              padding: "4px 6px",
+                              textAlign: "center",
+                              fontSize: "11px",
+                              fontWeight: isDelDragTarget ? 700 : 500,
+                              color: isDelDragTarget ? "#1d4ed8" : "#334155",
+                              background: isDelDragTarget ? "#dbeafe" : isDelActive ? "#eff6ff" : "transparent",
+                              boxShadow: isDelDragTarget
+                                ? "inset 0 0 0 1.5px #2563eb"
+                                : isDelActive
+                                  ? "inset 0 0 0 1.5px #0047AB"
+                                  : "none",
+                              outline: isDelCopied && !isDelActive ? "1.5px dashed #0047AB" : "none",
+                              outlineOffset: "-2px",
+                              cursor: isReadOnly ? "default" : "pointer",
+                              verticalAlign: "top",
+                            }}
+                            title={isReadOnly ? undefined : "Click to select, double-click or type to edit, or drag corner handle to copy"}
+                          >
+                            {isEditing ? (
+                              <input
+                                type="text"
+                                data-grid-id="portal-outgoings"
+                                data-grid-row={rowIdx}
+                                data-grid-col={delColIdx}
+                                value={isDelDragTarget && delDragPreview !== null ? delDragPreview : delPct}
+                                onFocus={(e) => {
+                                  setFocusedEditCell({ rowIdx, colIdx: delColIdx, itemKey });
+                                  e.target.select();
+                                }}
+                                onChange={(e) => handleDeliveryPctChange(itemKey, e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (rowIdx === undefined) return;
+                                  handleAlwaysRenderedGridKeyDown(e, {
+                                    row: rowIdx,
+                                    col: delColIdx,
+                                    rowCount: orderedVisibleItems.length,
+                                    colCount,
+                                    gridId: "portal-outgoings",
+                                    allowVertical: true,
+                                    wrapHorizontal: e.key === "Tab",
+                                  });
+                                }}
+                                onPaste={(e) => {
+                                  if (rowIdx !== undefined) handleBatchEditPaste(e, rowIdx, delColIdx);
+                                }}
+                                placeholder="e.g. 50%"
+                                style={{ ...inlineInputStyle, textAlign: "center" }}
+                              />
+                            ) : isDelInlineEditing ? (
+                              <input
+                                type="text"
+                                autoFocus
+                                value={inlineContractorValue}
+                                onMouseDown={() => {
+                                  setInlineContractorEdit((prev) =>
+                                    prev ? { ...prev, quickEntry: false, selectAllOnOpen: false, caretAtEnd: false } : prev
+                                  );
+                                }}
+                                onFocus={(e) => {
+                                  if (inlineContractorEdit?.selectAllOnOpen) {
+                                    e.target.select();
+                                  } else if (inlineContractorEdit?.caretAtEnd) {
+                                    const len = e.target.value.length;
+                                    try {
+                                      e.target.setSelectionRange(len, len);
+                                    } catch { }
+                                  }
+                                }}
+                                onChange={(e) => {
+                                  inlineContractorValueRef.current = e.target.value;
+                                  setInlineContractorValue(e.target.value);
+                                }}
+                                onClick={(e) => e.stopPropagation()}
+                                onDoubleClick={(e) => e.stopPropagation()}
+                                onKeyDown={(e) => {
+                                  if (e.key === "F2") {
+                                    e.preventDefault();
+                                    setInlineContractorEdit((prev) =>
+                                      prev ? { ...prev, quickEntry: false, selectAllOnOpen: false, caretAtEnd: true } : prev
+                                    );
+                                    return;
+                                  }
+                                  const navAction = resolveSpreadsheetKeyAction(e, {
+                                    quickEntryMode: Boolean(inlineContractorEdit?.quickEntry),
+                                    allowVertical: true,
+                                    allowTab: true,
+                                  });
+                                  if (!navAction) return;
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  committedByKeyRef.current = true;
+                                  if (navAction.action === "cancel") {
+                                    inlineEditCancelledRef.current = true;
+                                    inlineContractorEditRef.current = null;
+                                    setInlineContractorEdit(null);
+                                    return;
+                                  }
+                                  commitInlineCellEditRef.current?.(navAction.dir, { wrapHorizontal: e.key === "Tab" });
+                                }}
+                                onBlur={() => {
+                                  if (committedByKeyRef.current) {
+                                    committedByKeyRef.current = false;
+                                    return;
+                                  }
+                                  commitInlineCellEditRef.current?.(null);
+                                }}
+                                placeholder="0%"
+                                style={{ ...inlineInputStyle, textAlign: "center", border: "1.5px solid #0047AB", fontWeight: 600 }}
+                              />
+                            ) : isDelSaving ? (
+                              <span style={{ color: "#0047AB", fontSize: "10px", fontWeight: 600 }}>Saving...</span>
+                            ) : isDelDragTarget && delDragPreview !== null ? (
+                              delDragPreview
+                            ) : (
+                              delPct
+                            )}
+
+                            {showDelFillHandle && rowIdx !== undefined && (
+                              <div
+                                data-pma-sum-ignore="true"
+                                onClick={(e) => e.stopPropagation()}
+                                onMouseDown={(e) => handleDragFillMouseDown(e, item, itemKey, rowIdx, delColIdx)}
+                                style={{
+                                  position: "absolute",
+                                  bottom: "-3px",
+                                  right: "-3px",
+                                  width: "12px",
+                                  height: "12px",
+                                  display: "flex",
+                                  alignItems: "center",
+                                  justifyContent: "center",
+                                  cursor: "crosshair",
+                                  zIndex: 4,
+                                }}
+                                title="Drag up or down to copy percentage"
+                              >
+                                <div
+                                  style={{
+                                    width: "7px",
+                                    height: "7px",
+                                    background: "#0047AB",
+                                    border: "1.5px solid #ffffff",
+                                    borderRadius: "1px",
+                                    boxShadow: "0 1px 2px rgba(0,0,0,0.25)",
+                                  }}
+                                />
+                              </div>
+                            )}
+                          </td>
+                        );
+                      })()}
 
                       {/* 12 monthly columns */}
                       {monthHeaders.map((mLabel, mIdx) => {
+                        const colIdx = hasDeliveryPctCol ? mIdx + 1 : mIdx;
                         const isRowExpanded = category === "contractors" && !isEditing && expandedRows.has(itemKey || idx);
                         const isMonthLockedForNonAdmin = !isAdmin && Boolean(outgoingsData?.reconciledMonths?.[selectedYear]?.[mIdx]);
                         const isCellLocked = category === "expenses"
@@ -1833,7 +3120,19 @@ export default function PortalOutgoingsView({
 
                         const lockTooltip = category === "expenses" || isMonthLockedForNonAdmin
                           ? "This month contains actuals and is locked."
-                          : "Contains synced or paid expenses. Only placeholder entries can be edited inline.";
+                          : "Contains synced or paid expenses. Only placeholder entries can be edited directly.";
+
+                        const isActiveCell = !isEditing && activeCell?.itemKey === itemKey && activeCell?.colIdx === colIdx;
+                        const isInlineEditingCell = !isEditing && inlineContractorEdit?.itemKey === itemKey && inlineContractorEdit?.colIdx === colIdx;
+                        const isCopiedBox = !isEditing && copiedCell?.itemKey === itemKey && copiedCell?.colIdx === colIdx;
+                        const isSavingThisCell = savingCellKeys.has(`${itemKey}:${colIdx}`);
+                        const dragState = rowIdx !== undefined ? isCellInDragFillRange(dragRange, rowIdx, colIdx) : { inRange: false, isSource: false, isTarget: false };
+                        const isDragTarget = dragState.isTarget && !isCellLocked;
+                        const isFocusedEdit = isEditing && !isCellLocked && focusedEditCell?.itemKey === itemKey && focusedEditCell?.colIdx === colIdx;
+                        const dragPreviewVal = isDragTarget && dragRange
+                          ? getCurrentCellDisplayValue(orderedVisibleItems[dragRange.startRow], resolveItemKey(orderedVisibleItems[dragRange.startRow], dragRange.startRow), dragRange.startCol)
+                          : null;
+                        const cellNum = parseMoney(val, thousandsSeparator);
 
                         if (category === "contractors" && isRowExpanded) {
                           const monthBlocks = optimisticBlocks[selectedYear]?.[itemKey]?.[mIdx] ?? item.monthlyBlocks?.[selectedYear]?.[mIdx] ?? [];
@@ -1845,6 +3144,11 @@ export default function PortalOutgoingsView({
                             <td
                               key={mIdx}
                               className="pulse-note-cell"
+                              data-sum-key={`out:${category}:${selectedYear}:${itemKey}:${mIdx}`}
+                              data-sum-value={cellNum}
+                              data-sum-currency={currencySymbol}
+                              data-sum-thousands={thousandsSeparator}
+                              data-sum-decimals="0"
                               style={{
                                 position: "relative",
                                 padding: "6px 4px",
@@ -1873,7 +3177,7 @@ export default function PortalOutgoingsView({
                                   })
                                 }
                               />
-                              {/* Cell Total at top */}
+                              {/* Breakdown Total at top */}
                               <div style={{ fontWeight: 700, fontSize: "11px", color: "#0047AB", marginBottom: "4px" }}>
                                 {formatGBP(val)}
                               </div>
@@ -1986,35 +3290,63 @@ export default function PortalOutgoingsView({
                         if (category === "contractors") {
                           const cCellKey = buildCellNoteKey(item.name, mLabel);
                           const cCellSum = getEntitySummary(cCellKey);
-                          const isActiveCell = !isEditing && activeContractorCell?.itemKey === itemKey && activeContractorCell?.mIdx === mIdx;
-                          const isInlineEditingCell = !isEditing && inlineContractorEdit?.itemKey === itemKey && inlineContractorEdit?.mIdx === mIdx;
-                          const isSavingThisCell = savingInlineCellKey === `${itemKey}-${mIdx}`;
+                          const showFillHandle = !isReadOnly && !isInlineEditingCell && (isActiveCell || isFocusedEdit);
 
                           return (
                             <td
                               key={mIdx}
                               className={!isEditing ? "pulse-note-cell" : ""}
+                              data-portal-row-idx={rowIdx}
+                              data-portal-col-idx={colIdx}
+                              data-sum-key={`out:contractors:${selectedYear}:${itemKey}:${mIdx}`}
+                              data-sum-value={cellNum}
+                              data-sum-currency={currencySymbol}
+                              data-sum-thousands={thousandsSeparator}
+                              data-sum-decimals="0"
                               onClick={() => {
                                 if (isEditing || isInlineEditingCell) return;
+                                const wasActive = isActiveCell;
+                                setActiveCell({ itemKey, colIdx });
+                                if (isReadOnly) {
+                                  toggleRowExpand(itemKey || idx);
+                                  return;
+                                }
+                                if (wasActive && !isCellLocked) {
+                                  startInlineCellEdit(item, itemKey, colIdx);
+                                }
+                              }}
+                              onDoubleClick={() => {
+                                if (isEditing) return;
                                 if (isReadOnly || isCellLocked) {
                                   toggleRowExpand(itemKey || idx);
                                   return;
                                 }
-                                setActiveContractorCell({ itemKey, mIdx });
-                              }}
-                              onDoubleClick={() => {
-                                if (isEditing || isReadOnly || isCellLocked) return;
-                                setActiveContractorCell({ itemKey, mIdx });
-                                startInlineContractorCellEdit(item, mIdx, mLabel, null);
+                                setActiveCell({ itemKey, colIdx });
+                                startInlineCellEdit(item, itemKey, colIdx);
                               }}
                               style={{
                                 position: "relative",
                                 padding: "4px 4px",
                                 textAlign: "right",
                                 fontSize: "11px",
-                                background: isCellLocked ? "#f8fafc" : isActiveCell ? "#eff6ff" : "transparent",
-                                boxShadow: isActiveCell ? "inset 0 0 0 1.5px #0047AB" : "none",
-                                color: isCellLocked ? "#64748b" : "#0f172a",
+                                fontWeight: isDragTarget ? 700 : 400,
+                                background: isDragTarget
+                                  ? "#dbeafe"
+                                  : isCellLocked
+                                    ? isActiveCell
+                                      ? "#e2e8f0"
+                                      : "#f8fafc"
+                                    : isActiveCell
+                                      ? "#eff6ff"
+                                      : "transparent",
+                                boxShadow: isDragTarget
+                                  ? "inset 0 0 0 1.5px #2563eb"
+                                  : isActiveCell
+                                    ? "inset 0 0 0 1.5px #0047AB"
+                                    : "none",
+                                outline: isCopiedBox && !isActiveCell ? "1.5px dashed #0047AB" : "none",
+                                outlineOffset: "-2px",
+                                color: isDragTarget ? "#1d4ed8" : isCellLocked ? "#64748b" : "#0f172a",
                                 cursor: isEditing && isCellLocked ? "not-allowed" : "pointer",
                                 verticalAlign: "top",
                                 whiteSpace: "nowrap",
@@ -2025,11 +3357,11 @@ export default function PortalOutgoingsView({
                                   ? lockTooltip
                                   : isCellLocked
                                     ? isMonthLockedForNonAdmin
-                                      ? "This month contains actuals and is locked — click to view breakdown"
-                                      : "Contains synced or paid expenses — click to view breakdown"
+                                      ? "This month contains actuals and is locked — double-click to view breakdown, or drag corner handle to copy"
+                                      : "Contains synced or paid expenses — double-click to view breakdown, or drag corner handle to copy"
                                     : isReadOnly
                                       ? "Click to view breakdown"
-                                      : "Click to select, double-click or type a number to edit, or click ▶ on contractor to expand"
+                                      : "Click to select, double-click or type to edit, Ctrl+C/V to copy & paste, or drag corner handle to fill"
                               }
                             >
                               {!isEditing && (
@@ -2055,8 +3387,30 @@ export default function PortalOutgoingsView({
                               {isEditing && !isCellLocked ? (
                                 <input
                                   type="text"
-                                  value={val}
+                                  data-grid-id="portal-outgoings"
+                                  data-grid-row={rowIdx}
+                                  data-grid-col={colIdx}
+                                  value={isDragTarget && dragPreviewVal !== null ? formatGBP(dragPreviewVal) : val}
+                                  onFocus={(e) => {
+                                    setFocusedEditCell({ rowIdx, colIdx, itemKey });
+                                    e.target.select();
+                                  }}
                                   onChange={(e) => handleCellChange(itemKey, mIdx, e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (rowIdx === undefined) return;
+                                    handleAlwaysRenderedGridKeyDown(e, {
+                                      row: rowIdx,
+                                      col: colIdx,
+                                      rowCount: orderedVisibleItems.length,
+                                      colCount,
+                                      gridId: "portal-outgoings",
+                                      allowVertical: true,
+                                      wrapHorizontal: e.key === "Tab",
+                                    });
+                                  }}
+                                  onPaste={(e) => {
+                                    if (rowIdx !== undefined) handleBatchEditPaste(e, rowIdx, colIdx);
+                                  }}
                                   style={inlineInputStyle}
                                 />
                               ) : isInlineEditingCell ? (
@@ -2065,8 +3419,20 @@ export default function PortalOutgoingsView({
                                   inputMode="decimal"
                                   autoFocus
                                   value={inlineContractorValue}
+                                  onMouseDown={() => {
+                                    setInlineContractorEdit((prev) =>
+                                      prev ? { ...prev, quickEntry: false, selectAllOnOpen: false, caretAtEnd: false } : prev
+                                    );
+                                  }}
                                   onFocus={(e) => {
-                                    if (e.target.value.length > 1) e.target.select();
+                                    if (inlineContractorEdit?.selectAllOnOpen) {
+                                      e.target.select();
+                                    } else if (inlineContractorEdit?.caretAtEnd) {
+                                      const len = e.target.value.length;
+                                      try {
+                                        e.target.setSelectionRange(len, len);
+                                      } catch { }
+                                    }
                                   }}
                                   onChange={(e) => {
                                     inlineContractorValueRef.current = e.target.value;
@@ -2075,30 +3441,78 @@ export default function PortalOutgoingsView({
                                   onClick={(e) => e.stopPropagation()}
                                   onDoubleClick={(e) => e.stopPropagation()}
                                   onKeyDown={(e) => {
-                                    if (e.key === "Enter") {
+                                    if (e.key === "F2") {
                                       e.preventDefault();
-                                      e.stopPropagation();
-                                      commitInlineContractorCellEdit("down");
-                                    } else if (e.key === "Tab") {
-                                      e.preventDefault();
-                                      e.stopPropagation();
-                                      commitInlineContractorCellEdit(e.shiftKey ? "left" : "right");
-                                    } else if (e.key === "Escape") {
-                                      e.preventDefault();
-                                      e.stopPropagation();
+                                      setInlineContractorEdit((prev) =>
+                                        prev ? { ...prev, quickEntry: false, selectAllOnOpen: false, caretAtEnd: true } : prev
+                                      );
+                                      return;
+                                    }
+                                    const navAction = resolveSpreadsheetKeyAction(e, {
+                                      quickEntryMode: Boolean(inlineContractorEdit?.quickEntry),
+                                      allowVertical: true,
+                                      allowTab: true,
+                                    });
+                                    if (!navAction) return;
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    committedByKeyRef.current = true;
+                                    if (navAction.action === "cancel") {
                                       inlineEditCancelledRef.current = true;
                                       inlineContractorEditRef.current = null;
                                       setInlineContractorEdit(null);
+                                      return;
                                     }
+                                    commitInlineCellEditRef.current?.(navAction.dir, { wrapHorizontal: e.key === "Tab" });
                                   }}
-                                  onBlur={() => commitInlineContractorCellEdit(null)}
+                                  onBlur={() => {
+                                    if (committedByKeyRef.current) {
+                                      committedByKeyRef.current = false;
+                                      return;
+                                    }
+                                    commitInlineCellEditRef.current?.(null);
+                                  }}
                                   placeholder="0"
                                   style={{ ...inlineInputStyle, border: "1.5px solid #0047AB", fontWeight: 600 }}
                                 />
                               ) : isSavingThisCell ? (
                                 <span style={{ color: "#0047AB", fontSize: "10px", fontWeight: 600 }}>Saving...</span>
+                              ) : isDragTarget && dragPreviewVal !== null ? (
+                                formatGBP(dragPreviewVal)
                               ) : (
                                 formatGBP(val)
+                              )}
+
+                              {showFillHandle && rowIdx !== undefined && (
+                                <div
+                                  data-pma-sum-ignore="true"
+                                  onClick={(e) => e.stopPropagation()}
+                                  onMouseDown={(e) => handleDragFillMouseDown(e, item, itemKey, rowIdx, colIdx)}
+                                  style={{
+                                    position: "absolute",
+                                    bottom: "-3px",
+                                    right: "-3px",
+                                    width: "12px",
+                                    height: "12px",
+                                    display: "flex",
+                                    alignItems: "center",
+                                    justifyContent: "center",
+                                    cursor: "crosshair",
+                                    zIndex: 4,
+                                  }}
+                                  title="Drag along row or column to copy"
+                                >
+                                  <div
+                                    style={{
+                                      width: "7px",
+                                      height: "7px",
+                                      background: "#0047AB",
+                                      border: "1.5px solid #ffffff",
+                                      borderRadius: "1px",
+                                      boxShadow: "0 1px 2px rgba(0,0,0,0.25)",
+                                    }}
+                                  />
+                                </div>
                               )}
                             </td>
                           );
@@ -2125,41 +3539,60 @@ export default function PortalOutgoingsView({
                           val !== "" &&
                           Math.abs(parseMoney(val, thousandsSeparator)) >= 0.001
                         );
+                        const showFillHandle = !isReadOnly && !isInlineEditingCell && (isActiveCell || isFocusedEdit);
 
                         return (
                           <td
                             key={mIdx}
                             className={!isEditing ? "pulse-note-cell" : ""}
+                            data-portal-row-idx={rowIdx}
+                            data-portal-col-idx={colIdx}
+                            data-sum-key={`out:${category}:${selectedYear}:${itemKey}:${mIdx}`}
+                            data-sum-value={cellNum}
+                            data-sum-currency={currencySymbol}
+                            data-sum-thousands={thousandsSeparator}
+                            data-sum-decimals="0"
                             onClick={(e) => {
-                              if (!isClickable) return;
-                              const rect = e.currentTarget.getBoundingClientRect();
-                              const ddData = buildExpenseCategoryDeepDiveData({
-                                categoryName: item.name,
-                                periodLabel: mLabel,
-                                monthIndex: mIdx,
-                                yearIndex: selectedYear,
-                                cellValue: val,
-                                outgoingsData,
-                              });
-                              setActivePopover({
-                                isOpen: true,
-                                targetRect: rect,
-                                title: ddData.title,
-                                period: ddData.period,
-                                total: ddData.total,
-                                items: ddData.items || [],
-                                sections: null,
-                                isLoading: Boolean(isLoading),
-                                noteTarget: cellNoteTarget,
-                                _clickParams: {
+                              if (isEditing || isInlineEditingCell) return;
+                              const wasActive = isActiveCell;
+                              setActiveCell({ itemKey, colIdx });
+                              if (isClickable) {
+                                const rect = e.currentTarget.getBoundingClientRect();
+                                const ddData = buildExpenseCategoryDeepDiveData({
                                   categoryName: item.name,
                                   periodLabel: mLabel,
-                                  mIdx,
-                                  selectedYear,
-                                  val,
-                                  rect,
-                                },
-                              });
+                                  monthIndex: mIdx,
+                                  yearIndex: selectedYear,
+                                  cellValue: val,
+                                  outgoingsData,
+                                });
+                                setActivePopover({
+                                  isOpen: true,
+                                  targetRect: rect,
+                                  title: ddData.title,
+                                  period: ddData.period,
+                                  total: ddData.total,
+                                  items: ddData.items || [],
+                                  sections: null,
+                                  isLoading: Boolean(isLoading),
+                                  noteTarget: cellNoteTarget,
+                                  _clickParams: {
+                                    categoryName: item.name,
+                                    periodLabel: mLabel,
+                                    mIdx,
+                                    selectedYear,
+                                    val,
+                                    rect,
+                                  },
+                                });
+                              } else if (wasActive && !isReadOnly && !isCellLocked) {
+                                startInlineCellEdit(item, itemKey, colIdx);
+                              }
+                            }}
+                            onDoubleClick={() => {
+                              if (isEditing || isReadOnly || isCellLocked) return;
+                              setActiveCell({ itemKey, colIdx });
+                              startInlineCellEdit(item, itemKey, colIdx);
                             }}
                             onMouseEnter={(e) => {
                               if (isClickable) e.currentTarget.style.filter = "brightness(0.92)";
@@ -2172,17 +3605,43 @@ export default function PortalOutgoingsView({
                               padding: "4px 4px",
                               textAlign: "right",
                               fontSize: "11px",
-                              background: isCellLocked ? "#f8fafc" : "transparent",
-                              color: isCellLocked ? "#64748b" : "#0f172a",
-                              cursor: isEditing && isCellLocked ? "not-allowed" : isClickable ? "pointer" : "default",
+                              fontWeight: isDragTarget ? 700 : 400,
+                              background: isDragTarget
+                                ? "#dbeafe"
+                                : isCellLocked
+                                  ? isActiveCell
+                                    ? "#e2e8f0"
+                                    : "#f8fafc"
+                                  : isActiveCell
+                                    ? "#eff6ff"
+                                    : "transparent",
+                              boxShadow: isDragTarget
+                                ? "inset 0 0 0 1.5px #2563eb"
+                                : isActiveCell
+                                  ? "inset 0 0 0 1.5px #0047AB"
+                                  : "none",
+                              outline: isCopiedBox && !isActiveCell ? "1.5px dashed #0047AB" : "none",
+                              outlineOffset: "-2px",
+                              color: isDragTarget ? "#1d4ed8" : isCellLocked ? "#64748b" : "#0f172a",
+                              cursor: isEditing && isCellLocked ? "not-allowed" : isClickable ? "pointer" : isReadOnly ? "default" : "pointer",
                               textDecoration: isClickable ? "underline dashed #94a3b8 1px" : "none",
                               textUnderlineOffset: "2px",
                               verticalAlign: "top",
                               whiteSpace: "nowrap",
                               fontVariantNumeric: "tabular-nums",
-                              transition: "background-color 0.15s ease",
+                              transition: "background-color 0.12s ease",
                             }}
-                            title={isEditing && isCellLocked ? lockTooltip : undefined}
+                            title={
+                              isEditing && isCellLocked
+                                ? lockTooltip
+                                : isClickable
+                                  ? `${mLabel} — click to view breakdown, Ctrl+C or drag corner handle to copy`
+                                  : isCellLocked
+                                    ? `${mLabel} is locked · Ctrl+C or drag corner handle to copy`
+                                    : isReadOnly
+                                      ? undefined
+                                      : `${mLabel}: Click to select, double-click or type to edit, Ctrl+C/V to copy & paste, or drag corner handle to fill`
+                            }
                           >
                             {!isEditing && (
                               <PulseNoteTrigger
@@ -2197,12 +3656,132 @@ export default function PortalOutgoingsView({
                             {isEditing && !isCellLocked ? (
                               <input
                                 type="text"
-                                value={val}
+                                data-grid-id="portal-outgoings"
+                                data-grid-row={rowIdx}
+                                data-grid-col={colIdx}
+                                value={isDragTarget && dragPreviewVal !== null ? formatGBP(dragPreviewVal) : val}
+                                onFocus={(e) => {
+                                  setFocusedEditCell({ rowIdx, colIdx, itemKey });
+                                  e.target.select();
+                                }}
                                 onChange={(e) => handleCellChange(itemKey, mIdx, e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (rowIdx === undefined) return;
+                                  handleAlwaysRenderedGridKeyDown(e, {
+                                    row: rowIdx,
+                                    col: colIdx,
+                                    rowCount: orderedVisibleItems.length,
+                                    colCount,
+                                    gridId: "portal-outgoings",
+                                    allowVertical: true,
+                                    wrapHorizontal: e.key === "Tab",
+                                  });
+                                }}
+                                onPaste={(e) => {
+                                  if (rowIdx !== undefined) handleBatchEditPaste(e, rowIdx, colIdx);
+                                }}
                                 style={inlineInputStyle}
                               />
+                            ) : isInlineEditingCell ? (
+                              <input
+                                type="text"
+                                inputMode="decimal"
+                                autoFocus
+                                value={inlineContractorValue}
+                                onMouseDown={() => {
+                                  setInlineContractorEdit((prev) =>
+                                    prev ? { ...prev, quickEntry: false, selectAllOnOpen: false, caretAtEnd: false } : prev
+                                  );
+                                }}
+                                onFocus={(e) => {
+                                  if (inlineContractorEdit?.selectAllOnOpen) {
+                                    e.target.select();
+                                  } else if (inlineContractorEdit?.caretAtEnd) {
+                                    const len = e.target.value.length;
+                                    try {
+                                      e.target.setSelectionRange(len, len);
+                                    } catch { }
+                                  }
+                                }}
+                                onChange={(e) => {
+                                  inlineContractorValueRef.current = e.target.value;
+                                  setInlineContractorValue(e.target.value);
+                                }}
+                                onClick={(e) => e.stopPropagation()}
+                                onDoubleClick={(e) => e.stopPropagation()}
+                                onKeyDown={(e) => {
+                                  if (e.key === "F2") {
+                                    e.preventDefault();
+                                    setInlineContractorEdit((prev) =>
+                                      prev ? { ...prev, quickEntry: false, selectAllOnOpen: false, caretAtEnd: true } : prev
+                                    );
+                                    return;
+                                  }
+                                  const navAction = resolveSpreadsheetKeyAction(e, {
+                                    quickEntryMode: Boolean(inlineContractorEdit?.quickEntry),
+                                    allowVertical: true,
+                                    allowTab: true,
+                                  });
+                                  if (!navAction) return;
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  committedByKeyRef.current = true;
+                                  if (navAction.action === "cancel") {
+                                    inlineEditCancelledRef.current = true;
+                                    inlineContractorEditRef.current = null;
+                                    setInlineContractorEdit(null);
+                                    return;
+                                  }
+                                  commitInlineCellEditRef.current?.(navAction.dir, { wrapHorizontal: e.key === "Tab" });
+                                }}
+                                onBlur={() => {
+                                  if (committedByKeyRef.current) {
+                                    committedByKeyRef.current = false;
+                                    return;
+                                  }
+                                  commitInlineCellEditRef.current?.(null);
+                                }}
+                                placeholder="0"
+                                style={{ ...inlineInputStyle, border: "1.5px solid #0047AB", fontWeight: 600 }}
+                              />
+                            ) : isSavingThisCell ? (
+                              <span style={{ color: "#0047AB", fontSize: "10px", fontWeight: 600 }}>Saving...</span>
+                            ) : isDragTarget && dragPreviewVal !== null ? (
+                              formatGBP(dragPreviewVal)
                             ) : (
                               formatGBP(val)
+                            )}
+
+                            {showFillHandle && rowIdx !== undefined && (
+                              <div
+                                data-pma-sum-ignore="true"
+                                onClick={(e) => e.stopPropagation()}
+                                onMouseDown={(e) => handleDragFillMouseDown(e, item, itemKey, rowIdx, colIdx)}
+                                style={{
+                                  position: "absolute",
+                                  bottom: "-3px",
+                                  right: "-3px",
+                                  width: "12px",
+                                  height: "12px",
+                                  display: "flex",
+                                  alignItems: "center",
+                                  justifyContent: "center",
+                                  cursor: "crosshair",
+                                  zIndex: 4,
+                                }}
+                                title="Drag along row or column to copy"
+                              >
+                                <div
+                                  style={{
+                                    width: "7px",
+                                    height: "7px",
+                                    background: "#0047AB",
+                                    border: "1.5px solid #ffffff",
+                                    borderRadius: "1px",
+                                    boxShadow: "0 1px 2px rgba(0,0,0,0.25)",
+                                  }}
+                                />
+                              </div>
                             )}
                           </td>
                         );
@@ -2210,6 +3789,11 @@ export default function PortalOutgoingsView({
 
                       {/* Row Total */}
                       <td
+                        data-sum-key={`out_tot:${category}:${selectedYear}:${itemKey}`}
+                        data-sum-value={liveTotal}
+                        data-sum-currency={currencySymbol}
+                        data-sum-thousands={thousandsSeparator}
+                        data-sum-decimals="0"
                         style={{
                           padding: "6px 8px",
                           textAlign: "right",
@@ -2386,6 +3970,7 @@ export default function PortalOutgoingsView({
                                 {!isReadOnly && !isEditing && !grp.isUncategorised && catUuid && (
                                   <span
                                     data-testid={`portal-category-grip-${catUuid}`}
+                                    data-pma-sum-ignore="true"
                                     onMouseDown={(e) => {
                                       e.stopPropagation();
                                       if (canDragThisCat) {
@@ -2469,21 +4054,34 @@ export default function PortalOutgoingsView({
                             </div>
                           </td>
                           {showDeliveryPct && <td style={{ background: catBg }} />}
-                          {monthHeaders.map((_, mIdx) => (
-                            <td
-                              key={mIdx}
-                              style={{
-                                padding: "7px 4px",
-                                textAlign: "right",
-                                color: "#1e3a8a",
-                                fontWeight: 700,
-                                fontSize: "11px",
-                              }}
-                            >
-                              {formatGBP(subtotals.monthlyTotals[mIdx] || 0)}
-                            </td>
-                          ))}
+                          {monthHeaders.map((_, mIdx) => {
+                            const subVal = subtotals.monthlyTotals[mIdx] || 0;
+                            return (
+                              <td
+                                key={mIdx}
+                                data-sum-key={`out_sub:${grp.key}:${selectedYear}:${mIdx}`}
+                                data-sum-value={subVal}
+                                data-sum-currency={currencySymbol}
+                                data-sum-thousands={thousandsSeparator}
+                                data-sum-decimals="0"
+                                style={{
+                                  padding: "7px 4px",
+                                  textAlign: "right",
+                                  color: "#1e3a8a",
+                                  fontWeight: 700,
+                                  fontSize: "11px",
+                                }}
+                              >
+                                {formatGBP(subVal)}
+                              </td>
+                            );
+                          })}
                           <td
+                            data-sum-key={`out_sub_tot:${grp.key}:${selectedYear}`}
+                            data-sum-value={subtotals.fyTotal || 0}
+                            data-sum-currency={currencySymbol}
+                            data-sum-thousands={thousandsSeparator}
+                            data-sum-decimals="0"
                             style={{
                               padding: "7px 8px",
                               textAlign: "right",
@@ -2611,6 +4209,11 @@ export default function PortalOutgoingsView({
                     return (
                       <td
                         key={mIdx}
+                        data-sum-key={`out_coltot:${category}:${topLeftLabel || "main"}:${selectedYear}:${mIdx}`}
+                        data-sum-value={colTotal}
+                        data-sum-currency={currencySymbol}
+                        data-sum-thousands={thousandsSeparator}
+                        data-sum-decimals="0"
                         style={{
                           padding: "8px 4px",
                           textAlign: "right",
@@ -2625,6 +4228,11 @@ export default function PortalOutgoingsView({
                   })}
 
                   <td
+                    data-sum-key={`out_grandtot:${category}:${topLeftLabel || "main"}:${selectedYear}`}
+                    data-sum-value={grandTotal}
+                    data-sum-currency={currencySymbol}
+                    data-sum-thousands={thousandsSeparator}
+                    data-sum-decimals="0"
                     style={{
                       padding: "8px 8px",
                       textAlign: "right",
@@ -2646,7 +4254,7 @@ export default function PortalOutgoingsView({
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "1rem", width: "100%", fontFamily: "var(--font-pulse-sans)" }}>
+    <div ref={quickSumScopeRef} style={{ display: "flex", flexDirection: "column", gap: "1rem", width: "100%", fontFamily: "var(--font-pulse-sans)" }}>
       {/* Deep Dive Popover for Expenses (only when not in edit mode) */}
       {category === "expenses" && !isEditing && (
         <DeepDivePopover
@@ -2692,6 +4300,84 @@ export default function PortalOutgoingsView({
 
           {/* Controls */}
           <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            {!isReadOnly && showMonthlyContractorsSection && pendingDirectSavesCount > 0 && (
+              <span
+                style={{
+                  fontSize: "11.5px",
+                  fontWeight: 600,
+                  color: "#0047AB",
+                  background: "#eff6ff",
+                  border: "1px solid #bfdbfe",
+                  borderRadius: "999px",
+                  padding: "3px 9px",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "5px",
+                }}
+              >
+                <Spinner size={11} color="#0047AB" />
+                <span>Saving...</span>
+              </span>
+            )}
+
+            {!isReadOnly && showMonthlyContractorsSection && (
+              isEditing ? (editUndoStack.length > 0 || editRedoStack.length > 0) : (undoStack.length > 0 || redoStack.length > 0)
+            ) && (
+              <div style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                <button
+                  type="button"
+                  onClick={isEditing ? handleBatchEditUndo : handleDirectUndo}
+                  disabled={isEditing ? editUndoStack.length === 0 : undoStack.length === 0}
+                  title="Undo (Ctrl+Z)"
+                  aria-label="Undo"
+                  style={{
+                    background: "#ffffff",
+                    border: "1px solid #cbd5e1",
+                    color: (isEditing ? editUndoStack.length === 0 : undoStack.length === 0) ? "#94a3b8" : "#334155",
+                    padding: "4px 8px",
+                    borderRadius: "6px",
+                    fontSize: "12px",
+                    fontWeight: 600,
+                    cursor: (isEditing ? editUndoStack.length === 0 : undoStack.length === 0) ? "default" : "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "4px",
+                  }}
+                >
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M3 7v6h6" />
+                    <path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13" />
+                  </svg>
+                  <span>Undo</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={isEditing ? handleBatchEditRedo : handleDirectRedo}
+                  disabled={isEditing ? editRedoStack.length === 0 : redoStack.length === 0}
+                  title="Redo (Ctrl+Y)"
+                  aria-label="Redo"
+                  style={{
+                    background: "#ffffff",
+                    border: "1px solid #cbd5e1",
+                    color: (isEditing ? editRedoStack.length === 0 : redoStack.length === 0) ? "#94a3b8" : "#334155",
+                    padding: "4px 8px",
+                    borderRadius: "6px",
+                    fontSize: "12px",
+                    fontWeight: 600,
+                    cursor: (isEditing ? editRedoStack.length === 0 : redoStack.length === 0) ? "default" : "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "4px",
+                  }}
+                >
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M21 7v6h-6" />
+                    <path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3L21 13" />
+                  </svg>
+                  <span>Redo</span>
+                </button>
+              </div>
+            )}
             {category === "contractors" && !isReadOnly && (
               <>
                 <button
@@ -3026,7 +4712,9 @@ export default function PortalOutgoingsView({
                   onClick={() => {
                     setSelectedYear((prev) => Math.max(1, prev - 1));
                     setIsEditing(false);
-                    setActiveContractorCell(null);
+                    setActiveCell(null);
+                    setCopiedCell(null);
+                    setDragRange(null);
                     inlineContractorEditRef.current = null;
                     setInlineContractorEdit(null);
                   }}
@@ -3045,7 +4733,9 @@ export default function PortalOutgoingsView({
                   onClick={() => {
                     setSelectedYear((prev) => Math.min(maxOutgoingsYear, prev + 1));
                     setIsEditing(false);
-                    setActiveContractorCell(null);
+                    setActiveCell(null);
+                    setCopiedCell(null);
+                    setDragRange(null);
                     inlineContractorEditRef.current = null;
                     setInlineContractorEdit(null);
                   }}
@@ -3074,6 +4764,24 @@ export default function PortalOutgoingsView({
           }}
         >
           {saveError}
+        </div>
+      )}
+
+      {gridNotice && (
+        <div
+          role="status"
+          aria-live="polite"
+          style={{
+            background: "#fffbeb",
+            border: "1px solid #fde68a",
+            borderRadius: "6px",
+            padding: "0.5rem 0.85rem",
+            color: "#92400e",
+            fontSize: "12px",
+            fontWeight: 600,
+          }}
+        >
+          {gridNotice}
         </div>
       )}
 
@@ -3564,6 +5272,23 @@ export default function PortalOutgoingsView({
           )}
         </div>
       )}
+
+      <PmaQuickSumBar
+        scopeRef={quickSumScopeRef}
+        resetKey={`${clientId || ""}_${category}_${selectedYear}_${isEditing}_${effectiveContractorsSubMode}`}
+      />
+
+      <style jsx global>{`
+        body.pma-quick-sum-dragging,
+        body.pma-quick-sum-dragging * {
+          user-select: none !important;
+          -webkit-user-select: none !important;
+        }
+        td[data-pma-sum-selected="true"] {
+          background-image: linear-gradient(rgba(37, 99, 235, 0.16), rgba(37, 99, 235, 0.16)) !important;
+          box-shadow: inset 0 0 0 1.5px #2563eb !important;
+        }
+      `}</style>
 
       <style jsx>{`
         .portal-table-scroll-hint {

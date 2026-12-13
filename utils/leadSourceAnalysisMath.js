@@ -825,3 +825,558 @@ export function computePie3DLayout({
     rightCallouts,
   };
 }
+
+export const TREND_WEEKS_OPTIONS = Object.freeze([12, 26, 52, 0]);
+export const NO_PRODUCT_LINE_KEY = "__no_product_line_captured__";
+export const NO_PRODUCT_LINE_LABEL = "No product line captured";
+
+export const LIKELIHOOD_BANDS = Object.freeze([
+  { key: "high", label: "75%+", color: "#70ad47" },
+  { key: "midHigh", label: "50% – 74%", color: "#4472c4" },
+  { key: "midLow", label: "25% – 49%", color: "#ffc000" },
+  { key: "low", label: "< 25%", color: "#a5a5a5" },
+]);
+
+const JOB_TYPE_BUCKETS = Object.freeze([
+  { key: "Retainer", label: "Retainer", color: "#4472c4" },
+  { key: "Project", label: "Project", color: "#ed7d31" },
+]);
+
+function round2_(n) {
+  return Math.round((Number(n) || 0) * 100) / 100;
+}
+
+/**
+ * Strips leading "PL1 - " / "PL2:" prefixes from configured product lines and
+ * normalizes acronyms cleanly.
+ */
+export function normalizeProductLineLabel(raw) {
+  if (raw === null || raw === undefined) return "";
+  const s = String(raw).trim().replace(/^PL[1-9]\d*\s*[-:–—]\s*/i, "").trim();
+  if (!s) return "";
+  return normalizeLeadSourceLabel(s);
+}
+
+export function classifyLikelihoodBandKey(likelihoodPct) {
+  const pct = Number(likelihoodPct) || 0;
+  if (pct >= 0.75 - 1e-6) return "high";
+  if (pct >= 0.50 - 1e-6) return "midHigh";
+  if (pct >= 0.25 - 1e-6) return "midLow";
+  return "low";
+}
+
+function getBucketForItem_(item, breakdown) {
+  if (breakdown === "productLine") {
+    return {
+      key: item.productLineKey || NO_PRODUCT_LINE_KEY,
+      label: item.productLineLabel || NO_PRODUCT_LINE_LABEL,
+    };
+  }
+  if (breakdown === "leadSource") {
+    return {
+      key: item.leadSourceKey || NO_LEAD_SOURCE_KEY,
+      label: item.leadSourceLabel || NO_LEAD_SOURCE_LABEL,
+    };
+  }
+  if (breakdown === "likelihood") {
+    const k = classifyLikelihoodBandKey(item.likelihoodPct);
+    const band = LIKELIHOOD_BANDS.find((b) => b.key === k) || LIKELIHOOD_BANDS[3];
+    return { key: band.key, label: band.label, fixedColor: band.color };
+  }
+  if (breakdown === "jobType") {
+    const k = item.isRetainer || item.jobType === "Retainer" ? "Retainer" : "Project";
+    const b = JOB_TYPE_BUCKETS.find((x) => x.key === k) || JOB_TYPE_BUCKETS[1];
+    return { key: b.key, label: b.label, fixedColor: b.color };
+  }
+  return { key: "total", label: "Total", fixedColor: "#0047AB" };
+}
+
+function filterAndSummarizePoint_(rawPoint, { plFilter = "all", sourceFilter = "all" } = {}) {
+  const rawItems = Array.isArray(rawPoint?.items) ? rawPoint.items : [];
+  const hasActiveFilter = (plFilter && plFilter !== "all") || (sourceFilter && sourceFilter !== "all");
+  const filteredItems = rawItems.filter((it) => {
+    if (!it) return false;
+    if (plFilter && plFilter !== "all" && (it.productLineKey || NO_PRODUCT_LINE_KEY) !== plFilter) {
+      return false;
+    }
+    if (sourceFilter && sourceFilter !== "all" && (it.leadSourceKey || NO_LEAD_SOURCE_KEY) !== sourceFilter) {
+      return false;
+    }
+    return true;
+  });
+
+  const useItems = rawItems.length > 0 || hasActiveFilter;
+  let weightedTotal = 0;
+  let unweightedTotal = 0;
+  let projectCount = 0;
+  let retainerCount = 0;
+  let retainerMonthlyUnweighted = 0;
+  let retainerMonthlyWeighted = 0;
+
+  if (useItems) {
+    for (const it of filteredItems) {
+      weightedTotal = round2_(weightedTotal + (Number(it.weightedAmount) || 0));
+      unweightedTotal = round2_(unweightedTotal + (Number(it.unweightedAmount) || 0));
+      if (it.isRetainer || it.jobType === "Retainer") {
+        retainerCount++;
+        const mAmt = Number(it.monthlyAmount) || 0;
+        retainerMonthlyUnweighted = round2_(retainerMonthlyUnweighted + mAmt);
+        retainerMonthlyWeighted = round2_(retainerMonthlyWeighted + mAmt * (Number(it.likelihoodPct) || 0));
+      } else {
+        projectCount++;
+      }
+    }
+  } else {
+    weightedTotal = round2_(Number(rawPoint?.weightedTotal) || 0);
+    unweightedTotal = round2_(Number(rawPoint?.unweightedTotal) || 0);
+    projectCount = Number(rawPoint?.projectCount) || 0;
+    retainerCount = Number(rawPoint?.retainerCount) || 0;
+    retainerMonthlyUnweighted = round2_(Number(rawPoint?.retainerMonthlyUnweighted) || 0);
+    retainerMonthlyWeighted = round2_(Number(rawPoint?.retainerMonthlyWeighted) || 0);
+  }
+
+  const dealCount = useItems ? filteredItems.length : Number(rawPoint?.dealCount) || 0;
+  const avgLikelihoodPct = unweightedTotal > 0 ? (weightedTotal / unweightedTotal) * 100 : 0;
+
+  return {
+    pointKey: rawPoint.pointKey,
+    weekStartDate: rawPoint.weekStartDate,
+    capturedAt: rawPoint.capturedAt,
+    captureSource: rawPoint.captureSource,
+    isLiveCurrent: Boolean(rawPoint.isLiveCurrent),
+    label: rawPoint.label,
+    shortLabel: rawPoint.shortLabel,
+    dealCount,
+    projectCount,
+    retainerCount,
+    weightedTotal,
+    unweightedTotal,
+    avgLikelihoodPct,
+    retainerMonthlyUnweighted,
+    retainerMonthlyWeighted,
+    items: filteredItems,
+    segments: [],
+  };
+}
+
+/**
+ * Builds the filtered, windowed chart + breakdown + KPI view model for
+ * `Bookings & pipeline -> Pipeline over time`.
+ */
+export function buildPipelineTrendsWindowView({
+  pipelineTrends,
+  breakdown = "total",
+  weighting = "weighted",
+  weeksWindow = 26,
+  plFilter = "all",
+  sourceFilter = "all",
+} = {}) {
+  const safeWeighting = weighting === "unweighted" ? "unweighted" : "weighted";
+  const rawPoints = Array.isArray(pipelineTrends?.points) ? pipelineTrends.points : [];
+  const hasProductLines = Boolean(pipelineTrends?.hasProductLines);
+  const safeBreakdown =
+    breakdown === "productLine" && !hasProductLines
+      ? "leadSource"
+      : ["total", "productLine", "leadSource", "likelihood", "jobType"].includes(breakdown)
+        ? breakdown
+        : "total";
+
+  // Build available cross-filter options across all stored + live points
+  const plOptionsMap = new Map();
+  for (const cfgPl of pipelineTrends?.configuredProductLines || []) {
+    if (cfgPl?.key && !PROTOTYPE_KEYS.has(cfgPl.key)) {
+      plOptionsMap.set(cfgPl.key, cfgPl.displayLabel || cfgPl.fullLabel || cfgPl.key);
+    }
+  }
+  const lsOptionsMap = new Map();
+  for (const pt of rawPoints) {
+    for (const it of pt?.items || []) {
+      const pk = it.productLineKey || NO_PRODUCT_LINE_KEY;
+      const pl = it.productLineLabel || NO_PRODUCT_LINE_LABEL;
+      if (!PROTOTYPE_KEYS.has(pk) && !plOptionsMap.has(pk)) plOptionsMap.set(pk, pl);
+
+      const sk = it.leadSourceKey || NO_LEAD_SOURCE_KEY;
+      const sl = it.leadSourceLabel || NO_LEAD_SOURCE_LABEL;
+      if (!PROTOTYPE_KEYS.has(sk) && !lsOptionsMap.has(sk)) lsOptionsMap.set(sk, sl);
+    }
+  }
+
+  const allFilteredPoints = rawPoints.map((pt) =>
+    filterAndSummarizePoint_(pt, { plFilter, sourceFilter })
+  );
+
+  const safeWeeks = TREND_WEEKS_OPTIONS.includes(Number(weeksWindow)) ? Number(weeksWindow) : 26;
+  const sliceStart =
+    safeWeeks > 0 && allFilteredPoints.length > safeWeeks
+      ? allFilteredPoints.length - safeWeeks
+      : 0;
+  const points = allFilteredPoints.slice(sliceStart);
+  const priorRefPoint = sliceStart > 0 ? allFilteredPoints[sliceStart - 1] : null;
+
+  const currentPoint = points[points.length - 1] || null;
+  const previousPoint =
+    points.length >= 2 ? points[points.length - 2] : priorRefPoint || null;
+  const windowStartPoint = points.length >= 2 ? points[0] : priorRefPoint || null;
+
+  // Build stacked segments + category totals when breakdown != total
+  const categoryMap = new Map();
+  const orderedCategoryKeys = [];
+
+  if (safeBreakdown === "likelihood") {
+    for (const b of LIKELIHOOD_BANDS) {
+      categoryMap.set(b.key, {
+        key: b.key,
+        label: b.label,
+        color: b.color,
+        currentWeighted: 0,
+        currentUnweighted: 0,
+        previousWeighted: 0,
+        previousUnweighted: 0,
+        dealCount: 0,
+        items: [],
+      });
+      orderedCategoryKeys.push(b.key);
+    }
+  } else if (safeBreakdown === "jobType") {
+    for (const b of JOB_TYPE_BUCKETS) {
+      categoryMap.set(b.key, {
+        key: b.key,
+        label: b.label,
+        color: b.color,
+        currentWeighted: 0,
+        currentUnweighted: 0,
+        previousWeighted: 0,
+        previousUnweighted: 0,
+        dealCount: 0,
+        items: [],
+      });
+      orderedCategoryKeys.push(b.key);
+    }
+  }
+
+  const ensureCategory = (bucket) => {
+    if (!categoryMap.has(bucket.key)) {
+      categoryMap.set(bucket.key, {
+        key: bucket.key,
+        label: bucket.label,
+        color: bucket.fixedColor || LEAD_SOURCE_CHART_PALETTE[orderedCategoryKeys.length % LEAD_SOURCE_CHART_PALETTE.length],
+        currentWeighted: 0,
+        currentUnweighted: 0,
+        previousWeighted: 0,
+        previousUnweighted: 0,
+        dealCount: 0,
+        items: [],
+      });
+      orderedCategoryKeys.push(bucket.key);
+    }
+    return categoryMap.get(bucket.key);
+  };
+
+  if (safeBreakdown !== "total") {
+    // Register categories from all visible points so colors stay stable
+    for (const pt of points) {
+      const segMap = new Map();
+      for (const it of pt.items || []) {
+        const bucket = getBucketForItem_(it, safeBreakdown);
+        const cat = ensureCategory(bucket);
+        const val = safeWeighting === "unweighted" ? (Number(it.unweightedAmount) || 0) : (Number(it.weightedAmount) || 0);
+        if (!segMap.has(bucket.key)) {
+          segMap.set(bucket.key, {
+            key: bucket.key,
+            label: cat.label,
+            color: cat.color,
+            value: 0,
+            weightedValue: 0,
+            unweightedValue: 0,
+            dealCount: 0,
+          });
+        }
+        const seg = segMap.get(bucket.key);
+        seg.value = round2_(seg.value + val);
+        seg.weightedValue = round2_(seg.weightedValue + (Number(it.weightedAmount) || 0));
+        seg.unweightedValue = round2_(seg.unweightedValue + (Number(it.unweightedAmount) || 0));
+        seg.dealCount++;
+
+        if (currentPoint && pt.pointKey === currentPoint.pointKey) {
+          cat.currentWeighted = round2_(cat.currentWeighted + (Number(it.weightedAmount) || 0));
+          cat.currentUnweighted = round2_(cat.currentUnweighted + (Number(it.unweightedAmount) || 0));
+          cat.dealCount++;
+          cat.items.push(it);
+        }
+        if (previousPoint && pt.pointKey === previousPoint.pointKey) {
+          cat.previousWeighted = round2_(cat.previousWeighted + (Number(it.weightedAmount) || 0));
+          cat.previousUnweighted = round2_(cat.previousUnweighted + (Number(it.unweightedAmount) || 0));
+        }
+      }
+      if (previousPoint && pt.pointKey === previousPoint.pointKey && priorRefPoint && previousPoint.pointKey === priorRefPoint.pointKey) {
+        // handled below if previousPoint was priorRefPoint outside visible points
+      }
+      pt.segments = orderedCategoryKeys
+        .map((k) => segMap.get(k))
+        .filter((seg) => seg && seg.value > 0);
+    }
+
+    if (previousPoint && (!points.length || previousPoint.pointKey !== points[0].pointKey) && priorRefPoint && previousPoint.pointKey === priorRefPoint.pointKey) {
+      for (const it of previousPoint.items || []) {
+        const bucket = getBucketForItem_(it, safeBreakdown);
+        const cat = ensureCategory(bucket);
+        cat.previousWeighted = round2_(cat.previousWeighted + (Number(it.weightedAmount) || 0));
+        cat.previousUnweighted = round2_(cat.previousUnweighted + (Number(it.unweightedAmount) || 0));
+      }
+    }
+  }
+
+  const currentPrimaryTotal = currentPoint
+    ? (safeWeighting === "unweighted" ? currentPoint.unweightedTotal : currentPoint.weightedTotal)
+    : 0;
+
+  const activeCategories = orderedCategoryKeys
+    .map((k) => categoryMap.get(k))
+    .filter((c) => c && (c.currentWeighted > 0 || c.currentUnweighted > 0 || points.some((p) => p.segments.some((s) => s.key === c.key))))
+    .map((c) => {
+      const currentVal = safeWeighting === "unweighted" ? c.currentUnweighted : c.currentWeighted;
+      const prevVal = safeWeighting === "unweighted" ? c.previousUnweighted : c.previousWeighted;
+      const wowDelta = previousPoint ? round2_(currentVal - prevVal) : null;
+      return {
+        ...c,
+        currentValue: currentVal,
+        previousValue: prevVal,
+        wowDelta,
+        sharePct: currentPrimaryTotal > 0 ? (currentVal / currentPrimaryTotal) * 100 : 0,
+      };
+    });
+
+  if (safeBreakdown === "productLine" || safeBreakdown === "leadSource") {
+    activeCategories.sort((a, b) => b.currentValue - a.currentValue || b.currentUnweighted - a.currentUnweighted);
+  }
+
+  const buildDeltaMetric_ = (curPt, basePt) => {
+    if (!curPt || !basePt) return null;
+    const weightedDelta = round2_(curPt.weightedTotal - basePt.weightedTotal);
+    const unweightedDelta = round2_(curPt.unweightedTotal - basePt.unweightedTotal);
+    const weightedPct = basePt.weightedTotal > 0 ? (weightedDelta / basePt.weightedTotal) * 100 : null;
+    const unweightedPct = basePt.unweightedTotal > 0 ? (unweightedDelta / basePt.unweightedTotal) * 100 : null;
+    return {
+      weightedDelta,
+      unweightedDelta,
+      weightedPct,
+      unweightedPct,
+      dealDelta: curPt.dealCount - basePt.dealCount,
+      baseLabel: basePt.label,
+    };
+  };
+
+  const availableProductLines = Array.from(plOptionsMap.entries())
+    .filter(([k]) => k !== NO_PRODUCT_LINE_KEY)
+    .map(([key, label]) => ({ key, label }));
+  if (plOptionsMap.has(NO_PRODUCT_LINE_KEY)) {
+    availableProductLines.push({ key: NO_PRODUCT_LINE_KEY, label: NO_PRODUCT_LINE_LABEL });
+  }
+
+  const availableLeadSources = Array.from(lsOptionsMap.entries())
+    .filter(([k]) => k !== NO_LEAD_SOURCE_KEY)
+    .map(([key, label]) => ({ key, label }));
+  if (lsOptionsMap.has(NO_LEAD_SOURCE_KEY)) {
+    availableLeadSources.push({ key: NO_LEAD_SOURCE_KEY, label: NO_LEAD_SOURCE_LABEL });
+  }
+
+  return {
+    breakdown: safeBreakdown,
+    weighting: safeWeighting,
+    hasProductLines,
+    hasStoredSnapshots: Boolean(pipelineTrends?.hasStoredSnapshots),
+    points,
+    priorRefPoint,
+    currentPoint,
+    previousPoint,
+    windowStartPoint,
+    vsLastWeek: buildDeltaMetric_(currentPoint, previousPoint),
+    vsWindowStart: buildDeltaMetric_(currentPoint, windowStartPoint),
+    activeCategories,
+    availableProductLines,
+    availableLeadSources,
+    nbToFindCoverage: pipelineTrends?.nbToFindCoverage || null,
+    isFiltered: Boolean((plFilter && plFilter !== "all") || (sourceFilter && sourceFilter !== "all")),
+  };
+}
+
+/**
+ * Computes deal-by-deal week-on-week pipeline movement between `priorPoint`
+ * and `currentPoint`, classifying exits into Won (confirmed) vs Lost / removed.
+ */
+export function computePipelineWeekMovement({
+  currentPoint,
+  priorPoint,
+  confirmedMatchers = null,
+  weighting = "weighted",
+} = {}) {
+  const curItems = Array.isArray(currentPoint?.items) ? currentPoint.items : [];
+  const prevItems = Array.isArray(priorPoint?.items) ? priorPoint.items : [];
+  const useUnweighted = weighting === "unweighted";
+  const valOf = (it) => round2_(useUnweighted ? (Number(it?.unweightedAmount) || 0) : (Number(it?.weightedAmount) || 0));
+
+  const jobIdSet = new Set(Array.isArray(confirmedMatchers?.jobIds) ? confirmedMatchers.jobIds.map(String) : []);
+  const codeSet = new Set(Array.isArray(confirmedMatchers?.projectCodes) ? confirmedMatchers.projectCodes.map((s) => String(s).toLowerCase()) : []);
+  const custJobSet = new Set(Array.isArray(confirmedMatchers?.customerJobKeys) ? confirmedMatchers.customerJobKeys.map((s) => String(s).toLowerCase()) : []);
+
+  const isConfirmedMatch = (it) => {
+    if (!it) return false;
+    if (it.jobId && jobIdSet.has(String(it.jobId))) return true;
+    const pc = String(it.projectCode || "").trim().toLowerCase();
+    if (pc && codeSet.has(pc)) return true;
+    const cj = `${String(it.customerName || "").trim().toLowerCase()}::${String(it.jobName || "").trim().toLowerCase()}`;
+    return Boolean((it.customerName || it.jobName) && custJobSet.has(cj));
+  };
+
+  const matchKeyForItem = (it) => {
+    if (it?.jobId) return `id:${it.jobId}`;
+    if (it?.dealFingerprint) return `fp:${it.dealFingerprint}`;
+    return `name:${String(it?.customerName || "").toLowerCase()}::${String(it?.jobName || "").toLowerCase()}::${String(it?.jobType || "").toLowerCase()}`;
+  };
+
+  const prevByKey = new Map();
+  for (const it of prevItems) {
+    const k = matchKeyForItem(it);
+    if (!prevByKey.has(k)) prevByKey.set(k, it);
+  }
+  const curByKey = new Map();
+  for (const it of curItems) {
+    const k = matchKeyForItem(it);
+    if (!curByKey.has(k)) curByKey.set(k, it);
+  }
+
+  const added = [];
+  const won = [];
+  const removed = [];
+  const changed = [];
+  const unchanged = [];
+
+  for (const [k, cur] of curByKey.entries()) {
+    const prev = prevByKey.get(k);
+    if (!prev) {
+      const curVal = valOf(cur);
+      added.push({
+        status: "added",
+        statusLabel: "Added",
+        item: cur,
+        prevItem: null,
+        prevValue: 0,
+        currentValue: curVal,
+        delta: curVal,
+        prevWeighted: 0,
+        currentWeighted: round2_(cur.weightedAmount),
+        prevUnweighted: 0,
+        currentUnweighted: round2_(cur.unweightedAmount),
+        prevLikelihoodPct: null,
+        currentLikelihoodPct: cur.likelihoodPct,
+      });
+      continue;
+    }
+
+    const curVal = valOf(cur);
+    const prevVal = valOf(prev);
+    const delta = round2_(curVal - prevVal);
+    const curW = round2_(cur.weightedAmount);
+    const prevW = round2_(prev.weightedAmount);
+    const curU = round2_(cur.unweightedAmount);
+    const prevU = round2_(prev.unweightedAmount);
+    const likDiff = Math.abs((Number(cur.likelihoodPct) || 0) - (Number(prev.likelihoodPct) || 0));
+
+    if (Math.abs(delta) >= 0.01 || Math.abs(curW - prevW) >= 0.01 || Math.abs(curU - prevU) >= 0.01 || likDiff >= 0.0001) {
+      changed.push({
+        status: "changed",
+        statusLabel: delta >= 0 ? "Increased" : "Decreased",
+        item: cur,
+        prevItem: prev,
+        prevValue: prevVal,
+        currentValue: curVal,
+        delta,
+        prevWeighted: prevW,
+        currentWeighted: curW,
+        prevUnweighted: prevU,
+        currentUnweighted: curU,
+        prevLikelihoodPct: prev.likelihoodPct,
+        currentLikelihoodPct: cur.likelihoodPct,
+      });
+    } else {
+      unchanged.push({
+        status: "unchanged",
+        statusLabel: "Unchanged",
+        item: cur,
+        prevItem: prev,
+        prevValue: prevVal,
+        currentValue: curVal,
+        delta: 0,
+        prevWeighted: prevW,
+        currentWeighted: curW,
+        prevUnweighted: prevU,
+        currentUnweighted: curU,
+        prevLikelihoodPct: prev.likelihoodPct,
+        currentLikelihoodPct: cur.likelihoodPct,
+      });
+    }
+  }
+
+  for (const [k, prev] of prevByKey.entries()) {
+    if (curByKey.has(k)) continue;
+    const prevVal = valOf(prev);
+    const isWon = isConfirmedMatch(prev);
+    const entry = {
+      status: isWon ? "won" : "removed",
+      statusLabel: isWon ? "Won" : "Lost / removed",
+      item: prev,
+      prevItem: prev,
+      prevValue: prevVal,
+      currentValue: 0,
+      delta: round2_(-prevVal),
+      prevWeighted: round2_(prev.weightedAmount),
+      currentWeighted: 0,
+      prevUnweighted: round2_(prev.unweightedAmount),
+      currentUnweighted: 0,
+      prevLikelihoodPct: prev.likelihoodPct,
+      currentLikelihoodPct: null,
+    };
+    if (isWon) won.push(entry);
+    else removed.push(entry);
+  }
+
+  const sumDelta = (arr) => round2_(arr.reduce((s, x) => s + x.delta, 0));
+  const sumPositive = (arr) => round2_(arr.reduce((s, x) => s + x.prevValue, 0));
+
+  const addedTotal = round2_(added.reduce((s, x) => s + x.currentValue, 0));
+  const wonTotal = sumPositive(won);
+  const removedTotal = sumPositive(removed);
+  const changedNet = sumDelta(changed);
+  const currentTotal = round2_(curItems.reduce((s, it) => s + valOf(it), 0));
+  const priorTotal = round2_(prevItems.reduce((s, it) => s + valOf(it), 0));
+  const netChange = round2_(currentTotal - priorTotal);
+
+  const movements = [...added, ...won, ...removed, ...changed].sort(
+    (a, b) => Math.abs(b.delta) - Math.abs(a.delta)
+  );
+
+  return {
+    hasPrior: Boolean(priorPoint),
+    priorLabel: priorPoint?.label || "",
+    currentLabel: currentPoint?.label || "",
+    added,
+    won,
+    removed,
+    changed,
+    unchanged,
+    movements,
+    summary: {
+      addedCount: added.length,
+      addedTotal,
+      wonCount: won.length,
+      wonTotal,
+      removedCount: removed.length,
+      removedTotal,
+      changedCount: changed.length,
+      changedNet,
+      currentTotal,
+      priorTotal,
+      netChange,
+    },
+  };
+}

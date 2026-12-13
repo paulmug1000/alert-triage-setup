@@ -80,6 +80,11 @@ export const ALL_VIEW_STATE_PARAM_KEYS = Object.freeze([
   "metric",
   "chart",
   "months",
+  "breakdown",
+  "weighting",
+  "weeks",
+  "pl",
+  "source",
 ]);
 
 export const VIEW_ALLOWED_PARAM_KEYS = Object.freeze({
@@ -100,7 +105,7 @@ export const VIEW_ALLOWED_PARAM_KEYS = Object.freeze({
   viewBudget: Object.freeze(["fy"]),
   budgetVariance: Object.freeze(["mode", "fy", "month"]),
   scenarios: Object.freeze(["scenario", "mode", "fy", "sort"]),
-  leadSourceAnalysis: Object.freeze(["metric", "chart", "months", "endMonth"]),
+  leadSourceAnalysis: Object.freeze(["metric", "chart", "months", "endMonth", "breakdown", "weighting", "weeks", "pl", "source"]),
 });
 
 const MONTH_NAME_MAP = Object.freeze({

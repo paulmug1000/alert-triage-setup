@@ -17,6 +17,7 @@
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { preloadClientRelationalJobsBundle } from "./relationalJobsService.js";
+import { loadClientPipelineTrendsPayload } from "./pipelineSnapshotsService.js";
 import { unwrapSheetId } from "./userPermissions.js";
 import {
   NO_END_DATE_SERIAL,
@@ -268,9 +269,19 @@ export async function buildLeadSourceAnalysisPayload({
     includePipeline: true,
   });
 
+  const confirmedJobs = jobsBundle?.jobsByTab?.Confirmed || [];
+  const pipelineJobs = jobsBundle?.jobsByTab?.Pipeline || [];
+
   const computed = computeBookingsAndPipelineItemsFromJobs({
-    confirmedJobs: jobsBundle?.jobsByTab?.Confirmed || [],
-    pipelineJobs: jobsBundle?.jobsByTab?.Pipeline || [],
+    confirmedJobs,
+    pipelineJobs,
+    tenantKeyInfo: tki,
+  });
+
+  const pipelineTrends = await loadClientPipelineTrendsPayload({
+    sbCtx,
+    confirmedJobs,
+    pipelineJobs,
     tenantKeyInfo: tki,
   });
 
@@ -287,6 +298,7 @@ export async function buildLeadSourceAnalysisPayload({
     configuredSources: computed.configuredSources,
     bookings: computed.bookings,
     pipeline: computed.pipeline,
+    pipelineTrends,
     generatedAt: new Date().toISOString(),
   };
 }

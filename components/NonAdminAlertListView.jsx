@@ -11,7 +11,7 @@ import AlertSnoozeMenu from "./alerts/AlertSnoozeMenu";
 import UnallocatedCreditNoteCard from "./alerts/UnallocatedCreditNoteCard";
 import { useAuth } from "../hooks/useAuth";
 import { canUserOverrideCrm } from "../utils/crmSyncPermissions";
-import { KNOWN_PROACTIVE_ALERT_TYPES, getProactiveAlertBulkKey, stripRowInfo, sanitizeSpreadsheetTerms, parseRetroactiveOutgoingsDetail, parseUnreceivedExpensesDetail, parseStaleExpenseDetail, parseInfoAlertDetail, getInfoCardTitle, getProactiveCardTitle, filterAnalysisResultsForAlert, getNoActionAnalysisBanner, getCleanPLCategoryName, getAlertJobTarget, formatSeenTimestamp, parseRevenueMismatchDetail, parseDirectCostsMismatchDetail, toInputDateFormat, parseSheetDate, toSheetDateFormat, isNoEndDateSentinel, formatJobEndDateDisplay, isCreditNoteAlert, formatSignedGbp } from "../utils/helpers";
+import { KNOWN_PROACTIVE_ALERT_TYPES, getProactiveAlertBulkKey, stripRowInfo, sanitizeSpreadsheetTerms, parseRetroactiveOutgoingsDetail, parseUnreceivedExpensesDetail, parseStaleExpenseDetail, parseInfoAlertDetail, getInfoCardTitle, getProactiveCardTitle, filterAnalysisResultsForAlert, getNoActionAnalysisBanner, getCleanPLCategoryName, getAlertJobTarget, formatSeenTimestamp, formatAlertNoteDate, parseRevenueMismatchDetail, parseDirectCostsMismatchDetail, toInputDateFormat, parseSheetDate, toSheetDateFormat, isNoEndDateSentinel, formatJobEndDateDisplay, isCreditNoteAlert, formatSignedGbp } from "../utils/helpers";
 
 const KNOWN_PROACTIVE_TYPES = KNOWN_PROACTIVE_ALERT_TYPES;
 
@@ -37,6 +37,9 @@ export default function NonAdminAlertListView({
   analyzeNoActionFlag,
   handleMarkNoActionResolved,
   openCreateTaskModal,
+  openSnoozeModal,
+  openAlertNotesModal,
+  getAlertNotesForItem,
   clientsWithFlags,
   allClientsMap,
   allClients = [],
@@ -843,15 +846,51 @@ export default function NonAdminAlertListView({
                               onSnoozed={() => {
                                 if (typeof onSnoozeInfoAlert === "function") onSnoozeInfoAlert(na);
                               }}
-                              onCustomTask={() => openCreateTaskModal(na, false, true)}
+                              onCustomTask={() => (openSnoozeModal || openCreateTaskModal)?.(na, false, true)}
                               buttonStyle={{ fontSize: "12px", padding: "4px 10px" }}
                             />
-                            <button className="triage-btn"
-                              onClick={() => openCreateTaskModal(na, false, true)}
-                              style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px", color: "#7c3aed", borderColor: "#c4b5fd", whiteSpace: "nowrap" }}
-                            >
-                              Create task
-                            </button>
+                            {(() => {
+                              const notes = getAlertNotesForItem ? getAlertNotesForItem(na) : [];
+                              const latestNote = notes.length > 0 ? notes[notes.length - 1] : null;
+                              return (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="triage-btn"
+                                    onClick={() => openAlertNotesModal?.(na, false, true)}
+                                    style={{
+                                      ...styles.buttonSecondary,
+                                      fontSize: "12px",
+                                      padding: "4px 10px",
+                                      color: notes.length > 0 ? "#4338ca" : "#475569",
+                                      background: notes.length > 0 ? "#eef2ff" : "#ffffff",
+                                      borderColor: notes.length > 0 ? "#c7d2fe" : "#cbd5e1",
+                                      whiteSpace: "nowrap",
+                                    }}
+                                  >
+                                    {notes.length > 0 ? `Notes (${notes.length})` : "Notes"}
+                                  </button>
+                                  {latestNote && (
+                                    <span
+                                      role="button"
+                                      tabIndex={0}
+                                      onClick={() => openAlertNotesModal?.(na, false, true)}
+                                      onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") openAlertNotesModal?.(na, false, true); }}
+                                      style={{
+                                        fontSize: "11.5px", color: "#4338ca", background: "#f5f3ff", border: "1px solid #e0e7ff",
+                                        borderRadius: "5px", padding: "2px 8px", cursor: "pointer", maxWidth: "320px",
+                                        overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
+                                      }}
+                                      title={sanitizeSpreadsheetTerms(stripRowInfo(latestNote.text || ""))}
+                                    >
+                                      {latestNote.authorName || latestNote.author || latestNote.authorEmail ? `${latestNote.authorName || latestNote.author || latestNote.authorEmail}: ` : ""}
+                                      {sanitizeSpreadsheetTerms(stripRowInfo(latestNote.text || ""))}
+                                      {latestNote.timestamp || latestNote.createdAt ? ` · ${formatAlertNoteDate(latestNote.timestamp || latestNote.createdAt)}` : ""}
+                                    </span>
+                                  )}
+                                </>
+                              );
+                            })()}
                             <button className="triage-btn no-click-spinner"
                               onClick={() => handleMarkNoActionResolved(na)}
                               disabled={isExiting}
@@ -2361,10 +2400,51 @@ export default function NonAdminAlertListView({
                                   onRemoveResolvedProactiveAlert(alert.alertKey, alert.rowIndex);
                                 }
                               }}
-                              onCustomTask={() => openCreateTaskModal(alert, true)}
+                              onCustomTask={() => (openSnoozeModal || openCreateTaskModal)?.(alert, true)}
                               buttonStyle={{ fontSize: "12px", padding: "4px 10px" }}
                             />
-                            <button className="triage-btn" onClick={() => openCreateTaskModal(alert, true)} style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px", color: "#7c3aed", borderColor: "#c4b5fd", whiteSpace: "nowrap" }}>Create task</button>
+                            {(() => {
+                              const notes = getAlertNotesForItem ? getAlertNotesForItem(alert) : [];
+                              const latestNote = notes.length > 0 ? notes[notes.length - 1] : null;
+                              return (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="triage-btn"
+                                    onClick={() => openAlertNotesModal?.(alert, true, false)}
+                                    style={{
+                                      ...styles.buttonSecondary,
+                                      fontSize: "12px",
+                                      padding: "4px 10px",
+                                      color: notes.length > 0 ? "#4338ca" : "#475569",
+                                      background: notes.length > 0 ? "#eef2ff" : "#ffffff",
+                                      borderColor: notes.length > 0 ? "#c7d2fe" : "#cbd5e1",
+                                      whiteSpace: "nowrap",
+                                    }}
+                                  >
+                                    {notes.length > 0 ? `Notes (${notes.length})` : "Notes"}
+                                  </button>
+                                  {latestNote && (
+                                    <span
+                                      role="button"
+                                      tabIndex={0}
+                                      onClick={() => openAlertNotesModal?.(alert, true, false)}
+                                      onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") openAlertNotesModal?.(alert, true, false); }}
+                                      style={{
+                                        fontSize: "11.5px", color: "#4338ca", background: "#f5f3ff", border: "1px solid #e0e7ff",
+                                        borderRadius: "5px", padding: "2px 8px", cursor: "pointer", maxWidth: "320px",
+                                        overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
+                                      }}
+                                      title={sanitizeSpreadsheetTerms(stripRowInfo(latestNote.text || ""))}
+                                    >
+                                      {latestNote.authorName || latestNote.author || latestNote.authorEmail ? `${latestNote.authorName || latestNote.author || latestNote.authorEmail}: ` : ""}
+                                      {sanitizeSpreadsheetTerms(stripRowInfo(latestNote.text || ""))}
+                                      {latestNote.timestamp || latestNote.createdAt ? ` · ${formatAlertNoteDate(latestNote.timestamp || latestNote.createdAt)}` : ""}
+                                    </span>
+                                  )}
+                                </>
+                              );
+                            })()}
                             <button
                               className="triage-btn no-click-spinner"
                               onClick={() => acknowledgeProactiveAlert(alert.alertKey, alert.rowIndex)}
@@ -2453,12 +2533,12 @@ export default function NonAdminAlertListView({
               onClick={onOpenProactiveBulkTaskModal}
               disabled={proactiveBulkSubmitting}
               style={{
-                background: "#7c3aed", color: "white", border: "none", borderRadius: "6px",
+                background: "#d97706", color: "white", border: "none", borderRadius: "6px",
                 padding: "6px 12px", fontWeight: "600", fontSize: "12px", cursor: "pointer",
                 opacity: proactiveBulkSubmitting ? 0.5 : 1
               }}
             >
-              Create tasks
+              Snooze...
             </button>
           )}
         </div>

@@ -44,6 +44,7 @@ export const HIGH_VOLUME_TABLES = new Set([
   "accounting_direct_costs",
   "bank_recon_items",
   "alert_memory",
+  "pulse_pipeline_snapshot_items",
 ]);
 
 export const WIDE_JSONB_TABLES = new Set([

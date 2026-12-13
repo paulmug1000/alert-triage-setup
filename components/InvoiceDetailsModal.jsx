@@ -280,7 +280,7 @@ export function InvoiceDetailsContent({
       >
         <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
           <span style={{ fontSize: "15px", fontWeight: "700", color: "#0f172a" }}>
-            {displayInvNo ? `#${displayInvNo}` : "Invoice"}
+            {displayInvNo ? String(displayInvNo).replace(/^#/, "") : "Invoice"}
           </span>
           {displayStatus && (
             <span
@@ -658,7 +658,7 @@ export default function InvoiceDetailsModal({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label={`${detailsTitle}${invNo ? ` · #${invNo}` : ""}`}
+      aria-label={`${detailsTitle}${invNo ? ` · ${String(invNo).replace(/^#/, "")}` : ""}`}
       style={{
         position: "fixed",
         top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
@@ -694,7 +694,7 @@ export default function InvoiceDetailsModal({
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", padding: mobileViewport ? "14px 16px 12px" : "20px 24px 14px", borderBottom: "1px solid #f1f5f9", flexShrink: 0 }}>
           <div>
             <h3 style={{ margin: 0, fontSize: "16px", fontWeight: "700", color: "#1e293b" }}>
-              {detailsTitle}{invNo ? ` · #${invNo}` : ""}
+              {detailsTitle}{invNo ? ` · ${String(invNo).replace(/^#/, "")}` : ""}
             </h3>
             {target.fallbackSummary?.client && (
               <div style={{ fontSize: "12px", color: "#64748b", marginTop: "2px" }}>

@@ -3714,14 +3714,17 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
   const otherExpDelRowIdx = String(rows[12]?.label || "").toLowerCase().includes("other expenses") ? 12 : 13;
   const effectiveSplitEnabled = scenariosConfig?.splitEnabled !== undefined ? Boolean(scenariosConfig.splitEnabled) : true;
 
-  // Calculate New Business Direct Costs deduction array respecting monthly checkboxes (Revenue mode only)
+  // Calculate New Business Direct Costs baseline & deduction array respecting monthly checkboxes (Revenue mode only)
+  const baseNbDCArr = new Array(12).fill(0);
   const nbDCDeduction = new Array(12).fill(0);
   if (isRevMode && yearIdx > 0 && nbtofind?.directCosts) {
     const nbDcYearKey = `y${yearIdx}`;
     const nbDcArr = nbtofind.directCosts[nbDcYearKey] || nbtofind.directCosts[yearIdx] || [];
     for (let m = 0; m < 12; m++) {
+      const dcVal = parseMoney(nbDcArr[m] || 0, ccySep);
+      baseNbDCArr[m] = dcVal;
       if (!adjs.nbChecked[m]) {
-        nbDCDeduction[m] = parseMoney(nbDcArr[m] || 0, ccySep);
+        nbDCDeduction[m] = dcVal;
       }
     }
   }
@@ -3739,6 +3742,28 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
     adjDelExp: new Array(12).fill(0),
     adjNonDelExp: new Array(12).fill(0),
     adjRev: new Array(12).fill(0),
+    // Cash Runway decomposition metadata (used by scenarioCashRunwayHelper.js)
+    hasCashDecomposition: true,
+    mode: isRevMode ? "Revenue" : "Income",
+    directCostsMode,
+    isNoGrossProfitMode,
+    exactAdjDelExp: new Array(12).fill(0),
+    exactAdjNonDelExp: new Array(12).fill(0),
+    confirmedJobsGrossRev: new Array(12).fill(0),
+    confirmedJobsWeightedRev: new Array(12).fill(0),
+    disabledJobsWeightedRev: new Array(12).fill(0),
+    basePipeRev: new Array(12).fill(0),
+    baseNbRev: new Array(12).fill(0),
+    activeNbRev: new Array(12).fill(0),
+    confirmedJobsGrossDC: new Array(12).fill(0),
+    confirmedJobsWeightedDC: new Array(12).fill(0),
+    disabledJobsWeightedDC: new Array(12).fill(0),
+    basePipeDC: new Array(12).fill(0),
+    baseNbDC: new Array(12).fill(0),
+    activeNbDC: new Array(12).fill(0),
+    deltaMCos: new Array(12).fill(0),
+    deltaProfitShare: new Array(12).fill(0),
+    outgoingsSolveBase: new Array(12).fill(null),
   };
 
   const isSeniorRestricted = Boolean(scenariosConfig?.isSenior);
@@ -3780,6 +3805,8 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
 
     if (!isTotalCol) {
       let exactPipeRevDeduction = 0, exactAssumedConfRev = 0, exactDCDeduction = 0, exactAssumedConfDCAdd = 0;
+      let exactConfirmedPipeWeightedRev = 0, exactDisabledPipeWeightedRev = 0;
+      let exactConfirmedPipeGrossDC = 0, exactConfirmedPipeWeightedDC = 0, exactTotalPipeDC = 0;
       let hasActivePipeJobs = false;
 
       jobsList.forEach((job) => {
@@ -3791,6 +3818,9 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
 
         const jobRevMonthWeighted = PulseMath.calcMonthly(job, monthDates[m], "revenue", !isRevMode, false, effectiveSplitEnabled);
         const jobDcMonthWeighted = PulseMath.calcMonthly(job, monthDates[m], "directCosts", !isRevMode, false, effectiveSplitEnabled);
+        if (isRevMode) {
+          exactTotalPipeDC += jobDcMonthWeighted;
+        }
 
         if (isConfirmed || isUnchecked) {
           exactPipeRevDeduction += jobRevMonthWeighted;
@@ -3802,10 +3832,14 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
           const grossRevMonth = PulseMath.calcMonthly(job, monthDates[m], "revenue", !isRevMode, true, effectiveSplitEnabled);
           const grossDcMonth = PulseMath.calcMonthly(job, monthDates[m], "directCosts", !isRevMode, true, effectiveSplitEnabled);
           exactAssumedConfRev += grossRevMonth;
+          exactConfirmedPipeWeightedRev += jobRevMonthWeighted;
           if (isRevMode) {
             exactAssumedConfDCAdd += grossDcMonth - jobDcMonthWeighted;
+            exactConfirmedPipeGrossDC += grossDcMonth;
+            exactConfirmedPipeWeightedDC += jobDcMonthWeighted;
           }
         } else if (isUnchecked) {
+          exactDisabledPipeWeightedRev += jobRevMonthWeighted;
           if (isRevMode) exactDCDeduction += jobDcMonthWeighted;
         }
       });
@@ -3825,6 +3859,19 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
 
       const exactOldNB = getOldVal(5);
       const exactNewNB = adjs.nbChecked[m] ? exactOldNB : 0;
+
+      scenarioMeta.confirmedJobsGrossRev[m] = exactAssumedConfRev;
+      scenarioMeta.confirmedJobsWeightedRev[m] = exactConfirmedPipeWeightedRev;
+      scenarioMeta.disabledJobsWeightedRev[m] = exactDisabledPipeWeightedRev;
+      scenarioMeta.basePipeRev[m] = exactOldPipeRev;
+      scenarioMeta.baseNbRev[m] = exactOldNB;
+      scenarioMeta.activeNbRev[m] = exactNewNB;
+      scenarioMeta.confirmedJobsGrossDC[m] = exactConfirmedPipeGrossDC;
+      scenarioMeta.confirmedJobsWeightedDC[m] = exactConfirmedPipeWeightedDC;
+      scenarioMeta.disabledJobsWeightedDC[m] = exactDCDeduction;
+      scenarioMeta.basePipeDC[m] = exactTotalPipeDC;
+      scenarioMeta.baseNbDC[m] = isRevMode ? baseNbDCArr[m] : 0;
+      scenarioMeta.activeNbDC[m] = isRevMode && adjs.nbChecked[m] ? baseNbDCArr[m] : 0;
 
       deltaConfRev = Math.round(exactNewConfRev) - Math.round(exactOldConfRev);
       deltaPipeRev = Math.round(exactNewPipeRev) - Math.round(exactOldPipeRev);
@@ -3935,6 +3982,27 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
         scenarioMeta.adjDelExp[m] = adjDelExp;
         scenarioMeta.adjNonDelExp[m] = adjNonDelExp;
         scenarioMeta.adjRev[m] = adjs.rev[m] || 0;
+        scenarioMeta.exactAdjDelExp[m] = exactAdjDelExp;
+        scenarioMeta.exactAdjNonDelExp[m] = exactAdjNonDelExp;
+        scenarioMeta.deltaMCos[m] = 0;
+        scenarioMeta.deltaProfitShare[m] = (B_del - basePS_del) + (B_nonDel - basePS_nonDel);
+        scenarioMeta.outgoingsSolveBase[m] =
+          derivedStaffTotal !== null && p !== 0
+            ? {
+                canSolve: true,
+                isNoGp: true,
+                M_tgt: 0,
+                p,
+                d: 0,
+                forceZeroM: true,
+                hasSalaries: true,
+                baseM: 0,
+                basePS: basePS_del + basePS_nonDel,
+                basePBase: getOldVal(8) - (derivedStaffTotal - basePS_del - basePS_nonDel) - getOldVal(23),
+                baseTargetCoS: 0,
+                baseTrueBaseCoS: 0,
+              }
+            : null;
 
         adjDelStaff = 0;
         adjNonDelStaff =
@@ -4018,6 +4086,34 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
         scenarioMeta.adjDelExp[m] = adjDelExp;
         scenarioMeta.adjNonDelExp[m] = adjNonDelExp;
         scenarioMeta.adjRev[m] = adjs.rev[m] || 0;
+        scenarioMeta.exactAdjDelExp[m] = exactAdjDelExp;
+        scenarioMeta.exactAdjNonDelExp[m] = exactAdjNonDelExp;
+        scenarioMeta.deltaMCos[m] = M - baseM;
+        scenarioMeta.deltaProfitShare[m] = (B_del - basePS_del) + (B_nonDel - basePS_nonDel);
+        if (oldStaffDel !== null && oldStaffNonDel !== null && (M_tgt !== 0 || p !== 0)) {
+          const baseOldRev = getOldVal(8);
+          const baseDcCos = isRevMode && !isContractorsDirectMode ? exactOldDC : 0;
+          const baseTrueStaffDel = oldStaffDel - baseM - basePS_del;
+          const baseTrueStaffNonDel = oldStaffNonDel - basePS_nonDel;
+          const baseOtherExpDel = getOldVal(otherExpDelRowIdx);
+          const baseOtherExpNonDel = getOldVal(23);
+          scenarioMeta.outgoingsSolveBase[m] = {
+            canSolve: true,
+            isNoGp: false,
+            M_tgt,
+            p,
+            d,
+            forceZeroM,
+            hasSalaries,
+            baseM,
+            basePS: basePS_del + basePS_nonDel,
+            basePBase: baseOldRev - baseDcCos - baseOtherExpDel - baseOtherExpNonDel - baseTrueStaffDel - baseTrueStaffNonDel,
+            baseTargetCoS: baseOldRev * M_tgt,
+            baseTrueBaseCoS: baseDcCos + baseOtherExpDel + baseTrueStaffDel,
+          };
+        } else {
+          scenarioMeta.outgoingsSolveBase[m] = null;
+        }
 
         adjDelStaff =
           Math.round((M - baseM) + (B_del - basePS_del) + adjDelStaffRaw) +

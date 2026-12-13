@@ -69,7 +69,7 @@ export default async function handler(req, res) {
       isReadOnly: Boolean(sessionUser.isReadOnly),
       l1TtlSecs: INVOICES_CACHE_TTL_SECS,
       redisTtlSecs: INVOICES_REDIS_TTL_SECS,
-      isValidPayload: (p) => Boolean(p && p._schemaV === 1 && Array.isArray(p.invoices)),
+      isValidPayload: (p) => Boolean(p && p._schemaV === 5 && Array.isArray(p.invoices)),
       fetchFreshFn: () =>
         buildPortalInvoicesPayload({
           sheets,

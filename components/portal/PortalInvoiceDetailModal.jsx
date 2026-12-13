@@ -112,7 +112,8 @@ export default function PortalInvoiceDetailModal({
   const [removeConfirmJob, setRemoveConfirmJob] = useState(null);
   const [showNewJobModal, setShowNewJobModal] = useState(false);
 
-  // Inline edit state for attached invoice slots
+  // Inline edit state for attached invoice slots & focused Days to pay editor
+  const [isEditingDaysToPay, setIsEditingDaysToPay] = useState(false);
   const [isEditingSlot, setIsEditingSlot] = useState(false);
   const [editJobId, setEditJobId] = useState("");
   const [editDays, setEditDays] = useState("30");
@@ -132,6 +133,7 @@ export default function PortalInvoiceDetailModal({
     setOverrunPrompt(null);
     setRemoveConfirmJob(null);
     setShowNewJobModal(false);
+    setIsEditingDaysToPay(false);
     setIsEditingSlot(false);
     setActionError("");
     setActionSuccess("");
@@ -152,6 +154,8 @@ export default function PortalInvoiceDetailModal({
           setOverrunPrompt(null);
         } else if (removeConfirmJob) {
           setRemoveConfirmJob(null);
+        } else if (isEditingDaysToPay) {
+          setIsEditingDaysToPay(false);
         } else if (isEditingSlot) {
           setIsEditingSlot(false);
         } else {
@@ -161,7 +165,7 @@ export default function PortalInvoiceDetailModal({
     };
     window.addEventListener("keydown", handleKeyDown, true);
     return () => window.removeEventListener("keydown", handleKeyDown, true);
-  }, [isOpen, actionBusy, showNewJobModal, pickerMode, removeConfirmJob, isEditingSlot, onClose]);
+  }, [isOpen, actionBusy, showNewJobModal, pickerMode, removeConfirmJob, isEditingDaysToPay, isEditingSlot, onClose]);
 
   // Load line-by-line accounting breakdown when opening a real invoice
   useEffect(() => {
@@ -249,10 +253,93 @@ export default function PortalInvoiceDetailModal({
     setEditAmount(String(primarySlot.amount ?? invoice?.netAmount ?? ""));
     setEditRef(String(primarySlot.ref || ""));
     setEditStatus(canonicalizeInvoiceStatus(primarySlot.status || "") || "");
+    setIsEditingDaysToPay(false);
     setIsEditingSlot(true);
     setActionError("");
     setActionSuccess("");
   }, [isReadOnly, invoice]);
+
+  const handleStartEditDaysToPay = useCallback(() => {
+    if (!invoice || isReadOnly) return;
+    const primaryAtt = invoice.attachedJobs?.[0];
+    if (!primaryAtt) return;
+    const balanceSlot = primaryAtt.slots?.find((s) => String(s.status || "").toLowerCase().includes("balance"));
+    const primarySlot = balanceSlot || primaryAtt.slots?.[0];
+    setEditDays(String(primarySlot?.days ?? invoice.termsDays ?? invoice.daysToPay ?? 30));
+    setIsEditingSlot(false);
+    setIsEditingDaysToPay(true);
+    setActionError("");
+    setActionSuccess("");
+  }, [isReadOnly, invoice]);
+
+  const handleSaveDaysToPay = async () => {
+    const attached = invoice?.attachedJobs || [];
+    if (attached.length === 0) {
+      setActionError("Unable to locate an attached job to save days to pay.");
+      return;
+    }
+
+    const parsedDaysNum = parseInt(String(editDays).trim(), 10);
+    const cleanDaysStr =
+      Number.isFinite(parsedDaysNum) && parsedDaysNum >= 0 && parsedDaysNum <= 3650
+        ? String(parsedDaysNum)
+        : "30";
+
+    // Group target slot indices per jobId so multi-job split invoices save once per job
+    const slotsByJobId = new Map();
+    for (const attJob of attached) {
+      const rawJob = jobsById?.[attJob.jobId];
+      if (!rawJob) continue;
+      if (!slotsByJobId.has(attJob.jobId)) {
+        slotsByJobId.set(attJob.jobId, { rawJob, indices: new Set() });
+      }
+      const entry = slotsByJobId.get(attJob.jobId);
+      const balanceSlot = attJob.slots?.find((s) => String(s.status || "").toLowerCase().includes("balance"));
+      const targetSlot = balanceSlot || attJob.slots?.[0];
+      if (targetSlot && Number.isInteger(targetSlot.slotIndex)) {
+        entry.indices.add(targetSlot.slotIndex);
+      }
+    }
+
+    if (slotsByJobId.size === 0) {
+      setActionError("Unable to locate the attached job to save changes.");
+      return;
+    }
+
+    setActionBusy(true);
+    setActionError("");
+    try {
+      for (const { rawJob, indices } of slotsByJobId.values()) {
+        if (indices.size === 0) continue;
+        const updatedInvoices = (rawJob.invoices || []).map((slot, idx) =>
+          indices.has(idx) ? { ...slot, days: cleanDaysStr } : slot
+        );
+        const res = await fetch("/api/portal/save-job", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            clientId,
+            clientName,
+            job: {
+              ...rawJob,
+              invoices: updatedInvoices,
+            },
+          }),
+        });
+        const resData = await res.json().catch(() => ({}));
+        if (!res.ok || !resData?.success) {
+          throw new Error(resData?.error || "Failed to update days to pay.");
+        }
+      }
+      setIsEditingDaysToPay(false);
+      setActionSuccess("Days to pay updated.");
+      await onMutated?.();
+    } catch (err) {
+      setActionError(sanitizeSpreadsheetTerms(err?.message || "Failed to update days to pay."));
+    } finally {
+      setActionBusy(false);
+    }
+  };
 
   const handleSaveSlotEdits = async (attJob) => {
     const rawJob = jobsById?.[attJob.jobId];
@@ -561,9 +648,17 @@ export default function PortalInvoiceDetailModal({
     : `invoice:ref:${normalizeInvRefKey(invoice.invoiceNo || invoice.id)}`;
   const noteSum = getEntitySummary(noteKey);
 
+  const cleanDisplayRef = String(invoice.displayRef || "").replace(/^#/, "");
   const isAccountingLocked = Boolean(
     hasAccountingIntegration && !invoice.isPlaceholder && invoice.hasAccountingMatch
   );
+  const hasAttachedJobs = Array.isArray(invoice.attachedJobs) && invoice.attachedJobs.length > 0;
+  const canEditDaysToPay = Boolean(!isReadOnly && hasAttachedJobs && invoice.status !== "Paid");
+  const parsedEditDays = parseInt(String(editDays || "").trim(), 10);
+  const daysEditPreviewPaymentDate =
+    invoice.sendDate && Number.isFinite(parsedEditDays) && parsedEditDays >= 0 && parsedEditDays <= 3650
+      ? addDaysToYmd(invoice.sendDate, parsedEditDays)
+      : "";
   const liveEditPreviewPaymentDate = editSendDate && !Number.isNaN(parseInt(editDays, 10))
     ? addDaysToYmd(parseInvoiceDateToYmd(editSendDate), parseInt(editDays, 10))
     : "";
@@ -572,7 +667,7 @@ export default function PortalInvoiceDetailModal({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label={`Invoice details ${invoice.displayRef}`}
+      aria-label={`Invoice details ${cleanDisplayRef}`}
       style={{
         position: "fixed",
         top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
@@ -625,11 +720,18 @@ export default function PortalInvoiceDetailModal({
             <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
               <h3 style={{ margin: 0, fontSize: "1.15rem", fontWeight: 700, color: "#0f172a" }}>
                 {invoice.isCreditNote
-                  ? `Credit note ${invoice.displayRef}`
+                  ? `Credit note ${cleanDisplayRef}`
                   : invoice.isPlaceholder
-                    ? "Scheduled invoice"
-                    : `Invoice ${invoice.displayRef}`}
+                    ? "Placeholder invoice"
+                    : `Invoice ${cleanDisplayRef}`}
               </h3>
+              {invoice.isPlaceholder && (
+                <PlaceholderPill
+                  isAuto={invoice.isAutoPlaceholder}
+                  disabled
+                  size="sm"
+                />
+              )}
               <span
                 style={{
                   ...pillStyle,
@@ -741,7 +843,7 @@ export default function PortalInvoiceDetailModal({
                   ...(primaryRawJob ? { parentEntityKey: buildJobNoteKey(primaryRawJob) } : {}),
                   entityLabel: primaryRawJob
                     ? buildInvoiceNoteLabel(primaryRawJob, { ref: invoice.invoiceNo, amount: invoice.netAmount, sendDate: invoice.sendDate }, 1, currencySymbol)
-                    : `${invoice.client || clientName} — ${invoice.displayRef}`,
+                    : `${invoice.client || clientName} — ${cleanDisplayRef}`,
                   drawerTitle: "Invoice notes",
                   contextMeta: {
                     ref: invoice.invoiceNo || "",
@@ -928,8 +1030,30 @@ export default function PortalInvoiceDetailModal({
               <div style={{ fontSize: "11px", fontWeight: 600, color: "#64748b", marginBottom: "2px" }}>
                 {invoice.status === "Paid" ? "Days taken to pay" : "Days to pay"}
               </div>
-              <div style={{ fontSize: "13px", fontWeight: 600, color: "#0f172a" }}>
-                {invoice.sendDate ? `${invoice.daysToPay} days` : "—"}
+              <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                <span style={{ fontSize: "13px", fontWeight: 600, color: "#0f172a" }}>
+                  {invoice.sendDate ? `${invoice.daysToPay} days` : "—"}
+                </span>
+                {canEditDaysToPay && !isEditingDaysToPay && (
+                  <button
+                    type="button"
+                    disabled={actionBusy}
+                    onClick={handleStartEditDaysToPay}
+                    style={{
+                      padding: "1px 8px",
+                      borderRadius: "5px",
+                      border: "1px solid #cbd5e1",
+                      background: "#f8fafc",
+                      color: "#0047AB",
+                      fontSize: "11.5px",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                      lineHeight: 1.4,
+                    }}
+                  >
+                    Edit
+                  </button>
+                )}
               </div>
             </div>
             <div>
@@ -961,6 +1085,103 @@ export default function PortalInvoiceDetailModal({
               </div>
             )}
           </div>
+
+          {/* Focused Days to Pay Edit Box */}
+          {isEditingDaysToPay && (
+            <div
+              style={{
+                padding: "12px 14px",
+                background: "#f8fbff",
+                border: "1px solid #bfdbfe",
+                borderRadius: "8px",
+                display: "flex",
+                flexDirection: "column",
+                gap: "10px",
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between", flexWrap: "wrap", gap: "12px" }}>
+                <div style={{ display: "flex", alignItems: "flex-end", gap: "12px", flexWrap: "wrap" }}>
+                  <div>
+                    <label
+                      htmlFor="portal-invoice-edit-days"
+                      style={{ display: "block", fontSize: "11.5px", fontWeight: 700, color: "#0f172a", marginBottom: "4px" }}
+                    >
+                      Days to pay
+                    </label>
+                    <input
+                      id="portal-invoice-edit-days"
+                      type="number"
+                      min="0"
+                      max="3650"
+                      value={editDays}
+                      onChange={(e) => setEditDays(e.target.value)}
+                      style={{
+                        width: "110px",
+                        padding: "6px 8px",
+                        borderRadius: "6px",
+                        border: "1px solid #93c5fd",
+                        background: "#ffffff",
+                        fontSize: "13px",
+                        fontWeight: 600,
+                        boxSizing: "border-box",
+                      }}
+                    />
+                  </div>
+                  {daysEditPreviewPaymentDate && (
+                    <div style={{ fontSize: "12px", color: "#475569", paddingBottom: "6px" }}>
+                      Expected payment date:{" "}
+                      <strong style={{ color: "#0f172a" }}>
+                        {formatInvoiceDateDdMmmYy(daysEditPreviewPaymentDate)}
+                      </strong>
+                    </div>
+                  )}
+                </div>
+
+                <div style={{ display: "flex", gap: "8px" }}>
+                  <button
+                    type="button"
+                    disabled={actionBusy}
+                    onClick={handleSaveDaysToPay}
+                    style={{
+                      padding: "6px 12px",
+                      borderRadius: "6px",
+                      border: "none",
+                      background: "#0047AB",
+                      color: "#ffffff",
+                      fontSize: "12px",
+                      fontWeight: 700,
+                      cursor: "pointer",
+                    }}
+                  >
+                    {actionBusy ? "Saving..." : "Save changes"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={actionBusy}
+                    onClick={() => setIsEditingDaysToPay(false)}
+                    style={{
+                      padding: "6px 10px",
+                      borderRadius: "6px",
+                      border: "1px solid #cbd5e1",
+                      background: "#ffffff",
+                      color: "#475569",
+                      fontSize: "12px",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                    }}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+
+              {isAccountingLocked && (
+                <div style={{ fontSize: "11.5px", color: "#475569" }}>
+                  Other invoice details (invoice number, amount, status and send date) are synced from your accounting software.
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Unassigned Action Banner */}
           {invoice.isUnassigned && !isReadOnly && (
@@ -1045,8 +1266,8 @@ export default function PortalInvoiceDetailModal({
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
                 <span style={{ fontSize: "13px", fontWeight: 700, color: "#0047AB" }}>
                   {pickerMode === "move"
-                    ? `Move ${invoice.displayRef} to another confirmed job`
-                    : `Assign ${invoice.displayRef} to a confirmed job`}
+                    ? `Move invoice ${cleanDisplayRef} to another confirmed job`
+                    : `Assign invoice ${cleanDisplayRef} to a confirmed job`}
                 </span>
                 <button
                   type="button"
@@ -1382,8 +1603,7 @@ export default function PortalInvoiceDetailModal({
                   .filter(Boolean);
                 const isThisEditing = isEditingSlot && editJobId === attJob.jobId;
                 const isThisRemoving = removeConfirmJob === attJob.jobId;
-                const canEditPaymentTerms =
-                  !isReadOnly && (invoice.status !== "Paid" || !isAccountingLocked);
+                const canEditManualSlot = !isReadOnly && !isAccountingLocked;
 
                 return (
                   <div
@@ -1437,28 +1657,16 @@ export default function PortalInvoiceDetailModal({
                           >
                             {attJob.projectRetainer}
                           </span>
-                          {attJob.monthLabel && (
-                            <span
-                              style={{
-                                padding: "1px 7px",
-                                borderRadius: "10px",
-                                fontSize: "11px",
-                                fontWeight: 600,
-                                background: "#eff6ff",
-                                color: "#1d4ed8",
-                                border: "1px solid #bfdbfe",
-                              }}
-                            >
-                              {attJob.monthLabel}
-                            </span>
-                          )}
                         </div>
                         <div style={{ fontSize: "12px", color: "#64748b" }}>
                           Client: <strong style={{ color: "#334155" }}>{attJob.client}</strong>
-                          {attJob.startDate && (
+                          {(attJob.dateRangeLabel || attJob.startDate) && (
                             <span>
-                              {" "}· {formatInvoiceDateDdMmmYy(attJob.startDate)} –{" "}
-                              {attJob.noEndDate ? "No end date" : formatInvoiceDateDdMmmYy(attJob.endDate)}
+                              {" "}·{" "}
+                              {attJob.dateRangeLabel ||
+                                `${formatInvoiceDateDdMmmYy(attJob.startDate)} – ${
+                                  attJob.noEndDate ? "No end date" : formatInvoiceDateDdMmmYy(attJob.endDate)
+                                }`}
                             </span>
                           )}
                           {(invoice.attachedJobs.length > 1 || Math.abs((attJob.allocatedNetAmount || 0) - (invoice.netAmount || 0)) > 0.05) && (
@@ -1492,7 +1700,7 @@ export default function PortalInvoiceDetailModal({
                             View in jobs →
                           </button>
                         )}
-                        {canEditPaymentTerms && !isThisEditing && (
+                        {canEditManualSlot && !isThisEditing && (
                           <button
                             type="button"
                             disabled={actionBusy}
@@ -1508,7 +1716,7 @@ export default function PortalInvoiceDetailModal({
                               cursor: "pointer",
                             }}
                           >
-                            {isAccountingLocked ? "Edit days to pay" : "Edit invoice"}
+                            Edit invoice
                           </button>
                         )}
                         {!isReadOnly && (
@@ -1573,8 +1781,8 @@ export default function PortalInvoiceDetailModal({
                       >
                         <span style={{ fontSize: "12.5px", color: "#991b1b", fontWeight: 600 }}>
                           {invoice.isPlaceholder
-                            ? `Remove this scheduled invoice from "${attJob.displayJobName || attJob.jobName}"?`
-                            : `Remove ${invoice.displayRef} from "${attJob.displayJobName || attJob.jobName}"?${isAccountingLocked ? " It will return to unassigned invoices." : ""}`}
+                            ? `Remove this placeholder invoice from "${attJob.displayJobName || attJob.jobName}"?`
+                            : `Remove invoice ${cleanDisplayRef} from "${attJob.displayJobName || attJob.jobName}"?${isAccountingLocked ? " It will return to unassigned invoices." : ""}`}
                         </span>
                         <div style={{ display: "flex", gap: "8px" }}>
                           <button
@@ -1814,83 +2022,139 @@ export default function PortalInvoiceDetailModal({
                           <div style={{ fontSize: "11.5px", fontWeight: 700, color: "#475569", marginBottom: "6px" }}>
                             Invoices on this job ({siblingInvoices.length})
                           </div>
-                          <div style={{ border: "1px solid #e2e8f0", borderRadius: "6px", overflow: "hidden" }}>
-                            {siblingInvoices.map((sib, sIdx) => {
-                              const isCurrent = sib.id === invoice.id;
-                              const sibPill = getStatusPill(sib.status === "None" ? "" : sib.status);
-                              const sibMonth = sib.attachedJobs?.find((j) => j.jobId === attJob.jobId)?.monthLabel || sib.attachedJobs?.[0]?.monthLabel;
-                              return (
-                                <button
-                                  key={sib.id}
-                                  type="button"
-                                  disabled={isCurrent}
-                                  onClick={() => {
-                                    if (!isCurrent) onSelectInvoice?.(sib);
-                                  }}
-                                  style={{
-                                    width: "100%",
-                                    textAlign: "left",
-                                    padding: "8px 10px",
-                                    border: "none",
-                                    borderBottom: sIdx === siblingInvoices.length - 1 ? "none" : "1px solid #f1f5f9",
-                                    background: isCurrent ? "#eff6ff" : "#ffffff",
-                                    cursor: isCurrent ? "default" : "pointer",
-                                    display: "flex",
-                                    justifyContent: "space-between",
-                                    alignItems: "center",
-                                    gap: "8px",
-                                    flexWrap: "wrap",
-                                  }}
-                                >
-                                  <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                                    <span style={{ fontSize: "12.5px", fontWeight: 700, color: isCurrent ? "#0047AB" : "#0f172a" }}>
-                                      {sib.displayRef}
-                                    </span>
-                                    <span
+                          <div style={{ border: "1px solid #e2e8f0", borderRadius: "6px", overflow: "hidden", background: "#ffffff" }}>
+                            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px", tableLayout: "fixed" }}>
+                              <thead>
+                                <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#64748b", fontSize: "11px" }}>
+                                  <th style={{ padding: "6px 10px", textAlign: "left", fontWeight: 600, width: "24%" }}>Invoice no.</th>
+                                  <th style={{ padding: "6px 10px", textAlign: "left", fontWeight: 600, width: "20%" }}>Status</th>
+                                  <th style={{ padding: "6px 10px", textAlign: "left", fontWeight: 600, width: "22%" }}>Send date</th>
+                                  <th style={{ padding: "6px 10px", textAlign: "right", fontWeight: 600, width: "20%", whiteSpace: "nowrap" }}>Amount (excl. VAT)</th>
+                                  <th style={{ padding: "6px 10px", textAlign: "right", fontWeight: 600, width: "14%" }} aria-label="Action" />
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {siblingInvoices.map((sib, sIdx) => {
+                                  const isCurrent = sib.id === invoice.id;
+                                  const sibPill = getStatusPill(sib.status === "None" ? "" : sib.status);
+                                  const cleanSibRef = String(sib.displayRef || "").replace(/^#/, "");
+                                  return (
+                                    <tr
+                                      key={sib.id}
+                                      onClick={() => {
+                                        if (!isCurrent) onSelectInvoice?.(sib);
+                                      }}
                                       style={{
-                                        ...sibPill,
-                                        padding: "1px 7px",
-                                        borderRadius: "10px",
-                                        fontSize: "10.5px",
-                                        fontWeight: 600,
+                                        borderBottom: sIdx === siblingInvoices.length - 1 ? "none" : "1px solid #e2e8f0",
+                                        background: "#ffffff",
+                                        cursor: isCurrent ? "default" : "pointer",
+                                      }}
+                                      onMouseEnter={(e) => {
+                                        if (!isCurrent) e.currentTarget.style.backgroundColor = "#f8fafc";
+                                      }}
+                                      onMouseLeave={(e) => {
+                                        e.currentTarget.style.backgroundColor = "#ffffff";
                                       }}
                                     >
-                                      {sib.status}
-                                    </span>
-                                    {sibMonth && (
-                                      <span style={{ fontSize: "11px", color: "#64748b" }}>{sibMonth}</span>
-                                    )}
-                                    <span style={{ fontSize: "11.5px", color: "#64748b" }}>
-                                      {formatInvoiceDateDdMmmYy(sib.sendDate)}
-                                    </span>
-                                    {isCurrent && (
-                                      <span
+                                      <td style={{ padding: "8px 10px", verticalAlign: "middle" }}>
+                                        {sib.isPlaceholder ? (
+                                          <span
+                                            style={{
+                                              display: "inline-flex",
+                                              alignItems: "center",
+                                              padding: "2px 8px",
+                                              borderRadius: "12px",
+                                              fontSize: "11px",
+                                              fontWeight: 600,
+                                              background: "#f5f3ff",
+                                              color: "#6b21a8",
+                                              border: "1px solid #ddd6fe",
+                                              lineHeight: 1.3,
+                                              whiteSpace: "nowrap",
+                                            }}
+                                          >
+                                            Placeholder
+                                          </span>
+                                        ) : (
+                                          <span style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a" }}>
+                                            {cleanSibRef}
+                                          </span>
+                                        )}
+                                      </td>
+                                      <td style={{ padding: "8px 10px", verticalAlign: "middle" }}>
+                                        <span
+                                          style={{
+                                            ...sibPill,
+                                            display: "inline-block",
+                                            padding: "1px 7px",
+                                            borderRadius: "10px",
+                                            fontSize: "10.5px",
+                                            fontWeight: 600,
+                                            whiteSpace: "nowrap",
+                                          }}
+                                        >
+                                          {sib.status}
+                                        </span>
+                                      </td>
+                                      <td style={{ padding: "8px 10px", verticalAlign: "middle", color: "#475569", whiteSpace: "nowrap" }}>
+                                        {formatInvoiceDateDdMmmYy(sib.sendDate)}
+                                      </td>
+                                      <td
                                         style={{
-                                          padding: "1px 6px",
-                                          borderRadius: "10px",
-                                          fontSize: "10px",
+                                          padding: "8px 10px",
+                                          verticalAlign: "middle",
+                                          textAlign: "right",
+                                          fontSize: "12.5px",
                                           fontWeight: 700,
-                                          background: "#0047AB",
-                                          color: "#ffffff",
+                                          color: "#0f172a",
+                                          fontVariantNumeric: "tabular-nums",
+                                          whiteSpace: "nowrap",
                                         }}
                                       >
-                                        Current
-                                      </span>
-                                    )}
-                                  </div>
-                                  <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                                    <span style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a" }}>
-                                      {fmtCurrency(sib.netAmount, currencySymbol, thousandsSeparator)}
-                                    </span>
-                                    {!isCurrent && (
-                                      <span style={{ fontSize: "11px", color: "#0047AB", fontWeight: 600 }}>
-                                        View →
-                                      </span>
-                                    )}
-                                  </div>
-                                </button>
-                              );
-                            })}
+                                        {fmtCurrency(sib.netAmount, currencySymbol, thousandsSeparator)}
+                                      </td>
+                                      <td style={{ padding: "8px 10px", verticalAlign: "middle", textAlign: "right", whiteSpace: "nowrap" }}>
+                                        {isCurrent ? (
+                                          <span
+                                            style={{
+                                              display: "inline-block",
+                                              padding: "1px 7px",
+                                              borderRadius: "10px",
+                                              fontSize: "10.5px",
+                                              fontWeight: 600,
+                                              background: "#f1f5f9",
+                                              color: "#64748b",
+                                              border: "1px solid #e2e8f0",
+                                            }}
+                                          >
+                                            Viewing
+                                          </span>
+                                        ) : (
+                                          <button
+                                            type="button"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              onSelectInvoice?.(sib);
+                                            }}
+                                            style={{
+                                              background: "transparent",
+                                              border: "none",
+                                              padding: 0,
+                                              fontSize: "11.5px",
+                                              color: "#0047AB",
+                                              fontWeight: 600,
+                                              cursor: "pointer",
+                                            }}
+                                          >
+                                            View →
+                                          </button>
+                                        )}
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
                           </div>
                         </div>
                       )}

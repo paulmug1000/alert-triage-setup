@@ -1,6 +1,7 @@
 import {
   isPlaceholderInvoice,
   canonicalizeInvoiceStatus,
+  formatInvoiceNumber,
   getRetainerRowMonthLabel,
   getTodayLocalIsoDate,
   isNoEndDateSentinel,
@@ -120,6 +121,22 @@ export function formatInvoiceDateDdMmmYy(val) {
   const mName = SHORT_MONTHS[parseInt(m, 10) - 1] || "";
   if (!mName) return ymd;
   return `${d}-${mName}-${y.slice(-2)}`;
+}
+
+export function formatJobDateRangeLabel({ startDate = "", endDate = "", noEndDate = false } = {}) {
+  const startYmd = parseInvoiceDateToYmd(startDate);
+  const isNoEnd = Boolean(
+    noEndDate ||
+    isNoEndDateSentinel(endDate) ||
+    String(endDate || "").trim().toLowerCase() === "no end date"
+  );
+  const endYmd = isNoEnd ? "" : parseInvoiceDateToYmd(endDate);
+  const startFmt = startYmd ? formatInvoiceDateDdMmmYy(startYmd) : "";
+  const endFmt = isNoEnd ? "No end date" : (endYmd ? formatInvoiceDateDdMmmYy(endYmd) : "");
+  if (startFmt && endFmt) return `${startFmt} – ${endFmt}`;
+  if (startFmt) return startFmt;
+  if (endFmt && !isNoEnd) return endFmt;
+  return "";
 }
 
 export function addDaysToYmd(ymd, days) {
@@ -335,6 +352,12 @@ function buildDescriptionParts({ acctRef = "", acctLineSummary = "", jobSlotDesc
 
 function buildJobMonthBadge(job, inv) {
   if (!job) return "";
+  const isRetainerJob = Boolean(
+    job.isVariableRetainer ||
+    job.varRetainerMeta ||
+    String(job.projectRetainer || "").trim().toLowerCase() === "retainer"
+  );
+  if (!isRetainerJob) return "";
   if (job.isVariableRetainer || job.varRetainerMeta) {
     const startYmd = parseInvoiceDateToYmd(job.startDate);
     if (startYmd) {
@@ -387,8 +410,10 @@ export function assembleUnifiedPortalInvoices({
   tenantCurrencyCode = "GBP",
   thousandsSeparator = ",",
   todayYmd = getTodayLocalIsoDate(),
+  pulseStartYmd = "",
 } = {}) {
   const cleanToday = parseInvoiceDateToYmd(todayYmd) || getTodayLocalIsoDate();
+  const cleanPulseStart = parseInvoiceDateToYmd(pulseStartYmd);
   const baseCurrency = String(tenantCurrencyCode || "GBP").trim().toUpperCase() || "GBP";
   const safeVatRate = Number.isFinite(Number(tenantVatRate)) ? Math.max(0, Number(tenantVatRate)) : 0.2;
 
@@ -426,6 +451,43 @@ export function assembleUnifiedPortalInvoices({
   // Track job-level invoiced totals (excl. placeholders & drafts) so the detail view can show billing progress
   const jobBillingStatsMap = new Map(); // jobId -> { realInvoicedTotal, totalSlotsCount, siblingInvoiceIds: [] }
   const seriesSiblingMap = new Map(); // seriesKey -> Set<invoiceRowId>
+
+  // Precompute Variable Retainer series full start-to-end date bounds across all monthly rows
+  const varSeriesRowsMap = new Map();
+  for (const job of confirmedJobs || []) {
+    if (!job?.isVariableRetainer) continue;
+    const sKey = `${String(job.client || "").trim().toLowerCase()}|||${resolveDisplayJobName(job).toLowerCase()}`;
+    if (!varSeriesRowsMap.has(sKey)) varSeriesRowsMap.set(sKey, []);
+    varSeriesRowsMap.get(sKey).push(job);
+  }
+  const varSeriesBoundsMap = new Map();
+  for (const [sKey, mList] of varSeriesRowsMap.entries()) {
+    const sorted = [...mList].sort((a, b) => {
+      const ya = parseInvoiceDateToYmd(a.startDate);
+      const yb = parseInvoiceDateToYmd(b.startDate);
+      if (ya && yb && ya !== yb) return ya < yb ? -1 : 1;
+      if (ya && !yb) return -1;
+      if (!ya && yb) return 1;
+      return (a.rowNumber || 0) - (b.rowNumber || 0);
+    });
+    const firstM = sorted[0];
+    const lastM = sorted[sorted.length - 1];
+    const meta = lastM.varRetainerMeta || firstM.varRetainerMeta || {};
+    const seriesStartDate = parseInvoiceDateToYmd(firstM.startDate);
+    const seriesNoEndDate = Boolean(
+      meta.noEndDate ||
+      isNoEndDateSentinel(meta.endDate) ||
+      (!meta.endDate && (lastM.noEndDate || isNoEndDateSentinel(lastM.endDate)))
+    );
+    const seriesEndDate = seriesNoEndDate
+      ? "No end date"
+      : (parseInvoiceDateToYmd(meta.endDate) || parseInvoiceDateToYmd(lastM.endDate));
+    varSeriesBoundsMap.set(sKey, {
+      startDate: seriesStartDate,
+      endDate: seriesEndDate,
+      noEndDate: seriesNoEndDate,
+    });
+  }
 
   const processJobList = (jobs, isPipeline) => {
     for (const job of jobs || []) {
@@ -565,8 +627,17 @@ export function assembleUnifiedPortalInvoices({
     const totalBillable = round2(revNum + rechNum);
     const leftToInvoice = round2(totalBillable - billing.realInvoicedTotal);
     const seriesKey = job.isVariableRetainer
-      ? `${String(job.client || "").toLowerCase()}|||${resolveDisplayJobName(job).toLowerCase()}`
+      ? `${String(job.client || "").trim().toLowerCase()}|||${resolveDisplayJobName(job).toLowerCase()}`
       : "";
+    const seriesBounds = seriesKey ? varSeriesBoundsMap.get(seriesKey) : null;
+    const startDate = seriesBounds ? seriesBounds.startDate : parseInvoiceDateToYmd(job.startDate);
+    const noEndDate = seriesBounds
+      ? seriesBounds.noEndDate
+      : Boolean(job.noEndDate || isNoEndDateSentinel(job.endDate));
+    const endDate = noEndDate
+      ? "No end date"
+      : (seriesBounds ? seriesBounds.endDate : parseInvoiceDateToYmd(job.endDate));
+    const dateRangeLabel = formatJobDateRangeLabel({ startDate, endDate, noEndDate });
 
     return {
       jobId: job.id || jKey,
@@ -583,9 +654,10 @@ export function assembleUnifiedPortalInvoices({
       projectRetainer: job.projectRetainer || "Project",
       isVariableRetainer: Boolean(job.isVariableRetainer),
       projectCode: job.projectCode || "",
-      startDate: parseInvoiceDateToYmd(job.startDate),
-      endDate: isNoEndDateSentinel(job.endDate) ? "No end date" : parseInvoiceDateToYmd(job.endDate),
-      noEndDate: Boolean(job.noEndDate || isNoEndDateSentinel(job.endDate)),
+      startDate,
+      endDate,
+      noEndDate,
+      dateRangeLabel,
       vat: job.vat || "Yes",
       revNum,
       dcNum,
@@ -620,9 +692,19 @@ export function assembleUnifiedPortalInvoices({
     const attachedJobs = (jobEntries || []).map(attachJobSummary);
     const isMultiJobSplit = attachedJobs.length > 1;
 
-    const cleanAcctNo = matchedAcct?.invoiceNumber ? String(matchedAcct.invoiceNumber).replace(/^#/, "").trim() : "";
-    const invoiceNo = isPlaceholder ? "" : (cleanAcctNo || String(rawInvoiceNo || "").replace(/^#/, "").trim());
-    const displayRef = isPlaceholder ? "Scheduled" : (invoiceNo ? `#${invoiceNo}` : "—");
+    const cleanAcctNo = matchedAcct?.invoiceNumber ? String(matchedAcct.invoiceNumber).replace(/^['#]+/, "").trim() : "";
+    const cleanSlotNo = String(rawInvoiceNo || "").replace(/^['#]+/, "").trim();
+    const formattedAcctNo = cleanAcctNo
+      ? ((invFormatRule ? formatInvoiceNumber(cleanAcctNo, invFormatRule) : cleanAcctNo) || cleanAcctNo)
+      : "";
+    const invoiceNo = isPlaceholder
+      ? ""
+      : (invFormatRule
+          ? (formattedAcctNo || (cleanSlotNo ? (formatInvoiceNumber(cleanSlotNo, invFormatRule) || cleanSlotNo) : ""))
+          : (cleanSlotNo || cleanAcctNo));
+    const displayRef = isPlaceholder
+      ? "Placeholder"
+      : (invoiceNo || "—");
 
     const currencyCode = String(matchedAcct?.currencyCode || baseCurrency).toUpperCase();
     const currencyRate = Number(matchedAcct?.currencyRate || 1) > 0 ? Number(matchedAcct?.currencyRate || 1) : 1;
@@ -747,6 +829,7 @@ export function assembleUnifiedPortalInvoices({
 
     // Dates & days to pay
     const sendDate = acctIssueYmd || slotSendDate || "";
+    const isPrePulse = Boolean(cleanPulseStart && sendDate && sendDate < cleanPulseStart);
     const effectiveTermsDays = (() => {
       if (hasBalanceTranche && balanceDays !== null) return balanceDays;
       if (slotDays !== null && slotDays !== undefined) return slotDays;
@@ -828,14 +911,15 @@ export function assembleUnifiedPortalInvoices({
     const jobNamesJoined = attachedJobs.map((aj) => aj.displayJobName || aj.jobName).filter(Boolean).join(", ");
     const rowSearchText = [
       invoiceNo,
-      isPlaceholder ? "scheduled placeholder" : "",
+      cleanAcctNo && cleanAcctNo !== invoiceNo ? cleanAcctNo : "",
+      isPlaceholder ? (isAutoPlaceholderFlag ? "placeholder - auto" : "placeholder - manual") : "",
       client,
       descInfo.reference,
       descInfo.lineSummary,
       slotDesc,
       jobNamesJoined,
-      ...attachedJobs.map((aj) => `${aj.client} ${aj.jobName} ${aj.projectCode} ${aj.monthLabel}`),
-      isUnassigned ? "unassigned" : "",
+      ...attachedJobs.map((aj) => `${aj.client} ${aj.jobName} ${aj.dateRangeLabel || ""} ${aj.projectCode} ${aj.monthLabel}`),
+      isUnassigned ? (isPrePulse ? "pre-pulse" : "unassigned") : (isPrePulse ? "pre-pulse" : ""),
       isCreditNote ? "credit note" : "",
       status,
       currencyCode,
@@ -849,10 +933,12 @@ export function assembleUnifiedPortalInvoices({
     const rowObj = {
       id,
       invoiceNo,
+      rawAccountingInvoiceNo: cleanAcctNo,
       displayRef,
       isPlaceholder,
       isAutoPlaceholder: Boolean(isAutoPlaceholderFlag),
       isUnassigned: Boolean(isUnassigned),
+      isPrePulse,
       isCreditNote,
       isMultiJobSplit,
       hasAccountingMatch: Boolean(matchedAcct),
@@ -1020,7 +1106,7 @@ export function isAllDatesActionFilter(filter) {
 }
 
 export function resolveDateWindowBounds({
-  period = "fromMonthStart",
+  period = "thisMonth",
   from = "",
   to = "",
   fyStartYmd = "",
@@ -1029,8 +1115,6 @@ export function resolveDateWindowBounds({
 } = {}) {
   const b = getDefaultMonthBounds(todayYmd);
   switch (period) {
-    case "thisMonth":
-      return { fromYmd: b.monthStartYmd, toYmd: b.monthEndYmd, label: "This month", isBounded: true };
     case "lastMonth":
       return { fromYmd: b.lastMonthStartYmd, toYmd: b.lastMonthEndYmd, label: "Last month", isBounded: true };
     case "last3Months":
@@ -1043,7 +1127,7 @@ export function resolveDateWindowBounds({
         isBounded: true,
       };
     case "all":
-      return { fromYmd: "", toYmd: "", label: "All dates", isBounded: false };
+      return { fromYmd: "", toYmd: "", label: "All time", isBounded: false };
     case "custom": {
       const cleanFrom = parseInvoiceDateToYmd(from);
       const cleanTo = parseInvoiceDateToYmd(to);
@@ -1055,8 +1139,10 @@ export function resolveDateWindowBounds({
       };
     }
     case "fromMonthStart":
-    default:
       return { fromYmd: b.monthStartYmd, toYmd: "", label: "From 1st of month", isBounded: false };
+    case "thisMonth":
+    default:
+      return { fromYmd: b.monthStartYmd, toYmd: b.monthEndYmd, label: "This month", isBounded: true };
   }
 }
 
@@ -1071,12 +1157,13 @@ function matchesDateRange(sendDateYmd, fromYmd, toYmd) {
 export function computePortalInvoicesKpis(
   invoices = [],
   {
-    period = "fromMonthStart",
+    period = "thisMonth",
     from = "",
     to = "",
     fyStartYmd = "",
     fyEndYmd = "",
     todayYmd = getTodayLocalIsoDate(),
+    includePrePulse = false,
   } = {}
 ) {
   const b = getDefaultMonthBounds(todayYmd);
@@ -1108,6 +1195,7 @@ export function computePortalInvoicesKpis(
 
   for (const inv of invoices || []) {
     if (!inv) continue;
+    if (!includePrePulse && inv.isPrePulse) continue;
 
     // Card 1: Raised vs Scheduled in bounded month/period
     if (inv.sendDate && (!card1From || inv.sendDate >= card1From) && (!card1To || inv.sendDate <= card1To)) {
@@ -1144,7 +1232,7 @@ export function computePortalInvoicesKpis(
       overdueToSendNet = round2(overdueToSendNet + (Number(inv.netAmount) || 0));
       overdueToSendCount++;
     }
-    if (inv.isUnassigned) {
+    if (inv.isUnassigned && !inv.isPrePulse) {
       unassignedNet = round2(unassignedNet + (Number(inv.netAmount) || 0));
       unassignedCount++;
     }
@@ -1203,11 +1291,11 @@ export function matchesPortalInvoiceFilter(inv, filter = "all") {
     case "overdueToSend":
       return Boolean(inv.isOverdueToSend);
     case "unassigned":
-      return Boolean(inv.isUnassigned);
+      return Boolean(inv.isUnassigned && !inv.isPrePulse);
     case "awaiting":
       return Boolean(!inv.isCreditNote && (inv.status === "Sent" || inv.status === "Part-paid"));
     case "attention":
-      return Boolean(inv.isOverdueToSend || inv.isUnassigned);
+      return Boolean(inv.isOverdueToSend || (inv.isUnassigned && !inv.isPrePulse));
     case "all":
     default:
       return true;
@@ -1284,7 +1372,7 @@ export function filterAndSortPortalInvoices(
   invoices = [],
   {
     filter = "all",
-    period = "fromMonthStart",
+    period = "thisMonth",
     from = "",
     to = "",
     q = "",
@@ -1292,6 +1380,7 @@ export function filterAndSortPortalInvoices(
     fyStartYmd = "",
     fyEndYmd = "",
     todayYmd = getTodayLocalIsoDate(),
+    includePrePulse = false,
   } = {}
 ) {
   const widenAllDates = isAllDatesActionFilter(filter);
@@ -1301,6 +1390,7 @@ export function filterAndSortPortalInvoices(
   const qLower = String(q || "").trim().toLowerCase();
 
   const filtered = (invoices || []).filter((inv) => {
+    if (!includePrePulse && inv?.isPrePulse) return false;
     if (!matchesPortalInvoiceFilter(inv, filter)) return false;
     if (!widenAllDates && !matchesDateRange(inv.sendDate, windowBounds.fromYmd, windowBounds.toYmd)) {
       return false;
@@ -1314,4 +1404,382 @@ export function filterAndSortPortalInvoices(
 
   filtered.sort((a, b) => comparePortalInvoices(a, b, sort));
   return filtered;
+}
+
+/**
+ * Finds the 0-based row index in `invoices` corresponding to the 1st of the current month
+ * when viewing "All time" so the list can auto-scroll to the start of the current month.
+ */
+export function findAllTimeMonthStartAnchorIndex(
+  invoices = [],
+  { sort = "sendDateAsc", todayYmd = getTodayLocalIsoDate() } = {}
+) {
+  if (!Array.isArray(invoices) || invoices.length === 0) return -1;
+  const { monthStartYmd, monthEndYmd } = getDefaultMonthBounds(todayYmd);
+
+  if (sort === "sendDateDesc") {
+    const inCurrentMonthIdx = invoices.findIndex(
+      (inv) => inv?.sendDate && inv.sendDate <= monthEndYmd && inv.sendDate >= monthStartYmd
+    );
+    if (inCurrentMonthIdx >= 0) return inCurrentMonthIdx;
+    const beforeMonthIdx = invoices.findIndex((inv) => inv?.sendDate && inv.sendDate < monthStartYmd);
+    return beforeMonthIdx >= 0 ? beforeMonthIdx : 0;
+  }
+
+  const onOrAfterMonthStartIdx = invoices.findIndex(
+    (inv) => inv?.sendDate && inv.sendDate >= monthStartYmd
+  );
+  if (onOrAfterMonthStartIdx >= 0) return onOrAfterMonthStartIdx;
+
+  for (let i = invoices.length - 1; i >= 0; i--) {
+    if (invoices[i]?.sendDate) return i;
+  }
+  return 0;
+}
+
+/**
+ * Resolves the active financial year start/end YYYY-MM-DD bounds from a keyData payload.
+ */
+export function resolveKeyDataCurrentFyBounds(keyData, todayYmd = getTodayLocalIsoDate()) {
+  const curYr = keyData?.outgoings?.currentYear || 1;
+  const yms = keyData?.outgoings?.monthYms?.[curYr] || keyData?.outgoings?.monthYms?.[1] || [];
+  const validYms = (Array.isArray(yms) ? yms : []).filter((s) => /^\d{4}-\d{2}$/.test(String(s || "").trim()));
+  if (validYms.length > 0) {
+    const firstYm = String(validYms[0]).trim();
+    const lastYm = String(validYms[validYms.length - 1]).trim();
+    const [ey, em] = lastYm.split("-").map(Number);
+    const lastDay = new Date(Date.UTC(ey, em, 0)).getUTCDate();
+    return {
+      fyStartYmd: `${firstYm}-01`,
+      fyEndYmd: `${ey}-${String(em).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`,
+    };
+  }
+  const b = getDefaultMonthBounds(todayYmd);
+  return { fyStartYmd: b.monthStartYmd, fyEndYmd: b.monthEndYmd };
+}
+
+/**
+ * Evaluates whether a Confirmed job (Project, Fixed Retainer, or Variable Retainer series)
+ * is Completed: end date has passed AND all billable revenue is invoiced AND all real invoices are paid.
+ */
+export function evaluatePortalJobCompletion(
+  job,
+  { todayYmd = getTodayLocalIsoDate(), thousandsSeparator = "," } = {}
+) {
+  const b = getDefaultMonthBounds(todayYmd);
+  const isConfirmed = job?.type === "Confirmed";
+  if (!isConfirmed) {
+    return {
+      isCompleted: false,
+      isFinished: false,
+      isFullyInvoiced: false,
+      isFullyPaid: false,
+      billableTotal: 0,
+      invoicedTotal: 0,
+      leftToInvoice: 0,
+      incompleteReason: "",
+    };
+  }
+
+  const noEnd = Boolean(job?.noEndDate || isNoEndDateSentinel(job?.endDate));
+  const endYmd = noEnd ? "" : parseInvoiceDateToYmd(job?.endDate);
+  const isFinished = Boolean(!noEnd && endYmd && endYmd < b.todayYmd);
+
+  const allSeriesRows =
+    job.isVariableRetainerSeries && Array.isArray(job.varSeriesMonths) && job.varSeriesMonths.length > 0
+      ? job.varSeriesMonths
+      : [job];
+
+  // For open-ended Variable Retainer series, cap left-to-invoice calculation through the current month
+  // so pre-generated future years do not artificially inflate near-term unbilled amounts.
+  const rowsForBilling =
+    noEnd && job.isVariableRetainerSeries
+      ? allSeriesRows.filter((m) => {
+          const mStart = parseInvoiceDateToYmd(m?.startDate);
+          return !mStart || mStart <= b.monthEndYmd;
+        })
+      : allSeriesRows;
+
+  let billableTotal = 0;
+  let invoicedTotal = 0;
+  let realInvoiceCount = 0;
+  let allRealPaid = true;
+  let hasOpenPlaceholderOrDraft = false;
+
+  for (const m of rowsForBilling) {
+    if (!m) continue;
+    const mRev = Number.isFinite(Number(m.revNum))
+      ? Number(m.revNum)
+      : (parseMoney(m.revenue, thousandsSeparator) || 0);
+    const mRech = parseMoney(m.rechargedExpenses, thousandsSeparator) || 0;
+    billableTotal = round2(billableTotal + mRev + mRech);
+
+    for (const inv of m.invoices || []) {
+      if (!inv) continue;
+      const rawRef = String(inv.ref || "").trim();
+      const rawStatusStr = String(inv.status || "").trim();
+      const st = canonicalizeInvoiceStatus(rawStatusStr);
+      const amt = parseMoney(inv.amount, thousandsSeparator) || 0;
+      const rech = parseMoney(inv.ofWhichRechgd, thousandsSeparator) || 0;
+      const sendYmd = parseInvoiceDateToYmd(inv.sendDate);
+
+      if (!rawRef && Math.abs(amt) < 0.005 && !sendYmd && Math.abs(rech) < 0.005) {
+        continue;
+      }
+
+      const isPh = isPlaceholderInvoice(rawRef, st);
+      if (isPh || st === "Draft" || st === "None") {
+        if (Math.abs(amt) >= 0.01) {
+          hasOpenPlaceholderOrDraft = true;
+        }
+      } else {
+        realInvoiceCount++;
+        invoicedTotal = round2(invoicedTotal + amt);
+        const lowerRaw = rawStatusStr.toLowerCase();
+        if (st !== "Paid" || lowerRaw.includes("part-paid") || lowerRaw.includes("balance")) {
+          allRealPaid = false;
+        }
+      }
+    }
+  }
+
+  billableTotal = round2(billableTotal);
+  const leftToInvoice = round2(Math.max(0, billableTotal - invoicedTotal));
+  const isFullyInvoiced =
+    billableTotal <= 0.01
+      ? !hasOpenPlaceholderOrDraft
+      : invoicedTotal >= billableTotal - 1 && !hasOpenPlaceholderOrDraft;
+  const isFullyPaid = realInvoiceCount > 0 ? allRealPaid : billableTotal <= 0.01;
+  const isCompleted = Boolean(isFinished && isFullyInvoiced && isFullyPaid);
+  const incompleteReason =
+    !isCompleted && isFinished
+      ? (!isFullyInvoiced ? "toInvoice" : "awaitingPayment")
+      : "";
+
+  return {
+    isCompleted,
+    isFinished,
+    isFullyInvoiced,
+    isFullyPaid,
+    billableTotal,
+    invoicedTotal,
+    leftToInvoice,
+    incompleteReason,
+  };
+}
+
+/**
+ * Returns true if a job overlaps the selected bounded period (active during period).
+ */
+export function matchesJobActiveInPeriod(
+  job,
+  {
+    period = "all",
+    from = "",
+    to = "",
+    fyStartYmd = "",
+    fyEndYmd = "",
+    todayYmd = getTodayLocalIsoDate(),
+  } = {}
+) {
+  if (!job) return false;
+  if (period === "all") return true;
+  const { fromYmd, toYmd } = resolveDateWindowBounds({
+    period,
+    from,
+    to,
+    fyStartYmd,
+    fyEndYmd,
+    todayYmd,
+  });
+  if (!fromYmd && !toYmd) return true;
+
+  const startYmd = parseInvoiceDateToYmd(job.startDate);
+  const noEnd = Boolean(job.noEndDate || isNoEndDateSentinel(job.endDate));
+  const endYmd = noEnd ? "" : parseInvoiceDateToYmd(job.endDate);
+
+  if (toYmd && startYmd && startYmd > toYmd) return false;
+  if (fromYmd && !noEnd && endYmd && endYmd < fromYmd) return false;
+  return true;
+}
+
+/**
+ * Computes the 4 bounded summary KPI cards for Portal Jobs, aligned with Invoices KPI geometry.
+ */
+export function computePortalJobsKpis(
+  jobs = [],
+  {
+    period = "all",
+    from = "",
+    to = "",
+    fyStartYmd = "",
+    fyEndYmd = "",
+    todayYmd = getTodayLocalIsoDate(),
+    thousandsSeparator = ",",
+  } = {}
+) {
+  const b = getDefaultMonthBounds(todayYmd);
+  const windowBounds = resolveDateWindowBounds({
+    period,
+    from,
+    to,
+    fyStartYmd,
+    fyEndYmd,
+    todayYmd: b.todayYmd,
+  });
+
+  const startUsePeriod = Boolean(windowBounds.isBounded && period !== "thisMonth");
+  const startFrom = startUsePeriod ? windowBounds.fromYmd : b.monthStartYmd;
+  const startTo = startUsePeriod ? windowBounds.toYmd : b.monthEndYmd;
+
+  let activeRevenue = 0;
+  let activeCount = 0;
+  let activeProjectCount = 0;
+  let activeRetainerCount = 0;
+
+  let startingConfirmedRevenue = 0;
+  let startingConfirmedCount = 0;
+  let startingPipelineCount = 0;
+  let startingPipelineWeighted = 0;
+
+  let pipelineWeighted = 0;
+  let pipelineUnweighted = 0;
+  let pipelineCount = 0;
+
+  let leftToInvoiceAmount = 0;
+  let unbilledJobCount = 0;
+  let endedToInvoiceCount = 0;
+  let endedAwaitingPaymentCount = 0;
+
+  for (const job of jobs || []) {
+    if (!job) continue;
+    const revNum = Number.isFinite(Number(job.revNum))
+      ? Number(job.revNum)
+      : (parseMoney(job.revenue, thousandsSeparator) || 0);
+    const startYmd = parseInvoiceDateToYmd(job.startDate);
+    const noEnd = Boolean(job.noEndDate || isNoEndDateSentinel(job.endDate));
+    const endYmd = noEnd ? "" : parseInvoiceDateToYmd(job.endDate);
+
+    if (job.type === "Confirmed") {
+      const comp = evaluatePortalJobCompletion(job, {
+        todayYmd: b.todayYmd,
+        thousandsSeparator,
+      });
+
+      // Card 1: Live confirmed jobs active today (or incomplete and currently spanning today)
+      const isLiveToday = (!startYmd || startYmd <= b.todayYmd) && (noEnd || !endYmd || endYmd >= b.todayYmd);
+      if (isLiveToday && !comp.isCompleted) {
+        activeRevenue = round2(activeRevenue + revNum);
+        activeCount++;
+        if (String(job.projectRetainer || "").toLowerCase().includes("retainer")) {
+          activeRetainerCount++;
+        } else {
+          activeProjectCount++;
+        }
+      }
+
+      // Card 2: Starting in bounded month / period
+      if (startYmd && (!startFrom || startYmd >= startFrom) && (!startTo || startYmd <= startTo)) {
+        startingConfirmedRevenue = round2(startingConfirmedRevenue + revNum);
+        startingConfirmedCount++;
+      }
+
+      // Card 4: Left to invoice & past-end-date follow-up across incomplete confirmed jobs
+      if (!comp.isCompleted) {
+        if (comp.leftToInvoice > 0.01) {
+          leftToInvoiceAmount = round2(leftToInvoiceAmount + comp.leftToInvoice);
+          unbilledJobCount++;
+        }
+        if (comp.incompleteReason === "toInvoice") endedToInvoiceCount++;
+        else if (comp.incompleteReason === "awaitingPayment") endedAwaitingPaymentCount++;
+      }
+    } else if (job.type === "Pipeline") {
+      const likPct =
+        typeof job.likelihoodNum === "number" && !Number.isNaN(job.likelihoodNum)
+          ? job.likelihoodNum
+          : (parseFloat(String(job.likelihood || "").replace("%", "")) || 0);
+      const wRev =
+        typeof job.weightedRevenue === "number" && Number.isFinite(job.weightedRevenue)
+          ? job.weightedRevenue
+          : round2(revNum * (likPct / 100));
+
+      if (startYmd && (!startFrom || startYmd >= startFrom) && (!startTo || startYmd <= startTo)) {
+        startingPipelineCount++;
+        startingPipelineWeighted = round2(startingPipelineWeighted + wRev);
+      }
+
+      if (matchesJobActiveInPeriod(job, { period, from, to, fyStartYmd, fyEndYmd, todayYmd: b.todayYmd })) {
+        pipelineWeighted = round2(pipelineWeighted + wRev);
+        pipelineUnweighted = round2(pipelineUnweighted + revNum);
+        pipelineCount++;
+      }
+    }
+  }
+
+  return {
+    activeConfirmed: {
+      title: "Active confirmed jobs",
+      subtitle: "Live today",
+      revenue: activeRevenue,
+      count: activeCount,
+      projectCount: activeProjectCount,
+      retainerCount: activeRetainerCount,
+    },
+    startingPeriod: {
+      title: startUsePeriod ? "Starting in period" : "Starting this month",
+      subtitle: startUsePeriod
+        ? windowBounds.label
+        : `${SHORT_MONTHS[parseInt(b.monthStartYmd.split("-")[1], 10) - 1]} ${b.monthStartYmd.slice(0, 4)}`,
+      confirmedRevenue: startingConfirmedRevenue,
+      confirmedCount: startingConfirmedCount,
+      pipelineCount: startingPipelineCount,
+      pipelineWeightedRevenue: startingPipelineWeighted,
+    },
+    openPipeline: {
+      title: "Open pipeline",
+      subtitle: period === "all" ? "Weighted" : windowBounds.label,
+      weightedRevenue: pipelineWeighted,
+      unweightedRevenue: pipelineUnweighted,
+      count: pipelineCount,
+    },
+    leftToInvoice: {
+      title: "Left to invoice",
+      subtitle: "Incomplete confirmed",
+      amount: leftToInvoiceAmount,
+      unbilledJobCount,
+      endedToInvoiceCount,
+      endedAwaitingPaymentCount,
+    },
+  };
+}
+
+/**
+ * Finds the 0-based row index in `jobs` nearest today's start date when viewing "All time"
+ * so the list can open immediately positioned at today's jobs.
+ */
+export function findAllTimeJobsTodayAnchorIndex(
+  jobs = [],
+  { sort = "startDateAsc", todayYmd = getTodayLocalIsoDate() } = {}
+) {
+  if (!Array.isArray(jobs) || jobs.length === 0) return -1;
+  const cleanToday = parseInvoiceDateToYmd(todayYmd) || getTodayLocalIsoDate();
+
+  if (sort === "startDateDesc") {
+    const idx = jobs.findIndex((j) => {
+      const y = parseInvoiceDateToYmd(j?.startDate);
+      return Boolean(y && y <= cleanToday);
+    });
+    return idx >= 0 ? idx : 0;
+  }
+
+  const onOrAfterTodayIdx = jobs.findIndex((j) => {
+    const y = parseInvoiceDateToYmd(j?.startDate);
+    return Boolean(y && y >= cleanToday);
+  });
+  if (onOrAfterTodayIdx >= 0) return onOrAfterTodayIdx;
+
+  for (let i = jobs.length - 1; i >= 0; i--) {
+    if (parseInvoiceDateToYmd(jobs[i]?.startDate)) return i;
+  }
+  return 0;
 }

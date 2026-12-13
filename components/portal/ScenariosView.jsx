@@ -34,7 +34,6 @@ import {
 import {
   ScenariosSavedToolbar,
   ScenariosMultiYearPlanners,
-  ScenariosMultiYearSummaryPanel,
   ScenariosCashRunwayPanel,
 } from "./ScenariosHorizonPanels";
 import {
@@ -133,11 +132,12 @@ export default function ScenariosView({
   // Adjustments state stored per financial year (matching WebApp.html getScenarioAdjs)
   const [adjsByYear, setAdjsByYear] = useState({});
   const [rawAdjInputsByYear, setRawAdjInputsByYear] = useState({});
-  const [viewMode, setViewMode] = useState("pnl"); // "pnl" | "summary" | "runway"
+  const [viewMode, setViewMode] = useState("pnl"); // "pnl" | "runway"
   const [roleHires, setRoleHires] = useState([]);
   const [recurringAdjustments, setRecurringAdjustments] = useState([]);
   const [revCashLagMonths, setRevCashLagMonths] = useState(1);
   const [includePipelineInCash, setIncludePipelineInCash] = useState(true);
+  const [includeNbInCash, setIncludeNbInCash] = useState(false);
   const [precompiledStaffDeltaByYm, setPrecompiledStaffDeltaByYm] = useState(null);
 
   const [savedScenarios, setSavedScenarios] = useState([]);
@@ -344,6 +344,7 @@ export default function ScenariosView({
     setRecurringAdjustments([]);
     setRevCashLagMonths(1);
     setIncludePipelineInCash(true);
+    setIncludeNbInCash(false);
     setPrecompiledStaffDeltaByYm(null);
     setActiveScenarioId("");
     setScenarioName("");
@@ -377,6 +378,7 @@ export default function ScenariosView({
     setRecurringAdjustments(Array.isArray(cfg.recurringAdjustments) ? cfg.recurringAdjustments : []);
     setRevCashLagMonths(Number.isFinite(Number(cfg.revCashLagMonths)) ? Number(cfg.revCashLagMonths) : 1);
     setIncludePipelineInCash(cfg.includePipelineInCash !== false);
+    setIncludeNbInCash(cfg.includeNbInCash === true);
     setPrecompiledStaffDeltaByYm(cfg.precompiledStaffDeltaByYm || null);
   }, [savedScenarios, handleResetScenarios]);
 
@@ -389,7 +391,7 @@ export default function ScenariosView({
   useEffect(() => {
     if (!dataReady || urlHydratedKey === hydrateKey) return;
     const sp = readPortalSearchParams();
-    const matchedMode = matchCaseInsensitiveOption(sp.get("mode"), ["pnl", "summary", "runway"]);
+    const matchedMode = matchCaseInsensitiveOption(sp.get("mode"), ["pnl", "runway"]);
     if (matchedMode) {
       setViewMode(matchedMode);
     } else if (popstateTick > 0) {
@@ -478,6 +480,7 @@ export default function ScenariosView({
           recurringAdjustments,
           revCashLagMonths,
           includePipelineInCash,
+          includeNbInCash: Boolean(includeNbInCash),
         },
       };
       const res = await fetch("/api/portal/scenarios", {
@@ -681,7 +684,7 @@ export default function ScenariosView({
     });
   }, [activeYear, isYear0, isScenarioDataReady, confirmedJobIds, disabledJobIds, adjs, pipelineJobs, performanceData?.mode, directCostsMode, keyData?.outgoingsMeta, keyData?.nbtofind, keyData?.splitEnabled, activeYearIdx, currencySymbol, thousandsSeparator, isSenior]);
 
-  // Calculate Scenario Deltas across all forecast years for Multi-Year Summary & Cash Runway
+  // Calculate Scenario Deltas across all forecast years for Cash Runway
   const mutatedYearsByIdx = useMemo(() => {
     const out = {};
     years.forEach((yr, yIdx) => {
@@ -715,6 +718,9 @@ export default function ScenariosView({
     return out;
   }, [years, activeYearIdx, mutatedYearData, isScenarioDataReady, confirmedJobIds, disabledJobIds, effectiveAdjsByYear, pipelineJobs, keyData?.outgoingsMeta, keyData?.nbtofind, keyData?.splitEnabled, performanceData?.mode, directCostsMode, currencySymbol, thousandsSeparator, isSenior]);
 
+  const nowDate = new Date();
+  const currentCalendarYm = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, "0")}`;
+
   const cashRunway = useMemo(
     () =>
       computeScenarioCashRunway({
@@ -726,9 +732,11 @@ export default function ScenariosView({
         recurringAdjustments,
         revCashLagMonths,
         includePipeline: includePipelineInCash,
+        includeNbInCash,
+        startYm: currentCalendarYm,
         thousandsSeparator,
       }),
-    [years, mutatedYearsByIdx, effectiveAdjsByYear, cashData, keyData, recurringAdjustments, revCashLagMonths, includePipelineInCash, thousandsSeparator]
+    [years, mutatedYearsByIdx, effectiveAdjsByYear, cashData, keyData, recurringAdjustments, revCashLagMonths, includePipelineInCash, includeNbInCash, currentCalendarYm, thousandsSeparator]
   );
 
   const mutatedRows = mutatedYearData?.rows || activeYear?.rows || [];
@@ -761,8 +769,8 @@ export default function ScenariosView({
       ...(adjs?.nonDelExp || []),
     ].reduce((s, v) => s + (Number(v) || 0), 0);
     const nbCount = (adjs?.nbChecked || []).filter((x) => x === false).length;
-    return `${base}_${Math.round(adjSum)}_${nbCount}_${confStr.length}_${disStr.length}_${roleHires.length}_${recurringAdjustments.length}`;
-  }, [activeScenarioId, confirmedJobIds, disabledJobIds, adjs, roleHires.length, recurringAdjustments.length]);
+    return `${base}_${Math.round(adjSum)}_${nbCount}_${confStr.length}_${disStr.length}_${roleHires.length}_${recurringAdjustments.length}_${includePipelineInCash ? 1 : 0}_${includeNbInCash ? 1 : 0}_${revCashLagMonths}`;
+  }, [activeScenarioId, confirmedJobIds, disabledJobIds, adjs, roleHires.length, recurringAdjustments.length, includePipelineInCash, includeNbInCash, revCashLagMonths]);
 
   const COMPOSITE_METRIC_KEYS = new Set([
     "total_revenue",
@@ -1419,20 +1427,6 @@ export default function ScenariosView({
         onDeleteScenario={handleDeleteScenario}
       />
 
-      {viewMode === "summary" && (
-        <ScenariosMultiYearSummaryPanel
-          years={years}
-          mutatedYearsByIdx={mutatedYearsByIdx}
-          cashRunway={cashRunway}
-          isSenior={Boolean(isSenior)}
-          currencySymbol={currencySymbol}
-          thousandsSeparator={thousandsSeparator}
-          scenarioName={scenarioName}
-          scenarioSignature={scenarioSignature}
-          compareApi={compareApi}
-        />
-      )}
-
       {viewMode === "runway" && (
         <ScenariosCashRunwayPanel
           cashRunway={cashRunway}
@@ -1441,6 +1435,9 @@ export default function ScenariosView({
           setRevCashLagMonths={setRevCashLagMonths}
           includePipelineInCash={includePipelineInCash}
           setIncludePipelineInCash={setIncludePipelineInCash}
+          includeNbInCash={includeNbInCash}
+          setIncludeNbInCash={setIncludeNbInCash}
+          showNBToFind={showNBToFind}
           currencySymbol={currencySymbol}
           thousandsSeparator={thousandsSeparator}
           scenarioName={scenarioName}
@@ -2640,7 +2637,7 @@ export default function ScenariosView({
       )}
 
       {/* 3. BOTTOM SECTION: Role and Hire Planner & Recurring Adjustments */}
-      {viewMode !== "summary" && (
+      {viewMode === "pnl" && (
         <ScenariosMultiYearPlanners
           years={years}
           roleHires={roleHires}

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from "react";
+import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import DateInput from "../DateInput";
 import DeferredSearchInput from "../DeferredSearchInput";
 import { PortalTableSkeleton } from "../Skeleton";
@@ -10,7 +10,9 @@ import { downloadCsv, getStatusPill, sanitizeSpreadsheetTerms } from "../../util
 import {
   computePortalInvoicesKpis,
   filterAndSortPortalInvoices,
+  findAllTimeMonthStartAnchorIndex,
   formatInvoiceDateDdMmmYy,
+  formatJobDateRangeLabel,
   isAllDatesActionFilter,
   matchesPortalInvoiceFilter,
   normalizeInvRefKey,
@@ -26,9 +28,13 @@ import {
 import {
   readPortalSearchParams,
   syncPortalViewParams,
+  parseBoolParam,
   matchCaseInsensitiveOption,
 } from "../../utils/portalUrlState";
 import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
+import { usePortalTableViewportMaxHeight } from "../../hooks/usePortalTableViewportMaxHeight";
+
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 const ALLOWED_FILTERS = [
   "all",
@@ -45,7 +51,6 @@ const ALLOWED_FILTERS = [
 ];
 
 const ALLOWED_PERIODS = [
-  "fromMonthStart",
   "thisMonth",
   "lastMonth",
   "last3Months",
@@ -67,16 +72,13 @@ const ALLOWED_SORTS = [
 ];
 
 const PERIOD_OPTIONS = [
-  { id: "fromMonthStart", label: "From 1st of month" },
   { id: "thisMonth", label: "This month" },
   { id: "lastMonth", label: "Last month" },
   { id: "last3Months", label: "Last 3 months" },
   { id: "fy", label: "Current financial year" },
-  { id: "all", label: "All dates" },
+  { id: "all", label: "All time" },
   { id: "custom", label: "Custom range" },
 ];
-
-const PAGE_SIZE = 25;
 
 function getCurrencySymbolFromCode(code, fallbackSym = "£") {
   const c = String(code || "").trim().toUpperCase();
@@ -107,65 +109,81 @@ export default function PortalInvoicesView({
   isReadOnly = false,
 }) {
   const popstateTick = usePortalPopstateTick();
+  const hydrateKey = String(popstateTick);
+  const [urlHydratedKey, setUrlHydratedKey] = useState("");
   const { openNotes, openAllNotes, getEntitySummary } = usePulseNotes();
 
-  const [filterType, setFilterType] = useState(() => {
-    const p = readPortalSearchParams();
-    return matchCaseInsensitiveOption(p.get("filter"), ALLOWED_FILTERS) || "all";
-  });
-  const [periodPreset, setPeriodPreset] = useState(() => {
-    const p = readPortalSearchParams();
-    return matchCaseInsensitiveOption(p.get("period"), ALLOWED_PERIODS) || "fromMonthStart";
-  });
-  const [customFrom, setCustomFrom] = useState(() => readPortalSearchParams().get("from") || "");
-  const [customTo, setCustomTo] = useState(() => readPortalSearchParams().get("to") || "");
-  const [searchTerm, setSearchTerm] = useState(() => readPortalSearchParams().get("q") || "");
-  const [sortBy, setSortBy] = useState(() => {
-    const p = readPortalSearchParams();
-    return matchCaseInsensitiveOption(p.get("sort"), ALLOWED_SORTS) || "sendDateAsc";
-  });
-  const [currentPage, setCurrentPage] = useState(() => {
-    const n = parseInt(readPortalSearchParams().get("page") || "1", 10);
-    return Number.isFinite(n) && n >= 1 ? n : 1;
-  });
+  const [filterType, setFilterType] = useState("all");
+  const [periodPreset, setPeriodPreset] = useState("thisMonth");
+  const [customFrom, setCustomFrom] = useState("");
+  const [customTo, setCustomTo] = useState("");
+  const [searchTerm, setSearchTerm] = useState("");
+  const [sortBy, setSortBy] = useState("sendDateAsc");
+  const [showPrePulse, setShowPrePulse] = useState(false);
+  const [currentPage, setCurrentPage] = useState(1);
 
   const [selectedModalRef, setSelectedModalRef] = useState(null); // { id, invoiceNo }
+  const tableScrollRef = useRef(null);
+  const pendingAllTimeScrollRef = useRef(false);
+  const prevClientIdRef = useRef(clientId);
 
-  // Sync state from browser Back/Forward
   useEffect(() => {
-    if (popstateTick === 0) return;
+    if (prevClientIdRef.current !== clientId) {
+      prevClientIdRef.current = clientId;
+      if (periodPreset === "all") {
+        pendingAllTimeScrollRef.current = true;
+      }
+    }
+  }, [clientId, periodPreset]);
+
+  // Hydrate state from URL query on mount and browser Back/Forward without SSR divergence
+  useEffect(() => {
+    if (urlHydratedKey === hydrateKey) return;
     const p = readPortalSearchParams();
+    const nextPeriod = matchCaseInsensitiveOption(p.get("period"), ALLOWED_PERIODS) || "thisMonth";
     setFilterType(matchCaseInsensitiveOption(p.get("filter"), ALLOWED_FILTERS) || "all");
-    setPeriodPreset(matchCaseInsensitiveOption(p.get("period"), ALLOWED_PERIODS) || "fromMonthStart");
+    if (nextPeriod === "all") {
+      pendingAllTimeScrollRef.current = true;
+    }
+    setPeriodPreset(nextPeriod);
     setCustomFrom(p.get("from") || "");
     setCustomTo(p.get("to") || "");
     setSearchTerm(p.get("q") || "");
     setSortBy(matchCaseInsensitiveOption(p.get("sort"), ALLOWED_SORTS) || "sendDateAsc");
+    setShowPrePulse(parseBoolParam(p.get("prePulse")));
     const n = parseInt(p.get("page") || "1", 10);
     setCurrentPage(Number.isFinite(n) && n >= 1 ? n : 1);
-  }, [popstateTick]);
+    setUrlHydratedKey(hydrateKey);
+  }, [urlHydratedKey, hydrateKey]);
 
-  // Keep URL parameters synced cleanly
+  // Keep URL parameters synced cleanly after initial hydration
   useEffect(() => {
+    if (urlHydratedKey !== hydrateKey) return;
     syncPortalViewParams("invoices", {
       filter: filterType === "all" ? "" : filterType,
-      period: periodPreset === "fromMonthStart" ? "" : periodPreset,
+      period: periodPreset === "thisMonth" ? "" : periodPreset,
       from: periodPreset === "custom" ? customFrom : "",
       to: periodPreset === "custom" ? customTo : "",
       q: searchTerm,
       sort: sortBy === "sendDateAsc" ? "" : sortBy,
+      prePulse: showPrePulse ? "1" : "",
       page: currentPage > 1 ? String(currentPage) : "",
     });
-  }, [filterType, periodPreset, customFrom, customTo, searchTerm, sortBy, currentPage]);
+  }, [urlHydratedKey, hydrateKey, filterType, periodPreset, customFrom, customTo, searchTerm, sortBy, showPrePulse, currentPage]);
 
   const currencySymbol = data?.currencySymbol || propCurrencySymbol || "£";
   const thousandsSeparator = data?.thousandsSeparator || propThousandsSeparator || ",";
   const hasAccountingIntegration = Boolean(data?.hasAccountingIntegration);
+  const pulseStartYmd = data?.pulseStartYmd || "";
   const fyStartYmd = data?.fyStartYmd || "";
   const fyEndYmd = data?.fyEndYmd || "";
   const todayYmd = data?.todayYmd || "";
 
   const allInvoices = useMemo(() => (Array.isArray(data?.invoices) ? data.invoices : []), [data?.invoices]);
+  const hasPrePulseInvoices = useMemo(
+    () => Boolean(data?.hasPrePulseInvoices || allInvoices.some((inv) => Boolean(inv?.isPrePulse))),
+    [data?.hasPrePulseInvoices, allInvoices]
+  );
   const jobsById = useMemo(() => data?.jobsById || {}, [data?.jobsById]);
 
   const allInvoicesById = useMemo(() => {
@@ -208,8 +226,9 @@ export default function PortalInvoicesView({
         fyStartYmd,
         fyEndYmd,
         todayYmd,
+        includePrePulse: showPrePulse,
       }),
-    [allInvoices, periodPreset, customFrom, customTo, fyStartYmd, fyEndYmd, todayYmd]
+    [allInvoices, periodPreset, customFrom, customTo, fyStartYmd, fyEndYmd, todayYmd, showPrePulse]
   );
 
   // Filter pill badge counts:
@@ -217,9 +236,11 @@ export default function PortalInvoicesView({
   // - All-dates action filters (Overdue, Overdue to send, Unassigned) count across all dates (respecting search query)
   const filterCounts = useMemo(() => {
     const qLower = searchTerm.trim().toLowerCase();
-    const searchFiltered = qLower
-      ? allInvoices.filter((inv) => (inv._searchText || "").includes(qLower))
-      : allInvoices;
+    const searchFiltered = allInvoices.filter((inv) => {
+      if (!showPrePulse && inv?.isPrePulse) return false;
+      if (qLower && !(inv._searchText || "").includes(qLower)) return false;
+      return true;
+    });
 
     const inPeriod = filterAndSortPortalInvoices(searchFiltered, {
       filter: "all",
@@ -231,6 +252,7 @@ export default function PortalInvoicesView({
       fyStartYmd,
       fyEndYmd,
       todayYmd,
+      includePrePulse: showPrePulse,
     });
 
     const counts = {
@@ -256,11 +278,11 @@ export default function PortalInvoicesView({
     for (const inv of searchFiltered) {
       if (inv.isOverdue) counts.overdue++;
       if (inv.isOverdueToSend) counts.overdueToSend++;
-      if (inv.isUnassigned) counts.unassigned++;
+      if (inv.isUnassigned && !inv.isPrePulse) counts.unassigned++;
     }
 
     return counts;
-  }, [allInvoices, searchTerm, periodPreset, customFrom, customTo, fyStartYmd, fyEndYmd, todayYmd]);
+  }, [allInvoices, searchTerm, periodPreset, customFrom, customTo, fyStartYmd, fyEndYmd, todayYmd, showPrePulse]);
 
   const filteredInvoices = useMemo(
     () =>
@@ -274,8 +296,9 @@ export default function PortalInvoicesView({
         fyStartYmd,
         fyEndYmd,
         todayYmd,
+        includePrePulse: showPrePulse,
       }),
-    [allInvoices, filterType, periodPreset, customFrom, customTo, searchTerm, sortBy, fyStartYmd, fyEndYmd, todayYmd]
+    [allInvoices, filterType, periodPreset, customFrom, customTo, searchTerm, sortBy, fyStartYmd, fyEndYmd, todayYmd, showPrePulse]
   );
 
   // Inline summary for the currently filtered table rows
@@ -300,12 +323,57 @@ export default function PortalInvoicesView({
     };
   }, [filteredInvoices]);
 
-  const totalPages = Math.max(1, Math.ceil(filteredInvoices.length / PAGE_SIZE));
-  const safePage = Math.min(currentPage, totalPages);
-  const paginatedInvoices = useMemo(() => {
-    const start = (safePage - 1) * PAGE_SIZE;
-    return filteredInvoices.slice(start, start + PAGE_SIZE);
-  }, [filteredInvoices, safePage]);
+  const isContinuousAllTime = !isAllDatesActionFilter(filterType) && periodPreset === "all";
+  const totalPages = 1;
+  const safePage = 1;
+  const paginatedInvoices = filteredInvoices;
+
+  const monthStartAnchorIdx = useMemo(() => {
+    if (!isContinuousAllTime || filteredInvoices.length === 0) return -1;
+    return findAllTimeMonthStartAnchorIndex(filteredInvoices, { sort: sortBy, todayYmd });
+  }, [isContinuousAllTime, filteredInvoices, sortBy, todayYmd]);
+
+  const invoicesViewportLayoutKey = `${Boolean(data)}|${periodPreset}|${filterType}|${Boolean(
+    hasAccountingIntegration
+  )}`;
+  const { maxHeightStyle: tableMaxHeightStyle, measureAndApplyMaxHeight } =
+    usePortalTableViewportMaxHeight(tableScrollRef, invoicesViewportLayoutKey);
+
+  useIsomorphicLayoutEffect(() => {
+    measureAndApplyMaxHeight();
+    const containerEl = tableScrollRef.current;
+    if (!containerEl) return;
+    if (!isContinuousAllTime) {
+      pendingAllTimeScrollRef.current = false;
+      containerEl.scrollTop = 0;
+      return;
+    }
+    if (!pendingAllTimeScrollRef.current || paginatedInvoices.length === 0) {
+      return;
+    }
+    const rowEl = containerEl.querySelector('[data-month-start-anchor="true"]');
+    pendingAllTimeScrollRef.current = false;
+    if (!rowEl) {
+      containerEl.scrollTop = 0;
+      return;
+    }
+    const theadEl = containerEl.querySelector("thead");
+    const theadHeight = theadEl ? theadEl.getBoundingClientRect().height : 42;
+    const containerRect = containerEl.getBoundingClientRect();
+    const rowRect = rowEl.getBoundingClientRect();
+    const targetScrollTop = Math.max(
+      0,
+      containerEl.scrollTop + (rowRect.top - containerRect.top) - theadHeight
+    );
+    containerEl.scrollTop = targetScrollTop;
+  }, [
+    measureAndApplyMaxHeight,
+    isContinuousAllTime,
+    paginatedInvoices,
+    monthStartAnchorIdx,
+    filterType,
+    periodPreset,
+  ]);
 
   const handleDownloadCsv = () => {
     if (filteredInvoices.length === 0) return;
@@ -328,15 +396,20 @@ export default function PortalInvoicesView({
     ];
     const rows = filteredInvoices.map((inv) => {
       const jobCol = inv.isUnassigned
-        ? "Unassigned"
-        : inv.attachedJobs.map((aj) => (aj.monthLabel ? `${aj.displayJobName} (${aj.monthLabel})` : aj.displayJobName)).join("; ");
+        ? (inv.isPrePulse ? "Pre-Pulse" : "Unassigned")
+        : inv.attachedJobs
+            .map((aj) => {
+              const range = aj.dateRangeLabel || formatJobDateRangeLabel({ startDate: aj.startDate, endDate: aj.endDate, noEndDate: aj.noEndDate });
+              return range ? `${aj.displayJobName} (${range})` : aj.displayJobName;
+            })
+            .join("; ");
       const overdueLabel = inv.isOverdue
         ? `${inv.overdueDays}d overdue`
         : inv.isOverdueToSend
           ? `${inv.overdueToSendDays}d overdue to send`
           : "";
       return [
-        inv.isPlaceholder ? "Scheduled" : inv.invoiceNo,
+        inv.isPlaceholder ? inv.displayRef : inv.invoiceNo,
         inv.client || "",
         inv.displayDescription || inv.reference || "",
         jobCol,
@@ -403,6 +476,11 @@ export default function PortalInvoicesView({
   });
 
   const showUnassignedPill = hasAccountingIntegration || filterCounts.unassigned > 0 || filterType === "unassigned";
+  const showPrePulseToggle =
+    hasPrePulseInvoices &&
+    (periodPreset === "all" ||
+      allDatesActive ||
+      Boolean(pulseStartYmd && windowBounds.fromYmd && windowBounds.fromYmd < pulseStartYmd));
 
   return (
     <div
@@ -430,18 +508,6 @@ export default function PortalInvoicesView({
           <h2 style={{ margin: 0, fontSize: "1.45rem", fontWeight: 700, color: "#0047AB" }}>
             Invoices
           </h2>
-          <span
-            style={{
-              padding: "2px 8px",
-              borderRadius: "10px",
-              fontSize: "11px",
-              fontWeight: 700,
-              background: "rgba(0, 71, 171, 0.08)",
-              color: "#0047AB",
-            }}
-          >
-            {filteredInvoices.length} shown
-          </span>
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
@@ -528,6 +594,8 @@ export default function PortalInvoicesView({
             border: "1px solid #e2e8f0",
             borderRadius: "10px",
             padding: "14px 16px",
+            minHeight: "116px",
+            boxSizing: "border-box",
             boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
             display: "flex",
             flexDirection: "column",
@@ -554,7 +622,7 @@ export default function PortalInvoicesView({
           </div>
           {kpis.invoicedPeriod.scheduledCount > 0 && (
             <div style={{ fontSize: "11.5px", color: "#475569", marginTop: "2px", fontWeight: 600 }}>
-              + {fmtMoney(kpis.invoicedPeriod.scheduledNet, currencySymbol, thousandsSeparator, 0)} scheduled / draft ({kpis.invoicedPeriod.scheduledCount})
+              + {fmtMoney(kpis.invoicedPeriod.scheduledNet, currencySymbol, thousandsSeparator, 0)} placeholder / draft ({kpis.invoicedPeriod.scheduledCount})
             </div>
           )}
         </div>
@@ -572,6 +640,8 @@ export default function PortalInvoicesView({
             border: filterType === "awaiting" ? "1px solid #0047AB" : "1px solid #e2e8f0",
             borderRadius: "10px",
             padding: "14px 16px",
+            minHeight: "116px",
+            boxSizing: "border-box",
             boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
             display: "flex",
             flexDirection: "column",
@@ -585,7 +655,7 @@ export default function PortalInvoicesView({
               Awaiting payment
             </span>
             <span style={{ fontSize: "11px", color: "#0369a1", fontWeight: 600 }}>
-              All dates
+              All time
             </span>
           </div>
           <div style={{ fontSize: "1.45rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.2 }}>
@@ -617,6 +687,8 @@ export default function PortalInvoicesView({
                 : "1px solid #e2e8f0",
             borderRadius: "10px",
             padding: "14px 16px",
+            minHeight: "116px",
+            boxSizing: "border-box",
             boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
             display: "flex",
             flexDirection: "column",
@@ -630,7 +702,7 @@ export default function PortalInvoicesView({
               Overdue
             </span>
             <span style={{ fontSize: "11px", color: kpis.overdue.count > 0 ? "#b91c1c" : "#64748b", fontWeight: 600 }}>
-              All dates
+              All time
             </span>
           </div>
           <div
@@ -660,6 +732,8 @@ export default function PortalInvoicesView({
             border: kpis.needsAttention.totalCount > 0 ? "1px solid #fde68a" : "1px solid #e2e8f0",
             borderRadius: "10px",
             padding: "14px 16px",
+            minHeight: "116px",
+            boxSizing: "border-box",
             boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
             display: "flex",
             flexDirection: "column",
@@ -671,7 +745,7 @@ export default function PortalInvoicesView({
               Needs attention
             </span>
             <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>
-              All dates
+              All time
             </span>
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
@@ -735,7 +809,161 @@ export default function PortalInvoicesView({
         </div>
       </div>
 
-      {/* Filter & Period Bar */}
+      {/* Prominent Send Date Selector Bar (left-aligned directly beneath first KPI card) */}
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-start", flexWrap: "wrap", gap: "10px" }}>
+        <div
+          className="portal-invoices-send-date-bar"
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: "10px",
+            flexWrap: "wrap",
+            background: "#ffffff",
+            border: "1.5px solid #cbd5e1",
+            borderLeft: "4px solid #0047AB",
+            borderRadius: "8px",
+            padding: "8px 14px",
+            boxShadow: "0 1px 3px rgba(15, 23, 42, 0.06)",
+          }}
+        >
+          <svg
+            width="17"
+            height="17"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="#0047AB"
+            strokeWidth="2.1"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
+            <line x1="16" y1="2" x2="16" y2="6" />
+            <line x1="8" y1="2" x2="8" y2="6" />
+            <line x1="3" y1="10" x2="21" y2="10" />
+          </svg>
+          <label
+            htmlFor="portal-invoices-period"
+            style={{ fontSize: "14.5px", fontWeight: 700, color: "#0f172a" }}
+          >
+            Time period:
+          </label>
+          <select
+            id="portal-invoices-period"
+            value={periodPreset}
+            disabled={allDatesActive}
+            onChange={(e) => {
+              const nextVal = e.target.value;
+              if (nextVal === "all") {
+                pendingAllTimeScrollRef.current = true;
+              }
+              setPeriodPreset(nextVal);
+              setCurrentPage(1);
+            }}
+            style={{
+              padding: "6px 12px",
+              borderRadius: "6px",
+              border: allDatesActive ? "1px solid #cbd5e1" : "1px solid #93c5fd",
+              fontSize: "14.5px",
+              fontWeight: 700,
+              background: allDatesActive ? "#f1f5f9" : "#f8fbff",
+              color: allDatesActive ? "#64748b" : "#0047AB",
+              cursor: allDatesActive ? "not-allowed" : "pointer",
+            }}
+          >
+            {PERIOD_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+
+          {!allDatesActive && periodPreset === "custom" && (
+            <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+              <DateInput
+                value={customFrom}
+                outputFormat="iso"
+                onChange={(e) => {
+                  setCustomFrom(e.target.value);
+                  setCurrentPage(1);
+                }}
+                aria-label="From date"
+                style={{ padding: "5px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13.5px" }}
+              />
+              <span style={{ fontSize: "13.5px", color: "#64748b", fontWeight: 600 }}>to</span>
+              <DateInput
+                value={customTo}
+                outputFormat="iso"
+                onChange={(e) => {
+                  setCustomTo(e.target.value);
+                  setCurrentPage(1);
+                }}
+                aria-label="To date"
+                style={{ padding: "5px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13.5px" }}
+              />
+            </div>
+          )}
+
+          {allDatesActive && (
+            <span
+              style={{
+                padding: "4px 9px",
+                borderRadius: "6px",
+                fontSize: "12.5px",
+                fontWeight: 600,
+                background: "#eff6ff",
+                color: "#1d4ed8",
+                border: "1px solid #bfdbfe",
+              }}
+            >
+              Showing all time
+            </span>
+          )}
+        </div>
+
+        {showPrePulseToggle && (
+          <label
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "6px",
+              fontSize: "12px",
+              fontWeight: 500,
+              color: showPrePulse ? "#0047AB" : "#475569",
+              cursor: "pointer",
+              userSelect: "none",
+              padding: "5px 10px",
+              borderRadius: "6px",
+              background: showPrePulse ? "#eff6ff" : "#ffffff",
+              border: `1px solid ${showPrePulse ? "#93c5fd" : "#cbd5e1"}`,
+            }}
+            title={
+              pulseStartYmd
+                ? `Include historical invoices sent before ${formatInvoiceDateDdMmmYy(pulseStartYmd)}`
+                : "Include historical invoices sent prior to Pulse"
+            }
+          >
+            <input
+              type="checkbox"
+              checked={showPrePulse}
+              onChange={(e) => {
+                setShowPrePulse(e.target.checked);
+                setCurrentPage(1);
+              }}
+              style={{
+                cursor: "pointer",
+                accentColor: "#0047AB",
+                width: "13px",
+                height: "13px",
+                margin: 0,
+              }}
+            />
+            <span>Show pre-Pulse invoices</span>
+          </label>
+        )}
+      </div>
+
+      {/* Filter Bar */}
       <div
         className="portal-filter-container"
         style={{
@@ -849,80 +1077,6 @@ export default function PortalInvoicesView({
             </button>
           )}
         </div>
-
-        {/* Date Window Controls */}
-        <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-          <label htmlFor="portal-invoices-period" style={{ fontSize: "12px", fontWeight: 600, color: "#475569" }}>
-            Send date:
-          </label>
-          <select
-            id="portal-invoices-period"
-            value={periodPreset}
-            disabled={allDatesActive}
-            onChange={(e) => {
-              setPeriodPreset(e.target.value);
-              setCurrentPage(1);
-            }}
-            style={{
-              padding: "4px 8px",
-              borderRadius: "6px",
-              border: "1px solid #cbd5e1",
-              fontSize: "12.5px",
-              fontWeight: 600,
-              background: allDatesActive ? "#f1f5f9" : "#ffffff",
-              color: allDatesActive ? "#64748b" : "#0f172a",
-              cursor: allDatesActive ? "not-allowed" : "pointer",
-            }}
-          >
-            {PERIOD_OPTIONS.map((opt) => (
-              <option key={opt.id} value={opt.id}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
-
-          {!allDatesActive && periodPreset === "custom" && (
-            <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-              <DateInput
-                value={customFrom}
-                outputFormat="iso"
-                onChange={(e) => {
-                  setCustomFrom(e.target.value);
-                  setCurrentPage(1);
-                }}
-                aria-label="From date"
-                style={{ padding: "4px 6px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12px" }}
-              />
-              <span style={{ fontSize: "12px", color: "#64748b" }}>to</span>
-              <DateInput
-                value={customTo}
-                outputFormat="iso"
-                onChange={(e) => {
-                  setCustomTo(e.target.value);
-                  setCurrentPage(1);
-                }}
-                aria-label="To date"
-                style={{ padding: "4px 6px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12px" }}
-              />
-            </div>
-          )}
-
-          {allDatesActive && (
-            <span
-              style={{
-                padding: "3px 8px",
-                borderRadius: "6px",
-                fontSize: "11.5px",
-                fontWeight: 600,
-                background: "#eff6ff",
-                color: "#1d4ed8",
-                border: "1px solid #bfdbfe",
-              }}
-            >
-              Showing all dates
-            </span>
-          )}
-        </div>
       </div>
 
       {/* Main Invoices Table Card */}
@@ -1001,12 +1155,21 @@ export default function PortalInvoicesView({
         </div>
 
         {/* Table */}
-        <div style={{ overflowX: "auto", width: "100%", WebkitOverflowScrolling: "touch" }}>
+        <div
+          ref={tableScrollRef}
+          style={{
+            overflowX: "auto",
+            overflowY: "auto",
+            maxHeight: tableMaxHeightStyle,
+            width: "100%",
+            WebkitOverflowScrolling: "touch",
+          }}
+        >
           <table
             className="portal-data-table"
             style={{
               width: "100%",
-              minWidth: "1060px",
+              minWidth: "1100px",
               borderCollapse: "separate",
               borderSpacing: 0,
               fontSize: "13.5px",
@@ -1016,12 +1179,12 @@ export default function PortalInvoicesView({
             <thead style={{ background: "#0047AB" }}>
               <tr style={{ background: "#0047AB", color: "#ffffff" }}>
                 {[
-                  { base: "invoiceNo", label: "Invoice no.", width: "10%", align: "left", defaultDir: "asc", pad: "10px 10px" },
-                  { base: "client", label: "Client", width: "12.5%", align: "left", defaultDir: "asc", pad: "10px 10px" },
-                  { base: "description", label: "Description / reference", width: "17%", align: "left", defaultDir: "asc", pad: "10px 10px", wrapHeader: true },
-                  { base: "jobName", label: "Job name", width: "16.5%", align: "left", defaultDir: "asc", pad: "10px 10px" },
-                  { base: "amount", label: "Amount", width: "12%", align: "right", defaultDir: "desc", pad: "10px 10px" },
-                  { base: "status", label: "Status", width: "10.5%", align: "left", defaultDir: "asc", pad: "10px 8px" },
+                  { base: "invoiceNo", label: "Invoice no.", width: "9.5%", align: "left", defaultDir: "asc", pad: "10px 10px" },
+                  { base: "client", label: "Client", width: "12%", align: "left", defaultDir: "asc", pad: "10px 10px" },
+                  { base: "description", label: "Description / reference", width: "15%", align: "left", defaultDir: "asc", pad: "10px 10px", wrapHeader: true },
+                  { base: "jobName", label: "Job name", width: "21%", align: "left", defaultDir: "asc", pad: "10px 10px" },
+                  { base: "amount", label: "Amount", width: "11.5%", align: "right", defaultDir: "desc", pad: "10px 10px" },
+                  { base: "status", label: "Status", width: "9.5%", align: "left", defaultDir: "asc", pad: "10px 8px" },
                   { base: "sendDate", label: "Send date", width: "7.5%", align: "center", defaultDir: "asc", pad: "10px 6px" },
                   { base: "daysToPay", label: "Days to pay", width: "6.5%", align: "center", defaultDir: "asc", pad: "10px 6px", wrapHeader: true },
                   { base: "paymentDate", label: "Payment date", width: "7.5%", align: "center", defaultDir: "asc", pad: "10px 6px", wrapHeader: true },
@@ -1043,6 +1206,9 @@ export default function PortalInvoicesView({
                         width: col.width,
                         fontSize: "12.8px",
                         background: "#0047AB",
+                        position: "sticky",
+                        top: 0,
+                        zIndex: 4,
                         whiteSpace: col.wrapHeader ? "normal" : "nowrap",
                         lineHeight: col.wrapHeader ? "1.15" : undefined,
                         cursor: "pointer",
@@ -1076,6 +1242,7 @@ export default function PortalInvoicesView({
                         <button
                           type="button"
                           onClick={() => {
+                            pendingAllTimeScrollRef.current = true;
                             setPeriodPreset("all");
                             setFilterType("all");
                             setSearchTerm("");
@@ -1092,7 +1259,7 @@ export default function PortalInvoicesView({
                             cursor: "pointer",
                           }}
                         >
-                          Show all dates ({windowBounds.label} active)
+                          Show all time ({windowBounds.label} active)
                         </button>
                       </div>
                     )}
@@ -1108,10 +1275,16 @@ export default function PortalInvoicesView({
                     ? buildInvoiceNoteKey(primaryRawJob, { ref: inv.invoiceNo || primaryAttJob.slots?.[0]?.ref || "" }, (primaryAttJob.slots?.[0]?.slotIndex ?? 0) + 1)
                     : `invoice:ref:${normalizeInvRefKey(inv.invoiceNo || inv.id)}`;
                   const noteSum = getEntitySummary(noteKey);
+                  const hasActiveRowNotes = Boolean(
+                    (noteSum?.count || 0) > 0 ||
+                    (noteSum?.openNotifyCount || 0) > 0 ||
+                    (noteSum?.unreadReplyCount || 0) > 0
+                  );
 
                   return (
                     <tr
                       key={inv.id}
+                      data-month-start-anchor={isContinuousAllTime && idx === monthStartAnchorIdx ? "true" : undefined}
                       className="pulse-note-row"
                       onClick={() => setSelectedModalRef({ id: inv.id, invoiceNo: inv.invoiceNo })}
                       style={{
@@ -1127,18 +1300,37 @@ export default function PortalInvoicesView({
                       }}
                     >
                       {/* 1. Invoice no. */}
-                      <td style={{ padding: "10px 10px", verticalAlign: "middle", wordBreak: "break-word" }}>
-                        <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: "3px" }}>
-                          <span
-                            style={{
-                              fontWeight: 700,
-                              fontSize: "13px",
-                              color: inv.isPlaceholder ? "#64748b" : "#0047AB",
-                              fontStyle: inv.isPlaceholder ? "italic" : "normal",
-                            }}
-                          >
-                            {inv.displayRef}
-                          </span>
+                      <td style={{ padding: "10px 10px", verticalAlign: "middle", wordBreak: "normal", overflowWrap: "break-word" }}>
+                        <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: "4px" }}>
+                          {inv.isPlaceholder ? (
+                            <span
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                padding: "2px 8px",
+                                borderRadius: "12px",
+                                fontSize: "11px",
+                                fontWeight: 600,
+                                background: "#f5f3ff",
+                                color: "#6b21a8",
+                                border: "1px solid #ddd6fe",
+                                lineHeight: 1.3,
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              Placeholder
+                            </span>
+                          ) : (
+                            <span
+                              style={{
+                                fontWeight: 700,
+                                fontSize: "13px",
+                                color: "#0047AB",
+                              }}
+                            >
+                              {String(inv.displayRef || "").replace(/^#/, "")}
+                            </span>
+                          )}
                           {inv.isCreditNote && (
                             <span
                               style={{
@@ -1173,14 +1365,14 @@ export default function PortalInvoicesView({
                       </td>
 
                       {/* 2. Client */}
-                      <td style={{ padding: "10px 10px", verticalAlign: "middle", wordBreak: "break-word", overflowWrap: "break-word" }}>
+                      <td style={{ padding: "10px 10px", verticalAlign: "middle", wordBreak: "normal", overflowWrap: "break-word" }}>
                         <div style={{ fontWeight: 700, color: "#0f172a", fontSize: "13px", lineHeight: 1.35 }}>
                           {inv.client || "—"}
                         </div>
                       </td>
 
                       {/* 3. Description / reference */}
-                      <td style={{ padding: "10px 10px", verticalAlign: "middle", wordBreak: "break-word", overflowWrap: "break-word" }}>
+                      <td style={{ padding: "10px 10px", verticalAlign: "middle", wordBreak: "normal", overflowWrap: "break-word" }}>
                         {inv.displayDescription ? (
                           <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
                             <div style={{ fontSize: "12.5px", color: "#334155", fontWeight: 500, lineHeight: 1.35 }}>
@@ -1198,8 +1390,8 @@ export default function PortalInvoicesView({
                       </td>
 
                       {/* 4. Job name */}
-                      <td style={{ padding: "10px 10px", verticalAlign: "middle", wordBreak: "break-word", overflowWrap: "break-word" }}>
-                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}>
+                      <td style={{ padding: "10px 10px", verticalAlign: "middle", position: "relative", wordBreak: "normal", overflowWrap: "break-word" }}>
+                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px", width: "100%" }}>
                           {inv.isUnassigned ? (
                             <span
                               style={{
@@ -1207,53 +1399,91 @@ export default function PortalInvoicesView({
                                 borderRadius: "10px",
                                 fontSize: "11px",
                                 fontWeight: 700,
-                                background: "#fff7ed",
-                                color: "#c2410c",
-                                border: "1px solid #fed7aa",
+                                background: inv.isPrePulse ? "#f1f5f9" : "#fff7ed",
+                                color: inv.isPrePulse ? "#475569" : "#c2410c",
+                                border: inv.isPrePulse ? "1px solid #cbd5e1" : "1px solid #fed7aa",
                               }}
+                              title={
+                                inv.isPrePulse
+                                  ? "Sent before Pulse started (historical accounting record)"
+                                  : undefined
+                              }
                             >
-                              Unassigned
+                              {inv.isPrePulse ? "Pre-Pulse" : "Unassigned"}
                             </span>
                           ) : (
-                            <div style={{ display: "flex", flexDirection: "column", gap: "4px", minWidth: 0 }}>
-                              {inv.attachedJobs.map((aj) => (
-                                <div key={aj.jobId} style={{ display: "flex", alignItems: "center", gap: "5px", flexWrap: "wrap" }}>
-                                  <span style={{ fontSize: "12.5px", fontWeight: 600, color: "#1e293b", lineHeight: 1.3 }}>
-                                    {aj.displayJobName || aj.jobName}
-                                  </span>
-                                  {aj.monthLabel && (
-                                    <span
+                            <div style={{ display: "flex", flexDirection: "column", gap: "6px", flex: "1 1 auto", minWidth: 0, width: "100%" }}>
+                              {inv.attachedJobs.map((aj) => {
+                                const jobDateLabel =
+                                  aj.dateRangeLabel ||
+                                  formatJobDateRangeLabel({
+                                    startDate: aj.startDate,
+                                    endDate: aj.endDate,
+                                    noEndDate: aj.noEndDate,
+                                  });
+                                return (
+                                  <div
+                                    key={aj.jobId}
+                                    style={{
+                                      display: "flex",
+                                      flexDirection: "column",
+                                      alignItems: "flex-start",
+                                      gap: "3px",
+                                      width: "100%",
+                                    }}
+                                  >
+                                    <div
                                       style={{
-                                        padding: "1px 5px",
-                                        borderRadius: "8px",
-                                        fontSize: "10px",
+                                        width: "100%",
+                                        fontSize: "13px",
                                         fontWeight: 600,
-                                        background: "#f0f9ff",
-                                        color: "#0369a1",
-                                        border: "1px solid #bae6fd",
-                                        whiteSpace: "nowrap",
+                                        color: "#1e293b",
+                                        lineHeight: 1.35,
+                                        wordBreak: "normal",
+                                        overflowWrap: "break-word",
+                                        whiteSpace: "normal",
                                       }}
                                     >
-                                      {aj.monthLabel}
-                                    </span>
-                                  )}
-                                  {aj.type === "Pipeline" && (
-                                    <span
-                                      style={{
-                                        padding: "1px 5px",
-                                        borderRadius: "8px",
-                                        fontSize: "10px",
-                                        fontWeight: 700,
-                                        background: "#e0f2fe",
-                                        color: "#0369a1",
-                                        whiteSpace: "nowrap",
-                                      }}
-                                    >
-                                      Pipeline
-                                    </span>
-                                  )}
-                                </div>
-                              ))}
+                                      {aj.displayJobName || aj.jobName}
+                                    </div>
+                                    {(jobDateLabel || aj.type === "Pipeline") && (
+                                      <div style={{ display: "flex", alignItems: "center", gap: "5px", flexWrap: "wrap" }}>
+                                        {jobDateLabel && (
+                                          <span
+                                            style={{
+                                              padding: "1px 7px",
+                                              borderRadius: "8px",
+                                              fontSize: "10.5px",
+                                              fontWeight: 600,
+                                              background: "#f1f5f9",
+                                              color: "#475569",
+                                              border: "1px solid #e2e8f0",
+                                              whiteSpace: "nowrap",
+                                            }}
+                                          >
+                                            {jobDateLabel}
+                                          </span>
+                                        )}
+                                        {aj.type === "Pipeline" && (
+                                          <span
+                                            style={{
+                                              padding: "1px 6px",
+                                              borderRadius: "8px",
+                                              fontSize: "10px",
+                                              fontWeight: 700,
+                                              background: "#e0f2fe",
+                                              color: "#0369a1",
+                                              whiteSpace: "nowrap",
+                                            }}
+                                          >
+                                            Pipeline
+                                          </span>
+                                        )}
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
                             </div>
                           )}
 
@@ -1263,6 +1493,17 @@ export default function PortalInvoicesView({
                             openNotifyCount={noteSum?.openNotifyCount || 0}
                             unreadReplyCount={noteSum?.unreadReplyCount || 0}
                             latestSnippet={noteSum?.latestSnippet || ""}
+                            style={
+                              hasActiveRowNotes
+                                ? {}
+                                : {
+                                    position: "absolute",
+                                    right: "8px",
+                                    top: "50%",
+                                    transform: "translateY(-50%)",
+                                    zIndex: 2,
+                                  }
+                            }
                             onClick={() =>
                               openNotes({
                                 scopeType: "entity",

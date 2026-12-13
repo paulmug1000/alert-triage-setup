@@ -24,7 +24,7 @@ import {
   colIdxToLetter,
 } from "./salariesService.js";
 import { getEomPayrollRunTargetMonthsForClient_ } from "./eomTools.js";
-import { pushOutgoingsAndExpenseBreakdownNative } from "./masterSyncEngine.js";
+import { syncExpenseBreakdownToClientSheetNative } from "./masterSyncEngine.js";
 import { loadRelationalDiscrepancies } from "./relationalComparisonEngine.js";
 import { loadClientCrmOverrides, wasStageDealFoundAtOverride_ } from "./crmOverridesService.js";
 import { CRM_OVERRIDE_FIELD_LABELS, normalizeOverrideProjectCode } from "../utils/crmSyncPermissions.js";
@@ -3831,9 +3831,9 @@ async function runCoalescedOutgoingsBreakdownSync_(clientName) {
       do {
         _queuedOutgoingsClassifySync.delete(clientKey);
         try {
-          await pushOutgoingsAndExpenseBreakdownNative(null, clientName);
+          await syncExpenseBreakdownToClientSheetNative(null, clientName);
         } catch (err) {
-          console.warn("⚠️ Native combined Outgoings & ExpenseBreakdown sync error:", err?.message || err);
+          console.warn("⚠️ Native ExpenseBreakdown sync error:", err?.message || err);
         }
         try {
           await flushImmediateAndScheduleBackgroundClientRecomputes(null, clientName);
@@ -4732,13 +4732,13 @@ export async function handleClassifyPLCategory(sheets, {
       }
     }
 
-    // C. Master sync (native combined Outgoings & ExpenseBreakdown in Supabase mode, or WebApp trigger in Sheet mode)
+    // C. Master sync (native ExpenseBreakdown in Supabase mode; avoids clobbering finalized months via stale PLComp!F87:K87 checkboxes)
     if (supaCtx && supaCtx.masterMode === "supabase") {
       const targetClient = supaCtx.clientName || clientName;
       try {
-        await pushOutgoingsAndExpenseBreakdownNative(sheets, targetClient);
+        await syncExpenseBreakdownToClientSheetNative(sheets, targetClient);
       } catch (err) {
-        console.warn("⚠️ Native combined Outgoings & ExpenseBreakdown sync error:", err.message);
+        console.warn("⚠️ Native ExpenseBreakdown sync error:", err.message);
       }
       try {
         await flushImmediateAndScheduleBackgroundClientRecomputes();

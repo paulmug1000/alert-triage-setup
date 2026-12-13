@@ -254,6 +254,7 @@ export function sanitizeScenarioConfigInput(rawConfig = {}) {
     recurringAdjustments,
     revCashLagMonths,
     includePipelineInCash: safe.includePipelineInCash !== false,
+    includeNbInCash: safe.includeNbInCash === true,
   };
 }
 

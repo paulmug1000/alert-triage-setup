@@ -304,7 +304,7 @@ export default function InvoicesNewJobModal({
           }}
         >
         <div style={{ fontSize: "12px", color: isCreditNote ? "#9f1239" : "#888", background: isCreditNote ? "#fff1f2" : "#f8f8f8", borderRadius: "6px", padding: "10px", marginBottom: "16px", border: isCreditNote ? "1px solid #fecdd3" : "none" }}>
-          <strong>{isCreditNote ? "Credit note to place:" : "Invoice to place:"}</strong> #{inv.invoiceNo} - {invAmountNum < -0.004 ? `-${currencySymbol}${Math.abs(invAmountNum).toFixed(2)}` : `${currencySymbol}${invAmountNum.toFixed(2)}`}
+          <strong>{isCreditNote ? "Credit note to place:" : "Invoice to place:"}</strong> {String(inv.invoiceNo || "").replace(/^#/, "")} - {invAmountNum < -0.004 ? `-${currencySymbol}${Math.abs(invAmountNum).toFixed(2)}` : `${currencySymbol}${invAmountNum.toFixed(2)}`}
           {isCreditNote && (
             <span style={{ marginLeft: "6px", fontSize: "10px", fontWeight: "700", padding: "1px 5px", borderRadius: "4px", background: "#fee2e2", color: "#991b1b" }}>
               Credit note

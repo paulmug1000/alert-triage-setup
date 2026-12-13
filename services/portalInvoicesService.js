@@ -21,6 +21,7 @@ import { hasActiveAccountingIntegration, getTodayLocalIsoDate, isJobCostingStyle
 import {
   assembleUnifiedPortalInvoices,
   computeCurrentFyBounds,
+  parseInvoiceDateToYmd,
 } from "../utils/portalInvoicesHelpers.js";
 
 if (typeof window !== "undefined") {
@@ -104,6 +105,7 @@ export async function buildPortalInvoicesPayload({
     ]);
 
     tki = tkiRes;
+    invFormatRule = String(tki?.automation_config?.invoiceNumberFormatting || "").trim();
 
     if (relBundleRes) {
       const hasConf = Boolean(
@@ -137,7 +139,11 @@ export async function buildPortalInvoicesPayload({
 
     if (masterBundleRes) {
       const cfg = masterBundleRes.config || {};
-      invFormatRule = String(cfg?.inv_app_list_meta?.headerRows?.[0]?.[5] || "").trim();
+      invFormatRule = String(
+        tki?.automation_config?.invoiceNumberFormatting ||
+        cfg?.inv_app_list_meta?.headerRows?.[0]?.[5] ||
+        ""
+      ).trim();
       const rawCa1Excl =
         cfg?.inv_comp_controls?.ca1Excl ??
         cfg?.inv_app_list_meta?.headerRows?.[0]?.[78] ??
@@ -196,6 +202,7 @@ export async function buildPortalInvoicesPayload({
       ? Number(tki.vat_rate)
       : 0.2;
   const todayYmd = getTodayLocalIsoDate();
+  const pulseStartYmd = parseInvoiceDateToYmd(tki?.fy_start_date || tki?.sheet_fy_start_date || "");
   const fyBounds = computeCurrentFyBounds(tki?.fy_start_date || tki?.sheet_fy_start_date || "", todayYmd);
 
   const invoices = assembleUnifiedPortalInvoices({
@@ -208,7 +215,9 @@ export async function buildPortalInvoicesPayload({
     tenantCurrencyCode: currencyCode,
     thousandsSeparator,
     todayYmd,
+    pulseStartYmd,
   });
+  const hasPrePulseInvoices = invoices.some((inv) => Boolean(inv?.isPrePulse));
 
   // Provide raw jobs keyed by job.id so the Invoices detail modal can execute
   // save-job / assign-job-items mutations directly without waiting on /api/portal/key-data
@@ -220,7 +229,7 @@ export async function buildPortalInvoicesPayload({
   }
 
   return {
-    _schemaV: 1,
+    _schemaV: 5,
     _cachedAt: new Date().toISOString(),
     accountingTool,
     hasAccountingIntegration: hasActiveAccountingIntegration(accountingTool),
@@ -228,6 +237,8 @@ export async function buildPortalInvoicesPayload({
     currencyCode,
     thousandsSeparator,
     vatRate: tenantVatRate,
+    pulseStartYmd,
+    hasPrePulseInvoices,
     fyStartYmd: fyBounds.fyStartYmd,
     fyEndYmd: fyBounds.fyEndYmd,
     todayYmd,

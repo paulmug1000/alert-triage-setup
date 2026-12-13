@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from "react";
-import { parseMoney, formatMoney as universalFormatMoney } from "../../services/deepDiveHelper";
+import { formatMoney as universalFormatMoney } from "../../services/deepDiveHelper";
 import { isHistoricalYearObj, computeRoleHireMonthlyCost, normalizeHeaderMonthToYm } from "../../services/scenarioCashRunwayHelper";
 import { CompareSelectionBadge, getCompareCellOverlayStyle } from "./PulseCompareTrigger";
 import { createFigureSnapshot } from "../../services/figureComparisonHelper";
@@ -21,20 +21,8 @@ const INPUT_STYLE = {
   background: "#ffffff",
 };
 
-function getYearRowVal_(yearObj, prefixes, field = "totalVal") {
-  if (!yearObj?.rows) return null;
-  for (const r of yearObj.rows) {
-    const lbl = String(r?.label || "").trim().toLowerCase();
-    if (!lbl || lbl === "hide") continue;
-    if (prefixes.some((p) => lbl.startsWith(p))) {
-      return r[field];
-    }
-  }
-  return null;
-}
-
 /**
- * Saved Scenarios bar & segmented view mode selector (`Annual P&L` | `Multi-year summary` | `Cash runway`).
+ * Saved Scenarios bar & segmented view mode selector (`Annual P&L` | `Cash runway`).
  */
 export function ScenariosSavedToolbar({
   savedScenarios = [],
@@ -147,7 +135,6 @@ export function ScenariosSavedToolbar({
         >
           {[
             { id: "pnl", label: "Annual P&L" },
-            { id: "summary", label: "Multi-year summary" },
             { id: "runway", label: "Cash runway" },
           ].map((tab) => {
             const active = viewMode === tab.id;
@@ -712,199 +699,7 @@ export function ScenariosMultiYearPlanners({
 }
 
 /**
- * Multi-Year Summary Table comparing Baseline vs Scenario across all forecast FYs.
- */
-export function ScenariosMultiYearSummaryPanel({
-  years = [],
-  mutatedYearsByIdx = {},
-  cashRunway = null,
-  isSenior = false,
-  currencySymbol = "£",
-  thousandsSeparator = ",",
-  scenarioName = "",
-  scenarioSignature = "unsaved",
-  compareApi = null,
-}) {
-  const fmtMoney = (v) => universalFormatMoney(v, 0, currencySymbol, thousandsSeparator);
-
-  const hasGrossProfit = useMemo(() => {
-    const forecastYr = years.find((yr, idx) => !isHistoricalYearObj(yr, idx));
-    const rows = forecastYr?.rows || [];
-    if (rows.some((r) => String(r?.label || "").toLowerCase().trim() === "total outgoings")) return false;
-    return rows.some((r) => {
-      const l = String(r?.label || "").toLowerCase().trim();
-      return l === "gross profit";
-    });
-  }, [years]);
-
-  const isIncomeMode = useMemo(() => {
-    const forecastYr = years.find((yr, idx) => !isHistoricalYearObj(yr, idx));
-    return Boolean(
-      forecastYr?.rows?.some((r) => String(r?.label || "").toLowerCase().includes("total income") || String(r?.label || "").toLowerCase().includes("confirmed income"))
-    );
-  }, [years]);
-
-  const forecastCols = useMemo(() => {
-    const out = [];
-    years.forEach((baseYr, yIdx) => {
-      if (isHistoricalYearObj(baseYr, yIdx)) return;
-      const mutYr = mutatedYearsByIdx[yIdx] || baseYr;
-      const yearRunwayMonths = (cashRunway?.months || []).filter((m) => m.yIdx === yIdx);
-      const lastCashMonth = yearRunwayMonths[yearRunwayMonths.length - 1];
-      out.push({
-        yIdx,
-        fyLabel: baseYr.fyLabel || baseYr.displayTitle,
-        rangeLabel: baseYr.headerMonths?.length >= 12 ? `${baseYr.headerMonths[0]} – ${baseYr.headerMonths[11]}` : "",
-        mutRows: Array.isArray(mutYr?.rows) ? mutYr.rows : [],
-        baseRev: parseMoney(getYearRowVal_(baseYr, ["total revenue", "total income"]), thousandsSeparator),
-        scenRev: parseMoney(getYearRowVal_(mutYr, ["total revenue", "total income"]), thousandsSeparator),
-        baseGp: parseMoney(getYearRowVal_(baseYr, ["gross profit"]), thousandsSeparator),
-        scenGp: parseMoney(getYearRowVal_(mutYr, ["gross profit"]), thousandsSeparator),
-        scenGpPct: getYearRowVal_(mutYr, ["gross profit margin", "gross profit %"]) || "0%",
-        baseOh: parseMoney(getYearRowVal_(baseYr, hasGrossProfit ? ["total overheads"] : ["total outgoings", "total overheads"]), thousandsSeparator),
-        scenOh: parseMoney(getYearRowVal_(mutYr, hasGrossProfit ? ["total overheads"] : ["total outgoings", "total overheads"]), thousandsSeparator),
-        baseOp: parseMoney(getYearRowVal_(baseYr, ["operating profit"]), thousandsSeparator),
-        scenOp: parseMoney(getYearRowVal_(mutYr, ["operating profit"]), thousandsSeparator),
-        scenOpPct: getYearRowVal_(mutYr, ["operating profit %", "operating profit margin"]) || "0%",
-        baseCloseCash: lastCashMonth?.baselineClosing ?? null,
-        scenCloseCash: lastCashMonth?.scenarioClosing ?? null,
-      });
-    });
-    return out;
-  }, [years, mutatedYearsByIdx, cashRunway, thousandsSeparator, hasGrossProfit]);
-
-  const metrics = [
-    { key: "Rev", label: isIncomeMode ? "Income" : "Revenue", baseKey: "baseRev", scenKey: "scenRev", bold: true },
-    ...(hasGrossProfit
-      ? [{ key: "Gp", label: "Gross profit", baseKey: "baseGp", scenKey: "scenGp", subPctKey: "scenGpPct", bold: true }]
-      : []),
-    { key: "Oh", label: hasGrossProfit ? "Total overheads" : "Total outgoings", baseKey: "baseOh", scenKey: "scenOh", invertDelta: true },
-    { key: "Op", label: "Operating profit", baseKey: "baseOp", scenKey: "scenOp", subPctKey: "scenOpPct", bold: true },
-    ...(!isSenior
-      ? [{ key: "Cash", label: "Closing bank balance", baseKey: "baseCloseCash", scenKey: "scenCloseCash", bold: true }]
-      : []),
-  ];
-
-  return (
-    <div style={CARD_STYLE}>
-      <div style={{ marginBottom: "12px" }}>
-        <h3 style={{ margin: 0, fontSize: "15px", fontWeight: 700, color: "#0047AB" }}>
-          Multi-year scenario summary
-        </h3>
-        <p style={{ margin: "4px 0 0", fontSize: "12px", color: "#64748b" }}>
-          Full forecast horizon comparing scenario outcomes against the current baseline for each financial year.
-        </p>
-      </div>
-      <div style={{ overflowX: "auto" }}>
-        <table style={{ width: "100%", minWidth: "760px", borderCollapse: "collapse", fontSize: "12.5px" }}>
-          <thead>
-            <tr style={{ background: "#0047AB", color: "#ffffff" }}>
-              <th style={{ padding: "9px 12px", textAlign: "left" }}>Metric</th>
-              {forecastCols.map((c) => (
-                <th key={c.yIdx} style={{ padding: "9px 12px", textAlign: "right" }}>
-                  <div>{c.fyLabel}</div>
-                  <div style={{ fontSize: "10.5px", fontWeight: 400, opacity: 0.85 }}>{c.rangeLabel}</div>
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {metrics.map((m) => (
-              <tr key={m.key} style={{ borderBottom: "1px solid #e2e8f0" }}>
-                <td style={{ padding: "10px 12px", fontWeight: m.bold ? 700 : 500, color: "#0f172a" }}>{m.label}</td>
-                {forecastCols.map((c) => {
-                  const baseV = c[m.baseKey];
-                  const scenV = c[m.scenKey];
-                  if (scenV === null || scenV === undefined) {
-                    return <td key={c.yIdx} style={{ padding: "10px 12px", textAlign: "right", color: "#94a3b8" }}>—</td>;
-                  }
-                  const delta = scenV - (baseV || 0);
-                  const positiveIsGood = m.invertDelta ? delta <= 0 : delta >= 0;
-                  const cleanScenName = String(scenarioName || "").trim();
-                  const sumSnap = compareApi
-                    ? createFigureSnapshot({
-                        sourceType: "scenario",
-                        sourceBadge: cleanScenName ? `Scenario: ${cleanScenName}` : "Scenario",
-                        scenarioKey: `${scenarioSignature}_summary`,
-                        scenarioName: cleanScenName,
-                        label: (m.label === "Revenue" || m.label === "Income") ? (isIncomeMode ? "Total income" : "Total revenue") : m.label,
-                        isCash: m.key === "Cash",
-                        fyLabel: c.fyLabel,
-                        periodLabel: `${c.fyLabel} total`,
-                        periodKey: `${c.fyLabel}::summary_${m.key}`,
-                        rawValue: scenV,
-                        displayValue: fmtMoney(scenV),
-                        periodStatus: "scenario",
-                        yearIdx: c.yIdx,
-                        monthIdx: -1,
-                        currencySymbol,
-                        thousandsSeparator,
-                        isSenior,
-                        ...(m.key !== "Cash"
-                          ? {
-                              isIncomeMode,
-                              rowsForComposite: c.mutRows,
-                              readCompositeRowValue: (r) => {
-                                if (!r || r.totalVal === "—") return 0;
-                                if (typeof r.totalMath === "number" && Number.isFinite(r.totalMath)) return r.totalMath;
-                                return r.totalVal ? parseMoney(r.totalVal, thousandsSeparator) : 0;
-                              },
-                            }
-                          : {}),
-                      })
-                    : null;
-                  const sumOrder = sumSnap ? compareApi.getSelectionOrder(sumSnap.id) : 0;
-                  const sumCompareStyle = getCompareCellOverlayStyle({
-                    isSelected: sumOrder > 0,
-                    isMajor: false,
-                    isCompareMode: Boolean(compareApi?.isCompareMode),
-                    isSelectable: Boolean(sumSnap),
-                  });
-                  return (
-                    <td
-                      key={c.yIdx}
-                      onMouseDown={(e) => {
-                        if (sumSnap) compareApi?.handleCompareMouseDown?.(e, sumSnap);
-                      }}
-                      onMouseEnter={(e) => {
-                        if (sumSnap) compareApi?.handleCompareMouseEnter?.(e, sumSnap);
-                      }}
-                      onClick={(e) => {
-                        if (sumSnap && compareApi?.shouldInterceptCellClick(e)) {
-                          e.stopPropagation();
-                          compareApi.toggleFigure(sumSnap);
-                        }
-                      }}
-                      style={{ padding: "10px 12px", textAlign: "right", ...sumCompareStyle }}
-                    >
-                      <CompareSelectionBadge order={sumOrder} isMajor={false} />
-                      <div style={{ fontWeight: 700, color: "#0f172a" }}>
-                        {fmtMoney(scenV)}
-                        {m.subPctKey && (
-                          <span style={{ marginLeft: "6px", fontSize: "11px", color: "#64748b", fontWeight: 600 }}>
-                            ({c[m.subPctKey]})
-                          </span>
-                        )}
-                      </div>
-                      {Math.abs(delta) >= 1 && (
-                        <div style={{ fontSize: "11px", fontWeight: 600, color: positiveIsGood ? "#047857" : "#b91c1c" }}>
-                          {delta > 0 ? "+" : ""}{fmtMoney(delta)} vs baseline
-                        </div>
-                      )}
-                    </td>
-                  );
-                })}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </div>
-  );
-}
-
-/**
- * Multi-Year Monthly Cash Runway Chart & Cash Bridge Table.
+ * Multi-Year Monthly Cash Runway Chart & Adjusted Cashflow Forecast Table.
  */
 export function ScenariosCashRunwayPanel({
   cashRunway,
@@ -913,6 +708,9 @@ export function ScenariosCashRunwayPanel({
   setRevCashLagMonths,
   includePipelineInCash = true,
   setIncludePipelineInCash,
+  includeNbInCash = false,
+  setIncludeNbInCash,
+  showNBToFind = true,
   currencySymbol = "£",
   thousandsSeparator = ",",
   scenarioName = "",
@@ -947,7 +745,29 @@ export function ScenariosCashRunwayPanel({
     const basePts = months.map((m, i) => `${toX(i).toFixed(1)},${toY(m.baselineClosing).toFixed(1)}`).join(" ");
     const scenPts = months.map((m, i) => `${toX(i).toFixed(1)},${toY(m.scenarioClosing).toFixed(1)}`).join(" ");
     const zeroY = toY(0);
-    return { w, h, padL, padR, plotW, zeroY, minV, maxV, basePts, scenPts, toX, toY };
+
+    const xTicks = [];
+    let lastLabeledX = -Infinity;
+    months.forEach((m, i) => {
+      const x = toX(i);
+      if (i === 0) {
+        xTicks.push({ key: m.globalIdx ?? i, x, label: m.label, showLabel: true, anchor: "middle" });
+        lastLabeledX = x;
+      } else if (m.mIdx === 0) {
+        const showLabel = x - lastLabeledX >= 48;
+        if (showLabel) lastLabeledX = x;
+        xTicks.push({ key: m.globalIdx ?? i, x, label: m.label, showLabel, anchor: "middle" });
+      }
+    });
+    if (months.length > 1) {
+      const lastM = months[months.length - 1];
+      const lastX = toX(months.length - 1);
+      if (lastX - lastLabeledX >= 56) {
+        xTicks.push({ key: `end_${lastM.globalIdx ?? months.length - 1}`, x: lastX, label: lastM.label, showLabel: true, anchor: "end" });
+      }
+    }
+
+    return { w, h, padL, padR, plotW, zeroY, minV, maxV, basePts, scenPts, toX, toY, xTicks };
   }, [months]);
 
   const runwayTimelines = useMemo(() => {
@@ -1027,7 +847,7 @@ export function ScenariosCashRunwayPanel({
               Multi-year cash runway
             </h3>
             <p style={{ margin: "3px 0 0", fontSize: "12px", color: "#64748b" }}>
-              Includes collection lag on revenue deltas, payroll (0% VAT), supplier VAT, quarterly VAT settlements, and Month-9 corporation tax. Reconciled actual months stay locked.
+              Baseline cash reflects the cashflow forecast (excluding NB to find). Scenario deltas include collection lag on revenue, payroll (0% VAT), supplier and direct costs (+VAT), quarterly VAT settlements, and Month-9 corporation tax.
             </p>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
@@ -1053,6 +873,20 @@ export function ScenariosCashRunwayPanel({
               />
               Include pipeline in baseline cash
             </label>
+            {showNBToFind && typeof setIncludeNbInCash === "function" && (
+              <label
+                style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", color: "#334155", cursor: "pointer" }}
+                title="Add checked NB to find months (net of direct costs, VAT, and corporation tax) into scenario cash. Baseline cash never includes NB to find."
+              >
+                <input
+                  type="checkbox"
+                  checked={Boolean(includeNbInCash)}
+                  onChange={(e) => setIncludeNbInCash(e.target.checked)}
+                  style={{ accentColor: "#0047AB" }}
+                />
+                Include NB to find in scenario cash
+              </label>
+            )}
           </div>
         </div>
 
@@ -1112,13 +946,13 @@ export function ScenariosCashRunwayPanel({
               <polyline fill="none" stroke="#94a3b8" strokeWidth="2" strokeDasharray="5 4" points={svgGeom.basePts} />
               <polyline fill="none" stroke="#0047AB" strokeWidth="2.6" points={svgGeom.scenPts} />
 
-              {months.map((m, i) => (
-                m.mIdx === 0 ? (
-                  <g key={m.globalIdx}>
-                    <line x1={svgGeom.toX(i)} x2={svgGeom.toX(i)} y1={16} y2={svgGeom.h - 32} stroke="#e2e8f0" strokeWidth="1" />
-                    <text x={svgGeom.toX(i)} y={svgGeom.h - 14} textAnchor="middle" fontSize="10" fill="#475569">{m.label}</text>
-                  </g>
-                ) : null
+              {svgGeom.xTicks.map((t) => (
+                <g key={t.key}>
+                  <line x1={t.x} x2={t.x} y1={16} y2={svgGeom.h - 32} stroke="#e2e8f0" strokeWidth="1" />
+                  {t.showLabel && (
+                    <text x={t.x} y={svgGeom.h - 14} textAnchor={t.anchor} fontSize="10" fill="#475569">{t.label}</text>
+                  )}
+                </g>
               ))}
             </svg>
             <div style={{ display: "flex", gap: "18px", fontSize: "11.5px", color: "#475569", justifyContent: "center", marginTop: "4px" }}>
@@ -1130,17 +964,16 @@ export function ScenariosCashRunwayPanel({
         )}
       </div>
 
-      {/* Monthly Cash Runway Table */}
+      {/* Adjusted Cashflow Forecast Table */}
       <div style={CARD_STYLE}>
         <h4 style={{ margin: "0 0 10px", fontSize: "13.5px", fontWeight: 700, color: "#0f172a" }}>
-          Monthly cash bridge
+          Adjusted cashflow forecast
         </h4>
         <div style={{ overflowX: "auto", maxHeight: "420px" }}>
-          <table style={{ width: "100%", minWidth: "820px", borderCollapse: "collapse", fontSize: "12px" }}>
+          <table style={{ width: "100%", minWidth: "740px", borderCollapse: "collapse", fontSize: "12px" }}>
             <thead>
               <tr style={{ background: "#0047AB", color: "#ffffff", position: "sticky", top: 0 }}>
                 <th style={{ padding: "8px 10px", textAlign: "left" }}>Month</th>
-                <th style={{ padding: "8px 10px", textAlign: "left" }}>Status</th>
                 <th style={{ padding: "8px 10px", textAlign: "right" }}>Baseline closing</th>
                 <th style={{ padding: "8px 10px", textAlign: "right" }}>Rev cash delta</th>
                 <th style={{ padding: "8px 10px", textAlign: "right" }}>Staff & exp delta</th>
@@ -1149,7 +982,13 @@ export function ScenariosCashRunwayPanel({
               </tr>
             </thead>
             <tbody>
-              {months.map((m, tIdx) => {
+              {months.length === 0 ? (
+                <tr>
+                  <td colSpan={6} style={{ padding: "14px 10px", textAlign: "center", color: "#64748b" }}>
+                    No forecast months available from the current month onward.
+                  </td>
+                </tr>
+              ) : months.map((m, tIdx) => {
                 const costDelta = -(m.staffCashOutDelta + m.expCashOutDelta);
                 const taxDelta = m.vatCashDelta + m.corpTaxCashDelta;
                 const cleanScenName = String(scenarioName || "").trim();
@@ -1222,9 +1061,8 @@ export function ScenariosCashRunwayPanel({
                   );
                 };
                 return (
-                  <tr key={m.globalIdx} style={{ borderBottom: "1px solid #f1f5f9", background: m.isActual ? "#f8fafc" : "#ffffff" }}>
+                  <tr key={m.globalIdx} style={{ borderBottom: "1px solid #f1f5f9", background: "#ffffff" }}>
                     <td style={{ padding: "6px 10px", fontWeight: 600, color: "#0f172a" }}>{m.label} <span style={{ color: "#64748b", fontWeight: 400 }}>({m.fyLabel})</span></td>
-                    <td style={{ padding: "6px 10px", color: m.isActual ? "#475569" : "#0047AB" }}>{m.isActual ? "Locked actual" : "Forecast"}</td>
                     {makeRunwayCell("Baseline closing", m.baselineClosing, fmtMoney(m.baselineClosing), { color: "#475569" })}
                     {makeRunwayCell("Rev cash delta", m.revCashInDelta || 0, m.revCashInDelta ? fmtMoney(m.revCashInDelta) : "—", { color: m.revCashInDelta >= 0 ? "#047857" : "#b91c1c" })}
                     {makeRunwayCell("Staff & exp delta", costDelta || 0, costDelta ? fmtMoney(costDelta) : "—", { color: costDelta >= 0 ? "#047857" : "#b91c1c" })}

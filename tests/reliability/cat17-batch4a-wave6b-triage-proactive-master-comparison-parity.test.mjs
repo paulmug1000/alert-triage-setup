@@ -3182,3 +3182,159 @@ test("Cat17.15: checkAndSyncClientSheetBridge read-after-write baseline guard ab
   const sheetAfter = h.rawSheets.__getBook(f.clientSheetId)?.sheets?.find((s) => s.properties.title === "Outgoings");
   assert.equal(sheetAfter?.values?.[14]?.[28], 999.5, "Sheet edit 999.5 must never be overwritten on failure");
 });
+
+test("Cat17.16: handleClassifyPLCategory must not clobber finalized months via stale PLComp!F87:K87 checkboxes or emit false-positive P&L outgoings updated alerts", async () => {
+  const f = makeWave6bPureRelFixture();
+  f.tables.pulse_nb_to_find[0].outgoings_rollups = {
+    rowCount: 310,
+    rows: {
+      0: { 0: "Category" },
+      123: { 0: "Other expenses" },
+      226: { 0: "Total other expenses" },
+    },
+  };
+  f.tables.pulse_master_sync_configs[0].pl_headers = [
+    "Description", "Jan 26", "Feb 26", "Mar 26", "Apr 26", "May 26", "Jun 26",
+    "Jul 26", "Aug 26", "Sep 26", "Oct 26", "Nov 26", "Dec 26",
+  ];
+  f.tables.pulse_master_sync_configs[0].pl_comp_meta = {
+    headerRow: ["Mapping", "Pull P&L:", "", "", "", "Jul 26", "Aug 26", "Sep 26", "Oct 26", "Nov 26", "Dec 26"],
+    headerRows: [["PLComp"], ["", "Category"]],
+    rowCount: 230,
+    seedColsAtoE: (() => {
+      const s = Array.from({ length: 230 }, () => ["", "", "", "", ""]);
+      s[179][1] = "Bank Fees";
+      return s;
+    })(),
+    // Stale checkboxes ticked for all 6 PLComp!F87:K87 months (including finalized 2026-11)
+    extraCells: [
+      [86, 5, true],
+      [86, 6, true],
+      [86, 7, true],
+      [86, 8, true],
+      [86, 9, true],
+      [86, 10, true],
+    ],
+  };
+  f.tables.accounting_pl_lines = [
+    {
+      id: makeSyntheticUuid(97910),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      source_tab: "PLFromApp",
+      row_kind: "account",
+      sheet_row_num: 2,
+      sort_order: 2,
+      account_name: "600 - Office",
+      raw_row: ["600 - Office", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1808.98, 0],
+      monthly_amounts: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1808.98, 0],
+    },
+    {
+      id: makeSyntheticUuid(97911),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      source_tab: "PLFromApp",
+      row_kind: "account",
+      sheet_row_num: 3,
+      sort_order: 3,
+      account_name: "Bank Fees",
+      raw_row: ["Bank Fees", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2],
+      monthly_amounts: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2],
+    },
+  ];
+  // Finalized 2026-11 already holds P&L (1808.98) + unreconciled Courier Ltd (100.00) = 1908.98
+  f.tables.pulse_outgoing_items[0].monthly_ym_amounts = { "2026-11": 1908.98 };
+  f.tables.pulse_outgoing_items[0].monthly_amounts = { "28": 1908.98 };
+  f.tables.pulse_outgoing_period_transactions = [
+    {
+      id: makeSyntheticUuid(97920),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      period_ym: "2026-11",
+      txn_index: 0,
+      txn_date: "20-Nov-26",
+      category: "600 - Office",
+      supplier_desc: "Courier Ltd",
+      reference: "UNRECON",
+      net_amount: 100,
+      vat_amount: 20,
+      gross_amount: 120,
+      paid_date: "20-Nov-26",
+      is_unreconciled: true,
+    },
+    {
+      id: makeSyntheticUuid(97921),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      period_ym: "2026-11",
+      txn_index: 1,
+      txn_date: "30-Nov-26",
+      category: "600 - Office",
+      supplier_desc: "Journal / adjustment (from P&L)",
+      reference: "P&L",
+      net_amount: 1808.98,
+      vat_amount: 0,
+      gross_amount: 1808.98,
+      paid_date: "",
+      is_unreconciled: false,
+    },
+  ];
+  f.tables.pulse_master_sync_configs[0].script_properties = {
+    PL_TXN_FINGERPRINTS: JSON.stringify({
+      "2026-11": { count: 0, netSum: 0, catSig: "", depChecked: true, lastCheckedAt: Date.now() },
+    }),
+  };
+
+  const h = makeStrictHarness(f);
+  clearAllCaches();
+
+  const res = await handleClassifyPLCategory(null, {
+    clientName: f.clientName,
+    categoryName: "Bank Fees",
+    classification: "non_delivery_expense",
+    masterSheetId: f.masterSheetId,
+    clientSheetId: f.clientSheetId,
+    userEmail: ADMIN_USER.email,
+    isAdmin: true,
+  });
+  assert.equal(res.success, true);
+  assert.equal(res.handledRelational, true);
+  await drainPendingWaitUntilTasks();
+
+  // 1. "Bank Fees" was provisioned & cleared from quarantine
+  const bankFeesOut = h.supabase
+    .__getRows("pulse_outgoing_items")
+    .find((it) => it.section === "expense" && String(it.name || "").trim() === "Bank Fees");
+  assert.ok(bankFeesOut, "Bank Fees should be provisioned in pulse_outgoing_items");
+  const tkiAfter = h.supabase.__getRows("tenant_key_info")[0];
+  assert.equal(tkiAfter?.connector_state?.pl_comp_meta?.seedColsAtoE?.[179]?.[1], "", "Bank Fees cleared from quarantine");
+
+  // 2. Finalized month 2026-11 on "600 - Office" retains 1908.98 (never stripped to 1808.98)
+  const officeOut = h.supabase
+    .__getRows("pulse_outgoing_items")
+    .find((it) => it.section === "expense" && String(it.name || "").trim() === "600 - Office");
+  assert.equal(Number(officeOut?.monthly_ym_amounts?.["2026-11"]), 1908.98, "Finalized month must retain P&L + unreconciled total");
+
+  // 3. Zero false-positive "P&L outgoings updated:" automation logs and zero pushOutgoings execution logs
+  const autoLogs = h.supabase.__getRows("pulse_automation_logs");
+  const falsePositiveOutgoingsLogs = autoLogs.filter((l) =>
+    String(l?.summary || "").toLowerCase().startsWith("p&l outgoings updated:")
+  );
+  assert.equal(
+    falsePositiveOutgoingsLogs.length,
+    0,
+    `Expected 0 false-positive 'P&L outgoings updated:' logs, got: ${JSON.stringify(falsePositiveOutgoingsLogs)}`
+  );
+  const execLogs = h.supabase.__getRows("pulse_execution_logs");
+  assert.equal(
+    execLogs.some((e) => /pushOutgoings/i.test(String(e?.function_name || ""))),
+    false,
+    "handleClassifyPLCategory must not run pushOutgoingsToClientSheet"
+  );
+  assert.equal(
+    execLogs.some((e) => String(e?.function_name || "") === "syncExpenseTransactionBreakdownToClientSheet_"),
+    true,
+    "handleClassifyPLCategory must run syncExpenseTransactionBreakdownToClientSheet_"
+  );
+  assert.equal(h.rawSheets.__calls.length, 0, "Cat17.16 must make 0 Google Sheets API calls");
+});

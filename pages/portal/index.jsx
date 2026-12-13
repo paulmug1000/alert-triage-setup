@@ -747,7 +747,7 @@ export default function PortalPage({
 
   useEffect(() => {
     if (activeView === "invoices" && selectedClient?.clientId) {
-      if (!invoicesData && !loadingInvoices && !invoicesError) {
+      if ((!invoicesData || invoicesData._schemaV !== 5) && !loadingInvoices && !invoicesError) {
         fetchInvoices(selectedClient, false);
       }
     }
@@ -1564,13 +1564,23 @@ export default function PortalPage({
       cashflowData?.showExpansionBreakdowns ??
       keyData?.showExpansionBreakdowns) !== false;
 
+  const [cachedCurrencySymbol, setCachedCurrencySymbol] = useState(null);
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      const sym = window.currencySymbol || localStorage.getItem("pulse_currency_symbol") || null;
+      if (sym) setCachedCurrencySymbol(sym);
+    } catch { }
+  }, []);
+
   const rawSymbol =
     payload?.clientInfo?.currencySymbol ||
     payload?.currencySymbol ||
+    invoicesData?.currencySymbol ||
     keyData?.currencySymbol ||
     performanceData?.currencySymbol ||
     selectedClient?.currencySymbol ||
-    (typeof window !== "undefined" ? window.currencySymbol || (function () { try { return localStorage.getItem("pulse_currency_symbol"); } catch { return null; } })() : null) ||
+    cachedCurrencySymbol ||
     "£";
   const currencySymbol =
     rawSymbol === "EUR" ? "€" : rawSymbol === "GBP" ? "£" : rawSymbol === "USD" ? "$" : rawSymbol;
@@ -1578,6 +1588,7 @@ export default function PortalPage({
   const thousandsSeparator =
     payload?.clientInfo?.thousandsSeparator ||
     payload?.thousandsSeparator ||
+    invoicesData?.thousandsSeparator ||
     keyData?.thousandsSeparator ||
     performanceData?.thousandsSeparator ||
     selectedClient?.thousandsSeparator ||
@@ -1926,6 +1937,25 @@ export default function PortalPage({
                   error={keyDataError}
                   onRefresh={handleRefreshKeyData}
                   onAfterCrmSync={handleAfterCrmSync}
+                  onNavigateToInvoice={(invRef) => {
+                    if (typeof window !== "undefined") {
+                      try {
+                        const baseUrl = buildPortalViewSwitchUrl(
+                          window.location.pathname,
+                          window.location.search,
+                          "invoices",
+                          { stripViewParams: true }
+                        );
+                        const u = new URL(baseUrl, window.location.origin);
+                        u.searchParams.set("period", "all");
+                        u.searchParams.set("prePulse", "1");
+                        const cleanRef = String(invRef || "").replace(/^['#]+/, "").trim();
+                        if (cleanRef) u.searchParams.set("q", cleanRef);
+                        window.history.pushState({ view: "invoices" }, "", `${u.pathname}${u.search}`);
+                      } catch { }
+                    }
+                    setActiveView("invoices");
+                  }}
                   isReadOnly={isReadOnly}
                 />
               )}
@@ -1951,6 +1981,7 @@ export default function PortalPage({
                           { stripViewParams: true }
                         );
                         const u = new URL(baseUrl, window.location.origin);
+                        u.searchParams.set("completed", "1");
                         if (jobQuery) u.searchParams.set("q", String(jobQuery));
                         window.history.pushState({ view: "jobs" }, "", `${u.pathname}${u.search}`);
                       } catch { }

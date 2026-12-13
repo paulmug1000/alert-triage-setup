@@ -756,7 +756,7 @@ export default function AssignAccountingItemsModal({
       <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
         {isInvoice ? (
           <span style={{ fontSize: "13px", fontWeight: 700, color: "#0047AB" }}>
-            #{item.invoiceNo}
+            {String(item.invoiceNo || "").replace(/^#/, "")}
           </span>
         ) : (
           <span style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
@@ -1464,7 +1464,7 @@ export default function AssignAccountingItemsModal({
                             }}
                           >
                             <div style={{ fontSize: "12.5px", color: "#78350f", lineHeight: 1.45 }}>
-                              Move {isInvoice ? `invoice #${item.invoiceNo}` : `"${item.displayDescription || item.description}"`} ({fmtMoney(item.amount, currencySymbol)}) from <strong>{sourceDesc}</strong> to <strong>{targetJob?.jobName}</strong>?
+                              Move {isInvoice ? `invoice ${String(item.invoiceNo || "").replace(/^#/, "")}` : `"${item.displayDescription || item.description}"`} ({fmtMoney(item.amount, currencySymbol)}) from <strong>{sourceDesc}</strong> to <strong>{targetJob?.jobName}</strong>?
                             </div>
                             {moveOverruns && (
                               <label style={{ display: "flex", alignItems: "center", gap: "7px", fontSize: "12px", color: "#1e293b", cursor: "pointer" }}>

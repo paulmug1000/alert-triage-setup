@@ -1757,7 +1757,7 @@ function HomeLineChart({
                   strokeLinecap="round"
                   opacity="0.85"
                 >
-                  <title>{label1} Trend</title>
+                  <title>{`${label1} trend`}</title>
                 </line>
               )}
               {gpTrend.length > 0 && (
@@ -1772,7 +1772,7 @@ function HomeLineChart({
                   strokeLinecap="round"
                   opacity="0.85"
                 >
-                  <title>{label2} Trend</title>
+                  <title>{`${label2} trend`}</title>
                 </line>
               )}
               {opTrend.length > 0 && (
@@ -1787,7 +1787,7 @@ function HomeLineChart({
                   strokeLinecap="round"
                   opacity="0.85"
                 >
-                  <title>{label3} Trend</title>
+                  <title>{`${label3} trend`}</title>
                 </line>
               )}
             </g>

@@ -43,6 +43,7 @@ export default function PortalShell({
       ));
   const [openDropdown, setOpenDropdown] = useState(null); // 'perf' | 'cash' | 'keyData' | 'analysis' | 'user' | 'client' | null
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [expandedMobileSection, setExpandedMobileSection] = useState(null); // 'perf' | 'cash' | 'keyData' | 'analysis' | null
   const [navigatingToPma, setNavigatingToPma] = useState(false);
   const [googleSheetModalOpen, setGoogleSheetModalOpen] = useState(false);
   const [googleSheetAutoOpenPicker, setGoogleSheetAutoOpenPicker] = useState(false);
@@ -151,7 +152,7 @@ export default function PortalShell({
     if (e && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && e.button === 0) {
       e.preventDefault();
       setOpenDropdown(null);
-      setMobileMenuOpen(false);
+      closeMobileMenu();
       setNavigatingToPma(targetNav);
       router.push(href).catch(() => {
         setNavigatingToPma(false);
@@ -182,6 +183,7 @@ export default function PortalShell({
         e.stopPropagation();
         setOpenDropdown(null);
         setMobileMenuOpen(false);
+        setExpandedMobileSection(null);
       }
     }
     document.addEventListener("keydown", handleKeyDown, true);
@@ -190,6 +192,20 @@ export default function PortalShell({
     };
   }, [openDropdown, mobileMenuOpen]);
 
+  const closeMobileMenu = () => {
+    setMobileMenuOpen(false);
+    setExpandedMobileSection(null);
+  };
+
+  const toggleMobileMenu = () => {
+    setExpandedMobileSection(null);
+    setMobileMenuOpen(prev => !prev);
+  };
+
+  const toggleMobileSection = (sectionKey) => {
+    setExpandedMobileSection(prev => (prev === sectionKey ? null : sectionKey));
+  };
+
   const toggleDropdown = (name) => {
     setOpenDropdown(prev => (prev === name ? null : name));
   };
@@ -197,7 +213,7 @@ export default function PortalShell({
   const handleNavClick = (viewKey) => {
     onSelectView(viewKey);
     setOpenDropdown(null);
-    setMobileMenuOpen(false);
+    closeMobileMenu();
   };
 
   const getPortalViewHref = (viewKey) => {
@@ -1208,7 +1224,9 @@ export default function PortalShell({
             <button
               type="button"
               className="portal-mobile-toggle"
-              onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
+              onClick={toggleMobileMenu}
+              aria-label="Open menu"
+              aria-expanded={mobileMenuOpen}
               style={{
                 background: "none",
                 border: "none",
@@ -1239,7 +1257,7 @@ export default function PortalShell({
             display: "flex",
             justifyContent: "flex-end"
           }}
-          onClick={() => setMobileMenuOpen(false)}
+          onClick={closeMobileMenu}
         >
           <div
             style={{
@@ -1266,7 +1284,8 @@ export default function PortalShell({
               </div>
               <button
                 type="button"
-                onClick={() => setMobileMenuOpen(false)}
+                onClick={closeMobileMenu}
+                aria-label="Close menu"
                 style={{
                   background: "none",
                   border: "none",
@@ -1280,7 +1299,7 @@ export default function PortalShell({
               </button>
             </div>
 
-            <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem" }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: "0.6rem" }}>
 
               <a
                 href={getPortalViewHref("month")}
@@ -1290,137 +1309,150 @@ export default function PortalShell({
                 Home
               </a>
 
-              {clientName && (
+              <div>
                 <button
                   type="button"
-                  onClick={() => {
-                    setMobileMenuOpen(false);
-                    openAllNotes({ initialFilter: unreadReplyCount > 0 ? "unread" : "all" });
-                  }}
-                  style={{
-                    ...mobileNavItemStyle(false),
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    width: "100%",
-                    fontFamily: "inherit",
-                  }}
+                  onClick={() => toggleMobileSection("perf")}
+                  aria-expanded={expandedMobileSection === "perf"}
+                  aria-controls="portal-mobile-section-perf"
+                  style={mobileSectionButtonStyle(
+                    isViewInGroup(["dashboard", "ytd", "perfBreakdown"]),
+                    expandedMobileSection === "perf"
+                  )}
                 >
-                  <span>Notes</span>
-                  {unreadReplyCount > 0 ? (
-                    <span
-                      style={{
-                        minWidth: "20px",
-                        height: "20px",
-                        padding: "0 6px",
-                        borderRadius: "999px",
-                        background: "#ef4444",
-                        color: "#ffffff",
-                        fontSize: "11px",
-                        fontWeight: 700,
-                        display: "inline-flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                      }}
-                    >
-                      {unreadReplyCount > 9 ? "9+" : unreadReplyCount}
-                    </span>
-                  ) : openNotifyCount > 0 ? (
-                    <span
-                      style={{
-                        minWidth: "20px",
-                        height: "20px",
-                        padding: "0 6px",
-                        borderRadius: "999px",
-                        background: "#fbbf24",
-                        color: "#0f172a",
-                        fontSize: "11px",
-                        fontWeight: 700,
-                        display: "inline-flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                      }}
-                    >
-                      {openNotifyCount > 9 ? "9+" : openNotifyCount}
-                    </span>
-                  ) : null}
+                  <span>Performance</span>
+                  {renderMobileChevron(expandedMobileSection === "perf")}
                 </button>
-              )}
-
-              <div style={mobileSectionHeaderStyle}>Performance</div>
-              <a href={getPortalViewHref("dashboard")} onClick={(e) => handleLinkClick(e, "dashboard")} style={mobileSubItemStyle(activeView === "dashboard")}>
-                Financial year
-              </a>
-              <a href={getPortalViewHref("ytd")} onClick={(e) => handleLinkClick(e, "ytd")} style={mobileSubItemStyle(activeView === "ytd")}>
-                Year-to-date
-              </a>
-              <a href={getPortalViewHref("perfBreakdown")} onClick={(e) => handleLinkClick(e, "perfBreakdown")} style={mobileSubItemStyle(activeView === "perfBreakdown")}>
-                Breakdowns
-              </a>
+                {expandedMobileSection === "perf" && (
+                  <div id="portal-mobile-section-perf" style={mobileSubListStyle}>
+                    <a href={getPortalViewHref("dashboard")} onClick={(e) => handleLinkClick(e, "dashboard")} style={mobileSubItemStyle(activeView === "dashboard")}>
+                      Financial year
+                    </a>
+                    <a href={getPortalViewHref("ytd")} onClick={(e) => handleLinkClick(e, "ytd")} style={mobileSubItemStyle(activeView === "ytd")}>
+                      Year-to-date
+                    </a>
+                    <a href={getPortalViewHref("perfBreakdown")} onClick={(e) => handleLinkClick(e, "perfBreakdown")} style={mobileSubItemStyle(activeView === "perfBreakdown")}>
+                      Breakdowns
+                    </a>
+                  </div>
+                )}
+              </div>
 
               {hasCash && (
-                <>
-                  <div style={mobileSectionHeaderStyle}>Cash</div>
-                  <a href={getPortalViewHref("cash")} onClick={(e) => handleLinkClick(e, "cash")} style={mobileSubItemStyle(activeView === "cash")}>
-                    Cashflow forecast
-                  </a>
-                  <a href={getPortalViewHref("cashBreakdown")} onClick={(e) => handleLinkClick(e, "cashBreakdown")} style={mobileSubItemStyle(activeView === "cashBreakdown")}>
-                    Breakdowns
-                  </a>
-                </>
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => toggleMobileSection("cash")}
+                    aria-expanded={expandedMobileSection === "cash"}
+                    aria-controls="portal-mobile-section-cash"
+                    style={mobileSectionButtonStyle(
+                      isViewInGroup(["cash", "cashBreakdown"]),
+                      expandedMobileSection === "cash"
+                    )}
+                  >
+                    <span>Cash</span>
+                    {renderMobileChevron(expandedMobileSection === "cash")}
+                  </button>
+                  {expandedMobileSection === "cash" && (
+                    <div id="portal-mobile-section-cash" style={mobileSubListStyle}>
+                      <a href={getPortalViewHref("cash")} onClick={(e) => handleLinkClick(e, "cash")} style={mobileSubItemStyle(activeView === "cash")}>
+                        Cashflow forecast
+                      </a>
+                      <a href={getPortalViewHref("cashBreakdown")} onClick={(e) => handleLinkClick(e, "cashBreakdown")} style={mobileSubItemStyle(activeView === "cashBreakdown")}>
+                        Breakdowns
+                      </a>
+                    </div>
+                  )}
+                </div>
               )}
 
-              <div style={mobileSectionHeaderStyle}>Key data</div>
-              <a href={getPortalViewHref("jobs")} onClick={(e) => handleLinkClick(e, "jobs")} style={mobileSubItemStyle(activeView === "jobs")}>
-                Jobs
-              </a>
-              <a href={getPortalViewHref("invoices")} onClick={(e) => handleLinkClick(e, "invoices")} style={mobileSubItemStyle(activeView === "invoices")}>
-                Invoices
-              </a>
-              {isPassThroughMode && (
-                <a href={getPortalViewHref("passthrough")} onClick={(e) => handleLinkClick(e, "passthrough")} style={mobileSubItemStyle(activeView === "passthrough")}>
-                  Pass-through costs
-                </a>
-              )}
-              <a href={getPortalViewHref("contractors")} onClick={(e) => handleLinkClick(e, "contractors")} style={mobileSubItemStyle(activeView === "contractors")}>
-                Contractors
-              </a>
-              <a href={getPortalViewHref("expenses")} onClick={(e) => handleLinkClick(e, "expenses")} style={mobileSubItemStyle(activeView === "expenses")}>
-                Expenses
-              </a>
-              {!isSeniorRestricted && (
-                <>
-                  <a href={getPortalViewHref("salaries")} onClick={(e) => handleLinkClick(e, "salaries")} style={mobileSubItemStyle(activeView === "salaries")}>
-                    Salaries
-                  </a>
-                  <a href={getPortalViewHref("dividends")} onClick={(e) => handleLinkClick(e, "dividends")} style={mobileSubItemStyle(activeView === "dividends")}>
-                    Dividends
-                  </a>
-                </>
-              )}
-              <a href={getPortalViewHref("nbtofind")} onClick={(e) => handleLinkClick(e, "nbtofind")} style={mobileSubItemStyle(activeView === "nbtofind")}>
-                New business to find
-              </a>
+              <div>
+                <button
+                  type="button"
+                  onClick={() => toggleMobileSection("keyData")}
+                  aria-expanded={expandedMobileSection === "keyData"}
+                  aria-controls="portal-mobile-section-keyData"
+                  style={mobileSectionButtonStyle(
+                    isViewInGroup(["jobs", "invoices", "passthrough", "contractors", "expenses", "salaries", "dividends", "nbtofind"]),
+                    expandedMobileSection === "keyData"
+                  )}
+                >
+                  <span>Key data</span>
+                  {renderMobileChevron(expandedMobileSection === "keyData")}
+                </button>
+                {expandedMobileSection === "keyData" && (
+                  <div id="portal-mobile-section-keyData" style={mobileSubListStyle}>
+                    <a href={getPortalViewHref("jobs")} onClick={(e) => handleLinkClick(e, "jobs")} style={mobileSubItemStyle(activeView === "jobs")}>
+                      Jobs
+                    </a>
+                    <a href={getPortalViewHref("invoices")} onClick={(e) => handleLinkClick(e, "invoices")} style={mobileSubItemStyle(activeView === "invoices")}>
+                      Invoices
+                    </a>
+                    {isPassThroughMode && (
+                      <a href={getPortalViewHref("passthrough")} onClick={(e) => handleLinkClick(e, "passthrough")} style={mobileSubItemStyle(activeView === "passthrough")}>
+                        Pass-through costs
+                      </a>
+                    )}
+                    <a href={getPortalViewHref("contractors")} onClick={(e) => handleLinkClick(e, "contractors")} style={mobileSubItemStyle(activeView === "contractors")}>
+                      Contractors
+                    </a>
+                    <a href={getPortalViewHref("expenses")} onClick={(e) => handleLinkClick(e, "expenses")} style={mobileSubItemStyle(activeView === "expenses")}>
+                      Expenses
+                    </a>
+                    {!isSeniorRestricted && (
+                      <>
+                        <a href={getPortalViewHref("salaries")} onClick={(e) => handleLinkClick(e, "salaries")} style={mobileSubItemStyle(activeView === "salaries")}>
+                          Salaries
+                        </a>
+                        <a href={getPortalViewHref("dividends")} onClick={(e) => handleLinkClick(e, "dividends")} style={mobileSubItemStyle(activeView === "dividends")}>
+                          Dividends
+                        </a>
+                      </>
+                    )}
+                    <a href={getPortalViewHref("nbtofind")} onClick={(e) => handleLinkClick(e, "nbtofind")} style={mobileSubItemStyle(activeView === "nbtofind")}>
+                      New business to find
+                    </a>
+                  </div>
+                )}
+              </div>
 
-              <div style={mobileSectionHeaderStyle}>Analysis</div>
-              <a href={getPortalViewHref("scenarios")} onClick={(e) => handleLinkClick(e, "scenarios")} style={mobileSubItemStyle(activeView === "scenarios")}>
-                Scenarios
-              </a>
-              {hasLeadSourceAnalysis && (
-                <a href={getPortalViewHref("leadSourceAnalysis")} onClick={(e) => handleLinkClick(e, "leadSourceAnalysis")} style={mobileSubItemStyle(activeView === "leadSourceAnalysis")}>
-                  Bookings &amp; pipeline
-                </a>
-              )}
-              {hasBudget && (
-                <>
-                  <a href={getPortalViewHref("viewBudget")} onClick={(e) => handleLinkClick(e, "viewBudget")} style={mobileSubItemStyle(activeView === "viewBudget")}>
-                    View budget
-                  </a>
-                  <a href={getPortalViewHref("budgetVariance")} onClick={(e) => handleLinkClick(e, "budgetVariance")} style={mobileSubItemStyle(activeView === "budgetVariance")}>
-                    Budget variance
-                  </a>
-                </>
-              )}
+              <div>
+                <button
+                  type="button"
+                  onClick={() => toggleMobileSection("analysis")}
+                  aria-expanded={expandedMobileSection === "analysis"}
+                  aria-controls="portal-mobile-section-analysis"
+                  style={mobileSectionButtonStyle(
+                    isViewInGroup(["scenarios", "leadSourceAnalysis", "viewBudget", "budgetVariance"]),
+                    expandedMobileSection === "analysis"
+                  )}
+                >
+                  <span>Analysis</span>
+                  {renderMobileChevron(expandedMobileSection === "analysis")}
+                </button>
+                {expandedMobileSection === "analysis" && (
+                  <div id="portal-mobile-section-analysis" style={mobileSubListStyle}>
+                    <a href={getPortalViewHref("scenarios")} onClick={(e) => handleLinkClick(e, "scenarios")} style={mobileSubItemStyle(activeView === "scenarios")}>
+                      Scenarios
+                    </a>
+                    {hasLeadSourceAnalysis && (
+                      <a href={getPortalViewHref("leadSourceAnalysis")} onClick={(e) => handleLinkClick(e, "leadSourceAnalysis")} style={mobileSubItemStyle(activeView === "leadSourceAnalysis")}>
+                        Bookings &amp; pipeline
+                      </a>
+                    )}
+                    {hasBudget && (
+                      <>
+                        <a href={getPortalViewHref("viewBudget")} onClick={(e) => handleLinkClick(e, "viewBudget")} style={mobileSubItemStyle(activeView === "viewBudget")}>
+                          View budget
+                        </a>
+                        <a href={getPortalViewHref("budgetVariance")} onClick={(e) => handleLinkClick(e, "budgetVariance")} style={mobileSubItemStyle(activeView === "budgetVariance")}>
+                          Budget variance
+                        </a>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         </div>
@@ -1643,7 +1675,7 @@ const dropdownItemStyle = (isActive) => ({
 const mobileNavItemStyle = (isActive) => ({
   background: isActive ? "#ffffff" : "rgba(255, 255, 255, 0.12)",
   color: isActive ? "#0047AB" : "#ffffff",
-  border: "none",
+  border: "1px solid transparent",
   padding: "0.75rem 1rem",
   borderRadius: "6px",
   fontSize: "16px",
@@ -1655,14 +1687,67 @@ const mobileNavItemStyle = (isActive) => ({
   boxSizing: "border-box"
 });
 
-const mobileSectionHeaderStyle = {
-  fontSize: "12px",
+const mobileSectionButtonStyle = (isActive, isExpanded) => ({
+  background: isExpanded
+    ? isActive
+      ? "rgba(255, 255, 255, 0.22)"
+      : "rgba(255, 255, 255, 0.2)"
+    : isActive
+      ? "#ffffff"
+      : "rgba(255, 255, 255, 0.12)",
+  color: isActive && !isExpanded ? "#0047AB" : "#ffffff",
+  border: isExpanded
+    ? isActive
+      ? "1px solid rgba(255, 255, 255, 0.45)"
+      : "1px solid rgba(255, 255, 255, 0.28)"
+    : "1px solid transparent",
+  padding: "0.75rem 1rem",
+  borderRadius: "6px",
+  fontSize: "16px",
   fontWeight: 700,
-  color: "rgba(255, 255, 255, 0.6)",
-  textTransform: "uppercase",
-  letterSpacing: "0.5px",
-  marginTop: "8px"
+  textAlign: "left",
+  cursor: "pointer",
+  width: "100%",
+  fontFamily: "inherit",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  gap: "0.5rem",
+  boxSizing: "border-box",
+  transition: "background 0.15s ease, border-color 0.15s ease, color 0.15s ease"
+});
+
+const mobileSubListStyle = {
+  display: "flex",
+  flexDirection: "column",
+  gap: "0.25rem",
+  marginTop: "0.3rem",
+  marginLeft: "0.5rem",
+  paddingLeft: "0.65rem",
+  borderLeft: "2px solid rgba(255, 255, 255, 0.24)"
 };
+
+const renderMobileChevron = (isExpanded) => (
+  <svg
+    width="16"
+    height="16"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2.4"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+    style={{
+      flexShrink: 0,
+      opacity: 0.85,
+      transform: isExpanded ? "rotate(180deg)" : "rotate(0deg)",
+      transition: "transform 0.18s ease"
+    }}
+  >
+    <polyline points="6 9 12 15 18 9" />
+  </svg>
+);
 
 const mobileSubItemStyle = (isActive) => ({
   background: isActive ? "#ffffff" : "transparent",

@@ -186,3 +186,50 @@ test("Cat96.6: Portal Outgoings and Salaries toolbar Edit buttons are icon-only 
     assert.ok(!btnBlock.includes(">Edit<"), `${rel} toolbar Edit button must be icon-only`);
   }
 });
+
+test("Cat96.7: Pulse mobile drawer collapses top-level sections by default and removes Notes item", () => {
+  const shellSrc = readRel("components/portal/PortalShell.jsx");
+  assert.match(
+    shellSrc,
+    /const\s+\[expandedMobileSection,\s*setExpandedMobileSection\]\s*=\s*useState\(null\)/,
+    "PortalShell must initialise expandedMobileSection to null so sections start collapsed"
+  );
+  assert.ok(
+    !/[\u{1F300}-\u{1FAFF}]/u.test(shellSrc),
+    "PortalShell.jsx must not contain decorative emojis"
+  );
+
+  const drawerMarker = "{/* Mobile Drawer Navigation Overlay */}";
+  const mainMarker = "{/* Main Content Area */}";
+  const drawerStart = shellSrc.indexOf(drawerMarker);
+  const mainStart = shellSrc.indexOf(mainMarker);
+  assert.ok(drawerStart !== -1 && mainStart > drawerStart, "Expected Mobile Drawer and Main Content markers in PortalShell.jsx");
+
+  const headerPart = shellSrc.slice(0, drawerStart);
+  const drawerPart = shellSrc.slice(drawerStart, mainStart);
+
+  assert.ok(
+    headerPart.includes("openAllNotes()") && headerPart.includes('aria-label="View all notes"'),
+    "Header Notes icon button must remain intact in PortalShell.jsx"
+  );
+  assert.ok(
+    !drawerPart.includes("openAllNotes") && !drawerPart.includes(">Notes<"),
+    "Mobile drawer must not include a Notes menu item"
+  );
+
+  for (const sectionKey of ["perf", "cash", "keyData", "analysis"]) {
+    assert.ok(
+      drawerPart.includes(`toggleMobileSection("${sectionKey}")`),
+      `Mobile drawer must toggle section "${sectionKey}" on click`
+    );
+    assert.ok(
+      drawerPart.includes(`aria-expanded={expandedMobileSection === "${sectionKey}"}`) &&
+        drawerPart.includes(`aria-controls="portal-mobile-section-${sectionKey}"`),
+      `Mobile drawer section "${sectionKey}" must expose aria-expanded and aria-controls`
+    );
+    assert.ok(
+      drawerPart.includes(`expandedMobileSection === "${sectionKey}" && (`),
+      `Mobile drawer section "${sectionKey}" sub-items must only render when expanded`
+    );
+  }
+});

@@ -786,3 +786,163 @@ export async function consumeCoalescedPlOutgoingsSyncRerun(clientName) {
   } catch { }
   return false;
 }
+
+const RELEASED_QUARANTINE_PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const _pendingReleasedQuarantineByClient = new Map();
+
+function normalizeReleasedCategoryName_(raw) {
+  const norm = String(raw || "").replace(/^\d+\s*[-–]\s*/, "").toLowerCase().trim();
+  if (!norm || RELEASED_QUARANTINE_PROTOTYPE_KEYS.has(norm)) return "";
+  return norm;
+}
+
+/**
+ * Records a P&L category released from quarantine into Outgoings so the
+ * immediately following expense-breakdown sync can still raise a P&L update
+ * alert (including when the Outgoings row was synchronously pre-populated).
+ */
+export async function recordReleasedQuarantineCategory(
+  clientName,
+  { categoryName, prePopulatedBaselineZero = false } = {}
+) {
+  const clientKey = normalizeLockClientKey_(clientName);
+  const normName = normalizeReleasedCategoryName_(categoryName);
+  if (!clientKey || !normName) return false;
+
+  const flag = Boolean(prePopulatedBaselineZero);
+  const token = `${flag ? "1" : "0"}|${normName}`;
+
+  let clientMap = _pendingReleasedQuarantineByClient.get(clientKey);
+  if (!clientMap) {
+    clientMap = new Map();
+    _pendingReleasedQuarantineByClient.set(clientKey, clientMap);
+  }
+  const prev = clientMap.get(normName);
+  const tokens = prev?.tokens ? new Set(prev.tokens) : new Set();
+  tokens.add(token);
+  clientMap.set(normName, {
+    normName,
+    prePopulatedBaselineZero: Boolean(prev?.prePopulatedBaselineZero || flag),
+    tokens,
+  });
+
+  const redisReady = await ensureRedisConnected(300).catch(() => false);
+  if (redisReady && redisClient?.isOpen && typeof redisClient.sAdd === "function") {
+    const redisKey = `pulse:pl_released_quarantine:${clientKey}`;
+    try {
+      await redisClient.sAdd(redisKey, token);
+      if (typeof redisClient.expire === "function") {
+        await redisClient.expire(redisKey, 600).catch(() => {});
+      }
+    } catch { }
+  }
+
+  return true;
+}
+
+/**
+ * Reads pending released-quarantine category markers for a client without
+ * consuming them (call `acknowledgeReleasedQuarantineCategories` after commit).
+ */
+export async function peekReleasedQuarantineCategories(clientName) {
+  const clientKey = normalizeLockClientKey_(clientName);
+  if (!clientKey) return [];
+
+  const merged = new Map();
+  const mergeItem = (normName, prePopulatedBaselineZero, rawToken = null) => {
+    if (!normName || RELEASED_QUARANTINE_PROTOTYPE_KEYS.has(normName)) return;
+    const prev = merged.get(normName);
+    const tokens = prev?._tokens ? new Set(prev._tokens) : new Set();
+    if (rawToken) tokens.add(rawToken);
+    merged.set(normName, {
+      normName,
+      prePopulatedBaselineZero: Boolean(prev?.prePopulatedBaselineZero || prePopulatedBaselineZero),
+      _tokens: [...tokens],
+    });
+  };
+
+  const localMap = _pendingReleasedQuarantineByClient.get(clientKey);
+  if (localMap) {
+    for (const entry of localMap.values()) {
+      for (const tok of entry.tokens || []) {
+        mergeItem(entry.normName, entry.prePopulatedBaselineZero, tok);
+      }
+      if (!entry.tokens || entry.tokens.size === 0) {
+        mergeItem(entry.normName, entry.prePopulatedBaselineZero);
+      }
+    }
+  }
+
+  const redisReady = await ensureRedisConnected(300).catch(() => false);
+  if (redisReady && redisClient?.isOpen && typeof redisClient.sMembers === "function") {
+    const redisKey = `pulse:pl_released_quarantine:${clientKey}`;
+    try {
+      const members = await redisClient.sMembers(redisKey);
+      for (const rawTok of members || []) {
+        const m = String(rawTok || "").match(/^([01])\|(.+)$/);
+        if (!m) continue;
+        const normName = normalizeReleasedCategoryName_(m[2]);
+        if (!normName) continue;
+        mergeItem(normName, m[1] === "1", String(rawTok));
+      }
+    } catch { }
+  }
+
+  return [...merged.values()];
+}
+
+/**
+ * Removes only the exact peeked released-quarantine entries/tokens after commit
+ * so concurrent classifications arriving during an in-flight sync are preserved.
+ */
+export async function acknowledgeReleasedQuarantineCategories(clientName, entries = []) {
+  const clientKey = normalizeLockClientKey_(clientName);
+  if (!clientKey || !Array.isArray(entries) || entries.length === 0) return;
+
+  const tokensToRemove = new Set();
+  const localMap = _pendingReleasedQuarantineByClient.get(clientKey);
+
+  for (const entry of entries) {
+    const normName = normalizeReleasedCategoryName_(
+      typeof entry === "string" ? entry : (entry?.normName || entry?.cleanName || entry?.categoryName)
+    );
+    const entryTokens = Array.isArray(entry?._tokens) ? entry._tokens.filter(Boolean) : [];
+    for (const t of entryTokens) tokensToRemove.add(t);
+
+    if (localMap && normName && localMap.has(normName)) {
+      const cur = localMap.get(normName);
+      if (entryTokens.length > 0 && cur?.tokens instanceof Set) {
+        for (const t of entryTokens) cur.tokens.delete(t);
+        if (cur.tokens.size === 0) {
+          localMap.delete(normName);
+        } else {
+          cur.prePopulatedBaselineZero = Array.from(cur.tokens).some((t) => t.startsWith("1|"));
+        }
+      } else if (!cur?.prePopulatedBaselineZero || entry?.prePopulatedBaselineZero) {
+        localMap.delete(normName);
+      }
+    }
+  }
+
+  if (localMap && localMap.size === 0) {
+    _pendingReleasedQuarantineByClient.delete(clientKey);
+  }
+
+  if (tokensToRemove.size > 0 && redisClient?.isOpen && typeof redisClient.sRem === "function") {
+    const redisKey = `pulse:pl_released_quarantine:${clientKey}`;
+    await redisClient.sRem(redisKey, [...tokensToRemove]).catch(() => {});
+  }
+}
+
+export async function clearReleasedQuarantineCategoriesForTest_(clientName = "") {
+  if (clientName) {
+    const clientKey = normalizeLockClientKey_(clientName);
+    if (!clientKey) return;
+    _pendingReleasedQuarantineByClient.delete(clientKey);
+    if (redisClient?.isOpen && typeof redisClient.del === "function") {
+      await redisClient.del(`pulse:pl_released_quarantine:${clientKey}`).catch(() => {});
+    }
+    return;
+  }
+  _pendingReleasedQuarantineByClient.clear();
+}

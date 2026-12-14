@@ -334,6 +334,9 @@ function TriageSystemContent({
       setSettingsClientName(query.client);
       setDbClientName(query.client);
       setCrossCheckClientName(query.client);
+      if (query.nav === "alerts" || asPath.toLowerCase().includes("/alerts")) {
+        deepLinkAlertsClientRef.current = query.client;
+      }
     }
     if (query.month && typeof query.month === "string") {
       setCrossCheckMonth(query.month);
@@ -1082,6 +1085,12 @@ function TriageSystemContent({
     }
   }, []);
 
+  const deepLinkAlertsClientRef = useRef(
+    typeof window !== "undefined"
+      ? (new URLSearchParams(window.location.search).get("client") || "")
+      : (initialQuery?.client || "")
+  );
+
   const handleNavHome = () => navigateWithGuard(() => { fireOutgoingsPullIfPending(); setActiveNav("home"); });
   const lastManagedAlertSelectionRef = useRef("");
   const handleNavAlerts = () => navigateWithGuard(() => {
@@ -1099,6 +1108,7 @@ function TriageSystemContent({
         triageEngine.selectClient(match);
       }
     } else {
+      deepLinkAlertsClientRef.current = "";
       setScreen("clientSelection");
     }
   });
@@ -1123,16 +1133,10 @@ function TriageSystemContent({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeNav, managedClient, triageEngine.sessionId, allOutgoingsClients, triageEngine.clientsWithFlags]);
 
-  const deepLinkAlertsClientRef = useRef(
-    typeof window !== "undefined"
-      ? (new URLSearchParams(window.location.search).get("client") || "")
-      : (initialQuery?.client || "")
-  );
-
   // One-time auto-selection when arriving at /pma/alerts?client=<name> (e.g. from daily digest link)
   useEffect(() => {
     if (activeNav !== "alerts" || managedClient || !triageEngine.sessionId) return;
-    const requested = String(deepLinkAlertsClientRef.current || router?.query?.client || "").trim();
+    const requested = String(deepLinkAlertsClientRef.current || "").trim();
     if (!requested) return;
     const targetLower = requested.toLowerCase();
     const candidates = [
@@ -1149,7 +1153,7 @@ function TriageSystemContent({
       deepLinkAlertsClientRef.current = "";
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeNav, managedClient, triageEngine.sessionId, triageEngine.clientsWithFlags, triageEngine.isLoading, allOutgoingsClients, router?.query?.client]);
+  }, [activeNav, managedClient, triageEngine.sessionId, triageEngine.clientsWithFlags, triageEngine.isLoading, allOutgoingsClients]);
   const refreshPmaNotesCount = useCallback(async () => {
     if (!isAuthenticated || authChecking || isPulseOnly || user?.isReadOnly) return;
     try {

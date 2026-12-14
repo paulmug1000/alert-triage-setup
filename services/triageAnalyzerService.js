@@ -4058,6 +4058,7 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
             alertSummary: dupSummary, cachedOptionsJSON: JSON.stringify(dupOptions), status: "cached",
           });
         }
+        await syncRefreshedAlertOptionsToRedis_(alert, fingerprintHash, dupOptions);
         return res.status(200).json({
           success: true,
           options: dupOptions,
@@ -4638,6 +4639,7 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
             alertSummary: mismatchSummary, cachedOptionsJSON: JSON.stringify(options), status: "cached",
           });
         }
+        await syncRefreshedAlertOptionsToRedis_(alert, fingerprintHash, options);
         return res.status(200).json({
           success: true,
           options,
@@ -4701,6 +4703,7 @@ Return JSON array with optionId, title, matchType (ignore|create_new), matchingD
           alertSummary: fallbackSummary, cachedOptionsJSON: JSON.stringify(fallbackOptions), status: "cached",
         });
       }
+      await syncRefreshedAlertOptionsToRedis_(alert, fingerprintHash, fallbackOptions);
       return res.status(200).json({
         success: true,
         options: fallbackOptions,
@@ -5670,6 +5673,7 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
       const aiInvSummary = `${DocLabel} ${invoiceRef} ${invClient} - ${invJob}`;
       if (memoryRow) { await updateAlertMemoryRow(sheets, automationCommanderSheetId, memoryRow.rowIndex, { ...memoryRow, cachedOptionsJSON: JSON.stringify(aiInvOptions) }); }
       else { await appendAlertMemoryRow(sheets, automationCommanderSheetId, { fingerprintHash, alertType: "invoice", clientName: alert.clientName || "", alertSummary: aiInvSummary, cachedOptionsJSON: JSON.stringify(aiInvOptions), status: "cached" }); }
+      await syncRefreshedAlertOptionsToRedis_(alert, fingerprintHash, aiInvOptions);
       return res.status(200).json({
         success: true,
         options: aiInvOptions,
@@ -6166,6 +6170,7 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
             invClientWords,
             invJobWords,
             retainerDurationMode,
+            isCreditNote: isCn,
           });
           console.log(`  ℹ️ Pipeline informational scan found ${options.length} potential match(es)`);
         }

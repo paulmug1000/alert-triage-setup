@@ -66,6 +66,7 @@ import {
   DEFAULT_STALE_PUSH_DAYS,
   parseStalePushDays,
   normalizeAlertNotesFromSnapshot,
+  isCreditNoteAlert,
 } from "../utils/helpers.js";
 import { safeCompareSecret } from "./authService.js";
 import { getCanonicalAcSheetId } from "./userPermissions.js";
@@ -5062,6 +5063,113 @@ export async function handleRunFlagSweep(req, res, sheets) {
   }
 }
 
+export function isCachedDiscrepancyRowPendingRebuild_(r) {
+  if (!r || (r.status !== "cached" && r.status !== "pending_automation") || r.category !== "discrepancy") {
+    return false;
+  }
+  if (Object.prototype.hasOwnProperty.call(AUTOLOG_TYPE_PATTERNS, r.alertType)) {
+    return false;
+  }
+  if (!r.cachedOptionsJSON) return true;
+
+  let parsed = null;
+  try {
+    parsed = JSON.parse(r.cachedOptionsJSON);
+  } catch (e) {
+    return true;
+  }
+  if (!Array.isArray(parsed)) return true;
+
+  if (isMissingItemAlertForPipelineCheck_(r) && hasPipelineOrEmptyMissingOptions_(parsed)) {
+    return true;
+  }
+  if (parsed.length > 0 && parsed.every(o => !o || !o.title)) {
+    return true;
+  }
+
+  let snap = {};
+  try {
+    snap = JSON.parse(r.dataSnapshot || "{}");
+  } catch (_) {
+    snap = {};
+  }
+
+  const at = String(r.alertType || "");
+  const isInv = at === "invoiceDashboardDiscr" || at === "invoice" || at.startsWith("invoice");
+  const hasSnapFlags = Array.isArray(snap?.data?.flags);
+  const isInvMismatch = isInv && hasSnapFlags && String(snap.data.flags[0] || "").trim() !== "1";
+  const isDupInvoice = isInv && Boolean(
+    snap?.isDuplicateInvoice ||
+    String(snap?.data?.flags?.[4] || "").trim() === "1" ||
+    (Array.isArray(snap?.spreadsheetItems) && snap.spreadsheetItems.length > 1)
+  );
+  const isCreditNote = isInv && (isCreditNoteAlert(snap) || /^credit note\b/i.test(String(r.alertSummary || "").trim()));
+  const isCrmMismatch = (at.startsWith("crm") || at === "crm" || snap?.type === "crm") && snap?.subType === "field_mismatch";
+  const isExp = at === "contractorsDashboardDiscr" || at === "passThroughDashboardDiscr" || at === "expenseDashboardDiscr" || at === "expense";
+  const isExpMismatch = isExp && hasSnapFlags && String(snap.data.flags[0] || "").trim() !== "1";
+
+  if (isInvMismatch && !isDupInvoice && (parsed.length < 2 || parsed.length > 3 || !parsed.some(o => o?.matchType === "ignore"))) {
+    return true;
+  }
+  if (isInvMismatch && !isDupInvoice) {
+    const isCachedAmtOption = parsed.some(o =>
+      o?.matchType === "existing_job" &&
+      Array.isArray(o.recommendedActions) &&
+      o.recommendedActions.some(a => /\bwrite\s+[\d.,]+\s+to\s+(?:AP|AW|BD)\d+\b/i.test(String(a)))
+    );
+    if (isCachedAmtOption && !parsed.some(o => o?.revenueMatchChecked === true)) return true;
+
+    const isCachedVatOption = parsed.some(o =>
+      /\bvat\b/i.test(String(o?.title || "")) ||
+      (Array.isArray(o?.recommendedActions) && o.recommendedActions.some(a => /\bwrite\s+(?:yes|no)\s+to\s+AI\d+\b/i.test(String(a))))
+    );
+    if (isCachedVatOption && !parsed.some(o => o?.vatScopeChecked === true)) return true;
+  }
+  if (isDupInvoice && (
+    !parsed.some(o =>
+      o?.matchType === "delete" ||
+      o?.matchType === "delete_and_update" ||
+      o?.rechargedFix === true ||
+      String(o?.title || "").includes("Clear invoice") ||
+      String(o?.title || "").includes("Clear credit note")
+    ) ||
+    !parsed.some(o => o?.matchType === "ignore")
+  )) {
+    return true;
+  }
+  if (isCrmMismatch && parsed.length !== 2) return true;
+  if (isExpMismatch && (parsed.length === 0 || parsed.length > 2)) return true;
+
+  const isStale = parsed.some(opt => {
+    const cachedStartDate = String(opt?.matchingDetails?.unmatchedJobSummary?.startDate ?? "").trim();
+    if (/^\d{5}(?:\.\d+)?$/.test(cachedStartDate)) return true;
+    const title = String(opt.title || "").toLowerCase();
+    if (title.includes("no confident automatic match") || (title.includes("manual investigation") && (title.includes("no confident") || title.includes("automatic match")))) return true;
+    if (isInv && opt.title && opt.title.includes("CREATE NEW")) return true;
+    if (opt.title && (title.includes("321 - subcontractors") || (title.includes("outgoings vendor") && (/"\s*\d+\s*-/.test(title) || /outgoings vendor "[^"]*[\(\[]/i.test(opt.title))))) return true;
+    if (r.alertType === "passThroughDashboardDiscr" && opt.matchType === "category") return true;
+    if (opt.matchType === "existing_job" || opt.matchType === "job") {
+      if (opt.jobRowsData && opt.jobRowsData.length > 0) {
+        const r0 = opt.jobRowsData[0] || {};
+        const hasRev = r0.revenue && String(r0.revenue).trim() !== "" && String(r0.revenue).trim() !== "0";
+        const hasDates = Boolean(r0.startDate || r0.endDate);
+        const hasType = Boolean(r0.projectRetainer);
+        if (!hasRev && !hasDates && !hasType) return true;
+      }
+    }
+    if (isCreditNote) {
+      const cnText = `${opt.title || ""} ${opt.explanation || ""} ${opt.actionButtonText || ""}`;
+      if (/£-\d/.test(cnText) || (!isInvMismatch && /\binvoice\b/i.test(cnText) && !/\bcredit note\b/i.test(cnText))) return true;
+    }
+    if (isInvMismatch && !isDupInvoice && (!opt.actionButtonText || String(opt.actionButtonText).includes("Mark as reviewed") || String(opt.actionButtonText).includes("Mark as resolved") || opt.matchType === "info")) return true;
+    if (isCrmMismatch && (!opt.actionButtonText || String(opt.actionButtonText).includes("Mark as reviewed") || opt.matchType === "info")) return true;
+    if (isExpMismatch && (!opt.actionButtonText || String(opt.actionButtonText).includes("Mark as reviewed") || opt.matchType === "info")) return true;
+    return false;
+  });
+
+  return isStale;
+}
+
 export async function handleBuildCachedAlertOptions(req, res, sheets) {
   const { secret: buildSecret, automationCommanderSheetId: acIdBuild } = req.body;
   const expectedCronSecret = (process.env.CRON_SECRET || "").trim();
@@ -5097,39 +5205,7 @@ export async function handleBuildCachedAlertOptions(req, res, sheets) {
     await ensureAlertMemoryTab(sheets, acIdBuild);
     const memoryRows = await readAlertMemory(sheets, acIdBuild, { bypassCache: true });
 
-    const pending = memoryRows.filter(r => {
-      if ((r.status !== "cached" && r.status !== "pending_automation") || r.category !== "discrepancy") return false;
-      if (Object.prototype.hasOwnProperty.call(AUTOLOG_TYPE_PATTERNS, r.alertType)) return false;
-      if (!r.cachedOptionsJSON) return true;
-      try {
-        const parsed = JSON.parse(r.cachedOptionsJSON);
-        if (!Array.isArray(parsed)) return true;
-        if (isMissingItemAlertForPipelineCheck_(r) && hasPipelineOrEmptyMissingOptions_(parsed)) {
-          return true;
-        }
-        const isStale = parsed.some(opt => {
-          const title = String(opt.title || "").toLowerCase();
-          if (title.includes("no confident automatic match") || (title.includes("manual investigation") && (title.includes("no confident") || title.includes("automatic match")))) return true;
-          const isInv = r.alertType?.startsWith("invoice") || r.alertType === "invoice";
-          if (isInv && opt.title && opt.title.includes("CREATE NEW")) return true;
-          if (opt.title && (title.includes("321 - subcontractors") || (title.includes("outgoings vendor") && (/"\s*\d+\s*-/.test(title) || /outgoings vendor "[^"]*[\(\[]/i.test(opt.title))))) return true;
-          if (r.alertType === "passThroughDashboardDiscr" && opt.matchType === "category") return true;
-          if (opt.matchType === "existing_job" || opt.matchType === "job") {
-            if (opt.jobRowsData && opt.jobRowsData.length > 0) {
-              const r0 = opt.jobRowsData[0] || {};
-              const hasRev = r0.revenue && String(r0.revenue).trim() !== "" && String(r0.revenue).trim() !== "0";
-              const hasDates = Boolean(r0.startDate || r0.endDate);
-              const hasType = Boolean(r0.projectRetainer);
-              if (!hasRev && !hasDates && !hasType) return true;
-            }
-          }
-          return false;
-        });
-        return isStale;
-      } catch (e) {
-        return true;
-      }
-    });
+    const pending = memoryRows.filter(isCachedDiscrepancyRowPendingRebuild_);
     console.log(`build_cached_alert_options: ${pending.length} rows pending options`);
 
     const groups = new Map();

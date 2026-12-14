@@ -28,6 +28,31 @@ export const GLOBAL_STYLES = `
       padding: 16px 16px 48px !important;
     }
   }
+  @media (max-width: 640px) {
+    .pma-client-alert-header {
+      flex-wrap: nowrap !important;
+      align-items: flex-start !important;
+    }
+    .pma-client-alert-name {
+      flex: 1 1 auto !important;
+      min-width: 0 !important;
+    }
+    .pma-client-tier-badges {
+      flex-wrap: nowrap !important;
+      flex-shrink: 0 !important;
+      gap: 4px !important;
+    }
+    .pma-client-tier-label {
+      display: none !important;
+    }
+    .pma-client-tier-pill {
+      padding: 1px 6px !important;
+      min-width: 20px !important;
+      text-align: center !important;
+      font-weight: 700 !important;
+      line-height: 1.35 !important;
+    }
+  }
   @media (orientation: landscape) and (max-height: 520px), (orientation: landscape) and (max-width: 1024px) {
     .pma-topbar,
     .pma-navbar,

@@ -1490,6 +1490,7 @@ export async function computeExpenseTransactionBreakdownEdits_({
   nowDate = new Date(),
   fetchSingleMonthPlFn = null,
   allowQuarantine = true,
+  releasedQuarantineCategories = [],
 } = {}) {
   if (!Array.isArray(outgoingsValues) || outgoingsValues.length === 0) {
     return { success: false, error: "'Outgoings' tab not found in Client Sheet" };
@@ -2029,6 +2030,16 @@ export async function computeExpenseTransactionBreakdownEdits_({
       ? categoryRangeEndRow - categoryRangeStartRow + 1
       : 0;
 
+  const releasedCategoryMap = new Map();
+  for (const item of Array.isArray(releasedQuarantineCategories) ? releasedQuarantineCategories : []) {
+    const rawName = typeof item === "string" ? item : (item?.normName || item?.cleanName || item?.categoryName);
+    const norm = String(rawName || "").replace(/^\d+\s*[-–]\s*/, "").toLowerCase().trim();
+    if (!norm || PROTOTYPE_KEYS.has(norm)) continue;
+    const prev = releasedCategoryMap.get(norm);
+    const prePopZero = Boolean(prev?.prePopulatedBaselineZero || (typeof item === "object" && item?.prePopulatedBaselineZero));
+    releasedCategoryMap.set(norm, { normName: norm, prePopulatedBaselineZero: prePopZero });
+  }
+
   for (let c = 0; c < headers.length; c++) {
     const hDate = parseHeaderDate_(headers[c]);
     if (!hDate || hDate < cutoffDate || hDate > futureCutoff) continue;
@@ -2436,9 +2447,12 @@ export async function computeExpenseTransactionBreakdownEdits_({
       const existingCellF = formulasGrid[cat.rowIdx]?.[c];
       const hasExistingFormula = typeof existingCellF === "string" && existingCellF.startsWith("=");
       const didCategoryChange = Math.abs(curCatVal - targetVal) > 0.01;
+      const releasedInfo = !isSystemRecharged ? releasedCategoryMap.get(cat.normName) || null : null;
+      const effectiveBeforeVal = releasedInfo?.prePopulatedBaselineZero ? 0 : curCatVal;
+      const didLoggableChange = Math.abs(effectiveBeforeVal - targetVal) > 0.01;
 
       if (!isSystemRecharged || didCategoryChange) {
-        monthOutgoingsBefore += curCatVal;
+        monthOutgoingsBefore += effectiveBeforeVal;
         monthOutgoingsAfter += didCategoryChange ? targetVal : curCatVal;
       }
 
@@ -2449,25 +2463,31 @@ export async function computeExpenseTransactionBreakdownEdits_({
         if (isPlAuthoritative && !isSystemRecharged) {
           overwrittenFormulaRows.add(cat.rowIdx);
         }
-        const delta = targetVal - curCatVal;
-        const reasonLines = buildOutgoingsCategoryChangeLines_(
-          cat,
-          monthKey,
-          curCatVal,
-          targetVal,
-          monthTxns,
-          plSyncDiffContext
-        );
-        const reasonBlock = reasonLines.length > 0 ? "\n" + reasonLines.join("\n") : "";
-        categoryChanges.push(
-          `• ${cat.name}: ${formatOutgoingsCurrency_(curCatVal)} → ${formatOutgoingsCurrency_(targetVal)} (${formatOutgoingsSignedCurrency_(delta)})${reasonBlock}`
-        );
-        monthNetDelta += delta;
       } else if (isPlAuthoritative && !isSystemRecharged && hasExistingFormula) {
         nextOutgoingsValues[cat.rowIdx][c] = targetVal;
         categoriesDirty = true;
         dirtyCategoryRowNumsSet.add(cat.rowNum);
         overwrittenFormulaRows.add(cat.rowIdx);
+      }
+
+      if (didLoggableChange) {
+        const delta = targetVal - effectiveBeforeVal;
+        const reasonLines = buildOutgoingsCategoryChangeLines_(
+          cat,
+          monthKey,
+          effectiveBeforeVal,
+          targetVal,
+          monthTxns,
+          plSyncDiffContext
+        );
+        const reasonBlock = reasonLines.length > 0 ? "\n" + reasonLines.join("\n") : "";
+        const categoryDisplayLabel = releasedInfo
+          ? `${cat.name} (released from quarantine)`
+          : cat.name;
+        categoryChanges.push(
+          `• ${categoryDisplayLabel}: ${formatOutgoingsCurrency_(effectiveBeforeVal)} → ${formatOutgoingsCurrency_(targetVal)} (${formatOutgoingsSignedCurrency_(delta)})${reasonBlock}`
+        );
+        monthNetDelta += delta;
       }
     }
 

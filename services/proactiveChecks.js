@@ -35,6 +35,7 @@ import {
   acquireCoalescedPlOutgoingsSyncSlot,
   releaseCoalescedPlOutgoingsSyncSlot,
   consumeCoalescedPlOutgoingsSyncRerun,
+  recordReleasedQuarantineCategory,
 } from "./plQuarantineService.js";
 export { detectPLSectionForAccount };
 import {
@@ -4053,6 +4054,7 @@ export async function handleClassifyPLCategory(sheets, {
         : null;
 
       const tWriteStart = Date.now();
+      let provisionResult = null;
       await withClientPlClassifyWriteLock(supaCtx.clientName || clientName, async () => {
         const [tki, syncCfgLoaded] = await Promise.all([
           loadTenantKeyInfo(supaCtx.clientId, { supabase, bypassCache: true }),
@@ -4150,7 +4152,7 @@ export async function handleClassifyPLCategory(sheets, {
         ]);
 
         if (needsOutgoingsProvision) {
-          await ensureCategoryInOutgoings_(
+          provisionResult = await ensureCategoryInOutgoings_(
             null,
             targetClientSheetId || supaCtx.clientSheetId || `rel:${supaCtx.clientId}`,
             cleanName,
@@ -4255,6 +4257,13 @@ export async function handleClassifyPLCategory(sheets, {
 
       timings.writeMs = Date.now() - tWriteStart;
       invalidatePrecomputedMemoryCache();
+
+      if (needsOutgoingsProvision && provisionResult) {
+        await recordReleasedQuarantineCategory(supaCtx.clientName || clientName, {
+          categoryName: cleanName,
+          prePopulatedBaselineZero: !provisionResult.alreadyExisted,
+        }).catch(() => {});
+      }
 
       const runRelBackground = async (yieldBeforeStart = false) => {
         if (yieldBeforeStart) {
@@ -4647,7 +4656,7 @@ export async function handleClassifyPLCategory(sheets, {
 
   // Stage 2: Execute all critical Master, Outgoings, AlertMemory, and caller session writes in parallel
   const tWriteStart = Date.now();
-  await Promise.all([
+  const [, provisionResult] = await Promise.all([
     keyInfoUpdatePromise || Promise.resolve(),
     outgoingsPromise,
     plCompClearPromise,
@@ -4656,6 +4665,13 @@ export async function handleClassifyPLCategory(sheets, {
   ]);
   timings.writeMs = Date.now() - tWriteStart;
   invalidatePrecomputedMemoryCache();
+
+  if (needsOutgoingsProvision && provisionResult && supaCtx && supaCtx.masterMode === "supabase") {
+    await recordReleasedQuarantineCategory(supaCtx.clientName || clientName, {
+      categoryName: cleanName,
+      prePopulatedBaselineZero: !provisionResult.alreadyExisted,
+    }).catch(() => {});
+  }
 
   // Stage 3: Non-critical formatting, PRECOMPUTED_KEY pruning, AutoLog, other Redis sessions, Master formula recompute,
   //          and full Outgoings/Expense Breakdown sync run cleanly in background via waitUntil

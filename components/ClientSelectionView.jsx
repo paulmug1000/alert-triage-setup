@@ -530,17 +530,21 @@ export default function ClientSelectionView({
                           opacity: selectingClient !== null && selectingClient !== client.clientName ? 0.5 : 1,
                         }}
                       >
-                        <div className="pma-alert-card-title" style={{ fontWeight: "700", fontSize: "15px", marginBottom: "6px", display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px", color: "#0f172a" }}>
-                          <span style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
+                        <div className="pma-alert-card-title pma-client-alert-header" style={{ fontWeight: "700", fontSize: "15px", marginBottom: "6px", display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px", color: "#0f172a" }}>
+                          <span className="pma-client-alert-name" style={{ display: "inline-flex", alignItems: "center", gap: "8px", minWidth: 0 }}>
                             {selectingClient === client.clientName && <Spinner size={13} />}
                             {client.clientName}
                           </span>
-                          <span style={{ display: "inline-flex", alignItems: "center", gap: "5px", flexWrap: "wrap" }}>
+                          <span className="pma-client-tier-badges" style={{ display: "inline-flex", alignItems: "center", gap: "5px", flexWrap: "wrap", flexShrink: 0 }}>
                             {ALERT_PRIORITY_TIERS.filter((t) => priorityCounts[t] > 0).map((t) => {
                               const meta = ALERT_PRIORITY_META[t];
+                              const fullLabel = `${priorityCounts[t]} ${meta.label.toLowerCase()}`;
                               return (
                                 <span
                                   key={t}
+                                  className="pma-client-tier-pill"
+                                  title={fullLabel}
+                                  aria-label={fullLabel}
                                   style={{
                                     fontSize: "10.5px",
                                     fontWeight: "600",
@@ -551,7 +555,7 @@ export default function ClientSelectionView({
                                     border: `1px solid ${meta.border}`,
                                   }}
                                 >
-                                  {priorityCounts[t]} {meta.label.toLowerCase()}
+                                  {priorityCounts[t]}<span className="pma-client-tier-label"> {meta.label.toLowerCase()}</span>
                                 </span>
                               );
                             })}

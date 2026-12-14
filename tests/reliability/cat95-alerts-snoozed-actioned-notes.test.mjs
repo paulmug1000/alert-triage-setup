@@ -133,3 +133,34 @@ test("Cat95.6: New Alerts UI components contain zero sheet IDs / ws_ tokens and 
     assert.ok(src.includes("stripRowInfo("), `${rel} must strip internal row info`);
   }
 });
+
+test("Cat95.7: Alerts deep-link auto-selection consumes one-shot deepLinkAlertsClientRef without stale router.query.client fallback", () => {
+  const triagePage = readRel("pages/triage.jsx");
+  assert.doesNotMatch(
+    triagePage,
+    /deepLinkAlertsClientRef\.current\s*\|\|\s*router\?\.query\?\.client/,
+    "Alerts auto-selection must not fall back to stale router.query.client after history.replaceState changes clients"
+  );
+  assert.match(triagePage, /deepLinkAlertsClientRef\.current\s*=\s*query\.client/);
+});
+
+test("Cat95.8: AlertSnoozeMenu portals menu with viewport-aware upward flip and fixed positioning", () => {
+  const menuSrc = readRel("components/alerts/AlertSnoozeMenu.jsx");
+  assert.ok(menuSrc.includes("createPortal("), "AlertSnoozeMenu must portal dropdown to document.body");
+  assert.ok(menuSrc.includes("getBoundingClientRect()"), "AlertSnoozeMenu must measure trigger bounds");
+  assert.ok(menuSrc.includes("window.innerHeight"), "AlertSnoozeMenu must check viewport height for upward flip");
+  assert.ok(menuSrc.includes('position: "fixed"'), "AlertSnoozeMenu must use fixed positioning");
+  assert.ok(menuSrc.includes("menuRef.current.contains"), "AlertSnoozeMenu must exclude portaled menuRef from outside-click close");
+});
+
+test("Cat95.9: ClientSelectionView priority badges condense to compact colour-coded counts on mobile (<= 640px)", () => {
+  const clientViewSrc = readRel("components/ClientSelectionView.jsx");
+  assert.ok(clientViewSrc.includes("pma-client-alert-header"), "ClientSelectionView must apply pma-client-alert-header");
+  assert.ok(clientViewSrc.includes("pma-client-tier-pill"), "ClientSelectionView must apply pma-client-tier-pill");
+  assert.ok(clientViewSrc.includes("pma-client-tier-label"), "ClientSelectionView must wrap tier text in pma-client-tier-label");
+
+  const stylesSrc = readRel("utils/styles.js");
+  assert.match(stylesSrc, /@media\s*\(\s*max-width:\s*640px\s*\)/);
+  assert.match(stylesSrc, /\.pma-client-tier-label[\s\S]*?display:\s*none\s*!important/);
+  assert.match(stylesSrc, /\.pma-client-alert-header[\s\S]*?flex-wrap:\s*nowrap\s*!important/);
+});

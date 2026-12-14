@@ -53,8 +53,10 @@ import {
   computePushOutgoingsGridEdits_,
 } from "../nativeOutgoingsSyncService.js";
 import {
+  acknowledgeReleasedQuarantineCategories,
   extractQuarantinedPLCategoriesWithAmounts,
   mergePlUpdatesIntoPlFromAppGrid,
+  peekReleasedQuarantineCategories,
   withClientPlClassifyWriteLock,
 } from "../plQuarantineService.js";
 
@@ -777,6 +779,7 @@ export async function syncExpenseTransactionBreakdownPureEntity(
     reconBundleOverride = null,
     connStateOverride = null,
     fetchSingleMonthPlFnOverride = null,
+    releasedQuarantineCategoriesOverride = null,
     nowDate = new Date(),
     targetMonthKey = "",
   } = {}
@@ -896,6 +899,11 @@ export async function syncExpenseTransactionBreakdownPureEntity(
   } catch {}
 
   const { values, formulas, itemsByRowNum, unpinnedItemIds } = buildOutgoingsMatricesFromRepo_(repo);
+  const pendingReleasedCategories = Array.isArray(releasedQuarantineCategoriesOverride)
+    ? releasedQuarantineCategoriesOverride
+    : (!dryRun && !repoOverride && ctx?.clientName
+      ? await peekReleasedQuarantineCategories(ctx.clientName).catch(() => [])
+      : []);
   const plCacheMem = {};
   const evalRes = await computeExpenseTransactionBreakdownEdits_({
     outgoingsValues: values,
@@ -910,6 +918,7 @@ export async function syncExpenseTransactionBreakdownPureEntity(
     activeMonthCache: plCacheMem,
     nowDate,
     allowQuarantine: true,
+    releasedQuarantineCategories: pendingReleasedCategories,
     fetchSingleMonthPlFn: async (fromDateStr, toDateStr, targetYear, targetMonth, monthKey) => {
       if (typeof fetchSingleMonthPlFnOverride === "function") {
         return fetchSingleMonthPlFnOverride(fromDateStr, toDateStr, targetYear, targetMonth, monthKey);
@@ -1166,6 +1175,10 @@ export async function syncExpenseTransactionBreakdownPureEntity(
       automationLogs,
       dryRun: false,
     });
+
+    if (!Array.isArray(releasedQuarantineCategoriesOverride) && pendingReleasedCategories.length > 0 && ctx?.clientName) {
+      await acknowledgeReleasedQuarantineCategories(ctx.clientName, pendingReleasedCategories).catch(() => {});
+    }
   }
 
   const prevMetaForExtract = repo.masterBundle?.config?.pl_comp_meta || {};

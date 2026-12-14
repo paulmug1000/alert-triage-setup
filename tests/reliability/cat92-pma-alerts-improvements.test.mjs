@@ -43,6 +43,12 @@ const {
   buildDeleteExtraJobAndAdjustAmountOptions_,
   analyzeRechargedExpenseDiscrepancy_,
 } = await import("../../services/triageAnalyzerService.js");
+const { isCachedDiscrepancyRowPendingRebuild_ } = await import(
+  "../../services/triageSweepService.js"
+);
+const { findPipelineInvoiceInfoMatches_ } = await import(
+  "../../services/triageShared.js"
+);
 
 test("Cat92.1: credit note detection, signed GBP formatting, flag names, and deleted card titles", () => {
   assert.equal(formatSignedGbp(1500), "£1,500.00");
@@ -369,4 +375,247 @@ test("Cat92.6: analyzer credit note helpers handle negative amounts without £- 
   assert.match(rechCn.diagnosis.summary, /credit note/);
   assert.equal(rechCn.diagnosis.summary.includes("£-"), false);
   assert.ok(rechCn.options.some((o) => o.explanation.includes("-£500.00") && !o.explanation.includes("£-")));
+});
+
+test("Cat92.7: isCachedDiscrepancyRowPendingRebuild_ flags stale credit-note and mismatch rows cleanly", () => {
+  const mkRow = (overrides = {}) => ({
+    status: "cached",
+    category: "discrepancy",
+    alertType: "invoiceDashboardDiscr",
+    alertSummary: "Credit note CN-0100 • -GBP500.00 • Acme • Sent 1-Oct-26 • Paid",
+    dataSnapshot: JSON.stringify({
+      isCreditNote: true,
+      data: { flags: ["1", "", "", "", "", "", ""] },
+    }),
+    cachedOptionsJSON: JSON.stringify([
+      {
+        optionId: 1,
+        title: "Place credit note in Acme - Retainer",
+        explanation: "Client name matches credit note.",
+        actionButtonText: "Place credit note in job",
+        matchType: "existing_job",
+      },
+    ]),
+    ...overrides,
+  });
+
+  // Legacy missing credit note saying "invoice" without "credit note"
+  assert.equal(
+    isCachedDiscrepancyRowPendingRebuild_(
+      mkRow({
+        cachedOptionsJSON: JSON.stringify([
+          {
+            optionId: 1,
+            title: "Place invoice in Acme - Retainer",
+            explanation: "Client name matches invoice.",
+            actionButtonText: "Place invoice in job",
+            matchType: "existing_job",
+          },
+        ]),
+      })
+    ),
+    true
+  );
+
+  // Legacy credit note containing £- formatting
+  assert.equal(
+    isCachedDiscrepancyRowPendingRebuild_(
+      mkRow({
+        cachedOptionsJSON: JSON.stringify([
+          {
+            optionId: 1,
+            title: "Place credit note in Acme - Retainer",
+            explanation: "Credit note is £-500.00",
+            actionButtonText: "Place credit note in job",
+            matchType: "existing_job",
+          },
+        ]),
+      })
+    ),
+    true
+  );
+
+  // Fresh missing credit note option stays cached (not rebuilt)
+  assert.equal(isCachedDiscrepancyRowPendingRebuild_(mkRow()), false);
+
+  // Stale invoice data mismatch missing revenueMatchChecked
+  assert.equal(
+    isCachedDiscrepancyRowPendingRebuild_(
+      mkRow({
+        alertSummary: "Invoice INV-100 • GBP500.00 • Acme",
+        dataSnapshot: JSON.stringify({ data: { flags: ["", "", "1", "", "", "", ""] } }),
+        cachedOptionsJSON: JSON.stringify([
+          {
+            optionId: 1,
+            title: "Update amount in Pulse",
+            actionButtonText: "Update invoice amount",
+            matchType: "existing_job",
+            recommendedActions: ["write 500.00 to AP12"],
+          },
+          {
+            optionId: 2,
+            title: "Ignore discrepancy (keep Pulse value)",
+            actionButtonText: "Ignore discrepancy",
+            matchType: "ignore",
+          },
+        ]),
+      })
+    ),
+    true
+  );
+
+  // Fresh credit note data mismatch passes
+  assert.equal(
+    isCachedDiscrepancyRowPendingRebuild_(
+      mkRow({
+        dataSnapshot: JSON.stringify({ isCreditNote: true, data: { flags: ["", "", "1", "", "", "", ""] } }),
+        cachedOptionsJSON: JSON.stringify([
+          {
+            optionId: 1,
+            title: "Update credit note amount in Pulse to -£500.00 for credit note #CN-0100",
+            actionButtonText: "Update credit note amount",
+            matchType: "existing_job",
+            revenueMatchChecked: true,
+            recommendedActions: ["write -500.00 to AP12"],
+          },
+          {
+            optionId: 2,
+            title: "Ignore discrepancy (keep Pulse value)",
+            actionButtonText: "Ignore discrepancy",
+            matchType: "ignore",
+          },
+        ]),
+      })
+    ),
+    false
+  );
+
+  // Valid split-invoice duplicate row with info accept option + ignore passes
+  assert.equal(
+    isCachedDiscrepancyRowPendingRebuild_(
+      mkRow({
+        alertSummary: "Invoice INV-200 (Duplicate in sheet)",
+        dataSnapshot: JSON.stringify({ isDuplicateInvoice: true, data: { flags: ["", "", "", "", "1", "", ""] } }),
+        cachedOptionsJSON: JSON.stringify([
+          {
+            optionId: 1,
+            title: "Accept as split invoice across 2 jobs (£1000.00 total)",
+            matchType: "info",
+            actionButtonText: "Accept split invoice",
+          },
+          {
+            optionId: 2,
+            title: "Clear invoice #INV-200 from \"Job A\"",
+            matchType: "existing_job",
+            actionButtonText: "Clear invoice from \"Job A\"",
+          },
+          {
+            optionId: 3,
+            title: "Ignore discrepancy (keep Pulse invoices as is)",
+            matchType: "ignore",
+            actionButtonText: "Ignore discrepancy",
+          },
+        ]),
+      })
+    ),
+    false
+  );
+});
+
+test("Cat92.8: findPipelineInvoiceInfoMatches_ formats credit note amounts and wording properly", () => {
+  const header = Array(110).fill("");
+  header[0] = "Client";
+  const makePipeRow = (client, job, rev, slotAmt) => {
+    const r = Array(110).fill("");
+    r[0] = client;
+    r[1] = job;
+    r[32] = String(rev);
+    r[35] = "Project";
+    r[37] = "01-Oct-26";
+    r[38] = "31-Oct-26";
+    r[39] = "90%";
+    r[41] = String(slotAmt);
+    return r;
+  };
+  const pipelineData = [
+    header,
+    makePipeRow("Westway Music", "Campaign A", 2500, 2500),
+    makePipeRow("Other Client", "Job B", 1200, 1200),
+  ];
+
+  const commonArgs = {
+    pipelineData,
+    effectiveInvClient: "Westway Music",
+    effectiveInvJob: "Credit against outstanding",
+    invSentDateParsed: new Date(2026, 9, 1),
+    amtToleranceFn: (slotAmt) => Math.abs(slotAmt - -1200) <= 12,
+    dateWithinTolerance: () => true,
+    normInvWords: (s) => String(s || "").toLowerCase().split(/\s+/).filter(Boolean),
+    invClientWords: ["westway", "music"],
+    invJobWords: ["credit"],
+  };
+
+  // Signal B (client match) with negative credit note amount
+  const cnMatches = findPipelineInvoiceInfoMatches_({
+    ...commonArgs,
+    invoiceAmtForMatch: -1200,
+    isCreditNote: true,
+  });
+  assert.equal(cnMatches.length, 1);
+  assert.equal(cnMatches[0].explanation.includes("£-"), false);
+  assert.match(cnMatches[0].explanation, /\bcredit note\b/i);
+  assert.equal(/\binvoice\b/i.test(cnMatches[0].explanation) && !/\bcredit note\b/i.test(cnMatches[0].explanation), false);
+
+  // Signal A + Signal C with isCreditNote: true and negative amount formatted via formatGbpAmount_
+  const cnSlotMatches = findPipelineInvoiceInfoMatches_({
+    ...commonArgs,
+    invoiceAmtForMatch: -1200,
+    amtToleranceFn: (slotAmt) => Math.abs(slotAmt - 1200) <= 12,
+    isCreditNote: true,
+  });
+  assert.equal(cnSlotMatches.length, 2);
+  for (const m of cnSlotMatches) {
+    assert.equal(m.explanation.includes("£-"), false, `Unexpected £- in ${m.explanation}`);
+    assert.match(m.explanation, /\bcredit note\b/i);
+    assert.equal(/\binvoice\b/i.test(m.explanation) && !/\bcredit note\b/i.test(m.explanation), false);
+  }
+  assert.ok(cnSlotMatches.some((m) => m.explanation.includes("-£1,200.00")));
+
+  // Positive invoice keeps standard invoice wording
+  const invMatches = findPipelineInvoiceInfoMatches_({
+    ...commonArgs,
+    invoiceAmtForMatch: 2500,
+    amtToleranceFn: (slotAmt) => Math.abs(slotAmt - 2500) <= 25,
+    isCreditNote: false,
+  });
+  assert.ok(invMatches.length >= 1);
+  assert.match(invMatches[0].explanation, /^Invoice amount £2,500\.00/);
+  assert.match(invMatches[0].explanation, /place this invoice on it\./);
+});
+
+test("Cat92.9: triageAnalyzerService passes isCreditNote to pipeline scan and syncs mismatch branches to Redis", () => {
+  const analyzerSrc = fs.readFileSync(
+    path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../services/triageAnalyzerService.js"),
+    "utf8"
+  );
+  assert.match(
+    analyzerSrc,
+    /findPipelineInvoiceInfoMatches_\(\{[\s\S]*?isCreditNote:\s*isCn,[\s\S]*?\}\)/,
+    "findPipelineInvoiceInfoMatches_ call must pass isCreditNote: isCn"
+  );
+  assert.match(
+    analyzerSrc,
+    /alertSummary:\s*dupSummary[\s\S]*?syncRefreshedAlertOptionsToRedis_\(alert,\s*fingerprintHash,\s*dupOptions\)/,
+    "Duplicate invoice branch must sync refreshed options to Redis"
+  );
+  assert.match(
+    analyzerSrc,
+    /alertSummary:\s*mismatchSummary[\s\S]*?syncRefreshedAlertOptionsToRedis_\(alert,\s*fingerprintHash,\s*options\)/,
+    "Single-job invoice mismatch branch must sync refreshed options to Redis"
+  );
+  assert.match(
+    analyzerSrc,
+    /alertSummary:\s*fallbackSummary[\s\S]*?syncRefreshedAlertOptionsToRedis_\(alert,\s*fingerprintHash,\s*fallbackOptions\)/,
+    "Fallback invoice mismatch branch must sync refreshed options to Redis"
+  );
 });

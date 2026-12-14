@@ -16,6 +16,7 @@ import {
   computeInclusiveRetainerMonths,
   sanitizeTriageAlertCollectionForNonAdmin_,
   sanitizeNoActionResultsMapForNonAdmin_,
+  formatSignedGbp,
 } from "../utils/helpers.js";
 import { getSessionUser } from "./authService.js";
 import {
@@ -1636,8 +1637,7 @@ function parsePipelineRankDate_(d) {
 }
 
 function formatGbpAmount_(val) {
-  const num = Number(val) || 0;
-  return `£${num.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return formatSignedGbp(val, { useCommas: true });
 }
 
 export function findPipelineInvoiceInfoMatches_({
@@ -1652,6 +1652,7 @@ export function findPipelineInvoiceInfoMatches_({
   invClientWords,
   invJobWords,
   retainerDurationMode = "Raw date rounding",
+  isCreditNote = false,
 }) {
   const activePipeData = trimPipelineActiveRows_(pipelineData);
   if (activePipeData.length <= 1) return [];
@@ -1867,19 +1868,23 @@ export function findPipelineInvoiceInfoMatches_({
       }
     }
 
+    const isCn = Boolean(isCreditNote || (Number(invoiceAmtForMatch) || 0) < -0.005);
+    const docLabel = isCn ? "credit note" : "invoice";
+    const DocLabel = isCn ? "Credit note" : "Invoice";
+
     let confidence = "Medium";
     let optExplanation = "";
     if (signalType === "Signal A") {
       confidence = dateMatch ? "High" : "Medium";
       optExplanation = isJobTotalMatch
-        ? `Invoice amount (${formatGbpAmount_(invoiceAmtForMatch)}) matches total expected invoices on this pipeline job. Move or copy this job to confirmed jobs first if you want to place this invoice on it.`
-        : `Invoice amount ${formatGbpAmount_(invoiceAmtForMatch)} matches expected invoice of ${formatGbpAmount_(targetSlot.amt)} on this pipeline job. Move or copy this job to confirmed jobs first if you want to place this invoice on it.`;
+        ? `${DocLabel} amount (${formatGbpAmount_(invoiceAmtForMatch)}) matches total expected invoices on this pipeline job. Move or copy this job to confirmed jobs first if you want to place this ${docLabel} on it.`
+        : `${DocLabel} amount ${formatGbpAmount_(invoiceAmtForMatch)} matches expected invoice of ${formatGbpAmount_(targetSlot.amt)} on this pipeline job. Move or copy this job to confirmed jobs first if you want to place this ${docLabel} on it.`;
     } else if (signalType === "Signal B") {
       confidence = dateMatch ? "Medium" : "Low";
-      optExplanation = `Client name matches this pipeline job, which has ${formatGbpAmount_(job.uninvoicedRevenue)} uninvoiced revenue. Move or copy this job to confirmed jobs first if you want to place this invoice on it.`;
+      optExplanation = `Client name matches this pipeline job, which has ${formatGbpAmount_(job.uninvoicedRevenue)} uninvoiced revenue. Move or copy this job to confirmed jobs first if you want to place this ${docLabel} on it.`;
     } else {
       confidence = "Low";
-      optExplanation = `Invoice amount ${formatGbpAmount_(invoiceAmtForMatch)} matches expected invoice of ${formatGbpAmount_(targetSlot.amt)} on this pipeline job (under client "${job.client}"). Move or copy this job to confirmed jobs first if you want to place this invoice on it.`;
+      optExplanation = `${DocLabel} amount ${formatGbpAmount_(invoiceAmtForMatch)} matches expected invoice of ${formatGbpAmount_(targetSlot.amt)} on this pipeline job (under client "${job.client}"). Move or copy this job to confirmed jobs first if you want to place this ${docLabel} on it.`;
     }
 
     const label = job.jobName ? `${job.client} - ${job.jobName}` : job.client;

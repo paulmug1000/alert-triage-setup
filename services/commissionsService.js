@@ -2288,13 +2288,20 @@ export async function loadClientCommissionsPayload({ clientId, clientName = "", 
     const expCat = agr.outgoing_item_id ? expCatById.get(agr.outgoing_item_id) || null : null;
     const contr = agr.outgoing_item_id ? contrById.get(agr.outgoing_item_id) || null : null;
     const agrInsts = instsByAgrId.get(agr.id) || [];
+    const activeAgrInstSum = round2(
+      agrInsts
+        .filter((i) => i && i.status !== "cancelled")
+        .reduce((s, i) => s + toNum(i.unweighted_amount ?? i.effective_amount, 0), 0)
+    );
     const feeCtx = computeJobFeeAndMarginForCommission(job);
     const calculatedTotal = series
-      ? computeCommissionAgreementTotal({
-          agreement: agr,
-          feeRevenue: toNum(series.base_revenue, 0),
-          grossMargin: round2(toNum(series.base_revenue, 0) - toNum(series.base_direct_costs, 0)),
-        })
+      ? activeAgrInstSum > 0
+        ? activeAgrInstSum
+        : computeCommissionAgreementTotal({
+            agreement: agr,
+            feeRevenue: toNum(series.base_revenue, 0),
+            grossMargin: round2(toNum(series.base_revenue, 0) - toNum(series.base_direct_costs, 0)),
+          })
       : computeCommissionAgreementTotal({ agreement: agr, feeRevenue: feeCtx.feeRevenue, grossMargin: feeCtx.grossMargin });
 
     const resolvedPayeeDisplayName =
@@ -4328,6 +4335,10 @@ export async function reconcileClientContractorCommissionBills({
 
   const linkInstalmentToBill = async (inst, { externalBillId, accCost = null, billStatus = "", billPaidDate = "", billDate = "" }) => {
     const agr = agrById.get(inst.commission_id);
+    const outRow = agr?.outgoing_item_id ? outById.get(agr.outgoing_item_id) || null : null;
+    const isExpRow =
+      outRow &&
+      (outRow.section === "expense" || (Number(outRow.sheet_row_num) >= 126 && Number(outRow.sheet_row_num) <= 223));
     const payeeName = getAgrDisplayName(agr);
     const resolvedStatusStr = billStatus || accCost?.status || (billPaidDate ? "Paid" : "");
     const isPaid = isPaidBillStatus(resolvedStatusStr) || Boolean(billPaidDate);
@@ -4336,6 +4347,13 @@ export async function reconcileClientContractorCommissionBills({
       ? toIsoYmdFromAny(billPaidDate || accCost?.paid_date || billDate || accCost?.txn_date) || todayYmd
       : "";
     const paidYm = paidYmd ? paidYmd.slice(0, 7) : "";
+    const billYmd = toIsoYmdFromAny(billDate || accCost?.txn_date) || "";
+    const billYm = billYmd ? billYmd.slice(0, 7) : "";
+    const shouldAlignToBillMonth =
+      Boolean(isExpRow) &&
+      !inst.is_manual_override &&
+      ISO_YM_RE.test(billYm) &&
+      billYm > String(inst.scheduled_ym || "");
 
     if (!dryRun) {
       const patch = {
@@ -4343,6 +4361,7 @@ export async function reconcileClientContractorCommissionBills({
         external_bill_id: String(externalBillId || "").trim().slice(0, 120),
         accounting_direct_cost_id: accCost?.id || null,
         ...(isPaid ? { paid_date: paidYmd, paid_month_ym: paidYm } : {}),
+        ...(shouldAlignToBillMonth ? { scheduled_ym: billYm, override_ym: billYm, is_manual_override: true } : {}),
       };
       const { error: updErr } = await supabase
         .from("pulse_job_commission_instalments")
@@ -4360,6 +4379,11 @@ export async function reconcileClientContractorCommissionBills({
 
     inst.status = nextStatus;
     inst.external_bill_id = String(externalBillId || "").trim().slice(0, 120);
+    if (shouldAlignToBillMonth) {
+      inst.scheduled_ym = billYm;
+      inst.override_ym = billYm;
+      inst.is_manual_override = true;
+    }
     if (isPaid) {
       inst.paid_date = paidYmd;
       inst.paid_month_ym = paidYm;
@@ -4947,7 +4971,7 @@ export async function reconcileClientCrmCommissions({
     fetchAllPagedRows(() =>
       supabase
         .from("pulse_jobs")
-        .select("id, tab_type, customer_name, job_name, project_code, lead_source, job_type, uneven_split, retainer_series_id, copied_to_confirmed")
+        .select("id, tab_type, customer_name, job_name, project_code, lead_source, job_type, uneven_split, retainer_series_id, copied_to_confirmed, likelihood_pct")
         .eq("client_id", clientId)
     ),
     supabase
@@ -5199,27 +5223,46 @@ export async function reconcileClientCrmCommissions({
     if (pairKey && !crmByNamePair.has(pairKey)) crmByNamePair.set(pairKey, cd);
   }
 
-  // Group jobs by retainer series
+  // Group jobs by retainer series and index Confirmed project codes to skip archived/superseded Pipeline rows
   const jobsBySeriesId = new Map();
+  const confirmedProjectCodes = new Set();
+  for (const s of seriesList) {
+    if (normText(s?.tab_type) !== "pipeline" && normText(s?.project_code)) {
+      confirmedProjectCodes.add(normText(s.project_code));
+    }
+  }
   for (const j of jobs) {
+    if (normText(j?.tab_type) !== "pipeline" && normText(j?.project_code)) {
+      confirmedProjectCodes.add(normText(j.project_code));
+    }
     if (j?.retainer_series_id) {
       if (!jobsBySeriesId.has(j.retainer_series_id)) jobsBySeriesId.set(j.retainer_series_id, []);
       jobsBySeriesId.get(j.retainer_series_id).push(j);
     }
   }
 
-  // Canonical deal targets
+  // Canonical deal targets (excluding lost 0% or copied-to-Confirmed pipeline deals)
   const dealTargets = [];
   const handledSeriesIds = new Set();
   for (const s of seriesList) {
     if (!s?.id) continue;
     handledSeriesIds.add(s.id);
+    const sTab = normText(s.tab_type) === "pipeline" ? "pipeline" : "confirmed";
     const serJobs = jobsBySeriesId.get(s.id) || [];
+    if (sTab === "pipeline") {
+      if (normText(s.project_code) && confirmedProjectCodes.has(normText(s.project_code))) continue;
+      if (
+        serJobs.length > 0 &&
+        serJobs.every((j) => isCopiedToConfirmedFlag(j.copied_to_confirmed) || normalizeLikelihoodPct(j.likelihood_pct, "pipeline") <= 0)
+      ) {
+        continue;
+      }
+    }
     const leadSource = serJobs.find((j) => String(j?.lead_source || "").trim())?.lead_source || "";
     dealTargets.push({
       jobId: null,
       retainerSeriesId: s.id,
-      tabType: normText(s.tab_type) === "pipeline" ? "pipeline" : "confirmed",
+      tabType: sTab,
       customerName: String(s.customer_name || "").trim(),
       jobName: String(s.series_name || "").trim(),
       projectCode: String(s.project_code || "").trim(),
@@ -5231,7 +5274,11 @@ export async function reconcileClientCrmCommissions({
     if (!j?.id) continue;
     if (j.retainer_series_id && handledSeriesIds.has(j.retainer_series_id)) continue;
     const jTab = normText(j.tab_type) === "pipeline" ? "pipeline" : "confirmed";
-    if (jTab === "pipeline" && isCopiedToConfirmedFlag(j.copied_to_confirmed)) continue;
+    if (jTab === "pipeline") {
+      if (isCopiedToConfirmedFlag(j.copied_to_confirmed)) continue;
+      if (normalizeLikelihoodPct(j.likelihood_pct, "pipeline") <= 0) continue;
+      if (normText(j.project_code) && confirmedProjectCodes.has(normText(j.project_code))) continue;
+    }
     dealTargets.push({
       jobId: j.id,
       retainerSeriesId: null,
@@ -5438,6 +5485,8 @@ export async function reconcileClientCrmCommissions({
           );
           continue;
         }
+        // Skip inserting if any locked manual/CRM agreement already owns this deal
+        if (existingForDeal.some((a) => Boolean(a.crm_locked))) continue;
         // Skip inserting if manual agreement already exists for the exact same resolved payee
         const duplicateManual = existingForDeal.find(
           (a) =>

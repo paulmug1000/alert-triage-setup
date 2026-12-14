@@ -908,11 +908,16 @@ export function generateCommissionInstalments({
     is_locked: true,
   }));
 
-  // If a Pipeline job has been copied to Confirmed (pending relink) or has 0% likelihood -> cancel unpaid slices
+  // If a Pipeline job or retainer series has been copied to Confirmed (pending relink) or has 0% likelihood -> cancel unpaid slices
   const pipelineSuperseded =
     isPipeline &&
-    job &&
-    (isCopiedToConfirmedFlag(job.copied_to_confirmed) || normalizeLikelihoodPct(job.likelihood_pct, "pipeline") <= 0);
+    (job
+      ? isCopiedToConfirmedFlag(job.copied_to_confirmed) || normalizeLikelihoodPct(job.likelihood_pct, "pipeline") <= 0
+      : Array.isArray(seriesJobs) &&
+        seriesJobs.length > 0 &&
+        seriesJobs.every(
+          (sj) => isCopiedToConfirmedFlag(sj?.copied_to_confirmed) || normalizeLikelihoodPct(sj?.likelihood_pct, "pipeline") <= 0
+        ));
   if (pipelineSuperseded) {
     return [
       ...preserveLockedList,
@@ -926,7 +931,9 @@ export function generateCommissionInstalments({
     ];
   }
 
-  const likelihoodPct = isPipeline ? normalizeLikelihoodPct(job?.likelihood_pct ?? 1, "pipeline") : 1;
+  const likelihoodPct = isPipeline
+    ? normalizeLikelihoodPct(job?.likelihood_pct ?? seriesJobs?.[0]?.likelihood_pct ?? 1, "pipeline")
+    : 1;
   const effectiveAgreement = { ...agreement, _tenantKeyInfo: tenantKeyInfo };
 
   let rawSlices = [];
@@ -948,9 +955,22 @@ export function generateCommissionInstalments({
       for (let i = 0; i < sortedPeriods.length; i++) {
         if (i >= maxRetainerMonths) break;
         const p = sortedPeriods[i];
-        const periodInvs = invoices.filter((inv) => inv?.retainer_period_id === p.id);
-        const pFee = round2(Math.max(0, toNum(p.revenue, 0)));
-        const pDc = round2(Math.max(0, toNum(p.direct_costs, 0)));
+        const pJob =
+          (p.job_id && Array.isArray(seriesJobs) ? seriesJobs.find((j) => j.id === p.job_id) : null) ||
+          job ||
+          (Array.isArray(seriesJobs) && seriesJobs.length > 0 ? seriesJobs[0] : null);
+        const candidateInvs =
+          p.job_id && invoicesByJobId instanceof Map ? invoicesByJobId.get(p.job_id) || [] : invoices;
+        const periodInvs = candidateInvs.filter((inv) => inv?.retainer_period_id === p.id);
+        const periodInvFeeSum = round2(
+          periodInvs.reduce((s, inv) => s + Math.max(0, toNum(inv?.amount, 0) - toNum(inv?.of_which_recharged, 0)), 0)
+        );
+        const rawPeriodRev = round2(Math.max(0, toNum(p.revenue, 0)));
+        const fallbackBaseRev = round2(Math.max(0, toNum(retainerSeries?.base_revenue ?? pJob?.revenue, 0)));
+        const pFee = rawPeriodRev > 0 ? rawPeriodRev : periodInvFeeSum > 0 ? periodInvFeeSum : fallbackBaseRev;
+        const rawPeriodDc = round2(Math.max(0, toNum(p.direct_costs, 0)));
+        const fallbackBaseDc = round2(Math.max(0, toNum(retainerSeries?.base_direct_costs ?? pJob?.direct_costs, 0)));
+        const pDc = rawPeriodDc > 0 ? rawPeriodDc : fallbackBaseDc;
         const pAmt = computeCommissionAgreementTotal({
           agreement,
           feeRevenue: pFee,

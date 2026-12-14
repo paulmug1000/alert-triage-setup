@@ -16,8 +16,13 @@
 import { getSupabaseAdmin, fetchAllPagedRows, isSupabaseConfigured } from "../services/supabaseClient.js";
 import { invalidateTenantKeyInfoCache } from "../services/tenantKeyInfoService.js";
 import { loadTenantConnectorConfig } from "../services/stage6SchemaStatus.js";
+import { loadConnectorContextState } from "../services/nativeConnectorUtils.js";
 import { fetchNativeAllCostTransactions } from "../services/nativeAccountingPullService.js";
+import { loadClientYmLookups_ } from "../services/relationalWorkspaceInputsService.js";
 import { recalculateClientPureRelational } from "../services/calcEngine/pureRelationalCalcEngine.js";
+import { invalidatePmaClientCache } from "../services/cacheService.js";
+import { clearPortalFeatureFlagsMemoryCache } from "../services/portalDataService.js";
+import { scheduleOutboundSheetBridgeSync, waitForPendingOutboundSheetBridge } from "../services/clientSheetBridgeService.js";
 import {
   loadClientCommissionsPayload,
   reconcileClientContractorCommissionBills,
@@ -42,7 +47,7 @@ const ELEVEN_SEED_DEALS = [
     calcBasis: "fixed_amount",
     fixedAmount: 450,
     ratePct: 0,
-    paymentTrigger: "on_confirmation",
+    paymentTrigger: "on_client_payment",
     retainerDurationMode: "ongoing",
     retainerDurationMonths: null,
     crmLocked: true,
@@ -415,10 +420,13 @@ async function main() {
   let liveExpenseTransactions = [];
   let xeroSourceNote = "pulse_outgoing_period_transactions only";
   try {
-    const syncCfg = await loadTenantConnectorConfig({ clientId: ELEVEN_CLIENT_ID, clientName: ELEVEN_CLIENT_NAME }, { supabase: liveSb });
+    const [syncCfg, connCtx] = await Promise.all([
+      loadTenantConnectorConfig({ clientId: ELEVEN_CLIENT_ID, clientName: ELEVEN_CLIENT_NAME }, { supabase: liveSb }),
+      loadConnectorContextState({ clientId: ELEVEN_CLIENT_ID, clientName: ELEVEN_CLIENT_NAME }),
+    ]);
     const fyStart = snapshot.tenant_key_info?.[0]?.fy_start_date || "2026-04-01";
     const accTxns = await fetchNativeAllCostTransactions(
-      { clientId: ELEVEN_CLIENT_ID, clientName: ELEVEN_CLIENT_NAME, ...(syncCfg || {}) },
+      { clientId: ELEVEN_CLIENT_ID, clientName: ELEVEN_CLIENT_NAME, ...(syncCfg || {}), ...(connCtx || {}) },
       fyStart
     );
     if (Array.isArray(accTxns) && accTxns.length > 0) {
@@ -493,6 +501,8 @@ async function main() {
   }
 
   // Step 2: Clear old manual forecast on Row 151 ONLY in open forecast months (>= firstOpenForecastYm)
+  const ymLookups = await loadClientYmLookups_({ clientId: ELEVEN_CLIENT_ID, clientName: ELEVEN_CLIENT_NAME }, targetSb).catch(() => null);
+  const outYmToCol = ymLookups?.Outgoings?.ymToCol instanceof Map ? ymLookups.Outgoings.ymToCol : new Map();
   const { data: refRowCurr } = await targetSb
     .from("pulse_outgoing_items")
     .select("*")
@@ -501,11 +511,19 @@ async function main() {
     .single();
   const nextYmAmounts = { ...(refRowCurr.monthly_ym_amounts || {}) };
   const nextMonthlyAmounts = { ...(refRowCurr.monthly_amounts || {}) };
+  const nextFieldNotes = { ...(refRowCurr.field_notes || {}) };
+  const nextCellNotes = { ...(refRowCurr.cell_notes || {}) };
   const clearedManualMonths = [];
   for (const ym of Object.keys(nextYmAmounts).sort()) {
     if (!closedMonths.has(ym) && ym >= firstOpenForecastYm) {
       clearedManualMonths.push(`${ym}=${fmtMoney(nextYmAmounts[ym])}`);
       delete nextYmAmounts[ym];
+      delete nextFieldNotes[`ym:${ym}`];
+      const colIdx = outYmToCol.get(ym);
+      if (Number.isInteger(colIdx)) {
+        delete nextMonthlyAmounts[String(colIdx)];
+        delete nextCellNotes[String(colIdx)];
+      }
     }
   }
   const nextRawScalars = { ...(refRowCurr.raw_scalars || {}), _commissionExclusiveRow: true };
@@ -514,6 +532,8 @@ async function main() {
     .update({
       monthly_ym_amounts: nextYmAmounts,
       monthly_amounts: nextMonthlyAmounts,
+      field_notes: nextFieldNotes,
+      cell_notes: nextCellNotes,
       raw_scalars: nextRawScalars,
     })
     .eq("client_id", ELEVEN_CLIENT_ID)
@@ -585,10 +605,12 @@ async function main() {
 
   // Mark any remaining pre-cutoff (closed-month) Noughts & Ones instalments linked to paid historical Xero Referral fees bills
   // so they never double-carry into Dec-26 if a split bill (like INV-2193/INV-2198..2200) spanned multiple deals.
-  const { data: postBillInsts } = await targetSb
-    .from("pulse_job_commission_instalments")
-    .select("*")
-    .eq("client_id", ELEVEN_CLIENT_ID);
+  const { data: postBillInsts } = await fetchAllPagedRows(() =>
+    targetSb
+      .from("pulse_job_commission_instalments")
+      .select("*")
+      .eq("client_id", ELEVEN_CLIENT_ID)
+  );
   const { data: postComms } = await targetSb
     .from("pulse_job_commissions")
     .select("id, payee_display_name, job_id, retainer_series_id")
@@ -611,7 +633,7 @@ async function main() {
 
   let histLinked = 0;
   for (const inst of postBillInsts || []) {
-    if (inst.status === "paid" || inst.status === "invoiced" || inst.status === "cancelled") continue;
+    if (inst.status === "paid" || inst.status === "invoiced" || inst.status === "cancelled" || inst.status === "pipeline") continue;
     const agr = commMap.get(inst.commission_id);
     if (!agr || agr.payee_display_name !== "Noughts & Ones") continue;
     const ym = String(inst.scheduled_ym || "");
@@ -638,7 +660,7 @@ async function main() {
     console.log(`Historical multi-deal closed-month N&O bills linked to Xero paid receipts: ${histLinked} instalments`);
   }
 
-  // Step 6: Final idempotent projection sync (and relational recalc ONLY if --apply)
+  // Step 6: Final idempotent projection sync (and relational recalc + cache/Sheet Bridge flush ONLY if --apply)
   await syncClientCommissionsBeforeRecalc(targetSb, ELEVEN_CLIENT_ID, { clientName: ELEVEN_CLIENT_NAME });
   if (applyMode) {
     await recalculateClientPureRelational({
@@ -646,6 +668,19 @@ async function main() {
       clientName: ELEVEN_CLIENT_NAME,
       persist: true,
     });
+    const elevenSheetId = snapshot.clients?.[0]?.client_sheet_id || "";
+    await invalidatePmaClientCache(elevenSheetId || ELEVEN_CLIENT_ID, null, [
+      "salaries",
+      "outgoings",
+      "jobs",
+      "retainers",
+      "cash",
+      "views",
+    ]).catch(() => {});
+    clearPortalFeatureFlagsMemoryCache(ELEVEN_CLIENT_ID);
+    if (elevenSheetId) clearPortalFeatureFlagsMemoryCache(elevenSheetId);
+    scheduleOutboundSheetBridgeSync(ELEVEN_CLIENT_NAME, ["Outgoings", "OutgNotes"]);
+    await waitForPendingOutboundSheetBridge(ELEVEN_CLIENT_NAME);
   }
 
   // Step 7: Print detailed preview report
@@ -662,7 +697,7 @@ async function main() {
     .single();
   const { data: allOutItemsAfter } = await targetSb
     .from("pulse_outgoing_items")
-    .select("id, section, name, commission_id")
+    .select("id, section, name")
     .eq("client_id", ELEVEN_CLIENT_ID);
 
   console.log(`\n------------------------------------------------------------------------`);
@@ -719,9 +754,10 @@ async function main() {
   }
 
   console.log(`\nDONE: ${applyMode ? "LIVE APPLY SUCCEEDED" : "DRY-RUN PREVIEW COMPLETE (0 live DB writes executed)"}.\n`);
+  setTimeout(() => process.exit(0), 50);
 }
 
 main().catch((err) => {
   console.error("Migration script failed:", err);
-  process.exit(1);
+  setTimeout(() => process.exit(1), 50);
 });

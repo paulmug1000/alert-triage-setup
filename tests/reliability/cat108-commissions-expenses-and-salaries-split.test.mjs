@@ -447,3 +447,93 @@ test("Cat108.3: Single-column CRM parsing + Xero multi-deal combined expense bil
     assert.equal(inst.external_bill_id, "INV-2201");
   }
 });
+
+test("Cat108.4: Fixed-schedule pulse_retainer_periods (revenue=0 fallback), first_x_months cap & crm_locked protection", async () => {
+  const { generateCommissionInstalments } = await import("../../services/commissionsScheduleEngine.js");
+  const { reconcileClientCrmCommissions } = await import("../../services/commissionsService.js");
+  const { invalidateTenantKeyInfoCache } = await import("../../services/tenantKeyInfoService.js");
+
+  const seriesId = "11111111-1111-4111-8111-111111111001";
+  const jobId = "11111111-1111-4111-8111-111111111002";
+  const periodIds = Array.from({ length: 8 }, (_, idx) => `22222222-2222-4222-8222-22222222200${idx}`);
+  const invoicesByJobId = new Map([
+    [
+      jobId,
+      periodIds.map((pid, idx) => ({
+        id: `33333333-3333-4333-8333-33333333300${idx}`,
+        job_id: jobId,
+        retainer_period_id: pid,
+        amount: 1250,
+        send_date: `2026-0${idx + 1}-01`,
+        status: idx < 5 ? "Paid" : "Sent",
+      })),
+    ],
+  ]);
+
+  const insts = generateCommissionInstalments({
+    agreement: {
+      id: "44444444-4444-4444-8444-444444444001",
+      retainer_series_id: seriesId,
+      calc_basis: "pct_fee_revenue",
+      rate_pct: 0.3,
+      payment_trigger: "on_client_invoice",
+      retainer_duration_mode: "first_x_months",
+      retainer_duration_months: 6,
+    },
+    retainerSeries: { id: seriesId, tab_type: "confirmed", customer_name: "Frahm", series_name: "Dev", base_revenue: 1250 },
+    retainerPeriods: periodIds.map((pid, idx) => ({
+      id: pid,
+      retainer_series_id: seriesId,
+      job_id: jobId,
+      period_index: idx,
+      period_ym: `2026-0${idx + 7 <= 9 ? idx + 7 : 9}`,
+      revenue: 0, // Live fixed-schedule period rows carry 0 revenue; revenue sits on linked invoices/series
+    })),
+    seriesJobs: [{ id: jobId, revenue: 1250 }],
+    invoicesByJobId,
+    clientConfig: { contractorLagDays: 0 },
+    todayYmd: "2026-12-14",
+  });
+
+  // First 6 periods active at £375/month; periods 7 and 8 capped by first_x_months=6
+  assert.equal(insts.length, 6);
+  for (const sl of insts) assert.equal(sl.effective_amount, 375);
+
+  invalidateTenantKeyInfoCache();
+  const clientId = "11111111-1111-4111-8111-111111111114";
+  const expRowId = "22222222-2222-4222-8222-222222222224";
+  const lostPipeId = "55555555-5555-4555-8555-555555555501";
+  const lockedJobId = "55555555-5555-4555-8555-555555555502";
+
+  const stub = createCommissionsExpenseStub({
+    tenant_key_info: [{
+      client_id: clientId,
+      client_name: "Crm Guard Co",
+      fy_start_date: "2026-04-01",
+      key_info_extra: {
+        commissions: {
+          enabled: true,
+          defaultExpenseCategory: "Referral fees",
+          deliveryExpenseItemId: expRowId,
+          crmFieldMappings: { commissionPayee: "Commission", commissionRateOrAmount: "Commission" },
+        },
+      },
+    }],
+    pulse_outgoing_items: [{ id: expRowId, client_id: clientId, section: "expense", name: "Referral fees", delivery_pct: 1 }],
+    pulse_jobs: [
+      { id: lostPipeId, client_id: clientId, tab_type: "pipeline", customer_name: "Lost Deal", job_name: "Job", likelihood_pct: 0, copied_to_confirmed: "No" },
+      { id: lockedJobId, client_id: clientId, tab_type: "confirmed", customer_name: "Locked Deal", job_name: "Job", revenue: 10000, likelihood_pct: 1 },
+    ],
+    crm_deals_raw: [
+      { id: "c1", client_id: clientId, matched_job_id: lostPipeId, raw_payload: { Commission: "10% N&O" } },
+      { id: "c2", client_id: clientId, matched_job_id: lockedJobId, raw_payload: { Commission: "5% Staff Scheme" } },
+    ],
+    pulse_job_commissions: [
+      { id: "a1", client_id: clientId, job_id: lockedJobId, tab_type: "confirmed", payee_type: "contractor", outgoing_item_id: expRowId, payee_display_name: "Michael Wilson", source: "manual", crm_locked: true },
+    ],
+  });
+
+  const crmRes = await reconcileClientCrmCommissions({ clientId, clientName: "Crm Guard Co", supabase: stub });
+  assert.equal(crmRes.createdCount, 0);
+  assert.equal(stub.tables.pulse_job_commissions.length, 1);
+});

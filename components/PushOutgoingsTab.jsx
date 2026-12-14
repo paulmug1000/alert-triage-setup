@@ -535,7 +535,7 @@ export default function PushOutgoingsTab({
                   transition: "all 0.15s ease"
                 }}
               >
-                {pushingOutgoings ? <Spinner size={14} color="#ffffff" /> : <span>🚀</span>}
+                {pushingOutgoings ? <Spinner size={14} color="#ffffff" /> : null}
                 <span>{pushingOutgoings ? "Pushing outgoings..." : `Push selected month(s)${selectedColCount > 0 ? ` (${selectedColCount})` : ""}`}</span>
               </button>
             </div>

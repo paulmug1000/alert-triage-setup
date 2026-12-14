@@ -97,6 +97,9 @@ const SERVER_ONLY_IMPORTS = [
   "contractorCategoriesService",
   "pipelineSnapshotsSchemaStatus",
   "pipelineSnapshotsService",
+  "commissionsSchemaStatus",
+  "commissionsScheduleEngine",
+  "commissionsService",
 ];
 
 const STAGE3_AUTOMATOR_FORBIDDEN_TOKENS = [
@@ -1131,6 +1134,10 @@ export const STAGE7D_PURE_CORE_NO_SHEETS_FILES = [
   "services/taxBillsService.js",
   "services/pipelineSnapshotsSchemaStatus.js",
   "services/pipelineSnapshotsService.js",
+  "services/commissionsSchemaStatus.js",
+  "services/commissionsScheduleEngine.js",
+  "services/commissionsService.js",
+  "pages/api/pma/commissions.js",
 ];
 
 const STAGE7D_FORBIDDEN_SHEETS_IMPORT_RE =

@@ -5663,6 +5663,79 @@ export default function ClientSettingsView({
                         </tbody>
                       </table>
                     </div>
+
+                    {/* Optional CRM Commission Field Mappings */}
+                    <div
+                      style={{
+                        marginTop: "16px",
+                        padding: "14px 16px",
+                        borderRadius: "8px",
+                        border: "1px solid #E2E8F0",
+                        background: "#F8FAFC"
+                      }}
+                    >
+                      <div style={{ marginBottom: "10px" }}>
+                        <h5 style={{ margin: "0 0 2px", fontSize: "13.5px", fontWeight: "700", color: "#0F172A" }}>
+                          Optional commission field mappings
+                        </h5>
+                        <p style={{ margin: 0, fontSize: "12px", color: "#64748B" }}>
+                          Map optional CRM columns to import commission payees, rates or fixed amounts, and payout terms automatically during CRM sync.
+                        </p>
+                      </div>
+                      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "12px" }}>
+                        {[
+                          { key: "commissionPayee", label: "Commission payee" },
+                          { key: "commissionRateOrAmount", label: "Commission rate / amount" },
+                          { key: "commissionTerms", label: "Commission terms" }
+                        ].map((cf) => {
+                          const currentVal = settings.crm?.commissionFieldMappings?.[cf.key] || "";
+                          const availableHeaders = settings.crm?.availableCrmHeaders || [];
+                          const opts = Array.from(new Set([...availableHeaders, currentVal].filter(Boolean)));
+                          return (
+                            <div key={cf.key}>
+                              <label style={{ display: "block", fontSize: "11px", fontWeight: "700", color: "#475569", marginBottom: "4px" }}>
+                                {cf.label}
+                              </label>
+                              <select
+                                value={currentVal}
+                                onChange={(e) => {
+                                  const nextVal = e.target.value;
+                                  updateSettingsField((prev) => ({
+                                    ...prev,
+                                    crm: {
+                                      ...prev.crm,
+                                      commissionFieldMappings: {
+                                        ...(prev.crm?.commissionFieldMappings || {
+                                          commissionPayee: "",
+                                          commissionRateOrAmount: "",
+                                          commissionTerms: ""
+                                        }),
+                                        [cf.key]: nextVal
+                                      }
+                                    }
+                                  }));
+                                }}
+                                style={{
+                                  width: "100%",
+                                  padding: "6px 10px",
+                                  borderRadius: "6px",
+                                  border: "1px solid #CBD5E1",
+                                  fontSize: "12px",
+                                  color: currentVal ? "#0F172A" : "#64748B",
+                                  background: "#FFFFFF",
+                                  fontWeight: currentVal ? "600" : "normal"
+                                }}
+                              >
+                                <option value="">-- Not mapped --</option>
+                                {opts.map((h) => (
+                                  <option key={h} value={h}>{h}</option>
+                                ))}
+                              </select>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
                   </div>
 
                   {/* ── Subsection 2: Confirmed / pipeline job definitions (CRMList!DD2, DF2, DH2, EE2) ── */}

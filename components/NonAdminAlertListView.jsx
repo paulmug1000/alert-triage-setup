@@ -9,6 +9,7 @@ import ProactiveFinancialComparisonTable from "./alerts/ProactiveFinancialCompar
 import ProactiveJobQuickActions from "./alerts/ProactiveJobQuickActions";
 import AlertSnoozeMenu from "./alerts/AlertSnoozeMenu";
 import UnallocatedCreditNoteCard from "./alerts/UnallocatedCreditNoteCard";
+import UnlinkedCommissionPayeeCard from "./alerts/UnlinkedCommissionPayeeCard";
 import { useAuth } from "../hooks/useAuth";
 import { canUserOverrideCrm } from "../utils/crmSyncPermissions";
 import { KNOWN_PROACTIVE_ALERT_TYPES, getProactiveAlertBulkKey, stripRowInfo, sanitizeSpreadsheetTerms, parseRetroactiveOutgoingsDetail, parseUnreceivedExpensesDetail, parseStaleExpenseDetail, parseInfoAlertDetail, getInfoCardTitle, getProactiveCardTitle, filterAnalysisResultsForAlert, getNoActionAnalysisBanner, getCleanPLCategoryName, getAlertJobTarget, formatSeenTimestamp, formatAlertNoteDate, parseRevenueMismatchDetail, parseDirectCostsMismatchDetail, toInputDateFormat, parseSheetDate, toSheetDateFormat, isNoEndDateSentinel, formatJobEndDateDisplay, isCreditNoteAlert, formatSignedGbp } from "../utils/helpers";
@@ -2278,6 +2279,29 @@ export default function NonAdminAlertListView({
                             onViewInvoiceDetails={onViewInvoiceDetails}
                           />
                         )}
+
+                        {alert.alertType === "unlinked_commission_payee" && (() => {
+                          const cName = alert.clientName || selectedClient?.clientName || "";
+                          const cInfo = getClientInfoForAlert(alert, cName);
+                          const tClientId = cInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
+                          return (
+                            <UnlinkedCommissionPayeeCard
+                              alert={alert}
+                              user={user}
+                              clientId={tClientId}
+                              clientName={cName}
+                              sessionId={sessionId}
+                              onResolved={() => {
+                                if (typeof onRemoveResolvedProactiveAlert === "function") {
+                                  onRemoveResolvedProactiveAlert(alert.alertKey, alert.rowIndex);
+                                } else if (typeof acknowledgeProactiveAlert === "function") {
+                                  acknowledgeProactiveAlert(alert.alertKey, alert.rowIndex);
+                                }
+                              }}
+                              onOpenCommissions={typeof setActiveNav === "function" ? () => setActiveNav("commissions") : null}
+                            />
+                          );
+                        })()}
 
                         {!KNOWN_PROACTIVE_TYPES.has(alert.alertType) && (
                           <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>

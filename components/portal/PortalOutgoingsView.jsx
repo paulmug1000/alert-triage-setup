@@ -137,10 +137,44 @@ function resolveContractorPeriodYm(monthLabel) {
 
 function buildInlineContractorBlocks(existingBlocks = [], newAmount, contractor, monthLabel) {
   const roundedAmt = Math.round((parseFloat(newAmount) || 0) * 100) / 100;
-  if (Number.isNaN(roundedAmt) || roundedAmt <= 0) return [];
   const cleanExisting = Array.isArray(existingBlocks)
     ? existingBlocks.filter((b) => !String(b?.appId || "").startsWith("UNRECON-GAP"))
     : [];
+  const commBlocks = cleanExisting.filter((b) =>
+    String(b?.appId || "").trim().toUpperCase().startsWith("PLACE-COMM-")
+  );
+  const nonCommBlocks = cleanExisting.filter(
+    (b) => !String(b?.appId || "").trim().toUpperCase().startsWith("PLACE-COMM-")
+  );
+
+  if (commBlocks.length > 0) {
+    if (Number.isNaN(roundedAmt) || roundedAmt <= 0) return [...commBlocks];
+    const commSum = Math.round(commBlocks.reduce((s, b) => s + (parseFloat(b?.amount) || 0), 0) * 100) / 100;
+    const remainder = Math.max(0, Math.round((roundedAmt - commSum) * 100) / 100);
+    if (remainder <= 0.004) return [...commBlocks];
+    const defaults = computeDefaultContractorDates(
+      monthLabel,
+      contractor?.invoiceTiming || contractor?.invTiming || "Curr",
+      contractor?.paymentTiming || contractor?.payTiming || "Curr"
+    );
+    const existingBase = nonCommBlocks.find(
+      (b) => isPlaceholderExpense(b?.appId, b?.description, b?.status)
+    );
+    const baseBlock = existingBase
+      ? { ...existingBase, amount: remainder }
+      : {
+          appId: generateContractorPlaceholderId(contractor?.name, monthLabel),
+          amount: remainder,
+          status: "",
+          recDate: defaults.rec,
+          payDate: defaults.pay,
+          description: `Base forecast - ${contractor?.name || "Contractor"}`,
+          vat: contractor?.vat || "Yes",
+        };
+    return [...commBlocks, baseBlock];
+  }
+
+  if (Number.isNaN(roundedAmt) || roundedAmt <= 0) return [];
   const st = String(cleanExisting[0]?.status || "").trim().toLowerCase();
   const isSingleEditablePlaceholder =
     cleanExisting.length === 1 &&
@@ -3185,9 +3219,22 @@ export default function PortalOutgoingsView({
                               {/* Breakdown of items */}
                               <div style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
                                 {monthBlocks.map((b, bIdx) => {
+                                  const cleanBlockAppId = String(b.appId || "").trim().toUpperCase();
+                                  const isCommBlock = cleanBlockAppId.startsWith("PLACE-COMM-");
+                                  const isCommBaseBlock = cleanBlockAppId.startsWith("PLACE-EXP-COMMBASE-");
                                   const status = b.status || (isPlaceholderExpense(b.appId, b.description, b.status) ? "Placeholder" : "Received");
-                                  const statusDisplay = String(status).toLowerCase() === "placeholder" ? "Placeh." : status;
-                                  const statusStyle = getContractorStatusPill(status);
+                                  const isPaidComm = isCommBlock && String(status).trim().toLowerCase() === "paid";
+                                  const statusDisplay = isCommBlock
+                                    ? (isPaidComm ? "Paid · Comm." : "Comm.")
+                                    : isCommBaseBlock
+                                      ? "Base"
+                                      : String(status).toLowerCase() === "placeholder"
+                                        ? "Placeh."
+                                        : status;
+                                  const statusStyle =
+                                    isCommBlock && !isPaidComm
+                                      ? { background: "#eef2ff", color: "#3730a3", border: "1px solid #c7d2fe" }
+                                      : getContractorStatusPill(status);
                                   const billKey = buildContractorBillNoteKey(item.name, mLabel, b, bIdx + 1);
                                   const billSum = getEntitySummary(billKey);
                                   return (
@@ -3480,7 +3527,30 @@ export default function PortalOutgoingsView({
                               ) : isDragTarget && dragPreviewVal !== null ? (
                                 formatGBP(dragPreviewVal)
                               ) : (
-                                formatGBP(val)
+                                <>
+                                  <span>{formatGBP(val)}</span>
+                                  {(optimisticBlocks[selectedYear]?.[itemKey]?.[mIdx] ?? item.monthlyBlocks?.[selectedYear]?.[mIdx] ?? []).some((b) =>
+                                    String(b?.appId || "").trim().toUpperCase().startsWith("PLACE-COMM-")
+                                  ) && (
+                                    <span
+                                      title="Includes managed commission forecast"
+                                      style={{
+                                        display: "inline-block",
+                                        marginLeft: "4px",
+                                        padding: "0 4px",
+                                        borderRadius: "4px",
+                                        fontSize: "9px",
+                                        fontWeight: 700,
+                                        background: "#eef2ff",
+                                        color: "#3730a3",
+                                        border: "1px solid #c7d2fe",
+                                        verticalAlign: "middle",
+                                      }}
+                                    >
+                                      Comm.
+                                    </span>
+                                  )}
+                                </>
                               )}
 
                               {showFillHandle && rowIdx !== undefined && (

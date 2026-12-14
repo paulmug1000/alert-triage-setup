@@ -13,7 +13,8 @@ import {
 } from "./cashBankBreakdownService.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { getSessionUser } from "./authService.js";
-import { isUserAuthorizedForClient, getCanonicalAcSheetId, verifyUserAuthorizedForSheet, resolveAuthorizedApiTenant, isReadOnlySession } from "./userPermissions.js";
+import { isUserAuthorizedForClient, getCanonicalAcSheetId, verifyUserAuthorizedForSheet, resolveAuthorizedApiTenant, isReadOnlySession, canViewSalariesAndDividends } from "./userPermissions.js";
+import { loadEomPayableCommissionsSummaryByClient } from "./commissionsService.js";
 import { fetchAccountingBankBalancesForMonth } from "./cashOpeningService.js";
 import {
   fetchClientBankReconciliationStatus,
@@ -69,6 +70,15 @@ export async function handleEomGetOverviewBootstrap(req, res, sheets) {
   const effectiveMonthKey = monthKey || `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
   const sessionUser = getSessionUser(req);
   const canSeeClient = (cName) => Boolean(req.isSystemAuthorized || sessionUser?.isAdmin || (sessionUser && isUserAuthorizedForClient(sessionUser, cName)));
+  const canSeeCommissionsSummary = Boolean(req.isSystemAuthorized || canViewSalariesAndDividends(sessionUser));
+  const targetPayrollMonthKey = eomWorkMonthToTargetMonth_(effectiveMonthKey);
+  const rawPayableCommissions = canSeeCommissionsSummary
+    ? await loadEomPayableCommissionsSummaryByClient({ monthKey: targetPayrollMonthKey }).catch(() => ({}))
+    : {};
+  const payableCommissionsByClient = {};
+  for (const [cName, info] of Object.entries(rawPayableCommissions || {})) {
+    if (canSeeClient(cName)) payableCommissionsByClient[cName] = info;
+  }
 
   try {
     const sbState = await getEomSupabaseState_(sheets, automationCommanderSheetId, [effectiveMonthKey]);
@@ -147,6 +157,7 @@ export async function handleEomGetOverviewBootstrap(req, res, sheets) {
         statusOverrides: sanitizeEomTaskListForUser_(statusOverrides, isAdminSession),
         defaultTasks: sanitizeEomTaskListForUser_(defaultTasks, isAdminSession),
         excludedClients,
+        payableCommissionsByClient,
         source: "supabase",
       });
     }
@@ -233,6 +244,7 @@ export async function handleEomGetOverviewBootstrap(req, res, sheets) {
       statusOverrides: sanitizeEomTaskListForUser_(statusOverrides, isAdminSession),
       defaultTasks: sanitizeEomTaskListForUser_(defaultTasks, isAdminSession),
       excludedClients,
+      payableCommissionsByClient,
       source: "sheets",
     });
   } catch (err) {

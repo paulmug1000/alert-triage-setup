@@ -3233,6 +3233,23 @@ export default function SalariesView({
                                   parseNum(ea.paye),
                                 monthCurrencySym
                               );
+                        const hasManualOverride =
+                          ea.isManualForecastOverride !== undefined
+                            ? Boolean(ea.isManualForecastOverride)
+                            : Boolean(ea.isForecastOverride && !ea.hasCommissionForecast);
+                        const commTooltip = ea.hasCommissionForecast
+                          ? [
+                              ea.commissionBaseSalary ? `Base salary: ${ea.commissionBaseSalary}` : null,
+                              ea.commissionFormatted ? `Commission forecast: ${ea.commissionFormatted}` : null,
+                              ...(Array.isArray(ea.commissionItems)
+                                ? ea.commissionItems.slice(0, 4).map((ci) =>
+                                    ci?.jobName ? `• ${ci.jobName}${ci.customerName ? ` (${ci.customerName})` : ""}: £${Number(ci.amount || 0).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : null
+                                  )
+                                : []),
+                            ]
+                              .filter(Boolean)
+                              .join("\n")
+                          : "";
                         return (
                           <tr
                             key={rowKey}
@@ -3308,6 +3325,25 @@ export default function SalariesView({
                               }}
                             >
                               <span>{ea.salary || "-"}</span>
+                              {!ea.isActual && ea.hasCommissionForecast && ea.commissionFormatted && (
+                                <span
+                                  title={commTooltip}
+                                  style={{
+                                    marginLeft: "6px",
+                                    display: "inline-block",
+                                    padding: "1px 6px",
+                                    borderRadius: "999px",
+                                    fontSize: "10px",
+                                    fontWeight: 700,
+                                    background: "#eef2ff",
+                                    color: "#3730a3",
+                                    border: "1px solid #c7d2fe",
+                                    verticalAlign: "middle",
+                                  }}
+                                >
+                                  +{ea.commissionFormatted} comm.
+                                </span>
+                              )}
                               {canEditForecast && (
                                 <span
                                   style={{
@@ -3368,27 +3404,34 @@ export default function SalariesView({
                               {empNetPayment}
                             </td>
                             <td style={{ padding: "6px 8px", textAlign: "center", whiteSpace: "nowrap" }}>
-                              <span
-                                style={{
-                                  display: "inline-block",
-                                  padding: "1px 6px",
-                                  borderRadius: "10px",
-                                  fontSize: "10px",
-                                  fontWeight: 700,
-                                  background: ea.isActual
-                                    ? "#dcfce7"
-                                    : ea.isForecastOverride
-                                      ? "#e0e7ff"
-                                      : "#eff6ff",
-                                  color: ea.isActual
-                                    ? "#166534"
-                                    : ea.isForecastOverride
-                                      ? "#3730a3"
-                                      : "#2563eb",
-                                }}
-                              >
-                                {ea.isActual ? "Actual" : ea.isForecastOverride ? "Edited forecast" : "Forecast"}
-                              </span>
+                                <span
+                                  title={ea.hasCommissionForecast ? commTooltip : undefined}
+                                  style={{
+                                    display: "inline-block",
+                                    padding: "1px 6px",
+                                    borderRadius: "10px",
+                                    fontSize: "10px",
+                                    fontWeight: 700,
+                                    background: ea.isActual
+                                      ? "#dcfce7"
+                                      : hasManualOverride || ea.hasCommissionForecast
+                                        ? "#e0e7ff"
+                                        : "#eff6ff",
+                                    color: ea.isActual
+                                      ? "#166534"
+                                      : hasManualOverride || ea.hasCommissionForecast
+                                        ? "#3730a3"
+                                        : "#2563eb",
+                                  }}
+                                >
+                                  {ea.isActual
+                                    ? "Actual"
+                                    : hasManualOverride
+                                      ? "Edited forecast"
+                                      : ea.hasCommissionForecast
+                                        ? "Forecast + comm."
+                                        : "Forecast"}
+                                </span>
                               {canEditActualRow && (
                                 <button
                                   type="button"
@@ -3410,7 +3453,7 @@ export default function SalariesView({
                                   ✎
                                 </button>
                               )}
-                              {ea.isForecastOverride && !user?.isReadOnly && isAdmin && (
+                              {hasManualOverride && !user?.isReadOnly && isAdmin && (
                                 <button
                                   type="button"
                                   disabled={resettingRow === rowKey}
@@ -3431,7 +3474,7 @@ export default function SalariesView({
                                   {resettingRow === rowKey ? "Resetting..." : "Reset"}
                                 </button>
                               )}
-                              {currentMonth?.isActualMonth && !ea.isActual && !ea.isForecastOverride && !user?.isReadOnly && isAdmin && (
+                              {currentMonth?.isActualMonth && !ea.isActual && !hasManualOverride && !user?.isReadOnly && isAdmin && (
                                 <button
                                   type="button"
                                   disabled={zeroingRow === rowKey}

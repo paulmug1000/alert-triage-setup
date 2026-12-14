@@ -299,7 +299,7 @@ if (typeof document !== "undefined") {
 export default function NavShell({
   activeNav, activeViewTab = "fyPerformance", onSelectViewTab,
   onHome, onAlerts, onOverview, onNotes, onActivity, onAppLog,
-  onOutgoings, onPassThrough, onInvoices, onRetainers, onJobs, onSalaries, onExpenses, onNBToFind, onBudget, onCash, onVat, onViews, onTools, onIntegrations, onSetup, onSettings, onCrossCheck, onDb,
+  onOutgoings, onPassThrough, onInvoices, onRetainers, onJobs, onSalaries, onCommissions, onExpenses, onNBToFind, onBudget, onCash, onVat, onViews, onTools, onIntegrations, onSetup, onSettings, onCrossCheck, onDb,
   homeAlertCount, homeWarning = false, notesCount = 0, integrationsCount, user, onLogout, clients = [],
   managedClient, activeEditClient, onSelectManagedClient, onClearManagedClient,
   isSingleClientUser: propIsSingleClientUser, singleClient: propSingleClient,
@@ -565,6 +565,7 @@ export default function NavShell({
         { key: "invoices", label: "Invoices", handler: onInvoices },
         { key: "retainers", label: "Retainers", handler: onRetainers },
         { key: "salaries", label: "Salaries", handler: onSalaries },
+        { key: "commissions", label: "Commissions", handler: onCommissions },
         { key: "expenses", label: "Expenses", handler: onExpenses },
         { key: "nbtofind", label: "New business to find", handler: onNBToFind },
         { key: "budget", label: "Budget", handler: onBudget },

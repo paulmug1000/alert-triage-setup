@@ -607,7 +607,7 @@ export async function sendDailyAlertsSummary(sheetsOrOptions, maybeAcId) {
       if (!isAdminUser) {
         const aType = a.alertType || a.flagType || a.type || "";
         if (a.isAdminOnly || ADMIN_ONLY_ALERT_TYPES.has(aType)) return false;
-        if (!allowSalaries && aType === "salary_forecast_in_actual_month") return false;
+        if (!allowSalaries && (aType === "salary_forecast_in_actual_month" || aType === "unlinked_commission_payee")) return false;
       }
       if (isGlobal) return true;
       return assignedList.some(assigned => matchesClientName(assigned, a.clientName));

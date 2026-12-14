@@ -125,6 +125,30 @@ export const INSPECTABLE_RELATIONAL_TABLES = Object.freeze({
     orderBy: [{ col: "week_start_date", ascending: false }],
     searchCols: ["week_start_date", "customer_name", "job_name", "project_code", "product_line", "lead_source"],
   }),
+  pulse_job_commissions: Object.freeze({
+    group: "Jobs & retainers",
+    scope: "client_id",
+    label: "Job & retainer commissions",
+    cols: "id, client_id, job_id, retainer_series_id, tab_type, payee_type, employee_id, outgoing_item_id, payee_display_name, calc_basis, rate_pct, fixed_amount, payment_trigger, retainer_duration_mode, retainer_duration_months, source, crm_locked, updated_at",
+    orderBy: [{ col: "updated_at", ascending: false }],
+    searchCols: ["payee_display_name", "tab_type", "calc_basis", "payment_trigger", "source"],
+  }),
+  pulse_job_commission_instalments: Object.freeze({
+    group: "Jobs & retainers",
+    scope: "client_id",
+    label: "Commission instalments",
+    cols: "id, client_id, commission_id, job_id, retainer_period_id, job_invoice_id, accounting_direct_cost_id, instalment_index, status, trigger_date, scheduled_ym, payment_date, unweighted_amount, likelihood_pct, effective_amount, is_manual_override, paid_month_ym, updated_at",
+    orderBy: [{ col: "scheduled_ym", ascending: true }, { col: "instalment_index", ascending: true }],
+    searchCols: ["scheduled_ym", "status", "description", "external_bill_id"],
+  }),
+  pulse_commission_payee_aliases: Object.freeze({
+    group: "Jobs & retainers",
+    scope: "client_id",
+    label: "Commission payee aliases",
+    cols: "id, client_id, alias_normalized, alias_raw, payee_type, employee_id, outgoing_item_id, created_by, updated_at",
+    orderBy: [{ col: "alias_normalized", ascending: true }],
+    searchCols: ["alias_raw", "alias_normalized", "payee_type"],
+  }),
 
   // Operating inputs & cash
   pulse_employees: Object.freeze({

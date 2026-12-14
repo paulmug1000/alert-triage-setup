@@ -2384,16 +2384,30 @@ export async function importPayrollMonthDirect({
   const clearTargetYmForecastOverrideTag_ = (rawScalars) => {
     if (!targetYm || !rawScalars || typeof rawScalars !== "object") return null;
     const fcOv = rawScalars._forecastOverrideMonths;
-    if (!fcOv || typeof fcOv !== "object" || !Object.prototype.hasOwnProperty.call(fcOv, targetYm)) {
+    const commByYm = rawScalars._commissionForecastByYm;
+    const hasFc = Boolean(fcOv && typeof fcOv === "object" && Object.prototype.hasOwnProperty.call(fcOv, targetYm));
+    const hasComm = Boolean(commByYm && typeof commByYm === "object" && Object.prototype.hasOwnProperty.call(commByYm, targetYm));
+    if (!hasFc && !hasComm) {
       return null;
     }
     const nextRaw = { ...rawScalars };
-    const nextFc = { ...fcOv };
-    delete nextFc[targetYm];
-    if (Object.keys(nextFc).length > 0) {
-      nextRaw._forecastOverrideMonths = nextFc;
-    } else {
-      delete nextRaw._forecastOverrideMonths;
+    if (hasFc) {
+      const nextFc = { ...fcOv };
+      delete nextFc[targetYm];
+      if (Object.keys(nextFc).length > 0) {
+        nextRaw._forecastOverrideMonths = nextFc;
+      } else {
+        delete nextRaw._forecastOverrideMonths;
+      }
+    }
+    if (hasComm) {
+      const nextComm = { ...commByYm };
+      delete nextComm[targetYm];
+      if (Object.keys(nextComm).length > 0) {
+        nextRaw._commissionForecastByYm = nextComm;
+      } else {
+        delete nextRaw._commissionForecastByYm;
+      }
     }
     return nextRaw;
   };

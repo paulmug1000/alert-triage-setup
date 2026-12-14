@@ -964,6 +964,11 @@ export function buildPortalHomeAndPerformanceFromSeries({
   const hasBudget = normalizeYesNoFlag_(featureFlags?.showBudget, "Yes").toLowerCase() === "yes";
   const hasLeadSourceAnalysis =
     normalizeYesNoFlag_(featureFlags?.showLeadSourceAnalysis, "No").toLowerCase() === "yes";
+  const commissionsEnabled =
+    normalizeYesNoFlag_(featureFlags?.commissionsEnabled, "Yes").toLowerCase() !== "no";
+  const hasCommissions =
+    commissionsEnabled &&
+    normalizeYesNoFlag_(featureFlags?.showCommissions, "No").toLowerCase() === "yes";
   const showExpansionBreakdowns =
     normalizeYesNoFlag_(featureFlags?.showExpansionBreakdowns, "Yes").toLowerCase() !== "no";
   const numRows = showExtraRows ? 34 : 32;
@@ -1205,6 +1210,8 @@ export function buildPortalHomeAndPerformanceFromSeries({
     hasBudget,
     hasCash,
     hasLeadSourceAnalysis,
+    hasCommissions,
+    commissionsEnabled,
     showExpansionBreakdowns,
     hasNBToFind,
     mode,
@@ -1224,6 +1231,8 @@ export function buildPortalHomeAndPerformanceFromSeries({
       hasBudget,
       hasCash,
       hasLeadSourceAnalysis,
+      hasCommissions,
+      commissionsEnabled,
       showExpansionBreakdowns,
       hasNBToFind,
       mode,

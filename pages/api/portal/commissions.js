@@ -1,0 +1,248 @@
+/**
+ * ============================================================================
+ * PORTAL COMMISSIONS API: /api/portal/commissions
+ * ============================================================================
+ * Client Portal endpoint for Job & Retainer Commissions and instalment status.
+ *
+ * Security & Multi-Tenant Hardening (`AGENTS.md` Rules 13 & 15):
+ *   - `resolveLiveSessionUser`
+ *   - `assertTrustedOrigin` + `!isReadOnlySession` on mutations
+ *   - `checkRateLimit`
+ *   - `resolveAuthorizedApiTenant` + `assertClientPortalLive`
+ *   - `Senior (Restricted)`: blocked from mutations and full ledger (`403`);
+ *     when `mode=job_totals`, returns ONLY aggregate `{ totalUnweightedCommission,
+ *     totalEffectiveCommission }` per job via `redactCommissionsPayloadForUser`.
+ * ============================================================================
+ */
+
+import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
+import { getSheetsClient } from "../../../services/sheetsClient.js";
+import {
+  canViewSalariesAndDividends,
+  isReadOnlySession,
+  resolveAuthorizedApiTenant,
+} from "../../../services/userPermissions.js";
+import { assertClientPortalLive } from "../../../services/setupService.js";
+import { isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
+import { resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
+import { flushImmediateAndScheduleBackgroundClientRecomputes } from "../../../services/masterEngineService.js";
+import { recalculateClientPureRelational } from "../../../services/calcEngine/pureRelationalCalcEngine.js";
+import { invalidatePmaClientCache } from "../../../services/cacheService.js";
+import { clearPortalFeatureFlagsMemoryCache } from "../../../services/portalDataService.js";
+import { logPulseActivity } from "../../../services/pulseLogger.js";
+import {
+  deleteClientJobCommission,
+  loadClientCommissionsPayload,
+  loadClientJobCommissionTotalsMap,
+  overrideClientCommissionInstalments,
+  redactCommissionsPayloadForUser,
+  upsertClientJobCommission,
+} from "../../../services/commissionsService.js";
+import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
+
+export default async function handler(req, res) {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+
+  const method = String(req.method || "GET").toUpperCase();
+  if (!["GET", "POST", "DELETE"].includes(method)) {
+    return res.status(405).json({ success: false, error: "Method not allowed" });
+  }
+
+  if (method !== "GET" && !assertTrustedOrigin(req, res)) return;
+
+  const sessionUser = await resolveLiveSessionUser(req, res);
+  if (!sessionUser) {
+    return res.status(401).json({ success: false, error: "Unauthorized: Active session required" });
+  }
+
+  if (method !== "GET" && isReadOnlySession(sessionUser)) {
+    return res.status(403).json({ success: false, error: "Read-only session cannot modify commissions." });
+  }
+
+  const rl = await checkRateLimit("portal-commissions", sessionUser.email || getTrustedClientIp(req), 120, 60);
+  if (!rl.allowed) {
+    return res.status(429).json({ success: false, error: "Too many requests. Please wait a moment and try again." });
+  }
+
+  const body = req.body && typeof req.body === "object" ? req.body : {};
+  const reqClientId = String(req.query.clientId || body.clientId || "").trim();
+  const rawClientSheetId = String(req.query.clientSheetId || body.clientSheetId || "").trim();
+  const clientName = String(req.query.clientName || body.clientName || "").trim();
+
+  if (!reqClientId && !rawClientSheetId) {
+    return res.status(400).json({ success: false, error: "clientId is required" });
+  }
+
+  let auth = await resolveAuthorizedApiTenant(sessionUser, {
+    clientId: reqClientId,
+    clientSheetId: rawClientSheetId,
+    clientName,
+    sheets: null,
+  });
+  if (!auth.authorized && auth.status === 403 && !(await isSupabaseControlPlaneActive().catch(() => false))) {
+    const sheets = await getSheetsClient();
+    auth = await resolveAuthorizedApiTenant(sessionUser, {
+      clientId: reqClientId,
+      clientSheetId: rawClientSheetId,
+      clientName,
+      sheets,
+    });
+  }
+  if (!auth.authorized) {
+    return res.status(auth.status || 403).json({
+      success: false,
+      error: sessionUser?.isAdmin ? auth.error : sanitizeSpreadsheetTerms(auth.error || "Access denied."),
+    });
+  }
+
+  const clientSheetId = auth.clientSheetId;
+  const resolvedClientName = auth.clientName || clientName;
+  const liveGate = await assertClientPortalLive(sessionUser, resolvedClientName, res);
+  if (!liveGate.allowed) return;
+
+  let resolvedClientUuid = auth.clientId || "";
+  if (!resolvedClientUuid) {
+    const sbCtx = await resolveSupabaseSheetContext({
+      spreadsheetId: clientSheetId,
+      clientName: resolvedClientName,
+    });
+    resolvedClientUuid = sbCtx?.clientId || "";
+  }
+  if (!resolvedClientUuid) {
+    return res.status(404).json({ success: false, error: "Client record not found." });
+  }
+
+  const canViewDetails = canViewSalariesAndDividends(sessionUser);
+  if (!canViewDetails) {
+    if (method !== "GET" || String(req.query.mode || "").trim() !== "job_totals") {
+      return res.status(403).json({
+        success: false,
+        error: "Detailed commissions are restricted for your role.",
+      });
+    }
+    try {
+      const totalsPayload = await loadClientJobCommissionTotalsMap({ clientId: resolvedClientUuid });
+      return res.status(200).json({
+        success: true,
+        ...redactCommissionsPayloadForUser(totalsPayload, sessionUser),
+      });
+    } catch (err) {
+      return res.status(500).json({
+        success: false,
+        error: sanitizeSpreadsheetTerms(err.message || "Failed to load commission totals."),
+      });
+    }
+  }
+
+  if (method === "GET") {
+    try {
+      if (String(req.query.mode || "").trim() === "job_totals") {
+        const totalsPayload = await loadClientJobCommissionTotalsMap({ clientId: resolvedClientUuid });
+        return res.status(200).json({
+          success: true,
+          ...redactCommissionsPayloadForUser(totalsPayload, sessionUser),
+        });
+      }
+      const payload = await loadClientCommissionsPayload({
+        clientId: resolvedClientUuid,
+        clientName: resolvedClientName,
+      });
+      return res.status(200).json({
+        success: true,
+        ...redactCommissionsPayloadForUser(payload, sessionUser),
+      });
+    } catch (err) {
+      console.error("Error in GET /api/portal/commissions:", err);
+      return res.status(Number(err?.statusCode) || 500).json({
+        success: false,
+        error: sessionUser?.isAdmin
+          ? (err.message || "Failed to load commissions")
+          : sanitizeSpreadsheetTerms(err.message || "Failed to load commissions"),
+      });
+    }
+  }
+
+  const action =
+    method === "DELETE"
+      ? "delete_commission"
+      : String(body.action || "upsert_commission").trim();
+
+  let actionRes = null;
+  let logAction = "Commission Updated";
+  try {
+    if (action === "delete_commission") {
+      const commissionId = String(body.commissionId || body.id || req.query.commissionId || req.query.id || "").trim();
+      actionRes = await deleteClientJobCommission({
+        clientId: resolvedClientUuid,
+        clientName: resolvedClientName,
+        commissionId,
+      });
+      logAction = "Commission Deleted";
+    } else if (action === "override_instalments") {
+      actionRes = await overrideClientCommissionInstalments({
+        clientId: resolvedClientUuid,
+        clientName: resolvedClientName,
+        overrides: body.overrides,
+      });
+      logAction = "Commission Instalments Updated";
+    } else if (action === "upsert_commission") {
+      actionRes = await upsertClientJobCommission({
+        clientId: resolvedClientUuid,
+        clientName: resolvedClientName,
+        payload: body.commission || body,
+        userEmail: sessionUser.email || "",
+      });
+      logAction = body?.commission?.id || body?.id ? "Commission Updated" : "Commission Added";
+    } else {
+      return res.status(400).json({ success: false, error: `Unsupported action: ${action}` });
+    }
+
+    await recalculateClientPureRelational({
+      clientId: resolvedClientUuid,
+      clientName: resolvedClientName,
+      persist: true,
+    }).catch((err) => {
+      console.warn(`[portal/commissions] Recalc warning (${resolvedClientUuid}):`, err?.message || err);
+    });
+
+    await invalidatePmaClientCache(clientSheetId || resolvedClientUuid, null, [
+      "salaries",
+      "outgoings",
+      "jobs",
+      "retainers",
+      "cash",
+      "views",
+    ]).catch(() => {});
+    clearPortalFeatureFlagsMemoryCache(resolvedClientUuid);
+    if (clientSheetId) clearPortalFeatureFlagsMemoryCache(clientSheetId);
+
+    logPulseActivity(null, {
+      clientName: resolvedClientName,
+      category: "COMMISSIONS",
+      action: logAction,
+      summary: `${logAction} in Pulse Portal`,
+      details: { clientId: resolvedClientUuid, action },
+      user: sessionUser.email || sessionUser.name || "Portal User",
+    }).catch(() => {});
+
+    const payload = await loadClientCommissionsPayload({
+      clientId: resolvedClientUuid,
+      clientName: resolvedClientName,
+    });
+    return res.status(200).json({
+      success: true,
+      result: actionRes,
+      ...redactCommissionsPayloadForUser(payload, sessionUser),
+    });
+  } catch (err) {
+    console.error("Error in /api/portal/commissions:", err);
+    return res.status(Number(err?.statusCode) || 400).json({
+      success: false,
+      error: sessionUser?.isAdmin
+        ? (err.message || "Failed to update commissions")
+        : sanitizeSpreadsheetTerms(err.message || "Failed to update commissions"),
+    });
+  } finally {
+    await flushImmediateAndScheduleBackgroundClientRecomputes(null, resolvedClientName || clientSheetId).catch(() => {});
+  }
+}

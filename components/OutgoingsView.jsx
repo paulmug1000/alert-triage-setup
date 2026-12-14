@@ -279,11 +279,20 @@ function buildOptimisticContractorCellState(existingCell = {}, newBlocks, newTop
   };
 }
 
+function isCommissionManagedBlock(b) {
+  return String(b?.appId || "").trim().toUpperCase().startsWith("PLACE-COMM-");
+}
+
+function isCommissionBaseBlock(b) {
+  return String(b?.appId || "").trim().toUpperCase().startsWith("PLACE-EXP-COMMBASE-");
+}
+
 function analyzeContractorCell(contractor, colLetter) {
   const cell = contractor?.cells?.[colLetter] || { blocks: [], topNote: "" };
   const realBlocks = (cell.blocks || []).filter(b => !String(b.appId || "").startsWith("UNRECON-GAP"));
   const syncedBills = realBlocks.filter(b => b.appId && !isPlaceholderExpense(b.appId));
   const placeholderBlocks = realBlocks.filter(b => !b.appId || isPlaceholderExpense(b.appId));
+  const commissionBlocks = realBlocks.filter(isCommissionManagedBlock);
   const paidBlocks = realBlocks.filter(b => {
     const st = String(b.status || "").trim().toLowerCase();
     return st === "paid" || st.includes("part-paid (paid)");
@@ -305,6 +314,7 @@ function analyzeContractorCell(contractor, colLetter) {
     realBlocks,
     syncedBills,
     placeholderBlocks,
+    commissionBlocks,
     paidBlocks,
     blocksTotal,
     cellValue,
@@ -313,6 +323,7 @@ function analyzeContractorCell(contractor, colLetter) {
     total,
     hasSyncedBills: syncedBills.length > 0,
     hasPlaceholders: placeholderBlocks.length > 0,
+    hasCommissionBlocks: commissionBlocks.length > 0,
     hasPaidBlocks: paidBlocks.length > 0,
   };
 }
@@ -367,7 +378,23 @@ function formatCompactChipAmount(amount) {
   return n < 0 ? `-£${formatted}` : `£${formatted}`;
 }
 
+function getBlockChipColour(block) {
+  if (isCommissionManagedBlock(block)) {
+    const st = String(block?.status || "").trim().toLowerCase();
+    if (st === "paid" || st.includes("part-paid (paid)")) return CONTRACTOR_STATUS_COLOURS["Paid"];
+    return { bg: "#eef2ff", border: "#a5b4fc", text: "#3730a3", dot: "#4f46e5", label: "Commission" };
+  }
+  return getContractorStatusColour(block?.status);
+}
+
 function getBlockStatusLabel(block) {
+  if (isCommissionManagedBlock(block)) {
+    const rawComm = String(block?.status || "").trim();
+    return rawComm ? `${rawComm} · Comm.` : "Commission";
+  }
+  if (isCommissionBaseBlock(block)) {
+    return "Base forecast";
+  }
   const raw = String(block?.status || "").trim();
   if (raw) {
     const lower = raw.toLowerCase();
@@ -2350,10 +2377,10 @@ export default function OutgoingsView({
 
     if (useInternal) {
       const info = analyzeContractorCell(targetContractor, targetMonth.colLetter);
-      if (info.hasSyncedBills || info.hasPaidBlocks) {
+      if (info.hasSyncedBills || info.hasPaidBlocks || info.hasCommissionBlocks) {
         setOutgoingsNotice({
           title: "Cannot overwrite protected expenses",
-          message: `${targetContractor.name} (${fmtMonthLabel(targetMonth.isoMonth || targetMonth.label)}) contains ${info.hasSyncedBills ? "synced accounting bills" : "paid entries"} and cannot be overwritten by pasting.`,
+          message: `${targetContractor.name} (${fmtMonthLabel(targetMonth.isoMonth || targetMonth.label)}) contains ${info.hasSyncedBills ? "synced accounting bills" : info.hasCommissionBlocks ? "managed commission entries" : "paid entries"} and cannot be overwritten by pasting.`,
         });
         return;
       }
@@ -2389,7 +2416,7 @@ export default function OutgoingsView({
         const parsedAmt = parseContractorAmount(grid[rOff][cOff]);
         if (isNaN(parsedAmt)) continue;
         const info = analyzeContractorCell(rowContractor, colMonth.colLetter);
-        if (info.hasSyncedBills || info.hasPaidBlocks) {
+        if (info.hasSyncedBills || info.hasPaidBlocks || info.hasCommissionBlocks) {
           skippedProtected++;
           continue;
         }
@@ -2438,10 +2465,10 @@ export default function OutgoingsView({
     const info = analyzeContractorCell(contractor, colLetter);
     const monthObj = (outgoingsDataRef.current?.months || []).find(m => m.colLetter === colLetter);
     const monthDisplay = monthObj ? fmtMonthLabel(monthObj.isoMonth || monthObj.label) : colLetter;
-    if (info.hasSyncedBills || info.hasPaidBlocks) {
+    if (info.hasSyncedBills || info.hasPaidBlocks || info.hasCommissionBlocks) {
       setOutgoingsNotice({
         title: "Cannot edit inline",
-        message: `${contractor.name} (${monthDisplay}) contains ${info.hasSyncedBills ? "synced accounting bills" : "paid entries"} and cannot be edited inline. Double-click to view details or add another expense.`,
+        message: `${contractor.name} (${monthDisplay}) contains ${info.hasSyncedBills ? "synced accounting bills" : info.hasCommissionBlocks ? "managed commission entries" : "paid entries"} and cannot be edited inline. Double-click to view details or add another expense.`,
       });
       return;
     }
@@ -2484,7 +2511,7 @@ export default function OutgoingsView({
 
     if (contractor && monthObj) {
       const info = analyzeContractorCell(contractor, monthObj.colLetter);
-      if (!info.hasSyncedBills && !info.hasPaidBlocks) {
+      if (!info.hasSyncedBills && !info.hasPaidBlocks && !info.hasCommissionBlocks) {
         if (trimmed === "") {
           if (info.realBlocks.length > 0 || info.hasCellValueOnly) {
             applyContractorCellChanges([{
@@ -2548,7 +2575,7 @@ export default function OutgoingsView({
           const candMonth = visibleMonths[c];
           if (!candContractor || !candMonth) return false;
           const candInfo = analyzeContractorCell(candContractor, candMonth.colLetter);
-          return !candInfo.hasSyncedBills && !candInfo.hasPaidBlocks;
+          return !candInfo.hasSyncedBills && !candInfo.hasPaidBlocks && !candInfo.hasCommissionBlocks;
         },
       });
       if (nextCoord) {
@@ -2742,10 +2769,10 @@ export default function OutgoingsView({
       if (e.key === "Delete" || e.key === "Backspace") {
         e.preventDefault();
         const info = analyzeContractorCell(contractor, monthObj.colLetter);
-        if (info.hasSyncedBills || info.hasPaidBlocks) {
+        if (info.hasSyncedBills || info.hasPaidBlocks || info.hasCommissionBlocks) {
           setOutgoingsNotice({
             title: "Cannot clear protected expenses",
-            message: `${contractor.name} (${fmtMonthLabel(monthObj.isoMonth || monthObj.label)}) contains ${info.hasSyncedBills ? "synced accounting bills" : "paid entries"}. Open the entry to manage them.`,
+            message: `${contractor.name} (${fmtMonthLabel(monthObj.isoMonth || monthObj.label)}) contains ${info.hasSyncedBills ? "synced accounting bills" : info.hasCommissionBlocks ? "managed commission entries" : "paid entries"}. Open the entry to manage them.`,
           });
           return;
         }
@@ -2965,7 +2992,7 @@ export default function OutgoingsView({
           const targetMonth = visibleMonths[mIdx];
           if (!targetMonth) continue;
           const targetInfo = analyzeContractorCell(srcContractor, targetMonth.colLetter);
-          if (targetInfo.hasSyncedBills || targetInfo.hasPaidBlocks) continue;
+          if (targetInfo.hasSyncedBills || targetInfo.hasPaidBlocks || targetInfo.hasCommissionBlocks) continue;
           const newBlock = createContractorPlaceholderBlock(srcContractor, targetMonth, srcAmount);
           changes.push({
             sheetRow: srcContractor.sheetRow,
@@ -2984,7 +3011,7 @@ export default function OutgoingsView({
             const targetContractor = filteredContractors[rIdx];
             if (!targetContractor) continue;
             const targetInfo = analyzeContractorCell(targetContractor, targetMonth.colLetter);
-            if (targetInfo.hasSyncedBills || targetInfo.hasPaidBlocks) continue;
+            if (targetInfo.hasSyncedBills || targetInfo.hasPaidBlocks || targetInfo.hasCommissionBlocks) continue;
             const newBlock = createContractorPlaceholderBlock(targetContractor, targetMonth, srcAmount);
             changes.push({
               sheetRow: targetContractor.sheetRow,
@@ -4909,7 +4936,7 @@ export default function OutgoingsView({
                       </td>
                       {visibleMonths.map((m, monthIdx) => {
                         const cellInfo = analyzeContractorCell(contractor, m.colLetter);
-                        const { cell, realBlocks, blocksTotal, cellValue, hasCellValueOnly, hasValueNoteMismatch, total, hasSyncedBills, hasPlaceholders, hasPaidBlocks } = cellInfo;
+                        const { cell, realBlocks, blocksTotal, cellValue, hasCellValueOnly, hasValueNoteMismatch, total, hasSyncedBills, hasPlaceholders, hasCommissionBlocks, hasPaidBlocks } = cellInfo;
                         const isEmpty = realBlocks.length === 0 && !hasCellValueOnly;
                         const isTarget = selectedInboxAppIds.size > 0 || !!outgoingsPlacing;
                         const isCurr = isCurrentMonth(m.isoMonth || m.label);
@@ -4917,7 +4944,7 @@ export default function OutgoingsView({
                         const isActive = !isTarget && activeContractorCell?.sheetRow === contractor.sheetRow && activeContractorCell?.colLetter === m.colLetter;
                         const isInlineEditing = !isTarget && inlineEditCell?.sheetRow === contractor.sheetRow && inlineEditCell?.colLetter === m.colLetter;
                         const isCopied = copiedContractorCell?.sheetRow === contractor.sheetRow && copiedContractorCell?.colLetter === m.colLetter;
-                        const canOverwrite = canEditContractors && !hasSyncedBills && !hasPaidBlocks;
+                        const canOverwrite = canEditContractors && !hasSyncedBills && !hasPaidBlocks && !hasCommissionBlocks;
 
                         const isDragTarget = Boolean(
                           contractorDragRange &&
@@ -5046,8 +5073,10 @@ export default function OutgoingsView({
                             title={
                               isTarget
                                 ? "Click to allocate selected expense"
-                                : hasSyncedBills || hasPaidBlocks
-                                  ? "Contains synced or paid bills · Click to select, double-click to view details, Ctrl+C to copy amount, or drag corner handle to copy as placeholder"
+                                : hasSyncedBills || hasPaidBlocks || hasCommissionBlocks
+                                  ? hasCommissionBlocks
+                                    ? "Contains managed commission entries · Double-click to view or add another expense"
+                                    : "Contains synced or paid bills · Click to select, double-click to view details, Ctrl+C to copy amount, or drag corner handle to copy as placeholder"
                                   : "Click to select · Type a number to edit inline · Double-click for details · Ctrl+C/V or drag corner handle to fill"
                             }
                           >
@@ -5162,7 +5191,7 @@ export default function OutgoingsView({
                                 );
                               })() : realBlocks.length === 1 ? (() => {
                                 const b = realBlocks[0];
-                                const sc = getStatusColour(b.status);
+                                const sc = getBlockChipColour(b);
                                 const isSplit = isBlockSplitAcrossMonths(b, contractor, m.colLetter, outgoingsData?.months);
                                 const statusLabel = getBlockStatusLabel(b);
                                 const fullTooltip = `${formatCompactChipAmount(b.amount)} · ${b.status || statusLabel}${b.description ? ` · ${b.description}` : ""}${isSplit ? " (split)" : ""}`;
@@ -5284,7 +5313,7 @@ export default function OutgoingsView({
                                     </div>
                                     <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "3px" }}>
                                       {visibleBlocks.map((b, bi) => {
-                                        const sc = getStatusColour(b.status);
+                                        const sc = getBlockChipColour(b);
                                         const isSplit = isBlockSplitAcrossMonths(b, contractor, m.colLetter, outgoingsData?.months);
                                         const statusLabel = getBlockStatusLabel(b);
                                         const chipTooltip = `${formatCompactChipAmount(b.amount)} · ${b.status || statusLabel}${b.description ? ` · ${b.description}` : ""}${isSplit ? " (split)" : ""}`;

@@ -27,7 +27,12 @@
 
 import { getSheetsClient, withRetry, extractSheetIdFromUrl } from "./sheetsClient.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
-import { CRM_PULSE_FIELDS, saveClientSettings } from "./clientSettingsService.js";
+import {
+  CRM_PULSE_FIELDS,
+  CRM_COMMISSION_OPTIONAL_FIELDS,
+  saveClientSettings,
+} from "./clientSettingsService.js";
+import { normalizeClientCommissionsConfig } from "./commissionsScheduleEngine.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import {
   preloadClientRelationalMasterBundle,
@@ -154,6 +159,19 @@ const CRM_KNOWN_FIELD_MATCHERS = {
     /^service$/i,
     /^offering$/i,
     /^category$/i
+  ],
+  commissionPayee: [
+    /^commission\s*(?:payee|recipient|person|partner|owner|to)$/i,
+    /^(?:commission\s*)?(?:referrer|introducer|finder|affiliate|brought\s*in\s*by)(?:\s*name)?$/i,
+    /^sales\s*commission\s*(?:payee|owner|rep)$/i
+  ],
+  commissionRateOrAmount: [
+    /^commission\s*(?:%|pct|percent|percentage|rate|amount|fee|value)$/i,
+    /^(?:finder'?s?\s*fee|referral\s*(?:fee|%|rate|commission)|introducer\s*(?:fee|%|rate|commission)|commission)$/i
+  ],
+  commissionTerms: [
+    /^commission\s*(?:terms|trigger|schedule|payment|basis|rule|notes)$/i,
+    /^(?:referral|introducer|finder'?s?)\s*(?:commission\s*)?terms$/i
   ]
 };
 
@@ -258,12 +276,14 @@ export async function suggestCrmMappings({ clientName, masterSheetId }) {
   let existingConfirmedStatus = "";
   let existingConfirmedOperator = "Or";
   let existingPipelineExcluded = "";
+  let cachedTki = null;
 
   if (isPureRel) {
     const [bundle, tki] = await Promise.all([
       preloadClientRelationalMasterBundle(supaCtx, { source: "db", tabs: ["DataFromCRM"] }),
       loadTenantKeyInfo(supaCtx.clientId).catch(() => null),
     ]);
+    cachedTki = tki;
     const dfcGrid = await reconstructRelationalMasterTabFromBundle(bundle, "DataFromCRM", supaCtx);
     rawRows = Array.isArray(dfcGrid) ? dfcGrid.slice(0, 150) : [];
 
@@ -417,6 +437,47 @@ export async function suggestCrmMappings({ clientName, masterSheetId }) {
     });
   });
 
+  // 2b. Suggest optional CRM commission field mappings (Commission payee, rate/amount, terms)
+  if (!cachedTki && supaCtx?.clientId) {
+    cachedTki = await loadTenantKeyInfo(supaCtx.clientId).catch(() => null);
+  }
+  const existingCommMappings = normalizeClientCommissionsConfig(
+    cachedTki?.key_info_extra?.commissions
+  ).crmFieldMappings;
+  const suggestedCommissionMappings = {};
+  const commissionFieldSuggestions = [];
+
+  CRM_COMMISSION_OPTIONAL_FIELDS.forEach((field) => {
+    let bestHeader = "";
+    let highestScore = 0;
+    const existingCol = existingCommMappings?.[field.key] || "";
+    if (existingCol && availableHeaders.includes(existingCol)) {
+      bestHeader = existingCol;
+      highestScore = 999;
+    } else {
+      availableHeaders.forEach((header) => {
+        if (assignedHeaders.has(header)) return;
+        const score = scoreHeaderMatch(header, field.key);
+        if (score > highestScore) {
+          highestScore = score;
+          bestHeader = header;
+        }
+      });
+    }
+    if (bestHeader && highestScore >= 60) {
+      assignedHeaders.add(bestHeader);
+    } else {
+      bestHeader = "";
+    }
+    suggestedCommissionMappings[field.key] = bestHeader;
+    commissionFieldSuggestions.push({
+      key: field.key,
+      label: field.label,
+      crmField: bestHeader,
+      matchConfidence: highestScore >= 80 ? "high" : highestScore >= 60 ? "medium" : "low",
+    });
+  });
+
   // 3. Inspect Status column for Confirmed Job Definition & Excluded Pipeline Statuses
   const statusMapping = suggestedFieldMappings.find(f => f.key === "status");
   const statusHeader = statusMapping?.crmField;
@@ -472,6 +533,8 @@ export async function suggestCrmMappings({ clientName, masterSheetId }) {
     availableHeaders,
     uniqueStatusOptions: uniqueStatuses,
     fieldMappings: suggestedFieldMappings,
+    commissionFieldMappings: suggestedCommissionMappings,
+    commissionFieldSuggestions,
     jobDefinitions: {
       confirmedLikelihood: suggestedConfirmedLikelihood,
       confirmedStatus: suggestedConfirmedStatus,
@@ -488,7 +551,8 @@ export async function applyCrmMappings({
   clientName,
   masterSheetId,
   fieldMappings,
-  jobDefinitions
+  jobDefinitions,
+  commissionFieldMappings = null,
 }) {
   if (!clientName || !masterSheetId) {
     throw new Error("Missing clientName or masterSheetId parameter.");
@@ -503,7 +567,10 @@ export async function applyCrmMappings({
     settings: {
       crm: {
         fieldMappings,
-        jobDefinitions
+        jobDefinitions,
+        ...(commissionFieldMappings && typeof commissionFieldMappings === "object"
+          ? { commissionFieldMappings }
+          : {}),
       }
     }
   });

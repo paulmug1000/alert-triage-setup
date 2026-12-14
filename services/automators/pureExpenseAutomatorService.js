@@ -44,6 +44,10 @@ import { pullNativeAccountingDirectCosts } from "../nativeAccountingPullService.
 import { syncExpenseTransactionBreakdownDirect } from "../nativeOutgoingsSyncService.js";
 import { invalidatePmaClientCache } from "../cacheService.js";
 import { invalidateClientActivityCache } from "../activityService.js";
+import { reconcileClientContractorCommissionBills } from "../commissionsService.js";
+import { recalculateClientPureRelational } from "../calcEngine/pureRelationalCalcEngine.js";
+import { scheduleOutboundSheetBridgeSync } from "../clientSheetBridgeService.js";
+import { insertAutomationLogEntries } from "../nativeSyncOrchestratorService.js";
 import {
   reconcileResolvedDiscrepancyAlertsInMemoryAndCache,
   resolveAssignedAlertsInMemoryAndCache,
@@ -466,10 +470,11 @@ export function auditAllOutgoingsGapsOnRepo(
           note &&
           !note.includes("{App ID: UNRECON-GAP") &&
           !note.includes("{App ID: PLACE-GAP") &&
-          !note.includes("{App ID: MANUAL-GAP")
+          !note.includes("{App ID: MANUAL-GAP") &&
+          !note.includes("{App ID: PLACE-COMM")
         ) {
           const manualMatches = note.match(/\{App ID: (?:PLACE-EXP|MANUAL-EXP|MANUAL-ENTRY).*?\}/g);
-          const realMatches = note.match(/\{App ID: (?!UNRECON-GAP|PLACE-GAP|MANUAL-GAP|PLACE-EXP|MANUAL-EXP|MANUAL-ENTRY).*?\}/g);
+          const realMatches = note.match(/\{App ID: (?!UNRECON-GAP|PLACE-GAP|MANUAL-GAP|PLACE-EXP|PLACE-COMM|MANUAL-EXP|MANUAL-ENTRY).*?\}/g);
           if (manualMatches && manualMatches.length === 1 && (!realMatches || realMatches.length === 0)) {
             const amtMatch = note.match(/\{Amt:\s*(.*?)\}/);
             if (amtMatch && amtMatch[1]) {
@@ -536,13 +541,13 @@ export function auditAllOutgoingsGapsOnRepo(
         // Step 5: Gap Calculation (UNRECON-GAP)
         if (!note || !note.includes("{App ID:")) continue;
         let sumRealApps = 0;
-        const amtRegex = /\{App ID: (?!UNRECON-GAP|PLACE-GAP|MANUAL-GAP|PLACE-EXP|MANUAL-EXP|MANUAL-ENTRY).*?\}.*?\{Amt:\s*(.*?)\}/g;
+        const amtRegex = /\{App ID: (?!UNRECON-GAP|PLACE-GAP|MANUAL-GAP|PLACE-EXP|PLACE-COMM|MANUAL-EXP|MANUAL-ENTRY).*?\}.*?\{Amt:\s*(.*?)\}/g;
         let match;
         while ((match = amtRegex.exec(note)) !== null) {
           const val = parseFloat(match[1]);
           if (!Number.isNaN(val)) sumRealApps += val;
         }
-        const manRegex = /\{App ID: (?:PLACE-EXP|MANUAL-EXP|MANUAL-ENTRY).*?\}.*?\{Amt:\s*(.*?)\}/g;
+        const manRegex = /\{App ID: (?:PLACE-EXP|PLACE-COMM|MANUAL-EXP|MANUAL-ENTRY).*?\}.*?\{Amt:\s*(.*?)\}/g;
         while ((match = manRegex.exec(note)) !== null) {
           const val = parseFloat(match[1]);
           if (!Number.isNaN(val)) sumRealApps += val;
@@ -1444,6 +1449,7 @@ function updateOverdueExpensesInOutgoingsOnRepo_(repo, { keyInfoGrid = [], nowDa
         !note ||
         (!note.includes("{App ID:") &&
           !note.includes("PLACE-EXP") &&
+          !note.includes("PLACE-COMM") &&
           !note.includes("MANUAL-EXP") &&
           !note.includes("MANUAL-ENTRY") &&
           !note.includes("UNRECON-GAP") &&
@@ -1489,8 +1495,10 @@ function updateOverdueExpensesInOutgoingsOnRepo_(repo, { keyInfoGrid = [], nowDa
 
       for (let b = 0; b < rawBlocks.length; b++) {
         let block = rawBlocks[b];
+        if (/\{App ID:\s*PLACE-COMM-/i.test(block)) continue;
         const isPlaceholder =
           block.includes("PLACE-EXP") ||
+          block.includes("PLACE-COMM") ||
           block.includes("MANUAL-EXP") ||
           block.includes("MANUAL-ENTRY") ||
           block.includes("UNRECON-GAP") ||
@@ -2141,7 +2149,7 @@ function evaluateDirCompAndAutoTick_(repo, { alertGrid, keyInfoGrid, lookbackVal
   return { domainRes, dirCompSeed, colPush, rows, dashCount, appCount: 0 };
 }
 
-function updateOutgoingsNoteCellForExpense_(repo, item, colIdx, headerDate, appData, { updateValue = true, skipAmtDesc = false, forceDescUpdate = false, nowDate = new Date() } = {}) {
+export function updateOutgoingsNoteCellForExpense_(repo, item, colIdx, headerDate, appData, { updateValue = true, skipAmtDesc = false, forceDescUpdate = false, nowDate = new Date(), absorbedCommMatches = null } = {}) {
   const currentVal = parseMoneyLocal_(readOutgoingAmount_(repo, item, colIdx));
   const originalNote = readOutgoingNote_(repo, item, colIdx) || "";
   const timestamp = formatNoteTsLocal_(nowDate);
@@ -2158,31 +2166,130 @@ function updateOutgoingsNoteCellForExpense_(repo, item, colIdx, headerDate, appD
     topAuditText = originalNote.trim();
   }
 
-  let replacingManualAmount = 0;
-  const manMatches = bottomDataText.match(/\{App ID: (?:PLACE-EXP|MANUAL-EXP|MANUAL-ENTRY|PLACE-GAP|MANUAL-GAP|UNRECON-GAP).*?\}.*?\{Amt:\s*(.*?)\}/gs);
-  if (manMatches) {
-    for (const blk of manMatches) {
-      const m = blk.match(/\{Amt:\s*(.*?)\}/);
-      if (m?.[1]) replacingManualAmount += parseFloat(m[1]) || 0;
+  let rawBlocks = bottomDataText.split(/(?=\{App ID:)/).map((s) => s.trim()).filter(Boolean);
+  const existingGapBefore =
+    rawBlocks.find((b) => /^(?:UNRECON-GAP|PLACE-GAP|MANUAL-GAP)/i.test(b.match(/\{App ID:\s*(.*?)\}/)?.[1]?.trim() || "")) ||
+    null;
+
+  const parsedPlaceholders = [];
+  for (let idx = 0; idx < rawBlocks.length; idx++) {
+    const blk = rawBlocks[idx];
+    const idInBlk = String(blk.match(/\{App ID:\s*(.*?)\}/)?.[1] || "").trim();
+    if (!isPlaceholderExpenseId_(idInBlk)) continue;
+    const amt = parseFloat(blk.match(/\{Amt:\s*(.*?)\}/)?.[1] || "") || 0;
+    parsedPlaceholders.push({
+      idx,
+      raw: blk,
+      appId: idInBlk,
+      amt,
+      isComm: idInBlk.toUpperCase().startsWith("PLACE-COMM-"),
+    });
+  }
+
+  const commPlaceholders = parsedPlaceholders.filter((p) => p.isComm);
+  const otherPlaceholders = parsedPlaceholders.filter((p) => !p.isComm);
+  const incomingAmt = parseFloat(appData.amt) || 0;
+
+  let absorbedSet = new Set();
+  const absorbedCommList = [];
+
+  if (appData.id) {
+    if (commPlaceholders.length === 0) {
+      for (const p of otherPlaceholders) absorbedSet.add(p.idx);
+    } else {
+      const descHintsComm = /\bcommission\b/i.test(String(appData.desc || ""));
+      const sumComm = commPlaceholders.reduce((s, p) => s + p.amt, 0);
+      const bestComm = [...commPlaceholders].sort(
+        (a, b) => Math.abs(a.amt - incomingAmt) - Math.abs(b.amt - incomingAmt)
+      )[0];
+      const bestCommDiff = bestComm ? Math.abs(bestComm.amt - incomingAmt) : Infinity;
+
+      if (otherPlaceholders.length === 0) {
+        if (bestComm && bestCommDiff <= 5.0) {
+          absorbedSet.add(bestComm.idx);
+          absorbedCommList.push(bestComm);
+        } else if (Math.abs(sumComm - incomingAmt) <= 5.0 || commPlaceholders.length === 1) {
+          for (const p of commPlaceholders) {
+            absorbedSet.add(p.idx);
+            absorbedCommList.push(p);
+          }
+        } else if (bestComm) {
+          absorbedSet.add(bestComm.idx);
+          absorbedCommList.push(bestComm);
+        }
+      } else {
+        const otherSum = otherPlaceholders.reduce((s, p) => s + p.amt, 0);
+        const otherDiff = Math.abs(otherSum - incomingAmt);
+        const combinedDiff = Math.abs((otherSum + sumComm) - incomingAmt);
+
+        if (bestComm && bestCommDiff <= 5.0 && (descHintsComm || (bestCommDiff < otherDiff && otherDiff > 5.0))) {
+          absorbedSet.add(bestComm.idx);
+          absorbedCommList.push(bestComm);
+        } else if (combinedDiff <= 5.0 && otherDiff > 5.0) {
+          for (const p of otherPlaceholders) absorbedSet.add(p.idx);
+          for (const p of commPlaceholders) {
+            absorbedSet.add(p.idx);
+            absorbedCommList.push(p);
+          }
+        } else {
+          for (const p of otherPlaceholders) absorbedSet.add(p.idx);
+        }
+      }
     }
+  }
+
+  let replacingManualAmount = 0;
+  for (const p of parsedPlaceholders) {
+    if (absorbedSet.has(p.idx)) replacingManualAmount += p.amt;
   }
 
   const existingRealAmount = appData.id && bottomDataText.includes(`{App ID: ${appData.id}`) ? getSpecificAppAmount_(bottomDataText, appData.id) : 0;
   let targetTotal = currentVal;
   if (updateValue && !skipAmtDesc) {
-    const incomingAmt = parseFloat(appData.amt) || 0;
     const amtDiff = incomingAmt - existingRealAmount;
     if (amtDiff > 0) targetTotal = currentVal + (amtDiff - Math.min(amtDiff, replacingManualAmount));
     else targetTotal = currentVal + amtDiff;
     targetTotal = round2_(targetTotal);
   }
 
-  let rawBlocks = bottomDataText.split(/(?=\{App ID:)/).map((s) => s.trim()).filter(Boolean);
-  const existingGapBefore =
-    rawBlocks.find((b) => /^(?:UNRECON-GAP|PLACE-GAP|MANUAL-GAP)/i.test(b.match(/\{App ID:\s*(.*?)\}/)?.[1]?.trim() || "")) ||
-    null;
-  if (appData.id) {
-    rawBlocks = rawBlocks.filter((b) => !isPlaceholderExpenseId_(b.match(/\{App ID:\s*(.*?)\}/)?.[1] || ""));
+  if (absorbedSet.size > 0) {
+    rawBlocks = rawBlocks.filter((_, idx) => !absorbedSet.has(idx));
+  }
+
+  if (absorbedCommList.length > 0 && item) {
+    const resolvedYm =
+      (typeof repo?.getYmForColIdx === "function" ? repo.getYmForColIdx(colIdx) : "") ||
+      (headerDate instanceof Date && !Number.isNaN(headerDate.getTime())
+        ? `${headerDate.getFullYear()}-${String(headerDate.getMonth() + 1).padStart(2, "0")}`
+        : "");
+    const absorbedCommAmt = round2_(absorbedCommList.reduce((s, p) => s + (Number(p.amt) || 0), 0));
+    if (resolvedYm && item.raw_scalars?._commissionProjectedByYm && typeof item.raw_scalars._commissionProjectedByYm === "object") {
+      const nextProj = { ...item.raw_scalars._commissionProjectedByYm };
+      if (Object.prototype.hasOwnProperty.call(nextProj, resolvedYm)) {
+        const rem = round2_(Math.max(0, (Number(nextProj[resolvedYm]) || 0) - absorbedCommAmt));
+        if (rem > 0.005) nextProj[resolvedYm] = rem;
+        else delete nextProj[resolvedYm];
+        item.raw_scalars = { ...item.raw_scalars };
+        if (Object.keys(nextProj).length > 0) item.raw_scalars._commissionProjectedByYm = nextProj;
+        else delete item.raw_scalars._commissionProjectedByYm;
+        repo?.upsertOutgoingItem?.(item);
+        repo?.markOutgoingItemsDirty?.();
+      }
+    }
+    if (Array.isArray(absorbedCommMatches)) {
+      for (const cb of absorbedCommList) {
+        absorbedCommMatches.push({
+          placeCommAppId: cb.appId,
+          externalBillId: appData.id,
+          billStatus: appData.status,
+          billDate: appData.date,
+          billPaidDate: appData.datePaid,
+          billAmount: appData.amt,
+          outgoingItemId: item.id,
+          periodYm: resolvedYm,
+        });
+      }
+    }
   }
 
   const matchingIndices = [];
@@ -2252,8 +2359,9 @@ function updateOutgoingsNoteCellForExpense_(repo, item, colIdx, headerDate, appD
 
   let sumRealApps = 0;
   for (const blk of rawBlocks) {
-    const idInBlk = blk.match(/\{App ID:\s*(.*?)\}/)?.[1] || "";
-    if (isPlaceholderExpenseId_(idInBlk)) continue;
+    const idInBlk = String(blk.match(/\{App ID:\s*(.*?)\}/)?.[1] || "").trim();
+    if (/^(?:UNRECON-GAP|PLACE-GAP|MANUAL-GAP)/i.test(idInBlk)) continue;
+    if (isPlaceholderExpenseId_(idInBlk) && commPlaceholders.length === 0) continue;
     const m = blk.match(/\{Amt:\s*(.*?)\}/);
     if (m?.[1]) sumRealApps += parseFloat(m[1]) || 0;
   }
@@ -2511,7 +2619,7 @@ function findOutgoingsMatchOnRepo_(repo, appData, toleranceMonths, modeStr) {
       if (note.includes(`{App ID: ${appData.id}}`)) continue;
 
       let candDiff = null;
-      const manMatches = note.match(/\{App ID: (?:PLACE-EXP|MANUAL-EXP|MANUAL-ENTRY|PLACE-GAP|MANUAL-GAP|UNRECON-GAP).*?\}.*?\{Amt:\s*(.*?)\}/gs);
+      const manMatches = note.match(/\{App ID: (?:PLACE-EXP|PLACE-COMM|MANUAL-EXP|MANUAL-ENTRY|PLACE-GAP|MANUAL-GAP|UNRECON-GAP).*?\}.*?\{Amt:\s*(.*?)\}/gs);
       if (manMatches) {
         for (const blk of manMatches) {
           const m = blk.match(/\{Amt:\s*(.*?)\}/);
@@ -2524,7 +2632,7 @@ function findOutgoingsMatchOnRepo_(repo, appData, toleranceMonths, modeStr) {
       const rawVal = readOutgoingAmount_(repo, item, c);
       const parsedVal = rawVal !== undefined && rawVal !== null && String(rawVal).trim() !== "" ? parseMoneyLocal_(rawVal) : 0;
       const sheetAmtCent = Number.isFinite(parsedVal) ? Math.round(parsedVal * 100) : 0;
-      const hasRealApps = /\{App ID: (?!UNRECON-GAP|PLACE-GAP|MANUAL-GAP|PLACE-EXP|MANUAL-EXP|MANUAL-ENTRY).*?\}/.test(note);
+      const hasRealApps = /\{App ID: (?!UNRECON-GAP|PLACE-GAP|MANUAL-GAP|PLACE-EXP|PLACE-COMM|MANUAL-EXP|MANUAL-ENTRY).*?\}/.test(note);
       const rawDiff = Math.abs(sheetAmtCent - appAmt);
       if (!hasRealApps && sheetAmtCent !== 0 && rawDiff <= 500 && (candDiff === null || rawDiff < candDiff)) candDiff = rawDiff;
 
@@ -2609,6 +2717,7 @@ function pushMatchedDirectCostsOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate =
   let createdCount = 0;
   const processedExpenseIds = new Set();
   const touchedItemIds = new Set();
+  const absorbedCommMatches = [];
   const headerByCol = getOutgoingsMonthHeaders_(repo);
 
   const findAllOutgoingsByAppId = (appId) => {
@@ -2654,7 +2763,7 @@ function pushMatchedDirectCostsOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate =
           const exAmt = getSpecificAppAmount_(readOutgoingNote_(repo, gm.item, gm.colIdx), appId);
           const localApp = { ...appData };
           if ((isTotalCorrect || globalMatches.length > 1) && exAmt !== 0) localApp.amt = exAmt;
-          const res = updateOutgoingsNoteCellForExpense_(repo, gm.item, gm.colIdx, gm.headerDate, localApp, { updateValue: true, nowDate });
+          const res = updateOutgoingsNoteCellForExpense_(repo, gm.item, gm.colIdx, gm.headerDate, localApp, { updateValue: true, nowDate, absorbedCommMatches });
           if (res.updated) {
             touchedItemIds.add(gm.item.id);
             didAny = true;
@@ -2677,7 +2786,7 @@ function pushMatchedDirectCostsOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate =
       } else {
         const outMatch = findOutgoingsMatchOnRepo_(repo, appData, monthTolerance, missingCostMode);
         if (outMatch) {
-          updateOutgoingsNoteCellForExpense_(repo, outMatch.item, outMatch.colIdx, outMatch.headerDate, appData, { updateValue: true, nowDate });
+          updateOutgoingsNoteCellForExpense_(repo, outMatch.item, outMatch.colIdx, outMatch.headerDate, appData, { updateValue: true, nowDate, absorbedCommMatches });
           touchedItemIds.add(outMatch.item.id);
           matched = true;
           logs.push(`[Outgoings] Matched ${outMatch.item.name}: ${appData.desc} (£${appData.amt})`);
@@ -2761,6 +2870,7 @@ function pushMatchedDirectCostsOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate =
             updateValue: true,
             forceDescUpdate: item.isDescMismatch,
             nowDate,
+            absorbedCommMatches,
           });
           if (res.updated) {
             touchedItemIds.add(om.item.id);
@@ -2801,6 +2911,7 @@ function pushMatchedDirectCostsOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate =
     count: updateCount,
     createdCount,
     processedExpenseIds: Array.from(processedExpenseIds),
+    absorbedCommMatches,
     logs,
     dirCompSeed: dirEval.dirCompSeed,
     hadClearedManualTicks,
@@ -2821,6 +2932,44 @@ async function resolveExpCtxAndGrids_(ctx) {
   return resolvePureAutomatorConfig(repo, { domain: "expenses" });
 }
 
+async function reconcileCommissionsAfterExpenseRun_(ctx, { absorbedMatches = [], dryRun = false, evalOnly = false } = {}) {
+  if (evalOnly || !ctx?.clientId) {
+    return { matchedCount: 0, paidUpgradeCount: 0, logs: [], dirtyDomains: [] };
+  }
+  try {
+    const commRes = await reconcileClientContractorCommissionBills({
+      clientId: ctx.clientId,
+      clientName: ctx.clientName || "",
+      absorbedMatches,
+      dryRun,
+    });
+    if (!dryRun && (commRes.dirtyDomains?.length > 0 || (commRes.matchedCount || 0) > 0 || (commRes.paidUpgradeCount || 0) > 0)) {
+      await recalculateClientPureRelational({
+        clientId: ctx.clientId,
+        clientName: ctx.clientName || "",
+        persist: true,
+      }).catch((e) => {
+        console.warn(`[Pure 3C] Post-commission recalc warning (${ctx.clientName}):`, e?.message || e);
+      });
+      const effectiveBridgeOff =
+        String(ctx?.sheetBridgeMode || "").trim().toLowerCase() === "off" ||
+        Boolean(ctx?._suppressBridgeOutbound);
+      if (!effectiveBridgeOff && commRes.dirtyDomains?.length > 0) {
+        const bridgeTabs = [];
+        if (commRes.dirtyDomains.includes("salaries")) bridgeTabs.push("Salaries");
+        if (commRes.dirtyDomains.includes("outgoings")) bridgeTabs.push("Outgoings", "OutgNotes");
+        if (bridgeTabs.length > 0) {
+          scheduleOutboundSheetBridgeSync(ctx.clientName, bridgeTabs);
+        }
+      }
+    }
+    return commRes;
+  } catch (err) {
+    console.warn(`[Pure 3C] Non-fatal commission bill reconciliation warning (${ctx?.clientName || ""}):`, err?.message || err);
+    return { matchedCount: 0, paidUpgradeCount: 0, logs: [], dirtyDomains: [] };
+  }
+}
+
 export async function runPurePushExpDetailsDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date(), repoOverride = null } = {}) {
   const { repo, keyInfoGrid, alertGrid } = repoOverride
     ? resolvePureAutomatorConfig(repoOverride, { domain: "expenses" })
@@ -2833,8 +2982,13 @@ export async function runPurePushExpDetailsDirect(ctx, { sheets = null, dryRun =
       masterConfigGridPatches: !dryRun && res.hadClearedManualTicks && res.dirCompSeed ? { DirComp: res.dirCompSeed } : null,
       dryRun,
     });
+    const commRes = await reconcileCommissionsAfterExpenseRun_(ctx, {
+      absorbedMatches: res.absorbedCommMatches || [],
+      dryRun,
+    });
+    if (commRes.logs?.length > 0) res.logs.push(...commRes.logs);
     if (!dryRun && ctx?.clientSheetId) {
-      await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["jobs", "outgoings", "cash", "views"]).catch(() => {});
+      await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["jobs", "outgoings", "salaries", "cash", "views"]).catch(() => {});
     }
   }
   return res;
@@ -2865,8 +3019,10 @@ export async function runPureUpdatePartPaidExpensesDirect(ctx, { sheets = null, 
   const res = processPartPaidExpensesOnRepo_(repo, { keyInfoGrid, nowDate });
   if (!repoOverride) {
     await repo.commit({ comparisonDomains: ["dir"], dryRun });
+    const commRes = await reconcileCommissionsAfterExpenseRun_(ctx, { dryRun });
+    if (commRes.logs?.length > 0) res.logs.push(...commRes.logs);
     if (!dryRun && ctx?.clientSheetId) {
-      await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["jobs", "outgoings", "cash", "views"]).catch(() => {});
+      await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["jobs", "outgoings", "salaries", "cash", "views"]).catch(() => {});
     }
   }
   return res;
@@ -2952,6 +3108,7 @@ export async function runPureExpenseSequenceDirect(
   let expPullConnErr = "";
   let retFixCount = 0;
   let processedExpenseIds = [];
+  let absorbedCommMatches = [];
   let hadPreReloadEntityMutations = false;
   const preReloadDirtyBridgeTabs = new Set();
   let b102DirCompSeed = null;
@@ -3092,6 +3249,7 @@ export async function runPureExpenseSequenceDirect(
     });
     const pushCount = pushRes.count || 0;
     processedExpenseIds = pushRes.processedExpenseIds || [];
+    absorbedCommMatches = pushRes.absorbedCommMatches || [];
     if (pushRes.hasError || pushRes.error) {
       logs.push(`Error: Expense Matching - ${pushRes.error}`);
       hasExpErrors = true;
@@ -3222,7 +3380,7 @@ export async function runPureExpenseSequenceDirect(
   }
 
   const rawHistory = dca.getCell("BM4");
-  const rolling = computeUpdatedRollingLog_(rawHistory, updateCount, isSuccess, msg, nowDate.getTime());
+  let rolling = computeUpdatedRollingLog_(rawHistory, updateCount, isSuccess, msg, nowDate.getTime());
   dca.setCell("BM4", rolling.historyJson);
   dca.setCell("AC4", rolling.summary);
   dca.setCell("AB4", nowDate);
@@ -3239,27 +3397,50 @@ export async function runPureExpenseSequenceDirect(
           : {
               ...(b102DirCompSeed ? { DirComp: b102DirCompSeed } : {}),
             },
-        automationLogs: dryRun
-          ? []
-          : [
-              {
-                timestamp: nowDate.toISOString(),
-                category: "EXPENSES",
-                summary: summaryText,
-                details: logs.join("\n\n"),
-              },
-            ],
+        automationLogs: [],
         dryRun,
       });
+
+      const commRes = await reconcileCommissionsAfterExpenseRun_(ctx, {
+        absorbedMatches: absorbedCommMatches,
+        dryRun,
+        evalOnly,
+      });
+      if (commRes.logs?.length > 0) {
+        logs.push(...commRes.logs);
+      }
+      const commDeltaCount = (commRes.matchedCount || 0) + (commRes.paidUpgradeCount || 0);
+      if (commDeltaCount > 0) {
+        updateCount += commDeltaCount;
+        if (summaryText === "No changes required.") {
+          summaryText = "Adjustments made to expenses.";
+        }
+      }
     } finally {
+      rolling = computeUpdatedRollingLog_(rawHistory, updateCount, isSuccess, msg, nowDate.getTime());
+      dca.setCell("BM4", rolling.historyJson);
+      dca.setCell("AC4", rolling.summary);
+
       if (!dryRun && ctx?.clientId) {
+        await insertAutomationLogEntries(
+          ctx,
+          [
+            {
+              timestamp: nowDate.toISOString(),
+              category: "EXPENSES",
+              summary: summaryText,
+              details: logs.join("\n\n"),
+            },
+          ],
+          { source: "automator" }
+        ).catch(() => {});
         await persistRollingExecHistory(ctx, "expense", rolling.historyJson, { nowDate }).catch(() => {});
         await releaseSequenceLock(ctx, "expense", nowDate).catch(() => { });
       }
     }
 
     if (!dryRun) {
-      await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["jobs", "outgoings", "cash", "views"]).catch(() => {});
+      await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["jobs", "outgoings", "salaries", "cash", "views"]).catch(() => {});
       if (processedExpenseIds.length > 0) {
         await resolveAssignedAlertsInMemoryAndCache(null, {
           clientName: ctx.clientName,

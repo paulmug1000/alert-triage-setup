@@ -508,6 +508,114 @@ export function useTools({
     }));
   }, []);
 
+  const reconcilePayrollCommissions = useCallback(async (fileId, { markPaidIds = [], deferIds = [], deferToYm = "" } = {}) => {
+    const targetFile = (toolsFiles || []).find(f => f.id === fileId);
+    const prompt = targetFile?.result?.commissionsPrompt;
+    const client = (allOutgoingsClients || []).find(c => c.clientName === targetFile?.client);
+    if (!targetFile || !prompt || !client?.clientId) {
+      return { success: false, error: "Client or commission prompt details missing." };
+    }
+
+    const overrides = [];
+    for (const id of markPaidIds || []) {
+      if (id) overrides.push({ id, status: "paid", paidMonthYm: prompt.monthKey });
+    }
+    const targetDeferYm = String(deferToYm || prompt.nextMonthYm || "").trim();
+    for (const id of deferIds || []) {
+      if (id && targetDeferYm) overrides.push({ id, overrideYm: targetDeferYm });
+    }
+    if (overrides.length === 0) return { success: true, updatedCount: 0 };
+
+    const res = await fetch("/api/pma/commissions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "override_instalments",
+        clientId: client.clientId,
+        clientName: targetFile.client,
+        overrides,
+      }),
+    });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok || d.success === false) {
+      throw new Error(d.error || "Failed to update commissions.");
+    }
+
+    const paidSet = new Set(markPaidIds || []);
+    const deferredSet = new Set(deferIds || []);
+    setToolsFiles(prev => prev.map(f => {
+      if (f.id !== fileId || !f.result?.commissionsPrompt) return f;
+      const curPrompt = f.result.commissionsPrompt;
+      let nextPayable = 0;
+      let nextPaid = 0;
+      let nextUnsettled = 0;
+      const nextEmployees = (curPrompt.employees || []).map(emp => {
+        let empUnsettled = 0;
+        let empPaid = 0;
+        const nextInsts = (emp.instalments || []).map(inst => {
+          let nextInst = inst;
+          if (paidSet.has(inst.id)) {
+            nextInst = { ...inst, status: "paid", isCarryForward: false };
+          } else if (deferredSet.has(inst.id)) {
+            nextInst = {
+              ...inst,
+              status: "deferred",
+              scheduledYm: targetDeferYm || inst.scheduledYm,
+              scheduledLabel: curPrompt.nextMonthLabel || targetDeferYm,
+              isCarryForward: false,
+            };
+          }
+          if (nextInst.status === "paid") empPaid += Number(nextInst.amount) || 0;
+          else if (nextInst.status === "payable" || nextInst.status === "scheduled") {
+            empUnsettled += Number(nextInst.amount) || 0;
+            nextUnsettled += 1;
+          }
+          return nextInst;
+        });
+        nextPayable += empUnsettled;
+        nextPaid += empPaid;
+        return {
+          ...emp,
+          unsettledTotal: Math.round(empUnsettled * 100) / 100,
+          paidTotal: Math.round(empPaid * 100) / 100,
+          instalments: nextInsts,
+        };
+      });
+      return {
+        ...f,
+        result: {
+          ...f.result,
+          commissionsPrompt: {
+            ...curPrompt,
+            totalPayableAmount: Math.round(nextPayable * 100) / 100,
+            totalPaidAmount: Math.round(nextPaid * 100) / 100,
+            unsettledCount: nextUnsettled,
+            allSettled: nextUnsettled === 0,
+            employees: nextEmployees,
+          },
+        },
+      };
+    }));
+
+    return d;
+  }, [allOutgoingsClients, toolsFiles]);
+
+  const dismissPayrollCommissionsPrompt = useCallback((fileId) => {
+    setToolsFiles(prev => prev.map(f => {
+      if (f.id !== fileId || !f.result?.commissionsPrompt) return f;
+      return {
+        ...f,
+        result: {
+          ...f.result,
+          commissionsPrompt: {
+            ...f.result.commissionsPrompt,
+            dismissed: true,
+          },
+        },
+      };
+    }));
+  }, []);
+
   const toolsFileStats = useCallback((toolType) => {
     const files = (toolsFiles || []).filter(f => (f.toolType || "payroll") === toolType);
     const stillResolving = files.filter(f => f.convertStatus !== "error" && (f.convertStatus !== "ready" || !f.client));
@@ -531,6 +639,8 @@ export function useTools({
     dismissPayrollProfitSharePrompt,
     applyPayrollEaActual,
     dismissPayrollEaPrompt,
+    reconcilePayrollCommissions,
+    dismissPayrollCommissionsPrompt,
     toolsFileStats
   };
 }

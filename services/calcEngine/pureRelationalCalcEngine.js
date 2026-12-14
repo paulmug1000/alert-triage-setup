@@ -3022,7 +3022,26 @@ export async function recalculateClientPureRelational({
   const supabase = getSupabaseAdmin();
   if (!supabase) throw new Error("Supabase admin client unavailable.");
 
-  const inputs = await loadPureRelationalInputs(supabase, clientId, { dirtyDomains });
+  let effectiveDirtyDomains = dirtyDomains;
+  const COMMISSION_TRIGGER_DOMAINS = new Set(["confirmed", "pipeline", "salaries", "outgoings"]);
+  const shouldSyncCommissions =
+    persist &&
+    (!Array.isArray(dirtyDomains) ||
+      dirtyDomains.length === 0 ||
+      dirtyDomains.some((d) => COMMISSION_TRIGGER_DOMAINS.has(String(d || "").trim().toLowerCase())));
+  if (shouldSyncCommissions) {
+    try {
+      const { syncClientCommissionsBeforeRecalc } = await import("../commissionsService.js");
+      const commSync = await syncClientCommissionsBeforeRecalc(supabase, clientId, { clientName });
+      if (commSync?.dirtyDomains?.length > 0 && Array.isArray(effectiveDirtyDomains) && effectiveDirtyDomains.length > 0) {
+        effectiveDirtyDomains = [...new Set([...effectiveDirtyDomains, ...commSync.dirtyDomains])];
+      }
+    } catch (commErr) {
+      console.warn(`[pureRelationalCalcEngine] Commissions sync warning (${clientId}):`, commErr?.message || commErr);
+    }
+  }
+
+  const inputs = await loadPureRelationalInputs(supabase, clientId, { dirtyDomains: effectiveDirtyDomains });
   const stage5Status =
     inputs._stage5SchemaStatus ||
     (await checkStage5SchemaStatus({ supabase }).catch(() => ({
@@ -3043,7 +3062,7 @@ export async function recalculateClientPureRelational({
     rollingHorizon: effectiveRollingHorizon,
     fyCount,
     forwardYearsAfterCurrent,
-    dirtyDomains,
+    dirtyDomains: effectiveDirtyDomains,
     ...(salariesSummaryOverrides ? { salariesSummaryOverrides } : {}),
   });
 

@@ -1,0 +1,1465 @@
+import React, { useState, useEffect, useMemo, useRef } from "react";
+import { createPortal } from "react-dom";
+import Spinner from "./Spinner";
+import DeferredSearchInput from "./DeferredSearchInput";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
+import { sanitizeSpreadsheetTerms } from "../utils/helpers";
+
+const TRIGGER_LABELS = {
+  on_client_payment: "When client pays invoice",
+  on_client_invoice: "When invoice is sent",
+  on_confirmation: "100% on confirmation",
+  monthly_spread: "Spread evenly over months",
+  custom_split: "Custom milestone split",
+};
+
+const BASIS_LABELS = {
+  pct_fee_revenue: "Percentage of fee revenue",
+  pct_gross_margin: "Percentage of gross margin",
+  fixed_amount: "Fixed amount",
+};
+
+const RETAINER_MODE_LABELS = {
+  ongoing: "Ongoing",
+  first_x_months: "First X months",
+  one_off: "One-off finder's fee",
+};
+
+const STATUS_BADGE_STYLES = {
+  pipeline: { bg: "#e0f2fe", color: "#0369a1", border: "#bae6fd", label: "Pipeline forecast" },
+  scheduled: { bg: "#f1f5f9", color: "#475569", border: "#cbd5e1", label: "Scheduled" },
+  payable: { bg: "#fef3c7", color: "#92400e", border: "#fde68a", label: "Payable now" },
+  invoiced: { bg: "#eef2ff", color: "#3730a3", border: "#c7d2fe", label: "Bill received" },
+  paid: { bg: "#dcfce7", color: "#166534", border: "#bbf7d0", label: "Paid" },
+  cancelled: { bg: "#fef2f2", color: "#991b1b", border: "#fecaca", label: "Cancelled" },
+};
+
+function fmtMoney(val, currencySymbol = "£", thousandsSeparator = ",") {
+  const n = Number(val) || 0;
+  const abs = Math.abs(n);
+  const fixed = abs.toFixed(2);
+  const [intPart, decPart] = fixed.split(".");
+  const grouped = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, thousandsSeparator || ",");
+  const formatted = decPart === "00" ? grouped : `${grouped}.${decPart}`;
+  return `${n < 0 ? "-" : ""}${currencySymbol}${formatted}`;
+}
+
+function getDefaultAgreementForm(settings = {}) {
+  return {
+    id: null,
+    payeeType: "contractor",
+    employeeId: "",
+    outgoingItemId: "",
+    createNewContractor: false,
+    newContractorName: "",
+    newContractorVat: "No",
+    newContractorDeliveryPct:
+      settings?.defaultPayeeDeliveryPct !== undefined
+        ? String(Math.round(Number(settings.defaultPayeeDeliveryPct) * 100))
+        : "100",
+    calcBasis: "pct_fee_revenue",
+    ratePct: "10",
+    fixedAmount: "",
+    paymentTrigger: settings?.defaultPaymentTrigger || "on_client_payment",
+    spreadMonths: "3",
+    spreadAnchor: "confirmation",
+    retainerDurationMode: "ongoing",
+    retainerDurationMonths: "12",
+    timingOverrideMode: "inherit",
+    timingCutoffDay: String(settings?.employeePayrollCutoffDay || 18),
+    timingLagDays: String(settings?.contractorLagDays ?? 30),
+    customSchedule: [{ label: "Deposit", sharePct: "50", fixedAmount: "", targetYm: "" }, { label: "Completion", sharePct: "50", fixedAmount: "", targetYm: "" }],
+    source: "manual",
+    crmLocked: false,
+    notes: "",
+  };
+}
+
+export default function JobCommissionsModal({
+  isOpen,
+  onClose,
+  surface = "pma",
+  clientId = "",
+  clientName = "",
+  deal = null,
+  commissionsData = null,
+  currencySymbol = "£",
+  thousandsSeparator = ",",
+  isReadOnly = false,
+  isSysAdmin = false,
+  onSaved = null,
+}) {
+  const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
+  const bodyRef = useRef(null);
+
+  const [localData, setLocalData] = useState(commissionsData || null);
+  const [loadingData, setLoadingData] = useState(false);
+  const [selectedDealKey, setSelectedDealKey] = useState("");
+  const [dealSearch, setDealSearch] = useState("");
+
+  const [showForm, setShowForm] = useState(false);
+  const [form, setForm] = useState(() => getDefaultAgreementForm(commissionsData?.settings));
+  const [expandedAgrIds, setExpandedAgrIds] = useState(() => new Set());
+  const [editingInstId, setEditingInstId] = useState(null);
+  const [instDraft, setInstDraft] = useState({ status: "", overrideYm: "", overridePaymentDate: "", overrideAmount: "" });
+  const [confirmDeleteId, setConfirmDeleteId] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState("");
+  const [successMsg, setSuccessMsg] = useState("");
+
+  useEffect(() => {
+    if (commissionsData) setLocalData(commissionsData);
+  }, [commissionsData]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setErrorMsg("");
+    setSuccessMsg("");
+    setConfirmDeleteId(null);
+    setEditingInstId(null);
+    setDealSearch("");
+
+    if (deal) {
+      setSelectedDealKey(deal.retainerSeriesId ? `series:${deal.retainerSeriesId}` : `job:${deal.jobId || ""}`);
+      setShowForm(false);
+    } else {
+      setSelectedDealKey("");
+      setShowForm(true);
+    }
+    setForm(getDefaultAgreementForm((commissionsData || localData)?.settings));
+  }, [isOpen, deal]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!isOpen || !clientId) return;
+    if (commissionsData && Array.isArray(commissionsData.deals)) return;
+    let cancelled = false;
+    setLoadingData(true);
+    const loadFresh = async () => {
+      try {
+        const res =
+          surface === "portal"
+            ? await fetch(`/api/portal/commissions?clientId=${encodeURIComponent(clientId)}&clientName=${encodeURIComponent(clientName || "")}`)
+            : await fetch(`/api/pma/commissions?clientId=${encodeURIComponent(clientId)}&clientName=${encodeURIComponent(clientName || "")}`);
+        const d = await res.json().catch(() => ({}));
+        if (!cancelled && res.ok && d?.success !== false) {
+          setLocalData(d);
+        }
+      } catch {
+      } finally {
+        if (!cancelled) setLoadingData(false);
+      }
+    };
+    loadFresh();
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, clientId, clientName, surface, commissionsData]);
+
+  useEffect(() => {
+    if (!isOpen || typeof document === "undefined") return undefined;
+    const onKey = (e) => {
+      if (e.key === "Escape") onClose?.();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [isOpen, onClose]);
+
+  const activeData = localData || commissionsData || {};
+  const availableDeals = useMemo(() => (Array.isArray(activeData.deals) ? activeData.deals : []), [activeData.deals]);
+
+  const filteredDeals = useMemo(() => {
+    const q = dealSearch.trim().toLowerCase();
+    if (!q) return availableDeals;
+    return availableDeals.filter((d) =>
+      `${d.customerName || ""} ${d.jobName || ""} ${d.projectCode || ""}`.toLowerCase().includes(q)
+    );
+  }, [availableDeals, dealSearch]);
+
+  const activeDeal = useMemo(() => {
+    if (deal) return deal;
+    if (!selectedDealKey) return null;
+    return availableDeals.find((d) => d.dealKey === selectedDealKey) || null;
+  }, [deal, selectedDealKey, availableDeals]);
+
+  const dealAgreements = useMemo(() => {
+    const list = Array.isArray(activeData.agreements) ? activeData.agreements : [];
+    if (!activeDeal) return [];
+    const matched = list.filter((a) => {
+      if (activeDeal.retainerSeriesId && a.retainerSeriesId === activeDeal.retainerSeriesId) return true;
+      if (activeDeal.jobId && a.jobId === activeDeal.jobId) return true;
+      return false;
+    });
+    return matched;
+  }, [activeData.agreements, activeDeal]);
+
+  useEffect(() => {
+    if (isOpen && deal && dealAgreements.length === 0 && !form.id) {
+      setShowForm(true);
+    }
+  }, [isOpen, deal, dealAgreements.length, form.id]);
+
+  const instalmentsByAgreementId = useMemo(() => {
+    const map = new Map();
+    for (const inst of activeData.instalments || []) {
+      if (!inst?.commissionId) continue;
+      if (!map.has(inst.commissionId)) map.set(inst.commissionId, []);
+      map.get(inst.commissionId).push(inst);
+    }
+    return map;
+  }, [activeData.instalments]);
+
+  const fmtErr = (msg) => (isSysAdmin ? String(msg || "Operation failed.") : sanitizeSpreadsheetTerms(String(msg || "Operation failed.")));
+
+  const feeRevenueNum = Number(activeDeal?.feeRevenue) || 0;
+  const rechargedNum = Number(activeDeal?.rechargedExpenses) || 0;
+  const directCostsNum = Number(activeDeal?.directCosts) || 0;
+  const grossProfitNum = Math.round((feeRevenueNum - directCostsNum) * 100) / 100;
+  const grossMarginPct = feeRevenueNum > 0 ? Math.round((grossProfitNum / feeRevenueNum) * 1000) / 10 : null;
+
+  const dealTotalCommission = useMemo(() => {
+    if (!activeDeal) return 0;
+    const sumAgr = dealAgreements.reduce((s, a) => {
+      const agrInsts = (instalmentsByAgreementId.get(a.id) || []).filter((i) => i.status !== "cancelled");
+      if (agrInsts.length > 0) {
+        return s + agrInsts.reduce((si, inst) => si + (Number(inst.unweightedAmount) || 0), 0);
+      }
+      return s + (Number(a.calculatedTotal) || 0);
+    }, 0);
+    return Math.round(sumAgr * 100) / 100;
+  }, [activeDeal, dealAgreements, instalmentsByAgreementId]);
+
+  const netProfitAfterComm = Math.round((grossProfitNum - dealTotalCommission) * 100) / 100;
+  const netMarginAfterCommPct = feeRevenueNum > 0 ? Math.round((netProfitAfterComm / feeRevenueNum) * 1000) / 10 : null;
+
+  const liveFormPreviewAmount = useMemo(() => {
+    const rate = Math.max(0, Math.min(100, parseFloat(form.ratePct) || 0)) / 100;
+    const fixed = Math.max(0, parseFloat(form.fixedAmount) || 0);
+    if (form.calcBasis === "fixed_amount") return Math.round(fixed * 100) / 100;
+    if (form.calcBasis === "pct_gross_margin") return Math.round(Math.max(0, grossProfitNum) * rate * 100) / 100;
+    return Math.round(Math.max(0, feeRevenueNum) * rate * 100) / 100;
+  }, [form.calcBasis, form.ratePct, form.fixedAmount, feeRevenueNum, grossProfitNum]);
+
+  const postCommissionMutation = async (bodyObj) => {
+    const res =
+      surface === "portal"
+        ? await fetch("/api/portal/commissions", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(bodyObj),
+          })
+        : await fetch("/api/pma/commissions", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(bodyObj),
+          });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok || d?.success === false) {
+      throw new Error(d?.error || `Request failed (${res.status}).`);
+    }
+    setLocalData(d);
+    await onSaved?.(d);
+    return d;
+  };
+
+  const handleSaveAgreement = async (e) => {
+    e?.preventDefault?.();
+    if (isReadOnly || saving) return;
+    if (!activeDeal || (!activeDeal.jobId && !activeDeal.retainerSeriesId)) {
+      setErrorMsg("Please select a job or retainer first.");
+      return;
+    }
+    if (form.payeeType === "employee" && !form.employeeId) {
+      setErrorMsg("Please select an employee payee.");
+      return;
+    }
+    if (form.payeeType === "contractor") {
+      if (form.createNewContractor && !String(form.newContractorName || "").trim()) {
+        setErrorMsg("Please enter a name for the new contractor.");
+        return;
+      }
+      if (!form.createNewContractor && !form.outgoingItemId) {
+        setErrorMsg("Please select a contractor or add a new one.");
+        return;
+      }
+    }
+
+    setSaving(true);
+    setErrorMsg("");
+    setSuccessMsg("");
+    try {
+      const commissionPayload = {
+        ...(form.id ? { id: form.id } : {}),
+        jobId: activeDeal.jobId || null,
+        retainerSeriesId: activeDeal.retainerSeriesId || null,
+        tabType: activeDeal.tabType || "confirmed",
+        payeeType: form.payeeType,
+        ...(form.payeeType === "employee"
+          ? { employeeId: form.employeeId }
+          : form.createNewContractor
+            ? {
+                newContractorName: form.newContractorName.trim(),
+                newContractorVat: form.newContractorVat,
+                newContractorDeliveryPct: Math.max(0, Math.min(100, parseFloat(form.newContractorDeliveryPct) || 100)) / 100,
+              }
+            : { outgoingItemId: form.outgoingItemId }),
+        calcBasis: form.calcBasis,
+        ratePct: form.calcBasis === "fixed_amount" ? 0 : Math.max(0, Math.min(100, parseFloat(form.ratePct) || 0)) / 100,
+        fixedAmount: form.calcBasis === "fixed_amount" ? Math.max(0, parseFloat(form.fixedAmount) || 0) : 0,
+        paymentTrigger: form.paymentTrigger,
+        spreadMonths: Math.max(1, Math.min(120, parseInt(form.spreadMonths, 10) || 1)),
+        spreadAnchor: form.spreadAnchor || "confirmation",
+        retainerDurationMode: activeDeal.isRetainer || activeDeal.retainerSeriesId ? form.retainerDurationMode : "ongoing",
+        retainerDurationMonths:
+          (activeDeal.isRetainer || activeDeal.retainerSeriesId) && form.retainerDurationMode === "first_x_months"
+            ? Math.max(1, Math.min(120, parseInt(form.retainerDurationMonths, 10) || 12))
+            : null,
+        timingOverrideMode: form.timingOverrideMode || "inherit",
+        timingCutoffDay: form.timingOverrideMode === "cutoff_day" ? Math.max(1, Math.min(31, parseInt(form.timingCutoffDay, 10) || 18)) : null,
+        timingLagDays: form.timingOverrideMode === "days_after_trigger" ? Math.max(0, Math.min(365, parseInt(form.timingLagDays, 10) || 0)) : null,
+        customSchedule:
+          form.paymentTrigger === "custom_split"
+            ? (form.customSchedule || []).map((m) => ({
+                label: String(m.label || "").trim(),
+                ...(m.sharePct !== "" ? { sharePct: parseFloat(m.sharePct) || 0 } : {}),
+                ...(m.fixedAmount !== "" ? { fixedAmount: parseFloat(m.fixedAmount) || 0 } : {}),
+                targetYm: String(m.targetYm || "").trim(),
+              }))
+            : [],
+        notes: String(form.notes || "").trim(),
+        ...(form.id && form.source !== "manual" ? { crmLocked: Boolean(form.crmLocked) } : {}),
+      };
+
+      const d = await postCommissionMutation({
+        action: "upsert_commission",
+        clientId,
+        clientName,
+        commission: commissionPayload,
+      });
+
+      const savedId = d?.result?.commissionId;
+      if (savedId) {
+        setExpandedAgrIds((prev) => new Set(prev).add(savedId));
+      }
+      setShowForm(false);
+      setForm(getDefaultAgreementForm(activeData.settings));
+      setSuccessMsg(form.id ? "Commission updated and forecasts synced." : "Commission added and forecasts synced.");
+    } catch (err) {
+      setErrorMsg(fmtErr(err.message));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteAgreement = async (agrId) => {
+    if (isReadOnly || saving || !agrId) return;
+    setSaving(true);
+    setErrorMsg("");
+    setSuccessMsg("");
+    try {
+      await postCommissionMutation({
+        action: "delete_commission",
+        clientId,
+        clientName,
+        commissionId: agrId,
+      });
+      setConfirmDeleteId(null);
+      setSuccessMsg("Commission deleted and forecasts updated.");
+    } catch (err) {
+      setErrorMsg(fmtErr(err.message));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveInstalmentOverride = async (overrideObj) => {
+    if (isReadOnly || saving) return;
+    setSaving(true);
+    setErrorMsg("");
+    setSuccessMsg("");
+    try {
+      await postCommissionMutation({
+        action: "override_instalments",
+        clientId,
+        clientName,
+        overrides: [overrideObj],
+      });
+      setEditingInstId(null);
+      setSuccessMsg("Instalment updated.");
+    } catch (err) {
+      setErrorMsg(fmtErr(err.message));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const startEditAgreement = (agr) => {
+    setForm({
+      id: agr.id,
+      payeeType: agr.payeeType === "employee" ? "employee" : "contractor",
+      employeeId: agr.employeeId || "",
+      outgoingItemId: agr.outgoingItemId || "",
+      createNewContractor: false,
+      newContractorName: "",
+      newContractorVat: "No",
+      newContractorDeliveryPct: "100",
+      calcBasis: agr.calcBasis || "pct_fee_revenue",
+      ratePct: agr.ratePct ? String(Math.round(Number(agr.ratePct) * 10000) / 100) : "0",
+      fixedAmount: agr.fixedAmount ? String(agr.fixedAmount) : "",
+      paymentTrigger: agr.paymentTrigger || "on_client_payment",
+      spreadMonths: String(agr.spreadMonths || 3),
+      spreadAnchor: agr.spreadAnchor || "confirmation",
+      retainerDurationMode: agr.retainerDurationMode || "ongoing",
+      retainerDurationMonths: String(agr.retainerDurationMonths || 12),
+      timingOverrideMode: agr.timingOverrideMode || "inherit",
+      timingCutoffDay: String(agr.timingCutoffDay || activeData.settings?.employeePayrollCutoffDay || 18),
+      timingLagDays: String(agr.timingLagDays ?? activeData.settings?.contractorLagDays ?? 30),
+      customSchedule:
+        Array.isArray(agr.customSchedule) && agr.customSchedule.length > 0
+          ? agr.customSchedule.map((m) => ({
+              label: m.label || "",
+              sharePct: m.sharePct !== undefined ? String(m.sharePct) : "",
+              fixedAmount: m.fixedAmount !== undefined ? String(m.fixedAmount) : "",
+              targetYm: m.targetYm || "",
+            }))
+          : getDefaultAgreementForm(activeData.settings).customSchedule,
+      source: agr.source || "manual",
+      crmLocked:
+        agr.source && agr.source !== "manual"
+          ? (agr.crmLocked !== undefined ? Boolean(agr.crmLocked) : true)
+          : Boolean(agr.crmLocked),
+      notes: agr.notes || "",
+    });
+    setShowForm(true);
+    setErrorMsg("");
+  };
+
+  if (!isOpen) return null;
+
+  const employees = Array.isArray(activeData.employees) ? activeData.employees : [];
+  const contractors = Array.isArray(activeData.contractors) ? activeData.contractors : [];
+
+  const modalContent = (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Job commissions"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose?.();
+      }}
+      style={{
+        position: "fixed",
+        inset: 0,
+        zIndex: 10060,
+        background: "rgba(15, 23, 42, 0.52)",
+        backdropFilter: "blur(2px)",
+        display: "flex",
+        alignItems: mobileViewport ? "flex-end" : "center",
+        justifyContent: "center",
+        padding: mobileViewport ? 0 : "16px",
+        fontFamily: "var(--font-pulse-sans)",
+      }}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          background: "#ffffff",
+          width: "100%",
+          maxWidth: "820px",
+          maxHeight: mobileViewport ? "92vh" : "90vh",
+          borderRadius: mobileViewport ? "14px 14px 0 0" : "12px",
+          boxShadow: "0 24px 50px rgba(15, 23, 42, 0.28)",
+          display: "flex",
+          flexDirection: "column",
+          overflow: "hidden",
+        }}
+      >
+        {/* Header */}
+        <div
+          style={{
+            padding: "16px 22px",
+            borderBottom: "1px solid #e2e8f0",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: "12px",
+            background: "#f8fafc",
+          }}
+        >
+          <div style={{ minWidth: 0 }}>
+            <h3 style={{ margin: 0, fontSize: "17px", fontWeight: 700, color: "#0f172a" }}>
+              Commissions
+            </h3>
+            <div style={{ fontSize: "12.5px", color: "#475569", marginTop: "2px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              {activeDeal
+                ? `${activeDeal.customerName || "Client"} — ${activeDeal.jobName || "Job"}`
+                : "Select a job or retainer to attach a commission"}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onClose?.()}
+            aria-label="Close commissions modal"
+            style={{
+              background: "none",
+              border: "none",
+              fontSize: "22px",
+              color: "#64748b",
+              cursor: "pointer",
+              lineHeight: 1,
+              padding: "2px 6px",
+            }}
+          >
+            ×
+          </button>
+        </div>
+
+        {/* Scrollable body */}
+        <div
+          ref={bodyRef}
+          onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, bodyRef.current)}
+          style={{
+            flex: 1,
+            minHeight: 0,
+            overflowY: "auto",
+            padding: "18px 22px",
+            overscrollBehavior: "contain",
+            display: "flex",
+            flexDirection: "column",
+            gap: "14px",
+          }}
+        >
+          {loadingData && (
+            <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "13px", color: "#475569" }}>
+              <Spinner size={15} color="#0047AB" /> Loading commissions...
+            </div>
+          )}
+
+          {errorMsg && (
+            <div style={{ padding: "10px 12px", borderRadius: "8px", background: "#fef2f2", border: "1px solid #fecaca", color: "#991b1b", fontSize: "12.5px" }}>
+              {errorMsg}
+            </div>
+          )}
+          {successMsg && (
+            <div style={{ padding: "10px 12px", borderRadius: "8px", background: "#ecfdf5", border: "1px solid #a7f3d0", color: "#065f46", fontSize: "12.5px" }}>
+              {successMsg}
+            </div>
+          )}
+
+          {/* Deal picker when opened from central tracker */}
+          {!deal && (
+            <div style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "12px 14px" }}>
+              <label style={{ display: "block", fontSize: "12px", fontWeight: 700, color: "#334155", marginBottom: "6px" }}>
+                Job or retainer
+              </label>
+              <DeferredSearchInput
+                type="text"
+                value={dealSearch}
+                onChange={(e) => setDealSearch(e.target.value)}
+                placeholder="Search customer, job name, or project code..."
+                debounceMs={80}
+                showClearButton
+                style={{
+                  width: "100%",
+                  padding: "7px 10px",
+                  borderRadius: "6px",
+                  border: "1px solid #cbd5e1",
+                  fontSize: "13px",
+                  marginBottom: "8px",
+                  boxSizing: "border-box",
+                }}
+              />
+              <select
+                value={selectedDealKey}
+                onChange={(e) => setSelectedDealKey(e.target.value)}
+                style={{
+                  width: "100%",
+                  padding: "8px 10px",
+                  borderRadius: "6px",
+                  border: "1px solid #cbd5e1",
+                  fontSize: "13px",
+                  background: "#ffffff",
+                  color: "#0f172a",
+                }}
+              >
+                <option value="">Select a confirmed or pipeline job...</option>
+                {filteredDeals.map((d) => (
+                  <option key={d.dealKey} value={d.dealKey}>
+                    [{d.tabType === "pipeline" ? `Pipeline ${Math.round((d.likelihoodPct || 0) * 100)}%` : "Confirmed"}
+                    {d.isRetainer ? " · Retainer" : ""}] {d.customerName ? `${d.customerName} — ` : ""}{d.jobName} ({fmtMoney(d.feeRevenue, currencySymbol, thousandsSeparator)})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {/* Financial Header Strip */}
+          {activeDeal && (
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))",
+                gap: "10px",
+                background: "#f8fafc",
+                border: "1px solid #e2e8f0",
+                borderRadius: "8px",
+                padding: "12px 14px",
+              }}
+            >
+              <div>
+                <div style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>Fee revenue</div>
+                <div style={{ fontSize: "14px", fontWeight: 700, color: "#0f172a", marginTop: "2px" }}>
+                  {fmtMoney(feeRevenueNum, currencySymbol, thousandsSeparator)}
+                </div>
+                {rechargedNum > 0 && (
+                  <div style={{ fontSize: "10.5px", color: "#0369a1" }}>
+                    Excl. {fmtMoney(rechargedNum, currencySymbol, thousandsSeparator)} recharged
+                  </div>
+                )}
+              </div>
+              <div>
+                <div style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>Direct costs</div>
+                <div style={{ fontSize: "14px", fontWeight: 700, color: "#334155", marginTop: "2px" }}>
+                  {fmtMoney(directCostsNum, currencySymbol, thousandsSeparator)}
+                </div>
+              </div>
+              <div>
+                <div style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>Gross margin</div>
+                <div style={{ fontSize: "14px", fontWeight: 700, color: "#0f172a", marginTop: "2px" }}>
+                  {fmtMoney(grossProfitNum, currencySymbol, thousandsSeparator)}
+                  {grossMarginPct !== null ? ` (${grossMarginPct}%)` : ""}
+                </div>
+              </div>
+              <div>
+                <div style={{ fontSize: "11px", color: "#4338ca", fontWeight: 600 }}>Total commission</div>
+                <div style={{ fontSize: "14px", fontWeight: 700, color: "#3730a3", marginTop: "2px" }}>
+                  {fmtMoney(dealTotalCommission, currencySymbol, thousandsSeparator)}
+                </div>
+              </div>
+              <div>
+                <div style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>Margin after commission</div>
+                <div style={{ fontSize: "14px", fontWeight: 700, color: netProfitAfterComm >= 0 ? "#166534" : "#b91c1c", marginTop: "2px" }}>
+                  {fmtMoney(netProfitAfterComm, currencySymbol, thousandsSeparator)}
+                  {netMarginAfterCommPct !== null ? ` (${netMarginAfterCommPct}%)` : ""}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Existing agreements */}
+          {activeDeal && dealAgreements.length > 0 && (
+            <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
+                <h4 style={{ margin: 0, fontSize: "13.5px", fontWeight: 700, color: "#1e293b" }}>
+                  Commission agreements ({dealAgreements.length})
+                </h4>
+                {!isReadOnly && !showForm && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setForm(getDefaultAgreementForm(activeData.settings));
+                      setShowForm(true);
+                    }}
+                    style={{
+                      padding: "5px 11px",
+                      borderRadius: "6px",
+                      border: "none",
+                      background: "#0047AB",
+                      color: "#ffffff",
+                      fontSize: "12px",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                    }}
+                  >
+                    + Add another commission
+                  </button>
+                )}
+              </div>
+
+              {dealAgreements.map((agr) => {
+                const insts = instalmentsByAgreementId.get(agr.id) || [];
+                const isExpanded = expandedAgrIds.has(agr.id);
+                const basisText =
+                  agr.calcBasis === "fixed_amount"
+                    ? `Fixed ${fmtMoney(agr.fixedAmount, currencySymbol, thousandsSeparator)}`
+                    : `${Math.round(Number(agr.ratePct || 0) * 10000) / 100}% of ${agr.calcBasis === "pct_gross_margin" ? "gross margin" : "fee revenue"}`;
+                return (
+                  <div key={agr.id} style={{ border: "1px solid #cbd5e1", borderRadius: "8px", overflow: "hidden", background: "#ffffff" }}>
+                    <div
+                      style={{
+                        padding: "11px 14px",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: "10px",
+                        flexWrap: "wrap",
+                        background: "#ffffff",
+                      }}
+                    >
+                      <div style={{ display: "flex", flexDirection: "column", gap: "4px", minWidth: 0 }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: "7px", flexWrap: "wrap" }}>
+                          <span style={{ fontWeight: 700, fontSize: "13.5px", color: "#0f172a" }}>
+                            {agr.payeeDisplayName || "Unlinked payee"}
+                          </span>
+                          <span
+                            style={{
+                              fontSize: "11px",
+                              fontWeight: 600,
+                              padding: "1px 7px",
+                              borderRadius: "999px",
+                              background: agr.payeeType === "employee" ? "#eff6ff" : agr.payeeType === "contractor" ? "#f0fdf4" : "#fef3c7",
+                              color: agr.payeeType === "employee" ? "#1d4ed8" : agr.payeeType === "contractor" ? "#166534" : "#92400e",
+                              border: `1px solid ${agr.payeeType === "employee" ? "#bfdbfe" : agr.payeeType === "contractor" ? "#bbf7d0" : "#fde68a"}`,
+                            }}
+                          >
+                            {agr.payeeType === "employee" ? "Employee" : agr.payeeType === "contractor" ? "Contractor" : "Unlinked payee"}
+                          </span>
+                          <span style={{ fontSize: "12px", color: "#334155", fontWeight: 600 }}>{basisText}</span>
+                        </div>
+                        <div style={{ fontSize: "11.5px", color: "#64748b", display: "flex", flexWrap: "wrap", gap: "8px" }}>
+                          <span>{TRIGGER_LABELS[agr.paymentTrigger] || agr.paymentTrigger}</span>
+                          {activeDeal.isRetainer && (
+                            <span>
+                              · {agr.retainerDurationMode === "first_x_months" ? `First ${agr.retainerDurationMonths} months` : RETAINER_MODE_LABELS[agr.retainerDurationMode] || "Ongoing"}
+                            </span>
+                          )}
+                          <span>· Calculated: <strong style={{ color: "#3730a3" }}>{fmtMoney(agr.calculatedTotal, currencySymbol, thousandsSeparator)}</strong></span>
+                        </div>
+                      </div>
+
+                      <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setExpandedAgrIds((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(agr.id)) next.delete(agr.id);
+                              else next.add(agr.id);
+                              return next;
+                            });
+                          }}
+                          style={{
+                            padding: "4px 9px",
+                            borderRadius: "5px",
+                            border: "1px solid #cbd5e1",
+                            background: isExpanded ? "#eff6ff" : "#f8fafc",
+                            color: "#1e293b",
+                            fontSize: "11.5px",
+                            fontWeight: 600,
+                            cursor: "pointer",
+                          }}
+                        >
+                          {isExpanded ? "Hide" : "Show"} schedule ({insts.length})
+                        </button>
+                        {!isReadOnly && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => startEditAgreement(agr)}
+                              style={{
+                                padding: "4px 9px",
+                                borderRadius: "5px",
+                                border: "1px solid #cbd5e1",
+                                background: "#ffffff",
+                                color: "#0047AB",
+                                fontSize: "11.5px",
+                                fontWeight: 600,
+                                cursor: "pointer",
+                              }}
+                            >
+                              Edit
+                            </button>
+                            {confirmDeleteId === agr.id ? (
+                              <button
+                                type="button"
+                                disabled={saving}
+                                onClick={() => handleDeleteAgreement(agr.id)}
+                                style={{
+                                  padding: "4px 9px",
+                                  borderRadius: "5px",
+                                  border: "none",
+                                  background: "#dc2626",
+                                  color: "#ffffff",
+                                  fontSize: "11.5px",
+                                  fontWeight: 600,
+                                  cursor: saving ? "wait" : "pointer",
+                                }}
+                              >
+                                Confirm delete
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(agr.id)}
+                                style={{
+                                  padding: "4px 9px",
+                                  borderRadius: "5px",
+                                  border: "1px solid #fecaca",
+                                  background: "#fef2f2",
+                                  color: "#b91c1c",
+                                  fontSize: "11.5px",
+                                  fontWeight: 600,
+                                  cursor: "pointer",
+                                }}
+                              >
+                                Delete
+                              </button>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    {isExpanded && (
+                      <div style={{ borderTop: "1px solid #e2e8f0", background: "#f8fafc", padding: "10px 14px", overflowX: "auto" }}>
+                        {insts.length === 0 ? (
+                          <div style={{ fontSize: "12px", color: "#64748b" }}>No instalments scheduled for this agreement yet.</div>
+                        ) : (
+                          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                            <thead>
+                              <tr style={{ textAlign: "left", color: "#64748b", borderBottom: "1px solid #e2e8f0" }}>
+                                <th style={{ padding: "5px 6px", fontWeight: 600 }}>Description</th>
+                                <th style={{ padding: "5px 6px", fontWeight: 600 }}>Payout month</th>
+                                <th style={{ padding: "5px 6px", fontWeight: 600 }}>Pay date</th>
+                                <th style={{ padding: "5px 6px", fontWeight: 600, textAlign: "right" }}>Amount</th>
+                                <th style={{ padding: "5px 6px", fontWeight: 600 }}>Status</th>
+                                {!isReadOnly && <th style={{ padding: "5px 6px", fontWeight: 600, textAlign: "right" }}>Actions</th>}
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {insts.map((inst) => {
+                                const stMeta = STATUS_BADGE_STYLES[inst.status] || STATUS_BADGE_STYLES.scheduled;
+                                const isEditingThis = editingInstId === inst.id;
+                                return (
+                                  <React.Fragment key={inst.id}>
+                                    <tr style={{ borderBottom: "1px solid #f1f5f9" }}>
+                                      <td style={{ padding: "6px", color: "#1e293b" }}>
+                                        <div>{inst.description || `Instalment #${inst.instalmentIndex + 1}`}</div>
+                                        {inst.isManualOverride && (
+                                          <span style={{ fontSize: "10px", color: "#4338ca", fontWeight: 600 }}>Manual override</span>
+                                        )}
+                                      </td>
+                                      <td style={{ padding: "6px", color: "#334155", whiteSpace: "nowrap" }}>{inst.scheduledYm || "—"}</td>
+                                      <td style={{ padding: "6px", color: "#64748b", whiteSpace: "nowrap" }}>{inst.paymentDate || "—"}</td>
+                                      <td style={{ padding: "6px", textAlign: "right", fontWeight: 700, color: "#0f172a", whiteSpace: "nowrap" }}>
+                                        {fmtMoney(inst.effectiveAmount, currencySymbol, thousandsSeparator)}
+                                        {inst.status === "pipeline" && inst.unweightedAmount !== inst.effectiveAmount && (
+                                          <div style={{ fontSize: "10px", color: "#64748b", fontWeight: 500 }}>
+                                            of {fmtMoney(inst.unweightedAmount, currencySymbol, thousandsSeparator)}
+                                          </div>
+                                        )}
+                                      </td>
+                                      <td style={{ padding: "6px", whiteSpace: "nowrap" }}>
+                                        <span
+                                          style={{
+                                            padding: "1px 7px",
+                                            borderRadius: "999px",
+                                            fontSize: "10.5px",
+                                            fontWeight: 600,
+                                            background: stMeta.bg,
+                                            color: stMeta.color,
+                                            border: `1px solid ${stMeta.border}`,
+                                          }}
+                                        >
+                                          {stMeta.label}
+                                        </span>
+                                      </td>
+                                      {!isReadOnly && (
+                                        <td style={{ padding: "6px", textAlign: "right", whiteSpace: "nowrap" }}>
+                                          <div style={{ display: "inline-flex", gap: "4px" }}>
+                                            {inst.status === "scheduled" && (
+                                              <button
+                                                type="button"
+                                                disabled={saving}
+                                                onClick={() => handleSaveInstalmentOverride({ id: inst.id, status: "payable" })}
+                                                style={{ padding: "2px 6px", fontSize: "10.5px", fontWeight: 600, borderRadius: "4px", border: "1px solid #fde68a", background: "#fffbeb", color: "#92400e", cursor: "pointer" }}
+                                              >
+                                                Mark payable
+                                              </button>
+                                            )}
+                                            {inst.status !== "paid" && inst.status !== "cancelled" && (
+                                              <button
+                                                type="button"
+                                                disabled={saving}
+                                                onClick={() => handleSaveInstalmentOverride({ id: inst.id, status: "paid" })}
+                                                style={{ padding: "2px 6px", fontSize: "10.5px", fontWeight: 600, borderRadius: "4px", border: "1px solid #bbf7d0", background: "#dcfce7", color: "#166534", cursor: "pointer" }}
+                                              >
+                                                Mark paid
+                                              </button>
+                                            )}
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                if (isEditingThis) {
+                                                  setEditingInstId(null);
+                                                } else {
+                                                  setEditingInstId(inst.id);
+                                                  setInstDraft({
+                                                    status: inst.status,
+                                                    overrideYm: inst.overrideYm || inst.scheduledYm || "",
+                                                    overridePaymentDate: inst.overridePaymentDate || inst.paymentDate || "",
+                                                    overrideAmount: String(inst.overrideAmount ?? inst.unweightedAmount ?? ""),
+                                                  });
+                                                }
+                                              }}
+                                              style={{ padding: "2px 6px", fontSize: "10.5px", fontWeight: 600, borderRadius: "4px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", cursor: "pointer" }}
+                                            >
+                                              {isEditingThis ? "Cancel" : "Override"}
+                                            </button>
+                                          </div>
+                                        </td>
+                                      )}
+                                    </tr>
+                                    {isEditingThis && (
+                                      <tr style={{ background: "#eef2ff" }}>
+                                        <td colSpan={isReadOnly ? 5 : 6} style={{ padding: "8px 10px" }}>
+                                          <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "flex-end" }}>
+                                            <div>
+                                              <label style={{ display: "block", fontSize: "10.5px", fontWeight: 600, color: "#334155" }}>Payout month (YYYY-MM)</label>
+                                              <input
+                                                type="text"
+                                                value={instDraft.overrideYm}
+                                                onChange={(e) => setInstDraft((p) => ({ ...p, overrideYm: e.target.value }))}
+                                                placeholder="YYYY-MM"
+                                                style={{ width: "92px", padding: "4px 6px", fontSize: "12px", border: "1px solid #cbd5e1", borderRadius: "4px" }}
+                                              />
+                                            </div>
+                                            <div>
+                                              <label style={{ display: "block", fontSize: "10.5px", fontWeight: 600, color: "#334155" }}>Payment date</label>
+                                              <input
+                                                type="date"
+                                                value={instDraft.overridePaymentDate}
+                                                onChange={(e) => setInstDraft((p) => ({ ...p, overridePaymentDate: e.target.value }))}
+                                                style={{ padding: "4px 6px", fontSize: "12px", border: "1px solid #cbd5e1", borderRadius: "4px" }}
+                                              />
+                                            </div>
+                                            <div>
+                                              <label style={{ display: "block", fontSize: "10.5px", fontWeight: 600, color: "#334155" }}>Amount ({currencySymbol})</label>
+                                              <input
+                                                type="number"
+                                                step="0.01"
+                                                value={instDraft.overrideAmount}
+                                                onChange={(e) => setInstDraft((p) => ({ ...p, overrideAmount: e.target.value }))}
+                                                style={{ width: "95px", padding: "4px 6px", fontSize: "12px", border: "1px solid #cbd5e1", borderRadius: "4px" }}
+                                              />
+                                            </div>
+                                            <div>
+                                              <label style={{ display: "block", fontSize: "10.5px", fontWeight: 600, color: "#334155" }}>Status</label>
+                                              <select
+                                                value={instDraft.status}
+                                                onChange={(e) => setInstDraft((p) => ({ ...p, status: e.target.value }))}
+                                                style={{ padding: "4px 6px", fontSize: "12px", border: "1px solid #cbd5e1", borderRadius: "4px" }}
+                                              >
+                                                {Object.entries(STATUS_BADGE_STYLES).map(([k, v]) => (
+                                                  <option key={k} value={k}>{v.label}</option>
+                                                ))}
+                                              </select>
+                                            </div>
+                                            <button
+                                              type="button"
+                                              disabled={saving}
+                                              onClick={() =>
+                                                handleSaveInstalmentOverride({
+                                                  id: inst.id,
+                                                  status: instDraft.status,
+                                                  overrideYm: instDraft.overrideYm,
+                                                  overridePaymentDate: instDraft.overridePaymentDate,
+                                                  overrideAmount: instDraft.overrideAmount === "" ? null : parseFloat(instDraft.overrideAmount),
+                                                })
+                                              }
+                                              style={{ padding: "5px 10px", fontSize: "11.5px", fontWeight: 600, borderRadius: "5px", border: "none", background: "#0047AB", color: "#ffffff", cursor: "pointer" }}
+                                            >
+                                              Apply
+                                            </button>
+                                            {inst.isManualOverride && (
+                                              <button
+                                                type="button"
+                                                disabled={saving}
+                                                onClick={() => handleSaveInstalmentOverride({ id: inst.id, resetOverride: true })}
+                                                style={{ padding: "5px 9px", fontSize: "11.5px", fontWeight: 600, borderRadius: "5px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", cursor: "pointer" }}
+                                              >
+                                                Reset
+                                              </button>
+                                            )}
+                                          </div>
+                                        </td>
+                                      </tr>
+                                    )}
+                                  </React.Fragment>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Add / Edit Agreement Form */}
+          {!isReadOnly && showForm && (
+            <form
+              onSubmit={handleSaveAgreement}
+              style={{
+                border: "1px solid #bfdbfe",
+                background: "#f8fafc",
+                borderRadius: "8px",
+                padding: "14px 16px",
+                display: "flex",
+                flexDirection: "column",
+                gap: "12px",
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
+                <h4 style={{ margin: 0, fontSize: "13.5px", fontWeight: 700, color: "#0047AB" }}>
+                  {form.id ? "Edit commission agreement" : "Add commission agreement"}
+                </h4>
+                {dealAgreements.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowForm(false);
+                      setForm(getDefaultAgreementForm(activeData.settings));
+                    }}
+                    style={{ background: "none", border: "none", color: "#64748b", fontSize: "12px", fontWeight: 600, cursor: "pointer" }}
+                  >
+                    Cancel
+                  </button>
+                )}
+              </div>
+
+              {/* Payee selection */}
+              <div style={{ display: "grid", gridTemplateColumns: "180px 1fr", gap: "10px", alignItems: "start" }}>
+                <div>
+                  <label style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                    Payee type
+                  </label>
+                  <select
+                    value={form.payeeType}
+                    onChange={(e) => setForm((p) => ({ ...p, payeeType: e.target.value, createNewContractor: false }))}
+                    style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", background: "#ffffff" }}
+                  >
+                    <option value="contractor">Contractor</option>
+                    <option value="employee">Employee</option>
+                  </select>
+                </div>
+
+                {form.payeeType === "employee" ? (
+                  <div>
+                    <label style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                      Employee
+                    </label>
+                    <select
+                      value={form.employeeId}
+                      onChange={(e) => setForm((p) => ({ ...p, employeeId: e.target.value }))}
+                      style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", background: "#ffffff" }}
+                    >
+                      <option value="">Select an employee...</option>
+                      {employees.map((emp) => (
+                        <option key={emp.id} value={emp.id}>
+                          {emp.name}{emp.roleTitle ? ` (${emp.roleTitle})` : ""}
+                        </option>
+                      ))}
+                    </select>
+                    <div style={{ fontSize: "11px", color: "#64748b", marginTop: "3px" }}>
+                      Projects into Salaries forecast (taxable, NIC-able &amp; pensionable, following base delivery split).
+                    </div>
+                  </div>
+                ) : (
+                  <div>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "4px" }}>
+                      <label style={{ fontSize: "11.5px", fontWeight: 600, color: "#334155" }}>Contractor</label>
+                      <button
+                        type="button"
+                        onClick={() => setForm((p) => ({ ...p, createNewContractor: !p.createNewContractor }))}
+                        style={{ background: "none", border: "none", color: "#0047AB", fontSize: "11.5px", fontWeight: 600, cursor: "pointer", padding: 0 }}
+                      >
+                        {form.createNewContractor ? "Select existing contractor" : "+ New contractor"}
+                      </button>
+                    </div>
+                    {!form.createNewContractor ? (
+                      <select
+                        value={form.outgoingItemId}
+                        onChange={(e) => setForm((p) => ({ ...p, outgoingItemId: e.target.value }))}
+                        style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", background: "#ffffff" }}
+                      >
+                        <option value="">Select a contractor...</option>
+                        {contractors.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name}{c.categoryName ? ` (${c.categoryName})` : ""}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <div style={{ display: "grid", gridTemplateColumns: "1fr 90px 95px", gap: "8px" }}>
+                        <input
+                          type="text"
+                          value={form.newContractorName}
+                          onChange={(e) => setForm((p) => ({ ...p, newContractorName: e.target.value }))}
+                          placeholder="New contractor name"
+                          style={{ padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px" }}
+                        />
+                        <select
+                          value={form.newContractorVat}
+                          onChange={(e) => setForm((p) => ({ ...p, newContractorVat: e.target.value }))}
+                          title="VAT applicable"
+                          style={{ padding: "7px 6px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px", background: "#ffffff" }}
+                        >
+                          <option value="No">VAT: No</option>
+                          <option value="Yes">VAT: Yes</option>
+                        </select>
+                        <input
+                          type="number"
+                          min="0"
+                          max="100"
+                          value={form.newContractorDeliveryPct}
+                          onChange={(e) => setForm((p) => ({ ...p, newContractorDeliveryPct: e.target.value }))}
+                          title="Cost of sales delivery %"
+                          placeholder="CoS %"
+                          style={{ padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px" }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Calculation Basis & Amount */}
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 180px 1fr", gap: "10px", alignItems: "end" }}>
+                <div>
+                  <label style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                    Calculation basis
+                  </label>
+                  <select
+                    value={form.calcBasis}
+                    onChange={(e) => setForm((p) => ({ ...p, calcBasis: e.target.value }))}
+                    style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", background: "#ffffff" }}
+                  >
+                    {Object.entries(BASIS_LABELS).map(([k, lbl]) => (
+                      <option key={k} value={k}>{lbl}</option>
+                    ))}
+                  </select>
+                </div>
+
+                {form.calcBasis === "fixed_amount" ? (
+                  <div>
+                    <label style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                      Fixed amount ({currencySymbol})
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={form.fixedAmount}
+                      onChange={(e) => setForm((p) => ({ ...p, fixedAmount: e.target.value }))}
+                      placeholder="0.00"
+                      style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", boxSizing: "border-box" }}
+                    />
+                  </div>
+                ) : (
+                  <div>
+                    <label style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                      Commission rate (%)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      max="100"
+                      value={form.ratePct}
+                      onChange={(e) => setForm((p) => ({ ...p, ratePct: e.target.value }))}
+                      placeholder="10"
+                      style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", boxSizing: "border-box" }}
+                    />
+                  </div>
+                )}
+
+                <div style={{ padding: "7px 10px", borderRadius: "6px", background: "#eef2ff", border: "1px solid #c7d2fe", fontSize: "12.5px", color: "#3730a3", fontWeight: 600 }}>
+                  Estimated total: {fmtMoney(liveFormPreviewAmount, currencySymbol, thousandsSeparator)}
+                  {activeDeal?.isRetainer ? " / period" : ""}
+                </div>
+              </div>
+
+              {/* Payment Trigger & Timing Override */}
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
+                <div>
+                  <label style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                    Payment schedule trigger
+                  </label>
+                  <select
+                    value={form.paymentTrigger}
+                    onChange={(e) => setForm((p) => ({ ...p, paymentTrigger: e.target.value }))}
+                    style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", background: "#ffffff" }}
+                  >
+                    {Object.entries(TRIGGER_LABELS).map(([k, lbl]) => (
+                      <option key={k} value={k}>{lbl}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                    Payout month rule
+                  </label>
+                  <select
+                    value={form.timingOverrideMode}
+                    onChange={(e) => setForm((p) => ({ ...p, timingOverrideMode: e.target.value }))}
+                    style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", background: "#ffffff" }}
+                  >
+                    <option value="inherit">Use client default</option>
+                    <option value="same_month">Same month as trigger</option>
+                    <option value="next_month">Month after trigger</option>
+                    <option value="cutoff_day">Payroll cutoff day of month</option>
+                    <option value="days_after_trigger">Days after trigger date</option>
+                  </select>
+                </div>
+              </div>
+
+              {form.timingOverrideMode === "cutoff_day" && (
+                <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12.5px" }}>
+                  <label style={{ fontWeight: 600, color: "#334155" }}>Payroll cutoff day (1–31):</label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="31"
+                    value={form.timingCutoffDay}
+                    onChange={(e) => setForm((p) => ({ ...p, timingCutoffDay: e.target.value }))}
+                    style={{ width: "70px", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12.5px" }}
+                  />
+                  <span style={{ color: "#64748b", fontSize: "11.5px" }}>Triggers on or before this day pay in the same month.</span>
+                </div>
+              )}
+
+              {form.timingOverrideMode === "days_after_trigger" && (
+                <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12.5px" }}>
+                  <label style={{ fontWeight: 600, color: "#334155" }}>Days after trigger:</label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="365"
+                    value={form.timingLagDays}
+                    onChange={(e) => setForm((p) => ({ ...p, timingLagDays: e.target.value }))}
+                    style={{ width: "75px", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12.5px" }}
+                  />
+                </div>
+              )}
+
+              {form.paymentTrigger === "monthly_spread" && (
+                <div style={{ display: "grid", gridTemplateColumns: "150px 1fr", gap: "10px" }}>
+                  <div>
+                    <label style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                      Number of months
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="120"
+                      value={form.spreadMonths}
+                      onChange={(e) => setForm((p) => ({ ...p, spreadMonths: e.target.value }))}
+                      style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", boxSizing: "border-box" }}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                      Spread starts from
+                    </label>
+                    <select
+                      value={form.spreadAnchor}
+                      onChange={(e) => setForm((p) => ({ ...p, spreadAnchor: e.target.value }))}
+                      style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", background: "#ffffff" }}
+                    >
+                      <option value="confirmation">Confirmation date</option>
+                      <option value="job_start">Job start date</option>
+                      <option value="first_invoice">First invoice date</option>
+                    </select>
+                  </div>
+                </div>
+              )}
+
+              {form.paymentTrigger === "custom_split" && (
+                <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "6px", padding: "10px 12px" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "6px" }}>
+                    <span style={{ fontSize: "12px", fontWeight: 700, color: "#334155" }}>Custom milestone splits</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setForm((p) => ({
+                          ...p,
+                          customSchedule: [...(p.customSchedule || []), { label: "", sharePct: "", fixedAmount: "", targetYm: "" }],
+                        }))
+                      }
+                      style={{ padding: "3px 8px", fontSize: "11px", fontWeight: 600, borderRadius: "5px", border: "1px solid #cbd5e1", background: "#f8fafc", color: "#0047AB", cursor: "pointer" }}
+                    >
+                      + Add milestone
+                    </button>
+                  </div>
+                  <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                    {(form.customSchedule || []).map((m, idx) => (
+                      <div key={idx} style={{ display: "grid", gridTemplateColumns: "1fr 85px 100px 105px auto", gap: "6px", alignItems: "center" }}>
+                        <input
+                          type="text"
+                          value={m.label}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setForm((p) => ({
+                              ...p,
+                              customSchedule: p.customSchedule.map((item, i) => (i === idx ? { ...item, label: val } : item)),
+                            }));
+                          }}
+                          placeholder={`Milestone ${idx + 1}`}
+                          style={{ padding: "5px 7px", fontSize: "12px", border: "1px solid #cbd5e1", borderRadius: "4px" }}
+                        />
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={m.sharePct}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setForm((p) => ({
+                              ...p,
+                              customSchedule: p.customSchedule.map((item, i) => (i === idx ? { ...item, sharePct: val } : item)),
+                            }));
+                          }}
+                          placeholder="Share %"
+                          style={{ padding: "5px 7px", fontSize: "12px", border: "1px solid #cbd5e1", borderRadius: "4px" }}
+                        />
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={m.fixedAmount}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setForm((p) => ({
+                              ...p,
+                              customSchedule: p.customSchedule.map((item, i) => (i === idx ? { ...item, fixedAmount: val } : item)),
+                            }));
+                          }}
+                          placeholder={`Or ${currencySymbol}`}
+                          style={{ padding: "5px 7px", fontSize: "12px", border: "1px solid #cbd5e1", borderRadius: "4px" }}
+                        />
+                        <input
+                          type="text"
+                          value={m.targetYm}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setForm((p) => ({
+                              ...p,
+                              customSchedule: p.customSchedule.map((item, i) => (i === idx ? { ...item, targetYm: val } : item)),
+                            }));
+                          }}
+                          placeholder="YYYY-MM"
+                          style={{ padding: "5px 7px", fontSize: "12px", border: "1px solid #cbd5e1", borderRadius: "4px" }}
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setForm((p) => ({
+                              ...p,
+                              customSchedule: p.customSchedule.filter((_, i) => i !== idx),
+                            }))
+                          }
+                          style={{ background: "none", border: "none", color: "#dc2626", cursor: "pointer", fontSize: "14px", fontWeight: 700 }}
+                          title="Remove milestone"
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {(activeDeal?.isRetainer || activeDeal?.retainerSeriesId) && (
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 160px", gap: "10px", alignItems: "end" }}>
+                  <div>
+                    <label style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                      Retainer commission duration
+                    </label>
+                    <select
+                      value={form.retainerDurationMode}
+                      onChange={(e) => setForm((p) => ({ ...p, retainerDurationMode: e.target.value }))}
+                      style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", background: "#ffffff" }}
+                    >
+                      <option value="ongoing">Ongoing across all retainer periods</option>
+                      <option value="first_x_months">First X months only</option>
+                      <option value="one_off">One-off finder&apos;s fee</option>
+                    </select>
+                  </div>
+                  {form.retainerDurationMode === "first_x_months" && (
+                    <div>
+                      <label style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                        Months cap
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        max="120"
+                        value={form.retainerDurationMonths}
+                        onChange={(e) => setForm((p) => ({ ...p, retainerDurationMonths: e.target.value }))}
+                        style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", boxSizing: "border-box" }}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div>
+                <label style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                  Notes (optional)
+                </label>
+                <input
+                  type="text"
+                  value={form.notes}
+                  onChange={(e) => setForm((p) => ({ ...p, notes: e.target.value }))}
+                  placeholder="Optional reference or terms note..."
+                  style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", boxSizing: "border-box" }}
+                />
+              </div>
+
+              {form.id && form.source !== "manual" && (
+                <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12.5px", fontWeight: 600, color: "#334155", cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(form.crmLocked)}
+                    onChange={(e) => setForm((p) => ({ ...p, crmLocked: e.target.checked }))}
+                  />
+                  <span>Lock manual changes against future CRM updates</span>
+                </label>
+              )}
+
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", paddingTop: "4px" }}>
+                <button
+                  type="submit"
+                  disabled={saving || !activeDeal}
+                  style={{
+                    padding: "8px 16px",
+                    borderRadius: "6px",
+                    border: "none",
+                    background: saving || !activeDeal ? "#94a3b8" : "#0047AB",
+                    color: "#ffffff",
+                    fontSize: "13px",
+                    fontWeight: 600,
+                    cursor: saving ? "wait" : "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "6px",
+                  }}
+                >
+                  {saving && <Spinner size={13} color="#ffffff" />}
+                  <span>{form.id ? "Save changes" : "Save commission"}</span>
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+
+  if (typeof document !== "undefined") {
+    return createPortal(modalContent, document.body);
+  }
+  return modalContent;
+}

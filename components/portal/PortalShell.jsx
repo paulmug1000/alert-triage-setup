@@ -20,6 +20,7 @@ export default function PortalShell({
   hasBudget = true,
   hasCash = true,
   hasLeadSourceAnalysis = false,
+  hasCommissions = false,
   isPassThroughMode = false,
   setupStatus = null,
   onPreviewSetup = null,
@@ -678,9 +679,9 @@ export default function PortalShell({
                   border: "none",
                   cursor: "pointer",
                   fontSize: "15px",
-                  fontWeight: isViewInGroup(["jobs", "invoices", "passthrough", "contractors", "expenses", "salaries", "dividends", "nbtofind"]) ? 700 : 500,
-                  background: isViewInGroup(["jobs", "invoices", "passthrough", "contractors", "expenses", "salaries", "dividends", "nbtofind"]) ? "#ffffff" : "transparent",
-                  color: isViewInGroup(["jobs", "invoices", "passthrough", "contractors", "expenses", "salaries", "dividends", "nbtofind"]) ? "#0047AB" : "#ffffff",
+                  fontWeight: isViewInGroup(["jobs", "invoices", "passthrough", "contractors", "expenses", "salaries", "commissions", "dividends", "nbtofind"]) ? 700 : 500,
+                  background: isViewInGroup(["jobs", "invoices", "passthrough", "contractors", "expenses", "salaries", "commissions", "dividends", "nbtofind"]) ? "#ffffff" : "transparent",
+                  color: isViewInGroup(["jobs", "invoices", "passthrough", "contractors", "expenses", "salaries", "commissions", "dividends", "nbtofind"]) ? "#0047AB" : "#ffffff",
                   display: "flex",
                   alignItems: "center",
                   gap: "6px",
@@ -753,6 +754,16 @@ export default function PortalShell({
                       >
                         Dividends
                       </a>
+                      {hasCommissions && (
+                        <a
+                          href={getPortalViewHref("commissions")}
+                          className={`portal-dropdown-item${activeView === "commissions" ? " is-active" : ""}`}
+                          onClick={(e) => handleLinkClick(e, "commissions")}
+                          style={dropdownItemStyle(activeView === "commissions")}
+                        >
+                          Commissions
+                        </a>
+                      )}
                     </>
                   )}
                   <a
@@ -1373,7 +1384,7 @@ export default function PortalShell({
                   aria-expanded={expandedMobileSection === "keyData"}
                   aria-controls="portal-mobile-section-keyData"
                   style={mobileSectionButtonStyle(
-                    isViewInGroup(["jobs", "invoices", "passthrough", "contractors", "expenses", "salaries", "dividends", "nbtofind"]),
+                    isViewInGroup(["jobs", "invoices", "passthrough", "contractors", "expenses", "salaries", "commissions", "dividends", "nbtofind"]),
                     expandedMobileSection === "keyData"
                   )}
                 >
@@ -1407,6 +1418,11 @@ export default function PortalShell({
                         <a href={getPortalViewHref("dividends")} onClick={(e) => handleLinkClick(e, "dividends")} style={mobileSubItemStyle(activeView === "dividends")}>
                           Dividends
                         </a>
+                        {hasCommissions && (
+                          <a href={getPortalViewHref("commissions")} onClick={(e) => handleLinkClick(e, "commissions")} style={mobileSubItemStyle(activeView === "commissions")}>
+                            Commissions
+                          </a>
+                        )}
                       </>
                     )}
                     <a href={getPortalViewHref("nbtofind")} onClick={(e) => handleLinkClick(e, "nbtofind")} style={mobileSubItemStyle(activeView === "nbtofind")}>

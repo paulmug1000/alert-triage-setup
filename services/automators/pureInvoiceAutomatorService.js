@@ -46,6 +46,10 @@ import { pullNativeAccountingInvoices } from "../nativeAccountingPullService.js"
 import { sanitizeSheetCell_ } from "../nativeConnectorUtils.js";
 import { invalidatePmaClientCache } from "../cacheService.js";
 import { invalidateClientActivityCache } from "../activityService.js";
+import { reconcileClientInvoiceCommissionTriggers } from "../commissionsService.js";
+import { recalculateClientPureRelational } from "../calcEngine/pureRelationalCalcEngine.js";
+import { scheduleOutboundSheetBridgeSync } from "../clientSheetBridgeService.js";
+import { insertAutomationLogEntries } from "../nativeSyncOrchestratorService.js";
 import {
   reconcileResolvedDiscrepancyAlertsInMemoryAndCache,
   resolveAssignedAlertsInMemoryAndCache,
@@ -2854,6 +2858,46 @@ async function resolveContextAndGrids_(ctx) {
   return resolvePureAutomatorConfig(repo, { domain: "invoices" });
 }
 
+async function reconcileCommissionsAfterInvoiceRun_(
+  ctx,
+  { dryRun = false, evalOnly = false, forceRecalcIfNoRepoDiff = false } = {}
+) {
+  if (evalOnly || !ctx?.clientId) {
+    return { transitionedCount: 0, transitions: [], logs: [], dirtyDomains: [] };
+  }
+  try {
+    const commRes = await reconcileClientInvoiceCommissionTriggers({
+      clientId: ctx.clientId,
+      clientName: ctx.clientName || "",
+      dryRun,
+    });
+    if (!dryRun && (commRes.dirtyDomains?.length > 0 || (forceRecalcIfNoRepoDiff && commRes.transitionedCount > 0))) {
+      await recalculateClientPureRelational({
+        clientId: ctx.clientId,
+        clientName: ctx.clientName || "",
+        persist: true,
+      }).catch((e) => {
+        console.warn(`[Pure 3B] Post-commission recalc warning (${ctx.clientName}):`, e?.message || e);
+      });
+      const effectiveBridgeOff =
+        String(ctx?.sheetBridgeMode || "").trim().toLowerCase() === "off" ||
+        Boolean(ctx?._suppressBridgeOutbound);
+      if (!effectiveBridgeOff && commRes.dirtyDomains?.length > 0) {
+        const bridgeTabs = [];
+        if (commRes.dirtyDomains.includes("salaries")) bridgeTabs.push("Salaries");
+        if (commRes.dirtyDomains.includes("outgoings")) bridgeTabs.push("Outgoings", "OutgNotes");
+        if (bridgeTabs.length > 0) {
+          scheduleOutboundSheetBridgeSync(ctx.clientName, bridgeTabs);
+        }
+      }
+    }
+    return commRes;
+  } catch (err) {
+    console.warn(`[Pure 3B] Non-fatal commission trigger reconciliation warning (${ctx?.clientName || ""}):`, err?.message || err);
+    return { transitionedCount: 0, transitions: [], logs: [], dirtyDomains: [] };
+  }
+}
+
 export async function runPurePushInvDetailsDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date(), repoOverride = null } = {}) {
   const { repo, keyInfoGrid, alertGrid } = repoOverride
     ? resolvePureAutomatorConfig(repoOverride, { domain: "invoices" })
@@ -2873,8 +2917,10 @@ export async function runPurePushInvDetailsDirect(ctx, { sheets = null, dryRun =
         !dryRun && res.hadClearedManualTicks && res.invCompSeed ? { InvComp: res.invCompSeed } : null,
       dryRun,
     });
+    const commRes = await reconcileCommissionsAfterInvoiceRun_(ctx, { dryRun });
+    if (commRes.logs?.length > 0) res.logs.push(...commRes.logs);
     if (!dryRun && ctx?.clientSheetId) {
-      await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["jobs", "invoices", "retainers", "cash", "views"]).catch(() => {});
+      await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["jobs", "invoices", "retainers", "salaries", "outgoings", "cash", "views"]).catch(() => {});
     }
   }
   return { count: res.count, processedInvoices: res.processedInvoices, logs: res.logs };
@@ -2888,8 +2934,10 @@ export async function runPureUpdatePartPaidInvoicesDirect(ctx, { sheets = null, 
   const res = processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid, nowDate });
   if (!repoOverride) {
     await repo.commit({ comparisonDomains: ["inv", "dir", "crm"], dryRun });
+    const commRes = await reconcileCommissionsAfterInvoiceRun_(ctx, { dryRun });
+    if (commRes.logs?.length > 0) res.logs.push(...commRes.logs);
     if (!dryRun && ctx?.clientSheetId) {
-      await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["jobs", "invoices", "retainers", "cash", "views"]).catch(() => {});
+      await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["jobs", "invoices", "retainers", "salaries", "outgoings", "cash", "views"]).catch(() => {});
     }
   }
   return res;
@@ -3347,58 +3395,80 @@ export async function runPureInvoiceSequenceDirect(
     );
   }
 
-  const hasRealAdjustments =
-    updateCount > 0 ||
-    Boolean(invPullResult && ((invPullResult.newInvoices?.length || 0) > 0 || (invPullResult.updatedInvoices?.length || 0) > 0));
-  const isSuccess = !hasInvErrors;
-  let summaryText;
-  if (hasInvErrors) {
-    msg = firstError || "Error during run";
-    summaryText = hasRealAdjustments ? "Adjustments made with errors." : firstError || "Error during run";
-  } else if (!hasRealAdjustments) {
-    summaryText = "No changes required.";
-    logs.push("No invoices matched, no gaps found, no dates updated.");
-  } else {
-    summaryText = "Adjustments made to Invoices.";
-  }
-
+  const hadPulledInvoiceUpdates = Boolean(
+    invPullResult && ((invPullResult.newInvoices?.length || 0) > 0 || (invPullResult.updatedInvoices?.length || 0) > 0)
+  );
   const rawHistory = dca.getCell("BM2");
-  const rolling = computeUpdatedRollingLog_(rawHistory, updateCount, isSuccess, msg, nowDate.getTime());
+  const isSuccess = !hasInvErrors;
+
+  let summaryText = hasInvErrors ? (firstError || "Error during run") : "No changes required.";
+  let rolling = computeUpdatedRollingLog_(rawHistory, updateCount, isSuccess, msg, nowDate.getTime());
   dca.setCell("BM2", rolling.historyJson);
   dca.setCell("AC2", rolling.summary);
   dca.setCell("AB2", nowDate);
   dca.setCell("B4", "NO");
 
   if (!evalOnly) {
+    let commitSummary = null;
     try {
-      await repo.commit({
+      commitSummary = await repo.commit({
         comparisonDomains: ["inv", "dir", "crm"],
         masterConfigGridPatches: dryRun
           ? null
           : {
               ...(b33InvCompSeed ? { InvComp: b33InvCompSeed } : {}),
             },
-        automationLogs: dryRun
-          ? []
-          : [
-              {
-                timestamp: nowDate.toISOString(),
-                category: "INVOICES",
-                summary: summaryText,
-                details: logs.join("\n\n"),
-              },
-            ],
+        automationLogs: [],
         dryRun,
       });
+
+      const commRes = await reconcileCommissionsAfterInvoiceRun_(ctx, {
+        dryRun,
+        evalOnly,
+        forceRecalcIfNoRepoDiff: Boolean(!commitSummary?.hasEntityMutations && hadPulledInvoiceUpdates),
+      });
+      if (commRes.logs?.length > 0) {
+        logs.push(...commRes.logs);
+      }
+      if ((commRes.transitionedCount || 0) > 0) {
+        updateCount += commRes.transitionedCount;
+        msg = msg === "Run OK" ? `Run OK | Comm: ${commRes.transitionedCount}` : `${msg} | Comm: ${commRes.transitionedCount}`;
+      }
     } finally {
+      const hasRealAdjustments = updateCount > 0 || hadPulledInvoiceUpdates;
+      if (hasInvErrors) {
+        msg = firstError || "Error during run";
+        summaryText = hasRealAdjustments ? "Adjustments made with errors." : firstError || "Error during run";
+      } else if (!hasRealAdjustments) {
+        summaryText = "No changes required.";
+        if (logs.length === 0) logs.push("No invoices matched, no gaps found, no dates updated.");
+      } else {
+        summaryText = "Adjustments made to Invoices.";
+      }
+      rolling = computeUpdatedRollingLog_(rawHistory, updateCount, isSuccess, msg, nowDate.getTime());
+      dca.setCell("BM2", rolling.historyJson);
+      dca.setCell("AC2", rolling.summary);
+
       if (!dryRun && ctx?.clientId) {
+        await insertAutomationLogEntries(
+          ctx,
+          [
+            {
+              timestamp: nowDate.toISOString(),
+              category: "INVOICES",
+              summary: summaryText,
+              details: logs.join("\n\n"),
+            },
+          ],
+          { source: "automator" }
+        ).catch(() => {});
         await persistRollingExecHistory(ctx, "invoice", rolling.historyJson, { nowDate }).catch(() => {});
         await releaseSequenceLock(ctx, "invoice", nowDate).catch(() => { });
       }
     }
 
     if (!dryRun) {
-      await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["jobs", "invoices", "retainers", "cash", "views"]).catch(() => {});
+      await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["jobs", "invoices", "retainers", "salaries", "outgoings", "cash", "views"]).catch(() => {});
       const processedArr = Array.from(processedAll);
       if (processedArr.length > 0) {
         await resolveAssignedAlertsInMemoryAndCache(null, {

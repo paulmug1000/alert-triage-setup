@@ -3067,6 +3067,13 @@ export function evaluateRelationalCrmDomain({
     return false;
   };
 
+  const crmDateEq = (pulseVal, crmVal) => {
+    if (gsValEq(pulseVal, crmVal)) return true;
+    const pSer = parseDateCellForComp_(pulseVal);
+    const cSer = parseDateCellForComp_(crmVal);
+    return typeof pSer === "number" && typeof cSer === "number" && Math.abs(pSer - cSer) < 1e-9;
+  };
+
   const leftEvalRows = [];
   const flaggedRows = [];
   let crmDashDiscrepancyCount = 0;
@@ -3092,8 +3099,8 @@ export function evaluateRelationalCrmDomain({
     let BA = String(AO ?? "").trim() !== "" && !gsEq(String(AQ ?? "").trim(), String(Y ?? "").trim()) ? 1 : "";
     let BB = hasAO && !(isConfMode ? gsValEq(AR, AA) : pipelineNumEq(AR, AA)) ? 1 : "";
     let BC = hasAO && !gsValEq(AS, AB) ? 1 : "";
-    let BD = hasAO && !gsValEq(AT, AC) ? 1 : "";
-    let BE = hasAO && !gsValEq(AU, AD) ? 1 : "";
+    let BD = hasAO && !crmDateEq(AT, AC) ? 1 : "";
+    let BE = hasAO && !crmDateEq(AU, AD) ? 1 : "";
     let BF = isConfMode ? "" : hasAO && !pipelineNumEq(AV, AE) ? 1 : "";
 
     if (ovFields.client) AZ = "";
@@ -3279,8 +3286,8 @@ export function evaluateRelationalCrmDomain({
     let FG = FE === 1 ? "" : !gsEq(String(EG ?? "").trim(), String(EW ?? "").trim()) ? 1 : "";
     let FH = FE === 1 ? "" : !(isConfMode ? gsValEq(EI, EX) : pipelineNumEq(EI, EX)) ? 1 : "";
     let FI = FE === 1 ? "" : !gsValEq(EJ, EY) ? 1 : "";
-    let FJ = FE === 1 ? "" : !gsValEq(EK, EZ) ? 1 : "";
-    let FK = FE === 1 ? "" : !gsValEq(EL, FA) ? 1 : "";
+    let FJ = FE === 1 ? "" : !crmDateEq(EK, EZ) ? 1 : "";
+    let FK = FE === 1 ? "" : !crmDateEq(EL, FA) ? 1 : "";
 
     let FL = "";
     let rowIsConf = false;

@@ -1,0 +1,1307 @@
+/**
+ * ============================================================================
+ * COMMISSIONS SCHEDULE & CALCULATION ENGINE (`services/commissionsScheduleEngine.js`)
+ * ============================================================================
+ * Pure, deterministic schedule generator and timing/amount calculator for
+ * Job & Retainer Commissions.
+ *
+ * Strictly server-only (`AGENTS.md` Rules 13, 14, 15).
+ * Zero database or Google Sheets dependencies.
+ * ============================================================================
+ */
+
+import { parseDateToExcelSerial, excelSerialToYmd, utcYmdToSerial } from "./calcEngine/jobVectors.js";
+
+if (typeof window !== "undefined") {
+  throw new Error("SECURITY VIOLATION: services/commissionsScheduleEngine.js must never run in browser code.");
+}
+
+const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const ISO_YM_RE = /^\d{4}-\d{2}$/;
+const ISO_YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+export const VALID_PAYEE_TYPES = new Set(["employee", "contractor", "unlinked"]);
+export const VALID_CALC_BASES = new Set(["fixed_amount", "pct_fee_revenue", "pct_gross_margin"]);
+export const VALID_PAYMENT_TRIGGERS = new Set([
+  "on_confirmation",
+  "on_client_payment",
+  "on_client_invoice",
+  "monthly_spread",
+  "custom_split",
+]);
+export const VALID_SPREAD_ANCHORS = new Set(["confirmation", "job_start", "first_invoice"]);
+export const VALID_RETAINER_DURATION_MODES = new Set(["ongoing", "first_x_months", "one_off"]);
+export const VALID_TIMING_OVERRIDE_MODES = new Set([
+  "inherit",
+  "same_month",
+  "next_month",
+  "cutoff_day",
+  "days_after_trigger",
+]);
+export const LOCKED_INSTALMENT_STATUSES = new Set(["invoiced", "paid"]);
+
+export function round2(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return 0;
+  const r = Math.round(n * 100) / 100;
+  return r === 0 ? 0 : r;
+}
+
+export function toNum(val, fallback = 0) {
+  if (typeof val === "number") return Number.isFinite(val) ? val : fallback;
+  if (val === null || val === undefined || val === "") return fallback;
+  const cleaned = String(val).replace(/[£$€,\s]/g, "").replace(/%$/, "").trim();
+  if (!cleaned) return fallback;
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+export function normalizePercentRate(rawVal) {
+  if (rawVal === null || rawVal === undefined || rawVal === "") return 0;
+  if (typeof rawVal === "number") {
+    if (!Number.isFinite(rawVal)) return 0;
+    return rawVal > 1 ? rawVal / 100 : rawVal;
+  }
+  const s = String(rawVal).trim();
+  if (!s) return 0;
+  const hasPct = s.endsWith("%");
+  const n = toNum(s, 0);
+  if (hasPct || n > 1) return n / 100;
+  return n;
+}
+
+export function normalizeLikelihoodPct(rawVal, tabType = "confirmed") {
+  if (String(tabType || "").toLowerCase() !== "pipeline") return 1;
+  if (rawVal === null || rawVal === undefined || rawVal === "") return 0;
+  const s = String(rawVal).trim();
+  const hasPct = s.endsWith("%");
+  let n = toNum(s, 0);
+  if (hasPct || n > 1) n = n / 100;
+  return Math.max(0, Math.min(1, n));
+}
+
+export function isCopiedToConfirmedFlag(val) {
+  const s = String(val ?? "").trim().toLowerCase();
+  return s === "yes" || s === "true" || s === "1" || s === "copied";
+}
+
+export function isRetainerJobRow(job) {
+  if (!job) return false;
+  if (job.retainer_series_id) return true;
+  const jt = String(job.job_type || "").trim().toLowerCase();
+  if (jt.includes("retainer")) return true;
+  const split = String(job.uneven_split || "").trim().toLowerCase();
+  return split.startsWith("[varretainer]");
+}
+
+export function normalizePayeeAliasKey(rawName) {
+  return String(rawName || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[.,;:'"()[\]{}]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function normalizeClientCommissionsConfig(rawConfig = null) {
+  const src = rawConfig && typeof rawConfig === "object" && !Array.isArray(rawConfig) ? rawConfig : {};
+  const enabled = src.enabled === undefined ? true : Boolean(src.enabled);
+  const portalMenuVisibleRaw = String(src.portalMenuVisible || "auto").trim().toLowerCase();
+  const portalMenuVisible = ["auto", "yes", "no", "true", "false"].includes(portalMenuVisibleRaw)
+    ? portalMenuVisibleRaw
+    : "auto";
+  const delRaw = toNum(src.defaultPayeeDeliveryPct, 1);
+  const defaultPayeeDeliveryPct = Math.max(0, Math.min(1, delRaw > 1 ? delRaw / 100 : delRaw));
+  const defaultContractorCategory =
+    String(src.defaultContractorCategory || "Commissions").trim().slice(0, 80) || "Commissions";
+  const triggerCand = String(src.defaultPaymentTrigger || "on_client_payment").trim();
+  const defaultPaymentTrigger = VALID_PAYMENT_TRIGGERS.has(triggerCand) ? triggerCand : "on_client_payment";
+  const empModeCand = String(src.employeeTimingMode || "cutoff_day").trim();
+  const employeeTimingMode =
+    VALID_TIMING_OVERRIDE_MODES.has(empModeCand) && empModeCand !== "inherit"
+      ? empModeCand
+      : "cutoff_day";
+  const cutoffRaw = Math.trunc(toNum(src.employeePayrollCutoffDay, 18));
+  const employeePayrollCutoffDay = Math.max(1, Math.min(31, cutoffRaw || 18));
+  const lagRaw = Math.trunc(toNum(src.contractorLagDays, 30));
+  const contractorLagDays = Math.max(0, Math.min(365, Number.isFinite(lagRaw) ? lagRaw : 30));
+
+  const rawCfm =
+    src.crmFieldMappings && typeof src.crmFieldMappings === "object" && !Array.isArray(src.crmFieldMappings)
+      ? src.crmFieldMappings
+      : {};
+  const crmFieldMappings = {
+    commissionPayee: String(rawCfm.commissionPayee || "").trim().slice(0, 160),
+    commissionRateOrAmount: String(rawCfm.commissionRateOrAmount || "").trim().slice(0, 160),
+    commissionTerms: String(rawCfm.commissionTerms || "").trim().slice(0, 160),
+  };
+
+  const UUID_STR_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const rawLeadRules = Array.isArray(src.leadSourceRules) ? src.leadSourceRules.slice(0, 50) : [];
+  const leadSourceRules = [];
+  for (let i = 0; i < rawLeadRules.length; i++) {
+    const r = rawLeadRules[i];
+    if (!r || typeof r !== "object" || Array.isArray(r)) continue;
+    const leadSource = String(r.leadSource || "").trim().slice(0, 160);
+    if (!leadSource) continue;
+    const payeeType = String(r.payeeType || "contractor").trim().toLowerCase() === "employee" ? "employee" : "contractor";
+    const empId = payeeType === "employee" && UUID_STR_RE.test(String(r.employeeId || "").trim())
+      ? String(r.employeeId).trim()
+      : null;
+    const outId = payeeType === "contractor" && UUID_STR_RE.test(String(r.outgoingItemId || "").trim())
+      ? String(r.outgoingItemId).trim()
+      : null;
+    const calcBasis = VALID_CALC_BASES.has(String(r.calcBasis || "").trim())
+      ? String(r.calcBasis).trim()
+      : "pct_fee_revenue";
+    const ratePct = calcBasis === "fixed_amount" ? 0 : Math.max(0, Math.min(1, normalizePercentRate(r.ratePct)));
+    const fixedAmount =
+      calcBasis === "fixed_amount" ? round2(Math.max(0, Math.min(10_000_000, toNum(r.fixedAmount, 0)))) : 0;
+    const trigRaw = String(r.paymentTrigger || "").trim();
+    const paymentTrigger =
+      VALID_PAYMENT_TRIGGERS.has(trigRaw) && trigRaw !== "custom_split" ? trigRaw : defaultPaymentTrigger;
+    const spreadMonths = Math.max(1, Math.min(120, Math.trunc(toNum(r.spreadMonths, 3))));
+    const spreadAnchor = VALID_SPREAD_ANCHORS.has(String(r.spreadAnchor || "").trim())
+      ? String(r.spreadAnchor).trim()
+      : "confirmation";
+    const retainerDurationMode = VALID_RETAINER_DURATION_MODES.has(String(r.retainerDurationMode || "").trim())
+      ? String(r.retainerDurationMode).trim()
+      : "ongoing";
+    const retainerDurationMonths =
+      retainerDurationMode === "first_x_months"
+        ? Math.max(1, Math.min(120, Math.trunc(toNum(r.retainerDurationMonths, 12))))
+        : null;
+    leadSourceRules.push({
+      id: String(r.id || `lsr_${i + 1}`).trim().slice(0, 64) || `lsr_${i + 1}`,
+      leadSource,
+      enabled: r.enabled === undefined ? true : Boolean(r.enabled),
+      payeeType,
+      employeeId: empId,
+      outgoingItemId: outId,
+      payeeDisplayName: String(r.payeeDisplayName || "").trim().slice(0, 160),
+      calcBasis,
+      ratePct,
+      fixedAmount,
+      paymentTrigger,
+      spreadMonths,
+      spreadAnchor,
+      retainerDurationMode,
+      retainerDurationMonths,
+    });
+  }
+
+  return {
+    enabled,
+    portalMenuVisible,
+    defaultPayeeDeliveryPct,
+    defaultContractorCategory,
+    defaultPaymentTrigger,
+    employeeTimingMode,
+    employeePayrollCutoffDay,
+    contractorLagDays,
+    crmFieldMappings,
+    leadSourceRules,
+  };
+}
+
+// ============================================================================
+// UTC DATE HELPERS (YYYY-MM-DD & YYYY-MM)
+// ============================================================================
+
+function pad2(n) {
+  return String(n).padStart(2, "0");
+}
+
+export function toIsoYmdFromAny(rawDate, fallbackYmd = "") {
+  if (!rawDate && rawDate !== 0) return fallbackYmd;
+  if (typeof rawDate === "string" && ISO_YMD_RE.test(rawDate.trim())) {
+    return rawDate.trim();
+  }
+  const ser = parseDateToExcelSerial(rawDate);
+  if (ser === null) return fallbackYmd;
+  const ymd = excelSerialToYmd(ser);
+  if (!ymd) return fallbackYmd;
+  return `${ymd.year}-${pad2(ymd.month1)}-${pad2(ymd.day)}`;
+}
+
+export function getTodayLondonYmd(now = new Date()) {
+  const dt = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
+  try {
+    const parts = new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Europe/London",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(dt);
+    const y = parts.find((p) => p.type === "year")?.value;
+    const m = parts.find((p) => p.type === "month")?.value;
+    const d = parts.find((p) => p.type === "day")?.value;
+    if (y && m && d) return `${y}-${m}-${d}`;
+  } catch { }
+  return `${dt.getUTCFullYear()}-${pad2(dt.getUTCMonth() + 1)}-${pad2(dt.getUTCDate())}`;
+}
+
+export function addDaysToYmd(ymdStr, days = 0) {
+  const clean = toIsoYmdFromAny(ymdStr);
+  if (!clean) return "";
+  const ser = parseDateToExcelSerial(clean);
+  if (ser === null) return clean;
+  const target = excelSerialToYmd(ser + Math.trunc(Number(days) || 0));
+  if (!target) return clean;
+  return `${target.year}-${pad2(target.month1)}-${pad2(target.day)}`;
+}
+
+export function addMonthsToYm(ymStr, offsetMonths = 0) {
+  if (!ISO_YM_RE.test(String(ymStr || "").trim())) return "";
+  const [yStr, mStr] = ymStr.trim().split("-");
+  const total = Number(yStr) * 12 + (Number(mStr) - 1) + Math.trunc(Number(offsetMonths) || 0);
+  const targetY = Math.floor(total / 12);
+  const targetM1 = ((total % 12) + 12) % 12 + 1;
+  return `${targetY}-${pad2(targetM1)}`;
+}
+
+export function getMonthEndYmd(ymStr) {
+  if (!ISO_YM_RE.test(String(ymStr || "").trim())) return "";
+  const [yStr, mStr] = ymStr.trim().split("-");
+  const y = Number(yStr);
+  const m1 = Number(mStr);
+  const lastDay = new Date(Date.UTC(y, m1, 0)).getUTCDate();
+  return `${y}-${pad2(m1)}-${pad2(lastDay)}`;
+}
+
+export function addMonthsToYmd(ymdStr, offsetMonths = 0, clampDay = null) {
+  const clean = toIsoYmdFromAny(ymdStr);
+  if (!clean) return "";
+  const [yStr, mStr, dStr] = clean.split("-");
+  const total = Number(yStr) * 12 + (Number(mStr) - 1) + Math.trunc(Number(offsetMonths) || 0);
+  const targetY = Math.floor(total / 12);
+  const targetM1 = ((total % 12) + 12) % 12 + 1;
+  const maxDay = new Date(Date.UTC(targetY, targetM1, 0)).getUTCDate();
+  const desiredDay = clampDay !== null && Number.isFinite(Number(clampDay)) ? Math.max(1, Number(clampDay)) : Number(dStr);
+  return `${targetY}-${pad2(targetM1)}-${pad2(Math.min(desiredDay, maxDay))}`;
+}
+
+export function countInclusiveMonthsBetweenYmds(startYmd, endYmd) {
+  const s = toIsoYmdFromAny(startYmd);
+  const e = toIsoYmdFromAny(endYmd);
+  if (!s || !e) return 1;
+  const [sy, sm] = s.split("-").map(Number);
+  const [ey, em] = e.split("-").map(Number);
+  const diff = (ey - sy) * 12 + (em - sm) + 1;
+  return Math.max(1, diff);
+}
+
+/**
+ * Applies `move_crm_dates_if_past` date shifting for unconfirmed pipeline jobs
+ * so pipeline commissions shift into the same month as pipeline revenue.
+ */
+export function resolveEffectivePipelineStartYmd(job, tenantKeyInfo = {}, todayYmd = "") {
+  const rawStart = toIsoYmdFromAny(job?.start_date, todayYmd);
+  if (!rawStart || String(job?.tab_type || "").toLowerCase() !== "pipeline") return rawStart;
+
+  const refToday = toIsoYmdFromAny(todayYmd) || getTodayLondonYmd();
+  const [ty, tm, td] = refToday.split("-").map(Number);
+  const curMonthYm = `${ty}-${pad2(tm)}`;
+
+  const ruleRaw = String(
+    tenantKeyInfo?.date_adjustment_rules?.moveCrmDatesIfPast ??
+      tenantKeyInfo?.move_crm_dates_if_past ??
+      ""
+  ).trim();
+  if (!ruleRaw || /^(no|false|0)$/i.test(ruleRaw)) return rawStart;
+
+  const startYm = rawStart.slice(0, 7);
+  if (startYm >= curMonthYm) return rawStart;
+
+  if (ruleRaw === "Yes - curr if before 20th" && td >= 20) {
+    return `${addMonthsToYm(curMonthYm, 1)}-01`;
+  }
+  return `${curMonthYm}-01`;
+}
+
+// ============================================================================
+// BASE FEE REVENUE & GROSS MARGIN CALCULATION
+// ============================================================================
+
+export function computeJobFeeAndMarginForCommission(job, invoices = []) {
+  if (!job) {
+    return { feeRevenue: 0, directCosts: 0, grossMargin: 0 };
+  }
+  const isJc = Boolean(job.is_job_costing);
+  let feeRevenue = toNum(job.revenue, 0);
+  if (isJc && feeRevenue === 0 && job.jc_job_revenue !== null && job.jc_job_revenue !== undefined) {
+    feeRevenue = toNum(job.jc_job_revenue, 0);
+  }
+  if (feeRevenue === 0 && Array.isArray(invoices) && invoices.length > 0 && isRetainerJobRow(job)) {
+    const invFeeSum = invoices.reduce(
+      (acc, inv) => acc + Math.max(0, toNum(inv?.amount, 0) - toNum(inv?.of_which_recharged, 0)),
+      0
+    );
+    if (invFeeSum > 0) feeRevenue = round2(invFeeSum);
+  }
+
+  let directCosts = toNum(job.direct_costs, 0);
+  if (isJc && directCosts === 0) {
+    const jcDc = toNum(job.jc_contractor_costs, 0) + toNum(job.jc_external_costs, 0);
+    if (jcDc > 0) directCosts = jcDc;
+  }
+
+  feeRevenue = round2(Math.max(0, feeRevenue));
+  directCosts = round2(Math.max(0, directCosts));
+  const grossMargin = round2(feeRevenue - directCosts);
+  return { feeRevenue, directCosts, grossMargin };
+}
+
+export function computeCommissionAgreementTotal({ agreement, feeRevenue = 0, grossMargin = 0 }) {
+  if (!agreement) return 0;
+  const basis = String(agreement.calc_basis || "pct_fee_revenue").trim();
+  if (basis === "fixed_amount") {
+    return round2(Math.max(0, toNum(agreement.fixed_amount, 0)));
+  }
+  const rate = normalizePercentRate(agreement.rate_pct);
+  if (basis === "pct_gross_margin") {
+    return round2(Math.max(0, grossMargin * rate));
+  }
+  // Default: pct_fee_revenue (strictly excludes recharged expenses)
+  return round2(Math.max(0, feeRevenue * rate));
+}
+
+// ============================================================================
+// 3-TIER PAYOUT TIMING RESOLUTION (Client -> Agreement -> Instalment)
+// ============================================================================
+
+export function resolveCommissionPayoutTiming({
+  triggerDateYmd,
+  payeeType = "contractor",
+  agreement = null,
+  clientConfig = null,
+  contractorItem = null,
+  todayYmd = "",
+}) {
+  const cfg = normalizeClientCommissionsConfig(clientConfig);
+  const cleanTrigger = toIsoYmdFromAny(triggerDateYmd) || toIsoYmdFromAny(todayYmd) || getTodayLondonYmd();
+  const triggerYm = cleanTrigger.slice(0, 7);
+  const triggerDay = Number(cleanTrigger.slice(8, 10)) || 1;
+
+  const agrMode = String(agreement?.timing_override_mode || "inherit").trim();
+  const effectiveMode =
+    agrMode !== "inherit" && VALID_TIMING_OVERRIDE_MODES.has(agrMode)
+      ? agrMode
+      : payeeType === "employee"
+        ? cfg.employeeTimingMode
+        : "days_after_trigger";
+
+  if (payeeType === "employee") {
+    let scheduledYm = triggerYm;
+    if (effectiveMode === "next_month") {
+      scheduledYm = addMonthsToYm(triggerYm, 1);
+    } else if (effectiveMode === "cutoff_day") {
+      const cutoff =
+        agrMode === "cutoff_day" && agreement?.timing_cutoff_day != null
+          ? Math.max(1, Math.min(31, Math.trunc(toNum(agreement.timing_cutoff_day, cfg.employeePayrollCutoffDay))))
+          : cfg.employeePayrollCutoffDay;
+      scheduledYm = triggerDay > cutoff ? addMonthsToYm(triggerYm, 1) : triggerYm;
+    } else if (effectiveMode === "days_after_trigger") {
+      const lag =
+        agrMode === "days_after_trigger" && agreement?.timing_lag_days != null
+          ? Math.max(0, Math.trunc(toNum(agreement.timing_lag_days, 0)))
+          : 0;
+      scheduledYm = addDaysToYmd(cleanTrigger, lag).slice(0, 7);
+    }
+    return {
+      triggerDateYmd: cleanTrigger,
+      scheduledYm,
+      paymentDateYmd: getMonthEndYmd(scheduledYm),
+    };
+  }
+
+  // Contractor or unlinked payee:
+  // `scheduledYm` governs Outgoings bill recognition month; `paymentDateYmd` governs Cash outflow date.
+  let scheduledYm = triggerYm;
+  if (effectiveMode === "next_month") {
+    scheduledYm = addMonthsToYm(triggerYm, 1);
+  } else if (effectiveMode === "cutoff_day") {
+    const cutoff =
+      agrMode === "cutoff_day" && agreement?.timing_cutoff_day != null
+        ? Math.max(1, Math.min(31, Math.trunc(toNum(agreement.timing_cutoff_day, cfg.employeePayrollCutoffDay))))
+        : cfg.employeePayrollCutoffDay;
+    scheduledYm = triggerDay > cutoff ? addMonthsToYm(triggerYm, 1) : triggerYm;
+  } else if (String(contractorItem?.invoice_timing || "").trim().toLowerCase() === "next") {
+    scheduledYm = addMonthsToYm(triggerYm, 1);
+  }
+
+  let paymentDateYmd = getMonthEndYmd(scheduledYm);
+  if (agrMode === "same_month") {
+    paymentDateYmd = getMonthEndYmd(scheduledYm);
+  } else if (agrMode === "next_month") {
+    paymentDateYmd = getMonthEndYmd(addMonthsToYm(triggerYm, 1));
+  } else if (agrMode === "days_after_trigger" && agreement?.timing_lag_days != null) {
+    const lagDays = Math.max(0, Math.min(365, Math.trunc(toNum(agreement.timing_lag_days, 0))));
+    paymentDateYmd = addDaysToYmd(cleanTrigger, lagDays);
+    if (agrMode === "days_after_trigger" && effectiveMode === "days_after_trigger") {
+      scheduledYm = triggerYm;
+    }
+  } else if (String(contractorItem?.payment_timing || "").trim().toLowerCase() === "next") {
+    paymentDateYmd = getMonthEndYmd(addMonthsToYm(scheduledYm, 1));
+  } else if (cfg.contractorLagDays > 0) {
+    paymentDateYmd = addDaysToYmd(cleanTrigger, cfg.contractorLagDays);
+  }
+
+  return {
+    triggerDateYmd: cleanTrigger,
+    scheduledYm,
+    paymentDateYmd,
+  };
+}
+
+// ============================================================================
+// INSTALMENT SCHEDULE GENERATION
+// ============================================================================
+
+function allocatePenniesProportionally(totalAmount, weights) {
+  const target = round2(totalAmount);
+  if (!Array.isArray(weights) || weights.length === 0) return [];
+  const cleanWeights = weights.map((w) => Math.max(0, Number(w) || 0));
+  const weightSum = cleanWeights.reduce((a, b) => a + b, 0);
+  if (weightSum <= 0) {
+    const eq = cleanWeights.map(() => 1);
+    return allocatePenniesProportionally(target, eq);
+  }
+  const out = [];
+  let running = 0;
+  for (let i = 0; i < cleanWeights.length; i++) {
+    if (i === cleanWeights.length - 1) {
+      out.push(round2(target - running));
+    } else {
+      const slice = round2((target * cleanWeights[i]) / weightSum);
+      out.push(slice);
+      running = round2(running + slice);
+    }
+  }
+  return out;
+}
+
+function isInvoiceIssued(inv, accInv) {
+  if (accInv) {
+    const st = String(accInv.status || "").trim().toUpperCase();
+    if (st && !["DRAFT", "DELETED", "VOIDED"].includes(st)) return true;
+  }
+  if (!inv) return false;
+  if (inv.is_placeholder) return false;
+  const st = String(inv.status || "").trim().toLowerCase();
+  if (!st || st.includes("placeholder") || st.includes("draft") || st.includes("void") || st.includes("deleted")) {
+    return false;
+  }
+  return (
+    st.includes("paid") ||
+    st.includes("awaiting") ||
+    st.includes("authorised") ||
+    st.includes("authorized") ||
+    st.includes("sent") ||
+    st.includes("part") ||
+    st.includes("overdue")
+  );
+}
+
+function getInvoicePaymentBreakdown(inv, accInv, invFee, defaultPayDate) {
+  if (accInv) {
+    const st = String(accInv.status || "").trim().toUpperCase();
+    const total = Math.max(0, toNum(accInv.total, 0));
+    const amtDue = Math.max(0, toNum(accInv.amount_due, 0));
+    const amtPaid = Math.max(0, toNum(accInv.amount_paid, total > 0 ? total - amtDue : 0));
+    const paidRatio = total > 0 ? Math.max(0, Math.min(1, amtPaid / total)) : st === "PAID" ? 1 : 0;
+
+    if (st === "PAID" || (total > 0 && amtDue <= 0.01 && amtPaid > 0)) {
+      return {
+        mode: "paid",
+        paidRatio: 1,
+        paidDate: toIsoYmdFromAny(accInv.fully_paid_date || accInv.paid_date || inv?.send_date, defaultPayDate),
+      };
+    }
+    if (paidRatio > 0.005 && paidRatio < 0.995) {
+      return {
+        mode: "part_paid",
+        paidRatio,
+        paidDate: toIsoYmdFromAny(accInv.fully_paid_date || accInv.paid_date || inv?.send_date, defaultPayDate),
+        dueDate: toIsoYmdFromAny(accInv.due_date, defaultPayDate),
+      };
+    }
+    return {
+      mode: "unpaid",
+      paidRatio: 0,
+      dueDate: toIsoYmdFromAny(accInv.due_date, defaultPayDate),
+    };
+  }
+
+  const st = String(inv?.status || "").trim().toLowerCase();
+  if (st === "paid" || st === "complete") {
+    return {
+      mode: "paid",
+      paidRatio: 1,
+      paidDate: defaultPayDate,
+    };
+  }
+  if (st.includes("part")) {
+    return {
+      mode: "part_paid",
+      paidRatio: 0.5,
+      paidDate: defaultPayDate,
+      dueDate: defaultPayDate,
+    };
+  }
+  return {
+    mode: "unpaid",
+    paidRatio: 0,
+    dueDate: defaultPayDate,
+  };
+}
+
+function buildStandaloneTriggerSlices({
+  agreement,
+  job,
+  invoices = [],
+  accountingInvoicesById = new Map(),
+  feeRevenue,
+  targetAmount,
+  isPipeline,
+  todayYmd,
+  jobLabel,
+}) {
+  const trigger = String(agreement.payment_trigger || "on_client_payment").trim();
+  const baseStartYmd = isPipeline
+    ? resolveEffectivePipelineStartYmd(job, agreement._tenantKeyInfo || {}, todayYmd)
+    : toIsoYmdFromAny(job?.date_confirmed || job?.start_date, todayYmd);
+  const confYmd = toIsoYmdFromAny(job?.date_confirmed, baseStartYmd) || todayYmd;
+  const startYmd = baseStartYmd || confYmd || todayYmd;
+  const currentYm = (todayYmd || getTodayLondonYmd()).slice(0, 7);
+
+  if (targetAmount <= 0) return [];
+
+  if (trigger === "on_confirmation") {
+    return [
+      {
+        triggerDateYmd: isPipeline ? startYmd : confYmd,
+        unweightedAmount: round2(targetAmount),
+        status: isPipeline ? "pipeline" : "payable",
+        jobInvoiceId: null,
+        description: `${jobLabel} (On confirmation)`,
+      },
+    ];
+  }
+
+  if (trigger === "monthly_spread") {
+    const monthsCount = Math.max(1, Math.min(120, Math.trunc(toNum(agreement.spread_months, 1))));
+    const anchor = String(agreement.spread_anchor || "confirmation").trim();
+    let anchorYmd = confYmd;
+    if (anchor === "job_start") {
+      anchorYmd = startYmd;
+    } else if (anchor === "first_invoice") {
+      const firstInv = (invoices || []).find((i) => toIsoYmdFromAny(i?.send_date));
+      anchorYmd = firstInv ? toIsoYmdFromAny(firstInv.send_date, startYmd) : startYmd;
+    }
+    const anchorDay = Number(anchorYmd.slice(8, 10)) || 1;
+    const amounts = allocatePenniesProportionally(
+      targetAmount,
+      Array.from({ length: monthsCount }, () => 1)
+    );
+    return amounts.map((amt, idx) => {
+      const sliceYmd = addMonthsToYmd(anchorYmd, idx, anchorDay);
+      const sliceYm = sliceYmd.slice(0, 7);
+      return {
+        triggerDateYmd: sliceYmd,
+        unweightedAmount: amt,
+        status: isPipeline ? "pipeline" : sliceYm <= currentYm ? "payable" : "scheduled",
+        jobInvoiceId: null,
+        description: `${jobLabel} (Month ${idx + 1}/${monthsCount})`,
+      };
+    });
+  }
+
+  if (trigger === "custom_split") {
+    const rawSched = Array.isArray(agreement.custom_schedule) ? agreement.custom_schedule : [];
+    if (rawSched.length === 0) {
+      return [
+        {
+          triggerDateYmd: startYmd,
+          unweightedAmount: round2(targetAmount),
+          status: isPipeline ? "pipeline" : "scheduled",
+          jobInvoiceId: null,
+          description: `${jobLabel} (Milestone 1)`,
+        },
+      ];
+    }
+
+    const fixedItems = rawSched.map((m) =>
+      m?.fixedAmount !== undefined && m?.fixedAmount !== null && m?.fixedAmount !== ""
+        ? round2(Math.max(0, toNum(m.fixedAmount, 0)))
+        : null
+    );
+    const allFixed = fixedItems.every((x) => x !== null);
+    let amounts;
+    if (allFixed) {
+      amounts = fixedItems;
+    } else {
+      const weights = rawSched.map((m) => Math.max(0, toNum(m?.sharePct ?? m?.pct ?? 1, 0)));
+      amounts = allocatePenniesProportionally(targetAmount, weights);
+    }
+
+    return rawSched.map((m, idx) => {
+      const mYmd =
+        toIsoYmdFromAny(m?.paymentDate) ||
+        (ISO_YM_RE.test(String(m?.targetYm || "").trim()) ? getMonthEndYmd(m.targetYm.trim()) : "") ||
+        addMonthsToYmd(startYmd, idx);
+      const mYm = mYmd.slice(0, 7);
+      const label = String(m?.label || `Milestone ${idx + 1}`).trim();
+      return {
+        triggerDateYmd: mYmd,
+        unweightedAmount: amounts[idx] || 0,
+        status: isPipeline ? "pipeline" : mYm <= currentYm ? "payable" : "scheduled",
+        jobInvoiceId: null,
+        description: `${jobLabel} (${label})`,
+      };
+    });
+  }
+
+  // `on_client_payment` or `on_client_invoice`
+  const sortedInvs = [...(invoices || [])].sort((a, b) => (Number(a?.slot_order) || 0) - (Number(b?.slot_order) || 0));
+  const feeEntries = [];
+  let sumInvFees = 0;
+
+  for (let i = 0; i < sortedInvs.length; i++) {
+    const inv = sortedInvs[i];
+    const invFee = round2(Math.max(0, toNum(inv?.amount, 0) - toNum(inv?.of_which_recharged, 0)));
+    if (invFee <= 0) continue;
+    sumInvFees = round2(sumInvFees + invFee);
+    feeEntries.push({ inv, invFee, slotNum: i + 1 });
+  }
+
+  if (feeEntries.length === 0) {
+    const fallbackTrigger =
+      trigger === "on_client_invoice"
+        ? startYmd
+        : addDaysToYmd(toIsoYmdFromAny(job?.end_date, startYmd), 30);
+    return [
+      {
+        triggerDateYmd: fallbackTrigger,
+        unweightedAmount: round2(targetAmount),
+        status: isPipeline ? "pipeline" : "scheduled",
+        jobInvoiceId: null,
+        description: `${jobLabel} (${trigger === "on_client_invoice" ? "On invoice" : "On client payment"})`,
+      },
+    ];
+  }
+
+  // Trailing forecast slice if job fee revenue exceeds scheduled invoice fees (`leftToInvoice`)
+  const leftToInvoice = round2(Math.max(0, feeRevenue - sumInvFees));
+  const weights = feeEntries.map((e) => e.invFee);
+  if (leftToInvoice > 0.01) {
+    weights.push(leftToInvoice);
+  }
+  const allocatedAmounts = allocatePenniesProportionally(targetAmount, weights);
+  const slices = [];
+
+  for (let i = 0; i < feeEntries.length; i++) {
+    const { inv, slotNum } = feeEntries[i];
+    const sliceAmt = allocatedAmounts[i] || 0;
+    if (sliceAmt <= 0) continue;
+
+    const accInv = inv?.accounting_invoice_id ? accountingInvoicesById.get(inv.accounting_invoice_id) : null;
+    const sendYmd = toIsoYmdFromAny(accInv?.issue_date || inv?.send_date, startYmd);
+    const daysToPay = inv?.days_to_pay !== null && inv?.days_to_pay !== undefined ? Math.max(0, toNum(inv.days_to_pay, 30)) : 30;
+    const expectedPayYmd = addDaysToYmd(sendYmd, daysToPay);
+    const invRefTag = inv?.invoice_ref ? `Inv ${inv.invoice_ref}` : `Inv #${slotNum}`;
+
+    if (trigger === "on_client_invoice") {
+      const issued = !isPipeline && isInvoiceIssued(inv, accInv);
+      slices.push({
+        triggerDateYmd: sendYmd,
+        unweightedAmount: sliceAmt,
+        status: isPipeline ? "pipeline" : issued ? "payable" : "scheduled",
+        jobInvoiceId: inv?.id || null,
+        description: `${jobLabel} (${invRefTag})`,
+      });
+    } else {
+      if (isPipeline) {
+        slices.push({
+          triggerDateYmd: expectedPayYmd,
+          unweightedAmount: sliceAmt,
+          status: "pipeline",
+          jobInvoiceId: inv?.id || null,
+          description: `${jobLabel} (${invRefTag})`,
+        });
+      } else {
+        const payMeta = getInvoicePaymentBreakdown(inv, accInv, feeEntries[i].invFee, expectedPayYmd);
+        if (payMeta.mode === "paid") {
+          slices.push({
+            triggerDateYmd: payMeta.paidDate,
+            unweightedAmount: sliceAmt,
+            status: "payable",
+            jobInvoiceId: inv?.id || null,
+            description: `${jobLabel} (${invRefTag})`,
+          });
+        } else if (payMeta.mode === "part_paid") {
+          const paidSlice = round2(sliceAmt * payMeta.paidRatio);
+          const remSlice = round2(sliceAmt - paidSlice);
+          if (paidSlice > 0) {
+            slices.push({
+              triggerDateYmd: payMeta.paidDate,
+              unweightedAmount: paidSlice,
+              status: "payable",
+              jobInvoiceId: inv?.id || null,
+              description: `${jobLabel} (${invRefTag} part-paid)`,
+            });
+          }
+          if (remSlice > 0) {
+            slices.push({
+              triggerDateYmd: payMeta.dueDate || expectedPayYmd,
+              unweightedAmount: remSlice,
+              status: "scheduled",
+              jobInvoiceId: inv?.id || null,
+              description: `${jobLabel} (${invRefTag} balance)`,
+            });
+          }
+        } else {
+          slices.push({
+            triggerDateYmd: payMeta.dueDate || expectedPayYmd,
+            unweightedAmount: sliceAmt,
+            status: "scheduled",
+            jobInvoiceId: inv?.id || null,
+            description: `${jobLabel} (${invRefTag})`,
+          });
+        }
+      }
+    }
+  }
+
+  if (leftToInvoice > 0.01) {
+    const remAmt = allocatedAmounts[allocatedAmounts.length - 1] || 0;
+    if (remAmt > 0) {
+      const endYmd = toIsoYmdFromAny(job?.end_date, startYmd);
+      const trailYmd = trigger === "on_client_invoice" ? endYmd : addDaysToYmd(endYmd, 30);
+      slices.push({
+        triggerDateYmd: trailYmd,
+        unweightedAmount: remAmt,
+        status: isPipeline ? "pipeline" : "scheduled",
+        jobInvoiceId: null,
+        description: `${jobLabel} (Uninvoiced balance)`,
+      });
+    }
+  }
+
+  return slices;
+}
+
+/**
+ * Generates target instalment records for a single commission agreement.
+ * Preserves locked (`invoiced`/`paid`) instalments verbatim and reconciles
+ * unpaid slices, manual overrides, retainer duration caps, and pipeline weights.
+ */
+export function generateCommissionInstalments({
+  agreement,
+  job = null,
+  retainerSeries = null,
+  retainerPeriods = [],
+  seriesJobs = [],
+  invoices = [],
+  invoicesByJobId = null,
+  accountingInvoicesById = new Map(),
+  existingInstalments = [],
+  clientConfig = {},
+  contractorItem = null,
+  tenantKeyInfo = {},
+  todayYmd = "",
+} = {}) {
+  if (!agreement || !agreement.id) return [];
+
+  const refToday = toIsoYmdFromAny(todayYmd) || getTodayLondonYmd();
+  const isPipeline = String(job?.tab_type || retainerSeries?.tab_type || agreement.tab_type || "confirmed").toLowerCase() === "pipeline";
+  const jobLabel =
+    [job?.customer_name || retainerSeries?.customer_name, job?.job_name || retainerSeries?.series_name]
+      .filter(Boolean)
+      .join(" — ") || "Commission";
+
+  const sortedExisting = [...(existingInstalments || [])].sort(
+    (a, b) => (Number(a?.instalment_index) || 0) - (Number(b?.instalment_index) || 0)
+  );
+  const lockedExisting = sortedExisting.filter((inst) => LOCKED_INSTALMENT_STATUSES.has(String(inst?.status || "").toLowerCase()));
+  const unlockedByIndex = new Map();
+  const unlockedByInvoiceId = new Map();
+  const unlockedByPeriodId = new Map();
+  for (const inst of sortedExisting) {
+    if (!LOCKED_INSTALMENT_STATUSES.has(String(inst?.status || "").toLowerCase())) {
+      unlockedByIndex.set(Number(inst?.instalment_index) || 0, inst);
+      if (inst?.job_invoice_id) {
+        if (!unlockedByInvoiceId.has(inst.job_invoice_id)) unlockedByInvoiceId.set(inst.job_invoice_id, []);
+        unlockedByInvoiceId.get(inst.job_invoice_id).push(inst);
+      }
+      if (inst?.retainer_period_id) {
+        if (!unlockedByPeriodId.has(inst.retainer_period_id)) unlockedByPeriodId.set(inst.retainer_period_id, []);
+        unlockedByPeriodId.get(inst.retainer_period_id).push(inst);
+      }
+    }
+  }
+
+  const preserveLockedList = lockedExisting.map((inst) => ({
+    ...inst,
+    is_locked: true,
+  }));
+
+  // If a Pipeline job has been copied to Confirmed (pending relink) or has 0% likelihood -> cancel unpaid slices
+  const pipelineSuperseded =
+    isPipeline &&
+    job &&
+    (isCopiedToConfirmedFlag(job.copied_to_confirmed) || normalizeLikelihoodPct(job.likelihood_pct, "pipeline") <= 0);
+  if (pipelineSuperseded) {
+    return [
+      ...preserveLockedList,
+      ...[...unlockedByIndex.values()].map((inst) => ({
+        ...inst,
+        status: "cancelled",
+        unweighted_amount: 0,
+        likelihood_pct: 0,
+        effective_amount: 0,
+      })),
+    ];
+  }
+
+  const likelihoodPct = isPipeline ? normalizeLikelihoodPct(job?.likelihood_pct ?? 1, "pipeline") : 1;
+  const effectiveAgreement = { ...agreement, _tenantKeyInfo: tenantKeyInfo };
+
+  let rawSlices = [];
+
+  const isRetainer = Boolean(retainerSeries || isRetainerJobRow(job));
+  const retainerDurationMode = String(agreement.retainer_duration_mode || "ongoing").trim();
+  const maxRetainerMonths =
+    retainerDurationMode === "one_off"
+      ? 1
+      : retainerDurationMode === "first_x_months"
+        ? Math.max(1, Math.min(120, Math.trunc(toNum(agreement.retainer_duration_months, 12))))
+        : Infinity;
+
+  if (isRetainer && retainerDurationMode !== "one_off") {
+    // Retainer series commission across individual monthly periods (capped at `maxRetainerMonths`)
+    const periodsList = [];
+    if (Array.isArray(retainerPeriods) && retainerPeriods.length > 0) {
+      const sortedPeriods = [...retainerPeriods].sort((a, b) => (Number(a?.period_index) || 0) - (Number(b?.period_index) || 0));
+      for (let i = 0; i < sortedPeriods.length; i++) {
+        if (i >= maxRetainerMonths) break;
+        const p = sortedPeriods[i];
+        const periodInvs = invoices.filter((inv) => inv?.retainer_period_id === p.id);
+        const pFee = round2(Math.max(0, toNum(p.revenue, 0)));
+        const pDc = round2(Math.max(0, toNum(p.direct_costs, 0)));
+        const pAmt = computeCommissionAgreementTotal({
+          agreement,
+          feeRevenue: pFee,
+          grossMargin: round2(pFee - pDc),
+        });
+        periodsList.push({
+          idx: i,
+          periodId: p.id,
+          jobId: p.job_id || job?.id || null,
+          periodLabel: p.period_ym || `Month ${i + 1}`,
+          startDate: p.start_date || `${p.period_ym}-01`,
+          endDate: p.end_date || getMonthEndYmd(p.period_ym),
+          feeRevenue: pFee,
+          amount: pAmt,
+          invoices: periodInvs,
+        });
+      }
+    } else if (Array.isArray(seriesJobs) && seriesJobs.length > 0) {
+      const sortedJobs = [...seriesJobs].sort((a, b) => {
+        const ymA = String(a?.retainer_period_ym || toIsoYmdFromAny(a?.start_date, "")).slice(0, 7);
+        const ymB = String(b?.retainer_period_ym || toIsoYmdFromAny(b?.start_date, "")).slice(0, 7);
+        return ymA.localeCompare(ymB) || (Number(a?.sort_order) || 0) - (Number(b?.sort_order) || 0);
+      });
+      for (let i = 0; i < sortedJobs.length; i++) {
+        if (i >= maxRetainerMonths) break;
+        const pj = sortedJobs[i];
+        const pjInvs = invoicesByJobId instanceof Map ? invoicesByJobId.get(pj.id) || [] : invoices.filter((inv) => inv?.job_id === pj.id);
+        const { feeRevenue: pFee, grossMargin: pGm } = computeJobFeeAndMarginForCommission(pj, pjInvs);
+        const pAmt = computeCommissionAgreementTotal({ agreement, feeRevenue: pFee, grossMargin: pGm });
+        periodsList.push({
+          idx: i,
+          periodId: null,
+          jobId: pj.id,
+          periodLabel: pj.retainer_period_ym || toIsoYmdFromAny(pj.start_date, "").slice(0, 7) || `Month ${i + 1}`,
+          startDate: pj.start_date,
+          endDate: pj.end_date,
+          feeRevenue: pFee,
+          amount: pAmt,
+          invoices: pjInvs,
+        });
+      }
+    } else if (job) {
+      // Unexpanded Pipeline retainer (or single-row retainer): generate monthly horizon slices
+      const effStart = resolveEffectivePipelineStartYmd(job, tenantKeyInfo, refToday) || refToday;
+      let totalMonths = 1;
+      if (job.no_end_date || !job.end_date) {
+        totalMonths = Math.max(1, Math.trunc(toNum(tenantKeyInfo?.no_end_date_retainer_months, 12)));
+      } else {
+        totalMonths = countInclusiveMonthsBetweenYmds(effStart, toIsoYmdFromAny(job.end_date, effStart));
+      }
+      const cappedMonths = Math.min(totalMonths, maxRetainerMonths, 60);
+      const { feeRevenue: mFee, grossMargin: mGm } = computeJobFeeAndMarginForCommission(job, invoices);
+      const perMonthAmt = computeCommissionAgreementTotal({ agreement, feeRevenue: mFee, grossMargin: mGm });
+      const anchorDay = Number(effStart.slice(8, 10)) || 1;
+
+      for (let i = 0; i < cappedMonths; i++) {
+        const pStart = addMonthsToYmd(effStart, i, anchorDay);
+        const pYm = pStart.slice(0, 7);
+        periodsList.push({
+          idx: i,
+          periodId: null,
+          jobId: job.id,
+          periodLabel: pYm,
+          startDate: pStart,
+          endDate: getMonthEndYmd(pYm),
+          feeRevenue: mFee,
+          amount: perMonthAmt,
+          invoices: i === 0 ? invoices : [],
+        });
+      }
+    }
+
+    const lockedPeriodIds = new Set(lockedExisting.map((inst) => inst?.retainer_period_id).filter(Boolean));
+    const lockedByIndexOnly = new Set(
+      lockedExisting.filter((inst) => !inst?.retainer_period_id).map((inst) => Number(inst?.instalment_index) || 0)
+    );
+    const perPeriodTrigger =
+      agreement.payment_trigger === "monthly_spread" || agreement.payment_trigger === "custom_split"
+        ? "on_client_invoice"
+        : agreement.payment_trigger;
+
+    for (const per of periodsList) {
+      if (per.periodId && lockedPeriodIds.has(per.periodId)) continue;
+      if (!per.periodId && lockedByIndexOnly.has(per.idx)) continue;
+      if (per.amount <= 0) continue;
+      const periodJobProxy = {
+        ...(job || {}),
+        id: per.jobId || job?.id || null,
+        tab_type: isPipeline ? "pipeline" : "confirmed",
+        date_confirmed: per.startDate,
+        start_date: per.startDate,
+        end_date: per.endDate,
+        revenue: per.feeRevenue,
+      };
+      const periodSlices = buildStandaloneTriggerSlices({
+        agreement: { ...effectiveAgreement, payment_trigger: perPeriodTrigger },
+        job: periodJobProxy,
+        invoices: per.invoices,
+        accountingInvoicesById,
+        feeRevenue: per.feeRevenue,
+        targetAmount: per.amount,
+        isPipeline,
+        todayYmd: refToday,
+        jobLabel: `${jobLabel} (${per.periodLabel})`,
+      });
+      for (const s of periodSlices) {
+        rawSlices.push({
+          ...s,
+          jobId: per.jobId || job?.id || null,
+          retainerPeriodId: per.periodId || null,
+        });
+      }
+    }
+  } else {
+    // Standalone project OR one-off retainer commission
+    const feeCtx = isRetainer && retainerSeries
+      ? {
+          feeRevenue: round2(Math.max(0, toNum(retainerSeries.base_revenue, 0))),
+          grossMargin: round2(toNum(retainerSeries.base_revenue, 0) - toNum(retainerSeries.base_direct_costs, 0)),
+        }
+      : computeJobFeeAndMarginForCommission(job, invoices);
+    const totalCommission = computeCommissionAgreementTotal({
+      agreement,
+      feeRevenue: feeCtx.feeRevenue,
+      grossMargin: feeCtx.grossMargin,
+    });
+
+    const lockedSum = round2(lockedExisting.reduce((acc, inst) => acc + toNum(inst?.unweighted_amount, 0), 0));
+    const remainingTarget = round2(totalCommission - lockedSum);
+
+    if (remainingTarget > 0.005) {
+      const generated = buildStandaloneTriggerSlices({
+        agreement: effectiveAgreement,
+        job,
+        invoices,
+        accountingInvoicesById,
+        feeRevenue: feeCtx.feeRevenue,
+        targetAmount: totalCommission,
+        isPipeline,
+        todayYmd: refToday,
+        jobLabel,
+      });
+
+      if (lockedSum > 0) {
+        // Reconcile unlocked slices so (lockedSum + unlockedSum) === totalCommission.
+        // Exclude by job_invoice_id first when invoice IDs are present so out-of-order
+        // invoice payments (e.g. Inv 2 paid before Inv 1) never drop the earlier unpaid slice.
+        const lockedInvoiceIds = new Set(lockedExisting.map((inst) => inst?.job_invoice_id).filter(Boolean));
+        const unlockedCandidates =
+          lockedInvoiceIds.size > 0
+            ? generated.filter((s) => !(s.jobInvoiceId && lockedInvoiceIds.has(s.jobInvoiceId)))
+            : generated.slice(lockedExisting.length);
+        if (unlockedCandidates.length > 0) {
+          const weights = unlockedCandidates.map((s) => Math.max(0.01, toNum(s.unweightedAmount, 0)));
+          const adjusted = allocatePenniesProportionally(remainingTarget, weights);
+          rawSlices = unlockedCandidates.map((s, idx) => ({
+            ...s,
+            unweightedAmount: adjusted[idx] || 0,
+            jobId: job?.id || null,
+            retainerPeriodId: null,
+          }));
+        } else {
+          // All original slices were already paid, and job revenue subsequently increased -> add true-up slice
+          rawSlices = [
+            {
+              triggerDateYmd: refToday,
+              unweightedAmount: remainingTarget,
+              status: isPipeline ? "pipeline" : "payable",
+              jobInvoiceId: null,
+              jobId: job?.id || null,
+              retainerPeriodId: null,
+              description: `${jobLabel} (Adjustment)`,
+            },
+          ];
+        }
+      } else {
+        rawSlices = generated.map((s) => ({
+          ...s,
+          jobId: job?.id || null,
+          retainerPeriodId: null,
+        }));
+      }
+    }
+  }
+
+  // Reconcile retainer locked instalments if total locked exceeds or matches
+  const lockedIndexes = new Set(lockedExisting.map((inst) => Number(inst?.instalment_index) || 0));
+  const usedPrevIds = new Set();
+  const claimUnusedPrev = (candList = [], preferredStatus = "") => {
+    const unused = (candList || []).filter((i) => i && (!i.id || !usedPrevIds.has(i.id)));
+    if (unused.length === 0) return null;
+    const picked = (preferredStatus && unused.find((i) => i.status === preferredStatus)) || unused[0];
+    if (picked?.id) usedPrevIds.add(picked.id);
+    return picked;
+  };
+  let nextIdx = 0;
+  const allocatedUnlocked = [];
+
+  for (const slice of rawSlices) {
+    while (lockedIndexes.has(nextIdx)) nextIdx++;
+    let prevInst = null;
+    if (slice.jobInvoiceId && unlockedByInvoiceId.has(slice.jobInvoiceId)) {
+      prevInst = claimUnusedPrev(unlockedByInvoiceId.get(slice.jobInvoiceId), slice.status);
+    }
+    if (!prevInst && slice.retainerPeriodId && unlockedByPeriodId.has(slice.retainerPeriodId)) {
+      prevInst = claimUnusedPrev(unlockedByPeriodId.get(slice.retainerPeriodId), slice.status);
+    }
+    if (!prevInst) {
+      const idxCand = unlockedByIndex.get(nextIdx);
+      if (idxCand && (!idxCand.id || !usedPrevIds.has(idxCand.id))) {
+        prevInst = idxCand;
+        if (idxCand.id) usedPrevIds.add(idxCand.id);
+      }
+    }
+    const timing = resolveCommissionPayoutTiming({
+      triggerDateYmd: slice.triggerDateYmd,
+      payeeType: agreement.payee_type,
+      agreement,
+      clientConfig,
+      contractorItem,
+      todayYmd: refToday,
+    });
+
+    const isManual = Boolean(prevInst?.is_manual_override);
+    const finalYm =
+      isManual && ISO_YM_RE.test(String(prevInst?.override_ym || "").trim())
+        ? prevInst.override_ym.trim()
+        : timing.scheduledYm;
+    const finalPayDate =
+      isManual && prevInst?.override_payment_date
+        ? toIsoYmdFromAny(prevInst.override_payment_date, timing.paymentDateYmd)
+        : isManual && ISO_YM_RE.test(finalYm)
+          ? getMonthEndYmd(finalYm)
+          : timing.paymentDateYmd;
+    const finalUnweighted =
+      isManual && prevInst?.override_amount !== null && prevInst?.override_amount !== undefined
+        ? round2(Math.max(0, toNum(prevInst.override_amount, slice.unweightedAmount)))
+        : round2(slice.unweightedAmount);
+    const finalEffective = round2(finalUnweighted * likelihoodPct);
+
+    allocatedUnlocked.push({
+      id: prevInst?.id || null,
+      client_id: agreement.client_id,
+      client_name: agreement.client_name || "",
+      commission_id: agreement.id,
+      job_id: slice.jobId || agreement.job_id || null,
+      retainer_period_id: slice.retainerPeriodId || null,
+      job_invoice_id: slice.jobInvoiceId || null,
+      accounting_direct_cost_id: prevInst?.accounting_direct_cost_id || null,
+      instalment_index: nextIdx,
+      status: slice.status,
+      trigger_date: timing.triggerDateYmd,
+      scheduled_ym: finalYm,
+      payment_date: finalPayDate,
+      unweighted_amount: finalUnweighted,
+      likelihood_pct: likelihoodPct,
+      effective_amount: finalEffective,
+      is_manual_override: isManual,
+      override_ym: prevInst?.override_ym || "",
+      override_payment_date: prevInst?.override_payment_date || "",
+      override_amount: prevInst?.override_amount ?? null,
+      paid_month_ym: prevInst?.paid_month_ym || "",
+      paid_date: prevInst?.paid_date || "",
+      external_bill_id: prevInst?.external_bill_id || "",
+      description: String(slice.description || "").slice(0, 220),
+    });
+    nextIdx++;
+  }
+
+  return [...preserveLockedList, ...allocatedUnlocked].sort(
+    (a, b) => (Number(a?.instalment_index) || 0) - (Number(b?.instalment_index) || 0)
+  );
+}
+
+export function sanitizeCommissionNoteSegment(val) {
+  return String(val ?? "")
+    .replace(/[\r\n{}]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function isPrototypeSafeKey(key) {
+  return Boolean(key) && !PROTOTYPE_KEYS.has(key);
+}
+
+/**
+ * Parses flexible CRM commission rate or fixed-amount strings:
+ *   - "10%", "12.5% margin", "£1,500", "2500 fixed", or bare numbers disambiguated
+ *     via column header hints (e.g. "Commission %" vs "Commission Amount (£)").
+ * Returns `{ calcBasis, ratePct, fixedAmount }` or `null` when zero/blank/none.
+ */
+export function parseCrmCommissionRateOrAmount(rawRateOrAmount, { headerHint = "", rawTerms = "" } = {}) {
+  if (rawRateOrAmount === null || rawRateOrAmount === undefined) return null;
+  const s = String(rawRateOrAmount).trim();
+  if (!s) return null;
+  if (/^(?:none|n\/?a|nil|no|-+|—+|0+(?:\.0+)?%?)$/i.test(s)) return null;
+
+  const numMatch = s.replace(/,/g, "").match(/-?\d+(?:\.\d+)?/);
+  if (!numMatch) return null;
+  const n = Number(numMatch[0]);
+  if (!Number.isFinite(n) || n <= 0) return null;
+
+  const contextText = `${s} ${String(rawTerms || "")} ${String(headerHint || "")}`;
+  const pctBasis = /\b(?:gross\s*margin|margin|gross\s*profit|gp|profit)\b/i.test(contextText)
+    ? "pct_gross_margin"
+    : "pct_fee_revenue";
+
+  const valueHasCurrencyOrFixed = /[£$€]|\b(?:gbp|usd|eur|fixed|flat)\b/i.test(s);
+  if (valueHasCurrencyOrFixed) {
+    return {
+      calcBasis: "fixed_amount",
+      ratePct: 0,
+      fixedAmount: round2(Math.min(10_000_000, n)),
+    };
+  }
+
+  const valueHasPct = /%|\b(?:pct|percent|percentage)\b/i.test(s);
+  if (valueHasPct) {
+    return {
+      calcBasis: pctBasis,
+      ratePct: Math.max(0, Math.min(1, n / 100)),
+      fixedAmount: 0,
+    };
+  }
+
+  const hint = String(headerHint || "").trim();
+  const headerIsPct =
+    /%|\b(?:pct|percent|percentage|rate)\b/i.test(hint) && !/[£$€]|\b(?:amount|fixed|flat)\b/i.test(hint);
+  const headerIsFixed =
+    /[£$€]|\b(?:amount|fixed|flat|gbp|usd|eur)\b/i.test(hint) && !/%|\b(?:pct|percent|percentage|rate)\b/i.test(hint);
+
+  if (headerIsFixed) {
+    return {
+      calcBasis: "fixed_amount",
+      ratePct: 0,
+      fixedAmount: round2(Math.min(10_000_000, n)),
+    };
+  }
+
+  if (headerIsPct) {
+    return {
+      calcBasis: pctBasis,
+      ratePct: Math.max(0, Math.min(1, n <= 1 ? n : n / 100)),
+      fixedAmount: 0,
+    };
+  }
+
+  // Ambiguous bare number + generic header (e.g. "Commission"):
+  if (n < 1) {
+    return {
+      calcBasis: pctBasis,
+      ratePct: Math.max(0, Math.min(1, n)),
+      fixedAmount: 0,
+    };
+  }
+  if (n <= 50) {
+    return {
+      calcBasis: pctBasis,
+      ratePct: Math.max(0, Math.min(1, n / 100)),
+      fixedAmount: 0,
+    };
+  }
+  return {
+    calcBasis: "fixed_amount",
+    ratePct: 0,
+    fixedAmount: round2(Math.min(10_000_000, n)),
+  };
+}
+
+/**
+ * Parses optional CRM commission terms strings into schedule trigger + spread + retainer duration settings.
+ */
+export function parseCrmCommissionTerms(rawTerms = "", defaultPaymentTrigger = "on_client_payment") {
+  const t = String(rawTerms || "").trim();
+  let paymentTrigger = VALID_PAYMENT_TRIGGERS.has(defaultPaymentTrigger)
+    ? defaultPaymentTrigger
+    : "on_client_payment";
+  let spreadMonths = 1;
+  let spreadAnchor = "confirmation";
+
+  const spreadM =
+    t.match(/\b(?:spread|monthly|over)\s*(?:evenly\s*)?(?:over\s*)?(\d{1,3})\s*(?:m|mo|mos|month|months)\b/i) ||
+    t.match(/\b(\d{1,3})\s*(?:m|mo|mos|month|months)\s*spread\b/i);
+  if (spreadM) {
+    paymentTrigger = "monthly_spread";
+    spreadMonths = Math.max(1, Math.min(120, parseInt(spreadM[1], 10) || 1));
+    if (/first\s*invoice/i.test(t)) spreadAnchor = "first_invoice";
+    else if (/job\s*start|start\s*date/i.test(t)) spreadAnchor = "job_start";
+  } else if (/\b(?:on\s*confirm(?:ation)?|upon\s*confirm(?:ation)?|100%\s*(?:on\s*)?confirm(?:ation)?|up[\s-]*front|on\s*sign(?:ing|ed)?)\b/i.test(t)) {
+    paymentTrigger = "on_confirmation";
+  } else if (/\b(?:on\s*(?:client\s*)?invoice|when\s*invoiced|upon\s*invoice|invoice\s*sent|on\s*billing)\b/i.test(t)) {
+    paymentTrigger = "on_client_invoice";
+  } else if (/\b(?:on\s*(?:client\s*)?pay(?:ment)?|when\s*(?:client\s*)?paid|upon\s*pay(?:ment)?|cash\s*received|paid\s*invoice)\b/i.test(t)) {
+    paymentTrigger = "on_client_payment";
+  }
+
+  let retainerDurationMode = "ongoing";
+  let retainerDurationMonths = null;
+  const firstXM = t.match(/\b(?:first|initial|cap(?:ped)?\s*(?:at)?)\s*(\d{1,3})\s*(?:m|mo|mos|month|months)\b/i);
+  if (firstXM) {
+    retainerDurationMode = "first_x_months";
+    retainerDurationMonths = Math.max(1, Math.min(120, parseInt(firstXM[1], 10) || 12));
+  } else if (/\b(?:one[\s-]*off|first\s*month\s*only|finder'?s?\s*fee|single\s*payment)\b/i.test(t)) {
+    retainerDurationMode = "one_off";
+  } else if (/\b(?:ongoing|lifetime|evergreen|indefinite|all\s*months)\b/i.test(t)) {
+    retainerDurationMode = "ongoing";
+  }
+
+  return {
+    paymentTrigger,
+    spreadMonths,
+    spreadAnchor,
+    retainerDurationMode,
+    retainerDurationMonths,
+  };
+}

@@ -77,7 +77,7 @@ export function isPlaceholderExpense(appId, description, status) {
   // A blank, missing, or fallback reference makes the expense a placeholder / manual entry
   if (!id || id === "NO REF" || id === "REF" || id === "-") return true;
 
-  const tags = ["PLACE-EXP", "MANUAL-EXP", "MANUAL-ENTRY", "UNRECON-GAP", "PLACE-GAP", "MANUAL-GAP", "PLACEHOLDER"];
+  const tags = ["PLACE-EXP", "PLACE-COMM", "MANUAL-EXP", "MANUAL-ENTRY", "UNRECON-GAP", "PLACE-GAP", "MANUAL-GAP", "PLACEHOLDER"];
   return (
     tags.some((t) => id.includes(t) || desc.includes(t) || st.includes(t)) ||
     id.startsWith("PLACE") ||
@@ -703,6 +703,7 @@ export const PROACTIVE_TYPE_LABELS = {
   external_sheet_sync_error: "External Google Sheet sync error",
   accounting_cross_check_drift: "Accounting cross-check discrepancy",
   unallocated_credit_note: "Unallocated credit note",
+  unlinked_commission_payee: "Unlinked commission payee",
 };
 
 export const KNOWN_PROACTIVE_ALERT_TYPES = new Set(Object.keys(PROACTIVE_TYPE_LABELS));
@@ -2519,6 +2520,14 @@ export function getProactiveCardTitle(alert, isAdmin = true) {
       return contact
         ? `${contact} — unallocated credit note${numPart}${remPart}`
         : `Unallocated credit note${numPart}${remPart}`;
+    }
+    case "unlinked_commission_payee": {
+      const aliasRaw = m.aliasRaw || alert.aliasRaw || "";
+      const cnt = Number(m.agreementCount ?? alert.agreementCount ?? 0);
+      const cntPart = cnt > 1 ? ` (${cnt} agreements)` : "";
+      return aliasRaw
+        ? `Unlinked commission payee "${aliasRaw}" needs linking${cntPart}`
+        : `Unlinked commission payee needs linking${cntPart}`;
     }
     default:
       return isAdmin ? (alert.heading || "Proactive alert") : sanitizeSpreadsheetTerms(alert.heading || "Proactive alert");
@@ -5651,6 +5660,7 @@ const ACTION_REQUIRED_ALERT_TYPES = new Set([
   "deleted_expense",
   "retainer_shrink_blocked",
   "unmapped_pl_category",
+  "unlinked_commission_payee",
   "invoiceDashboardDiscr",
   "contractorsDashboardDiscr",
   "passThroughDashboardDiscr",

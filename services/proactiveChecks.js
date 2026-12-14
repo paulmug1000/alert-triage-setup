@@ -12,6 +12,8 @@ import { invalidatePmaClientCache } from "./cacheService.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { getSupabaseAdmin, fetchAllPagedRows, isSupabaseConfigured, isSupabaseControlPlaneActive } from "./supabaseClient.js";
 import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
+import { checkCommissionsSchemaStatus } from "./commissionsSchemaStatus.js";
+import { normalizePayeeAliasKey, round2, toNum } from "./commissionsScheduleEngine.js";
 import {
   resolveSupabaseSheetContext,
   recomputeMasterFormulasForTabs,
@@ -7111,6 +7113,185 @@ export async function checkUnallocatedCreditNotes_(
     }
   } catch (err) {
     console.warn(`Error in checkUnallocatedCreditNotes_ for ${clientName}:`, err?.message || err);
+  }
+
+  return alerts;
+}
+
+/**
+ * Proactive check for CRM-imported commission agreements whose payee string could
+ * not yet be matched to an employee, contractor, or saved payee alias (`payee_type = 'unlinked'`).
+ * Emits one grouped action-required alert per distinct normalised payee alias for `/pma/alerts`.
+ */
+export async function checkUnlinkedCommissionPayees_(
+  clientId,
+  clientName,
+  { supabase: supabaseOverride = null } = {}
+) {
+  const alerts = [];
+  const sb = supabaseOverride || (isSupabaseConfigured() ? getSupabaseAdmin() : null);
+  if (!sb) return alerts;
+
+  try {
+    let resolvedClientId = clientId || null;
+    if (!resolvedClientId && clientName) {
+      try {
+        const ctx = await resolveSupabaseSheetContext({ clientName });
+        resolvedClientId = ctx?.clientId || null;
+      } catch {
+        resolvedClientId = null;
+      }
+    }
+    if (!resolvedClientId) return alerts;
+
+    const schema = await checkCommissionsSchemaStatus(sb);
+    if (!schema.schemaReady) return alerts;
+
+    const { data: unlinkedRows, error: unlErr } = await sb
+      .from("pulse_job_commissions")
+      .select("id, job_id, retainer_series_id, tab_type, payee_display_name, crm_raw_payee, calc_basis, rate_pct, fixed_amount")
+      .eq("client_id", resolvedClientId)
+      .eq("payee_type", "unlinked");
+
+    if (unlErr || !Array.isArray(unlinkedRows) || unlinkedRows.length === 0) {
+      return alerts;
+    }
+
+    const commIds = unlinkedRows.map((r) => r.id).filter(Boolean);
+    const hasJobs = unlinkedRows.some((r) => Boolean(r.job_id));
+    const hasSeries = unlinkedRows.some((r) => Boolean(r.retainer_series_id));
+
+    const [jobsRes, seriesRes, instRes, empRes, outgRes] = await Promise.all([
+      hasJobs
+        ? fetchAllPagedRows(() =>
+            sb
+              .from("pulse_jobs")
+              .select("id, customer_name, job_name, project_code, tab_type")
+              .eq("client_id", resolvedClientId)
+          )
+        : Promise.resolve({ data: [] }),
+      hasSeries
+        ? sb
+            .from("pulse_retainer_series")
+            .select("id, customer_name, series_name, project_code, tab_type")
+            .eq("client_id", resolvedClientId)
+        : Promise.resolve({ data: [] }),
+      commIds.length > 0
+        ? fetchAllPagedRows(() =>
+            sb
+              .from("pulse_job_commission_instalments")
+              .select("commission_id, unweighted_amount, effective_amount, status")
+              .eq("client_id", resolvedClientId)
+              .in("commission_id", commIds)
+          )
+        : Promise.resolve({ data: [] }),
+      sb.from("pulse_employees").select("id, employee_name, end_date").eq("client_id", resolvedClientId),
+      sb
+        .from("pulse_outgoing_items")
+        .select("id, name, section, row_type")
+        .eq("client_id", resolvedClientId)
+        .eq("section", "contractor"),
+    ]);
+
+    const jobById = new Map((jobsRes.data || []).map((j) => [j.id, j]));
+    const seriesById = new Map((seriesRes.data || []).map((s) => [s.id, s]));
+    const instsByCommId = new Map();
+    for (const inst of instRes.data || []) {
+      if (!inst?.commission_id) continue;
+      if (!instsByCommId.has(inst.commission_id)) instsByCommId.set(inst.commission_id, []);
+      instsByCommId.get(inst.commission_id).push(inst);
+    }
+
+    const employeeOptions = (empRes.data || [])
+      .filter((e) => e?.id && String(e?.employee_name || "").trim())
+      .map((e) => ({ id: e.id, name: String(e.employee_name || "").trim() }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+    const contractorOptions = (outgRes.data || [])
+      .filter((c) => {
+        if (!c?.id || c?.row_type === "header") return false;
+        const n = String(c?.name || "").trim();
+        return Boolean(n) && n.toLowerCase() !== "hide";
+      })
+      .map((c) => ({ id: c.id, name: String(c.name || "").trim() }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+    const grouped = new Map();
+    for (const agr of unlinkedRows) {
+      const rawName = String(agr.crm_raw_payee || agr.payee_display_name || "Unassigned payee").trim() || "Unassigned payee";
+      const aliasNorm = normalizePayeeAliasKey(rawName) || "unassigned";
+      if (!grouped.has(aliasNorm)) {
+        grouped.set(aliasNorm, {
+          aliasRaw: rawName,
+          aliasNormalized: aliasNorm,
+          agreements: [],
+          deals: [],
+          totalUnweighted: 0,
+          totalEffective: 0,
+        });
+      }
+      const g = grouped.get(aliasNorm);
+      g.agreements.push(agr);
+
+      const job = agr.job_id ? jobById.get(agr.job_id) || null : null;
+      const series = agr.retainer_series_id ? seriesById.get(agr.retainer_series_id) || null : null;
+      const agrInsts = (instsByCommId.get(agr.id) || []).filter((i) => i.status !== "cancelled");
+      let agrUnw = 0;
+      let agrEff = 0;
+      for (const inst of agrInsts) {
+        agrUnw = round2(agrUnw + toNum(inst.unweighted_amount, 0));
+        agrEff = round2(agrEff + toNum(inst.effective_amount, 0));
+      }
+      g.totalUnweighted = round2(g.totalUnweighted + agrUnw);
+      g.totalEffective = round2(g.totalEffective + agrEff);
+
+      g.deals.push({
+        commissionId: agr.id,
+        jobId: agr.job_id || null,
+        retainerSeriesId: agr.retainer_series_id || null,
+        customerName: String(job?.customer_name || series?.customer_name || "").trim(),
+        jobName: String(job?.job_name || series?.series_name || "").trim(),
+        projectCode: String(job?.project_code || series?.project_code || "").trim(),
+        tabType: String(job?.tab_type || series?.tab_type || agr.tab_type || "confirmed").toLowerCase(),
+        effectiveAmount: agrEff,
+      });
+    }
+
+    const sortedGroups = [...grouped.values()].sort((a, b) =>
+      a.aliasNormalized.localeCompare(b.aliasNormalized)
+    );
+
+    for (const g of sortedGroups) {
+      const count = g.agreements.length;
+      const effStr = g.totalEffective.toFixed(2);
+      const unwStr = g.totalUnweighted.toFixed(2);
+      alerts.push({
+        alertType: "unlinked_commission_payee",
+        alertKey: `unlinked_commission_payee|${clientName}|${g.aliasNormalized}`,
+        clientId: resolvedClientId,
+        clientName,
+        aliasRaw: g.aliasRaw,
+        aliasNormalized: g.aliasNormalized,
+        agreementCount: count,
+        totalUnweightedAmount: unwStr,
+        totalEffectiveAmount: effStr,
+        heading: `Unlinked commission payee — ${g.aliasRaw}`,
+        detail: `${count} commission ${count === 1 ? "agreement" : "agreements"} (£${effStr}) for "${g.aliasRaw}" must be linked to an employee or contractor before payouts can be projected.`,
+        metadata: {
+          clientId: resolvedClientId,
+          aliasRaw: g.aliasRaw,
+          aliasNormalized: g.aliasNormalized,
+          agreementCount: count,
+          totalUnweightedAmount: unwStr,
+          totalEffectiveAmount: effStr,
+          deals: g.deals.slice(0, 20),
+          employeeOptions,
+          contractorOptions,
+        },
+      });
+    }
+  } catch (err) {
+    console.warn(`Error in checkUnlinkedCommissionPayees_ for ${clientName}:`, err?.message || err);
   }
 
   return alerts;

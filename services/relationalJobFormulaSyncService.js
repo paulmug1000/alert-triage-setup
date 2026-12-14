@@ -27,6 +27,7 @@ import {
   getCompilerJobFieldToColMap,
 } from "./sheetBridge/sheetBridgeFormulaCompiler.js";
 import { isNoEndDateSentinel, toSheetDateFormat } from "../utils/helpers.js";
+import { parseDateToExcelSerial } from "./calcEngine/jobVectors.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/relationalJobFormulaSyncService.js must never run in browser code.");
@@ -837,13 +838,21 @@ export async function syncRelationalJobCustomFormulasDirect_(
         if (Number.isInteger(cIdx) && typeof evJob.semantic_formulas?.[fName] === "string" && evJob.semantic_formulas[fName].startsWith("=")) {
           const exactNum = evJob.semantic_formulas?._exact?.[fName];
           const rawCompatVal = typeof exactNum === "number" && Number.isFinite(exactNum) ? exactNum : nextV;
-          const compatVal = fName === "jc_contractor_costs" && rawCompatVal === 0 ? null : rawCompatVal;
+          let compatVal = fName === "jc_contractor_costs" && rawCompatVal === 0 ? null : rawCompatVal;
+          const isDateField = /date/i.test(fName) && !/err_check/i.test(fName);
+          if (isDateField && typeof compatVal === "string" && compatVal.trim() !== "") {
+            const ser = parseDateToExcelSerial(compatVal);
+            if (ser !== null && Number.isFinite(ser)) compatVal = ser;
+          }
           if (compatVal === "" || compatVal === null || compatVal === undefined) {
             if (Object.prototype.hasOwnProperty.call(nextScalars, String(cIdx))) {
               delete nextScalars[String(cIdx)];
               scalarsChanged = true;
             }
-          } else if (!valuesEqualLoose_(nextScalars[String(cIdx)], compatVal, { isDateCol: /date/i.test(fName) })) {
+          } else if (
+            !valuesEqualLoose_(nextScalars[String(cIdx)], compatVal, { isDateCol: isDateField }) ||
+            (isDateField && typeof nextScalars[String(cIdx)] === "string" && typeof compatVal === "number")
+          ) {
             nextScalars[String(cIdx)] = compatVal;
             scalarsChanged = true;
           }

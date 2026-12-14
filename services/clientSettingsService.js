@@ -61,6 +61,7 @@ import {
   computeDualFyCalendars,
 } from "./tenantKeyInfoService.js";
 import { recalculateClientPureRelational } from "./calcEngine/pureRelationalCalcEngine.js";
+import { normalizeClientCommissionsConfig } from "./commissionsScheduleEngine.js";
 import { invalidateClientYmLookupsCache } from "./relationalWorkspaceInputsService.js";
 import { reprojectTenantBridgeInputsForCalendarChange } from "./sheetBridge/sheetBridgeWindowService.js";
 import { invalidateClientRelationalFinancialsCache } from "./relationalFinancialsService.js";
@@ -137,6 +138,12 @@ export const CRM_PULSE_FIELDS = [
   { key: "leadSource", label: "Lead source", colLetter: "K", crmColLetter: "AL", defaultFormat: "Mapped", formatOptions: ["Mapped", "Actual"] },
   { key: "dateAddedToPipeline", label: "Date added to pipeline", colLetter: "L", crmColLetter: "AM", defaultFormat: "", formatOptions: [] },
   { key: "productLine", label: "Product line", colLetter: "M", crmColLetter: "AN", defaultFormat: "Mapped", formatOptions: ["Mapped", "Actual"] }
+];
+
+export const CRM_COMMISSION_OPTIONAL_FIELDS = [
+  { key: "commissionPayee", label: "Commission payee" },
+  { key: "commissionRateOrAmount", label: "Commission rate / amount" },
+  { key: "commissionTerms", label: "Commission terms" },
 ];
 
 /**
@@ -758,6 +765,7 @@ function buildSettingsObjectFromRelational_({
         keyHeaders: String(excelConn.keyHeaders || "").trim(),
       },
       fieldMappings,
+      commissionFieldMappings: normalizeClientCommissionsConfig(effectiveTki?.key_info_extra?.commissions).crmFieldMappings,
       availableCrmHeaders,
       rawCrmRows: [],
       jobDefinitions,
@@ -1483,6 +1491,7 @@ export async function getClientSettings({
           keyHeaders: String(keyX11X41[30]?.[0] || "").trim()     // X41
         },
         fieldMappings,
+        commissionFieldMappings: normalizeClientCommissionsConfig(legacyTki?.key_info_extra?.commissions).crmFieldMappings,
         availableCrmHeaders,
         rawCrmRows,
         jobDefinitions: {
@@ -2139,6 +2148,7 @@ async function saveClientSettingsRelational_({
   let rawAzureSecret = null;
   let nextCrmListConfig = syncCfg.crm_list_config ? { ...syncCfg.crm_list_config } : null;
   let crmListConfigChanged = false;
+  let nextCommissionsConfig = null;
 
   if (settings.crm) {
     const crm = settings.crm;
@@ -2186,6 +2196,15 @@ async function saveClientSettingsRelational_({
       headerRows[1][134] = crmJobDefinitions.pipelineExcludedStatuses;
       nextCrmListConfig = { ...(nextCrmListConfig || {}), headerRows };
       crmListConfigChanged = true;
+    }
+
+    if (crm.commissionFieldMappings && typeof crm.commissionFieldMappings === "object") {
+      nextCommissionsConfig = normalizeClientCommissionsConfig({
+        ...(tki.key_info_extra?.commissions && typeof tki.key_info_extra.commissions === "object"
+          ? tki.key_info_extra.commissions
+          : {}),
+        crmFieldMappings: crm.commissionFieldMappings,
+      });
     }
 
     const existingExcel = crmConnectionConfig.excel || {};
@@ -2587,6 +2606,7 @@ async function saveClientSettingsRelational_({
       clientLeadSources,
       kpiParentFormula,
       employmentAllowanceOpeningBalance,
+      ...(nextCommissionsConfig ? { commissions: nextCommissionsConfig } : {}),
     },
   };
 
@@ -3576,15 +3596,18 @@ export async function saveClientSettings({
     settings.automation?.invoices?.autoMatchDrafts !== undefined ||
     settings.automation?.expenses?.stalePushDays !== undefined;
   const hasPulseFlagUpdates = Boolean(updatedPulseFlags && Object.keys(updatedPulseFlags).length > 0);
+  const hasCommissionMappingUpdate = Boolean(
+    settings.crm?.commissionFieldMappings && typeof settings.crm.commissionFieldMappings === "object"
+  );
 
-  if (hasPulseFlagUpdates || hasStalePushUpdates) {
+  if (hasPulseFlagUpdates || hasStalePushUpdates || hasCommissionMappingUpdate) {
     postMasterOps.push((async () => {
       try {
         const sb = getSupabaseAdmin();
         if (sb && clientName) {
           const { data: existingTki, error: existingTkiErr } = await sb
             .from("tenant_key_info")
-            .select("portal_feature_flags, automation_config")
+            .select("client_id, portal_feature_flags, automation_config, key_info_extra")
             .eq("client_name", clientName)
             .maybeSingle();
           if (existingTkiErr) {
@@ -3627,11 +3650,27 @@ export async function saveClientSettings({
             }
             tkiPatch.automation_config = nextAuto;
           }
+          if (hasCommissionMappingUpdate) {
+            const existingExtra =
+              existingTki?.key_info_extra && typeof existingTki.key_info_extra === "object"
+                ? existingTki.key_info_extra
+                : {};
+            tkiPatch.key_info_extra = {
+              ...existingExtra,
+              commissions: normalizeClientCommissionsConfig({
+                ...(existingExtra.commissions && typeof existingExtra.commissions === "object"
+                  ? existingExtra.commissions
+                  : {}),
+                crmFieldMappings: settings.crm.commissionFieldMappings,
+              }),
+            };
+          }
           if (Object.keys(tkiPatch).length > 0) {
             await sb
               .from("tenant_key_info")
               .update(tkiPatch)
               .eq("client_name", clientName);
+            invalidateTenantKeyInfoCache(clientName, existingTki?.client_id || null);
           }
         }
       } catch (err) {

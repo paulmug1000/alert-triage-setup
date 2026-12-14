@@ -10,6 +10,7 @@ import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { buildEmployeeNoteKey } from "../../utils/pulseNotesKeys";
 import { readPortalSearchParams, syncPortalViewParams, parseBoolParam } from "../../utils/portalUrlState";
 import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
+import { useClientCommissions } from "../../hooks/useClientCommissions";
 import {
   resolveSpreadsheetKeyAction,
   findNextGridCoordinate,
@@ -257,6 +258,27 @@ export default function PortalSalariesView({
   const applyDirectSalaryChangesRef = useRef(null);
   const commitInlineSalaryEditRef = useRef(null);
   const { openNotes, openAllNotes, getEntitySummary } = usePulseNotes();
+  const { data: commissionsData } = useClientCommissions({
+    clientId,
+    clientName,
+    surface: "portal",
+    enabled: Boolean(clientId),
+  });
+
+  const employeeCommissionInfoMap = useMemo(() => {
+    const map = new Map();
+    const agreements = Array.isArray(commissionsData?.agreements) ? commissionsData.agreements : [];
+    for (const agr of agreements) {
+      if (agr?.payeeType !== "employee") continue;
+      const key = String(agr.payeeDisplayName || "").trim().toLowerCase();
+      if (!key) continue;
+      const cur = map.get(key) || { count: 0, total: 0 };
+      cur.count += 1;
+      cur.total += Number(agr.calculatedTotal) || 0;
+      map.set(key, cur);
+    }
+    return map;
+  }, [commissionsData]);
 
   useEffect(() => {
     return () => {
@@ -2273,6 +2295,27 @@ export default function PortalSalariesView({
                                     Former
                                   </span>
                                 )}
+                                {isFirstCol && (() => {
+                                  const empKeyLower = String(emp.cells?.[0] || "").trim().toLowerCase();
+                                  const commInfo = employeeCommissionInfoMap.get(empKeyLower);
+                                  if (!commInfo) return null;
+                                  return (
+                                    <span
+                                      title={`${commInfo.count} active job commission agreement${commInfo.count === 1 ? "" : "s"}`}
+                                      style={{
+                                        fontSize: "10px",
+                                        fontWeight: 600,
+                                        padding: "1px 5px",
+                                        borderRadius: "4px",
+                                        background: "#eef2ff",
+                                        color: "#3730a3",
+                                        border: "1px solid #c7d2fe",
+                                      }}
+                                    >
+                                      Commission
+                                    </span>
+                                  );
+                                })()}
                                 {isFirstCol && (() => {
                                   const empName = String(emp.cells?.[0] || "").trim();
                                   const empKey = buildEmployeeNoteKey(empName);

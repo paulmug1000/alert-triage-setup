@@ -12,6 +12,8 @@ import JobDetailModal from "./JobDetailModal";
 import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
 import EditClientSelector from "./EditClientSelector";
 import RetainerExpandedPanel from "./RetainerExpandedPanel";
+import JobCommissionsModal from "./JobCommissionsModal";
+import { useClientCommissions } from "../hooks/useClientCommissions";
 import PulseNoteTrigger from "./portal/PulseNoteTrigger";
 import { PulseNotesProvider, usePulseNotes } from "../contexts/PulseNotesContext";
 import { useRetainers } from "../hooks/useRetainers";
@@ -112,6 +114,39 @@ function RetainersViewContent({
 
   const [addingRenewalKey, setAddingRenewalKey] = useState(null);
   const [bannerState, setBannerState] = useState(null); // { type: "success"|"error", message, newPipelineJob? }
+  const [commissionsModalDeal, setCommissionsModalDeal] = useState(null);
+
+  const {
+    data: commissionsData,
+    reload: reloadCommissions,
+    getDealCommissionSummary,
+    getDealAgreements,
+  } = useClientCommissions({
+    clientId: retainersClient?.clientId || "",
+    clientName: retainersClient?.clientName || "",
+    surface: "pma",
+    enabled: Boolean(retainersClient?.clientId),
+  });
+
+  const buildRetainerDealTarget = (jobObj) => {
+    const firstR = jobObj?.rows?.[0] || {};
+    const revN = parseRetainerMoneyNumber(jobObj?.isVariableRetainer ? jobObj?.baseRevenue ?? jobObj?.revenue : jobObj?.revenue);
+    const dcN = parseRetainerMoneyNumber(jobObj?.isVariableRetainer ? jobObj?.baseDirectCosts ?? jobObj?.directCosts : (jobObj?.directCosts ?? firstR.directCosts));
+    return {
+      jobId: jobObj?.jobUuid || firstR.jobUuid || null,
+      retainerSeriesId: jobObj?.retainerSeriesId || null,
+      tabType: "confirmed",
+      isRetainer: true,
+      isVariableRetainer: Boolean(jobObj?.isVariableRetainer),
+      customerName: jobObj?.client || "",
+      jobName: jobObj?.isVariableRetainer ? jobObj?.jobName : (firstR.jobName || jobObj?.jobName || ""),
+      projectCode: jobObj?.projectCode || "",
+      feeRevenue: revN,
+      rechargedExpenses: 0,
+      directCosts: dcN,
+      likelihoodPct: 1,
+    };
+  };
 
   const currencySymbol = retainersMeta?.currencySymbol || "£";
   const thousandsSeparator = retainersMeta?.thousandsSeparator || ",";
@@ -1013,6 +1048,23 @@ function RetainersViewContent({
           }
         }}
       />
+      <JobCommissionsModal
+        isOpen={Boolean(commissionsModalDeal)}
+        onClose={() => setCommissionsModalDeal(null)}
+        surface="pma"
+        clientId={retainersClient?.clientId || ""}
+        clientName={retainersClient?.clientName || ""}
+        deal={commissionsModalDeal}
+        commissionsData={commissionsData}
+        currencySymbol={currencySymbol}
+        thousandsSeparator={thousandsSeparator}
+        isReadOnly={isReadOnly}
+        isSysAdmin={isSysAdmin}
+        onSaved={async () => {
+          await reloadCommissions({ silent: true });
+          refreshAfterMutation();
+        }}
+      />
 
       {/* Header */}
       <div
@@ -1432,6 +1484,9 @@ function RetainersViewContent({
                       const revNum = parseRetainerMoneyNumber(job.revenue);
                       const dcNum = parseRetainerMoneyNumber(isVarRet ? job.directCosts : (job.directCosts ?? jr.directCosts));
                       const marginPct = revNum > 0 ? Math.round(((revNum - dcNum) / revNum) * 100) : null;
+                      const retDealTarget = buildRetainerDealTarget(job);
+                      const commSummary = getDealCommissionSummary(retDealTarget);
+                      const commAgreements = getDealAgreements(retDealTarget);
 
                       const noteKey = buildJobNoteKey(job);
                       const jSum = getEntitySummary(noteKey);
@@ -1538,6 +1593,30 @@ function RetainersViewContent({
                               {marginPct !== null && (
                                 <div style={{ fontSize: "10.5px", color: marginPct < 20 ? "#b45309" : "#64748b" }}>
                                   {marginPct}% margin
+                                </div>
+                              )}
+                              {commSummary && (commSummary.agreementCount > 0 || commSummary.totalUnweightedCommission > 0) && (
+                                <div style={{ marginTop: "3px" }}>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setCommissionsModalDeal(retDealTarget);
+                                    }}
+                                    style={{
+                                      padding: "1px 6px",
+                                      borderRadius: "6px",
+                                      border: "1px solid #c7d2fe",
+                                      background: "#eef2ff",
+                                      color: "#3730a3",
+                                      fontSize: "10.5px",
+                                      fontWeight: "600",
+                                      cursor: "pointer",
+                                    }}
+                                    title="View or manage retainer commissions"
+                                  >
+                                    Comm: {formatRetainerMoney(commSummary.totalUnweightedCommission, currencySymbol, thousandsSeparator)}
+                                  </button>
                                 </div>
                               )}
                             </td>
@@ -1656,6 +1735,9 @@ function RetainersViewContent({
                                   hasAccountingIntegration={hasAccountingIntegration}
                                   addingRenewalKey={addingRenewalKey}
                                   savingVarMonthRow={savingVarMonthRow}
+                                  commissionsSummary={commSummary}
+                                  commissionsAgreementsCount={commAgreements.length}
+                                  onOpenCommissions={() => setCommissionsModalDeal(retDealTarget)}
                                   onAddRenewal={handleAddRenewalToPipeline}
                                   onOpenRenewalJob={(targetJob, tab) => openJobDetailModalFor(targetJob, tab)}
                                   onEditRetainer={(j) => setRetainersEditJob(j)}
@@ -1687,6 +1769,9 @@ function RetainersViewContent({
                   const jr = job.rows?.[0] || {};
                   const revNum = parseRetainerMoneyNumber(job.revenue);
                   const dcNum = parseRetainerMoneyNumber(isVarRet ? job.directCosts : (job.directCosts ?? jr.directCosts));
+                  const mobDealTarget = buildRetainerDealTarget(job);
+                  const mobCommSummary = getDealCommissionSummary(mobDealTarget);
+                  const mobCommAgreements = getDealAgreements(mobDealTarget);
 
                   return (
                     <div
@@ -1729,6 +1814,11 @@ function RetainersViewContent({
                         <div>
                           <div style={{ color: "#64748b", fontSize: "11px" }}>Direct costs</div>
                           <div style={{ fontWeight: "600", color: "#334155" }}>{formatRetainerMoney(dcNum, currencySymbol, thousandsSeparator)}</div>
+                          {mobCommSummary && (mobCommSummary.agreementCount > 0 || mobCommSummary.totalUnweightedCommission > 0) && (
+                            <div style={{ fontSize: "10.5px", color: "#3730a3", fontWeight: "600", marginTop: "2px" }}>
+                              Comm: {formatRetainerMoney(mobCommSummary.totalUnweightedCommission, currencySymbol, thousandsSeparator)}
+                            </div>
+                          )}
                         </div>
                         <div>
                           <div style={{ color: "#64748b", fontSize: "11px" }}>Dates</div>
@@ -1812,6 +1902,9 @@ function RetainersViewContent({
                             hasAccountingIntegration={hasAccountingIntegration}
                             addingRenewalKey={addingRenewalKey}
                             savingVarMonthRow={savingVarMonthRow}
+                            commissionsSummary={mobCommSummary}
+                            commissionsAgreementsCount={mobCommAgreements.length}
+                            onOpenCommissions={() => setCommissionsModalDeal(mobDealTarget)}
                             onAddRenewal={handleAddRenewalToPipeline}
                             onOpenRenewalJob={(targetJob, tab) => openJobDetailModalFor(targetJob, tab)}
                             onEditRetainer={(j) => setRetainersEditJob(j)}

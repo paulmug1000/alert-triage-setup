@@ -42,6 +42,7 @@ import {
   checkSalaryForecastInActualMonth_,
   checkExternalSheetSyncErrors_,
   checkUnallocatedCreditNotes_,
+  checkUnlinkedCommissionPayees_,
   isAutoLogTimestampNewer_,
   parseAutoLogTimestampMs_,
   deduplicateProactiveJobAlerts_,
@@ -4015,7 +4016,8 @@ export async function handleRunFlagSweep(req, res, sheets) {
                 (hasInvoice || hasExpense) ? checkPartPaidBalances_(client.clientName, client.clientSheetId, client.masterSheetId, sharedData, sheets) : Promise.resolve([]),
                 checkSalaryForecastInActualMonth_(client.clientName, client.clientSheetId, client.masterSheetId, sharedData, sheets),
                 checkExternalSheetSyncErrors_(sbCtx?.clientId || null, client.clientName, client.clientSheetId, client.masterSheetId),
-                hasInvoice ? checkUnallocatedCreditNotes_(client.clientName, client.clientSheetId, client.masterSheetId, sharedData, sheets) : Promise.resolve([])
+                hasInvoice ? checkUnallocatedCreditNotes_(client.clientName, client.clientSheetId, client.masterSheetId, sharedData, sheets) : Promise.resolve([]),
+                checkUnlinkedCommissionPayees_(sbCtx?.clientId || null, client.clientName)
               ];
 
               const proResults = await Promise.all(proChecks);
@@ -4052,7 +4054,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
               "stale_unrecon_gap", "retroactive_outgoings_update",
               "unmapped_pl_category", "part_paid_balance",
               "salary_forecast_in_actual_month", "external_sheet_sync_error",
-              "unallocated_credit_note"
+              "unallocated_credit_note", "unlinked_commission_payee"
             ];
 
             const groupedProactive = {};

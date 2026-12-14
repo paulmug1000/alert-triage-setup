@@ -378,8 +378,10 @@ export default function OutgoingsDetailModal({
   const cellCoordDisplay = colLetter && sheetRow ? `Cell ${colLetter}${sheetRow}` : (target.cellCoord || (sheetRow ? `Row ${sheetRow}` : ""));
 
   const effectiveAppId = String(appIdVal || target.appId || "").trim();
+  const isCommissionBlock = effectiveAppId.toUpperCase().startsWith("PLACE-COMM-");
+  const isCommBaseBlock = effectiveAppId.toUpperCase().startsWith("PLACE-EXP-COMMBASE-");
   const canViewDetails = Boolean(effectiveAppId && !isPlaceholderExpense(effectiveAppId));
-  const canSave = Boolean(resolvedClientInfo.clientId && (colLetter || resolvedPeriodYm) && (sheetRow || outgoingItemUuid));
+  const canSave = Boolean(!isCommissionBlock && resolvedClientInfo.clientId && (colLetter || resolvedPeriodYm) && (sheetRow || outgoingItemUuid));
 
   const handleSaveOutgoings = async () => {
     if (!canSave) return;
@@ -783,6 +785,22 @@ export default function OutgoingsDetailModal({
             </div>
           )}
 
+          {isCommissionBlock && (
+            <div
+              style={{
+                background: "#eef2ff",
+                border: "1px solid #c7d2fe",
+                borderRadius: "8px",
+                padding: "10px 14px",
+                fontSize: "12.5px",
+                color: "#3730a3",
+                fontWeight: 600,
+              }}
+            >
+              Managed automatically from job commissions. Edit this agreement from the job or Commissions screen.
+            </div>
+          )}
+
           {/* Details Overview Card */}
           <div
             style={{
@@ -804,6 +822,7 @@ export default function OutgoingsDetailModal({
                 </label>
                 <input
                   type="text"
+                  disabled={isCommissionBlock}
                   value={description}
                   onChange={(e) => {
                     setDescription(e.target.value);
@@ -824,6 +843,7 @@ export default function OutgoingsDetailModal({
                 </label>
                 <input
                   type="text"
+                  disabled={isCommissionBlock}
                   value={amountVal}
                   onChange={(e) => {
                     setAmountVal(e.target.value);
@@ -877,8 +897,8 @@ export default function OutgoingsDetailModal({
             {(appIdVal || target.appId) && (
               <div style={{ marginTop: "12px", paddingTop: "10px", borderTop: "1px solid #f1f5f9", fontSize: "11px", color: "#64748b" }}>
                 <strong>App ID:</strong>{" "}
-                <span style={{ fontFamily: isPlaceholderExpense(appIdVal || target.appId) ? "inherit" : "monospace", color: isPlaceholderExpense(appIdVal || target.appId) ? "#6b21a8" : "#334155", fontWeight: isPlaceholderExpense(appIdVal || target.appId) ? 600 : "normal" }}>
-                  {isPlaceholderExpense(appIdVal || target.appId) ? "Placeholder" : (appIdVal || target.appId)}
+                <span style={{ fontFamily: isPlaceholderExpense(appIdVal || target.appId) ? "inherit" : "monospace", color: isCommissionBlock ? "#3730a3" : isPlaceholderExpense(appIdVal || target.appId) ? "#6b21a8" : "#334155", fontWeight: isPlaceholderExpense(appIdVal || target.appId) ? 600 : "normal" }}>
+                  {isCommissionBlock ? "Managed commission" : isCommBaseBlock ? "Base forecast" : isPlaceholderExpense(appIdVal || target.appId) ? "Placeholder" : (appIdVal || target.appId)}
                 </span>
               </div>
             )}

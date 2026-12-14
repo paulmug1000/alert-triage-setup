@@ -73,7 +73,7 @@ async function invalidatePortalClientCaches_(cleanClientSheetId, rawClientSheetI
   await invalidatePmaClientCache(
     cleanClientSheetId,
     masterSheetId || null,
-    ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
+    ["salaries", "jobs", "invoices", "outgoings", "retainers", "cash", "views"]
   ).catch(() => {});
 
   if (redisClient?.isOpen) {

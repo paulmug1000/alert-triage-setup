@@ -49,7 +49,7 @@ function isTaskRestrictedForUser_(alertType, taskMeta, sessionUser) {
   if (sessionUser?.isAdmin) return false;
   const isAdminOnly = !!taskMeta?.isAdminOnly || ADMIN_ONLY_ALERT_TYPES.has(alertType);
   if (isAdminOnly) return true;
-  if (!canViewSalariesAndDividends(sessionUser) && alertType === "salary_forecast_in_actual_month") {
+  if (!canViewSalariesAndDividends(sessionUser) && (alertType === "salary_forecast_in_actual_month" || alertType === "unlinked_commission_payee")) {
     return true;
   }
   return false;

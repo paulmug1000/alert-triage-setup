@@ -1,0 +1,500 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import Module, { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+import ts from "typescript";
+import { resetOfflineHarness } from "./helpers/offline-harness.mjs";
+
+resetOfflineHarness();
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const require = createRequire(import.meta.url);
+
+function createSupabasePayloadStub({
+  tenantKeyInfo = null,
+  employees = [],
+  contractors = [],
+  agreements = [],
+  instalments = [],
+  aliases = [],
+  jobs = [],
+  series = [],
+} = {}) {
+  const tables = {
+    pulse_tenant_key_info: tenantKeyInfo ? [tenantKeyInfo] : [],
+    pulse_employees: employees,
+    pulse_outgoing_items: contractors,
+    pulse_job_commissions: agreements,
+    pulse_job_commission_instalments: instalments,
+    pulse_commission_payee_aliases: aliases,
+    pulse_jobs: jobs,
+    pulse_retainer_series: series,
+  };
+
+  function makeQuery(tableName) {
+    let rows = [...(tables[tableName] || [])];
+    let rangeBounds = null;
+    const filters = [];
+
+    const runFilter = () => {
+      let out = [...rows];
+      for (const f of filters) {
+        if (f.op === "eq") out = out.filter((r) => r?.[f.col] === f.val);
+      }
+      if (rangeBounds) {
+        out = out.slice(rangeBounds[0], rangeBounds[1] + 1);
+      }
+      return out;
+    };
+
+    const q = {
+      select: () => q,
+      eq: (col, val) => {
+        filters.push({ op: "eq", col, val });
+        return q;
+      },
+      order: () => q,
+      limit: (n) => {
+        rows = rows.slice(0, n);
+        return q;
+      },
+      range: (from, to) => {
+        rangeBounds = [from, to];
+        return q;
+      },
+      maybeSingle: async () => {
+        const res = runFilter();
+        return { data: res[0] || null, error: null };
+      },
+      single: async () => {
+        const res = runFilter();
+        return { data: res[0] || null, error: null };
+      },
+      then: (resolve, reject) => Promise.resolve({ data: runFilter(), error: null }).then(resolve, reject),
+    };
+    return q;
+  }
+
+  return {
+    from: (tableName) => makeQuery(tableName),
+  };
+}
+
+function withMockedFrontendLoader(fn) {
+  const origResolve = Module._resolveFilename;
+  const origLoad = Module._load;
+  const origJsx = require.extensions[".jsx"];
+  const origJs = require.extensions[".js"];
+  const origConsoleError = console.error;
+  const loadedFiles = [];
+
+  const compileFile = (mod, filename) => {
+    const src = fs.readFileSync(filename, "utf8");
+    const out = ts.transpileModule(src, {
+      fileName: filename,
+      compilerOptions: {
+        jsx: ts.JsxEmit.React,
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2020,
+        esModuleInterop: true,
+        allowJs: true,
+      },
+    });
+    loadedFiles.push(filename);
+    mod._compile(out.outputText, filename);
+  };
+
+  Module._resolveFilename = function (request, parent, isMain, options) {
+    if (
+      request === "next/router" ||
+      request === "next/head" ||
+      request === "next/link" ||
+      request === "next/dynamic" ||
+      request.endsWith("/hooks/useAuth") ||
+      request.endsWith("/hooks/useAppGlobals")
+    ) {
+      return `__mock_${request}__`;
+    }
+    try {
+      return origResolve.call(this, request, parent, isMain, options);
+    } catch (err) {
+      if (request.startsWith(".") && parent?.filename) {
+        const base = path.resolve(path.dirname(parent.filename), request);
+        for (const ext of [".jsx", ".js", "/index.jsx", "/index.js"]) {
+          if (fs.existsSync(base + ext)) return base + ext;
+        }
+      }
+      throw err;
+    }
+  };
+
+  Module._load = function (request, parent, isMain) {
+    if (request === "next/router") {
+      return {
+        useRouter: () => ({
+          isReady: true,
+          pathname: "/portal",
+          asPath: "/portal",
+          query: {},
+          push: () => Promise.resolve(),
+          replace: () => Promise.resolve(),
+          prefetch: () => Promise.resolve(),
+        }),
+      };
+    }
+    if (request === "next/head" || request === "next/link") {
+      return ({ children }) => children || null;
+    }
+    if (request === "next/dynamic") {
+      return () => () => null;
+    }
+    if (request.endsWith("/hooks/useAuth")) {
+      return {
+        useAuth: () => ({
+          user: { email: "admin@pulse.test", role: "Admin", isAdmin: true, isReadOnly: false },
+          isAuthenticated: true,
+          authChecking: false,
+        }),
+      };
+    }
+    if (request.endsWith("/hooks/useAppGlobals")) {
+      return {
+        useAppGlobals: () => ({
+          invalidateCachedClientData: () => {},
+          activePmaClient: null,
+        }),
+      };
+    }
+    return origLoad.call(this, request, parent, isMain);
+  };
+
+  require.extensions[".jsx"] = compileFile;
+  require.extensions[".js"] = function (mod, filename) {
+    if (filename.includes("node_modules")) return origJs(mod, filename);
+    return compileFile(mod, filename);
+  };
+
+  console.error = (...args) => {
+    const first = String(args[0] || "");
+    if (first.includes("non-boolean attribute `jsx`") || first.includes("non-boolean attribute `global`")) {
+      return;
+    }
+    origConsoleError(...args);
+  };
+
+  try {
+    return fn();
+  } finally {
+    console.error = origConsoleError;
+    Module._resolveFilename = origResolve;
+    Module._load = origLoad;
+    if (origJsx) require.extensions[".jsx"] = origJsx;
+    else delete require.extensions[".jsx"];
+    require.extensions[".js"] = origJs;
+    for (const f of loadedFiles) {
+      delete require.cache[f];
+    }
+  }
+}
+
+test("Cat103: loadClientCommissionsPayload builds seriesTotalsBySeriesId, collapses series deals, and Senior (Restricted) redacts details", async () => {
+  const { loadClientCommissionsPayload, redactCommissionsPayloadForUser } = await import(
+    "../../services/commissionsService.js"
+  );
+
+  const clientId = "11111111-1111-4111-8111-111111111111";
+  const seriesId = "22222222-2222-4222-8222-222222222222";
+  const jobInSeriesId = "33333333-3333-4333-8333-333333333333";
+  const standardJobId = "44444444-4444-4444-8444-444444444444";
+  const copiedPipelineJobId = "55555555-5555-4555-8555-555555555555";
+  const empId = "66666666-6666-4666-8666-666666666666";
+  const agrSeriesId = "77777777-7777-4777-8777-777777777777";
+  const agrJobId = "88888888-8888-4888-8888-888888888888";
+
+  const supabaseStub = createSupabasePayloadStub({
+    tenantKeyInfo: {
+      client_id: clientId,
+      client_name: "Acme Studio",
+      key_info_extra: { commissions: { enabled: true, portalMenuVisible: "auto" } },
+    },
+    employees: [{ id: empId, client_id: clientId, employee_name: "Sam Jones", role_title: "BD Lead", delivery_pct: 0 }],
+    contractors: [],
+    series: [
+      {
+        id: seriesId,
+        client_id: clientId,
+        tab_type: "confirmed",
+        series_type: "variable",
+        customer_name: "Alpha Corp",
+        series_name: "Monthly Advisory",
+        project_code: "AC-01",
+        base_revenue: 5000,
+        base_direct_costs: 500,
+      },
+    ],
+    jobs: [
+      {
+        id: jobInSeriesId,
+        client_id: clientId,
+        tab_type: "confirmed",
+        customer_name: "Alpha Corp",
+        job_name: "Monthly Advisory - Jan",
+        revenue: 5000,
+        direct_costs: 500,
+        recharged_expenses: 0,
+        retainer_series_id: seriesId,
+        copied_to_confirmed: "",
+      },
+      {
+        id: standardJobId,
+        client_id: clientId,
+        tab_type: "pipeline",
+        customer_name: "Beta Ltd",
+        job_name: "Website Overhaul",
+        project_code: "BL-02",
+        revenue: 20000,
+        direct_costs: 2000,
+        recharged_expenses: 0,
+        likelihood_pct: 0.5,
+        copied_to_confirmed: "",
+      },
+      {
+        id: copiedPipelineJobId,
+        client_id: clientId,
+        tab_type: "pipeline",
+        customer_name: "Beta Ltd",
+        job_name: "Copied Pipeline Job",
+        revenue: 1000,
+        direct_costs: 0,
+        recharged_expenses: 0,
+        likelihood_pct: 0.5,
+        copied_to_confirmed: "Yes",
+      },
+    ],
+    agreements: [
+      {
+        id: agrSeriesId,
+        client_id: clientId,
+        job_id: null,
+        retainer_series_id: seriesId,
+        tab_type: "confirmed",
+        payee_type: "employee",
+        employee_id: empId,
+        outgoing_item_id: null,
+        payee_display_name: "Sam Jones",
+        calc_basis: "pct_fee_revenue",
+        rate_pct: 0.1,
+        fixed_amount: 0,
+        payment_trigger: "on_confirmation",
+        retainer_duration_mode: "ongoing",
+        sort_order: 1,
+      },
+      {
+        id: agrJobId,
+        client_id: clientId,
+        job_id: standardJobId,
+        retainer_series_id: null,
+        tab_type: "pipeline",
+        payee_type: "employee",
+        employee_id: empId,
+        outgoing_item_id: null,
+        payee_display_name: "Sam Jones",
+        calc_basis: "fixed_amount",
+        rate_pct: 0,
+        fixed_amount: 1000,
+        payment_trigger: "on_confirmation",
+        sort_order: 2,
+      },
+    ],
+    instalments: [
+      {
+        id: "99999999-9999-4999-8999-999999999991",
+        client_id: clientId,
+        commission_id: agrSeriesId,
+        job_id: jobInSeriesId,
+        status: "scheduled",
+        scheduled_ym: "2026-06",
+        unweighted_amount: 500,
+        likelihood_pct: 1,
+        effective_amount: 500,
+      },
+      {
+        id: "99999999-9999-4999-8999-999999999992",
+        client_id: clientId,
+        commission_id: agrJobId,
+        job_id: standardJobId,
+        status: "pipeline",
+        scheduled_ym: "2026-07",
+        unweighted_amount: 1000,
+        likelihood_pct: 0.5,
+        effective_amount: 500,
+      },
+    ],
+  });
+
+  const payload = await loadClientCommissionsPayload({
+    clientId,
+    clientName: "Acme Studio",
+    supabase: supabaseStub,
+  });
+
+  assert.equal(payload.schemaReady, true);
+  assert.equal(payload.seriesTotalsBySeriesId[seriesId].totalEffectiveCommission, 500);
+  assert.equal(payload.seriesTotalsBySeriesId[seriesId].agreementCount, 1);
+  assert.equal(payload.jobTotalsByJobId[standardJobId].totalUnweightedCommission, 1000);
+  assert.equal(payload.jobTotalsByJobId[standardJobId].totalEffectiveCommission, 500);
+
+  // Deals list must collapse variable retainer jobs under series and omit copied-to-confirmed pipeline jobs
+  assert.equal(payload.deals.length, 2);
+  assert.ok(payload.deals.some((d) => d.dealKey === `series:${seriesId}` && d.isVariableRetainer === true));
+  assert.ok(payload.deals.some((d) => d.dealKey === `job:${standardJobId}`));
+  assert.ok(!payload.deals.some((d) => d.jobId === copiedPipelineJobId));
+
+  // Senior (Restricted) redaction keeps aggregate totals only
+  const seniorView = redactCommissionsPayloadForUser(payload, {
+    role: "Senior (Restricted)",
+    isSenior: true,
+    isAdmin: false,
+  });
+  assert.equal(seniorView.restricted, true);
+  assert.equal(seniorView.agreements, undefined);
+  assert.equal(seniorView.instalments, undefined);
+  assert.equal(seniorView.deals, undefined);
+  assert.equal(seniorView.employees, undefined);
+  assert.equal(seniorView.seriesTotalsBySeriesId[seriesId].totalEffectiveCommission, 500);
+  assert.equal(seniorView.jobTotalsByJobId[standardJobId].totalEffectiveCommission, 500);
+
+  // Full Standard user retains agreements/deals without Admin-only mutation of original payload
+  const standardView = redactCommissionsPayloadForUser(payload, {
+    role: "Standard",
+    isAdmin: false,
+  });
+  assert.equal(standardView.agreements.length, 2);
+  assert.equal(standardView.deals.length, 2);
+});
+
+test("Cat103: PMA page title and Portal URL state support commissions", async () => {
+  const { getPmaPageTitle } = await import("../../utils/pmaPageTitle.js");
+  const { normalizePortalViewSlug, VIEW_ALLOWED_PARAM_KEYS } = await import("../../utils/portalUrlState.js");
+
+  assert.equal(getPmaPageTitle({ isAuthenticated: true, activeNav: "commissions" }), "PMA - Commissions");
+  assert.equal(normalizePortalViewSlug("commissions"), "commissions");
+  assert.ok(VIEW_ALLOWED_PARAM_KEYS.commissions.includes("section"));
+  assert.ok(VIEW_ALLOWED_PARAM_KEYS.commissions.includes("status"));
+  assert.ok(VIEW_ALLOWED_PARAM_KEYS.commissions.includes("payee"));
+});
+
+test("Cat103: Stage 2 UI components render cleanly via SSR", () => {
+  const htmlResults = withMockedFrontendLoader(() => {
+    const React = require("react");
+    const ReactDOMServer = require("react-dom/server");
+    const CommissionsView = require(path.join(ROOT, "components/CommissionsView.jsx")).default;
+    const PortalCommissionsView = require(path.join(ROOT, "components/portal/PortalCommissionsView.jsx")).default;
+    const JobCommissionsModal = require(path.join(ROOT, "components/JobCommissionsModal.jsx")).default;
+
+    const pmaNoClientHtml = ReactDOMServer.renderToStaticMarkup(
+      React.createElement(CommissionsView, {
+        allOutgoingsClients: [{ clientId: "c1", clientName: "Acme" }, { clientId: "c2", clientName: "Beta" }],
+        styles: { button: {}, buttonSecondary: {} },
+      })
+    );
+
+    const portalStandardHtml = ReactDOMServer.renderToStaticMarkup(
+      React.createElement(PortalCommissionsView, {
+        clientId: "11111111-1111-4111-8111-111111111111",
+        clientName: "Acme Studio",
+        syncUrl: false,
+      })
+    );
+
+    const portalRestrictedHtml = ReactDOMServer.renderToStaticMarkup(
+      React.createElement(PortalCommissionsView, {
+        clientId: "11111111-1111-4111-8111-111111111111",
+        clientName: "Acme Studio",
+        isSeniorRestricted: true,
+        syncUrl: false,
+      })
+    );
+
+    const modalHtml = ReactDOMServer.renderToStaticMarkup(
+      React.createElement(JobCommissionsModal, {
+        isOpen: true,
+        onClose: () => {},
+        surface: "portal",
+        clientId: "11111111-1111-4111-8111-111111111111",
+        clientName: "Acme Studio",
+        deal: {
+          jobId: "44444444-4444-4444-8444-444444444444",
+          tabType: "confirmed",
+          customerName: "Alpha Corp",
+          jobName: "Brand Sprint",
+          feeRevenue: 10000,
+          directCosts: 1000,
+        },
+        commissionsData: {
+          schemaReady: true,
+          settings: { defaultPaymentTrigger: "on_client_payment" },
+          agreements: [],
+          instalments: [],
+          employees: [{ id: "e1", name: "Sam Jones" }],
+          contractors: [{ id: "c1", name: "Partner Co" }],
+          deals: [],
+          jobTotalsByJobId: {},
+          seriesTotalsBySeriesId: {},
+        },
+      })
+    );
+
+    return { pmaNoClientHtml, portalStandardHtml, portalRestrictedHtml, modalHtml };
+  });
+
+  assert.match(htmlResults.pmaNoClientHtml, /Commissions/);
+  assert.match(htmlResults.portalStandardHtml, /Commissions/);
+  assert.match(htmlResults.portalRestrictedHtml, /unavailable for your permission level/i);
+  assert.match(htmlResults.modalHtml, /Job commissions|Brand Sprint/);
+});
+
+test("Cat103: Rule 11/13/15 security & UI invariants across Stage 2 files", () => {
+  const EMOJI_RE = /[\u{1F300}-\u{1FAFF}]/u;
+  const PORTAL_SPREAD_RE = /\b(spreadsheet|google sheet|master sheet|client sheet|recon sheet|keyinfo|invcomp|dircomp|crmcomp|plcomp|timecomp|confcalcs|pipecalcs|outgnotes|datachgalert|open in sheets)\b/i;
+
+  const newUiFiles = [
+    "components/CommissionsView.jsx",
+    "components/JobCommissionsModal.jsx",
+    "components/portal/PortalCommissionsView.jsx",
+  ];
+  for (const rel of newUiFiles) {
+    const src = fs.readFileSync(path.join(ROOT, rel), "utf8");
+    assert.equal(EMOJI_RE.test(src), false, `${rel} must not contain decorative emojis (Rule 11)`);
+  }
+
+  const portalCommissionSrc = fs.readFileSync(
+    path.join(ROOT, "components/portal/PortalCommissionsView.jsx"),
+    "utf8"
+  );
+  assert.equal(
+    PORTAL_SPREAD_RE.test(portalCommissionSrc),
+    false,
+    "PortalCommissionsView.jsx must contain zero Rule 13 spreadsheet jargon"
+  );
+
+  // Verify Senior (Restricted) gating on Portal navigation & view switching
+  const portalShellSrc = fs.readFileSync(path.join(ROOT, "components/portal/PortalShell.jsx"), "utf8");
+  const portalIndexSrc = fs.readFileSync(path.join(ROOT, "pages/portal/index.jsx"), "utf8");
+  assert.ok(portalShellSrc.includes("hasCommissions") && portalShellSrc.includes("!isSeniorRestricted"));
+  assert.ok(portalIndexSrc.includes('activeView === "commissions" && !isSeniorRestricted'));
+
+  // Verify PLACE-COMM- managed blocks are locked from accidental edit/delete in both Outgoings & Portal Outgoings
+  for (const rel of [
+    "components/OutgoingsView.jsx",
+    "components/OutgoingsEditModal.jsx",
+    "components/OutgoingsDetailModal.jsx",
+    "components/portal/PortalOutgoingsView.jsx",
+    "components/portal/ContractorExpenseModal.jsx",
+  ]) {
+    const src = fs.readFileSync(path.join(ROOT, rel), "utf8");
+    assert.ok(src.includes("PLACE-COMM-"), `${rel} must handle PLACE-COMM- managed commission entries`);
+  }
+});

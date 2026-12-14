@@ -1265,7 +1265,7 @@ export async function handleGetPrecomputed(req, res, sheets) {
       const allowSalaries = canViewSalariesAndDividends(sessionUser);
       const isAllowedAlert = a => {
         const aType = a.alertType || a.flagType || a.type;
-        if (!allowSalaries && aType === "salary_forecast_in_actual_month") return false;
+        if (!allowSalaries && (aType === "salary_forecast_in_actual_month" || aType === "unlinked_commission_payee")) return false;
         return assignedList.some(assigned => matchesClientName(assigned, a.clientName)) &&
           !ADMIN_ONLY_ALERT_TYPES.has(aType);
       };

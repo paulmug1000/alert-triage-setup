@@ -14,6 +14,7 @@ import { invalidateMgmtRepCache } from "./mgmtRepEngine.js";
 import { computeAndPersistNativeMasterComparisons, loadPersistedOrEvaluateMasterComparisonTab } from "./nativeMasterComparisonService.js";
 import { importPayrollMonthDirect } from "./relationalViewsService.js";
 import { loadClientProfitShareContextForMonth } from "./profitShareContextHelper.js";
+import { loadClientPayrollCommissionsPromptForMonth } from "./commissionsService.js";
 import { loadTenantKeyInfo, computeFyCalendar } from "./tenantKeyInfoService.js";
 import {
   buildPayrollValidationReport,
@@ -1485,6 +1486,22 @@ Return ONLY valid JSON matching the exact schema below:
       }
     }
 
+    let commissionsPrompt = null;
+    if (
+      writeResult.writeSuccess &&
+      payrollSupaCtx?.clientId &&
+      targetMonthKey &&
+      canViewSalariesAndDividends(sessionUser)
+    ) {
+      commissionsPrompt = await loadClientPayrollCommissionsPromptForMonth({
+        clientId: payrollSupaCtx.clientId,
+        clientName: resolvedClientName,
+        monthKey: targetMonthKey,
+        monthLabel: targetMonthStr,
+        importedEmployees: writeResult.importedEmployees || [],
+      }).catch(() => null);
+    }
+
     if (writeResult.writeSuccess && writeResult.updateCount > 0 && resolvedClientName && targetMonthKey) {
       await recordEomPayrollImport_(sheets, automationCommanderSheetId, resolvedClientName, targetMonthKey, {
         updateCount: writeResult.updateCount,
@@ -1502,6 +1519,7 @@ Return ONLY valid JSON matching the exact schema below:
         extractedData,
         profitSharePrompt,
         eaPrompt,
+        commissionsPrompt,
         ...writeResult,
       });
     }
@@ -1521,6 +1539,7 @@ Return ONLY valid JSON matching the exact schema below:
       extractedData,
       profitSharePrompt,
       eaPrompt,
+      commissionsPrompt,
       ...writeResult,
     });
   } catch (err) {

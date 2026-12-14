@@ -75,7 +75,7 @@ export default async function handler(req, res) {
       return res.status(403).json({ success: false, error: "Read-only session cannot modify CRM mappings." });
     }
     const reqClientId = String(req.body?.clientId || "").trim();
-    let { clientName = "", masterSheetId = "", fieldMappings, jobDefinitions } = req.body || {};
+    let { clientName = "", masterSheetId = "", fieldMappings, jobDefinitions, commissionFieldMappings } = req.body || {};
     if ((!reqClientId && !clientName) || !Array.isArray(fieldMappings)) {
       return res.status(400).json({ success: false, error: "Missing required clientId/clientName or fieldMappings payload." });
     }
@@ -103,7 +103,8 @@ export default async function handler(req, res) {
         clientName,
         masterSheetId,
         fieldMappings,
-        jobDefinitions
+        jobDefinitions,
+        commissionFieldMappings,
       });
       return res.status(200).json(result);
     } catch (err) {

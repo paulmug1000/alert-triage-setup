@@ -275,7 +275,7 @@ export async function handleGetAlerts(req, res) {
       const allowSalaries = canViewSalariesAndDividends(sessionUser);
       const isAllowedAlert = (a) => {
         const aType = a.alertType || a.flagType || a.type;
-        if (!allowSalaries && aType === "salary_forecast_in_actual_month") return false;
+        if (!allowSalaries && (aType === "salary_forecast_in_actual_month" || aType === "unlinked_commission_payee")) return false;
         return assignedList.some(assigned => matchesClientName(assigned, a.clientName)) &&
           !ADMIN_ONLY_ALERT_TYPES.has(aType);
       };
@@ -2625,7 +2625,7 @@ export async function handleGetIgnoredAlerts(req, res, sheets) {
       ignoredAlerts = ignoredAlerts.filter(a =>
         assignedList.some(assigned => matchesClientName(assigned, a.clientName)) &&
         !ADMIN_ONLY_ALERT_TYPES.has(a.alertType) &&
-        (allowSalaries || a.alertType !== "salary_forecast_in_actual_month")
+        (allowSalaries || (a.alertType !== "salary_forecast_in_actual_month" && a.alertType !== "unlinked_commission_payee"))
       );
     }
 
@@ -2733,7 +2733,7 @@ export async function handleGetProactiveAlerts(req, res, sheets) {
       const assignedList = Array.isArray(sessionUser.assignedClients) ? sessionUser.assignedClients : [];
       const allowSalaries = canViewSalariesAndDividends(sessionUser);
       active = active.filter(a => {
-        if (!allowSalaries && a.alertType === "salary_forecast_in_actual_month") return false;
+        if (!allowSalaries && (a.alertType === "salary_forecast_in_actual_month" || a.alertType === "unlinked_commission_payee")) return false;
         return assignedList.some(assigned => matchesClientName(assigned, a.clientName)) &&
           !ADMIN_ONLY_ALERT_TYPES.has(a.alertType);
       });

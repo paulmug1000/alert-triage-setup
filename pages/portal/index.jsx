@@ -58,6 +58,9 @@ const PortalOutgoingsView = dynamic(() => import("../../components/portal/Portal
 const PortalSalariesView = dynamic(() => import("../../components/portal/PortalSalariesView"), {
   loading: () => <PortalTableSkeleton title="Salaries" columns={6} />,
 });
+const PortalCommissionsView = dynamic(() => import("../../components/portal/PortalCommissionsView"), {
+  loading: () => <PortalTableSkeleton title="Commissions" columns={6} />,
+});
 const PortalNBToFindView = dynamic(() => import("../../components/portal/PortalNBToFindView"), {
   loading: () => <PortalTableSkeleton title="New business to find" columns={5} />,
 });
@@ -318,6 +321,7 @@ export default function PortalPage({
 
   // Budget Views data state (Budget Overview, Budget Variance)
   const [budgetData, setBudgetData] = useState(null);
+  const [commissionsActivatedLocal, setCommissionsActivatedLocal] = useState(false);
   const [loadingBudget, setLoadingBudget] = useState(false);
   const [budgetError, setBudgetError] = useState(null);
 
@@ -450,6 +454,7 @@ export default function PortalPage({
       setBudgetError(null);
       setLeadSourceData(null);
       setLeadSourceError(null);
+      setCommissionsActivatedLocal(false);
       fetchPayload(selectedClient, false);
     } else if (!ssrSilentRevalidatedRef.current && initialPayload) {
       ssrSilentRevalidatedRef.current = true;
@@ -1425,6 +1430,7 @@ export default function PortalPage({
     setInvoicesData(null);
     setLoadingInvoices(false);
     setInvoicesError(null);
+    setCommissionsActivatedLocal(false);
 
     inFlightDirectCostsClientIdRef.current = null;
     directCostsLoadingVisibleRef.current = false;
@@ -1548,6 +1554,7 @@ export default function PortalPage({
     setInvoicesData(null);
     setLoadingInvoices(false);
     setInvoicesError(null);
+    setCommissionsActivatedLocal(false);
 
     inFlightDirectCostsClientIdRef.current = null;
     directCostsLoadingVisibleRef.current = false;
@@ -1669,6 +1676,24 @@ export default function PortalPage({
   const hasLeadSourceAnalysis = payload
     ? Boolean(payload.clientInfo?.hasLeadSourceAnalysis ?? payload.hasLeadSourceAnalysis)
     : false;
+  const commissionsEnabled = payload
+    ? Boolean(
+        payload.featureFlags?.commissionsEnabled ??
+          payload.clientInfo?.commissionsEnabled ??
+          payload.commissionsEnabled ??
+          true
+      )
+    : true;
+  const hasCommissions = payload
+    ? Boolean(
+        !isSeniorRestricted &&
+          commissionsEnabled &&
+          (payload.featureFlags?.showCommissions ??
+            payload.clientInfo?.showCommissions ??
+            payload.showCommissions ??
+            commissionsActivatedLocal)
+      )
+    : false;
   const rawMode = payload?.clientInfo?.mode || payload?.mode || keyData?.mode || "Revenue";
   const rawDirectCostsMode =
     payload?.clientInfo?.directCostsMode ||
@@ -1768,7 +1793,7 @@ export default function PortalPage({
 
   // Guard salaries & dividends for senior restricted users
   useEffect(() => {
-    if (isSeniorRestricted && (activeView === "salaries" || activeView === "dividends")) {
+    if (isSeniorRestricted && (activeView === "salaries" || activeView === "dividends" || activeView === "commissions")) {
       fallbackViewToMonth();
     }
   }, [isSeniorRestricted, activeView, fallbackViewToMonth]);
@@ -1955,6 +1980,7 @@ export default function PortalPage({
         hasBudget={hasBudget}
         hasCash={hasCash}
         hasLeadSourceAnalysis={hasLeadSourceAnalysis}
+        hasCommissions={hasCommissions}
         isPassThroughMode={isPassThroughMode}
         setupStatus={setupStatus}
         onPreviewSetup={isAdminOrManager ? () => setIsPreviewSetup(true) : null}
@@ -2123,6 +2149,13 @@ export default function PortalPage({
                     setActiveView(targetView);
                   }}
                   isReadOnly={isReadOnly}
+                  isSeniorRestricted={isSeniorRestricted}
+                  commissionsEnabled={commissionsEnabled}
+                  onCommissionsChanged={() => {
+                    setCommissionsActivatedLocal(true);
+                    handleRefreshKeyData();
+                    if (selectedClient) fetchPayload(selectedClient, true);
+                  }}
                 />
               )}
 
@@ -2155,6 +2188,13 @@ export default function PortalPage({
                     setActiveView("jobs");
                   }}
                   isReadOnly={isReadOnly}
+                  isSeniorRestricted={isSeniorRestricted}
+                  commissionsEnabled={commissionsEnabled}
+                  onCommissionsChanged={() => {
+                    setCommissionsActivatedLocal(true);
+                    handleRefreshKeyData();
+                    if (selectedClient) fetchPayload(selectedClient, true);
+                  }}
                 />
               )}
 
@@ -2282,6 +2322,42 @@ export default function PortalPage({
                 />
               )}
 
+              {activeView === "commissions" && !isSeniorRestricted && (
+                <PortalCommissionsView
+                  key={selectedClient?.clientId || "commissions"}
+                  clientName={selectedClient?.clientName || "Client"}
+                  clientId={selectedClient?.clientId}
+                  currencySymbol={currencySymbol}
+                  thousandsSeparator={thousandsSeparator}
+                  isReadOnly={isReadOnly}
+                  isSeniorRestricted={isSeniorRestricted}
+                  isSysAdmin={Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin"))}
+                  onNavigateToJob={({ jobName, customerName, stage } = {}) => {
+                    const qStr = String(jobName || customerName || "").trim();
+                    if (typeof window !== "undefined") {
+                      try {
+                        const baseUrl = buildPortalViewSwitchUrl(
+                          window.location.pathname,
+                          window.location.search,
+                          "jobs",
+                          { stripViewParams: true }
+                        );
+                        const u = new URL(baseUrl, window.location.origin);
+                        if (stage === "pipeline") u.searchParams.set("stage", "pipeline");
+                        if (qStr) u.searchParams.set("q", qStr);
+                        window.history.pushState({ view: "jobs" }, "", `${u.pathname}${u.search}`);
+                      } catch { }
+                    }
+                    setActiveView("jobs");
+                  }}
+                  onCommissionsChanged={() => {
+                    setCommissionsActivatedLocal(true);
+                    handleRefreshKeyData();
+                    if (selectedClient) fetchPayload(selectedClient, true);
+                  }}
+                />
+              )}
+
               {activeView === "nbtofind" && (
                 <PortalNBToFindView
                   key={selectedClient?.clientId || "nbtofind"}
@@ -2294,6 +2370,13 @@ export default function PortalPage({
                   error={keyDataError}
                   onRefresh={handleRefreshKeyData}
                   isReadOnly={isReadOnly}
+                  isSeniorRestricted={isSeniorRestricted}
+                  commissionsEnabled={commissionsEnabled}
+                  onCommissionsChanged={() => {
+                    setCommissionsActivatedLocal(true);
+                    handleRefreshKeyData();
+                    if (selectedClient) fetchPayload(selectedClient, true);
+                  }}
                 />
               )}
 
@@ -2374,7 +2457,7 @@ export default function PortalPage({
                 />
               )}
 
-              {!["month", "dashboard", "ytd", "perfBreakdown", "cash", "cashBreakdown", "jobs", "invoices", "passthrough", "contractors", "expenses", "salaries", "dividends", "nbtofind", "scenarios", "leadSourceAnalysis", "viewBudget", "budgetVariance"].includes(activeView) && (
+              {!["month", "dashboard", "ytd", "perfBreakdown", "cash", "cashBreakdown", "jobs", "invoices", "passthrough", "contractors", "expenses", "salaries", "commissions", "dividends", "nbtofind", "scenarios", "leadSourceAnalysis", "viewBudget", "budgetVariance"].includes(activeView) && (
                 <div
                   style={{
                     background: "#ffffff",
@@ -2436,6 +2519,7 @@ function getViewTitle(key) {
     contractors: "Contractors",
     expenses: "Expenses",
     salaries: "Salaries",
+    commissions: "Commissions",
     dividends: "Dividends",
     nbtofind: "New business to find",
     scenarios: "Scenario planning",

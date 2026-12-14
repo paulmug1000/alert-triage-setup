@@ -19,6 +19,7 @@
  */
 
 import { colLetterToNum } from "./sheetUtils.js";
+import { parseDateToExcelSerial } from "./calcEngine/jobVectors.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
 import { normalizeCellForStorage } from "./utils/sheetValueUtils.js";
 import {
@@ -764,7 +765,11 @@ export function syncAndEvaluatePureJobFormulas_({
     const cIdx = jobFieldToCol[fName];
     if (!Number.isInteger(cIdx)) continue;
     const exactNum = evaluatedJob.semantic_formulas?._exact?.[fName];
-    const compatVal = typeof exactNum === "number" && Number.isFinite(exactNum) ? exactNum : evaluatedJob[fName];
+    let compatVal = typeof exactNum === "number" && Number.isFinite(exactNum) ? exactNum : evaluatedJob[fName];
+    if (typeof compatVal === "string" && compatVal.trim() !== "" && /date/i.test(fName) && !/err_check/i.test(fName)) {
+      const ser = parseDateToExcelSerial(compatVal);
+      if (ser !== null && Number.isFinite(ser)) compatVal = ser;
+    }
     if (compatVal === "" || compatVal === null || compatVal === undefined) {
       delete evaluatedJob.raw_scalars[String(cIdx)];
     } else {

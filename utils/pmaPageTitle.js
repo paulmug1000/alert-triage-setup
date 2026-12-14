@@ -111,6 +111,8 @@ export function getPmaPageTitle({
       return "PMA - Retainers";
     case "salaries":
       return "PMA - Salaries";
+    case "commissions":
+      return "PMA - Commissions";
     case "expenses":
       return "PMA - Expenses";
     case "nbtofind":

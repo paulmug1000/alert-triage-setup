@@ -729,6 +729,21 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
           ? formatSalaryTwoDecCurrency_(empNetNum, monthCurrencySym)
           : "";
 
+        const commMap =
+          relEmp?.raw_scalars?._commissionForecastByYm && typeof relEmp.raw_scalars._commissionForecastByYm === "object"
+            ? relEmp.raw_scalars._commissionForecastByYm
+            : null;
+        const commEntry =
+          !isActual && isoMonth && commMap && Object.prototype.hasOwnProperty.call(commMap, isoMonth)
+            ? commMap[isoMonth]
+            : null;
+        const commAmt = commEntry ? Math.round((Number(commEntry.totalCommission) || 0) * 100) / 100 : 0;
+        const commBase = commAmt > 0 ? Math.round((Number(commEntry.baseSalary) || 0) * 100) / 100 : 0;
+        const hasCommissionForecast = commAmt > 0;
+        const isManualForecastOverride = Boolean(
+          isForecastOverride && (!hasCommissionForecast || Math.abs(empSalaryNum - (commBase + commAmt)) >= 0.02)
+        );
+
         employeeAmounts.push({
           employeeIndex: i,
           sheetRow: emp.sheetRow,
@@ -736,6 +751,12 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
           name: emp.name,
           isActual,
           isForecastOverride,
+          isManualForecastOverride,
+          hasCommissionForecast,
+          commissionAmount: commAmt,
+          commissionFormatted: hasCommissionForecast ? formatSalaryTwoDecCurrency_(commAmt, monthCurrencySym) : "",
+          commissionBaseSalary: commBase,
+          commissionItems: hasCommissionForecast && Array.isArray(commEntry?.items) ? commEntry.items : [],
           type: isActual ? "actual" : isForecastOverride ? "forecast_override" : "forecast",
           defaultForecastSalary: fcRow[colOffset + 0] ?? "",
           salary,
@@ -787,6 +808,20 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
         const hasAny = Math.abs(empSalaryNum) + Math.abs(empEeNicNum) + Math.abs(empErNicNum) + Math.abs(empPayeNum) > 0;
         const empNetNum = hasAny ? computeSalaryNetPaymentNumeric_(empSalaryNum, empEeNicNum, empStudLoanNum, empEePenNum, empPayeNum) : 0;
         const fmtVal = (v) => (hasAny ? formatSalaryTwoDecCurrency_(v, monthCurrencySym) : "");
+        const commMapOv =
+          oe.raw_scalars?._commissionForecastByYm && typeof oe.raw_scalars._commissionForecastByYm === "object"
+            ? oe.raw_scalars._commissionForecastByYm
+            : null;
+        const commEntryOv =
+          !isActual && isoMonth && commMapOv && Object.prototype.hasOwnProperty.call(commMapOv, isoMonth)
+            ? commMapOv[isoMonth]
+            : null;
+        const commAmtOv = commEntryOv ? Math.round((Number(commEntryOv.totalCommission) || 0) * 100) / 100 : 0;
+        const commBaseOv = commAmtOv > 0 ? Math.round((Number(commEntryOv.baseSalary) || 0) * 100) / 100 : 0;
+        const hasCommOv = commAmtOv > 0;
+        const isManualOvOv = Boolean(
+          isForecastOverride && (!hasCommOv || Math.abs(empSalaryNum - (commBaseOv + commAmtOv)) >= 0.02)
+        );
         employeeAmounts.push({
           employeeIndex: oi,
           sheetRow: null,
@@ -794,6 +829,12 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
           name: emp.name,
           isActual,
           isForecastOverride,
+          isManualForecastOverride: isManualOvOv,
+          hasCommissionForecast: hasCommOv,
+          commissionAmount: commAmtOv,
+          commissionFormatted: hasCommOv ? formatSalaryTwoDecCurrency_(commAmtOv, monthCurrencySym) : "",
+          commissionBaseSalary: commBaseOv,
+          commissionItems: hasCommOv && Array.isArray(commEntryOv?.items) ? commEntryOv.items : [],
           type: isActual ? "actual" : isForecastOverride ? "forecast_override" : "forecast",
           defaultForecastSalary: isoMonth && ymFc[`${isoMonth}:salary`] != null ? formatSalaryTwoDecCurrency_(Number(ymFc[`${isoMonth}:salary`]) || 0, monthCurrencySym) : "",
           salary: fmtVal(empSalaryNum),

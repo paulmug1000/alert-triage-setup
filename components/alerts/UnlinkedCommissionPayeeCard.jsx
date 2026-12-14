@@ -1,0 +1,318 @@
+import React, { useState, useEffect } from "react";
+
+function fmtMoney(amount) {
+  const num = Number(amount);
+  const safe = Number.isFinite(num) ? num : 0;
+  return `£${safe.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+/**
+ * One-click payee alias resolution card for `unlinked_commission_payee` alerts on `/pma/alerts`.
+ * Strict sentence case and zero decorative emojis (Rule 11).
+ */
+export default function UnlinkedCommissionPayeeCard({
+  alert,
+  user = null,
+  clientId = "",
+  clientName = "",
+  sessionId = "",
+  invalidateCachedClientData = null,
+  onResolved = null,
+  onOpenCommissions = null,
+}) {
+  const m = alert?.metadata || {};
+  const resolvedClientId = clientId || m.clientId || alert?.clientId || alert?.pulseClientId || "";
+  const resolvedClientName = clientName || alert?.clientName || "";
+  const aliasRaw = String(m.aliasRaw || alert?.aliasRaw || "Unassigned payee").trim();
+  const agreementCount = Number(m.agreementCount ?? alert?.agreementCount ?? 0) || 1;
+  const totalEffectiveAmount = Number(m.totalEffectiveAmount ?? alert?.totalEffectiveAmount ?? 0);
+  const deals = Array.isArray(m.deals) ? m.deals : [];
+
+  const canEdit = Boolean(
+    user &&
+      !user.isReadOnly &&
+      (user.isAdmin || user.role === "Admin" || user.role === "ClientManager")
+  );
+
+  const [mode, setMode] = useState("contractor"); // contractor | employee | new_contractor
+  const [contractors, setContractors] = useState(() =>
+    Array.isArray(m.contractorOptions) ? m.contractorOptions : []
+  );
+  const [employees, setEmployees] = useState(() =>
+    Array.isArray(m.employeeOptions) ? m.employeeOptions : []
+  );
+  const [selectedContractorId, setSelectedContractorId] = useState("");
+  const [selectedEmployeeId, setSelectedEmployeeId] = useState("");
+  const [newContractorName, setNewContractorName] = useState(aliasRaw);
+  const [newContractorVat, setNewContractorVat] = useState("No");
+  const [newContractorDeliveryPct, setNewContractorDeliveryPct] = useState("100");
+  const [saving, setSaving] = useState(false);
+  const [feedback, setFeedback] = useState(null);
+
+  useEffect(() => {
+    setNewContractorName(aliasRaw);
+  }, [aliasRaw]);
+
+  useEffect(() => {
+    if (!canEdit || !resolvedClientId) return;
+    if (contractors.length > 0 || employees.length > 0) return;
+    let cancelled = false;
+    fetch(
+      `/api/pma/commissions?clientId=${encodeURIComponent(resolvedClientId)}&clientName=${encodeURIComponent(resolvedClientName)}`
+    )
+      .then((res) => res.json().catch(() => ({})))
+      .then((d) => {
+        if (cancelled || !d?.success) return;
+        if (Array.isArray(d.contractors)) setContractors(d.contractors);
+        if (Array.isArray(d.employees)) setEmployees(d.employees);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [canEdit, resolvedClientId, resolvedClientName, contractors.length, employees.length]);
+
+  if (!alert) return null;
+
+  const handleLinkPayee = async () => {
+    if (!canEdit || saving) return;
+    if (mode === "contractor" && !selectedContractorId) {
+      setFeedback({ type: "error", text: "Select a contractor to link." });
+      return;
+    }
+    if (mode === "employee" && !selectedEmployeeId) {
+      setFeedback({ type: "error", text: "Select an employee to link." });
+      return;
+    }
+    if (mode === "new_contractor" && !String(newContractorName || "").trim()) {
+      setFeedback({ type: "error", text: "Enter a contractor name." });
+      return;
+    }
+
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const bodyPayload = {
+        action: "upsert_alias",
+        ...(resolvedClientId ? { clientId: resolvedClientId } : {}),
+        clientName: resolvedClientName,
+        aliasRaw,
+        payeeType: mode === "employee" ? "employee" : "contractor",
+        employeeId: mode === "employee" ? selectedEmployeeId : null,
+        outgoingItemId: mode === "contractor" ? selectedContractorId : null,
+        ...(mode === "new_contractor"
+          ? {
+              newContractorName: newContractorName.trim(),
+              newContractorVat,
+              newContractorDeliveryPct: Math.max(0, Math.min(100, parseFloat(newContractorDeliveryPct) || 100)) / 100,
+            }
+          : {}),
+      };
+
+      const res = await fetch("/api/pma/commissions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(bodyPayload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data?.success === false) {
+        throw new Error(data?.error || "Failed to link commission payee.");
+      }
+
+      if (alert.alertKey) {
+        await fetch("/api/triage", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "resolve_proactive_alert",
+            alertKey: alert.alertKey,
+            ...(resolvedClientId ? { clientId: resolvedClientId } : {}),
+            clientName: resolvedClientName,
+            sessionId,
+            alertData: alert,
+            rowIndex: alert.rowIndex,
+            resolution: `Linked commission payee alias ${aliasRaw}`,
+          }),
+        }).catch(() => {});
+      }
+
+      invalidateCachedClientData?.(resolvedClientId || resolvedClientName);
+      setFeedback({
+        type: "success",
+        text: `Linked "${aliasRaw}" and updated forecasts.`,
+      });
+      if (typeof onResolved === "function") {
+        setTimeout(() => onResolved(alert), 650);
+      }
+    } catch (err) {
+      setFeedback({ type: "error", text: err?.message || "Failed to link payee." });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div style={{ fontSize: "12px", color: "#475569", display: "flex", flexDirection: "column", gap: "6px", marginTop: "4px", marginBottom: "6px" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+        <span>
+          <strong>CRM payee name:</strong> {aliasRaw}
+        </span>
+        <span style={{ padding: "1px 8px", borderRadius: "999px", fontSize: "11px", fontWeight: 600, background: "#fef2f2", color: "#b91c1c", border: "1px solid #fecaca" }}>
+          {agreementCount} {agreementCount === 1 ? "agreement" : "agreements"} · {fmtMoney(totalEffectiveAmount)}
+        </span>
+      </div>
+
+      {deals.length > 0 && (
+        <div style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "6px", padding: "7px 10px", display: "flex", flexDirection: "column", gap: "3px" }}>
+          {deals.slice(0, 5).map((d, idx) => (
+            <div key={d.commissionId || idx} style={{ display: "flex", justifyContent: "space-between", gap: "10px", fontSize: "11.5px" }}>
+              <span style={{ color: "#1e293b", fontWeight: 500 }}>
+                {d.customerName ? `${d.customerName} — ` : ""}{d.jobName || "Untitled job"}
+                <span style={{ color: "#64748b", fontWeight: 400 }}> ({d.tabType === "pipeline" ? "Pipeline" : "Confirmed"})</span>
+              </span>
+              <span style={{ fontWeight: 600, color: "#0f172a", whiteSpace: "nowrap" }}>{fmtMoney(d.effectiveAmount)}</span>
+            </div>
+          ))}
+          {deals.length > 5 && (
+            <div style={{ fontSize: "11px", color: "#64748b" }}>
+              and {deals.length - 5} more deal{deals.length - 5 === 1 ? "" : "s"}
+            </div>
+          )}
+        </div>
+      )}
+
+      {canEdit && (
+        <div style={{ marginTop: "4px", padding: "10px 12px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", display: "flex", flexDirection: "column", gap: "8px" }}>
+          <div style={{ display: "flex", gap: "12px", flexWrap: "wrap", fontSize: "12px", fontWeight: 600, color: "#334155" }}>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: "4px", cursor: "pointer" }}>
+              <input type="radio" name={`comm-link-mode-${alert.alertKey}`} checked={mode === "contractor"} onChange={() => setMode("contractor")} />
+              <span>Link to contractor</span>
+            </label>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: "4px", cursor: "pointer" }}>
+              <input type="radio" name={`comm-link-mode-${alert.alertKey}`} checked={mode === "employee"} onChange={() => setMode("employee")} />
+              <span>Link to employee</span>
+            </label>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: "4px", cursor: "pointer" }}>
+              <input type="radio" name={`comm-link-mode-${alert.alertKey}`} checked={mode === "new_contractor"} onChange={() => setMode("new_contractor")} />
+              <span>Create new contractor</span>
+            </label>
+          </div>
+
+          <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
+            {mode === "contractor" && (
+              <select
+                value={selectedContractorId}
+                onChange={(e) => setSelectedContractorId(e.target.value)}
+                disabled={saving}
+                style={{ minWidth: "220px", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", background: "#ffffff" }}
+              >
+                <option value="">Select existing contractor...</option>
+                {contractors.map((c) => (
+                  <option key={c.id} value={c.id}>{c.name}</option>
+                ))}
+              </select>
+            )}
+
+            {mode === "employee" && (
+              <select
+                value={selectedEmployeeId}
+                onChange={(e) => setSelectedEmployeeId(e.target.value)}
+                disabled={saving}
+                style={{ minWidth: "220px", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", background: "#ffffff" }}
+              >
+                <option value="">Select existing employee...</option>
+                {employees.map((emp) => (
+                  <option key={emp.id} value={emp.id}>{emp.name}</option>
+                ))}
+              </select>
+            )}
+
+            {mode === "new_contractor" && (
+              <>
+                <input
+                  type="text"
+                  value={newContractorName}
+                  onChange={(e) => setNewContractorName(e.target.value)}
+                  placeholder="Contractor name"
+                  disabled={saving}
+                  style={{ minWidth: "180px", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", background: "#ffffff" }}
+                />
+                <select
+                  value={newContractorVat}
+                  onChange={(e) => setNewContractorVat(e.target.value)}
+                  disabled={saving}
+                  style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", background: "#ffffff" }}
+                >
+                  <option value="No">VAT: No</option>
+                  <option value="Yes">VAT: Yes</option>
+                </select>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "11.5px", color: "#475569" }}>
+                  <span>Cost of sale %</span>
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    value={newContractorDeliveryPct}
+                    onChange={(e) => setNewContractorDeliveryPct(e.target.value)}
+                    disabled={saving}
+                    style={{ width: "60px", padding: "4px 6px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", background: "#ffffff" }}
+                  />
+                </label>
+              </>
+            )}
+
+            <button
+              type="button"
+              className="triage-btn"
+              disabled={saving}
+              onClick={handleLinkPayee}
+              style={{
+                padding: "5px 12px",
+                borderRadius: "5px",
+                border: "none",
+                background: "#023f98",
+                color: "#ffffff",
+                fontSize: "12px",
+                fontWeight: 600,
+                cursor: saving ? "wait" : "pointer",
+                opacity: saving ? 0.7 : 1,
+              }}
+            >
+              {saving
+                ? "Linking..."
+                : mode === "new_contractor"
+                  ? "Create contractor & link"
+                  : "Save alias & link"}
+            </button>
+
+            {typeof onOpenCommissions === "function" && (
+              <button
+                type="button"
+                className="triage-btn"
+                onClick={onOpenCommissions}
+                style={{
+                  padding: "5px 10px",
+                  borderRadius: "5px",
+                  border: "1px solid #cbd5e1",
+                  background: "#ffffff",
+                  color: "#334155",
+                  fontSize: "12px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                Open commissions
+              </button>
+            )}
+          </div>
+
+          {feedback && (
+            <div style={{ fontSize: "12px", fontWeight: 600, color: feedback.type === "error" ? "#dc2626" : "#15803d" }}>
+              {feedback.text}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -30,6 +30,7 @@ export function isPlaceholderExpenseId_(id) {
   const s = String(id).toUpperCase();
   return (
     s.includes("PLACE-EXP") ||
+    s.includes("PLACE-COMM") ||
     s.includes("MANUAL-EXP") ||
     s.includes("MANUAL-ENTRY") ||
     s.includes("UNRECON-GAP") ||

@@ -58,6 +58,8 @@ import PlaceholderPill, {
   generatePlaceholderInvoiceRef,
   generatePlaceholderExpenseId
 } from "../PlaceholderPill";
+import JobCommissionsModal from "../JobCommissionsModal";
+import { useClientCommissions } from "../../hooks/useClientCommissions";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import {
@@ -195,6 +197,9 @@ export default function PortalJobsView({
   onNavigateToDirectCost,
   isPassThroughMode = false,
   isReadOnly = false,
+  isSeniorRestricted = false,
+  commissionsEnabled = true,
+  onCommissionsChanged = null,
 }) {
   const [filterType, setFilterType] = useState("all"); // 'all' | 'confirmed' | 'pipeline' | 'project' | 'retainer'
   const [periodPreset, setPeriodPreset] = useState("all");
@@ -233,6 +238,47 @@ export default function PortalJobsView({
   const [moveJobSearch, setMoveJobSearch] = useState("");
   const [isMovingInvoice, setIsMovingInvoice] = useState(false);
   const [crmWarningPrompt, setCrmWarningPrompt] = useState(null); // { type: "duplicate" | "renewal", job }
+  const [commissionsModalDeal, setCommissionsModalDeal] = useState(null);
+
+  const {
+    data: commissionsData,
+    reload: reloadCommissions,
+    getDealCommissionSummary,
+    getDealAgreements,
+  } = useClientCommissions({
+    clientId: clientId || "",
+    clientName: clientName || "",
+    surface: "portal",
+    isSeniorRestricted,
+    enabled: Boolean(clientId && commissionsEnabled !== false),
+  });
+
+  const buildPortalCommissionDealTarget = (jobObj) => {
+    const revNum = typeof jobObj?.revNum === "number" && !Number.isNaN(jobObj.revNum)
+      ? jobObj.revNum
+      : (parseMoney(jobObj?.revenue, thousandsSeparator) || 0);
+    const dcNum = typeof jobObj?.costsNum === "number" && !Number.isNaN(jobObj.costsNum)
+      ? jobObj.costsNum
+      : (parseMoney(jobObj?.directCosts, thousandsSeparator) || 0);
+    const rechNum = parseMoney(jobObj?.rechargedExpenses, thousandsSeparator) || 0;
+    const isRet = String(jobObj?.projectRetainer || "").toLowerCase().includes("retainer") || Boolean(jobObj?.isVariableRetainerSeries);
+    const likParsed = parseFloat(String(jobObj?.likelihood || "50").replace(/[%,\s]/g, "")) || 0;
+    const likFraction = String(jobObj?.type || "").toLowerCase() === "confirmed" ? 1 : Math.max(0, Math.min(1, likParsed > 1 ? likParsed / 100 : likParsed));
+    return {
+      jobId: jobObj?.jobUuid || null,
+      retainerSeriesId: jobObj?.retainerSeriesId || null,
+      tabType: String(jobObj?.type || "").toLowerCase() === "pipeline" ? "pipeline" : "confirmed",
+      isRetainer: isRet,
+      isVariableRetainer: Boolean(jobObj?.isVariableRetainerSeries || jobObj?.isVariableRetainer),
+      customerName: jobObj?.client || "",
+      jobName: jobObj?.seriesName || jobObj?.jobName || "",
+      projectCode: jobObj?.projectCode || "",
+      feeRevenue: revNum,
+      rechargedExpenses: rechNum,
+      directCosts: dcNum,
+      likelihoodPct: likFraction,
+    };
+  };
   const [customModalHeading, setCustomModalHeading] = useState(null);
   const [assignModalType, setAssignModalType] = useState(null); // null | "invoice" | "directCost"
   const [viewingInvoiceDetails, setViewingInvoiceDetails] = useState(null);
@@ -817,6 +863,8 @@ export default function PortalJobsView({
       grouped.push({
         ...firstM,
         id: `varret_${firstM.rowNumber || 0}_${seriesName}`,
+        jobUuid: firstM.jobUuid || null,
+        retainerSeriesId: mList.find((m) => m.retainerSeriesId)?.retainerSeriesId || firstM.retainerSeriesId || null,
         client: firstM.client,
         jobName: seriesName,
         seriesName,
@@ -1079,12 +1127,25 @@ export default function PortalJobsView({
         if (cB !== cA) return sortBy === "costsDesc" ? cB - cA : cA - cB;
         return compareDatesWithBlankLast(getSortDateTs(a.startDate), getSortDateTs(b.startDate), false);
       }
+      if (sortBy === "marginDesc" || sortBy === "marginAsc") {
+        const getNetMargin = (item) => {
+          const rev = getRevVal(item);
+          const dc = getCostsVal(item);
+          const cs = getDealCommissionSummary(item);
+          const comm = Number(cs?.totalUnweightedCommission) || 0;
+          return rev - dc - comm;
+        };
+        const mA = getNetMargin(a);
+        const mB = getNetMargin(b);
+        if (mB !== mA) return sortBy === "marginDesc" ? mB - mA : mA - mB;
+        return compareDatesWithBlankLast(getSortDateTs(a.startDate), getSortDateTs(b.startDate), false);
+      }
       // Default: Start date (ascending)
       return compareDatesWithBlankLast(getSortDateTs(a.startDate), getSortDateTs(b.startDate), true);
     });
 
     return list;
-  }, [baseVisibleJobs, periodAndSearchJobs, filterType, sortBy]);
+  }, [baseVisibleJobs, periodAndSearchJobs, filterType, sortBy, getDealCommissionSummary]);
 
   const filteredJobsSummary = useMemo(() => {
     let totalRevenue = 0;
@@ -1171,6 +1232,8 @@ export default function PortalJobsView({
       "revAsc",
       "costsDesc",
       "costsAsc",
+      "marginDesc",
+      "marginAsc",
     ]);
     setSortBy(matchedSort || "startDateAsc");
 
@@ -3349,6 +3412,8 @@ export default function PortalJobsView({
               <option value="revDesc">Revenue (highest first)</option>
               <option value="revAsc">Revenue (lowest first)</option>
               <option value="costsDesc">Direct costs (highest first)</option>
+              <option value="marginDesc">Margin (highest first)</option>
+              <option value="marginAsc">Margin (lowest first)</option>
               <option value="clientAsc">Client (A–Z)</option>
               <option value="jobNameAsc">Job name (A–Z)</option>
               <option value="statusAsc">Status</option>
@@ -3396,19 +3461,20 @@ export default function PortalJobsView({
             <thead style={{ background: "#0047AB" }}>
               <tr style={{ background: "#0047AB", color: "#ffffff" }}>
                 {[
-                  { base: "status", label: "Status", width: "12%", align: "left", defaultDir: "asc", pad: "10px 10px" },
-                  { base: "client", label: "Client", width: "12%", align: "left", defaultDir: "asc", pad: "10px 12px" },
-                  { base: "jobName", label: "Job name", width: "15%", align: "left", defaultDir: "asc", pad: "10px 12px" },
-                  { base: "type", label: "Type", width: "7.5%", align: "center", defaultDir: "asc", pad: "10px 8px" },
-                  { base: "rev", label: "Revenue", width: "11%", align: "right", defaultDir: "desc", pad: "10px 10px" },
-                  { base: "costs", label: "Direct costs", width: "10%", align: "right", defaultDir: "desc", pad: "10px 10px" },
-                  { base: "startDate", label: "Start date", width: "8.5%", align: "center", defaultDir: "asc", pad: "10px 8px" },
-                  { base: "endDate", label: "End date", width: "8.5%", align: "center", defaultDir: "desc", pad: "10px 8px" },
-                  { base: "likelihood", label: "Likelihood", width: "7.5%", align: "center", defaultDir: "desc", pad: "10px 8px" },
+                  { base: "status", label: "Status", width: "10.5%", align: "left", defaultDir: "asc", pad: "10px 10px" },
+                  { base: "client", label: "Client", width: "11%", align: "left", defaultDir: "asc", pad: "10px 12px" },
+                  { base: "jobName", label: "Job name", width: "14%", align: "left", defaultDir: "asc", pad: "10px 12px" },
+                  { base: "type", label: "Type", width: "7%", align: "center", defaultDir: "asc", pad: "10px 8px" },
+                  { base: "rev", label: "Revenue", width: "10%", align: "right", defaultDir: "desc", pad: "10px 10px" },
+                  { base: "costs", label: "Direct costs", width: "9%", align: "right", defaultDir: "desc", pad: "10px 10px" },
+                  { base: "margin", label: "Margin", width: "10.5%", align: "right", defaultDir: "desc", pad: "10px 10px", title: "Gross margin and margin after commission" },
+                  { base: "startDate", label: "Start date", width: "7.5%", align: "center", defaultDir: "asc", pad: "10px 8px" },
+                  { base: "endDate", label: "End date", width: "7.5%", align: "center", defaultDir: "desc", pad: "10px 8px" },
+                  { base: "likelihood", label: "Likelihood", width: "6.5%", align: "center", defaultDir: "desc", pad: "10px 8px" },
                   {
                     base: "dateConf",
                     label: "Date added",
-                    width: "8%",
+                    width: "6.5%",
                     align: "center",
                     defaultDir: "desc",
                     pad: "10px 6px",
@@ -3462,7 +3528,7 @@ export default function PortalJobsView({
             <tbody>
               {paginatedJobs.length === 0 ? (
                 <tr>
-                  <td colSpan={10} style={{ padding: "3rem", textAlign: "center", color: "#64748b", fontSize: "14px" }}>
+                  <td colSpan={11} style={{ padding: "3rem", textAlign: "center", color: "#64748b", fontSize: "14px" }}>
                     <div>No jobs match your search or filter criteria.</div>
                     {((!showCompletedJobs && hiddenCompletedCount > 0) || periodPreset !== "all") && (
                       <div style={{ marginTop: "10px", display: "inline-flex", gap: "8px", flexWrap: "wrap", justifyContent: "center" }}>
@@ -3820,6 +3886,75 @@ export default function PortalJobsView({
                         {formatGBP(job.directCosts)}
                       </td>
 
+                      {/* Margin & Commissions */}
+                      {(() => {
+                        const dealTarget = buildPortalCommissionDealTarget(job);
+                        const commSummary = commissionsEnabled !== false ? getDealCommissionSummary(dealTarget) : null;
+                        const feeRevN = dealTarget.feeRevenue;
+                        const dcN = dealTarget.directCosts;
+                        const gpN = Math.round((feeRevN - dcN) * 100) / 100;
+                        const gpPct = feeRevN > 0 ? Math.round((gpN / feeRevN) * 100) : null;
+                        const commN = Number(commSummary?.totalUnweightedCommission) || 0;
+                        const hasComm = Boolean(commSummary && (commSummary.agreementCount > 0 || commN > 0));
+                        const netPN = Math.round((gpN - commN) * 100) / 100;
+                        const netPct = !dealTarget.isRetainer && feeRevN > 0 ? Math.round((netPN / feeRevN) * 100) : null;
+                        const canOpenComm = Boolean(!isSeniorRestricted && commissionsEnabled !== false && (dealTarget.jobId || dealTarget.retainerSeriesId));
+                        return (
+                          <td style={{ padding: "10px 10px", textAlign: "right", fontVariantNumeric: "tabular-nums", verticalAlign: "middle" }}>
+                            <div style={{ fontWeight: 700, fontSize: "13px", color: gpN >= 0 ? "#0f172a" : "#b91c1c" }}>
+                              {formatGBP(gpN)}
+                              {gpPct !== null ? <span style={{ fontSize: "11px", fontWeight: 500, color: "#64748b", marginLeft: "4px" }}>({gpPct}%)</span> : null}
+                            </div>
+                            {hasComm && (
+                              <div style={{ marginTop: "3px", display: "flex", flexDirection: "column", alignItems: "flex-end", gap: "2px" }}>
+                                {canOpenComm ? (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setCommissionsModalDeal(dealTarget);
+                                    }}
+                                    style={{
+                                      padding: "1px 6px",
+                                      borderRadius: "6px",
+                                      border: "1px solid #c7d2fe",
+                                      background: "#eef2ff",
+                                      color: "#3730a3",
+                                      fontSize: "10.5px",
+                                      fontWeight: 600,
+                                      cursor: "pointer",
+                                      whiteSpace: "nowrap",
+                                    }}
+                                  >
+                                    Comm: {formatGBP(commN)}
+                                  </button>
+                                ) : (
+                                  <span
+                                    style={{
+                                      padding: "1px 6px",
+                                      borderRadius: "6px",
+                                      border: "1px solid #c7d2fe",
+                                      background: "#eef2ff",
+                                      color: "#3730a3",
+                                      fontSize: "10.5px",
+                                      fontWeight: 600,
+                                      whiteSpace: "nowrap",
+                                    }}
+                                  >
+                                    Comm: {formatGBP(commN)}
+                                  </span>
+                                )}
+                                {netPct !== null && (
+                                  <div style={{ fontSize: "10.5px", color: netPN >= 0 ? "#166534" : "#b91c1c", fontWeight: 600 }}>
+                                    After comm: {netPct}%
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </td>
+                        );
+                      })()}
+
                       {/* Start Date */}
                       <td style={{ padding: "10px 12px", textAlign: "center", color: "#64748b", fontSize: "12.5px", whiteSpace: "nowrap" }}>
                         {formatDateDdMmmYy(job.startDate)}
@@ -4156,8 +4291,25 @@ export default function PortalJobsView({
                         </span>
                       </div>
 
-                      <div style={{ fontSize: "12px", color: "#64748b", fontVariantNumeric: "tabular-nums" }}>
-                        Direct costs: <strong style={{ color: "#334155" }}>{formatGBP(job.directCosts)}</strong>
+                      <div style={{ fontSize: "12px", color: "#64748b", fontVariantNumeric: "tabular-nums", textAlign: "right" }}>
+                        <div>Direct costs: <strong style={{ color: "#334155" }}>{formatGBP(job.directCosts)}</strong></div>
+                        {(() => {
+                          const mDeal = buildPortalCommissionDealTarget(job);
+                          const mComm = commissionsEnabled !== false ? getDealCommissionSummary(mDeal) : null;
+                          const gpM = Math.round((mDeal.feeRevenue - mDeal.directCosts) * 100) / 100;
+                          const commAmt = Number(mComm?.totalUnweightedCommission) || 0;
+                          const netM = Math.round((gpM - commAmt) * 100) / 100;
+                          return (
+                            <div style={{ fontSize: "11.5px", marginTop: "2px" }}>
+                              Margin: <strong style={{ color: gpM >= 0 ? "#0f172a" : "#b91c1c" }}>{formatGBP(gpM)}</strong>
+                              {commAmt > 0 ? (
+                                <span style={{ color: "#3730a3", fontWeight: 600 }}>
+                                  {!mDeal.isRetainer ? ` · After comm: ${formatGBP(netM)}` : ` · Comm: ${formatGBP(commAmt)}`}
+                                </span>
+                              ) : null}
+                            </div>
+                          );
+                        })()}
                       </div>
                     </div>
 
@@ -7689,6 +7841,91 @@ export default function PortalJobsView({
                     </div>
                   </div>
 
+                  {/* Commissions section inside Edit Job modal */}
+                  {commissionsEnabled !== false && (() => {
+                    const modalDeal = buildPortalCommissionDealTarget(editingJob);
+                    const modalCommSummary = getDealCommissionSummary(modalDeal);
+                    const modalAgreements = isSeniorRestricted ? [] : getDealAgreements(modalDeal);
+                    const commTotal = Number(modalCommSummary?.totalUnweightedCommission) || 0;
+                    const gpVal = Math.round((modalDeal.feeRevenue - modalDeal.directCosts) * 100) / 100;
+                    const netVal = Math.round((gpVal - commTotal) * 100) / 100;
+                    const netPctVal = !modalDeal.isRetainer && modalDeal.feeRevenue > 0 ? Math.round((netVal / modalDeal.feeRevenue) * 100) : null;
+                    const canManageDeal = Boolean(modalDeal.jobId || modalDeal.retainerSeriesId);
+
+                    if (isSeniorRestricted) {
+                      if (commTotal <= 0) return null;
+                      return (
+                        <div style={{ padding: "0.75rem 1rem", background: "#eef2ff", border: "1px solid #c7d2fe", borderRadius: "8px", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
+                          <div style={{ fontSize: "12.5px", fontWeight: 600, color: "#3730a3" }}>
+                            Total commission: {formatGBP(commTotal)}
+                          </div>
+                          {!modalDeal.isRetainer && (
+                            <div style={{ fontSize: "12.5px", fontWeight: 600, color: netVal >= 0 ? "#166534" : "#b91c1c" }}>
+                              Margin after commission: {formatGBP(netVal)}{netPctVal !== null ? ` (${netPctVal}%)` : ""}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    }
+
+                    return (
+                      <div style={{ padding: "0.85rem 1rem", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "8px", display: "flex", flexDirection: "column", gap: "8px" }}>
+                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
+                          <div>
+                            <div style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
+                              Commissions ({modalAgreements.length})
+                            </div>
+                            <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "2px" }}>
+                              {commTotal > 0
+                                ? `Total commission: ${formatGBP(commTotal)}${!modalDeal.isRetainer ? ` · Margin after commission: ${formatGBP(netVal)}${netPctVal !== null ? ` (${netPctVal}%)` : ""}` : ""}`
+                                : canManageDeal
+                                  ? "No commissions attached yet."
+                                  : "Save this new job first before adding a commission."}
+                            </div>
+                          </div>
+                          {!isReadOnly && canManageDeal && (
+                            <button
+                              type="button"
+                              onClick={() => setCommissionsModalDeal(modalDeal)}
+                              style={{
+                                padding: "6px 12px",
+                                borderRadius: "6px",
+                                border: "1px solid #c7d2fe",
+                                background: "#eef2ff",
+                                color: "#3730a3",
+                                fontSize: "12px",
+                                fontWeight: 600,
+                                cursor: "pointer",
+                              }}
+                            >
+                              {modalAgreements.length > 0 ? "Manage commissions" : "Add commission"}
+                            </button>
+                          )}
+                        </div>
+                        {modalAgreements.length > 0 && (
+                          <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
+                            {modalAgreements.map((a) => (
+                              <span
+                                key={a.id}
+                                style={{
+                                  padding: "3px 8px",
+                                  borderRadius: "6px",
+                                  background: "#ffffff",
+                                  border: "1px solid #cbd5e1",
+                                  fontSize: "11.5px",
+                                  color: "#1e293b",
+                                  fontWeight: 500,
+                                }}
+                              >
+                                {a.payeeDisplayName}: <strong>{formatGBP(a.calculatedTotal)}</strong>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+
                 </fieldset>
               </form>
             </div>
@@ -8537,6 +8774,27 @@ export default function PortalJobsView({
           />
         );
       })()}
+
+      {!isSeniorRestricted && commissionsEnabled !== false && (
+        <JobCommissionsModal
+          isOpen={Boolean(commissionsModalDeal)}
+          onClose={() => setCommissionsModalDeal(null)}
+          surface="portal"
+          clientId={clientId || ""}
+          clientName={clientName || ""}
+          deal={commissionsModalDeal}
+          commissionsData={commissionsData}
+          currencySymbol={currencySymbol}
+          thousandsSeparator={thousandsSeparator}
+          isReadOnly={isReadOnly}
+          isSysAdmin={false}
+          onSaved={async () => {
+            await reloadCommissions({ silent: true });
+            onRefresh?.();
+            await onCommissionsChanged?.();
+          }}
+        />
+      )}
 
       <style jsx>{`
         .portal-mobile-sort-row,

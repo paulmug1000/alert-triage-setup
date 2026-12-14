@@ -275,6 +275,8 @@ export default function ToolsView({
     dismissPayrollProfitSharePrompt,
     applyPayrollEaActual,
     dismissPayrollEaPrompt,
+    reconcilePayrollCommissions,
+    dismissPayrollCommissionsPrompt,
     toolsFileStats
   } = useTools({
     allOutgoingsClients,
@@ -292,6 +294,9 @@ export default function ToolsView({
   const [eaInputs, setEaInputs] = useState({});
   const [applyingEaId, setApplyingEaId] = useState(null);
   const [eaErrors, setEaErrors] = useState({});
+  const [reconcilingCommKey, setReconcilingCommKey] = useState(null);
+  const [commPromptErrors, setCommPromptErrors] = useState({});
+  const [eomPayableCommissionsByClient, setEomPayableCommissionsByClient] = useState({});
 
   const categoryLabels = {
     grossPay: "Gross pay", eeNic: "Ee NIC", erNic: "Er NIC",
@@ -324,6 +329,7 @@ export default function ToolsView({
       setEomDefaultTasks(cached.defaultTasks || []);
       setEomClientSettings(cached.excludedClients || []);
       setEomTemplates(cached.templates || []);
+      setEomPayableCommissionsByClient(cached.payableCommissionsByClient || {});
       setEomStatusLoading(false);
     } else {
       setEomStatusLoading(true);
@@ -347,17 +353,20 @@ export default function ToolsView({
           const nextDefaults = d.defaultTasks || [];
           const nextExcluded = d.excludedClients || [];
           const nextTemplates = d.templates || [];
+          const nextPayableComm = d.payableCommissionsByClient || {};
           setEomAllTasks(nextTasks);
           setEomStatusOverrides(nextStatuses);
           setEomDefaultTasks(nextDefaults);
           setEomClientSettings(nextExcluded);
           setEomTemplates(nextTemplates);
+          setEomPayableCommissionsByClient(nextPayableComm);
           _eomBootstrapCacheByMonth.set(bootstrapKey, {
             tasks: nextTasks,
             statusOverrides: nextStatuses,
             defaultTasks: nextDefaults,
             excludedClients: nextExcluded,
             templates: nextTemplates,
+            payableCommissionsByClient: nextPayableComm,
             cachedAt: Date.now(),
           });
         } else if (!cached) {
@@ -2100,11 +2109,34 @@ export default function ToolsView({
                               )}
                               {t.templateId && <span style={{ marginLeft: "6px", fontSize: "10px", color: "#888", fontWeight: "400" }}>(shared)</span>}
                               {t.linkedFunction === "salaries" && (
-                                <button onClick={() => setEomSubView("payroll")}
-                                  className="eom-task-action-btn"
-                                  style={{ marginLeft: "8px", padding: "2px 8px", background: "#eef4ff", border: "1px solid #cfe0ff", borderRadius: "10px", color: "#0066cc", cursor: "pointer", fontSize: "10px", fontWeight: "600" }}>
-                                  Import payroll →
-                                </button>
+                                <>
+                                  <button onClick={() => setEomSubView("payroll")}
+                                    className="eom-task-action-btn"
+                                    style={{ marginLeft: "8px", padding: "2px 8px", background: "#eef4ff", border: "1px solid #cfe0ff", borderRadius: "10px", color: "#0066cc", cursor: "pointer", fontSize: "10px", fontWeight: "600" }}>
+                                    Import payroll →
+                                  </button>
+                                  {eomPayableCommissionsByClient[c.clientName]?.count > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setEomSubView("payroll")}
+                                      className="eom-task-action-btn"
+                                      title="Employee commissions payable for this payroll period — reconcile during payroll import"
+                                      style={{
+                                        marginLeft: "6px",
+                                        padding: "2px 8px",
+                                        background: "#eef2ff",
+                                        border: "1px solid #c7d2fe",
+                                        borderRadius: "10px",
+                                        color: "#3730a3",
+                                        cursor: "pointer",
+                                        fontSize: "10px",
+                                        fontWeight: "600",
+                                      }}
+                                    >
+                                      Commissions payable: {fmtCurrency(eomPayableCommissionsByClient[c.clientName].totalAmount)} ({eomPayableCommissionsByClient[c.clientName].count})
+                                    </button>
+                                  )}
+                                </>
                               )}
                               {t.linkedFunction === "time_import" && isAdmin && (
                                 <button onClick={() => openTimeImportFromTaskList(eomMonthKey)}
@@ -2907,11 +2939,34 @@ export default function ToolsView({
                       )}
                       {t.templateId && <span style={{ marginLeft: "6px", fontSize: "10px", color: "#888", fontWeight: "400" }}>(shared)</span>}
                       {t.linkedFunction === "salaries" && (
-                        <button onClick={() => setEomSubView("payroll")}
-                          className="eom-task-action-btn"
-                          style={{ marginLeft: "8px", padding: "2px 8px", background: "#eef4ff", border: "1px solid #cfe0ff", borderRadius: "10px", color: "#0066cc", cursor: "pointer", fontSize: "10px", fontWeight: "600" }}>
-                          Import payroll →
-                        </button>
+                        <>
+                          <button onClick={() => setEomSubView("payroll")}
+                            className="eom-task-action-btn"
+                            style={{ marginLeft: "8px", padding: "2px 8px", background: "#eef4ff", border: "1px solid #cfe0ff", borderRadius: "10px", color: "#0066cc", cursor: "pointer", fontSize: "10px", fontWeight: "600" }}>
+                            Import payroll →
+                          </button>
+                          {eomPayableCommissionsByClient[eomDetailClient]?.count > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setEomSubView("payroll")}
+                              className="eom-task-action-btn"
+                              title="Employee commissions payable for this payroll period — reconcile during payroll import"
+                              style={{
+                                marginLeft: "6px",
+                                padding: "2px 8px",
+                                background: "#eef2ff",
+                                border: "1px solid #c7d2fe",
+                                borderRadius: "10px",
+                                color: "#3730a3",
+                                cursor: "pointer",
+                                fontSize: "10px",
+                                fontWeight: "600",
+                              }}
+                            >
+                              Commissions payable: {fmtCurrency(eomPayableCommissionsByClient[eomDetailClient].totalAmount)} ({eomPayableCommissionsByClient[eomDetailClient].count})
+                            </button>
+                          )}
+                        </>
                       )}
                       {t.linkedFunction === "time_import" && isAdmin && (
                         <button onClick={() => openTimeImportFromTaskList(eomMonthKey)}
@@ -3471,6 +3526,146 @@ export default function ToolsView({
                                   style={{ padding: "5px 10px", background: "#fff", color: "#475569", border: "1px solid #cbd5e1", borderRadius: "5px", cursor: isBusy ? "default" : "pointer", fontSize: "12px", fontWeight: "600" }}
                                 >
                                   {isApplied ? "Dismiss" : "Keep modelled"}
+                                </button>
+                                {errText && <span style={{ fontSize: "12px", color: "#dc2626", fontWeight: "600" }}>{errText}</span>}
+                              </div>
+                            </div>
+                          );
+                        })()}
+
+                        {f.result.commissionsPrompt && !f.result.commissionsPrompt.dismissed && (() => {
+                          const cp = f.result.commissionsPrompt;
+                          const allUnsettledIds = (cp.employees || []).flatMap(emp =>
+                            (emp.instalments || [])
+                              .filter(i => i.status === "payable" || i.status === "scheduled")
+                              .map(i => i.id)
+                          );
+                          const errText = commPromptErrors[f.id] || "";
+                          const runCommAction = async (keySuffix, payload) => {
+                            const opKey = `${f.id}:${keySuffix}`;
+                            setReconcilingCommKey(opKey);
+                            setCommPromptErrors(prev => ({ ...prev, [f.id]: "" }));
+                            try {
+                              await reconcilePayrollCommissions(f.id, payload);
+                            } catch (err) {
+                              setCommPromptErrors(prev => ({ ...prev, [f.id]: err?.message || "Failed to update commission status." }));
+                            } finally {
+                              setReconcilingCommKey(null);
+                            }
+                          };
+                          return (
+                            <div style={{ marginBottom: "14px", background: cp.allSettled ? "#f0fdf4" : "#eef2ff", border: `1px solid ${cp.allSettled ? "#bbf7d0" : "#c7d2fe"}`, borderRadius: "8px", padding: "11px 14px" }}>
+                              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap", marginBottom: "6px" }}>
+                                <div style={{ fontSize: "13px", fontWeight: "700", color: cp.allSettled ? "#166534" : "#3730a3" }}>
+                                  {cp.allSettled
+                                    ? `Employee commissions reconciled for ${cp.monthLabel || f.result.targetMonthStr}`
+                                    : `Employee commissions payable this month (${fmtCurrency(cp.totalPayableAmount)})`}
+                                </div>
+                                {cp.totalPaidAmount > 0 && (
+                                  <span style={{ fontSize: "11.5px", fontWeight: "600", color: "#15803d" }}>
+                                    Paid: {fmtCurrency(cp.totalPaidAmount)}
+                                  </span>
+                                )}
+                              </div>
+                              <div style={{ fontSize: "12px", color: "#334155", lineHeight: "1.45", marginBottom: "10px" }}>
+                                {cp.allSettled
+                                  ? `All scheduled employee commission payouts for ${f.client} (${cp.monthLabel || f.result.targetMonthStr}) have been settled or deferred.`
+                                  : `Confirm which due employee commissions were paid in ${cp.monthLabel || f.result.targetMonthStr} payroll, or defer any unpaid amounts to ${cp.nextMonthLabel}.`}
+                              </div>
+                              <div style={{ display: "flex", flexDirection: "column", gap: "8px", marginBottom: "10px" }}>
+                                {(cp.employees || []).map(emp => (
+                                  <div key={emp.employeeId} style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "6px", padding: "8px 10px" }}>
+                                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "6px", marginBottom: "6px" }}>
+                                      <strong style={{ fontSize: "12.5px", color: "#0f172a" }}>{emp.employeeName}</strong>
+                                      <span style={{ fontSize: "11.5px", color: "#475569" }}>
+                                        {emp.importedGrossPay !== null && emp.importedGrossPay !== undefined
+                                          ? `Imported gross: ${fmtCurrency(emp.importedGrossPay)} · `
+                                          : ""}
+                                        Expected base {fmtCurrency(emp.baseSalaryForecast)} + commission {fmtCurrency((emp.unsettledTotal || 0) + (emp.paidTotal || 0))}
+                                      </span>
+                                    </div>
+                                    <div style={{ display: "flex", flexDirection: "column", gap: "5px" }}>
+                                      {(emp.instalments || []).map(inst => {
+                                        const isSettled = inst.status === "paid" || inst.status === "deferred";
+                                        const isInstBusy = reconcilingCommKey === `${f.id}:${inst.id}` || reconcilingCommKey === `${f.id}:bulk`;
+                                        const badgeBg = inst.status === "paid" ? "#dcfce7" : inst.status === "deferred" ? "#f1f5f9" : inst.status === "payable" ? "#fef3c7" : "#e0f2fe";
+                                        const badgeColor = inst.status === "paid" ? "#166534" : inst.status === "deferred" ? "#475569" : inst.status === "payable" ? "#92400e" : "#0369a1";
+                                        const badgeLabel =
+                                          inst.status === "paid"
+                                            ? "Paid"
+                                            : inst.status === "deferred"
+                                              ? `Deferred to ${cp.nextMonthLabel}`
+                                              : inst.isCarryForward
+                                                ? `Carry-forward (${inst.scheduledLabel})`
+                                                : inst.status === "payable"
+                                                  ? "Payable now"
+                                                  : "Scheduled";
+                                        return (
+                                          <div key={inst.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap", fontSize: "12px", paddingTop: "4px", borderTop: "1px dashed #e2e8f0" }}>
+                                            <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                                              <span style={{ fontWeight: "600", color: "#1e293b" }}>{fmtCurrency(inst.amount)}</span>
+                                              <span style={{ color: "#475569" }}>
+                                                {[inst.customerName, inst.jobName].filter(Boolean).join(" — ") || inst.description || "Job commission"}
+                                              </span>
+                                              <span style={{ padding: "1px 6px", borderRadius: "999px", fontSize: "10.5px", fontWeight: "600", background: badgeBg, color: badgeColor }}>
+                                                {badgeLabel}
+                                              </span>
+                                            </div>
+                                            {!isSettled && (
+                                              <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+                                                <button
+                                                  type="button"
+                                                  disabled={Boolean(reconcilingCommKey)}
+                                                  onClick={() => runCommAction(inst.id, { markPaidIds: [inst.id] })}
+                                                  style={{ padding: "3px 9px", background: "#16a34a", color: "#fff", border: "none", borderRadius: "5px", cursor: reconcilingCommKey ? "default" : "pointer", fontSize: "11px", fontWeight: "600", opacity: isInstBusy ? 0.65 : 1 }}
+                                                >
+                                                  Mark paid
+                                                </button>
+                                                <button
+                                                  type="button"
+                                                  disabled={Boolean(reconcilingCommKey)}
+                                                  onClick={() => runCommAction(inst.id, { deferIds: [inst.id], deferToYm: cp.nextMonthYm })}
+                                                  style={{ padding: "3px 9px", background: "#ffffff", color: "#334155", border: "1px solid #cbd5e1", borderRadius: "5px", cursor: reconcilingCommKey ? "default" : "pointer", fontSize: "11px", fontWeight: "600", opacity: isInstBusy ? 0.65 : 1 }}
+                                                >
+                                                  Defer to {cp.nextMonthLabel}
+                                                </button>
+                                              </div>
+                                            )}
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                              <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                                {allUnsettledIds.length > 0 && (
+                                  <button
+                                    type="button"
+                                    disabled={Boolean(reconcilingCommKey)}
+                                    onClick={() => runCommAction("bulk", { markPaidIds: allUnsettledIds })}
+                                    style={{ padding: "5px 12px", background: "#2563eb", color: "#fff", border: "none", borderRadius: "5px", cursor: reconcilingCommKey ? "default" : "pointer", fontSize: "12px", fontWeight: "600", opacity: reconcilingCommKey === `${f.id}:bulk` ? 0.65 : 1 }}
+                                  >
+                                    {reconcilingCommKey === `${f.id}:bulk` ? "Updating..." : "Mark all paid"}
+                                  </button>
+                                )}
+                                {allUnsettledIds.length > 1 && (
+                                  <button
+                                    type="button"
+                                    disabled={Boolean(reconcilingCommKey)}
+                                    onClick={() => runCommAction("bulk", { deferIds: allUnsettledIds, deferToYm: cp.nextMonthYm })}
+                                    style={{ padding: "5px 10px", background: "#fff", color: "#334155", border: "1px solid #cbd5e1", borderRadius: "5px", cursor: reconcilingCommKey ? "default" : "pointer", fontSize: "12px", fontWeight: "600" }}
+                                  >
+                                    Defer all unpaid to {cp.nextMonthLabel}
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={Boolean(reconcilingCommKey)}
+                                  onClick={() => dismissPayrollCommissionsPrompt(f.id)}
+                                  style={{ padding: "5px 10px", background: "#fff", color: "#475569", border: "1px solid #cbd5e1", borderRadius: "5px", cursor: reconcilingCommKey ? "default" : "pointer", fontSize: "12px", fontWeight: "600" }}
+                                >
+                                  Skip
                                 </button>
                                 {errText && <span style={{ fontSize: "12px", color: "#dc2626", fontWeight: "600" }}>{errText}</span>}
                               </div>

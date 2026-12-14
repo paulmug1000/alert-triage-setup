@@ -125,23 +125,28 @@ export default function ContractorExpenseModal({
 
   if (!isOpen || !contractor) return null;
 
+  const cleanCurrentAppId = String(currentAppId || "").trim().toUpperCase();
+  const isCommissionManaged = !isNew && cleanCurrentAppId.startsWith("PLACE-COMM-");
+  const isCommissionBase = !isNew && cleanCurrentAppId.startsWith("PLACE-EXP-COMMBASE-");
   const isPlaceholder = isNew || isPlaceholderExpense(currentAppId, description, item?.status);
   const isLocked = !isNew && !isPlaceholder && Boolean(currentAppId && String(currentAppId).trim() !== "");
   const isPaid = !isNew && String(item?.status || "").toLowerCase() === "paid";
   const isReadOnlyBlocked = Boolean(isReadOnly || isMonthLocked);
-  const isFieldLocked = isLocked || isPaid || isReadOnlyBlocked;
-  const isSaveBlocked = isPaid || isReadOnlyBlocked;
+  const isFieldLocked = isLocked || isPaid || isReadOnlyBlocked || isCommissionManaged;
+  const isSaveBlocked = isPaid || isReadOnlyBlocked || isCommissionManaged;
   const canViewDetails = Boolean(!isNew && !isPlaceholder && currentAppId && String(currentAppId).trim() !== "");
 
-  const lockTooltip = isReadOnly
-    ? "Read-only session: editing is disabled."
-    : isMonthLocked
-      ? "This month contains actuals and is locked from editing."
-      : isPaid
-        ? "Paid expenses cannot be modified."
-        : isLocked
-          ? "Synced from accounting software. To modify description, amount, VAT, or date, update directly in your accounting software."
-          : undefined;
+  const lockTooltip = isCommissionManaged
+    ? "Managed automatically from job commissions. Update this agreement from Jobs or Commissions."
+    : isReadOnly
+      ? "Read-only session: editing is disabled."
+      : isMonthLocked
+        ? "This month contains actuals and is locked from editing."
+        : isPaid
+          ? "Paid expenses cannot be modified."
+          : isLocked
+            ? "Synced from accounting software. To modify description, amount, VAT, or date, update directly in your accounting software."
+            : undefined;
 
   const isSameBlock = (b) => (item?.appId ? b.appId === item.appId : b === item);
 
@@ -556,6 +561,22 @@ export default function ContractorExpenseModal({
             </div>
           )}
 
+          {isCommissionManaged && (
+            <div
+              style={{
+                background: "#eef2ff",
+                border: "1px solid #c7d2fe",
+                borderRadius: "6px",
+                padding: "8px 12px",
+                color: "#3730a3",
+                fontSize: "12px",
+                fontWeight: 600,
+              }}
+            >
+              Managed automatically from job commissions. Update this agreement from Jobs or Commissions.
+            </div>
+          )}
+
           {isLocked && (
             <div
               style={{
@@ -584,14 +605,14 @@ export default function ContractorExpenseModal({
           <div title={lockTooltip}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "4px" }}>
               <label style={{ ...labelStyle, marginBottom: 0 }}>Description *</label>
-              {isPlaceholder && (
+              {(isCommissionManaged || isPlaceholder) && (
                 <span
                   style={{
                     display: "inline-flex",
                     alignItems: "center",
-                    background: "#f0f9ff",
-                    color: "#0369a1",
-                    border: "1px solid #bae6fd",
+                    background: isCommissionManaged ? "#e0e7ff" : "#f0f9ff",
+                    color: isCommissionManaged ? "#3730a3" : "#0369a1",
+                    border: isCommissionManaged ? "1px solid #a5b4fc" : "1px solid #bae6fd",
                     borderRadius: "12px",
                     padding: "2px 8px",
                     fontSize: "11px",
@@ -599,7 +620,7 @@ export default function ContractorExpenseModal({
                     lineHeight: 1.3,
                   }}
                 >
-                  Placeholder
+                  {isCommissionManaged ? "Managed commission" : isCommissionBase ? "Base forecast" : "Placeholder"}
                 </span>
               )}
             </div>

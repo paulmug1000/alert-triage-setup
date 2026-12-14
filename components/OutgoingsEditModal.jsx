@@ -726,8 +726,9 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
                       for (const b of blocks) {
                         const stLower = String(b.status || "").trim().toLowerCase();
                         const isPaidB = stLower === "paid" || stLower.includes("part-paid (paid)");
+                        const isCommB = String(b.appId || "").trim().toUpperCase().startsWith("PLACE-COMM-");
                         const isRealB = Boolean(b.appId && String(b.appId).trim() !== "" && !isPlaceholderExpense(b.appId));
-                        if (isRealB || isPaidB) {
+                        if (isRealB || isPaidB || isCommB) {
                           lockedList.push(b);
                         } else if (!firstEditable) {
                           firstEditable = b;
@@ -773,21 +774,28 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
         })()}
 
         {blocks.map((b, i) => {
-          const sc = getStatusColour(b.status);
+          const cleanAppId = String(b.appId || "").trim().toUpperCase();
+          const isCommissionBlock = cleanAppId.startsWith("PLACE-COMM-");
+          const isCommBaseBlock = cleanAppId.startsWith("PLACE-EXP-COMMBASE-");
+          const sc = isCommissionBlock
+            ? { bg: "#eef2ff", border: "#a5b4fc", text: "#3730a3", dot: "#4f46e5" }
+            : getStatusColour(b.status);
           const stLower = String(b.status || "").trim().toLowerCase();
           const isPaid = stLower === "paid" || stLower.includes("part-paid (paid)");
           const isRealBill = Boolean(b.appId && String(b.appId).trim() !== "" && !isPlaceholderExpense(b.appId));
-          const isAmountLocked = isRealBill || isPaid;
-          const isDescriptionLocked = isRealBill || isPaid;
-          const canEditRecDate = !isRealBill && !isPaid;
-          const canEditPayDate = !isPaid;
+          const isAmountLocked = isRealBill || isPaid || isCommissionBlock;
+          const isDescriptionLocked = isRealBill || isPaid || isCommissionBlock;
+          const canEditRecDate = !isRealBill && !isPaid && !isCommissionBlock;
+          const canEditPayDate = !isPaid && !isCommissionBlock;
           const curBlockAmt = parseFloat(String(b.amount ?? "").replace(/[£$€,\s]/g, "")) || 0;
 
-          const lockTooltip = isRealBill
-            ? "Synced from accounting software and cannot be modified."
-            : isPaid
-              ? "Paid expense cannot be modified."
-              : undefined;
+          const lockTooltip = isCommissionBlock
+            ? "Managed automatically from job commissions. Edit on the job or Commissions screen."
+            : isRealBill
+              ? "Synced from accounting software and cannot be modified."
+              : isPaid
+                ? "Paid expense cannot be modified."
+                : undefined;
 
           const lockedBoxStyle = {
             padding: "7px 9px",
@@ -815,6 +823,24 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
                       <span style={{ fontSize: "11px", color: "#64748b", fontFamily: "monospace" }}>
                         {b.appId}
                       </span>
+                    ) : isCommissionBlock ? (
+                      <span
+                        title={lockTooltip}
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          background: "#e0e7ff",
+                          color: "#3730a3",
+                          border: "1px solid #a5b4fc",
+                          borderRadius: "12px",
+                          padding: "2px 8px",
+                          fontSize: "11px",
+                          fontWeight: 700,
+                          lineHeight: 1.3,
+                        }}
+                      >
+                        Managed commission
+                      </span>
                     ) : (
                       <span
                         style={{
@@ -830,7 +856,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
                           lineHeight: 1.3,
                         }}
                       >
-                        Placeholder
+                        {isCommBaseBlock ? "Base forecast" : "Placeholder"}
                       </span>
                     )}
                   </div>
@@ -902,20 +928,22 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
                       ↩ Return to inbox
                     </button>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => removeBlock(i)}
-                    style={{
-                      background: "none",
-                      border: "none",
-                      color: "#e53935",
-                      cursor: "pointer",
-                      fontSize: "12px",
-                      fontWeight: "500"
-                    }}
-                  >
-                    Remove
-                  </button>
+                  {!isCommissionBlock && (
+                    <button
+                      type="button"
+                      onClick={() => removeBlock(i)}
+                      style={{
+                        background: "none",
+                        border: "none",
+                        color: "#e53935",
+                        cursor: "pointer",
+                        fontSize: "12px",
+                        fontWeight: "500"
+                      }}
+                    >
+                      Remove
+                    </button>
+                  )}
                 </div>
               </div>
 

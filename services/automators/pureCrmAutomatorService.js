@@ -72,6 +72,9 @@ import {
   snapshotEntityJobsForCrmBreaker,
 } from "../crmWriteCircuitBreaker.js";
 import { formatGasDate } from "../utils/sheetValueUtils.js";
+import { reconcileClientCrmCommissions } from "../commissionsService.js";
+import { recalculateClientPureRelational } from "../calcEngine/pureRelationalCalcEngine.js";
+import { scheduleOutboundSheetBridgeSync } from "../clientSheetBridgeService.js";
 import { DEFAULT_STALE_PUSH_DAYS, isPlaceholderExpense, parseStalePushDays, toSheetDateFormat } from "../../utils/helpers.js";
 import { normalizeOverrideProjectCode } from "../../utils/crmSyncPermissions.js";
 import {
@@ -2703,6 +2706,43 @@ async function processCrmWorkflowPure_({
 /**
  * Pure-Entity replacement for `runNativeCrmSequenceDirect`.
  */
+async function reconcileCommissionsAfterCrmRun_(ctx, { dryRun = false } = {}) {
+  if (!ctx?.clientId) {
+    return { createdCount: 0, updatedCount: 0, linkedCount: 0, unlinkedCount: 0, logs: [], dirtyDomains: [] };
+  }
+  try {
+    const commRes = await reconcileClientCrmCommissions({
+      clientId: ctx.clientId,
+      clientName: ctx.clientName || "",
+      dryRun,
+    });
+    if (!dryRun && commRes.dirtyDomains?.length > 0) {
+      await recalculateClientPureRelational({
+        clientId: ctx.clientId,
+        clientName: ctx.clientName || "",
+        persist: true,
+      }).catch((e) => {
+        console.warn(`[Pure CRM] Post-commission recalc warning (${ctx.clientName}):`, e?.message || e);
+      });
+      const effectiveBridgeOff =
+        String(ctx?.sheetBridgeMode || "").trim().toLowerCase() === "off" ||
+        Boolean(ctx?._suppressBridgeOutbound);
+      if (!effectiveBridgeOff) {
+        const bridgeTabs = [];
+        if (commRes.dirtyDomains.includes("salaries")) bridgeTabs.push("Salaries");
+        if (commRes.dirtyDomains.includes("outgoings")) bridgeTabs.push("Outgoings", "OutgNotes");
+        if (bridgeTabs.length > 0) {
+          scheduleOutboundSheetBridgeSync(ctx.clientName, bridgeTabs);
+        }
+      }
+    }
+    return commRes;
+  } catch (err) {
+    console.warn(`[Pure CRM] Non-fatal CRM commission reconciliation warning (${ctx?.clientName || ""}):`, err?.message || err);
+    return { createdCount: 0, updatedCount: 0, linkedCount: 0, unlinkedCount: 0, logs: [], dirtyDomains: [] };
+  }
+}
+
 export async function runPureCrmSequenceDirect(
   ctx,
   {
@@ -3381,6 +3421,14 @@ export async function runPureCrmSequenceDirect(
               }).catch(() => {});
             }
           }
+          const commRes = await reconcileCommissionsAfterCrmRun_(ctx, { dryRun });
+          if (commRes.logs?.length > 0) logs.push(...commRes.logs);
+          const commTouchedCount =
+            (commRes.createdCount || 0) + (commRes.updatedCount || 0) + (commRes.linkedCount || 0);
+          if (commTouchedCount > 0) {
+            updateCount += commTouchedCount;
+            msg = msg === "Run OK" ? `Run OK | Comm: ${commTouchedCount}` : `${msg} | Comm: ${commTouchedCount}`;
+          }
         } catch (commitErr) {
           if (commitErr?.recomputeOnlyError) {
             entityWriteSucceeded = true;
@@ -3442,7 +3490,7 @@ export async function runPureCrmSequenceDirect(
       await invalidatePmaClientCache(
         ctx.clientSheetId,
         ctx.masterSheetId,
-        ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
+        ["salaries", "jobs", "invoices", "outgoings", "retainers", "cash", "views"]
       ).catch(() => {});
       await invalidateClientActivityCache(ctx.clientName).catch(() => {});
     }

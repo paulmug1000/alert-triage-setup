@@ -77,6 +77,8 @@ export {
 } from "./jobsViewHelpers";
 import { JobsViewTopModals, JobsViewBottomModals } from "./JobsViewModals";
 import JobsViewExpandedRow from "./JobsViewExpandedRow";
+import JobCommissionsModal from "./JobCommissionsModal";
+import { useClientCommissions } from "../hooks/useClientCommissions";
 import { handleAlwaysRenderedGridKeyDown } from "../utils/spreadsheetNav";
 
 const JOB_FIELD_COL_MAP = {
@@ -142,6 +144,19 @@ export default function JobsView({
   const [retainersEditJob, setRetainersEditJob] = useState(null);
   const [convertVarRetainerTarget, setConvertVarRetainerTarget] = useState(null);
   const [selectedJobForDetail, setSelectedJobForDetail] = useState(null);
+  const [commissionsModalDeal, setCommissionsModalDeal] = useState(null);
+
+  const {
+    data: commissionsData,
+    reload: reloadCommissions,
+    getDealCommissionSummary,
+    getDealAgreements,
+  } = useClientCommissions({
+    clientId: jobsClient?.clientId || "",
+    clientName: jobsClient?.clientName || "",
+    surface: "pma",
+    enabled: Boolean(jobsClient?.clientId),
+  });
 
   const [searchQuery, setSearchQuery] = useState("");
   const [searchScope, setSearchScope] = useState("all");
@@ -2141,6 +2156,8 @@ export default function JobsView({
 
       finalMatched.push({
         id: `varret_${firstParent.rowNum || 0}_${seriesName}`,
+        jobUuid: firstM?.jobUuid || firstParent?.jobUuid || null,
+        retainerSeriesId: mList.find((m) => m.retainerSeriesId)?.retainerSeriesId || firstM?.retainerSeriesId || null,
         tabName: "Confirmed",
         client: firstParent.client || firstM.client,
         jobName: seriesName,
@@ -2297,6 +2314,19 @@ export default function JobsView({
           const diff = parseMoneyVal(rowA.directCosts) - parseMoneyVal(rowB.directCosts);
           return diff !== 0 ? diff : tieRow();
         }
+        case "marginDesc":
+        case "marginAsc": {
+          const calcNetMargin = (item) => {
+            const r0 = item.rows?.[0] || {};
+            const fee = parseMoneyVal(r0.revenue);
+            const dc = parseMoneyVal(r0.directCosts);
+            const sumObj = getDealCommissionSummary(item);
+            const comm = Number(sumObj?.totalUnweightedCommission) || 0;
+            return fee - dc - comm;
+          };
+          const diff = jobsSortBy === "marginAsc" ? calcNetMargin(a) - calcNetMargin(b) : calcNetMargin(b) - calcNetMargin(a);
+          return diff !== 0 ? diff : tieRow();
+        }
         case "clientName":
         case "clientAsc":
         case "clientDesc": {
@@ -2370,7 +2400,7 @@ export default function JobsView({
         }
       }
     });
-  }, [baseMatchedJobs, effectiveViewMode, filterType, jobsTab, jobsSortBy, getJobDateConfTs, searchQuery, searchScope, sortByRelevance, isJobStalePipeline]);
+  }, [baseMatchedJobs, effectiveViewMode, filterType, jobsTab, jobsSortBy, getJobDateConfTs, getDealCommissionSummary, searchQuery, searchScope, sortByRelevance, isJobStalePipeline]);
 
   // Reset progressive render window when filter, tab, client, or search changes
   useEffect(() => {
@@ -3061,6 +3091,7 @@ export default function JobsView({
                           {renderSortableTh({ label: "Type", colBase: "type", defaultDir: "asc", style: { padding: "10px 10px", width: "115px" } })}
                           {renderSortableTh({ label: "Revenue", colBase: "rev", defaultDir: "desc", style: { padding: "10px 10px", width: "125px" } })}
                           {renderSortableTh({ label: "Direct costs", colBase: "costs", defaultDir: "desc", style: { padding: "10px 10px", width: "125px" } })}
+                          {renderSortableTh({ label: "Margin", colBase: "margin", defaultDir: "desc", style: { padding: "10px 10px", width: "130px" }, title: "Gross margin and margin after commission" })}
                           {renderSortableTh({ label: "Start date", colBase: "startDate", defaultDir: "desc", style: { padding: "10px 10px", width: "130px" } })}
                           {renderSortableTh({ label: "End date", colBase: "endDate", defaultDir: "desc", style: { padding: "10px 10px", width: "130px" } })}
                           {renderSortableTh({ label: "Likelihood", colBase: "likelihood", defaultDir: "desc", style: { padding: "10px 8px", width: "86px" } })}
@@ -3167,6 +3198,22 @@ export default function JobsView({
                           // Distinct product line and lead source options (computed only when row is expanded)
                           const plOptions = isExpanded ? Array.from(new Set([...(productLines || []), prodLineVal].filter(Boolean))).sort() : [];
                           const lsOptions = isExpanded ? Array.from(new Set([...(leadSources || []), leadSrcVal].filter(Boolean))).sort() : [];
+                          const jobDealTarget = {
+                            jobId: job.jobUuid || parentRow.jobUuid || null,
+                            retainerSeriesId: job.retainerSeriesId || parentRow.retainerSeriesId || null,
+                            tabType: isConfirmed ? "confirmed" : "pipeline",
+                            isRetainer,
+                            isVariableRetainer: Boolean(job.isVariableRetainerSeries || job.isVariableRetainer),
+                            customerName: clientVal || job.client || "",
+                            jobName: jobNameVal || job.jobName || "",
+                            projectCode: projectCodeVal || job.projectCode || "",
+                            feeRevenue: metrics.revenue,
+                            rechargedExpenses: metrics.rechargedExpenses || 0,
+                            directCosts: metrics.directCosts,
+                            likelihoodPct: isConfirmed ? 1 : (parseLikelihoodValue(likelihoodVal) || 0) / 100,
+                          };
+                          const commSummary = getDealCommissionSummary(jobDealTarget);
+                          const jobAgreements = getDealAgreements(jobDealTarget);
                           const hasSearch = Boolean(searchQuery.trim());
                           const showCoreHighlights = hasSearch && (searchScope === "all" || searchScope === "core");
                           const clientMatched = showCoreHighlights && textMatchesQuery(clientVal, searchQuery);
@@ -4046,6 +4093,56 @@ export default function JobsView({
                                   )}
                                 </td>
 
+                                {/* Margin & Commissions */}
+                                {(() => {
+                                  const grossProfit = Math.round(((Number(metrics.revenue) || 0) - (Number(metrics.directCosts) || 0)) * 100) / 100;
+                                  const grossMarginPct = metrics.revenue > 0 ? Math.round((grossProfit / metrics.revenue) * 100) : null;
+                                  const commAmt = Number(commSummary?.totalUnweightedCommission) || 0;
+                                  const hasComm = Boolean(commSummary && (commSummary.agreementCount > 0 || commAmt > 0));
+                                  const netProfit = Math.round((grossProfit - commAmt) * 100) / 100;
+                                  const netMarginPct = !isRetainer && metrics.revenue > 0 ? Math.round((netProfit / metrics.revenue) * 100) : null;
+                                  const canOpenComm = Boolean(jobDealTarget.jobId || jobDealTarget.retainerSeriesId);
+                                  return (
+                                    <td style={{ padding: "9px 10px", verticalAlign: "middle", fontVariantNumeric: "tabular-nums" }}>
+                                      <div style={{ fontSize: "12.5px", fontWeight: 700, color: grossProfit >= 0 ? "#0f172a" : "#b91c1c", whiteSpace: "nowrap" }}>
+                                        {formatCurrency(grossProfit)}
+                                        {grossMarginPct !== null ? <span style={{ fontWeight: 500, color: "#64748b", marginLeft: "4px", fontSize: "11px" }}>({grossMarginPct}%)</span> : null}
+                                      </div>
+                                      {hasComm ? (
+                                        <div style={{ marginTop: "3px", display: "flex", flexDirection: "column", gap: "2px", alignItems: "flex-start" }}>
+                                          <button
+                                            type="button"
+                                            disabled={!canOpenComm}
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              if (canOpenComm) setCommissionsModalDeal(jobDealTarget);
+                                            }}
+                                            title="View or manage job commissions"
+                                            style={{
+                                              padding: "1px 6px",
+                                              borderRadius: "6px",
+                                              border: "1px solid #c7d2fe",
+                                              background: "#eef2ff",
+                                              color: "#3730a3",
+                                              fontSize: "10.5px",
+                                              fontWeight: 600,
+                                              cursor: canOpenComm ? "pointer" : "default",
+                                              whiteSpace: "nowrap",
+                                            }}
+                                          >
+                                            Comm: {formatCurrency(commAmt)}
+                                          </button>
+                                          {!isRetainer && netMarginPct !== null && (
+                                            <div style={{ fontSize: "10.5px", color: netProfit >= 0 ? "#166534" : "#b91c1c", fontWeight: 600, whiteSpace: "nowrap" }}>
+                                              After comm: {netMarginPct}%
+                                            </div>
+                                          )}
+                                        </div>
+                                      ) : null}
+                                    </td>
+                                  );
+                                })()}
+
                                 {/* Start Date */}
                                 <td style={{ padding: "9px 10px", verticalAlign: "middle" }}>
                                   <JobDateInput
@@ -4230,13 +4327,13 @@ export default function JobsView({
                                 </td>
                               </tr>
 
-                              {isExpanded && <JobsViewExpandedRow ctx={{ auth, canOverrideCrm, deletingJobKeys, draftEdits, effectiveViewMode, externalLinkToggleByKey, externalSheetLinkingEnabled, filterType, handleAddNewExpensePlaceholder, handleAddNewInvoicePlaceholder, handleConfirmJob, handleDiscardChanges, handleDraftFieldChange, handleDuplicateJobClick, handleFieldKeyDown, handleMarkAlreadyConfirmed, handleQuickResolveCrmOverride, handleRelockCrmJob, handleRenewalJobClick, handleRequestUnlockCrmJob, handleSaveJob, handleUnconfirmJob, hasAccountingIntegration, invalidateClientJobCaches, isAdmin, isFieldLockedForJob, isSysAdmin, jobsClient, jobsTab, loadJobsData, markingAlreadyConfirmedKeys, openSlotNoteModal, outgoingsPullPendingRef, rechargedToggleByKey, resolvingOverrideCode, searchQuery, searchScope, setAssignModalConfig, setDeletingJob, setDirectCostsEditSlot, setExtLinkModalTarget, setExternalLinkToggleByKey, setInvoicesEditSlot, setJobsEditSplit, setRechargedToggleByKey, setRetainersEditJob, setSelectedJobForDetail, setUnlinkingExtKeys, splitEnabled, unlinkingExtKeys }} row={{ crmDisplayName, dateConfVal, effectiveJobForDisplay, endDateVal, isConfirmed, isConfirming, isCrmUnlocked, isDirty, isExpanded, isJobFromCrm, isJobLocked, isRetainer, isSaving, job, jobKey, jobOverride, leadSrcVal, likelihoodVal, lockTooltip, lsOptions, metrics, parentRow, plOptions, prodLineVal, projectCodeVal, rechVal, tabName, unevenSplitVal, vatVal }} />}
+                              {isExpanded && <JobsViewExpandedRow ctx={{ auth, canOverrideCrm, commissionsSummary: commSummary, commissionsAgreementsCount: jobAgreements.length, deletingJobKeys, draftEdits, effectiveViewMode, externalLinkToggleByKey, externalSheetLinkingEnabled, filterType, handleAddNewExpensePlaceholder, handleAddNewInvoicePlaceholder, handleConfirmJob, handleDiscardChanges, handleDraftFieldChange, handleDuplicateJobClick, handleFieldKeyDown, handleMarkAlreadyConfirmed, handleQuickResolveCrmOverride, handleRelockCrmJob, handleRenewalJobClick, handleRequestUnlockCrmJob, handleSaveJob, handleUnconfirmJob, hasAccountingIntegration, invalidateClientJobCaches, isAdmin, isFieldLockedForJob, isSysAdmin, jobsClient, jobsTab, loadJobsData, markingAlreadyConfirmedKeys, openSlotNoteModal, outgoingsPullPendingRef, rechargedToggleByKey, resolvingOverrideCode, searchQuery, searchScope, setAssignModalConfig, setCommissionsModalDeal, setDeletingJob, setDirectCostsEditSlot, setExtLinkModalTarget, setExternalLinkToggleByKey, setInvoicesEditSlot, setJobsEditSplit, setRechargedToggleByKey, setRetainersEditJob, setSelectedJobForDetail, setUnlinkingExtKeys, splitEnabled, unlinkingExtKeys }} row={{ crmDisplayName, dateConfVal, effectiveJobForDisplay, endDateVal, isConfirmed, isConfirming, isCrmUnlocked, isDirty, isExpanded, isJobFromCrm, isJobLocked, isRetainer, isSaving, job, jobDealTarget, jobKey, jobOverride, leadSrcVal, likelihoodVal, lockTooltip, lsOptions, metrics, parentRow, plOptions, prodLineVal, projectCodeVal, rechVal, tabName, unevenSplitVal, vatVal }} />}
                             </React.Fragment>
                           );
                         })}
                         {hasMoreVisibleJobs && (
                           <tr ref={loadMoreJobsSentinelRef}>
-                            <td colSpan={12} style={{ padding: "14px 16px", textAlign: "center", background: "#f8fafc", borderTop: "1px solid #e2e8f0" }}>
+                            <td colSpan={13} style={{ padding: "14px 16px", textAlign: "center", background: "#f8fafc", borderTop: "1px solid #e2e8f0" }}>
                               <div style={{ display: "inline-flex", alignItems: "center", gap: "10px", flexWrap: "wrap", justifyContent: "center" }}>
                                 <span style={{ fontSize: "12.5px", color: "#64748b" }}>
                                   Showing {visibleJobs.length} of {processedJobs.length} jobs
@@ -4356,6 +4453,22 @@ export default function JobsView({
                         : getJobFinancialMetrics(effectiveJobForDisplay, isRetainer, isConfirmed, undefined, undefined, noEndDateRetainerMonths);
                       const plOptions = isExpanded ? Array.from(new Set([...(productLines || []), prodLineVal].filter(Boolean))).sort() : [];
                       const lsOptions = isExpanded ? Array.from(new Set([...(leadSources || []), leadSrcVal].filter(Boolean))).sort() : [];
+                      const jobDealTarget = {
+                        jobId: job.jobUuid || parentRow.jobUuid || null,
+                        retainerSeriesId: job.retainerSeriesId || parentRow.retainerSeriesId || null,
+                        tabType: isConfirmed ? "confirmed" : "pipeline",
+                        isRetainer,
+                        isVariableRetainer: Boolean(job.isVariableRetainerSeries || job.isVariableRetainer),
+                        customerName: clientVal || job.client || "",
+                        jobName: jobNameVal || job.jobName || "",
+                        projectCode: projectCodeVal || job.projectCode || "",
+                        feeRevenue: metrics.revenue,
+                        rechargedExpenses: metrics.rechargedExpenses || 0,
+                        directCosts: metrics.directCosts,
+                        likelihoodPct: isConfirmed ? 1 : (parseLikelihoodValue(likelihoodVal) || 0) / 100,
+                      };
+                      const commSummary = getDealCommissionSummary(jobDealTarget);
+                      const jobAgreements = getDealAgreements(jobDealTarget);
                       const formattedEndDate = isNoEndDateSentinel(endDateVal)
                         ? "No end date"
                         : formatJobEndDateDisplay(endDateVal) || "—";
@@ -4500,6 +4613,21 @@ export default function JobsView({
                                 </div>
                               </div>
                               <div>
+                                <div style={{ fontSize: "10.5px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>Margin</div>
+                                <div style={{ fontSize: "12.5px", fontWeight: "700", color: "#0f172a", fontVariantNumeric: "tabular-nums" }}>
+                                  {(() => {
+                                    const gp = Math.round(((Number(metrics.revenue) || 0) - (Number(metrics.directCosts) || 0)) * 100) / 100;
+                                    const commAmt = Number(commSummary?.totalUnweightedCommission) || 0;
+                                    const netP = Math.round((gp - commAmt) * 100) / 100;
+                                    return commAmt > 0 && !isRetainer
+                                      ? `${formatCurrency(netP)} after comm`
+                                      : commAmt > 0
+                                        ? `${formatCurrency(gp)} (Comm: ${formatCurrency(commAmt)})`
+                                        : formatCurrency(gp);
+                                  })()}
+                                </div>
+                              </div>
+                              <div>
                                 <div style={{ fontSize: "10.5px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>Dates</div>
                                 <div style={{ fontSize: "12px", fontWeight: "500", color: "#334155" }}>
                                   {startDateVal || "—"} → {formattedEndDate}
@@ -4587,7 +4715,7 @@ export default function JobsView({
                             <div style={{ borderTop: "1px solid #e2e8f0", background: "#f8fafc" }}>
                               <table style={{ width: "100%", borderCollapse: "collapse", tableLayout: "fixed" }}>
                                 <tbody>
-                                  <JobsViewExpandedRow ctx={{ auth, canOverrideCrm, deletingJobKeys, draftEdits, effectiveViewMode, externalLinkToggleByKey, externalSheetLinkingEnabled, filterType, handleAddNewExpensePlaceholder, handleAddNewInvoicePlaceholder, handleConfirmJob, handleDiscardChanges, handleDraftFieldChange, handleDuplicateJobClick, handleFieldKeyDown, handleMarkAlreadyConfirmed, handleQuickResolveCrmOverride, handleRelockCrmJob, handleRenewalJobClick, handleRequestUnlockCrmJob, handleSaveJob, handleUnconfirmJob, hasAccountingIntegration, invalidateClientJobCaches, isAdmin, isFieldLockedForJob, isSysAdmin, jobsClient, jobsTab, loadJobsData, markingAlreadyConfirmedKeys, openSlotNoteModal, outgoingsPullPendingRef, rechargedToggleByKey, resolvingOverrideCode, searchQuery, searchScope, setAssignModalConfig, setDeletingJob, setDirectCostsEditSlot, setExtLinkModalTarget, setExternalLinkToggleByKey, setInvoicesEditSlot, setJobsEditSplit, setRechargedToggleByKey, setRetainersEditJob, setSelectedJobForDetail, setUnlinkingExtKeys, splitEnabled, unlinkingExtKeys }} row={{ crmDisplayName, dateConfVal, effectiveJobForDisplay, endDateVal, isConfirmed, isConfirming, isCrmUnlocked, isDirty, isExpanded, isJobFromCrm, isJobLocked, isRetainer, isSaving, job, jobKey, jobOverride, leadSrcVal, likelihoodVal, lockTooltip, lsOptions, metrics, parentRow, plOptions, prodLineVal, projectCodeVal, rechVal, tabName, unevenSplitVal, vatVal }} />
+                                  <JobsViewExpandedRow ctx={{ auth, canOverrideCrm, commissionsSummary: commSummary, commissionsAgreementsCount: jobAgreements.length, deletingJobKeys, draftEdits, effectiveViewMode, externalLinkToggleByKey, externalSheetLinkingEnabled, filterType, handleAddNewExpensePlaceholder, handleAddNewInvoicePlaceholder, handleConfirmJob, handleDiscardChanges, handleDraftFieldChange, handleDuplicateJobClick, handleFieldKeyDown, handleMarkAlreadyConfirmed, handleQuickResolveCrmOverride, handleRelockCrmJob, handleRenewalJobClick, handleRequestUnlockCrmJob, handleSaveJob, handleUnconfirmJob, hasAccountingIntegration, invalidateClientJobCaches, isAdmin, isFieldLockedForJob, isSysAdmin, jobsClient, jobsTab, loadJobsData, markingAlreadyConfirmedKeys, openSlotNoteModal, outgoingsPullPendingRef, rechargedToggleByKey, resolvingOverrideCode, searchQuery, searchScope, setAssignModalConfig, setCommissionsModalDeal, setDeletingJob, setDirectCostsEditSlot, setExtLinkModalTarget, setExternalLinkToggleByKey, setInvoicesEditSlot, setJobsEditSplit, setRechargedToggleByKey, setRetainersEditJob, setSelectedJobForDetail, setUnlinkingExtKeys, splitEnabled, unlinkingExtKeys }} row={{ crmDisplayName, dateConfVal, effectiveJobForDisplay, endDateVal, isConfirmed, isConfirming, isCrmUnlocked, isDirty, isExpanded, isJobFromCrm, isJobLocked, isRetainer, isSaving, job, jobDealTarget, jobKey, jobOverride, leadSrcVal, likelihoodVal, lockTooltip, lsOptions, metrics, parentRow, plOptions, prodLineVal, projectCodeVal, rechVal, tabName, unevenSplitVal, vatVal }} />
                                 </tbody>
                               </table>
                             </div>
@@ -4646,6 +4774,26 @@ export default function JobsView({
       </div>
 
       <JobsViewBottomModals ctx={{ assignModalConfig, confirmingJobKeys, convertVarRetainerTarget, effectiveViewMode, extLinkModalTarget, formulaOverridePrompt, handlePullJobsFromSheet, invalidateClientJobCaches, isAdmin, isSysAdmin, jobsClient, jobsTab, loadJobsData, outgoingsPullPendingRef, pullingFromSheet, retainersEditJob, savingJobKeys, selectedJobForDetail, setAssignModalConfig, setConvertVarRetainerTarget, setDraftEdits, setExtLinkModalTarget, setFormulaOverridePrompt, setRetainersEditJob, setSelectedJobForDetail, setShowPullFromSheetConfirm, showPullFromSheetConfirm }} />
+      <JobCommissionsModal
+        isOpen={Boolean(commissionsModalDeal)}
+        onClose={() => setCommissionsModalDeal(null)}
+        surface="pma"
+        clientId={jobsClient?.clientId || ""}
+        clientName={jobsClient?.clientName || ""}
+        deal={commissionsModalDeal}
+        commissionsData={commissionsData}
+        currencySymbol="£"
+        thousandsSeparator=","
+        isReadOnly={Boolean(auth?.user?.isReadOnly)}
+        isSysAdmin={isSysAdmin}
+        onSaved={async () => {
+          await reloadCommissions({ silent: true });
+          invalidateClientJobCaches(jobsClient);
+          if (jobsClient) {
+            await loadJobsData(jobsClient, effectiveViewMode === "legacy" ? (jobsTab || "Confirmed") : "All", true, true);
+          }
+        }}
+      />
       <style>{`
         .pma-jobs-mobile-cards {
           display: none;

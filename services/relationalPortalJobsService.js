@@ -1262,6 +1262,15 @@ export async function savePortalJobDirect({
       const targetNoteJobId = varRes.targetActualJobId || varRes.createdJobIds?.[0] || null;
       if (targetNoteJobId) {
         await relinkPulseNotesJobIdDirect_(supabase, sbCtx, sourceJob.id, targetNoteJobId);
+        const { relinkCommissionsForJobTransition } = await import("./commissionsService.js");
+        await relinkCommissionsForJobTransition({
+          supabase,
+          clientId: sbCtx.clientId,
+          fromJobId: sourceJob.id,
+          toJobId: targetNoteJobId,
+          toRetainerSeriesId: varRes.retainerSeriesId || null,
+          toTabType: workingJob.tabName === "Pipeline" ? "pipeline" : "confirmed",
+        }).catch(() => { });
       }
       await relinkNotesForJobChange({
         clientName: sbCtx.clientName || workingJob.client || "",
@@ -2454,6 +2463,15 @@ export async function confirmPortalJobDirect({
     const targetVarNoteJobId = varRes.targetActualJobId || varRes.createdJobIds?.[0] || null;
     if (targetVarNoteJobId) {
       await relinkPulseNotesJobIdDirect_(supabase, sbCtx, pipeJob.id, targetVarNoteJobId);
+      const { relinkCommissionsForJobTransition } = await import("./commissionsService.js");
+      await relinkCommissionsForJobTransition({
+        supabase,
+        clientId: sbCtx.clientId,
+        fromJobId: pipeJob.id,
+        toJobId: targetVarNoteJobId,
+        toRetainerSeriesId: varRes.retainerSeriesId || null,
+        toTabType: "confirmed",
+      }).catch(() => { });
     }
     relinkNotesForJobChange({
       clientName: sbCtx.clientName || parentClient || "",
@@ -2671,6 +2689,17 @@ export async function confirmPortalJobDirect({
   }
 
   await relinkPulseNotesJobIdDirect_(supabase, sbCtx, pipeJob.id, persistConf.savedJob.id);
+  {
+    const { relinkCommissionsForJobTransition } = await import("./commissionsService.js");
+    await relinkCommissionsForJobTransition({
+      supabase,
+      clientId: sbCtx.clientId,
+      fromJobId: pipeJob.id,
+      toJobId: persistConf.savedJob.id,
+      toRetainerSeriesId: persistConf.savedJob.retainer_series_id || null,
+      toTabType: "confirmed",
+    }).catch(() => { });
+  }
   relinkNotesForJobChange({
     clientName: sbCtx.clientName || parentClient || "",
     oldJobKey: buildJobNoteKey({ client: parentClient, jobName: parentJobName, projectCode: parentProjectCode, rowNumber: pRow }),
@@ -3119,6 +3148,17 @@ export async function unconfirmPortalJobDirect({
 
   const oldSeriesId = confJob.retainer_series_id;
   await relinkPulseNotesJobIdDirect_(supabase, sbCtx, confJob.id, persistPipe.savedJob.id);
+  {
+    const { relinkCommissionsForJobTransition } = await import("./commissionsService.js");
+    await relinkCommissionsForJobTransition({
+      supabase,
+      clientId: sbCtx.clientId,
+      fromJobId: confJob.id,
+      toJobId: persistPipe.savedJob.id,
+      toRetainerSeriesId: persistPipe.savedJob.retainer_series_id || null,
+      toTabType: "pipeline",
+    }).catch(() => { });
+  }
   const { error: delConfErr } = await supabase
     .from("pulse_jobs")
     .delete()

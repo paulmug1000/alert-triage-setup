@@ -93,6 +93,9 @@ export default function RetainerExpandedPanel({
   hasAccountingIntegration = false,
   addingRenewalKey = null,
   savingVarMonthRow = null,
+  commissionsSummary = null,
+  commissionsAgreementsCount = 0,
+  onOpenCommissions = null,
   onAddRenewal,
   onOpenRenewalJob,
   onEditRetainer,
@@ -318,6 +321,26 @@ export default function RetainerExpandedPanel({
               }}
             >
               {isVarRet ? "Manage base & overrides" : "Edit retainer"}
+            </button>
+          )}
+          {onOpenCommissions && (job.jobUuid || job.retainerSeriesId) && (
+            <button
+              type="button"
+              onClick={() => onOpenCommissions()}
+              style={{
+                padding: "5px 10px",
+                borderRadius: "6px",
+                border: "1px solid #c7d2fe",
+                background: "#eef2ff",
+                color: "#3730a3",
+                fontSize: "11.5px",
+                fontWeight: "600",
+                cursor: "pointer",
+              }}
+            >
+              {commissionsAgreementsCount > 0
+                ? `Commissions (${commissionsAgreementsCount} · ${formatRetainerMoney(commissionsSummary?.totalUnweightedCommission || 0, currencySymbol, thousandsSeparator)})`
+                : "Commissions"}
             </button>
           )}
           <button

@@ -1,5 +1,6 @@
 import { extractSheetIdFromUrl } from "./sheetUtils.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
+import { checkCommissionsSchemaStatus } from "./commissionsSchemaStatus.js";
 import { memoryCache, trackRedisKeyForClient } from "./cacheService.js";
 import { redisClient, ensureRedisConnected } from "./redisClient.js";
 import { formatCurrencyString, parseMoney, isNBToFindLabel } from "./deepDiveHelper.js";
@@ -210,17 +211,24 @@ async function getCachedPortalFeatureFlags(cleanClientId, clientName = "") {
     const resolvedName = clientRow?.client_name || trimmedName;
 
     let flags = null;
+    let commConfig = null;
     if (resolvedName) {
       const { data: tkiRows } = await supabase
         .from("tenant_key_info")
-        .select("portal_feature_flags")
+        .select("portal_feature_flags, key_info_extra")
         .eq("client_name", resolvedName)
         .limit(1);
       flags = tkiRows?.[0]?.portal_feature_flags || null;
+      commConfig = tkiRows?.[0]?.key_info_extra?.commissions || null;
     }
+
+    const commVis = await resolvePortalCommissionsVisibility_(supabase, clientRow?.id || "", flags, commConfig);
 
     const result = {
       ...(flags && typeof flags === "object" ? flags : {}),
+      _commConfig: commConfig,
+      showCommissions: commVis.showCommissions,
+      commissionsEnabled: commVis.commissionsEnabled,
       version:
         (flags && typeof flags === "object" && flags.version) ||
         clientRow?.version_in_use ||
@@ -232,6 +240,38 @@ async function getCachedPortalFeatureFlags(cleanClientId, clientName = "") {
     console.warn(`[portalDataService] Feature flags fallback warning for ${cleanClientId}:`, err?.message);
     return null;
   }
+}
+
+async function resolvePortalCommissionsVisibility_(supabase, clientUuid, portalFlags = null, commConfig = null) {
+  const cfg = commConfig && typeof commConfig === "object" ? commConfig : {};
+  const enabled = cfg.enabled === undefined ? true : Boolean(cfg.enabled);
+  const rawMode = String(portalFlags?.commissions ?? cfg.portalMenuVisible ?? "Auto").trim().toLowerCase();
+  if (!enabled || rawMode === "no" || rawMode === "false") {
+    return { commissionsEnabled: enabled ? "Yes" : "No", showCommissions: "No" };
+  }
+  if (rawMode === "yes" || rawMode === "true") {
+    return { commissionsEnabled: "Yes", showCommissions: "Yes" };
+  }
+  let hasAgreements = false;
+  if (clientUuid && supabase) {
+    const schemaSt = await checkCommissionsSchemaStatus(supabase).catch(() => ({ schemaReady: false }));
+    if (schemaSt.schemaReady) {
+      try {
+        const { data: rows } = await supabase
+          .from("pulse_job_commissions")
+          .select("id")
+          .eq("client_id", clientUuid)
+          .limit(1);
+        hasAgreements = Array.isArray(rows) && rows.length > 0;
+      } catch {
+        hasAgreements = false;
+      }
+    }
+  }
+  return {
+    commissionsEnabled: "Yes",
+    showCommissions: hasAgreements ? "Yes" : "No",
+  };
 }
 
 export function clearPortalFeatureFlagsMemoryCache(cleanClientId) {
@@ -373,6 +413,11 @@ export function buildPortalPayloadFromGrids({
     normalizeYesNoFlag(featureFlags?.showBudget, "Yes").toLowerCase() === "yes";
   const hasLeadSourceAnalysis =
     normalizeYesNoFlag(featureFlags?.showLeadSourceAnalysis, "No").toLowerCase() === "yes";
+  const commissionsEnabled =
+    normalizeYesNoFlag(featureFlags?.commissionsEnabled, "Yes").toLowerCase() !== "no";
+  const hasCommissions =
+    commissionsEnabled &&
+    normalizeYesNoFlag(featureFlags?.showCommissions, "No").toLowerCase() === "yes";
   const showExpansionBreakdowns =
     normalizeYesNoFlag(featureFlags?.showExpansionBreakdowns, "Yes").toLowerCase() !== "no";
   const hasNBToFind = detectHasNBToFindFromGrids({
@@ -586,6 +631,8 @@ export function buildPortalPayloadFromGrids({
     hasBudget,
     hasCash,
     hasLeadSourceAnalysis,
+    hasCommissions,
+    commissionsEnabled,
     showExpansionBreakdowns,
     hasNBToFind,
     mode,
@@ -605,6 +652,8 @@ export function buildPortalPayloadFromGrids({
       hasBudget,
       hasCash,
       hasLeadSourceAnalysis,
+      hasCommissions,
+      commissionsEnabled,
       showExpansionBreakdowns,
       hasNBToFind,
       mode,
@@ -935,6 +984,7 @@ export async function fetchAndBuildPortalHomeAndPerformance(
     let year0Math = [];
     let usedRel = false;
     let relPortalFlags = null;
+    let relKeyInfoExtra = null;
     let loadedSeries = null;
     let fallbackDashTab = null;
     let fallbackYear0Tab = null;
@@ -948,6 +998,7 @@ export async function fetchAndBuildPortalHomeAndPerformance(
         const kiCtx = await loadRelationalKeyInfoContext(sbCtx, { preloadedFinBundle: bundle });
         usedRel = true;
         relPortalFlags = kiCtx?.portalFeatureFlags || null;
+        relKeyInfoExtra = kiCtx?.tki?.key_info_extra || null;
         loadedSeries = series;
         fallbackDashTab = tabs.Dashboard || null;
         fallbackYear0Tab = tabs.Year0Data || null;
@@ -1036,6 +1087,12 @@ export async function fetchAndBuildPortalHomeAndPerformance(
         relPortalFlags?.showLeadSourceAnalysis ?? dbFallbackFlags?.showLeadSourceAnalysis,
         "No"
       ),
+      ...(await resolvePortalCommissionsVisibility_(
+        isSupabaseConfigured() ? getSupabaseAdmin() : null,
+        sbCtx?.clientId || "",
+        relPortalFlags || dbFallbackFlags,
+        relKeyInfoExtra?.commissions ?? loadedSeries?.tenantKeyInfo?.key_info_extra?.commissions ?? dbFallbackFlags?._commConfig
+      )),
       showExpansionBreakdowns: normalizeYesNoFlag(
         relPortalFlags?.showExpansionBreakdowns ?? dbFallbackFlags?.showExpansionBreakdowns,
         "Yes"
@@ -1169,6 +1226,8 @@ export async function warmPortalHomeFromVirtualGrids({
       dbFallbackFlags?.showLeadSourceAnalysis,
       "No"
     ),
+    showCommissions: normalizeYesNoFlag(dbFallbackFlags?.showCommissions, "No"),
+    commissionsEnabled: normalizeYesNoFlag(dbFallbackFlags?.commissionsEnabled, "Yes"),
     showExpansionBreakdowns: normalizeYesNoFlag(
       dbFallbackFlags?.showExpansionBreakdowns,
       "Yes"

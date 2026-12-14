@@ -22,6 +22,7 @@
 
 import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
 import { colLetterToNum, extractSheetIdFromUrl } from "./sheetUtils.js";
+import { parseDateToExcelSerial } from "./calcEngine/jobVectors.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
 import { normalizeCellForStorage } from "./utils/sheetValueUtils.js";
 import { commitDirectRelationalProjectionToEngine_, resolveStage2WriteMode_ } from "./masterEngineService.js";
@@ -98,6 +99,13 @@ const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 function normText_(v) {
   return String(v ?? "").trim().toLowerCase();
+}
+
+function toDateRawScalar_(val) {
+  if (val === null || val === undefined || val === "") return "";
+  if (typeof val === "number" && Number.isFinite(val)) return val;
+  const ser = parseDateToExcelSerial(val);
+  return ser !== null && Number.isFinite(ser) ? ser : val;
 }
 
 function buildFixedSeriesKey_(rowNum, customerName, jobName, jobId = null) {
@@ -5426,7 +5434,7 @@ export async function createVariableRetainerSeriesDirect(params = {}) {
       "0": clientSafe,
       "1": sanitizeFormulaInput(mJobName),
       ...(projCodeSafe ? { "2": projCodeSafe } : {}),
-      ...(effectiveDateConf ? { "3": effectiveDateConf } : {}),
+      ...(effectiveDateConf ? { "3": toDateRawScalar_(effectiveDateConf) } : {}),
       ...(leadSrcSafe ? { "4": leadSrcSafe } : {}),
       ...(rowRech > 0 ? { "17": rowRech } : {}),
       "30": rowAeTag,
@@ -5436,8 +5444,8 @@ export async function createVariableRetainerSeriesDirect(params = {}) {
     };
     const customFormulas = {};
     if (isJobCosting) {
-      rawScalars["5"] = mStartStr;
-      rawScalars["6"] = mEndStr;
+      rawScalars["5"] = toDateRawScalar_(mStartStr);
+      rawScalars["6"] = toDateRawScalar_(mEndStr);
       rawScalars["8"] = rowRev;
       if (rowDc > 0) rawScalars["10"] = rowDc;
       const jcMap = getJobCostingRowFormulasLetterMap("Confirmed", rowNum, { hasExplicitContractorCosts: rowDc > 0 });
@@ -5448,8 +5456,8 @@ export async function createVariableRetainerSeriesDirect(params = {}) {
     } else {
       rawScalars["32"] = rowRev;
       rawScalars["33"] = rowDc;
-      rawScalars["37"] = mStartStr;
-      rawScalars["38"] = mEndStr;
+      rawScalars["37"] = toDateRawScalar_(mStartStr);
+      rawScalars["38"] = toDateRawScalar_(mEndStr);
     }
 
     const extraFields = {};
@@ -6097,8 +6105,8 @@ export async function updateVariableRetainerBaseDirect({
         };
         const customFormulas = {};
         if (isJobCosting) {
-          rawScalars["5"] = mStartStr;
-          rawScalars["6"] = mEndStr;
+          rawScalars["5"] = toDateRawScalar_(mStartStr);
+          rawScalars["6"] = toDateRawScalar_(mEndStr);
           rawScalars["8"] = newBaseRev;
           if (newBaseDC > 0) rawScalars["10"] = newBaseDC;
           const jcMap = getJobCostingRowFormulasLetterMap("Confirmed", rNum, { hasExplicitContractorCosts: newBaseDC > 0 });
@@ -6109,8 +6117,8 @@ export async function updateVariableRetainerBaseDirect({
         } else {
           rawScalars["32"] = newBaseRev;
           rawScalars["33"] = newBaseDC;
-          rawScalars["37"] = mStartStr;
-          rawScalars["38"] = mEndStr;
+          rawScalars["37"] = toDateRawScalar_(mStartStr);
+          rawScalars["38"] = toDateRawScalar_(mEndStr);
         }
         const jobBase = {
           client_id: sbCtx.clientId,
@@ -7395,8 +7403,8 @@ export async function saveVariableRetainerSeriesDirect({
         };
         const customFormulas = {};
         if (isJobCosting) {
-          rawScalars["5"] = mStartStr;
-          rawScalars["6"] = mEndStr;
+          rawScalars["5"] = toDateRawScalar_(mStartStr);
+          rawScalars["6"] = toDateRawScalar_(mEndStr);
           rawScalars["8"] = newBaseRev;
           if (newBaseDC > 0) rawScalars["10"] = newBaseDC;
           const jcMap = getJobCostingRowFormulasLetterMap("Confirmed", rNum, { hasExplicitContractorCosts: newBaseDC > 0 });
@@ -7407,8 +7415,8 @@ export async function saveVariableRetainerSeriesDirect({
         } else {
           rawScalars["32"] = newBaseRev;
           rawScalars["33"] = newBaseDC;
-          rawScalars["37"] = mStartStr;
-          rawScalars["38"] = mEndStr;
+          rawScalars["37"] = toDateRawScalar_(mStartStr);
+          rawScalars["38"] = toDateRawScalar_(mEndStr);
         }
         const jobBase = {
           client_id: sbCtx.clientId,
@@ -8228,6 +8236,15 @@ export async function convertJobToVariableRetainerDirect(params = {}) {
       .eq("client_id", sbCtx.clientId)
       .eq("job_id", job.id);
     if (nJobErr) throw new Error(`Failed migrating job notes during variable retainer conversion: ${nJobErr.message}`);
+    const { relinkCommissionsForJobTransition } = await import("./commissionsService.js");
+    await relinkCommissionsForJobTransition({
+      supabase,
+      clientId: sbCtx.clientId,
+      fromJobId: job.id,
+      toJobId: firstCreatedJobId,
+      toRetainerSeriesId: varRes.retainerSeriesId || null,
+      toTabType: "confirmed",
+    }).catch(() => { });
   }
 
   const newJobKey = buildJobNoteKey({

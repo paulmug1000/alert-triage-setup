@@ -371,7 +371,14 @@ async function renameKeyedTenantTables_({
     summary.tablesUpdated.push(table);
   }
 
-  for (const table of ["sync_schedules", "pulse_tax_bills", "pulse_crm_overrides"]) {
+  for (const table of [
+    "sync_schedules",
+    "pulse_tax_bills",
+    "pulse_crm_overrides",
+    "pulse_job_commissions",
+    "pulse_job_commission_instalments",
+    "pulse_commission_payee_aliases",
+  ]) {
     const isOptionalTbl = table !== "sync_schedules";
     const { error: byIdErr } = await sb
       .from(table)

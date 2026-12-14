@@ -25,6 +25,7 @@ const OutgoingsView = dynamic(() => import("../components/OutgoingsView"), { ssr
 const JobsView = dynamic(() => import("../components/JobsView"), { ssr: false, loading: () => <PmaJobsTableSkeleton /> });
 const RetainersView = dynamic(() => import("../components/RetainersView"), { ssr: false, loading: () => <PmaRetainersTableSkeleton /> });
 const SalariesView = dynamic(() => import("../components/SalariesView"), { ssr: false, loading: () => <PmaSalariesSkeleton /> });
+const CommissionsView = dynamic(() => import("../components/CommissionsView"), { ssr: false, loading: () => <PmaExpensesTableSkeleton /> });
 const ExpensesView = dynamic(() => import("../components/ExpensesView"), { ssr: false, loading: () => <PmaExpensesTableSkeleton /> });
 const NBToFindView = dynamic(() => import("../components/NBToFindView"), { ssr: false, loading: () => <PmaNBToFindSkeleton /> });
 const BudgetView = dynamic(() => import("../components/BudgetView"), { ssr: false, loading: () => <BudgetSkeleton /> });
@@ -387,7 +388,7 @@ function TriageSystemContent({
   const [overlayViewport, setOverlayViewport] = useState(null); // { height, offsetTop } on mobile visualViewport
 
   const EDIT_NAV_KEYS = useMemo(
-    () => new Set(["jobs", "outgoings", "passthrough", "invoices", "retainers", "salaries", "expenses", "nbtofind", "budget", "cash", "taxes", "vat"]),
+    () => new Set(["jobs", "outgoings", "passthrough", "invoices", "retainers", "salaries", "commissions", "expenses", "nbtofind", "budget", "cash", "taxes", "vat"]),
     []
   );
 
@@ -1240,6 +1241,7 @@ function TriageSystemContent({
   const handleNavJobs = () => navigateWithGuard(() => { setActiveNav("jobs"); loadClients(); });
   const handleNavRetainers = () => navigateWithGuard(() => { setActiveNav("retainers"); loadClients(); });
   const handleNavSalaries = () => navigateWithGuard(() => { setActiveNav("salaries"); loadClients(); });
+  const handleNavCommissions = () => navigateWithGuard(() => { setActiveNav("commissions"); loadClients(); });
   const handleNavExpenses = () => navigateWithGuard(() => { setActiveNav("expenses"); loadClients(); });
   const handleNavNBToFind = () => navigateWithGuard(() => { setActiveNav("nbtofind"); loadClients(); });
   const handleNavBudget = (clientName = "") => navigateWithGuard(() => {
@@ -1983,6 +1985,20 @@ function TriageSystemContent({
       );
     }
 
+    // ── COMMISSIONS SCREEN ──────────────────────────────────────────────────────
+    if (activeNav === "commissions") {
+      return (
+        <CommissionsView
+          allOutgoingsClients={allOutgoingsClients}
+          styles={styles}
+          managedClient={managedClient}
+          onClearManagedClient={handleClearManagedClient}
+          initialClient={editStickyClient}
+          onSelectClient={setEditStickyClient}
+        />
+      );
+    }
+
     // ── EXPENSES SCREEN ─────────────────────────────────────────────────────────
     if (activeNav === "expenses") {
       return (
@@ -2283,6 +2299,7 @@ function TriageSystemContent({
         onRetainers={handleNavRetainers}
         onJobs={handleNavJobs}
         onSalaries={handleNavSalaries}
+        onCommissions={handleNavCommissions}
         onExpenses={handleNavExpenses}
         onNBToFind={handleNavNBToFind}
         onBudget={handleNavBudget}

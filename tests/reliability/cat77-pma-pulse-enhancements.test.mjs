@@ -17,8 +17,10 @@ const {
 } = await import("../../services/deepDiveHelper.js");
 const {
   resolveSpreadsheetKeyAction,
+  resolveReadyCellKeyAction,
   findNextGridCoordinate,
   isPrintableQuickEntryKey,
+  scrollGridCellIntoView,
 } = await import("../../utils/spreadsheetNav.js");
 const { parseBudgetSpreadsheetRows } = await import("../../utils/budgetSpreadsheetImport.js");
 const {
@@ -501,4 +503,188 @@ test("Expenses spreadsheet import API, service, and UI contracts satisfy hardeni
   const viewSrc = fs.readFileSync(path.join(ROOT, "components/ExpensesView.jsx"), "utf8");
   assert.ok(viewSrc.includes("ImportExpensesSpreadsheetModal"));
   assert.ok(viewSrc.includes("Import spreadsheet"));
+});
+
+test("Ready-mode cell navigation & commit-without-auto-edit across Pulse & PMA grids", () => {
+  const mkKey = (key, extras = {}) => ({
+    key,
+    shiftKey: Boolean(extras.shiftKey),
+    ctrlKey: Boolean(extras.ctrlKey),
+    metaKey: Boolean(extras.metaKey),
+    altKey: Boolean(extras.altKey),
+    isComposing: Boolean(extras.isComposing),
+  });
+
+  // Escape, Tab, Arrows, Enter, F2, Delete/Backspace
+  assert.deepEqual(resolveReadyCellKeyAction(mkKey("Escape")), { action: "clearSelection" });
+  assert.deepEqual(resolveReadyCellKeyAction(mkKey("Tab")), {
+    action: "move",
+    dir: "right",
+    wrapHorizontal: true,
+  });
+  assert.deepEqual(resolveReadyCellKeyAction(mkKey("Tab", { shiftKey: true })), {
+    action: "move",
+    dir: "left",
+    wrapHorizontal: true,
+  });
+  assert.deepEqual(resolveReadyCellKeyAction(mkKey("ArrowRight")), {
+    action: "move",
+    dir: "right",
+    wrapHorizontal: false,
+  });
+  assert.deepEqual(resolveReadyCellKeyAction(mkKey("ArrowLeft")), {
+    action: "move",
+    dir: "left",
+    wrapHorizontal: false,
+  });
+  assert.deepEqual(resolveReadyCellKeyAction(mkKey("ArrowDown")), {
+    action: "move",
+    dir: "down",
+    wrapHorizontal: false,
+  });
+  assert.deepEqual(resolveReadyCellKeyAction(mkKey("ArrowUp")), {
+    action: "move",
+    dir: "up",
+    wrapHorizontal: false,
+  });
+  assert.deepEqual(resolveReadyCellKeyAction(mkKey("Enter")), {
+    action: "edit",
+    quickEntry: true,
+    selectAllOnOpen: true,
+    caretAtEnd: false,
+  });
+  assert.deepEqual(resolveReadyCellKeyAction(mkKey("F2")), {
+    action: "edit",
+    quickEntry: false,
+    selectAllOnOpen: false,
+    caretAtEnd: true,
+  });
+  assert.deepEqual(resolveReadyCellKeyAction(mkKey("Delete")), { action: "clearValue" });
+  assert.deepEqual(resolveReadyCellKeyAction(mkKey("Backspace")), { action: "clearValue" });
+
+  // Numeric mode + Rule 13 formula gating
+  assert.deepEqual(resolveReadyCellKeyAction(mkKey("5"), { mode: "numeric" }), {
+    action: "type",
+    initialValue: "5",
+  });
+  assert.deepEqual(resolveReadyCellKeyAction(mkKey("."), { mode: "numeric" }), {
+    action: "type",
+    initialValue: ".",
+  });
+  assert.equal(resolveReadyCellKeyAction(mkKey("-"), { mode: "numeric", allowNegative: false }), null);
+  assert.deepEqual(resolveReadyCellKeyAction(mkKey("-"), { mode: "numeric", allowNegative: true }), {
+    action: "type",
+    initialValue: "-",
+  });
+  assert.deepEqual(resolveReadyCellKeyAction(mkKey("£"), { mode: "numeric", currencySymbol: "£" }), {
+    action: "type",
+    initialValue: "",
+  });
+  assert.deepEqual(resolveReadyCellKeyAction(mkKey("€"), { mode: "numeric", currencySymbol: "€" }), {
+    action: "type",
+    initialValue: "",
+  });
+  assert.equal(resolveReadyCellKeyAction(mkKey("="), { mode: "numeric", allowFormula: false }), null);
+  assert.deepEqual(resolveReadyCellKeyAction(mkKey("="), { mode: "numeric", allowFormula: true }), {
+    action: "type",
+    initialValue: "=",
+  });
+
+  // Percent, Text, Yes/No modes + modifier/IME guards
+  assert.deepEqual(resolveReadyCellKeyAction(mkKey("8"), { mode: "percent" }), {
+    action: "type",
+    initialValue: "8",
+  });
+  assert.deepEqual(resolveReadyCellKeyAction(mkKey("%"), { mode: "percent" }), {
+    action: "type",
+    initialValue: "",
+  });
+  assert.deepEqual(resolveReadyCellKeyAction(mkKey("A"), { mode: "text" }), {
+    action: "type",
+    initialValue: "A",
+  });
+  assert.deepEqual(resolveReadyCellKeyAction(mkKey("y"), { mode: "yesno" }), {
+    action: "toggleYesNo",
+    value: "Yes",
+  });
+  assert.deepEqual(resolveReadyCellKeyAction(mkKey("n"), { mode: "yesno" }), {
+    action: "toggleYesNo",
+    value: "No",
+  });
+  assert.equal(resolveReadyCellKeyAction(mkKey("5", { ctrlKey: true })), null);
+  assert.equal(resolveReadyCellKeyAction(mkKey("5", { metaKey: true })), null);
+  assert.equal(resolveReadyCellKeyAction(mkKey("5", { altKey: true })), null);
+  assert.equal(resolveReadyCellKeyAction(mkKey("5", { isComposing: true })), null);
+
+  // scrollGridCellIntoView handles Node without DOM and mock scopes safely
+  assert.equal(scrollGridCellIntoView('[data-test="missing"]'), null);
+  let scrolledOpts = null;
+  const mockEl = {
+    scrollIntoView: (opts) => {
+      scrolledOpts = opts;
+    },
+  };
+  const mockScope = {
+    querySelector: (sel) => (sel === '[data-test="active"]' ? mockEl : null),
+  };
+  assert.equal(scrollGridCellIntoView('[data-test="active"]', mockScope), mockEl);
+  assert.deepEqual(scrolledOpts, { block: "nearest", inline: "nearest" });
+
+  // Source regression checks across all 9 Pulse & PMA grid components
+  const gridFiles = [
+    "components/portal/PortalOutgoingsView.jsx",
+    "components/portal/PortalSalariesView.jsx",
+    "components/CashEditView.jsx",
+    "components/ExpensesView.jsx",
+    "components/OutgoingsView.jsx",
+    "components/NBToFindView.jsx",
+    "components/SalariesView.jsx",
+    "components/BudgetView.jsx",
+    "components/EditableSheetEditor.jsx",
+  ];
+  for (const rel of gridFiles) {
+    const src = fs.readFileSync(path.join(ROOT, rel), "utf8");
+    assert.ok(src.includes("scrollGridCellIntoView"), `Expected scrollGridCellIntoView in ${rel}`);
+  }
+
+  const portalOutSrc = fs.readFileSync(path.join(ROOT, "components/portal/PortalOutgoingsView.jsx"), "utf8");
+  const commitPortalOutBlock = portalOutSrc.slice(
+    portalOutSrc.indexOf("const commitInlineCellEdit ="),
+    portalOutSrc.indexOf("const commitInlineCellEdit =") + 2400
+  );
+  assert.equal(commitPortalOutBlock.includes("startInlineCellEdit("), false);
+
+  const portalSalSrc = fs.readFileSync(path.join(ROOT, "components/portal/PortalSalariesView.jsx"), "utf8");
+  const commitPortalSalBlock = portalSalSrc.slice(
+    portalSalSrc.indexOf("const commitInlineSalaryEdit ="),
+    portalSalSrc.indexOf("const commitInlineSalaryEdit =") + 2400
+  );
+  assert.equal(commitPortalSalBlock.includes("startInlineSalaryEdit("), false);
+
+  const outSrc = fs.readFileSync(path.join(ROOT, "components/OutgoingsView.jsx"), "utf8");
+  const commitOutBlock = outSrc.slice(
+    outSrc.indexOf("const commitInlineContractorEdit ="),
+    outSrc.indexOf("const commitInlineContractorEdit =") + 3800
+  );
+  assert.equal(commitOutBlock.includes("startInlineContractorEdit("), false);
+
+  const nbSrc = fs.readFileSync(path.join(ROOT, "components/NBToFindView.jsx"), "utf8");
+  const commitNbBlock = nbSrc.slice(
+    nbSrc.indexOf("const commitInlineNbEditAndMove ="),
+    nbSrc.indexOf("const commitInlineNbEditAndMove =") + 1600
+  );
+  assert.equal(commitNbBlock.includes("startInlineNbCellEdit("), false);
+
+  const salSrc = fs.readFileSync(path.join(ROOT, "components/SalariesView.jsx"), "utf8");
+  const commitSalDivBlock = salSrc.slice(
+    salSrc.indexOf("const commitInlineDivEdit ="),
+    salSrc.indexOf("const commitInlineDivEdit =") + 1400
+  );
+  assert.equal(commitSalDivBlock.includes("openInlineDivEdit("), false);
+
+  const budSrc = fs.readFileSync(path.join(ROOT, "components/BudgetView.jsx"), "utf8");
+  assert.ok(budSrc.includes("editableOpts?.selectAllOnFocus !== false"));
+
+  const sheetEdSrc = fs.readFileSync(path.join(ROOT, "components/EditableSheetEditor.jsx"), "utf8");
+  assert.ok(sheetEdSrc.includes("editableOpts?.selectAllOnOpen !== false"));
 });

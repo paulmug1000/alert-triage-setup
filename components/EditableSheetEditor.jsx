@@ -1,7 +1,12 @@
-import React, { useState, useEffect, useRef, useCallback } from "react";
+import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import Spinner from "./Spinner";
 import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
-import { resolveSpreadsheetKeyAction, findNextGridCoordinate } from "../utils/spreadsheetNav";
+import {
+  resolveSpreadsheetKeyAction,
+  resolveReadyCellKeyAction,
+  findNextGridCoordinate,
+  scrollGridCellIntoView,
+} from "../utils/spreadsheetNav";
 
 function colIndexToLetter(colNum) {
   let letter = "";
@@ -398,18 +403,115 @@ export default function EditableSheetEditor({
 // BUDGET TABLE COMPONENT
 // ─────────────────────────────────────────────────────────────────────────────
 function BudgetTableView({ data, fyIdx, onFyChange, onUpdateCell, isAdmin = false }) {
+  const [selectedCell, setSelectedCell] = useState(null);
   const [editingCell, setEditingCell] = useState(null);
   const [savingKey, setSavingKey] = useState(null);
   const committingRef = useRef(false);
   const committedByKeyRef = useRef(false);
 
-  if (!data || !data.matrix || !data.fyConfigs) return null;
+  const matrix = data?.matrix || null;
+  const fyConfigs = data?.fyConfigs || null;
+  const currentFy = fyConfigs ? (fyConfigs[fyIdx] || fyConfigs[0]) : null;
+  const fyCols = useMemo(() => currentFy?.monthCols || [], [currentFy]);
 
-  const { matrix, fyConfigs } = data;
-  const currentFy = fyConfigs[fyIdx] || fyConfigs[0];
+  const formatInitialVal = useCallback((rawCellVal, rNum, cIdx) => {
+    let val = rawCellVal ?? "";
+    if (cIdx === 4 || (rNum === 142 && cIdx === 1)) {
+      val = String(val).replace(/%/g, "").trim();
+    } else if (cIdx >= 6 || (rNum >= 59 && rNum <= 111 && cIdx === 1)) {
+      val = String(val).replace(/[£,]/g, "").trim();
+    }
+    return val;
+  }, []);
+
+  useEffect(() => {
+    setSelectedCell(null);
+    setEditingCell(null);
+  }, [fyIdx]);
+
+  useEffect(() => {
+    if (!selectedCell || editingCell || !matrix || fyCols.length === 0) return undefined;
+    const handleKeyDown = (e) => {
+      const ae = typeof document !== "undefined" ? document.activeElement : null;
+      const tag = ae?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || ae?.isContentEditable) return;
+
+      const { sheetRow, colIdx } = selectedCell;
+      const action = resolveReadyCellKeyAction(e, {
+        mode: "numeric",
+        allowNegative: true,
+        allowFormula: Boolean(isAdmin),
+        currencySymbol: "£",
+        allowVertical: true,
+        allowTab: true,
+      });
+      if (!action) return;
+
+      if (action.action === "clearSelection") {
+        setSelectedCell(null);
+        return;
+      }
+
+      if (action.action === "move") {
+        const rowCount = Math.max(0, (matrix?.length || 2) - 2);
+        const colPos = fyCols.indexOf(colIdx);
+        if (colPos < 0 || rowCount <= 0) return;
+        const nextCoord = findNextGridCoordinate({
+          row: sheetRow - 3,
+          col: colPos,
+          rowCount,
+          colCount: fyCols.length,
+          dir: action.dir,
+          wrapHorizontal: action.wrapHorizontal,
+          isEditable: (r, c) => isBudgetCellEditable(r + 3, fyCols[c]),
+        });
+        if (nextCoord) {
+          e.preventDefault();
+          setSelectedCell({ sheetRow: nextCoord.row + 3, colIdx: fyCols[nextCoord.col] });
+          scrollGridCellIntoView('[data-sheet-editor-active="true"]');
+        }
+        return;
+      }
+
+      if (action.action === "edit") {
+        e.preventDefault();
+        committedByKeyRef.current = false;
+        const rawCell = matrix?.[sheetRow - 1]?.[colIdx]?.v;
+        setEditingCell({
+          sheetRow,
+          colIdx,
+          editValue: formatInitialVal(rawCell, sheetRow, colIdx),
+          quickEntry: action.quickEntry,
+          selectAllOnOpen: action.selectAllOnOpen,
+        });
+        return;
+      }
+
+      if (action.action === "clearValue") {
+        e.preventDefault();
+        onUpdateCell(sheetRow, colIdx, "0");
+        return;
+      }
+
+      if (action.action === "type") {
+        e.preventDefault();
+        committedByKeyRef.current = false;
+        setEditingCell({
+          sheetRow,
+          colIdx,
+          editValue: action.initialValue,
+          quickEntry: true,
+          selectAllOnOpen: false,
+        });
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [selectedCell, editingCell, matrix, fyCols, isAdmin, formatInitialVal, onUpdateCell]);
+
+  if (!matrix || !fyConfigs || !currentFy) return null;
+
   const maxFyIdx = fyConfigs.length - 1;
-
-  const fyCols = currentFy.monthCols;
   const totalCol = currentFy.totalCol;
   const THEME_HEADER_BG = "#1e1b4b";
 
@@ -419,16 +521,6 @@ function BudgetTableView({ data, fyIdx, onFyChange, onUpdateCell, isAdmin = fals
 
     const isEditing = editingCell?.sheetRow === sheetRow && editingCell?.colIdx === colIdx;
     const isSaving = savingKey === `${sheetRow}_${colIdx}`;
-
-    const formatInitialVal = (rawCellVal, rNum, cIdx) => {
-      let val = rawCellVal ?? "";
-      if (cIdx === 4 || (rNum === 142 && cIdx === 1)) {
-        val = String(val).replace(/%/g, "").trim();
-      } else if (cIdx >= 6 || (rNum >= 59 && rNum <= 111 && cIdx === 1)) {
-        val = String(val).replace(/[£,]/g, "").trim();
-      }
-      return val;
-    };
 
     const initialEditVal = formatInitialVal(cellValue, sheetRow, colIdx);
 
@@ -442,11 +534,31 @@ function BudgetTableView({ data, fyIdx, onFyChange, onUpdateCell, isAdmin = fals
       if (committingRef.current) return;
       committingRef.current = true;
       const cur = editingCell;
-      if (!dir) {
-        setEditingCell(null);
+      const nextCoord =
+        dir && colPos >= 0 && rowCount > 0
+          ? findNextGridCoordinate({
+              row: sheetRow - 3,
+              col: colPos,
+              rowCount,
+              colCount: visibleNavCols.length,
+              dir,
+              wrapHorizontal: true,
+              isEditable: (r, c) => isBudgetCellEditable(r + 3, visibleNavCols[c]),
+            })
+          : null;
+
+      setEditingCell(null);
+      if (nextCoord) {
+        setSelectedCell({
+          sheetRow: nextCoord.row + 3,
+          colIdx: visibleNavCols[nextCoord.col],
+        });
+        scrollGridCellIntoView('[data-sheet-editor-active="true"]');
       }
+
       setTimeout(() => {
         committingRef.current = false;
+        committedByKeyRef.current = false;
       }, 60);
       if (!cur && overrideVal === undefined) return;
 
@@ -459,31 +571,6 @@ function BudgetTableView({ data, fyIdx, onFyChange, onUpdateCell, isAdmin = fals
           setSavingKey(null);
         }
       }
-
-      if (dir && colPos >= 0 && rowCount > 0) {
-        const nextCoord = findNextGridCoordinate({
-          row: sheetRow - 3,
-          col: colPos,
-          rowCount,
-          colCount: visibleNavCols.length,
-          dir,
-          wrapHorizontal: true,
-          isEditable: (r, c) => isBudgetCellEditable(r + 3, visibleNavCols[c]),
-        });
-        if (nextCoord) {
-          const nextRow = nextCoord.row + 3;
-          const nextCol = visibleNavCols[nextCoord.col];
-          const nextRaw = matrix?.[nextRow - 1]?.[nextCol]?.v;
-          setEditingCell({
-            sheetRow: nextRow,
-            colIdx: nextCol,
-            editValue: formatInitialVal(nextRaw, nextRow, nextCol),
-            quickEntry: true,
-          });
-          return;
-        }
-        setEditingCell(null);
-      }
     };
 
     return {
@@ -492,9 +579,10 @@ function BudgetTableView({ data, fyIdx, onFyChange, onUpdateCell, isAdmin = fals
       isSaving,
       inputType: "text",
       quickEntry: Boolean(editingCell?.quickEntry),
+      selectAllOnOpen: editingCell?.selectAllOnOpen !== false,
       editValue: isEditing ? editingCell.editValue : initialEditVal,
       onChangeEditValue: (val) => setEditingCell((prev) => (prev ? { ...prev, editValue: val } : null)),
-      onInteraction: () => setEditingCell((prev) => (prev ? { ...prev, quickEntry: false } : null)),
+      onInteraction: () => setEditingCell((prev) => (prev ? { ...prev, quickEntry: false, selectAllOnOpen: false } : null)),
       onCommitEdit: async (overrideVal) => {
         if (committedByKeyRef.current) {
           committedByKeyRef.current = false;
@@ -505,7 +593,7 @@ function BudgetTableView({ data, fyIdx, onFyChange, onUpdateCell, isAdmin = fals
       onKeyDownEdit: async (e) => {
         if (e.key === "F2") {
           e.preventDefault();
-          setEditingCell((prev) => (prev ? { ...prev, quickEntry: false } : null));
+          setEditingCell((prev) => (prev ? { ...prev, quickEntry: false, selectAllOnOpen: false } : null));
           return;
         }
         const navAction = resolveSpreadsheetKeyAction(e, {
@@ -519,13 +607,17 @@ function BudgetTableView({ data, fyIdx, onFyChange, onUpdateCell, isAdmin = fals
         committedByKeyRef.current = true;
         if (navAction.action === "cancel") {
           setEditingCell(null);
+          setTimeout(() => {
+            committedByKeyRef.current = false;
+          }, 0);
           return;
         }
         await commitAndOptionallyMove(undefined, navAction.dir);
       },
       onStartEdit: () => {
         committedByKeyRef.current = false;
-        setEditingCell({ sheetRow, colIdx, editValue: initialEditVal, quickEntry: false });
+        setSelectedCell({ sheetRow, colIdx });
+        setEditingCell({ sheetRow, colIdx, editValue: initialEditVal, quickEntry: false, selectAllOnOpen: true });
       },
       onCancelEdit: () => setEditingCell(null),
     };
@@ -612,6 +704,7 @@ function BudgetTableView({ data, fyIdx, onFyChange, onUpdateCell, isAdmin = fals
                         key={cIdx}
                         cell={cell}
                         editableOpts={opts}
+                        isSelected={selectedCell?.sheetRow === sheetRow && selectedCell?.colIdx === cIdx}
                         align="right"
                         isAmount={true}
                       />
@@ -633,7 +726,7 @@ function BudgetTableView({ data, fyIdx, onFyChange, onUpdateCell, isAdmin = fals
 // ─────────────────────────────────────────────────────────────────────────────
 // GENERIC EDITABLE CELL COMPONENT
 // ─────────────────────────────────────────────────────────────────────────────
-function EditableCell({ cell, editableOpts, align = "left", fontSize = "12px", isAmount = false }) {
+function EditableCell({ cell, editableOpts, isSelected = false, align = "left", fontSize = "12px", isAmount = false }) {
   if (!editableOpts || !editableOpts.isEditable) {
     return (
       <td
@@ -668,7 +761,16 @@ function EditableCell({ cell, editableOpts, align = "left", fontSize = "12px", i
           value={editValue}
           autoFocus
           onMouseDown={() => onInteraction?.()}
-          onFocus={(e) => e.target.select()}
+          onFocus={(e) => {
+            if (editableOpts?.selectAllOnOpen !== false) {
+              e.target.select();
+            } else {
+              const len = e.target.value.length;
+              try {
+                e.target.setSelectionRange(len, len);
+              } catch { }
+            }
+          }}
           onChange={(e) => onChangeEditValue(e.target.value)}
           onBlur={() => onCommitEdit()}
           onKeyDown={(e) => {
@@ -685,8 +787,11 @@ function EditableCell({ cell, editableOpts, align = "left", fontSize = "12px", i
     );
   }
 
+  const defaultBg = isSelected ? "#eff6ff" : cell?.v ? "transparent" : "#fafafa";
+
   return (
     <td
+      data-sheet-editor-active={isSelected ? "true" : undefined}
       onClick={onStartEdit}
       title="Click to edit"
       style={{
@@ -694,15 +799,19 @@ function EditableCell({ cell, editableOpts, align = "left", fontSize = "12px", i
         textAlign: align,
         fontSize,
         borderRight: "1px solid #f1f5f9",
+        outline: isSelected ? "2px solid #2563eb" : "none",
+        outlineOffset: "-2px",
         cursor: "pointer",
         whiteSpace: "nowrap",
-        background: cell?.v ? "transparent" : "#fafafa",
+        background: defaultBg,
       }}
       onMouseEnter={(e) => {
-        e.currentTarget.style.backgroundColor = "#eff6ff";
+        if (!isSelected) {
+          e.currentTarget.style.backgroundColor = "#eff6ff";
+        }
       }}
       onMouseLeave={(e) => {
-        e.currentTarget.style.backgroundColor = cell?.v ? "transparent" : "#fafafa";
+        e.currentTarget.style.backgroundColor = defaultBg;
       }}
     >
       {cell?.v ?? ""}

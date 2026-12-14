@@ -23,7 +23,7 @@ import {
   cashRgbToCss,
   isCashResolvedGreenCss,
 } from "../utils/cashEffectiveFormat";
-import { resolveSpreadsheetKeyAction, findNextGridCoordinate } from "../utils/spreadsheetNav";
+import { resolveSpreadsheetKeyAction, findNextGridCoordinate, scrollGridCellIntoView } from "../utils/spreadsheetNav";
 
 const CASH_CF_ROW_NUMS = [4, 19, 21, 45, 61, 62, 63, 64, 65, 66, 67, 68];
 
@@ -1119,6 +1119,7 @@ export default function CashEditView({
           if (nextCoord) {
             e.preventDefault();
             setActiveCell({ rowKey: visibleRowKeys[nextCoord.row], colIdx: nextCoord.col + 1 });
+            scrollGridCellIntoView('[data-cash-active="true"]');
           }
           return;
         }
@@ -1156,7 +1157,7 @@ export default function CashEditView({
           !e.ctrlKey &&
           !e.metaKey &&
           !e.altKey &&
-          /^[0-9.\-=]$/.test(e.key) &&
+          (/^[0-9.\-]$/.test(e.key) || e.key === currencySymbol || (isSysAdmin && e.key === "=")) &&
           rowKey !== CASH_ACTUAL_CLOSING_ROW_KEY &&
           isCashCellEditableByRowKey(rowKey, colIdx)
         ) {
@@ -1170,7 +1171,7 @@ export default function CashEditView({
             setEditingCell({
               rowKey,
               colIdx,
-              editValue: e.key,
+              editValue: e.key === currencySymbol ? "" : e.key,
               quickEntry: true,
               selectAllOnOpen: false,
               caretAtEnd: true,
@@ -1182,7 +1183,7 @@ export default function CashEditView({
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isAdmin, activeCell, editingCell, matrix, visibleRowKeys, noteModal.isOpen, bankModal.isOpen, cashData, handleUndo, handleRedo, applyCellChanges, openNoteModalForCell, openBankBreakdownModalForCell]);
+  }, [isAdmin, isSysAdmin, currencySymbol, activeCell, editingCell, matrix, visibleRowKeys, noteModal.isOpen, bankModal.isOpen, cashData, handleUndo, handleRedo, applyCellChanges, openNoteModalForCell, openBankBreakdownModalForCell]);
 
   const openTaxBillModalFromCell = useCallback(async (meta) => {
     const cid = getClientId(selectedClient);
@@ -1312,14 +1313,13 @@ export default function CashEditView({
   const commitCashEditAndMove = (dir = null) => {
     if (!editingCell) return;
     const { rowKey, colIdx, editValue } = editingCell;
+    setEditingCell(null);
     if (!isAdmin) {
-      setEditingCell(null);
       return;
     }
     applyCellChanges([{ rowKey, colIdx, value: editValue }]);
 
     if (!dir) {
-      setEditingCell(null);
       return;
     }
 
@@ -1327,7 +1327,6 @@ export default function CashEditView({
     const rowPos = visibleRowKeys.indexOf(rowKey);
     const liveMatrix = matrixRef.current || matrix;
     if (rowPos < 0 || totalCols <= 0) {
-      setEditingCell(null);
       return;
     }
 
@@ -1349,22 +1348,13 @@ export default function CashEditView({
     });
 
     if (!nextCoord) {
-      setEditingCell(null);
       return;
     }
 
     const nextRk = visibleRowKeys[nextCoord.row];
     const nextCol = nextCoord.col + 1;
-    const nextVal = liveMatrix?.[`${nextRk}_${nextCol}`]?.formattedValue || "";
     setActiveCell({ rowKey: nextRk, colIdx: nextCol });
-    setEditingCell({
-      rowKey: nextRk,
-      colIdx: nextCol,
-      editValue: nextVal,
-      quickEntry: true,
-      selectAllOnOpen: true,
-      caretAtEnd: false,
-    });
+    scrollGridCellIntoView('[data-cash-active="true"]');
   };
 
   const commitCellEdit = () => {
@@ -1392,6 +1382,9 @@ export default function CashEditView({
     e.preventDefault();
     e.stopPropagation();
     committedByKeyRef.current = true;
+    setTimeout(() => {
+      committedByKeyRef.current = false;
+    }, 0);
     if (navAction.action === "cancel") {
       setEditingCell(null);
       return;
@@ -2290,6 +2283,7 @@ export default function CashEditView({
                 onClick={() => {
                   const p = taxBillConfirmPrompt;
                   setTaxBillConfirmPrompt(null);
+                  committedByKeyRef.current = false;
                   setEditingCell({ rowKey: p.rowKey, colIdx: p.colIdx, editValue: p.curVal });
                 }}
                 style={{
@@ -2484,6 +2478,7 @@ function CashRow({
           <td
             key={m.colIdx}
             data-cash-col-idx={m.colIdx}
+            data-cash-active={isActive ? "true" : undefined}
             data-sum-key={hasNumericValue && !isEditing ? `cash:${resolvedRowKey}:${m.colIdx}` : undefined}
             data-sum-value={hasNumericValue && !isEditing ? exactSumNum : undefined}
             onClick={() => onCellClick(resolvedRowKey, m.colIdx)}

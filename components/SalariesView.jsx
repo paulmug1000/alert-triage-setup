@@ -21,7 +21,9 @@ import {
 import {
   handleAlwaysRenderedGridKeyDown,
   resolveSpreadsheetKeyAction,
+  resolveReadyCellKeyAction,
   findNextGridCoordinate,
+  scrollGridCellIntoView,
 } from "../utils/spreadsheetNav";
 
 export const parseSheetDate = (dStr) => {
@@ -478,7 +480,14 @@ export default function SalariesView({
     setEaInputVal("");
     setEaError("");
     setEaSuccess("");
+    setActiveDivCell(null);
+    setInlineDivEdit(null);
   }, [selectedClientKey]);
+
+  useEffect(() => {
+    setActiveDivCell(null);
+    setInlineDivEdit(null);
+  }, [selectedFyIdx]);
 
   const isActualsModalOpen = Boolean(editingActuals);
   const actualsFocusTarget = editingActuals?.focusTarget || null;
@@ -1196,6 +1205,147 @@ export default function SalariesView({
   const currentMonth = allMonths[selectedMonthIdx] || null;
   const currentFy = salariesData?.dividends?.fyConfigs?.[selectedFyIdx] || null;
   const monthCurrencySym = detectMonthCurrencySymbol(currentMonth || allMonths[0]);
+
+  const divRowsList = useMemo(() => {
+    if (!currentFy?.row118) return [];
+    return [
+      { sheetRow: 118, row: currentFy.row118, rowLabel: currentFy.row118.description },
+      ...(currentFy.row119?.hasData
+        ? [{ sheetRow: 119, row: currentFy.row119, rowLabel: currentFy.row119.description || (isSysAdmin ? "Dividends slot 2" : "Dividends 2") }]
+        : []),
+    ];
+  }, [currentFy, isSysAdmin]);
+
+  const openInlineDivEdit = useCallback((targetRowIdx, targetColIdx, { initialValue = null, quickEntry = false, selectAllOnOpen = true, caretAtEnd = false } = {}) => {
+    const rowEntry = divRowsList[targetRowIdx];
+    const targetM = rowEntry?.row?.months?.[targetColIdx];
+    if (!rowEntry || !targetM || !canEditDividends) return;
+    const mk = getDivMonthKey(targetM, targetColIdx);
+    const origVal = String(targetM.value ?? "").replace(/[£$€,\s]/g, "").trim();
+    divCommittedByKeyRef.current = false;
+    setActiveDivCell({ sheetRow: rowEntry.sheetRow, colIdx: targetColIdx });
+    setInlineDivEdit({
+      rowIdx: targetRowIdx,
+      colIdx: targetColIdx,
+      sheetRow: rowEntry.sheetRow,
+      monthKey: mk,
+      colLetter: targetM.colLetter || "",
+      label: targetM.label,
+      editValue: initialValue !== null ? initialValue : origVal,
+      origValue: origVal,
+      quickEntry,
+      selectAllOnOpen,
+      caretAtEnd,
+    });
+  }, [divRowsList, canEditDividends]);
+
+  useEffect(() => {
+    if (
+      !activeDivCell ||
+      inlineDivEdit ||
+      editingDividendMonth ||
+      isActualsModalOpen ||
+      hasFormulaOverridePrompt ||
+      editingDividendPct ||
+      dividendDragState ||
+      !currentFy ||
+      divRowsList.length === 0
+    ) {
+      return undefined;
+    }
+
+    const handleDivReadyKeyDown = (e) => {
+      const ae = typeof document !== "undefined" ? document.activeElement : null;
+      if (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" || ae.tagName === "SELECT" || ae.isContentEditable)) {
+        return;
+      }
+
+      const rowPos = divRowsList.findIndex((r) => r.sheetRow === activeDivCell.sheetRow);
+      if (rowPos < 0) return;
+      const colCount = divRowsList[rowPos]?.row?.months?.length || 12;
+      const divSym = detectDividendCurrencySymbol(salariesDataRef.current?.dividends);
+
+      const action = resolveReadyCellKeyAction(e, {
+        mode: "numeric",
+        allowNegative: true,
+        allowFormula: isSysAdmin,
+        currencySymbol: divSym,
+        allowVertical: true,
+        allowTab: true,
+      });
+      if (!action) return;
+
+      if (action.action === "clearSelection") {
+        setActiveDivCell(null);
+        return;
+      }
+
+      if (action.action === "move") {
+        const nextCoord = findNextGridCoordinate({
+          row: rowPos,
+          col: activeDivCell.colIdx,
+          rowCount: divRowsList.length,
+          colCount,
+          dir: action.dir,
+          wrapHorizontal: action.wrapHorizontal,
+          isEditable: (r, c) => Boolean(divRowsList[r]?.row?.months?.[c]),
+        });
+        if (nextCoord) {
+          e.preventDefault();
+          setActiveDivCell({ sheetRow: divRowsList[nextCoord.row].sheetRow, colIdx: nextCoord.col });
+          scrollGridCellIntoView('[data-div-active="true"]');
+        }
+        return;
+      }
+
+      if (!canEditDividends) return;
+
+      if (action.action === "edit") {
+        e.preventDefault();
+        openInlineDivEdit(rowPos, activeDivCell.colIdx, {
+          quickEntry: action.quickEntry,
+          selectAllOnOpen: action.selectAllOnOpen,
+          caretAtEnd: action.caretAtEnd,
+        });
+        return;
+      }
+
+      if (action.action === "clearValue") {
+        e.preventDefault();
+        const targetM = divRowsList[rowPos]?.row?.months?.[activeDivCell.colIdx];
+        if (!targetM) return;
+        const mk = getDivMonthKey(targetM, activeDivCell.colIdx);
+        saveDividendsBatchRef.current?.(activeDivCell.sheetRow, { [mk]: "0" }, `Cleared ${targetM.label} dividend.`);
+        return;
+      }
+
+      if (action.action === "type") {
+        e.preventDefault();
+        openInlineDivEdit(rowPos, activeDivCell.colIdx, {
+          initialValue: action.initialValue,
+          quickEntry: true,
+          selectAllOnOpen: false,
+          caretAtEnd: true,
+        });
+      }
+    };
+
+    window.addEventListener("keydown", handleDivReadyKeyDown);
+    return () => window.removeEventListener("keydown", handleDivReadyKeyDown);
+  }, [
+    activeDivCell,
+    inlineDivEdit,
+    editingDividendMonth,
+    isActualsModalOpen,
+    hasFormulaOverridePrompt,
+    editingDividendPct,
+    dividendDragState,
+    currentFy,
+    divRowsList,
+    isSysAdmin,
+    canEditDividends,
+    openInlineDivEdit,
+  ]);
 
   const fyGroups = useMemo(
     () => groupMonthsByFy(allMonths, salariesData?.dividends?.fyConfigs || []),
@@ -4306,43 +4456,15 @@ export default function SalariesView({
                   </thead>
                   <tbody>
                     {(() => {
-                      const divRowsList = [
-                        { sheetRow: 118, row: currentFy.row118, rowLabel: currentFy.row118.description },
-                        ...(currentFy.row119.hasData
-                          ? [{ sheetRow: 119, row: currentFy.row119, rowLabel: currentFy.row119.description || (isSysAdmin ? "Dividends slot 2" : "Dividends 2") }]
-                          : []),
-                      ];
-                      const openInlineDivEdit = (targetRowIdx, targetColIdx, { initialValue = null, quickEntry = false, selectAllOnOpen = true, caretAtEnd = false } = {}) => {
-                        const rowEntry = divRowsList[targetRowIdx];
-                        const targetM = rowEntry?.row?.months?.[targetColIdx];
-                        if (!rowEntry || !targetM || !canEditDividends) return;
-                        const mk = getDivMonthKey(targetM, targetColIdx);
-                        const origVal = String(targetM.value ?? "").replace(/[£$€,\s]/g, "").trim();
-                        divCommittedByKeyRef.current = false;
-                        setActiveDivCell({ sheetRow: rowEntry.sheetRow, colIdx: targetColIdx });
-                        setInlineDivEdit({
-                          rowIdx: targetRowIdx,
-                          colIdx: targetColIdx,
-                          sheetRow: rowEntry.sheetRow,
-                          monthKey: mk,
-                          colLetter: targetM.colLetter || "",
-                          label: targetM.label,
-                          editValue: initialValue !== null ? initialValue : origVal,
-                          origValue: origVal,
-                          quickEntry,
-                          selectAllOnOpen,
-                          caretAtEnd,
-                        });
-                      };
                       const commitInlineDivEdit = (dir = null) => {
                         if (!inlineDivEdit) return;
                         const { rowIdx: curR, colIdx: curC, sheetRow: curSr, monthKey: curMk, label: curLbl, editValue, origValue } = inlineDivEdit;
+                        setInlineDivEdit(null);
                         const nextNorm = String(editValue ?? "").replace(/[£$€,\s]/g, "").trim();
                         if (nextNorm !== origValue && saveDividendsBatchRef.current) {
                           saveDividendsBatchRef.current(curSr, { [curMk]: editValue }, `Updated ${curLbl} dividend.`);
                         }
                         if (!dir) {
-                          setInlineDivEdit(null);
                           return;
                         }
                         const colCount = divRowsList[curR]?.row?.months?.length || 12;
@@ -4356,10 +4478,10 @@ export default function SalariesView({
                           isEditable: (r, c) => Boolean(divRowsList[r]?.row?.months?.[c]),
                         });
                         if (!nextCoord) {
-                          setInlineDivEdit(null);
                           return;
                         }
-                        openInlineDivEdit(nextCoord.row, nextCoord.col, { quickEntry: true, selectAllOnOpen: true, caretAtEnd: false });
+                        setActiveDivCell({ sheetRow: divRowsList[nextCoord.row].sheetRow, colIdx: nextCoord.col });
+                        scrollGridCellIntoView('[data-div-active="true"]');
                       };
 
                       return divRowsList.map(({ sheetRow, row, rowLabel }, divRowIdx) => {
@@ -4407,6 +4529,7 @@ export default function SalariesView({
                             return (
                               <td
                                 key={mk}
+                                data-div-active={isDivActive ? "true" : undefined}
                                 data-sum-key={!isInlineDivEditing ? `div:${currentFy.id}:${sheetRow}:${mk}` : undefined}
                                 data-sum-value={!isInlineDivEditing ? parseNum(m.value) : undefined}
                                 onClick={() => {
@@ -4489,7 +4612,7 @@ export default function SalariesView({
                                   isCellPending
                                     ? `Saving ${m.label} amount...`
                                     : canEditDividends
-                                    ? `Click to select, double-click to edit ${m.label} amount, or drag corner handle across months`
+                                    ? `Click to select, type or double-click to edit ${m.label} amount, or drag corner handle across months`
                                     : undefined
                                 }
                               >
@@ -4532,6 +4655,9 @@ export default function SalariesView({
                                       e.preventDefault();
                                       e.stopPropagation();
                                       divCommittedByKeyRef.current = true;
+                                      setTimeout(() => {
+                                        divCommittedByKeyRef.current = false;
+                                      }, 0);
                                       if (navAction.action === "cancel") {
                                         setInlineDivEdit(null);
                                         return;

@@ -16,7 +16,7 @@ import {
   buildDragFillPlan,
   applyOptimisticNbRowUpdate,
 } from "../utils/nbToFindFillHelpers";
-import { resolveSpreadsheetKeyAction, findNextGridCoordinate } from "../utils/spreadsheetNav";
+import { resolveSpreadsheetKeyAction, findNextGridCoordinate, scrollGridCellIntoView } from "../utils/spreadsheetNav";
 
 const formatCurrency = (val) => {
   if (val === null || val === undefined || val === "") return "£0";
@@ -928,6 +928,7 @@ export default function NBToFindView({
       return;
     }
     const { rowNum, colIdx, monthKey, colLetter, isoMonth, label, editValue, origValue } = inlineEditCell;
+    setInlineEditCell(null);
     if (String(editValue ?? "") !== String(origValue ?? "")) {
       saveRowMonthlyBatchRef.current?.({
         rowNum,
@@ -943,14 +944,12 @@ export default function NBToFindView({
     }
 
     if (!dir || visibleEditableNbRowNums.length === 0) {
-      setInlineEditCell(null);
       return;
     }
 
     const rowPos = visibleEditableNbRowNums.indexOf(rowNum);
     const colCount = currentFy.monthCols?.length || 12;
     if (rowPos < 0 || colCount <= 0) {
-      setInlineEditCell(null);
       return;
     }
 
@@ -968,16 +967,12 @@ export default function NBToFindView({
       },
     });
     if (!nextCoord) {
-      setInlineEditCell(null);
       return;
     }
     const nextRowNum = visibleEditableNbRowNums[nextCoord.row];
-    startInlineNbCellEdit(nextRowNum, nextCoord.col, {
-      quickEntry: true,
-      selectAllOnOpen: true,
-      caretAtEnd: false,
-    });
-  }, [inlineEditCell, currentFy, visibleEditableNbRowNums, getNbRowDataByNum, startInlineNbCellEdit]);
+    setActiveCell({ rowNum: nextRowNum, colIdx: nextCoord.col });
+    scrollGridCellIntoView('[data-nb-active="true"]');
+  }, [inlineEditCell, currentFy, visibleEditableNbRowNums, getNbRowDataByNum]);
 
   // Keyboard navigation & direct-typing spreadsheet entry for NBToFind
   useEffect(() => {
@@ -1015,6 +1010,7 @@ export default function NBToFindView({
         if (nextCoord) {
           e.preventDefault();
           setActiveCell({ rowNum: visibleEditableNbRowNums[nextCoord.row], colIdx: nextCoord.col });
+          scrollGridCellIntoView('[data-nb-active="true"]');
         }
         return;
       }
@@ -1048,10 +1044,15 @@ export default function NBToFindView({
         });
         return;
       }
-      if (!e.ctrlKey && !e.metaKey && !e.altKey && /^[0-9.\-=]$/.test(e.key)) {
+      if (
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        (/^[0-9.\-]$/.test(e.key) || e.key === currencySymbol || (isSysAdmin && e.key === "="))
+      ) {
         e.preventDefault();
         startInlineNbCellEdit(activeCell.rowNum, activeCell.colIdx, {
-          initialValue: e.key,
+          initialValue: e.key === currencySymbol ? "" : e.key,
           quickEntry: true,
           selectAllOnOpen: false,
           caretAtEnd: true,
@@ -1060,7 +1061,7 @@ export default function NBToFindView({
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [activeCell, inlineEditCell, editingSingleCell, editingTargets, setYearModal.isOpen, dragState, currentFy, visibleEditableNbRowNums, isAdmin, getNbRowDataByNum, startInlineNbCellEdit]);
+  }, [activeCell, inlineEditCell, editingSingleCell, editingTargets, setYearModal.isOpen, dragState, currentFy, visibleEditableNbRowNums, isAdmin, isSysAdmin, currencySymbol, getNbRowDataByNum, startInlineNbCellEdit]);
   const fyRow20 = nbData?.sections?.row20?.fyData?.[currentFy?.id];
   const fyRow23 = nbData?.sections?.row23?.fyData?.[currentFy?.id];
   const fyRow25 = nbData?.sections?.row25?.fyData?.[currentFy?.id];
@@ -1215,6 +1216,7 @@ export default function NBToFindView({
           return (
             <td
               key={monthKey}
+              data-nb-active={isActiveCell ? "true" : undefined}
               data-sum-key={hasNum && !isInlineEditing ? `nb:${currentFy.id}:${rowNum}:${monthKey}` : undefined}
               data-sum-value={hasNum && !isInlineEditing ? parsedNum : undefined}
               onClick={() => {
@@ -1350,6 +1352,9 @@ export default function NBToFindView({
                     e.preventDefault();
                     e.stopPropagation();
                     committedByKeyRef.current = true;
+                    setTimeout(() => {
+                      committedByKeyRef.current = false;
+                    }, 0);
                     if (navAction.action === "cancel") {
                       setInlineEditCell(null);
                       return;

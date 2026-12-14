@@ -42,6 +42,7 @@ import {
   resolveSpreadsheetKeyAction,
   findNextGridCoordinate,
   handleAlwaysRenderedGridKeyDown,
+  scrollGridCellIntoView,
 } from "../../utils/spreadsheetNav";
 import {
   parseClipboardTsvGrid,
@@ -1267,11 +1268,7 @@ export default function PortalOutgoingsView({
           const nextItem = orderedVisibleItems[nextCoord.row];
           const nextKey = resolveItemKey(nextItem, nextCoord.row);
           setActiveCell({ itemKey: nextKey, colIdx: nextCoord.col });
-          startInlineCellEdit(nextItem, nextKey, nextCoord.col, {
-            quickEntry: true,
-            selectAllOnOpen: true,
-            caretAtEnd: false,
-          });
+          scrollGridCellIntoView('[data-portal-outgoings-active="true"]');
         }
       }
     }
@@ -1285,7 +1282,6 @@ export default function PortalOutgoingsView({
     orderedVisibleItems,
     isCellLockedAt,
     resolveItemKey,
-    startInlineCellEdit,
   ]);
 
   useEffect(() => {
@@ -2198,6 +2194,7 @@ export default function PortalOutgoingsView({
               itemKey: resolveItemKey(nextItem, nextCoord.row),
               colIdx: nextCoord.col,
             });
+            scrollGridCellIntoView('[data-portal-outgoings-active="true"]');
           }
           return;
         }
@@ -3016,6 +3013,7 @@ export default function PortalOutgoingsView({
                           <td
                             data-portal-row-idx={rowIdx}
                             data-portal-col-idx={delColIdx}
+                            data-portal-outgoings-active={isDelActive ? "true" : undefined}
                             data-sum-key={`div_pct:${selectedYear}:${itemKey}`}
                             data-sum-value={delNumVal}
                             data-sum-unit="percent"
@@ -3126,6 +3124,9 @@ export default function PortalOutgoingsView({
                                   e.preventDefault();
                                   e.stopPropagation();
                                   committedByKeyRef.current = true;
+                                  setTimeout(() => {
+                                    committedByKeyRef.current = false;
+                                  }, 0);
                                   if (navAction.action === "cancel") {
                                     inlineEditCancelledRef.current = true;
                                     inlineContractorEditRef.current = null;
@@ -3393,6 +3394,7 @@ export default function PortalOutgoingsView({
                               className={!isEditing ? "pulse-note-cell" : ""}
                               data-portal-row-idx={rowIdx}
                               data-portal-col-idx={colIdx}
+                              data-portal-outgoings-active={isActiveCell ? "true" : undefined}
                               data-sum-key={`out:contractors:${selectedYear}:${itemKey}:${mIdx}`}
                               data-sum-value={cellNum}
                               data-sum-currency={currencySymbol}
@@ -3552,6 +3554,9 @@ export default function PortalOutgoingsView({
                                     e.preventDefault();
                                     e.stopPropagation();
                                     committedByKeyRef.current = true;
+                                    setTimeout(() => {
+                                      committedByKeyRef.current = false;
+                                    }, 0);
                                     if (navAction.action === "cancel") {
                                       inlineEditCancelledRef.current = true;
                                       inlineContractorEditRef.current = null;
@@ -3663,6 +3668,7 @@ export default function PortalOutgoingsView({
                             className={!isEditing ? "pulse-note-cell" : ""}
                             data-portal-row-idx={rowIdx}
                             data-portal-col-idx={colIdx}
+                            data-portal-outgoings-active={isActiveCell ? "true" : undefined}
                             data-sum-key={`out:${category}:${selectedYear}:${itemKey}:${mIdx}`}
                             data-sum-value={cellNum}
                             data-sum-currency={currencySymbol}
@@ -3842,6 +3848,9 @@ export default function PortalOutgoingsView({
                                   e.preventDefault();
                                   e.stopPropagation();
                                   committedByKeyRef.current = true;
+                                  setTimeout(() => {
+                                    committedByKeyRef.current = false;
+                                  }, 0);
                                   if (navAction.action === "cancel") {
                                     inlineEditCancelledRef.current = true;
                                     inlineContractorEditRef.current = null;

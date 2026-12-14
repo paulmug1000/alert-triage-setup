@@ -44,7 +44,7 @@ import {
   sanitizeSpreadsheetTerms,
   formatJobEndDateDisplay,
 } from "../utils/helpers";
-import { resolveSpreadsheetKeyAction, findNextGridCoordinate } from "../utils/spreadsheetNav";
+import { resolveSpreadsheetKeyAction, findNextGridCoordinate, scrollGridCellIntoView } from "../utils/spreadsheetNav";
 
 const formatCurrency = (val) => {
   const s = String(val || "").trim();
@@ -2580,14 +2580,10 @@ export default function OutgoingsView({
         const nextContractor = filteredContractors[nextCoord.row];
         const nextMonth = visibleMonths[nextCoord.col];
         setActiveContractorCell({ sheetRow: nextContractor.sheetRow, colLetter: nextMonth.colLetter });
-        startInlineContractorEdit(nextContractor, nextMonth.colLetter, nextCoord.row, nextCoord.col, null, {
-          quickEntry: true,
-          selectAllOnOpen: true,
-          caretAtEnd: false,
-        });
+        scrollGridCellIntoView('[data-outgoings-active="true"]');
       }
     }
-  }, [applyContractorCellChanges, filteredContractors, visibleMonths, startInlineContractorEdit]);
+  }, [applyContractorCellChanges, filteredContractors, visibleMonths]);
 
   // Keyboard shortcuts, clipboard events & arrow navigation for Contractors grid
   useEffect(() => {
@@ -2672,6 +2668,7 @@ export default function OutgoingsView({
               sheetRow: activeContractorCell.sheetRow,
               colLetter: visibleMonths[curMonthIdx + 1].colLetter,
             });
+            scrollGridCellIntoView('[data-outgoings-active="true"]');
             return;
           }
           if (e.key === "Tab" && curRowIdx < filteredContractors.length - 1 && visibleMonths[0]) {
@@ -2681,6 +2678,7 @@ export default function OutgoingsView({
               sheetRow: filteredContractors[curRowIdx + 1].sheetRow,
               colLetter: visibleMonths[0].colLetter,
             });
+            scrollGridCellIntoView('[data-outgoings-active="true"]');
             return;
           }
           if (canScrollMonthsForward && outgoingsData?.months?.[outgoingsMonthOffset + OUTGOINGS_WINDOW]) {
@@ -2692,6 +2690,7 @@ export default function OutgoingsView({
               sheetRow: activeContractorCell.sheetRow,
               colLetter: nextCol,
             });
+            scrollGridCellIntoView('[data-outgoings-active="true"]');
             return;
           }
         }
@@ -2703,6 +2702,7 @@ export default function OutgoingsView({
               sheetRow: activeContractorCell.sheetRow,
               colLetter: visibleMonths[curMonthIdx - 1].colLetter,
             });
+            scrollGridCellIntoView('[data-outgoings-active="true"]');
             return;
           }
           if (e.key === "Tab" && curRowIdx > 0 && visibleMonths[visibleMonths.length - 1]) {
@@ -2712,6 +2712,7 @@ export default function OutgoingsView({
               sheetRow: filteredContractors[curRowIdx - 1].sheetRow,
               colLetter: visibleMonths[visibleMonths.length - 1].colLetter,
             });
+            scrollGridCellIntoView('[data-outgoings-active="true"]');
             return;
           }
           if (canScrollMonthsBack && outgoingsData?.months?.[outgoingsMonthOffset - 1]) {
@@ -2723,6 +2724,7 @@ export default function OutgoingsView({
               sheetRow: activeContractorCell.sheetRow,
               colLetter: prevCol,
             });
+            scrollGridCellIntoView('[data-outgoings-active="true"]');
             return;
           }
         }
@@ -2733,6 +2735,7 @@ export default function OutgoingsView({
             sheetRow: filteredContractors[curRowIdx + 1].sheetRow,
             colLetter: activeContractorCell.colLetter,
           });
+          scrollGridCellIntoView('[data-outgoings-active="true"]');
           return;
         }
         if (e.key === "ArrowUp" && curRowIdx > 0) {
@@ -2742,6 +2745,7 @@ export default function OutgoingsView({
             sheetRow: filteredContractors[curRowIdx - 1].sheetRow,
             colLetter: activeContractorCell.colLetter,
           });
+          scrollGridCellIntoView('[data-outgoings-active="true"]');
           return;
         }
       }
@@ -2784,14 +2788,15 @@ export default function OutgoingsView({
         return;
       }
 
-      if (!e.ctrlKey && !e.metaKey && !e.altKey && /^[0-9.£]$/.test(e.key)) {
+      const curSym = outgoingsDataRef.current?.currencySymbol || "£";
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && (/^[0-9.]$/.test(e.key) || e.key === curSym || e.key === "£")) {
         e.preventDefault();
         startInlineContractorEdit(
           contractor,
           monthObj.colLetter,
           curRowIdx,
           curMonthIdx,
-          e.key === "£" ? "" : e.key
+          e.key === curSym || e.key === "£" ? "" : e.key
         );
       }
     };
@@ -5020,6 +5025,7 @@ export default function OutgoingsView({
                             key={m.colLetter}
                             data-contractor-row-idx={rowIdx}
                             data-contractor-month-idx={monthIdx}
+                            data-outgoings-active={isActive ? "true" : undefined}
                             onClick={handleCellClick}
                             onDoubleClick={handleCellDoubleClick}
                             onContextMenu={(e) => {

@@ -18,7 +18,7 @@ import { useAuth } from "../hooks/useAuth";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useFocusRevalidate } from "../hooks/useFocusRevalidate";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
-import { resolveSpreadsheetKeyAction, findNextGridCoordinate } from "../utils/spreadsheetNav";
+import { resolveSpreadsheetKeyAction, findNextGridCoordinate, scrollGridCellIntoView } from "../utils/spreadsheetNav";
 
 const getExpRowKey = (e) => (e?.outgoingItemUuid ? `uuid:${e.outgoingItemUuid}` : `row:${e?.sheetRow}`);
 
@@ -1591,6 +1591,7 @@ export default function ExpensesView({
               outgoingItemUuid: targetExp.outgoingItemUuid || null,
               colLetter: targetCol.colLetter,
             });
+            scrollGridCellIntoView('[data-exp-active="true"]');
           }
           return;
         }
@@ -1639,7 +1640,14 @@ export default function ExpensesView({
       }
 
       // Direct numeric/currency key opens inline edit prefilled with typed character
-      if (!e.ctrlKey && !e.metaKey && !e.altKey && /^[0-9.\-=]$/.test(e.key) && canEdit) {
+      const curSym = detectCurrencySymbol(expensesData);
+      if (
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        (/^[0-9.\-]$/.test(e.key) || e.key === curSym || (isSysAdmin && e.key === "=")) &&
+        canEdit
+      ) {
         e.preventDefault();
         setContextMenu(null);
         committedByKeyRef.current = false;
@@ -1657,7 +1665,7 @@ export default function ExpensesView({
           selectAllOnOpen: false,
           caretAtEnd: true,
         });
-        setCellInputValue(e.key);
+        setCellInputValue(e.key === curSym ? "" : e.key);
         setCellNoteValue(details.month.note || "");
       }
     };
@@ -1719,6 +1727,8 @@ export default function ExpensesView({
     editingCell,
     editingCategory,
     isAdmin,
+    isSysAdmin,
+    expensesData,
     visibleRows,
     rowIndexMap,
     monthIndexMap,
@@ -2882,6 +2892,7 @@ export default function ExpensesView({
 
           const commitInlineEditAndMove = (dir = null) => {
             if (!editingCell) return;
+            setEditingCell(null);
             applyCellChanges([{
               sheetRow: exp.sheetRow,
               outgoingItemUuid: exp.outgoingItemUuid || null,
@@ -2891,7 +2902,6 @@ export default function ExpensesView({
             }]);
 
             if (!dir || rowIdx === undefined || !currentFy?.monthCols?.length) {
-              setEditingCell(null);
               return;
             }
 
@@ -2916,34 +2926,17 @@ export default function ExpensesView({
             });
 
             if (!nextCoord) {
-              setEditingCell(null);
               return;
             }
 
             const nextExp = visibleRows[nextCoord.row];
-            const nextMonth = nextExp?.fyData?.[currentFy.id]?.months?.[nextCoord.col];
             const nextCol = currentFy.monthCols[nextCoord.col];
             setActiveCell({
               sheetRow: nextExp.sheetRow,
               outgoingItemUuid: nextExp.outgoingItemUuid || null,
               colLetter: nextCol.colLetter,
             });
-            setEditingCell({
-              sheetRow: nextExp.sheetRow,
-              outgoingItemUuid: nextExp.outgoingItemUuid || null,
-              colLetter: nextCol.colLetter,
-              label: nextMonth?.monthLabel || nextCol.label,
-              value: nextMonth?.value || "",
-              category: nextExp.category,
-              note: nextMonth?.note || "",
-              isReconciled: Boolean(nextMonth?.isReconciled),
-              inline: true,
-              quickEntry: true,
-              selectAllOnOpen: true,
-              caretAtEnd: false,
-            });
-            setCellInputValue(nextMonth?.value || "");
-            setCellNoteValue(nextMonth?.note || "");
+            scrollGridCellIntoView('[data-exp-active="true"]');
           };
 
           const cellNum = parseMoney(m.value, thousandsSeparator);
@@ -2953,6 +2946,7 @@ export default function ExpensesView({
               className="pma-exp-td-month"
               data-exp-row-idx={rowIdx}
               data-exp-month-idx={monthIdx}
+              data-exp-active={isActive ? "true" : undefined}
               data-sum-key={`exp:${currentFy.id}:${getExpRowKey(exp)}:${m.colLetter}`}
               data-sum-value={cellNum}
               onMouseDown={() => {
@@ -3103,6 +3097,9 @@ export default function ExpensesView({
                     e.preventDefault();
                     e.stopPropagation();
                     committedByKeyRef.current = true;
+                    setTimeout(() => {
+                      committedByKeyRef.current = false;
+                    }, 0);
                     if (navAction.action === "cancel") {
                       setEditingCell(null);
                       return;

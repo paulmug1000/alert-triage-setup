@@ -244,3 +244,132 @@ export function handleAlwaysRenderedGridKeyDown(
   if (typeof onHandled === "function") onHandled(next, action.dir);
   return true;
 }
+
+/**
+ * Resolve a keyboard event on a selected/ready (non-editing) grid cell.
+ * Returns null if the key should be ignored, or an action object:
+ * - { action: "clearSelection" }
+ * - { action: "move", dir: "left" | "right" | "up" | "down", wrapHorizontal: boolean }
+ * - { action: "edit", quickEntry: boolean, selectAllOnOpen: boolean, caretAtEnd: boolean }
+ * - { action: "clearValue" }
+ * - { action: "toggleYesNo", value: "Yes" | "No" }
+ * - { action: "type", initialValue: string }
+ */
+export function resolveReadyCellKeyAction(
+  event,
+  {
+    mode = "numeric",
+    allowNegative = false,
+    allowFormula = false,
+    currencySymbol = "£",
+    allowVertical = true,
+    allowTab = true,
+    wrapHorizontalOnArrows = false,
+  } = {}
+) {
+  if (!event || event.isComposing) return null;
+  if (event.ctrlKey || event.metaKey || event.altKey) return null;
+
+  const key = event.key;
+  if (key === "Escape") {
+    return { action: "clearSelection" };
+  }
+
+  if (key === "Tab" && allowTab) {
+    return { action: "move", dir: event.shiftKey ? "left" : "right", wrapHorizontal: true };
+  }
+
+  if (key === "ArrowRight" || key === "ArrowLeft") {
+    return {
+      action: "move",
+      dir: key === "ArrowRight" ? "right" : "left",
+      wrapHorizontal: Boolean(wrapHorizontalOnArrows),
+    };
+  }
+
+  if ((key === "ArrowUp" || key === "ArrowDown") && allowVertical) {
+    return {
+      action: "move",
+      dir: key === "ArrowDown" ? "down" : "up",
+      wrapHorizontal: false,
+    };
+  }
+
+  if (key === "Enter") {
+    return { action: "edit", quickEntry: true, selectAllOnOpen: true, caretAtEnd: false };
+  }
+
+  if (key === "F2") {
+    return { action: "edit", quickEntry: false, selectAllOnOpen: false, caretAtEnd: true };
+  }
+
+  if (key === "Delete" || key === "Backspace") {
+    return { action: "clearValue" };
+  }
+
+  if (typeof key !== "string" || key.length !== 1) return null;
+
+  if (mode === "text") {
+    return isPrintableQuickEntryKey(event) ? { action: "type", initialValue: key } : null;
+  }
+
+  if (mode === "yesno") {
+    const lower = key.toLowerCase();
+    if (lower === "y") return { action: "toggleYesNo", value: "Yes" };
+    if (lower === "n") return { action: "toggleYesNo", value: "No" };
+    return null;
+  }
+
+  if (mode === "percent") {
+    if (/^[0-9.%]$/.test(key)) {
+      return { action: "type", initialValue: key === "%" ? "" : key };
+    }
+    return null;
+  }
+
+  if (mode === "numeric") {
+    if (key === "=" && allowFormula) {
+      return { action: "type", initialValue: "=" };
+    }
+    if (currencySymbol && key === currencySymbol) {
+      return { action: "type", initialValue: "" };
+    }
+    if (/^[0-9.]$/.test(key) || (allowNegative && key === "-")) {
+      return { action: "type", initialValue: key };
+    }
+    return null;
+  }
+
+  return null;
+}
+
+/**
+ * Scroll a newly selected grid cell into view smoothly using block/inline "nearest".
+ * Runs inside requestAnimationFrame when available in the browser, or synchronously in mock/test scopes.
+ */
+export function scrollGridCellIntoView(selectorOrMatcher, rootEl = null) {
+  const run = () => {
+    const scope = rootEl || (typeof document !== "undefined" ? document : null);
+    if (!scope) return null;
+    try {
+      const el =
+        typeof selectorOrMatcher === "function"
+          ? selectorOrMatcher(scope)
+          : typeof selectorOrMatcher === "string" && typeof scope.querySelector === "function"
+            ? scope.querySelector(selectorOrMatcher)
+            : null;
+      if (el && typeof el.scrollIntoView === "function") {
+        el.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
+      return el || null;
+    } catch {
+      return null;
+    }
+  };
+
+  if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+    window.requestAnimationFrame(run);
+    return null;
+  }
+  return run();
+}

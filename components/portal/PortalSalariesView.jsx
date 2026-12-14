@@ -16,6 +16,7 @@ import {
   findNextGridCoordinate,
   handleAlwaysRenderedGridKeyDown,
   isPrintableQuickEntryKey,
+  scrollGridCellIntoView,
 } from "../../utils/spreadsheetNav";
 import {
   parseClipboardTsvGrid,
@@ -748,11 +749,7 @@ export default function PortalSalariesView({
           const nextEmp = displayedEmployees[nextCoord.row];
           if (nextEmp) {
             setActiveCell({ empKey: nextEmp.empKey, colIdx: nextCoord.col });
-            startInlineSalaryEdit(nextEmp, nextCoord.col, {
-              quickEntry: true,
-              selectAllOnOpen: true,
-              caretAtEnd: false,
-            });
+            scrollGridCellIntoView('[data-portal-salaries-active="true"]');
           }
         }
       }
@@ -765,7 +762,6 @@ export default function PortalSalariesView({
     empOrderMap,
     headers.length,
     displayedEmployees,
-    startInlineSalaryEdit,
   ]);
 
   useEffect(() => {
@@ -1165,6 +1161,7 @@ export default function PortalSalariesView({
             const nextEmp = displayedEmployees[nextCoord.row];
             if (nextEmp) {
               setActiveCell({ empKey: nextEmp.empKey, colIdx: nextCoord.col });
+              scrollGridCellIntoView('[data-portal-salaries-active="true"]');
             }
           }
           return;
@@ -1937,6 +1934,7 @@ export default function PortalSalariesView({
                             key={cIdx}
                             data-portal-sal-row={rIdx}
                             data-portal-sal-col={cIdx}
+                            data-portal-salaries-active={isActiveBox ? "true" : undefined}
                             {...sumProps}
                             onClick={() => {
                               if (isEditing || isInlineEditingBox) return;
@@ -2123,6 +2121,9 @@ export default function PortalSalariesView({
                                     e.preventDefault();
                                     e.stopPropagation();
                                     committedByKeyRef.current = true;
+                                    setTimeout(() => {
+                                      committedByKeyRef.current = false;
+                                    }, 0);
                                     if (navAction.action === "cancel") {
                                       inlineEditCancelledRef.current = true;
                                       inlineEditRef.current = null;
@@ -2167,6 +2168,9 @@ export default function PortalSalariesView({
                                     e.preventDefault();
                                     e.stopPropagation();
                                     committedByKeyRef.current = true;
+                                    setTimeout(() => {
+                                      committedByKeyRef.current = false;
+                                    }, 0);
                                     if (navAction.action === "cancel") {
                                       inlineEditCancelledRef.current = true;
                                       inlineEditRef.current = null;
@@ -2237,6 +2241,9 @@ export default function PortalSalariesView({
                                     e.preventDefault();
                                     e.stopPropagation();
                                     committedByKeyRef.current = true;
+                                    setTimeout(() => {
+                                      committedByKeyRef.current = false;
+                                    }, 0);
                                     if (navAction.action === "cancel") {
                                       inlineEditCancelledRef.current = true;
                                       inlineEditRef.current = null;

@@ -90,6 +90,10 @@ function buildSettingsFormState(settings) {
         ? String(Math.round(Number(s.defaultPayeeDeliveryPct) * 10000) / 100)
         : "100",
     defaultPaymentTrigger: String(s.defaultPaymentTrigger || "on_client_payment"),
+    defaultSpreadMonths: String(s.defaultSpreadMonths || 3),
+    defaultSpreadAnchor: String(s.defaultSpreadAnchor || "confirmation"),
+    defaultRetainerDurationMode: String(s.defaultRetainerDurationMode || "ongoing"),
+    defaultRetainerDurationMonths: String(s.defaultRetainerDurationMonths || 12),
     employeeTimingMode: String(s.employeeTimingMode || "cutoff_day"),
     employeePayrollCutoffDay: String(s.employeePayrollCutoffDay || 18),
     contractorLagDays: String(s.contractorLagDays ?? 30),
@@ -415,6 +419,10 @@ export default function CommissionsView({
             nonDeliveryExpenseItemId: settingsForm.nonDeliveryExpenseItemId || null,
             defaultPayeeDeliveryPct: Math.max(0, Math.min(100, Number(settingsForm.defaultPayeeDeliveryPct) || 0)) / 100,
             defaultPaymentTrigger: settingsForm.defaultPaymentTrigger,
+            defaultSpreadMonths: Math.max(1, Math.min(120, Math.trunc(Number(settingsForm.defaultSpreadMonths) || 3))),
+            defaultSpreadAnchor: settingsForm.defaultSpreadAnchor || "confirmation",
+            defaultRetainerDurationMode: settingsForm.defaultRetainerDurationMode || "ongoing",
+            defaultRetainerDurationMonths: Math.max(1, Math.min(120, Math.trunc(Number(settingsForm.defaultRetainerDurationMonths) || 12))),
             employeeTimingMode: settingsForm.employeeTimingMode,
             employeePayrollCutoffDay: Math.max(1, Math.min(31, Number(settingsForm.employeePayrollCutoffDay) || 18)),
             contractorLagDays: Math.max(0, Math.min(365, Number(settingsForm.contractorLagDays) || 0)),
@@ -1132,7 +1140,7 @@ export default function CommissionsView({
               <form onSubmit={handleSaveSettings} style={{ background: "#ffffff", borderRadius: "8px", border: "1px solid #e2e8f0", padding: "18px 20px", display: "flex", flexDirection: "column", gap: "12px" }}>
                 <h3 style={{ margin: 0, fontSize: "15px", fontWeight: 700, color: "#1e293b" }}>Client commission rules</h3>
                 <p style={{ margin: 0, fontSize: "12.5px", color: "#64748b" }}>
-                  Configure default payment triggers, employee payroll cutoff timing, external payee payment lag, expense category routing, and Pulse Portal visibility.
+                  Configure default payment triggers, default retainer duration (also applied automatically when a CRM deal has no mapped commission terms), employee payroll cutoff timing, external payee payment lag, expense category routing, and Pulse Portal visibility.
                 </p>
 
                 <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "13px", fontWeight: 600, color: "#1e293b", cursor: isReadOnly ? "default" : "pointer" }}>
@@ -1168,11 +1176,74 @@ export default function CommissionsView({
                       onChange={(e) => setSettingsForm((p) => ({ ...p, defaultPaymentTrigger: e.target.value }))}
                       style={{ padding: "7px 9px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px" }}
                     >
-                      {Object.entries(TRIGGER_LABELS).map(([k, lbl]) => (
-                        <option key={k} value={k}>{lbl}</option>
-                      ))}
+                      {Object.entries(TRIGGER_LABELS)
+                        .filter(([k]) => k !== "custom_split" || settingsForm.defaultPaymentTrigger === "custom_split")
+                        .map(([k, lbl]) => (
+                          <option key={k} value={k}>{lbl}</option>
+                        ))}
                     </select>
                   </label>
+
+                  {settingsForm.defaultPaymentTrigger === "monthly_spread" && (
+                    <>
+                      <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "12px", fontWeight: 600, color: "#334155" }}>
+                        <span>Default spread months</span>
+                        <input
+                          type="number"
+                          inputMode="numeric"
+                          min={1}
+                          max={120}
+                          disabled={isReadOnly}
+                          value={settingsForm.defaultSpreadMonths}
+                          onChange={(e) => setSettingsForm((p) => ({ ...p, defaultSpreadMonths: e.target.value }))}
+                          style={{ padding: "7px 9px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px" }}
+                        />
+                      </label>
+                      <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "12px", fontWeight: 600, color: "#334155" }}>
+                        <span>Default spread start</span>
+                        <select
+                          disabled={isReadOnly}
+                          value={settingsForm.defaultSpreadAnchor}
+                          onChange={(e) => setSettingsForm((p) => ({ ...p, defaultSpreadAnchor: e.target.value }))}
+                          style={{ padding: "7px 9px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px" }}
+                        >
+                          <option value="confirmation">Confirmation</option>
+                          <option value="job_start">Job start</option>
+                          <option value="first_invoice">First invoice</option>
+                        </select>
+                      </label>
+                    </>
+                  )}
+
+                  <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "12px", fontWeight: 600, color: "#334155" }}>
+                    <span>Default retainer duration</span>
+                    <select
+                      disabled={isReadOnly}
+                      value={settingsForm.defaultRetainerDurationMode}
+                      onChange={(e) => setSettingsForm((p) => ({ ...p, defaultRetainerDurationMode: e.target.value }))}
+                      style={{ padding: "7px 9px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px" }}
+                    >
+                      <option value="ongoing">Ongoing</option>
+                      <option value="first_x_months">First X months</option>
+                      <option value="one_off">One-off finder&apos;s fee</option>
+                    </select>
+                  </label>
+
+                  {settingsForm.defaultRetainerDurationMode === "first_x_months" && (
+                    <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "12px", fontWeight: 600, color: "#334155" }}>
+                      <span>Default retainer months</span>
+                      <input
+                        type="number"
+                        inputMode="numeric"
+                        min={1}
+                        max={120}
+                        disabled={isReadOnly}
+                        value={settingsForm.defaultRetainerDurationMonths}
+                        onChange={(e) => setSettingsForm((p) => ({ ...p, defaultRetainerDurationMonths: e.target.value }))}
+                        style={{ padding: "7px 9px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px" }}
+                      />
+                    </label>
+                  )}
 
                   <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "12px", fontWeight: 600, color: "#334155" }}>
                     <span>Employee timing rule</span>

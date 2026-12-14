@@ -2863,17 +2863,36 @@ export async function upsertClientJobCommission({
   if (!VALID_PAYMENT_TRIGGERS.has(paymentTrigger)) {
     throw Object.assign(new Error("Invalid paymentTrigger."), { statusCode: 400 });
   }
-  const spreadMonths = Math.max(1, Math.min(120, Math.trunc(toNum(payload.spreadMonths, 1))));
+  const spreadMonths = Math.max(
+    1,
+    Math.min(
+      120,
+      Math.trunc(
+        toNum(
+          payload.spreadMonths,
+          paymentTrigger === "monthly_spread" ? clientConfig.defaultSpreadMonths : 1
+        )
+      )
+    )
+  );
   const spreadAnchor = VALID_SPREAD_ANCHORS.has(String(payload.spreadAnchor || "").trim())
     ? String(payload.spreadAnchor).trim()
-    : "confirmation";
+    : paymentTrigger === "monthly_spread"
+      ? clientConfig.defaultSpreadAnchor || "confirmation"
+      : "confirmation";
 
   const retainerDurationMode = VALID_RETAINER_DURATION_MODES.has(String(payload.retainerDurationMode || "").trim())
     ? String(payload.retainerDurationMode).trim()
-    : "ongoing";
+    : clientConfig.defaultRetainerDurationMode || "ongoing";
   const retainerDurationMonths =
     retainerDurationMode === "first_x_months"
-      ? Math.max(1, Math.min(120, Math.trunc(toNum(payload.retainerDurationMonths, 12))))
+      ? Math.max(
+          1,
+          Math.min(
+            120,
+            Math.trunc(toNum(payload.retainerDurationMonths, clientConfig.defaultRetainerDurationMonths || 12))
+          )
+        )
       : null;
 
   const timingOverrideMode = VALID_TIMING_OVERRIDE_MODES.has(String(payload.timingOverrideMode || "").trim())
@@ -3463,6 +3482,11 @@ export async function saveClientCommissionsSettings({
   clearPortalFeatureFlagsMemoryCache(clientId);
   if (sbCtx?.clientSheetId) clearPortalFeatureFlagsMemoryCache(sbCtx.clientSheetId);
 
+  await reconcileClientCrmCommissions({
+    clientId,
+    clientName: clientName || existingTki.client_name || "",
+    supabase,
+  }).catch(() => null);
   const syncRes = await syncClientCommissionsBeforeRecalc(supabase, clientId, { clientName });
   return { success: true, settings: normalized, syncRes };
 }
@@ -5360,6 +5384,7 @@ export async function reconcileClientCrmCommissions({
       jobName: String(s.series_name || "").trim(),
       projectCode: String(s.project_code || "").trim(),
       leadSource: String(leadSource || "").trim(),
+      isRetainer: true,
       memberJobIds: serJobs.map((j) => j.id).filter(Boolean),
     });
   }
@@ -5380,6 +5405,7 @@ export async function reconcileClientCrmCommissions({
       jobName: String(j.job_name || "").trim(),
       projectCode: String(j.project_code || "").trim(),
       leadSource: String(j.lead_source || "").trim(),
+      isRetainer: Boolean(isRetainerJobRow(j)),
       memberJobIds: [j.id],
     });
   }
@@ -5432,7 +5458,8 @@ export async function reconcileClientCrmCommissions({
     const desiredSpecs = [];
 
     if (parsedRate) {
-      const parsedTerms = parseCrmCommissionTerms(rawTerms, clientConfig.defaultPaymentTrigger);
+      const parsedTerms = parseCrmCommissionTerms(rawTerms, clientConfig);
+      const dealIsRetainer = Boolean(deal.retainerSeriesId || deal.isRetainer);
       let resolvedPayee;
       if (rawPayeeClean) {
         resolvedPayee = await resolvePayee(rawPayeeClean);
@@ -5481,8 +5508,8 @@ export async function reconcileClientCrmCommissions({
         payment_trigger: parsedTerms.paymentTrigger,
         spread_months: parsedTerms.spreadMonths,
         spread_anchor: parsedTerms.spreadAnchor,
-        retainer_duration_mode: deal.retainerSeriesId ? parsedTerms.retainerDurationMode : "ongoing",
-        retainer_duration_months: deal.retainerSeriesId ? parsedTerms.retainerDurationMonths : null,
+        retainer_duration_mode: dealIsRetainer ? parsedTerms.retainerDurationMode : "ongoing",
+        retainer_duration_months: dealIsRetainer ? parsedTerms.retainerDurationMonths : null,
         timing_override_mode: "inherit",
         source: "crm",
         crm_locked: false,

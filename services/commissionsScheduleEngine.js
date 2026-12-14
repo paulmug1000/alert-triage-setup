@@ -125,6 +125,14 @@ export function normalizeClientCommissionsConfig(rawConfig = null) {
     : null;
   const triggerCand = String(src.defaultPaymentTrigger || "on_client_payment").trim();
   const defaultPaymentTrigger = VALID_PAYMENT_TRIGGERS.has(triggerCand) ? triggerCand : "on_client_payment";
+  const spreadMonthsRaw = Math.trunc(toNum(src.defaultSpreadMonths, 3));
+  const defaultSpreadMonths = Math.max(1, Math.min(120, spreadMonthsRaw || 3));
+  const spreadAnchorCand = String(src.defaultSpreadAnchor || "confirmation").trim();
+  const defaultSpreadAnchor = VALID_SPREAD_ANCHORS.has(spreadAnchorCand) ? spreadAnchorCand : "confirmation";
+  const retModeCand = String(src.defaultRetainerDurationMode || "ongoing").trim();
+  const defaultRetainerDurationMode = VALID_RETAINER_DURATION_MODES.has(retModeCand) ? retModeCand : "ongoing";
+  const retMonthsRaw = Math.trunc(toNum(src.defaultRetainerDurationMonths, 12));
+  const defaultRetainerDurationMonths = Math.max(1, Math.min(120, retMonthsRaw || 12));
   const empModeCand = String(src.employeeTimingMode || "cutoff_day").trim();
   const employeeTimingMode =
     VALID_TIMING_OVERRIDE_MODES.has(empModeCand) && empModeCand !== "inherit"
@@ -245,6 +253,10 @@ export function normalizeClientCommissionsConfig(rawConfig = null) {
     externalPayees,
     aliasTargetNames,
     defaultPaymentTrigger,
+    defaultSpreadMonths,
+    defaultSpreadAnchor,
+    defaultRetainerDurationMode,
+    defaultRetainerDurationMonths,
     employeeTimingMode,
     employeePayrollCutoffDay,
     contractorLagDays,
@@ -1380,13 +1392,33 @@ export function parseCrmCommissionRateOrAmount(rawRateOrAmount, { headerHint = "
 /**
  * Parses optional CRM commission terms strings into schedule trigger + spread + retainer duration settings.
  */
-export function parseCrmCommissionTerms(rawTerms = "", defaultPaymentTrigger = "on_client_payment") {
+export function parseCrmCommissionTerms(rawTerms = "", defaultsOrTrigger = "on_client_payment") {
   const t = String(rawTerms || "").trim();
-  let paymentTrigger = VALID_PAYMENT_TRIGGERS.has(defaultPaymentTrigger)
-    ? defaultPaymentTrigger
-    : "on_client_payment";
-  let spreadMonths = 1;
-  let spreadAnchor = "confirmation";
+  const isObj = defaultsOrTrigger && typeof defaultsOrTrigger === "object" && !Array.isArray(defaultsOrTrigger);
+  const rawTrig = isObj
+    ? String(defaultsOrTrigger.defaultPaymentTrigger || "on_client_payment").trim()
+    : String(defaultsOrTrigger || "on_client_payment").trim();
+  const fallbackTrigger =
+    VALID_PAYMENT_TRIGGERS.has(rawTrig) && rawTrig !== "custom_split"
+      ? rawTrig
+      : "on_client_payment";
+  const fallbackSpreadMonths = isObj
+    ? Math.max(1, Math.min(120, Math.trunc(toNum(defaultsOrTrigger.defaultSpreadMonths, 3)) || 3))
+    : fallbackTrigger === "monthly_spread"
+      ? 3
+      : 1;
+  const rawAnchor = isObj ? String(defaultsOrTrigger.defaultSpreadAnchor || "confirmation").trim() : "confirmation";
+  const fallbackSpreadAnchor = VALID_SPREAD_ANCHORS.has(rawAnchor) ? rawAnchor : "confirmation";
+  const rawRetMode = isObj ? String(defaultsOrTrigger.defaultRetainerDurationMode || "ongoing").trim() : "ongoing";
+  const fallbackRetMode = VALID_RETAINER_DURATION_MODES.has(rawRetMode) ? rawRetMode : "ongoing";
+  const fallbackRetMonths =
+    fallbackRetMode === "first_x_months"
+      ? Math.max(1, Math.min(120, Math.trunc(toNum(isObj ? defaultsOrTrigger.defaultRetainerDurationMonths : 12, 12)) || 12))
+      : null;
+
+  let paymentTrigger = fallbackTrigger;
+  let spreadMonths = paymentTrigger === "monthly_spread" ? fallbackSpreadMonths : 1;
+  let spreadAnchor = paymentTrigger === "monthly_spread" ? fallbackSpreadAnchor : "confirmation";
 
   const spreadM =
     t.match(/\b(?:spread|monthly|over)\s*(?:evenly\s*)?(?:over\s*)?(\d{1,3})\s*(?:m|mo|mos|month|months)\b/i) ||
@@ -1396,24 +1428,33 @@ export function parseCrmCommissionTerms(rawTerms = "", defaultPaymentTrigger = "
     spreadMonths = Math.max(1, Math.min(120, parseInt(spreadM[1], 10) || 1));
     if (/first\s*invoice/i.test(t)) spreadAnchor = "first_invoice";
     else if (/job\s*start|start\s*date/i.test(t)) spreadAnchor = "job_start";
+    else spreadAnchor = "confirmation";
   } else if (/\b(?:on\s*confirm(?:ation)?|upon\s*confirm(?:ation)?|100%\s*(?:on\s*)?confirm(?:ation)?|up[\s-]*front|on\s*sign(?:ing|ed)?)\b/i.test(t)) {
     paymentTrigger = "on_confirmation";
+    spreadMonths = 1;
+    spreadAnchor = "confirmation";
   } else if (/\b(?:on\s*(?:client\s*)?invoice|when\s*invoiced|upon\s*invoice|invoice\s*sent|on\s*billing)\b/i.test(t)) {
     paymentTrigger = "on_client_invoice";
+    spreadMonths = 1;
+    spreadAnchor = "confirmation";
   } else if (/\b(?:on\s*(?:client\s*)?pay(?:ment)?|when\s*(?:client\s*)?paid|upon\s*pay(?:ment)?|cash\s*received|paid\s*invoice)\b/i.test(t)) {
     paymentTrigger = "on_client_payment";
+    spreadMonths = 1;
+    spreadAnchor = "confirmation";
   }
 
-  let retainerDurationMode = "ongoing";
-  let retainerDurationMonths = null;
+  let retainerDurationMode = fallbackRetMode;
+  let retainerDurationMonths = fallbackRetMonths;
   const firstXM = t.match(/\b(?:first|initial|cap(?:ped)?\s*(?:at)?)\s*(\d{1,3})\s*(?:m|mo|mos|month|months)\b/i);
   if (firstXM) {
     retainerDurationMode = "first_x_months";
     retainerDurationMonths = Math.max(1, Math.min(120, parseInt(firstXM[1], 10) || 12));
   } else if (/\b(?:one[\s-]*off|first\s*month\s*only|finder'?s?\s*fee|single\s*payment)\b/i.test(t)) {
     retainerDurationMode = "one_off";
+    retainerDurationMonths = null;
   } else if (/\b(?:ongoing|lifetime|evergreen|indefinite|all\s*months)\b/i.test(t)) {
     retainerDurationMode = "ongoing";
+    retainerDurationMonths = null;
   }
 
   return {

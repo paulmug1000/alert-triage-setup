@@ -190,6 +190,30 @@ const CRM_COMMISSION_FIELDS = [
   { key: "commissionTerms", label: "Commission terms" },
 ];
 
+function formatDefaultCommissionTermsPreview(commDefs = {}, isRetainerRow = false) {
+  const trig = commDefs?.defaultPaymentTrigger || "on_client_payment";
+  let trigText = "When client pays";
+  if (trig === "on_client_invoice") trigText = "When invoiced";
+  else if (trig === "on_confirmation") trigText = "100% on confirmation";
+  else if (trig === "monthly_spread") {
+    const m = Math.max(1, Math.min(120, parseInt(commDefs?.defaultSpreadMonths, 10) || 3));
+    const anc = commDefs?.defaultSpreadAnchor || "confirmation";
+    const ancLbl = anc === "first_invoice" ? "first invoice" : anc === "job_start" ? "job start" : "confirmation";
+    trigText = `Spread over ${m}m (from ${ancLbl})`;
+  }
+  if (isRetainerRow) {
+    const rMode = commDefs?.defaultRetainerDurationMode || "ongoing";
+    if (rMode === "first_x_months") {
+      const rm = Math.max(1, Math.min(120, parseInt(commDefs?.defaultRetainerDurationMonths, 10) || 12));
+      return `Default: ${trigText} · First ${rm}m`;
+    }
+    if (rMode === "one_off") {
+      return `Default: ${trigText} · One-off`;
+    }
+  }
+  return `Default: ${trigText}`;
+}
+
 function parseDateToJsDate(val) {
   if (val === undefined || val === null) return null;
   const str = String(val).trim();
@@ -5502,7 +5526,7 @@ export default function ClientSettingsView({
                       background: "#FFFFFF",
                       position: "relative"
                     }}>
-                      <table style={{ width: "100%", minWidth: "3520px", borderCollapse: "collapse", fontSize: "12px", textAlign: "left" }}>
+                      <table style={{ width: "100%", minWidth: "3560px", borderCollapse: "collapse", fontSize: "12px", textAlign: "left" }}>
                         <thead style={{ position: "sticky", top: 0, zIndex: 5, background: "#F8FAFC", boxShadow: "0 2px 4px rgba(0,0,0,0.06)" }}>
                           <tr>
                             {CRM_PULSE_FIELDS.map((f, idx) => {
@@ -5637,6 +5661,31 @@ export default function ClientSettingsView({
                               const optionsList = Array.from(new Set(
                                 [...availableHeaders, currentVal].filter(Boolean)
                               ));
+                              const isTermsCol = cf.key === "commissionTerms";
+                              const colWidth = isTermsCol ? "260px" : "220px";
+                              const commDefs = settings.crm?.commissionDefaults || {};
+                              const defTrigger = commDefs.defaultPaymentTrigger || "on_client_payment";
+                              const defSpreadMonths = commDefs.defaultSpreadMonths ?? 3;
+                              const defSpreadAnchor = commDefs.defaultSpreadAnchor || "confirmation";
+                              const defRetMode = commDefs.defaultRetainerDurationMode || "ongoing";
+                              const defRetMonths = commDefs.defaultRetainerDurationMonths ?? 12;
+                              const updateCommDef = (patch) => {
+                                updateSettingsField((prev) => ({
+                                  ...prev,
+                                  crm: {
+                                    ...prev.crm,
+                                    commissionDefaults: {
+                                      defaultPaymentTrigger: "on_client_payment",
+                                      defaultSpreadMonths: 3,
+                                      defaultSpreadAnchor: "confirmation",
+                                      defaultRetainerDurationMode: "ongoing",
+                                      defaultRetainerDurationMonths: 12,
+                                      ...(prev.crm?.commissionDefaults || {}),
+                                      ...patch,
+                                    },
+                                  },
+                                }));
+                              };
 
                               return (
                                 <th
@@ -5645,8 +5694,8 @@ export default function ClientSettingsView({
                                     padding: "10px 12px",
                                     borderRight: cfIdx < CRM_COMMISSION_FIELDS.length - 1 ? "1px solid #E2E8F0" : "none",
                                     borderBottom: "2px solid #CBD5E1",
-                                    width: "220px",
-                                    minWidth: "220px",
+                                    width: colWidth,
+                                    minWidth: colWidth,
                                     verticalAlign: "top",
                                     background: "#F8FAFC"
                                   }}
@@ -5659,7 +5708,7 @@ export default function ClientSettingsView({
                                       Optional
                                     </span>
                                   </div>
-                                  <div>
+                                  <div style={{ marginBottom: isTermsCol ? "6px" : "0px" }}>
                                     <label style={{ display: "block", fontSize: "10px", fontWeight: "600", color: "#64748B", textTransform: "uppercase", letterSpacing: "0.4px", marginBottom: "2px" }}>
                                       CRM DATA FIELD:
                                     </label>
@@ -5699,6 +5748,118 @@ export default function ClientSettingsView({
                                       ))}
                                     </select>
                                   </div>
+                                  {isTermsCol && (
+                                    <>
+                                      <div style={{ marginBottom: "6px" }}>
+                                        <label style={{ display: "block", fontSize: "10px", fontWeight: "600", color: "#64748B", textTransform: "uppercase", letterSpacing: "0.4px", marginBottom: "2px" }}>
+                                          DEFAULT TERMS (IF UNMAPPED / BLANK):
+                                        </label>
+                                        <select
+                                          value={defTrigger}
+                                          onChange={(e) => updateCommDef({ defaultPaymentTrigger: e.target.value })}
+                                          style={{
+                                            width: "100%",
+                                            padding: "5px 8px",
+                                            borderRadius: "5px",
+                                            border: "1px solid #CBD5E1",
+                                            fontSize: "11.5px",
+                                            color: "#0F172A",
+                                            background: "#FFFFFF"
+                                          }}
+                                        >
+                                          <option value="on_client_payment">When client pays invoice</option>
+                                          <option value="on_client_invoice">When invoice is sent</option>
+                                          <option value="on_confirmation">100% on confirmation</option>
+                                          <option value="monthly_spread">Spread evenly over months</option>
+                                        </select>
+                                        {defTrigger === "monthly_spread" && (
+                                          <div style={{ display: "flex", alignItems: "center", gap: "6px", marginTop: "5px" }}>
+                                            <input
+                                              type="number"
+                                              inputMode="numeric"
+                                              min={1}
+                                              max={120}
+                                              value={defSpreadMonths}
+                                              onChange={(e) => updateCommDef({ defaultSpreadMonths: Math.max(1, Math.min(120, parseInt(e.target.value, 10) || 1)) })}
+                                              title="Default spread months"
+                                              style={{
+                                                width: "68px",
+                                                padding: "4px 6px",
+                                                borderRadius: "5px",
+                                                border: "1px solid #CBD5E1",
+                                                fontSize: "11.5px",
+                                                color: "#0F172A",
+                                                background: "#FFFFFF"
+                                              }}
+                                            />
+                                            <select
+                                              value={defSpreadAnchor}
+                                              onChange={(e) => updateCommDef({ defaultSpreadAnchor: e.target.value })}
+                                              style={{
+                                                flex: 1,
+                                                minWidth: 0,
+                                                padding: "4px 6px",
+                                                borderRadius: "5px",
+                                                border: "1px solid #CBD5E1",
+                                                fontSize: "11.5px",
+                                                color: "#0F172A",
+                                                background: "#FFFFFF"
+                                              }}
+                                            >
+                                              <option value="confirmation">From confirmation</option>
+                                              <option value="job_start">From job start</option>
+                                              <option value="first_invoice">From first invoice</option>
+                                            </select>
+                                          </div>
+                                        )}
+                                      </div>
+                                      <div>
+                                        <label style={{ display: "block", fontSize: "10px", fontWeight: "600", color: "#64748B", textTransform: "uppercase", letterSpacing: "0.4px", marginBottom: "2px" }}>
+                                          RETAINER DEFAULT:
+                                        </label>
+                                        <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                                          <select
+                                            value={defRetMode}
+                                            onChange={(e) => updateCommDef({ defaultRetainerDurationMode: e.target.value })}
+                                            style={{
+                                              flex: 1,
+                                              minWidth: 0,
+                                              padding: "5px 8px",
+                                              borderRadius: "5px",
+                                              border: "1px solid #CBD5E1",
+                                              fontSize: "11.5px",
+                                              color: "#0F172A",
+                                              background: "#FFFFFF"
+                                            }}
+                                          >
+                                            <option value="ongoing">Ongoing</option>
+                                            <option value="first_x_months">First X months</option>
+                                            <option value="one_off">One-off finder&apos;s fee</option>
+                                          </select>
+                                          {defRetMode === "first_x_months" && (
+                                            <input
+                                              type="number"
+                                              inputMode="numeric"
+                                              min={1}
+                                              max={120}
+                                              value={defRetMonths}
+                                              onChange={(e) => updateCommDef({ defaultRetainerDurationMonths: Math.max(1, Math.min(120, parseInt(e.target.value, 10) || 12)) })}
+                                              title="Default retainer months"
+                                              style={{
+                                                width: "74px",
+                                                padding: "5px 6px",
+                                                borderRadius: "5px",
+                                                border: "1px solid #CBD5E1",
+                                                fontSize: "11.5px",
+                                                color: "#0F172A",
+                                                background: "#FFFFFF"
+                                              }}
+                                            />
+                                          )}
+                                        </div>
+                                      </div>
+                                    </>
+                                  )}
                                 </th>
                               );
                             })}
@@ -5748,24 +5909,39 @@ export default function ClientSettingsView({
                                   );
                                 })}
                                 {CRM_COMMISSION_FIELDS.map((cf, cfIdx) => {
-                                  const mappedHeader = String(settings.crm?.commissionFieldMappings?.[cf.key] || "").trim().toLowerCase();
-                                  const colIdx = mappedHeader ? crmRawHeaderIndexMap.get(mappedHeader) : undefined;
-                                  const rawCell = colIdx !== undefined && rawRow ? rawRow[colIdx] : "";
-                                  const cellDisplay = rawCell !== undefined && rawCell !== null ? String(rawCell).trim() : "";
+                                  const getRawCommCell = (fieldKey) => {
+                                    const hdr = String(settings.crm?.commissionFieldMappings?.[fieldKey] || "").trim().toLowerCase();
+                                    const cIdx = hdr ? crmRawHeaderIndexMap.get(hdr) : undefined;
+                                    const val = cIdx !== undefined && rawRow ? rawRow[cIdx] : "";
+                                    return val !== undefined && val !== null ? String(val).trim() : "";
+                                  };
+                                  const cellDisplay = getRawCommCell(cf.key);
+                                  const isTermsCol = cf.key === "commissionTerms";
+                                  const hasCommissionIdentity = Boolean(
+                                    getRawCommCell("commissionPayee") || getRawCommCell("commissionRateOrAmount")
+                                  );
+                                  const isFallbackPreview = isTermsCol && !cellDisplay && hasCommissionIdentity;
+                                  const displayVal = isFallbackPreview
+                                    ? formatDefaultCommissionTermsPreview(
+                                        settings.crm?.commissionDefaults,
+                                        String(row[9] || "").toLowerCase().includes("retain")
+                                      )
+                                    : cellDisplay;
                                   return (
                                     <td
                                       key={cf.key}
                                       style={{
                                         padding: "7px 12px",
                                         borderRight: cfIdx < CRM_COMMISSION_FIELDS.length - 1 ? "1px solid #F1F5F9" : "none",
-                                        color: "#334155",
+                                        color: isFallbackPreview ? "#64748B" : "#334155",
+                                        fontStyle: isFallbackPreview ? "italic" : "normal",
                                         whiteSpace: "nowrap",
                                         overflow: "hidden",
                                         textOverflow: "ellipsis",
-                                        maxWidth: "220px"
+                                        maxWidth: isTermsCol ? "260px" : "220px"
                                       }}
                                     >
-                                      {cellDisplay || "—"}
+                                      {displayVal || "—"}
                                     </td>
                                   );
                                 })}

@@ -899,3 +899,175 @@ test("Cat105.7: checkPayableCommissionsOnClientPayment_ raises alerts for unpaid
     Module._initPaths();
   }
 });
+
+test("Cat105.8: per-client default commission terms fallback (config bounds, partial/blank CRM terms merge, retainer series reconcile & UI guards)", async () => {
+  const { normalizeClientCommissionsConfig, parseCrmCommissionTerms } = await import(
+    "../../services/commissionsScheduleEngine.js"
+  );
+  const { invalidateTenantKeyInfoCache } = await import("../../services/tenantKeyInfoService.js");
+  const { reconcileClientCrmCommissions } = await import("../../services/commissionsService.js");
+
+  // 1. Default normalization bounds and legacy compatibility
+  const legacyDefault = normalizeClientCommissionsConfig({ enabled: true });
+  assert.equal(legacyDefault.defaultPaymentTrigger, "on_client_payment");
+  assert.equal(legacyDefault.defaultSpreadMonths, 3);
+  assert.equal(legacyDefault.defaultSpreadAnchor, "confirmation");
+  assert.equal(legacyDefault.defaultRetainerDurationMode, "ongoing");
+  assert.equal(legacyDefault.defaultRetainerDurationMonths, 12);
+
+  const bounded = normalizeClientCommissionsConfig({
+    defaultPaymentTrigger: "monthly_spread",
+    defaultSpreadMonths: 999,
+    defaultSpreadAnchor: "first_invoice",
+    defaultRetainerDurationMode: "first_x_months",
+    defaultRetainerDurationMonths: 240,
+  });
+  assert.equal(bounded.defaultPaymentTrigger, "monthly_spread");
+  assert.equal(bounded.defaultSpreadMonths, 120);
+  assert.equal(bounded.defaultSpreadAnchor, "first_invoice");
+  assert.equal(bounded.defaultRetainerDurationMode, "first_x_months");
+  assert.equal(bounded.defaultRetainerDurationMonths, 120);
+
+  // 2. Blank CRM terms apply full client defaults; partial CRM terms merge cleanly; explicit non-spread resets spreadMonths
+  const clientDefaults = {
+    defaultPaymentTrigger: "monthly_spread",
+    defaultSpreadMonths: 4,
+    defaultSpreadAnchor: "first_invoice",
+    defaultRetainerDurationMode: "first_x_months",
+    defaultRetainerDurationMonths: 6,
+  };
+  assert.deepEqual(parseCrmCommissionTerms("", clientDefaults), {
+    paymentTrigger: "monthly_spread",
+    spreadMonths: 4,
+    spreadAnchor: "first_invoice",
+    retainerDurationMode: "first_x_months",
+    retainerDurationMonths: 6,
+  });
+  assert.deepEqual(parseCrmCommissionTerms("On invoice", clientDefaults), {
+    paymentTrigger: "on_client_invoice",
+    spreadMonths: 1,
+    spreadAnchor: "confirmation",
+    retainerDurationMode: "first_x_months",
+    retainerDurationMonths: 6,
+  });
+  assert.deepEqual(parseCrmCommissionTerms("First 9 months", clientDefaults), {
+    paymentTrigger: "monthly_spread",
+    spreadMonths: 4,
+    spreadAnchor: "first_invoice",
+    retainerDurationMode: "first_x_months",
+    retainerDurationMonths: 9,
+  });
+  assert.deepEqual(parseCrmCommissionTerms("100% on confirmation", clientDefaults), {
+    paymentTrigger: "on_confirmation",
+    spreadMonths: 1,
+    spreadAnchor: "confirmation",
+    retainerDurationMode: "first_x_months",
+    retainerDurationMonths: 6,
+  });
+
+  // 3. End-to-end reconcileClientCrmCommissions applies client default terms when commissionTerms is unmapped
+  const clientId = "11111111-1111-4111-8111-111111111112";
+  const empId = "22222222-2222-4222-8222-222222222223";
+  const seriesId = "77777777-7777-4777-8777-777777777771";
+  const retJobId = "44444444-4444-4444-8444-444444444449";
+
+  invalidateTenantKeyInfoCache();
+  const stub = createStage4SupabaseStub({
+    tenant_key_info: [
+      {
+        client_id: clientId,
+        client_name: "Defaults Test Agency",
+        fy_start_date: "2026-04-01",
+        sheet_fy_start_date: "2026-04-01",
+        fy_count: 3,
+        payroll_tax_tables: {},
+        connector_state: { crm_raw_headers: ["Deal Name", "Introducer", "Commission %"] },
+        key_info_extra: {
+          commissions: {
+            enabled: true,
+            employeeTimingMode: "same_month",
+            defaultPaymentTrigger: "on_client_invoice",
+            defaultRetainerDurationMode: "first_x_months",
+            defaultRetainerDurationMonths: 6,
+            crmFieldMappings: {
+              commissionPayee: "Introducer",
+              commissionRateOrAmount: "Commission %",
+              commissionTerms: "",
+            },
+          },
+        },
+      },
+    ],
+    pulse_employees: [
+      {
+        id: empId,
+        client_id: clientId,
+        employee_name: "Bob Advisor",
+        fte_salary: 50000,
+        start_date: "2026-01-01",
+        end_date: "",
+        monthly_overrides: {},
+        monthly_ym_overrides: {},
+        monthly_forecasts: {},
+        raw_scalars: {},
+        field_notes: {},
+        cell_notes: {},
+      },
+    ],
+    pulse_retainer_series: [
+      {
+        id: seriesId,
+        client_id: clientId,
+        tab_type: "confirmed",
+        customer_name: "Retainer Co",
+        series_name: "Monthly SEO",
+        project_code: "RET-901",
+      },
+    ],
+    pulse_jobs: [
+      {
+        id: retJobId,
+        client_id: clientId,
+        tab_type: "confirmed",
+        retainer_series_id: seriesId,
+        customer_name: "Retainer Co",
+        job_name: "Monthly SEO",
+        project_code: "RET-901",
+        job_type: "Retainer",
+        revenue: 3000,
+        direct_costs: 0,
+        start_date: "2026-11-01",
+        end_date: "2027-10-31",
+      },
+    ],
+    crm_deals_raw: [
+      {
+        id: "crm-ret-1",
+        client_id: clientId,
+        matched_job_id: retJobId,
+        project_code: "RET-901",
+        company_name: "Retainer Co",
+        deal_name: "Monthly SEO",
+        raw_payload: { Introducer: "Bob Advisor", "Commission %": "15%" },
+      },
+    ],
+  });
+
+  const recRes = await reconcileClientCrmCommissions({
+    clientId,
+    clientName: "Defaults Test Agency",
+    supabase: stub,
+  });
+  assert.equal(recRes.createdCount, 1);
+  assert.equal(stub.tables.pulse_job_commissions.length, 1);
+  const createdAgr = stub.tables.pulse_job_commissions[0];
+  assert.equal(createdAgr.payment_trigger, "on_client_invoice");
+  assert.equal(createdAgr.retainer_duration_mode, "first_x_months");
+  assert.equal(createdAgr.retainer_duration_months, 6);
+  assert.equal(createdAgr.source, "crm");
+
+  // 4. ClientSettingsView UI source guards
+  const settingsViewSrc = fs.readFileSync(path.join(ROOT, "components/ClientSettingsView.jsx"), "utf8");
+  assert.ok(settingsViewSrc.includes("DEFAULT TERMS (IF UNMAPPED / BLANK):"));
+  assert.ok(settingsViewSrc.includes("formatDefaultCommissionTermsPreview"));
+});

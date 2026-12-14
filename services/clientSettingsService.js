@@ -82,6 +82,17 @@ const REDIS_CRM_PREVIEW_PREFIX = "pulse:client_settings_crm:";
 const REDIS_SETTINGS_TTL = 1800; // 30 minutes cache
 const L1_SETTINGS_TTL = 60; // 60 seconds in-memory L1 cache
 
+function extractCrmCommissionDefaults_(commCfg) {
+  return {
+    defaultPaymentTrigger:
+      commCfg.defaultPaymentTrigger === "custom_split" ? "on_client_payment" : commCfg.defaultPaymentTrigger,
+    defaultSpreadMonths: commCfg.defaultSpreadMonths,
+    defaultSpreadAnchor: commCfg.defaultSpreadAnchor,
+    defaultRetainerDurationMode: commCfg.defaultRetainerDurationMode,
+    defaultRetainerDurationMonths: commCfg.defaultRetainerDurationMonths,
+  };
+}
+
 /**
  * Pulse required CRM fields mapping configuration
  */
@@ -765,7 +776,13 @@ function buildSettingsObjectFromRelational_({
         keyHeaders: String(excelConn.keyHeaders || "").trim(),
       },
       fieldMappings,
-      commissionFieldMappings: normalizeClientCommissionsConfig(effectiveTki?.key_info_extra?.commissions).crmFieldMappings,
+      ...(() => {
+        const normCommCfg = normalizeClientCommissionsConfig(effectiveTki?.key_info_extra?.commissions);
+        return {
+          commissionFieldMappings: normCommCfg.crmFieldMappings,
+          commissionDefaults: extractCrmCommissionDefaults_(normCommCfg),
+        };
+      })(),
       availableCrmHeaders,
       rawCrmRows: [],
       jobDefinitions,
@@ -1491,7 +1508,13 @@ export async function getClientSettings({
           keyHeaders: String(keyX11X41[30]?.[0] || "").trim()     // X41
         },
         fieldMappings,
-        commissionFieldMappings: normalizeClientCommissionsConfig(legacyTki?.key_info_extra?.commissions).crmFieldMappings,
+        ...(() => {
+          const normCommCfg = normalizeClientCommissionsConfig(legacyTki?.key_info_extra?.commissions);
+          return {
+            commissionFieldMappings: normCommCfg.crmFieldMappings,
+            commissionDefaults: extractCrmCommissionDefaults_(normCommCfg),
+          };
+        })(),
         availableCrmHeaders,
         rawCrmRows,
         jobDefinitions: {
@@ -2198,12 +2221,15 @@ async function saveClientSettingsRelational_({
       crmListConfigChanged = true;
     }
 
-    if (crm.commissionFieldMappings && typeof crm.commissionFieldMappings === "object") {
+    const hasCommMap = Boolean(crm.commissionFieldMappings && typeof crm.commissionFieldMappings === "object");
+    const hasCommDefs = Boolean(crm.commissionDefaults && typeof crm.commissionDefaults === "object");
+    if (hasCommMap || hasCommDefs) {
       nextCommissionsConfig = normalizeClientCommissionsConfig({
         ...(tki.key_info_extra?.commissions && typeof tki.key_info_extra.commissions === "object"
           ? tki.key_info_extra.commissions
           : {}),
-        crmFieldMappings: crm.commissionFieldMappings,
+        ...(hasCommMap ? { crmFieldMappings: crm.commissionFieldMappings } : {}),
+        ...(hasCommDefs ? crm.commissionDefaults : {}),
       });
     }
 
@@ -2856,6 +2882,19 @@ async function saveClientSettingsRelational_({
   }
 
   await Promise.all(persistOps);
+
+  if (nextCommissionsConfig && sbCtx?.clientId) {
+    try {
+      const { reconcileClientCrmCommissions } = await import("./commissionsService.js");
+      await reconcileClientCrmCommissions({
+        clientId: sbCtx.clientId,
+        clientName: resolvedName,
+        supabase: sb,
+      });
+    } catch (commErr) {
+      console.warn("⚠️ Failed reconciling CRM commissions after Client Settings save:", commErr?.message || commErr);
+    }
+  }
 
   // Determine downstream relational recalculation & native master comparison needs
   const customKeys = settings.customisation ? Object.keys(settings.customisation) : [];
@@ -3596,9 +3635,13 @@ export async function saveClientSettings({
     settings.automation?.invoices?.autoMatchDrafts !== undefined ||
     settings.automation?.expenses?.stalePushDays !== undefined;
   const hasPulseFlagUpdates = Boolean(updatedPulseFlags && Object.keys(updatedPulseFlags).length > 0);
-  const hasCommissionMappingUpdate = Boolean(
+  const hasCommMapUpdate = Boolean(
     settings.crm?.commissionFieldMappings && typeof settings.crm.commissionFieldMappings === "object"
   );
+  const hasCommDefsUpdate = Boolean(
+    settings.crm?.commissionDefaults && typeof settings.crm.commissionDefaults === "object"
+  );
+  const hasCommissionMappingUpdate = hasCommMapUpdate || hasCommDefsUpdate;
 
   if (hasPulseFlagUpdates || hasStalePushUpdates || hasCommissionMappingUpdate) {
     postMasterOps.push((async () => {
@@ -3661,7 +3704,8 @@ export async function saveClientSettings({
                 ...(existingExtra.commissions && typeof existingExtra.commissions === "object"
                   ? existingExtra.commissions
                   : {}),
-                crmFieldMappings: settings.crm.commissionFieldMappings,
+                ...(hasCommMapUpdate ? { crmFieldMappings: settings.crm.commissionFieldMappings } : {}),
+                ...(hasCommDefsUpdate ? settings.crm.commissionDefaults : {}),
               }),
             };
           }
@@ -3671,6 +3715,14 @@ export async function saveClientSettings({
               .update(tkiPatch)
               .eq("client_name", clientName);
             invalidateTenantKeyInfoCache(clientName, existingTki?.client_id || null);
+            if (hasCommissionMappingUpdate && existingTki?.client_id) {
+              const { reconcileClientCrmCommissions } = await import("./commissionsService.js");
+              await reconcileClientCrmCommissions({
+                clientId: existingTki.client_id,
+                clientName,
+                supabase: sb,
+              }).catch(() => null);
+            }
           }
         }
       } catch (err) {

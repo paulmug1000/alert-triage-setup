@@ -18,6 +18,7 @@ import { getSheetsClient, withRetry, extractSheetIdFromUrl } from "./sheetsClien
 import { unwrapSheetId } from "./sheetTokenService.js";
 import { resolveAccountingToolAuth } from "./accountingSuggestionsService.js";
 import { assertValidQBRealmId } from "./quickbooksService.js";
+import { fetchQuickBooksWithRetry_ } from "./nativeConnectorUtils.js";
 import { parseYear0Date } from "./year0SetupService.js";
 import { provisionRetainerChildRows_, retFindTrueLastRow } from "./retainers.js";
 import { getToleranceValues } from "./sharedHelpers.js";
@@ -427,15 +428,19 @@ async function fetchQBTaxCodeRateMap(auth) {
     const safeRealmId = assertValidQBRealmId(auth.realmId);
     const query = encodeURIComponent("SELECT * FROM TaxCode MAXRESULTS 100");
     const url = `https://quickbooks.api.intuit.com/v3/company/${encodeURIComponent(safeRealmId)}/query?query=${query}&minorversion=73`;
-    const res = await fetch(url, {
-      headers: {
-        Authorization: `Bearer ${auth.accessToken}`,
-        Accept: "application/json",
+    const res = await fetchQuickBooksWithRetry_(
+      url,
+      {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${auth.accessToken}`,
+          Accept: "application/json",
+        },
       },
-      redirect: "manual",
-    });
+      { label: "QB InitialInvoices TaxCode", maxRetries: 2 }
+    );
     if (!res.ok) return map;
-    const json = await res.json();
+    const json = res.json;
     const taxCodes = json?.QueryResponse?.TaxCode || [];
     for (const tc of taxCodes) {
       const id = String(tc.Id || "").trim();
@@ -508,12 +513,16 @@ async function fetchQuickBooksInvoicesForWindow(
       `SELECT * FROM Invoice WHERE TxnDate >= '${dateStr}' STARTPOSITION ${startPosition} MAXRESULTS ${pageSize}`
     );
     const url = `https://quickbooks.api.intuit.com/v3/company/${encodeURIComponent(safeRealmId)}/query?query=${query}&minorversion=73`;
-    const res = await fetch(url, { headers, redirect: "manual" });
+    const res = await fetchQuickBooksWithRetry_(
+      url,
+      { method: "GET", headers },
+      { label: "QB InitialInvoices Query", maxRetries: 2 }
+    );
     if (!res.ok) {
-      const txt = await res.text().catch(() => "");
+      const txt = String(res.text || "");
       throw new Error(`QuickBooks invoices request failed (${res.status}): ${txt.slice(0, 200)}`);
     }
-    const json = await res.json();
+    const json = res.json;
     const pageInvoices = json?.QueryResponse?.Invoice || [];
     if (pageInvoices.length === 0) break;
     allInvoices.push(...pageInvoices);
@@ -1209,9 +1218,13 @@ async function fetchQuickBooksContactHistory(auth, customerId, { importMode = "W
       `SELECT Id, TxnDate, TotalAmt, TxnTaxDetail, LinkedTxn, ExchangeRate, Line FROM Invoice WHERE CustomerRef = '${String(customerId)}' ORDERBY TxnDate DESC STARTPOSITION ${startPosition} MAXRESULTS ${pageSize}`
     );
     const url = `https://quickbooks.api.intuit.com/v3/company/${encodeURIComponent(safeRealmId)}/query?query=${query}&minorversion=73`;
-    const res = await fetch(url, { headers, redirect: "manual" }).catch(() => null);
+    const res = await fetchQuickBooksWithRetry_(
+      url,
+      { method: "GET", headers },
+      { label: "QB InitialInvoices ContactHistory", maxRetries: 2 }
+    ).catch(() => null);
     if (!res?.ok) break;
-    const json = await res.json().catch(() => null);
+    const json = res.json;
     const invs = json?.QueryResponse?.Invoice || [];
     for (const inv of invs) {
       const d = parseYear0Date(inv.TxnDate);

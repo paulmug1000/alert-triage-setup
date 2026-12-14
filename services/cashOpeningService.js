@@ -27,6 +27,7 @@ import {
   fetchQuickBooksBankAccounts,
   parseQuickBooksBalanceSheetBankAccounts,
 } from "./quickbooksService.js";
+import { fetchQuickBooksWithRetry_ } from "./nativeConnectorUtils.js";
 import { fetchClientBankReconciliationStatus } from "./bankReconciliationStatusService.js";
 import { parseYear0Date, parseYear0Number } from "./year0SetupService.js";
 import { parseHeaderMonthMeta_ } from "./salariesService.js";
@@ -382,12 +383,16 @@ export async function detectCashOpeningBalances({ clientName, masterSheetId }) {
       try {
         const safeRealmId = assertValidQBRealmId(auth.realmId);
         const url = `https://quickbooks.api.intuit.com/v3/company/${encodeURIComponent(safeRealmId)}/reports/BalanceSheet?start_date=${encodeURIComponent(entry.fromDate)}&end_date=${encodeURIComponent(entry.toDate)}&minorversion=73`;
-        const res = await fetch(url, {
-          headers: { Authorization: `Bearer ${auth.accessToken}`, Accept: "application/json" },
-          redirect: "manual",
-        });
+        const res = await fetchQuickBooksWithRetry_(
+          url,
+          {
+            method: "GET",
+            headers: { Authorization: `Bearer ${auth.accessToken}`, Accept: "application/json" },
+          },
+          { label: "QB CashOpening BalanceSheet", maxRetries: 2 }
+        );
         if (res.ok) {
-          const json = await res.json();
+          const json = res.json;
           const parsed = parseQuickBooksBalanceSheetBankAccounts(json);
           accounts = parsed.map((a) => ({
             ...a,
@@ -841,12 +846,16 @@ export async function getSetupBankAccounts({ clientName, masterSheetId }) {
     const safeRealmId = assertValidQBRealmId(auth.realmId);
     const qbFetchBs = async (bounds) => {
       const url = `https://quickbooks.api.intuit.com/v3/company/${encodeURIComponent(safeRealmId)}/reports/BalanceSheet?start_date=${encodeURIComponent(bounds.fromDate)}&end_date=${encodeURIComponent(bounds.toDate)}&minorversion=73`;
-      const res = await fetch(url, {
-        headers: { Authorization: `Bearer ${auth.accessToken}`, Accept: "application/json" },
-        redirect: "manual",
-      }).catch(() => null);
+      const res = await fetchQuickBooksWithRetry_(
+        url,
+        {
+          method: "GET",
+          headers: { Authorization: `Bearer ${auth.accessToken}`, Accept: "application/json" },
+        },
+        { label: "QB CashOpening Monthly BS", maxRetries: 2 }
+      ).catch(() => null);
       if (!res?.ok) return [];
-      const j = await res.json().catch(() => null);
+      const j = res.json;
       return j ? parseQuickBooksBalanceSheetBankAccounts(j) : [];
     };
 
@@ -863,8 +872,15 @@ export async function getSetupBankAccounts({ clientName, masterSheetId }) {
     // Count past-month Purchases + Deposits per AccountRef in QuickBooks
     const qbQuery = async (sql) => {
       const u = `https://quickbooks.api.intuit.com/v3/company/${encodeURIComponent(safeRealmId)}/query?query=${encodeURIComponent(sql)}&minorversion=73`;
-      const r = await fetch(u, { headers: { Authorization: `Bearer ${auth.accessToken}`, Accept: "application/json" }, redirect: "manual" }).catch(() => null);
-      return r?.ok ? r.json().catch(() => null) : null;
+      const r = await fetchQuickBooksWithRetry_(
+        u,
+        {
+          method: "GET",
+          headers: { Authorization: `Bearer ${auth.accessToken}`, Accept: "application/json" },
+        },
+        { label: "QB CashOpening TxnCount", maxRetries: 2 }
+      ).catch(() => null);
+      return r?.ok ? (r.json || null) : null;
     };
     const [purchJ, depJ] = await Promise.all([
       qbQuery(`SELECT AccountRef FROM Purchase WHERE TxnDate >= '${m1Bounds.fromDate}' AND TxnDate <= '${m1Bounds.toDate}' MAXRESULTS 1000`),

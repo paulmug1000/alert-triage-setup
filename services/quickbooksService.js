@@ -7,6 +7,8 @@
  * rolling token refreshes, and company metadata resolution via Intuit API.
  */
 
+import { fetchQuickBooksWithRetry_ } from "./nativeConnectorUtils.js";
+
 const QB_AUTH_URL = "https://appcenter.intuit.com/connect/oauth2";
 const QB_TOKEN_URL = "https://oauth.platform.intuit.com/oauth2/v1/tokens/bearer";
 const QB_REVOKE_URL = "https://developer.api.intuit.com/v2/oauth2/tokens/revoke";
@@ -144,20 +146,23 @@ export function refreshQBTokens(refreshToken, customClientId, customClientSecret
 /**
  * Resolves the Company Info (Name, etc.) from QuickBooks Online API.
  */
-export async function getQBCompanyInfo(accessToken, realmId) {
+export async function getQBCompanyInfo(accessToken, realmId, { fetchImpl = null, sleepImpl = null } = {}) {
   if (!realmId || !accessToken) return null;
 
   try {
     const safeRealmId = assertValidQBRealmId(realmId);
     const url = `https://quickbooks.api.intuit.com/v3/company/${safeRealmId}/companyinfo/${safeRealmId}?minorversion=73`;
-    const res = await fetch(url, {
-      method: "GET",
-      headers: {
-        "Authorization": `Bearer ${accessToken}`,
-        "Accept": "application/json"
+    const res = await fetchQuickBooksWithRetry_(
+      url,
+      {
+        method: "GET",
+        headers: {
+          "Authorization": `Bearer ${accessToken}`,
+          "Accept": "application/json"
+        },
       },
-      redirect: "manual",
-    });
+      { label: "QB CompanyInfo", maxRetries: 2, fetchImpl, sleepImpl }
+    );
 
     if (res.status === 401 || res.status === 403) {
       return { authErrorStatus: res.status };
@@ -167,7 +172,7 @@ export async function getQBCompanyInfo(accessToken, realmId) {
       return null;
     }
 
-    const data = await res.json();
+    const data = res.json;
     const info = data?.CompanyInfo;
     return {
       companyName: info?.CompanyName || info?.LegalName || "",
@@ -215,7 +220,7 @@ export async function revokeQBToken(token, customClientId, customClientSecret) {
  * @param {string} realmId Intuit company ID
  * @returns {Promise<Array<{ id: string, name: string, code: string, subType: string, currency: string, status: string, type: string, accountType: string }>>}
  */
-export async function fetchQuickBooksBankAccounts(accessToken, realmId) {
+export async function fetchQuickBooksBankAccounts(accessToken, realmId, { fetchImpl = null, sleepImpl = null } = {}) {
   if (!accessToken || !realmId) {
     throw new Error("Missing accessToken or realmId for fetchQuickBooksBankAccounts");
   }
@@ -224,21 +229,24 @@ export async function fetchQuickBooksBankAccounts(accessToken, realmId) {
   // Fetch Bank, Credit Card, and potential financial liability/asset accounts
   const query = "SELECT * FROM Account WHERE AccountType IN ('Bank', 'Credit Card', 'Other Current Liability', 'Other Current Asset') MAXRESULTS 1000";
   const url = `https://quickbooks.api.intuit.com/v3/company/${safeRealmId}/query?query=${encodeURIComponent(query)}&minorversion=73`;
-  const res = await fetch(url, {
-    method: "GET",
-    headers: {
-      "Authorization": `Bearer ${accessToken}`,
-      "Accept": "application/json"
+  const res = await fetchQuickBooksWithRetry_(
+    url,
+    {
+      method: "GET",
+      headers: {
+        "Authorization": `Bearer ${accessToken}`,
+        "Accept": "application/json"
+      },
     },
-    redirect: "manual",
-  });
+    { label: "QB BankAccounts", maxRetries: 2, fetchImpl, sleepImpl }
+  );
 
   if (!res.ok) {
-    const errorText = await res.text();
+    const errorText = res.text;
     throw new Error(`QuickBooks API error (${res.status}): ${errorText}`);
   }
 
-  const data = await res.json();
+  const data = res.json;
   const rawAccounts = data?.QueryResponse?.Account || [];
 
   const relevantSubTypes = new Set(["LineOfCredit", "LoanPayable", "CashOnHand"]);
@@ -323,7 +331,7 @@ function isInternalPotHierarchy_(accountNames = []) {
  * @param {string} params.endDate YYYY-MM-DD
  * @returns {Promise<Array<Object>>}
  */
-export async function fetchQuickBooksAccountTransactions({ accessToken, realmId, accountId, startDate, endDate }) {
+export async function fetchQuickBooksAccountTransactions({ accessToken, realmId, accountId, startDate, endDate, fetchImpl = null, sleepImpl = null }) {
   if (!accessToken || !realmId || !accountId) {
     throw new Error("Missing accessToken, realmId, or accountId for fetchQuickBooksAccountTransactions");
   }
@@ -341,15 +349,23 @@ export async function fetchQuickBooksAccountTransactions({ accessToken, realmId,
     "Accept": "application/json"
   };
 
+  const runQbQuery = (sql, entityLabel) => {
+    const url = `https://quickbooks.api.intuit.com/v3/company/${safeRealmId}/query?query=${encodeURIComponent(sql)}&minorversion=73`;
+    return fetchQuickBooksWithRetry_(
+      url,
+      { method: "GET", headers },
+      { label: `QB ${entityLabel}`, maxRetries: 2, fetchImpl, sleepImpl }
+    );
+  };
+
   const results = [];
 
   // 1. Customer Payments (Money In on sales invoices)
   try {
     const payQuery = `select * from Payment where TxnDate >= '${startDate}' and TxnDate <= '${endDate}' maxresults 1000`;
-    const payUrl = `https://quickbooks.api.intuit.com/v3/company/${safeRealmId}/query?query=${encodeURIComponent(payQuery)}&minorversion=73`;
-    const payRes = await fetch(payUrl, { method: "GET", headers, redirect: "manual" });
+    const payRes = await runQbQuery(payQuery, "Payment");
     if (payRes.ok) {
-      const payData = await payRes.json();
+      const payData = payRes.json;
       (payData?.QueryResponse?.Payment || []).forEach(p => {
         if (p.DepositToAccountRef?.value !== String(accountId)) return;
         const total = Math.abs(parseFloat(p.HomeTotalAmt != null && p.HomeTotalAmt !== "" ? p.HomeTotalAmt : p.TotalAmt) || 0);
@@ -371,6 +387,8 @@ export async function fetchQuickBooksAccountTransactions({ accessToken, realmId,
           category: "Revenue"
         });
       });
+    } else if (payRes.status !== 400) {
+      console.warn(`⚠️ QB Payment query returned HTTP ${payRes.status} after retries`);
     }
   } catch (err) {
     console.warn("⚠️ Error fetching QB Payments:", err.message);
@@ -379,10 +397,9 @@ export async function fetchQuickBooksAccountTransactions({ accessToken, realmId,
   // 2. Sales Receipts (Money In on direct sales)
   try {
     const srQuery = `select * from SalesReceipt where TxnDate >= '${startDate}' and TxnDate <= '${endDate}' maxresults 1000`;
-    const srUrl = `https://quickbooks.api.intuit.com/v3/company/${safeRealmId}/query?query=${encodeURIComponent(srQuery)}&minorversion=73`;
-    const srRes = await fetch(srUrl, { method: "GET", headers, redirect: "manual" });
+    const srRes = await runQbQuery(srQuery, "SalesReceipt");
     if (srRes.ok) {
-      const srData = await srRes.json();
+      const srData = srRes.json;
       (srData?.QueryResponse?.SalesReceipt || []).forEach(sr => {
         if (sr.DepositToAccountRef?.value !== String(accountId)) return;
         const total = Math.abs(parseFloat(sr.HomeTotalAmt != null && sr.HomeTotalAmt !== "" ? sr.HomeTotalAmt : sr.TotalAmt) || 0);
@@ -404,6 +421,8 @@ export async function fetchQuickBooksAccountTransactions({ accessToken, realmId,
           category: "Revenue"
         });
       });
+    } else if (srRes.status !== 400) {
+      console.warn(`⚠️ QB SalesReceipt query returned HTTP ${srRes.status} after retries`);
     }
   } catch (err) {
     console.warn("⚠️ Error fetching QB SalesReceipts:", err.message);
@@ -412,10 +431,9 @@ export async function fetchQuickBooksAccountTransactions({ accessToken, realmId,
   // 3. Deposits (Money In)
   try {
     const depQuery = `select * from Deposit where TxnDate >= '${startDate}' and TxnDate <= '${endDate}' maxresults 1000`;
-    const depUrl = `https://quickbooks.api.intuit.com/v3/company/${safeRealmId}/query?query=${encodeURIComponent(depQuery)}&minorversion=73`;
-    const depRes = await fetch(depUrl, { method: "GET", headers, redirect: "manual" });
+    const depRes = await runQbQuery(depQuery, "Deposit");
     if (depRes.ok) {
-      const depData = await depRes.json();
+      const depData = depRes.json;
       (depData?.QueryResponse?.Deposit || []).forEach(dep => {
         if (dep.DepositToAccountRef?.value !== String(accountId)) return;
         const total = Math.abs(parseFloat(dep.HomeTotalAmt != null && dep.HomeTotalAmt !== "" ? dep.HomeTotalAmt : dep.TotalAmt) || 0);
@@ -437,6 +455,8 @@ export async function fetchQuickBooksAccountTransactions({ accessToken, realmId,
           category: "Revenue"
         });
       });
+    } else if (depRes.status !== 400) {
+      console.warn(`⚠️ QB Deposit query returned HTTP ${depRes.status} after retries`);
     }
   } catch (err) {
     console.warn("⚠️ Error fetching QB Deposits:", err.message);
@@ -445,10 +465,9 @@ export async function fetchQuickBooksAccountTransactions({ accessToken, realmId,
   // 4. Transfers (Money between accounts)
   try {
     const trQuery = `select * from Transfer where TxnDate >= '${startDate}' and TxnDate <= '${endDate}' maxresults 1000`;
-    const trUrl = `https://quickbooks.api.intuit.com/v3/company/${safeRealmId}/query?query=${encodeURIComponent(trQuery)}&minorversion=73`;
-    const trRes = await fetch(trUrl, { method: "GET", headers, redirect: "manual" });
+    const trRes = await runQbQuery(trQuery, "Transfer");
     if (trRes.ok) {
-      const trData = await trRes.json();
+      const trData = trRes.json;
       (trData?.QueryResponse?.Transfer || []).forEach(tr => {
         const toAcc = tr.ToAccountRef?.value;
         const fromAcc = tr.FromAccountRef?.value;
@@ -508,6 +527,8 @@ export async function fetchQuickBooksAccountTransactions({ accessToken, realmId,
           });
         }
       });
+    } else if (trRes.status !== 400) {
+      console.warn(`⚠️ QB Transfer query returned HTTP ${trRes.status} after retries`);
     }
   } catch (err) {
     console.warn("⚠️ Error fetching QB Transfers:", err.message);
@@ -516,10 +537,9 @@ export async function fetchQuickBooksAccountTransactions({ accessToken, realmId,
   // 5. Purchases (Money Out, or Money In when Credit === true e.g. CreditCardCredit refunds)
   try {
     const purQuery = `select * from Purchase where TxnDate >= '${startDate}' and TxnDate <= '${endDate}' maxresults 1000`;
-    const purUrl = `https://quickbooks.api.intuit.com/v3/company/${safeRealmId}/query?query=${encodeURIComponent(purQuery)}&minorversion=73`;
-    const purRes = await fetch(purUrl, { method: "GET", headers, redirect: "manual" });
+    const purRes = await runQbQuery(purQuery, "Purchase");
     if (purRes.ok) {
-      const purData = await purRes.json();
+      const purData = purRes.json;
       (purData?.QueryResponse?.Purchase || []).forEach(pur => {
         if (pur.AccountRef?.value !== String(cleanAccountId)) return;
         const total = Math.abs(parseFloat(pur.HomeTotalAmt != null && pur.HomeTotalAmt !== "" ? pur.HomeTotalAmt : pur.TotalAmt) || 0);
@@ -541,6 +561,8 @@ export async function fetchQuickBooksAccountTransactions({ accessToken, realmId,
           suggestedCategory: isCreditRefund ? "Outgoings" : null
         });
       });
+    } else if (purRes.status !== 400) {
+      console.warn(`⚠️ QB Purchase query returned HTTP ${purRes.status} after retries`);
     }
   } catch (err) {
     console.warn("⚠️ Error fetching QB Purchases:", err.message);
@@ -549,10 +571,9 @@ export async function fetchQuickBooksAccountTransactions({ accessToken, realmId,
   // 6. Bill Payments (Money Out)
   try {
     const bpQuery = `select * from BillPayment where TxnDate >= '${startDate}' and TxnDate <= '${endDate}' maxresults 1000`;
-    const bpUrl = `https://quickbooks.api.intuit.com/v3/company/${safeRealmId}/query?query=${encodeURIComponent(bpQuery)}&minorversion=73`;
-    const bpRes = await fetch(bpUrl, { method: "GET", headers, redirect: "manual" });
+    const bpRes = await runQbQuery(bpQuery, "BillPayment");
     if (bpRes.ok) {
-      const bpData = await bpRes.json();
+      const bpData = bpRes.json;
       (bpData?.QueryResponse?.BillPayment || []).forEach(bp => {
         const bankRef = bp.CheckPayment?.BankAccountRef?.value || bp.CreditCardPayment?.CCAccountRef?.value;
         if (bankRef !== String(accountId)) return;
@@ -572,6 +593,8 @@ export async function fetchQuickBooksAccountTransactions({ accessToken, realmId,
           isReconciled: true
         });
       });
+    } else if (bpRes.status !== 400) {
+      console.warn(`⚠️ QB BillPayment query returned HTTP ${bpRes.status} after retries`);
     }
   } catch (err) {
     console.warn("⚠️ Error fetching QB BillPayments:", err.message);
@@ -580,10 +603,9 @@ export async function fetchQuickBooksAccountTransactions({ accessToken, realmId,
   // 7. Tax Payments & Refunds (VAT / Sales Tax payments and refunds)
   try {
     const tpQuery = `select * from TaxPayment where PaymentDate >= '${startDate}' and PaymentDate <= '${endDate}' maxresults 1000`;
-    const tpUrl = `https://quickbooks.api.intuit.com/v3/company/${safeRealmId}/query?query=${encodeURIComponent(tpQuery)}&minorversion=73`;
-    const tpRes = await fetch(tpUrl, { method: "GET", headers, redirect: "manual" });
+    const tpRes = await runQbQuery(tpQuery, "TaxPayment");
     if (tpRes.ok) {
-      const tpData = await tpRes.json();
+      const tpData = tpRes.json;
       (tpData?.QueryResponse?.TaxPayment || []).forEach(tp => {
         if (String(tp.PaymentAccountRef?.value || "").trim() !== cleanAccountId) return;
         const txnDate = tp.PaymentDate || tp.TxnDate || "";
@@ -609,6 +631,8 @@ export async function fetchQuickBooksAccountTransactions({ accessToken, realmId,
           category: "VAT"
         });
       });
+    } else if (tpRes.status !== 400) {
+      console.warn(`⚠️ QB TaxPayment query returned HTTP ${tpRes.status} after retries`);
     }
   } catch (err) {
     console.warn("⚠️ Error fetching QB TaxPayments:", err.message);
@@ -617,10 +641,9 @@ export async function fetchQuickBooksAccountTransactions({ accessToken, realmId,
   // 8. Customer Refund Receipts (Money Out from bank/CC)
   try {
     const rrQuery = `select * from RefundReceipt where TxnDate >= '${startDate}' and TxnDate <= '${endDate}' maxresults 1000`;
-    const rrUrl = `https://quickbooks.api.intuit.com/v3/company/${safeRealmId}/query?query=${encodeURIComponent(rrQuery)}&minorversion=73`;
-    const rrRes = await fetch(rrUrl, { method: "GET", headers, redirect: "manual" });
+    const rrRes = await runQbQuery(rrQuery, "RefundReceipt");
     if (rrRes.ok) {
-      const rrData = await rrRes.json();
+      const rrData = rrRes.json;
       (rrData?.QueryResponse?.RefundReceipt || []).forEach(rr => {
         if (String(rr.DepositToAccountRef?.value || "").trim() !== cleanAccountId) return;
         const total = resolveQbHomeAmount_(rr, "TotalAmt");
@@ -643,6 +666,8 @@ export async function fetchQuickBooksAccountTransactions({ accessToken, realmId,
           suggestedCategory: null
         });
       });
+    } else if (rrRes.status !== 400) {
+      console.warn(`⚠️ QB RefundReceipt query returned HTTP ${rrRes.status} after retries`);
     }
   } catch (err) {
     console.warn("⚠️ Error fetching QB RefundReceipts:", err.message);
@@ -651,10 +676,9 @@ export async function fetchQuickBooksAccountTransactions({ accessToken, realmId,
   // 9. Bank-Posted Journal Entries (JournalEntry lines hitting this bank/CC account)
   try {
     const jeQuery = `select * from JournalEntry where TxnDate >= '${startDate}' and TxnDate <= '${endDate}' maxresults 1000`;
-    const jeUrl = `https://quickbooks.api.intuit.com/v3/company/${safeRealmId}/query?query=${encodeURIComponent(jeQuery)}&minorversion=73`;
-    const jeRes = await fetch(jeUrl, { method: "GET", headers, redirect: "manual" });
+    const jeRes = await runQbQuery(jeQuery, "JournalEntry");
     if (jeRes.ok) {
-      const jeData = await jeRes.json();
+      const jeData = jeRes.json;
       (jeData?.QueryResponse?.JournalEntry || []).forEach(je => {
         const allLines = Array.isArray(je.Line) ? je.Line : [];
         const detailLines = allLines.filter(
@@ -716,6 +740,8 @@ export async function fetchQuickBooksAccountTransactions({ accessToken, realmId,
           });
         });
       });
+    } else if (jeRes.status !== 400) {
+      console.warn(`⚠️ QB JournalEntry query returned HTTP ${jeRes.status} after retries`);
     }
   } catch (err) {
     console.warn("⚠️ Error fetching QB JournalEntries:", err.message);
@@ -724,10 +750,9 @@ export async function fetchQuickBooksAccountTransactions({ accessToken, realmId,
   // 10. Credit Card Payments ("Pay down credit card": BankAccountRef -> CreditCardAccountRef)
   try {
     const ccpQuery = `select * from CreditCardPayment where TxnDate >= '${startDate}' and TxnDate <= '${endDate}' maxresults 1000`;
-    const ccpUrl = `https://quickbooks.api.intuit.com/v3/company/${safeRealmId}/query?query=${encodeURIComponent(ccpQuery)}&minorversion=73`;
-    const ccpRes = await fetch(ccpUrl, { method: "GET", headers, redirect: "manual" });
+    const ccpRes = await runQbQuery(ccpQuery, "CreditCardPayment");
     if (ccpRes.ok) {
-      const ccpData = await ccpRes.json();
+      const ccpData = ccpRes.json;
       const ccpList = ccpData?.QueryResponse?.CreditCardPaymentTxn || ccpData?.QueryResponse?.CreditCardPayment || [];
       ccpList.forEach(ccp => {
         const bankAccId = String(ccp.BankAccountRef?.value || "").trim();
@@ -774,35 +799,14 @@ export async function fetchQuickBooksAccountTransactions({ accessToken, realmId,
           });
         }
       });
+    } else if (ccpRes.status !== 400) {
+      console.warn(`⚠️ QB CreditCardPayment query returned HTTP ${ccpRes.status} after retries`);
     }
   } catch (err) {
     console.warn("⚠️ Error fetching QB CreditCardPayments:", err.message);
   }
 
   return results;
-}
-
-async function fetchQuickBooksWithRetry_(url, init = {}, label = "QuickBooks API", maxRetries = 4) {
-  let lastRes = null;
-  const reqInit = { redirect: "manual", ...init };
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    lastRes = await fetch(url, reqInit);
-    const status = lastRes.status;
-    if (status !== 429 && status !== 502 && status !== 503 && status !== 504) {
-      return lastRes;
-    }
-    if (attempt === maxRetries) {
-      return lastRes;
-    }
-    const retryAfterRaw = lastRes.headers?.get?.("retry-after");
-    const retryAfterSec = parseFloat(String(retryAfterRaw || "").trim());
-    const waitMs = (Number.isFinite(retryAfterSec) && retryAfterSec > 0)
-      ? Math.min(60000, Math.max(1000, Math.round(retryAfterSec * 1000) + 500))
-      : Math.min(60000, 1500 * Math.pow(2, attempt) + Math.floor(Math.random() * 500));
-    console.warn(`[${label}] HTTP ${status} rate-limited/transient (attempt ${attempt + 1}/${maxRetries}). Waiting ${waitMs}ms before retry...`);
-    await new Promise((resolve) => setTimeout(resolve, waitMs));
-  }
-  return lastRes;
 }
 
 function roundQb2_(n) {
@@ -894,7 +898,7 @@ function parseQbReportAmount_(raw) {
  * @param {string} realmId
  * @returns {Promise<{ bookCloseDate: string|null }>}
  */
-export async function fetchQuickBooksPreferencesLockDate(accessToken, realmId) {
+export async function fetchQuickBooksPreferencesLockDate(accessToken, realmId, { fetchImpl = null, sleepImpl = null } = {}) {
   if (!accessToken || !realmId) {
     throw new Error("Missing accessToken or realmId for fetchQuickBooksPreferencesLockDate");
   }
@@ -909,15 +913,15 @@ export async function fetchQuickBooksPreferencesLockDate(accessToken, realmId) {
         Accept: "application/json",
       },
     },
-    "QuickBooks Preferences"
+    { label: "QuickBooks Preferences", maxRetries: 3, fetchImpl, sleepImpl }
   );
 
   if (!res.ok) {
-    const errorText = await res.text();
+    const errorText = res.text;
     throw new Error(`QuickBooks Preferences API error (${res.status}): ${errorText}`);
   }
 
-  const data = await res.json();
+  const data = res.json;
   const rawClose = String(data?.Preferences?.AccountingInfoPrefs?.BookCloseDate || "").trim();
   const m = rawClose.match(/^(\d{4}-\d{2}-\d{2})/);
   return {
@@ -1072,6 +1076,8 @@ export async function fetchQuickBooksBankReconciliation({
   accounts = [],
   startDate,
   endDate,
+  fetchImpl = null,
+  sleepImpl = null,
 }) {
   if (!accessToken || !realmId) {
     throw new Error("Missing accessToken or realmId for fetchQuickBooksBankReconciliation");
@@ -1122,7 +1128,7 @@ export async function fetchQuickBooksBankReconciliation({
         const res = await fetchQuickBooksWithRetry_(
           url,
           { method: "GET", headers },
-          `QuickBooks TransactionList (${acctName || cleanAcctId})`
+          { label: `QuickBooks TransactionList (${acctName || cleanAcctId})`, maxRetries: 3, fetchImpl, sleepImpl }
         );
 
         if (res.status === 401) {
@@ -1133,7 +1139,7 @@ export async function fetchQuickBooksBankReconciliation({
           continue;
         }
 
-        const reportJson = await res.json();
+        const reportJson = res.json;
         const parsed = parseQuickBooksTransactionListReconciliation(reportJson, {
           accountId: cleanAcctId,
           accountName: acctName,

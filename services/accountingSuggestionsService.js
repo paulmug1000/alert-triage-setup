@@ -32,6 +32,7 @@ import { sanitizeSpreadsheetTerms } from "../utils/helpers.js";
 import { getIntegrationTokens, updateRefreshedTokens, getSharedXeroGrant, updateSharedXeroGrantTokens, refreshStoredIntegrationToken } from "./vaultService.js";
 import { refreshXeroTokens } from "./xeroService.js";
 import { refreshQBTokens, assertValidQBRealmId } from "./quickbooksService.js";
+import { fetchQuickBooksWithRetry_ } from "./nativeConnectorUtils.js";
 import { saveClientSettings } from "./clientSettingsService.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { loadTenantKeyInfo, computeRemainingPlCategories, invalidateTenantKeyInfoCache } from "./tenantKeyInfoService.js";
@@ -336,19 +337,23 @@ async function fetchQuickBooksQueryAll({ accessToken, realmId, entity, whereClau
     const query = `SELECT * FROM ${entity} WHERE ${whereClause} STARTPOSITION ${startPosition} MAXRESULTS ${pageSize}`;
     const url = `https://quickbooks.api.intuit.com/v3/company/${encodeURIComponent(realmId)}/query?query=${encodeURIComponent(query)}&minorversion=73`;
 
-    const res = await fetch(url, {
-      headers: {
-        "Authorization": `Bearer ${accessToken}`,
-        "Accept": "application/json"
+    const res = await fetchQuickBooksWithRetry_(
+      url,
+      {
+        method: "GET",
+        headers: {
+          "Authorization": `Bearer ${accessToken}`,
+          "Accept": "application/json"
+        },
       },
-      redirect: "manual"
-    });
+      { label: `QB Suggestions ${entity}`, maxRetries: 2 }
+    );
 
     if (!res.ok) {
       throw new Error(`QuickBooks ${entity} query returned status ${res.status}`);
     }
 
-    const data = await res.json();
+    const data = res.json;
     const batch = data?.QueryResponse?.[entity] || [];
     rows.push(...batch);
 
@@ -526,15 +531,19 @@ export async function suggestAccountingSettings({ clientName, masterSheetId, isA
     try {
       const safeRealmId = assertValidQBRealmId(auth.realmId);
       const prefUrl = `https://quickbooks.api.intuit.com/v3/company/${encodeURIComponent(safeRealmId)}/preferences?minorversion=73`;
-      const prefRes = await fetch(prefUrl, {
-        headers: {
-          "Authorization": `Bearer ${auth.accessToken}`,
-          "Accept": "application/json"
+      const prefRes = await fetchQuickBooksWithRetry_(
+        prefUrl,
+        {
+          method: "GET",
+          headers: {
+            "Authorization": `Bearer ${auth.accessToken}`,
+            "Accept": "application/json"
+          },
         },
-        redirect: "manual"
-      });
+        { label: "QB Suggestions Preferences", maxRetries: 2 }
+      );
       if (prefRes.ok) {
-        const prefData = await prefRes.json();
+        const prefData = prefRes.json;
         const prefs = prefData?.Preferences || {};
         const firstMonthStr = prefs.AccountingInfoPrefs?.FirstMonthOfFiscalYear || "April";
         const monthMap = {
@@ -834,14 +843,22 @@ async function fetchQuickBooksPlAndAccounts(auth) {
 
   const accQuery = "SELECT Id, Name, AccountType, Active FROM Account WHERE AccountType IN ('Income', 'Other Income', 'Cost of Goods Sold', 'Expense', 'Other Expense') AND Active = true MAXRESULTS 1000";
   const [plRes, accRes] = await Promise.all([
-    fetch(`https://quickbooks.api.intuit.com/v3/company/${encodeURIComponent(safeRealmId)}/reports/ProfitAndLoss?start_date=${startStr}&end_date=${endStr}&minorversion=73`, { headers, redirect: "manual" }).catch(() => null),
-    fetch(`https://quickbooks.api.intuit.com/v3/company/${encodeURIComponent(safeRealmId)}/query?query=${encodeURIComponent(accQuery)}&minorversion=73`, { headers, redirect: "manual" }).catch(() => null)
+    fetchQuickBooksWithRetry_(
+      `https://quickbooks.api.intuit.com/v3/company/${encodeURIComponent(safeRealmId)}/reports/ProfitAndLoss?start_date=${startStr}&end_date=${endStr}&minorversion=73`,
+      { method: "GET", headers },
+      { label: "QB Suggestions P&L", maxRetries: 2 }
+    ).catch(() => null),
+    fetchQuickBooksWithRetry_(
+      `https://quickbooks.api.intuit.com/v3/company/${encodeURIComponent(safeRealmId)}/query?query=${encodeURIComponent(accQuery)}&minorversion=73`,
+      { method: "GET", headers },
+      { label: "QB Suggestions Accounts", maxRetries: 2 }
+    ).catch(() => null)
   ]);
 
   const accountTypeMap = new Map();
   const activePlAccounts = [];
   if (accRes && accRes.ok) {
-    const accData = await accRes.json();
+    const accData = accRes.json;
     for (const a of (accData?.QueryResponse?.Account || [])) {
       const bucket = normalizeAccountTypeBucket(a.AccountType);
       const name = String(a.Name || "").trim();
@@ -853,7 +870,7 @@ async function fetchQuickBooksPlAndAccounts(auth) {
 
   const plRows = [];
   if (plRes && plRes.ok) {
-    const plData = await plRes.json();
+    const plData = plRes.json;
     const walk = (node, sectionHint = "") => {
       if (!node || (!node.Header && !node.Summary && !node.ColData)) return;
       if (node.type === "Section" && node.Header?.ColData?.length > 0) {

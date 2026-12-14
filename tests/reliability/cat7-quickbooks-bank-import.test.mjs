@@ -1,8 +1,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-const { fetchQuickBooksAccountTransactions } = await import("../../services/quickbooksService.js");
+const {
+  fetchQuickBooksAccountTransactions,
+  fetchQuickBooksBankAccounts,
+  getQBCompanyInfo,
+} = await import("../../services/quickbooksService.js");
+const { connectorFetch } = await import("../../services/nativeConnectorUtils.js");
 const { autoCategorizeTransaction } = await import("../../services/bankTransactionsService.js");
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, "../..");
 
 test.after(async () => {
   try {
@@ -576,5 +587,210 @@ test("fetchQuickBooksAccountTransactions gracefully handles HTTP 400 on CreditCa
     assert.equal(txns[0].outAmount, 29.99);
   } finally {
     global.fetch = originalFetch;
+  }
+});
+
+
+test("fetchQuickBooksAccountTransactions retries HTTP 503/504, forwards redirect:manual + AbortSignal, and does not retry HTTP 400", async () => {
+  const attemptsByEntity = new Map();
+  const seenInits = [];
+
+  const mockFetch = async (url, init) => {
+    seenInits.push(init);
+    const decoded = decodeURIComponent(String(url));
+    const match = decoded.match(/from\s+(\w+)/i);
+    const entity = match ? match[1] : "Unknown";
+    const count = (attemptsByEntity.get(entity) || 0) + 1;
+    attemptsByEntity.set(entity, count);
+
+    if (entity === "Purchase" && count === 1) {
+      return {
+        ok: false,
+        status: 503,
+        statusText: "Service Unavailable",
+        headers: { get: () => null },
+        text: async () => "Gateway timeout",
+      };
+    }
+    if (entity === "Payment" && count === 1) {
+      return {
+        ok: false,
+        status: 504,
+        statusText: "Gateway Timeout",
+        headers: { get: () => null },
+        text: async () => "Timeout",
+      };
+    }
+    if (entity === "TaxPayment") {
+      return {
+        ok: false,
+        status: 400,
+        statusText: "Bad Request",
+        headers: { get: () => null },
+        text: async () => JSON.stringify({ Fault: { Error: [{ Message: "Invalid query entity TaxPayment" }] } }),
+      };
+    }
+    if (entity === "Purchase") {
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            QueryResponse: {
+              Purchase: [
+                {
+                  Id: "9501",
+                  TxnDate: "2026-11-12",
+                  AccountRef: { value: "83", name: "Starling Bank" },
+                  EntityRef: { name: "Figma" },
+                  TotalAmt: 42.0,
+                  PrivateNote: "Design seats",
+                },
+              ],
+            },
+          }),
+      };
+    }
+    if (entity === "Payment") {
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            QueryResponse: {
+              Payment: [
+                {
+                  Id: "9502",
+                  TxnDate: "2026-11-14",
+                  DepositToAccountRef: { value: "83", name: "Starling Bank" },
+                  CustomerRef: { name: "Acme Ltd" },
+                  TotalAmt: 500.0,
+                },
+              ],
+            },
+          }),
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ QueryResponse: {} }),
+    };
+  };
+
+  const txns = await fetchQuickBooksAccountTransactions({
+    accessToken: "tok",
+    realmId: "193514629168024",
+    accountId: "83",
+    startDate: "2026-11-01",
+    endDate: "2026-11-30",
+    fetchImpl: mockFetch,
+    sleepImpl: async () => {},
+  });
+
+  assert.equal(attemptsByEntity.get("Purchase"), 2);
+  assert.equal(attemptsByEntity.get("Payment"), 2);
+  assert.equal(attemptsByEntity.get("TaxPayment"), 1);
+  assert.equal(txns.length, 2);
+  assert.ok(txns.some((t) => t.sourceId === "9501" && t.outAmount === 42));
+  assert.ok(txns.some((t) => t.sourceId === "9502" && t.inAmount === 500));
+  assert.ok(seenInits.every((init) => init?.redirect === "manual" && init?.signal));
+});
+
+test("fetchQuickBooksBankAccounts retries HTTP 503 and getQBCompanyInfo retries HTTP 504 but not HTTP 401", async () => {
+  let bankAttempts = 0;
+  const accounts = await fetchQuickBooksBankAccounts("tok", "193514629168024", {
+    sleepImpl: async () => {},
+    fetchImpl: async () => {
+      bankAttempts += 1;
+      if (bankAttempts === 1) {
+        return { ok: false, status: 503, text: async () => "Busy" };
+      }
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            QueryResponse: {
+              Account: [{ Id: "83", Name: "Starling Bank", AccountType: "Bank", Active: true }],
+            },
+          }),
+      };
+    },
+  });
+  assert.equal(bankAttempts, 2);
+  assert.equal(accounts.length, 1);
+  assert.equal(accounts[0].id, "83");
+
+  let info504Attempts = 0;
+  const info = await getQBCompanyInfo("tok", "193514629168024", {
+    sleepImpl: async () => {},
+    fetchImpl: async () => {
+      info504Attempts += 1;
+      if (info504Attempts === 1) {
+        return { ok: false, status: 504, text: async () => "Gateway Timeout" };
+      }
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            CompanyInfo: { CompanyName: "Acme Co", FiscalYearStartMonth: "April", Country: "GB" },
+          }),
+      };
+    },
+  });
+  assert.equal(info504Attempts, 2);
+  assert.equal(info?.companyName, "Acme Co");
+
+  let info401Attempts = 0;
+  const authErr = await getQBCompanyInfo("tok", "193514629168024", {
+    sleepImpl: async () => {},
+    fetchImpl: async () => {
+      info401Attempts += 1;
+      return { ok: false, status: 401, text: async () => "Unauthorized" };
+    },
+  });
+  assert.equal(info401Attempts, 1);
+  assert.deepEqual(authErr, { authErrorStatus: 401 });
+});
+
+test("connectorFetch supports json-only mock Response objects and surfaces statusText", async () => {
+  const res = await connectorFetch("https://quickbooks.api.intuit.com/v3/company/123/companyinfo/123", {
+    fetchImpl: async () => ({
+      status: 503,
+      statusText: "Service Unavailable",
+      headers: { "retry-after": "2" },
+      json: async () => ({ Fault: { Error: [{ Message: "Timed out" }] } }),
+    }),
+  });
+  assert.equal(res.status, 503);
+  assert.equal(res.statusText, "Service Unavailable");
+  assert.equal(res.ok, false);
+  assert.equal(res.headers["retry-after"], "2");
+  assert.deepEqual(res.json, { Fault: { Error: [{ Message: "Timed out" }] } });
+  assert.ok(res.text.includes("Timed out"));
+});
+
+test("Hardened QuickBooks API callers do not use bare fetch() on quickbooks.api.intuit.com", () => {
+  const hardenedFiles = [
+    "services/quickbooksService.js",
+    "services/accountingSuggestionsService.js",
+    "services/starterPlService.js",
+    "services/taxSetupService.js",
+    "services/initialInvoicesService.js",
+    "services/cashOpeningService.js",
+    "services/year0SetupService.js",
+    "services/bankReconciliationStatusService.js",
+    "pages/api/integrations/token.js",
+  ];
+  for (const rel of hardenedFiles) {
+    const src = fs.readFileSync(path.join(REPO_ROOT, rel), "utf8");
+    assert.ok(src.includes("fetchQuickBooksWithRetry_"), `${rel} must use fetchQuickBooksWithRetry_`);
+    assert.doesNotMatch(
+      src,
+      /\bfetch\s*\(\s*`[^`]*quickbooks\.api\.intuit\.com/,
+      `${rel} must not call bare fetch() on quickbooks.api.intuit.com`
+    );
   }
 });

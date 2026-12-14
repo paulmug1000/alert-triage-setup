@@ -249,7 +249,7 @@ export default function AlertSelectionView({
     return (
       <div
         style={{
-          marginTop: "6px",
+          marginTop: stopProp ? "6px" : "0",
           display: "flex",
           alignItems: "center",
           gap: "8px",
@@ -268,8 +268,8 @@ export default function AlertSelectionView({
           }}
           style={{
             ...styles.buttonSecondary,
-            fontSize: "11.5px",
-            padding: "3px 10px",
+            fontSize: stopProp ? "11.5px" : "12px",
+            padding: stopProp ? "3px 10px" : "4px 12px",
             color: notes.length > 0 ? "#4338ca" : "#475569",
             background: notes.length > 0 ? "#eef2ff" : "#ffffff",
             borderColor: notes.length > 0 ? "#c7d2fe" : "#cbd5e1",
@@ -3090,7 +3090,7 @@ export default function AlertSelectionView({
                                           refreshTaskCount={refreshTaskCount}
                                           onSnoozed={() => handleInfoAlertSnoozed(na)}
                                           onCustomTask={() => handleOpenSnoozeModal(na, false, true)}
-                                          buttonStyle={{ fontSize: "12px", padding: "4px 10px" }}
+                                          buttonStyle={{ fontSize: "12px", padding: "4px 12px" }}
                                         />
                                         {renderNotesPreviewAndButton(na, false, true, false)}
                                         <button className="triage-btn no-click-spinner"
@@ -4765,7 +4765,7 @@ export default function AlertSelectionView({
                                           refreshTaskCount={refreshTaskCount}
                                           onSnoozed={() => handleProactiveAlertSnoozed(alert)}
                                           onCustomTask={() => handleOpenSnoozeModal(alert, true)}
-                                          buttonStyle={{ fontSize: "12px", padding: "4px 10px" }}
+                                          buttonStyle={{ fontSize: "12px", padding: "4px 12px" }}
                                         />
                                         {renderNotesPreviewAndButton(alert, true, false, false)}
                                         <button
@@ -4972,66 +4972,73 @@ export default function AlertSelectionView({
       </div>
 
       {/* Full AutoLog entry modal */}
-      {autoLogModalAlert && (
-        <div style={styles.modalOverlay} onClick={e => { if (e.target === e.currentTarget) setAutoLogModalAlert(null); }}>
-          <div style={{ ...styles.modalCard, maxWidth: "680px", width: "95%" }}>
-            <h3 style={styles.modalTitle}>AutoLog entry: Retroactive P&L outgoings update</h3>
-            <p style={{ ...styles.modalSubtitle, marginBottom: "8px" }}>
-              <strong>Client:</strong> {autoLogModalAlert.clientName}
-              {autoLogModalAlert.timestamp && <span style={{ marginLeft: "10px" }}>• <strong>Timestamp:</strong> {autoLogModalAlert.timestamp}</span>}
-            </p>
-            {autoLogModalAlert.heading && (
-              <div style={{ fontSize: "12px", fontWeight: "600", color: "#374151", marginBottom: "8px" }}>
-                {autoLogModalAlert.heading}
+      {autoLogModalAlert && (() => {
+        const modalRawDetail = autoLogModalAlert.detail || autoLogModalAlert.detailsSnippet || autoLogModalAlert.metadata?.details || "";
+        const modalRawHeading = autoLogModalAlert.heading || autoLogModalAlert.metadata?.summary || "";
+        const modalFullText = parseRetroactiveOutgoingsDetail(modalRawDetail, modalRawHeading).fullText || modalRawDetail;
+        const modalDisplayText = isAdmin
+          ? modalFullText
+          : String(modalFullText)
+              .split(/\r?\n/)
+              .map(l => (l.match(/^\s*/)?.[0] || "") + sanitizeSpreadsheetTerms(l.trim()))
+              .join("\n");
+        const modalCleanHeading = String(autoLogModalAlert.heading || "").replace(/\(\s*Δ\s*([+-]?£-?[\d,]+(?:\.\d+)?)\s*\)/g, "($1)");
+        const modalDisplayHeading = isAdmin ? modalCleanHeading : sanitizeSpreadsheetTerms(modalCleanHeading);
+
+        return (
+          <div style={styles.modalOverlay} onClick={e => { if (e.target === e.currentTarget) setAutoLogModalAlert(null); }}>
+            <div style={{ ...styles.modalCard, maxWidth: "680px", width: "95%" }}>
+              <h3 style={styles.modalTitle}>AutoLog entry: Retroactive P&L outgoings update</h3>
+              <p style={{ ...styles.modalSubtitle, marginBottom: "8px" }}>
+                <strong>Client:</strong> {autoLogModalAlert.clientName}
+                {autoLogModalAlert.timestamp && <span style={{ marginLeft: "10px" }}>• <strong>Timestamp:</strong> {autoLogModalAlert.timestamp}</span>}
+              </p>
+              {modalDisplayHeading && (
+                <div style={{ fontSize: "12px", fontWeight: "600", color: "#374151", marginBottom: "8px" }}>
+                  {modalDisplayHeading}
+                </div>
+              )}
+              <div style={{
+                fontFamily: "monospace",
+                fontSize: "11px",
+                color: "#1e293b",
+                backgroundColor: "#f8fafc",
+                border: "1px solid #cbd5e1",
+                borderRadius: "6px",
+                padding: "10px 12px",
+                whiteSpace: "pre-wrap",
+                wordBreak: "break-word",
+                maxHeight: "380px",
+                overflowY: "auto"
+              }}>
+                {modalDisplayText}
               </div>
-            )}
-            <div style={{
-              fontFamily: "monospace",
-              fontSize: "11px",
-              color: "#1e293b",
-              backgroundColor: "#f8fafc",
-              border: "1px solid #cbd5e1",
-              borderRadius: "6px",
-              padding: "10px 12px",
-              whiteSpace: "pre-wrap",
-              wordBreak: "break-word",
-              maxHeight: "380px",
-              overflowY: "auto"
-            }}>
-              {isAdmin
-                ? (autoLogModalAlert.detail || autoLogModalAlert.detailsSnippet || autoLogModalAlert.metadata?.details || "")
-                : String(autoLogModalAlert.detail || autoLogModalAlert.detailsSnippet || autoLogModalAlert.metadata?.details || "")
-                  .split(/\r?\n/)
-                  .map(l => (l.match(/^\s*/)?.[0] || "") + sanitizeSpreadsheetTerms(l.trim()))
-                  .join("\n")
-              }
-            </div>
-            <div style={{ ...styles.modalButtons, marginTop: "16px", display: "flex", justifyContent: "flex-end", gap: "8px" }}>
-              <button
-                type="button"
-                className="triage-btn"
-                onClick={() => {
-                  const txt = autoLogModalAlert.detail || autoLogModalAlert.detailsSnippet || autoLogModalAlert.metadata?.details || "";
-                  navigator.clipboard.writeText(txt);
-                  setCopiedAutoLog(true);
-                  setTimeout(() => setCopiedAutoLog(false), 2000);
-                }}
-                style={styles.buttonSecondary}
-              >
-                {copiedAutoLog ? "Copied" : "Copy to clipboard"}
-              </button>
-              <button
-                type="button"
-                className="triage-btn"
-                onClick={() => setAutoLogModalAlert(null)}
-                style={{ ...styles.buttonSecondary, background: "#1f2937", color: "#fff", borderColor: "#1f2937" }}
-              >
-                Close
-              </button>
+              <div style={{ ...styles.modalButtons, marginTop: "16px", display: "flex", justifyContent: "flex-end", gap: "8px" }}>
+                <button
+                  type="button"
+                  className="triage-btn"
+                  onClick={() => {
+                    navigator.clipboard.writeText(modalDisplayText);
+                    setCopiedAutoLog(true);
+                    setTimeout(() => setCopiedAutoLog(false), 2000);
+                  }}
+                  style={styles.buttonSecondary}
+                >
+                  {copiedAutoLog ? "Copied" : "Copy to clipboard"}
+                </button>
+                <button
+                  type="button"
+                  className="triage-btn"
+                  onClick={() => setAutoLogModalAlert(null)}
+                  style={{ ...styles.buttonSecondary, background: "#1f2937", color: "#fff", borderColor: "#1f2937" }}
+                >
+                  Close
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {retainerAlertResolution && (
         <RetainerAlertResolutionModal

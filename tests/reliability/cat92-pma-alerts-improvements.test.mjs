@@ -69,21 +69,42 @@ test("Cat92.1: credit note detection, signed GBP formatting, flag names, and del
     getProactiveCardTitle({ alertType: "deleted_invoice", invoiceRef: "INV-0042", amount: "500.00" }),
     "Invoice reference in Pulse was not found in accounting"
   );
+  assert.equal(
+    getProactiveCardTitle({ alertType: "retroactive_outgoings_update" }),
+    "Actual expenses were added to a past month"
+  );
 });
 
-test("Cat92.2: parseRetroactiveOutgoingsDetail preserves new totals and enriches legacy summaries", () => {
+test("Cat92.2: parseRetroactiveOutgoingsDetail formats new and legacy summaries without delta triangles", () => {
   const newDetail = [
-    "Automated P&L sync updated Outgoings for finalized month 2026-09 - £1808.98 → £2084.98 (Δ +£276.00):",
-    "• 600 - Office: £100.00 → £376.00 (Δ +£276.00)",
-    "  - Added transaction: Supplier X (+£276.00)",
+    "Nov 2026: Automated P&L sync updated expenses for finalised month: £4,918.24 → £4,954.24 (+£36.00):",
+    "• 600 - Office: £4,918.24 → £4,954.24 (+£36.00)",
+    "  - Added transaction: Supplier X (+£36.00)",
   ].join("\n");
-  const parsedNew = parseRetroactiveOutgoingsDetail(newDetail, "P&L outgoings updated: 2026-09 (Δ +£276.00)");
+  const parsedNew = parseRetroactiveOutgoingsDetail(newDetail, "P&L outgoings updated: 2026-11 (+£36.00)");
   assert.equal(parsedNew.hasMoreDetails, true);
   assert.equal(
     parsedNew.basicLines[0],
-    "Automated P&L sync updated Outgoings for finalized month 2026-09 - £1808.98 → £2084.98 (Δ +£276.00):"
+    "Nov 2026: Automated P&L sync updated expenses for finalised month: £4,918.24 → £4,954.24 (+£36.00):"
   );
+  assert.equal(parsedNew.basicLines[1], "• 600 - Office: £4,918.24 → £4,954.24 (+£36.00)");
   assert.equal(parsedNew.basicLines.length, 2);
+  assert.equal(parsedNew.fullText.includes("Δ"), false);
+
+  const legacyV2Detail = [
+    "Automated P&L sync updated Outgoings for finalized month 2026-11 - £4918.24 → £4954.24 (Δ +£36.00):",
+    "• 600 - Office: £4918.24 → £4954.24 (Δ +£36.00)",
+    "  - Amount changed: Supplier X: £100.00 → £136.00 (Δ +£36.00)",
+  ].join("\n");
+  const parsedLegacyV2 = parseRetroactiveOutgoingsDetail(legacyV2Detail, "P&L outgoings updated: 2026-11 (Δ +£36.00)");
+  assert.equal(parsedLegacyV2.hasMoreDetails, true);
+  assert.equal(
+    parsedLegacyV2.basicLines[0],
+    "Nov 2026: Automated P&L sync updated expenses for finalised month: £4,918.24 → £4,954.24 (+£36.00):"
+  );
+  assert.equal(parsedLegacyV2.basicLines[1], "• 600 - Office: £4,918.24 → £4,954.24 (+£36.00)");
+  assert.equal(parsedLegacyV2.fullText.includes("Δ"), false);
+  assert.ok(parsedLegacyV2.fullText.includes("  - Amount changed: Supplier X: £100.00 → £136.00 (+£36.00)"));
 
   const legacyDetail = [
     "Automated P&L sync updated Outgoings for finalized month 2026-09:",
@@ -93,13 +114,16 @@ test("Cat92.2: parseRetroactiveOutgoingsDetail preserves new totals and enriches
   const parsedLegacyFromSum = parseRetroactiveOutgoingsDetail(legacyDetail, "P&L outgoings updated: 2026-09 (Δ +£276.00)");
   assert.equal(
     parsedLegacyFromSum.basicLines[0],
-    "Automated P&L sync updated Outgoings for finalized month 2026-09 (Δ +£276.00):"
+    "Sep 2026: Automated P&L sync updated expenses for finalised month (+£276.00):"
   );
+  assert.equal(parsedLegacyFromSum.basicLines[1], "• 600 - Office: £100.00 → £400.00 (+£300.00)");
+  assert.equal(parsedLegacyFromSum.basicLines[2], "• 620 - Software: £50.00 → £26.00 (-£24.00)");
+  assert.equal(parsedLegacyFromSum.fullText.includes("Δ"), false);
 
   const parsedLegacyFromBullets = parseRetroactiveOutgoingsDetail(legacyDetail, "");
   assert.equal(
     parsedLegacyFromBullets.basicLines[0],
-    "Automated P&L sync updated Outgoings for finalized month 2026-09 (Δ +£276.00):"
+    "Sep 2026: Automated P&L sync updated expenses for finalised month (+£276.00):"
   );
 });
 
@@ -144,13 +168,14 @@ test("Cat92.3: computeExpenseTransactionBreakdownEdits_ emits overall before -> 
   });
   assert.equal(posRes.success, true);
   assert.equal(posRes.autoLogEntries.length, 1);
-  assert.equal(posRes.autoLogEntries[0].summary, "P&L outgoings updated: 2026-09 (Δ +£276.00)");
+  assert.equal(posRes.autoLogEntries[0].summary, "P&L outgoings updated: 2026-09 (+£276.00)");
   assert.ok(
     posRes.autoLogEntries[0].details.startsWith(
-      "Automated P&L sync updated Outgoings for finalized month 2026-09 - £1808.98 → £2084.98 (Δ +£276.00):\n"
+      "Sep 2026: Automated P&L sync updated expenses for finalised month: £1,808.98 → £2,084.98 (+£276.00):\n• 600 - Office: £1,500.00 → £1,776.00 (+£276.00)"
     ),
     `Expected overall before->after line, got: ${posRes.autoLogEntries[0].details}`
   );
+  assert.equal(posRes.autoLogEntries[0].details.includes("Δ"), false);
 
   // Negative delta: 1000.00 -> 750.00 (delta -£250.00)
   const negIn = buildInputs(800, 200, 550, 200);
@@ -165,12 +190,14 @@ test("Cat92.3: computeExpenseTransactionBreakdownEdits_ emits overall before -> 
   });
   assert.equal(negRes.success, true);
   assert.equal(negRes.autoLogEntries.length, 1);
+  assert.equal(negRes.autoLogEntries[0].summary, "P&L outgoings updated: 2026-09 (-£250.00)");
   assert.ok(
     negRes.autoLogEntries[0].details.startsWith(
-      "Automated P&L sync updated Outgoings for finalized month 2026-09 - £1000.00 → £750.00 (Δ -£250.00):\n"
+      "Sep 2026: Automated P&L sync updated expenses for finalised month: £1,000.00 → £750.00 (-£250.00):\n• 600 - Office: £800.00 → £550.00 (-£250.00)"
     ),
     `Expected negative delta overall line, got: ${negRes.autoLogEntries[0].details}`
   );
+  assert.equal(negRes.autoLogEntries[0].details.includes("Δ"), false);
 });
 
 test("Cat92.4: checkDeletedInvoices_ detects deleted negative credit notes with credit-note metadata", async () => {

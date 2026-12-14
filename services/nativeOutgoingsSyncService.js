@@ -1158,6 +1158,30 @@ export function buildPlSyncDiffContext_(
   return { prevTxnsByMonth, globalRemovedPool, globalAddedPool };
 }
 
+const OUTGOINGS_MONTH_SHORT_ = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+function formatOutgoingsMonthLabel_(monthKey) {
+  const parts = String(monthKey || "").split("-");
+  const yr = parseInt(parts[0], 10);
+  const mo = parseInt(parts[1], 10);
+  if (!yr || !mo || mo < 1 || mo > 12) return String(monthKey || "");
+  return `${OUTGOINGS_MONTH_SHORT_[mo - 1]} ${yr}`;
+}
+
+function formatOutgoingsCurrency_(v) {
+  const r = Math.round((Number(v) || 0) * 100) / 100;
+  if (Math.abs(r) < 0.005) return "£0.00";
+  const absStr = Math.abs(r).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return `${r < 0 ? "-" : ""}£${absStr}`;
+}
+
+function formatOutgoingsSignedCurrency_(v) {
+  const r = Math.round((Number(v) || 0) * 100) / 100;
+  if (Math.abs(r) < 0.005) return "£0.00";
+  const absStr = Math.abs(r).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return `${r < 0 ? "-" : "+"}£${absStr}`;
+}
+
 export function buildOutgoingsCategoryChangeLines_(
   cat,
   monthKey,
@@ -1173,7 +1197,7 @@ export function buildOutgoingsCategoryChangeLines_(
     if (!v || v === "UNRECON" || v === "P&L" || v.toLowerCase() === "manual journal") return "";
     return v.toLowerCase();
   };
-  const fmtSigned = (val) => `${val < 0 ? "-" : "+"}£${Math.abs(val).toFixed(2)}`;
+  const fmtSigned = (val) => formatOutgoingsSignedCurrency_(val);
   const isSimilarPayee = (a, b) => {
     const sa = normStrFn(a);
     const sb = normStrFn(b);
@@ -1214,11 +1238,11 @@ export function buildOutgoingsCategoryChangeLines_(
   if (!prevMonthTxns) {
     const lines = [];
     if (Math.abs(curCatVal) >= 0.01 && newCatTxns.length === 0) {
-      lines.push(`  - Replaced prior forecast/manual figure (£${curCatVal.toFixed(2)}) with P&L actual (£0.00)`);
+      lines.push(`  - Replaced prior forecast/manual figure (${formatOutgoingsCurrency_(curCatVal)}) with P&L actual (£0.00)`);
       return lines;
     }
     if (Math.abs(curCatVal) >= 0.01) {
-      lines.push(`  - Replaced prior forecast/manual figure (£${curCatVal.toFixed(2)}) with finalized P&L actuals (£${targetVal.toFixed(2)}):`);
+      lines.push(`  - Replaced prior forecast/manual figure (${formatOutgoingsCurrency_(curCatVal)}) with finalised P&L actuals (${formatOutgoingsCurrency_(targetVal)}):`);
     }
     newCatTxns.slice(0, 8).forEach((n) => {
       if (n.r === "P&L") {
@@ -1304,7 +1328,7 @@ export function buildOutgoingsCategoryChangeLines_(
       if (p.r === "P&L" && n.r === "P&L" && normStrFn(p.s) === normStrFn(n.s)) {
         pUsed[i] = true;
         nUsed[j] = true;
-        subLines.push(`  - Updated ${n.s}: £${p.n.toFixed(2)} → £${n.n.toFixed(2)} (Δ ${fmtSigned(diff)})`);
+        subLines.push(`  - Updated ${n.s}: ${formatOutgoingsCurrency_(p.n)} → ${formatOutgoingsCurrency_(n.n)} (${fmtSigned(diff)})`);
         break;
       }
 
@@ -1316,7 +1340,7 @@ export function buildOutgoingsCategoryChangeLines_(
         pUsed[i] = true;
         nUsed[j] = true;
         const dateNote = p.d && n.d && p.d !== n.d ? ` (date ${p.d} → ${n.d})` : "";
-        subLines.push(`  - Amount changed: ${formatTxnBrief(n)}${dateNote}: £${p.n.toFixed(2)} → £${n.n.toFixed(2)} (Δ ${fmtSigned(diff)})`);
+        subLines.push(`  - Amount changed: ${formatTxnBrief(n)}${dateNote}: ${formatOutgoingsCurrency_(p.n)} → ${formatOutgoingsCurrency_(n.n)} (${fmtSigned(diff)})`);
         break;
       }
 
@@ -1324,14 +1348,14 @@ export function buildOutgoingsCategoryChangeLines_(
         pUsed[i] = true;
         nUsed[j] = true;
         const labelPrefix = n.u ? "Unreconciled item updated" : "Amount changed";
-        subLines.push(`  - ${labelPrefix}: ${formatTxnBrief(n, !n.u)}: £${p.n.toFixed(2)} → £${n.n.toFixed(2)} (Δ ${fmtSigned(diff)})`);
+        subLines.push(`  - ${labelPrefix}: ${formatTxnBrief(n, !n.u)}: ${formatOutgoingsCurrency_(p.n)} → ${formatOutgoingsCurrency_(n.n)} (${fmtSigned(diff)})`);
         break;
       }
 
       if (p.u && !n.u && (Math.abs(p.g - n.g) < 0.01 || (p.d === n.d && isSimilarPayee(p.s, n.s)))) {
         pUsed[i] = true;
         nUsed[j] = true;
-        subLines.push(`  - Reconciled with updated net amount: ${formatTxnBrief(n)}: £${p.n.toFixed(2)} (unreconciled) → £${n.n.toFixed(2)} (reconciled) (Δ ${fmtSigned(diff)})`);
+        subLines.push(`  - Reconciled with updated net amount: ${formatTxnBrief(n)}: ${formatOutgoingsCurrency_(p.n)} (unreconciled) → ${formatOutgoingsCurrency_(n.n)} (reconciled) (${fmtSigned(diff)})`);
         break;
       }
     }
@@ -1383,7 +1407,7 @@ export function buildOutgoingsCategoryChangeLines_(
     const movedTo = findCrossPoolMatch(p, plSyncDiffContext?.globalAddedPool);
     if (movedTo) {
       if (movedTo.monthKey === monthKey && movedTo.normCat !== cat.normName) {
-        const amtChangeNote = Math.abs(movedTo.n - p.n) >= 0.01 ? `, updated to £${movedTo.n.toFixed(2)}` : "";
+        const amtChangeNote = Math.abs(movedTo.n - p.n) >= 0.01 ? `, updated to ${formatOutgoingsCurrency_(movedTo.n)}` : "";
         subLines.push(`  - Moved to ${movedTo.c}: ${formatTxnBrief(p, !p.u)} (${fmtSigned(impact)}${amtChangeNote})`);
       } else {
         const catNote = movedTo.normCat !== cat.normName ? `, ${movedTo.c}` : "";
@@ -1435,7 +1459,7 @@ export function buildOutgoingsCategoryChangeLines_(
   const priorCellVariance = Math.round((prevTxnsSum - curCatVal) * 100) / 100;
   if (Math.abs(priorCellVariance) >= 0.01) {
     if (subLines.length === 0) {
-      subLines.push(`  - Adjusted from prior manual/forecast figure (£${curCatVal.toFixed(2)}) to match P&L breakdown (£${targetVal.toFixed(2)}, Δ ${fmtSigned(targetVal - curCatVal)})`);
+      subLines.push(`  - Adjusted from prior manual/forecast figure (${formatOutgoingsCurrency_(curCatVal)}) to match P&L breakdown (${formatOutgoingsCurrency_(targetVal)}, ${fmtSigned(targetVal - curCatVal)})`);
     } else {
       subLines.push(`  - Prior manual/forecast variance adjusted: ${fmtSigned(priorCellVariance)}`);
     }
@@ -2295,11 +2319,6 @@ export async function computeExpenseTransactionBreakdownEdits_({
     let monthOutgoingsAfter = 0;
     let categoriesDirty = false;
     const overwrittenFormulaRows = new Set();
-    const fmtOutgoingsAmt_ = (v) => {
-      const r = Math.round((Number(v) || 0) * 100) / 100;
-      if (Math.abs(r) < 0.005) return "£0.00";
-      return `${r < 0 ? "-" : ""}£${Math.abs(r).toFixed(2)}`;
-    };
 
     if (hasPlForMonth) {
       for (const [norm, unrecNet] of unrecSumByCatNorm.entries()) {
@@ -2431,7 +2450,6 @@ export async function computeExpenseTransactionBreakdownEdits_({
           overwrittenFormulaRows.add(cat.rowIdx);
         }
         const delta = targetVal - curCatVal;
-        const sign = delta < 0 ? "-" : "+";
         const reasonLines = buildOutgoingsCategoryChangeLines_(
           cat,
           monthKey,
@@ -2442,7 +2460,7 @@ export async function computeExpenseTransactionBreakdownEdits_({
         );
         const reasonBlock = reasonLines.length > 0 ? "\n" + reasonLines.join("\n") : "";
         categoryChanges.push(
-          `• ${cat.name}: ${fmtOutgoingsAmt_(curCatVal)} → ${fmtOutgoingsAmt_(targetVal)} (Δ ${sign}£${Math.abs(delta).toFixed(2)})${reasonBlock}`
+          `• ${cat.name}: ${formatOutgoingsCurrency_(curCatVal)} → ${formatOutgoingsCurrency_(targetVal)} (${formatOutgoingsSignedCurrency_(delta)})${reasonBlock}`
         );
         monthNetDelta += delta;
       } else if (isPlAuthoritative && !isSystemRecharged && hasExistingFormula) {
@@ -2512,13 +2530,13 @@ export async function computeExpenseTransactionBreakdownEdits_({
       const beforeRounded = Math.round(monthOutgoingsBefore * 100) / 100;
       const afterRounded = Math.round(monthOutgoingsAfter * 100) / 100;
       const netDeltaRounded = Math.round(monthNetDelta * 100) / 100;
-      const deltaSign = netDeltaRounded < 0 ? "-" : "+";
-      const formattedDelta = `${deltaSign}£${Math.abs(netDeltaRounded).toFixed(2)}`;
+      const formattedDelta = formatOutgoingsSignedCurrency_(netDeltaRounded);
+      const monthLabel = formatOutgoingsMonthLabel_(monthKey);
       autoLogEntries.push({
         category: "EXPENSES",
-        summary: `P&L outgoings updated: ${monthKey} (Δ ${formattedDelta})`,
+        summary: `P&L outgoings updated: ${monthKey} (${formattedDelta})`,
         details:
-          `Automated P&L sync updated Outgoings for finalized month ${monthKey} - ${fmtOutgoingsAmt_(beforeRounded)} → ${fmtOutgoingsAmt_(afterRounded)} (Δ ${formattedDelta}):\n` +
+          `${monthLabel}: Automated P&L sync updated expenses for finalised month: ${formatOutgoingsCurrency_(beforeRounded)} → ${formatOutgoingsCurrency_(afterRounded)} (${formattedDelta}):\n` +
           categoryChanges.join("\n"),
       });
     }

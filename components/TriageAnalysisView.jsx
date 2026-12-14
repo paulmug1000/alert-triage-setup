@@ -2926,7 +2926,7 @@ export default function TriageAnalysisView({
           </div>
         )}
 
-        <div style={{ marginTop: "16px", display: "flex", gap: "12px", flexWrap: "wrap" }}>
+        <div style={{ marginTop: "16px", display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
           <button className="triage-btn"
             onClick={() => {
               const updatedAlerts = clientAlerts.filter((_, idx) => idx !== currentClientAlertIndex);
@@ -2954,6 +2954,12 @@ export default function TriageAnalysisView({
             sessionId={sessionId}
             isReadOnly={Boolean(effectiveUser?.isReadOnly)}
             refreshTaskCount={refreshTaskCount}
+            buttonStyle={{
+              ...styles.buttonSecondary,
+              color: "#b45309",
+              borderColor: "#fcd34d",
+              backgroundColor: "#ffffff",
+            }}
             onCustomTask={() => openSnoozeModal(clientAlerts[currentClientAlertIndex], false)}
             onSnoozed={(snoozedAlert) => {
               const target = snoozedAlert || clientAlerts[currentClientAlertIndex];

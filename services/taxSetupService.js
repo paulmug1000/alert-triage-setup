@@ -22,6 +22,7 @@ import {
 import { unwrapSheetId } from "./sheetTokenService.js";
 import { resolveAccountingToolAuth } from "./accountingSuggestionsService.js";
 import { assertValidQBRealmId } from "./quickbooksService.js";
+import { fetchQuickBooksWithRetry_ } from "./nativeConnectorUtils.js";
 import {
   getYear0SetupData,
   parseYear0Date,
@@ -309,15 +310,16 @@ async function fetchAccountingBalanceSheetTaxes(auth, asOfDateStr, accountingMet
   if (auth.tool === "QuickBooks") {
     const realmId = assertValidQBRealmId(auth.realmId);
     const method = accountingMethod === "Cash" ? "Cash" : "Accrual";
-    const res = await fetch(
+    const res = await fetchQuickBooksWithRetry_(
       `https://quickbooks.api.intuit.com/v3/company/${encodeURIComponent(realmId)}/reports/BalanceSheet?end_date=${encodeURIComponent(asOfDateStr)}&accounting_method=${method}`,
       {
+        method: "GET",
         headers: { Authorization: `Bearer ${auth.accessToken}`, Accept: "application/json" },
-        redirect: "manual",
-      }
+      },
+      { label: "QB TaxSetup BalanceSheet", maxRetries: 2 }
     ).catch(() => null);
     if (!res?.ok) return null;
-    const json = await res.json().catch(() => null);
+    const json = res.json;
     const corpMatches = extractQbBalanceSheetMatches(json, corpRe);
     const vatMatches = extractQbBalanceSheetMatches(json, vatRe);
     return {
@@ -419,12 +421,13 @@ async function fetchAccountingMonthlyNetVat(auth, fromDateStr, toDateStr, vatSch
     const headers = { Authorization: `Bearer ${auth.accessToken}`, Accept: "application/json" };
     const runQbQuery = async (entity, isOutput, signMultiplier = 1) => {
       const q = `SELECT * FROM ${entity} WHERE TxnDate >= '${fromDateStr}' AND TxnDate <= '${toDateStr}' MAXRESULTS 1000`;
-      const res = await fetch(
+      const res = await fetchQuickBooksWithRetry_(
         `https://quickbooks.api.intuit.com/v3/company/${encodeURIComponent(realmId)}/query?query=${encodeURIComponent(q)}`,
-        { headers, redirect: "manual" }
+        { method: "GET", headers },
+        { label: `QB TaxSetup ${entity}`, maxRetries: 2 }
       ).catch(() => null);
       if (!res?.ok) return 0;
-      const json = await res.json().catch(() => null);
+      const json = res.json;
       const rows = json?.QueryResponse?.[entity] || [];
       for (const row of rows) {
         const tax = Number(row?.TxnTaxDetail?.TotalTax) || 0;
@@ -634,12 +637,13 @@ async function fetchAccountingActualVatPayments(auth, slotSpecs, todayStr) {
 
     const vatAcctIds = new Map();
     const acctQuery = "SELECT Id, Name, AccountType, Classification FROM Account WHERE Classification = 'Liability' MAXRESULTS 200";
-    const acctRes = await fetch(
+    const acctRes = await fetchQuickBooksWithRetry_(
       `https://quickbooks.api.intuit.com/v3/company/${encodeURIComponent(realmId)}/query?query=${encodeURIComponent(acctQuery)}`,
-      { headers, redirect: "manual" }
+      { method: "GET", headers },
+      { label: "QB TaxSetup Liability Accounts", maxRetries: 2 }
     ).catch(() => null);
     if (acctRes?.ok) {
-      const acctJson = await acctRes.json().catch(() => null);
+      const acctJson = acctRes.json;
       for (const a of acctJson?.QueryResponse?.Account || []) {
         if (/\bvat\b|value\s*added|sales\s*tax|gst/i.test(a.Name || "")) {
           vatAcctIds.set(String(a.Id), String(a.Name));
@@ -648,12 +652,13 @@ async function fetchAccountingActualVatPayments(auth, slotSpecs, todayStr) {
     }
 
     const qPurchase = `SELECT * FROM Purchase WHERE TxnDate >= '${minFromStr}' AND TxnDate <= '${maxToStr}' MAXRESULTS 500`;
-    const pRes = await fetch(
+    const pRes = await fetchQuickBooksWithRetry_(
       `https://quickbooks.api.intuit.com/v3/company/${encodeURIComponent(realmId)}/query?query=${encodeURIComponent(qPurchase)}`,
-      { headers, redirect: "manual" }
+      { method: "GET", headers },
+      { label: "QB TaxSetup Purchase VAT", maxRetries: 2 }
     ).catch(() => null);
     if (pRes?.ok) {
-      const pJson = await pRes.json().catch(() => null);
+      const pJson = pRes.json;
       for (const pur of pJson?.QueryResponse?.Purchase || []) {
         const contactName = String(pur.EntityRef?.name || "").trim();
         const ref = String(pur.PrivateNote || pur.DocNumber || "").trim();

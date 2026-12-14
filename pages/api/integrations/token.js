@@ -27,6 +27,7 @@ import {
 } from "../../../services/vaultService.js";
 import { refreshXeroTokens } from "../../../services/xeroService.js";
 import { refreshQBTokens, assertValidQBRealmId } from "../../../services/quickbooksService.js";
+import { fetchQuickBooksWithRetry_ } from "../../../services/nativeConnectorUtils.js";
 import { refreshMondayTokens } from "../../../services/mondayService.js";
 import { refreshPipedriveTokens } from "../../../services/pipedriveService.js";
 import { refreshCapsuleTokens } from "../../../services/capsuleService.js";
@@ -777,15 +778,20 @@ export default async function handler(req, res) {
         }
         try {
           const encodedRealmId = encodeURIComponent(realmId);
-          const testRes = await fetch(`https://quickbooks.api.intuit.com/v3/company/${encodedRealmId}/companyinfo/${encodedRealmId}`, {
-            headers: {
-              "Authorization": `Bearer ${accessToken}`,
-              "Accept": "application/json"
+          const testRes = await fetchQuickBooksWithRetry_(
+            `https://quickbooks.api.intuit.com/v3/company/${encodedRealmId}/companyinfo/${encodedRealmId}`,
+            {
+              method: "GET",
+              headers: {
+                "Authorization": `Bearer ${accessToken}`,
+                "Accept": "application/json"
+              },
+              timeoutMs: 15000,
             },
-            redirect: "manual"
-          });
+            { label: "QB TokenVerify CompanyInfo", maxRetries: 1 }
+          );
           if (!testRes.ok) {
-            const errBody = await testRes.text();
+            const errBody = String(testRes.text || "");
             const qbErrPayload = {
               success: false,
               verified: false,
@@ -798,7 +804,7 @@ export default async function handler(req, res) {
             }
             return res.status(testRes.status === 403 || testRes.status === 401 ? 403 : 502).json(qbErrPayload);
           }
-          const qbData = await testRes.json();
+          const qbData = testRes.json;
           const compName = qbData?.CompanyInfo?.CompanyName || record.companyName;
           return res.status(200).json({
             success: true,

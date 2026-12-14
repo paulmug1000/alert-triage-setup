@@ -27,6 +27,7 @@ import {
 import { unwrapSheetId } from "./sheetTokenService.js";
 import { resolveAccountingToolAuth } from "./accountingSuggestionsService.js";
 import { assertValidQBRealmId } from "./quickbooksService.js";
+import { fetchQuickBooksWithRetry_ } from "./nativeConnectorUtils.js";
 import {
   parseYear0Date,
   parseYear0Number,
@@ -467,9 +468,13 @@ async function fetchQuickBooksMonthlyPlWindow(auth, monthList) {
     await Promise.all(
       slice.map(async (mc, offset) => {
         const url = `https://quickbooks.api.intuit.com/v3/company/${encodeURIComponent(safeRealmId)}/reports/ProfitAndLoss?start_date=${mc.fromDateStr}&end_date=${mc.toDateStr}&minorversion=73`;
-        const res = await fetch(url, { headers, redirect: "manual" }).catch(() => null);
+        const res = await fetchQuickBooksWithRetry_(
+          url,
+          { method: "GET", headers },
+          { label: `QB StarterPL P&L (${mc.fromDateStr})`, maxRetries: 2 }
+        ).catch(() => null);
         if (!res || !res.ok) return;
-        const json = await res.json().catch(() => null);
+        const json = res.json;
         if (json?.Rows?.Row) monthlyResults[start + offset] = json;
       })
     );
@@ -778,9 +783,12 @@ async function fetchQuickBooksCostAndPayrollTransactions(
 
   const qbQuery = async (sql) => {
     const url = `https://quickbooks.api.intuit.com/v3/company/${encodeURIComponent(safeRealmId)}/query?query=${encodeURIComponent(sql)}&minorversion=73`;
-    const res = await fetch(url, { headers, redirect: "manual" }).catch(() => null);
-    if (!res?.ok) return null;
-    return res.json().catch(() => null);
+    const res = await fetchQuickBooksWithRetry_(
+      url,
+      { method: "GET", headers },
+      { label: "QB StarterPL Query", maxRetries: 2 }
+    ).catch(() => null);
+    return res?.ok ? (res.json || null) : null;
   };
 
   const [billsJson, purchasesJson] = await Promise.all([

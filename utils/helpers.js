@@ -1690,6 +1690,32 @@ export function parseDirectCostsMismatchDetail(detail = "") {
   return result;
 }
 
+const RETRO_MONTH_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+function formatRetroYmLabel_(ym) {
+  const parts = String(ym || "").split("-");
+  const yr = parseInt(parts[0], 10);
+  const mo = parseInt(parts[1], 10);
+  if (!yr || !mo || mo < 1 || mo > 12) return String(ym || "");
+  return `${RETRO_MONTH_SHORT[mo - 1]} ${yr}`;
+}
+
+function normalizeRetroOutgoingsLine_(line) {
+  const rawLine = String(line || "");
+  const trimmed = rawLine.trim();
+  if (trimmed.startsWith("•") && (rawLine.includes("→") || rawLine.includes("->"))) {
+    const bulletMatch = rawLine.match(
+      /^(\s*•\s*[^:\r\n]+:\s*)([+-]?£-?[\d,]+(?:\.\d+)?)\s*(?:→|->)\s*([+-]?£-?[\d,]+(?:\.\d+)?)\s*\((?:Δ\s*)?([+-]?£-?[\d,]+(?:\.\d+)?)\)\s*$/
+    );
+    if (bulletMatch) {
+      return `${bulletMatch[1]}${formatSignedGbp(bulletMatch[2])} → ${formatSignedGbp(bulletMatch[3])} (${formatSignedGbp(bulletMatch[4], { showPlus: true })})`;
+    }
+  }
+  return rawLine
+    .replace(/\(\s*Δ\s*([+-]?£-?[\d,]+(?:\.\d+)?)\s*\)/g, (_, amt) => `(${formatSignedGbp(amt, { showPlus: true })})`)
+    .replace(/,\s*Δ\s*([+-]?£-?[\d,]+(?:\.\d+)?)/g, (_, amt) => `, ${formatSignedGbp(amt, { showPlus: true })}`);
+}
+
 /**
  * Parse structured basic vs. detailed lines from a retroactive_outgoings_update alert detail.
  * Returns basic lines (intro + category deltas) and flags whether extra transaction-level
@@ -1707,12 +1733,24 @@ export function parseRetroactiveOutgoingsDetail(detail = "", fallbackSummary = "
   }
 
   const lines = raw.split(/\r?\n/);
+  const normalizedAllLines = [];
   const basicLines = [];
+  let firstNonEmptyAllIdx = -1;
   let foundSubDetails = false;
 
-  for (const line of lines) {
+  for (let idx = 0; idx < lines.length; idx++) {
+    const line = lines[idx];
     const trimmed = line.trim();
-    if (!trimmed) continue;
+    if (!trimmed) {
+      normalizedAllLines.push(line);
+      continue;
+    }
+
+    const normLine = normalizeRetroOutgoingsLine_(line);
+    normalizedAllLines.push(normLine);
+    if (firstNonEmptyAllIdx === -1) {
+      firstNonEmptyAllIdx = idx;
+    }
 
     // Detect indented transaction-level sub-details (e.g. "  - Added new transaction...", "  - ...", "\t- ...")
     const isSubDetail = /^\s{2,}-|^\t+-|^\s+-\s+/i.test(line);
@@ -1720,42 +1758,64 @@ export function parseRetroactiveOutgoingsDetail(detail = "", fallbackSummary = "
     if (isSubDetail) {
       foundSubDetails = true;
     } else {
-      basicLines.push(line);
+      basicLines.push(normLine);
     }
   }
 
-  // Legacy persisted alerts had no overall amount on line 0 ("...for finalized month YYYY-MM:").
-  // Enrich line 0 with the overall delta from fallbackSummary or by summing category bullet deltas.
+  // Normalize legacy persisted alert headers ("...Outgoings for finalized month YYYY-MM...") into the current display format.
   if (basicLines.length > 0) {
-    const legacyHdrMatch = basicLines[0].match(
-      /^Automated P&L sync updated Outgoings for finalized month (\d{4}-\d{2}):\s*$/i
+    const headerLine = basicLines[0];
+    const legacyV2Match = headerLine.match(
+      /^Automated P&L sync updated Outgoings for finali[sz]ed month (\d{4}-\d{2})\s*[-–—:]\s*([+-]?£-?[\d,]+(?:\.\d+)?)\s*(?:→|->)\s*([+-]?£-?[\d,]+(?:\.\d+)?)\s*\((?:Δ\s*)?([+-]?£-?[\d,]+(?:\.\d+)?)\):?\s*$/i
     );
-    if (legacyHdrMatch) {
-      let overallDeltaText = "";
-      const sumDeltaMatch = String(fallbackSummary || "").match(/\(Δ\s*([+-]?£[\d,.]+)\)/i);
-      if (sumDeltaMatch) {
-        overallDeltaText = sumDeltaMatch[1];
-      } else {
-        let summedDelta = 0;
-        let bulletCount = 0;
-        for (let i = 1; i < basicLines.length; i++) {
-          const bMatch = basicLines[i].match(/^\s*[•\-]\s+.*?\(Δ\s*([+-]?)£([\d,.]+)\)/);
-          if (bMatch) {
-            const sign = bMatch[1] === "-" ? -1 : 1;
-            const num = parseFloat(String(bMatch[2]).replace(/,/g, ""));
-            if (Number.isFinite(num)) {
-              summedDelta += sign * num;
-              bulletCount++;
+    if (legacyV2Match) {
+      const rewrittenHeader = `${formatRetroYmLabel_(legacyV2Match[1])}: Automated P&L sync updated expenses for finalised month: ${formatSignedGbp(legacyV2Match[2])} → ${formatSignedGbp(legacyV2Match[3])} (${formatSignedGbp(legacyV2Match[4], { showPlus: true })}):`;
+      basicLines[0] = rewrittenHeader;
+      if (firstNonEmptyAllIdx !== -1) {
+        normalizedAllLines[firstNonEmptyAllIdx] = rewrittenHeader;
+      }
+    } else {
+      const legacyV1Match = headerLine.match(
+        /^Automated P&L sync updated Outgoings for finali[sz]ed month (\d{4}-\d{2})(?:\s*\((?:Δ\s*)?([+-]?£-?[\d,]+(?:\.\d+)?)\))?:\s*$/i
+      );
+      if (legacyV1Match) {
+        let overallDeltaText = "";
+        if (legacyV1Match[2]) {
+          overallDeltaText = formatSignedGbp(legacyV1Match[2], { showPlus: true });
+        } else {
+          const sumDeltaMatch = String(fallbackSummary || "").match(/\((?:Δ\s*)?([+-]?£-?[\d,]+(?:\.\d+)?)\)/i);
+          if (sumDeltaMatch) {
+            overallDeltaText = formatSignedGbp(sumDeltaMatch[1], { showPlus: true });
+          } else {
+            let summedDelta = 0;
+            let bulletCount = 0;
+            for (let i = 1; i < basicLines.length; i++) {
+              const lineStr = basicLines[i];
+              if (!/^\s*[•\-]\s+/.test(lineStr)) continue;
+              const bMatch = lineStr.match(/\((?:Δ\s*)?([+-]?)£([\d,]+(?:\.\d+)?)\)\s*$/);
+              if (bMatch) {
+                const sign = bMatch[1] === "-" ? -1 : 1;
+                const num = parseFloat(String(bMatch[2]).replace(/,/g, ""));
+                if (Number.isFinite(num)) {
+                  summedDelta += sign * num;
+                  bulletCount++;
+                }
+              }
+            }
+            if (bulletCount > 0) {
+              const rounded = Math.round(summedDelta * 100) / 100;
+              overallDeltaText = formatSignedGbp(rounded, { showPlus: true });
             }
           }
         }
-        if (bulletCount > 0) {
-          const rounded = Math.round(summedDelta * 100) / 100;
-          overallDeltaText = `${rounded < 0 ? "-" : "+"}£${Math.abs(rounded).toFixed(2)}`;
+        const monthLbl = formatRetroYmLabel_(legacyV1Match[1]);
+        const rewrittenHeader = overallDeltaText
+          ? `${monthLbl}: Automated P&L sync updated expenses for finalised month (${overallDeltaText}):`
+          : `${monthLbl}: Automated P&L sync updated expenses for finalised month:`;
+        basicLines[0] = rewrittenHeader;
+        if (firstNonEmptyAllIdx !== -1) {
+          normalizedAllLines[firstNonEmptyAllIdx] = rewrittenHeader;
         }
-      }
-      if (overallDeltaText) {
-        basicLines[0] = `Automated P&L sync updated Outgoings for finalized month ${legacyHdrMatch[1]} (Δ ${overallDeltaText}):`;
       }
     }
   }
@@ -1765,7 +1825,7 @@ export function parseRetroactiveOutgoingsDetail(detail = "", fallbackSummary = "
   return {
     basicLines,
     basicText: basicLines.join("\n"),
-    fullText: raw,
+    fullText: normalizedAllLines.join("\n"),
     hasMoreDetails,
   };
 }
@@ -2306,7 +2366,7 @@ export function getProactiveCardTitle(alert, isAdmin = true) {
     case "stale_unrecon_gap":
       return "Placeholder expense received date is overdue and has not been reconciled";
     case "retroactive_outgoings_update":
-      return "Actual expenses were added to a past month in Outgoings";
+      return "Actual expenses were added to a past month";
     case "unmapped_pl_category": {
       const catName = getCleanPLCategoryName(alert);
       return catName && catName !== "Unknown Category"

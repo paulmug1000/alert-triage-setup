@@ -93,7 +93,7 @@ export default function AlertSnoozeMenu({
   };
 
   return (
-    <div ref={containerRef} style={{ position: "relative", display: "inline-block" }}>
+    <div ref={containerRef} style={{ position: "relative", display: "inline-flex", alignItems: "stretch" }}>
       <button
         type="button"
         className="triage-btn"
@@ -104,13 +104,15 @@ export default function AlertSnoozeMenu({
           setOpen((v) => !v);
         }}
         style={{
-          padding: "4px 10px",
+          padding: "4px 12px",
           backgroundColor: "#ffffff",
           border: "1px solid #fcd34d",
           borderRadius: "6px",
           color: "#b45309",
           fontSize: "12px",
           fontWeight: "600",
+          lineHeight: "normal",
+          boxShadow: "0 1px 2px rgba(15, 23, 42, 0.04)",
           cursor: disabled || busyPreset ? "wait" : "pointer",
           display: "inline-flex",
           alignItems: "center",

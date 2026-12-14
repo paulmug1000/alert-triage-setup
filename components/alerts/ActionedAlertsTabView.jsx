@@ -4,6 +4,7 @@ import { useTasks } from "../../contexts/TaskContext";
 import {
   stripRowInfo,
   sanitizeSpreadsheetTerms,
+  parseRetroactiveOutgoingsDetail,
   formatAlertNoteDate,
 } from "../../utils/helpers";
 
@@ -407,8 +408,16 @@ export default function ActionedAlertsTabView({
                     const isFix = item.actionKind === "actioned";
                     const notes = getMergedNotes(item);
                     const latestNote = notes.length > 0 ? notes[notes.length - 1] : null;
-                    const headline = cleanText(item.headline || item.readableType || "Alert");
-                    const detail = cleanText(item.detail || "");
+                    const rawHeadline = String(item.headline || item.readableType || "Alert");
+                    const headline = cleanText(
+                      item.alertType === "retroactive_outgoings_update"
+                        ? rawHeadline.replace(/\(\s*Δ\s*([+-]?£-?[\d,]+(?:\.\d+)?)\s*\)/g, "($1)")
+                        : rawHeadline
+                    );
+                    const rawDetail = item.alertType === "retroactive_outgoings_update"
+                      ? parseRetroactiveOutgoingsDetail(item.detail || "", item.headline || "").basicText || (item.detail || "")
+                      : (item.detail || "");
+                    const detail = cleanText(rawDetail);
                     const actionTaken = cleanText(item.actionTaken || "");
 
                     return (
@@ -501,7 +510,7 @@ export default function ActionedAlertsTabView({
                         </div>
 
                         {detail && detail !== headline && (
-                          <div style={{ fontSize: "12.5px", color: "#475569", lineHeight: "1.45", wordBreak: "break-word" }}>
+                          <div style={{ fontSize: "12.5px", color: "#475569", lineHeight: "1.45", wordBreak: "break-word", whiteSpace: item.alertType === "retroactive_outgoings_update" ? "pre-line" : undefined }}>
                             {detail}
                           </div>
                         )}

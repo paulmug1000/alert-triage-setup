@@ -310,7 +310,23 @@ export async function connectorFetch(
     init.body = typeof body === "string" || Buffer.isBuffer(body) ? body : JSON.stringify(body);
   }
   const resp = await fn(url, init);
-  const text = await resp.text();
+  let text = "";
+  let parsedJson = null;
+  if (typeof resp.text === "function") {
+    text = await resp.text();
+    try {
+      parsedJson = text ? JSON.parse(text) : {};
+    } catch {
+      parsedJson = null;
+    }
+  } else if (typeof resp.json === "function") {
+    try {
+      parsedJson = await resp.json();
+    } catch {
+      parsedJson = null;
+    }
+    text = parsedJson != null ? JSON.stringify(parsedJson) : "";
+  }
   const hdrObj = {};
   if (resp.headers && typeof resp.headers.forEach === "function") {
     resp.headers.forEach((v, k) => {
@@ -321,14 +337,9 @@ export async function connectorFetch(
       hdrObj[String(k).toLowerCase()] = Array.isArray(v) ? v[0] : v;
     }
   }
-  let parsedJson = null;
-  try {
-    parsedJson = text ? JSON.parse(text) : {};
-  } catch {
-    parsedJson = null;
-  }
   return {
     status: resp.status,
+    statusText: resp.statusText || "",
     ok: resp.status >= 200 && resp.status < 300,
     text,
     headers: hdrObj,

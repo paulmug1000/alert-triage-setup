@@ -6,6 +6,7 @@ import { useTriage } from "../../contexts/TriageContext";
 import {
   stripRowInfo,
   sanitizeSpreadsheetTerms,
+  parseRetroactiveOutgoingsDetail,
   formatAlertNoteDate,
   computeSnoozePresetIso,
   ALERT_PRIORITY_META,
@@ -650,8 +651,16 @@ export default function SnoozedAlertsTabView({
               const notes = getMergedNotes(item);
               const latestNotes = notes.slice(-2);
               const priorityMeta = item.priorityTier ? ALERT_PRIORITY_META[item.priorityTier] : null;
-              const headline = cleanText(item.heading || item.alertSummary || item.readableType || "Alert");
-              const detailText = cleanText(item.detail || "");
+              const rawHeadline = String(item.heading || item.alertSummary || item.readableType || "Alert");
+              const headline = cleanText(
+                item.alertType === "retroactive_outgoings_update"
+                  ? rawHeadline.replace(/\(\s*Δ\s*([+-]?£-?[\d,]+(?:\.\d+)?)\s*\)/g, "($1)")
+                  : rawHeadline
+              );
+              const rawDetailText = item.alertType === "retroactive_outgoings_update"
+                ? parseRetroactiveOutgoingsDetail(item.detail || "", item.heading || item.alertSummary || "").basicText || (item.detail || "")
+                : (item.detail || "");
+              const detailText = cleanText(rawDetailText);
 
               return (
                 <div
@@ -761,7 +770,7 @@ export default function SnoozedAlertsTabView({
                         </div>
 
                         {detailText && detailText !== headline && (
-                          <div style={{ fontSize: "12.5px", color: "#475569", marginTop: "3px", lineHeight: "1.45", wordBreak: "break-word" }}>
+                          <div style={{ fontSize: "12.5px", color: "#475569", marginTop: "3px", lineHeight: "1.45", wordBreak: "break-word", whiteSpace: item.alertType === "retroactive_outgoings_update" ? "pre-line" : undefined }}>
                             {detailText}
                           </div>
                         )}

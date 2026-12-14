@@ -20,6 +20,7 @@ import { getSheetsClient, withRetry, extractSheetIdFromUrl, colIndexToLetter } f
 import { unwrapSheetId } from "./sheetTokenService.js";
 import { resolveAccountingToolAuth } from "./accountingSuggestionsService.js";
 import { assertValidQBRealmId } from "./quickbooksService.js";
+import { fetchQuickBooksWithRetry_ } from "./nativeConnectorUtils.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
 import {
   flushImmediateAndScheduleBackgroundClientRecomputes,
@@ -277,9 +278,13 @@ async function fetchQuickBooksYear0PL(auth, monthColumns) {
     await Promise.all(
       slice.map(async (mc, offset) => {
         const url = `https://quickbooks.api.intuit.com/v3/company/${encodeURIComponent(safeRealmId)}/reports/ProfitAndLoss?start_date=${mc.fromDateStr}&end_date=${mc.toDateStr}&minorversion=73`;
-        const res = await fetch(url, { headers, redirect: "manual" }).catch(() => null);
+        const res = await fetchQuickBooksWithRetry_(
+          url,
+          { method: "GET", headers },
+          { label: `QB Year0 P&L (${mc.fromDateStr})`, maxRetries: 2 }
+        ).catch(() => null);
         if (!res || !res.ok) return;
-        const json = await res.json().catch(() => null);
+        const json = res.json;
         if (json?.Rows?.Row) {
           monthlyResults[start + offset] = json;
         }
@@ -1202,20 +1207,30 @@ export async function extractQuickBooksDividendCandidates(auth, monthColumns) {
     "SELECT Id, Name, AccountType, AccountSubType, Active FROM Account WHERE AccountType IN ('Equity', 'Other Current Asset', 'Other Current Liability') AND Active = true MAXRESULTS 1000"
   );
   const [accRes, openBsRes, yrBsRes] = await Promise.all([
-    fetch(`https://quickbooks.api.intuit.com/v3/company/${encodeURIComponent(safeRealmId)}/query?query=${accQuery}&minorversion=73`, { headers, redirect: "manual" }).catch(() => null),
-    fetch(`https://quickbooks.api.intuit.com/v3/company/${encodeURIComponent(safeRealmId)}/reports/BalanceSheet?start_date=${openDateStr}&end_date=${openDateStr}&minorversion=73`, { headers, redirect: "manual" }).catch(() => null),
-    fetch(`https://quickbooks.api.intuit.com/v3/company/${encodeURIComponent(safeRealmId)}/reports/BalanceSheet?start_date=${startDateStr}&end_date=${endDateStr}&summarize_column_by=Month&minorversion=73`, { headers, redirect: "manual" }).catch(() => null),
+    fetchQuickBooksWithRetry_(
+      `https://quickbooks.api.intuit.com/v3/company/${encodeURIComponent(safeRealmId)}/query?query=${accQuery}&minorversion=73`,
+      { method: "GET", headers },
+      { label: "QB Year0 Accounts", maxRetries: 2 }
+    ).catch(() => null),
+    fetchQuickBooksWithRetry_(
+      `https://quickbooks.api.intuit.com/v3/company/${encodeURIComponent(safeRealmId)}/reports/BalanceSheet?start_date=${openDateStr}&end_date=${openDateStr}&minorversion=73`,
+      { method: "GET", headers },
+      { label: "QB Year0 Open BS", maxRetries: 2 }
+    ).catch(() => null),
+    fetchQuickBooksWithRetry_(
+      `https://quickbooks.api.intuit.com/v3/company/${encodeURIComponent(safeRealmId)}/reports/BalanceSheet?start_date=${startDateStr}&end_date=${endDateStr}&summarize_column_by=Month&minorversion=73`,
+      { method: "GET", headers },
+      { label: "QB Year0 Multi BS", maxRetries: 2 }
+    ).catch(() => null),
   ]);
 
   if (!accRes?.ok || !yrBsRes?.ok) {
     throw new Error("Could not fetch Balance Sheet and Chart of Accounts from QuickBooks.");
   }
 
-  const [accJson, openBsJson, yrBsJson] = await Promise.all([
-    accRes.json(),
-    openBsRes?.ok ? openBsRes.json().catch(() => null) : null,
-    yrBsRes.json(),
-  ]);
+  const accJson = accRes.json;
+  const openBsJson = openBsRes?.ok ? openBsRes.json : null;
+  const yrBsJson = yrBsRes.json;
 
   const accounts = accJson?.QueryResponse?.Account || [];
   const candidateAccounts = [];

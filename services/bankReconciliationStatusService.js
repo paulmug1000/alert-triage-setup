@@ -42,6 +42,7 @@ import {
   fetchQuickBooksPreferencesLockDate,
   fetchQuickBooksBankReconciliation,
 } from "./quickbooksService.js";
+import { fetchQuickBooksWithRetry_ } from "./nativeConnectorUtils.js";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
@@ -638,10 +639,14 @@ export async function fetchClientBankReconciliationStatus({
       `?start_date=${encodeURIComponent(bounds.fromDate)}&end_date=${encodeURIComponent(bounds.toDate)}&minorversion=73`;
 
     const [bsRes, lockInfo] = await Promise.all([
-      fetch(bsUrl, {
-        headers: { Authorization: `Bearer ${activeAuth.accessToken}`, Accept: "application/json" },
-        redirect: "manual",
-      }),
+      fetchQuickBooksWithRetry_(
+        bsUrl,
+        {
+          method: "GET",
+          headers: { Authorization: `Bearer ${activeAuth.accessToken}`, Accept: "application/json" },
+        },
+        { label: "QB BankRecon BalanceSheet", maxRetries: 2 }
+      ),
       fetchQuickBooksPreferencesLockDate(activeAuth.accessToken, safeRealmId).catch(() => ({
         bookCloseDate: null,
       })),
@@ -654,7 +659,7 @@ export async function fetchClientBankReconciliationStatus({
       throw new Error(`QuickBooks returned status ${bsRes.status}.`);
     }
 
-    const bsJson = await bsRes.json();
+    const bsJson = bsRes.json;
     const parsed = parseQuickBooksBalanceSheetBankAccounts(bsJson);
     const mappedAccounts = parsed.map((a) => ({
       ...a,

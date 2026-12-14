@@ -622,6 +622,7 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
   const updateJobRevenue = Boolean(req.body?.updateJobRevenue ?? option?.updateJobRevenue);
   const keepJobRevenue = Boolean(req.body?.keepJobRevenue ?? option?.keepJobRevenue);
   const acceptCallerUser = req?._liveSessionUser || sessionUserArg || getSessionUser(req);
+  const acceptDirectSessionUser = acceptCallerUser;
   const isAdminAcceptCaller = Boolean(
     req?.isSystemAuthorized ||
     (acceptCallerUser && !acceptCallerUser.isReadOnly && (acceptCallerUser.isAdmin || acceptCallerUser.role === "Admin"))
@@ -1968,7 +1969,6 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
         ...(isAdminCallerCreate ? { newRow } : {}),
       });
     }
-    const acceptDirectSessionUser = req?._liveSessionUser || sessionUserArg || getSessionUser(req);
 
     // ── SPLIT INVOICE (1-click multi-job placement) ──────────────────────
     if (option.matchType === "split_invoice") {

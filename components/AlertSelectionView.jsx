@@ -107,6 +107,75 @@ export default function AlertSelectionView({
   const [alertTypeFilter, setAlertTypeFilter] = useState("all");
   const [bulkReviewAfterDate, setBulkReviewAfterDate] = useState("");
 
+  const { allClientsMap, invalidateCachedClientData } = useAppGlobals();
+
+  const {
+    selectedClient, clientAlerts, setClientAlerts, clientNoActionAlerts, proactiveAlerts,
+    setProactiveAlerts, setProactiveCountsByClient, groupedAlerts: rawGroupedAlerts, clientsWithFlags,
+    acceptError, setAcceptError, selectAlert, resolvedNoActionFlags, setResolvedNoActionFlags,
+    setClientsWithFlags, sessionId, autoClearFlags, handlePostClear, noActionAnalysis,
+    noActionAnalysisLoading, analyzeNoActionFlag, setProcessedAlerts, allNoActionResolved,
+    loadProactiveAlerts, isLoading, selectingClient, markProactiveAlertDismissed
+  } = useTriage();
+
+  const resolvedNoActionFlagsRef = React.useRef(resolvedNoActionFlags);
+  useEffect(() => {
+    resolvedNoActionFlagsRef.current = resolvedNoActionFlags;
+  }, [resolvedNoActionFlags]);
+
+  const clientHasManager = useMemo(() => {
+    if (selectedClient?.hasClientManager !== undefined) return !!selectedClient.hasClientManager;
+    const cName = selectedClient?.clientName;
+    if (!cName || !allClientsMap) return false;
+    if (allClientsMap[cName]) return !!allClientsMap[cName].hasClientManager;
+    const match = Object.values(allClientsMap).find(c => c.clientName && c.clientName.toLowerCase() === cName.toLowerCase());
+    return !!match?.hasClientManager;
+  }, [selectedClient, allClientsMap]);
+
+  const getClientInfoForAlert = (alertObj, explicitClientName = "") => {
+    const cName = explicitClientName || alertObj?.clientName || selectedClient?.clientName || "";
+    const cNameLower = String(cName).trim().toLowerCase();
+
+    const fromFlags = (clientsWithFlags || []).find(c =>
+      c?.clientName && (c.clientName === cName || (cNameLower && c.clientName.toLowerCase() === cNameLower))
+    ) || null;
+
+    const fromMap = (allClientsMap && cName)
+      ? (allClientsMap[cName] || Object.values(allClientsMap).find(cl => cl?.clientName && cl.clientName.toLowerCase() === cNameLower) || null)
+      : null;
+
+    const fromAllClients = (allClients || []).find(c =>
+      c?.clientName && (c.clientName === cName || (cNameLower && c.clientName.toLowerCase() === cNameLower))
+    ) || null;
+
+    const fromSelected = (selectedClient && (!cNameLower || selectedClient.clientName?.toLowerCase() === cNameLower))
+      ? selectedClient
+      : null;
+
+    const fromManaged = (managedClient && cNameLower && managedClient.clientName?.toLowerCase() === cNameLower)
+      ? managedClient
+      : null;
+
+    const sources = [fromSelected, fromMap, fromAllClients, fromManaged, fromFlags, alertObj, alertObj?.metadata];
+    const resolvedClientId = sources.find(s => s?.pulseClientId || s?.clientId)?.pulseClientId
+      || sources.find(s => s?.clientId)?.clientId
+      || "";
+
+    if (!fromFlags && !fromMap && !fromAllClients && !fromSelected && !fromManaged && !resolvedClientId && !cName) {
+      return null;
+    }
+
+    return {
+      ...(fromMap || {}),
+      ...(fromAllClients || {}),
+      ...(fromFlags || {}),
+      ...(fromManaged || {}),
+      ...(fromSelected || {}),
+      clientName: cName || fromSelected?.clientName || fromMap?.clientName || fromAllClients?.clientName || fromFlags?.clientName || "",
+      ...(resolvedClientId ? { clientId: resolvedClientId } : {}),
+    };
+  };
+
   const handleViewJobOrExpense = (target) => {
     if (!target) return;
     if (target.isOutgoings) {
@@ -240,74 +309,6 @@ export default function AlertSelectionView({
         )}
       </div>
     );
-  };
-  const { allClientsMap, invalidateCachedClientData } = useAppGlobals();
-
-  const {
-    selectedClient, clientAlerts, setClientAlerts, clientNoActionAlerts, proactiveAlerts,
-    setProactiveAlerts, setProactiveCountsByClient, groupedAlerts: rawGroupedAlerts, clientsWithFlags,
-    acceptError, setAcceptError, selectAlert, resolvedNoActionFlags, setResolvedNoActionFlags,
-    setClientsWithFlags, sessionId, autoClearFlags, handlePostClear, noActionAnalysis,
-    noActionAnalysisLoading, analyzeNoActionFlag, setProcessedAlerts, allNoActionResolved,
-    loadProactiveAlerts, isLoading, selectingClient, markProactiveAlertDismissed
-  } = useTriage();
-
-  const resolvedNoActionFlagsRef = React.useRef(resolvedNoActionFlags);
-  useEffect(() => {
-    resolvedNoActionFlagsRef.current = resolvedNoActionFlags;
-  }, [resolvedNoActionFlags]);
-
-  const clientHasManager = useMemo(() => {
-    if (selectedClient?.hasClientManager !== undefined) return !!selectedClient.hasClientManager;
-    const cName = selectedClient?.clientName;
-    if (!cName || !allClientsMap) return false;
-    if (allClientsMap[cName]) return !!allClientsMap[cName].hasClientManager;
-    const match = Object.values(allClientsMap).find(c => c.clientName && c.clientName.toLowerCase() === cName.toLowerCase());
-    return !!match?.hasClientManager;
-  }, [selectedClient, allClientsMap]);
-
-  const getClientInfoForAlert = (alertObj, explicitClientName = "") => {
-    const cName = explicitClientName || alertObj?.clientName || selectedClient?.clientName || "";
-    const cNameLower = String(cName).trim().toLowerCase();
-
-    const fromFlags = (clientsWithFlags || []).find(c =>
-      c?.clientName && (c.clientName === cName || (cNameLower && c.clientName.toLowerCase() === cNameLower))
-    ) || null;
-
-    const fromMap = (allClientsMap && cName)
-      ? (allClientsMap[cName] || Object.values(allClientsMap).find(cl => cl?.clientName && cl.clientName.toLowerCase() === cNameLower) || null)
-      : null;
-
-    const fromAllClients = (allClients || []).find(c =>
-      c?.clientName && (c.clientName === cName || (cNameLower && c.clientName.toLowerCase() === cNameLower))
-    ) || null;
-
-    const fromSelected = (selectedClient && (!cNameLower || selectedClient.clientName?.toLowerCase() === cNameLower))
-      ? selectedClient
-      : null;
-
-    const fromManaged = (managedClient && cNameLower && managedClient.clientName?.toLowerCase() === cNameLower)
-      ? managedClient
-      : null;
-
-    const sources = [fromSelected, fromMap, fromAllClients, fromManaged, fromFlags, alertObj, alertObj?.metadata];
-    const resolvedClientId = sources.find(s => s?.pulseClientId || s?.clientId)?.pulseClientId
-      || sources.find(s => s?.clientId)?.clientId
-      || "";
-
-    if (!fromFlags && !fromMap && !fromAllClients && !fromSelected && !fromManaged && !resolvedClientId && !cName) {
-      return null;
-    }
-
-    return {
-      ...(fromMap || {}),
-      ...(fromAllClients || {}),
-      ...(fromFlags || {}),
-      ...(fromManaged || {}),
-      ...(fromSelected || {}),
-      clientName: cName || fromSelected?.clientName || fromMap?.clientName || fromAllClients?.clientName || fromFlags?.clientName || "",
-      ...(resolvedClientId ? { clientId: resolvedClientId } : {}),
-    };
   };
   const {
     bulkMode, setBulkMode, bulkSelected, setBulkSelected,

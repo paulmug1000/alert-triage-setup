@@ -210,6 +210,29 @@ function TriageSystemContent({
     }
     return false;
   });
+  const VALID_ALERTS_TABS = useMemo(() => new Set(["alerts", "snoozed", "actioned", "overdue", "stale", "ignored"]), []);
+  const [alertsTab, setAlertsTab] = useState(() => {
+    const allowedTabs = ["alerts", "snoozed", "actioned", "overdue", "stale", "ignored"];
+    if (initialQuery && typeof initialQuery === "object") {
+      if (initialQuery.nav === "tasks") {
+        return initialQuery.filter === "resolved" ? "actioned" : "snoozed";
+      }
+      if (initialQuery.tab && allowedTabs.includes(String(initialQuery.tab))) {
+        return String(initialQuery.tab);
+      }
+    }
+    if (typeof window !== "undefined") {
+      const p = new URLSearchParams(window.location.search);
+      if (p.get("nav") === "tasks") {
+        return p.get("filter") === "resolved" ? "actioned" : "snoozed";
+      }
+      const t = p.get("tab") || "";
+      if (allowedTabs.includes(t) && (window.location.pathname.toLowerCase().includes("/alerts") || p.get("nav") === "alerts")) {
+        return t;
+      }
+    }
+    return "alerts";
+  });
   useEffect(() => {
     if (!authChecking && isAuthenticated && !isAdmin && activeNav === "db") {
       setActiveNav("home");
@@ -328,7 +351,7 @@ function TriageSystemContent({
     if (query.noteId && typeof query.noteId === "string") {
       setNotesInitialId(query.noteId);
     }
-    if (query.tab && typeof query.tab === "string") {
+    if (query.tab && typeof query.tab === "string" && query.nav === "views") {
       setActiveViewTab(query.tab);
     }
     if (query.subview && typeof query.subview === "string" && VALID_PMA_EOM_SUBVIEWS.has(query.subview)) {
@@ -872,29 +895,6 @@ function TriageSystemContent({
   };
 
   const { ignoredAlerts, isLoadingIgnored, isUnignoring, loadIgnoredAlerts, unignoreAlert } = useIgnoredAlerts(setAcceptError);
-  const VALID_ALERTS_TABS = useMemo(() => new Set(["alerts", "snoozed", "actioned", "overdue", "stale", "ignored"]), []);
-  const [alertsTab, setAlertsTab] = useState(() => {
-    const allowedTabs = ["alerts", "snoozed", "actioned", "overdue", "stale", "ignored"];
-    if (initialQuery && typeof initialQuery === "object") {
-      if (initialQuery.nav === "tasks") {
-        return initialQuery.filter === "resolved" ? "actioned" : "snoozed";
-      }
-      if (initialQuery.tab && allowedTabs.includes(String(initialQuery.tab))) {
-        return String(initialQuery.tab);
-      }
-    }
-    if (typeof window !== "undefined") {
-      const p = new URLSearchParams(window.location.search);
-      if (p.get("nav") === "tasks") {
-        return p.get("filter") === "resolved" ? "actioned" : "snoozed";
-      }
-      const t = p.get("tab") || "";
-      if (allowedTabs.includes(t) && (window.location.pathname.toLowerCase().includes("/alerts") || p.get("nav") === "alerts")) {
-        return t;
-      }
-    }
-    return "alerts";
-  });
   const [overdueInvoicesCount, setOverdueInvoicesCount] = useState(null);
   const [stalePipelineCount, setStalePipelineCount] = useState(null);
   const opCountsLoadedKeyRef = useRef("");

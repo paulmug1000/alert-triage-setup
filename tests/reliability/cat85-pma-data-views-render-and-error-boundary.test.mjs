@@ -261,3 +261,212 @@ test("Cat85: all 10 PMA Data screens and ViewsScreen render without TDZ or Refer
     }
   });
 });
+
+test("Cat85: all PMA Alerts screens, sub-tabs, and HomeView render without TDZ or ReferenceError crashes", () => {
+  withMockedFrontendLoader(() => {
+    const React = require("react");
+    const ReactDOMServer = require("react-dom/server");
+    const { AppGlobalsProvider } = require(path.join(ROOT, "hooks/useAppGlobals.js"));
+    const { TriageProvider } = require(path.join(ROOT, "contexts/TriageContext.js"));
+    const { TaskProvider } = require(path.join(ROOT, "contexts/TaskContext.js"));
+    const { styles } = require(path.join(ROOT, "utils/styles.js"));
+
+    const mockClient = {
+      clientId: "11111111-1111-4111-8111-111111111111",
+      clientName: "Acme Agency",
+      directCostsMode: "Contractors",
+      flags: { crm: true },
+      alertCounts: { crm: 1 },
+    };
+    const mockClients = [mockClient];
+    const sampleActionableAlert = {
+      rowIndex: 1,
+      alertKey: "a1",
+      fingerprintHash: "fp1",
+      type: "crm",
+      flagType: "crm",
+      clientName: "Acme Agency",
+      heading: "Job mismatch",
+      alertSummary: "Job mismatch",
+      data: { crm: [], sheets: [] },
+      options: [],
+    };
+    const sampleInfoAlert = {
+      flagType: "crmCopiedConfChecked",
+      flagName: "CRM confirmation",
+      flagDetail: "Job checked",
+      fingerprintHash: "fp_na1",
+      clientName: "Acme Agency",
+    };
+    const sampleProactiveAlert = {
+      rowIndex: 2,
+      alertKey: "pa1",
+      fingerprintHash: "fp_pa1",
+      alertType: "deleted_invoice",
+      clientName: "Acme Agency",
+      heading: "Deleted invoice",
+      detail: "Invoice #101",
+    };
+
+    const mockTriage = {
+      clientsWithFlags: [mockClient],
+      proactiveAlerts: [sampleProactiveAlert],
+      proactiveCountsByClient: { "Acme Agency": 1 },
+      sessionId: "sess-cat85-alerts",
+      selectedClient: mockClient,
+      clientAlerts: [sampleActionableAlert],
+      clientNoActionAlerts: [sampleInfoAlert],
+      groupedAlerts: { crm: [sampleActionableAlert] },
+      currentClientAlertIndex: 0,
+      liveAlertCount: 3,
+      triageComplete: true,
+      proactiveLoadedAt: Date.now(),
+      isLoading: false,
+      selectingClient: false,
+      acceptError: "",
+      resolvedNoActionFlags: new Set(),
+      processedAlerts: new Set(),
+      noActionAnalysis: {},
+      noActionAnalysisLoading: {},
+      refreshTriage: () => {},
+      reloadFromCache: () => {},
+      setSelectedClient: () => {},
+      selectClient: () => {},
+      selectAlert: () => {},
+      setClientAlerts: () => {},
+      setProactiveAlerts: () => {},
+      setProactiveCountsByClient: () => {},
+      setClientsWithFlags: () => {},
+      setResolvedNoActionFlags: () => {},
+      setAcceptError: () => {},
+      setProcessedAlerts: () => {},
+      setCurrentClientAlertIndex: () => {},
+      setClaudeAnalysis: () => {},
+      setPreviousIgnoreReason: () => {},
+      setIsAnalyzing: () => {},
+      setShowIgnoreModal: () => {},
+      setIgnoreReason: () => {},
+      setIgnoreReviewAfterDate: () => {},
+      setFromCache: () => {},
+      analyzeNoActionFlag: () => {},
+      allNoActionResolved: () => false,
+      handlePostClear: () => {},
+      loadProactiveAlerts: () => {},
+      markProactiveAlertDismissed: () => {},
+      navigateAlertByDelta: () => {},
+      autoClearFlags: () => {},
+    };
+
+    const AlertsTopTabBar = require(path.join(ROOT, "components/alerts/AlertsTopTabBar.jsx")).default;
+    const topTabsBar = React.createElement(AlertsTopTabBar, {
+      activeTab: "alerts",
+      onSelectTab: () => {},
+      alertsCount: 3,
+      snoozedCount: 1,
+      isAdmin: true,
+    });
+
+    const getFlagName = (k) => String(k || "Alert");
+    const getAlertSummary = (a) => a?.heading || a?.alertSummary || "Alert";
+    const adminUser = { email: "admin@thrive.test", isAdmin: true, role: "Admin" };
+    const managerUser = { email: "mgr@thrive.test", isAdmin: false, role: "ClientManager", assignedClients: ["Acme Agency"] };
+
+    const views = [
+      ["ClientSelectionView (populated)", "components/ClientSelectionView.jsx", {
+        topTabsBar,
+        getFlagName,
+        PROACTIVE_TYPE_LABELS: {},
+        setScreen: () => {},
+        loadIgnoredAlerts: () => {},
+        user: adminUser,
+      }],
+      ["AlertSelectionView (admin)", "components/AlertSelectionView.jsx", {
+        setScreen: () => {},
+        getFlagName,
+        getAlertSummary,
+        PROACTIVE_TYPE_LABELS: {},
+        setActiveNav: () => {},
+        isAdmin: true,
+        user: adminUser,
+        allClients: mockClients,
+      }],
+      ["AlertSelectionView (non-admin)", "components/AlertSelectionView.jsx", {
+        setScreen: () => {},
+        getFlagName,
+        getAlertSummary,
+        PROACTIVE_TYPE_LABELS: {},
+        setActiveNav: () => {},
+        isAdmin: false,
+        user: managerUser,
+        allClients: mockClients,
+      }],
+      ["TriageAnalysisView", "components/TriageAnalysisView.jsx", {
+        setScreen: () => {},
+        getFlagName,
+        setActiveNav: () => {},
+        isAdmin: true,
+        user: adminUser,
+      }],
+      ["SnoozedAlertsTabView", "components/alerts/SnoozedAlertsTabView.jsx", {
+        topTabsBar,
+        allClients: mockClients,
+        isAdmin: true,
+        user: adminUser,
+      }],
+      ["ActionedAlertsTabView", "components/alerts/ActionedAlertsTabView.jsx", {
+        topTabsBar,
+        allClients: mockClients,
+        isAdmin: true,
+      }],
+      ["OverdueInvoicesTabView", "components/alerts/OverdueInvoicesTabView.jsx", {
+        topTabsBar,
+        allClients: mockClients,
+        isAdmin: true,
+        user: adminUser,
+      }],
+      ["StalePipelineTabView", "components/alerts/StalePipelineTabView.jsx", {
+        topTabsBar,
+        allClients: mockClients,
+        isAdmin: true,
+        user: adminUser,
+      }],
+      ["IgnoredAlertsView", "components/IgnoredAlertsView.jsx", {
+        topTabsBar,
+        getFlagName,
+        PROACTIVE_TYPE_LABELS: {},
+        ignoredAlerts: [],
+        setScreen: () => {},
+      }],
+      ["HomeView", "components/HomeView.jsx", {
+        clients: mockClients,
+        clientsWithFlags: [mockClient],
+        proactiveAlerts: [sampleProactiveAlert],
+        proactiveCountsByClient: { "Acme Agency": 1 },
+        snoozedAlertCount: 1,
+        notesCount: 0,
+        user: adminUser,
+        isAdmin: true,
+        triageComplete: true,
+      }],
+    ];
+
+    for (const [label, relFile, extraProps] of views) {
+      const Comp = require(path.join(ROOT, relFile)).default;
+      const tree = React.createElement(
+        AppGlobalsProvider,
+        null,
+        React.createElement(
+          TaskProvider,
+          { managedClient: null },
+          React.createElement(
+            TriageProvider,
+            { value: mockTriage },
+            React.createElement(Comp, { styles, ...extraProps })
+          )
+        )
+      );
+      const html = ReactDOMServer.renderToStaticMarkup(tree);
+      assert.ok(typeof html === "string" && html.length > 0, `${label} should render non-empty HTML without TDZ/ReferenceError`);
+    }
+  });
+});

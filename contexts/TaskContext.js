@@ -45,8 +45,16 @@ export function TaskProvider({ children, managedClient }) {
 
   const openCreateTaskModal = openSnoozeModal;
 
-  const openAlertNotesModal = useCallback((target) => {
+  const openAlertNotesModal = useCallback((target, isProactive = false, isInfo = false) => {
     if (!target) return;
+    if (isProactive || isInfo) {
+      taskState.setNotesModalTarget({
+        ...target,
+        isProactive: Boolean(isProactive || target.isProactive),
+        isInfo: Boolean(isInfo || target.isInfo || target.isNoAction),
+      });
+      return;
+    }
     taskState.setNotesModalTarget(target);
   }, [taskState]);
 

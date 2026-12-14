@@ -1676,21 +1676,34 @@ export default function PortalPage({
   const hasLeadSourceAnalysis = payload
     ? Boolean(payload.clientInfo?.hasLeadSourceAnalysis ?? payload.hasLeadSourceAnalysis)
     : false;
+  const parsePortalFlag = (val, fallback = false) => {
+    if (val === undefined || val === null || val === "") return fallback;
+    if (typeof val === "boolean") return val;
+    const norm = String(val).trim().toLowerCase();
+    if (norm === "yes" || norm === "true") return true;
+    if (norm === "no" || norm === "false") return false;
+    return fallback;
+  };
   const commissionsEnabled = payload
-    ? Boolean(
-        payload.featureFlags?.commissionsEnabled ??
-          payload.clientInfo?.commissionsEnabled ??
+    ? parsePortalFlag(
+        payload.clientInfo?.commissionsEnabled ??
           payload.commissionsEnabled ??
-          true
+          payload.featureFlags?.commissionsEnabled,
+        true
       )
     : true;
   const hasCommissions = payload
     ? Boolean(
         !isSeniorRestricted &&
           commissionsEnabled &&
-          (payload.featureFlags?.showCommissions ??
-            payload.clientInfo?.showCommissions ??
-            payload.showCommissions ??
+          (parsePortalFlag(
+            payload.clientInfo?.hasCommissions ??
+              payload.hasCommissions ??
+              payload.featureFlags?.showCommissions ??
+              payload.clientInfo?.showCommissions ??
+              payload.showCommissions,
+            false
+          ) ||
             commissionsActivatedLocal)
       )
     : false;

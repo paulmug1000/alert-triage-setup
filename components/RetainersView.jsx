@@ -1483,7 +1483,6 @@ function RetainersViewContent({
                       const jr = job.rows?.[0] || {};
                       const revNum = parseRetainerMoneyNumber(job.revenue);
                       const dcNum = parseRetainerMoneyNumber(isVarRet ? job.directCosts : (job.directCosts ?? jr.directCosts));
-                      const marginPct = revNum > 0 ? Math.round(((revNum - dcNum) / revNum) * 100) : null;
                       const retDealTarget = buildRetainerDealTarget(job);
                       const commSummary = getDealCommissionSummary(retDealTarget);
                       const commAgreements = getDealAgreements(retDealTarget);
@@ -1587,14 +1586,6 @@ function RetainersViewContent({
                               {isVarRet && (
                                 <div style={{ fontSize: "10.5px", fontWeight: "500", color: "#64748b" }}>Base forecast</div>
                               )}
-                            </td>
-                            <td style={{ padding: "10px", textAlign: "right", fontVariantNumeric: "tabular-nums", color: "#334155", whiteSpace: "nowrap" }}>
-                              <div>{formatRetainerMoney(dcNum, currencySymbol, thousandsSeparator)}</div>
-                              {marginPct !== null && (
-                                <div style={{ fontSize: "10.5px", color: marginPct < 20 ? "#b45309" : "#64748b" }}>
-                                  {marginPct}% margin
-                                </div>
-                              )}
                               {commSummary && (commSummary.agreementCount > 0 || commSummary.totalUnweightedCommission > 0) && (
                                 <div style={{ marginTop: "3px" }}>
                                   <button
@@ -1619,6 +1610,9 @@ function RetainersViewContent({
                                   </button>
                                 </div>
                               )}
+                            </td>
+                            <td style={{ padding: "10px", textAlign: "right", fontVariantNumeric: "tabular-nums", color: "#334155", whiteSpace: "nowrap" }}>
+                              <div>{formatRetainerMoney(dcNum, currencySymbol, thousandsSeparator)}</div>
                             </td>
                             <td style={{ padding: "10px", whiteSpace: "nowrap" }}>
                               <div style={{ fontSize: "12px", color: "#334155" }}>
@@ -1810,15 +1804,34 @@ function RetainersViewContent({
                         <div>
                           <div style={{ color: "#64748b", fontSize: "11px" }}>Monthly rev</div>
                           <div style={{ fontWeight: "700", color: "#0f172a" }}>{formatRetainerMoney(revNum, currencySymbol, thousandsSeparator)}</div>
+                          {mobCommSummary && (mobCommSummary.agreementCount > 0 || mobCommSummary.totalUnweightedCommission > 0) && (
+                            <div style={{ marginTop: "3px" }}>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setCommissionsModalDeal(mobDealTarget);
+                                }}
+                                style={{
+                                  padding: "1px 6px",
+                                  borderRadius: "6px",
+                                  border: "1px solid #c7d2fe",
+                                  background: "#eef2ff",
+                                  color: "#3730a3",
+                                  fontSize: "10.5px",
+                                  fontWeight: "600",
+                                  cursor: "pointer",
+                                }}
+                                title="View or manage retainer commissions"
+                              >
+                                Comm: {formatRetainerMoney(mobCommSummary.totalUnweightedCommission, currencySymbol, thousandsSeparator)}
+                              </button>
+                            </div>
+                          )}
                         </div>
                         <div>
                           <div style={{ color: "#64748b", fontSize: "11px" }}>Direct costs</div>
                           <div style={{ fontWeight: "600", color: "#334155" }}>{formatRetainerMoney(dcNum, currencySymbol, thousandsSeparator)}</div>
-                          {mobCommSummary && (mobCommSummary.agreementCount > 0 || mobCommSummary.totalUnweightedCommission > 0) && (
-                            <div style={{ fontSize: "10.5px", color: "#3730a3", fontWeight: "600", marginTop: "2px" }}>
-                              Comm: {formatRetainerMoney(mobCommSummary.totalUnweightedCommission, currencySymbol, thousandsSeparator)}
-                            </div>
-                          )}
                         </div>
                         <div>
                           <div style={{ color: "#64748b", fontSize: "11px" }}>Dates</div>

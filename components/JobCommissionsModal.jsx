@@ -217,7 +217,6 @@ export default function JobCommissionsModal({
   const rechargedNum = Number(activeDeal?.rechargedExpenses) || 0;
   const directCostsNum = Number(activeDeal?.directCosts) || 0;
   const grossProfitNum = Math.round((feeRevenueNum - directCostsNum) * 100) / 100;
-  const grossMarginPct = feeRevenueNum > 0 ? Math.round((grossProfitNum / feeRevenueNum) * 1000) / 10 : null;
 
   const dealTotalCommission = useMemo(() => {
     if (!activeDeal) return 0;
@@ -230,9 +229,6 @@ export default function JobCommissionsModal({
     }, 0);
     return Math.round(sumAgr * 100) / 100;
   }, [activeDeal, dealAgreements, instalmentsByAgreementId]);
-
-  const netProfitAfterComm = Math.round((grossProfitNum - dealTotalCommission) * 100) / 100;
-  const netMarginAfterCommPct = feeRevenueNum > 0 ? Math.round((netProfitAfterComm / feeRevenueNum) * 1000) / 10 : null;
 
   const liveFormPreviewAmount = useMemo(() => {
     const rate = Math.max(0, Math.min(100, parseFloat(form.ratePct) || 0)) / 100;
@@ -635,23 +631,9 @@ export default function JobCommissionsModal({
                 </div>
               </div>
               <div>
-                <div style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>Gross margin</div>
-                <div style={{ fontSize: "14px", fontWeight: 700, color: "#0f172a", marginTop: "2px" }}>
-                  {fmtMoney(grossProfitNum, currencySymbol, thousandsSeparator)}
-                  {grossMarginPct !== null ? ` (${grossMarginPct}%)` : ""}
-                </div>
-              </div>
-              <div>
                 <div style={{ fontSize: "11px", color: "#4338ca", fontWeight: 600 }}>Total commission</div>
                 <div style={{ fontSize: "14px", fontWeight: 700, color: "#3730a3", marginTop: "2px" }}>
                   {fmtMoney(dealTotalCommission, currencySymbol, thousandsSeparator)}
-                </div>
-              </div>
-              <div>
-                <div style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>Margin after commission</div>
-                <div style={{ fontSize: "14px", fontWeight: 700, color: netProfitAfterComm >= 0 ? "#166534" : "#b91c1c", marginTop: "2px" }}>
-                  {fmtMoney(netProfitAfterComm, currencySymbol, thousandsSeparator)}
-                  {netMarginAfterCommPct !== null ? ` (${netMarginAfterCommPct}%)` : ""}
                 </div>
               </div>
             </div>

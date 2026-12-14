@@ -454,9 +454,13 @@ test("Cat103: Stage 2 UI components render cleanly via SSR", () => {
   assert.match(htmlResults.portalStandardHtml, /Commissions/);
   assert.match(htmlResults.portalRestrictedHtml, /unavailable for your permission level/i);
   assert.match(htmlResults.modalHtml, /Job commissions|Brand Sprint/);
+  assert.match(htmlResults.modalHtml, /Fee revenue/);
+  assert.match(htmlResults.modalHtml, /Direct costs/);
+  assert.match(htmlResults.modalHtml, /Total commission/);
+  assert.doesNotMatch(htmlResults.modalHtml, /Gross margin|Margin after commission/);
 });
 
-test("Cat103: Rule 11/13/15 security & UI invariants across Stage 2 files", () => {
+test("Cat103: Rule 11/13/15 security & UI invariants across Stage 2 files", async () => {
   const EMOJI_RE = /[\u{1F300}-\u{1FAFF}]/u;
   const PORTAL_SPREAD_RE = /\b(spreadsheet|google sheet|master sheet|client sheet|recon sheet|keyinfo|invcomp|dircomp|crmcomp|plcomp|timecomp|confcalcs|pipecalcs|outgnotes|datachgalert|open in sheets)\b/i;
 
@@ -480,11 +484,28 @@ test("Cat103: Rule 11/13/15 security & UI invariants across Stage 2 files", () =
     "PortalCommissionsView.jsx must contain zero Rule 13 spreadsheet jargon"
   );
 
-  // Verify Senior (Restricted) gating on Portal navigation & view switching
+  // Verify Senior (Restricted) gating and Portal hasCommissions / showCommissions wiring
   const portalShellSrc = fs.readFileSync(path.join(ROOT, "components/portal/PortalShell.jsx"), "utf8");
   const portalIndexSrc = fs.readFileSync(path.join(ROOT, "pages/portal/index.jsx"), "utf8");
   assert.ok(portalShellSrc.includes("hasCommissions") && portalShellSrc.includes("!isSeniorRestricted"));
   assert.ok(portalIndexSrc.includes('activeView === "commissions" && !isSeniorRestricted'));
+  assert.ok(portalIndexSrc.includes("payload.clientInfo?.hasCommissions") && portalIndexSrc.includes("payload.hasCommissions"));
+
+  const { buildPortalPayloadFromGrids } = await import("../../services/portalDataService.js");
+  const gridPayload = buildPortalPayloadFromGrids({
+    keyInfoData: [["2.766"], [], [], [], [], [], [], [], [], [], []],
+    dashDisp: [],
+    dashMath: [],
+    year0Disp: [],
+    year0Math: [],
+    thresholdsRaw: {},
+    featureFlags: { commissionsEnabled: "Yes", showCommissions: "Yes" },
+    clientName: "Acme Studio",
+  });
+  assert.equal(gridPayload.hasCommissions, true);
+  assert.equal(gridPayload.showCommissions, true);
+  assert.equal(gridPayload.clientInfo.hasCommissions, true);
+  assert.equal(gridPayload.clientInfo.showCommissions, true);
 
   // Verify PLACE-COMM- managed blocks are locked from accidental edit/delete in both Outgoings & Portal Outgoings
   for (const rel of [
@@ -497,4 +518,19 @@ test("Cat103: Rule 11/13/15 security & UI invariants across Stage 2 files", () =
     const src = fs.readFileSync(path.join(ROOT, rel), "utf8");
     assert.ok(src.includes("PLACE-COMM-"), `${rel} must handle PLACE-COMM- managed commission entries`);
   }
+
+  // Verify job-level margin column / After comm summaries are removed across Portal & PMA Jobs and Retainers
+  for (const rel of [
+    "components/portal/PortalJobsView.jsx",
+    "components/JobsView.jsx",
+    "components/RetainersView.jsx",
+  ]) {
+    const src = fs.readFileSync(path.join(ROOT, rel), "utf8");
+    assert.equal(src.includes("After comm:"), false, `${rel} must not render "After comm:"`);
+    assert.equal(src.includes("Margin after commission"), false, `${rel} must not render "Margin after commission"`);
+  }
+  const portalJobsSrc = fs.readFileSync(path.join(ROOT, "components/portal/PortalJobsView.jsx"), "utf8");
+  const pmaJobsSrc = fs.readFileSync(path.join(ROOT, "components/JobsView.jsx"), "utf8");
+  assert.equal(/base:\s*"margin"/.test(portalJobsSrc), false, "PortalJobsView must not define Margin column");
+  assert.equal(/colBase:\s*"margin"/.test(pmaJobsSrc), false, "JobsView must not define Margin column");
 });

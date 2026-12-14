@@ -2314,19 +2314,6 @@ export default function JobsView({
           const diff = parseMoneyVal(rowA.directCosts) - parseMoneyVal(rowB.directCosts);
           return diff !== 0 ? diff : tieRow();
         }
-        case "marginDesc":
-        case "marginAsc": {
-          const calcNetMargin = (item) => {
-            const r0 = item.rows?.[0] || {};
-            const fee = parseMoneyVal(r0.revenue);
-            const dc = parseMoneyVal(r0.directCosts);
-            const sumObj = getDealCommissionSummary(item);
-            const comm = Number(sumObj?.totalUnweightedCommission) || 0;
-            return fee - dc - comm;
-          };
-          const diff = jobsSortBy === "marginAsc" ? calcNetMargin(a) - calcNetMargin(b) : calcNetMargin(b) - calcNetMargin(a);
-          return diff !== 0 ? diff : tieRow();
-        }
         case "clientName":
         case "clientAsc":
         case "clientDesc": {
@@ -2400,7 +2387,7 @@ export default function JobsView({
         }
       }
     });
-  }, [baseMatchedJobs, effectiveViewMode, filterType, jobsTab, jobsSortBy, getJobDateConfTs, getDealCommissionSummary, searchQuery, searchScope, sortByRelevance, isJobStalePipeline]);
+  }, [baseMatchedJobs, effectiveViewMode, filterType, jobsTab, jobsSortBy, getJobDateConfTs, searchQuery, searchScope, sortByRelevance, isJobStalePipeline]);
 
   // Reset progressive render window when filter, tab, client, or search changes
   useEffect(() => {
@@ -3080,7 +3067,7 @@ export default function JobsView({
                   <>
                   {/* Modern Table Container (desktop) */}
                   <div className="pma-jobs-desktop-table" style={{ background: "#ffffff", borderRadius: "10px", border: "1px solid #e2e8f0", overflowX: "auto", boxShadow: "0 1px 3px rgba(0,0,0,0.04)" }}>
-                    <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "13px", textAlign: "left", minWidth: "1150px" }}>
+                    <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "13px", textAlign: "left", minWidth: "1040px" }}>
                       <thead>
                         <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#475569", fontWeight: "600", fontSize: "12px", letterSpacing: "0.02em" }}>
                           <th style={{ padding: "10px 10px", width: "36px", textAlign: "center" }}></th>
@@ -3091,7 +3078,6 @@ export default function JobsView({
                           {renderSortableTh({ label: "Type", colBase: "type", defaultDir: "asc", style: { padding: "10px 10px", width: "115px" } })}
                           {renderSortableTh({ label: "Revenue", colBase: "rev", defaultDir: "desc", style: { padding: "10px 10px", width: "125px" } })}
                           {renderSortableTh({ label: "Direct costs", colBase: "costs", defaultDir: "desc", style: { padding: "10px 10px", width: "125px" } })}
-                          {renderSortableTh({ label: "Margin", colBase: "margin", defaultDir: "desc", style: { padding: "10px 10px", width: "130px" }, title: "Gross margin and margin after commission" })}
                           {renderSortableTh({ label: "Start date", colBase: "startDate", defaultDir: "desc", style: { padding: "10px 10px", width: "130px" } })}
                           {renderSortableTh({ label: "End date", colBase: "endDate", defaultDir: "desc", style: { padding: "10px 10px", width: "130px" } })}
                           {renderSortableTh({ label: "Likelihood", colBase: "likelihood", defaultDir: "desc", style: { padding: "10px 8px", width: "86px" } })}
@@ -3943,6 +3929,38 @@ export default function JobsView({
                                       )
                                     )
                                   )}
+                                  {(() => {
+                                    const commAmt = Number(commSummary?.totalUnweightedCommission) || 0;
+                                    const hasComm = Boolean(commSummary && (commSummary.agreementCount > 0 || commAmt > 0));
+                                    const canOpenComm = Boolean(jobDealTarget.jobId || jobDealTarget.retainerSeriesId);
+                                    if (!hasComm) return null;
+                                    return (
+                                      <div style={{ marginTop: "3px" }}>
+                                        <button
+                                          type="button"
+                                          disabled={!canOpenComm}
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            if (canOpenComm) setCommissionsModalDeal(jobDealTarget);
+                                          }}
+                                          title="View or manage job commissions"
+                                          style={{
+                                            padding: "1px 6px",
+                                            borderRadius: "6px",
+                                            border: "1px solid #c7d2fe",
+                                            background: "#eef2ff",
+                                            color: "#3730a3",
+                                            fontSize: "10.5px",
+                                            fontWeight: 600,
+                                            cursor: canOpenComm ? "pointer" : "default",
+                                            whiteSpace: "nowrap",
+                                          }}
+                                        >
+                                          Comm: {formatCurrency(commAmt)}
+                                        </button>
+                                      </div>
+                                    );
+                                  })()}
                                 </td>
 
                                 {/* Direct Costs */}
@@ -4092,56 +4110,6 @@ export default function JobsView({
                                     )
                                   )}
                                 </td>
-
-                                {/* Margin & Commissions */}
-                                {(() => {
-                                  const grossProfit = Math.round(((Number(metrics.revenue) || 0) - (Number(metrics.directCosts) || 0)) * 100) / 100;
-                                  const grossMarginPct = metrics.revenue > 0 ? Math.round((grossProfit / metrics.revenue) * 100) : null;
-                                  const commAmt = Number(commSummary?.totalUnweightedCommission) || 0;
-                                  const hasComm = Boolean(commSummary && (commSummary.agreementCount > 0 || commAmt > 0));
-                                  const netProfit = Math.round((grossProfit - commAmt) * 100) / 100;
-                                  const netMarginPct = !isRetainer && metrics.revenue > 0 ? Math.round((netProfit / metrics.revenue) * 100) : null;
-                                  const canOpenComm = Boolean(jobDealTarget.jobId || jobDealTarget.retainerSeriesId);
-                                  return (
-                                    <td style={{ padding: "9px 10px", verticalAlign: "middle", fontVariantNumeric: "tabular-nums" }}>
-                                      <div style={{ fontSize: "12.5px", fontWeight: 700, color: grossProfit >= 0 ? "#0f172a" : "#b91c1c", whiteSpace: "nowrap" }}>
-                                        {formatCurrency(grossProfit)}
-                                        {grossMarginPct !== null ? <span style={{ fontWeight: 500, color: "#64748b", marginLeft: "4px", fontSize: "11px" }}>({grossMarginPct}%)</span> : null}
-                                      </div>
-                                      {hasComm ? (
-                                        <div style={{ marginTop: "3px", display: "flex", flexDirection: "column", gap: "2px", alignItems: "flex-start" }}>
-                                          <button
-                                            type="button"
-                                            disabled={!canOpenComm}
-                                            onClick={(e) => {
-                                              e.stopPropagation();
-                                              if (canOpenComm) setCommissionsModalDeal(jobDealTarget);
-                                            }}
-                                            title="View or manage job commissions"
-                                            style={{
-                                              padding: "1px 6px",
-                                              borderRadius: "6px",
-                                              border: "1px solid #c7d2fe",
-                                              background: "#eef2ff",
-                                              color: "#3730a3",
-                                              fontSize: "10.5px",
-                                              fontWeight: 600,
-                                              cursor: canOpenComm ? "pointer" : "default",
-                                              whiteSpace: "nowrap",
-                                            }}
-                                          >
-                                            Comm: {formatCurrency(commAmt)}
-                                          </button>
-                                          {!isRetainer && netMarginPct !== null && (
-                                            <div style={{ fontSize: "10.5px", color: netProfit >= 0 ? "#166534" : "#b91c1c", fontWeight: 600, whiteSpace: "nowrap" }}>
-                                              After comm: {netMarginPct}%
-                                            </div>
-                                          )}
-                                        </div>
-                                      ) : null}
-                                    </td>
-                                  );
-                                })()}
 
                                 {/* Start Date */}
                                 <td style={{ padding: "9px 10px", verticalAlign: "middle" }}>
@@ -4333,7 +4301,7 @@ export default function JobsView({
                         })}
                         {hasMoreVisibleJobs && (
                           <tr ref={loadMoreJobsSentinelRef}>
-                            <td colSpan={13} style={{ padding: "14px 16px", textAlign: "center", background: "#f8fafc", borderTop: "1px solid #e2e8f0" }}>
+                            <td colSpan={12} style={{ padding: "14px 16px", textAlign: "center", background: "#f8fafc", borderTop: "1px solid #e2e8f0" }}>
                               <div style={{ display: "inline-flex", alignItems: "center", gap: "10px", flexWrap: "wrap", justifyContent: "center" }}>
                                 <span style={{ fontSize: "12.5px", color: "#64748b" }}>
                                   Showing {visibleJobs.length} of {processedJobs.length} jobs
@@ -4605,26 +4573,42 @@ export default function JobsView({
                                 <div style={{ fontSize: "13px", fontWeight: "700", color: "#0f172a", fontVariantNumeric: "tabular-nums" }}>
                                   {formatCurrency(metrics.revenue)}{isRetainer ? <span style={{ fontWeight: "500", color: "#64748b", fontSize: "11px" }}>/mo</span> : null}
                                 </div>
+                                {(() => {
+                                  const commAmt = Number(commSummary?.totalUnweightedCommission) || 0;
+                                  const hasComm = Boolean(commSummary && (commSummary.agreementCount > 0 || commAmt > 0));
+                                  const canOpenComm = Boolean(jobDealTarget.jobId || jobDealTarget.retainerSeriesId);
+                                  if (!hasComm) return null;
+                                  return (
+                                    <div style={{ marginTop: "3px" }} onClick={(e) => e.stopPropagation()}>
+                                      <button
+                                        type="button"
+                                        disabled={!canOpenComm}
+                                        onClick={() => {
+                                          if (canOpenComm) setCommissionsModalDeal(jobDealTarget);
+                                        }}
+                                        title="View or manage job commissions"
+                                        style={{
+                                          padding: "1px 6px",
+                                          borderRadius: "6px",
+                                          border: "1px solid #c7d2fe",
+                                          background: "#eef2ff",
+                                          color: "#3730a3",
+                                          fontSize: "10.5px",
+                                          fontWeight: 600,
+                                          cursor: canOpenComm ? "pointer" : "default",
+                                          whiteSpace: "nowrap",
+                                        }}
+                                      >
+                                        Comm: {formatCurrency(commAmt)}
+                                      </button>
+                                    </div>
+                                  );
+                                })()}
                               </div>
                               <div>
                                 <div style={{ fontSize: "10.5px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>Direct costs</div>
                                 <div style={{ fontSize: "13px", fontWeight: "700", color: "#0f172a", fontVariantNumeric: "tabular-nums" }}>
                                   {formatCurrency(metrics.directCosts)}{isRetainer ? <span style={{ fontWeight: "500", color: "#64748b", fontSize: "11px" }}>/mo</span> : null}
-                                </div>
-                              </div>
-                              <div>
-                                <div style={{ fontSize: "10.5px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>Margin</div>
-                                <div style={{ fontSize: "12.5px", fontWeight: "700", color: "#0f172a", fontVariantNumeric: "tabular-nums" }}>
-                                  {(() => {
-                                    const gp = Math.round(((Number(metrics.revenue) || 0) - (Number(metrics.directCosts) || 0)) * 100) / 100;
-                                    const commAmt = Number(commSummary?.totalUnweightedCommission) || 0;
-                                    const netP = Math.round((gp - commAmt) * 100) / 100;
-                                    return commAmt > 0 && !isRetainer
-                                      ? `${formatCurrency(netP)} after comm`
-                                      : commAmt > 0
-                                        ? `${formatCurrency(gp)} (Comm: ${formatCurrency(commAmt)})`
-                                        : formatCurrency(gp);
-                                  })()}
                                 </div>
                               </div>
                               <div>

@@ -120,7 +120,7 @@ export default function JobsViewExpandedRow({ ctx, row }) {
                               {/* Expanded Panel Details */}
                               {isExpanded && job.isVariableRetainerSeries && (
                                 <tr>
-                                  <td colSpan={13} style={{ padding: 0, borderBottom: "1px solid #e2e8f0" }}>
+                                  <td colSpan={12} style={{ padding: 0, borderBottom: "1px solid #e2e8f0" }}>
                                     <div className="jobs-expanded-panel-inner" style={{ background: "#f8fafc", padding: "18px 24px 22px", borderTop: "1px solid #e2e8f0" }}>
                                       <div style={{ background: "#ffffff", borderRadius: "8px", border: "1px solid #e2e8f0", padding: "14px 16px" }}>
                                         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", marginBottom: "10px", paddingBottom: "8px", borderBottom: "1px solid #f1f5f9" }}>
@@ -617,7 +617,7 @@ export default function JobsViewExpandedRow({ ctx, row }) {
                               )}
                               {isExpanded && !job.isVariableRetainerSeries && (
                                 <tr>
-                                  <td colSpan={13} style={{ padding: 0, borderBottom: "1px solid #e2e8f0" }}>
+                                  <td colSpan={12} style={{ padding: 0, borderBottom: "1px solid #e2e8f0" }}>
                                     <div
                                       className="jobs-expanded-panel-inner"
                                       style={{

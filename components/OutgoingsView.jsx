@@ -547,7 +547,7 @@ export default function OutgoingsView({
     directCostsSavingCell, setDirectCostsSavingCell,
     outgoingsError,
     loadOutgoings, loadDirectCostsJobs
-  } = useOutgoings(assignedAppIds, assignedByClient, setAssignedByClient, setAssignedAppIds, outgoingsPullPendingRef, managedClient || initialClient);
+  } = useOutgoings(assignedAppIds, assignedByClient, setAssignedByClient, setAssignedAppIds, outgoingsPullPendingRef, managedClient || initialClient, { isModalOverlay });
 
   const prevInitialClientRef = React.useRef(null);
   const prevManagedClientRef = React.useRef(null);

@@ -601,3 +601,34 @@ export function applyOptimisticContractorReorder(
     categories: srcCats,
   };
 }
+
+/**
+ * Returns true if the given PMA `outgoingsData` payload has at least one real
+ * "By month" contractor row (ignoring category headers, blank names, and "Hide" rows).
+ */
+export function hasMonthlyContractorsInOutgoings(outgoingsData) {
+  if (!outgoingsData || !Array.isArray(outgoingsData.contractors)) return false;
+  const grouping = groupContractorsWithCategories(
+    outgoingsData.contractors,
+    Array.isArray(outgoingsData.contractorCategories) ? outgoingsData.contractorCategories : []
+  );
+  return (grouping.realContractors || []).some((c) => {
+    const name = String(c?.name ?? "").trim();
+    return Boolean(name) && name.toLowerCase() !== "hide";
+  });
+}
+
+/**
+ * Resolves the default PMA OutgoingsView sub-tab ("contractors" for By month,
+ * "directCosts" for By job) for a client's `outgoingsData`.
+ */
+export function resolveDefaultOutgoingsSubTab(outgoingsData, explicitUrlSubTab = null) {
+  if (outgoingsData?.directCostsMode === "Pass-through") return "contractors";
+  if (explicitUrlSubTab === "directCosts" || explicitUrlSubTab === "contractors") {
+    return explicitUrlSubTab;
+  }
+  if (outgoingsData && Array.isArray(outgoingsData.contractors)) {
+    return hasMonthlyContractorsInOutgoings(outgoingsData) ? "contractors" : "directCosts";
+  }
+  return "contractors";
+}

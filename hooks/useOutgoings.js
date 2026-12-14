@@ -1,9 +1,14 @@
 import { useState, useRef, useCallback } from "react";
 import { useAppGlobals } from "./useAppGlobals";
+import { resolveDefaultOutgoingsSubTab } from "../utils/contractorCategoriesHelpers";
 
-export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClient, setAssignedAppIds, outgoingsPullPendingRef, initialClient = null) {
+export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClient, setAssignedAppIds, outgoingsPullPendingRef, initialClient = null, options = {}) {
   const { getCachedClientData, setCachedClientData, invalidateCachedClientData, getCacheEpoch, getInFlightPrefetch, resolveClientCacheKey } = useAppGlobals();
-  const getClientKey = (c) => (resolveClientCacheKey ? resolveClientCacheKey(c) : String(c?.clientId || "").trim());
+  const isModalOverlay = Boolean(options?.isModalOverlay);
+  const getClientKey = useCallback(
+    (c) => (resolveClientCacheKey ? resolveClientCacheKey(c) : String(c?.clientId || "").trim()),
+    [resolveClientCacheKey]
+  );
 
   const hasValidContractors = (cData) =>
     Boolean(
@@ -12,20 +17,32 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
       (cData.contractors.length === 0 || cData.contractors[0]?.deliveryPct !== undefined)
     );
 
-  const [outgoingsData, setOutgoingsData] = useState(() => {
-    const cid = resolveClientCacheKey ? resolveClientCacheKey(initialClient) : String(initialClient?.clientId || "").trim();
-    if (cid) {
-      const cached = getCachedClientData(cid, "outgoings");
-      if (hasValidContractors(cached?.data)) return cached.data;
+  const initialUrlSubTabRef = useRef(undefined);
+  if (initialUrlSubTabRef.current === undefined) {
+    let urlSub = null;
+    if (!isModalOverlay && typeof window !== "undefined") {
+      const p = new URLSearchParams(window.location.search);
+      const sub = p.get("subtab");
+      if (sub === "directCosts" || sub === "contractors") urlSub = sub;
     }
-    return null;
-  });
+    initialUrlSubTabRef.current = urlSub;
+  }
+
+  const initialCid = getClientKey(initialClient);
+  const initialCachedGrid = initialCid ? getCachedClientData(initialCid, "outgoings") : null;
+  const initialOutgoingsData = hasValidContractors(initialCachedGrid?.data)
+    ? {
+        ...initialCachedGrid.data,
+        clientId: initialCachedGrid.data.clientId || initialCid,
+        directCostsMode: initialCachedGrid.data.directCostsMode || initialClient?.directCostsMode || "Contractors",
+      }
+    : null;
+
+  const [outgoingsData, setOutgoingsData] = useState(() => initialOutgoingsData);
   const [outgoingsLoading, setOutgoingsLoading] = useState(() => {
     if (initialClient) {
-      const cid = resolveClientCacheKey ? resolveClientCacheKey(initialClient) : String(initialClient?.clientId || "").trim();
-      if (!cid) return true;
-      const cached = getCachedClientData(cid, "outgoings");
-      return !hasValidContractors(cached?.data);
+      if (!initialCid) return true;
+      return !initialOutgoingsData;
     }
     return false;
   });
@@ -43,7 +60,23 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
     return Math.max(0, Math.min(maxOffset, currentIdx - 3));
   };
 
-  const [outgoingsClient, setOutgoingsClient] = useState(initialClient);
+  const activeClientKeyRef = useRef(initialCid);
+  const tabResolvedClientKeyRef = useRef(
+    initialCid && (initialOutgoingsData || initialUrlSubTabRef.current) ? initialCid : ""
+  );
+  const userSelectedSubTabClientKeyRef = useRef("");
+  const consumedInitialUrlSubTabRef = useRef(Boolean(initialCid && initialUrlSubTabRef.current));
+
+  const [outgoingsClient, setOutgoingsClientState] = useState(initialClient);
+  const setOutgoingsClient = useCallback((nextClient) => {
+    const nextKey = getClientKey(nextClient);
+    if (activeClientKeyRef.current !== nextKey) {
+      activeClientKeyRef.current = nextKey;
+      tabResolvedClientKeyRef.current = "";
+      userSelectedSubTabClientKeyRef.current = "";
+    }
+    setOutgoingsClientState(nextClient);
+  }, [getClientKey]);
   const [outgoingsMonthOffset, setOutgoingsMonthOffset] = useState(() =>
     outgoingsData?.months ? computeDefaultMonthOffset(outgoingsData.months) : 0
   );
@@ -97,14 +130,28 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
 
   const [outgoingsEstimate, setOutgoingsEstimate] = useState(null);
   const [outgoingsNewVendor, setOutgoingsNewVendor] = useState(null);
-  const [vendorsSubTab, setVendorsSubTab] = useState(() => {
-    if (typeof window !== "undefined") {
-      const p = new URLSearchParams(window.location.search);
-      const sub = p.get("subtab");
-      if (sub === "directCosts" || sub === "contractors") return sub;
+  const [vendorsSubTab, setVendorsSubTabState] = useState(() =>
+    resolveDefaultOutgoingsSubTab(initialOutgoingsData, initialUrlSubTabRef.current)
+  );
+  const setVendorsSubTab = useCallback((nextTab) => {
+    const curCid = activeClientKeyRef.current;
+    if (curCid) {
+      userSelectedSubTabClientKeyRef.current = curCid;
+      tabResolvedClientKeyRef.current = curCid;
     }
-    return "contractors";
-  });
+    consumedInitialUrlSubTabRef.current = true;
+    setVendorsSubTabState(nextTab);
+  }, []);
+  const applyDefaultSubTabForClient = (cid, gridData) => {
+    if (!cid || !gridData || !Array.isArray(gridData.contractors)) return;
+    if (activeClientKeyRef.current && activeClientKeyRef.current !== cid) return;
+    if (userSelectedSubTabClientKeyRef.current === cid) return;
+    if (tabResolvedClientKeyRef.current === cid) return;
+    const explicitUrlSub = consumedInitialUrlSubTabRef.current ? null : initialUrlSubTabRef.current;
+    consumedInitialUrlSubTabRef.current = true;
+    tabResolvedClientKeyRef.current = cid;
+    setVendorsSubTabState(resolveDefaultOutgoingsSubTab(gridData, explicitUrlSub));
+  };
   const [directCostsJobs, setDirectCostsJobs] = useState(() => {
     const cid = resolveClientCacheKey ? resolveClientCacheKey(initialClient) : String(initialClient?.clientId || "").trim();
     if (cid) {
@@ -155,14 +202,16 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
     const hasInboxCached = Boolean(cachedInbox?.data?.inbox);
 
     if (hasGridCached) {
-      setOutgoingsData({
+      const nextGridData = {
         clientId: cid,
         contractors: cachedGrid.data.contractors,
         contractorCategories: cachedGrid.data.contractorCategories || [],
         months: cachedGrid.data.months,
         directCostsMode: cachedGrid.data.directCostsMode || cachedInbox?.data?.directCostsMode || client?.directCostsMode || "Contractors",
         makingUpCos: cachedGrid.data.makingUpCos || null,
-      });
+      };
+      setOutgoingsData(nextGridData);
+      applyDefaultSubTabForClient(cid, nextGridData);
       if (getCurrentMonthIndex(cachedGrid.data.months) >= 0) {
         setOutgoingsMonthOffset(computeDefaultMonthOffset(cachedGrid.data.months));
       }
@@ -211,6 +260,11 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
             (prev?.clientId === cid ? prev?.makingUpCos : null) ||
             null,
         }));
+        applyDefaultSubTabForClient(cid, {
+          contractors: fresh,
+          contractorCategories: gridData.contractorCategories || [],
+          directCostsMode: gridData.directCostsMode || client?.directCostsMode || "Contractors",
+        });
         if (!silent) {
           if (getCurrentMonthIndex(gridData.months) >= 0) {
             setOutgoingsMonthOffset(computeDefaultMonthOffset(gridData.months));

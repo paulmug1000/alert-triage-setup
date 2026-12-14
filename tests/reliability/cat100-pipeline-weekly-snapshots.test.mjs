@@ -440,6 +440,9 @@ describe("Cat100 — Weekly Open Pipeline Snapshots & Trends", () => {
     assert.equal(fullView.points[0].weightedTotal, 15000);
     assert.equal(fullView.points[1].weightedTotal, 13000);
     assert.equal(fullView.vsLastWeek.weightedDelta, -2000);
+    assert.equal(fullView.topLeadSource?.key, "web");
+    assert.equal(fullView.topLeadSource?.value, 9000);
+    assert.equal(fullView.topLeadSource?.dealCount, 1);
 
     const mov = computePipelineWeekMovement({
       currentPoint: fullView.points[1],

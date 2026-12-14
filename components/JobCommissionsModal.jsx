@@ -50,6 +50,9 @@ function getDefaultAgreementForm(settings = {}) {
     payeeType: "contractor",
     employeeId: "",
     outgoingItemId: "",
+    externalPayeeName: "",
+    expenseItemId: settings?.deliveryExpenseItemId || "",
+    costType: "delivery",
     createNewContractor: false,
     newContractorName: "",
     newContractorVat: "No",
@@ -273,12 +276,8 @@ export default function JobCommissionsModal({
       return;
     }
     if (form.payeeType === "contractor") {
-      if (form.createNewContractor && !String(form.newContractorName || "").trim()) {
-        setErrorMsg("Please enter a name for the new contractor.");
-        return;
-      }
-      if (!form.createNewContractor && !form.outgoingItemId) {
-        setErrorMsg("Please select a contractor or add a new one.");
+      if (!String(form.externalPayeeName || form.newContractorName || "").trim() && !form.outgoingItemId) {
+        setErrorMsg("Please enter or select an external payee.");
         return;
       }
     }
@@ -287,6 +286,12 @@ export default function JobCommissionsModal({
     setErrorMsg("");
     setSuccessMsg("");
     try {
+      const resolvedExtName = String(
+        form.createNewContractor
+          ? form.newContractorName || form.externalPayeeName
+          : form.externalPayeeName || form.newContractorName || ""
+      ).trim();
+      const matchedEp = externalPayees.find((ep) => ep.name === resolvedExtName) || null;
       const commissionPayload = {
         ...(form.id ? { id: form.id } : {}),
         jobId: activeDeal.jobId || null,
@@ -295,13 +300,12 @@ export default function JobCommissionsModal({
         payeeType: form.payeeType,
         ...(form.payeeType === "employee"
           ? { employeeId: form.employeeId }
-          : form.createNewContractor
-            ? {
-                newContractorName: form.newContractorName.trim(),
-                newContractorVat: form.newContractorVat,
-                newContractorDeliveryPct: Math.max(0, Math.min(100, parseFloat(form.newContractorDeliveryPct) || 100)) / 100,
-              }
-            : { outgoingItemId: form.outgoingItemId }),
+          : {
+              externalPayeeName: resolvedExtName,
+              expenseItemId: form.expenseItemId || null,
+              costType: form.costType || matchedEp?.defaultCostType || "delivery",
+              newContractorVat: form.newContractorVat || matchedEp?.vatApplicable || "No",
+            }),
         calcBasis: form.calcBasis,
         ratePct: form.calcBasis === "fixed_amount" ? 0 : Math.max(0, Math.min(100, parseFloat(form.ratePct) || 0)) / 100,
         fixedAmount: form.calcBasis === "fixed_amount" ? Math.max(0, parseFloat(form.fixedAmount) || 0) : 0,
@@ -393,11 +397,17 @@ export default function JobCommissionsModal({
   };
 
   const startEditAgreement = (agr) => {
+    const expCat = (Array.isArray(activeData.expenseCategories) ? activeData.expenseCategories : []).find(
+      (c) => c.id === agr.outgoingItemId
+    );
     setForm({
       id: agr.id,
       payeeType: agr.payeeType === "employee" ? "employee" : "contractor",
       employeeId: agr.employeeId || "",
       outgoingItemId: agr.outgoingItemId || "",
+      externalPayeeName: agr.payeeType === "employee" ? "" : agr.payeeDisplayName || "",
+      expenseItemId: expCat?.id || agr.outgoingItemId || activeData.settings?.deliveryExpenseItemId || "",
+      costType: expCat?.costType || "delivery",
       createNewContractor: false,
       newContractorName: "",
       newContractorVat: "No",
@@ -437,6 +447,8 @@ export default function JobCommissionsModal({
 
   const employees = Array.isArray(activeData.employees) ? activeData.employees : [];
   const contractors = Array.isArray(activeData.contractors) ? activeData.contractors : [];
+  const expenseCategories = Array.isArray(activeData.expenseCategories) ? activeData.expenseCategories : [];
+  const externalPayees = Array.isArray(activeData.externalPayees) ? activeData.externalPayees : [];
 
   const modalContent = (
     <div
@@ -711,7 +723,7 @@ export default function JobCommissionsModal({
                               border: `1px solid ${agr.payeeType === "employee" ? "#bfdbfe" : agr.payeeType === "contractor" ? "#bbf7d0" : "#fde68a"}`,
                             }}
                           >
-                            {agr.payeeType === "employee" ? "Employee" : agr.payeeType === "contractor" ? "Contractor" : "Unlinked payee"}
+                            {agr.payeeType === "employee" ? "Employee" : agr.payeeType === "contractor" ? "External payee" : "Unlinked payee"}
                           </span>
                           <span style={{ fontSize: "12px", color: "#334155", fontWeight: 600 }}>{basisText}</span>
                         </div>
@@ -1041,7 +1053,7 @@ export default function JobCommissionsModal({
                     onChange={(e) => setForm((p) => ({ ...p, payeeType: e.target.value, createNewContractor: false }))}
                     style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", background: "#ffffff" }}
                   >
-                    <option value="contractor">Contractor</option>
+                    <option value="contractor">External payee</option>
                     <option value="employee">Employee</option>
                   </select>
                 </div>
@@ -1064,64 +1076,111 @@ export default function JobCommissionsModal({
                       ))}
                     </select>
                     <div style={{ fontSize: "11px", color: "#64748b", marginTop: "3px" }}>
-                      Projects into Salaries forecast (taxable, NIC-able &amp; pensionable, following base delivery split).
+                      Projects into a dedicated Employee commissions line in Salaries (taxable, NIC-able &amp; pensionable, leaving base salaries clean).
                     </div>
                   </div>
                 ) : (
-                  <div>
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "4px" }}>
-                      <label style={{ fontSize: "11.5px", fontWeight: 600, color: "#334155" }}>Contractor</label>
-                      <button
-                        type="button"
-                        onClick={() => setForm((p) => ({ ...p, createNewContractor: !p.createNewContractor }))}
-                        style={{ background: "none", border: "none", color: "#0047AB", fontSize: "11.5px", fontWeight: 600, cursor: "pointer", padding: 0 }}
-                      >
-                        {form.createNewContractor ? "Select existing contractor" : "+ New contractor"}
-                      </button>
+                  <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                      <label style={{ fontSize: "11.5px", fontWeight: 600, color: "#334155" }}>External payee (person or company)</label>
+                      {externalPayees.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setForm((p) => ({
+                              ...p,
+                              createNewContractor: !p.createNewContractor,
+                              externalPayeeName: p.createNewContractor ? externalPayees[0]?.name || "" : "",
+                              newContractorName: "",
+                            }))
+                          }
+                          style={{ background: "none", border: "none", color: "#0047AB", fontSize: "11.5px", fontWeight: 600, cursor: "pointer", padding: 0 }}
+                        >
+                          {form.createNewContractor ? "Choose saved external payee" : "+ New external payee"}
+                        </button>
+                      )}
                     </div>
-                    {!form.createNewContractor ? (
+                    {!form.createNewContractor && externalPayees.length > 0 ? (
                       <select
-                        value={form.outgoingItemId}
-                        onChange={(e) => setForm((p) => ({ ...p, outgoingItemId: e.target.value }))}
+                        value={form.externalPayeeName}
+                        onChange={(e) => {
+                          const name = e.target.value;
+                          const matched = externalPayees.find((ep) => ep.name === name);
+                          setForm((p) => ({
+                            ...p,
+                            externalPayeeName: name,
+                            ...(matched ? { costType: matched.defaultCostType || "delivery", newContractorVat: matched.vatApplicable || "No" } : {}),
+                          }));
+                        }}
                         style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", background: "#ffffff" }}
                       >
-                        <option value="">Select a contractor...</option>
+                        <option value="">Select an external payee...</option>
+                        {externalPayees.map((ep) => (
+                          <option key={ep.name} value={ep.name}>
+                            {ep.name}
+                          </option>
+                        ))}
                         {contractors.map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {c.name}{c.categoryName ? ` (${c.categoryName})` : ""}
+                          <option key={`legacy:${c.id}`} value={c.name}>
+                            {c.name}
                           </option>
                         ))}
                       </select>
                     ) : (
-                      <div style={{ display: "grid", gridTemplateColumns: "1fr 90px 95px", gap: "8px" }}>
-                        <input
-                          type="text"
-                          value={form.newContractorName}
-                          onChange={(e) => setForm((p) => ({ ...p, newContractorName: e.target.value }))}
-                          placeholder="New contractor name"
-                          style={{ padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px" }}
-                        />
-                        <select
-                          value={form.newContractorVat}
-                          onChange={(e) => setForm((p) => ({ ...p, newContractorVat: e.target.value }))}
-                          title="VAT applicable"
-                          style={{ padding: "7px 6px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px", background: "#ffffff" }}
-                        >
-                          <option value="No">VAT: No</option>
-                          <option value="Yes">VAT: Yes</option>
-                        </select>
-                        <input
-                          type="number"
-                          min="0"
-                          max="100"
-                          value={form.newContractorDeliveryPct}
-                          onChange={(e) => setForm((p) => ({ ...p, newContractorDeliveryPct: e.target.value }))}
-                          title="Cost of sales delivery %"
-                          placeholder="CoS %"
-                          style={{ padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px" }}
-                        />
-                      </div>
+                      <input
+                        type="text"
+                        value={form.createNewContractor ? form.newContractorName : form.externalPayeeName}
+                        onChange={(e) =>
+                          setForm((p) =>
+                            p.createNewContractor
+                              ? { ...p, newContractorName: e.target.value }
+                              : { ...p, externalPayeeName: e.target.value }
+                          )
+                        }
+                        placeholder="e.g. Noughts & Ones"
+                        style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", boxSizing: "border-box" }}
+                      />
                     )}
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 90px", gap: "8px" }}>
+                      <select
+                        value={form.costType}
+                        onChange={(e) => {
+                          const ct = e.target.value;
+                          const defId = ct === "non_delivery" ? activeData.settings?.nonDeliveryExpenseItemId : activeData.settings?.deliveryExpenseItemId;
+                          setForm((p) => ({ ...p, costType: ct, ...(defId ? { expenseItemId: defId } : {}) }));
+                        }}
+                        style={{ padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12px", background: "#ffffff" }}
+                      >
+                        <option value="delivery">Other costs - delivery</option>
+                        <option value="non_delivery">Other costs - non-delivery</option>
+                      </select>
+                      <select
+                        value={form.expenseItemId}
+                        onChange={(e) => {
+                          const chosen = expenseCategories.find((c) => c.id === e.target.value);
+                          setForm((p) => ({
+                            ...p,
+                            expenseItemId: e.target.value,
+                            ...(chosen ? { costType: chosen.costType || p.costType } : {}),
+                          }));
+                        }}
+                        style={{ padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12px", background: "#ffffff" }}
+                      >
+                        <option value="">Auto ({activeData.settings?.defaultExpenseCategory || "Referral fees"})</option>
+                        {expenseCategories.map((c) => (
+                          <option key={c.id} value={c.id}>{c.name}</option>
+                        ))}
+                      </select>
+                      <select
+                        value={form.newContractorVat}
+                        onChange={(e) => setForm((p) => ({ ...p, newContractorVat: e.target.value }))}
+                        title="VAT applicable"
+                        style={{ padding: "6px 6px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12px", background: "#ffffff" }}
+                      >
+                        <option value="No">VAT: No</option>
+                        <option value="Yes">VAT: Yes</option>
+                      </select>
+                    </div>
                   </div>
                 )}
               </div>

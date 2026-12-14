@@ -65,7 +65,7 @@ function formatRuleText(agr, currencySymbol, thousandsSeparator) {
 
 function formatPayeeType(payeeType) {
   if (payeeType === "employee") return "Employee";
-  if (payeeType === "contractor") return "Contractor";
+  if (payeeType === "contractor") return "External payee";
   return "Unlinked";
 }
 

@@ -1180,6 +1180,44 @@ export function buildPipelineTrendsWindowView({
     availableLeadSources.push({ key: NO_LEAD_SOURCE_KEY, label: NO_LEAD_SOURCE_LABEL });
   }
 
+  let topLeadSource = null;
+  if (currentPoint && Array.isArray(currentPoint.items) && currentPoint.items.length > 0) {
+    const lsMap = new Map();
+    for (const it of currentPoint.items) {
+      const sk = it.leadSourceKey || NO_LEAD_SOURCE_KEY;
+      const sl = it.leadSourceLabel || NO_LEAD_SOURCE_LABEL;
+      if (PROTOTYPE_KEYS.has(sk)) continue;
+      if (!lsMap.has(sk)) {
+        lsMap.set(sk, {
+          key: sk,
+          label: sl,
+          weightedTotal: 0,
+          unweightedTotal: 0,
+          dealCount: 0,
+        });
+      }
+      const entry = lsMap.get(sk);
+      entry.weightedTotal = round2_(entry.weightedTotal + (Number(it.weightedAmount) || 0));
+      entry.unweightedTotal = round2_(entry.unweightedTotal + (Number(it.unweightedAmount) || 0));
+      entry.dealCount++;
+    }
+    for (const entry of lsMap.values()) {
+      const val = safeWeighting === "unweighted" ? entry.unweightedTotal : entry.weightedTotal;
+      const cand = {
+        ...entry,
+        value: val,
+        sharePct: currentPrimaryTotal > 0 ? (val / currentPrimaryTotal) * 100 : 0,
+      };
+      if (
+        !topLeadSource ||
+        cand.value > topLeadSource.value ||
+        (cand.value === topLeadSource.value && cand.unweightedTotal > topLeadSource.unweightedTotal)
+      ) {
+        topLeadSource = cand;
+      }
+    }
+  }
+
   return {
     breakdown: safeBreakdown,
     weighting: safeWeighting,
@@ -1192,6 +1230,7 @@ export function buildPipelineTrendsWindowView({
     windowStartPoint,
     vsLastWeek: buildDeltaMetric_(currentPoint, previousPoint),
     vsWindowStart: buildDeltaMetric_(currentPoint, windowStartPoint),
+    topLeadSource,
     activeCategories,
     availableProductLines,
     availableLeadSources,

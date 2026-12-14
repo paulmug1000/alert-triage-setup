@@ -454,6 +454,7 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
         pension,
         notes,
         isPopulated: !!name,
+        isSystemCommissionRow: Boolean(relEmp?.raw_scalars?._isSystemCommissionRow),
       });
     }
 
@@ -494,6 +495,7 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
           pension: "",
         },
         isPopulated: true,
+        isSystemCommissionRow: Boolean(oe?.raw_scalars?._isSystemCommissionRow),
         _relEmp: oe,
       });
     }
@@ -737,7 +739,7 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
           !isActual && isoMonth && commMap && Object.prototype.hasOwnProperty.call(commMap, isoMonth)
             ? commMap[isoMonth]
             : null;
-        const commAmt = commEntry ? Math.round((Number(commEntry.totalCommission) || 0) * 100) / 100 : 0;
+        const commAmt = commEntry ? Math.round((Number(commEntry.commissionAmount ?? commEntry.totalCommission) || 0) * 100) / 100 : 0;
         const commBase = commAmt > 0 ? Math.round((Number(commEntry.baseSalary) || 0) * 100) / 100 : 0;
         const hasCommissionForecast = commAmt > 0;
         const isManualForecastOverride = Boolean(
@@ -749,6 +751,7 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
           sheetRow: emp.sheetRow,
           employeeUuid: emp.employeeUuid || null,
           name: emp.name,
+          isSystemCommissionRow: Boolean(emp.isSystemCommissionRow),
           isActual,
           isForecastOverride,
           isManualForecastOverride,
@@ -1938,7 +1941,7 @@ export function findForecastOnlyEmployeesInMonth_({
   for (let i = 0; i < 50; i++) {
     const empRow = employeesRows[i] || [];
     const name = String(empRow[0] || "").trim();
-    if (!name) continue;
+    if (!name || name.startsWith("Employee commissions (")) continue;
 
     const actRow = actualsRows[i] || [];
     const hasAnyActual = [0, 1, 2, 3, 4, 5, 6].some((k) => {

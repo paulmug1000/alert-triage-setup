@@ -71,7 +71,7 @@ function formatRuleText(agr, currencySymbol, thousandsSeparator) {
 
 function formatPayeeType(payeeType) {
   if (payeeType === "employee") return "Employee";
-  if (payeeType === "contractor") return "Contractor";
+  if (payeeType === "contractor") return "External payee";
   return "Unlinked";
 }
 
@@ -82,6 +82,9 @@ function buildSettingsFormState(settings) {
     enabled: s.enabled !== false,
     portalMenuVisible: String(s.portalMenuVisible || "auto"),
     defaultContractorCategory: String(s.defaultContractorCategory || "Commissions"),
+    defaultExpenseCategory: String(s.defaultExpenseCategory || "Referral fees"),
+    deliveryExpenseItemId: String(s.deliveryExpenseItemId || ""),
+    nonDeliveryExpenseItemId: String(s.nonDeliveryExpenseItemId || ""),
     defaultPayeeDeliveryPct:
       s.defaultPayeeDeliveryPct !== undefined
         ? String(Math.round(Number(s.defaultPayeeDeliveryPct) * 10000) / 100)
@@ -169,6 +172,8 @@ export default function CommissionsView({
     payeeType: "contractor",
     employeeId: "",
     outgoingItemId: "",
+    expenseItemId: "",
+    costType: "delivery",
     createNewContractor: false,
     newContractorName: "",
     newContractorVat: "No",
@@ -178,6 +183,7 @@ export default function CommissionsView({
     payeeType: "contractor",
     employeeId: "",
     outgoingItemId: "",
+    externalPayeeName: "",
     calcBasis: "pct_fee_revenue",
     ratePct: "10",
     fixedAmount: "",
@@ -206,6 +212,16 @@ export default function CommissionsView({
   const aliases = useMemo(() => (Array.isArray(data?.aliases) ? data.aliases : []), [data]);
   const employees = useMemo(() => (Array.isArray(data?.employees) ? data.employees : []), [data]);
   const contractors = useMemo(() => (Array.isArray(data?.contractors) ? data.contractors : []), [data]);
+  const expenseCategories = useMemo(() => (Array.isArray(data?.expenseCategories) ? data.expenseCategories : []), [data]);
+  const externalPayees = useMemo(() => (Array.isArray(data?.externalPayees) ? data.externalPayees : []), [data]);
+  const deliveryExpenseCategories = useMemo(
+    () => expenseCategories.filter((c) => c.costType !== "non_delivery"),
+    [expenseCategories]
+  );
+  const nonDeliveryExpenseCategories = useMemo(
+    () => expenseCategories.filter((c) => c.costType === "non_delivery"),
+    [expenseCategories]
+  );
   const deals = useMemo(() => (Array.isArray(data?.deals) ? data.deals : []), [data]);
   const summary = data?.summary || {
     totalPayable: 0,
@@ -394,6 +410,9 @@ export default function CommissionsView({
             enabled: Boolean(settingsForm.enabled),
             portalMenuVisible: settingsForm.portalMenuVisible,
             defaultContractorCategory: settingsForm.defaultContractorCategory.trim() || "Commissions",
+            defaultExpenseCategory: settingsForm.defaultExpenseCategory.trim() || "Referral fees",
+            deliveryExpenseItemId: settingsForm.deliveryExpenseItemId || null,
+            nonDeliveryExpenseItemId: settingsForm.nonDeliveryExpenseItemId || null,
             defaultPayeeDeliveryPct: Math.max(0, Math.min(100, Number(settingsForm.defaultPayeeDeliveryPct) || 0)) / 100,
             defaultPaymentTrigger: settingsForm.defaultPaymentTrigger,
             employeeTimingMode: settingsForm.employeeTimingMode,
@@ -426,6 +445,21 @@ export default function CommissionsView({
     setSavingAlias(true);
     setBanner(null);
     try {
+      const resolvedExternalName =
+        aliasForm.payeeType === "contractor"
+          ? (
+              aliasForm.createNewContractor
+                ? (aliasForm.newContractorName || aliasForm.aliasRaw).trim()
+                : externalPayees.find((ep) => ep.name === aliasForm.outgoingItemId)?.name ||
+                  contractors.find((c) => c.id === aliasForm.outgoingItemId)?.name ||
+                  aliasForm.newContractorName.trim() ||
+                  aliasForm.aliasRaw.trim()
+            )
+          : "";
+      const isUuidOutgoing =
+        aliasForm.payeeType === "contractor" &&
+        !aliasForm.createNewContractor &&
+        /^[0-9a-f-]{36}$/i.test(String(aliasForm.outgoingItemId || ""));
       const res = await fetch("/api/pma/commissions", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -436,11 +470,12 @@ export default function CommissionsView({
           aliasRaw: aliasForm.aliasRaw.trim(),
           payeeType: aliasForm.payeeType,
           employeeId: aliasForm.payeeType === "employee" ? aliasForm.employeeId : null,
-          outgoingItemId:
-            aliasForm.payeeType === "contractor" && !aliasForm.createNewContractor ? aliasForm.outgoingItemId : null,
-          ...(aliasForm.payeeType === "contractor" && aliasForm.createNewContractor
+          outgoingItemId: isUuidOutgoing ? aliasForm.outgoingItemId : null,
+          ...(aliasForm.payeeType === "contractor"
             ? {
-                newContractorName: (aliasForm.newContractorName || aliasForm.aliasRaw).trim(),
+                externalPayeeName: resolvedExternalName,
+                expenseItemId: aliasForm.expenseItemId || null,
+                costType: aliasForm.costType || "delivery",
                 newContractorVat: aliasForm.newContractorVat || "No",
               }
             : {}),
@@ -453,6 +488,8 @@ export default function CommissionsView({
         payeeType: "contractor",
         employeeId: "",
         outgoingItemId: "",
+        expenseItemId: "",
+        costType: "delivery",
         createNewContractor: false,
         newContractorName: "",
         newContractorVat: "No",
@@ -1095,7 +1132,7 @@ export default function CommissionsView({
               <form onSubmit={handleSaveSettings} style={{ background: "#ffffff", borderRadius: "8px", border: "1px solid #e2e8f0", padding: "18px 20px", display: "flex", flexDirection: "column", gap: "12px" }}>
                 <h3 style={{ margin: 0, fontSize: "15px", fontWeight: 700, color: "#1e293b" }}>Client commission rules</h3>
                 <p style={{ margin: 0, fontSize: "12.5px", color: "#64748b" }}>
-                  Configure default payment triggers, employee payroll cutoff timing, contractor payment lag, and Pulse Portal visibility.
+                  Configure default payment triggers, employee payroll cutoff timing, external payee payment lag, expense category routing, and Pulse Portal visibility.
                 </p>
 
                 <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "13px", fontWeight: 600, color: "#1e293b", cursor: isReadOnly ? "default" : "pointer" }}>
@@ -1165,7 +1202,7 @@ export default function CommissionsView({
                   </label>
 
                   <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "12px", fontWeight: 600, color: "#334155" }}>
-                    <span>Contractor payment lag (days)</span>
+                    <span>External payee payment lag (days)</span>
                     <input
                       type="number"
                       min={0}
@@ -1178,28 +1215,45 @@ export default function CommissionsView({
                   </label>
 
                   <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "12px", fontWeight: 600, color: "#334155" }}>
-                    <span>New contractor cost of sale %</span>
+                    <span>Default expense category name</span>
                     <input
-                      type="number"
-                      min={0}
-                      max={100}
-                      step="1"
+                      type="text"
                       disabled={isReadOnly}
-                      value={settingsForm.defaultPayeeDeliveryPct}
-                      onChange={(e) => setSettingsForm((p) => ({ ...p, defaultPayeeDeliveryPct: e.target.value }))}
+                      value={settingsForm.defaultExpenseCategory}
+                      onChange={(e) => setSettingsForm((p) => ({ ...p, defaultExpenseCategory: e.target.value }))}
+                      placeholder="Referral fees"
                       style={{ padding: "7px 9px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px" }}
                     />
                   </label>
 
-                  <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "12px", fontWeight: 600, color: "#334155", gridColumn: "1 / -1" }}>
-                    <span>Default contractor category</span>
-                    <input
-                      type="text"
+                  <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "12px", fontWeight: 600, color: "#334155" }}>
+                    <span>Delivery commissions category</span>
+                    <select
                       disabled={isReadOnly}
-                      value={settingsForm.defaultContractorCategory}
-                      onChange={(e) => setSettingsForm((p) => ({ ...p, defaultContractorCategory: e.target.value }))}
+                      value={settingsForm.deliveryExpenseItemId}
+                      onChange={(e) => setSettingsForm((p) => ({ ...p, deliveryExpenseItemId: e.target.value }))}
                       style={{ padding: "7px 9px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px" }}
-                    />
+                    >
+                      <option value="">Auto ({settingsForm.defaultExpenseCategory || "Referral fees"})</option>
+                      {deliveryExpenseCategories.map((cat) => (
+                        <option key={cat.id} value={cat.id}>{cat.name}</option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "12px", fontWeight: 600, color: "#334155" }}>
+                    <span>Non-delivery commissions category</span>
+                    <select
+                      disabled={isReadOnly}
+                      value={settingsForm.nonDeliveryExpenseItemId}
+                      onChange={(e) => setSettingsForm((p) => ({ ...p, nonDeliveryExpenseItemId: e.target.value }))}
+                      style={{ padding: "7px 9px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px" }}
+                    >
+                      <option value="">Auto ({settingsForm.defaultExpenseCategory || "Referral fees"} - non-delivery)</option>
+                      {nonDeliveryExpenseCategories.map((cat) => (
+                        <option key={cat.id} value={cat.id}>{cat.name}</option>
+                      ))}
+                    </select>
                   </label>
                 </div>
 
@@ -1220,17 +1274,17 @@ export default function CommissionsView({
               <div style={{ background: "#ffffff", borderRadius: "8px", border: "1px solid #e2e8f0", padding: "18px 20px", display: "flex", flexDirection: "column", gap: "12px" }}>
                 <h3 style={{ margin: 0, fontSize: "15px", fontWeight: 700, color: "#1e293b" }}>CRM payee name aliases</h3>
                 <p style={{ margin: 0, fontSize: "12.5px", color: "#64748b" }}>
-                  Map nicknames or trading names imported from CRM commission fields directly to an employee or contractor.
+                  Map nicknames or trading names imported from CRM commission fields directly to an employee or external payee.
                 </p>
 
                 {!isReadOnly && (
                   <form onSubmit={handleSaveAlias} style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 130px 1fr auto", gap: "8px", alignItems: "end" }}>
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 140px 1fr auto", gap: "8px", alignItems: "end" }}>
                       <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "11.5px", fontWeight: 600, color: "#334155" }}>
                         <span>CRM name</span>
                         <input
                           type="text"
-                          placeholder="e.g. Sam J"
+                          placeholder="e.g. N&O"
                           value={aliasForm.aliasRaw}
                           onChange={(e) => setAliasForm((p) => ({ ...p, aliasRaw: e.target.value }))}
                           style={{ padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px" }}
@@ -1243,12 +1297,12 @@ export default function CommissionsView({
                           onChange={(e) => setAliasForm((p) => ({ ...p, payeeType: e.target.value, createNewContractor: false }))}
                           style={{ padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px" }}
                         >
-                          <option value="contractor">Contractor</option>
+                          <option value="contractor">External payee</option>
                           <option value="employee">Employee</option>
                         </select>
                       </label>
                       <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "11.5px", fontWeight: 600, color: "#334155" }}>
-                        <span>{aliasForm.createNewContractor ? "New contractor name" : "Target payee"}</span>
+                        <span>{aliasForm.createNewContractor ? "New external payee name" : "Target payee"}</span>
                         {aliasForm.payeeType === "employee" ? (
                           <select
                             value={aliasForm.employeeId}
@@ -1263,7 +1317,7 @@ export default function CommissionsView({
                         ) : aliasForm.createNewContractor ? (
                           <input
                             type="text"
-                            placeholder={aliasForm.aliasRaw || "Contractor name"}
+                            placeholder={aliasForm.aliasRaw || "External payee name"}
                             value={aliasForm.newContractorName}
                             onChange={(e) => setAliasForm((p) => ({ ...p, newContractorName: e.target.value }))}
                             style={{ padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px" }}
@@ -1274,7 +1328,10 @@ export default function CommissionsView({
                             onChange={(e) => setAliasForm((p) => ({ ...p, outgoingItemId: e.target.value }))}
                             style={{ padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px" }}
                           >
-                            <option value="">Select contractor...</option>
+                            <option value="">Select external payee...</option>
+                            {externalPayees.map((ep) => (
+                              <option key={`ep:${ep.name}`} value={ep.name}>{ep.name}</option>
+                            ))}
                             {contractors.map((c) => (
                               <option key={c.id} value={c.id}>{c.name}</option>
                             ))}
@@ -1290,7 +1347,7 @@ export default function CommissionsView({
                       </button>
                     </div>
                     {aliasForm.payeeType === "contractor" && (
-                      <div style={{ display: "flex", gap: "12px", alignItems: "center", fontSize: "12px", color: "#475569" }}>
+                      <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", alignItems: "center", fontSize: "12px", color: "#475569" }}>
                         <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", cursor: "pointer" }}>
                           <input
                             type="checkbox"
@@ -1303,16 +1360,26 @@ export default function CommissionsView({
                               }))
                             }
                           />
-                          <span>Create new contractor inline</span>
+                          <span>New external payee name</span>
                         </label>
-                        {aliasForm.createNewContractor && (
+                        <select
+                          value={aliasForm.costType}
+                          onChange={(e) => setAliasForm((p) => ({ ...p, costType: e.target.value }))}
+                          style={{ padding: "3px 6px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "11.5px" }}
+                        >
+                          <option value="delivery">Other costs - delivery</option>
+                          <option value="non_delivery">Other costs - non-delivery</option>
+                        </select>
+                        {expenseCategories.length > 0 && (
                           <select
-                            value={aliasForm.newContractorVat}
-                            onChange={(e) => setAliasForm((p) => ({ ...p, newContractorVat: e.target.value }))}
+                            value={aliasForm.expenseItemId}
+                            onChange={(e) => setAliasForm((p) => ({ ...p, expenseItemId: e.target.value }))}
                             style={{ padding: "3px 6px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "11.5px" }}
                           >
-                            <option value="No">VAT: No</option>
-                            <option value="Yes">VAT: Yes</option>
+                            <option value="">Default category</option>
+                            {expenseCategories.map((cat) => (
+                              <option key={cat.id} value={cat.id}>{cat.name}</option>
+                            ))}
                           </select>
                         )}
                       </div>
@@ -1328,8 +1395,10 @@ export default function CommissionsView({
                   ) : (
                     aliases.map((al) => {
                       const empName = employees.find((e) => e.id === al.employeeId)?.name;
+                      const extName = al.targetPayeeName || data?.settings?.aliasTargetNames?.[al.aliasNormalized];
                       const contrName = contractors.find((c) => c.id === al.outgoingItemId)?.name;
-                      const targetLabel = empName || contrName || "Matched payee";
+                      const expName = expenseCategories.find((c) => c.id === al.outgoingItemId)?.name;
+                      const targetLabel = empName || extName || contrName || expName || "Matched payee";
                       return (
                         <div key={al.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "7px 10px", background: "#f8fafc", borderRadius: "6px", border: "1px solid #e2e8f0", fontSize: "12.5px" }}>
                           <div>
@@ -1422,7 +1491,7 @@ export default function CommissionsView({
                         const targetLabel =
                           rule.payeeType === "employee"
                             ? employees.find((e) => e.id === rule.employeeId)?.name || rule.payeeDisplayName || "Employee"
-                            : contractors.find((c) => c.id === rule.outgoingItemId)?.name || rule.payeeDisplayName || "Contractor";
+                            : rule.payeeDisplayName || expenseCategories.find((c) => c.id === rule.outgoingItemId)?.name || contractors.find((c) => c.id === rule.outgoingItemId)?.name || "External payee";
                         const rateLabel =
                           rule.calcBasis === "fixed_amount"
                             ? fmtMoney(rule.fixedAmount, currencySymbol, thousandsSeparator)
@@ -1497,7 +1566,7 @@ export default function CommissionsView({
                           onChange={(e) => setNewRuleForm((p) => ({ ...p, payeeType: e.target.value }))}
                           style={{ padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12px" }}
                         >
-                          <option value="contractor">Contractor</option>
+                          <option value="contractor">External payee</option>
                           <option value="employee">Employee</option>
                         </select>
                       </label>
@@ -1515,18 +1584,24 @@ export default function CommissionsView({
                             ))}
                           </select>
                         ) : (
-                          <select
-                            value={newRuleForm.outgoingItemId}
-                            onChange={(e) => setNewRuleForm((p) => ({ ...p, outgoingItemId: e.target.value }))}
+                          <input
+                            type="text"
+                            list="comm-external-payee-options"
+                            placeholder="External payee name..."
+                            value={newRuleForm.externalPayeeName}
+                            onChange={(e) => setNewRuleForm((p) => ({ ...p, externalPayeeName: e.target.value }))}
                             style={{ padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12px" }}
-                          >
-                            <option value="">Select contractor...</option>
-                            {contractors.map((c) => (
-                              <option key={c.id} value={c.id}>{c.name}</option>
-                            ))}
-                          </select>
+                          />
                         )}
                       </label>
+                      <datalist id="comm-external-payee-options">
+                        {externalPayees.map((ep) => (
+                          <option key={ep.name} value={ep.name} />
+                        ))}
+                        {contractors.map((c) => (
+                          <option key={c.id} value={c.name} />
+                        ))}
+                      </datalist>
                       <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "11.5px", fontWeight: 600, color: "#334155" }}>
                         <span>Basis</span>
                         <select
@@ -1589,20 +1664,20 @@ export default function CommissionsView({
                             setBanner({ type: "error", message: "Select a target employee for the lead-source rule." });
                             return;
                           }
-                          if (!isEmp && !newRuleForm.outgoingItemId) {
-                            setBanner({ type: "error", message: "Select a target contractor for the lead-source rule." });
+                          if (!isEmp && !String(newRuleForm.externalPayeeName || "").trim()) {
+                            setBanner({ type: "error", message: "Enter a target external payee for the lead-source rule." });
                             return;
                           }
                           const payeeDisplayName = isEmp
                             ? employees.find((e) => e.id === newRuleForm.employeeId)?.name || ""
-                            : contractors.find((c) => c.id === newRuleForm.outgoingItemId)?.name || "";
+                            : String(newRuleForm.externalPayeeName || "").trim();
                           const ruleObj = {
                             id: `lsr_${Date.now()}`,
                             leadSource: ls,
                             enabled: true,
                             payeeType: newRuleForm.payeeType,
                             employeeId: isEmp ? newRuleForm.employeeId : null,
-                            outgoingItemId: !isEmp ? newRuleForm.outgoingItemId : null,
+                            outgoingItemId: !isEmp ? (settingsForm.deliveryExpenseItemId || deliveryExpenseCategories[0]?.id || null) : null,
                             payeeDisplayName,
                             calcBasis: newRuleForm.calcBasis,
                             ratePct: newRuleForm.calcBasis === "fixed_amount" ? 0 : Math.max(0, Math.min(100, Number(newRuleForm.ratePct) || 0)) / 100,
@@ -1619,7 +1694,7 @@ export default function CommissionsView({
                             ...p,
                             leadSourceRules: [...(p.leadSourceRules || []), ruleObj],
                           }));
-                          setNewRuleForm((p) => ({ ...p, leadSource: "", fixedAmount: "" }));
+                          setNewRuleForm((p) => ({ ...p, leadSource: "", externalPayeeName: "", fixedAmount: "" }));
                           setBanner({ type: "success", message: "Lead-source rule added. Click Save CRM & lead-source rules to apply." });
                         }}
                         style={{ padding: "7px 12px", borderRadius: "6px", border: "1px solid #0047AB", background: "#eff6ff", color: "#0047AB", fontSize: "12px", fontWeight: 600, cursor: "pointer", height: "32px" }}

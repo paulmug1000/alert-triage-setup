@@ -73,14 +73,13 @@ export function PipelineTrendsKpiStrip({
   const nb = trendsView?.nbToFindCoverage;
   const hasNb = Boolean(nb?.hasNbToFind);
   const isFiltered = Boolean(trendsView?.isFiltered);
+  const topSource = trendsView?.topLeadSource || null;
 
   const deltaColor = (val) => {
     const n = Number(val) || 0;
     if (Math.abs(n) < 0.5) return "#475569";
     return n > 0 ? "#15803d" : "#b91c1c";
   };
-
-  const avgDealSize = cur && cur.dealCount > 0 ? cur.weightedTotal / cur.dealCount : 0;
 
   return (
     <div className="portal-kpi-grid" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(195px, 1fr))", gap: "10px" }}>
@@ -160,7 +159,7 @@ export function PipelineTrendsKpiStrip({
         )}
       </div>
 
-      {/* Card 4: New business to find coverage (or Pipeline mix if NB not used) */}
+      {/* Card 4: New business to find coverage (or Top lead source if NB not used) */}
       {hasNb ? (
         <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "9px 14px" }}>
           <div style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b" }}>
@@ -180,13 +179,26 @@ export function PipelineTrendsKpiStrip({
       ) : (
         <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "9px 14px" }}>
           <div style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b" }}>
-            Pipeline mix
+            Top lead source
           </div>
-          <div style={{ fontSize: "1.2rem", fontWeight: 700, color: "#0f172a", marginTop: "3px", fontVariantNumeric: "tabular-nums" }}>
-            {cur?.retainerCount || 0}R / {cur?.projectCount || 0}P
+          <div
+            style={{
+              fontSize: "1rem",
+              fontWeight: 700,
+              color: "#0f172a",
+              marginTop: "4px",
+              whiteSpace: "nowrap",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+            }}
+            title={topSource?.label || ""}
+          >
+            {topSource ? topSource.label : "—"}
           </div>
           <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px", fontVariantNumeric: "tabular-nums" }}>
-            Avg weighted deal: {fmtMoney(avgDealSize)}
+            {topSource
+              ? `${fmtMoney(topSource.value)} (${topSource.sharePct.toFixed(1)}%) · ${topSource.dealCount} ${topSource.dealCount === 1 ? "deal" : "deals"}`
+              : "No open pipeline deals"}
           </div>
         </div>
       )}

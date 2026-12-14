@@ -29,6 +29,7 @@ const {
   fetchClientReconciledBankTransactions,
 } = await import("../../services/bankTransactionsService.js");
 const {
+  matchAndRemoveFromUnreconPool,
   performTransactionsUpdate,
   resolveTargetBankTxnRow,
 } = await import("../../services/reconTransactionsMerge.js");
@@ -2196,4 +2197,346 @@ test("Recon Regression #7: autoReconcileClientBankTransactions preserves is_new 
     (it) => it.month_key === "2611" && it.item_type === "reconciled" && it.payee === "Courier Ltd"
   );
   assert.equal(courierRowAfter3?.is_new, false);
+});
+
+test("Recon Regression #8: performTransactionsUpdate & matchAndRemoveFromUnreconPool prevent false-positive clearing of unreconciled items", () => {
+  // 1. Thrive reproduction: already-reconciled 27-Nov Chat GPT (-£36) must NOT clear 12-Nov EB *CONNECTED (-£36)
+  const chatGptTx = {
+    id: "bt_chatgpt",
+    rowNum: 25,
+    date: "27-Nov-26",
+    accountName: "BUSINESS BUSINESS A/C THRIVE MARKE (7896)",
+    payee: "Chat GPT",
+    particulars: "INT'L XXXXXX0229  OPENAI *CHATGPT SUOPENAI.COM",
+    reference: "",
+    outAmount: 36,
+    inAmount: 0,
+    category: "Outgoings",
+    isReconciled: true,
+    isNew: false,
+  };
+  const connectedUnrecon = {
+    rowNum: 4,
+    date: "12-Nov-26",
+    accountName: "BUSINESS BUSINESS A/C THRIVE MARKE (7896)",
+    payee: "EB *CONNECTED 2026LONDON",
+    particulars: "EB *CONNECTED 2026LONDON",
+    reference: "",
+    amount: 36,
+    outAmount: 36,
+    inAmount: 0,
+    isNegative: true,
+    category: "Outgoings",
+  };
+  const motionflareUnrecon = {
+    rowNum: 5,
+    date: "20-Nov-26",
+    accountName: "BUSINESS BUSINESS A/C THRIVE MARKE (7896)",
+    payee: "Int L Motionflare A",
+    particulars: "INT'L XXXXXX5199  MOTIONFLARE  INC. MOTIONFLARE.A",
+    reference: "",
+    amount: 47.49,
+    outAmount: 47.49,
+    inAmount: 0,
+    isNegative: true,
+    category: "Outgoings",
+  };
+
+  const res1 = performTransactionsUpdate({
+    currentBankTxns: [chatGptTx],
+    currentUnreconItems: [connectedUnrecon, motionflareUnrecon],
+    incomingApiTxns: [{ ...chatGptTx, date: "2026-11-27" }],
+    defaultAccount: "BUSINESS BUSINESS A/C THRIVE MARKE (7896)",
+  });
+  assert.equal(res1.matchedFromUnreconCount, 0);
+  assert.equal(res1.newAddedCount, 0);
+  assert.equal(res1.nextUnreconItems.length, 2);
+  assert.equal(res1.nextBankTxns[0].isNew, false);
+
+  // 2. When Connected (£36) later arrives in Step 2, it clears Connected cleanly while Motionflare stays
+  const res2 = performTransactionsUpdate({
+    currentBankTxns: res1.nextBankTxns,
+    currentUnreconItems: res1.nextUnreconItems,
+    incomingApiTxns: [
+      { ...chatGptTx, date: "2026-11-27" },
+      {
+        date: "2026-11-12",
+        accountName: "BUSINESS BUSINESS A/C THRIVE MARKE (7896)",
+        payee: "Connected",
+        particulars: "EB *CONNECTED 2026LONDON",
+        reference: "",
+        outAmount: 36,
+        inAmount: 0,
+        category: "Outgoings",
+      },
+    ],
+    defaultAccount: "BUSINESS BUSINESS A/C THRIVE MARKE (7896)",
+  });
+  assert.equal(res2.newAddedCount, 1);
+  assert.equal(res2.matchedFromUnreconCount, 1);
+  assert.equal(res2.nextUnreconItems.length, 1);
+  assert.equal(res2.nextUnreconItems[0].payee, "Int L Motionflare A");
+  const connectedRow = res2.nextBankTxns.find((t) => t.payee === "Connected");
+  assert.equal(connectedRow?.isNew, true);
+
+  // 3. Additional Step 1 false-positive guards against already-reconciled exTx
+  // 3a. Fortnightly same vendor (£49.50 on 13-Nov vs 25-Nov)
+  const resFortnightly = performTransactionsUpdate({
+    currentBankTxns: [
+      {
+        date: "13-Nov-26",
+        accountName: "Main Bank",
+        payee: "T Varnham",
+        particulars: "T Varnham 16 Sandford",
+        outAmount: 49.5,
+        inAmount: 0,
+        category: "Contractors",
+        isReconciled: true,
+      },
+    ],
+    currentUnreconItems: [
+      {
+        date: "25-Nov-26",
+        accountName: "Main Bank",
+        payee: "T Varnham",
+        particulars: "T Varnham 16 Sandford",
+        amount: 49.5,
+        outAmount: 49.5,
+        inAmount: 0,
+        isNegative: true,
+      },
+    ],
+    incomingApiTxns: [
+      {
+        date: "2026-11-13",
+        accountName: "Main Bank",
+        payee: "T Varnham",
+        particulars: "T Varnham 16 Sandford",
+        outAmount: 49.5,
+        inAmount: 0,
+      },
+    ],
+    defaultAccount: "Main Bank",
+  });
+  assert.equal(resFortnightly.matchedFromUnreconCount, 0);
+  assert.equal(resFortnightly.nextUnreconItems.length, 1);
+
+  // 3b. Consecutive-day same vendor (£13.50 on 19-Nov vs 20-Nov)
+  const resConsecutive = performTransactionsUpdate({
+    currentBankTxns: [
+      {
+        date: "19-Nov-26",
+        accountName: "Main Bank",
+        payee: "Crewe Car Park",
+        particulars: "CREWE CAR PARK CREWE",
+        outAmount: 13.5,
+        inAmount: 0,
+        category: "Outgoings",
+        isReconciled: true,
+      },
+    ],
+    currentUnreconItems: [
+      {
+        date: "20-Nov-26",
+        accountName: "Main Bank",
+        payee: "Crewe Car Park",
+        particulars: "CREWE CAR PARK CREWE",
+        amount: 13.5,
+        outAmount: 13.5,
+        inAmount: 0,
+        isNegative: true,
+      },
+    ],
+    incomingApiTxns: [
+      {
+        date: "2026-11-19",
+        accountName: "Main Bank",
+        payee: "Crewe Car Park",
+        particulars: "CREWE CAR PARK CREWE",
+        outAmount: 13.5,
+        inAmount: 0,
+      },
+    ],
+    defaultAccount: "Main Bank",
+  });
+  assert.equal(resConsecutive.matchedFromUnreconCount, 0);
+  assert.equal(resConsecutive.nextUnreconItems.length, 1);
+
+  // 3c. Same-day same vendor distinct card auth refs (£25.00 Amazon)
+  const resSameDayDiffRef = performTransactionsUpdate({
+    currentBankTxns: [
+      {
+        date: "17-Nov-26",
+        accountName: "Main Bank",
+        payee: "Amazon",
+        particulars: "AMAZON UK* 4R3Z049LONDON",
+        outAmount: 25,
+        inAmount: 0,
+        category: "Outgoings",
+        isReconciled: true,
+      },
+    ],
+    currentUnreconItems: [
+      {
+        date: "17-Nov-26",
+        accountName: "Main Bank",
+        payee: "Amazon",
+        particulars: "AMAZON UK* WF8I27WLONDON",
+        amount: 25,
+        outAmount: 25,
+        inAmount: 0,
+        isNegative: true,
+      },
+    ],
+    incomingApiTxns: [
+      {
+        date: "2026-11-17",
+        accountName: "Main Bank",
+        payee: "Amazon",
+        particulars: "AMAZON UK* 4R3Z049LONDON",
+        outAmount: 25,
+        inAmount: 0,
+      },
+    ],
+    defaultAccount: "Main Bank",
+  });
+  assert.equal(resSameDayDiffRef.matchedFromUnreconCount, 0);
+  assert.equal(resSameDayDiffRef.nextUnreconItems.length, 1);
+
+  // 3d. Same-day different vendor same amount (£36.00)
+  const resSameDayDiffVendor = performTransactionsUpdate({
+    currentBankTxns: [
+      {
+        date: "12-Nov-26",
+        accountName: "Main Bank",
+        payee: "Chat GPT",
+        particulars: "OPENAI *CHATGPT",
+        outAmount: 36,
+        inAmount: 0,
+        category: "Outgoings",
+        isReconciled: true,
+      },
+    ],
+    currentUnreconItems: [
+      {
+        date: "12-Nov-26",
+        accountName: "Main Bank",
+        payee: "EB *CONNECTED 2026LONDON",
+        particulars: "EB *CONNECTED 2026LONDON",
+        amount: 36,
+        outAmount: 36,
+        inAmount: 0,
+        isNegative: true,
+      },
+    ],
+    incomingApiTxns: [
+      {
+        date: "2026-11-12",
+        accountName: "Main Bank",
+        payee: "Chat GPT",
+        particulars: "OPENAI *CHATGPT",
+        outAmount: 36,
+        inAmount: 0,
+      },
+    ],
+    defaultAccount: "Main Bank",
+  });
+  assert.equal(resSameDayDiffVendor.matchedFromUnreconCount, 0);
+  assert.equal(resSameDayDiffVendor.nextUnreconItems.length, 1);
+
+  // 4. Genuine exact duplicate in Step 1 DOES clear
+  const resExactDup = performTransactionsUpdate({
+    currentBankTxns: [chatGptTx],
+    currentUnreconItems: [
+      {
+        date: "27-Nov-26",
+        accountName: "BUSINESS BUSINESS A/C THRIVE MARKE (7896)",
+        payee: "Chat GPT",
+        particulars: "INT'L XXXXXX0229  OPENAI *CHATGPT SUOPENAI.COM",
+        amount: 36,
+        outAmount: 36,
+        inAmount: 0,
+        isNegative: true,
+      },
+    ],
+    incomingApiTxns: [{ ...chatGptTx, date: "2026-11-27" }],
+    defaultAccount: "BUSINESS BUSINESS A/C THRIVE MARKE (7896)",
+  });
+  assert.equal(resExactDup.matchedFromUnreconCount, 1);
+  assert.equal(resExactDup.nextUnreconItems.length, 0);
+
+  // 5. Step 1A (pasted unreconciled row with isReconciled: false) DOES clear when reconciled incoming arrives
+  const resPastedUnrec = performTransactionsUpdate({
+    currentBankTxns: [
+      {
+        id: "unrec_only_5",
+        date: "20-Nov-26",
+        accountName: "Main Bank",
+        payee: "Int L Motionflare A",
+        particulars: "INT'L XXXXXX5199 MOTIONFLARE INC.",
+        outAmount: 47.49,
+        inAmount: 0,
+        category: "Outgoings",
+        isReconciled: false,
+        source: "unreconciled_pasted",
+      },
+    ],
+    currentUnreconItems: [motionflareUnrecon],
+    incomingApiTxns: [
+      {
+        date: "2026-11-20",
+        accountName: "Main Bank",
+        payee: "Motionflare",
+        particulars: "INT'L XXXXXX5199  MOTIONFLARE  INC. MOTIONFLARE.A",
+        outAmount: 47.49,
+        inAmount: 0,
+      },
+    ],
+    defaultAccount: "Main Bank",
+  });
+  assert.equal(resPastedUnrec.matchedFromUnreconCount, 1);
+  assert.equal(resPastedUnrec.nextUnreconItems.length, 0);
+  assert.equal(resPastedUnrec.nextBankTxns[0]?.isNew, true);
+
+  // 6. Non-cash Step 2b guard: unrelated different-day same-amount non-cash item must NOT clear
+  const resNonCash = performTransactionsUpdate({
+    currentBankTxns: [],
+    currentUnreconItems: [
+      {
+        date: "12-Nov-26",
+        accountName: "Corporate Card",
+        isNonCash: true,
+        payee: "Card Vendor B",
+        particulars: "Card Vendor B",
+        amount: 36,
+        outAmount: 36,
+        inAmount: 0,
+        isNegative: true,
+      },
+    ],
+    incomingApiTxns: [],
+    incomingNonCashTxns: [
+      {
+        date: "2026-11-27",
+        accountName: "Corporate Card",
+        isNonCash: true,
+        payee: "Card Vendor A",
+        particulars: "Card Vendor A",
+        outAmount: 36,
+        inAmount: 0,
+      },
+    ],
+    defaultAccount: "Main Bank",
+  });
+  assert.equal(resNonCash.matchedNonCashCount, 0);
+  assert.equal(resNonCash.nextUnreconItems.length, 1);
+
+  // 7. Direct matchAndRemoveFromUnreconPool default threshold check
+  const directPool = [{ ...connectedUnrecon }];
+  const directMatched = matchAndRemoveFromUnreconPool(
+    { ...chatGptTx, date: "2026-11-27" },
+    directPool
+  );
+  assert.equal(directMatched, null);
+  assert.equal(directPool.length, 1);
 });

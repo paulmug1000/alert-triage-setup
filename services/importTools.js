@@ -1145,9 +1145,10 @@ export async function handleProcessPayrollDocument(req, res, sheets) {
         .eq("client_id", payrollSupaCtx.clientId)
         .order("sheet_row_num", { ascending: true });
       if (Array.isArray(relEmpRows) && relEmpRows.length > 0) {
-        const maxRow = Math.max(53, ...relEmpRows.map((e) => Number(e.sheet_row_num) || 0));
+        const realEmpRows = relEmpRows.filter((e) => !e?.raw_scalars?._isSystemCommissionRow);
+        const maxRow = Math.max(53, ...realEmpRows.map((e) => Number(e.sheet_row_num) || 0));
         allEmployeeNames = Array(Math.max(0, maxRow - 3)).fill("");
-        for (const e of relEmpRows) {
+        for (const e of realEmpRows) {
           const idx = Number(e.sheet_row_num) - 4;
           const nm = String(e.employee_name || e.raw_scalars?.["0"] || "").trim();
           if (idx >= 0 && idx < allEmployeeNames.length && nm) {
@@ -1731,13 +1732,14 @@ export async function handleProcessTimeDocument(req, res, sheets) {
         if (sbEmp) {
           const { data: fallbackEmps } = await sbEmp
             .from("pulse_employees")
-            .select("employee_name, sheet_row_num")
+            .select("employee_name, raw_scalars, sheet_row_num")
             .eq("client_id", supaCtx.clientId)
             .order("sheet_row_num", { ascending: true })
             .order("id", { ascending: true });
           const seen = new Set();
           allEmployeeNames = [];
           for (const emp of fallbackEmps || []) {
+            if (emp?.raw_scalars?._isSystemCommissionRow) continue;
             const nm = String(emp?.employee_name || "").trim();
             if (!nm || seen.has(nm.toLowerCase())) continue;
             seen.add(nm.toLowerCase());

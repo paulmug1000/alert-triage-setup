@@ -2344,6 +2344,7 @@ export async function importPayrollMonthDirect({
   const empByRow = new Map();
   const empByName = new Map();
   for (const e of empRows || []) {
+    if (e?.raw_scalars?._isSystemCommissionRow) continue;
     const rN = Number(e.sheet_row_num);
     if (Number.isInteger(rN) && rN >= 4) empByRow.set(rN, e);
     const nm = String(e.employee_name || e.raw_scalars?.["0"] || "").trim().toLowerCase();
@@ -2385,9 +2386,13 @@ export async function importPayrollMonthDirect({
     if (!targetYm || !rawScalars || typeof rawScalars !== "object") return null;
     const fcOv = rawScalars._forecastOverrideMonths;
     const commByYm = rawScalars._commissionForecastByYm;
+    const splitByYm = rawScalars._payrollCommissionSplitByYm;
+    const actCommByYm = rawScalars._actualCommissionByYm;
     const hasFc = Boolean(fcOv && typeof fcOv === "object" && Object.prototype.hasOwnProperty.call(fcOv, targetYm));
     const hasComm = Boolean(commByYm && typeof commByYm === "object" && Object.prototype.hasOwnProperty.call(commByYm, targetYm));
-    if (!hasFc && !hasComm) {
+    const hasSplit = Boolean(splitByYm && typeof splitByYm === "object" && Object.prototype.hasOwnProperty.call(splitByYm, targetYm));
+    const hasActComm = Boolean(actCommByYm && typeof actCommByYm === "object" && Object.prototype.hasOwnProperty.call(actCommByYm, targetYm));
+    if (!hasFc && !hasComm && !hasSplit && !hasActComm) {
       return null;
     }
     const nextRaw = { ...rawScalars };
@@ -2407,6 +2412,24 @@ export async function importPayrollMonthDirect({
         nextRaw._commissionForecastByYm = nextComm;
       } else {
         delete nextRaw._commissionForecastByYm;
+      }
+    }
+    if (hasSplit) {
+      const nextSplit = { ...splitByYm };
+      delete nextSplit[targetYm];
+      if (Object.keys(nextSplit).length > 0) {
+        nextRaw._payrollCommissionSplitByYm = nextSplit;
+      } else {
+        delete nextRaw._payrollCommissionSplitByYm;
+      }
+    }
+    if (hasActComm) {
+      const nextActComm = { ...actCommByYm };
+      delete nextActComm[targetYm];
+      if (Object.keys(nextActComm).length > 0) {
+        nextRaw._actualCommissionByYm = nextActComm;
+      } else {
+        delete nextRaw._actualCommissionByYm;
       }
     }
     return nextRaw;
@@ -2583,8 +2606,10 @@ export async function importPayrollMonthDirect({
 
   // Clear temporary forecast overrides on employees absent from the imported payroll document
   // so Row 55 totals match the imported payroll and missing employees are surfaced for resolution.
+  // For `_isSystemCommissionRow` rows, also strip settled actual commission split for `targetYm` so re-importing payroll never double-counts.
   for (const e of empRows || []) {
     if (!e?.id || writtenEmpIds.has(e.id)) continue;
+    const isSysCommRow = Boolean(e?.raw_scalars?._isSystemCommissionRow);
     const nextRawScalarsAbsent = clearTargetYmForecastOverrideTag_(e.raw_scalars);
     if (!nextRawScalarsAbsent) continue;
 
@@ -2600,15 +2625,23 @@ export async function importPayrollMonthDirect({
       ymLookup: ymLookups.Salaries,
     });
     for (let k = 0; k < 7; k++) {
-      applyNormalizedCellWrite_(
-        absentOverrides,
-        absentFormulas,
-        String(startColIdx0 + k),
-        "Salaries",
-        absentRowNum - 1,
-        startColIdx0 + k,
-        ""
-      );
+      if (isSysCommRow) {
+        delete absentOverrides[String(startColIdx0 + k)];
+        delete absentFormulas[String(startColIdx0 + k)];
+      } else {
+        applyNormalizedCellWrite_(
+          absentOverrides,
+          absentFormulas,
+          String(startColIdx0 + k),
+          "Salaries",
+          absentRowNum - 1,
+          startColIdx0 + k,
+          ""
+        );
+      }
+    }
+    if (isSysCommRow && absentNotes[String(startColIdx0)]) {
+      delete absentNotes[String(startColIdx0)];
     }
     const absentSplit = splitEntityFormulasAndNotes({
       entityType: "employee",

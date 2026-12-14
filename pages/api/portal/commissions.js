@@ -183,6 +183,7 @@ export default async function handler(req, res) {
         clientId: resolvedClientUuid,
         clientName: resolvedClientName,
         overrides: body.overrides,
+        payrollSplitMonthYm: body.payrollSplitMonthYm || "",
       });
       logAction = "Commission Instalments Updated";
     } else if (action === "upsert_commission") {

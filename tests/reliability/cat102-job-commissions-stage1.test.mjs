@@ -525,15 +525,22 @@ describe("Cat102 — Job & Retainer Commissions (Stage 1)", () => {
       },
     });
 
-    const { data: empAfter } = await sb.from("pulse_employees").select("*").eq("id", empId).single();
-    // Actual April payroll was NOT overwritten!
+    const { data: allEmpsAfter } = await sb.from("pulse_employees").select("*").eq("client_id", clientId);
+    const empAfter = allEmpsAfter.find((e) => e.id === empId);
+    const sysDelAfter = allEmpsAfter.find((e) => e.raw_scalars?._isSystemCommissionRow && e.raw_scalars?._commissionDeliveryBucket === "delivery");
+    const sysNonDelAfter = allEmpsAfter.find((e) => e.raw_scalars?._isSystemCommissionRow && e.raw_scalars?._commissionDeliveryBucket === "non_delivery");
+    // Individual employee row stays 100% pure base salary (never polluted with forecast commission overrides!)
     assert.equal(empAfter.monthly_ym_overrides["2026-04:salary"], 4000);
-    // Forecast May payroll = 4000 base + 1000 commission = 5000, with recalculated UK Er NIC / Pension / PAYE
-    assert.equal(empAfter.monthly_ym_overrides["2026-05:salary"], 5000);
-    assert.ok(empAfter.monthly_ym_overrides["2026-05:er_nic"] > 680);
-    assert.ok(empAfter.monthly_ym_overrides["2026-05:er_pension"] > 0);
-    assert.equal(empAfter.raw_scalars._forecastOverrideMonths["2026-05"].managedByCommissions, true);
-    assert.ok(String(empAfter.field_notes["ym:2026-05:salary"]).includes("[Auto Commission]"));
+    assert.equal(empAfter.monthly_ym_overrides["2026-05:salary"], undefined);
+    // Dedicated system commission rows receive the 50/50 marginal tax split in forecast month 2026-05
+    assert.ok(sysDelAfter && sysNonDelAfter);
+    assert.equal(sysDelAfter.monthly_ym_overrides["2026-05:salary"], 500);
+    assert.equal(sysNonDelAfter.monthly_ym_overrides["2026-05:salary"], 500);
+    assert.equal(sysDelAfter.monthly_ym_overrides["2026-04:salary"], undefined);
+    assert.ok(sysDelAfter.monthly_ym_overrides["2026-05:er_nic"] > 65);
+    assert.ok(sysDelAfter.monthly_ym_overrides["2026-05:er_pension"] > 0);
+    assert.equal(sysDelAfter.raw_scalars._forecastOverrideMonths["2026-05"].managedByCommissions, true);
+    assert.ok(String(sysDelAfter.field_notes["ym:2026-05:salary"]).includes("[Auto Commission]"));
 
     // 2. Add Contractor 10% commission on Pipeline job (8000 * 10% * 50% likelihood = 400 effective in 2026-06)
     const contrUpsert = await upsertClientJobCommission({
@@ -586,17 +593,21 @@ describe("Cat102 — Job & Retainer Commissions (Stage 1)", () => {
       supabase: sb,
       overrides: [{ id: mayInst.id, overrideYm: "2026-07" }],
     });
-    const { data: empMoved } = await sb.from("pulse_employees").select("*").eq("id", empId).single();
-    assert.equal(empMoved.monthly_ym_overrides["2026-05:salary"], undefined);
-    assert.equal(empMoved.monthly_ym_overrides["2026-07:salary"], 5000);
+    const { data: sysDelMoved } = await sb.from("pulse_employees").select("*").eq("id", sysDelAfter.id).single();
+    const { data: sysNonDelMoved } = await sb.from("pulse_employees").select("*").eq("id", sysNonDelAfter.id).single();
+    assert.equal(sysDelMoved.monthly_ym_overrides["2026-05:salary"], undefined);
+    assert.equal(sysDelMoved.monthly_ym_overrides["2026-07:salary"], 500);
+    assert.equal(sysNonDelMoved.monthly_ym_overrides["2026-07:salary"], 500);
 
     // 4. Delete commissions -> clean restoration of both Salaries and Outgoings
     await deleteClientJobCommission({ clientId, clientName: "Beta Agency", commissionId: empUpsert.commissionId, supabase: sb });
     await deleteClientJobCommission({ clientId, clientName: "Beta Agency", commissionId: contrUpsert.commissionId, supabase: sb });
 
+    const { data: sysDelClean } = await sb.from("pulse_employees").select("*").eq("id", sysDelAfter.id).maybeSingle();
     const { data: empClean } = await sb.from("pulse_employees").select("*").eq("id", empId).single();
     const { data: contrClean } = await sb.from("pulse_outgoing_items").select("*").eq("id", contrId).single();
     const { data: entriesClean } = await sb.from("pulse_contractor_entries").select("*").eq("outgoing_item_id", contrId);
+    assert.equal(sysDelClean, null);
     assert.equal(empClean.monthly_ym_overrides["2026-07:salary"], undefined);
     assert.equal(contrClean.monthly_ym_amounts["2026-06"], 500);
     assert.equal(entriesClean.length, 0);

@@ -44,6 +44,9 @@ import {
 } from "../nativeAccountingPullService.js";
 import { computeAndPersistNativeMasterComparisons, invalidateClientNativeMasterCompCache } from "../nativeMasterComparisonService.js";
 import { invalidateClientActivityCache } from "../activityService.js";
+import { reconcileClientContractorCommissionBills } from "../commissionsService.js";
+import { recalculateClientPureRelational } from "../calcEngine/pureRelationalCalcEngine.js";
+import { scheduleOutboundSheetBridgeSync } from "../clientSheetBridgeService.js";
 import { colIdxForMonth36 } from "../calcEngine/outgoingsCalc.js";
 import { parseOutgoingPeriodTransactionsJson, serializeOutgoingPeriodTransactionsJson } from "../stage3SchemaStatus.js";
 import { dateToSerial, formatGasDate } from "../utils/sheetValueUtils.js";
@@ -1175,6 +1178,39 @@ export async function syncExpenseTransactionBreakdownPureEntity(
       automationLogs,
       dryRun: false,
     });
+
+    if (ctx?.clientId) {
+      try {
+        const commRes = await reconcileClientContractorCommissionBills({
+          clientId: ctx.clientId,
+          clientName: ctx.clientName || "",
+          liveExpenseTransactions: expenseRows,
+          dryRun: false,
+        });
+        if ((commRes.dirtyDomains?.length > 0 || (commRes.matchedCount || 0) > 0 || (commRes.paidUpgradeCount || 0) > 0)) {
+          await recalculateClientPureRelational({
+            clientId: ctx.clientId,
+            clientName: ctx.clientName || "",
+            persist: true,
+          }).catch((e) => {
+            console.warn(`[Pure 3A] Post-expense commission recalc warning (${ctx?.clientName || ""}):`, e?.message || e);
+          });
+          const effectiveBridgeOff =
+            String(ctx?.sheetBridgeMode || "").trim().toLowerCase() === "off" ||
+            Boolean(ctx?._suppressBridgeOutbound);
+          if (!effectiveBridgeOff && commRes.dirtyDomains?.length > 0) {
+            const bridgeTabs = [];
+            if (commRes.dirtyDomains.includes("salaries")) bridgeTabs.push("Salaries");
+            if (commRes.dirtyDomains.includes("outgoings")) bridgeTabs.push("Outgoings", "OutgNotes");
+            if (bridgeTabs.length > 0) {
+              scheduleOutboundSheetBridgeSync(ctx.clientName, bridgeTabs);
+            }
+          }
+        }
+      } catch (commErr) {
+        console.warn(`[Pure 3A] Non-fatal expense commission bill match warning (${ctx?.clientName || ""}):`, commErr?.message || commErr);
+      }
+    }
 
     if (!Array.isArray(releasedQuarantineCategoriesOverride) && pendingReleasedCategories.length > 0 && ctx?.clientName) {
       await acknowledgeReleasedQuarantineCategories(ctx.clientName, pendingReleasedCategories).catch(() => {});

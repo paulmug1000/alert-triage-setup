@@ -1758,6 +1758,22 @@ export default function SalariesView({
           <CellNoteIndicator note={emp.notes?.name} />
           <div style={{ display: "flex", alignItems: "center", gap: "4px", flexWrap: "wrap" }}>
             <span>{emp.name}</span>
+            {emp.isSystemCommissionRow && (
+              <span
+                title="Managed automatically by job commissions"
+                style={{
+                  fontSize: "9px",
+                  fontWeight: 700,
+                  background: "#eef2ff",
+                  color: "#4338ca",
+                  padding: "1px 4px",
+                  borderRadius: "4px",
+                  border: "1px solid #c7d2fe",
+                }}
+              >
+                Auto
+              </span>
+            )}
             {isFormer && (
               <span
                 style={{
@@ -1817,23 +1833,25 @@ export default function SalariesView({
         </td>
         {isAdmin && (
           <td style={{ padding: "5px 3px", textAlign: "center" }}>
-            <button
-              type="button"
-              onClick={() => setEditingEmployee({ ...emp })}
-              style={{
-                background: "#f1f5f9",
-                border: "1px solid #cbd5e1",
-                borderRadius: "4px",
-                padding: "2px 5px",
-                fontSize: "11px",
-                cursor: "pointer",
-                color: "#0047AB",
-                fontWeight: 600,
-              }}
-              title="Edit employee metadata"
-            >
-              ✎
-            </button>
+            {!emp.isSystemCommissionRow && (
+              <button
+                type="button"
+                onClick={() => setEditingEmployee({ ...emp })}
+                style={{
+                  background: "#f1f5f9",
+                  border: "1px solid #cbd5e1",
+                  borderRadius: "4px",
+                  padding: "2px 5px",
+                  fontSize: "11px",
+                  cursor: "pointer",
+                  color: "#0047AB",
+                  fontWeight: 600,
+                }}
+                title="Edit employee metadata"
+              >
+                ✎
+              </button>
+            )}
           </td>
         )}
       </tr>

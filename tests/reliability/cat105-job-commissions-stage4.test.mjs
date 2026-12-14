@@ -402,7 +402,9 @@ test("Cat105.3: reconcileClientCrmCommissions imports CRM fields, resolves alias
   const agrC = stub.tables.pulse_job_commissions.find((a) => a.job_id === jobCId);
   assert.equal(agrC.source, "lead_source_rule");
   assert.equal(agrC.payee_type, "contractor");
-  assert.equal(agrC.outgoing_item_id, contrId);
+  assert.equal(agrC.payee_display_name, "Partner Co");
+  const agrCOutItem = stub.tables.pulse_outgoing_items.find((o) => o.id === agrC.outgoing_item_id);
+  assert.equal(agrCOutItem?.section, "expense");
   assert.equal(agrC.rate_pct, 0.08);
 
   const agrD = stub.tables.pulse_job_commissions.find((a) => a.job_id === jobDId);
@@ -410,8 +412,11 @@ test("Cat105.3: reconcileClientCrmCommissions imports CRM fields, resolves alias
   assert.equal(agrD.fixed_amount, 400);
 
   // Employee projection on Job A (£1,000) + preserved manual agreement on Job D (£400) = £1,400 in 2026-11
+  // lands on the dedicated system commission row while empRow stays 100% pure base salary.
   const empRow = stub.tables.pulse_employees.find((e) => e.id === empId);
-  assert.equal(empRow.raw_scalars._commissionForecastByYm["2026-11"].commissionAmount, 1400);
+  const sysCommRow = stub.tables.pulse_employees.find((e) => e.raw_scalars?._isSystemCommissionRow);
+  assert.equal(empRow.raw_scalars?._commissionForecastByYm, undefined);
+  assert.equal(sysCommRow.raw_scalars._commissionForecastByYm["2026-11"].commissionAmount, 1400);
 
   // Idempotency: 2nd run must make zero writes
   const res2 = await reconcileClientCrmCommissions({
@@ -423,7 +428,7 @@ test("Cat105.3: reconcileClientCrmCommissions imports CRM fields, resolves alias
   assert.equal(res2.updatedCount, 0);
 });
 
-test("Cat105.4: upsertClientCommissionPayeeAlias creates contractor inline, links unlinked CRM agreements & projects PLACE-COMM blocks to Outgoings", async () => {
+test("Cat105.4: upsertClientCommissionPayeeAlias registers external payee, links unlinked CRM agreements & projects to Outgoings expense row", async () => {
   const { invalidateTenantKeyInfoCache } = await import("../../services/tenantKeyInfoService.js");
   const { upsertClientCommissionPayeeAlias } = await import("../../services/commissionsService.js");
 
@@ -443,7 +448,7 @@ test("Cat105.4: upsertClientCommissionPayeeAlias creates contractor inline, link
         key_info_extra: {
           commissions: {
             enabled: true,
-            defaultContractorCategory: "Commissions",
+            defaultExpenseCategory: "Referral fees",
             contractorLagDays: 0,
           },
         },
@@ -491,16 +496,19 @@ test("Cat105.4: upsertClientCommissionPayeeAlias creates contractor inline, link
 
   const updatedAgr = stub.tables.pulse_job_commissions.find((a) => a.id === unlCommId);
   assert.equal(updatedAgr.payee_type, "contractor");
+  assert.equal(updatedAgr.payee_display_name, "Sam J Consulting Ltd");
   assert.ok(updatedAgr.outgoing_item_id);
 
-  const createdContr = stub.tables.pulse_outgoing_items.find((c) => c.id === updatedAgr.outgoing_item_id);
-  assert.equal(createdContr.name, "Sam J Consulting Ltd");
-  assert.equal(createdContr.monthly_ym_amounts["2026-11"], 750);
+  const createdExpCat = stub.tables.pulse_outgoing_items.find((c) => c.id === updatedAgr.outgoing_item_id);
+  assert.equal(createdExpCat.section, "expense");
+  assert.equal(createdExpCat.name, "Referral fees");
+  assert.equal(createdExpCat.monthly_ym_amounts["2026-11"], 750);
+  assert.ok(String(createdExpCat.field_notes["ym:2026-11"] || "").includes("Sam J Consulting Ltd"));
 
-  const commEntries = stub.tables.pulse_contractor_entries.filter((e) => e.managed_by_commissions);
-  assert.equal(commEntries.length, 1);
-  assert.equal(commEntries[0].amount, 750);
-  assert.ok(String(commEntries[0].external_app_id).startsWith("PLACE-COMM-"));
+  // External payee registered in tenant_key_info without polluting Outgoings -> Contractors
+  const kiComm = stub.tables.tenant_key_info[0].key_info_extra.commissions;
+  assert.ok(kiComm.externalPayees.some((ep) => ep.name === "Sam J Consulting Ltd"));
+  assert.equal(stub.tables.pulse_contractor_entries.length, 0);
 });
 
 test("Cat105.5: checkUnlinkedCommissionPayees_ groups unlinked agreements, classifies action_required, and enforces Senior (Restricted) redaction", async () => {

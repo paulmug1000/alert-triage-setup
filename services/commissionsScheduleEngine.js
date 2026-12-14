@@ -114,6 +114,15 @@ export function normalizeClientCommissionsConfig(rawConfig = null) {
   const defaultPayeeDeliveryPct = Math.max(0, Math.min(1, delRaw > 1 ? delRaw / 100 : delRaw));
   const defaultContractorCategory =
     String(src.defaultContractorCategory || "Commissions").trim().slice(0, 80) || "Commissions";
+  const defaultExpenseCategory =
+    String(src.defaultExpenseCategory || "Referral fees").trim().slice(0, 80) || "Referral fees";
+  const UUID_STR_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const deliveryExpenseItemId = UUID_STR_RE.test(String(src.deliveryExpenseItemId || "").trim())
+    ? String(src.deliveryExpenseItemId).trim()
+    : null;
+  const nonDeliveryExpenseItemId = UUID_STR_RE.test(String(src.nonDeliveryExpenseItemId || "").trim())
+    ? String(src.nonDeliveryExpenseItemId).trim()
+    : null;
   const triggerCand = String(src.defaultPaymentTrigger || "on_client_payment").trim();
   const defaultPaymentTrigger = VALID_PAYMENT_TRIGGERS.has(triggerCand) ? triggerCand : "on_client_payment";
   const empModeCand = String(src.employeeTimingMode || "cutoff_day").trim();
@@ -136,7 +145,42 @@ export function normalizeClientCommissionsConfig(rawConfig = null) {
     commissionTerms: String(rawCfm.commissionTerms || "").trim().slice(0, 160),
   };
 
-  const UUID_STR_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const rawExtPayees = Array.isArray(src.externalPayees) ? src.externalPayees.slice(0, 200) : [];
+  const externalPayees = [];
+  const seenPayeeNorms = new Set();
+  for (let i = 0; i < rawExtPayees.length; i++) {
+    const ep = rawExtPayees[i];
+    if (!ep || typeof ep !== "object" || Array.isArray(ep)) continue;
+    const epName = String(ep.name || "").trim().slice(0, 160);
+    const epNorm = normalizePayeeAliasKey(epName);
+    if (!epName || !epNorm || seenPayeeNorms.has(epNorm)) continue;
+    seenPayeeNorms.add(epNorm);
+    const vatRaw = String(ep.vatApplicable || "No").trim().toLowerCase();
+    const costTypeRaw = String(ep.defaultCostType || "").trim().toLowerCase();
+    externalPayees.push({
+      id: String(ep.id || `ext_${i + 1}`).trim().slice(0, 64) || `ext_${i + 1}`,
+      name: epName,
+      vatApplicable: vatRaw === "yes" || vatRaw === "true" || vatRaw === "1" ? "Yes" : "No",
+      defaultCostType: costTypeRaw === "non_delivery" ? "non_delivery" : "delivery",
+    });
+  }
+
+  const rawAliasTargets =
+    src.aliasTargetNames && typeof src.aliasTargetNames === "object" && !Array.isArray(src.aliasTargetNames)
+      ? src.aliasTargetNames
+      : {};
+  const aliasTargetNames = {};
+  let aliasTargetCount = 0;
+  for (const [k, v] of Object.entries(rawAliasTargets)) {
+    if (aliasTargetCount >= 500) break;
+    if (!k || PROTOTYPE_KEYS.has(k)) continue;
+    const cleanKey = normalizePayeeAliasKey(k);
+    const cleanVal = String(v || "").trim().slice(0, 160);
+    if (!cleanKey || PROTOTYPE_KEYS.has(cleanKey) || !cleanVal) continue;
+    aliasTargetNames[cleanKey] = cleanVal;
+    aliasTargetCount++;
+  }
+
   const rawLeadRules = Array.isArray(src.leadSourceRules) ? src.leadSourceRules.slice(0, 50) : [];
   const leadSourceRules = [];
   for (let i = 0; i < rawLeadRules.length; i++) {
@@ -195,6 +239,11 @@ export function normalizeClientCommissionsConfig(rawConfig = null) {
     portalMenuVisible,
     defaultPayeeDeliveryPct,
     defaultContractorCategory,
+    defaultExpenseCategory,
+    deliveryExpenseItemId,
+    nonDeliveryExpenseItemId,
+    externalPayees,
+    aliasTargetNames,
     defaultPaymentTrigger,
     employeeTimingMode,
     employeePayrollCutoffDay,
@@ -214,8 +263,21 @@ function pad2(n) {
 
 export function toIsoYmdFromAny(rawDate, fallbackYmd = "") {
   if (!rawDate && rawDate !== 0) return fallbackYmd;
-  if (typeof rawDate === "string" && ISO_YMD_RE.test(rawDate.trim())) {
-    return rawDate.trim();
+  if (typeof rawDate === "string") {
+    const trimmed = rawDate.trim();
+    if (ISO_YMD_RE.test(trimmed)) {
+      return trimmed;
+    }
+    const msDateMatch = trimmed.match(/^\/Date\((-?\d+)(?:[+-]\d{4})?\)\/$/i);
+    if (msDateMatch) {
+      const ms = Number(msDateMatch[1]);
+      if (Number.isFinite(ms)) {
+        const dt = new Date(ms);
+        if (!Number.isNaN(dt.getTime())) {
+          return `${dt.getUTCFullYear()}-${pad2(dt.getUTCMonth() + 1)}-${pad2(dt.getUTCDate())}`;
+        }
+      }
+    }
   }
   const ser = parseDateToExcelSerial(rawDate);
   if (ser === null) return fallbackYmd;
@@ -1172,6 +1234,43 @@ export function sanitizeCommissionNoteSegment(val) {
 
 export function isPrototypeSafeKey(key) {
   return Boolean(key) && !PROTOTYPE_KEYS.has(key);
+}
+
+/**
+ * Extracts a clean payee token from either standalone CRM payee fields
+ * (e.g. "Ali S") or combined single-column rate+payee fields
+ * (e.g. "10% N&O(REF)", "15% MNC", "£1,500 fixed Partner Co", "N&O - 15%").
+ */
+export function extractCrmCommissionPayeeName(rawPayee) {
+  if (rawPayee === null || rawPayee === undefined) return "";
+  let s = String(rawPayee).trim();
+  if (!s) return "";
+  if (/^(?:none|n\/?a|nil|no|-+|—+)$/i.test(s)) return "";
+
+  const leadPct = s.match(/^\s*\d+(?:\.\d+)?\s*%(?:\s*(?:of\s*)?(?:fee(?:\s*revenue)?|gross\s*margin|margin|gp|rev(?:enue)?))?(?:\s*[-–:|/]\s*|\s+)/i);
+  if (leadPct && s.slice(leadPct[0].length).trim()) {
+    s = s.slice(leadPct[0].length).trim();
+  } else {
+    const leadCurrency = s.match(/^\s*(?:[£$€]\s*[\d,]+(?:\.\d+)?|\d[\d,]*(?:\.\d+)?\s*(?:gbp|usd|eur|fixed|flat))(?:\s*(?:fixed|flat))?(?:\s*[-–:|/]\s*|\s+)/i);
+    if (leadCurrency && s.slice(leadCurrency[0].length).trim()) {
+      s = s.slice(leadCurrency[0].length).trim();
+    } else {
+      const trailPct = s.match(/^(.*?)\s*(?:[-–:|/(]\s*)?\d+(?:\.\d+)?\s*%\s*\)?$/i);
+      if (trailPct && trailPct[1] && /[a-zA-Z]/.test(trailPct[1])) {
+        s = trailPct[1].trim();
+      } else {
+        const trailCurr = s.match(/^(.*?)\s*(?:[-–:|/(]\s*)?(?:[£$€]\s*[\d,]+(?:\.\d+)?|\d[\d,]*(?:\.\d+)?\s*(?:gbp|usd|eur|fixed|flat))\s*\)?$/i);
+        if (trailCurr && trailCurr[1] && /[a-zA-Z]/.test(trailCurr[1])) {
+          s = trailCurr[1].trim();
+        }
+      }
+    }
+  }
+
+  s = s.replace(/^[-–:|/,\s]+|[-–:|/,\s]+$/g, "").trim();
+  if (!s || !/[a-zA-Z]/.test(s)) return "";
+  if (/^(?:none|n\/?a|nil|no)$/i.test(s)) return "";
+  return s.slice(0, 160);
 }
 
 /**

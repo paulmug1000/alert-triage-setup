@@ -2987,6 +2987,18 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
         (emp.employee_name ? existingByName.get(normalizeTextKey_(emp.employee_name)) : null) ||
         existingByRow.get(Number(emp.sheet_row_num)) ||
         null;
+      const INTERNAL_EMP_SCALAR_KEYS = [
+        "_isSystemCommissionRow",
+        "_commissionDeliveryBucket",
+        "_actualCommissionByYm",
+        "_payrollCommissionSplitByYm",
+        "_commissionForecastByYm",
+      ];
+      for (const ik of INTERNAL_EMP_SCALAR_KEYS) {
+        if (matchedEx?.raw_scalars && Object.prototype.hasOwnProperty.call(matchedEx.raw_scalars, ik)) {
+          emp.raw_scalars = { ...(emp.raw_scalars || {}), [ik]: structuredClone(matchedEx.raw_scalars[ik]) };
+        }
+      }
       const prevFcOv = matchedEx?.raw_scalars?._forecastOverrideMonths;
       if (prevFcOv && typeof prevFcOv === "object" && !Array.isArray(prevFcOv)) {
         const prevSemOv =
@@ -3147,6 +3159,20 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
         }
         return `${x.section}::${normalizeTextKey_(x.name)}`;
       };
+      const existingOutByKey = new Map();
+      for (const ex of existingOuts || []) {
+        existingOutByKey.set(outMatchKey(ex), ex);
+      }
+      for (const item of desiredOuts) {
+        const matchedOut = existingOutByKey.get(outMatchKey(item)) || null;
+        if (matchedOut?.raw_scalars) {
+          for (const ik of ["_commissionProjectedByYm", "_commissionExclusiveRow"]) {
+            if (Object.prototype.hasOwnProperty.call(matchedOut.raw_scalars, ik)) {
+              item.raw_scalars = { ...(item.raw_scalars || {}), [ik]: structuredClone(matchedOut.raw_scalars[ik]) };
+            }
+          }
+        }
+      }
       const r = await reconcileRowBasedTable_(
         supabase,
         "pulse_outgoing_items",

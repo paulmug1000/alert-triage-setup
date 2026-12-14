@@ -204,8 +204,11 @@ export function isUnreconCompatibleWithTx_(un, tx, isNonCashPass = null) {
 }
 
 export function matchAndRemoveFromUnreconPool(tx, unreconPool, options = {}) {
-  const minScoreThreshold = options.minScore || 25;
+  const minScoreThreshold = options.minScore ?? 40;
   const isNonCashPass = options.isNonCashPass ?? null;
+  const requireTextOrProcessor = Boolean(options.requireTextOrProcessor);
+  const maxDateDiffDays = options.maxDateDiffDays ?? null;
+  const allowSplitMatch = options.allowSplitMatch !== false;
   const o = parseAmount(tx.outAmount || tx.outAmt);
   const i = parseAmount(tx.inAmount || tx.inAmt);
   const txTotal = o > 0 ? o : i;
@@ -234,21 +237,23 @@ export function matchAndRemoveFromUnreconPool(tx, unreconPool, options = {}) {
     let dateMatched = false;
 
     if (txDate && unDate) {
+      const diffDays = txDate === unDate
+        ? 0
+        : Math.abs(new Date(txDate).getTime() - new Date(unDate).getTime()) / (1000 * 60 * 60 * 24);
+      if (maxDateDiffDays !== null && diffDays > maxDateDiffDays) {
+        return;
+      }
       if (txDate === unDate) {
         score += 35;
         dateMatched = true;
-      } else {
-        const diffMs = Math.abs(new Date(txDate).getTime() - new Date(unDate).getTime());
-        const diffDays = diffMs / (1000 * 60 * 60 * 24);
-        if (diffDays <= 3) {
-          score += 25;
-          dateMatched = true;
-        } else if (diffDays <= 5) {
-          score += 15;
-          dateMatched = true;
-        } else if (txDate.slice(0, 7) === unDate.slice(0, 7)) {
-          score += 10;
-        }
+      } else if (diffDays <= 3) {
+        score += 25;
+        dateMatched = true;
+      } else if (diffDays <= 5) {
+        score += 15;
+        dateMatched = true;
+      } else if (txDate.slice(0, 7) === unDate.slice(0, 7)) {
+        score += 10;
       }
     }
 
@@ -256,13 +261,19 @@ export function matchAndRemoveFromUnreconPool(tx, unreconPool, options = {}) {
     const unTxt = cleanStr(unRawTxt);
     const unIsProcessor = isPaymentProcessorText(unRawTxt);
     const isProcessorPair = txIsProcessor || unIsProcessor;
+    const hasTextMatch = Boolean(txTxt && unTxt && (txTxt.includes(unTxt) || unTxt.includes(txTxt)));
+    const hasProcessorDateMatch = Boolean(!hasTextMatch && isProcessorPair && dateMatched);
 
-    if (txTxt && unTxt && (txTxt.includes(unTxt) || unTxt.includes(txTxt))) {
+    if (hasTextMatch) {
       score += 30;
-    } else if (isProcessorPair && dateMatched) {
+    } else if (hasProcessorDateMatch) {
       // Payment processor alias bonus: When one side is a payment processor (GoCardless/Stripe/etc)
       // and the other is the merchant/vendor name, an amount + date match represents a high-confidence match
       score += 25;
+    }
+
+    if (requireTextOrProcessor && !hasTextMatch && !hasProcessorDateMatch) {
+      return;
     }
 
     if (score > bestScore && score >= minScoreThreshold) {
@@ -278,7 +289,7 @@ export function matchAndRemoveFromUnreconPool(tx, unreconPool, options = {}) {
   }
 
   // Pass 2: Multi-item split match: check if txTotal matches the sum of 2 items in unreconPool
-  if (unreconPool.length >= 2 && txTotal > 0) {
+  if (allowSplitMatch && unreconPool.length >= 2 && txTotal > 0) {
     for (let a = 0; a < unreconPool.length; a++) {
       const unA = unreconPool[a];
       if (!isUnreconCompatibleWithTx_(unA, tx, isNonCashPass)) continue;
@@ -761,7 +772,16 @@ export function performTransactionsUpdate({
     const exTx = matchedExIdx !== -1 ? currentBankTxns[matchedExIdx] : null;
 
     // Check if this matched transaction was an unreconciled item
-    const matchedUn = matchAndRemoveFromUnreconPool(apiTx, unreconPool, { isNonCashPass: false });
+    const exWasUnreconciled = Boolean(exTx && (exTx.isReconciled === false || exTx.source === "unreconciled_pasted"));
+    const matchedUn = exWasUnreconciled
+      ? matchAndRemoveFromUnreconPool(apiTx, unreconPool, { minScore: 40, isNonCashPass: false })
+      : matchAndRemoveFromUnreconPool(apiTx, unreconPool, {
+          minScore: 70,
+          isNonCashPass: false,
+          maxDateDiffDays: 0,
+          requireTextOrProcessor: true,
+          allowSplitMatch: false,
+        });
     const wasUnreconciled = Boolean(matchedUn || (exTx && exTx.isReconciled === false));
 
     if (wasUnreconciled) {
@@ -916,7 +936,7 @@ export function performTransactionsUpdate({
 
   // Step 2b: Non-Cash API Transactions matched against unreconciled items
   incomingNonCashTxns.forEach((ncTx, ncIdx) => {
-    const matchedUn = matchAndRemoveFromUnreconPool(ncTx, unreconPool, { isNonCashPass: true });
+    const matchedUn = matchAndRemoveFromUnreconPool(ncTx, unreconPool, { minScore: 40, isNonCashPass: true });
     if (matchedUn) {
       matchedNonCashCount++;
       alreadyUnreconMatchedNonCashIndices.add(ncIdx);

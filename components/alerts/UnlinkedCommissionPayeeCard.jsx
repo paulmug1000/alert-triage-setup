@@ -34,18 +34,26 @@ export default function UnlinkedCommissionPayeeCard({
       (user.isAdmin || user.role === "Admin" || user.role === "ClientManager")
   );
 
-  const [mode, setMode] = useState("contractor"); // contractor | employee | new_contractor
+  const [mode, setMode] = useState("contractor"); // contractor (external payee) | employee | new_contractor
   const [contractors, setContractors] = useState(() =>
     Array.isArray(m.contractorOptions) ? m.contractorOptions : []
+  );
+  const [externalPayees, setExternalPayees] = useState(() =>
+    Array.isArray(m.externalPayeeOptions) ? m.externalPayeeOptions : []
+  );
+  const [expenseCategories, setExpenseCategories] = useState(() =>
+    Array.isArray(m.expenseCategoryOptions) ? m.expenseCategoryOptions : []
   );
   const [employees, setEmployees] = useState(() =>
     Array.isArray(m.employeeOptions) ? m.employeeOptions : []
   );
   const [selectedContractorId, setSelectedContractorId] = useState("");
+  const [selectedExternalName, setSelectedExternalName] = useState("");
+  const [selectedExpenseItemId, setSelectedExpenseItemId] = useState("");
+  const [selectedCostType, setSelectedCostType] = useState("delivery");
   const [selectedEmployeeId, setSelectedEmployeeId] = useState("");
   const [newContractorName, setNewContractorName] = useState(aliasRaw);
   const [newContractorVat, setNewContractorVat] = useState("No");
-  const [newContractorDeliveryPct, setNewContractorDeliveryPct] = useState("100");
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState(null);
 
@@ -55,7 +63,7 @@ export default function UnlinkedCommissionPayeeCard({
 
   useEffect(() => {
     if (!canEdit || !resolvedClientId) return;
-    if (contractors.length > 0 || employees.length > 0) return;
+    if (externalPayees.length > 0 || expenseCategories.length > 0 || contractors.length > 0 || employees.length > 0) return;
     let cancelled = false;
     fetch(
       `/api/pma/commissions?clientId=${encodeURIComponent(resolvedClientId)}&clientName=${encodeURIComponent(resolvedClientName)}`
@@ -64,20 +72,22 @@ export default function UnlinkedCommissionPayeeCard({
       .then((d) => {
         if (cancelled || !d?.success) return;
         if (Array.isArray(d.contractors)) setContractors(d.contractors);
+        if (Array.isArray(d.externalPayees)) setExternalPayees(d.externalPayees);
+        if (Array.isArray(d.expenseCategories)) setExpenseCategories(d.expenseCategories);
         if (Array.isArray(d.employees)) setEmployees(d.employees);
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [canEdit, resolvedClientId, resolvedClientName, contractors.length, employees.length]);
+  }, [canEdit, resolvedClientId, resolvedClientName, externalPayees.length, expenseCategories.length, contractors.length, employees.length]);
 
   if (!alert) return null;
 
   const handleLinkPayee = async () => {
     if (!canEdit || saving) return;
-    if (mode === "contractor" && !selectedContractorId) {
-      setFeedback({ type: "error", text: "Select a contractor to link." });
+    if (mode === "contractor" && !selectedExternalName && !selectedContractorId) {
+      setFeedback({ type: "error", text: "Select an external payee to link." });
       return;
     }
     if (mode === "employee" && !selectedEmployeeId) {
@@ -85,13 +95,15 @@ export default function UnlinkedCommissionPayeeCard({
       return;
     }
     if (mode === "new_contractor" && !String(newContractorName || "").trim()) {
-      setFeedback({ type: "error", text: "Enter a contractor name." });
+      setFeedback({ type: "error", text: "Enter an external payee name." });
       return;
     }
 
     setSaving(true);
     setFeedback(null);
     try {
+      const chosenEp = externalPayees.find((ep) => ep.name === selectedExternalName);
+      const chosenContr = contractors.find((c) => c.id === selectedContractorId);
       const bodyPayload = {
         action: "upsert_alias",
         ...(resolvedClientId ? { clientId: resolvedClientId } : {}),
@@ -99,12 +111,16 @@ export default function UnlinkedCommissionPayeeCard({
         aliasRaw,
         payeeType: mode === "employee" ? "employee" : "contractor",
         employeeId: mode === "employee" ? selectedEmployeeId : null,
-        outgoingItemId: mode === "contractor" ? selectedContractorId : null,
-        ...(mode === "new_contractor"
+        outgoingItemId: mode === "contractor" && selectedContractorId ? selectedContractorId : null,
+        ...(mode !== "employee"
           ? {
-              newContractorName: newContractorName.trim(),
-              newContractorVat,
-              newContractorDeliveryPct: Math.max(0, Math.min(100, parseFloat(newContractorDeliveryPct) || 100)) / 100,
+              externalPayeeName:
+                mode === "new_contractor"
+                  ? newContractorName.trim()
+                  : selectedExternalName || chosenContr?.name || aliasRaw,
+              expenseItemId: selectedExpenseItemId || null,
+              costType: chosenEp?.defaultCostType || selectedCostType || "delivery",
+              newContractorVat: chosenEp?.vatApplicable || newContractorVat || "No",
             }
           : {}),
       };
@@ -186,7 +202,7 @@ export default function UnlinkedCommissionPayeeCard({
           <div style={{ display: "flex", gap: "12px", flexWrap: "wrap", fontSize: "12px", fontWeight: 600, color: "#334155" }}>
             <label style={{ display: "inline-flex", alignItems: "center", gap: "4px", cursor: "pointer" }}>
               <input type="radio" name={`comm-link-mode-${alert.alertKey}`} checked={mode === "contractor"} onChange={() => setMode("contractor")} />
-              <span>Link to contractor</span>
+              <span>Link to external payee</span>
             </label>
             <label style={{ display: "inline-flex", alignItems: "center", gap: "4px", cursor: "pointer" }}>
               <input type="radio" name={`comm-link-mode-${alert.alertKey}`} checked={mode === "employee"} onChange={() => setMode("employee")} />
@@ -194,21 +210,36 @@ export default function UnlinkedCommissionPayeeCard({
             </label>
             <label style={{ display: "inline-flex", alignItems: "center", gap: "4px", cursor: "pointer" }}>
               <input type="radio" name={`comm-link-mode-${alert.alertKey}`} checked={mode === "new_contractor"} onChange={() => setMode("new_contractor")} />
-              <span>Create new contractor</span>
+              <span>Create new external payee</span>
             </label>
           </div>
 
           <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
             {mode === "contractor" && (
               <select
-                value={selectedContractorId}
-                onChange={(e) => setSelectedContractorId(e.target.value)}
+                value={selectedExternalName ? `ep:${selectedExternalName}` : selectedContractorId ? `ct:${selectedContractorId}` : ""}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  if (v.startsWith("ep:")) {
+                    setSelectedExternalName(v.slice(3));
+                    setSelectedContractorId("");
+                  } else if (v.startsWith("ct:")) {
+                    setSelectedExternalName("");
+                    setSelectedContractorId(v.slice(3));
+                  } else {
+                    setSelectedExternalName("");
+                    setSelectedContractorId("");
+                  }
+                }}
                 disabled={saving}
                 style={{ minWidth: "220px", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", background: "#ffffff" }}
               >
-                <option value="">Select existing contractor...</option>
+                <option value="">Select existing external payee...</option>
+                {externalPayees.map((ep) => (
+                  <option key={`ep:${ep.name}`} value={`ep:${ep.name}`}>{ep.name}</option>
+                ))}
                 {contractors.map((c) => (
-                  <option key={c.id} value={c.id}>{c.name}</option>
+                  <option key={`ct:${c.id}`} value={`ct:${c.id}`}>{c.name}</option>
                 ))}
               </select>
             )}
@@ -233,10 +264,32 @@ export default function UnlinkedCommissionPayeeCard({
                   type="text"
                   value={newContractorName}
                   onChange={(e) => setNewContractorName(e.target.value)}
-                  placeholder="Contractor name"
+                  placeholder="External payee name"
                   disabled={saving}
                   style={{ minWidth: "180px", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", background: "#ffffff" }}
                 />
+                <select
+                  value={selectedCostType}
+                  onChange={(e) => setSelectedCostType(e.target.value)}
+                  disabled={saving}
+                  style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", background: "#ffffff" }}
+                >
+                  <option value="delivery">Other costs - delivery</option>
+                  <option value="non_delivery">Other costs - non-delivery</option>
+                </select>
+                {expenseCategories.length > 0 && (
+                  <select
+                    value={selectedExpenseItemId}
+                    onChange={(e) => setSelectedExpenseItemId(e.target.value)}
+                    disabled={saving}
+                    style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", background: "#ffffff" }}
+                  >
+                    <option value="">Default expense category</option>
+                    {expenseCategories.map((c) => (
+                      <option key={c.id} value={c.id}>{c.name}</option>
+                    ))}
+                  </select>
+                )}
                 <select
                   value={newContractorVat}
                   onChange={(e) => setNewContractorVat(e.target.value)}
@@ -246,18 +299,6 @@ export default function UnlinkedCommissionPayeeCard({
                   <option value="No">VAT: No</option>
                   <option value="Yes">VAT: Yes</option>
                 </select>
-                <label style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "11.5px", color: "#475569" }}>
-                  <span>Cost of sale %</span>
-                  <input
-                    type="number"
-                    min="0"
-                    max="100"
-                    value={newContractorDeliveryPct}
-                    onChange={(e) => setNewContractorDeliveryPct(e.target.value)}
-                    disabled={saving}
-                    style={{ width: "60px", padding: "4px 6px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", background: "#ffffff" }}
-                  />
-                </label>
               </>
             )}
 
@@ -281,7 +322,7 @@ export default function UnlinkedCommissionPayeeCard({
               {saving
                 ? "Linking..."
                 : mode === "new_contractor"
-                  ? "Create contractor & link"
+                  ? "Create external payee & link"
                   : "Save alias & link"}
             </button>
 

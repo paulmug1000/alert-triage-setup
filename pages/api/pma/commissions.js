@@ -176,6 +176,7 @@ export default async function handler(req, res) {
         clientId,
         clientName,
         overrides: body.overrides,
+        payrollSplitMonthYm: body.payrollSplitMonthYm || "",
       });
       logActionLabel = "Commission Instalments Updated";
       logSummary = `Updated ${actionRes.updatedCount} commission instalment(s) for ${clientName || clientId}`;
@@ -195,6 +196,9 @@ export default async function handler(req, res) {
         payeeType: body.payeeType,
         employeeId: body.employeeId,
         outgoingItemId: body.outgoingItemId,
+        expenseItemId: body.expenseItemId || null,
+        externalPayeeName: body.externalPayeeName || "",
+        costType: body.costType || "",
         newContractorName: body.newContractorName,
         newContractorVat: body.newContractorVat,
         newContractorDeliveryPct: body.newContractorDeliveryPct,

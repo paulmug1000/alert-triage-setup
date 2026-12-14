@@ -941,17 +941,26 @@ export default function CashflowWorkbenchView({
         const txIn = Math.abs(parseAmount(tx.inAmount || tx.inAmt));
         const txAbsAmt = txOut > 0 ? txOut : txIn;
         const txNormDate = formatDateDMmmYy(tx.date);
+        const txIsNeg = txOut > 0;
+        const txCombined = `${tx.payee || ""} ${tx.particulars || ""}`.toLowerCase().replace(/[^a-z0-9]/g, "");
 
         const unrecIdx = rawUnreconItems.findIndex((u, uIdx) => {
           if (unreconMatchedIndices.has(uIdx)) return false;
           if (u.isNonCash) return false;
           const uRawAmt = parseAmount(u.amount || u.outAmount);
           const uAbsAmt = Math.abs(uRawAmt);
+          const uIsNeg = u.isNegative !== undefined
+            ? Boolean(u.isNegative)
+            : (uRawAmt < 0 || String(u.amount || "").includes("-") || parseAmount(u.outAmount) > 0);
+          if (txIsNeg !== uIsNeg) return false;
           const amtMatch = Math.abs(txAbsAmt - uAbsAmt) < 0.01;
+          if (!amtMatch) return false;
           const uNormDate = formatDateDMmmYy(u.date);
-          const dateMatch = (txNormDate && uNormDate) ? (txNormDate === uNormDate) : true;
-          const payeeMatch = (tx.payee && u.payee) ? (tx.payee.toLowerCase().includes(u.payee.toLowerCase()) || u.payee.toLowerCase().includes(tx.payee.toLowerCase())) : false;
-          return amtMatch && (dateMatch || payeeMatch);
+          const dateMatch = (txNormDate && uNormDate) ? (txNormDate === uNormDate) : false;
+          if (!dateMatch) return false;
+          if (tx.isReconciled === false) return true;
+          const uCombined = `${u.payee || ""} ${u.particulars || ""}`.toLowerCase().replace(/[^a-z0-9]/g, "");
+          return Boolean(txCombined && uCombined && (txCombined.includes(uCombined) || uCombined.includes(txCombined)));
         });
 
         if (unrecIdx !== -1) {

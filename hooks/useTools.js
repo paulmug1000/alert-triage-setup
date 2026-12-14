@@ -533,6 +533,7 @@ export function useTools({
         action: "override_instalments",
         clientId: client.clientId,
         clientName: targetFile.client,
+        payrollSplitMonthYm: prompt.monthKey,
         overrides,
       }),
     });

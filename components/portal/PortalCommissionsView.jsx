@@ -585,18 +585,18 @@ export default function PortalCommissionsView({
               })}
             </div>
 
-            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
+            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center", flex: "1 1 260px", minWidth: 0 }}>
               <DeferredSearchInput
                 value={searchTerm}
                 onChange={setSearchTerm}
                 placeholder="Search payee, job, customer..."
-                style={{ padding: "6px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", minWidth: "190px" }}
+                style={{ padding: "6px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", flex: "1 1 180px", minWidth: 0, maxWidth: "100%", boxSizing: "border-box" }}
               />
               <select
                 value={payeeFilter}
                 onChange={(e) => setPayeeFilter(e.target.value)}
                 aria-label="Filter by payee"
-                style={{ padding: "6px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", background: "#ffffff" }}
+                style={{ padding: "6px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", background: "#ffffff", flex: "1 1 130px", minWidth: 0, maxWidth: "100%" }}
               >
                 <option value="all">All payees</option>
                 {distinctPayees.map((p) => (
@@ -609,7 +609,7 @@ export default function PortalCommissionsView({
                     value={statusFilter}
                     onChange={(e) => setStatusFilter(e.target.value)}
                     aria-label="Filter by status"
-                    style={{ padding: "6px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", background: "#ffffff" }}
+                    style={{ padding: "6px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", background: "#ffffff", flex: "1 1 130px", minWidth: 0, maxWidth: "100%" }}
                   >
                     <option value="all">All statuses</option>
                     <option value="payable">Payable now</option>
@@ -622,7 +622,7 @@ export default function PortalCommissionsView({
                     value={monthFilter}
                     onChange={(e) => setMonthFilter(e.target.value)}
                     aria-label="Filter by month"
-                    style={{ padding: "6px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", background: "#ffffff" }}
+                    style={{ padding: "6px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", background: "#ffffff", flex: "1 1 130px", minWidth: 0, maxWidth: "100%" }}
                   >
                     <option value="all">All months</option>
                     {distinctMonths.map((ym) => (

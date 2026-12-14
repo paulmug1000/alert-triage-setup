@@ -446,6 +446,89 @@ export default function JobCommissionsModal({
   const expenseCategories = Array.isArray(activeData.expenseCategories) ? activeData.expenseCategories : [];
   const externalPayees = Array.isArray(activeData.externalPayees) ? activeData.externalPayees : [];
 
+  const renderOverrideEditor = (inst) => (
+    <div className="job-comm-override-grid">
+      <div>
+        <label style={{ display: "block", fontSize: "10.5px", fontWeight: 600, color: "#334155", marginBottom: "2px" }}>
+          Payout month (YYYY-MM)
+        </label>
+        <input
+          type="text"
+          value={instDraft.overrideYm}
+          onChange={(e) => setInstDraft((p) => ({ ...p, overrideYm: e.target.value }))}
+          placeholder="YYYY-MM"
+          style={{ width: "104px", padding: "5px 7px", fontSize: "12px", border: "1px solid #cbd5e1", borderRadius: "5px", background: "#ffffff" }}
+        />
+      </div>
+      <div>
+        <label style={{ display: "block", fontSize: "10.5px", fontWeight: 600, color: "#334155", marginBottom: "2px" }}>
+          Payment date
+        </label>
+        <input
+          type="date"
+          value={instDraft.overridePaymentDate}
+          onChange={(e) => setInstDraft((p) => ({ ...p, overridePaymentDate: e.target.value }))}
+          style={{ padding: "5px 7px", fontSize: "12px", border: "1px solid #cbd5e1", borderRadius: "5px", background: "#ffffff" }}
+        />
+      </div>
+      <div>
+        <label style={{ display: "block", fontSize: "10.5px", fontWeight: 600, color: "#334155", marginBottom: "2px" }}>
+          Amount ({currencySymbol})
+        </label>
+        <input
+          type="number"
+          inputMode="decimal"
+          step="0.01"
+          value={instDraft.overrideAmount}
+          onChange={(e) => setInstDraft((p) => ({ ...p, overrideAmount: e.target.value }))}
+          style={{ width: "104px", padding: "5px 7px", fontSize: "12px", border: "1px solid #cbd5e1", borderRadius: "5px", background: "#ffffff" }}
+        />
+      </div>
+      <div>
+        <label style={{ display: "block", fontSize: "10.5px", fontWeight: 600, color: "#334155", marginBottom: "2px" }}>
+          Status
+        </label>
+        <select
+          value={instDraft.status}
+          onChange={(e) => setInstDraft((p) => ({ ...p, status: e.target.value }))}
+          style={{ padding: "5px 7px", fontSize: "12px", border: "1px solid #cbd5e1", borderRadius: "5px", background: "#ffffff" }}
+        >
+          {Object.entries(STATUS_BADGE_STYLES).map(([k, v]) => (
+            <option key={k} value={k}>{v.label}</option>
+          ))}
+        </select>
+      </div>
+      <div className="job-comm-override-actions">
+        <button
+          type="button"
+          disabled={saving}
+          onClick={() =>
+            handleSaveInstalmentOverride({
+              id: inst.id,
+              status: instDraft.status,
+              overrideYm: instDraft.overrideYm,
+              overridePaymentDate: instDraft.overridePaymentDate,
+              overrideAmount: instDraft.overrideAmount === "" ? null : parseFloat(instDraft.overrideAmount),
+            })
+          }
+          style={{ padding: "6px 12px", fontSize: "12px", fontWeight: 600, borderRadius: "5px", border: "none", background: "#0047AB", color: "#ffffff", cursor: "pointer" }}
+        >
+          Apply
+        </button>
+        {inst.isManualOverride && (
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => handleSaveInstalmentOverride({ id: inst.id, resetOverride: true })}
+            style={{ padding: "6px 10px", fontSize: "12px", fontWeight: 600, borderRadius: "5px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", cursor: "pointer" }}
+          >
+            Reset
+          </button>
+        )}
+      </div>
+    </div>
+  );
+
   const modalContent = (
     <div
       role="dialog"
@@ -456,25 +539,93 @@ export default function JobCommissionsModal({
       }}
       style={{
         position: "fixed",
-        inset: 0,
+        top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
+        left: 0,
+        right: 0,
+        bottom: mobileViewport ? "auto" : 0,
+        height: mobileViewport ? `${mobileViewport.height}px` : undefined,
         zIndex: 10060,
         background: "rgba(15, 23, 42, 0.52)",
         backdropFilter: "blur(2px)",
         display: "flex",
-        alignItems: mobileViewport ? "flex-end" : "center",
+        alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
-        padding: mobileViewport ? 0 : "16px",
+        padding: mobileViewport ? "6px" : "16px",
+        boxSizing: "border-box",
         fontFamily: "var(--font-pulse-sans)",
       }}
     >
+      <style>{`
+        .job-comm-modal-card, .job-comm-modal-card * { box-sizing: border-box; }
+        .job-comm-modal-card input:not([type="checkbox"]),
+        .job-comm-modal-card select,
+        .job-comm-modal-card textarea { min-width: 0; max-width: 100%; }
+        .job-comm-summary-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+        .job-comm-payee-grid { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 10px; align-items: start; }
+        .job-comm-ext-routing-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 96px; gap: 8px; }
+        .job-comm-calc-grid { display: grid; grid-template-columns: minmax(0, 1fr) 170px minmax(0, 1fr); gap: 10px; align-items: end; }
+        .job-comm-trigger-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
+        .job-comm-spread-grid { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 10px; }
+        .job-comm-retainer-grid { display: grid; grid-template-columns: minmax(0, 1fr) 160px; gap: 10px; align-items: end; }
+        .job-comm-retainer-grid.single { grid-template-columns: minmax(0, 1fr); }
+        .job-comm-milestone-row { display: grid; grid-template-columns: minmax(0, 1fr) 85px 100px 105px auto; gap: 6px; align-items: center; }
+        .job-comm-override-grid { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; }
+        .job-comm-override-actions { display: inline-flex; gap: 6px; align-items: center; }
+        .job-comm-agr-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+        .job-comm-form-actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; padding-top: 4px; }
+        .job-comm-inst-mobile { display: none; }
+        @media (max-width: 768px) {
+          .job-comm-modal-card input:not([type="checkbox"]),
+          .job-comm-modal-card select,
+          .job-comm-modal-card textarea { font-size: 16px !important; min-height: 40px; }
+        }
+        @media (max-width: 640px) {
+          .job-comm-modal-header { padding: 12px 14px !important; }
+          .job-comm-modal-body { padding: 12px 14px calc(16px + env(safe-area-inset-bottom, 0px)) !important; }
+          .job-comm-form { padding: 12px !important; }
+          .job-comm-summary-grid { grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 8px; padding: 10px 12px !important; }
+          .job-comm-payee-grid,
+          .job-comm-ext-routing-grid,
+          .job-comm-calc-grid,
+          .job-comm-trigger-grid,
+          .job-comm-spread-grid,
+          .job-comm-retainer-grid { grid-template-columns: 1fr; }
+          .job-comm-milestone-row {
+            grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 36px;
+            gap: 8px;
+            padding: 8px;
+            border: 1px solid #e2e8f0;
+            border-radius: 6px;
+            background: #f8fafc;
+          }
+          .job-comm-ms-label { grid-column: 1 / 3; grid-row: 1; }
+          .job-comm-ms-remove { grid-column: 3; grid-row: 1; width: 36px; height: 36px; display: inline-flex; align-items: center; justify-content: center; }
+          .job-comm-ms-share { grid-column: 1 / 2; grid-row: 2; }
+          .job-comm-ms-fixed { grid-column: 2 / 4; grid-row: 2; }
+          .job-comm-ms-ym { grid-column: 1 / 4; grid-row: 3; }
+          .job-comm-agr-actions { width: 100%; }
+          .job-comm-agr-actions > button { flex: 1 1 auto; min-height: 36px; }
+          .job-comm-form-actions { flex-direction: column-reverse; align-items: stretch !important; }
+          .job-comm-form-actions > button { width: 100%; min-height: 42px; justify-content: center; }
+          .job-comm-inst-desktop { display: none !important; }
+          .job-comm-inst-mobile { display: flex; flex-direction: column; gap: 8px; }
+          .job-comm-override-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+          .job-comm-override-grid input,
+          .job-comm-override-grid select { width: 100% !important; }
+          .job-comm-override-actions { grid-column: 1 / -1; display: flex; gap: 8px; }
+          .job-comm-override-actions > button { flex: 1 1 auto; min-height: 38px; }
+        }
+      `}</style>
       <div
+        className="job-comm-modal-card"
         onClick={(e) => e.stopPropagation()}
         style={{
           background: "#ffffff",
           width: "100%",
-          maxWidth: "820px",
-          maxHeight: mobileViewport ? "92vh" : "90vh",
-          borderRadius: mobileViewport ? "14px 14px 0 0" : "12px",
+          maxWidth: mobileViewport ? "100%" : "min(96vw, 820px)",
+          height: mobileViewport ? "100%" : undefined,
+          maxHeight: mobileViewport ? "100%" : "min(90dvh, calc(100vh - 32px))",
+          borderRadius: "12px",
           boxShadow: "0 24px 50px rgba(15, 23, 42, 0.28)",
           display: "flex",
           flexDirection: "column",
@@ -483,21 +634,33 @@ export default function JobCommissionsModal({
       >
         {/* Header */}
         <div
+          className="job-comm-modal-header"
           style={{
-            padding: "16px 22px",
+            padding: mobileViewport ? "12px 14px" : "16px 22px",
             borderBottom: "1px solid #e2e8f0",
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
             gap: "12px",
             background: "#f8fafc",
+            flexShrink: 0,
           }}
         >
-          <div style={{ minWidth: 0 }}>
+          <div style={{ minWidth: 0, flex: 1 }}>
             <h3 style={{ margin: 0, fontSize: "17px", fontWeight: 700, color: "#0f172a" }}>
               Commissions
             </h3>
-            <div style={{ fontSize: "12.5px", color: "#475569", marginTop: "2px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+            <div
+              style={{
+                fontSize: "12.5px",
+                color: "#475569",
+                marginTop: "2px",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: mobileViewport ? "normal" : "nowrap",
+                wordBreak: "break-word",
+              }}
+            >
               {activeDeal
                 ? `${activeDeal.customerName || "Client"} — ${activeDeal.jobName || "Job"}`
                 : "Select a job or retainer to attach a commission"}
@@ -514,7 +677,13 @@ export default function JobCommissionsModal({
               color: "#64748b",
               cursor: "pointer",
               lineHeight: 1,
-              padding: "2px 6px",
+              width: "36px",
+              height: "36px",
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              borderRadius: "8px",
+              flexShrink: 0,
             }}
           >
             ×
@@ -524,12 +693,15 @@ export default function JobCommissionsModal({
         {/* Scrollable body */}
         <div
           ref={bodyRef}
+          className="job-comm-modal-body"
           onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, bodyRef.current)}
           style={{
             flex: 1,
             minHeight: 0,
             overflowY: "auto",
-            padding: "18px 22px",
+            overflowX: "hidden",
+            WebkitOverflowScrolling: "touch",
+            padding: mobileViewport ? "12px 14px calc(16px + env(safe-area-inset-bottom, 0px))" : "18px 22px",
             overscrollBehavior: "contain",
             display: "flex",
             flexDirection: "column",
@@ -581,12 +753,14 @@ export default function JobCommissionsModal({
                 onChange={(e) => setSelectedDealKey(e.target.value)}
                 style={{
                   width: "100%",
+                  maxWidth: "100%",
                   padding: "8px 10px",
                   borderRadius: "6px",
                   border: "1px solid #cbd5e1",
                   fontSize: "13px",
                   background: "#ffffff",
                   color: "#0f172a",
+                  textOverflow: "ellipsis",
                 }}
               >
                 <option value="">Select a confirmed or pipeline job...</option>
@@ -603,10 +777,8 @@ export default function JobCommissionsModal({
           {/* Financial Header Strip */}
           {activeDeal && (
             <div
+              className="job-comm-summary-grid"
               style={{
-                display: "grid",
-                gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))",
-                gap: "10px",
                 background: "#f8fafc",
                 border: "1px solid #e2e8f0",
                 borderRadius: "8px",
@@ -642,7 +814,7 @@ export default function JobCommissionsModal({
           {/* Existing agreements */}
           {activeDeal && dealAgreements.length > 0 && (
             <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
                 <h4 style={{ margin: 0, fontSize: "13.5px", fontWeight: 700, color: "#1e293b" }}>
                   Commission agreements ({dealAgreements.length})
                 </h4>
@@ -720,7 +892,7 @@ export default function JobCommissionsModal({
                         </div>
                       </div>
 
-                      <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                      <div className="job-comm-agr-actions">
                         <button
                           type="button"
                           onClick={() => {
@@ -804,185 +976,230 @@ export default function JobCommissionsModal({
                     </div>
 
                     {isExpanded && (
-                      <div style={{ borderTop: "1px solid #e2e8f0", background: "#f8fafc", padding: "10px 14px", overflowX: "auto" }}>
+                      <div style={{ borderTop: "1px solid #e2e8f0", background: "#f8fafc", padding: "10px 14px" }}>
                         {insts.length === 0 ? (
                           <div style={{ fontSize: "12px", color: "#64748b" }}>No instalments scheduled for this agreement yet.</div>
                         ) : (
-                          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
-                            <thead>
-                              <tr style={{ textAlign: "left", color: "#64748b", borderBottom: "1px solid #e2e8f0" }}>
-                                <th style={{ padding: "5px 6px", fontWeight: 600 }}>Description</th>
-                                <th style={{ padding: "5px 6px", fontWeight: 600 }}>Payout month</th>
-                                <th style={{ padding: "5px 6px", fontWeight: 600 }}>Pay date</th>
-                                <th style={{ padding: "5px 6px", fontWeight: 600, textAlign: "right" }}>Amount</th>
-                                <th style={{ padding: "5px 6px", fontWeight: 600 }}>Status</th>
-                                {!isReadOnly && <th style={{ padding: "5px 6px", fontWeight: 600, textAlign: "right" }}>Actions</th>}
-                              </tr>
-                            </thead>
-                            <tbody>
+                          <>
+                            <div className="job-comm-inst-desktop" style={{ overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
+                              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                                <thead>
+                                  <tr style={{ textAlign: "left", color: "#64748b", borderBottom: "1px solid #e2e8f0" }}>
+                                    <th style={{ padding: "5px 6px", fontWeight: 600 }}>Description</th>
+                                    <th style={{ padding: "5px 6px", fontWeight: 600 }}>Payout month</th>
+                                    <th style={{ padding: "5px 6px", fontWeight: 600 }}>Pay date</th>
+                                    <th style={{ padding: "5px 6px", fontWeight: 600, textAlign: "right" }}>Amount</th>
+                                    <th style={{ padding: "5px 6px", fontWeight: 600 }}>Status</th>
+                                    {!isReadOnly && <th style={{ padding: "5px 6px", fontWeight: 600, textAlign: "right" }}>Actions</th>}
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {insts.map((inst) => {
+                                    const stMeta = STATUS_BADGE_STYLES[inst.status] || STATUS_BADGE_STYLES.scheduled;
+                                    const isEditingThis = editingInstId === inst.id;
+                                    return (
+                                      <React.Fragment key={inst.id}>
+                                        <tr style={{ borderBottom: "1px solid #f1f5f9" }}>
+                                          <td style={{ padding: "6px", color: "#1e293b" }}>
+                                            <div>{inst.description || `Instalment #${inst.instalmentIndex + 1}`}</div>
+                                            {inst.isManualOverride && (
+                                              <span style={{ fontSize: "10px", color: "#4338ca", fontWeight: 600 }}>Manual override</span>
+                                            )}
+                                          </td>
+                                          <td style={{ padding: "6px", color: "#334155", whiteSpace: "nowrap" }}>{inst.scheduledYm || "—"}</td>
+                                          <td style={{ padding: "6px", color: "#64748b", whiteSpace: "nowrap" }}>{inst.paymentDate || "—"}</td>
+                                          <td style={{ padding: "6px", textAlign: "right", fontWeight: 700, color: "#0f172a", whiteSpace: "nowrap" }}>
+                                            {fmtMoney(inst.effectiveAmount, currencySymbol, thousandsSeparator)}
+                                            {inst.status === "pipeline" && inst.unweightedAmount !== inst.effectiveAmount && (
+                                              <div style={{ fontSize: "10px", color: "#64748b", fontWeight: 500 }}>
+                                                of {fmtMoney(inst.unweightedAmount, currencySymbol, thousandsSeparator)}
+                                              </div>
+                                            )}
+                                          </td>
+                                          <td style={{ padding: "6px", whiteSpace: "nowrap" }}>
+                                            <span
+                                              style={{
+                                                padding: "1px 7px",
+                                                borderRadius: "999px",
+                                                fontSize: "10.5px",
+                                                fontWeight: 600,
+                                                background: stMeta.bg,
+                                                color: stMeta.color,
+                                                border: `1px solid ${stMeta.border}`,
+                                              }}
+                                            >
+                                              {stMeta.label}
+                                            </span>
+                                          </td>
+                                          {!isReadOnly && (
+                                            <td style={{ padding: "6px", textAlign: "right", whiteSpace: "nowrap" }}>
+                                              <div style={{ display: "inline-flex", gap: "4px" }}>
+                                                {inst.status === "scheduled" && (
+                                                  <button
+                                                    type="button"
+                                                    disabled={saving}
+                                                    onClick={() => handleSaveInstalmentOverride({ id: inst.id, status: "payable" })}
+                                                    style={{ padding: "2px 6px", fontSize: "10.5px", fontWeight: 600, borderRadius: "4px", border: "1px solid #fde68a", background: "#fffbeb", color: "#92400e", cursor: "pointer" }}
+                                                  >
+                                                    Mark payable
+                                                  </button>
+                                                )}
+                                                {inst.status !== "paid" && inst.status !== "cancelled" && (
+                                                  <button
+                                                    type="button"
+                                                    disabled={saving}
+                                                    onClick={() => handleSaveInstalmentOverride({ id: inst.id, status: "paid" })}
+                                                    style={{ padding: "2px 6px", fontSize: "10.5px", fontWeight: 600, borderRadius: "4px", border: "1px solid #bbf7d0", background: "#dcfce7", color: "#166534", cursor: "pointer" }}
+                                                  >
+                                                    Mark paid
+                                                  </button>
+                                                )}
+                                                <button
+                                                  type="button"
+                                                  onClick={() => {
+                                                    if (isEditingThis) {
+                                                      setEditingInstId(null);
+                                                    } else {
+                                                      setEditingInstId(inst.id);
+                                                      setInstDraft({
+                                                        status: inst.status,
+                                                        overrideYm: inst.overrideYm || inst.scheduledYm || "",
+                                                        overridePaymentDate: inst.overridePaymentDate || inst.paymentDate || "",
+                                                        overrideAmount: String(inst.overrideAmount ?? inst.unweightedAmount ?? ""),
+                                                      });
+                                                    }
+                                                  }}
+                                                  style={{ padding: "2px 6px", fontSize: "10.5px", fontWeight: 600, borderRadius: "4px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", cursor: "pointer" }}
+                                                >
+                                                  {isEditingThis ? "Cancel" : "Override"}
+                                                </button>
+                                              </div>
+                                            </td>
+                                          )}
+                                        </tr>
+                                        {isEditingThis && (
+                                          <tr style={{ background: "#eef2ff" }}>
+                                            <td colSpan={isReadOnly ? 5 : 6} style={{ padding: "8px 10px" }}>
+                                              {renderOverrideEditor(inst)}
+                                            </td>
+                                          </tr>
+                                        )}
+                                      </React.Fragment>
+                                    );
+                                  })}
+                                </tbody>
+                              </table>
+                            </div>
+
+                            <div className="job-comm-inst-mobile">
                               {insts.map((inst) => {
                                 const stMeta = STATUS_BADGE_STYLES[inst.status] || STATUS_BADGE_STYLES.scheduled;
                                 const isEditingThis = editingInstId === inst.id;
                                 return (
-                                  <React.Fragment key={inst.id}>
-                                    <tr style={{ borderBottom: "1px solid #f1f5f9" }}>
-                                      <td style={{ padding: "6px", color: "#1e293b" }}>
-                                        <div>{inst.description || `Instalment #${inst.instalmentIndex + 1}`}</div>
+                                  <div
+                                    key={`mob:${inst.id}`}
+                                    style={{
+                                      background: "#ffffff",
+                                      border: "1px solid #e2e8f0",
+                                      borderRadius: "8px",
+                                      padding: "10px 12px",
+                                      display: "flex",
+                                      flexDirection: "column",
+                                      gap: "8px",
+                                    }}
+                                  >
+                                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px" }}>
+                                      <div style={{ minWidth: 0 }}>
+                                        <div style={{ fontSize: "12.5px", fontWeight: 600, color: "#1e293b", wordBreak: "break-word" }}>
+                                          {inst.description || `Instalment #${inst.instalmentIndex + 1}`}
+                                        </div>
                                         {inst.isManualOverride && (
                                           <span style={{ fontSize: "10px", color: "#4338ca", fontWeight: 600 }}>Manual override</span>
                                         )}
-                                      </td>
-                                      <td style={{ padding: "6px", color: "#334155", whiteSpace: "nowrap" }}>{inst.scheduledYm || "—"}</td>
-                                      <td style={{ padding: "6px", color: "#64748b", whiteSpace: "nowrap" }}>{inst.paymentDate || "—"}</td>
-                                      <td style={{ padding: "6px", textAlign: "right", fontWeight: 700, color: "#0f172a", whiteSpace: "nowrap" }}>
-                                        {fmtMoney(inst.effectiveAmount, currencySymbol, thousandsSeparator)}
+                                      </div>
+                                      <div style={{ textAlign: "right", flexShrink: 0 }}>
+                                        <div style={{ fontSize: "13.5px", fontWeight: 700, color: "#0f172a" }}>
+                                          {fmtMoney(inst.effectiveAmount, currencySymbol, thousandsSeparator)}
+                                        </div>
                                         {inst.status === "pipeline" && inst.unweightedAmount !== inst.effectiveAmount && (
-                                          <div style={{ fontSize: "10px", color: "#64748b", fontWeight: 500 }}>
+                                          <div style={{ fontSize: "10.5px", color: "#64748b" }}>
                                             of {fmtMoney(inst.unweightedAmount, currencySymbol, thousandsSeparator)}
                                           </div>
                                         )}
-                                      </td>
-                                      <td style={{ padding: "6px", whiteSpace: "nowrap" }}>
-                                        <span
-                                          style={{
-                                            padding: "1px 7px",
-                                            borderRadius: "999px",
-                                            fontSize: "10.5px",
-                                            fontWeight: 600,
-                                            background: stMeta.bg,
-                                            color: stMeta.color,
-                                            border: `1px solid ${stMeta.border}`,
+                                      </div>
+                                    </div>
+                                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap", fontSize: "11.5px", color: "#475569" }}>
+                                      <span>
+                                        Month: <strong style={{ color: "#1e293b" }}>{inst.scheduledYm || "—"}</strong>
+                                        {inst.paymentDate ? ` · Pay: ${inst.paymentDate}` : ""}
+                                      </span>
+                                      <span
+                                        style={{
+                                          padding: "2px 8px",
+                                          borderRadius: "999px",
+                                          fontSize: "10.5px",
+                                          fontWeight: 600,
+                                          background: stMeta.bg,
+                                          color: stMeta.color,
+                                          border: `1px solid ${stMeta.border}`,
+                                        }}
+                                      >
+                                        {stMeta.label}
+                                      </span>
+                                    </div>
+                                    {!isReadOnly && (
+                                      <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
+                                        {inst.status === "scheduled" && (
+                                          <button
+                                            type="button"
+                                            disabled={saving}
+                                            onClick={() => handleSaveInstalmentOverride({ id: inst.id, status: "payable" })}
+                                            style={{ flex: "1 1 auto", padding: "6px 10px", fontSize: "11.5px", fontWeight: 600, borderRadius: "6px", border: "1px solid #fde68a", background: "#fffbeb", color: "#92400e", cursor: "pointer" }}
+                                          >
+                                            Mark payable
+                                          </button>
+                                        )}
+                                        {inst.status !== "paid" && inst.status !== "cancelled" && (
+                                          <button
+                                            type="button"
+                                            disabled={saving}
+                                            onClick={() => handleSaveInstalmentOverride({ id: inst.id, status: "paid" })}
+                                            style={{ flex: "1 1 auto", padding: "6px 10px", fontSize: "11.5px", fontWeight: 600, borderRadius: "6px", border: "1px solid #bbf7d0", background: "#dcfce7", color: "#166534", cursor: "pointer" }}
+                                          >
+                                            Mark paid
+                                          </button>
+                                        )}
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            if (isEditingThis) {
+                                              setEditingInstId(null);
+                                            } else {
+                                              setEditingInstId(inst.id);
+                                              setInstDraft({
+                                                status: inst.status,
+                                                overrideYm: inst.overrideYm || inst.scheduledYm || "",
+                                                overridePaymentDate: inst.overridePaymentDate || inst.paymentDate || "",
+                                                overrideAmount: String(inst.overrideAmount ?? inst.unweightedAmount ?? ""),
+                                              });
+                                            }
                                           }}
+                                          style={{ flex: "1 1 auto", padding: "6px 10px", fontSize: "11.5px", fontWeight: 600, borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", cursor: "pointer" }}
                                         >
-                                          {stMeta.label}
-                                        </span>
-                                      </td>
-                                      {!isReadOnly && (
-                                        <td style={{ padding: "6px", textAlign: "right", whiteSpace: "nowrap" }}>
-                                          <div style={{ display: "inline-flex", gap: "4px" }}>
-                                            {inst.status === "scheduled" && (
-                                              <button
-                                                type="button"
-                                                disabled={saving}
-                                                onClick={() => handleSaveInstalmentOverride({ id: inst.id, status: "payable" })}
-                                                style={{ padding: "2px 6px", fontSize: "10.5px", fontWeight: 600, borderRadius: "4px", border: "1px solid #fde68a", background: "#fffbeb", color: "#92400e", cursor: "pointer" }}
-                                              >
-                                                Mark payable
-                                              </button>
-                                            )}
-                                            {inst.status !== "paid" && inst.status !== "cancelled" && (
-                                              <button
-                                                type="button"
-                                                disabled={saving}
-                                                onClick={() => handleSaveInstalmentOverride({ id: inst.id, status: "paid" })}
-                                                style={{ padding: "2px 6px", fontSize: "10.5px", fontWeight: 600, borderRadius: "4px", border: "1px solid #bbf7d0", background: "#dcfce7", color: "#166534", cursor: "pointer" }}
-                                              >
-                                                Mark paid
-                                              </button>
-                                            )}
-                                            <button
-                                              type="button"
-                                              onClick={() => {
-                                                if (isEditingThis) {
-                                                  setEditingInstId(null);
-                                                } else {
-                                                  setEditingInstId(inst.id);
-                                                  setInstDraft({
-                                                    status: inst.status,
-                                                    overrideYm: inst.overrideYm || inst.scheduledYm || "",
-                                                    overridePaymentDate: inst.overridePaymentDate || inst.paymentDate || "",
-                                                    overrideAmount: String(inst.overrideAmount ?? inst.unweightedAmount ?? ""),
-                                                  });
-                                                }
-                                              }}
-                                              style={{ padding: "2px 6px", fontSize: "10.5px", fontWeight: 600, borderRadius: "4px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", cursor: "pointer" }}
-                                            >
-                                              {isEditingThis ? "Cancel" : "Override"}
-                                            </button>
-                                          </div>
-                                        </td>
-                                      )}
-                                    </tr>
-                                    {isEditingThis && (
-                                      <tr style={{ background: "#eef2ff" }}>
-                                        <td colSpan={isReadOnly ? 5 : 6} style={{ padding: "8px 10px" }}>
-                                          <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "flex-end" }}>
-                                            <div>
-                                              <label style={{ display: "block", fontSize: "10.5px", fontWeight: 600, color: "#334155" }}>Payout month (YYYY-MM)</label>
-                                              <input
-                                                type="text"
-                                                value={instDraft.overrideYm}
-                                                onChange={(e) => setInstDraft((p) => ({ ...p, overrideYm: e.target.value }))}
-                                                placeholder="YYYY-MM"
-                                                style={{ width: "92px", padding: "4px 6px", fontSize: "12px", border: "1px solid #cbd5e1", borderRadius: "4px" }}
-                                              />
-                                            </div>
-                                            <div>
-                                              <label style={{ display: "block", fontSize: "10.5px", fontWeight: 600, color: "#334155" }}>Payment date</label>
-                                              <input
-                                                type="date"
-                                                value={instDraft.overridePaymentDate}
-                                                onChange={(e) => setInstDraft((p) => ({ ...p, overridePaymentDate: e.target.value }))}
-                                                style={{ padding: "4px 6px", fontSize: "12px", border: "1px solid #cbd5e1", borderRadius: "4px" }}
-                                              />
-                                            </div>
-                                            <div>
-                                              <label style={{ display: "block", fontSize: "10.5px", fontWeight: 600, color: "#334155" }}>Amount ({currencySymbol})</label>
-                                              <input
-                                                type="number"
-                                                step="0.01"
-                                                value={instDraft.overrideAmount}
-                                                onChange={(e) => setInstDraft((p) => ({ ...p, overrideAmount: e.target.value }))}
-                                                style={{ width: "95px", padding: "4px 6px", fontSize: "12px", border: "1px solid #cbd5e1", borderRadius: "4px" }}
-                                              />
-                                            </div>
-                                            <div>
-                                              <label style={{ display: "block", fontSize: "10.5px", fontWeight: 600, color: "#334155" }}>Status</label>
-                                              <select
-                                                value={instDraft.status}
-                                                onChange={(e) => setInstDraft((p) => ({ ...p, status: e.target.value }))}
-                                                style={{ padding: "4px 6px", fontSize: "12px", border: "1px solid #cbd5e1", borderRadius: "4px" }}
-                                              >
-                                                {Object.entries(STATUS_BADGE_STYLES).map(([k, v]) => (
-                                                  <option key={k} value={k}>{v.label}</option>
-                                                ))}
-                                              </select>
-                                            </div>
-                                            <button
-                                              type="button"
-                                              disabled={saving}
-                                              onClick={() =>
-                                                handleSaveInstalmentOverride({
-                                                  id: inst.id,
-                                                  status: instDraft.status,
-                                                  overrideYm: instDraft.overrideYm,
-                                                  overridePaymentDate: instDraft.overridePaymentDate,
-                                                  overrideAmount: instDraft.overrideAmount === "" ? null : parseFloat(instDraft.overrideAmount),
-                                                })
-                                              }
-                                              style={{ padding: "5px 10px", fontSize: "11.5px", fontWeight: 600, borderRadius: "5px", border: "none", background: "#0047AB", color: "#ffffff", cursor: "pointer" }}
-                                            >
-                                              Apply
-                                            </button>
-                                            {inst.isManualOverride && (
-                                              <button
-                                                type="button"
-                                                disabled={saving}
-                                                onClick={() => handleSaveInstalmentOverride({ id: inst.id, resetOverride: true })}
-                                                style={{ padding: "5px 9px", fontSize: "11.5px", fontWeight: 600, borderRadius: "5px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", cursor: "pointer" }}
-                                              >
-                                                Reset
-                                              </button>
-                                            )}
-                                          </div>
-                                        </td>
-                                      </tr>
+                                          {isEditingThis ? "Cancel" : "Override"}
+                                        </button>
+                                      </div>
                                     )}
-                                  </React.Fragment>
+                                    {isEditingThis && (
+                                      <div style={{ background: "#eef2ff", borderRadius: "6px", padding: "10px" }}>
+                                        {renderOverrideEditor(inst)}
+                                      </div>
+                                    )}
+                                  </div>
                                 );
                               })}
-                            </tbody>
-                          </table>
+                            </div>
+                          </>
                         )}
                       </div>
                     )}
@@ -995,6 +1212,7 @@ export default function JobCommissionsModal({
           {/* Add / Edit Agreement Form */}
           {!isReadOnly && showForm && (
             <form
+              className="job-comm-form"
               onSubmit={handleSaveAgreement}
               style={{
                 border: "1px solid #bfdbfe",
@@ -1006,7 +1224,7 @@ export default function JobCommissionsModal({
                 gap: "12px",
               }}
             >
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
                 <h4 style={{ margin: 0, fontSize: "13.5px", fontWeight: 700, color: "#0047AB" }}>
                   {form.id ? "Edit commission agreement" : "Add commission agreement"}
                 </h4>
@@ -1025,7 +1243,7 @@ export default function JobCommissionsModal({
               </div>
 
               {/* Payee selection */}
-              <div style={{ display: "grid", gridTemplateColumns: "180px 1fr", gap: "10px", alignItems: "start" }}>
+              <div className="job-comm-payee-grid">
                 <div>
                   <label style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
                     Payee type
@@ -1063,7 +1281,7 @@ export default function JobCommissionsModal({
                   </div>
                 ) : (
                   <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "6px" }}>
                       <label style={{ fontSize: "11.5px", fontWeight: 600, color: "#334155" }}>External payee (person or company)</label>
                       {externalPayees.length > 0 && (
                         <button
@@ -1123,7 +1341,7 @@ export default function JobCommissionsModal({
                         style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", boxSizing: "border-box" }}
                       />
                     )}
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 90px", gap: "8px" }}>
+                    <div className="job-comm-ext-routing-grid">
                       <select
                         value={form.costType}
                         onChange={(e) => {
@@ -1168,7 +1386,7 @@ export default function JobCommissionsModal({
               </div>
 
               {/* Calculation Basis & Amount */}
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 180px 1fr", gap: "10px", alignItems: "end" }}>
+              <div className="job-comm-calc-grid">
                 <div>
                   <label style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
                     Calculation basis
@@ -1191,6 +1409,7 @@ export default function JobCommissionsModal({
                     </label>
                     <input
                       type="number"
+                      inputMode="decimal"
                       step="0.01"
                       min="0"
                       value={form.fixedAmount}
@@ -1206,6 +1425,7 @@ export default function JobCommissionsModal({
                     </label>
                     <input
                       type="number"
+                      inputMode="decimal"
                       step="0.01"
                       min="0"
                       max="100"
@@ -1217,14 +1437,14 @@ export default function JobCommissionsModal({
                   </div>
                 )}
 
-                <div style={{ padding: "7px 10px", borderRadius: "6px", background: "#eef2ff", border: "1px solid #c7d2fe", fontSize: "12.5px", color: "#3730a3", fontWeight: 600 }}>
+                <div style={{ padding: "8px 10px", borderRadius: "6px", background: "#eef2ff", border: "1px solid #c7d2fe", fontSize: "12.5px", color: "#3730a3", fontWeight: 600 }}>
                   Estimated total: {fmtMoney(liveFormPreviewAmount, currencySymbol, thousandsSeparator)}
                   {activeDeal?.isRetainer ? " / period" : ""}
                 </div>
               </div>
 
               {/* Payment Trigger & Timing Override */}
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
+              <div className="job-comm-trigger-grid">
                 <div>
                   <label style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
                     Payment schedule trigger
@@ -1259,42 +1479,45 @@ export default function JobCommissionsModal({
               </div>
 
               {form.timingOverrideMode === "cutoff_day" && (
-                <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12.5px" }}>
+                <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "8px", fontSize: "12.5px" }}>
                   <label style={{ fontWeight: 600, color: "#334155" }}>Payroll cutoff day (1–31):</label>
                   <input
                     type="number"
+                    inputMode="numeric"
                     min="1"
                     max="31"
                     value={form.timingCutoffDay}
                     onChange={(e) => setForm((p) => ({ ...p, timingCutoffDay: e.target.value }))}
-                    style={{ width: "70px", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12.5px" }}
+                    style={{ width: "80px", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12.5px" }}
                   />
                   <span style={{ color: "#64748b", fontSize: "11.5px" }}>Triggers on or before this day pay in the same month.</span>
                 </div>
               )}
 
               {form.timingOverrideMode === "days_after_trigger" && (
-                <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12.5px" }}>
+                <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "8px", fontSize: "12.5px" }}>
                   <label style={{ fontWeight: 600, color: "#334155" }}>Days after trigger:</label>
                   <input
                     type="number"
+                    inputMode="numeric"
                     min="0"
                     max="365"
                     value={form.timingLagDays}
                     onChange={(e) => setForm((p) => ({ ...p, timingLagDays: e.target.value }))}
-                    style={{ width: "75px", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12.5px" }}
+                    style={{ width: "84px", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12.5px" }}
                   />
                 </div>
               )}
 
               {form.paymentTrigger === "monthly_spread" && (
-                <div style={{ display: "grid", gridTemplateColumns: "150px 1fr", gap: "10px" }}>
+                <div className="job-comm-spread-grid">
                   <div>
                     <label style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
                       Number of months
                     </label>
                     <input
                       type="number"
+                      inputMode="numeric"
                       min="1"
                       max="120"
                       value={form.spreadMonths}
@@ -1321,7 +1544,7 @@ export default function JobCommissionsModal({
 
               {form.paymentTrigger === "custom_split" && (
                 <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "6px", padding: "10px 12px" }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "6px" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", marginBottom: "6px" }}>
                     <span style={{ fontSize: "12px", fontWeight: 700, color: "#334155" }}>Custom milestone splits</span>
                     <button
                       type="button"
@@ -1331,16 +1554,17 @@ export default function JobCommissionsModal({
                           customSchedule: [...(p.customSchedule || []), { label: "", sharePct: "", fixedAmount: "", targetYm: "" }],
                         }))
                       }
-                      style={{ padding: "3px 8px", fontSize: "11px", fontWeight: 600, borderRadius: "5px", border: "1px solid #cbd5e1", background: "#f8fafc", color: "#0047AB", cursor: "pointer" }}
+                      style={{ padding: "4px 9px", fontSize: "11.5px", fontWeight: 600, borderRadius: "5px", border: "1px solid #cbd5e1", background: "#f8fafc", color: "#0047AB", cursor: "pointer" }}
                     >
                       + Add milestone
                     </button>
                   </div>
-                  <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                  <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
                     {(form.customSchedule || []).map((m, idx) => (
-                      <div key={idx} style={{ display: "grid", gridTemplateColumns: "1fr 85px 100px 105px auto", gap: "6px", alignItems: "center" }}>
+                      <div key={idx} className="job-comm-milestone-row">
                         <input
                           type="text"
+                          className="job-comm-ms-label"
                           value={m.label}
                           onChange={(e) => {
                             const val = e.target.value;
@@ -1350,11 +1574,13 @@ export default function JobCommissionsModal({
                             }));
                           }}
                           placeholder={`Milestone ${idx + 1}`}
-                          style={{ padding: "5px 7px", fontSize: "12px", border: "1px solid #cbd5e1", borderRadius: "4px" }}
+                          style={{ width: "100%", padding: "5px 7px", fontSize: "12px", border: "1px solid #cbd5e1", borderRadius: "4px", background: "#ffffff" }}
                         />
                         <input
                           type="number"
+                          inputMode="decimal"
                           step="0.01"
+                          className="job-comm-ms-share"
                           value={m.sharePct}
                           onChange={(e) => {
                             const val = e.target.value;
@@ -1364,11 +1590,13 @@ export default function JobCommissionsModal({
                             }));
                           }}
                           placeholder="Share %"
-                          style={{ padding: "5px 7px", fontSize: "12px", border: "1px solid #cbd5e1", borderRadius: "4px" }}
+                          style={{ width: "100%", padding: "5px 7px", fontSize: "12px", border: "1px solid #cbd5e1", borderRadius: "4px", background: "#ffffff" }}
                         />
                         <input
                           type="number"
+                          inputMode="decimal"
                           step="0.01"
+                          className="job-comm-ms-fixed"
                           value={m.fixedAmount}
                           onChange={(e) => {
                             const val = e.target.value;
@@ -1378,10 +1606,11 @@ export default function JobCommissionsModal({
                             }));
                           }}
                           placeholder={`Or ${currencySymbol}`}
-                          style={{ padding: "5px 7px", fontSize: "12px", border: "1px solid #cbd5e1", borderRadius: "4px" }}
+                          style={{ width: "100%", padding: "5px 7px", fontSize: "12px", border: "1px solid #cbd5e1", borderRadius: "4px", background: "#ffffff" }}
                         />
                         <input
                           type="text"
+                          className="job-comm-ms-ym"
                           value={m.targetYm}
                           onChange={(e) => {
                             const val = e.target.value;
@@ -1391,17 +1620,19 @@ export default function JobCommissionsModal({
                             }));
                           }}
                           placeholder="YYYY-MM"
-                          style={{ padding: "5px 7px", fontSize: "12px", border: "1px solid #cbd5e1", borderRadius: "4px" }}
+                          style={{ width: "100%", padding: "5px 7px", fontSize: "12px", border: "1px solid #cbd5e1", borderRadius: "4px", background: "#ffffff" }}
                         />
                         <button
                           type="button"
+                          className="job-comm-ms-remove"
                           onClick={() =>
                             setForm((p) => ({
                               ...p,
                               customSchedule: p.customSchedule.filter((_, i) => i !== idx),
                             }))
                           }
-                          style={{ background: "none", border: "none", color: "#dc2626", cursor: "pointer", fontSize: "14px", fontWeight: 700 }}
+                          aria-label={`Remove milestone ${idx + 1}`}
+                          style={{ background: "none", border: "none", color: "#dc2626", cursor: "pointer", fontSize: "16px", fontWeight: 700 }}
                           title="Remove milestone"
                         >
                           ×
@@ -1413,7 +1644,7 @@ export default function JobCommissionsModal({
               )}
 
               {(activeDeal?.isRetainer || activeDeal?.retainerSeriesId) && (
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 160px", gap: "10px", alignItems: "end" }}>
+                <div className={`job-comm-retainer-grid${form.retainerDurationMode === "first_x_months" ? "" : " single"}`}>
                   <div>
                     <label style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
                       Retainer commission duration
@@ -1435,6 +1666,7 @@ export default function JobCommissionsModal({
                       </label>
                       <input
                         type="number"
+                        inputMode="numeric"
                         min="1"
                         max="120"
                         value={form.retainerDurationMonths}
@@ -1470,7 +1702,31 @@ export default function JobCommissionsModal({
                 </label>
               )}
 
-              <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", paddingTop: "4px" }}>
+              <div className="job-comm-form-actions">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => {
+                    if (dealAgreements.length > 0) {
+                      setShowForm(false);
+                      setForm(getDefaultAgreementForm(activeData.settings));
+                    } else {
+                      onClose?.();
+                    }
+                  }}
+                  style={{
+                    padding: "8px 14px",
+                    borderRadius: "6px",
+                    border: "1px solid #cbd5e1",
+                    background: "#ffffff",
+                    color: "#334155",
+                    fontSize: "13px",
+                    fontWeight: 600,
+                    cursor: saving ? "wait" : "pointer",
+                  }}
+                >
+                  Cancel
+                </button>
                 <button
                   type="submit"
                   disabled={saving || !activeDeal}

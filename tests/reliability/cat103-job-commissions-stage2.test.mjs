@@ -533,4 +533,23 @@ test("Cat103: Rule 11/13/15 security & UI invariants across Stage 2 files", asyn
   const pmaJobsSrc = fs.readFileSync(path.join(ROOT, "components/JobsView.jsx"), "utf8");
   assert.equal(/base:\s*"margin"/.test(portalJobsSrc), false, "PortalJobsView must not define Margin column");
   assert.equal(/colBase:\s*"margin"/.test(pmaJobsSrc), false, "JobsView must not define Margin column");
+
+  // Verify JobCommissionsModal mobile responsiveness & Rule 13 jargon hygiene
+  const jobCommModalSrc = fs.readFileSync(path.join(ROOT, "components/JobCommissionsModal.jsx"), "utf8");
+  assert.equal(PORTAL_SPREAD_RE.test(jobCommModalSrc), false, "JobCommissionsModal.jsx must contain zero Rule 13 spreadsheet jargon");
+  assert.ok(jobCommModalSrc.includes("mobileViewport.offsetTop"), "JobCommissionsModal must bind visualViewport offsetTop");
+  assert.ok(jobCommModalSrc.includes("mobileViewport.height"), "JobCommissionsModal must bind visualViewport height");
+  assert.ok(jobCommModalSrc.includes("@media (max-width: 768px)") && jobCommModalSrc.includes("font-size: 16px"), "JobCommissionsModal must prevent iOS Safari zoom on <= 768px");
+  assert.ok(jobCommModalSrc.includes("@media (max-width: 640px)"), "JobCommissionsModal must stack multi-column grids on <= 640px");
+  for (const cls of [
+    ".job-comm-payee-grid",
+    ".job-comm-ext-routing-grid",
+    ".job-comm-calc-grid",
+    ".job-comm-trigger-grid",
+    ".job-comm-milestone-row",
+    ".job-comm-inst-mobile",
+  ]) {
+    assert.ok(jobCommModalSrc.includes(cls), `JobCommissionsModal must include responsive rule for ${cls}`);
+  }
+  assert.ok(jobCommModalSrc.includes('WebkitOverflowScrolling: "touch"'), "JobCommissionsModal must enable touch scrolling");
 });

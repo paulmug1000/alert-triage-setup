@@ -7325,3 +7325,297 @@ export async function checkUnlinkedCommissionPayees_(
 
   return alerts;
 }
+
+/**
+ * Proactive check for `on_client_payment` commission instalments that have become `payable`
+ * because the linked client invoice was paid, and have not yet been billed or paid.
+ * Alerts PMA advisors/managers so they can inform the client.
+ */
+export async function checkPayableCommissionsOnClientPayment_(
+  clientId,
+  clientName,
+  { supabase: supabaseOverride = null } = {}
+) {
+  const alerts = [];
+  const sb = supabaseOverride || (isSupabaseConfigured() ? getSupabaseAdmin() : null);
+  if (!sb) return alerts;
+
+  try {
+    let resolvedClientId = clientId || null;
+    if (!resolvedClientId && clientName) {
+      try {
+        const ctx = await resolveSupabaseSheetContext({ clientName });
+        resolvedClientId = ctx?.clientId || null;
+      } catch {
+        resolvedClientId = null;
+      }
+    }
+    if (!resolvedClientId) return alerts;
+
+    const schema = await checkCommissionsSchemaStatus(sb);
+    if (!schema.schemaReady) return alerts;
+
+    const { data: agrRows, error: agrErr } = await sb
+      .from("pulse_job_commissions")
+      .select(
+        "id, job_id, retainer_series_id, tab_type, payee_type, employee_id, outgoing_item_id, payee_display_name, calc_basis, rate_pct, fixed_amount, payment_trigger"
+      )
+      .eq("client_id", resolvedClientId)
+      .eq("payment_trigger", "on_client_payment")
+      .eq("tab_type", "confirmed")
+      .neq("payee_type", "unlinked");
+
+    if (agrErr || !Array.isArray(agrRows) || agrRows.length === 0) {
+      return alerts;
+    }
+
+    const commIds = agrRows.map((r) => r.id).filter(Boolean);
+    if (commIds.length === 0) return alerts;
+
+    const { data: instRows, error: instErr } = await fetchAllPagedRows(() =>
+      sb
+        .from("pulse_job_commission_instalments")
+        .select(
+          "id, commission_id, job_id, retainer_period_id, job_invoice_id, accounting_direct_cost_id, instalment_index, status, trigger_date, scheduled_ym, unweighted_amount, effective_amount, override_ym, external_bill_id, description"
+        )
+        .eq("client_id", resolvedClientId)
+        .eq("status", "payable")
+        .in("commission_id", commIds)
+    );
+
+    if (instErr || !Array.isArray(instRows) || instRows.length === 0) {
+      return alerts;
+    }
+
+    const eligibleInsts = instRows.filter((inst) => {
+      if (!inst || String(inst.status || "").toLowerCase() !== "payable") return false;
+      if (round2(toNum(inst.effective_amount, 0)) <= 0) return false;
+      if (String(inst.external_bill_id || "").trim()) return false;
+      if (inst.accounting_direct_cost_id) return false;
+      return true;
+    });
+
+    if (eligibleInsts.length === 0) return alerts;
+
+    const agrById = new Map(agrRows.map((a) => [a.id, a]));
+    const hasJobs =
+      agrRows.some((r) => Boolean(r.job_id)) || eligibleInsts.some((i) => Boolean(i.job_id));
+    const hasSeries = agrRows.some((r) => Boolean(r.retainer_series_id));
+    const hasPeriods = eligibleInsts.some((i) => Boolean(i.retainer_period_id));
+    const hasInvoices = eligibleInsts.some((i) => Boolean(i.job_invoice_id));
+    const hasEmployees = agrRows.some((r) => Boolean(r.employee_id));
+    const hasOutgoings = agrRows.some((r) => Boolean(r.outgoing_item_id));
+
+    const [jobsRes, seriesRes, periodsRes, invRes, empRes, outgRes, kiRes] = await Promise.all([
+      hasJobs
+        ? fetchAllPagedRows(() =>
+            sb
+              .from("pulse_jobs")
+              .select("id, customer_name, job_name, project_code, tab_type, retainer_series_id")
+              .eq("client_id", resolvedClientId)
+          )
+        : Promise.resolve({ data: [] }),
+      hasSeries
+        ? sb
+            .from("pulse_retainer_series")
+            .select("id, customer_name, series_name, project_code, tab_type")
+            .eq("client_id", resolvedClientId)
+        : Promise.resolve({ data: [] }),
+      hasPeriods
+        ? fetchAllPagedRows(() =>
+            sb
+              .from("pulse_retainer_periods")
+              .select("id, retainer_series_id, job_id, period_ym, customer_name, job_name, project_code")
+              .eq("client_id", resolvedClientId)
+          )
+        : Promise.resolve({ data: [] }),
+      hasInvoices
+        ? fetchAllPagedRows(() =>
+            sb
+              .from("pulse_job_invoices")
+              .select("id, job_id, amount, of_which_recharged, invoice_ref, send_date, status")
+              .eq("client_id", resolvedClientId)
+          )
+        : Promise.resolve({ data: [] }),
+      hasEmployees
+        ? sb
+            .from("pulse_employees")
+            .select("id, employee_name")
+            .eq("client_id", resolvedClientId)
+        : Promise.resolve({ data: [] }),
+      hasOutgoings
+        ? sb
+            .from("pulse_outgoing_items")
+            .select("id, name, section, row_type, vat_applicable")
+            .eq("client_id", resolvedClientId)
+        : Promise.resolve({ data: [] }),
+      sb
+        .from("tenant_key_info")
+        .select("key_info_extra")
+        .eq("client_id", resolvedClientId)
+        .maybeSingle(),
+    ]);
+
+    const jobById = new Map((jobsRes.data || []).map((j) => [j.id, j]));
+    const seriesById = new Map((seriesRes.data || []).map((s) => [s.id, s]));
+    const periodById = new Map((periodsRes.data || []).map((p) => [p.id, p]));
+    const invById = new Map((invRes.data || []).map((inv) => [inv.id, inv]));
+    const empById = new Map((empRes.data || []).map((e) => [e.id, e]));
+    const outgById = new Map((outgRes.data || []).map((o) => [o.id, o]));
+
+    const commCfg = normalizeClientCommissionsConfig(kiRes?.data?.key_info_extra?.commissions);
+    const extPayeeByLower = new Map(
+      (commCfg.externalPayees || [])
+        .filter((ep) => String(ep?.name || "").trim())
+        .map((ep) => [String(ep.name).trim().toLowerCase(), ep])
+    );
+
+    const buildRuleLabel = (agr) => {
+      if (agr.calc_basis === "fixed_amount") {
+        return `£${round2(toNum(agr.fixed_amount, 0)).toFixed(2)} fixed`;
+      }
+      const pctVal = round2(toNum(agr.rate_pct, 0) * 100);
+      if (agr.calc_basis === "pct_gross_margin") {
+        return `${pctVal}% of gross margin`;
+      }
+      return `${pctVal}% of fee revenue`;
+    };
+
+    for (const inst of eligibleInsts) {
+      const agr = agrById.get(inst.commission_id);
+      if (!agr) continue;
+
+      const period = inst.retainer_period_id ? periodById.get(inst.retainer_period_id) || null : null;
+      const jobId = inst.job_id || period?.job_id || agr.job_id || null;
+      const job = jobId ? jobById.get(jobId) || null : null;
+      const seriesId = agr.retainer_series_id || period?.retainer_series_id || job?.retainer_series_id || null;
+      const series = seriesId ? seriesById.get(seriesId) || null : null;
+
+      if (
+        String(job?.tab_type || "").toLowerCase() === "pipeline" ||
+        String(series?.tab_type || "").toLowerCase() === "pipeline"
+      ) {
+        continue;
+      }
+
+      const endClientName = String(job?.customer_name || period?.customer_name || series?.customer_name || "").trim();
+      const jobName = String(job?.job_name || period?.job_name || series?.series_name || "").trim();
+      const projectCode = String(job?.project_code || period?.project_code || series?.project_code || "").trim();
+      const retainerPeriodYm = String(period?.period_ym || "").trim();
+
+      const empRow = agr.employee_id ? empById.get(agr.employee_id) || null : null;
+      const outRow = agr.outgoing_item_id ? outgById.get(agr.outgoing_item_id) || null : null;
+      const isEmployee = agr.payee_type === "employee";
+      const payeeName = String(
+        isEmployee
+          ? empRow?.employee_name || agr.payee_display_name || "Employee"
+          : (outRow && outRow.section !== "expense" ? outRow.name : "") ||
+              agr.payee_display_name ||
+              outRow?.name ||
+              "External payee"
+      ).trim();
+
+      const expenseCategoryName = outRow?.section === "expense" ? String(outRow.name || "").trim() : "";
+      const matchedExt = !isEmployee ? extPayeeByLower.get(payeeName.toLowerCase()) || null : null;
+      const vatApplicable = isEmployee
+        ? "No"
+        : String(matchedExt?.vatApplicable || outRow?.vat_applicable || "No").trim() === "Yes"
+          ? "Yes"
+          : "No";
+
+      const inv = inst.job_invoice_id ? invById.get(inst.job_invoice_id) || null : null;
+      const clientInvoiceRef = String(inv?.invoice_ref || "").trim();
+      const clientInvoiceTotal = inv ? round2(toNum(inv.amount, 0)) : null;
+      const clientInvoiceFee = inv
+        ? round2(Math.max(0, toNum(inv.amount, 0) - toNum(inv.of_which_recharged, 0)))
+        : null;
+      const paidDate = String(inst.trigger_date || "").trim();
+      const isPartPaid = /\bpart-paid\b/i.test(String(inst.description || ""));
+      const scheduledYm = String(inst.override_ym || inst.scheduled_ym || "").trim();
+
+      const effAmt = round2(toNum(inst.effective_amount, 0));
+      const effStr = effAmt.toFixed(2);
+      const amtPence = Math.round(effAmt * 100);
+      const sliceKey = inst.job_invoice_id
+        ? `inv_${inst.job_invoice_id}`
+        : inst.retainer_period_id
+          ? `per_${inst.retainer_period_id}`
+          : `idx_${Number(inst.instalment_index) || 0}_${scheduledYm}`;
+      const alertKey = `commission_payable_on_payment|${clientName}|${agr.id}|${sliceKey}|${amtPence}`;
+      const ruleLabel = buildRuleLabel(agr);
+      const cleanInvRef = clientInvoiceRef.replace(/^#/, "");
+      const invSummaryPart = cleanInvRef ? `client invoice #${cleanInvRef}` : "the linked client invoice";
+      const dealSummaryPart = [endClientName, jobName].filter(Boolean).join(" — ");
+
+      alerts.push({
+        alertType: "commission_payable_on_payment",
+        alertKey,
+        clientId: resolvedClientId,
+        clientName,
+        commissionId: agr.id,
+        instalmentId: inst.id,
+        payeeType: agr.payee_type,
+        payeeName,
+        expenseCategoryName,
+        vatApplicable,
+        commissionAmount: effStr,
+        calcBasis: agr.calc_basis,
+        ruleLabel,
+        endClientName,
+        jobName,
+        projectCode,
+        retainerPeriodYm,
+        clientInvoiceId: inst.job_invoice_id || null,
+        clientInvoiceRef,
+        clientInvoiceTotal,
+        clientInvoiceFee,
+        paidDate,
+        isPartPaid,
+        scheduledYm,
+        heading: `Commission payable to ${payeeName} — £${effStr}`,
+        detail: `${dealSummaryPart ? `${dealSummaryPart}: ` : ""}${invSummaryPart} has been ${isPartPaid ? "part-paid" : "paid"}, making £${effStr} (${vatApplicable === "Yes" ? "excl. VAT, + VAT" : isEmployee ? "payroll" : "excl. VAT"}) payable to ${payeeName} (${ruleLabel}).`,
+        metadata: {
+          clientId: resolvedClientId,
+          commissionId: agr.id,
+          instalmentId: inst.id,
+          jobId: jobId || null,
+          retainerSeriesId: seriesId || null,
+          retainerPeriodId: inst.retainer_period_id || null,
+          retainerPeriodYm,
+          payeeType: agr.payee_type,
+          payeeName,
+          expenseCategoryName,
+          vatApplicable,
+          commissionAmount: effStr,
+          calcBasis: agr.calc_basis,
+          ruleLabel,
+          endClientName,
+          jobName,
+          projectCode,
+          clientInvoiceId: inst.job_invoice_id || null,
+          clientInvoiceRef,
+          clientInvoiceTotal,
+          clientInvoiceFee,
+          paidDate,
+          isPartPaid,
+          scheduledYm,
+        },
+      });
+    }
+
+    alerts.sort((a, b) => {
+      return (
+        String(a.scheduledYm || "").localeCompare(String(b.scheduledYm || "")) ||
+        String(a.payeeName || "").localeCompare(String(b.payeeName || "")) ||
+        String(a.endClientName || "").localeCompare(String(b.endClientName || "")) ||
+        String(a.jobName || "").localeCompare(String(b.jobName || "")) ||
+        String(a.clientInvoiceRef || "").localeCompare(String(b.clientInvoiceRef || "")) ||
+        String(a.alertKey || "").localeCompare(String(b.alertKey || ""))
+      );
+    });
+  } catch (err) {
+    console.warn(`Error in checkPayableCommissionsOnClientPayment_ for ${clientName}:`, err?.message || err);
+  }
+
+  return alerts;
+}

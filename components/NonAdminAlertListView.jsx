@@ -10,6 +10,7 @@ import ProactiveJobQuickActions from "./alerts/ProactiveJobQuickActions";
 import AlertSnoozeMenu from "./alerts/AlertSnoozeMenu";
 import UnallocatedCreditNoteCard from "./alerts/UnallocatedCreditNoteCard";
 import UnlinkedCommissionPayeeCard from "./alerts/UnlinkedCommissionPayeeCard";
+import PayableCommissionAlertCard from "./alerts/PayableCommissionAlertCard";
 import { useAuth } from "../hooks/useAuth";
 import { canUserOverrideCrm } from "../utils/crmSyncPermissions";
 import { KNOWN_PROACTIVE_ALERT_TYPES, getProactiveAlertBulkKey, stripRowInfo, sanitizeSpreadsheetTerms, parseRetroactiveOutgoingsDetail, parseUnreceivedExpensesDetail, parseStaleExpenseDetail, parseInfoAlertDetail, getInfoCardTitle, getProactiveCardTitle, filterAnalysisResultsForAlert, getNoActionAnalysisBanner, getCleanPLCategoryName, getAlertJobTarget, formatSeenTimestamp, formatAlertNoteDate, parseRevenueMismatchDetail, parseDirectCostsMismatchDetail, toInputDateFormat, parseSheetDate, toSheetDateFormat, isNoEndDateSentinel, formatJobEndDateDisplay, isCreditNoteAlert, formatSignedGbp } from "../utils/helpers";
@@ -2286,6 +2287,29 @@ export default function NonAdminAlertListView({
                           const tClientId = cInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
                           return (
                             <UnlinkedCommissionPayeeCard
+                              alert={alert}
+                              user={user}
+                              clientId={tClientId}
+                              clientName={cName}
+                              sessionId={sessionId}
+                              onResolved={() => {
+                                if (typeof onRemoveResolvedProactiveAlert === "function") {
+                                  onRemoveResolvedProactiveAlert(alert.alertKey, alert.rowIndex);
+                                } else if (typeof acknowledgeProactiveAlert === "function") {
+                                  acknowledgeProactiveAlert(alert.alertKey, alert.rowIndex);
+                                }
+                              }}
+                              onOpenCommissions={typeof setActiveNav === "function" ? () => setActiveNav("commissions") : null}
+                            />
+                          );
+                        })()}
+
+                        {alert.alertType === "commission_payable_on_payment" && (() => {
+                          const cName = alert.clientName || selectedClient?.clientName || "";
+                          const cInfo = getClientInfoForAlert(alert, cName);
+                          const tClientId = cInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
+                          return (
+                            <PayableCommissionAlertCard
                               alert={alert}
                               user={user}
                               clientId={tClientId}

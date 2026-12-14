@@ -2,12 +2,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import Module, { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 import { resetOfflineHarness } from "./helpers/offline-harness.mjs";
 
 resetOfflineHarness();
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const require = createRequire(import.meta.url);
 
 function createStage4SupabaseStub(initialTables = {}) {
   const tables = {};
@@ -35,6 +38,7 @@ function createStage4SupabaseStub(initialTables = {}) {
     const matchRow = (row) => {
       for (const f of filters) {
         if (f.op === "eq" && row?.[f.col] !== f.val) return false;
+        if (f.op === "neq" && row?.[f.col] === f.val) return false;
         if (f.op === "in" && !(Array.isArray(f.val) && f.val.includes(row?.[f.col]))) return false;
         if (f.op === "lte" && String(row?.[f.col] ?? "") > String(f.val ?? "")) return false;
       }
@@ -128,6 +132,10 @@ function createStage4SupabaseStub(initialTables = {}) {
       },
       eq: (col, val) => {
         filters.push({ op: "eq", col, val });
+        return q;
+      },
+      neq: (col, val) => {
+        filters.push({ op: "neq", col, val });
         return q;
       },
       in: (col, vals) => {
@@ -572,7 +580,15 @@ test("Cat105.6: Stage 4 static source guards (redaction wiring across alert pipe
       src.includes("unlinked_commission_payee"),
       `${rel} must redact unlinked_commission_payee for Senior (Restricted)`
     );
+    assert.ok(
+      src.includes("commission_payable_on_payment"),
+      `${rel} must redact commission_payable_on_payment for Senior (Restricted)`
+    );
   }
+
+  const sweepSrc = fs.readFileSync(path.join(ROOT, "services/triageSweepService.js"), "utf8");
+  assert.ok(sweepSrc.includes("checkPayableCommissionsOnClientPayment_"), "triageSweepService must call checkPayableCommissionsOnClientPayment_");
+  assert.ok(sweepSrc.includes('"commission_payable_on_payment"'), "triageSweepService must include commission_payable_on_payment in proactiveTypes");
 
   const crmAutoSrc = fs.readFileSync(path.join(ROOT, "services/automators/pureCrmAutomatorService.js"), "utf8");
   assert.ok(crmAutoSrc.includes("reconcileClientCrmCommissions"), "pureCrmAutomatorService must call reconcileClientCrmCommissions");
@@ -580,7 +596,306 @@ test("Cat105.6: Stage 4 static source guards (redaction wiring across alert pipe
 
   const relProSrc = fs.readFileSync(path.join(ROOT, "services/relationalProactiveService.js"), "utf8");
   assert.ok(relProSrc.includes("checkUnlinkedCommissionPayees_"), "relationalProactiveService must invoke checkUnlinkedCommissionPayees_");
+  assert.ok(relProSrc.includes("checkPayableCommissionsOnClientPayment_"), "relationalProactiveService must invoke checkPayableCommissionsOnClientPayment_");
 
   const cardSrc = fs.readFileSync(path.join(ROOT, "components/alerts/UnlinkedCommissionPayeeCard.jsx"), "utf8");
   assert.ok(!/[\u{1F300}-\u{1FAFF}]/u.test(cardSrc), "UnlinkedCommissionPayeeCard must not contain decorative emojis");
+
+  const payableCardSrc = fs.readFileSync(path.join(ROOT, "components/alerts/PayableCommissionAlertCard.jsx"), "utf8");
+  assert.ok(!/[\u{1F300}-\u{1FAFF}]/u.test(payableCardSrc), "PayableCommissionAlertCard must not contain decorative emojis");
+
+  const settingsViewSrc = fs.readFileSync(path.join(ROOT, "components/ClientSettingsView.jsx"), "utf8");
+  assert.ok(settingsViewSrc.includes("CRM_COMMISSION_FIELDS"), "ClientSettingsView must define CRM_COMMISSION_FIELDS in the main CRM table");
+  assert.ok(settingsViewSrc.includes("colSpan={16}"), "ClientSettingsView must render colSpan={16} for the 13 core + 3 commission columns");
+  assert.ok(!settingsViewSrc.includes("Optional commission field mappings"), "ClientSettingsView must not render a separate Optional commission field mappings section");
+});
+
+test("Cat105.7: checkPayableCommissionsOnClientPayment_ raises alerts for unpaid payable on_client_payment slices and PayableCommissionAlertCard renders via SSR", async () => {
+  const { checkPayableCommissionsOnClientPayment_ } = await import("../../services/proactiveChecks.js");
+  const { getProactiveCardTitle, getAlertPriorityTier } = await import("../../utils/helpers.js");
+
+  const clientId = "11111111-1111-4111-8111-111111111111";
+  const stub = createStage4SupabaseStub({
+    pulse_job_commissions: [
+      {
+        id: "comm-payable-1",
+        client_id: clientId,
+        job_id: "job-1",
+        tab_type: "confirmed",
+        payee_type: "contractor",
+        outgoing_item_id: "out-exp-1",
+        payee_display_name: "MNC",
+        calc_basis: "pct_fee_revenue",
+        rate_pct: 0.1,
+        fixed_amount: 0,
+        payment_trigger: "on_client_payment",
+      },
+      {
+        id: "comm-on-conf-skip",
+        client_id: clientId,
+        job_id: "job-1",
+        tab_type: "confirmed",
+        payee_type: "contractor",
+        outgoing_item_id: "out-exp-1",
+        payee_display_name: "Michael Wilson",
+        calc_basis: "fixed_amount",
+        rate_pct: 0,
+        fixed_amount: 1000,
+        payment_trigger: "on_confirmation",
+      },
+      {
+        id: "comm-pipeline-skip",
+        client_id: clientId,
+        job_id: "job-pipe",
+        tab_type: "pipeline",
+        payee_type: "contractor",
+        outgoing_item_id: "out-exp-1",
+        payee_display_name: "Pipeline Co",
+        calc_basis: "pct_fee_revenue",
+        rate_pct: 0.1,
+        fixed_amount: 0,
+        payment_trigger: "on_client_payment",
+      },
+      {
+        id: "comm-unlinked-skip",
+        client_id: clientId,
+        job_id: "job-1",
+        tab_type: "confirmed",
+        payee_type: "unlinked",
+        outgoing_item_id: null,
+        payee_display_name: "Unknown",
+        calc_basis: "pct_fee_revenue",
+        rate_pct: 0.1,
+        fixed_amount: 0,
+        payment_trigger: "on_client_payment",
+      },
+    ],
+    pulse_job_commission_instalments: [
+      {
+        id: "inst-payable-ok",
+        client_id: clientId,
+        commission_id: "comm-payable-1",
+        job_id: "job-1",
+        job_invoice_id: "inv-paid-1",
+        accounting_direct_cost_id: null,
+        instalment_index: 0,
+        status: "payable",
+        trigger_date: "2026-12-10",
+        scheduled_ym: "2027-01",
+        unweighted_amount: 393.75,
+        effective_amount: 393.75,
+        override_ym: "",
+        external_bill_id: "",
+        description: "Client — Job (Inv INV-1647)",
+      },
+      {
+        id: "inst-scheduled-skip",
+        client_id: clientId,
+        commission_id: "comm-payable-1",
+        job_id: "job-1",
+        job_invoice_id: "inv-unpaid-2",
+        accounting_direct_cost_id: null,
+        instalment_index: 1,
+        status: "scheduled",
+        trigger_date: "2027-02-01",
+        scheduled_ym: "2027-03",
+        unweighted_amount: 200,
+        effective_amount: 200,
+        override_ym: "",
+        external_bill_id: "",
+        description: "Client — Job (Inv INV-1648)",
+      },
+      {
+        id: "inst-billed-skip",
+        client_id: clientId,
+        commission_id: "comm-payable-1",
+        job_id: "job-1",
+        job_invoice_id: "inv-paid-1",
+        accounting_direct_cost_id: null,
+        instalment_index: 2,
+        status: "payable",
+        trigger_date: "2026-12-10",
+        scheduled_ym: "2027-01",
+        unweighted_amount: 100,
+        effective_amount: 100,
+        override_ym: "",
+        external_bill_id: "BILL-123",
+        description: "Already matched in Xero",
+      },
+      {
+        id: "inst-adc-skip",
+        client_id: clientId,
+        commission_id: "comm-payable-1",
+        job_id: "job-1",
+        job_invoice_id: "inv-paid-1",
+        accounting_direct_cost_id: "adc-999",
+        instalment_index: 3,
+        status: "payable",
+        trigger_date: "2026-12-10",
+        scheduled_ym: "2027-01",
+        unweighted_amount: 50,
+        effective_amount: 50,
+        override_ym: "",
+        external_bill_id: "",
+        description: "Already linked to accounting direct cost",
+      },
+      {
+        id: "inst-on-conf-skip",
+        client_id: clientId,
+        commission_id: "comm-on-conf-skip",
+        job_id: "job-1",
+        job_invoice_id: null,
+        accounting_direct_cost_id: null,
+        instalment_index: 0,
+        status: "payable",
+        trigger_date: "2026-12-01",
+        scheduled_ym: "2027-01",
+        unweighted_amount: 1000,
+        effective_amount: 1000,
+        override_ym: "",
+        external_bill_id: "",
+        description: "On confirmation trigger",
+      },
+    ],
+    pulse_jobs: [
+      {
+        id: "job-1",
+        client_id: clientId,
+        customer_name: "Acme Client",
+        job_name: "Brand Campaign",
+        project_code: "AC-101",
+        tab_type: "confirmed",
+      },
+      {
+        id: "job-pipe",
+        client_id: clientId,
+        customer_name: "Prospect Client",
+        job_name: "Pipeline Pitch",
+        project_code: "PP-001",
+        tab_type: "pipeline",
+      },
+    ],
+    pulse_job_invoices: [
+      {
+        id: "inv-paid-1",
+        client_id: clientId,
+        job_id: "job-1",
+        amount: 3937.5,
+        of_which_recharged: 0,
+        invoice_ref: "INV-1647",
+        send_date: "2026-11-20",
+        status: "Paid",
+      },
+    ],
+    pulse_outgoing_items: [
+      {
+        id: "out-exp-1",
+        client_id: clientId,
+        name: "Referral fees",
+        section: "expense",
+        row_type: "item",
+        vat_applicable: "No",
+      },
+    ],
+    tenant_key_info: [
+      {
+        client_id: clientId,
+        key_info_extra: {
+          commissions: {
+            externalPayees: [{ name: "MNC", defaultCostType: "delivery", vatApplicable: "Yes" }],
+          },
+        },
+      },
+    ],
+  });
+
+  const alerts = await checkPayableCommissionsOnClientPayment_(clientId, "Eleven", { supabase: stub });
+  assert.equal(alerts.length, 1);
+  const a = alerts[0];
+  assert.equal(a.alertType, "commission_payable_on_payment");
+  assert.equal(a.payeeName, "MNC");
+  assert.equal(a.expenseCategoryName, "Referral fees");
+  assert.equal(a.vatApplicable, "Yes");
+  assert.equal(a.commissionAmount, "393.75");
+  assert.equal(a.clientInvoiceRef, "INV-1647");
+  assert.equal(a.endClientName, "Acme Client");
+  assert.equal(a.jobName, "Brand Campaign");
+  assert.equal(a.paidDate, "2026-12-10");
+  assert.equal(a.scheduledYm, "2027-01");
+  assert.equal(a.alertKey, "commission_payable_on_payment|Eleven|comm-payable-1|inv_inv-paid-1|39375");
+  assert.equal(a.revenue, undefined);
+  assert.equal(a.totalInvoiced, undefined);
+  assert.equal(a.directCosts, undefined);
+  assert.equal(a.totalExpenses, undefined);
+  assert.equal(getAlertPriorityTier(a), "action_required");
+  assert.equal(getProactiveCardTitle(a), "Commission payable to MNC — £393.75 (invoice #INV-1647 paid)");
+
+  // Repeating sweep with identical amount yields identical alertKey
+  const alertsRepeat = await checkPayableCommissionsOnClientPayment_(clientId, "Eleven", { supabase: stub });
+  assert.equal(alertsRepeat[0].alertKey, a.alertKey);
+
+  // Increasing payable amount (e.g. part-paid -> full paid) yields a new alertKey
+  stub.tables.pulse_job_commission_instalments[0].effective_amount = 500;
+  const alertsUpdated = await checkPayableCommissionsOnClientPayment_(clientId, "Eleven", { supabase: stub });
+  assert.notEqual(alertsUpdated[0].alertKey, a.alertKey);
+  assert.ok(alertsUpdated[0].alertKey.endsWith("|50000"));
+
+  // SSR render verification for PayableCommissionAlertCard (editable vs read-only)
+  const origJsx = require.extensions[".jsx"];
+  const loaded = [];
+  require.extensions[".jsx"] = function (mod, filename) {
+    loaded.push(filename);
+    const source = fs.readFileSync(filename, "utf8");
+    const transpiled = ts.transpileModule(source, {
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2020,
+        jsx: ts.JsxEmit.React,
+        esModuleInterop: true,
+      },
+      fileName: filename,
+    });
+    return mod._compile(transpiled.outputText, filename);
+  };
+  try {
+    const React = require("react");
+    const ReactDOMServer = require("react-dom/server");
+    const PayableCommissionAlertCard = require(path.join(
+      ROOT,
+      "components/alerts/PayableCommissionAlertCard.jsx"
+    )).default;
+
+    const editableHtml = ReactDOMServer.renderToStaticMarkup(
+      React.createElement(PayableCommissionAlertCard, {
+        alert: a,
+        user: { role: "Admin", isAdmin: true, isReadOnly: false },
+        clientId,
+        clientName: "Eleven",
+        onResolved: () => {},
+        onOpenCommissions: () => {},
+      })
+    );
+    assert.ok(editableHtml.includes("Mark client informed"));
+    assert.ok(editableHtml.includes("Copy client summary"));
+    assert.ok(editableHtml.includes("Open commissions"));
+    assert.ok(editableHtml.includes("MNC"));
+    assert.ok(editableHtml.includes("INV-1647"));
+    assert.ok(editableHtml.includes("+ VAT"));
+    assert.ok(!/spreadsheet|google sheet|cell|master sheet|client sheet/i.test(editableHtml));
+
+    const readOnlyHtml = ReactDOMServer.renderToStaticMarkup(
+      React.createElement(PayableCommissionAlertCard, {
+        alert: a,
+        user: { role: "Standard", isAdmin: false, isReadOnly: true },
+        clientId,
+        clientName: "Eleven",
+      })
+    );
+    assert.ok(readOnlyHtml.includes("disabled"));
+  } finally {
+    if (origJsx) require.extensions[".jsx"] = origJsx;
+    else delete require.extensions[".jsx"];
+    for (const f of loaded) delete require.cache[f];
+    Module._initPaths();
+  }
 });

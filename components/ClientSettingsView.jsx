@@ -184,6 +184,12 @@ const CRM_PULSE_FIELDS = [
   { key: "productLine", label: "Product line", colLetter: "M", crmColLetter: "AN", defaultFormat: "Mapped", formatOptions: ["Mapped", "Actual"] }
 ];
 
+const CRM_COMMISSION_FIELDS = [
+  { key: "commissionPayee", label: "Commission payee" },
+  { key: "commissionRateOrAmount", label: "Commission rate / amount" },
+  { key: "commissionTerms", label: "Commission terms" },
+];
+
 function parseDateToJsDate(val) {
   if (val === undefined || val === null) return null;
   const str = String(val).trim();
@@ -1044,6 +1050,16 @@ export default function ClientSettingsView({
   const displayedMappedJobs = dynamicCrmData.mappedJobs;
   const displayedConfirmedJobs = dynamicCrmData.confirmedJobs;
   const displayedPipelineJobs = dynamicCrmData.pipelineJobs;
+
+  const crmRawHeaderIndexMap = useMemo(() => {
+    const map = new Map();
+    const headers = settings?.crm?.availableCrmHeaders || [];
+    headers.forEach((h, idx) => {
+      const key = String(h || "").trim().toLowerCase();
+      if (key && !map.has(key)) map.set(key, idx);
+    });
+    return map;
+  }, [settings?.crm?.availableCrmHeaders]);
   // Resolve active client object
   const activeClientObj = useMemo(() => {
     if (managedClient?.clientName === selectedClientName) return managedClient;
@@ -5431,7 +5447,7 @@ export default function ClientSettingsView({
                           </span>
                         </div>
                         <p style={{ margin: "4px 0 0", fontSize: "13px", color: "#64748B" }}>
-                          Map fields pulled from your CRM tool to the 13 required Pulse fields. Dropdown changes horizontally align with each column and update the preview instantly.
+                          Map fields pulled from your CRM tool to the 13 core Pulse fields and 3 optional commission fields. Dropdown changes horizontally align with each column and update the preview instantly.
                         </p>
                         <div style={{ display: "flex", gap: "10px", marginTop: "4px" }}>
                           {renderCellRef("CRMList!AB2:AN3")}
@@ -5476,7 +5492,7 @@ export default function ClientSettingsView({
                     {/* Unified Horizontal Mapping Header + Live Data Table */}
                     <div className="mobile-table-scroll-hint">
                       <span>⇄</span>
-                      <span>Swipe horizontally to view and configure all 13 fields</span>
+                      <span>Swipe horizontally to view and configure all 16 fields</span>
                     </div>
                     <div style={{
                       border: "1px solid #CBD5E1",
@@ -5486,7 +5502,7 @@ export default function ClientSettingsView({
                       background: "#FFFFFF",
                       position: "relative"
                     }}>
-                      <table style={{ width: "100%", minWidth: "2860px", borderCollapse: "collapse", fontSize: "12px", textAlign: "left" }}>
+                      <table style={{ width: "100%", minWidth: "3520px", borderCollapse: "collapse", fontSize: "12px", textAlign: "left" }}>
                         <thead style={{ position: "sticky", top: 0, zIndex: 5, background: "#F8FAFC", boxShadow: "0 2px 4px rgba(0,0,0,0.06)" }}>
                           <tr>
                             {CRM_PULSE_FIELDS.map((f, idx) => {
@@ -5514,7 +5530,7 @@ export default function ClientSettingsView({
                                   key={f.key}
                                   style={{
                                     padding: "10px 12px",
-                                    borderRight: idx < CRM_PULSE_FIELDS.length - 1 ? "1px solid #E2E8F0" : "none",
+                                    borderRight: "1px solid #E2E8F0",
                                     borderBottom: "2px solid #CBD5E1",
                                     width: "220px",
                                     minWidth: "220px",
@@ -5615,13 +5631,84 @@ export default function ClientSettingsView({
                                 </th>
                               );
                             })}
+                            {CRM_COMMISSION_FIELDS.map((cf, cfIdx) => {
+                              const currentVal = settings.crm?.commissionFieldMappings?.[cf.key] || "";
+                              const availableHeaders = settings.crm?.availableCrmHeaders || [];
+                              const optionsList = Array.from(new Set(
+                                [...availableHeaders, currentVal].filter(Boolean)
+                              ));
+
+                              return (
+                                <th
+                                  key={cf.key}
+                                  style={{
+                                    padding: "10px 12px",
+                                    borderRight: cfIdx < CRM_COMMISSION_FIELDS.length - 1 ? "1px solid #E2E8F0" : "none",
+                                    borderBottom: "2px solid #CBD5E1",
+                                    width: "220px",
+                                    minWidth: "220px",
+                                    verticalAlign: "top",
+                                    background: "#F8FAFC"
+                                  }}
+                                >
+                                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px", marginBottom: "6px" }}>
+                                    <span style={{ fontWeight: "700", color: "#0F172A", fontSize: "12.5px" }}>
+                                      {cf.label}
+                                    </span>
+                                    <span style={{ fontSize: "10px", fontWeight: "600", color: "#64748B", background: "#E2E8F0", padding: "1px 6px", borderRadius: "999px", whiteSpace: "nowrap" }}>
+                                      Optional
+                                    </span>
+                                  </div>
+                                  <div>
+                                    <label style={{ display: "block", fontSize: "10px", fontWeight: "600", color: "#64748B", textTransform: "uppercase", letterSpacing: "0.4px", marginBottom: "2px" }}>
+                                      CRM DATA FIELD:
+                                    </label>
+                                    <select
+                                      value={currentVal}
+                                      onChange={(e) => {
+                                        const nextVal = e.target.value;
+                                        updateSettingsField((prev) => ({
+                                          ...prev,
+                                          crm: {
+                                            ...prev.crm,
+                                            commissionFieldMappings: {
+                                              ...(prev.crm?.commissionFieldMappings || {
+                                                commissionPayee: "",
+                                                commissionRateOrAmount: "",
+                                                commissionTerms: ""
+                                              }),
+                                              [cf.key]: nextVal
+                                            }
+                                          }
+                                        }));
+                                      }}
+                                      style={{
+                                        width: "100%",
+                                        padding: "5px 8px",
+                                        borderRadius: "5px",
+                                        border: "1px solid #CBD5E1",
+                                        fontSize: "11.5px",
+                                        color: currentVal ? "#0F172A" : "#94A3B8",
+                                        background: "#FFFFFF",
+                                        fontWeight: currentVal ? "600" : "normal"
+                                      }}
+                                    >
+                                      <option value="">-- Not mapped --</option>
+                                      {optionsList.map((h) => (
+                                        <option key={h} value={h}>{h}</option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                </th>
+                              );
+                            })}
                           </tr>
                         </thead>
 
                         <tbody>
                           {displayedMappedJobs.length === 0 ? (
                             <tr>
-                              <td colSpan={13} style={{ padding: "36px", textAlign: "center", color: crmPreviewLoading ? "#0066CC" : "#94A3B8", fontStyle: crmPreviewLoading ? "normal" : "italic" }}>
+                              <td colSpan={16} style={{ padding: "36px", textAlign: "center", color: crmPreviewLoading ? "#0066CC" : "#94A3B8", fontStyle: crmPreviewLoading ? "normal" : "italic" }}>
                                 {crmPreviewLoading ? (
                                   <span style={{ display: "inline-flex", alignItems: "center", gap: "8px", fontWeight: "600" }}>
                                     <Spinner size={14} color="#0066CC" /> Loading CRM preview data...
@@ -5632,7 +5719,10 @@ export default function ClientSettingsView({
                               </td>
                             </tr>
                           ) : (
-                            displayedMappedJobs.map((row, rIdx) => (
+                            displayedMappedJobs.map((row, rIdx) => {
+                              const rawRowIdx = typeof row[13] === "number" ? row[13] : rIdx;
+                              const rawRow = Array.isArray(settings.crm?.rawCrmRows) ? settings.crm.rawCrmRows[rawRowIdx] : null;
+                              return (
                               <tr key={rIdx} style={{ borderBottom: "1px solid #F1F5F9", background: rIdx % 2 === 0 ? "#FFFFFF" : "#FBFCFD" }}>
                                 {Array.from({ length: 13 }).map((_, cIdx) => {
                                   let cellVal = row[cIdx];
@@ -5644,7 +5734,7 @@ export default function ClientSettingsView({
                                       key={cIdx}
                                       style={{
                                         padding: "7px 12px",
-                                        borderRight: cIdx < 12 ? "1px solid #F1F5F9" : "none",
+                                        borderRight: "1px solid #F1F5F9",
                                         color: cIdx === 0 ? "#0F172A" : "#334155",
                                         fontWeight: cIdx === 0 ? "600" : "normal",
                                         whiteSpace: "nowrap",
@@ -5657,84 +5747,34 @@ export default function ClientSettingsView({
                                     </td>
                                   );
                                 })}
+                                {CRM_COMMISSION_FIELDS.map((cf, cfIdx) => {
+                                  const mappedHeader = String(settings.crm?.commissionFieldMappings?.[cf.key] || "").trim().toLowerCase();
+                                  const colIdx = mappedHeader ? crmRawHeaderIndexMap.get(mappedHeader) : undefined;
+                                  const rawCell = colIdx !== undefined && rawRow ? rawRow[colIdx] : "";
+                                  const cellDisplay = rawCell !== undefined && rawCell !== null ? String(rawCell).trim() : "";
+                                  return (
+                                    <td
+                                      key={cf.key}
+                                      style={{
+                                        padding: "7px 12px",
+                                        borderRight: cfIdx < CRM_COMMISSION_FIELDS.length - 1 ? "1px solid #F1F5F9" : "none",
+                                        color: "#334155",
+                                        whiteSpace: "nowrap",
+                                        overflow: "hidden",
+                                        textOverflow: "ellipsis",
+                                        maxWidth: "220px"
+                                      }}
+                                    >
+                                      {cellDisplay || "—"}
+                                    </td>
+                                  );
+                                })}
                               </tr>
-                            ))
+                              );
+                            })
                           )}
                         </tbody>
                       </table>
-                    </div>
-
-                    {/* Optional CRM Commission Field Mappings */}
-                    <div
-                      style={{
-                        marginTop: "16px",
-                        padding: "14px 16px",
-                        borderRadius: "8px",
-                        border: "1px solid #E2E8F0",
-                        background: "#F8FAFC"
-                      }}
-                    >
-                      <div style={{ marginBottom: "10px" }}>
-                        <h5 style={{ margin: "0 0 2px", fontSize: "13.5px", fontWeight: "700", color: "#0F172A" }}>
-                          Optional commission field mappings
-                        </h5>
-                        <p style={{ margin: 0, fontSize: "12px", color: "#64748B" }}>
-                          Map optional CRM columns to import commission payees, rates or fixed amounts, and payout terms automatically during CRM sync.
-                        </p>
-                      </div>
-                      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "12px" }}>
-                        {[
-                          { key: "commissionPayee", label: "Commission payee" },
-                          { key: "commissionRateOrAmount", label: "Commission rate / amount" },
-                          { key: "commissionTerms", label: "Commission terms" }
-                        ].map((cf) => {
-                          const currentVal = settings.crm?.commissionFieldMappings?.[cf.key] || "";
-                          const availableHeaders = settings.crm?.availableCrmHeaders || [];
-                          const opts = Array.from(new Set([...availableHeaders, currentVal].filter(Boolean)));
-                          return (
-                            <div key={cf.key}>
-                              <label style={{ display: "block", fontSize: "11px", fontWeight: "700", color: "#475569", marginBottom: "4px" }}>
-                                {cf.label}
-                              </label>
-                              <select
-                                value={currentVal}
-                                onChange={(e) => {
-                                  const nextVal = e.target.value;
-                                  updateSettingsField((prev) => ({
-                                    ...prev,
-                                    crm: {
-                                      ...prev.crm,
-                                      commissionFieldMappings: {
-                                        ...(prev.crm?.commissionFieldMappings || {
-                                          commissionPayee: "",
-                                          commissionRateOrAmount: "",
-                                          commissionTerms: ""
-                                        }),
-                                        [cf.key]: nextVal
-                                      }
-                                    }
-                                  }));
-                                }}
-                                style={{
-                                  width: "100%",
-                                  padding: "6px 10px",
-                                  borderRadius: "6px",
-                                  border: "1px solid #CBD5E1",
-                                  fontSize: "12px",
-                                  color: currentVal ? "#0F172A" : "#64748B",
-                                  background: "#FFFFFF",
-                                  fontWeight: currentVal ? "600" : "normal"
-                                }}
-                              >
-                                <option value="">-- Not mapped --</option>
-                                {opts.map((h) => (
-                                  <option key={h} value={h}>{h}</option>
-                                ))}
-                              </select>
-                            </div>
-                          );
-                        })}
-                      </div>
                     </div>
                   </div>
 

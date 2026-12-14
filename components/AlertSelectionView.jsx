@@ -21,6 +21,7 @@ import ProactiveJobQuickActions from "./alerts/ProactiveJobQuickActions";
 import AlertSnoozeMenu from "./alerts/AlertSnoozeMenu";
 import UnallocatedCreditNoteCard from "./alerts/UnallocatedCreditNoteCard";
 import UnlinkedCommissionPayeeCard from "./alerts/UnlinkedCommissionPayeeCard";
+import PayableCommissionAlertCard from "./alerts/PayableCommissionAlertCard";
 import { canUserOverrideCrm } from "../utils/crmSyncPermissions";
 import { useBulkActions } from "../hooks/useBulkActions";
 import { useTasks } from "../contexts/TaskContext";
@@ -4631,6 +4632,24 @@ export default function AlertSelectionView({
                                       const tClientId = cInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
                                       return (
                                         <UnlinkedCommissionPayeeCard
+                                          alert={alert}
+                                          user={currentUser}
+                                          clientId={tClientId}
+                                          clientName={cName}
+                                          sessionId={sessionId}
+                                          invalidateCachedClientData={invalidateCachedClientData}
+                                          onResolved={() => removeResolvedProactiveAlert(alert.alertKey, alert.rowIndex)}
+                                          onOpenCommissions={typeof setActiveNav === "function" ? () => setActiveNav("commissions") : null}
+                                        />
+                                      );
+                                    })()}
+
+                                    {alert.alertType === "commission_payable_on_payment" && (() => {
+                                      const cName = alert.clientName || selectedClient?.clientName || "";
+                                      const cInfo = getClientInfoForAlert(alert, cName);
+                                      const tClientId = cInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
+                                      return (
+                                        <PayableCommissionAlertCard
                                           alert={alert}
                                           user={currentUser}
                                           clientId={tClientId}

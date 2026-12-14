@@ -755,6 +755,7 @@ export const PROACTIVE_TYPE_LABELS = {
   accounting_cross_check_drift: "Accounting cross-check discrepancy",
   unallocated_credit_note: "Unallocated credit note",
   unlinked_commission_payee: "Unlinked commission payee",
+  commission_payable_on_payment: "Commission now payable",
 };
 
 export const KNOWN_PROACTIVE_ALERT_TYPES = new Set(Object.keys(PROACTIVE_TYPE_LABELS));
@@ -2579,6 +2580,16 @@ export function getProactiveCardTitle(alert, isAdmin = true) {
       return aliasRaw
         ? `Unlinked commission payee "${aliasRaw}" needs linking${cntPart}`
         : `Unlinked commission payee needs linking${cntPart}`;
+    }
+    case "commission_payable_on_payment": {
+      const payee = m.payeeName || alert.payeeName || "payee";
+      const amtNum = parseFloat(m.commissionAmount ?? alert.commissionAmount ?? 0);
+      const amtPart = Number.isFinite(amtNum) && amtNum > 0
+        ? ` — £${amtNum.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+        : "";
+      const invRef = String(m.clientInvoiceRef || alert.clientInvoiceRef || "").trim().replace(/^#/, "");
+      const invPart = invRef ? ` (invoice #${invRef} paid)` : " (client invoice paid)";
+      return `Commission payable to ${payee}${amtPart}${invPart}`;
     }
     default:
       return isAdmin ? (alert.heading || "Proactive alert") : sanitizeSpreadsheetTerms(alert.heading || "Proactive alert");
@@ -5712,6 +5723,7 @@ const ACTION_REQUIRED_ALERT_TYPES = new Set([
   "retainer_shrink_blocked",
   "unmapped_pl_category",
   "unlinked_commission_payee",
+  "commission_payable_on_payment",
   "invoiceDashboardDiscr",
   "contractorsDashboardDiscr",
   "passThroughDashboardDiscr",

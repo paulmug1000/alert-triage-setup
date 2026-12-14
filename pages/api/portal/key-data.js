@@ -1879,7 +1879,10 @@ export async function buildPortalKeyDataPayload({
     directCostsMode,
   };
 
-  const makingUpCosPctRaw = outgoingsRows[111] ? outgoingsRows[111][0] : "0%";
+  const makingUpCosPctRaw =
+    (outgoingsRows[111]?.[0] !== undefined && outgoingsRows[111]?.[0] !== "" ? outgoingsRows[111][0] : null) ??
+    outgoingsRawRows[111]?.[0] ??
+    "0%";
   outgoingsMeta.makingUpCosPct = parsePercentDecimal_(makingUpCosPctRaw);
 
   if (outgoingsRows[110]) {

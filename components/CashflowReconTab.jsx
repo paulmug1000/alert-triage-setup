@@ -12,7 +12,6 @@ import { eomWorkMonthToTargetMonth, sanitizeSpreadsheetTerms } from "../utils/he
 import BankReconDetailModal, {
   BankReconStatusBadge,
   formatReconMoney,
-  formatReconSignedMoney,
   formatReconDate,
 } from "./BankReconDetailModal";
 
@@ -2990,6 +2989,35 @@ export default function CashflowReconTab({
         const bannerBorder = isRecon ? "#bbf7d0" : isUnrecon ? "#fde68a" : "#e2e8f0";
         const sym = bankReconStatus?.currencySymbol || "£";
         const tool = bankReconStatus?.accountingTool || "None";
+        const unreconLedgerCount = Number(bankReconStatus?.unreconciledCount || 0);
+        const ledgerToolLabel = tool && tool !== "None" ? `${tool} ledger` : "ledger";
+        const summaryParts = [];
+        if (bankReconStatus && st !== "no_integration" && st !== "error") {
+          if (bankReconStatus.hasPulseClosingBalance) {
+            summaryParts.push(
+              bankReconStatus.hasBankVsLedgerDiff
+                ? `Bank ${formatReconMoney(bankReconStatus.pulseClosingTotal, sym)} vs ${ledgerToolLabel} ${formatReconMoney(bankReconStatus.ledgerTotal, sym)}`
+                : `Bank matches ${ledgerToolLabel} (${formatReconMoney(bankReconStatus.pulseClosingTotal, sym)})`
+            );
+          } else {
+            summaryParts.push("Closing bank balance not entered");
+          }
+          if (unreconLedgerCount > 0) {
+            summaryParts.push(
+              `${unreconLedgerCount} unreconciled ${ledgerToolLabel} item${unreconLedgerCount === 1 ? "" : "s"} (${formatReconMoney(bankReconStatus.unreconciledAbsTotal || 0, sym)})`
+            );
+          } else if (!bankReconStatus.hasPulseClosingBalance) {
+            summaryParts.push(`No unreconciled ${ledgerToolLabel} items`);
+          }
+          summaryParts.push(
+            bankReconStatus.lockDate ? `Locked to ${formatReconDate(bankReconStatus.lockDate)}` : "Not locked"
+          );
+          if (tool === "QuickBooks" && bankReconStatus.qbBreakdown) {
+            summaryParts.push(
+              `${bankReconStatus.qbBreakdown.clearedCount} cleared · ${bankReconStatus.qbBreakdown.reconciledCount} reconciled`
+            );
+          }
+        }
 
         return (
           <div
@@ -3021,29 +3049,14 @@ export default function CashflowReconTab({
                   {tool}
                 </span>
               )}
-              {bankReconStatus && st !== "no_integration" && st !== "error" && (
+              {bankReconStatus && st !== "no_integration" && st !== "error" && summaryParts.length > 0 && (
                 <span style={{ color: "#475569", display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                  <span>
-                    {bankReconStatus.unreconciledCount || 0} unreconciled item{(bankReconStatus.unreconciledCount || 0) === 1 ? "" : "s"} ({formatReconMoney(bankReconStatus.unreconciledAbsTotal || 0, sym)})
-                  </span>
-                  <span>·</span>
-                  <span>
-                    {bankReconStatus.hasPulseClosingBalance
-                      ? `Bank vs ledger: ${formatReconSignedMoney(bankReconStatus.bankVsLedgerDiff, sym)}`
-                      : "Closing bank balance not entered"}
-                  </span>
-                  <span>·</span>
-                  <span>
-                    {bankReconStatus.lockDate ? `Locked to ${formatReconDate(bankReconStatus.lockDate)}` : "Not locked"}
-                  </span>
-                  {tool === "QuickBooks" && bankReconStatus.qbBreakdown && (
-                    <>
-                      <span>·</span>
-                      <span>
-                        {bankReconStatus.qbBreakdown.clearedCount} cleared · {bankReconStatus.qbBreakdown.reconciledCount} reconciled
-                      </span>
-                    </>
-                  )}
+                  {summaryParts.map((part, idx) => (
+                    <React.Fragment key={idx}>
+                      {idx > 0 && <span>·</span>}
+                      <span>{part}</span>
+                    </React.Fragment>
+                  ))}
                 </span>
               )}
               {bankReconStatus && (st === "no_integration" || st === "error") && bankReconStatus.note && (

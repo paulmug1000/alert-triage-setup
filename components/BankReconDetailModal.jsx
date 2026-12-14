@@ -102,9 +102,9 @@ export function BankReconStatusBadge({
       ? { bg: "#fef2f2", color: "#b91c1c", border: "#fecaca" }
       : { bg: "#fef3c7", color: "#92400e", border: "#fcd34d" };
     if (count > 0 && hasBankDiff) {
-      label = `${count} unreconciled (${formatReconMoney(absTotal, sym)}) · ${formatReconMoney(Math.abs(bankDiff), sym)} bank diff`;
+      label = `${count} unreconciled ledger (${formatReconMoney(absTotal, sym)}) · ${formatReconMoney(Math.abs(bankDiff), sym)} bank diff`;
     } else if (count > 0) {
-      label = `${count} unreconciled (${formatReconMoney(absTotal, sym)})`;
+      label = `${count} unreconciled ledger (${formatReconMoney(absTotal, sym)})`;
     } else if (hasBankDiff) {
       label = `Bank vs ledger diff (${formatReconSignedMoney(bankDiff, sym)})`;
     } else {
@@ -356,7 +356,7 @@ export default function BankReconDetailModal({
                 {/* Card 2: Unreconciled ledger items */}
                 <div style={{ padding: "12px 14px", borderRadius: "8px", border: "1px solid #e2e8f0", background: "#ffffff" }}>
                   <div style={{ fontSize: "11px", fontWeight: 700, color: "#64748b", marginBottom: "6px" }}>
-                    Unreconciled ledger items
+                    {tool !== "None" ? `Unreconciled ${tool} ledger items` : "Unreconciled ledger items"}
                   </div>
                   <div style={{ fontSize: "18px", fontWeight: 700, color: (result.unreconciledCount || 0) > 0 ? "#b45309" : "#166534" }}>
                     {result.unreconciledCount || 0} item{(result.unreconciledCount || 0) === 1 ? "" : "s"}
@@ -369,6 +369,11 @@ export default function BankReconDetailModal({
                         <span> (net {formatReconSignedMoney(result.unreconciledNetTotal, sym)})</span>
                       )}
                   </div>
+                  {(result.unreconciledCount || 0) === 0 && result.hasBankVsLedgerDiff && (
+                    <div style={{ marginTop: "6px", fontSize: "11px", color: "#64748b", lineHeight: 1.4 }}>
+                      Untouched bank feed lines are not exposed by the API — see closing bank vs ledger.
+                    </div>
+                  )}
                   {isQb && result.qbBreakdown && (
                     <div style={{ marginTop: "6px", fontSize: "11px", color: "#64748b" }}>
                       Cleared: {result.qbBreakdown.clearedCount} · Reconciled: {result.qbBreakdown.reconciledCount}
@@ -458,7 +463,7 @@ export default function BankReconDetailModal({
                           <th style={{ padding: "8px 12px", fontWeight: 700, textAlign: "right" }}>Ledger balance</th>
                           <th style={{ padding: "8px 12px", fontWeight: 700, textAlign: "right" }}>Pulse balance</th>
                           <th style={{ padding: "8px 12px", fontWeight: 700, textAlign: "right" }}>Bank vs ledger</th>
-                          <th style={{ padding: "8px 12px", fontWeight: 700, textAlign: "right" }}>Unreconciled items</th>
+                          <th style={{ padding: "8px 12px", fontWeight: 700, textAlign: "right" }}>Unreconciled ledger items</th>
                           {isQb && (
                             <th style={{ padding: "8px 12px", fontWeight: 700, textAlign: "right" }}>Cleared / reconciled</th>
                           )}
@@ -518,11 +523,19 @@ export default function BankReconDetailModal({
               {/* Unreconciled Ledger Transactions */}
               <div>
                 <h4 style={{ margin: "0 0 8px", fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
-                  Unreconciled ledger transactions ({result.unreconciledCount || items.length})
+                  {tool !== "None" ? `Unreconciled ${tool} ledger transactions` : "Unreconciled ledger transactions"} ({result.unreconciledCount || items.length})
                 </h4>
                 {items.length === 0 ? (
-                  <div style={{ padding: "12px 14px", background: "#f0fdf4", border: "1px solid #bbf7d0", borderRadius: "8px", fontSize: "12.5px", color: "#166534" }}>
-                    No unreconciled ledger transactions found for {monthLabel || monthKey}.
+                  <div
+                    style={
+                      result.hasBankVsLedgerDiff
+                        ? { padding: "12px 14px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "8px", fontSize: "12.5px", color: "#475569" }
+                        : { padding: "12px 14px", background: "#f0fdf4", border: "1px solid #bbf7d0", borderRadius: "8px", fontSize: "12.5px", color: "#166534" }
+                    }
+                  >
+                    {result.hasBankVsLedgerDiff
+                      ? `No unreconciled ${tool !== "None" ? `${tool} ` : ""}ledger transactions found for ${monthLabel || monthKey}. The bank vs ledger difference is likely due to untouched bank feed lines or an earlier period balance.`
+                      : `No unreconciled ${tool !== "None" ? `${tool} ` : ""}ledger transactions found for ${monthLabel || monthKey}.`}
                   </div>
                 ) : (
                   <div style={{ border: "1px solid #e2e8f0", borderRadius: "8px", overflowX: "auto", maxHeight: "280px", overflowY: "auto" }}>
@@ -565,7 +578,7 @@ export default function BankReconDetailModal({
                 )}
                 {result.unreconciledItemsTruncated && (
                   <div style={{ marginTop: "6px", fontSize: "11px", color: "#64748b" }}>
-                    Showing the first {items.length} unreconciled items for this period.
+                    Showing the first {items.length} unreconciled ledger items for this period.
                   </div>
                 )}
               </div>

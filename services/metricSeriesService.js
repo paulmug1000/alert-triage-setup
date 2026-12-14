@@ -2128,13 +2128,9 @@ export function extendPortalKeyDataFromSeries(
   nextMeta.directCostsAsContractors = padFyArr(prevMeta.directCostsAsContractors, r9ContrVec);
   nextMeta.makingUpCosBase = padFyArr(prevMeta.makingUpCosBase, outRes.R111 || []);
   nextMeta.makingUpCosBaseConf = padFyArr(prevMeta.makingUpCosBaseConf, outRes.R245 || []);
-  nextMeta.makingUpCosHardZero = [];
-  for (let fy = 0; fy < fyCount; fy++) {
-    if (fy < 3 && series.bridgeOffsetYears === 0 && Array.isArray(prevMeta.makingUpCosHardZero?.[fy]) && prevMeta.makingUpCosHardZero[fy].length === 12) {
-      nextMeta.makingUpCosHardZero.push(prevMeta.makingUpCosHardZero[fy]);
-    } else {
-      nextMeta.makingUpCosHardZero.push(new Array(12).fill(false));
-    }
+  nextMeta.makingUpCosHardZero = padFyArr(prevMeta.makingUpCosHardZero, outRes.R112HardZero || [], { isBool: true });
+  if (!(Number(nextMeta.makingUpCosPct) > 0) && Number.isFinite(outRes.a112) && outRes.a112 > 0) {
+    nextMeta.makingUpCosPct = outRes.a112;
   }
   nextMeta.profitShareBaseDel = padFyArr(prevMeta.profitShareBaseDel, outRes.R235 || []);
   nextMeta.profitShareBaseNonDel = padFyArr(prevMeta.profitShareBaseNonDel, outRes.R236 || []);

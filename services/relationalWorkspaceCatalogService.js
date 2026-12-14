@@ -2972,9 +2972,7 @@ export async function moveAccountingItemToJobDirect({
         ? cm.parsedNote.topNote + (blockStr ? "\n" + blockStr : "")
         : blockStr;
       const cellTotal = round2(
-        remainingBlocks
-          .filter((b) => !String(b.appId || "").startsWith("UNRECON-GAP"))
-          .reduce((sum, b) => sum + (parseFloat(b.amount) || 0), 0)
+        remainingBlocks.reduce((sum, b) => sum + (parseFloat(b?.amount) || 0), 0)
       );
 
       const cKey = String(cm.colIdx);

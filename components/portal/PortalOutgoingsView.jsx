@@ -5,7 +5,7 @@ import DeepDivePopover from "./DeepDivePopover";
 import PortalErrorCard from "./PortalErrorCard";
 import { formatMoney, parseMoney, buildExpenseCategoryDeepDiveData } from "../../services/deepDiveHelper";
 import { downloadCsv, isPlaceholderExpense, sanitizeSpreadsheetTerms } from "../../utils/helpers";
-import { computeMonthlyContractorsKpis } from "../../utils/portalDirectCostsHelpers";
+import { computeMonthlyContractorsKpis, computePortalMakingUpCosRow } from "../../utils/portalDirectCostsHelpers";
 import {
   groupContractorsWithCategories,
   computeCategoryMonthlySubtotals,
@@ -268,7 +268,6 @@ export default function PortalOutgoingsView({
   const [activeCell, setActiveCell] = useState(null); // { itemKey, colIdx }
   const [inlineContractorEdit, setInlineContractorEdit] = useState(null); // { itemKey, colIdx, mIdx, item, contractor, monthLabel, isDeliveryPct, quickEntry, selectAllOnOpen, caretAtEnd }
   const [inlineContractorValue, setInlineContractorValue] = useState("");
-  const [savingCellKeys, setSavingCellKeys] = useState(() => new Set());
   const [copiedCell, setCopiedCell] = useState(null); // { itemKey, colIdx, value, isDeliveryPct }
   const [dragRange, setDragRange] = useState(null); // { startRow, startCol, endRow, endCol, axis }
   const [focusedEditCell, setFocusedEditCell] = useState(null); // { rowIdx, colIdx, itemKey }
@@ -287,6 +286,9 @@ export default function PortalOutgoingsView({
   const latestDragRangeRef = useRef(null);
   const pendingDirectSavesRef = useRef(0);
   const [pendingDirectSavesCount, setPendingDirectSavesCount] = useState(0);
+  const cellEditGenRef = useRef(new Map());
+  const cellSaveQueueRef = useRef(new Map());
+  const batchSaveQueueRef = useRef(Promise.resolve());
   const refreshDebounceTimerRef = useRef(null);
   const gridNoticeTimerRef = useRef(null);
   const applyDirectChangesRef = useRef(null);
@@ -565,6 +567,16 @@ export default function PortalOutgoingsView({
   const formatGBP = useCallback((val) => {
     return formatMoney(val, 0, currencySymbol, thousandsSeparator);
   }, [currencySymbol, thousandsSeparator]);
+
+  const makingUpCosRow = useMemo(() => {
+    if (category !== "contractors") return null;
+    return computePortalMakingUpCosRow({
+      outgoingsMeta: data?.outgoingsMeta,
+      selectedYear,
+      monthCount: monthHeaders.length || 12,
+      thousandsSeparator,
+    });
+  }, [category, data?.outgoingsMeta, selectedYear, monthHeaders.length, thousandsSeparator]);
 
   const showGridNotice = useCallback((msg) => {
     setGridNotice(msg);
@@ -848,10 +860,24 @@ export default function PortalOutgoingsView({
 
     if (entries.length === 0) return false;
 
+    if (!prebuiltEntries) {
+      for (const e of entries) {
+        const genKey = `${selectedYear}:${e.itemKey}:${e.colIdx}`;
+        const nextGen = (cellEditGenRef.current.get(genKey) || 0) + 1;
+        cellEditGenRef.current.set(genKey, nextGen);
+        e._genKey = genKey;
+        e._gen = nextGen;
+      }
+    }
+
     const applyOptimisticEntries = (list, usePrev = false) => {
-      const allocList = list.filter((e) => !e.isDeliveryPct && e.mIdx >= 0);
-      const pctList = list.filter((e) => e.isDeliveryPct);
-      const blockList = list.filter((e) => category === "contractors" && e.mIdx >= 0);
+      const effectiveList = usePrev
+        ? list.filter((e) => !e._genKey || cellEditGenRef.current.get(e._genKey) === e._gen)
+        : list;
+      if (effectiveList.length === 0) return;
+      const allocList = effectiveList.filter((e) => !e.isDeliveryPct && e.mIdx >= 0);
+      const pctList = effectiveList.filter((e) => e.isDeliveryPct);
+      const blockList = effectiveList.filter((e) => category === "contractors" && e.mIdx >= 0);
 
       if (allocList.length > 0) {
         setOptimisticAllocs((prev) => {
@@ -891,12 +917,6 @@ export default function PortalOutgoingsView({
       applyOptimisticEntries(entries, false);
     }
 
-    const keysToMark = entries.map((e) => `${e.itemKey}:${e.colIdx}`);
-    setSavingCellKeys((prev) => {
-      const next = new Set(prev);
-      for (const k of keysToMark) next.add(k);
-      return next;
-    });
     pendingDirectSavesRef.current += 1;
     setPendingDirectSavesCount(pendingDirectSavesRef.current);
     setSaveError(null);
@@ -913,23 +933,37 @@ export default function PortalOutgoingsView({
             const e = queue.shift();
             if (!e) break;
             const periodYm = outgoingsData?.monthYms?.[selectedYear]?.[e.mIdx] || resolveContractorPeriodYm(e.mLabel);
-            try {
-              const res = await fetch("/api/portal/update-outgoing-note", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  clientId,
-                  clientName,
-                  contractorName: e.item.name,
-                  ...(e.item.outgoingItemUuid ? { outgoingItemUuid: e.item.outgoingItemUuid } : {}),
-                  ...(periodYm ? { periodYm } : {}),
-                  blocks: e.nextBlocks,
-                }),
+            const genKey = e._genKey || `${selectedYear}:${e.itemKey}:${e.colIdx}`;
+            const prevChain = cellSaveQueueRef.current.get(genKey) || Promise.resolve();
+            const taskPromise = prevChain
+              .catch(() => {})
+              .then(async () => {
+                const res = await fetch("/api/portal/update-outgoing-note", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    clientId,
+                    clientName,
+                    contractorName: e.item.name,
+                    ...(e.item.outgoingItemUuid ? { outgoingItemUuid: e.item.outgoingItemUuid } : {}),
+                    ...(periodYm ? { periodYm } : {}),
+                    blocks: e.nextBlocks,
+                  }),
+                });
+                const resData = await res.json().catch(() => ({}));
+                if (!res.ok || !resData?.success) {
+                  throw new Error(resData?.error || "Failed to update contractor expense.");
+                }
               });
-              const resData = await res.json().catch(() => ({}));
-              if (!res.ok || !resData?.success) {
-                throw new Error(resData?.error || "Failed to update contractor expense.");
+            const tailPromise = taskPromise.catch(() => {});
+            cellSaveQueueRef.current.set(genKey, tailPromise);
+            tailPromise.finally(() => {
+              if (cellSaveQueueRef.current.get(genKey) === tailPromise) {
+                cellSaveQueueRef.current.delete(genKey);
               }
+            });
+            try {
+              await taskPromise;
               succeeded.push(e);
             } catch (err) {
               failed.push({ entry: e, err });
@@ -954,91 +988,94 @@ export default function PortalOutgoingsView({
       }
 
       // Expenses or Dividends: single batched write via /api/portal/save-table-data
-      const monthYmsForYr = outgoingsData?.monthYms?.[selectedYear] || [];
-      const monthHeadersForYr = outgoingsData?.headers?.[selectedYear] || [];
-      const writesByKey = new Map();
-      for (const e of entries) {
-        let bucket = writesByKey.get(e.itemKey);
-        if (!bucket) {
-          const itemIdx = itemsList.indexOf(e.item);
-          bucket = {
-            outgoingItemUuid: e.item.outgoingItemUuid || "",
-            monthlyYmValues: {},
-            ...(category === "dividends" ? { isDividend: true, dividendSlot: (itemIdx >= 0 ? itemIdx : 0) + 1 } : {}),
-          };
-          writesByKey.set(e.itemKey, bucket);
-        }
-        if (e.isDeliveryPct) {
-          bucket.deliveryPct = e.nextValue;
-        } else if (e.mIdx >= 0) {
-          const ym = monthYmsForYr[e.mIdx] || resolvePortalHeaderYm(monthHeadersForYr[e.mIdx]);
-          if (ym) {
-            bucket.monthlyYmValues[ym] = serializeOutgoingAmountForSave(e.nextValue);
+      const runExpenseBatch = async () => {
+        const monthYmsForYr = outgoingsData?.monthYms?.[selectedYear] || [];
+        const monthHeadersForYr = outgoingsData?.headers?.[selectedYear] || [];
+        const writesByKey = new Map();
+        for (const e of entries) {
+          let bucket = writesByKey.get(e.itemKey);
+          if (!bucket) {
+            const itemIdx = itemsList.indexOf(e.item);
+            bucket = {
+              outgoingItemUuid: e.item.outgoingItemUuid || "",
+              monthlyYmValues: {},
+              ...(category === "dividends" ? { isDividend: true, dividendSlot: (itemIdx >= 0 ? itemIdx : 0) + 1 } : {}),
+            };
+            writesByKey.set(e.itemKey, bucket);
+          }
+          if (e.isDeliveryPct) {
+            bucket.deliveryPct = e.nextValue;
+          } else if (e.mIdx >= 0) {
+            const ym = monthYmsForYr[e.mIdx] || resolvePortalHeaderYm(monthHeadersForYr[e.mIdx]);
+            if (ym) {
+              bucket.monthlyYmValues[ym] = serializeOutgoingAmountForSave(e.nextValue);
+            }
           }
         }
-      }
-      const entityWrites = Array.from(writesByKey.values()).filter(
-        (ew) => (ew.outgoingItemUuid || category === "dividends") && (Object.keys(ew.monthlyYmValues).length > 0 || ew.deliveryPct !== undefined)
-      );
+        const entityWrites = Array.from(writesByKey.values()).filter(
+          (ew) => (ew.outgoingItemUuid || category === "dividends") && (Object.keys(ew.monthlyYmValues).length > 0 || ew.deliveryPct !== undefined)
+        );
 
-      if (entityWrites.length === 0) {
-        applyOptimisticEntries(entries, true);
-        return false;
-      }
-
-      const res = await fetch("/api/portal/save-table-data", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          clientId,
-          clientName,
-          section: "outgoings",
-          entityWrites,
-          ...(confirmFormulaOverride === true ? { confirmFormulaOverride: true } : {}),
-        }),
-      });
-      const resData = await res.json().catch(() => ({}));
-      if (
-        res.status === 409 &&
-        (resData?.requiresFormulaOverride || resData?.formulaOverrideWarning) &&
-        confirmFormulaOverride !== true
-      ) {
-        const rawMsg =
-          resData?.error ||
-          resData?.formulaOverrideWarning ||
-          "This change will overwrite an automatically linked value. Do you want to continue?";
-        const promptMsg = isAdmin ? rawMsg : sanitizeSpreadsheetTerms(rawMsg);
-        if (typeof window !== "undefined" && window.confirm(promptMsg)) {
-          return await applyDirectChanges(rawChanges, {
-            recordUndo,
-            confirmFormulaOverride: true,
-            prebuiltEntries: entries,
-          });
+        if (entityWrites.length === 0) {
+          applyOptimisticEntries(entries, true);
+          return false;
         }
-        applyOptimisticEntries(entries, true);
-        return false;
-      }
-      if (!res.ok || !resData?.success) {
-        throw new Error(resData?.error || "Failed to save changes.");
-      }
 
-      anySuccess = true;
-      if (recordUndo) {
-        setUndoStack((prev) => [...prev.slice(-29), { year: selectedYear, entries }]);
-        setRedoStack([]);
+        const res = await fetch("/api/portal/save-table-data", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            clientId,
+            clientName,
+            section: "outgoings",
+            entityWrites,
+            ...(confirmFormulaOverride === true ? { confirmFormulaOverride: true } : {}),
+          }),
+        });
+        const resData = await res.json().catch(() => ({}));
+        if (
+          res.status === 409 &&
+          (resData?.requiresFormulaOverride || resData?.formulaOverrideWarning) &&
+          confirmFormulaOverride !== true
+        ) {
+          const rawMsg =
+            resData?.error ||
+            resData?.formulaOverrideWarning ||
+            "This change will overwrite an automatically linked value. Do you want to continue?";
+          const promptMsg = isAdmin ? rawMsg : sanitizeSpreadsheetTerms(rawMsg);
+          if (typeof window !== "undefined" && window.confirm(promptMsg)) {
+            return await applyDirectChanges(rawChanges, {
+              recordUndo,
+              confirmFormulaOverride: true,
+              prebuiltEntries: entries,
+            });
+          }
+          applyOptimisticEntries(entries, true);
+          return false;
+        }
+        if (!res.ok || !resData?.success) {
+          throw new Error(resData?.error || "Failed to save changes.");
+        }
+
+        anySuccess = true;
+        if (recordUndo) {
+          setUndoStack((prev) => [...prev.slice(-29), { year: selectedYear, entries }]);
+          setRedoStack([]);
+        }
+        return true;
+      };
+      if (prebuiltEntries) {
+        return await runExpenseBatch();
       }
-      return true;
+      const queued = batchSaveQueueRef.current.catch(() => {}).then(runExpenseBatch);
+      batchSaveQueueRef.current = queued.catch(() => {});
+      return await queued;
     } catch (err) {
       console.error("Direct save outgoings error:", err);
       applyOptimisticEntries(entries, true);
       setSaveError(isAdmin ? (err?.message || "Failed to save changes.") : sanitizeSpreadsheetTerms(err?.message || "Failed to save changes."));
       return false;
     } finally {
-      setSavingCellKeys((prev) => {
-        const next = new Set(prev);
-        for (const k of keysToMark) next.delete(k);
-        return next;
-      });
       pendingDirectSavesRef.current = Math.max(0, pendingDirectSavesRef.current - 1);
       setPendingDirectSavesCount(pendingDirectSavesRef.current);
       if (anySuccess) {
@@ -1899,7 +1936,7 @@ export default function PortalOutgoingsView({
   };
 
   const handleDownloadCSV = () => {
-    if (!itemsList || itemsList.length === 0) return;
+    if ((!itemsList || itemsList.length === 0) && !(category === "contractors" && makingUpCosRow?.shouldShow)) return;
     const fyName = fyLabels[selectedYear] || `FY${selectedYear}`;
     const dateStr = new Date().toISOString().split("T")[0];
 
@@ -1986,21 +2023,33 @@ export default function PortalOutgoingsView({
 
     // Total row for contractors
     if (category === "contractors") {
+      const includeMakingUpCos = Boolean(makingUpCosRow?.shouldShow);
+      if (includeMakingUpCos) {
+        rowsData.push([
+          `Making up CoS (Target: ${makingUpCosRow.targetPctLabel})`,
+          ...(includeCategoryCol ? [""] : []),
+          ...monthHeaders.map((_, mIdx) => formatGBP(makingUpCosRow.monthlyAmounts[mIdx] || 0)),
+          formatGBP(makingUpCosRow.fyTotal),
+        ]);
+      }
+
       const totalCols = monthHeaders.map((_, mIdx) => {
-        const colSum = itemsList.reduce((sum, item, idx) => {
-          const itemKey = getOutgoingItemKey(item, idx);
-          const origAllocs = item.allocations?.[selectedYear] || item.monthlyAllocations || [];
-          const val = isEditing ? (editValues[itemKey]?.[mIdx] ?? origAllocs[mIdx]) : origAllocs[mIdx];
-          return sum + parseMoney(val, thousandsSeparator);
-        }, 0);
+        const colSum =
+          itemsList.reduce((sum, item, idx) => {
+            const itemKey = getOutgoingItemKey(item, idx);
+            const origAllocs = item.allocations?.[selectedYear] || item.monthlyAllocations || [];
+            const val = isEditing ? (editValues[itemKey]?.[mIdx] ?? origAllocs[mIdx]) : origAllocs[mIdx];
+            return sum + parseMoney(val, thousandsSeparator);
+          }, 0) + (includeMakingUpCos ? (makingUpCosRow.monthlyAmounts[mIdx] || 0) : 0);
         return formatGBP(colSum);
       });
-      const grandTotal = itemsList.reduce((sum, item, idx) => {
-        const itemKey = getOutgoingItemKey(item, idx);
-        const origAllocs = item.allocations?.[selectedYear] || item.monthlyAllocations || [];
-        const cur = isEditing ? editValues[itemKey] || origAllocs : origAllocs;
-        return sum + cur.reduce((rSum, v) => rSum + parseMoney(v, thousandsSeparator), 0);
-      }, 0);
+      const grandTotal =
+        itemsList.reduce((sum, item, idx) => {
+          const itemKey = getOutgoingItemKey(item, idx);
+          const origAllocs = item.allocations?.[selectedYear] || item.monthlyAllocations || [];
+          const cur = isEditing ? editValues[itemKey] || origAllocs : origAllocs;
+          return sum + cur.reduce((rSum, v) => rSum + parseMoney(v, thousandsSeparator), 0);
+        }, 0) + (includeMakingUpCos ? makingUpCosRow.fyTotal : 0);
 
       rowsData.push(["Total", ...(includeCategoryCol ? [""] : []), ...totalCols, formatGBP(grandTotal)]);
     }
@@ -2009,7 +2058,8 @@ export default function PortalOutgoingsView({
   };
 
   const isContractorsStackedEligible = category === "contractors" && !isPassThroughMode;
-  const hasMonthlyContractors = itemsList.length > 0 || Boolean(contractorGrouping?.hasCategories);
+  const hasNamedMonthlyContractors = itemsList.length > 0 || Boolean(contractorGrouping?.hasCategories);
+  const hasMonthlyContractors = hasNamedMonthlyContractors || Boolean(makingUpCosRow?.hasAnyActiveMakingUpCos);
   const hasJobBasedContractors = Boolean(
     isContractorsStackedEligible && Number(directCostsData?.jobEntriesCount || 0) > 0
   );
@@ -2328,7 +2378,7 @@ export default function PortalOutgoingsView({
   const vatRate = Number(data?.vatRate ?? data?.clientInfo?.vatRate ?? 0.2);
 
   const monthlyKpis = useMemo(() => {
-    if (!outgoingsData || category !== "contractors" || !hasMonthlyContractors) return null;
+    if (!outgoingsData || category !== "contractors" || !hasNamedMonthlyContractors) return null;
     return computeMonthlyContractorsKpis({
       contractors: itemsList,
       monthYms: outgoingsData?.monthYms || {},
@@ -2353,7 +2403,7 @@ export default function PortalOutgoingsView({
   }, [
     outgoingsData,
     category,
-    hasMonthlyContractors,
+    hasNamedMonthlyContractors,
     itemsList,
     selectedYear,
     fyLabels,
@@ -2584,17 +2634,19 @@ export default function PortalOutgoingsView({
   // Helper component to render an outgoings table (supports top-left label, total row, and delivery % column)
   const renderTableSection = (tableItems, topLeftLabel = "", showTotalRow = false, showDeliveryPct = false) => {
     const isGroupedContractors = category === "contractors" && Boolean(contractorGrouping?.hasCategories);
+    const showMakingUpCosInTable = category === "contractors" && Boolean(makingUpCosRow?.shouldShow);
     const totalColSpan = showDeliveryPct ? 15 : 14;
 
     // Grand total across all rows in this table (always excludes header rows because tableItems is real items)
-    const grandTotal = tableItems.reduce((sum, item, idx) => {
-      const itemKey = getOutgoingItemKey(item, idx);
-      const optAllocs = optimisticAllocs[selectedYear]?.[itemKey];
-      const origAllocs = optAllocs || item.allocations?.[selectedYear] || item.monthlyAllocations || [];
-      const currentAllocs = isEditing ? editValues[itemKey] || origAllocs : origAllocs;
-      const rowSum = currentAllocs.reduce((rSum, v) => rSum + parseMoney(v, thousandsSeparator), 0);
-      return sum + rowSum;
-    }, 0);
+    const grandTotal =
+      tableItems.reduce((sum, item, idx) => {
+        const itemKey = getOutgoingItemKey(item, idx);
+        const optAllocs = optimisticAllocs[selectedYear]?.[itemKey];
+        const origAllocs = optAllocs || item.allocations?.[selectedYear] || item.monthlyAllocations || [];
+        const currentAllocs = isEditing ? editValues[itemKey] || origAllocs : origAllocs;
+        const rowSum = currentAllocs.reduce((rSum, v) => rSum + parseMoney(v, thousandsSeparator), 0);
+        return sum + rowSum;
+      }, 0) + (showMakingUpCosInTable ? makingUpCosRow.fyTotal : 0);
 
     return (
       <div
@@ -2951,7 +3003,6 @@ export default function PortalOutgoingsView({
                         const isDelActive = !isEditing && activeCell?.itemKey === itemKey && activeCell?.colIdx === delColIdx;
                         const isDelInlineEditing = !isEditing && inlineContractorEdit?.itemKey === itemKey && inlineContractorEdit?.colIdx === delColIdx;
                         const isDelCopied = !isEditing && copiedCell?.itemKey === itemKey && copiedCell?.colIdx === delColIdx;
-                        const isDelSaving = savingCellKeys.has(`${itemKey}:${delColIdx}`);
                         const delDragState = rowIdx !== undefined ? isCellInDragFillRange(dragRange, rowIdx, delColIdx) : { inRange: false, isSource: false, isTarget: false };
                         const isDelDragTarget = delDragState.isTarget;
                         const isDelFocusedEdit = isEditing && focusedEditCell?.itemKey === itemKey && focusedEditCell?.colIdx === delColIdx;
@@ -3093,8 +3144,6 @@ export default function PortalOutgoingsView({
                                 placeholder="0%"
                                 style={{ ...inlineInputStyle, textAlign: "center", border: "1.5px solid #0047AB", fontWeight: 600 }}
                               />
-                            ) : isDelSaving ? (
-                              <span style={{ color: "#0047AB", fontSize: "10px", fontWeight: 600 }}>Saving...</span>
                             ) : isDelDragTarget && delDragPreview !== null ? (
                               delDragPreview
                             ) : (
@@ -3159,7 +3208,6 @@ export default function PortalOutgoingsView({
                         const isActiveCell = !isEditing && activeCell?.itemKey === itemKey && activeCell?.colIdx === colIdx;
                         const isInlineEditingCell = !isEditing && inlineContractorEdit?.itemKey === itemKey && inlineContractorEdit?.colIdx === colIdx;
                         const isCopiedBox = !isEditing && copiedCell?.itemKey === itemKey && copiedCell?.colIdx === colIdx;
-                        const isSavingThisCell = savingCellKeys.has(`${itemKey}:${colIdx}`);
                         const dragState = rowIdx !== undefined ? isCellInDragFillRange(dragRange, rowIdx, colIdx) : { inRange: false, isSource: false, isTarget: false };
                         const isDragTarget = dragState.isTarget && !isCellLocked;
                         const isFocusedEdit = isEditing && !isCellLocked && focusedEditCell?.itemKey === itemKey && focusedEditCell?.colIdx === colIdx;
@@ -3522,8 +3570,6 @@ export default function PortalOutgoingsView({
                                   placeholder="0"
                                   style={{ ...inlineInputStyle, border: "1.5px solid #0047AB", fontWeight: 600 }}
                                 />
-                              ) : isSavingThisCell ? (
-                                <span style={{ color: "#0047AB", fontSize: "10px", fontWeight: 600 }}>Saving...</span>
                               ) : isDragTarget && dragPreviewVal !== null ? (
                                 formatGBP(dragPreviewVal)
                               ) : (
@@ -3814,8 +3860,6 @@ export default function PortalOutgoingsView({
                                 placeholder="0"
                                 style={{ ...inlineInputStyle, border: "1.5px solid #0047AB", fontWeight: 600 }}
                               />
-                            ) : isSavingThisCell ? (
-                              <span style={{ color: "#0047AB", fontSize: "10px", fontWeight: 600 }}>Saving...</span>
                             ) : isDragTarget && dragPreviewVal !== null ? (
                               formatGBP(dragPreviewVal)
                             ) : (
@@ -4224,7 +4268,7 @@ export default function PortalOutgoingsView({
                   });
                 }
 
-                if (tableItems.length === 0) {
+                if (tableItems.length === 0 && !showMakingUpCosInTable) {
                   return (
                     <tr>
                       <td
@@ -4237,11 +4281,121 @@ export default function PortalOutgoingsView({
                   );
                 }
 
+                if (tableItems.length === 0) return null;
+
                 return tableItems.map((item, idx) => renderSingleItemRow(item, idx));
               })()}
 
+              {/* Making up CoS Row (non-editable, above Total) */}
+              {showMakingUpCosInTable && (
+                <tr
+                  data-testid="portal-making-up-cos-row"
+                  style={{
+                    background: "#f8fafc",
+                    borderTop: "1.5px solid #cbd5e1",
+                    borderBottom: "1px solid #e2e8f0",
+                  }}
+                >
+                  <td
+                    style={{
+                      padding: "7px 8px",
+                      position: "sticky",
+                      left: 0,
+                      background: "#f8fafc",
+                      zIndex: 5,
+                      borderRight: "1px solid #e2e8f0",
+                    }}
+                  >
+                    <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+                      <span
+                        style={{
+                          fontWeight: 700,
+                          color: "#1e293b",
+                          fontSize: "11.5px",
+                          lineHeight: 1.25,
+                        }}
+                      >
+                        Making up CoS
+                      </span>
+                      <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+                        <span style={{ fontSize: "10.5px", color: "#64748b", fontWeight: 500 }}>
+                          Target:
+                        </span>
+                        <span
+                          data-testid="making-up-cos-target-pct"
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            background: "#eff6ff",
+                            border: "1px solid #bfdbfe",
+                            borderRadius: "4px",
+                            padding: "0px 5px",
+                            fontSize: "10.5px",
+                            fontWeight: 700,
+                            color: "#1d4ed8",
+                            lineHeight: 1.4,
+                          }}
+                        >
+                          {makingUpCosRow.targetPctLabel}
+                        </span>
+                      </div>
+                    </div>
+                  </td>
+
+                  {showDeliveryPct && <td></td>}
+
+                  {monthHeaders.map((_, mIdx) => {
+                    const amt = makingUpCosRow.monthlyAmounts[mIdx] || 0;
+                    const isHardZero = Boolean(makingUpCosRow.hardZeroMonths[mIdx]);
+                    const isZeroAmt = Math.abs(amt) < 0.005;
+
+                    return (
+                      <td
+                        key={mIdx}
+                        data-sum-key={`out_making_up_cos:${selectedYear}:${mIdx}`}
+                        data-sum-value={amt}
+                        data-sum-currency={currencySymbol}
+                        data-sum-thousands={thousandsSeparator}
+                        data-sum-decimals="0"
+                        title={isHardZero ? "Set to zero for this month" : undefined}
+                        style={{
+                          padding: "7px 4px",
+                          textAlign: "right",
+                          fontSize: "11px",
+                          fontWeight: isZeroAmt ? 500 : 600,
+                          color: isHardZero || isZeroAmt ? "#94a3b8" : "#334155",
+                          fontVariantNumeric: "tabular-nums",
+                          cursor: "default",
+                        }}
+                      >
+                        {formatGBP(amt)}
+                      </td>
+                    );
+                  })}
+
+                  <td
+                    data-sum-key={`out_making_up_cos_tot:${selectedYear}`}
+                    data-sum-value={makingUpCosRow.fyTotal}
+                    data-sum-currency={currencySymbol}
+                    data-sum-thousands={thousandsSeparator}
+                    data-sum-decimals="0"
+                    style={{
+                      padding: "7px 8px",
+                      textAlign: "right",
+                      fontWeight: 700,
+                      fontSize: "11px",
+                      color: Math.abs(makingUpCosRow.fyTotal) < 0.005 ? "#94a3b8" : "#1e293b",
+                      background: "#f8fafc",
+                      fontVariantNumeric: "tabular-nums",
+                    }}
+                  >
+                    {formatGBP(makingUpCosRow.fyTotal)}
+                  </td>
+                </tr>
+              )}
+
               {/* Total Row */}
-              {showTotalRow && tableItems.length > 0 && (
+              {showTotalRow && (tableItems.length > 0 || showMakingUpCosInTable) && (
                 <tr
                   style={{
                     background: "#f8fafc",
@@ -4268,13 +4422,14 @@ export default function PortalOutgoingsView({
                   {showDeliveryPct && <td></td>}
 
                   {monthHeaders.map((_, mIdx) => {
-                    const colTotal = tableItems.reduce((sum, item, idx) => {
-                      const itemKey = getOutgoingItemKey(item, idx);
-                      const optAllocs = optimisticAllocs[selectedYear]?.[itemKey];
-                      const origAllocs = optAllocs || item.allocations?.[selectedYear] || item.monthlyAllocations || [];
-                      const val = isEditing ? (editValues[itemKey]?.[mIdx] ?? origAllocs[mIdx]) : origAllocs[mIdx];
-                      return sum + parseMoney(val, thousandsSeparator);
-                    }, 0);
+                    const colTotal =
+                      tableItems.reduce((sum, item, idx) => {
+                        const itemKey = getOutgoingItemKey(item, idx);
+                        const optAllocs = optimisticAllocs[selectedYear]?.[itemKey];
+                        const origAllocs = optAllocs || item.allocations?.[selectedYear] || item.monthlyAllocations || [];
+                        const val = isEditing ? (editValues[itemKey]?.[mIdx] ?? origAllocs[mIdx]) : origAllocs[mIdx];
+                        return sum + parseMoney(val, thousandsSeparator);
+                      }, 0) + (showMakingUpCosInTable ? (makingUpCosRow.monthlyAmounts[mIdx] || 0) : 0);
 
                     return (
                       <td

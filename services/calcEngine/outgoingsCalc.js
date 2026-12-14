@@ -1278,6 +1278,7 @@ export function computeOutgoingsRollups({
   const R8 = zerosN(totalMonths);
   const R9 = zerosN(totalMonths);
   const R111 = a112 === 0 ? blanksN(totalMonths) : zerosN(totalMonths);
+  const R112HardZero = new Array(totalMonths).fill(false);
   const R113 = zerosN(totalMonths);
   const R114 = blanksN(totalMonths);
   const R116 = a112 === 0 ? blanksN(totalMonths) : zerosN(totalMonths);
@@ -1441,6 +1442,7 @@ export function computeOutgoingsRollups({
     // Check Outgoings!G112:AX112 "ZERO" gate
     const r112Cell = row112Item ? resolveMonthlyLineCell_(row112Item, m, ym, { windowOffsetMonths }).raw : "";
     const isZeroFlag = String(r112Cell || "").trim().toUpperCase() === "ZERO";
+    R112HardZero[m] = isZeroFlag;
     const makingUpActive = a112 !== 0 && !isZeroFlag;
 
     // Fixed-point solve circular dependency R111 <-> R233..R236
@@ -1692,7 +1694,7 @@ export function computeOutgoingsRollups({
 
   return {
     R6, R7, R8, R9,
-    R111, R113, R114, R116, R118, R120, R121, R122, R123,
+    R111, R112HardZero, R113, R114, R116, R118, R120, R121, R122, R123,
     R225, R226, R227, R228,
     R233, R234, R235, R236, R237, R238,
     profitShareReleaseTotal,

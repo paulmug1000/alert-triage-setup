@@ -618,6 +618,30 @@ test("Cat60: handleEomGetBankReconStatus enforces auth, read-only lock, tenant s
     assert.notEqual(second.note, "MUTATED_NOTE");
     assert.deepEqual(second.warnings, []);
     assert.equal(second.accounts[0].accountName, "Main Bank");
+
+    // 6. Sentence-case statusSummary when bank differs from ledger with 0 unreconciled ledger items
+    const { getSupabaseAdmin } = await import("../../services/supabaseClient.js");
+    await getSupabaseAdmin().from("pulse_cash_adjustments").insert({
+      client_id: fixture.clientId,
+      client_name: "AlphaCo",
+      sheet_row_num: 36,
+      sheet_col_idx: 2,
+      period_ym: "2026-11",
+      line_key: "closing_balance",
+      numeric_value: 100,
+      raw_value: "100",
+      formula: "",
+    });
+    invalidateBankReconStatusCache("AlphaCo", "2026-11");
+    const withDiff = await fetchClientBankReconciliationStatus({
+      clientName: "AlphaCo",
+      monthKey: "2026-11",
+      forceRefresh: true,
+    });
+    assert.equal(withDiff.reconStatus, "unreconciled");
+    assert.equal(withDiff.unreconciledCount, 0);
+    assert.equal(withDiff.bankVsLedgerDiff, -50);
+    assert.equal(withDiff.statusSummary, "Closing bank differs from Xero ledger by -£50.00 as of 30 Nov 2026.");
   } finally {
     globalThis.fetch = prevFetch;
     if (prevEncKey === undefined) {
@@ -647,6 +671,12 @@ test("Cat60: UI and API contracts enforce rate limit, sentence case, and zero sp
   assert.match(reconTabSrc, /eom_get_bank_recon_status/);
   assert.match(reconTabSrc, /bank reconciliation/);
   assert.match(reconTabSrc, /BankReconDetailModal/);
+  assert.match(reconTabSrc, /\$\{ledgerToolLabel\}/);
+  assert.match(reconTabSrc, /if \(unreconLedgerCount > 0\)[\s\S]{0,260}!bankReconStatus\.hasPulseClosingBalance/);
+  assert.equal(/bankReconStatus\.unreconciledCount \|\| 0\} unreconciled item/.test(reconTabSrc), false);
+
+  assert.match(modalSrc, /unreconciled ledger \(/);
+  assert.match(modalSrc, /Unreconciled ledger items/);
 
   // Zero spreadsheet terms in BankReconDetailModal
   assert.equal(/\b(spreadsheet|worksheet|tabName|KeyInfo|Row 36|IMPORTRANGE)\b/i.test(modalSrc), false);

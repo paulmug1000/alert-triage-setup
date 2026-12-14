@@ -1159,9 +1159,8 @@ export async function handleUpdateOutgoingNote(req, res, sheets) {
       ? (finalTopNote + (blockStr ? "\n" + blockStr : ""))
       : blockStr;
 
-    const cellTotal = resolvedBlocks
-      .filter(b => !b.appId.startsWith("UNRECON-GAP"))
-      .reduce((sum, b) => sum + (parseFloat(b.amount) || 0), 0);
+    const cellTotal =
+      Math.round(resolvedBlocks.reduce((sum, b) => sum + (parseFloat(b?.amount) || 0), 0) * 100) / 100;
 
     const cellRef = `Outgoings!${colLetter}${sheetRow}`;
     let tenantClient = req.body.clientName || "";
@@ -1555,9 +1554,8 @@ export async function handleUpdateOutgoingNotesBatch(req, res, sheets) {
         ? (u.topNote + (blockStr ? "\n" + blockStr : ""))
         : blockStr;
 
-      const cellTotal = resolvedBlocks
-        .filter((b) => !String(b.appId || "").startsWith("UNRECON-GAP"))
-        .reduce((sum, b) => sum + (parseFloat(b.amount) || 0), 0);
+      const cellTotal =
+        Math.round(resolvedBlocks.reduce((sum, b) => sum + (parseFloat(b?.amount) || 0), 0) * 100) / 100;
 
       valuesBatchData.push({
         range: `Outgoings!${u.colLetter}${u.sheetRow}`,

@@ -5043,9 +5043,8 @@ export async function updateOutgoingNoteDirect({
   }
 
   const noteStr = formatOutgoingsNoteBlocksLocal_(finalTopNote, resolvedBlocks, { blankLineBeforeBlocks: false, normalizeDates: true });
-  const cellTotal = resolvedBlocks
-    .filter((b) => !String(b?.appId || "").startsWith("UNRECON-GAP"))
-    .reduce((sum, b) => sum + (parseFloat(b?.amount) || 0), 0);
+  const cellTotal =
+    Math.round(resolvedBlocks.reduce((sum, b) => sum + (parseFloat(b?.amount) || 0), 0) * 100) / 100;
 
   const { customFormulas, cellNotes: notesMap } = hydrateEntityFormulasAndNotes_(existing, {
     entityType: "outgoing_item",
@@ -5410,9 +5409,8 @@ export async function updateOutgoingNotesBatchDirect({
       const nextId = String(nb?.appId || nb?.transactionId || "").trim();
       if (nextId) batchAssignedAppIds.push(nextId);
     }
-    const cellTotal = resolvedBlocks
-      .filter((b) => !String(b?.appId || "").startsWith("UNRECON-GAP"))
-      .reduce((sum, b) => sum + (parseFloat(b?.amount) || 0), 0);
+    const cellTotal =
+      Math.round(resolvedBlocks.reduce((sum, b) => sum + (parseFloat(b?.amount) || 0), 0) * 100) / 100;
 
     const r0Write = Number.isInteger(effRowNum) ? effRowNum - 1 : 12;
     const colKey = String(colIdx);

@@ -2728,9 +2728,7 @@ export async function moveAccountingItemToJob({
         : blockStr;
 
       const cellTotal = round2_(
-        remainingBlocks
-          .filter((b) => !String(b.appId || "").startsWith("UNRECON-GAP"))
-          .reduce((sum, b) => sum + (parseFloat(b.amount) || 0), 0)
+        remainingBlocks.reduce((sum, b) => sum + (parseFloat(b?.amount) || 0), 0)
       );
 
       outgoingsValueWrites.push({

@@ -243,14 +243,16 @@ function buildStatusSummaryText_({
 
   const parts = [];
   if (unreconciledCount > 0) {
-    parts.push(`${unreconciledCount} unreconciled ledger item${unreconciledCount === 1 ? "" : "s"} (${fmt(unreconciledAbsTotal)})`);
+    parts.push(`${unreconciledCount} unreconciled ${accountingTool} ledger item${unreconciledCount === 1 ? "" : "s"} (${fmt(unreconciledAbsTotal)})`);
   }
   if (hasPulseClosingBalance && hasBankVsLedgerDiff && bankVsLedgerDiff !== null) {
     parts.push(`closing bank differs from ${accountingTool} ledger by ${fmt(bankVsLedgerDiff)}`);
   }
-  return parts.length > 0
-    ? `${parts.join(" and ")} as of ${asOfLabel}.`
-    : `Unreconciled items detected in ${accountingTool} as of ${asOfLabel}.`;
+  if (parts.length > 0) {
+    const summary = `${parts.join(" and ")} as of ${asOfLabel}.`;
+    return summary.charAt(0).toUpperCase() + summary.slice(1);
+  }
+  return `Unreconciled items detected in ${accountingTool} as of ${asOfLabel}.`;
 }
 
 async function refreshAuthTokenOn401_(auth, clientName, masterSheetId) {

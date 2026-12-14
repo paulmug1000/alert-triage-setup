@@ -4,7 +4,15 @@ import Spinner from "../Spinner";
 import DateInput from "../DateInput";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
 import { parseMoney } from "../../services/deepDiveHelper";
-import { isPlaceholderExpense, toSheetDateFormat, toInputDateFormat, isValidDateInputValue, sanitizeSpreadsheetTerms } from "../../utils/helpers";
+import {
+  isPlaceholderExpense,
+  isUnreconGapExpenseId,
+  promoteEditedGapPlaceholderBlock,
+  toSheetDateFormat,
+  toInputDateFormat,
+  isValidDateInputValue,
+  sanitizeSpreadsheetTerms,
+} from "../../utils/helpers";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { buildContractorBillNoteKey, buildContractorCellNoteKey } from "../../utils/pulseNotesKeys";
@@ -207,7 +215,7 @@ export default function ContractorExpenseModal({
     } else {
       updatedBlocks = allBlocks.map((b) => {
         if (isSameBlock(b)) {
-          return {
+          const updatedBlock = {
             ...b,
             appId: currentAppId || b.appId,
             amount: isFieldLocked ? b.amount : parsedAmt,
@@ -216,6 +224,15 @@ export default function ContractorExpenseModal({
             recDate: isFieldLocked ? b.recDate : formattedRecDate,
             payDate: isPaid ? b.payDate : formattedPayDate,
           };
+          if (!isFieldLocked && isUnreconGapExpenseId(updatedBlock.appId)) {
+            return promoteEditedGapPlaceholderBlock(updatedBlock, {
+              contractorName: contractor.name,
+              monthLabel,
+              periodYm: resolvedPeriodYm,
+              generateId: generatePlaceholderId,
+            });
+          }
+          return updatedBlock;
         }
         return b;
       });

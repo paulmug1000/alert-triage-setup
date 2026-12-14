@@ -264,9 +264,7 @@ function buildOptimisticContractorCellState(existingCell = {}, newBlocks, newTop
   }
   const nextBlocks = Array.isArray(newBlocks) ? newBlocks : [];
   const nextTotal = Math.round(
-    nextBlocks
-      .filter(b => !String(b?.appId || "").startsWith("UNRECON-GAP"))
-      .reduce((s, b) => s + (parseFloat(b?.amount) || 0), 0) * 100
+    nextBlocks.reduce((s, b) => s + (parseFloat(b?.amount) || 0), 0) * 100
   ) / 100;
   return {
     ...existingCell,

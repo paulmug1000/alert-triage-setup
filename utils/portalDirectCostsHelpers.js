@@ -1581,3 +1581,82 @@ export function computeMonthlyContractorsKpis({
     deliverySplit,
   };
 }
+
+/**
+ * Computes the read-only "Making up CoS" summary row for the Pulse Portal Contractors table.
+ * Normalizes target % (handling fraction decimals like 0.55 -> 55% without IEEE-754 noise)
+ * and resolves monthly amounts for the selected 1-indexed financial year, honoring hard-zero overrides.
+ */
+export function computePortalMakingUpCosRow({
+  outgoingsMeta = null,
+  selectedYear = 1,
+  monthCount = 12,
+  thousandsSeparator = ",",
+} = {}) {
+  const rawPct = outgoingsMeta?.makingUpCosPct;
+  let pct100 = 0;
+  if (rawPct !== null && rawPct !== undefined && rawPct !== "") {
+    if (typeof rawPct === "number") {
+      if (Number.isFinite(rawPct)) {
+        pct100 = Math.abs(rawPct) <= 1 ? rawPct * 100 : rawPct;
+      }
+    } else {
+      const str = String(rawPct).trim();
+      if (str) {
+        const hasPct = str.includes("%");
+        const parsedPct = parseFloat(str.replace(/[%,\s]/g, ""));
+        if (Number.isFinite(parsedPct)) {
+          pct100 = hasPct ? parsedPct : (Math.abs(parsedPct) <= 1 ? parsedPct * 100 : parsedPct);
+        }
+      }
+    }
+  }
+  const targetPct = Math.round(Math.max(0, pct100) * 1000) / 1000;
+  const targetPctLabel = `${targetPct}%`;
+
+  const yearIdx = Math.max(0, (Number(selectedYear) || 1) - 1);
+  const count = Math.max(0, Number(monthCount) || 12);
+  const baseYearArr = Array.isArray(outgoingsMeta?.makingUpCosBase?.[yearIdx])
+    ? outgoingsMeta.makingUpCosBase[yearIdx]
+    : [];
+  const hardZeroYearArr = Array.isArray(outgoingsMeta?.makingUpCosHardZero?.[yearIdx])
+    ? outgoingsMeta.makingUpCosHardZero[yearIdx]
+    : [];
+
+  const monthlyAmounts = [];
+  const hardZeroMonths = [];
+  for (let mIdx = 0; mIdx < count; mIdx++) {
+    const isHardZero = Boolean(hardZeroYearArr[mIdx]);
+    const raw = baseYearArr[mIdx];
+    const parsed = typeof raw === "number" && Number.isFinite(raw) ? raw : parseMoney(raw, thousandsSeparator);
+    const amount = isHardZero ? 0 : (Number.isFinite(parsed) ? round2(parsed) : 0);
+    monthlyAmounts.push(amount);
+    hardZeroMonths.push(isHardZero);
+  }
+
+  const fyTotal = round2(monthlyAmounts.reduce((sum, v) => sum + v, 0));
+  const hasNonZeroSelectedFy = monthlyAmounts.some((v) => Math.abs(v) >= 0.005);
+  const hasNonZeroAnyFy =
+    Array.isArray(outgoingsMeta?.makingUpCosBase) &&
+    outgoingsMeta.makingUpCosBase.some(
+      (yrArr) =>
+        Array.isArray(yrArr) &&
+        yrArr.some((v) => {
+          const val = typeof v === "number" && Number.isFinite(v) ? v : parseMoney(v, thousandsSeparator);
+          return Number.isFinite(val) && Math.abs(val) >= 0.005;
+        })
+    );
+
+  const shouldShow = targetPct > 0 || hasNonZeroSelectedFy;
+  const hasAnyActiveMakingUpCos = targetPct > 0 || hasNonZeroAnyFy;
+
+  return {
+    shouldShow,
+    hasAnyActiveMakingUpCos,
+    targetPct,
+    targetPctLabel,
+    monthlyAmounts,
+    hardZeroMonths,
+    fyTotal,
+  };
+}

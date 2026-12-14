@@ -5,7 +5,14 @@ import { ExpenseDetailsContent } from "./ExpenseDetailsModal";
 import { formatCurrency, JobDateInput, toSheetDateFormat } from "./JobsView";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
-import { stripRowInfo, isPlaceholderExpense, parseSheetDate, sanitizeSpreadsheetTerms } from "../utils/helpers";
+import {
+  stripRowInfo,
+  isPlaceholderExpense,
+  isUnreconGapExpenseId,
+  promoteEditedGapPlaceholderBlock,
+  parseSheetDate,
+  sanitizeSpreadsheetTerms,
+} from "../utils/helpers";
 
 export default function OutgoingsDetailModal({
   isOpen,
@@ -394,6 +401,7 @@ export default function OutgoingsDetailModal({
       const formattedPay = payDateVal ? toSheetDateFormat(payDateVal) : "";
 
       let blocks;
+      let promotedAppId = null;
       if (existingBlocks && existingBlocks.length > 0) {
         const curAppId = appIdVal || target.appId;
         let matchIdx = existingBlocks.findIndex(b => curAppId && curAppId !== "UNRECON-GAP" && b.appId === curAppId);
@@ -403,7 +411,7 @@ export default function OutgoingsDetailModal({
         const idxToUpdate = matchIdx >= 0 ? matchIdx : 0;
         blocks = existingBlocks.map((b, i) => {
           if (i === idxToUpdate) {
-            return {
+            const updated = {
               ...b,
               appId: b.appId || curAppId || "UNRECON-GAP",
               amount: parsedAmount,
@@ -412,25 +420,41 @@ export default function OutgoingsDetailModal({
               payDate: formattedPay,
               status: b.status || "pending"
             };
+            if (isUnreconGapExpenseId(updated.appId)) {
+              const promoted = promoteEditedGapPlaceholderBlock(updated, {
+                contractorName: target.contractor || "",
+                monthLabel: resolvedMonthInfo?.label || target.month || "",
+                periodYm: resolvedPeriodYm,
+              });
+              promotedAppId = promoted.appId;
+              return promoted;
+            }
+            return updated;
           }
           return b;
         });
       } else {
-        blocks = [
-          {
-            appId: appIdVal || target.appId || "UNRECON-GAP",
-            amount: parsedAmount,
-            description: description.trim() || target.contractor || "Expense",
-            recDate: formattedRec,
-            payDate: formattedPay,
-            status: "pending"
-          }
-        ];
+        let singleBlock = {
+          appId: appIdVal || target.appId || "UNRECON-GAP",
+          amount: parsedAmount,
+          description: description.trim() || target.contractor || "Expense",
+          recDate: formattedRec,
+          payDate: formattedPay,
+          status: "pending"
+        };
+        if (isUnreconGapExpenseId(singleBlock.appId)) {
+          singleBlock = promoteEditedGapPlaceholderBlock(singleBlock, {
+            contractorName: target.contractor || "",
+            monthLabel: resolvedMonthInfo?.label || target.month || "",
+            periodYm: resolvedPeriodYm,
+          });
+          promotedAppId = singleBlock.appId;
+        }
+        blocks = [singleBlock];
       }
 
-      const newCellTotal = blocks
-        .filter(b => !String(b.appId || "").startsWith("UNRECON-GAP"))
-        .reduce((sum, b) => sum + (parseFloat(b.amount) || 0), 0);
+      const newCellTotal =
+        Math.round(blocks.reduce((sum, b) => sum + (parseFloat(b?.amount) || 0), 0) * 100) / 100;
 
       const res = await fetch("/api/triage", {
         method: "POST",
@@ -453,6 +477,7 @@ export default function OutgoingsDetailModal({
       const data = await res.json();
       if (!data.success) throw new Error(data.error || "Failed to update outgoings entry");
 
+      if (promotedAppId) setAppIdVal(promotedAppId);
       setExistingBlocks(blocks);
       setOperationError("");
       setSavedSuccess(false);
@@ -488,9 +513,8 @@ export default function OutgoingsDetailModal({
         updatedBlocks = existingBlocks.filter((_, i) => i !== matchIdx);
       }
 
-      const newCellTotal = updatedBlocks
-        .filter(b => !String(b.appId || "").startsWith("UNRECON-GAP"))
-        .reduce((sum, b) => sum + (parseFloat(b.amount) || 0), 0);
+      const newCellTotal =
+        Math.round(updatedBlocks.reduce((sum, b) => sum + (parseFloat(b?.amount) || 0), 0) * 100) / 100;
 
       const res = await fetch("/api/triage", {
         method: "POST",

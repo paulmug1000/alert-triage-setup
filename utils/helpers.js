@@ -87,6 +87,57 @@ export function isPlaceholderExpense(appId, description, status) {
   );
 }
 
+const GAP_PROMOTE_MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+export function isUnreconGapExpenseId(appId) {
+  const id = String(appId || "").trim().toUpperCase();
+  return id.startsWith("UNRECON-GAP") || id.startsWith("PLACE-GAP") || id.startsWith("MANUAL-GAP");
+}
+
+export function promoteEditedGapPlaceholderBlock(
+  block,
+  { contractorName = "", monthLabel = "", periodYm = "", generateId = null } = {}
+) {
+  if (!block || !isUnreconGapExpenseId(block.appId)) return block;
+
+  let dateStr = "Entry";
+  const mMatch = String(monthLabel || "").match(/([a-zA-Z]{3})[\s'\-]*(\d{2,4})/);
+  if (mMatch) {
+    dateStr = `${mMatch[1]}-${mMatch[2].slice(-2)}`;
+  } else {
+    const ymMatch = String(periodYm || "").trim().match(/^(\d{4})-(\d{2})$/);
+    if (ymMatch) {
+      const mIdx = parseInt(ymMatch[2], 10) - 1;
+      if (mIdx >= 0 && mIdx < 12) {
+        dateStr = `${GAP_PROMOTE_MONTH_NAMES[mIdx]}-${ymMatch[1].slice(-2)}`;
+      }
+    }
+  }
+
+  const nextAppId =
+    typeof generateId === "function"
+      ? generateId(contractorName, dateStr)
+      : (() => {
+          const cleanName = String(contractorName || "Row").trim().replace(/[^a-zA-Z0-9]/g, "");
+          const shortCode = cleanName.slice(0, 5) || "Vend";
+          const rand = Math.floor(1000 + Math.random() * 9000);
+          return `PLACE-EXP-${dateStr}-${shortCode}-${rand}`;
+        })();
+
+  const rawDesc = String(block.description || "").trim();
+  const cleanContractor = String(contractorName || "Contractor").trim() || "Contractor";
+  const nextDesc =
+    !rawDesc || /^manual\/unaccounted balance\s*\(gap\)$/i.test(rawDesc)
+      ? `Placeholder Entry - ${cleanContractor}`
+      : rawDesc;
+
+  return {
+    ...block,
+    appId: nextAppId,
+    description: nextDesc,
+  };
+}
+
 export function isDraftInvoice(ref, status) {
   let st = "";
   if (typeof ref === "object" && ref !== null) {

@@ -263,6 +263,15 @@ describe("Cat100: Portal spreadsheet grid helpers & UI contracts", () => {
     assert.ok(!/onClick=\{handleSaveData\}/.test(outSrc));
     assert.ok(outSrc.includes("zIndex: 6") && outSrc.includes("zIndex: 5"));
 
+    // PortalOutgoingsView cells stay clean (no inline "Saving..." text override) while saving in background
+    assert.ok(!outSrc.includes("savingCellKeys"), "PortalOutgoingsView must not replace cell values using savingCellKeys");
+    assert.ok(!outSrc.includes("isSavingThisCell"), "PortalOutgoingsView must not hide amount cells behind isSavingThisCell");
+    assert.ok(!outSrc.includes("isDelSaving"), "PortalOutgoingsView must not hide delivery % cells behind isDelSaving");
+    assert.ok(outSrc.includes("pendingDirectSavesCount > 0"), "PortalOutgoingsView must keep header background save indicator");
+    assert.ok(outSrc.includes("cellEditGenRef"), "PortalOutgoingsView must guard stale error rollbacks with cellEditGenRef");
+    assert.ok(outSrc.includes("cellSaveQueueRef"), "PortalOutgoingsView must serialize per-cell contractor saves");
+    assert.ok(outSrc.includes("batchSaveQueueRef"), "PortalOutgoingsView must serialize expense/dividend batch saves");
+
     assert.ok(salSrc.includes("<PortalErrorCard"));
     assert.ok(salSrc.includes("requiresFormulaOverride"));
     assert.ok(salSrc.includes("zIndex: isFirstCol ? 6 : 1"));

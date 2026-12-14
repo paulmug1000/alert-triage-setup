@@ -48,6 +48,7 @@ import { canViewSalariesAndDividends } from "./userPermissions.js";
 import { resolveSupabaseSheetContext } from "./masterEngineCore.js";
 import { clearPortalFeatureFlagsMemoryCache } from "./portalDataService.js";
 import { isPlaceholderExpense, sanitizeFormulaInput, sanitizeSpreadsheetTerms } from "../utils/helpers.js";
+import { recordNonJobFormulaOverrides_ } from "./formulaOverrideHelper.js";
 import { formatGasDate } from "./utils/sheetValueUtils.js";
 import { parseDateToExcelSerial } from "./calcEngine/jobVectors.js";
 import {
@@ -1302,10 +1303,82 @@ async function projectExternalCommissionsToExpenses_({
     };
     const fieldNotes = item.field_notes && typeof item.field_notes === "object" ? { ...item.field_notes } : {};
     const cellNotes = item.cell_notes && typeof item.cell_notes === "object" ? { ...item.cell_notes } : {};
+    const customFormulas =
+      item.custom_formulas && typeof item.custom_formulas === "object" && !Array.isArray(item.custom_formulas)
+        ? { ...item.custom_formulas }
+        : {};
+    const fieldFormulas =
+      item.field_formulas && typeof item.field_formulas === "object" && !Array.isArray(item.field_formulas)
+        ? { ...item.field_formulas }
+        : {};
+    const formulaOverridesToRecord = {};
+    const sheetRowNum = Number(item.sheet_row_num);
+    const nowIso = new Date().toISOString();
+
+    const clearOpenMonthFormula_ = (ymKey, colIdxVal) => {
+      let cleared = false;
+      const colKeyStr = Number.isInteger(colIdxVal) ? String(colIdxVal) : "";
+      const candidates = [
+        fieldFormulas[`ym:${ymKey}`],
+        fieldFormulas[ymKey],
+        colKeyStr ? customFormulas[colKeyStr] : undefined,
+      ];
+      const existingFormula = candidates.find((v) => typeof v === "string" && v.trim() !== "");
+      if (Object.prototype.hasOwnProperty.call(fieldFormulas, `ym:${ymKey}`)) {
+        delete fieldFormulas[`ym:${ymKey}`];
+        cleared = true;
+      }
+      if (Object.prototype.hasOwnProperty.call(fieldFormulas, ymKey)) {
+        delete fieldFormulas[ymKey];
+        cleared = true;
+      }
+      if (colKeyStr && Object.prototype.hasOwnProperty.call(customFormulas, colKeyStr)) {
+        delete customFormulas[colKeyStr];
+        cleared = true;
+      }
+      if (
+        cleared &&
+        existingFormula &&
+        Number.isInteger(sheetRowNum) &&
+        sheetRowNum >= 2 &&
+        Number.isInteger(colIdxVal) &&
+        colIdxVal >= 0
+      ) {
+        formulaOverridesToRecord[`${sheetRowNum - 1}:${colIdxVal}`] = {
+          formula: existingFormula.trim(),
+          overriddenAt: nowIso,
+        };
+      }
+      return cleared;
+    };
 
     let itemChanged = false;
     const entryIdsToDelete = [];
     const entryRowsToInsert = [];
+
+    if (isExpenseRow && rawScalars._commissionExclusiveRow) {
+      const colToYm = outLookup?.colToYm instanceof Map ? outLookup.colToYm : new Map();
+      const extraFormulaYms = new Set();
+      for (const k of Object.keys(fieldFormulas)) {
+        const cleanYm = k.startsWith("ym:") ? k.slice(3) : k;
+        if (ISO_YM_RE.test(cleanYm) && !closedActualYms.has(cleanYm)) {
+          extraFormulaYms.add(cleanYm);
+        }
+      }
+      for (const cKey of Object.keys(customFormulas)) {
+        const cNum = Number(cKey);
+        const mappedYm = Number.isInteger(cNum) ? colToYm.get(cNum) || "" : "";
+        if (ISO_YM_RE.test(mappedYm) && !closedActualYms.has(mappedYm)) {
+          extraFormulaYms.add(mappedYm);
+        }
+      }
+      for (const fYm of extraFormulaYms) {
+        const fCol = ymToCol.get(fYm);
+        if (clearOpenMonthFormula_(fYm, fCol)) {
+          itemChanged = true;
+        }
+      }
+    }
 
     for (const ym of [...touchedYms].sort()) {
       const targetWraps = (itemTargetMap.get(ym) || []).sort(
@@ -1325,6 +1398,10 @@ async function projectExternalCommissionsToExpenses_({
 
         const newCommSum = round2(targetWraps.reduce((acc, w) => acc + toNum(w.inst.effective_amount, 0), 0));
         const prevCommSum = round2(prevProjectedMap[ym] || 0);
+        const clearedCellFormula =
+          rawScalars._commissionExclusiveRow || newCommSum > 0 || prevCommSum > 0
+            ? clearOpenMonthFormula_(ym, colIdx)
+            : false;
         const existingRawCell =
           Object.prototype.hasOwnProperty.call(monthlyYmAmounts, ym)
             ? monthlyYmAmounts[ym]
@@ -1370,7 +1447,7 @@ async function projectExternalCommissionsToExpenses_({
           round2(curTotal) !== nextTotal || round2(prevCommSum) !== newCommSum || (newCommSum === 0 && prevCommSum > 0);
         const noteChanged = prevNoteStr !== nextNote.trim();
 
-        if (!amtChanged && !noteChanged) continue;
+        if (!amtChanged && !noteChanged && !clearedCellFormula) continue;
 
         if (nextTotal > 0 || nonCommBase > 0) {
           monthlyYmAmounts[ym] = nextTotal;
@@ -1619,11 +1696,16 @@ async function projectExternalCommissionsToExpenses_({
         raw_scalars: rawScalars,
         field_notes: fieldNotes,
         cell_notes: cellNotes,
+        custom_formulas: customFormulas,
+        field_formulas: fieldFormulas,
       })
       .eq("client_id", clientId)
       .eq("id", item.id);
 
     if (itemUpdErr) throw new Error(`Failed updating commission outgoings amounts: ${itemUpdErr.message}`);
+    if (Object.keys(formulaOverridesToRecord).length > 0) {
+      await recordNonJobFormulaOverrides_(supabase, clientId, "Outgoings", formulaOverridesToRecord).catch(() => {});
+    }
     outgoingsChanged = true;
   }
 
@@ -4471,7 +4553,18 @@ export async function reconcileClientContractorCommissionBills({
   // against `liveExpenseTransactions` & `pulse_outgoing_period_transactions` (single + multi-deal combined bills)
   if (allExpenseCandidates.length > 0) {
     const expenseOpenByGroup = new Map();
-    for (const inst of instalments) {
+    // Prioritize `payable` instalments (earlier `scheduled_ym` first) ahead of future `scheduled` instalments
+    // so open-month bills covering prior-month triggers (e.g. a Dec bill for a Nov trigger) never attach to Jan.
+    const sortedForExpensePass = [...instalments].sort((a, b) => {
+      const pa = a.status === "payable" ? 0 : 1;
+      const pb = b.status === "payable" ? 0 : 1;
+      if (pa !== pb) return pa - pb;
+      const ya = String(a.scheduled_ym || "");
+      const yb = String(b.scheduled_ym || "");
+      if (ya !== yb) return ya.localeCompare(yb);
+      return (Number(a.instalment_index) || 0) - (Number(b.instalment_index) || 0);
+    });
+    for (const inst of sortedForExpensePass) {
       if (matchedInstIds.has(inst.id)) continue;
       if (inst.accounting_direct_cost_id || inst.external_bill_id) continue;
       if (inst.status !== "payable" && inst.status !== "scheduled") continue;
@@ -4503,7 +4596,7 @@ export async function reconcileClientContractorCommissionBills({
         if (!payeeMatchesBillText_(tokens, cand.supplierDescNorm)) continue;
         const diff = Math.abs(cand.netAmount - instAmt);
         if (diff > 5.0) continue;
-        const monthDist = cand.ym === inst.scheduled_ym ? 0 : 10;
+        const monthDist = cand.ym === inst.scheduled_ym ? 0 : cand.ym > inst.scheduled_ym ? 8 : 12;
         const score = monthDist + diff;
         if (score < bestScore) {
           bestScore = score;

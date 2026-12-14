@@ -539,7 +539,7 @@ test("Cat103: Rule 11/13/15 security & UI invariants across Stage 2 files", asyn
   assert.equal(PORTAL_SPREAD_RE.test(jobCommModalSrc), false, "JobCommissionsModal.jsx must contain zero Rule 13 spreadsheet jargon");
   assert.ok(jobCommModalSrc.includes("mobileViewport.offsetTop"), "JobCommissionsModal must bind visualViewport offsetTop");
   assert.ok(jobCommModalSrc.includes("mobileViewport.height"), "JobCommissionsModal must bind visualViewport height");
-  assert.ok(jobCommModalSrc.includes("@media (max-width: 768px)") && jobCommModalSrc.includes("font-size: 16px"), "JobCommissionsModal must prevent iOS Safari zoom on <= 768px");
+  assert.equal(/font-size:\s*16px/i.test(jobCommModalSrc), false, "JobCommissionsModal must not inflate input/select font-size to 16px on mobile");
   assert.ok(jobCommModalSrc.includes("@media (max-width: 640px)"), "JobCommissionsModal must stack multi-column grids on <= 640px");
   for (const cls of [
     ".job-comm-payee-grid",

@@ -574,11 +574,6 @@ export default function JobCommissionsModal({
         .job-comm-agr-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
         .job-comm-form-actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; padding-top: 4px; }
         .job-comm-inst-mobile { display: none; }
-        @media (max-width: 768px) {
-          .job-comm-modal-card input:not([type="checkbox"]),
-          .job-comm-modal-card select,
-          .job-comm-modal-card textarea { font-size: 16px !important; min-height: 40px; }
-        }
         @media (max-width: 640px) {
           .job-comm-modal-header { padding: 12px 14px !important; }
           .job-comm-modal-body { padding: 12px 14px calc(16px + env(safe-area-inset-bottom, 0px)) !important; }

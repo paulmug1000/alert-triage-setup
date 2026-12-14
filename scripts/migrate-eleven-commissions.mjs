@@ -603,63 +603,6 @@ async function main() {
   console.log(`\nXero Expense Bill Matcher: matched=${billRes.matchedCount}, paidUpgrades=${billRes.paidUpgradeCount}`);
   for (const lg of billRes.logs || []) console.log(`  ${lg}`);
 
-  // Mark any remaining pre-cutoff (closed-month) Noughts & Ones instalments linked to paid historical Xero Referral fees bills
-  // so they never double-carry into Dec-26 if a split bill (like INV-2193/INV-2198..2200) spanned multiple deals.
-  const { data: postBillInsts } = await fetchAllPagedRows(() =>
-    targetSb
-      .from("pulse_job_commission_instalments")
-      .select("*")
-      .eq("client_id", ELEVEN_CLIENT_ID)
-  );
-  const { data: postComms } = await targetSb
-    .from("pulse_job_commissions")
-    .select("id, payee_display_name, job_id, retainer_series_id")
-    .eq("client_id", ELEVEN_CLIENT_ID);
-  const commMap = new Map((postComms || []).map((c) => [c.id, c]));
-
-  // Check historical Xero/periodTxn bills for N&O that combined multiple deals per month
-  const noHistoricalBills = [
-    { ym: "2026-07", ref: "INV-2193", paidDate: "2026-08-04" },
-    { ym: "2026-08", ref: "INV-2197", paidDate: "2026-09-04" },
-    { ym: "2026-09", ref: "INV-2198", paidDate: "2026-10-02" },
-    { ym: "2026-10", ref: "INV-2199", paidDate: "2026-11-02" },
-    { ym: "2026-11", ref: "INV-2200", paidDate: "2026-11-30" },
-  ];
-  const refTxns = [
-    ...(snapshot.pulse_outgoing_period_transactions || []).filter((t) =>
-      String(t?.category || "").toLowerCase().includes("referral")
-    ),
-  ];
-
-  let histLinked = 0;
-  for (const inst of postBillInsts || []) {
-    if (inst.status === "paid" || inst.status === "invoiced" || inst.status === "cancelled" || inst.status === "pipeline") continue;
-    const agr = commMap.get(inst.commission_id);
-    if (!agr || agr.payee_display_name !== "Noughts & Ones") continue;
-    const ym = String(inst.scheduled_ym || "");
-    if (!closedMonths.has(ym)) continue;
-    const matchHist = noHistoricalBills.find((h) => h.ym === ym);
-    const hasTxnEvidence = refTxns.some(
-      (t) => String(t?.period_ym || "") === ym && /noughts/i.test(String(t?.supplier_desc || ""))
-    );
-    if (matchHist && hasTxnEvidence) {
-      await targetSb
-        .from("pulse_job_commission_instalments")
-        .update({
-          status: "paid",
-          external_bill_id: matchHist.ref,
-          paid_date: matchHist.paidDate,
-          paid_month_ym: matchHist.paidDate.slice(0, 7),
-        })
-        .eq("client_id", ELEVEN_CLIENT_ID)
-        .eq("id", inst.id);
-      histLinked++;
-    }
-  }
-  if (histLinked > 0) {
-    console.log(`Historical multi-deal closed-month N&O bills linked to Xero paid receipts: ${histLinked} instalments`);
-  }
-
   // Step 6: Final idempotent projection sync (and relational recalc + cache/Sheet Bridge flush ONLY if --apply)
   await syncClientCommissionsBeforeRecalc(targetSb, ELEVEN_CLIENT_ID, { clientName: ELEVEN_CLIENT_NAME });
   if (applyMode) {

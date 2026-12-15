@@ -19,6 +19,8 @@ import {
   computeBudgetDefaultFyIndex,
   formatCleanFyLabel,
   computeDragEdgeScrollDelta,
+  computeSteppedMonthlySpread,
+  buildRevenueSpreadSuggestions,
 } from "../utils/budgetCalcHelper";
 import CellNoteIndicator from "./CellNoteIndicator";
 import CellNoteModal from "./CellNoteModal";
@@ -315,6 +317,12 @@ export default function BudgetView({
   const [expHistory, setExpHistory] = useState({ undoStack: [], redoStack: [] });
   const [fillDragState, setFillDragState] = useState(null);
   const fillDragRef = useRef(null);
+  const [salarySort, setSalarySort] = useState({ key: "name", dir: "asc" });
+  const [salRowDragState, setSalRowDragState] = useState(null); // { draggedRow, overRow, position }
+  const [reorderingSalaries, setReorderingSalaries] = useState(false);
+  const salDragArmedRowRef = useRef(null);
+  const salTableWrapperRef = useRef(null);
+  const salDragClientYRef = useRef(null);
   const [expRowDragState, setExpRowDragState] = useState(null); // { draggedRow, overRow, position }
   const [reorderingExpenses, setReorderingExpenses] = useState(false);
   const expDragArmedRowRef = useRef(null);
@@ -324,13 +332,15 @@ export default function BudgetView({
   const [newExpDelPct, setNewExpDelPct] = useState("0");
   const [addingExpCat, setAddingExpCat] = useState(false);
 
-  // Spread Modal State: { isOpen: boolean, mode: "budget_row" | "targets", sheetRow: 5 | 13 | null, label: string, annualTotal: string }
+  // Spread Modal State: { isOpen: boolean, mode: "budget_row" | "targets", sheetRow: 5 | 13 | null, label: string, annualTotal: string, spreadType: "even" | "stepped", firstMonthAmount: string }
   const [spreadModal, setSpreadModal] = useState({
     isOpen: false,
     mode: "budget_row",
     sheetRow: null,
     label: "",
     annualTotal: "",
+    spreadType: "even",
+    firstMonthAmount: "",
   });
   const spreadInitialRef = useRef("");
   const [savingSpread, setSavingSpread] = useState(false);
@@ -338,10 +348,18 @@ export default function BudgetView({
 
   useModalEscape(
     Boolean(spreadModal.isOpen),
-    () => setSpreadModal((prev) => ({ ...prev, isOpen: false })),
+    () =>
+      setSpreadModal((prev) => ({
+        ...prev,
+        isOpen: false,
+        spreadType: "even",
+        firstMonthAmount: "",
+      })),
     {
       isSaving: Boolean(savingSpread || savingTargets),
-      hasUnsavedChanges: String(spreadModal.annualTotal || "") !== String(spreadInitialRef.current || ""),
+      hasUnsavedChanges:
+        String(spreadModal.annualTotal || "") !== String(spreadInitialRef.current || "") ||
+        spreadModal.spreadType === "stepped",
     }
   );
   useModalEscape(Boolean(canViewSalaries && deleteEmpPrompt), () => setDeleteEmpPrompt(null), {
@@ -401,7 +419,11 @@ export default function BudgetView({
       if (numVal <= z42) return "#fce5cd";
       return "#d9ead3";
     }
-    if (label.includes("Overheads as %")) {
+    if (
+      label.includes("Overheads as %") ||
+      label.includes("Outgoings as %") ||
+      label.includes("Outgoings %")
+    ) {
       const z47 = parseT(5, 0.309);
       const z48 = parseT(6, 0.2);
       if (numVal > z47) return "#f4cccc";
@@ -500,6 +522,9 @@ export default function BudgetView({
     setEditingTargetCell(null);
     setTargetFillDragState(null);
     targetFillDragRef.current = null;
+    setSalarySort({ key: "name", dir: "asc" });
+    setSalRowDragState(null);
+    salDragArmedRowRef.current = null;
   }, [selectedClient?.clientId]);
 
   useEffect(() => {
@@ -624,13 +649,16 @@ export default function BudgetView({
     }
   }, [selectedClient, fetchBudgetData]);
 
-  // Smooth vertical auto-scrolling when dragging expense rows near the top or bottom screen edge
+  // Smooth vertical auto-scrolling when dragging expense or salary rows near the top or bottom screen edge
   const isDraggingExpenseRow = Boolean(expRowDragState);
+  const isDraggingSalaryRow = Boolean(salRowDragState);
+  const isDraggingAnyRow = isDraggingExpenseRow || isDraggingSalaryRow;
   useEffect(() => {
-    if (!isDraggingExpenseRow || typeof window === "undefined") return undefined;
+    if (!isDraggingAnyRow || typeof window === "undefined") return undefined;
 
     const findVerticalScrollParent = () => {
-      let node = expTableWrapperRef.current?.parentElement || null;
+      const baseEl = isDraggingSalaryRow ? salTableWrapperRef.current : expTableWrapperRef.current;
+      let node = baseEl?.parentElement || null;
       while (node && node !== document.body && node !== document.documentElement) {
         const oy = window.getComputedStyle(node).overflowY;
         if ((oy === "auto" || oy === "scroll" || oy === "overlay") && node.scrollHeight > node.clientHeight + 1) {
@@ -646,12 +674,14 @@ export default function BudgetView({
         e.preventDefault();
       }
       if (!(e.clientX === 0 && e.clientY === 0)) {
-        expDragClientYRef.current = e.clientY;
+        if (isDraggingSalaryRow) salDragClientYRef.current = e.clientY;
+        else expDragClientYRef.current = e.clientY;
       }
     };
 
     const clearDragY = () => {
       expDragClientYRef.current = null;
+      salDragClientYRef.current = null;
     };
 
     window.addEventListener("dragover", handleWindowDragOver);
@@ -663,7 +693,7 @@ export default function BudgetView({
 
     const tick = () => {
       if (!active) return;
-      const y = expDragClientYRef.current;
+      const y = isDraggingSalaryRow ? salDragClientYRef.current : expDragClientYRef.current;
       if (typeof y === "number" && Number.isFinite(y)) {
         const scrollEl = findVerticalScrollParent();
         if (scrollEl) {
@@ -697,8 +727,9 @@ export default function BudgetView({
       window.removeEventListener("drop", clearDragY);
       window.removeEventListener("dragend", clearDragY);
       expDragClientYRef.current = null;
+      salDragClientYRef.current = null;
     };
-  }, [isDraggingExpenseRow]);
+  }, [isDraggingAnyRow, isDraggingSalaryRow]);
 
   useFocusRevalidate({
     enabled: Boolean(getClientId(selectedClient)),
@@ -708,6 +739,8 @@ export default function BudgetView({
       !savingKey &&
       !savingSpread &&
       !savingTargets &&
+      !reorderingSalaries &&
+      !reorderingExpenses &&
       !committingRef.current &&
       pendingUpdatesRef.current.size === 0 &&
       pendingNotesRef.current.size === 0 &&
@@ -1596,23 +1629,28 @@ export default function BudgetView({
   // ───────────────────────────────────────────────────────────────────────────
   // SPREAD ROW HANDLER (FOR ROWS 5 & 13 ACROSS ACTIVE FY)
   // ───────────────────────────────────────────────────────────────────────────
-  const handleSpreadRow = async (sheetRow, annualValStr, confirmFormulaOverride = false) => {
+  const handleSpreadRow = async (sheetRow, annualValStr, confirmFormulaOverride = false, customValues = null) => {
     if (!isAdmin || !selectedClient || !sheetRow) return;
     const targetClient = selectedClient;
     const targetKey = getClientId(targetClient);
     const isConfirmedOverride = confirmFormulaOverride === true;
-    const cleanNum = parseNum(annualValStr);
+    const isCustom = Array.isArray(customValues) && customValues.length === 12;
+    const cleanNum = isCustom
+      ? customValues.reduce((acc, v) => acc + Math.round(Number(v) || 0), 0)
+      : parseNum(annualValStr);
     const monthlyVal = Math.round(cleanNum / 12);
     const startColIdx = fyCols[0];
     const endColIdx = fyCols[11];
     const startColLetter = colIndexToLetter(startColIdx + 1);
     const endColLetter = colIndexToLetter(endColIdx + 1);
-    const values = Array(12).fill(monthlyVal);
+    const values = isCustom
+      ? customValues.map((v) => Math.round(Number(v) || 0))
+      : Array(12).fill(monthlyVal);
 
     setSavingSpread(true);
     const seqAtSpread = mutationSeqRef.current + 1;
     applyOptimisticEdits(
-      fyCols.map((cIdx) => ({ sheetRow, colIdx: cIdx, value: monthlyVal })),
+      fyCols.map((cIdx, mIdx) => ({ sheetRow, colIdx: cIdx, value: values[mIdx] })),
       []
     );
 
@@ -1644,11 +1682,11 @@ export default function BudgetView({
       if (activeClientIdRef.current !== targetKey) return;
       if (data?.requiresFormulaOverride) {
         setSavingSpread(false);
-        setSpreadModal((prev) => ({ ...prev, isOpen: false }));
+        setSpreadModal((prev) => ({ ...prev, isOpen: false, spreadType: "even", firstMonthAmount: "" }));
         setFormulaOverridePrompt({
           conflicts: data.formulaConflicts || [],
           message: data.error || "",
-          onConfirmAction: () => handleSpreadRow(sheetRow, annualValStr, true),
+          onConfirmAction: () => handleSpreadRow(sheetRow, annualValStr, true, customValues),
           onCancelAction: () => fetchBudgetData(targetClient, true),
         });
         return;
@@ -1675,7 +1713,11 @@ export default function BudgetView({
       }
       invalidateCachedClientData(targetKey, "budget");
       invalidateCachedClientData(targetKey, ["views", "nbtofind", "dashboard", "expenses", "cash"]);
-      setSaveSuccessMsg(`Spread ${formatMoney(cleanNum)} evenly across ${activeFyLabel}`);
+      setSaveSuccessMsg(
+        isCustom
+          ? `Applied stepped spread totalling ${formatMoney(cleanNum)} across ${activeFyLabel}`
+          : `Spread ${formatMoney(cleanNum)} evenly across ${activeFyLabel}`
+      );
       setTimeout(() => setSaveSuccessMsg(""), 3500);
     } catch (err) {
       console.error("spread_view_row error:", err);
@@ -1686,7 +1728,7 @@ export default function BudgetView({
       }
     } finally {
       setSavingSpread(false);
-      setSpreadModal((prev) => ({ ...prev, isOpen: false }));
+      setSpreadModal((prev) => ({ ...prev, isOpen: false, spreadType: "even", firstMonthAmount: "" }));
     }
   };
 
@@ -1953,22 +1995,26 @@ export default function BudgetView({
   );
 
   const handleSpreadTargets = useCallback(
-    async (annualValStr) => {
+    async (annualValStr, customValues = null) => {
       if (!isAdmin || !selectedClient || !activeFyStartYm) return;
-      const cleanNum = parseFiniteTargetNumber(annualValStr) ?? parseNum(annualValStr);
+      const isCustom = Array.isArray(customValues) && customValues.length === 12;
+      const cleanNum = isCustom
+        ? customValues.reduce((acc, v) => acc + Math.round(Number(v) || 0), 0)
+        : parseFiniteTargetNumber(annualValStr) ?? parseNum(annualValStr);
       const monthlyVal = Math.round(cleanNum / 12);
+      const monthlyUpdates = {};
+      for (let m = 0; m < 12; m++) {
+        const ym = activeFyMonthYms[m];
+        if (ym && ISO_YM_RE.test(ym)) {
+          monthlyUpdates[ym] = isCustom ? Math.round(Number(customValues[m]) || 0) : monthlyVal;
+        }
+      }
       setSavingSpread(true);
       const targetKey = getClientId(selectedClient);
       setBudgetData((prev) => {
         if (!prev?.clientTargets) return prev;
-        const nextCustom = { ...(prev.clientTargets.customTargetsByYm || {}) };
-        const nextEff = { ...(prev.clientTargets.effectiveTargetsByYm || {}) };
-        for (const ym of activeFyMonthYms) {
-          if (ym && ISO_YM_RE.test(ym)) {
-            nextCustom[ym] = monthlyVal;
-            nextEff[ym] = monthlyVal;
-          }
-        }
+        const nextCustom = { ...(prev.clientTargets.customTargetsByYm || {}), ...monthlyUpdates };
+        const nextEff = { ...(prev.clientTargets.effectiveTargetsByYm || {}), ...monthlyUpdates };
         const nextData = {
           ...prev,
           clientTargets: {
@@ -1982,13 +2028,21 @@ export default function BudgetView({
         return nextData;
       });
       try {
-        await persistClientTargets({
-          spreadAnnualTotal: cleanNum,
-          successMsg: `Spread ${formatMoney(cleanNum)} evenly across ${activeFyLabel} targets`,
-        });
+        if (isCustom) {
+          await persistClientTargets({
+            useBudget: false,
+            monthlyTargetsByYm: monthlyUpdates,
+            successMsg: `Applied stepped spread totalling ${formatMoney(cleanNum)} across ${activeFyLabel} targets`,
+          });
+        } else {
+          await persistClientTargets({
+            spreadAnnualTotal: cleanNum,
+            successMsg: `Spread ${formatMoney(cleanNum)} evenly across ${activeFyLabel} targets`,
+          });
+        }
       } finally {
         setSavingSpread(false);
-        setSpreadModal((prev) => ({ ...prev, isOpen: false }));
+        setSpreadModal((prev) => ({ ...prev, isOpen: false, spreadType: "even", firstMonthAmount: "" }));
       }
     },
     [
@@ -2003,6 +2057,21 @@ export default function BudgetView({
       persistClientTargets,
     ]
   );
+
+  const prevFySpreadSuggestions = useMemo(() => {
+    const prevFy = budgetData?.prevFyRevenueByFyIdx?.[selectedFyIdx] || null;
+    return buildRevenueSpreadSuggestions(prevFy, { isIncomeMode });
+  }, [budgetData?.prevFyRevenueByFyIdx, selectedFyIdx, isIncomeMode]);
+
+  const steppedSpreadPreview = useMemo(() => {
+    if (!spreadModal.isOpen || spreadModal.spreadType !== "stepped") return null;
+    if (String(spreadModal.annualTotal || "").trim() === "" || String(spreadModal.firstMonthAmount || "").trim() === "") {
+      return null;
+    }
+    const annual = parseNum(spreadModal.annualTotal);
+    const first = parseNum(spreadModal.firstMonthAmount);
+    return computeSteppedMonthlySpread(annual, first);
+  }, [spreadModal.isOpen, spreadModal.spreadType, spreadModal.annualTotal, spreadModal.firstMonthAmount]);
 
   useEffect(() => {
     if (!targetFillDragState) return;
@@ -2103,15 +2172,84 @@ export default function BudgetView({
     return list;
   }, [matrix]);
 
+  const handleToggleSalarySort = useCallback((key) => {
+    setSalarySort((prev) => {
+      if (prev.key === key) {
+        return { key, dir: prev.dir === "asc" ? "desc" : "asc" };
+      }
+      const defaultAsc = key === "name" || key === "startDate" || key === "endDate";
+      return { key, dir: defaultAsc ? "asc" : "desc" };
+    });
+  }, []);
+
   const filteredSalaryRows = useMemo(() => {
-    return salaryRows.filter(({ hasContent, name }) => {
+    const filtered = salaryRows.filter(({ hasContent, name }) => {
       if (!hasContent) return false;
       if (salariesSearch.trim()) {
         return name.toLowerCase().includes(salariesSearch.toLowerCase().trim());
       }
       return true;
     });
-  }, [salaryRows, salariesSearch]);
+
+    if (salarySort.key === "manual") {
+      return [...filtered].sort((a, b) => a.sheetRow - b.sheetRow);
+    }
+
+    const dirMult = salarySort.dir === "desc" ? -1 : 1;
+    const isDateSort = salarySort.key === "startDate" || salarySort.key === "endDate";
+
+    const getSortVal = (item) => {
+      const { sheetRow, row, name } = item;
+      const calcSalaryRow = computedModel?.salaryByRow?.[sheetRow] || null;
+      switch (salarySort.key) {
+        case "name":
+          return String(name || "").trim();
+        case "equivSalary":
+          return parseNum(row[1]?.v);
+        case "startDate":
+          return parseBudgetDateToSerial(row[2]?.v);
+        case "endDate":
+          return parseBudgetDateToSerial(row[3]?.v);
+        case "deliveryPct":
+          return parsePct(row[4]?.v);
+        case "costPm":
+          return calcSalaryRow ? calcSalaryRow.costPm : parseNum(row[5]?.v);
+        case "total":
+          return calcSalaryRow
+            ? Number(calcSalaryRow.total) || 0
+            : fyCols.reduce((s, cIdx) => s + parseNum(row[cIdx]?.v), 0);
+        default: {
+          if (salarySort.key.startsWith("month_")) {
+            const mIdx = parseInt(salarySort.key.slice(6), 10);
+            if (Number.isInteger(mIdx) && mIdx >= 0 && mIdx < fyCols.length) {
+              return calcSalaryRow?.months?.[mIdx]?.value ?? parseNum(row[fyCols[mIdx]]?.v);
+            }
+          }
+          return String(name || "").trim();
+        }
+      }
+    };
+
+    return [...filtered].sort((a, b) => {
+      const va = getSortVal(a);
+      const vb = getSortVal(b);
+      if (isDateSort) {
+        const aMissing = va === null || va === undefined;
+        const bMissing = vb === null || vb === undefined;
+        if (aMissing && !bMissing) return 1;
+        if (!aMissing && bMissing) return -1;
+        if (!aMissing && !bMissing && va !== vb) return (va - vb) * dirMult;
+      } else if (salarySort.key === "name") {
+        const cmp = String(va).localeCompare(String(vb), undefined, { sensitivity: "base" });
+        if (cmp !== 0) return cmp * dirMult;
+      } else if (va !== vb) {
+        return ((Number(va) || 0) - (Number(vb) || 0)) * dirMult;
+      }
+      const nameCmp = String(a.name || "").localeCompare(String(b.name || ""), undefined, { sensitivity: "base" });
+      if (nameCmp !== 0) return nameCmp;
+      return a.sheetRow - b.sheetRow;
+    });
+  }, [salaryRows, salariesSearch, salarySort, computedModel, fyCols]);
 
   const activeEmployeeCount = useMemo(() => {
     return salaryRows.filter((s) => s.hasContent).length;
@@ -2648,14 +2786,157 @@ export default function BudgetView({
     };
   }, [expColMenu, expCellCtxMenu]);
 
-  // Clear armed expense row drag handle on mouseup
+  // Clear armed expense and salary row drag handles on mouseup
   useEffect(() => {
     const disarm = () => {
       expDragArmedRowRef.current = null;
+      salDragArmedRowRef.current = null;
     };
     window.addEventListener("mouseup", disarm);
     return () => window.removeEventListener("mouseup", disarm);
   }, []);
+
+  const handleReorderSalaryRows = useCallback(
+    async (draggedRow, targetRow, position = "before") => {
+      if (!isAdmin || !selectedClient || reorderingSalaries || !draggedRow || !targetRow || draggedRow === targetRow) {
+        return;
+      }
+      const visibleRows = filteredSalaryRows.map((r) => r.sheetRow);
+      const fromIdx = visibleRows.indexOf(draggedRow);
+      if (fromIdx === -1 || visibleRows.indexOf(targetRow) === -1) return;
+
+      const nextVisible = [...visibleRows];
+      nextVisible.splice(fromIdx, 1);
+      const adjustedTargetIdx = nextVisible.indexOf(targetRow);
+      if (adjustedTargetIdx === -1) return;
+      const insertIdx = position === "after" ? adjustedTargetIdx + 1 : adjustedTargetIdx;
+      nextVisible.splice(insertIdx, 0, draggedRow);
+
+      if (salarySort.key === "manual" && nextVisible.every((r, idx) => r === visibleRows[idx])) return;
+
+      if (saveTimeoutRef.current) {
+        clearTimeout(saveTimeoutRef.current);
+        saveTimeoutRef.current = null;
+      }
+      if (pendingUpdatesRef.current.size > 0 || pendingNotesRef.current.size > 0) {
+        await flushPendingSaves();
+      }
+
+      setSalarySort({ key: "manual", dir: "asc" });
+      setSelectedExpCell(null);
+      setEditingCell(null);
+
+      const targetSlots = [...nextVisible].sort((a, b) => a - b);
+      const rowMoveMap = new Map();
+      for (let i = 0; i < targetSlots.length; i++) {
+        rowMoveMap.set(nextVisible[i], targetSlots[i]);
+      }
+
+      mutationSeqRef.current += 1;
+      setBudgetData((prev) => {
+        if (!prev || !Array.isArray(prev.matrix)) return prev;
+        const newMatrix = [...prev.matrix];
+        for (let i = 0; i < targetSlots.length; i++) {
+          newMatrix[targetSlots[i] - 1] = prev.matrix[nextVisible[i] - 1];
+        }
+        let nextMeta = prev.budgetItemMetaByRow ? { ...prev.budgetItemMetaByRow } : null;
+        if (nextMeta) {
+          for (let i = 0; i < targetSlots.length; i++) {
+            const srcKey = nextVisible[i];
+            const dstKey = targetSlots[i];
+            const srcVal = prev.budgetItemMetaByRow[srcKey] ?? prev.budgetItemMetaByRow[String(srcKey)];
+            if (srcVal !== undefined) nextMeta[dstKey] = srcVal;
+            else delete nextMeta[dstKey];
+          }
+        }
+        const nextRules = Array.isArray(prev.salaryIncreaseRules)
+          ? prev.salaryIncreaseRules.map((rule) => {
+              if (!rule || typeof rule !== "object") return rule;
+              if (rule.scope !== "all") {
+                const sr = Number(rule.sheetRow);
+                return Number.isInteger(sr) && rowMoveMap.has(sr)
+                  ? { ...rule, sheetRow: rowMoveMap.get(sr) }
+                  : rule;
+              }
+              if (Array.isArray(rule.excludedSheetRows) && rule.excludedSheetRows.length > 0) {
+                return {
+                  ...rule,
+                  excludedSheetRows: rule.excludedSheetRows.map((sr) =>
+                    rowMoveMap.has(Number(sr)) ? rowMoveMap.get(Number(sr)) : sr
+                  ),
+                };
+              }
+              return rule;
+            })
+          : prev.salaryIncreaseRules;
+
+        return {
+          ...prev,
+          matrix: newMatrix,
+          ...(nextMeta ? { budgetItemMetaByRow: nextMeta } : {}),
+          salaryIncreaseRules: nextRules,
+        };
+      });
+
+      setReorderingSalaries(true);
+      setSaveStatus("saving");
+      setError(null);
+      try {
+        const targetClient = selectedClient;
+        const targetKey = getClientId(targetClient);
+        const orderedBudgetItemUuids = nextVisible
+          .map((sr) => budgetData?.budgetItemMetaByRow?.[sr]?.id || budgetData?.budgetItemMetaByRow?.[String(sr)]?.id || null)
+          .filter(Boolean);
+        const res = await fetch("/api/pma/budget", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "reorder_salary_rows",
+            clientName: targetClient.clientName,
+            clientId: targetKey,
+            ...(orderedBudgetItemUuids.length === nextVisible.length
+              ? { orderedBudgetItemUuids }
+              : {}),
+            ...(isSysAdmin || orderedBudgetItemUuids.length !== nextVisible.length
+              ? { orderedSheetRows: nextVisible }
+              : {}),
+          }),
+        });
+        const data = await res.json();
+        if (activeClientIdRef.current !== targetKey) return;
+        if (!res.ok || !data.success) {
+          throw new Error(data?.error || "Failed to reorder employees");
+        }
+        handleServerPayloadApplied(data, "Reordered budget employees");
+        setSaveStatus("saved");
+        if (savedBadgeTimeoutRef.current) clearTimeout(savedBadgeTimeoutRef.current);
+        savedBadgeTimeoutRef.current = setTimeout(() => {
+          setSaveStatus((cur) => (cur === "saved" ? "idle" : cur));
+        }, 2500);
+      } catch (err) {
+        const msg = isSysAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed to reorder employees");
+        setSaveStatus("error");
+        setSaveErrorMsg(msg || "Failed to reorder employees");
+        setError(msg || "Failed to reorder employees");
+        fetchBudgetData(selectedClient, true);
+      } finally {
+        setReorderingSalaries(false);
+      }
+    },
+    [
+      isAdmin,
+      selectedClient,
+      reorderingSalaries,
+      filteredSalaryRows,
+      salarySort.key,
+      flushPendingSaves,
+      getClientId,
+      handleServerPayloadApplied,
+      isSysAdmin,
+      fetchBudgetData,
+      budgetData?.budgetItemMetaByRow,
+    ]
+  );
 
   const handleReorderExpenseRows = useCallback(
     async (draggedRow, targetRow, position = "before") => {
@@ -3797,9 +4078,12 @@ export default function BudgetView({
                                   spreadInitialRef.current = initTotal;
                                   setSpreadModal({
                                     isOpen: true,
+                                    mode: "budget_row",
                                     sheetRow: r.sheetRow,
                                     label: r.label,
                                     annualTotal: initTotal,
+                                    spreadType: "even",
+                                    firstMonthAmount: "",
                                   });
                                 }}
                                 style={{
@@ -4000,6 +4284,43 @@ export default function BudgetView({
                       {/* 13th Column: FY Total */}
                       {(() => {
                         const totalVal = r.data[12];
+                        if (isMargin) {
+                          const threshBg = getMarginColor(r.label, totalVal);
+                          return (
+                            <td
+                              data-sum-key={`bud_pl_tot:${selectedFyIdx}:${rIdx}`}
+                              data-sum-value={(totalVal || 0) * 100}
+                              data-sum-unit="percent"
+                              data-sum-decimals="1"
+                              style={{
+                                padding: "1px 6px",
+                                background: "#ffffff",
+                                borderLeft: "1px solid #cbd5e1",
+                                textAlign: "right",
+                                height: "22px",
+                              }}
+                            >
+                              <div
+                                style={{
+                                  display: "inline-block",
+                                  width: "100%",
+                                  padding: "1.5px 4px",
+                                  borderRadius: "4px",
+                                  background: threshBg || "transparent",
+                                  color: "#0047AB",
+                                  border: threshBg ? "1.5px solid #ffffff" : "none",
+                                  fontStyle: "italic",
+                                  fontSize: "11px",
+                                  fontWeight: 700,
+                                  fontVariantNumeric: "tabular-nums",
+                                  boxSizing: "border-box",
+                                }}
+                              >
+                                {formatPctDisplay(totalVal)}
+                              </div>
+                            </td>
+                          );
+                        }
                         const isStaffType = r.ddType === "staffDel" || r.ddType === "staffNonDel";
                         const isTotalClickable = Boolean(
                           !isBigTotal &&
@@ -4083,7 +4404,7 @@ export default function BudgetView({
                 borderBottom: "1px solid #e2e8f0",
               }}
             >
-              <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
                 <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700, color: "#1e293b" }}>
                   Salaries & staff costs
                 </h3>
@@ -4099,6 +4420,39 @@ export default function BudgetView({
                 >
                   {activeEmployeeCount} active
                 </span>
+                {salarySort.key === "manual" && (
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                    <span
+                      style={{
+                        fontSize: "11px",
+                        background: "#f1f5f9",
+                        color: "#475569",
+                        padding: "2px 8px",
+                        borderRadius: "12px",
+                        fontWeight: 600,
+                        border: "1px solid #cbd5e1",
+                      }}
+                    >
+                      Custom order
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSalarySort({ key: "name", dir: "asc" })}
+                      style={{
+                        padding: "2px 8px",
+                        borderRadius: "4px",
+                        border: "1px solid #cbd5e1",
+                        background: "#ffffff",
+                        color: "#312e81",
+                        fontSize: "11px",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                      }}
+                    >
+                      Sort A–Z
+                    </button>
+                  </span>
+                )}
               </div>
 
               <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
@@ -4183,7 +4537,7 @@ export default function BudgetView({
             )}
             {canViewSalaries && (
               <>
-                <div style={{ overflowX: "auto" }}>
+                <div ref={salTableWrapperRef} style={{ overflowX: "auto" }}>
                   <table
                     className="budget-salaries-table"
                     data-sum-currency={currencySymbol}
@@ -4197,111 +4551,191 @@ export default function BudgetView({
                     }}
                   >
                     <thead>
-                      <tr style={{ background: "#312e81", color: "#ffffff" }}>
-                        <th
-                          style={{
-                            padding: "6px 6px",
-                            textAlign: "left",
-                            fontSize: "var(--sal-header-font-size, 10px)",
-                            maxWidth: "var(--sal-name-max-w, 122px)",
-                          }}
-                        >
-                          Name
-                        </th>
-                        <th
-                          style={{
-                            padding: "6px var(--sal-cell-px, 3px)",
-                            textAlign: "right",
-                            fontSize: "var(--sal-header-font-size, 10px)",
-                            lineHeight: 1.15,
-                            whiteSpace: "normal",
-                          }}
-                        >
-                          Equiv salary
-                        </th>
-                        <th
-                          style={{
-                            padding: "6px 2px",
-                            textAlign: "center",
-                            fontSize: "var(--sal-header-font-size, 10px)",
-                            whiteSpace: "nowrap",
-                          }}
-                        >
-                          Start
-                        </th>
-                        <th
-                          style={{
-                            padding: "6px 2px",
-                            textAlign: "center",
-                            fontSize: "var(--sal-header-font-size, 10px)",
-                            whiteSpace: "nowrap",
-                          }}
-                        >
-                          End
-                        </th>
-                        <th
-                          style={{
-                            padding: "6px 2px",
-                            textAlign: "center",
-                            width: "38px",
-                            fontSize: "var(--sal-header-font-size, 10px)",
-                            whiteSpace: "nowrap",
-                          }}
-                        >
-                          Del %
-                        </th>
-                        <th
-                          style={{
-                            padding: "6px var(--sal-cell-px, 3px)",
-                            textAlign: "right",
-                            fontSize: "var(--sal-header-font-size, 10px)",
-                            whiteSpace: "nowrap",
-                          }}
-                        >
-                          Cost/mth
-                        </th>
-                        {fyCols.map((cIdx) => (
-                          <th
-                            key={cIdx}
-                            style={{
-                              padding: "6px var(--sal-cell-px, 3px)",
-                              textAlign: "right",
-                              fontSize: "var(--sal-header-font-size, 10px)",
-                              whiteSpace: "nowrap",
-                              borderLeft: "1px solid #4338ca",
-                            }}
-                          >
-                            {row0[cIdx]?.v || `M${cIdx}`}
-                          </th>
-                        ))}
-                        <th
-                          style={{
-                            padding: "6px 4px",
-                            textAlign: "right",
-                            fontSize: "var(--sal-header-font-size, 10px)",
-                            whiteSpace: "nowrap",
-                            background: "#1e1b4b",
-                            borderLeft: "1px solid #4338ca",
-                          }}
-                        >
-                          Total
-                        </th>
-                        {isAdmin && (
-                          <th
-                            style={{
-                              padding: "6px 2px",
-                              width: "22px",
-                              textAlign: "center",
-                              background: "#1e1b4b",
-                            }}
-                          />
-                        )}
-                      </tr>
+                      {(() => {
+                        const renderSortArrow = (key) => {
+                          if (salarySort.key !== key) return null;
+                          return (
+                            <span style={{ fontSize: "8px", marginLeft: "2px", opacity: 0.9 }}>
+                              {salarySort.dir === "asc" ? "▲" : "▼"}
+                            </span>
+                          );
+                        };
+                        const getAriaSort = (key) =>
+                          salarySort.key === key
+                            ? salarySort.dir === "asc"
+                              ? "ascending"
+                              : "descending"
+                            : "none";
+                        return (
+                          <tr style={{ background: "#312e81", color: "#ffffff" }}>
+                            {isAdmin && (
+                              <th
+                                aria-label="Reorder"
+                                style={{
+                                  padding: "6px 2px",
+                                  width: "24px",
+                                  minWidth: "24px",
+                                }}
+                              />
+                            )}
+                            <th
+                              onClick={() => handleToggleSalarySort("name")}
+                              aria-sort={getAriaSort("name")}
+                              title="Sort by name"
+                              style={{
+                                padding: "6px 6px",
+                                textAlign: "left",
+                                fontSize: "var(--sal-header-font-size, 10px)",
+                                maxWidth: "var(--sal-name-max-w, 122px)",
+                                cursor: "pointer",
+                                userSelect: "none",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              <span>Name</span>
+                              {renderSortArrow("name")}
+                            </th>
+                            <th
+                              onClick={() => handleToggleSalarySort("equivSalary")}
+                              aria-sort={getAriaSort("equivSalary")}
+                              title="Sort by equivalent salary"
+                              style={{
+                                padding: "6px var(--sal-cell-px, 3px)",
+                                textAlign: "right",
+                                fontSize: "var(--sal-header-font-size, 10px)",
+                                lineHeight: 1.15,
+                                whiteSpace: "normal",
+                                cursor: "pointer",
+                                userSelect: "none",
+                              }}
+                            >
+                              <span>Equiv salary</span>
+                              {renderSortArrow("equivSalary")}
+                            </th>
+                            <th
+                              onClick={() => handleToggleSalarySort("startDate")}
+                              aria-sort={getAriaSort("startDate")}
+                              title="Sort by start date"
+                              style={{
+                                padding: "6px 2px",
+                                textAlign: "center",
+                                fontSize: "var(--sal-header-font-size, 10px)",
+                                whiteSpace: "nowrap",
+                                cursor: "pointer",
+                                userSelect: "none",
+                              }}
+                            >
+                              <span>Start</span>
+                              {renderSortArrow("startDate")}
+                            </th>
+                            <th
+                              onClick={() => handleToggleSalarySort("endDate")}
+                              aria-sort={getAriaSort("endDate")}
+                              title="Sort by end date"
+                              style={{
+                                padding: "6px 2px",
+                                textAlign: "center",
+                                fontSize: "var(--sal-header-font-size, 10px)",
+                                whiteSpace: "nowrap",
+                                cursor: "pointer",
+                                userSelect: "none",
+                              }}
+                            >
+                              <span>End</span>
+                              {renderSortArrow("endDate")}
+                            </th>
+                            <th
+                              onClick={() => handleToggleSalarySort("deliveryPct")}
+                              aria-sort={getAriaSort("deliveryPct")}
+                              title="Sort by delivery %"
+                              style={{
+                                padding: "6px 2px",
+                                textAlign: "center",
+                                width: "38px",
+                                fontSize: "var(--sal-header-font-size, 10px)",
+                                whiteSpace: "nowrap",
+                                cursor: "pointer",
+                                userSelect: "none",
+                              }}
+                            >
+                              <span>Del %</span>
+                              {renderSortArrow("deliveryPct")}
+                            </th>
+                            <th
+                              onClick={() => handleToggleSalarySort("costPm")}
+                              aria-sort={getAriaSort("costPm")}
+                              title="Sort by monthly employer cost"
+                              style={{
+                                padding: "6px var(--sal-cell-px, 3px)",
+                                textAlign: "right",
+                                fontSize: "var(--sal-header-font-size, 10px)",
+                                whiteSpace: "nowrap",
+                                cursor: "pointer",
+                                userSelect: "none",
+                              }}
+                            >
+                              <span>Cost/mth</span>
+                              {renderSortArrow("costPm")}
+                            </th>
+                            {fyCols.map((cIdx, mIdx) => {
+                              const mSortKey = `month_${mIdx}`;
+                              return (
+                                <th
+                                  key={cIdx}
+                                  onClick={() => handleToggleSalarySort(mSortKey)}
+                                  aria-sort={getAriaSort(mSortKey)}
+                                  title={`Sort by ${row0[cIdx]?.v || `M${cIdx}`}`}
+                                  style={{
+                                    padding: "6px var(--sal-cell-px, 3px)",
+                                    textAlign: "right",
+                                    fontSize: "var(--sal-header-font-size, 10px)",
+                                    whiteSpace: "nowrap",
+                                    borderLeft: "1px solid #4338ca",
+                                    cursor: "pointer",
+                                    userSelect: "none",
+                                  }}
+                                >
+                                  <span>{row0[cIdx]?.v || `M${cIdx}`}</span>
+                                  {renderSortArrow(mSortKey)}
+                                </th>
+                              );
+                            })}
+                            <th
+                              onClick={() => handleToggleSalarySort("total")}
+                              aria-sort={getAriaSort("total")}
+                              title="Sort by FY total"
+                              style={{
+                                padding: "6px 4px",
+                                textAlign: "right",
+                                fontSize: "var(--sal-header-font-size, 10px)",
+                                whiteSpace: "nowrap",
+                                background: "#1e1b4b",
+                                borderLeft: "1px solid #4338ca",
+                                cursor: "pointer",
+                                userSelect: "none",
+                              }}
+                            >
+                              <span>Total</span>
+                              {renderSortArrow("total")}
+                            </th>
+                            {isAdmin && (
+                              <th
+                                style={{
+                                  padding: "6px 2px",
+                                  width: "22px",
+                                  textAlign: "center",
+                                  background: "#1e1b4b",
+                                }}
+                              />
+                            )}
+                          </tr>
+                        );
+                      })()}
                     </thead>
                     <tbody>
                       {filteredSalaryRows.length === 0 && (
                         <tr>
-                          <td colSpan={isAdmin ? 20 : 19} style={{ padding: "14px 12px", textAlign: "center", color: "#64748b", fontSize: "12.5px" }}>
+                          <td colSpan={isAdmin ? 21 : 19} style={{ padding: "14px 12px", textAlign: "center", color: "#64748b", fontSize: "12.5px" }}>
                             No employees listed. Use Add employee below or Pull latest employees above.
                           </td>
                         </tr>
@@ -4320,15 +4754,111 @@ export default function BudgetView({
                         const calcSalaryRow = computedModel?.salaryByRow?.[sheetRow] || null;
                         const costPmVal = calcSalaryRow ? calcSalaryRow.costPm : parseNum(row[5]?.v);
                         const costPmDisplay = hasContent || costPmVal > 0 ? formatMoney2(costPmVal) : "";
+                        const canDragSalRow = isAdmin && !reorderingSalaries;
+                        const isDraggingSalRow = salRowDragState?.draggedRow === sheetRow;
+                        const isSalDropTarget =
+                          salRowDragState &&
+                          salRowDragState.draggedRow !== sheetRow &&
+                          salRowDragState.overRow === sheetRow;
+                        const salDropBefore = isSalDropTarget && salRowDragState.position === "before";
+                        const salDropAfter = isSalDropTarget && salRowDragState.position === "after";
 
                         return (
                           <tr
                             key={sheetRow}
+                            draggable={canDragSalRow}
+                            onDragStart={(e) => {
+                              if (!canDragSalRow || fillDragRef.current || salDragArmedRowRef.current !== sheetRow) {
+                                e.preventDefault();
+                                return;
+                              }
+                              e.dataTransfer.effectAllowed = "move";
+                              e.dataTransfer.setData("text/plain", String(sheetRow));
+                              salDragClientYRef.current = typeof e.clientY === "number" ? e.clientY : null;
+                              setSalRowDragState({ draggedRow: sheetRow, overRow: sheetRow, position: "before" });
+                            }}
+                            onDragOver={(e) => {
+                              if (!salRowDragState) return;
+                              e.preventDefault();
+                              e.dataTransfer.dropEffect = "move";
+                              if (!(e.clientX === 0 && e.clientY === 0)) {
+                                salDragClientYRef.current = e.clientY;
+                              }
+                              if (salRowDragState.draggedRow === sheetRow) return;
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              const pos = e.clientY < rect.top + rect.height / 2 ? "before" : "after";
+                              if (salRowDragState.overRow !== sheetRow || salRowDragState.position !== pos) {
+                                setSalRowDragState((prev) =>
+                                  prev ? { ...prev, overRow: sheetRow, position: pos } : prev
+                                );
+                              }
+                            }}
+                            onDrop={(e) => {
+                              e.preventDefault();
+                              const drag = salRowDragState;
+                              setSalRowDragState(null);
+                              salDragArmedRowRef.current = null;
+                              salDragClientYRef.current = null;
+                              if (drag?.draggedRow && drag.draggedRow !== sheetRow) {
+                                const rect = e.currentTarget.getBoundingClientRect();
+                                const pos = e.clientY < rect.top + rect.height / 2 ? "before" : "after";
+                                handleReorderSalaryRows(drag.draggedRow, sheetRow, pos);
+                              }
+                            }}
+                            onDragEnd={() => {
+                              setSalRowDragState(null);
+                              salDragArmedRowRef.current = null;
+                              salDragClientYRef.current = null;
+                            }}
                             style={{
                               borderBottom: "1px solid #f1f5f9",
-                              background: hasContent ? "#ffffff" : "#fafafa",
+                              background: isDraggingSalRow ? "#eff6ff" : hasContent ? "#ffffff" : "#fafafa",
+                              opacity: isDraggingSalRow ? 0.45 : 1,
+                              boxShadow: salDropBefore
+                                ? "inset 0 2px 0 #2563eb"
+                                : salDropAfter
+                                  ? "inset 0 -2px 0 #2563eb"
+                                  : undefined,
                             }}
                           >
+                            {isAdmin && (
+                              <td
+                                data-testid={`budget-sal-grip-${sheetRow}`}
+                                onMouseDown={(e) => {
+                                  e.stopPropagation();
+                                  if (!reorderingSalaries) {
+                                    salDragArmedRowRef.current = sheetRow;
+                                  }
+                                }}
+                                title={reorderingSalaries ? "Reordering..." : "Drag to reorder employee"}
+                                style={{
+                                  width: "24px",
+                                  minWidth: "24px",
+                                  padding: "2px",
+                                  textAlign: "center",
+                                  cursor: reorderingSalaries ? "wait" : "grab",
+                                  color: "#94a3b8",
+                                  userSelect: "none",
+                                  verticalAlign: "middle",
+                                }}
+                              >
+                                <svg
+                                  width="10"
+                                  height="14"
+                                  viewBox="0 0 12 16"
+                                  fill="currentColor"
+                                  aria-hidden="true"
+                                  style={{ display: "inline-block", verticalAlign: "middle" }}
+                                >
+                                  <circle cx="3.5" cy="3" r="1.25" />
+                                  <circle cx="8.5" cy="3" r="1.25" />
+                                  <circle cx="3.5" cy="8" r="1.25" />
+                                  <circle cx="8.5" cy="8" r="1.25" />
+                                  <circle cx="3.5" cy="13" r="1.25" />
+                                  <circle cx="8.5" cy="13" r="1.25" />
+                                </svg>
+                              </td>
+                            )}
                             {/* Col A: Name */}
                             <EditableGridCell
                               sheetRow={sheetRow}
@@ -4562,6 +5092,7 @@ export default function BudgetView({
                       {/* ── Dividends Row (Row 119, 2 decimal places) ── */}
                       {matrix[118] && (
                         <tr style={{ background: "#fefce8", borderTop: "2px solid #fef08a", fontWeight: 600 }}>
+                          {isAdmin && <td style={{ background: "#fefce8" }} />}
                           <td
                             style={{
                               padding: "4px 6px",
@@ -4776,6 +5307,7 @@ export default function BudgetView({
                               fontWeight: 700,
                             }}
                           >
+                            {isAdmin && <td style={{ background: "#eef2ff" }} />}
                             <td
                               style={{
                                 padding: "6px 6px",
@@ -6457,6 +6989,8 @@ export default function BudgetView({
                         sheetRow: null,
                         label: isRevMode ? "revenue targets" : "income targets",
                         annualTotal: initTotal,
+                        spreadType: "even",
+                        firstMonthAmount: "",
                       });
                     }}
                     style={{
@@ -6775,7 +7309,18 @@ export default function BudgetView({
             zIndex: 9999,
             padding: "16px",
           }}
-          onClick={() => !savingSpread && setSpreadModal({ isOpen: false, mode: "budget_row", sheetRow: null, label: "", annualTotal: "" })}
+          onClick={() =>
+            !savingSpread &&
+            setSpreadModal({
+              isOpen: false,
+              mode: "budget_row",
+              sheetRow: null,
+              label: "",
+              annualTotal: "",
+              spreadType: "even",
+              firstMonthAmount: "",
+            })
+          }
         >
           <div
             style={{
@@ -6783,7 +7328,10 @@ export default function BudgetView({
               borderRadius: "10px",
               boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.2)",
               width: "100%",
-              maxWidth: "480px",
+              maxWidth: spreadModal.spreadType === "stepped" ? "560px" : "480px",
+              maxHeight: "90vh",
+              display: "flex",
+              flexDirection: "column",
               overflow: "hidden",
               border: "1px solid #cbd5e1",
             }}
@@ -6805,7 +7353,17 @@ export default function BudgetView({
               </h3>
               <button
                 type="button"
-                onClick={() => setSpreadModal({ isOpen: false, mode: "budget_row", sheetRow: null, label: "", annualTotal: "" })}
+                onClick={() =>
+                  setSpreadModal({
+                    isOpen: false,
+                    mode: "budget_row",
+                    sheetRow: null,
+                    label: "",
+                    annualTotal: "",
+                    spreadType: "even",
+                    firstMonthAmount: "",
+                  })
+                }
                 disabled={savingSpread}
                 style={{
                   background: "none",
@@ -6820,9 +7378,62 @@ export default function BudgetView({
             </div>
 
             {/* Modal Body */}
-            <div style={{ padding: "20px" }}>
-              <p style={{ margin: "0 0 16px 0", fontSize: "13px", color: "#475569" }}>
-                Enter the full-year target amount for <strong>{activeFyLabel}</strong>. This will be spread evenly across all 12 months.
+            <div style={{ padding: "20px", overflowY: "auto" }}>
+              {(spreadModal.sheetRow === 5 || spreadModal.mode === "targets") && (
+                <div
+                  style={{
+                    display: "inline-flex",
+                    background: "#e2e8f0",
+                    padding: "3px",
+                    borderRadius: "6px",
+                    gap: "3px",
+                    marginBottom: "14px",
+                  }}
+                >
+                  {[
+                    { id: "even", label: "Even spread" },
+                    { id: "stepped", label: "Stepped increase" },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        setSpreadModal((prev) => ({
+                          ...prev,
+                          spreadType: opt.id,
+                          firstMonthAmount:
+                            opt.id === "stepped" && !prev.firstMonthAmount && prevFySpreadSuggestions[0]
+                              ? String(prevFySpreadSuggestions[0].amount)
+                              : prev.firstMonthAmount,
+                        }));
+                      }}
+                      style={{
+                        padding: "5px 12px",
+                        borderRadius: "4px",
+                        border: "none",
+                        fontSize: "12.5px",
+                        fontWeight: spreadModal.spreadType === opt.id ? 700 : 500,
+                        background: spreadModal.spreadType === opt.id ? "#ffffff" : "transparent",
+                        color: spreadModal.spreadType === opt.id ? "#0047AB" : "#475569",
+                        cursor: "pointer",
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <p style={{ margin: "0 0 14px 0", fontSize: "13px", color: "#475569" }}>
+                {spreadModal.spreadType === "stepped" ? (
+                  <>
+                    Enter the full-year target and starting month for <strong>{activeFyLabel}</strong>. Monthly amounts will step steadily from month 1 to reach the annual total.
+                  </>
+                ) : (
+                  <>
+                    Enter the full-year target amount for <strong>{activeFyLabel}</strong>. This will be spread evenly across all 12 months.
+                  </>
+                )}
               </p>
 
               <label
@@ -6853,78 +7464,245 @@ export default function BudgetView({
                   borderRadius: "6px",
                   outline: "none",
                   boxSizing: "border-box",
-                  marginBottom: "16px",
+                  marginBottom: "14px",
                 }}
               />
 
-              {/* Monthly Breakdown Preview */}
-              <div
-                style={{
-                  background: "#f8fafc",
-                  border: "1px solid #e2e8f0",
-                  borderRadius: "6px",
-                  padding: "12px",
-                  marginBottom: "20px",
-                }}
-              >
-                <div style={{ fontSize: "12px", color: "#64748b", marginBottom: "4px" }}>
-                  Calculated monthly amount:
+              {spreadModal.spreadType === "stepped" ? (
+                <>
+                  <label
+                    style={{
+                      display: "block",
+                      fontSize: "13px",
+                      fontWeight: 600,
+                      color: "#1e293b",
+                      marginBottom: "6px",
+                    }}
+                  >
+                    First month ({monthHeaders[0] || "Month 1"}) ({currencySymbol})
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. 15,000"
+                    value={spreadModal.firstMonthAmount}
+                    onChange={(e) =>
+                      setSpreadModal((prev) => ({ ...prev, firstMonthAmount: e.target.value }))
+                    }
+                    style={{
+                      width: "100%",
+                      padding: "9px 12px",
+                      fontSize: "15px",
+                      fontWeight: 600,
+                      border: "1px solid #cbd5e1",
+                      borderRadius: "6px",
+                      outline: "none",
+                      boxSizing: "border-box",
+                      marginBottom: "10px",
+                    }}
+                  />
+
+                  {/* Previous-FY Suggestions */}
+                  {prevFySpreadSuggestions.length > 0 ? (
+                    <div style={{ marginBottom: "14px" }}>
+                      <div style={{ fontSize: "11.5px", fontWeight: 600, color: "#475569", marginBottom: "6px" }}>
+                        Suggestions from previous financial year
+                      </div>
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
+                        {prevFySpreadSuggestions.map((s) => {
+                          const isChosen = String(spreadModal.firstMonthAmount || "").trim() === String(s.amount);
+                          return (
+                            <button
+                              key={s.id}
+                              type="button"
+                              onClick={() =>
+                                setSpreadModal((prev) => ({ ...prev, firstMonthAmount: String(s.amount) }))
+                              }
+                              title={s.detail}
+                              style={{
+                                display: "inline-flex",
+                                flexDirection: "column",
+                                alignItems: "flex-start",
+                                padding: "5px 9px",
+                                borderRadius: "6px",
+                                border: isChosen ? "1.5px solid #0047AB" : "1px solid #cbd5e1",
+                                background: isChosen ? "#eff6ff" : "#f8fafc",
+                                color: "#1e293b",
+                                fontSize: "11.5px",
+                                cursor: "pointer",
+                                textAlign: "left",
+                              }}
+                            >
+                              <span style={{ fontWeight: 700, color: isChosen ? "#0047AB" : "#334155" }}>
+                                {s.label}: {formatMoney(s.amount)}
+                              </span>
+                              <span style={{ fontSize: "10.5px", color: "#64748b" }}>{s.detail}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : (
+                    <div style={{ fontSize: "11.5px", color: "#64748b", marginBottom: "12px" }}>
+                      No previous financial year figures available for automatic suggestions.
+                    </div>
+                  )}
+
+                  {steppedSpreadPreview && !steppedSpreadPreview.valid && (
+                    <div
+                      style={{
+                        padding: "9px 12px",
+                        borderRadius: "6px",
+                        background: "#fef2f2",
+                        border: "1px solid #fecaca",
+                        color: "#b91c1c",
+                        fontSize: "12px",
+                        marginBottom: "14px",
+                      }}
+                    >
+                      {steppedSpreadPreview.error}
+                    </div>
+                  )}
+
+                  {steppedSpreadPreview?.valid && (
+                    <div
+                      style={{
+                        background: "#f8fafc",
+                        border: "1px solid #e2e8f0",
+                        borderRadius: "6px",
+                        padding: "12px",
+                        marginBottom: "18px",
+                      }}
+                    >
+                      <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: "6px", fontSize: "12px", color: "#334155", marginBottom: "8px" }}>
+                        <span>
+                          <strong>{formatMoney(steppedSpreadPreview.firstMonth)}</strong> →{" "}
+                          <strong>{formatMoney(steppedSpreadPreview.lastMonth)}</strong>
+                          <span style={{ color: "#64748b", marginLeft: "6px" }}>
+                            ({steppedSpreadPreview.step >= 0 ? "+" : ""}
+                            {formatMoney(steppedSpreadPreview.step)}/month)
+                          </span>
+                        </span>
+                        <span style={{ fontWeight: 700, color: "#0047AB" }}>
+                          Total: {formatMoney(steppedSpreadPreview.total)}
+                        </span>
+                      </div>
+                      <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: "6px" }}>
+                        {steppedSpreadPreview.values.map((v, mIdx) => (
+                          <div
+                            key={mIdx}
+                            style={{
+                              padding: "5px 7px",
+                              background: "#ffffff",
+                              border: "1px solid #e2e8f0",
+                              borderRadius: "4px",
+                              fontSize: "11.5px",
+                              display: "flex",
+                              justifyContent: "space-between",
+                              gap: "4px",
+                            }}
+                          >
+                            <span style={{ color: "#64748b" }}>{monthHeaders[mIdx] || `M${mIdx + 1}`}</span>
+                            <span style={{ fontWeight: 700, color: "#0f172a", fontVariantNumeric: "tabular-nums" }}>
+                              {formatMoney(v)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
+              ) : (
+                /* Monthly Breakdown Preview */
+                <div
+                  style={{
+                    background: "#f8fafc",
+                    border: "1px solid #e2e8f0",
+                    borderRadius: "6px",
+                    padding: "12px",
+                    marginBottom: "20px",
+                  }}
+                >
+                  <div style={{ fontSize: "12px", color: "#64748b", marginBottom: "4px" }}>
+                    Calculated monthly amount:
+                  </div>
+                  <div style={{ fontSize: "18px", fontWeight: 700, color: "#0047AB" }}>
+                    {formatMoney(Math.round(parseNum(spreadModal.annualTotal) / 12))}
+                    <span style={{ fontSize: "12px", fontWeight: 500, color: "#64748b", marginLeft: "6px" }}>
+                      / month (12 months)
+                    </span>
+                  </div>
                 </div>
-                <div style={{ fontSize: "18px", fontWeight: 700, color: "#0047AB" }}>
-                  {formatMoney(Math.round(parseNum(spreadModal.annualTotal) / 12))}
-                  <span style={{ fontSize: "12px", fontWeight: 500, color: "#64748b", marginLeft: "6px" }}>
-                    / month (12 months)
-                  </span>
-                </div>
-              </div>
+              )}
 
               {/* Action Buttons */}
-              <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px" }}>
-                <button
-                  type="button"
-                  onClick={() => setSpreadModal({ isOpen: false, mode: "budget_row", sheetRow: null, label: "", annualTotal: "" })}
-                  disabled={savingSpread}
-                  style={{
-                    padding: "8px 16px",
-                    borderRadius: "6px",
-                    border: "1px solid #cbd5e1",
-                    background: "#ffffff",
-                    color: "#475569",
-                    fontSize: "13px",
-                    fontWeight: 600,
-                    cursor: "pointer",
-                  }}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={savingSpread || !spreadModal.annualTotal}
-                  onClick={() => {
-                    if (spreadModal.mode === "targets") {
-                      handleSpreadTargets(spreadModal.annualTotal);
-                    } else {
-                      handleSpreadRow(spreadModal.sheetRow, spreadModal.annualTotal);
-                    }
-                  }}
-                  style={{
-                    padding: "8px 18px",
-                    borderRadius: "6px",
-                    border: "none",
-                    background: "#0047AB",
-                    color: "#ffffff",
-                    fontSize: "13px",
-                    fontWeight: 700,
-                    cursor: savingSpread ? "wait" : "pointer",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "6px",
-                  }}
-                >
-                  {savingSpread && <Spinner size={14} color="#ffffff" />}
-                  <span>Apply spread</span>
-                </button>
-              </div>
+              {(() => {
+                const isSteppedInvalid =
+                  spreadModal.spreadType === "stepped" &&
+                  (!spreadModal.firstMonthAmount || !steppedSpreadPreview?.valid);
+                const applyDisabled = savingSpread || !spreadModal.annualTotal || isSteppedInvalid;
+                return (
+                  <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px" }}>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSpreadModal({
+                          isOpen: false,
+                          mode: "budget_row",
+                          sheetRow: null,
+                          label: "",
+                          annualTotal: "",
+                          spreadType: "even",
+                          firstMonthAmount: "",
+                        })
+                      }
+                      disabled={savingSpread}
+                      style={{
+                        padding: "8px 16px",
+                        borderRadius: "6px",
+                        border: "1px solid #cbd5e1",
+                        background: "#ffffff",
+                        color: "#475569",
+                        fontSize: "13px",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                      }}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={applyDisabled}
+                      onClick={() => {
+                        const customVals =
+                          spreadModal.spreadType === "stepped" && steppedSpreadPreview?.valid
+                            ? steppedSpreadPreview.values
+                            : null;
+                        if (spreadModal.mode === "targets") {
+                          handleSpreadTargets(spreadModal.annualTotal, customVals);
+                        } else {
+                          handleSpreadRow(spreadModal.sheetRow, spreadModal.annualTotal, false, customVals);
+                        }
+                      }}
+                      style={{
+                        padding: "8px 18px",
+                        borderRadius: "6px",
+                        border: "none",
+                        background: applyDisabled ? "#94a3b8" : "#0047AB",
+                        color: "#ffffff",
+                        fontSize: "13px",
+                        fontWeight: 700,
+                        cursor: savingSpread ? "wait" : applyDisabled ? "not-allowed" : "pointer",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "6px",
+                      }}
+                    >
+                      {savingSpread && <Spinner size={14} color="#ffffff" />}
+                      <span>Apply spread</span>
+                    </button>
+                  </div>
+                );
+              })()}
             </div>
           </div>
         </div>
@@ -7251,7 +8029,9 @@ export default function BudgetView({
             onApplied={(data) =>
               handleServerPayloadApplied(
                 data,
-                `Synced employees (${data?.updatedCount || 0} updated, ${data?.addedCount || 0} added)`
+                data?.overwriteAll
+                  ? `Replaced budget employees with ${data?.addedCount || 0} actual ${data?.addedCount === 1 ? "employee" : "employees"}`
+                  : `Synced employees (${data?.updatedCount || 0} updated, ${data?.addedCount || 0} added)`
               )
             }
           />
@@ -7266,6 +8046,8 @@ export default function BudgetView({
             currencySymbol={currencySymbol}
             formatMoney2={formatMoney2}
             isSysAdmin={isSysAdmin}
+            mode="budget"
+            surface="pma"
             onSaved={(data) => handleServerPayloadApplied(data, "Saved planned salary increase rules")}
           />
 

@@ -444,6 +444,223 @@ export function computeBudgetDefaultFyIndex(fyConfigs = [], nowDate = new Date()
 }
 
 /**
+ * Resolves the default financial year tab index for the Pulse Portal Budget overview:
+ * During Months 1–6 (mIdx 0..5) of the current FY, defaults to that FY.
+ * From the 7th month onwards (mIdx >= 6), defaults to the NEXT financial year
+ * (clamped to the final FY in years). Returns null if no month matches `nowDate`.
+ */
+export function computePortalBudgetDefaultFyIndex(years = [], nowDate = new Date()) {
+  if (!Array.isArray(years) || years.length === 0) return null;
+  const curYear = nowDate.getFullYear();
+  const curMonth0 = nowDate.getMonth(); // 0..11
+
+  for (let idx = 0; idx < years.length; idx++) {
+    const yObj = years[idx] || {};
+    const months = Array.isArray(yObj.months) ? yObj.months : [];
+    const hdrMonths = Array.isArray(yObj.headerMonths) ? yObj.headerMonths : [];
+    const count = Math.max(months.length, hdrMonths.length);
+    for (let mIdx = 0; mIdx < count; mIdx++) {
+      const m = months[mIdx];
+      let yr = m?.parsed?.year;
+      let mo0 = m?.parsed?.month;
+      if (!Number.isInteger(yr) || !Number.isInteger(mo0)) {
+        const iso = typeof m?.isoMonth === "string" ? m.isoMonth.trim() : "";
+        const isoMatch = iso.match(/^(\d{4})-(\d{2})$/);
+        if (isoMatch) {
+          yr = parseInt(isoMatch[1], 10);
+          mo0 = parseInt(isoMatch[2], 10) - 1;
+        }
+      }
+      if (!Number.isInteger(yr) || !Number.isInteger(mo0)) {
+        const rawLabel = m?.label ?? hdrMonths[mIdx] ?? "";
+        const ser = parseBudgetDateToSerial(rawLabel);
+        if (ser !== null) {
+          const dt = new Date(EXCEL_EPOCH_UTC_MS + ser * MS_PER_DAY);
+          if (!Number.isNaN(dt.getTime())) {
+            yr = dt.getUTCFullYear();
+            mo0 = dt.getUTCMonth();
+          }
+        }
+      }
+      if (yr === curYear && mo0 === curMonth0) {
+        if (mIdx >= 6 && idx + 1 < years.length) {
+          return idx + 1;
+        }
+        return idx;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Computes a stepped arithmetic progression across 12 months starting from `firstMonthAmount`
+ * that sums exactly to `Math.round(annualTotal)`.
+ */
+export function computeSteppedMonthlySpread(annualTotal, firstMonthAmount) {
+  const rawAnnual = Number(annualTotal);
+  const rawFirst = Number(firstMonthAmount);
+  if (!Number.isFinite(rawAnnual) || rawAnnual <= 0) {
+    return { valid: false, error: "Please enter an annual target greater than zero." };
+  }
+  if (!Number.isFinite(rawFirst) || rawFirst < 0) {
+    return { valid: false, error: "First month amount cannot be negative." };
+  }
+  const targetTotal = Math.round(rawAnnual);
+  const m0 = Math.round(rawFirst);
+  const maxFirstMonth = Math.floor(targetTotal / 6);
+  if (m0 > maxFirstMonth) {
+    return {
+      valid: false,
+      maxFirstMonth,
+      error: `First month amount cannot exceed ${maxFirstMonth} (otherwise later months would become negative).`,
+    };
+  }
+
+  const step = (targetTotal - 12 * m0) / 66;
+  const rawValues = Array.from({ length: 12 }, (_, k) => m0 + k * step);
+  const values = rawValues.map((v, k) => (k === 0 ? m0 : Math.floor(v)));
+  const currentSum = values.reduce((acc, v) => acc + v, 0);
+  let remainder = targetTotal - currentSum;
+
+  if (remainder > 0) {
+    const fracIndices = Array.from({ length: 11 }, (_, i) => i + 1)
+      .map((k) => ({ k, frac: rawValues[k] - Math.floor(rawValues[k]) }))
+      .sort((a, b) => {
+        if (Math.abs(b.frac - a.frac) > 1e-9) return b.frac - a.frac;
+        return b.k - a.k; // Descending k preserves monotonicity when step >= 0
+      });
+    for (let i = 0; i < remainder && i < fracIndices.length; i++) {
+      values[fracIndices[i].k] += 1;
+    }
+  } else if (remainder < 0) {
+    const fracIndices = Array.from({ length: 11 }, (_, i) => i + 1)
+      .map((k) => ({ k, frac: rawValues[k] - Math.floor(rawValues[k]) }))
+      .sort((a, b) => {
+        if (Math.abs(a.frac - b.frac) > 1e-9) return a.frac - b.frac;
+        return a.k - b.k;
+      });
+    for (let i = 0; i < Math.abs(remainder) && i < fracIndices.length; i++) {
+      if (values[fracIndices[i].k] > 0) {
+        values[fracIndices[i].k] -= 1;
+      }
+    }
+  }
+
+  const finalTotal = values.reduce((acc, v) => acc + v, 0);
+  return {
+    valid: true,
+    values,
+    total: finalTotal,
+    firstMonth: values[0],
+    lastMonth: values[11],
+    step: Math.round(step * 100) / 100,
+    isIncreasing: step > 0.005,
+    isDecreasing: step < -0.005,
+  };
+}
+
+/**
+ * Generates first-month revenue/income suggestions from the previous financial year's monthly data.
+ */
+export function buildRevenueSpreadSuggestions(prevFyData, { isIncomeMode = false } = {}) {
+  if (!prevFyData || !Array.isArray(prevFyData.months) || prevFyData.months.length === 0) {
+    return [];
+  }
+  const fyLabel = String(prevFyData.fyLabel || "Previous FY").trim();
+  const months = prevFyData.months.slice(0, 12).map((m, idx) => ({
+    label: String(m?.label || `M${idx + 1}`).trim(),
+    value: Number(m?.value) || 0,
+    isActual: Boolean(m?.isActual),
+    hasValue: m?.value !== null && m?.value !== undefined && m?.value !== "" && Number.isFinite(Number(m?.value)),
+  }));
+
+  const suggestions = [];
+  const seenKey = new Set();
+  const pushSuggestion = (id, label, detail, rawAmount) => {
+    const amount = Math.round(Number(rawAmount) || 0);
+    if (!Number.isFinite(amount) || amount <= 0) return;
+    const dedupKey = `${label}::${amount}`;
+    if (seenKey.has(dedupKey)) return;
+    seenKey.add(dedupKey);
+    suggestions.push({ id, label, detail, amount });
+  };
+
+  // 1. Final month of previous FY (M12)
+  const finalM = months[months.length - 1];
+  if (finalM && finalM.hasValue && finalM.value > 0) {
+    pushSuggestion(
+      "final_month",
+      `Final month of ${fyLabel}`,
+      `${finalM.label} · ${finalM.isActual ? "actual" : "forecast"}`,
+      finalM.value
+    );
+  }
+
+  // 2. Average of final quarter (Q4: M10..M12)
+  const q4 = months.slice(9, 12).filter((m) => m.hasValue);
+  if (q4.length > 0) {
+    const q4Avg = q4.reduce((s, m) => s + m.value, 0) / q4.length;
+    if (q4Avg > 0) {
+      const rangeLbl = q4.length > 1 ? `${q4[0].label}–${q4[q4.length - 1].label}` : q4[0].label;
+      pushSuggestion(
+        "final_quarter_avg",
+        "Final quarter average",
+        `${rangeLbl} (${q4.length} mo)`,
+        q4Avg
+      );
+    }
+  }
+
+  // 3. Average of most recent 3 actual months
+  const actuals = months.filter((m) => m.isActual && m.hasValue);
+  if (actuals.length > 0) {
+    const recentActuals = actuals.slice(-3);
+    const recentAvg = recentActuals.reduce((s, m) => s + m.value, 0) / recentActuals.length;
+    if (recentAvg > 0) {
+      const rangeLbl =
+        recentActuals.length > 1
+          ? `${recentActuals[0].label}–${recentActuals[recentActuals.length - 1].label}`
+          : recentActuals[0].label;
+      const countTxt = recentActuals.length === 3 ? "recent 3 actuals" : `${recentActuals.length} actual${recentActuals.length === 1 ? "" : "s"}`;
+      pushSuggestion(
+        "recent_3_actuals_avg",
+        `Recent ${recentActuals.length} actual${recentActuals.length === 1 ? "" : "s"} avg`,
+        `${rangeLbl} (${countTxt})`,
+        recentAvg
+      );
+    }
+
+    // 4. Latest actual month (if distinct from final_month)
+    const latestActual = actuals[actuals.length - 1];
+    if (latestActual && latestActual.value > 0 && (!finalM || latestActual.label !== finalM.label || Math.round(latestActual.value) !== Math.round(finalM.value))) {
+      pushSuggestion(
+        "latest_actual_month",
+        `Latest actual (${latestActual.label})`,
+        `${fyLabel} ${isIncomeMode ? "income" : "revenue"}`,
+        latestActual.value
+      );
+    }
+  }
+
+  // 5. Full year monthly average
+  const populated = months.filter((m) => m.hasValue);
+  if (populated.length > 0) {
+    const fullAvg = populated.reduce((s, m) => s + m.value, 0) / populated.length;
+    if (fullAvg > 0) {
+      pushSuggestion(
+        "full_year_avg",
+        `${fyLabel} monthly average`,
+        `${populated.length}-month avg`,
+        fullAvg
+      );
+    }
+  }
+
+  return suggestions;
+}
+
+/**
  * Strips any trailing " total" suffix from sheet column headers like "FY27 total"
  * so UI badges, modals, and activity logs display clean FY labels ("FY27").
  */

@@ -4,6 +4,7 @@ import { BudgetSkeleton } from "../Skeleton";
 import PortalErrorCard from "./PortalErrorCard";
 import DeepDivePopover from "./DeepDivePopover";
 import { getMarginThresholdColor } from "../../utils/marginThresholds";
+import { computePortalBudgetDefaultFyIndex } from "../../utils/budgetCalcHelper";
 import { formatMoney as universalFormatMoney, parseMoney, hasNBToFindInPerformance, hasNBToFindInBudget, buildBudgetDeepDiveData } from "../../services/deepDiveHelper";
 import {
   buildBudgetExpansionNodes,
@@ -50,6 +51,10 @@ export default function BudgetView({
       keyData?.showExpansionBreakdowns !== false
   );
   const defaultYearIdx = useMemo(() => {
+    const portalDefault = computePortalBudgetDefaultFyIndex(data?.years);
+    if (portalDefault !== null) {
+      return portalDefault;
+    }
     if (allFYData?.currentYearIdx !== undefined && allFYData.currentYearIdx > 0) {
       return Math.max(0, allFYData.currentYearIdx - 1);
     }
@@ -57,7 +62,7 @@ export default function BudgetView({
       return data.currentYearIdx;
     }
     return 1;
-  }, [allFYData?.currentYearIdx, data?.currentYearIdx]);
+  }, [data?.years, allFYData?.currentYearIdx, data?.currentYearIdx]);
 
   const [userYearIdx, setUserYearIdx] = useState(null);
   const selectedYearIdx = userYearIdx !== null ? userYearIdx : defaultYearIdx;

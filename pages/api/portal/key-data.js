@@ -12,6 +12,7 @@ import {
 } from "../../../utils/contractorCategoriesHelpers.js";
 import { resolveCrmFieldLocksForClient } from "../../../utils/crmSyncPermissions.js";
 import { loadTenantKeyInfo } from "../../../services/tenantKeyInfoService.js";
+import { extractPayrollTaxTable } from "../../../utils/budgetCalcHelper.js";
 import { loadClientCrmOverrides, serializeCrmOverridesForClient } from "../../../services/crmOverridesService.js";
 import { getClients } from "../../../services/workspaces.js";
 import { resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
@@ -323,7 +324,14 @@ export default async function handler(req, res) {
       isReadOnly: Boolean(sessionUser.isReadOnly),
       l1TtlSecs: KEYDATA_CACHE_TTL_SECS,
       redisTtlSecs: KEYDATA_REDIS_TTL_SECS,
-      isValidPayload: (p) => Boolean(p && (p._horizonV === 3 || p._horizonV === 4) && p._salCashV === 2 && p.outgoingsMeta),
+      isValidPayload: (p) =>
+        Boolean(
+          p &&
+          (p._horizonV === 3 || p._horizonV === 4) &&
+          p._salCashV === 2 &&
+          p.outgoingsMeta &&
+          (p.salaries === null || Array.isArray(p.salaries?.salaryIncreaseRules))
+        ),
       fetchFreshFn: () =>
         buildPortalKeyDataPayload({
           sheets,
@@ -912,7 +920,8 @@ export async function buildPortalKeyDataPayload({
       const fteNum = parseFloat(String(fte)) || 1.0;
       const actualAnnualCost = Math.round(fteSalaryNum * fteNum);
       const isDelivery = deliveryPct === "100%" || (parseFloat(deliveryPct) || 0) > 0;
-      const employeeUuid = relInputsLookup?.employeesByRow?.get(r + 1)?.id || null;
+      const relEmp = relInputsLookup?.employeesByRow?.get(r + 1) || null;
+      const employeeUuid = relEmp?.id || null;
 
       salariesList.push({
         id: employeeUuid || `sal-${r + 1}`,
@@ -932,6 +941,7 @@ export async function buildPortalKeyDataPayload({
         studentLoan: studentLoan || "No",
         pension: pension || "No",
         pensionPct: pensionPct || "0%",
+        isSystemCommissionRow: Boolean(relEmp?.raw_scalars?._isSystemCommissionRow),
       });
     }
   }
@@ -975,6 +985,7 @@ export async function buildPortalKeyDataPayload({
         studentLoan,
         pension,
         pensionPct: emp.pension_pct ?? emp.raw_scalars?.["8"] ?? "0%",
+        isSystemCommissionRow: Boolean(emp?.raw_scalars?._isSystemCommissionRow),
       });
     }
   }
@@ -1961,6 +1972,16 @@ export async function buildPortalKeyDataPayload({
         ])
       : Promise.resolve([null, new Map()]);
   const [crmTki, crmOverridesMap] = await crmSyncMetaPromise;
+  const portalSalTki = crmTki || (sbCtx?.clientId ? await loadTenantKeyInfo(sbCtx.clientId).catch(() => null) : null);
+  const rawLiveSalRules = Array.isArray(relInputsBundle?.nbRecord?.salaries_rollups?.salaryIncreaseRules)
+    ? relInputsBundle.nbRecord.salaries_rollups.salaryIncreaseRules
+    : [];
+  const portalSalaryIncreaseRules = rawLiveSalRules.map((r) => {
+    if (!r || typeof r !== "object") return r;
+    const { sheetRow: _sr, excludedSheetRows: _esr, ...safeRule } = r;
+    return safeRule;
+  });
+  const portalPayrollTaxTable = extractPayrollTaxTable(portalSalTki?.payroll_tax_tables);
   const crmFieldLocks = resolveCrmFieldLocksForClient({
     crmTool,
     crmDrives,
@@ -1998,6 +2019,8 @@ export async function buildPortalKeyDataPayload({
       nonDeliveryHeadcount,
       totalPayroll,
       averageSalary: totalHeadcount > 0 ? Math.round(totalPayroll / totalHeadcount) : 0,
+      salaryIncreaseRules: portalSalaryIncreaseRules,
+      payrollTaxTable: portalPayrollTaxTable,
     },
     outgoings: {
       headers: {

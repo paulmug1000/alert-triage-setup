@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import Spinner from "../Spinner";
 import DateInput from "../DateInput";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
@@ -29,6 +29,7 @@ export function PullEmployeesModal({
   const [applying, setApplying] = useState(false);
   const [error, setError] = useState("");
   const [preview, setPreview] = useState(null);
+  const [syncMode, setSyncMode] = useState("merge"); // "merge" | "overwrite"
   const [includeLeavers, setIncludeLeavers] = useState(false);
   const [selectedUpdateRows, setSelectedUpdateRows] = useState(new Set());
   const [selectedAdditionIds, setSelectedAdditionIds] = useState(new Set());
@@ -42,6 +43,7 @@ export function PullEmployeesModal({
     }
     let cancelled = false;
     baselineRef.current = null;
+    setSyncMode("merge");
     setLoading(true);
     setError("");
     setPreview(null);
@@ -75,6 +77,7 @@ export function PullEmployeesModal({
         setSelectedAdditionIds(initAdd);
         setRemoveBudgetRows(new Set());
         baselineRef.current = JSON.stringify({
+          syncMode: "merge",
           updateRows: [...initUpdate].sort(),
           additionIds: [...initAdd].sort(),
           removeRows: [],
@@ -102,6 +105,42 @@ export function PullEmployeesModal({
     return preview.newFromSalaries.filter((n) => includeLeavers || !n.isHistoricalLeaver);
   }, [preview, includeLeavers]);
 
+  const allActuals = useMemo(() => {
+    if (Array.isArray(preview?.actualEmployees)) {
+      return preview.actualEmployees;
+    }
+    const list = [];
+    for (const m of preview?.matched || []) {
+      list.push({
+        employeeId: m.employeeId,
+        name: m.name,
+        equivSalary: m.latest?.equivSalary ?? 0,
+        startDate: m.latest?.startDate || "",
+        endDate: m.latest?.endDate || "",
+        deliveryPct: m.latest?.deliveryPct ?? 0,
+        isHistoricalLeaver: Boolean(m.isHistoricalLeaver),
+      });
+    }
+    for (const n of preview?.newFromSalaries || []) {
+      list.push({
+        employeeId: n.employeeId,
+        name: n.name,
+        equivSalary: n.equivSalary ?? 0,
+        startDate: n.startDate || "",
+        endDate: n.endDate || "",
+        deliveryPct: n.deliveryPct ?? 0,
+        isHistoricalLeaver: Boolean(n.isHistoricalLeaver),
+      });
+    }
+    return list.sort((a, b) =>
+      String(a.name || "").localeCompare(String(b.name || ""), undefined, { sensitivity: "base" })
+    );
+  }, [preview]);
+
+  const visibleActualsForOverwrite = useMemo(() => {
+    return allActuals.filter((e) => includeLeavers || !e.isHistoricalLeaver);
+  }, [allActuals, includeLeavers]);
+
   const hiddenLeaversCount = useMemo(() => {
     if (!preview || includeLeavers) return 0;
     const mCount = (preview.matched || []).filter((m) => m.isHistoricalLeaver).length;
@@ -114,6 +153,7 @@ export function PullEmployeesModal({
     hasUnsavedChanges: Boolean(
       baselineRef.current &&
         JSON.stringify({
+          syncMode,
           updateRows: [...selectedUpdateRows].sort(),
           additionIds: [...selectedAdditionIds].sort(),
           removeRows: [...removeBudgetRows].sort(),
@@ -123,11 +163,47 @@ export function PullEmployeesModal({
 
   if (!isOpen) return null;
 
+  const isOverwriteMode = syncMode === "overwrite";
+  const currentBudgetCount =
+    preview?.currentBudgetEmployeeCount ??
+    ((preview?.matched?.length || 0) + (preview?.budgetOnly?.length || 0));
+  const exceedsBudgetCap = isOverwriteMode && visibleActualsForOverwrite.length > 55;
+
   const handleApply = async () => {
-    if (!preview || applying) return;
+    if (!preview || applying || exceedsBudgetCap) return;
     setApplying(true);
     setError("");
     try {
+      if (isOverwriteMode) {
+        const res = await fetch("/api/pma/budget", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "apply_pull_employees",
+            clientName: selectedClient.clientName,
+            clientId: selectedClient.clientId,
+            overwriteAll: true,
+            updates: [],
+            additions: visibleActualsForOverwrite.map((e) => ({
+              name: e.name,
+              equivSalary: e.equivSalary,
+              startDate: e.startDate,
+              endDate: e.endDate,
+              deliveryPct: e.deliveryPct,
+            })),
+            removeSheetRows: [],
+            removeBudgetItemUuids: [],
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+          throw new Error(data?.error || "Failed to overwrite budget employees");
+        }
+        onApplied?.(data);
+        onClose();
+        return;
+      }
+
       const updates = visibleMatched
         .filter((m) => selectedUpdateRows.has(getPullEmployeeMatchKey(m)))
         .map((m) => ({
@@ -165,6 +241,7 @@ export function PullEmployeesModal({
           action: "apply_pull_employees",
           clientName: selectedClient.clientName,
           clientId: selectedClient.clientId,
+          overwriteAll: false,
           updates,
           additions,
           removeSheetRows,
@@ -185,7 +262,9 @@ export function PullEmployeesModal({
     }
   };
 
-  const totalActions = selectedUpdateRows.size + selectedAdditionIds.size + removeBudgetRows.size;
+  const totalActions = isOverwriteMode
+    ? visibleActualsForOverwrite.length + currentBudgetCount
+    : selectedUpdateRows.size + selectedAdditionIds.size + removeBudgetRows.size;
 
   return (
     <div
@@ -256,6 +335,36 @@ export function PullEmployeesModal({
             </div>
           ) : preview ? (
             <div style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
+              <div style={{ display: "inline-flex", alignSelf: "flex-start", background: "#e2e8f0", padding: "3px", borderRadius: "6px", gap: "3px" }}>
+                {[
+                  { id: "merge", label: "Merge changes" },
+                  { id: "overwrite", label: "Overwrite all with actuals" },
+                ].map((opt) => {
+                  const active = syncMode === opt.id;
+                  const activeColor = opt.id === "overwrite" ? "#991b1b" : "#312e81";
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={applying}
+                      onClick={() => setSyncMode(opt.id)}
+                      style={{
+                        padding: "5px 12px",
+                        borderRadius: "4px",
+                        border: "none",
+                        fontSize: "12.5px",
+                        fontWeight: active ? 700 : 500,
+                        background: active ? "#ffffff" : "transparent",
+                        color: active ? activeColor : "#475569",
+                        cursor: applying ? "not-allowed" : "pointer",
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "10px", padding: "10px 12px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "6px" }}>
                 <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12.5px", color: "#334155", cursor: "pointer", fontWeight: 600 }}>
                   <input
@@ -275,6 +384,102 @@ export function PullEmployeesModal({
                 )}
               </div>
 
+              {isOverwriteMode ? (
+                <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+                  <div
+                    style={{
+                      padding: "12px 14px",
+                      borderRadius: "8px",
+                      background: "#fef2f2",
+                      border: "1px solid #fecaca",
+                      color: "#7f1d1d",
+                      fontSize: "12.5px",
+                      lineHeight: 1.5,
+                    }}
+                  >
+                    <div style={{ fontWeight: 700, color: "#991b1b", marginBottom: "4px" }}>
+                      Replace entire budget employee list with actuals
+                    </div>
+                    <div>
+                      The budget employee list is shared across all financial years (start and end dates determine which months each person appears in).
+                      Applying this will remove all <strong>{currentBudgetCount}</strong> existing budget employee{" "}
+                      {currentBudgetCount === 1 ? "entry" : "entries"}
+                      {(preview.budgetOnly?.length || 0) > 0
+                        ? ` (including ${preview.budgetOnly.length} budget-only / planned ${preview.budgetOnly.length === 1 ? "hire" : "hires"})`
+                        : ""}{" "}
+                      and replace them with the <strong>{visibleActualsForOverwrite.length}</strong> actual{" "}
+                      {visibleActualsForOverwrite.length === 1 ? "employee" : "employees"} shown below. Dividends are not changed.
+                    </div>
+                    {!includeLeavers && hiddenLeaversCount > 0 && (
+                      <div style={{ marginTop: "6px", color: "#991b1b" }}>
+                        {hiddenLeaversCount} historical leaver{hiddenLeaversCount === 1 ? " who left" : "s who left"} before {activeFyLabel} will not be copied unless you tick &ldquo;Include historical leavers&rdquo; above.
+                      </div>
+                    )}
+                  </div>
+
+                  {exceedsBudgetCap && (
+                    <div
+                      style={{
+                        padding: "10px 12px",
+                        borderRadius: "6px",
+                        background: "#fef2f2",
+                        border: "1px solid #f87171",
+                        color: "#b91c1c",
+                        fontSize: "12.5px",
+                        fontWeight: 600,
+                      }}
+                    >
+                      Budget supports a maximum of 55 employee entries ({visibleActualsForOverwrite.length} selected). Uncheck &ldquo;Include historical leavers&rdquo; or trim the Salaries list before overwriting.
+                    </div>
+                  )}
+
+                  <div>
+                    <h4 style={{ margin: "0 0 8px", fontSize: "13.5px", fontWeight: 700, color: "#1e293b" }}>
+                      Actual employees to copy into budget ({visibleActualsForOverwrite.length})
+                    </h4>
+                    {visibleActualsForOverwrite.length === 0 ? (
+                      <div style={{ fontSize: "12.5px", color: "#64748b", padding: "8px 0" }}>
+                        No actual employees found to copy. Applying will clear all existing budget employee entries.
+                      </div>
+                    ) : (
+                      <div style={{ border: "1px solid #e2e8f0", borderRadius: "6px", overflowX: "auto" }}>
+                        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                          <thead>
+                            <tr style={{ background: "#f1f5f9", color: "#334155", textAlign: "left" }}>
+                              <th style={{ padding: "7px 8px" }}>Employee</th>
+                              <th style={{ padding: "7px 8px", textAlign: "right" }}>Equiv salary</th>
+                              <th style={{ padding: "7px 8px", textAlign: "center" }}>Start</th>
+                              <th style={{ padding: "7px 8px", textAlign: "center" }}>End</th>
+                              <th style={{ padding: "7px 8px", textAlign: "center" }}>Del %</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {visibleActualsForOverwrite.map((emp) => (
+                              <tr key={emp.employeeId || emp.name} style={{ borderTop: "1px solid #f1f5f9", background: "#ffffff" }}>
+                                <td style={{ padding: "7px 8px", fontWeight: 600, color: "#1e293b" }}>
+                                  {emp.name}
+                                  {emp.isHistoricalLeaver && (
+                                    <span style={{ marginLeft: "6px", fontSize: "10.5px", background: "#f1f5f9", color: "#64748b", padding: "1px 6px", borderRadius: "4px" }}>
+                                      Historical leaver
+                                    </span>
+                                  )}
+                                </td>
+                                <td style={{ padding: "7px 8px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                                  {formatMoney2(emp.equivSalary)}
+                                </td>
+                                <td style={{ padding: "7px 8px", textAlign: "center" }}>{emp.startDate || "—"}</td>
+                                <td style={{ padding: "7px 8px", textAlign: "center" }}>{emp.endDate || "—"}</td>
+                                <td style={{ padding: "7px 8px", textAlign: "center" }}>{emp.deliveryPct}%</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <>
               {/* 1. Matched Employees */}
               <div>
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "8px" }}>
@@ -284,7 +489,11 @@ export function PullEmployeesModal({
                   <div style={{ display: "flex", gap: "8px", fontSize: "12px" }}>
                     <button
                       type="button"
-                      onClick={() => setSelectedUpdateRows(new Set(visibleMatched.map((m) => m.sheetRow)))}
+                      onClick={() =>
+                        setSelectedUpdateRows(
+                          new Set(visibleMatched.map((m) => getPullEmployeeMatchKey(m)).filter(Boolean))
+                        )
+                      }
                       style={{ background: "none", border: "none", color: "#312e81", fontWeight: 600, cursor: "pointer", padding: 0 }}
                     >
                       Select all
@@ -536,6 +745,8 @@ export function PullEmployeesModal({
                   </div>
                 </div>
               )}
+                </>
+              )}
             </div>
           ) : null}
         </div>
@@ -550,8 +761,10 @@ export function PullEmployeesModal({
             alignItems: "center",
           }}
         >
-          <span style={{ fontSize: "12px", color: "#475569" }}>
-            {selectedUpdateRows.size} update(s), {selectedAdditionIds.size} addition(s), {removeBudgetRows.size} removal(s)
+          <span style={{ fontSize: "12px", color: isOverwriteMode ? "#991b1b" : "#475569", fontWeight: isOverwriteMode ? 600 : 400 }}>
+            {isOverwriteMode
+              ? `Remove all ${currentBudgetCount} existing · import ${visibleActualsForOverwrite.length} actual employee(s)`
+              : `${selectedUpdateRows.size} update(s), ${selectedAdditionIds.size} addition(s), ${removeBudgetRows.size} removal(s)`}
           </span>
           <div style={{ display: "flex", gap: "10px" }}>
             <button
@@ -573,24 +786,29 @@ export function PullEmployeesModal({
             </button>
             <button
               type="button"
-              disabled={applying || loading || totalActions === 0}
+              disabled={applying || loading || exceedsBudgetCap || totalActions === 0}
               onClick={handleApply}
               style={{
                 padding: "7px 16px",
                 borderRadius: "6px",
                 border: "none",
-                background: totalActions > 0 ? "#312e81" : "#94a3b8",
+                background:
+                  exceedsBudgetCap || totalActions === 0
+                    ? "#94a3b8"
+                    : isOverwriteMode
+                      ? "#b91c1c"
+                      : "#312e81",
                 color: "#ffffff",
                 fontSize: "13px",
                 fontWeight: 600,
-                cursor: totalActions > 0 && !applying ? "pointer" : "not-allowed",
+                cursor: !exceedsBudgetCap && totalActions > 0 && !applying ? "pointer" : "not-allowed",
                 display: "inline-flex",
                 alignItems: "center",
                 gap: "6px",
               }}
             >
               {applying && <Spinner size={13} color="#ffffff" />}
-              <span>Apply employee changes</span>
+              <span>{isOverwriteMode ? "Overwrite all with actuals" : "Apply employee changes"}</span>
             </button>
           </div>
         </div>
@@ -602,18 +820,30 @@ export function PullEmployeesModal({
 // ─────────────────────────────────────────────────────────────────────────────
 // PLANNED SALARY INCREASES MODAL
 // ─────────────────────────────────────────────────────────────────────────────
+const getSalaryModalEmpKey = (e) => {
+  if (!e || typeof e !== "object") return "";
+  if (e.employeeId) return String(e.employeeId);
+  if (e.employeeUuid) return String(e.employeeUuid);
+  if (e.sheetRow !== undefined && e.sheetRow !== null && e.sheetRow !== "") return String(e.sheetRow);
+  return "";
+};
+
 export function SalaryIncreasesModal({
   isOpen,
   onClose,
   selectedClient,
-  employees = [], // [{ sheetRow, employeeId, name, equivSalary }]
+  employees = [], // [{ sheetRow?, employeeId, name, equivSalary?, fteSalary?, fte? }]
   rules = [],
   payrollTaxTable,
   currencySymbol = "£",
   formatMoney2,
   onSaved,
   isSysAdmin = false,
+  mode = "budget", // "budget" | "live"
+  surface = "pma", // "pma" | "portal"
 }) {
+  const isLiveMode = mode === "live";
+  const isPortalSurface = surface === "portal";
   const [localRules, setLocalRules] = useState([]);
   const [editingRuleId, setEditingRuleId] = useState(null);
   const [scope, setScope] = useState("all"); // "all" | "employee"
@@ -626,6 +856,12 @@ export function SalaryIncreasesModal({
   const [empSearch, setEmpSearch] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [pullPanelOpen, setPullPanelOpen] = useState(false);
+  const [pullLoading, setPullLoading] = useState(false);
+  const [pullError, setPullError] = useState("");
+  const [pullCandidates, setPullCandidates] = useState([]);
+  const [pullSelectedIds, setPullSelectedIds] = useState(new Set());
+  const [pullReplaceExisting, setPullReplaceExisting] = useState(false);
   const wasOpenRef = useRef(false);
   const baselineRulesRef = useRef("[]");
   const defaultEmpKeyRef = useRef("");
@@ -638,7 +874,7 @@ export function SalaryIncreasesModal({
     if (wasOpenRef.current) return;
     wasOpenRef.current = true;
     const initRules = Array.isArray(rules) ? rules.map((r) => ({ ...r })) : [];
-    const initEmpKey = employees[0] ? String(employees[0].sheetRow) : "";
+    const initEmpKey = employees[0] ? getSalaryModalEmpKey(employees[0]) : "";
     baselineRulesRef.current = JSON.stringify(initRules);
     defaultEmpKeyRef.current = initEmpKey;
     setLocalRules(initRules);
@@ -652,6 +888,12 @@ export function SalaryIncreasesModal({
     setExcludedKeys(new Set());
     setEmpSearch("");
     setError("");
+    setPullPanelOpen(false);
+    setPullLoading(false);
+    setPullError("");
+    setPullCandidates([]);
+    setPullSelectedIds(new Set());
+    setPullReplaceExisting(false);
   }, [isOpen, rules, employees]);
 
   const activeEmployees = useMemo(
@@ -665,13 +907,34 @@ export function SalaryIncreasesModal({
     return activeEmployees.filter((e) => e.name.toLowerCase().includes(q));
   }, [activeEmployees, empSearch]);
 
+  const getEmpBaseSalary = useCallback(
+    (e) => {
+      if (!e) return 0;
+      if (isLiveMode) {
+        return Number(e.fteSalary ?? e.equivSalary) || 0;
+      }
+      return Number(e.equivSalary) || 0;
+    },
+    [isLiveMode]
+  );
+
+  const getEmpFte = useCallback(
+    (e) => {
+      if (!isLiveMode || !e) return 1;
+      const f = Number(e.fte);
+      return Number.isFinite(f) && f >= 0 ? f : 1;
+    },
+    [isLiveMode]
+  );
+
   const previewImpact = useMemo(() => {
     const val = parseFloat(String(amountInput || "").replace(/[£$€%,\s]/g, ""));
     if (!Number.isFinite(val)) return null;
     if (scope === "employee") {
-      const emp = activeEmployees.find((e) => String(e.sheetRow) === String(selectedEmpKey));
+      const emp = activeEmployees.find((e) => getSalaryModalEmpKey(e) === String(selectedEmpKey));
       if (!emp) return null;
-      const baseSal = Number(emp.equivSalary) || 0;
+      const baseSal = getEmpBaseSalary(emp);
+      const fte = getEmpFte(emp);
       const nextSal =
         adjustmentType === "pct"
           ? baseSal * (1 + val / 100)
@@ -683,24 +946,25 @@ export function SalaryIncreasesModal({
         label: emp.name,
         baseSal,
         nextSal: clamped,
-        baseCostPm: computeEmployerMonthlyCost(baseSal, payrollTaxTable),
-        nextCostPm: computeEmployerMonthlyCost(clamped, payrollTaxTable),
+        baseCostPm: computeEmployerMonthlyCost(baseSal * fte, payrollTaxTable),
+        nextCostPm: computeEmployerMonthlyCost(clamped * fte, payrollTaxTable),
       };
     }
-    const sample = activeEmployees.find((e) => !excludedKeys.has(String(e.sheetRow))) || activeEmployees[0];
+    const sample = activeEmployees.find((e) => !excludedKeys.has(getSalaryModalEmpKey(e))) || activeEmployees[0];
     if (!sample) return null;
-    const baseSal = Number(sample.equivSalary) || 0;
+    const baseSal = getEmpBaseSalary(sample);
+    const fte = getEmpFte(sample);
     const nextSal = adjustmentType === "pct" ? baseSal * (1 + val / 100) : baseSal + val;
     const clamped = Math.max(0, Math.round(nextSal * 100) / 100);
-    const affectedCount = activeEmployees.filter((e) => !excludedKeys.has(String(e.sheetRow))).length;
+    const affectedCount = activeEmployees.filter((e) => !excludedKeys.has(getSalaryModalEmpKey(e))).length;
     return {
       label: `Example (${sample.name} · applies to ${affectedCount} employee${affectedCount === 1 ? "" : "s"})`,
       baseSal,
       nextSal: clamped,
-      baseCostPm: computeEmployerMonthlyCost(baseSal, payrollTaxTable),
-      nextCostPm: computeEmployerMonthlyCost(clamped, payrollTaxTable),
+      baseCostPm: computeEmployerMonthlyCost(baseSal * fte, payrollTaxTable),
+      nextCostPm: computeEmployerMonthlyCost(clamped * fte, payrollTaxTable),
     };
-  }, [amountInput, scope, selectedEmpKey, activeEmployees, adjustmentType, excludedKeys, payrollTaxTable]);
+  }, [amountInput, scope, selectedEmpKey, activeEmployees, adjustmentType, excludedKeys, payrollTaxTable, getEmpBaseSalary, getEmpFte]);
 
   const hasUnsavedIncreasesChanges = Boolean(
     isOpen &&
@@ -726,7 +990,7 @@ export function SalaryIncreasesModal({
     setEditingRuleId(null);
     if (!keepScopeAndEmployee) {
       setScope("all");
-      setSelectedEmpKey(activeEmployees[0] ? String(activeEmployees[0].sheetRow) : "");
+      setSelectedEmpKey(activeEmployees[0] ? getSalaryModalEmpKey(activeEmployees[0]) : "");
     }
     setAdjustmentType("pct");
     setAmountInput("3");
@@ -749,15 +1013,18 @@ export function SalaryIncreasesModal({
     if (nextScope === "employee") {
       const match =
         activeEmployees.find((e) => e.employeeId && rule.employeeId && e.employeeId === rule.employeeId) ||
-        activeEmployees.find((e) => Number(e.sheetRow) === Number(rule.sheetRow));
-      setSelectedEmpKey(match ? String(match.sheetRow) : String(rule.sheetRow || ""));
+        activeEmployees.find((e) => Number(e.sheetRow) && Number(e.sheetRow) === Number(rule.sheetRow));
+      setSelectedEmpKey(match ? getSalaryModalEmpKey(match) : String(rule.employeeId || rule.sheetRow || ""));
       setExcludedKeys(new Set());
     } else {
       const excl = new Set();
-      for (const sr of rule.excludedSheetRows || []) excl.add(String(sr));
       for (const id of rule.excludedEmployeeIds || []) {
         const match = activeEmployees.find((e) => e.employeeId === id);
-        if (match) excl.add(String(match.sheetRow));
+        if (match) excl.add(getSalaryModalEmpKey(match));
+      }
+      for (const sr of rule.excludedSheetRows || []) {
+        const match = activeEmployees.find((e) => Number(e.sheetRow) === Number(sr));
+        if (match) excl.add(getSalaryModalEmpKey(match));
       }
       setExcludedKeys(excl);
     }
@@ -777,7 +1044,7 @@ export function SalaryIncreasesModal({
       return { error: "Percentage increase must be between -100% and 500%." };
     }
     if (adjustmentType === "target_salary" && numVal < 0) {
-      return { error: "Target equivalent salary cannot be negative." };
+      return { error: isLiveMode ? "Target FTE salary cannot be negative." : "Target equivalent salary cannot be negative." };
     }
     const effSerial = parseBudgetDateToSerial(effectiveDate);
     if (effSerial === null) {
@@ -787,7 +1054,7 @@ export function SalaryIncreasesModal({
 
     let emp = null;
     if (scope === "employee") {
-      emp = activeEmployees.find((e) => String(e.sheetRow) === String(selectedEmpKey));
+      emp = activeEmployees.find((e) => getSalaryModalEmpKey(e) === String(selectedEmpKey));
       if (!emp) {
         return { error: "Please select an employee." };
       }
@@ -795,11 +1062,15 @@ export function SalaryIncreasesModal({
 
     const excludedSheetRows = [];
     const excludedEmployeeIds = [];
+    const excludedEmployeeNames = [];
     if (scope === "all") {
       for (const e of activeEmployees) {
-        if (excludedKeys.has(String(e.sheetRow))) {
-          excludedSheetRows.push(e.sheetRow);
+        if (excludedKeys.has(getSalaryModalEmpKey(e))) {
+          if (!isPortalSurface && Number.isInteger(Number(e.sheetRow))) {
+            excludedSheetRows.push(Number(e.sheetRow));
+          }
           if (e.employeeId) excludedEmployeeIds.push(e.employeeId);
+          if (e.name) excludedEmployeeNames.push(e.name);
         }
       }
     }
@@ -809,10 +1080,11 @@ export function SalaryIncreasesModal({
         id: editingRuleId || `inc_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         scope,
         employeeId: scope === "employee" ? emp.employeeId || null : null,
-        sheetRow: scope === "employee" ? emp.sheetRow : null,
+        ...(!isPortalSurface ? { sheetRow: scope === "employee" ? (emp.sheetRow ?? null) : null } : {}),
         employeeName: scope === "employee" ? emp.name : "",
         excludedEmployeeIds,
-        excludedSheetRows,
+        ...(!isPortalSurface ? { excludedSheetRows } : {}),
+        excludedEmployeeNames,
         adjustmentType: scope === "all" && adjustmentType === "target_salary" ? "pct" : adjustmentType,
         value: Math.round(numVal * 100) / 100,
         effectiveDate: formattedDate,
@@ -839,6 +1111,108 @@ export function SalaryIncreasesModal({
     resetForm({ keepScopeAndEmployee: true });
   };
 
+  const handleOpenPullPanel = async () => {
+    if (!selectedClient || pullLoading) return;
+    setPullPanelOpen(true);
+    setPullLoading(true);
+    setPullError("");
+    setPullCandidates([]);
+    setPullSelectedIds(new Set());
+    try {
+      let res;
+      if (isLiveMode && isPortalSurface) {
+        res = await fetch("/api/portal/salaries", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "preview_pull_budget_salary_increase_rules",
+            clientName: selectedClient.clientName,
+            clientId: selectedClient.clientId,
+          }),
+        });
+      } else if (isLiveMode) {
+        res = await fetch("/api/pma/salaries", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "preview_pull_budget_salary_increase_rules",
+            clientName: selectedClient.clientName,
+            clientId: selectedClient.clientId,
+          }),
+        });
+      } else {
+        res = await fetch("/api/pma/budget", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "preview_pull_live_salary_increase_rules",
+            clientName: selectedClient.clientName,
+            clientId: selectedClient.clientId,
+          }),
+        });
+      }
+      const data = await res.json();
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || "Failed to load salary increase rules");
+      }
+      const list = Array.isArray(data.sourceRules) ? data.sourceRules : [];
+      setPullCandidates(list);
+      setPullSelectedIds(
+        new Set(list.filter((r) => r.canPull).map((r) => String(r.sourceRuleId)))
+      );
+    } catch (err) {
+      const msg = err?.message || "Failed to load salary increase rules";
+      setPullError(isSysAdmin && !isPortalSurface ? msg : sanitizeSpreadsheetTerms(msg));
+    } finally {
+      setPullLoading(false);
+    }
+  };
+
+  const handleImportPulledRules = () => {
+    const selected = pullCandidates.filter(
+      (r) => r.canPull && pullSelectedIds.has(String(r.sourceRuleId))
+    );
+    if (selected.length === 0) {
+      setPullPanelOpen(false);
+      return;
+    }
+    const buildSignature = (r) =>
+      [
+        r.scope === "all" ? "all" : "employee",
+        r.scope === "employee" ? String(r.employeeId || r.employeeName || "").toLowerCase() : "",
+        r.adjustmentType || "pct",
+        Number(r.value) || 0,
+        String(r.effectiveDate || "").toLowerCase(),
+      ].join("|");
+
+    const imported = selected.map((r) => ({
+      id: `inc_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      scope: r.scope === "all" ? "all" : "employee",
+      employeeId: r.scope === "employee" ? r.employeeId || null : null,
+      ...(!isPortalSurface ? { sheetRow: r.scope === "employee" ? (r.sheetRow ?? null) : null } : {}),
+      employeeName: r.scope === "employee" ? r.employeeName || "" : "",
+      excludedEmployeeIds: Array.isArray(r.excludedEmployeeIds) ? r.excludedEmployeeIds : [],
+      ...(!isPortalSurface
+        ? { excludedSheetRows: Array.isArray(r.excludedSheetRows) ? r.excludedSheetRows : [] }
+        : {}),
+      excludedEmployeeNames: Array.isArray(r.excludedEmployeeNames) ? r.excludedEmployeeNames : [],
+      adjustmentType: r.adjustmentType || "pct",
+      value: Number(r.value) || 0,
+      effectiveDate: r.effectiveDate,
+      label: r.label || "",
+      enabled: r.enabled !== false,
+      createdAt: new Date().toISOString(),
+    }));
+
+    setLocalRules((prev) => {
+      if (pullReplaceExisting) return imported;
+      const existingSigs = new Set(prev.map(buildSignature));
+      const additions = imported.filter((nr) => !existingSigs.has(buildSignature(nr)));
+      return [...prev, ...additions];
+    });
+    setPullPanelOpen(false);
+  };
+
   const handleSaveRules = async () => {
     if (!selectedClient || saving) return;
     let rulesToSave = localRules;
@@ -857,16 +1231,41 @@ export function SalaryIncreasesModal({
     setSaving(true);
     setError("");
     try {
-      const res = await fetch("/api/pma/budget", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "save_salary_increase_rules",
-          clientName: selectedClient.clientName,
-          clientId: selectedClient.clientId,
-          rules: rulesToSave,
-        }),
-      });
+      let res;
+      if (isLiveMode && isPortalSurface) {
+        res = await fetch("/api/portal/salaries", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "save_salary_increase_rules",
+            clientName: selectedClient.clientName,
+            clientId: selectedClient.clientId,
+            rules: rulesToSave,
+          }),
+        });
+      } else if (isLiveMode) {
+        res = await fetch("/api/pma/salaries", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "save_salary_increase_rules",
+            clientName: selectedClient.clientName,
+            clientId: selectedClient.clientId,
+            rules: rulesToSave,
+          }),
+        });
+      } else {
+        res = await fetch("/api/pma/budget", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "save_salary_increase_rules",
+            clientName: selectedClient.clientName,
+            clientId: selectedClient.clientId,
+            rules: rulesToSave,
+          }),
+        });
+      }
       const data = await res.json();
       if (!res.ok || !data.success) {
         throw new Error(data?.error || "Failed to save salary increase rules");
@@ -875,23 +1274,29 @@ export function SalaryIncreasesModal({
       onClose();
     } catch (err) {
       const msg = err.message || "Failed to save salary increase rules";
-      setError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
+      setError(isSysAdmin && !isPortalSurface ? msg : sanitizeSpreadsheetTerms(msg));
     } finally {
       setSaving(false);
     }
   };
 
   const describeRule = (r) => {
+    const exclCount = Math.max(
+      Array.isArray(r.excludedEmployeeIds) ? r.excludedEmployeeIds.length : 0,
+      Array.isArray(r.excludedSheetRows) ? r.excludedSheetRows.length : 0,
+      Array.isArray(r.excludedEmployeeNames) ? r.excludedEmployeeNames.length : 0
+    );
     const scopeTxt =
       r.scope === "all"
-        ? `All employees${r.excludedSheetRows?.length ? ` (excl. ${r.excludedSheetRows.length})` : ""}`
+        ? `All employees${exclCount ? ` (excl. ${exclCount})` : ""}`
         : r.employeeName || "Specific employee";
+    const salNoun = isLiveMode ? "FTE salary" : "equiv salary";
     const valTxt =
       r.adjustmentType === "pct"
         ? `${r.value >= 0 ? "+" : ""}${r.value}%`
         : r.adjustmentType === "fixed"
-          ? `${r.value >= 0 ? "+" : ""}${formatMoney2(r.value)} equiv salary`
-          : `New equiv salary ${formatMoney2(r.value)}`;
+          ? `${r.value >= 0 ? "+" : ""}${formatMoney2(r.value)} ${salNoun}`
+          : `New ${salNoun} ${formatMoney2(r.value)}`;
     return `${scopeTxt}: ${valTxt} from ${r.effectiveDate}`;
   };
 
@@ -961,9 +1366,186 @@ export function SalaryIncreasesModal({
 
           {/* Existing Saved Rules */}
           <div>
-            <h4 style={{ margin: "0 0 8px", fontSize: "13.5px", fontWeight: 700, color: "#1e293b" }}>
-              Active increase rules ({localRules.length})
-            </h4>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px", marginBottom: "8px" }}>
+              <h4 style={{ margin: 0, fontSize: "13.5px", fontWeight: 700, color: "#1e293b" }}>
+                Active increase rules ({localRules.length})
+              </h4>
+              <button
+                type="button"
+                onClick={handleOpenPullPanel}
+                disabled={saving || pullLoading}
+                style={{
+                  padding: "4px 10px",
+                  borderRadius: "5px",
+                  border: "1px solid #c7d2fe",
+                  background: "#eef2ff",
+                  color: "#312e81",
+                  fontSize: "12px",
+                  fontWeight: 600,
+                  cursor: saving || pullLoading ? "wait" : "pointer",
+                }}
+              >
+                {isLiveMode ? "Pull from budget" : "Pull from live salaries"}
+              </button>
+            </div>
+
+            {pullPanelOpen && (
+              <div style={{ marginBottom: "14px", padding: "12px 14px", borderRadius: "8px", border: "1px solid #c7d2fe", background: "#f8faff" }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "8px" }}>
+                  <strong style={{ fontSize: "12.5px", color: "#312e81" }}>
+                    {isLiveMode ? "Pull salary increases from budget" : "Pull salary increases from live salaries"}
+                  </strong>
+                  <button
+                    type="button"
+                    onClick={() => setPullPanelOpen(false)}
+                    style={{ background: "none", border: "none", color: "#64748b", fontSize: "12px", fontWeight: 600, cursor: "pointer" }}
+                  >
+                    Close
+                  </button>
+                </div>
+
+                {pullLoading ? (
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12.5px", color: "#475569", padding: "8px 0" }}>
+                    <Spinner size={14} color="#312e81" />
+                    <span>Loading rules from {isLiveMode ? "budget" : "live salaries"}...</span>
+                  </div>
+                ) : pullError ? (
+                  <div style={{ padding: "8px 10px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", borderRadius: "6px", fontSize: "12px" }}>
+                    {pullError}
+                  </div>
+                ) : pullCandidates.length === 0 ? (
+                  <div style={{ fontSize: "12.5px", color: "#64748b", padding: "4px 0" }}>
+                    No planned salary increase rules found in {isLiveMode ? "budget" : "live salaries"}.
+                  </div>
+                ) : (
+                  <>
+                    <div style={{ display: "flex", flexDirection: "column", gap: "6px", maxHeight: "190px", overflowY: "auto", marginBottom: "10px" }}>
+                      {pullCandidates.map((cand) => {
+                        const checked = pullSelectedIds.has(String(cand.sourceRuleId));
+                        return (
+                          <label
+                            key={cand.sourceRuleId}
+                            style={{
+                              display: "flex",
+                              alignItems: "flex-start",
+                              gap: "8px",
+                              padding: "7px 9px",
+                              borderRadius: "6px",
+                              border: "1px solid #e2e8f0",
+                              background: cand.canPull ? "#ffffff" : "#fffbeb",
+                              cursor: cand.canPull ? "pointer" : "not-allowed",
+                              opacity: cand.canPull ? 1 : 0.78,
+                            }}
+                          >
+                            <input
+                              type="checkbox"
+                              disabled={!cand.canPull}
+                              checked={checked}
+                              onChange={() => {
+                                setPullSelectedIds((prev) => {
+                                  const next = new Set(prev);
+                                  const k = String(cand.sourceRuleId);
+                                  if (next.has(k)) next.delete(k);
+                                  else next.add(k);
+                                  return next;
+                                });
+                              }}
+                              style={{ marginTop: "2px" }}
+                            />
+                            <div style={{ flex: 1, minWidth: 0 }}>
+                              <div style={{ fontSize: "12.5px", fontWeight: 600, color: "#1e293b" }}>
+                                {describeRule(cand)}
+                              </div>
+                              {cand.label && (
+                                <div style={{ fontSize: "11.5px", color: "#64748b" }}>{cand.label}</div>
+                              )}
+                              {!cand.canPull && cand.reason && (
+                                <div style={{ fontSize: "11px", color: "#b45309", fontWeight: 600, marginTop: "2px" }}>
+                                  {cand.reason}
+                                </div>
+                              )}
+                              {cand.conversionNote && (
+                                <div style={{ fontSize: "11px", color: "#4338ca", marginTop: "2px" }}>
+                                  {cand.conversionNote}
+                                </div>
+                              )}
+                              {Array.isArray(cand.unmatchedExclusions) && cand.unmatchedExclusions.length > 0 && (
+                                <div style={{ fontSize: "11px", color: "#b45309", marginTop: "2px" }}>
+                                  Excluded staff not matched: {cand.unmatchedExclusions.join(", ")}
+                                </div>
+                              )}
+                            </div>
+                          </label>
+                        );
+                      })}
+                    </div>
+
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
+                      <div style={{ display: "inline-flex", background: "#e2e8f0", padding: "2px", borderRadius: "5px", gap: "2px" }}>
+                        {[
+                          { id: false, label: "Add to existing rules" },
+                          { id: true, label: "Replace existing rules" },
+                        ].map((opt) => (
+                          <button
+                            key={String(opt.id)}
+                            type="button"
+                            onClick={() => setPullReplaceExisting(opt.id)}
+                            style={{
+                              padding: "4px 9px",
+                              borderRadius: "4px",
+                              border: "none",
+                              fontSize: "11.5px",
+                              fontWeight: pullReplaceExisting === opt.id ? 700 : 500,
+                              background: pullReplaceExisting === opt.id ? "#ffffff" : "transparent",
+                              color: pullReplaceExisting === opt.id ? "#312e81" : "#475569",
+                              cursor: "pointer",
+                            }}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                      <div style={{ display: "flex", gap: "8px" }}>
+                        <button
+                          type="button"
+                          onClick={() => setPullPanelOpen(false)}
+                          style={{
+                            padding: "5px 11px",
+                            borderRadius: "5px",
+                            border: "1px solid #cbd5e1",
+                            background: "#ffffff",
+                            color: "#475569",
+                            fontSize: "12px",
+                            fontWeight: 600,
+                            cursor: "pointer",
+                          }}
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={pullSelectedIds.size === 0}
+                          onClick={handleImportPulledRules}
+                          style={{
+                            padding: "5px 12px",
+                            borderRadius: "5px",
+                            border: "none",
+                            background: pullSelectedIds.size > 0 ? "#312e81" : "#94a3b8",
+                            color: "#ffffff",
+                            fontSize: "12px",
+                            fontWeight: 600,
+                            cursor: pullSelectedIds.size > 0 ? "pointer" : "not-allowed",
+                          }}
+                        >
+                          Import selected ({pullSelectedIds.size})
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
             {localRules.length === 0 ? (
               <div style={{ padding: "12px", background: "#f8fafc", border: "1px dashed #cbd5e1", borderRadius: "6px", fontSize: "12.5px", color: "#64748b" }}>
                 No salary increase rules configured yet. Use the form below to add a company-wide or individual increase.
@@ -1095,11 +1677,14 @@ export function SalaryIncreasesModal({
                     onChange={(e) => setSelectedEmpKey(e.target.value)}
                     style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px", background: "#ffffff" }}
                   >
-                    {activeEmployees.map((e) => (
-                      <option key={e.budgetItemUuid || e.employeeUuid || e.sheetRow} value={String(e.sheetRow ?? e.budgetItemUuid ?? "")}>
-                        {e.name} ({formatMoney2(e.equivSalary)})
-                      </option>
-                    ))}
+                    {activeEmployees.map((e) => {
+                      const k = getSalaryModalEmpKey(e);
+                      return (
+                        <option key={k || e.name} value={k}>
+                          {e.name} ({formatMoney2(getEmpBaseSalary(e))})
+                        </option>
+                      );
+                    })}
                   </select>
                 </div>
               )}
@@ -1116,7 +1701,9 @@ export function SalaryIncreasesModal({
                   <option value="pct">Percentage increase (%)</option>
                   <option value="fixed">Fixed increase (+{currencySymbol})</option>
                   {scope === "employee" && (
-                    <option value="target_salary">New target equiv salary ({currencySymbol})</option>
+                    <option value="target_salary">
+                      {isLiveMode ? `New target FTE salary (${currencySymbol})` : `New target equiv salary (${currencySymbol})`}
+                    </option>
                   )}
                 </select>
               </div>
@@ -1126,8 +1713,8 @@ export function SalaryIncreasesModal({
                   {adjustmentType === "pct"
                     ? "Percentage (%)"
                     : adjustmentType === "fixed"
-                      ? `Additional equiv salary (${currencySymbol})`
-                      : `New equiv salary (${currencySymbol})`}
+                      ? `Additional ${isLiveMode ? "FTE" : "equiv"} salary (${currencySymbol})`
+                      : `New ${isLiveMode ? "FTE" : "equiv"} salary (${currencySymbol})`}
                 </label>
                 <input
                   type="text"
@@ -1180,7 +1767,7 @@ export function SalaryIncreasesModal({
                 </div>
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))", gap: "6px", maxHeight: "110px", overflowY: "auto" }}>
                   {filteredEmployees.map((e) => {
-                    const key = String(e.sheetRow);
+                    const key = getSalaryModalEmpKey(e);
                     const isExcluded = excludedKeys.has(key);
                     return (
                       <label key={key} style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "12px", color: isExcluded ? "#94a3b8" : "#1e293b", cursor: "pointer" }}>
@@ -1209,7 +1796,7 @@ export function SalaryIncreasesModal({
             {previewImpact && (
               <div style={{ padding: "8px 12px", background: "#eef2ff", border: "1px solid #c7d2fe", borderRadius: "6px", fontSize: "12px", color: "#312e81", marginBottom: "12px" }}>
                 <strong>Preview ({previewImpact.label}):</strong>{" "}
-                Equiv salary {formatMoney2(previewImpact.baseSal)} → <strong>{formatMoney2(previewImpact.nextSal)}</strong>{" "}
+                {isLiveMode ? "FTE salary" : "Equiv salary"} {formatMoney2(previewImpact.baseSal)} → <strong>{formatMoney2(previewImpact.nextSal)}</strong>{" "}
                 · Monthly employer cost (incl. NIC &amp; pension) {formatMoney2(previewImpact.baseCostPm)} →{" "}
                 <strong>{formatMoney2(previewImpact.nextCostPm)}</strong>
               </div>
@@ -1285,7 +1872,7 @@ export function SalaryIncreasesModal({
             }}
           >
             {saving && <Spinner size={13} color="#ffffff" />}
-            <span>Save and recalculate budget</span>
+            <span>{isLiveMode ? "Save and recalculate salaries" : "Save and recalculate budget"}</span>
           </button>
           </div>
         </div>

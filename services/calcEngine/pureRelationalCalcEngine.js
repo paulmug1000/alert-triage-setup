@@ -1661,6 +1661,9 @@ export function runPureRelationalCalculation(inputs, options = {}) {
       windowOffsetMonths,
       eaActualsByYm,
       eaOpeningBalance,
+      salaryIncreaseRules: Array.isArray(nbToFindRow?.salaries_rollups?.salaryIncreaseRules)
+        ? nbToFindRow.salaries_rollups.salaryIncreaseRules
+        : [],
     });
   }
 
@@ -1942,7 +1945,22 @@ function parseRollupHeaderStartYm_(val) {
   return "";
 }
 
-async function upsertInChunks_(supabase, table, rows, onConflict, { concurrency = 3 } = {}) {
+export function isTransientPostgrestError_(err) {
+  if (!err) return false;
+  if (String(err?.code || "").trim() === "PGRST002") return true;
+  const msg = String(err?.message || err || "");
+  return /schema cache|PGRST002|502 Bad Gateway|503 Service Unavailable|504 Gateway Timeout|fetch failed|ECONNRESET|ETIMEDOUT|socket hang up/i.test(
+    msg
+  );
+}
+
+export async function upsertInChunks_(
+  supabase,
+  table,
+  rows,
+  onConflict,
+  { concurrency = 3, retryDelaysMs = [400, 1200] } = {}
+) {
   if (!Array.isArray(rows) || rows.length === 0) return;
   const CHUNK_SIZE = 300;
   const CONCURRENCY = Math.min(3, Math.max(1, Number(concurrency) || 3));
@@ -1950,13 +1968,28 @@ async function upsertInChunks_(supabase, table, rows, onConflict, { concurrency 
   for (let i = 0; i < rows.length; i += CHUNK_SIZE) {
     chunks.push(rows.slice(i, i + CHUNK_SIZE));
   }
+  const runChunkWithRetry = async (chunk) => {
+    const maxAttempts = 1 + (Array.isArray(retryDelaysMs) ? retryDelaysMs.length : 0);
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        const res = await supabase.from(table).upsert(chunk, { onConflict });
+        if (!res?.error) return res;
+        if (!isTransientPostgrestError_(res.error) || attempt >= maxAttempts - 1) {
+          throw new Error(`${table} upsert failed: ${res.error.message}`);
+        }
+      } catch (err) {
+        if (!isTransientPostgrestError_(err) || attempt >= maxAttempts - 1) {
+          if (String(err?.message || "").startsWith(`${table} upsert failed:`)) throw err;
+          throw new Error(`${table} upsert failed: ${err?.message || err}`);
+        }
+      }
+      const delayMs = Number(retryDelaysMs[attempt]) || 400;
+      await new Promise((r) => setTimeout(r, delayMs));
+    }
+  };
   for (let i = 0; i < chunks.length; i += CONCURRENCY) {
     const batch = chunks.slice(i, i + CONCURRENCY);
-    const results = await Promise.all(
-      batch.map((chunk) => supabase.from(table).upsert(chunk, { onConflict }))
-    );
-    const err = results.find((r) => r?.error)?.error;
-    if (err) throw new Error(`${table} upsert failed: ${err.message}`);
+    await Promise.all(batch.map((chunk) => runChunkWithRetry(chunk)));
   }
 }
 
@@ -2754,12 +2787,33 @@ function buildContinuousMetricSeriesRows_({
   return [...dedup.values()];
 }
 
-async function deleteIdsInChunks_(supabase, table, clientId, ids) {
+export async function deleteIdsInChunks_(
+  supabase,
+  table,
+  clientId,
+  ids,
+  { retryDelaysMs = [400, 1200] } = {}
+) {
   if (!Array.isArray(ids) || ids.length === 0) return;
+  const maxAttempts = 1 + (Array.isArray(retryDelaysMs) ? retryDelaysMs.length : 0);
   for (let i = 0; i < ids.length; i += 250) {
     const chunk = ids.slice(i, i + 250);
-    const { error } = await supabase.from(table).delete().eq("client_id", clientId).in("id", chunk);
-    if (error) throw new Error(`${table} delete failed: ${error.message}`);
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        const { error } = await supabase.from(table).delete().eq("client_id", clientId).in("id", chunk);
+        if (!error) break;
+        if (!isTransientPostgrestError_(error) || attempt >= maxAttempts - 1) {
+          throw new Error(`${table} delete failed: ${error.message}`);
+        }
+      } catch (err) {
+        if (!isTransientPostgrestError_(err) || attempt >= maxAttempts - 1) {
+          if (String(err?.message || "").startsWith(`${table} delete failed:`)) throw err;
+          throw new Error(`${table} delete failed: ${err?.message || err}`);
+        }
+      }
+      const delayMs = Number(retryDelaysMs[attempt]) || 400;
+      await new Promise((r) => setTimeout(r, delayMs));
+    }
   }
 }
 

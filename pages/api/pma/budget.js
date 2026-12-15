@@ -32,6 +32,7 @@ import {
   addBudgetExpenseCategory,
   deleteBudgetExpenseCategory,
   reorderBudgetExpenseRows,
+  reorderBudgetSalaryRows,
   addBudgetSalaryEmployee,
   deleteBudgetSalaryEmployee,
   addBudgetContractor,
@@ -40,6 +41,7 @@ import {
   saveBudgetSalaryIncreaseRules,
   previewPullLatestEmployees,
   applyPullLatestEmployees,
+  previewPullLiveSalaryIncreaseRules,
   previewPullCurrentExpenses,
   previewPullPrevFyActualExpenses,
   applyPullExpensesToBudget,
@@ -115,6 +117,7 @@ export default async function handler(req, res) {
   const action = String(body.action || "").trim();
   const isReadPreview =
     action === "preview_pull_employees" ||
+    action === "preview_pull_live_salary_increase_rules" ||
     action === "preview_pull_expenses" ||
     action === "preview_pull_prev_fy_expenses";
 
@@ -157,9 +160,11 @@ export default async function handler(req, res) {
   const salaryActions = new Set([
     "preview_pull_employees",
     "apply_pull_employees",
+    "preview_pull_live_salary_increase_rules",
     "save_salary_increase_rules",
     "add_salary_employee",
     "delete_salary_employee",
+    "reorder_salary_rows",
   ]);
   if (salaryActions.has(action) && !canViewSalariesAndDividends(sessionUser)) {
     return res.status(403).json({ success: false, error: "Forbidden: Salary access restricted." });
@@ -282,6 +287,47 @@ export default async function handler(req, res) {
       return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));
     }
 
+    if (action === "reorder_salary_rows") {
+      const orderedSheetRows = Array.isArray(body.orderedSheetRows) ? body.orderedSheetRows : null;
+      const orderedBudgetItemUuids = Array.isArray(body.orderedBudgetItemUuids) ? body.orderedBudgetItemUuids : null;
+      if (!orderedSheetRows && !orderedBudgetItemUuids) {
+        return res.status(400).json({
+          success: false,
+          error: "orderedBudgetItemUuids or orderedSheetRows must contain between 2 and 55 salary rows.",
+        });
+      }
+      if (orderedSheetRows && (orderedSheetRows.length < 2 || orderedSheetRows.length > 55)) {
+        return res.status(400).json({
+          success: false,
+          error: "orderedSheetRows must contain between 2 and 55 salary rows.",
+        });
+      }
+      if (orderedBudgetItemUuids && (orderedBudgetItemUuids.length < 2 || orderedBudgetItemUuids.length > 55)) {
+        return res.status(400).json({
+          success: false,
+          error: "orderedBudgetItemUuids must contain between 2 and 55 salary rows.",
+        });
+      }
+      const result = await reorderBudgetSalaryRows({
+        clientName,
+        clientSheetId,
+        masterSheetId,
+        orderedSheetRows: orderedSheetRows || [],
+        orderedBudgetItemUuids: orderedBudgetItemUuids || [],
+        userEmail: sessionUser.email || "",
+      });
+      return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));
+    }
+
+    if (action === "preview_pull_live_salary_increase_rules") {
+      const result = await previewPullLiveSalaryIncreaseRules({
+        clientName,
+        clientSheetId,
+        masterSheetId,
+      });
+      return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));
+    }
+
     if (action === "add_salary_employee") {
       const result = await addBudgetSalaryEmployee({
         clientName,
@@ -390,6 +436,7 @@ export default async function handler(req, res) {
     }
 
     if (action === "apply_pull_employees") {
+      const overwriteAll = Boolean(body.overwriteAll);
       const updates = Array.isArray(body.updates) ? body.updates : [];
       const additions = Array.isArray(body.additions) ? body.additions : [];
       const removeSheetRows = Array.isArray(body.removeSheetRows) ? body.removeSheetRows : [];
@@ -401,6 +448,7 @@ export default async function handler(req, res) {
         clientName,
         clientSheetId,
         masterSheetId,
+        overwriteAll,
         updates,
         additions,
         removeSheetRows,

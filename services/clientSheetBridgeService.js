@@ -437,6 +437,7 @@ export async function loadFormulaOverridesByTab_(supabase, clientId) {
             tabName,
             key: k,
             formula: String(entry?.formula || "").trim(),
+            localOnly: Boolean(entry?.localOnly),
           });
         }
       }
@@ -1481,16 +1482,17 @@ export function computeThreeWayTabMerge({
             ? formulaOverrideCells.get(`${r}:${c}`)
             : (formulaOverrideCells.has(`${r}:${c}`) ? { formula: "" } : null))
           : null;
+      const isSystemFormulaCell = isSheetFormula && !isEditablePos;
+      const isExternalSheetFormula = isSheetFormula && formulaRefsExternalOrCustomTab_(sheetForm);
       const isAuthorizedFormulaOverride = Boolean(
         formulaOverrideEntry &&
         isEditablePos &&
         isSheetFormula &&
         !isSupaFormula &&
+        !(formulaOverrideEntry.localOnly && isExternalSheetFormula) &&
         (!formulaOverrideEntry.formula ||
           String(sheetForm || "").trim() === String(formulaOverrideEntry.formula).trim())
       );
-      const isSystemFormulaCell = isSheetFormula && !isEditablePos;
-      const isExternalSheetFormula = isSheetFormula && formulaRefsExternalOrCustomTab_(sheetForm);
       const isAuthorizedReorderEditableFormulaCell = Boolean(
         authorizedRowReorder &&
         isEditablePos &&
@@ -1591,6 +1593,13 @@ export function computeThreeWayTabMerge({
           (!isExternalSheetFormula &&
             !areBridgeCellsEquivalent(supaVal, baseVal, eqOpts) &&
             areBridgeCellsEquivalent(sheetVal, baseVal, eqOpts)));
+
+      const isIdenticalFormulaNoOp = Boolean(
+        isSheetFormula &&
+        isSupaFormula &&
+        !isExternalSheetFormula &&
+        String(sheetForm || "").trim() === String(supaForm || "").trim()
+      );
 
       const isIdenticalLocalFormulaRecalc =
         isEditablePos &&
@@ -1749,6 +1758,7 @@ export function computeThreeWayTabMerge({
         tabName === "Budget" &&
         isEditablePos &&
         !isPureFormulaRecalcDrift &&
+        !isIdenticalFormulaNoOp &&
         !isHarmlessBudgetSalaryTemplateFormula &&
         !areBridgeCellsEquivalent(supaVal, sheetVal, eqOpts) &&
         (!isSheetFormula || isSupaFormula || isAuthorizedFormulaOverride);
@@ -1764,6 +1774,7 @@ export function computeThreeWayTabMerge({
         isAuthorizedReorderEditableFormulaCell ||
         isEomonthInvoiceDateReplacement ||
         (!isPureFormulaRecalcDrift &&
+          !isIdenticalFormulaNoOp &&
           !unpulledHumanSheetEdit &&
           !isHarmlessJobCostingTailDefault &&
           !(
@@ -1882,7 +1893,7 @@ export function computeThreeWayTabMerge({
           nextBaseRow[c] = applyOutboundToBaseline ? supaVal : baseVal;
         }
       } else {
-        if (isCanonicalCashTemplateFormula || isPureFormulaRecalcDrift) {
+        if (isCanonicalCashTemplateFormula || isPureFormulaRecalcDrift || isIdenticalFormulaNoOp) {
           if (isSheetFormula) mergedFormulas[r][c] = sheetForm;
           if (!isSheetErrorVal) {
             nextBaseRow[c] = sheetVal;

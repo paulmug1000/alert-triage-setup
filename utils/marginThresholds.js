@@ -44,7 +44,7 @@ export function getMarginThresholdStyle(label, val, thresholds = [], rowIndex = 
     return { bg: "#d9ead3", color: "#0047AB" };
   }
 
-  if (rowIndex === 27 || l.includes("overheads as %") || l.includes("overheads %")) {
+  if (rowIndex === 27 || l.includes("overheads as %") || l.includes("overheads %") || l.includes("outgoings as %") || l.includes("outgoings %")) {
     const z47 = parseThresholdPct(thresholds, 5, 0.309);
     const z48 = parseThresholdPct(thresholds, 6, 0);
     if (numVal > z47) return { bg: "#f4cccc", color: "#0047AB" };

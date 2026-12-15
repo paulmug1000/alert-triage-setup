@@ -2958,6 +2958,16 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
       new Set(desired.map((e) => Number(e.sheet_row_num) - 1)),
       g.formulas_grid
     );
+    const prevSalRollups = existingNbSnapshot?.salaries_rollups || fallbackRollupsSnapshot?._salariesRollups || null;
+    if (Array.isArray(prevSalRollups?.salaryIncreaseRules) && prevSalRollups.salaryIncreaseRules.length > 0) {
+      salRollups.salaryIncreaseRules = prevSalRollups.salaryIncreaseRules;
+    }
+    if (prevSalRollups?.eaActualsByYm && typeof prevSalRollups.eaActualsByYm === "object") {
+      salRollups.eaActualsByYm = prevSalRollups.eaActualsByYm;
+    }
+    if (prevSalRollups?.eaOpeningBalance !== undefined && prevSalRollups.eaOpeningBalance !== null) {
+      salRollups.eaOpeningBalance = prevSalRollups.eaOpeningBalance;
+    }
     const salLookups = buildClientHeaderYmLookups({
       rollups: { ...fallbackRollupsSnapshot, _salariesRollups: salRollups },
     });

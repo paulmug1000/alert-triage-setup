@@ -50,6 +50,7 @@ import {
 } from "./phase8BridgeLayoutService.js";
 import {
   detectNonJobExternalFormulaConflicts_,
+  formulaRefsExternalOrCustomTab_,
   recordNonJobFormulaOverrides_,
 } from "./formulaOverrideHelper.js";
 import { recordAuthorizedBridgeRowReorder } from "./clientSheetBridgeService.js";
@@ -910,8 +911,31 @@ export async function saveBudgetBatch({
 
   await persistBudgetItemUpdates(supabase, sbCtx.clientId, { toInsert, toUpdate });
 
-  if (conflicts.length > 0 && confirmFormulaOverride) {
-    await recordNonJobFormulaOverrides_(supabase, sbCtx.clientId, "Budget", overridesToRecord);
+  const nowOverrideIso = new Date().toISOString();
+  const localOverridesToRecord = {};
+  for (const fe of formulaEdits) {
+    const rNum = Number(fe?.rowNum);
+    const cIdx0 = Number(fe?.colIdx0);
+    if (!Number.isInteger(rNum) || rNum < 1 || !Number.isInteger(cIdx0) || cIdx0 < 0) continue;
+    if (String(fe?.incomingVal ?? "").trim().startsWith("=")) continue;
+    const existingFormula = String(fe?.existingFormula || "").trim();
+    if (existingFormula && formulaRefsExternalOrCustomTab_(existingFormula)) continue;
+    const key = `${rNum - 1}:${cIdx0}`;
+    if (conflicts.length > 0 && confirmFormulaOverride && Object.prototype.hasOwnProperty.call(overridesToRecord, key)) {
+      continue;
+    }
+    localOverridesToRecord[key] = {
+      formula: existingFormula,
+      localOnly: true,
+      overriddenAt: nowOverrideIso,
+    };
+  }
+  const allOverridesToRecord = {
+    ...localOverridesToRecord,
+    ...(conflicts.length > 0 && confirmFormulaOverride ? overridesToRecord : {}),
+  };
+  if (Object.keys(allOverridesToRecord).length > 0) {
+    await recordNonJobFormulaOverrides_(supabase, sbCtx.clientId, "Budget", allOverridesToRecord);
   }
 
   await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
@@ -1217,6 +1241,282 @@ export async function reorderBudgetExpenseRows({
   };
 }
 
+/**
+ * Pure planner for reordering Budget Salaries rows (`58..112`) safely by UUID or row number.
+ */
+export function planBudgetSalaryRowReorder_({
+  existingRows = [],
+  orderedSheetRows = [],
+  orderedBudgetItemUuids = [],
+}) {
+  if (Array.isArray(orderedBudgetItemUuids) && orderedBudgetItemUuids.length >= 2) {
+    if (orderedBudgetItemUuids.length > 55) {
+      throw new Error("orderedBudgetItemUuids must contain between 2 and 55 salary rows.");
+    }
+    const cleanIds = orderedBudgetItemUuids.map((v) => String(v || "").trim()).filter(Boolean);
+    if (cleanIds.length !== orderedBudgetItemUuids.length || new Set(cleanIds).size !== cleanIds.length) {
+      throw new Error("All employee identifiers must be unique and non-empty.");
+    }
+    const byId = new Map();
+    for (const r of existingRows || []) {
+      const rn = Number(r?.sheet_row_num);
+      const isSal = r?.section === "salary" || (Number.isInteger(rn) && rn >= 58 && rn <= 112);
+      if (r?.id && isSal) byId.set(r.id, r);
+    }
+    const matched = cleanIds.map((id) => {
+      const row = byId.get(id);
+      if (!row) throw new Error("Employee could not be found in budget.");
+      return row;
+    });
+    const pinnedRows = matched
+      .map((r) => Number(r.sheet_row_num))
+      .filter((rn) => Number.isInteger(rn) && rn >= 58 && rn <= 112);
+    const pinnedSlots = [...pinnedRows].sort((a, b) => a - b);
+    let pinnedCursor = 0;
+    const updates = [];
+    for (let i = 0; i < matched.length; i++) {
+      const existing = matched[i];
+      const curRn = Number(existing.sheet_row_num);
+      const isPinned = existing.sheet_row_num != null && Number.isInteger(curRn) && curRn >= 58 && curRn <= 112;
+      if (isPinned) {
+        const toRow = pinnedSlots[pinnedCursor++];
+        if (curRn !== toRow || Number(existing.sort_order) !== toRow) {
+          updates.push({
+            id: existing.id,
+            fromRow: curRn,
+            toRow,
+            patch: {
+              sheet_row_num: toRow,
+              sort_order: toRow,
+            },
+          });
+        }
+      } else {
+        const nextSortOrder = 1000 + i;
+        if (Number(existing.sort_order) !== nextSortOrder) {
+          updates.push({
+            id: existing.id,
+            fromRow: null,
+            toRow: null,
+            patch: {
+              sort_order: nextSortOrder,
+            },
+          });
+        }
+      }
+    }
+    return { updates, targetSlots: pinnedSlots };
+  }
+
+  if (!Array.isArray(orderedSheetRows) || orderedSheetRows.length < 2 || orderedSheetRows.length > 55) {
+    throw new Error("orderedSheetRows must contain between 2 and 55 salary rows.");
+  }
+
+  const rows = [];
+  const seen = new Set();
+  for (const raw of orderedSheetRows) {
+    const rn = typeof raw === "number" ? raw : parseInt(String(raw ?? "").trim(), 10);
+    if (!Number.isInteger(rn) || rn < 58 || rn > 112 || String(raw ?? "").trim() !== String(rn)) {
+      throw new Error("All employee rows must be valid row numbers between 58 and 112.");
+    }
+    if (seen.has(rn)) {
+      throw new Error(`Duplicate employee row ${rn} in reorder request.`);
+    }
+    seen.add(rn);
+    rows.push(rn);
+  }
+
+  const targetSlots = [...rows].sort((a, b) => a - b);
+  const byRow = new Map();
+  for (const r of existingRows || []) {
+    const rn = Number(r?.sheet_row_num);
+    if (Number.isInteger(rn) && rn >= 58 && rn <= 112 && !byRow.has(rn)) {
+      byRow.set(rn, r);
+    }
+  }
+
+  const updates = [];
+  for (let i = 0; i < rows.length; i++) {
+    const fromRow = rows[i];
+    const toRow = targetSlots[i];
+    if (fromRow === toRow) continue;
+    const existing = byRow.get(fromRow);
+    if (existing?.id) {
+      updates.push({
+        id: existing.id,
+        fromRow,
+        toRow,
+        patch: {
+          sheet_row_num: toRow,
+          sort_order: toRow,
+        },
+      });
+    }
+  }
+
+  return { updates, targetSlots };
+}
+
+/**
+ * Reorders Budget Salaries rows (`58..112`) cleanly in `pulse_budget_items`,
+ * remaps any `salaryIncreaseRules` row references, authorizes Bridge row reorder,
+ * and commits outbound Budget recalculation + Google Sheet projection.
+ */
+export async function reorderBudgetSalaryRows({
+  clientName = "",
+  clientSheetId = "",
+  masterSheetId = "",
+  orderedSheetRows = [],
+  orderedBudgetItemUuids = [],
+  userEmail = "",
+}) {
+  const { sbCtx, cleanClientId, cleanMasterId } = await resolveBudgetContext({
+    clientName,
+    clientSheetId,
+    masterSheetId,
+  });
+  const supabase = getSupabaseAdmin();
+
+  const [existingRows, ymLookups] = await Promise.all([
+    fetchBudgetItemsForClient(supabase, sbCtx.clientId),
+    loadClientYmLookups_(sbCtx, supabase),
+  ]);
+  const { updates } = planBudgetSalaryRowReorder_({ existingRows, orderedSheetRows, orderedBudgetItemUuids });
+
+  if (updates.length > 0) {
+    const byId = new Map(existingRows.map((r) => [r.id, r]));
+    const rowMoveMap = new Map();
+    const idToNewRow = new Map();
+    const enrichedUpdates = [];
+
+    for (const u of updates) {
+      if (Number.isInteger(u.fromRow) && Number.isInteger(u.toRow) && u.fromRow !== u.toRow) {
+        rowMoveMap.set(u.fromRow, u.toRow);
+      }
+      if (u.id && Number.isInteger(u.toRow)) {
+        idToNewRow.set(u.id, u.toRow);
+      }
+      const existing = byId.get(u.id);
+      const patch = { ...u.patch };
+      if (existing && Number.isInteger(u.fromRow) && Number.isInteger(u.toRow) && u.fromRow !== u.toRow) {
+        const { customFormulas, cellNotes } = hydrateEntityFormulasAndNotes_(existing, {
+          entityType: "budget_item",
+          ymLookup: ymLookups?.Budget || null,
+        });
+        const nextCf = { ...customFormulas };
+        let cfChanged = false;
+        for (const c of MONTHLY_36_COLS) {
+          const cfKey = String(c);
+          const curF = nextCf[cfKey];
+          if (typeof curF === "string" && isBudgetSalaryTemplateFormula(curF)) {
+            const colL = colIdxToLetter_(c);
+            nextCf[cfKey] = `=if($B${u.toRow}=0,"", if(AND($C${u.toRow}<=${colL}$1,OR($D${u.toRow}>${colL}$1,$D${u.toRow}="")),$F${u.toRow},""))`;
+            cfChanged = true;
+          }
+        }
+        if (cfChanged) {
+          const split = splitEntityFormulasAndNotes({
+            entityType: "budget_item",
+            record: {
+              custom_formulas: nextCf,
+              cell_notes: cellNotes,
+              field_formulas: existing.field_formulas,
+              field_notes: existing.field_notes,
+            },
+            tabName: "Budget",
+            colToYm: ymLookups?.Budget?.colToYm,
+          });
+          patch.custom_formulas = nextCf;
+          patch.field_formulas = split.fieldFormulas;
+        }
+      }
+      enrichedUpdates.push({ id: u.id, patch });
+    }
+
+    await persistBudgetItemUpdates(supabase, sbCtx.clientId, {
+      toUpdate: enrichedUpdates,
+    });
+
+    // Remap any sheetRow / excludedSheetRows on budget_rollups.salaryIncreaseRules
+    if (rowMoveMap.size > 0 || idToNewRow.size > 0) {
+      const { data: nbRow, error: nbErr } = await supabase
+        .from("pulse_nb_to_find")
+        .select("id, budget_rollups")
+        .eq("client_id", sbCtx.clientId)
+        .maybeSingle();
+      if (!nbErr && nbRow?.id && Array.isArray(nbRow.budget_rollups?.salaryIncreaseRules)) {
+        let rulesChanged = false;
+        const nextRules = nbRow.budget_rollups.salaryIncreaseRules.map((r) => {
+          if (!r || typeof r !== "object") return r;
+          if (r.scope !== "all") {
+            let nextSr = r.sheetRow;
+            if (r.employeeId && idToNewRow.has(r.employeeId)) {
+              nextSr = idToNewRow.get(r.employeeId);
+            } else if (Number.isInteger(Number(r.sheetRow)) && rowMoveMap.has(Number(r.sheetRow))) {
+              nextSr = rowMoveMap.get(Number(r.sheetRow));
+            }
+            if (nextSr !== r.sheetRow) {
+              rulesChanged = true;
+              return { ...r, sheetRow: nextSr };
+            }
+            return r;
+          }
+          const exclIds = Array.isArray(r.excludedEmployeeIds) ? r.excludedEmployeeIds : [];
+          const exclRows = Array.isArray(r.excludedSheetRows) ? r.excludedSheetRows : [];
+          const nextExclRows = exclRows.map((sr) => (rowMoveMap.has(Number(sr)) ? rowMoveMap.get(Number(sr)) : sr));
+          for (const eid of exclIds) {
+            if (idToNewRow.has(eid)) {
+              const nr = idToNewRow.get(eid);
+              if (!nextExclRows.includes(nr)) nextExclRows.push(nr);
+            }
+          }
+          if (JSON.stringify(nextExclRows) !== JSON.stringify(exclRows)) {
+            rulesChanged = true;
+            return { ...r, excludedSheetRows: nextExclRows };
+          }
+          return r;
+        });
+        if (rulesChanged) {
+          const nextRollups = { ...nbRow.budget_rollups, salaryIncreaseRules: nextRules };
+          await supabase
+            .from("pulse_nb_to_find")
+            .update({ budget_rollups: nextRollups, updated_at: new Date().toISOString() })
+            .eq("id", nbRow.id)
+            .eq("client_id", sbCtx.clientId);
+        }
+      }
+    }
+
+    await recordAuthorizedBridgeRowReorder(supabase, sbCtx.clientId, {
+      tabName: "Budget",
+      minRow0: 57,
+      maxRow0: 111,
+      reason: "budget_salary_reorder",
+    });
+    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
+      deferBackgroundRecompute: true,
+      deferComparisonRecompute: true,
+    });
+  }
+
+  const rebuilt = await rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId);
+  if (updates.length > 0) {
+    logPmaActivity(null, {
+      clientName: sbCtx.clientName,
+      category: "BUDGET",
+      action: "Budget Employees Reordered",
+      summary: "Reordered budget employees",
+      details: { movedCount: updates.length, userEmail },
+    }).catch(() => {});
+  }
+
+  return {
+    success: true,
+    movedCount: updates.length,
+    ...rebuilt,
+  };
+}
+
 function ymToMonthStartSerial_(ym) {
   const m = String(ym || "").trim().match(/^(\d{4})-(\d{2})$/);
   if (!m) return null;
@@ -1421,20 +1721,28 @@ export async function saveBudgetSalaryIncreaseRules({
       throw new Error("Individual salary increase rules require an employee selection.");
     }
 
+    const exclIds =
+      scope === "all" && Array.isArray(r.excludedEmployeeIds)
+        ? [...new Set(r.excludedEmployeeIds.map((x) => String(x || "").trim()).filter(Boolean))].slice(0, 100)
+        : [];
+    const exclRows =
+      scope === "all" && Array.isArray(r.excludedSheetRows)
+        ? [...new Set(r.excludedSheetRows.map((x) => parseInt(x, 10)).filter(Number.isInteger))].slice(0, 100)
+        : [];
+    const exclNames =
+      scope === "all" && Array.isArray(r.excludedEmployeeNames)
+        ? [...new Set(r.excludedEmployeeNames.map((x) => stripSheetTextEscape(String(x || "").trim())).filter(Boolean))].slice(0, 100)
+        : [];
+
     return {
       id: String(r.id || "").trim() || crypto.randomUUID(),
       scope,
       employeeId: scope === "employee" && r.employeeId ? String(r.employeeId).trim() : null,
       sheetRow: scope === "employee" && Number.isInteger(sRow) ? sRow : null,
       employeeName: scope === "employee" ? stripSheetTextEscape(String(r.employeeName || "").trim()).slice(0, 120) : "",
-      excludedEmployeeIds:
-        scope === "all" && Array.isArray(r.excludedEmployeeIds)
-          ? [...new Set(r.excludedEmployeeIds.map((x) => String(x || "").trim()).filter(Boolean))].slice(0, 100)
-          : [],
-      excludedSheetRows:
-        scope === "all" && Array.isArray(r.excludedSheetRows)
-          ? [...new Set(r.excludedSheetRows.map((x) => parseInt(x, 10)).filter(Number.isInteger))].slice(0, 100)
-          : [],
+      excludedEmployeeIds: exclIds,
+      excludedSheetRows: exclRows,
+      excludedEmployeeNames: exclNames,
       adjustmentType,
       value: round2(val),
       effectiveDate,
@@ -1530,6 +1838,173 @@ export async function saveBudgetSalaryIncreaseRules({
 }
 
 /**
+ * Previews pulling planned salary increase rules from live Salaries (`salaries_rollups.salaryIncreaseRules`)
+ * into Budget, matching employees by normalized name and converting FTE salary adjustments using live FTE.
+ */
+export async function previewPullLiveSalaryIncreaseRules({
+  clientName = "",
+  clientSheetId = "",
+  masterSheetId = "",
+}) {
+  const { sbCtx } = await resolveBudgetContext({ clientName, clientSheetId, masterSheetId });
+  const supabase = getSupabaseAdmin();
+
+  const [nbRes, empRes, budItems] = await Promise.all([
+    supabase
+      .from("pulse_nb_to_find")
+      .select("salaries_rollups")
+      .eq("client_id", sbCtx.clientId)
+      .maybeSingle(),
+    supabase
+      .from("pulse_employees")
+      .select("id, sheet_row_num, employee_name, fte_salary, fte, raw_scalars")
+      .eq("client_id", sbCtx.clientId)
+      .order("sheet_row_num", { ascending: true })
+      .range(0, 999),
+    fetchBudgetItemsForClient(supabase, sbCtx.clientId),
+  ]);
+  if (nbRes.error) throw new Error(`Failed loading live salary increase rules: ${nbRes.error.message}`);
+  if (empRes.error) throw new Error(`Failed loading live employees: ${empRes.error.message}`);
+
+  const rawRules = Array.isArray(nbRes.data?.salaries_rollups?.salaryIncreaseRules)
+    ? nbRes.data.salaries_rollups.salaryIncreaseRules
+    : [];
+
+  const liveById = new Map();
+  const liveByRow = new Map();
+  for (const e of empRes.data || []) {
+    if (e?.raw_scalars?._isSystemCommissionRow) continue;
+    if (e?.id) liveById.set(String(e.id), e);
+    const rn = Number(e?.sheet_row_num);
+    if (Number.isInteger(rn)) liveByRow.set(rn, e);
+  }
+
+  const budgetByNormName = new Map();
+  for (const b of budItems || []) {
+    const rn = Number(b?.sheet_row_num);
+    if (!(b?.section === "salary" || (Number.isInteger(rn) && rn >= 58 && rn <= 112))) continue;
+    const nm = String(b?.name || "").trim();
+    if (!nm) continue;
+    const norm = normalizeBudgetCategoryName(nm);
+    if (norm && !budgetByNormName.has(norm)) budgetByNormName.set(norm, b);
+  }
+
+  const sourceRules = rawRules.map((r, idx) => {
+    const scope = String(r?.scope || "employee").trim().toLowerCase() === "all" ? "all" : "employee";
+    const adjustmentType = String(r?.adjustmentType || "pct").trim().toLowerCase();
+    const rawVal = Number(r?.value) || 0;
+    const baseRule = {
+      sourceRuleId: r?.id || `live_rule_${idx}`,
+      scope,
+      adjustmentType,
+      value: rawVal,
+      originalValue: rawVal,
+      effectiveDate: String(r?.effectiveDate || "").trim(),
+      label: String(r?.label || "").trim(),
+      enabled: r?.enabled !== false,
+      canPull: true,
+      reason: "",
+      conversionNote: "",
+      employeeId: null,
+      sheetRow: null,
+      employeeName: "",
+      excludedEmployeeIds: [],
+      excludedSheetRows: [],
+      excludedEmployeeNames: [],
+      unmatchedExclusions: [],
+    };
+
+    if (scope === "employee") {
+      const liveEmp =
+        (r?.employeeId && liveById.get(String(r.employeeId))) ||
+        (Number.isInteger(Number(r?.sheetRow)) && liveByRow.get(Number(r.sheetRow))) ||
+        null;
+      const srcName = String(liveEmp?.employee_name || r?.employeeName || "").trim();
+      const budMatch = srcName ? budgetByNormName.get(normalizeBudgetCategoryName(srcName)) || null : null;
+      if (!budMatch) {
+        return {
+          ...baseRule,
+          employeeName: srcName || "Unknown employee",
+          canPull: false,
+          reason: "Employee not found in budget",
+        };
+      }
+      const fte =
+        liveEmp && liveEmp.fte !== null && liveEmp.fte !== undefined && liveEmp.fte !== ""
+          ? Number(liveEmp.fte)
+          : 1;
+      let convertedValue = rawVal;
+      let conversionNote = "";
+      if (
+        (adjustmentType === "fixed" || adjustmentType === "target_salary") &&
+        Number.isFinite(fte) &&
+        fte > 0 &&
+        Math.abs(fte - 1) > 1e-6
+      ) {
+        convertedValue = round2(rawVal * fte);
+        conversionNote = `Converted from FTE salary using ${fte.toFixed(2)} FTE`;
+      }
+      return {
+        ...baseRule,
+        employeeId: budMatch.id,
+        sheetRow: budMatch.sheet_row_num != null ? Number(budMatch.sheet_row_num) : null,
+        employeeName: String(budMatch.name || srcName).trim(),
+        value: convertedValue,
+        conversionNote,
+      };
+    }
+
+    const exclIds = [];
+    const exclRows = [];
+    const exclNames = [];
+    const unmatchedExcl = [];
+    const seenExclNames = new Set();
+
+    const tryMapExclusion = (liveEmp, fallbackName = "") => {
+      const nm = String(liveEmp?.employee_name || fallbackName || "").trim();
+      if (!nm) return;
+      const norm = normalizeBudgetCategoryName(nm);
+      if (seenExclNames.has(norm)) return;
+      seenExclNames.add(norm);
+      const budMatch = budgetByNormName.get(norm) || null;
+      if (budMatch) {
+        if (budMatch.id) exclIds.push(budMatch.id);
+        if (budMatch.sheet_row_num != null && Number.isInteger(Number(budMatch.sheet_row_num))) {
+          exclRows.push(Number(budMatch.sheet_row_num));
+        }
+        exclNames.push(String(budMatch.name || nm).trim());
+      } else {
+        unmatchedExcl.push(nm);
+      }
+    };
+
+    for (const eid of Array.isArray(r?.excludedEmployeeIds) ? r.excludedEmployeeIds : []) {
+      tryMapExclusion(liveById.get(String(eid)));
+    }
+    for (const sr of Array.isArray(r?.excludedSheetRows) ? r.excludedSheetRows : []) {
+      tryMapExclusion(liveByRow.get(Number(sr)));
+    }
+    for (const nm of Array.isArray(r?.excludedEmployeeNames) ? r.excludedEmployeeNames : []) {
+      tryMapExclusion(null, nm);
+    }
+
+    return {
+      ...baseRule,
+      excludedEmployeeIds: [...new Set(exclIds)],
+      excludedSheetRows: [...new Set(exclRows)],
+      excludedEmployeeNames: exclNames,
+      unmatchedExclusions: unmatchedExcl,
+    };
+  });
+
+  return {
+    success: true,
+    sourceRules,
+    totalSourceCount: rawRules.length,
+  };
+}
+
+/**
  * Previews pulling the latest employee roster from `pulse_employees` (Salaries screen)
  * into Budget rows 58..112 without modifying Dividends.
  */
@@ -1546,7 +2021,7 @@ export async function previewPullLatestEmployees({
     loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
     supabase
       .from("pulse_employees")
-      .select("id, sheet_row_num, sort_order, employee_name, fte_salary, fte, start_date, end_date, delivery_pct")
+      .select("id, sheet_row_num, sort_order, employee_name, fte_salary, fte, start_date, end_date, delivery_pct, raw_scalars")
       .eq("client_id", sbCtx.clientId)
       .order("sheet_row_num", { ascending: true })
       .range(0, 999),
@@ -1577,8 +2052,10 @@ export async function previewPullLatestEmployees({
 
   const matched = [];
   const newFromSalaries = [];
+  const actualEmployees = [];
 
   for (const emp of empRes.data || []) {
+    if (emp?.raw_scalars?._isSystemCommissionRow) continue;
     const name = String(emp.employee_name || "").trim();
     if (!name || name.toLowerCase() === "hide") continue;
 
@@ -1592,6 +2069,16 @@ export async function previewPullLatestEmployees({
 
     const endSerial = parseBudgetDateToSerial(endDate);
     const isHistoricalLeaver = Boolean(endSerial !== null && fyStartSerial !== null && endSerial < fyStartSerial);
+
+    actualEmployees.push({
+      employeeId: emp.id,
+      name,
+      equivSalary,
+      startDate,
+      endDate,
+      deliveryPct,
+      isHistoricalLeaver,
+    });
 
     const budMatch = takeBudgetMatch(name);
     if (budMatch) {
@@ -1650,6 +2137,10 @@ export async function previewPullLatestEmployees({
     deliveryPct: round2(parseDeliveryFraction_(b.delivery_pct, 0) * 100),
   }));
 
+  actualEmployees.sort((a, b) =>
+    String(a.name || "").localeCompare(String(b.name || ""), undefined, { sensitivity: "base" })
+  );
+
   return {
     success: true,
     fyLabel,
@@ -1658,17 +2149,21 @@ export async function previewPullLatestEmployees({
     matched,
     newFromSalaries,
     budgetOnly,
+    actualEmployees,
+    currentBudgetEmployeeCount: budgetSalaryItems.length,
   };
 }
 
 /**
  * Applies user-confirmed employee updates, additions, and optional removals to Budget rows 58..112.
+ * When `overwriteAll` is true, replaces all existing budget salary entries with `additions`.
  * Never modifies Dividends (row 119).
  */
 export async function applyPullLatestEmployees({
   clientName = "",
   clientSheetId = "",
   masterSheetId = "",
+  overwriteAll = false,
   updates = [],
   additions = [],
   removeSheetRows = [],
@@ -1794,6 +2289,168 @@ export async function applyPullLatestEmployees({
       field_notes: split.fieldNotes,
     };
   };
+
+  if (overwriteAll === true) {
+    const cleanAdditions = (additions || []).filter((a) => a && String(a.name || "").trim());
+    if (cleanAdditions.length > 55) {
+      throw new Error(
+        `Budget supports up to 55 employee entries (attempting to import ${cleanAdditions.length}).`
+      );
+    }
+
+    const existingSalaryRows = existingRows.filter(
+      (r) =>
+        r.section === "salary" ||
+        (Number(r.sheet_row_num) >= 58 && Number(r.sheet_row_num) <= 112)
+    );
+    const prevById = new Map();
+    const prevByRow = new Map();
+    for (const ex of existingSalaryRows) {
+      if (ex?.id) prevById.set(String(ex.id), ex);
+      const rn = Number(ex?.sheet_row_num);
+      if (Number.isInteger(rn) && rn >= 58 && rn <= 112 && !prevByRow.has(rn)) {
+        prevByRow.set(rn, ex);
+      }
+    }
+
+    const existingSalaryIds = existingSalaryRows.map((r) => r.id).filter(Boolean);
+    if (existingSalaryIds.length > 0) {
+      const { error: delAllErr } = await supabase
+        .from("pulse_budget_items")
+        .delete()
+        .eq("client_id", sbCtx.clientId)
+        .in("id", existingSalaryIds);
+      if (delAllErr) {
+        throw new Error(`Failed clearing existing budget salary entries: ${delAllErr.message}`);
+      }
+    }
+
+    const toInsertOverwrite = [];
+    const newEmpByNormName = new Map();
+    for (let i = 0; i < cleanAdditions.length; i++) {
+      const rowNum = 58 + i;
+      const newId = crypto.randomUUID();
+      const patch = applySalaryFields(null, rowNum, cleanAdditions[i]);
+      toInsertOverwrite.push({
+        id: newId,
+        ...buildEmptyBudgetRowPayload(sbCtx, rowNum, "salary"),
+        ...patch,
+      });
+      const normName = normalizeBudgetCategoryName(patch.name);
+      if (normName && !newEmpByNormName.has(normName)) {
+        newEmpByNormName.set(normName, {
+          id: newId,
+          sheetRow: rowNum,
+          name: patch.name,
+        });
+      }
+    }
+
+    if (toInsertOverwrite.length > 0) {
+      await persistBudgetItemUpdates(supabase, sbCtx.clientId, {
+        toInsert: toInsertOverwrite,
+        toUpdate: [],
+      });
+    }
+
+    // Remap or prune budget_rollups.salaryIncreaseRules against the fresh employee roster
+    const { data: nbRow, error: nbErr } = await supabase
+      .from("pulse_nb_to_find")
+      .select("id, budget_rollups")
+      .eq("client_id", sbCtx.clientId)
+      .maybeSingle();
+    if (!nbErr && nbRow?.id && Array.isArray(nbRow.budget_rollups?.salaryIncreaseRules)) {
+      const prevRules = nbRow.budget_rollups.salaryIncreaseRules;
+      const nextRules = [];
+      for (const r of prevRules) {
+        if (!r || typeof r !== "object") continue;
+        if (r.scope !== "all") {
+          const matchedPrev =
+            (r.employeeId && prevById.get(String(r.employeeId))) ||
+            (Number.isInteger(Number(r.sheetRow)) && prevByRow.get(Number(r.sheetRow))) ||
+            null;
+          const resolvedName = String(r.employeeName || matchedPrev?.name || "").trim();
+          const newTarget = resolvedName
+            ? newEmpByNormName.get(normalizeBudgetCategoryName(resolvedName)) || null
+            : null;
+          if (!newTarget) continue;
+          nextRules.push({
+            ...r,
+            employeeId: newTarget.id,
+            sheetRow: newTarget.sheetRow,
+            employeeName: newTarget.name,
+          });
+        } else {
+          const candidateNames = new Set();
+          for (const eid of Array.isArray(r.excludedEmployeeIds) ? r.excludedEmployeeIds : []) {
+            const p = prevById.get(String(eid));
+            if (p?.name) candidateNames.add(String(p.name).trim());
+          }
+          for (const sr of Array.isArray(r.excludedSheetRows) ? r.excludedSheetRows : []) {
+            const p = prevByRow.get(Number(sr));
+            if (p?.name) candidateNames.add(String(p.name).trim());
+          }
+          for (const nm of Array.isArray(r.excludedEmployeeNames) ? r.excludedEmployeeNames : []) {
+            if (String(nm || "").trim()) candidateNames.add(String(nm).trim());
+          }
+          const nextExclIds = [];
+          const nextExclRows = [];
+          const nextExclNames = [];
+          for (const nm of candidateNames) {
+            const target = newEmpByNormName.get(normalizeBudgetCategoryName(nm));
+            if (target) {
+              if (!nextExclIds.includes(target.id)) nextExclIds.push(target.id);
+              if (!nextExclRows.includes(target.sheetRow)) nextExclRows.push(target.sheetRow);
+              if (!nextExclNames.includes(target.name)) nextExclNames.push(target.name);
+            }
+          }
+          nextRules.push({
+            ...r,
+            excludedEmployeeIds: nextExclIds,
+            excludedSheetRows: nextExclRows,
+            excludedEmployeeNames: nextExclNames,
+          });
+        }
+      }
+      if (JSON.stringify(nextRules) !== JSON.stringify(prevRules)) {
+        const nextRollups = { ...nbRow.budget_rollups, salaryIncreaseRules: nextRules };
+        await supabase
+          .from("pulse_nb_to_find")
+          .update({ budget_rollups: nextRollups, updated_at: new Date().toISOString() })
+          .eq("id", nbRow.id)
+          .eq("client_id", sbCtx.clientId);
+      }
+    }
+
+    await recordAuthorizedBridgeRowReorder(supabase, sbCtx.clientId, {
+      tabName: "Budget",
+      minRow0: 57,
+      maxRow0: 111,
+      reason: "budget_salary_overwrite_all",
+    });
+    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
+      deferBackgroundRecompute: true,
+      deferComparisonRecompute: true,
+    });
+
+    const rebuilt = await rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId);
+    logPmaActivity(null, {
+      clientName: sbCtx.clientName,
+      category: "BUDGET",
+      action: "Budget Employees Overwritten",
+      summary: `Replaced all ${existingSalaryRows.length} budget employee(s) with ${cleanAdditions.length} actual employee(s)`,
+      details: { removed: existingSalaryRows.length, added: cleanAdditions.length, overwriteAll: true, userEmail },
+    }).catch(() => {});
+
+    return {
+      success: true,
+      overwriteAll: true,
+      updatedCount: 0,
+      addedCount: cleanAdditions.length,
+      removedCount: existingSalaryRows.length,
+      ...rebuilt,
+    };
+  }
 
   for (const upd of updates || []) {
     const rn = parseInt(upd?.sheetRow, 10);

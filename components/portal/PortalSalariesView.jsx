@@ -11,6 +11,9 @@ import { buildEmployeeNoteKey } from "../../utils/pulseNotesKeys";
 import { readPortalSearchParams, syncPortalViewParams, parseBoolParam } from "../../utils/portalUrlState";
 import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
 import { useClientCommissions } from "../../hooks/useClientCommissions";
+import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../../hooks/useModalEscape";
+import { SalaryIncreasesModal } from "../budget/BudgetSalaryModals";
+import { parseBudgetDateToSerial } from "../../utils/budgetCalcHelper";
 import {
   resolveSpreadsheetKeyAction,
   findNextGridCoordinate,
@@ -225,6 +228,29 @@ export default function PortalSalariesView({
     });
   }, [urlHydratedKey, hydrateKey, showFormer]);
 
+  // Sorting (default Name ascending)
+  const [sortConfig, setSortConfig] = useState({ colIdx: 0, dir: "asc" });
+
+  // Add / Delete employee & Planned salary increases modals
+  const [addEmployeeOpen, setAddEmployeeOpen] = useState(false);
+  const [newEmpDraft, setNewEmpDraft] = useState({
+    name: "",
+    role: "",
+    fteSalary: "",
+    fte: "1.00",
+    startDate: "",
+    endDate: "",
+    deliveryPct: "0%",
+    studentLoan: "No",
+    pension: "Yes",
+  });
+  const [addingEmployee, setAddingEmployee] = useState(false);
+  const [addEmployeeError, setAddEmployeeError] = useState("");
+  const [deleteEmployeeTarget, setDeleteEmployeeTarget] = useState(null); // { empKey, employeeUuid, name }
+  const [deletingEmployee, setDeletingEmployee] = useState(false);
+  const [deleteEmployeeError, setDeleteEmployeeError] = useState("");
+  const [salaryIncreasesOpen, setSalaryIncreasesOpen] = useState(false);
+
   // Edit mode & grid states
   const [isEditing, setIsEditing] = useState(false);
   const [editValues, setEditValues] = useState({}); // { [empKey]: string[] (9 cols) }
@@ -307,7 +333,28 @@ export default function PortalSalariesView({
     setEditUndoStack([]);
     setEditRedoStack([]);
     setGridNotice("");
+    setSortConfig({ colIdx: 0, dir: "asc" });
+    setAddEmployeeOpen(false);
+    setDeleteEmployeeTarget(null);
+    setSalaryIncreasesOpen(false);
   }, [clientId]);
+
+  useModalEscape(Boolean(addEmployeeOpen), () => setAddEmployeeOpen(false), {
+    isSaving: Boolean(addingEmployee),
+    hasUnsavedChanges: Boolean(
+      addEmployeeOpen &&
+        (String(newEmpDraft.name || "").trim() !== "" ||
+          String(newEmpDraft.role || "").trim() !== "" ||
+          String(newEmpDraft.fteSalary || "").trim() !== "" ||
+          String(newEmpDraft.startDate || "").trim() !== "" ||
+          String(newEmpDraft.endDate || "").trim() !== "")
+    ),
+  });
+
+  useModalEscape(Boolean(deleteEmployeeTarget), () => setDeleteEmployeeTarget(null), {
+    priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
+    isSaving: Boolean(deletingEmployee),
+  });
 
   // Headers: 9 columns from salaries payload or standard defaults
   const headers = useMemo(() => {
@@ -355,6 +402,7 @@ export default function PortalSalariesView({
           return {
             empKey,
             employeeUuid: s.employeeUuid || null,
+            isSystemCommissionRow: Boolean(s.isSystemCommissionRow),
             cells,
             isFormer: isFormerEmployee(cells[5]),
           };
@@ -369,13 +417,90 @@ export default function PortalSalariesView({
     return allEmployees.filter((e) => e.isFormer).length;
   }, [allEmployees]);
 
-  // Filtered employees: when showFormer is true, list former employees at the bottom of the table
+  const compareEmployeeRows = useCallback(
+    (a, b) => {
+      const colIdx = sortConfig?.colIdx ?? 0;
+      const dirMult = sortConfig?.dir === "desc" ? -1 : 1;
+      const rawA = a?.cells?.[colIdx] ?? "";
+      const rawB = b?.cells?.[colIdx] ?? "";
+
+      if (colIdx === 2) {
+        const na = parseMoney(rawA, thousandsSeparator) || 0;
+        const nb = parseMoney(rawB, thousandsSeparator) || 0;
+        if (na !== nb) return (na - nb) * dirMult;
+      } else if (colIdx === 3 || colIdx === 6) {
+        const na = parseFloat(String(rawA).replace(/%/g, "").trim()) || 0;
+        const nb = parseFloat(String(rawB).replace(/%/g, "").trim()) || 0;
+        if (na !== nb) return (na - nb) * dirMult;
+      } else if (colIdx === 4 || colIdx === 5) {
+        const sa = parseBudgetDateToSerial(rawA);
+        const sb = parseBudgetDateToSerial(rawB);
+        if (sa === null && sb === null) {
+          // tie-break below
+        } else if (sa === null) {
+          return 1; // keep blanks at bottom
+        } else if (sb === null) {
+          return -1;
+        } else if (sa !== sb) {
+          return (sa - sb) * dirMult;
+        }
+      } else if (colIdx === 7 || colIdx === 8) {
+        const ba = String(rawA).toLowerCase().startsWith("y") ? 1 : 0;
+        const bb = String(rawB).toLowerCase().startsWith("y") ? 1 : 0;
+        if (ba !== bb) return (ba - bb) * dirMult;
+      } else {
+        const cmp = String(rawA || "").localeCompare(String(rawB || ""), undefined, {
+          sensitivity: "base",
+          numeric: true,
+        });
+        if (cmp !== 0) return cmp * dirMult;
+      }
+
+      return String(a?.cells?.[0] || "").localeCompare(String(b?.cells?.[0] || ""), undefined, {
+        sensitivity: "base",
+        numeric: true,
+      });
+    },
+    [sortConfig, thousandsSeparator]
+  );
+
+  // Filtered & sorted employees: when showFormer is true, list former employees at the bottom of the table
   const displayedEmployees = useMemo(() => {
-    const current = allEmployees.filter((e) => !e.isFormer);
+    const current = allEmployees.filter((e) => !e.isFormer).sort(compareEmployeeRows);
     if (!showFormer) return current;
-    const former = allEmployees.filter((e) => e.isFormer);
+    const former = allEmployees.filter((e) => e.isFormer).sort(compareEmployeeRows);
     return [...current, ...former];
-  }, [allEmployees, showFormer]);
+  }, [allEmployees, showFormer, compareEmployeeRows]);
+
+  const handleToggleSort = useCallback((colIdx) => {
+    setSortConfig((prev) =>
+      prev.colIdx === colIdx
+        ? { colIdx, dir: prev.dir === "asc" ? "desc" : "asc" }
+        : { colIdx, dir: "asc" }
+    );
+  }, []);
+
+  const salaryIncreaseEmployees = useMemo(() => {
+    return allEmployees
+      .filter((e) => !e.isSystemCommissionRow && e.employeeUuid && !e.isFormer)
+      .map((e) => ({
+        employeeId: e.employeeUuid,
+        name: String(e.cells?.[0] || "").trim(),
+        fteSalary: parseMoney(e.cells?.[2], thousandsSeparator) || 0,
+        fte: parseFloat(String(e.cells?.[3] || "1")) || 1,
+      }))
+      .filter((e) => e.name !== "")
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+  }, [allEmployees, thousandsSeparator]);
+
+  const activeSalaryIncreaseRuleCount = Array.isArray(salariesData?.salaryIncreaseRules)
+    ? salariesData.salaryIncreaseRules.length
+    : 0;
+
+  const formatMoney2 = useCallback(
+    (val) => formatMoney(val, 2, currencySymbol, thousandsSeparator),
+    [currencySymbol, thousandsSeparator]
+  );
 
   const empOrderMap = useMemo(() => {
     const map = new Map();
@@ -1428,6 +1553,104 @@ export default function PortalSalariesView({
     }
   };
 
+  const handleAddEmployeeSubmit = async (e) => {
+    e?.preventDefault?.();
+    if (isReadOnly || addingEmployee) return;
+    const cleanName = String(newEmpDraft.name || "").trim();
+    if (!cleanName) {
+      setAddEmployeeError("Employee name is required.");
+      return;
+    }
+    if (!isDelPctValid(newEmpDraft.deliveryPct)) {
+      setAddEmployeeError("Delivery % must be between 0 and 100.");
+      return;
+    }
+    const cleanDel = String(newEmpDraft.deliveryPct || "").replace(/%/g, "").trim();
+    const delNum = cleanDel === "" ? 0 : Number(cleanDel);
+    const salNum = parseMoney(newEmpDraft.fteSalary, thousandsSeparator);
+
+    setAddingEmployee(true);
+    setAddEmployeeError("");
+    try {
+      const res = await fetch("/api/portal/salaries", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "add_employee",
+          clientId,
+          clientName,
+          employeeData: {
+            name: cleanName,
+            role: String(newEmpDraft.role || "").trim(),
+            fteSalary: Number.isFinite(salNum) ? String(Math.round(salNum * 100) / 100) : "0",
+            fte: String(newEmpDraft.fte || "1.00").trim() || "1.00",
+            startDate: newEmpDraft.startDate ? formatToDMmmYy(newEmpDraft.startDate) : "",
+            endDate: newEmpDraft.endDate ? formatToDMmmYy(newEmpDraft.endDate) : "",
+            deliveryPct: `${delNum}%`,
+            studentLoan: newEmpDraft.studentLoan === "Yes" ? "Yes" : "No",
+            pension: newEmpDraft.pension === "Yes" ? "Yes" : "No",
+          },
+        }),
+      });
+      const resData = await res.json().catch(() => ({}));
+      if (!res.ok || !resData?.success) {
+        throw new Error(resData?.error || "Failed to add employee.");
+      }
+      setAddEmployeeOpen(false);
+      setNewEmpDraft({
+        name: "",
+        role: "",
+        fteSalary: "",
+        fte: "1.00",
+        startDate: "",
+        endDate: "",
+        deliveryPct: "0%",
+        studentLoan: "No",
+        pension: "Yes",
+      });
+      showGridNotice(`Added ${cleanName}.`);
+      onRefresh?.();
+    } catch (err) {
+      setAddEmployeeError(
+        isAdmin ? err?.message || "Failed to add employee." : sanitizeSpreadsheetTerms(err?.message || "Failed to add employee.")
+      );
+    } finally {
+      setAddingEmployee(false);
+    }
+  };
+
+  const handleConfirmDeleteEmployee = async () => {
+    if (isReadOnly || deletingEmployee || !deleteEmployeeTarget?.employeeUuid) return;
+    setDeletingEmployee(true);
+    setDeleteEmployeeError("");
+    try {
+      const res = await fetch("/api/portal/salaries", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "delete_employee",
+          clientId,
+          clientName,
+          employeeUuid: deleteEmployeeTarget.employeeUuid,
+        }),
+      });
+      const resData = await res.json().catch(() => ({}));
+      if (!res.ok || !resData?.success) {
+        throw new Error(resData?.error || "Failed to remove employee.");
+      }
+      const deletedName = deleteEmployeeTarget.name || "Employee";
+      setDeleteEmployeeTarget(null);
+      showGridNotice(`Removed ${deletedName}.`);
+      onRefresh?.();
+    } catch (err) {
+      setDeleteEmployeeError(
+        isAdmin ? err?.message || "Failed to remove employee." : sanitizeSpreadsheetTerms(err?.message || "Failed to remove employee.")
+      );
+    } finally {
+      setDeletingEmployee(false);
+    }
+  };
+
   const handleDownloadCSV = () => {
     if (!displayedEmployees || displayedEmployees.length === 0) return;
     const dateStr = new Date().toISOString().split("T")[0];
@@ -1643,6 +1866,66 @@ export default function PortalSalariesView({
               )
             )}
 
+            {!isReadOnly && !isEditing && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAddEmployeeError("");
+                    setAddEmployeeOpen(true);
+                  }}
+                  style={{
+                    background: "#0047AB",
+                    border: "1px solid #0047AB",
+                    color: "#ffffff",
+                    padding: "5px 11px",
+                    borderRadius: "6px",
+                    fontSize: "12px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "4px",
+                  }}
+                >
+                  <span>+ Add employee</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSalaryIncreasesOpen(true)}
+                  style={{
+                    background: activeSalaryIncreaseRuleCount > 0 ? "#312e81" : "#ffffff",
+                    border: "1px solid #4338ca",
+                    color: activeSalaryIncreaseRuleCount > 0 ? "#ffffff" : "#312e81",
+                    padding: "5px 10px",
+                    borderRadius: "6px",
+                    fontSize: "12px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "5px",
+                  }}
+                >
+                  <span>Salary increases</span>
+                  {activeSalaryIncreaseRuleCount > 0 && (
+                    <span
+                      style={{
+                        background: "#c7d2fe",
+                        color: "#1e1b4b",
+                        borderRadius: "10px",
+                        padding: "0 6px",
+                        fontSize: "10.5px",
+                        fontWeight: 700,
+                      }}
+                    >
+                      {activeSalaryIncreaseRuleCount}
+                    </span>
+                  )}
+                </button>
+              </>
+            )}
+
             <PulseNoteTrigger
               variant="toolbar"
               title="Employee notes"
@@ -1829,9 +2112,14 @@ export default function PortalSalariesView({
                   const isFirstCol = idx === 0;
                   const isRight = idx === 2 || idx === 3 || idx === 6 || idx === 7 || idx === 8;
                   const isCenter = idx === 4 || idx === 5 || idx === 7 || idx === 8;
+                  const isSorted = sortConfig.colIdx === idx;
+                  const sortArrow = isSorted ? (sortConfig.dir === "asc" ? "▲" : "▼") : null;
                   return (
                     <th
                       key={idx}
+                      onClick={() => handleToggleSort(idx)}
+                      aria-sort={isSorted ? (sortConfig.dir === "asc" ? "ascending" : "descending") : "none"}
+                      title={`Sort by ${h}`}
                       style={{
                         padding: "7px 8px",
                         textAlign: isCenter ? "center" : isRight ? "right" : "left",
@@ -1843,19 +2131,35 @@ export default function PortalSalariesView({
                         background: "#0047AB",
                         zIndex: isFirstCol ? 6 : 1,
                         whiteSpace: "nowrap",
+                        cursor: "pointer",
+                        userSelect: "none",
                       }}
                     >
-                      {h}
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                        <span>{h}</span>
+                        {sortArrow && <span style={{ fontSize: "9px", opacity: 0.9 }}>{sortArrow}</span>}
+                      </span>
                     </th>
                   );
                 })}
+                {!isReadOnly && (
+                  <th
+                    style={{
+                      padding: "7px 4px",
+                      width: "36px",
+                      background: "#0047AB",
+                      textAlign: "center",
+                    }}
+                    aria-label="Actions"
+                  />
+                )}
               </tr>
             </thead>
 
             <tbody>
               {displayedEmployees.length === 0 ? (
                 <tr>
-                  <td colSpan={headers.length} style={{ padding: "3rem", textAlign: "center", color: "#64748b" }}>
+                  <td colSpan={headers.length + (!isReadOnly ? 1 : 0)} style={{ padding: "3rem", textAlign: "center", color: "#64748b" }}>
                     No staff records found.
                   </td>
                 </tr>
@@ -2019,11 +2323,6 @@ export default function PortalSalariesView({
                                       textAlign: "center",
                                     }}
                                   />
-                                  {cellVal ? (
-                                    <span style={{ fontSize: "10px", color: "#475569", fontWeight: 600 }}>
-                                      {formatToDMmmYy(cellVal)}
-                                    </span>
-                                  ) : null}
                                 </div>
                               ) : cIdx === 7 || cIdx === 8 ? (
                                 // St loan? & Pens? simple Yes/No drop-down boxes
@@ -2384,6 +2683,52 @@ export default function PortalSalariesView({
                           </td>
                         );
                       })}
+                      {!isReadOnly && (
+                        <td
+                          style={{
+                            padding: "4px",
+                            textAlign: "center",
+                            verticalAlign: "middle",
+                          }}
+                        >
+                          {!emp.isSystemCommissionRow && emp.employeeUuid && !isEditing && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setDeleteEmployeeError("");
+                                setDeleteEmployeeTarget({
+                                  empKey: emp.empKey,
+                                  employeeUuid: emp.employeeUuid,
+                                  name: String(emp.cells?.[0] || "Employee").trim(),
+                                });
+                              }}
+                              title={`Remove ${emp.cells?.[0] || "employee"}`}
+                              aria-label={`Remove ${emp.cells?.[0] || "employee"}`}
+                              style={{
+                                background: "none",
+                                border: "none",
+                                color: "#94a3b8",
+                                cursor: "pointer",
+                                padding: "3px 5px",
+                                borderRadius: "4px",
+                                fontSize: "12px",
+                                lineHeight: 1,
+                              }}
+                              onMouseEnter={(e) => {
+                                e.currentTarget.style.color = "#dc2626";
+                                e.currentTarget.style.background = "#fee2e2";
+                              }}
+                              onMouseLeave={(e) => {
+                                e.currentTarget.style.color = "#94a3b8";
+                                e.currentTarget.style.background = "transparent";
+                              }}
+                            >
+                              ✕
+                            </button>
+                          )}
+                        </td>
+                      )}
                     </tr>
                   );
                 })
@@ -2396,6 +2741,328 @@ export default function PortalSalariesView({
         scopeRef={quickSumScopeRef}
         resetKey={`${clientId || ""}_salaries_${showFormer}_${isEditing}`}
       />
+
+      {/* Add Employee Modal */}
+      {addEmployeeOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={() => !addingEmployee && setAddEmployeeOpen(false)}
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(15, 23, 42, 0.55)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            zIndex: 9999,
+            padding: "16px",
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              background: "#ffffff",
+              borderRadius: "10px",
+              boxShadow: "0 20px 35px rgba(0, 0, 0, 0.22)",
+              width: "100%",
+              maxWidth: "520px",
+              maxHeight: "90vh",
+              overflowY: "auto",
+              border: "1px solid #cbd5e1",
+            }}
+          >
+            <div
+              style={{
+                padding: "14px 20px",
+                background: "#0047AB",
+                color: "#ffffff",
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+              }}
+            >
+              <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700 }}>
+                Add employee
+              </h3>
+              <button
+                type="button"
+                disabled={addingEmployee}
+                onClick={() => setAddEmployeeOpen(false)}
+                style={{ background: "none", border: "none", color: "#ffffff", fontSize: "18px", cursor: "pointer" }}
+              >
+                ✕
+              </button>
+            </div>
+            <form onSubmit={handleAddEmployeeSubmit} style={{ padding: "18px 20px" }}>
+              {addEmployeeError && (
+                <div style={{ marginBottom: "12px", padding: "9px 12px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", borderRadius: "6px", fontSize: "12.5px" }}>
+                  {addEmployeeError}
+                </div>
+              )}
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
+                <div style={{ gridColumn: "span 2" }}>
+                  <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                    Name *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    autoFocus
+                    maxLength={150}
+                    value={newEmpDraft.name}
+                    onChange={(e) => setNewEmpDraft((prev) => ({ ...prev, name: e.target.value }))}
+                    placeholder="e.g. Alex Taylor"
+                    style={inlineInputStyle}
+                  />
+                </div>
+                <div style={{ gridColumn: "span 2" }}>
+                  <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                    Role
+                  </label>
+                  <input
+                    type="text"
+                    value={newEmpDraft.role}
+                    onChange={(e) => setNewEmpDraft((prev) => ({ ...prev, role: e.target.value }))}
+                    placeholder="e.g. Account Director"
+                    style={inlineInputStyle}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                    FTE salary ({currencySymbol})
+                  </label>
+                  <input
+                    type="text"
+                    value={newEmpDraft.fteSalary}
+                    onChange={(e) => setNewEmpDraft((prev) => ({ ...prev, fteSalary: e.target.value }))}
+                    placeholder="e.g. 50000"
+                    style={inlineInputStyle}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                    FTE
+                  </label>
+                  <input
+                    type="text"
+                    value={newEmpDraft.fte}
+                    onChange={(e) => setNewEmpDraft((prev) => ({ ...prev, fte: e.target.value }))}
+                    placeholder="e.g. 1.00"
+                    style={inlineInputStyle}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                    Start date
+                  </label>
+                  <DateInput
+                    outputFormat="sheet"
+                    value={newEmpDraft.startDate}
+                    onChange={(e) => setNewEmpDraft((prev) => ({ ...prev, startDate: e.target.value }))}
+                    style={inlineInputStyle}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                    End date
+                  </label>
+                  <DateInput
+                    outputFormat="sheet"
+                    value={newEmpDraft.endDate}
+                    onChange={(e) => setNewEmpDraft((prev) => ({ ...prev, endDate: e.target.value }))}
+                    style={inlineInputStyle}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                    Delivery %
+                  </label>
+                  <input
+                    type="text"
+                    value={newEmpDraft.deliveryPct}
+                    onChange={(e) => setNewEmpDraft((prev) => ({ ...prev, deliveryPct: e.target.value }))}
+                    placeholder="e.g. 100%"
+                    style={inlineInputStyle}
+                  />
+                </div>
+                <div style={{ display: "flex", gap: "14px", alignItems: "center", paddingTop: "18px" }}>
+                  <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", fontWeight: 600, color: "#334155", cursor: "pointer" }}>
+                    <input
+                      type="checkbox"
+                      checked={newEmpDraft.studentLoan === "Yes"}
+                      onChange={(e) => setNewEmpDraft((prev) => ({ ...prev, studentLoan: e.target.checked ? "Yes" : "No" }))}
+                    />
+                    <span>Student loan</span>
+                  </label>
+                  <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", fontWeight: 600, color: "#334155", cursor: "pointer" }}>
+                    <input
+                      type="checkbox"
+                      checked={newEmpDraft.pension === "Yes"}
+                      onChange={(e) => setNewEmpDraft((prev) => ({ ...prev, pension: e.target.checked ? "Yes" : "No" }))}
+                    />
+                    <span>Pension</span>
+                  </label>
+                </div>
+              </div>
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px", marginTop: "18px" }}>
+                <button
+                  type="button"
+                  disabled={addingEmployee}
+                  onClick={() => setAddEmployeeOpen(false)}
+                  style={{
+                    padding: "7px 14px",
+                    borderRadius: "6px",
+                    border: "1px solid #cbd5e1",
+                    background: "#ffffff",
+                    color: "#334155",
+                    fontSize: "13px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                  }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={addingEmployee}
+                  style={{
+                    padding: "7px 16px",
+                    borderRadius: "6px",
+                    border: "none",
+                    background: "#0047AB",
+                    color: "#ffffff",
+                    fontSize: "13px",
+                    fontWeight: 600,
+                    cursor: addingEmployee ? "wait" : "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "6px",
+                  }}
+                >
+                  {addingEmployee && <Spinner size={13} color="#ffffff" />}
+                  <span>Add employee</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Employee Confirmation Modal */}
+      {deleteEmployeeTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={() => !deletingEmployee && setDeleteEmployeeTarget(null)}
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(15, 23, 42, 0.55)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            zIndex: 9999,
+            padding: "16px",
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              background: "#ffffff",
+              borderRadius: "10px",
+              boxShadow: "0 20px 35px rgba(0, 0, 0, 0.22)",
+              width: "100%",
+              maxWidth: "430px",
+              overflow: "hidden",
+              border: "1px solid #cbd5e1",
+            }}
+          >
+            <div style={{ padding: "14px 18px", background: "#b91c1c", color: "#ffffff", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <h3 style={{ margin: 0, fontSize: "15px", fontWeight: 700 }}>Remove employee</h3>
+              <button
+                type="button"
+                disabled={deletingEmployee}
+                onClick={() => setDeleteEmployeeTarget(null)}
+                style={{ background: "none", border: "none", color: "#ffffff", fontSize: "17px", cursor: "pointer" }}
+              >
+                ✕
+              </button>
+            </div>
+            <div style={{ padding: "16px 18px" }}>
+              {deleteEmployeeError && (
+                <div style={{ marginBottom: "10px", padding: "8px 10px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", borderRadius: "6px", fontSize: "12.5px" }}>
+                  {deleteEmployeeError}
+                </div>
+              )}
+              <p style={{ margin: "0 0 8px", fontSize: "13px", color: "#1e293b" }}>
+                Are you sure you want to remove <strong>{deleteEmployeeTarget.name}</strong> from the salaries list?
+              </p>
+              <p style={{ margin: 0, fontSize: "12px", color: "#64748b" }}>
+                If this person has left the company and has historical payroll figures, consider setting an end date instead so historical records remain intact.
+              </p>
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px", marginTop: "16px" }}>
+                <button
+                  type="button"
+                  disabled={deletingEmployee}
+                  onClick={() => setDeleteEmployeeTarget(null)}
+                  style={{
+                    padding: "7px 14px",
+                    borderRadius: "6px",
+                    border: "1px solid #cbd5e1",
+                    background: "#ffffff",
+                    color: "#334155",
+                    fontSize: "13px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                  }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={deletingEmployee}
+                  onClick={handleConfirmDeleteEmployee}
+                  style={{
+                    padding: "7px 16px",
+                    borderRadius: "6px",
+                    border: "none",
+                    background: "#dc2626",
+                    color: "#ffffff",
+                    fontSize: "13px",
+                    fontWeight: 600,
+                    cursor: deletingEmployee ? "wait" : "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "6px",
+                  }}
+                >
+                  {deletingEmployee && <Spinner size={13} color="#ffffff" />}
+                  <span>Remove employee</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Planned Salary Increases Modal (Live Salaries) */}
+      {!isReadOnly && (
+        <SalaryIncreasesModal
+          isOpen={salaryIncreasesOpen}
+          onClose={() => setSalaryIncreasesOpen(false)}
+          selectedClient={{ clientId, clientName }}
+          employees={salaryIncreaseEmployees}
+          rules={salariesData?.salaryIncreaseRules || []}
+          payrollTaxTable={salariesData?.payrollTaxTable}
+          currencySymbol={currencySymbol}
+          formatMoney2={formatMoney2}
+          onSaved={() => onRefresh?.()}
+          isSysAdmin={false}
+          mode="live"
+          surface="portal"
+        />
+      )}
 
       <style jsx global>{`
         body.pma-quick-sum-dragging,

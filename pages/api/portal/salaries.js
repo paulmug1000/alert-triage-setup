@@ -1,0 +1,254 @@
+import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
+import { getSheetsClient } from "../../../services/sheetsClient.js";
+import {
+  resolveAuthorizedApiTenant,
+  isUuidString,
+  sanitizeFormulaInput,
+  isReadOnlySession,
+} from "../../../services/userPermissions.js";
+import { assertClientPortalLive } from "../../../services/setupService.js";
+import { invalidatePmaClientCache } from "../../../services/cacheService.js";
+import {
+  saveEmployeeData,
+  deleteEmployeeData,
+  saveLiveSalaryIncreaseRules,
+  previewPullBudgetSalaryIncreaseRules,
+} from "../../../services/salariesService.js";
+import { loadTenantKeyInfo } from "../../../services/tenantKeyInfoService.js";
+import { flushImmediateAndScheduleBackgroundClientRecomputes } from "../../../services/masterEngineService.js";
+import { assertTrustedOrigin, sanitizeSpreadsheetTerms, normalizeLocalizedNumericString_ } from "../../../utils/helpers.js";
+
+function sanitizeRulesForPortal(rules, isSysAdmin) {
+  if (isSysAdmin || !Array.isArray(rules)) return rules;
+  return rules.map((r) => {
+    if (!r || typeof r !== "object") return r;
+    const { sheetRow: _sr, excludedSheetRows: _esr, ...rest } = r;
+    return rest;
+  });
+}
+
+function sanitizeInboundRulesForPortal(rules, isSysAdmin) {
+  if (isSysAdmin || !Array.isArray(rules)) return rules;
+  return rules.map((r) => {
+    if (!r || typeof r !== "object") return r;
+    const { sheetRow: _sr, excludedSheetRows: _esr, ...rest } = r;
+    return rest;
+  });
+}
+
+export default async function handler(req, res) {
+  if (req.method !== "POST") {
+    return res.status(405).json({ success: false, error: "Method not allowed. Use POST." });
+  }
+  if (!assertTrustedOrigin(req, res)) return;
+
+  const sessionUser = await resolveLiveSessionUser(req, res);
+  if (!sessionUser) {
+    return res.status(401).json({ success: false, error: "Unauthorized: Active session required." });
+  }
+
+  const rl = await checkRateLimit("portal-salaries", sessionUser.email || getTrustedClientIp(req), 40, 60);
+  if (!rl.allowed) {
+    return res.status(429).json({ success: false, error: "Too many requests. Please wait a moment and try again." });
+  }
+
+  const body = req.body || {};
+  const action = String(body.action || "").trim();
+  const isReadPreview = action === "preview_pull_budget_salary_increase_rules";
+
+  if (!isReadPreview && isReadOnlySession(sessionUser)) {
+    return res.status(403).json({
+      success: false,
+      error: "Pulse is read-only when logged in with a one-time password.",
+    });
+  }
+
+  const isSenior = Boolean(
+    sessionUser.isSenior ||
+      sessionUser.role === "Senior (Restricted)" ||
+      String(sessionUser.role || "").toLowerCase().includes("senior")
+  );
+  if (isSenior) {
+    return res.status(403).json({ success: false, error: "Forbidden: Senior users cannot access or modify salaries." });
+  }
+
+  const reqClientId = String(body.clientId || "").trim();
+  const reqClientSheetId = String(body.clientSheetId || "").trim();
+  const reqClientName = String(body.clientName || "").trim();
+
+  if (!reqClientId && !reqClientSheetId) {
+    return res.status(400).json({ success: false, error: "Missing required clientId." });
+  }
+
+  const isSysAdmin = Boolean(!sessionUser.isReadOnly && (sessionUser.isAdmin || sessionUser.role === "Admin"));
+  let sheets = null;
+  let verifiedClientName = "";
+  let cleanClientSheetId = "";
+
+  try {
+    sheets = await getSheetsClient();
+    const auth = await resolveAuthorizedApiTenant(sessionUser, {
+      clientId: reqClientId,
+      clientSheetId: reqClientSheetId,
+      clientName: reqClientName,
+      sheets,
+    });
+    if (!auth.authorized) {
+      return res.status(auth.status || 403).json({
+        success: false,
+        error: isSysAdmin ? auth.error : sanitizeSpreadsheetTerms(auth.error || "Access denied."),
+      });
+    }
+    verifiedClientName = auth.clientName;
+    cleanClientSheetId = auth.clientSheetId;
+
+    const liveGate = await assertClientPortalLive(sessionUser, verifiedClientName, res);
+    if (!liveGate.allowed) return;
+
+    const invalidateAllCaches = async () => {
+      try {
+        const sbCtx = await import("../../../services/masterEngineService.js")
+          .then(({ resolveSupabaseSheetContext }) =>
+            resolveSupabaseSheetContext({ clientName: verifiedClientName, spreadsheetId: cleanClientSheetId })
+          )
+          .catch(() => null);
+        await invalidatePmaClientCache(cleanClientSheetId, sbCtx?.masterSheetId || null, [
+          "outgoings",
+          "expenses",
+          "salaries",
+          "nbtofind",
+          "budget",
+          "views",
+          "dashboard",
+          "performance",
+          "cash",
+          "jobs",
+        ]);
+      } catch (cacheErr) {
+        console.warn("Cache invalidation warning:", cacheErr?.message);
+      }
+    };
+
+    if (action === "add_employee") {
+      const rawEmp = body.employeeData && typeof body.employeeData === "object" ? body.employeeData : null;
+      if (!rawEmp) {
+        return res.status(400).json({ success: false, error: "Employee details are required." });
+      }
+      const cleanName = sanitizeFormulaInput(String(rawEmp.name || "").trim());
+      if (!cleanName) {
+        return res.status(400).json({ success: false, error: "Employee name is required." });
+      }
+      if (cleanName.length > 150) {
+        return res.status(400).json({ success: false, error: "Employee name must be 150 characters or fewer." });
+      }
+      const delRaw = String(rawEmp.deliveryPct ?? "0%").replace(/%/g, "").trim();
+      const delNum = delRaw === "" ? 0 : Number(delRaw);
+      if (!Number.isFinite(delNum) || delNum < 0 || delNum > 100) {
+        return res.status(400).json({ success: false, error: "Delivery % must be between 0 and 100." });
+      }
+
+      const tki = auth.clientId ? await loadTenantKeyInfo(auth.clientId).catch(() => null) : null;
+      const thousandsSep = tki?.thousands_separator || (String(tki?.currency_symbol || "").trim() === "€" ? "." : ",");
+      const normalizeNumStr = (v) => {
+        if (typeof v === "string" && thousandsSep === ".") {
+          const s = v.trim();
+          if (s && !s.startsWith("=") && !s.startsWith("'")) {
+            return sanitizeFormulaInput(normalizeLocalizedNumericString_(s, thousandsSep), thousandsSep);
+          }
+        }
+        return sanitizeFormulaInput(v ?? "", thousandsSep);
+      };
+
+      const cleanEmp = {
+        name: cleanName,
+        role: sanitizeFormulaInput(String(rawEmp.role || "").trim(), thousandsSep),
+        fteSalary: normalizeNumStr(rawEmp.fteSalary ?? "0"),
+        fte: normalizeNumStr(rawEmp.fte ?? "1.00"),
+        startDate: sanitizeFormulaInput(String(rawEmp.startDate || "").trim(), thousandsSep),
+        endDate: sanitizeFormulaInput(String(rawEmp.endDate || "").trim(), thousandsSep),
+        deliveryPct: `${Math.round(delNum * 100) / 100}%`,
+        studentLoan: String(rawEmp.studentLoan || "").toLowerCase().startsWith("y") ? "Yes" : "No",
+        pension: String(rawEmp.pension || "").toLowerCase().startsWith("y") ? "Yes" : "No",
+      };
+
+      const result = await saveEmployeeData({
+        clientSheetId: cleanClientSheetId,
+        clientName: verifiedClientName,
+        sheetRow: null,
+        employeeUuid: null,
+        employeeData: cleanEmp,
+        sessionUser,
+      });
+      await invalidateAllCaches();
+      return res.status(200).json({
+        success: true,
+        employeeUuid: result.employeeUuid || null,
+        message: "Employee added successfully.",
+      });
+    }
+
+    if (action === "delete_employee") {
+      const empUuid = String(body.employeeUuid || "").trim();
+      if (!empUuid || !isUuidString(empUuid)) {
+        return res.status(400).json({ success: false, error: "A valid employee identifier is required." });
+      }
+      const result = await deleteEmployeeData({
+        clientSheetId: cleanClientSheetId,
+        clientName: verifiedClientName,
+        sheetRow: null,
+        employeeUuid: empUuid,
+        sessionUser,
+      });
+      await invalidateAllCaches();
+      return res.status(200).json({
+        success: true,
+        deletedName: result.deletedName || "Employee",
+        message: result.message || "Employee removed.",
+      });
+    }
+
+    if (action === "save_salary_increase_rules") {
+      const rules = Array.isArray(body.rules) ? body.rules : null;
+      if (!rules || rules.length > 200) {
+        return res.status(400).json({ success: false, error: "rules must be an array of at most 200 items." });
+      }
+      const safeInbound = sanitizeInboundRulesForPortal(rules, isSysAdmin);
+      const result = await saveLiveSalaryIncreaseRules({
+        clientSheetId: cleanClientSheetId,
+        clientName: verifiedClientName,
+        rules: safeInbound,
+        sessionUser,
+      });
+      await invalidateAllCaches();
+      return res.status(200).json({
+        success: true,
+        salaryIncreaseRules: sanitizeRulesForPortal(result.salaryIncreaseRules, isSysAdmin),
+      });
+    }
+
+    if (action === "preview_pull_budget_salary_increase_rules") {
+      const result = await previewPullBudgetSalaryIncreaseRules({
+        clientSheetId: cleanClientSheetId,
+        clientName: verifiedClientName,
+      });
+      return res.status(200).json({
+        success: true,
+        sourceRules: sanitizeRulesForPortal(result.sourceRules, isSysAdmin),
+        totalSourceCount: result.totalSourceCount,
+      });
+    }
+
+    return res.status(400).json({ success: false, error: "Invalid action specified." });
+  } catch (err) {
+    console.error(`❌ /api/portal/salaries (action=${action}) error:`, err);
+    const status = Number.isInteger(err?.statusCode) && err.statusCode >= 400 && err.statusCode < 600 ? err.statusCode : 500;
+    return res.status(status).json({
+      success: false,
+      error: isSysAdmin ? err.message || "Salaries request failed." : sanitizeSpreadsheetTerms(err.message || "Salaries request failed."),
+    });
+  } finally {
+    if (verifiedClientName) {
+      await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, verifiedClientName).catch(() => {});
+    }
+  }
+}

@@ -18,6 +18,7 @@
 
 import { evaluateSemanticFormula } from "../semanticFormulaService.js";
 import { parseDateToExcelSerial } from "./jobVectors.js";
+import { resolveEffectiveSalaryForMonth } from "../../utils/budgetCalcHelper.js";
 
 if (typeof window !== "undefined") {
   throw new Error("calcEngine/salariesCalc.js is server-only and must not be imported in client code.");
@@ -198,18 +199,46 @@ export function computePayrollTaxesForMonthlySalary(
   };
 }
 
-function computeEmployeeForecastForMonth_(empCtx, mInfo, tbl) {
-  const { fteSalary, fte, startSerial, endSerial, hasStudentLoan, hasPension } = empCtx;
+function computeEmployeeForecastForMonth_(empCtx, mInfo, tbl, salaryIncreaseRules = []) {
+  const { fteSalary, fte, startSerial, endSerial, hasStudentLoan, hasPension, isSystemCommissionRow } = empCtx;
   const mStart = mInfo.startSerial;
   const mEnd = mInfo.endSerial;
   const daysInM = mInfo.daysInMonth;
 
   // Verbatim Salaries!L154 proration logic:
   if (!isEmployeeActiveInMonth(empCtx, mInfo)) {
-    return { active: false, salary: 0, ee_nic: 0, er_nic: 0, student_loan: 0, ee_pension: 0, er_pension: 0, paye: 0 };
+    return {
+      active: false,
+      hasSalaryIncrease: false,
+      effectiveFteSalary: fteSalary,
+      appliedIncreaseRules: [],
+      salary: 0,
+      ee_nic: 0,
+      er_nic: 0,
+      student_loan: 0,
+      ee_pension: 0,
+      er_pension: 0,
+      paye: 0,
+    };
   }
 
-  const baseMonthly = (fteSalary * fte) / 12;
+  let effectiveFteSalary = fteSalary;
+  let hasSalaryIncrease = false;
+  let appliedIncreaseRules = [];
+  if (!isSystemCommissionRow && Array.isArray(salaryIncreaseRules) && salaryIncreaseRules.length > 0 && fteSalary !== 0) {
+    const resolved = resolveEffectiveSalaryForMonth({
+      baseEquivSalary: fteSalary,
+      employeeId: empCtx.id || null,
+      sheetRow: empCtx.sheetRowNum || null,
+      monthStartSerial: mStart,
+      rules: salaryIncreaseRules,
+    });
+    effectiveFteSalary = resolved.effectiveSalary;
+    hasSalaryIncrease = resolved.hasIncrease;
+    appliedIncreaseRules = resolved.appliedRules || [];
+  }
+
+  const baseMonthly = (effectiveFteSalary * fte) / 12;
   let salary = 0;
   if (startSerial <= mStart && (endSerial === null || endSerial >= mEnd)) {
     salary = baseMonthly;
@@ -227,6 +256,9 @@ function computeEmployeeForecastForMonth_(empCtx, mInfo, tbl) {
   const taxes = computePayrollTaxesForMonthlySalary(salary, { hasStudentLoan, hasPension }, tbl);
   return {
     active: true,
+    hasSalaryIncrease,
+    effectiveFteSalary,
+    appliedIncreaseRules,
     ...taxes,
   };
 }
@@ -340,6 +372,7 @@ export function computeSalariesRollups({
   windowOffsetMonths = 0,
   eaActualsByYm = null,
   eaOpeningBalance = null,
+  salaryIncreaseRules = [],
 } = {}) {
   const getSummaryOverride_ = (mIdx, ym, fieldKey) => {
     if (!summaryOverrides || typeof summaryOverrides !== "object") return null;
@@ -385,6 +418,7 @@ export function computeSalariesRollups({
     id: emp.id || null,
     sheetRowNum: Number(emp.sheet_row_num) || 0,
     employeeName: String(emp.employee_name || "").trim(),
+    isSystemCommissionRow: Boolean(emp?.raw_scalars?._isSystemCommissionRow),
     fteSalary: resolveEmployeeScalar_(emp, "fte_salary", emp.fte_salary, 0),
     fte: resolveEmployeeScalar_(emp, "fte", emp.fte, 0),
     deliveryPct: resolveEmployeeScalar_(emp, "delivery_pct", emp.delivery_pct, 0),
@@ -416,7 +450,7 @@ export function computeSalariesRollups({
 
     for (let eIdx = 0; eIdx < empContexts.length; eIdx++) {
       const ctx = empContexts[eIdx];
-      const fc = computeEmployeeForecastForMonth_(ctx, mInfo, tbl);
+      const fc = computeEmployeeForecastForMonth_(ctx, mInfo, tbl, salaryIncreaseRules);
       const eff = {};
 
       for (const f of SAL_FIELDS) {

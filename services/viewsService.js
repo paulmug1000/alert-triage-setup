@@ -552,9 +552,11 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
       let budgetItemMetaByRow = {};
       let relBundleForTargets = null;
       let dash88RowForTargets = null;
+      let dashPrevRevRows = [];
+      let year0PrevRevRows = [];
       if (useRelReads && sbCtx?.clientId) {
         const sbAdmin = getSupabaseAdmin();
-        const [relBundle, kiCtx, tki, dash88Res] = await Promise.all([
+        const [relBundle, kiCtx, tki, dashRowsRes, y0RowsRes] = await Promise.all([
           preloadClientRelationalInputsBundle(sbCtx, { includeBudget: true }).catch(() => null),
           useRelFinReads
             ? loadRelationalKeyInfoContext(sbCtx).catch(() => null)
@@ -567,15 +569,25 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
           sbAdmin
             ? sbAdmin
                 .from("pulse_financial_statements")
-                .select("fy1_months, fy2_months, fy3_months, fy_months_by_index, raw_row")
+                .select("row_index, fy1_months, fy2_months, fy3_months, fy_months_by_index, raw_row")
                 .eq("client_id", sbCtx.clientId)
                 .eq("statement_type", "dashboard")
-                .eq("row_index", 88)
-                .maybeSingle()
-            : Promise.resolve({ data: null }),
+                .in("row_index", [1, 2, 9, 88])
+                .then((r) => r, () => ({ data: [] }))
+            : Promise.resolve({ data: [] }),
+          sbAdmin
+            ? sbAdmin
+                .from("pulse_year0_lines")
+                .select("row_index, fy0_months, raw_row")
+                .eq("client_id", sbCtx.clientId)
+                .in("row_index", [1, 9])
+                .then((r) => r, () => ({ data: [] }))
+            : Promise.resolve({ data: [] }),
         ]);
         relBundleForTargets = relBundle;
-        dash88RowForTargets = dash88Res?.data || null;
+        dashPrevRevRows = Array.isArray(dashRowsRes?.data) ? dashRowsRes.data : [];
+        year0PrevRevRows = Array.isArray(y0RowsRes?.data) ? y0RowsRes.data : [];
+        dash88RowForTargets = dashPrevRevRows.find((r) => Number(r?.row_index) === 88) || null;
         if (tki) {
           payrollTaxTable = extractPayrollTaxTable(tki.payroll_tax_tables);
           profitSharePct = Number(tki.profit_share_pct) || 0;
@@ -656,6 +668,69 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
         isIncomeMode,
       });
 
+      const parseRevNum_ = (v) => {
+        if (typeof v === "number") return Number.isFinite(v) ? v : null;
+        if (v === null || v === undefined || v === "") return null;
+        const n = Number(String(v).replace(/[£$€,\s]/g, ""));
+        return Number.isFinite(n) ? n : null;
+      };
+      const y0ByIdx = new Map((year0PrevRevRows || []).map((r) => [Number(r.row_index), r]));
+      const dashByIdx = new Map((dashPrevRevRows || []).map((r) => [Number(r.row_index), r]));
+      const y0Row1 = y0ByIdx.get(1);
+      const y0Row9 = y0ByIdx.get(9);
+      const dashRow1 = dashByIdx.get(1);
+      const dashRow2 = dashByIdx.get(2);
+      const dashRow9 = dashByIdx.get(9);
+
+      const derivePrevFyLabel_ = (fy0Label) => {
+        const m = String(fy0Label || "").match(/(\d{2})$/);
+        if (m) {
+          const prevNum = parseInt(m[1], 10) - 1;
+          return `FY${String((prevNum + 100) % 100).padStart(2, "0")}`;
+        }
+        return "Previous FY";
+      };
+
+      const prevFyRevenueByFyIdx = [0, 1, 2].map((fyIdx) => {
+        if (fyIdx === 0) {
+          const vals = Array.isArray(y0Row9?.fy0_months) ? y0Row9.fy0_months : [];
+          const hdrs = Array.isArray(y0Row1?.fy0_months) ? y0Row1.fy0_months : [];
+          const months = Array.from({ length: 12 }, (_, m) => {
+            const val = parseRevNum_(vals[m]);
+            const rawLbl = String(hdrs[m] || "").trim();
+            const fallbackLbl = fyConfigs[0]?.months?.[m]?.label ? String(fyConfigs[0].months[m].label).replace(/(\d{2})$/, (yy) => String((parseInt(yy, 10) + 99) % 100).padStart(2, "0")) : `M${m + 1}`;
+            return {
+              label: rawLbl || fallbackLbl,
+              value: val ?? 0,
+              isActual: val !== null,
+            };
+          });
+          return {
+            fyLabel: derivePrevFyLabel_(fyConfigs[0]?.label),
+            months,
+          };
+        }
+        const prop = fyIdx === 1 ? "fy1_months" : "fy2_months";
+        const vals = Array.isArray(dashRow9?.[prop]) ? dashRow9[prop] : [];
+        const statuses = Array.isArray(dashRow2?.[prop]) ? dashRow2[prop] : [];
+        const hdrs = Array.isArray(dashRow1?.[prop]) ? dashRow1[prop] : [];
+        const refCfg = fyConfigs[fyIdx - 1];
+        const months = Array.from({ length: 12 }, (_, m) => {
+          const val = parseRevNum_(vals[m]);
+          const lbl = String(hdrs[m] || refCfg?.months?.[m]?.label || `M${m + 1}`).trim();
+          const st = String(statuses[m] || "").trim().toLowerCase();
+          return {
+            label: lbl,
+            value: val ?? 0,
+            isActual: st === "actual",
+          };
+        });
+        return {
+          fyLabel: refCfg?.label || `FY${fyIdx}`,
+          months,
+        };
+      });
+
       return saveAndReturn({
         success: true,
         tab: "budget",
@@ -670,6 +745,7 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
         useGpMethod,
         budgetItemMetaByRow,
         clientTargets,
+        prevFyRevenueByFyIdx,
         matrix, // rows 0 to 252 (Budget rows 1 to 253)
       });
     }
@@ -687,7 +763,7 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
     bypassCache: Boolean(bypassCache),
     l1TtlSecs: 120,
     redisTtlSecs: 86400,
-    isValidPayload: (p) => Boolean(p && p.success),
+    isValidPayload: (p) => Boolean(p && p.success && (p.tab !== "budget" || Array.isArray(p.prevFyRevenueByFyIdx))),
     fetchFreshFn,
   });
 

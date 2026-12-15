@@ -2,6 +2,9 @@ import { resolveLiveSessionUser, getTrustedClientIp, checkRateLimit } from "../.
 import {
   getSalariesData,
   saveEmployeeData,
+  deleteEmployeeData,
+  saveLiveSalaryIncreaseRules,
+  previewPullBudgetSalaryIncreaseRules,
   saveSalaryAmountOverride,
   saveSalaryActualsBatch,
   copySalaryMonth,
@@ -102,10 +105,11 @@ export default async function handler(req, res) {
   // 3. POST Request: Save modifications
   if (req.method === "POST") {
     if (!assertTrustedOrigin(req, res)) return;
-    if (isReadOnlySession(sessionUser)) {
+    let { action, clientId = "", clientName, masterSheetId, clientSheetId } = req.body || {};
+    const isReadPreview = action === "preview_pull_budget_salary_increase_rules";
+    if (!isReadPreview && isReadOnlySession(sessionUser)) {
       return res.status(403).json({ success: false, error: "Read-only session cannot modify salaries." });
     }
-    let { action, clientId = "", clientName, masterSheetId, clientSheetId } = req.body || {};
 
     if (!clientId && !masterSheetId && !clientSheetId) {
       return res.status(400).json({
@@ -141,6 +145,43 @@ export default async function handler(req, res) {
           employeeUuid: employeeUuid || null,
           employeeData,
           sessionUser,
+        });
+        return res.status(200).json(result);
+      }
+
+      if (action === "delete_employee") {
+        const { sheetRow, employeeUuid } = req.body || {};
+        const result = await deleteEmployeeData({
+          masterSheetId,
+          clientSheetId,
+          clientName: clientName || "Client",
+          sheetRow: sheetRow !== undefined && sheetRow !== null ? parseInt(sheetRow, 10) : null,
+          employeeUuid: employeeUuid || null,
+          sessionUser,
+        });
+        return res.status(200).json(result);
+      }
+
+      if (action === "save_salary_increase_rules") {
+        const rules = Array.isArray(req.body?.rules) ? req.body.rules : null;
+        if (!rules || rules.length > 200) {
+          return res.status(400).json({ success: false, error: "rules must be an array of at most 200 items." });
+        }
+        const result = await saveLiveSalaryIncreaseRules({
+          masterSheetId,
+          clientSheetId,
+          clientName: clientName || "Client",
+          rules,
+          sessionUser,
+        });
+        return res.status(200).json(result);
+      }
+
+      if (action === "preview_pull_budget_salary_increase_rules") {
+        const result = await previewPullBudgetSalaryIncreaseRules({
+          masterSheetId,
+          clientSheetId,
+          clientName: clientName || "Client",
         });
         return res.status(200).json(result);
       }

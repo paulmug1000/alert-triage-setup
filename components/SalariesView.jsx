@@ -12,6 +12,7 @@ import PmaClientNoteBadge from "./PmaClientNoteBadge";
 import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { SalaryIncreasesModal } from "./budget/BudgetSalaryModals";
 import {
   aggregateSelectedMonths,
   computeDividendsSelectedTotals,
@@ -342,7 +343,7 @@ export default function SalariesView({
   const isAdmin = Boolean(!user?.isReadOnly && (user?.isAdmin || user?.role === "Admin" || user?.role === "ClientManager"));
   const isSysAdmin = Boolean(!user?.isReadOnly && (user?.isAdmin || user?.role === "Admin"));
   const canEditDividends = Boolean(!user?.isReadOnly && isAdmin);
-  const { getCachedClientData, setCachedClientData, getInFlightPrefetch, resolveClientCacheKey } = useAppGlobals();
+  const { getCachedClientData, setCachedClientData, invalidateCachedClientData, getInFlightPrefetch, resolveClientCacheKey } = useAppGlobals();
   const getClientId = useCallback(
     (c) => (resolveClientCacheKey ? resolveClientCacheKey(c) : String(c?.clientId || "").trim()),
     [resolveClientCacheKey]
@@ -390,7 +391,9 @@ export default function SalariesView({
   const periodPickerRef = useRef(null);
   const [employeeSearch, setEmployeeSearch] = useState("");
   const [employeeTab, setEmployeeTab] = useState("all"); // "all" | "current" | "former"
+  const [employeeSort, setEmployeeSort] = useState({ key: "name", dir: "asc" });
   const [hoveredRowIndex, setHoveredRowIndex] = useState(null);
+  const [salaryIncreasesOpen, setSalaryIncreasesOpen] = useState(false);
 
   // Modals / Edit States
   const [editingEmployee, setEditingEmployee] = useState(null); // { sheetRow, employeeData }
@@ -725,6 +728,11 @@ export default function SalariesView({
   }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch]);
 
   useEffect(() => {
+    setEmployeeSort({ key: "name", dir: "asc" });
+    setSalaryIncreasesOpen(false);
+  }, [selectedClient?.clientId]);
+
+  useEffect(() => {
     if (selectedClient) {
       if (typeof window !== "undefined") {
         sessionStorage.setItem("pma_salaries_client", selectedClient.clientName);
@@ -748,6 +756,7 @@ export default function SalariesView({
       !editingForecastSalary &&
       !editingActuals &&
       !copyMonthModal &&
+      !salaryIncreasesOpen &&
       !editingDividendMonth &&
       !inlineDivEdit &&
       !editingDividendPct &&
@@ -1490,7 +1499,17 @@ export default function SalariesView({
     return parsed < today;
   }, []);
 
-  // Filtered employees for left table (only populated rows!)
+  const handleToggleEmployeeSort = useCallback((key) => {
+    setEmployeeSort((prev) => {
+      if (prev.key === key) {
+        return { key, dir: prev.dir === "asc" ? "desc" : "asc" };
+      }
+      const defaultAsc = key === "name" || key === "role" || key === "startDate" || key === "endDate";
+      return { key, dir: defaultAsc ? "asc" : "desc" };
+    });
+  }, []);
+
+  // Filtered and sorted employees for left table (only populated rows!)
   const { currentEmployees, formerEmployees, allPopulatedEmployees } = useMemo(() => {
     const list = (salariesData?.employees || []).filter(
       (e) => e.isPopulated && e.name && e.name.trim() !== ""
@@ -1515,12 +1534,92 @@ export default function SalariesView({
       }
     });
 
+    const dirMult = employeeSort.dir === "desc" ? -1 : 1;
+    const isDateCol = employeeSort.key === "startDate" || employeeSort.key === "endDate";
+    const isTextCol = employeeSort.key === "name" || employeeSort.key === "role";
+
+    const getEmpSortVal = (e) => {
+      switch (employeeSort.key) {
+        case "name":
+          return String(e.name || "").trim();
+        case "role":
+          return String(e.role || "").trim();
+        case "fteSalary":
+          return parseNum(e.fteSalary);
+        case "fte":
+          return parseNum(e.fte);
+        case "startDate": {
+          const dt = parseSheetDate(e.startDate);
+          return dt ? dt.getTime() : null;
+        }
+        case "endDate": {
+          const dt = parseSheetDate(e.endDate);
+          return dt ? dt.getTime() : null;
+        }
+        case "deliveryPct":
+          return parseDeliveryFraction(e.deliveryPct);
+        case "studentLoan":
+          return e.studentLoan === "Yes" ? 1 : 0;
+        case "pension":
+          return e.pension === "Yes" ? 1 : 0;
+        default:
+          return String(e.name || "").trim();
+      }
+    };
+
+    const compareEmps = (a, b) => {
+      const va = getEmpSortVal(a);
+      const vb = getEmpSortVal(b);
+      if (isDateCol) {
+        const aBlank = va === null || va === undefined;
+        const bBlank = vb === null || vb === undefined;
+        if (aBlank && !bBlank) return 1;
+        if (!aBlank && bBlank) return -1;
+        if (!aBlank && !bBlank && va !== vb) return (va - vb) * dirMult;
+      } else if (isTextCol) {
+        const aStr = String(va);
+        const bStr = String(vb);
+        if (employeeSort.key === "role") {
+          if (!aStr && bStr) return 1;
+          if (aStr && !bStr) return -1;
+        }
+        const cmp = aStr.localeCompare(bStr, undefined, { sensitivity: "base" });
+        if (cmp !== 0) return cmp * dirMult;
+      } else if (va !== vb) {
+        return ((Number(va) || 0) - (Number(vb) || 0)) * dirMult;
+      }
+      const nameCmp = String(a.name || "").localeCompare(String(b.name || ""), undefined, { sensitivity: "base" });
+      if (nameCmp !== 0) return nameCmp;
+      return (a.index ?? 0) - (b.index ?? 0);
+    };
+
+    current.sort(compareEmps);
+    former.sort(compareEmps);
+
     return {
       currentEmployees: current,
       formerEmployees: former,
       allPopulatedEmployees: [...current, ...former],
     };
-  }, [salariesData?.employees, employeeSearch, isFormerEmployee, isSysAdmin]);
+  }, [salariesData?.employees, employeeSearch, isFormerEmployee, isSysAdmin, employeeSort]);
+
+  const activeSalaryIncreaseRuleCount = useMemo(() => {
+    const rules = Array.isArray(salariesData?.salaryIncreaseRules) ? salariesData.salaryIncreaseRules : [];
+    return rules.filter((r) => r && r.enabled !== false).length;
+  }, [salariesData?.salaryIncreaseRules]);
+
+  const liveSalaryIncreaseEmployees = useMemo(() => {
+    return (salariesData?.employees || [])
+      .filter((e) => e.isPopulated && String(e.name || "").trim() !== "" && !e.isSystemCommissionRow)
+      .map((e) => ({
+        employeeId: e.employeeUuid || null,
+        sheetRow: e.sheetRow ?? null,
+        name: e.name,
+        fteSalary: parseNum(e.fteSalary),
+        fte: parseFloat(e.fte) || 1,
+      }))
+      .sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""), undefined, { sensitivity: "base" }));
+  }, [salariesData?.employees]);
 
   // Filtered month / period amounts for right table (only populated rows WITH non-zero amounts!)
   const activeMonthAmounts = useMemo(() => {
@@ -1941,7 +2040,7 @@ export default function SalariesView({
   };
 
   // Helper to render an employee row
-  const renderEmployeeRow = (emp, isFormer = false) => {
+  const renderEmployeeRow = (emp, isFormer = false, rowIdx = 0) => {
     const isHovered = hoveredRowIndex === emp.index;
     return (
       <tr
@@ -1951,14 +2050,13 @@ export default function SalariesView({
         style={{
           background: isHovered
             ? "#f0f7ff"
-            : emp.index % 2 === 0
+            : rowIdx % 2 === 0
               ? "#ffffff"
               : "#fafafa",
           borderBottom: "1px solid #f1f5f9",
           transition: "background 0.1s",
         }}
       >
-        <td style={{ padding: "5px 4px", color: "#94a3b8", fontWeight: 600, fontSize: "11px" }}>{isSysAdmin ? emp.sheetRow : emp.index + 1}</td>
         <td style={{ position: "relative", padding: "5px 5px", fontWeight: 600, color: isFormer ? "#475569" : "#1e293b", whiteSpace: "normal", wordBreak: "break-word", lineHeight: 1.25, maxWidth: "115px", minWidth: "75px" }}>
           <CellNoteIndicator note={emp.notes?.name} />
           <div style={{ display: "flex", alignItems: "center", gap: "4px", flexWrap: "wrap" }}>
@@ -2167,27 +2265,64 @@ export default function SalariesView({
             </button>
 
             {isAdmin && (
-              <button
-                type="button"
-                onClick={handleAddEmployee}
-                disabled={loading || saving || !salariesData}
-                style={{
-                  padding: "7px 14px",
-                  background: "#0047AB",
-                  border: "1px solid #0047AB",
-                  borderRadius: "6px",
-                  fontSize: "13px",
-                  fontWeight: 600,
-                  color: "#ffffff",
-                  cursor: "pointer",
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "6px",
-                  boxShadow: "0 1px 2px rgba(0,0,0,0.1)",
-                }}
-              >
-                <span>+ Add employee</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => setSalaryIncreasesOpen(true)}
+                  disabled={loading || saving || !salariesData}
+                  style={{
+                    padding: "7px 14px",
+                    background: activeSalaryIncreaseRuleCount > 0 ? "#312e81" : "#ffffff",
+                    border: "1px solid #4338ca",
+                    borderRadius: "6px",
+                    fontSize: "13px",
+                    fontWeight: 600,
+                    color: activeSalaryIncreaseRuleCount > 0 ? "#ffffff" : "#312e81",
+                    cursor: loading || saving || !salariesData ? "not-allowed" : "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "6px",
+                    boxShadow: "0 1px 2px rgba(0,0,0,0.06)",
+                  }}
+                >
+                  <span>Salary increases</span>
+                  {activeSalaryIncreaseRuleCount > 0 && (
+                    <span
+                      style={{
+                        background: "#c7d2fe",
+                        color: "#1e1b4b",
+                        borderRadius: "10px",
+                        padding: "0 6px",
+                        fontSize: "11px",
+                        fontWeight: 700,
+                      }}
+                    >
+                      {activeSalaryIncreaseRuleCount}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleAddEmployee}
+                  disabled={loading || saving || !salariesData}
+                  style={{
+                    padding: "7px 14px",
+                    background: "#0047AB",
+                    border: "1px solid #0047AB",
+                    borderRadius: "6px",
+                    fontSize: "13px",
+                    fontWeight: 600,
+                    color: "#ffffff",
+                    cursor: "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "6px",
+                    boxShadow: "0 1px 2px rgba(0,0,0,0.1)",
+                  }}
+                >
+                  <span>+ Add employee</span>
+                </button>
+              </>
             )}
           </div>
         )}
@@ -2393,23 +2528,110 @@ export default function SalariesView({
                   style={{ width: "100%", borderCollapse: "collapse", fontSize: "11.5px", textAlign: "left" }}
                 >
                   <thead>
-                    <tr style={{ background: "#f1f5f9", position: "sticky", top: 0, zIndex: 10, borderBottom: "1px solid #cbd5e1" }}>
-                      <th style={{ padding: "6px 4px", fontWeight: 700, color: "#475569", width: "24px" }}>#</th>
-                      <th style={{ padding: "6px 5px", fontWeight: 700, color: "#475569", maxWidth: "115px" }}>Name</th>
-                      <th style={{ padding: "6px 5px", fontWeight: 700, color: "#475569", maxWidth: "105px" }}>Role</th>
-                      <th style={{ padding: "6px 4px", fontWeight: 700, color: "#475569", textAlign: "right", whiteSpace: "nowrap" }}>FTE salary</th>
-                      <th style={{ padding: "6px 3px", fontWeight: 700, color: "#475569", textAlign: "center" }}>FTE</th>
-                      <th style={{ padding: "6px 4px", fontWeight: 700, color: "#475569" }}>Start</th>
-                      <th style={{ padding: "6px 4px", fontWeight: 700, color: "#475569" }}>End</th>
-                      <th style={{ padding: "6px 3px", fontWeight: 700, color: "#475569", textAlign: "center", whiteSpace: "nowrap" }}>Del %</th>
-                      <th style={{ padding: "6px 3px", fontWeight: 700, color: "#475569", textAlign: "center" }}>Loan</th>
-                      <th style={{ padding: "6px 3px", fontWeight: 700, color: "#475569", textAlign: "center" }}>Pens</th>
-                      {isAdmin && (
-                        <th style={{ padding: "6px 3px", fontWeight: 700, color: "#475569", textAlign: "center", width: "32px" }}>
-                          Edit
-                        </th>
-                      )}
-                    </tr>
+                    {(() => {
+                      const renderEmpSort = (key) =>
+                        employeeSort.key === key ? (
+                          <span style={{ fontSize: "9px", marginLeft: "3px", color: "#0047AB" }}>
+                            {employeeSort.dir === "asc" ? "▲" : "▼"}
+                          </span>
+                        ) : null;
+                      const getEmpAriaSort = (key) =>
+                        employeeSort.key === key
+                          ? employeeSort.dir === "asc"
+                            ? "ascending"
+                            : "descending"
+                          : "none";
+                      return (
+                        <tr style={{ background: "#f1f5f9", position: "sticky", top: 0, zIndex: 10, borderBottom: "1px solid #cbd5e1" }}>
+                          <th
+                            onClick={() => handleToggleEmployeeSort("name")}
+                            aria-sort={getEmpAriaSort("name")}
+                            title="Sort by name"
+                            style={{ padding: "6px 5px", fontWeight: 700, color: "#475569", maxWidth: "115px", cursor: "pointer", userSelect: "none", whiteSpace: "nowrap" }}
+                          >
+                            <span>Name</span>
+                            {renderEmpSort("name")}
+                          </th>
+                          <th
+                            onClick={() => handleToggleEmployeeSort("role")}
+                            aria-sort={getEmpAriaSort("role")}
+                            title="Sort by role"
+                            style={{ padding: "6px 5px", fontWeight: 700, color: "#475569", maxWidth: "105px", cursor: "pointer", userSelect: "none", whiteSpace: "nowrap" }}
+                          >
+                            <span>Role</span>
+                            {renderEmpSort("role")}
+                          </th>
+                          <th
+                            onClick={() => handleToggleEmployeeSort("fteSalary")}
+                            aria-sort={getEmpAriaSort("fteSalary")}
+                            title="Sort by FTE salary"
+                            style={{ padding: "6px 4px", fontWeight: 700, color: "#475569", textAlign: "right", whiteSpace: "nowrap", cursor: "pointer", userSelect: "none" }}
+                          >
+                            <span>FTE salary</span>
+                            {renderEmpSort("fteSalary")}
+                          </th>
+                          <th
+                            onClick={() => handleToggleEmployeeSort("fte")}
+                            aria-sort={getEmpAriaSort("fte")}
+                            title="Sort by FTE"
+                            style={{ padding: "6px 3px", fontWeight: 700, color: "#475569", textAlign: "center", cursor: "pointer", userSelect: "none", whiteSpace: "nowrap" }}
+                          >
+                            <span>FTE</span>
+                            {renderEmpSort("fte")}
+                          </th>
+                          <th
+                            onClick={() => handleToggleEmployeeSort("startDate")}
+                            aria-sort={getEmpAriaSort("startDate")}
+                            title="Sort by start date"
+                            style={{ padding: "6px 4px", fontWeight: 700, color: "#475569", cursor: "pointer", userSelect: "none", whiteSpace: "nowrap" }}
+                          >
+                            <span>Start</span>
+                            {renderEmpSort("startDate")}
+                          </th>
+                          <th
+                            onClick={() => handleToggleEmployeeSort("endDate")}
+                            aria-sort={getEmpAriaSort("endDate")}
+                            title="Sort by end date"
+                            style={{ padding: "6px 4px", fontWeight: 700, color: "#475569", cursor: "pointer", userSelect: "none", whiteSpace: "nowrap" }}
+                          >
+                            <span>End</span>
+                            {renderEmpSort("endDate")}
+                          </th>
+                          <th
+                            onClick={() => handleToggleEmployeeSort("deliveryPct")}
+                            aria-sort={getEmpAriaSort("deliveryPct")}
+                            title="Sort by delivery %"
+                            style={{ padding: "6px 3px", fontWeight: 700, color: "#475569", textAlign: "center", whiteSpace: "nowrap", cursor: "pointer", userSelect: "none" }}
+                          >
+                            <span>Del %</span>
+                            {renderEmpSort("deliveryPct")}
+                          </th>
+                          <th
+                            onClick={() => handleToggleEmployeeSort("studentLoan")}
+                            aria-sort={getEmpAriaSort("studentLoan")}
+                            title="Sort by student loan"
+                            style={{ padding: "6px 3px", fontWeight: 700, color: "#475569", textAlign: "center", cursor: "pointer", userSelect: "none", whiteSpace: "nowrap" }}
+                          >
+                            <span>Loan</span>
+                            {renderEmpSort("studentLoan")}
+                          </th>
+                          <th
+                            onClick={() => handleToggleEmployeeSort("pension")}
+                            aria-sort={getEmpAriaSort("pension")}
+                            title="Sort by pension"
+                            style={{ padding: "6px 3px", fontWeight: 700, color: "#475569", textAlign: "center", cursor: "pointer", userSelect: "none", whiteSpace: "nowrap" }}
+                          >
+                            <span>Pens</span>
+                            {renderEmpSort("pension")}
+                          </th>
+                          {isAdmin && (
+                            <th style={{ padding: "6px 3px", fontWeight: 700, color: "#475569", textAlign: "center", width: "32px" }}>
+                              Edit
+                            </th>
+                          )}
+                        </tr>
+                      );
+                    })()}
                   </thead>
                   <tbody>
                     {/* Mode 1: Tab === 'all' -> Render Current, then Former */}
@@ -2418,7 +2640,7 @@ export default function SalariesView({
                         {/* Current Employees Header */}
                         <tr style={{ background: "#f0fdf4", borderBottom: "2px solid #bbf7d0" }}>
                           <td
-                            colSpan={isAdmin ? 11 : 10}
+                            colSpan={isAdmin ? 10 : 9}
                             style={{
                               padding: "8px 12px",
                               fontSize: "12px",
@@ -2436,23 +2658,23 @@ export default function SalariesView({
                         </tr>
                         {currentEmployees.length === 0 ? (
                           <tr>
-                            <td colSpan={isAdmin ? 11 : 10} style={{ padding: "16px", textAlign: "center", color: "#94a3b8", fontStyle: "italic" }}>
+                            <td colSpan={isAdmin ? 10 : 9} style={{ padding: "16px", textAlign: "center", color: "#94a3b8", fontStyle: "italic" }}>
                               No current employees found
                             </td>
                           </tr>
                         ) : (
-                          currentEmployees.map((emp) => renderEmployeeRow(emp, false))
+                          currentEmployees.map((emp, idx) => renderEmployeeRow(emp, false, idx))
                         )}
 
                         {/* Spacer / divider between current and former employees */}
                         <tr style={{ height: "16px", background: "#ffffff" }}>
-                          <td colSpan={isAdmin ? 11 : 10} style={{ height: "16px", border: "none", background: "#ffffff", padding: 0 }} />
+                          <td colSpan={isAdmin ? 10 : 9} style={{ height: "16px", border: "none", background: "#ffffff", padding: 0 }} />
                         </tr>
 
                         {/* Former Employees Header */}
                         <tr style={{ background: "#f1f5f9", borderTop: "1px solid #cbd5e1", borderBottom: "2px solid #cbd5e1" }}>
                           <td
-                            colSpan={isAdmin ? 11 : 10}
+                            colSpan={isAdmin ? 10 : 9}
                             style={{
                               padding: "8px 12px",
                               fontSize: "12px",
@@ -2470,12 +2692,12 @@ export default function SalariesView({
                         </tr>
                         {formerEmployees.length === 0 ? (
                           <tr>
-                            <td colSpan={isAdmin ? 11 : 10} style={{ padding: "16px", textAlign: "center", color: "#94a3b8", fontStyle: "italic" }}>
+                            <td colSpan={isAdmin ? 10 : 9} style={{ padding: "16px", textAlign: "center", color: "#94a3b8", fontStyle: "italic" }}>
                               No former employees
                             </td>
                           </tr>
                         ) : (
-                          formerEmployees.map((emp) => renderEmployeeRow(emp, true))
+                          formerEmployees.map((emp, idx) => renderEmployeeRow(emp, true, idx))
                         )}
                       </>
                     )}
@@ -2485,12 +2707,12 @@ export default function SalariesView({
                       <>
                         {currentEmployees.length === 0 ? (
                           <tr>
-                            <td colSpan={isAdmin ? 11 : 10} style={{ padding: "20px", textAlign: "center", color: "#94a3b8", fontStyle: "italic" }}>
+                            <td colSpan={isAdmin ? 10 : 9} style={{ padding: "20px", textAlign: "center", color: "#94a3b8", fontStyle: "italic" }}>
                               No current employees found
                             </td>
                           </tr>
                         ) : (
-                          currentEmployees.map((emp) => renderEmployeeRow(emp, false))
+                          currentEmployees.map((emp, idx) => renderEmployeeRow(emp, false, idx))
                         )}
                       </>
                     )}
@@ -2500,12 +2722,12 @@ export default function SalariesView({
                       <>
                         {formerEmployees.length === 0 ? (
                           <tr>
-                            <td colSpan={isAdmin ? 11 : 10} style={{ padding: "20px", textAlign: "center", color: "#94a3b8", fontStyle: "italic" }}>
+                            <td colSpan={isAdmin ? 10 : 9} style={{ padding: "20px", textAlign: "center", color: "#94a3b8", fontStyle: "italic" }}>
                               No former employees found
                             </td>
                           </tr>
                         ) : (
-                          formerEmployees.map((emp) => renderEmployeeRow(emp, true))
+                          formerEmployees.map((emp, idx) => renderEmployeeRow(emp, true, idx))
                         )}
                       </>
                     )}
@@ -3638,7 +3860,15 @@ export default function SalariesView({
                             </td>
                             <td style={{ padding: "6px 8px", textAlign: "center", whiteSpace: "nowrap" }}>
                                 <span
-                                  title={ea.hasCommissionForecast ? commTooltip : undefined}
+                                  title={
+                                    ea.hasCommissionForecast
+                                      ? commTooltip
+                                      : ea.isPlannedIncrease
+                                        ? ea.plannedIncreaseFteSalary != null
+                                          ? `Planned salary increase (FTE salary: ${formatSignedCurrency(ea.plannedIncreaseFteSalary, monthCurrencySym)})`
+                                          : "Planned salary increase"
+                                        : undefined
+                                  }
                                   style={{
                                     display: "inline-block",
                                     padding: "1px 6px",
@@ -3647,12 +3877,12 @@ export default function SalariesView({
                                     fontWeight: 700,
                                     background: ea.isActual
                                       ? "#dcfce7"
-                                      : hasManualOverride || ea.hasCommissionForecast
+                                      : hasManualOverride || ea.hasCommissionForecast || ea.isPlannedIncrease
                                         ? "#e0e7ff"
                                         : "#eff6ff",
                                     color: ea.isActual
                                       ? "#166534"
-                                      : hasManualOverride || ea.hasCommissionForecast
+                                      : hasManualOverride || ea.hasCommissionForecast || ea.isPlannedIncrease
                                         ? "#3730a3"
                                         : "#2563eb",
                                   }}
@@ -3663,7 +3893,9 @@ export default function SalariesView({
                                       ? "Edited forecast"
                                       : ea.hasCommissionForecast
                                         ? "Forecast + comm."
-                                        : "Forecast"}
+                                        : ea.isPlannedIncrease
+                                          ? "Planned increase"
+                                          : "Forecast"}
                                 </span>
                               {canEditActualRow && (
                                 <button
@@ -6517,6 +6749,30 @@ export default function SalariesView({
           </div>
         );
       })()}
+
+      {isAdmin && (
+        <SalaryIncreasesModal
+          isOpen={salaryIncreasesOpen}
+          onClose={() => setSalaryIncreasesOpen(false)}
+          selectedClient={selectedClient}
+          employees={liveSalaryIncreaseEmployees}
+          rules={salariesData?.salaryIncreaseRules || []}
+          payrollTaxTable={salariesData?.payrollTaxTable}
+          currencySymbol={monthCurrencySym}
+          formatMoney2={(v) => formatSignedCurrency(v, monthCurrencySym)}
+          isSysAdmin={isSysAdmin}
+          mode="live"
+          surface="pma"
+          onSaved={() => {
+            const targetKey = getClientId(selectedClient);
+            if (targetKey && invalidateCachedClientData) {
+              invalidateCachedClientData(targetKey, ["salaries", "outgoings", "expenses", "nbtofind", "budget", "views", "dashboard", "cash"]);
+            }
+            showSuccess("Saved planned salary increase rules");
+            if (selectedClient) fetchSalaries(selectedClient, true, true);
+          }}
+        />
+      )}
 
       <FormulaOverrideConfirmModal
         isOpen={Boolean(formulaOverridePrompt)}

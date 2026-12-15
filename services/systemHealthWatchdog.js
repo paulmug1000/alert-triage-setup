@@ -2218,9 +2218,12 @@ export async function getSystemHealthSummary({ bypassCache = false, sb: sbOverri
     });
   }
 
-function formatTestClientParityDetail_(clientName, entry) {
-  if (!entry || typeof entry !== "object") return `${clientName} parity drift detected.`;
-  if (entry.error) return `${clientName}: read error (${String(entry.error).slice(0, 120)}).`;
+function formatParityClientDetail_(clientName, entry, { withPeriod = true } = {}) {
+  if (!entry || typeof entry !== "object") return withPeriod ? `${clientName} parity drift detected.` : clientName;
+  if (entry.error) {
+    const errText = `${clientName}: read error (${String(entry.error).slice(0, 120)})`;
+    return withPeriod ? `${errText}.` : errText;
+  }
   const parts = [];
   if (Number(entry.dashboardMismatchCount) > 0) parts.push(`Dashboard=${entry.dashboardMismatchCount}`);
   if (Number(entry.cashMismatchCount) > 0) parts.push(`Cashflow=${entry.cashMismatchCount}`);
@@ -2228,11 +2231,14 @@ function formatTestClientParityDetail_(clientName, entry) {
   const tabsText = Array.isArray(entry.tabs) && entry.tabs.length > 0 ? entry.tabs.join(", ") : "";
   const totalCount = Number(entry.totalMismatchCount || 0);
   const firstSample = Array.isArray(entry.sampleMismatches) && entry.sampleMismatches.length > 0 ? entry.sampleMismatches[0] : null;
+  if (parts.length === 0 && !totalCount && !tabsText && !firstSample) {
+    return clientName;
+  }
   const sampleText = firstSample
     ? ` (e.g. ${firstSample.tab ? `${firstSample.tab}!` : ""}${firstSample.cell || firstSample.rowLabel || "cell"}: Sheet=${firstSample.sheetValue} vs Pulse=${firstSample.supabaseValue})`
     : "";
   const breakdown = parts.length > 0 ? parts.join(", ") : `${totalCount} cell diff(s)${tabsText ? ` on ${tabsText}` : ""}`;
-  return `${clientName} (${breakdown})${sampleText}.`;
+  return `${clientName} (${breakdown})${sampleText}${withPeriod ? "." : ""}`;
 }
 
   const parityMismatchClientsObj =
@@ -2246,6 +2252,10 @@ function formatTestClientParityDetail_(clientName, entry) {
   const parityMismatchClientKeys = Object.keys(parityMismatchClientsObj).filter(
     (k) => !isTestWatchdogClient_(k)
   );
+  const parityPendingProdKeys = Object.keys(parityPendingClientsObj).filter(
+    (k) => !isTestWatchdogClient_(k) && !parityMismatchClientKeys.includes(k)
+  );
+  const allProdParityKeys = [...parityMismatchClientKeys, ...parityPendingProdKeys];
   const testParityClientKeys = Object.keys(parityMismatchClientsObj).filter((k) =>
     isTestWatchdogClient_(k)
   );
@@ -2260,12 +2270,26 @@ function formatTestClientParityDetail_(clientName, entry) {
 
   const rawReportedMismatchCount = Number(parityState?.mismatchClientsCount) || 0;
   const parityMismatchCount = hasSplitParityCounts
-    ? Math.max(Number(parityState?.productionMismatchClientsCount) || 0, parityMismatchClientKeys.length)
-    : allTestParityKeys.length > 0 && parityMismatchClientKeys.length === 0
+    ? Math.max(Number(parityState?.productionMismatchClientsCount) || 0, allProdParityKeys.length)
+    : allTestParityKeys.length > 0 && allProdParityKeys.length === 0
       ? Math.max(0, rawReportedMismatchCount - allTestParityKeys.length)
-      : Math.max(rawReportedMismatchCount, parityMismatchClientKeys.length);
+      : Math.max(rawReportedMismatchCount, allProdParityKeys.length);
 
   if (parityMismatchCount > 0) {
+    let prodDetail = `Reported mismatchClientsCount=${parityMismatchCount}.`;
+    if (allProdParityKeys.length > 0) {
+      const formatted =
+        allProdParityKeys.length <= 3
+          ? allProdParityKeys
+              .map((k) =>
+                formatParityClientDetail_(k, parityMismatchClientsObj[k] || parityPendingClientsObj[k] || null, {
+                  withPeriod: false,
+                })
+              )
+              .join("; ")
+          : `${allProdParityKeys.slice(0, 6).join(", ")}${allProdParityKeys.length > 6 ? ` (+${allProdParityKeys.length - 6} more)` : ""}`;
+      prodDetail = `Clients with parity mismatches: ${formatted}.`;
+    }
     issues.push({
       id: "parity_monitor_mismatch",
       severity: "warning",
@@ -2273,10 +2297,7 @@ function formatTestClientParityDetail_(clientName, entry) {
       immediateEmail: true,
       needsEmail: true,
       title: `Hourly parity monitor detected drift across ${parityMismatchCount} client(s)`,
-      detail:
-        parityMismatchClientKeys.length > 0
-          ? `Clients with parity mismatches: ${parityMismatchClientKeys.slice(0, 6).join(", ")}${parityMismatchClientKeys.length > 6 ? ` (+${parityMismatchClientKeys.length - 6} more)` : ""}.`
-          : `Reported mismatchClientsCount=${parityMismatchCount}.`,
+      detail: prodDetail,
     });
   }
 
@@ -2287,7 +2308,7 @@ function formatTestClientParityDetail_(clientName, entry) {
     const testNames = allTestParityKeys.length > 0 ? allTestParityKeys : ["APPTEST"];
     const details = testNames.map((k) => {
       const entry = parityMismatchClientsObj[k] || parityPendingClientsObj[k] || null;
-      return formatTestClientParityDetail_(k, entry);
+      return formatParityClientDetail_(k, entry, { withPeriod: true });
     });
     issues.push({
       id: "test_client_parity_mismatch",

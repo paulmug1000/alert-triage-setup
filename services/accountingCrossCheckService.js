@@ -1596,6 +1596,10 @@ export async function evaluateClientAccountingCrossCheck(
       ? rawSalRollupsMeta.eaOpeningBalance
       : null;
 
+  const liveSalaryIncreaseRules = Array.isArray(rawSalRollupsMeta?.salaryIncreaseRules)
+    ? rawSalRollupsMeta.salaryIncreaseRules
+    : [];
+
   let salariesResult = null;
   const pulseEmployees = Array.isArray(employeesRes?.data) ? employeesRes.data : [];
   if (pulseEmployees.length > 0 && Array.isArray(fyCalendar?.months) && fyCalendar.months.length > 0) {
@@ -1606,6 +1610,7 @@ export async function evaluateClientAccountingCrossCheck(
         fyCalendar,
         eaActualsByYm,
         eaOpeningBalance,
+        salaryIncreaseRules: liveSalaryIncreaseRules,
       });
     } catch {
       salariesResult = null;

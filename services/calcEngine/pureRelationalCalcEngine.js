@@ -496,22 +496,34 @@ function extractOutgoingsExtraMeta_(
     txnsByYm.get(ym).push(t);
   }
 
+  const rollupYmToCol = new Map();
+  const hdrRow0 = rows["0"];
+  if (hdrRow0 && typeof hdrRow0 === "object") {
+    for (let bm = 0; bm < 36; bm++) {
+      const cStr = String(colIdxForMonth36(bm));
+      const hYm = parseRollupHeaderStartYm_(hdrRow0[cStr]);
+      if (hYm && !rollupYmToCol.has(hYm)) rollupYmToCol.set(hYm, cStr);
+    }
+  }
+
   for (let m = 0; m < len; m++) {
     const bm = m - windowOffsetMonths;
     const inActiveWindow = bm >= 0 && bm < 36;
     const colKey = inActiveWindow ? String(colIdxForMonth36(bm)) : null;
     const ym = fyCalendar?.months?.[m]?.ym || "";
+    const rollupColKey = rollupYmToCol.size > 0 ? (ym ? rollupYmToCol.get(ym) || null : null) : colKey;
+    const hasRollupCol = Boolean(rollupColKey);
 
     let inSum = 0;
     for (const it of nonOpIncomeItems) {
       inSum += resolveItemMonthVal(it, m, colKey);
     }
-    if (inActiveWindow) {
+    if (hasRollupCol) {
       for (let r0 = 261; r0 <= 270; r0++) {
         if (coveredNonOpRowNums.has(r0 + 1)) continue;
         const rr = rows[String(r0)];
-        if (rr && Object.prototype.hasOwnProperty.call(rr, colKey)) {
-          inSum += toNumOrZero(rr[colKey]);
+        if (rr && Object.prototype.hasOwnProperty.call(rr, rollupColKey)) {
+          inSum += toNumOrZero(rr[rollupColKey]);
         }
       }
     }
@@ -521,12 +533,12 @@ function extractOutgoingsExtraMeta_(
     for (const it of nonOpExpenseItems) {
       outSum += resolveItemMonthVal(it, m, colKey);
     }
-    if (inActiveWindow) {
+    if (hasRollupCol) {
       for (let r0 = 281; r0 <= 290; r0++) {
         if (coveredNonOpRowNums.has(r0 + 1)) continue;
         const rr = rows[String(r0)];
-        if (rr && Object.prototype.hasOwnProperty.call(rr, colKey)) {
-          outSum += toNumOrZero(rr[colKey]);
+        if (rr && Object.prototype.hasOwnProperty.call(rr, rollupColKey)) {
+          outSum += toNumOrZero(rr[rollupColKey]);
         }
       }
     }
@@ -538,10 +550,10 @@ function extractOutgoingsExtraMeta_(
       r300JsonByMonth[m] = serializeOutgoingPeriodTransactionsJson(monthTxns);
     } else if (vatRec?.is_reconciled) {
       r300JsonByMonth[m] = "[]";
-    } else if (inActiveWindow) {
+    } else if (hasRollupCol) {
       const r300 = rows["299"];
-      if (r300 && Object.prototype.hasOwnProperty.call(r300, colKey) && r300[colKey] !== "" && r300[colKey] !== null) {
-        r300JsonByMonth[m] = r300[colKey];
+      if (r300 && Object.prototype.hasOwnProperty.call(r300, rollupColKey) && r300[rollupColKey] !== "" && r300[rollupColKey] !== null) {
+        r300JsonByMonth[m] = r300[rollupColKey];
       }
     }
 
@@ -552,15 +564,15 @@ function extractOutgoingsExtraMeta_(
       if (vatRec.accrual_vat_actual !== null && vatRec.accrual_vat_actual !== undefined && vatRec.accrual_vat_actual !== "") {
         actualVatAccrualByMonth[m] = toNumOrZero(vatRec.accrual_vat_actual);
       }
-    } else if (inActiveWindow) {
+    } else if (hasRollupCol) {
       const r304 = rows["303"];
-      if (r304 && Object.prototype.hasOwnProperty.call(r304, colKey) && r304[colKey] !== "" && r304[colKey] !== null) {
-        actualVatCashByMonth[m] = toNumOrZero(r304[colKey]);
+      if (r304 && Object.prototype.hasOwnProperty.call(r304, rollupColKey) && r304[rollupColKey] !== "" && r304[rollupColKey] !== null) {
+        actualVatCashByMonth[m] = toNumOrZero(r304[rollupColKey]);
       }
 
       const r305 = rows["304"];
-      if (r305 && Object.prototype.hasOwnProperty.call(r305, colKey) && r305[colKey] !== "" && r305[colKey] !== null) {
-        actualVatAccrualByMonth[m] = toNumOrZero(r305[colKey]);
+      if (r305 && Object.prototype.hasOwnProperty.call(r305, rollupColKey) && r305[rollupColKey] !== "" && r305[rollupColKey] !== null) {
+        actualVatAccrualByMonth[m] = toNumOrZero(r305[rollupColKey]);
       }
     }
   }

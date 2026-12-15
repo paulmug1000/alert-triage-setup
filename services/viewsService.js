@@ -23,7 +23,7 @@ import {
 } from "./relationalViewsService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { buildClientHeaderYmLookups } from "./phase8BridgeLayoutService.js";
-import { extractPayrollTaxTable, formatBudgetDateDMmmYy, computeBudgetDefaultFyIndex, formatCleanFyLabel, isBudgetPerFyEnabled, mapBudgetColToCanonicalScalar } from "../utils/budgetCalcHelper.js";
+import { extractPayrollTaxTable, formatBudgetDateDMmmYy, formatBudgetMonthLabel, computeBudgetDefaultFyIndex, formatCleanFyLabel, isBudgetPerFyEnabled, mapBudgetColToCanonicalScalar } from "../utils/budgetCalcHelper.js";
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { buildClientTargetsViewPayload } from "./budgetPmaService.js";
 import {
@@ -737,7 +737,7 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
             const rawLbl = String(hdrs[m] || "").trim();
             const fallbackLbl = fyConfigs[0]?.months?.[m]?.label ? String(fyConfigs[0].months[m].label).replace(/(\d{2})$/, (yy) => String((parseInt(yy, 10) + 99) % 100).padStart(2, "0")) : `M${m + 1}`;
             return {
-              label: rawLbl || fallbackLbl,
+              label: formatBudgetMonthLabel(rawLbl || fallbackLbl, `M${m + 1}`),
               value: val ?? 0,
               isActual: val !== null,
             };
@@ -754,7 +754,7 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
         const refCfg = fyConfigs[fyIdx - 1];
         const months = Array.from({ length: 12 }, (_, m) => {
           const val = parseRevNum_(vals[m]);
-          const lbl = String(hdrs[m] || refCfg?.months?.[m]?.label || `M${m + 1}`).trim();
+          const lbl = formatBudgetMonthLabel(hdrs[m] || refCfg?.months?.[m]?.label, `M${m + 1}`);
           const st = String(statuses[m] || "").trim().toLowerCase();
           return {
             label: lbl,

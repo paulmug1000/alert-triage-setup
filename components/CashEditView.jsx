@@ -44,12 +44,15 @@ export function isCashCellEditable(rowNum, colIdx) {
 
   // 1. Whitelisted Single Override Cells
   if (rowNum === 4 && colIdx === 1) return true;  // B4
+  if (rowNum === 6 && colIdx === 1) return true;  // B6
   if (rowNum === 8 && colIdx === 1) return true;  // B8
   if (rowNum === 12 && colIdx === 1) return true; // B12
   if (rowNum === 16 && colIdx === 1) return true; // B16
   if (rowNum === 19 && colIdx === 1) return true; // B19
   if (rowNum === 21 && colIdx === 1) return true; // B21
   if (rowNum === 19 && colIdx === 9) return true; // J19
+  if (rowNum === 45 && colIdx === 1) return true; // B45
+  if (rowNum === 54 && colIdx === 1) return true; // B54
   if (rowNum === 61 && colIdx === 1) return true; // B61
   if (rowNum === 63 && colIdx === 1) return true; // B63
   if (rowNum === 61 && colIdx === 9) return true; // J61

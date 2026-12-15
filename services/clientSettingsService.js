@@ -2640,12 +2640,24 @@ async function saveClientSettingsRelational_({
   if (fyStartChanged) {
     const newDual = computeDualFyCalendars(nextTki);
     if (prevDual?.bridgeFyCalendar && newDual?.bridgeFyCalendar) {
+      const bridgeDm =
+        (newDual.bridgeFyCalendar.fyStartYear - prevDual.bridgeFyCalendar.fyStartYear) * 12 +
+        (newDual.bridgeFyCalendar.fyStartMonth1 - prevDual.bridgeFyCalendar.fyStartMonth1);
+      const pulseDm =
+        prevDual?.pulseFyCalendar && newDual?.pulseFyCalendar
+          ? (newDual.pulseFyCalendar.fyStartYear - prevDual.pulseFyCalendar.fyStartYear) * 12 +
+            (newDual.pulseFyCalendar.fyStartMonth1 - prevDual.pulseFyCalendar.fyStartMonth1)
+          : bridgeDm;
       await reprojectTenantBridgeInputsForCalendarChange({
         supabase: sb,
         ctx: sbCtx,
         oldBridgeCal: prevDual.bridgeFyCalendar,
         newBridgeCal: newDual.bridgeFyCalendar,
-        dy: 0,
+        deltaMonths: bridgeDm,
+        pulseDeltaMonths: pulseDm,
+        reanchorPerFyBudget: true,
+        oldPulseCal: prevDual?.pulseFyCalendar || null,
+        newPulseCal: newDual?.pulseFyCalendar || null,
       });
     }
     invalidateClientYmLookupsCache(sbCtx.clientId);
@@ -2928,6 +2940,7 @@ async function saveClientSettingsRelational_({
       clientId: sbCtx.clientId,
       clientName: resolvedName,
       persist: true,
+      forceRefreshHeaders: Boolean(fyStartChanged),
     });
     didPureRelRecalc = true;
   }

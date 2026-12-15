@@ -310,6 +310,26 @@ export function formatBudgetDateDMmmYy(val) {
   return `${day}-${mmm}-${yy}`;
 }
 
+export function formatBudgetMonthLabel(val, fallback = "") {
+  if (val === null || val === undefined || val === "") return fallback;
+  const s = String(val).trim();
+  if (!s) return fallback;
+  if (/^M\d{1,2}$/i.test(s)) return s;
+  const ymIso = s.match(/^(\d{4})-(\d{1,2})$/);
+  if (ymIso) {
+    const mo = Number(ymIso[2]);
+    if (mo >= 1 && mo <= 12) return `${SHORT_MONTHS[mo - 1]}-${ymIso[1].slice(-2)}`;
+  }
+  const serial = parseBudgetDateToSerial(val);
+  if (serial !== null) {
+    const dt = new Date(EXCEL_EPOCH_UTC_MS + serial * MS_PER_DAY);
+    if (!Number.isNaN(dt.getTime())) {
+      return `${SHORT_MONTHS[dt.getUTCMonth()]}-${String(dt.getUTCFullYear()).slice(-2)}`;
+    }
+  }
+  return s || fallback;
+}
+
 export function computeEmployerMonthlyCost(equivSalary, taxTable = DEFAULT_PAYROLL_TAX_TABLE) {
   const eq = Number(equivSalary) || 0;
   if (eq === 0) return 0;
@@ -728,7 +748,7 @@ export function buildRevenueSpreadSuggestions(prevFyData, { isIncomeMode = false
   }
   const fyLabel = String(prevFyData.fyLabel || "Previous FY").trim();
   const months = prevFyData.months.slice(0, 12).map((m, idx) => ({
-    label: String(m?.label || `M${idx + 1}`).trim(),
+    label: formatBudgetMonthLabel(m?.label, `M${idx + 1}`),
     value: Number(m?.value) || 0,
     isActual: Boolean(m?.isActual),
     hasValue: m?.value !== null && m?.value !== undefined && m?.value !== "" && Number.isFinite(Number(m?.value)),

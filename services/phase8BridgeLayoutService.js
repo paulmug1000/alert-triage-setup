@@ -2575,6 +2575,11 @@ function reconstructPhase8JobsTabForParity_({
       if (cIdx !== undefined) mergedFormulas[`0:${cIdx}`] = expr;
     }
     const mergedNotes = { ...(jobLayout.sheet_cell_notes || {}) };
+    for (const [fName, nVal] of Object.entries(job.field_notes || {})) {
+      if (!nVal) continue;
+      const cIdx = JOB_FIELD_TO_COL.get(fName);
+      if (cIdx !== undefined) mergedNotes[`0:${cIdx}`] = nVal;
+    }
 
     // Strip child-row coordinates from parent extra_fields to prove pulse_retainer_periods round-trip works independently
     const rawExtra = job.extra_fields && typeof job.extra_fields === "object" ? job.extra_fields : {};

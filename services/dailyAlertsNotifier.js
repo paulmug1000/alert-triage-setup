@@ -2781,6 +2781,7 @@ export async function checkAndNotifyClientParity({
   let evalResults = [];
   let finalMatchedClientsCount = 0;
   let finalMismatchClientsCount = 0;
+  let finalBridgePendingClientsCount = 0;
   let finalErrorClientsCount = 0;
   let finalProductionMismatchClientsCount = 0;
   let finalTestMismatchClientsCount = 0;
@@ -2935,6 +2936,7 @@ export async function checkAndNotifyClientParity({
         prevPending: nextPendingMismatches[name] || null,
         requireConsecutiveRuns: requireConsecutiveMismatchRuns,
       });
+      enrichedRow.suppressedByBridgePending = Boolean(transition.suppressedByBridgePending);
       if (transition.shouldNotify) {
         newlyFlagged.push(enrichedRow);
       }
@@ -2955,13 +2957,28 @@ export async function checkAndNotifyClientParity({
       delete nextClients["System (platform health)"];
     }
 
+    const isActionableMismatch_ = (r) =>
+      !r.error &&
+      (r.totalMismatchCount || 0) > 0 &&
+      (!r.suppressedByBridgePending ||
+        Boolean(nextClients[r.clientName]) ||
+        Boolean(nextPendingMismatches[r.clientName]));
+    const isSuppressedBridgePending_ = (r) =>
+      !r.error &&
+      Boolean(r.suppressedByBridgePending) &&
+      !nextClients[r.clientName] &&
+      !nextPendingMismatches[r.clientName];
+
     finalErrorClientsCount = evalResults.filter((r) => Boolean(r.error || r.lastError)).length;
-    finalMismatchClientsCount = evalResults.filter((r) => !r.error && (r.totalMismatchCount || 0) > 0).length;
-    finalMatchedClientsCount = evalResults.filter((r) => !r.error && !r.lastError && (r.totalMismatchCount || 0) === 0).length;
+    finalMismatchClientsCount = evalResults.filter(isActionableMismatch_).length;
+    finalBridgePendingClientsCount = evalResults.filter(isSuppressedBridgePending_).length;
+    finalMatchedClientsCount = evalResults.filter(
+      (r) => !r.error && !r.lastError && ((r.totalMismatchCount || 0) === 0 || isSuppressedBridgePending_(r))
+    ).length;
     finalProductionErrorClientsCount = evalResults.filter((r) => !r.isTestClient && Boolean(r.error || r.lastError)).length;
     finalTestErrorClientsCount = evalResults.filter((r) => Boolean(r.isTestClient) && Boolean(r.error || r.lastError)).length;
-    finalProductionMismatchClientsCount = evalResults.filter((r) => !r.isTestClient && !r.error && (r.totalMismatchCount || 0) > 0).length;
-    finalTestMismatchClientsCount = evalResults.filter((r) => Boolean(r.isTestClient) && !r.error && (r.totalMismatchCount || 0) > 0).length;
+    finalProductionMismatchClientsCount = evalResults.filter((r) => !r.isTestClient && isActionableMismatch_(r)).length;
+    finalTestMismatchClientsCount = evalResults.filter((r) => Boolean(r.isTestClient) && isActionableMismatch_(r)).length;
 
     if (sb && shouldPersistState) {
       try {
@@ -2972,6 +2989,7 @@ export async function checkAndNotifyClientParity({
             clientsChecked: evalResults.length,
             matchedClientsCount: finalMatchedClientsCount,
             mismatchClientsCount: finalMismatchClientsCount,
+            bridgePendingClientsCount: finalBridgePendingClientsCount,
             productionMismatchClientsCount: finalProductionMismatchClientsCount,
             testMismatchClientsCount: finalTestMismatchClientsCount,
             errorClientsCount: finalErrorClientsCount,
@@ -3072,6 +3090,7 @@ export async function checkAndNotifyClientParity({
         clientsChecked: evalResults.length,
         matchedClientsCount: finalMatchedClientsCount,
         mismatchClientsCount: finalMismatchClientsCount,
+        bridgePendingClientsCount: finalBridgePendingClientsCount,
         productionMismatchClientsCount: finalProductionMismatchClientsCount,
         testMismatchClientsCount: finalTestMismatchClientsCount,
         errorClientsCount: finalErrorClientsCount,
@@ -3100,6 +3119,7 @@ export async function checkAndNotifyClientParity({
     clientsChecked: evalResults.length,
     matchedClientsCount: finalMatchedClientsCount,
     mismatchClientsCount: finalMismatchClientsCount,
+    bridgePendingClientsCount: finalBridgePendingClientsCount,
     productionMismatchClientsCount: finalProductionMismatchClientsCount,
     testMismatchClientsCount: finalTestMismatchClientsCount,
     errorClientsCount: finalErrorClientsCount,

@@ -809,6 +809,10 @@ function preserveOutOfWindowSemMap_(existingMap, nextInWindowMap, inWindowYmToCo
     if (/^\d{4}-\d{2}$/.test(k)) ym = k;
     else if (/^\d{4}-\d{2}:/.test(k)) ym = k.slice(0, 7);
     else if (/^ym:\d{4}-\d{2}(?::|$)/.test(k)) ym = k.slice(3, 10);
+    else {
+      const mSuffix = k.match(/^(?:[A-Za-z0-9_]+):(\d{4}-\d{2})(?::|$)/);
+      if (mSuffix) ym = mSuffix[1];
+    }
     if (ym && !inWinKeys.has(ym)) {
       out[k] = v;
     }
@@ -2343,7 +2347,7 @@ export function parseCashTabToAdjustments({
   return rows;
 }
 
-const CASH_FORMULA_CORE_EDITABLE_ROWS = new Set([4, 8, 12, 14, 16, 19, 21, 61, 63]);
+const CASH_FORMULA_CORE_EDITABLE_ROWS = new Set([4, 6, 8, 12, 14, 16, 19, 21, 45, 54, 61, 63]);
 
 export function projectCashAdjustmentsToGrid({
   adjustments = [],
@@ -3805,8 +3809,8 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
         salaries_rollups: salRollups || existingNb?.salaries_rollups || prevRollups._salariesRollups || {},
         outgoings_rollups: outRollups || existingNb?.outgoings_rollups || prevRollups._outgoingsRollups || {},
         budget_rollups: finalBudRollupsForNb,
-        field_formulas: nbSplit.fieldFormulas,
-        field_notes: nbSplit.fieldNotes,
+        field_formulas: preserveOutOfWindowSemMap_(existingNb?.field_formulas, nbSplit.fieldFormulas, nbLookups.NBtoFind.ymToCol),
+        field_notes: preserveOutOfWindowSemMap_(existingNb?.field_notes, nbSplit.fieldNotes, nbLookups.NBtoFind.ymToCol),
       };
       delete nbPayload.created_at;
       delete nbPayload.updated_at;

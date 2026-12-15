@@ -1683,6 +1683,11 @@ export function projectPhase8ModelToTabGrid({
       }
     }
     const mergedJobNotes = { ...(jobPin?.sheet_cell_notes || {}), ...(job.cell_notes || {}) };
+    for (const [fName, nVal] of Object.entries(job.field_notes || {})) {
+      if (!nVal) continue;
+      const cIdx = JOB_FIELD_TO_COL.get(fName);
+      if (cIdx !== undefined) mergedJobNotes[`0:${cIdx}`] = nVal;
+    }
     const synthExtra = job.extra_fields && typeof job.extra_fields === "object" ? { ...job.extra_fields } : {};
     for (const p of periods) {
       const pIdx = Number(p.period_index);

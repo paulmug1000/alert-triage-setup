@@ -359,5 +359,136 @@ test("Cat99.5: HomeView styles test-client warnings separately in sentence case,
   assert.match(cronSrc, /healStaleSheetRecalc:\s*Boolean\(req\.body\?\.healStaleSheetRecalc\)/);
 
   assert.match(SYSTEM_VERSION, /^\d+\.\d{3}$/);
-  assert.ok(parseFloat(SYSTEM_VERSION) >= 2.739, `Expected SYSTEM_VERSION >= 2.739, got ${SYSTEM_VERSION}`);
+  assert.ok(parseFloat(SYSTEM_VERSION) >= 2.795, `Expected SYSTEM_VERSION >= 2.795, got ${SYSTEM_VERSION}`);
+});
+
+test("Cat99.6: Suppressed in-flight bridgePendingSync mismatches do not leak into mismatchClientsCount or trigger false watchdog alerts", async () => {
+  invalidateSystemHealthCache();
+  const nowIso = new Date().toISOString();
+  const liveId = makeSyntheticUuid(99006);
+
+  const { supabase } = resetOfflineHarness({
+    supabaseOptions: { strictSchema: true },
+    supabaseSeed: {
+      clients: [
+        makeClientRowRecord({
+          clientId: liveId,
+          clientName: "Inflight Bridge Co",
+          clientSheetId: "sb-client-inflight99",
+          masterSheetId: "sb-master-inflight99",
+          modes: { sheet_bridge_mode: "off" },
+        }),
+      ],
+      system_config: [
+        { key: "supabase_cron_clock", value: { lastWebhookReceivedAt: nowIso } },
+        { key: "parity_monitor_telemetry", value: { lastCompletedAt: nowIso, lastStatus: "success" } },
+        { key: "system_integrity_telemetry", value: { checkedAt: nowIso, telemetryErrors: [] } },
+        { key: "system_watchdog_state", value: { activeIncidents: {}, transientCounts: {} } },
+      ],
+    },
+  });
+
+  if (redisClient?.isOpen) {
+    await redisClient.set("triage_precomputed", JSON.stringify({ computedAt: nowIso }));
+  }
+
+  // 1) Transient bridgePendingSync with no prior mismatch must NOT increment mismatch counts or alert watchdog
+  const suppressedRes = await checkAndNotifyClientParity({
+    dryRunEmail: true,
+    persistState: true,
+    persistTelemetry: true,
+    requireConsecutiveMismatchRuns: 2,
+    parityReportOverride: {
+      checkedAt: nowIso,
+      clientsChecked: 1,
+      results: [
+        {
+          clientName: "Inflight Bridge Co",
+          bridgePendingSync: true,
+          dashboardMismatchCount: 0,
+          cashMismatchCount: 4,
+          relationalMismatchCount: 0,
+          totalMismatchCount: 4,
+          sampleMismatches: [
+            { tab: "Cash", cell: "G12", rowLabel: "Cash in", colLabel: "Jan 27", sheetValue: 100, supabaseValue: 200 },
+          ],
+          error: null,
+        },
+      ],
+    },
+  });
+
+  assert.equal(suppressedRes.mismatchClientsCount, 0);
+  assert.equal(suppressedRes.productionMismatchClientsCount, 0);
+  assert.equal(suppressedRes.bridgePendingClientsCount, 1);
+  assert.equal(suppressedRes.newlyFlaggedCount, 0);
+
+  const savedParity = supabase
+    .__getRows("system_config")
+    .filter((r) => r.key === "client_parity_monitor_state")
+    .at(-1)?.value;
+  assert.equal(savedParity.mismatchClientsCount, 0);
+  assert.equal(savedParity.productionMismatchClientsCount, 0);
+  assert.equal(savedParity.bridgePendingClientsCount, 1);
+  assert.deepEqual(savedParity.clients, {});
+  assert.deepEqual(savedParity.pendingMismatches, {});
+
+  // Watchdog reading that persisted state must report completely healthy (zero parity_monitor_mismatch false alarm)
+  invalidateSystemHealthCache();
+  const health = await getSystemHealthSummary({ bypassCache: true });
+  assert.equal(health.healthy, true);
+  assert.equal(health.issues.find((i) => i.id === "parity_monitor_mismatch"), undefined);
+
+  // 2) If client ALREADY has an active notified mismatch in `clients`, bridgePendingSync preserves mismatch count
+  resetOfflineHarness({
+    supabaseOptions: { strictSchema: true },
+    supabaseSeed: {
+      system_config: [
+        {
+          key: "client_parity_monitor_state",
+          value: {
+            lastCheckedAt: nowIso,
+            clients: {
+              "Inflight Bridge Co": {
+                fingerprint: "0:4:0|",
+                notifiedAt: nowIso,
+                totalMismatchCount: 4,
+                cashMismatchCount: 4,
+                tabs: ["Cash"],
+              },
+            },
+            pendingMismatches: {},
+            transientErrors: {},
+            baselines: {},
+          },
+        },
+      ],
+    },
+  });
+
+  const persistedRes = await checkAndNotifyClientParity({
+    dryRunEmail: true,
+    persistState: false,
+    persistTelemetry: false,
+    requireConsecutiveMismatchRuns: 2,
+    parityReportOverride: {
+      checkedAt: nowIso,
+      clientsChecked: 1,
+      results: [
+        {
+          clientName: "Inflight Bridge Co",
+          bridgePendingSync: true,
+          dashboardMismatchCount: 0,
+          cashMismatchCount: 4,
+          relationalMismatchCount: 0,
+          totalMismatchCount: 4,
+          sampleMismatches: [],
+          error: null,
+        },
+      ],
+    },
+  });
+  assert.equal(persistedRes.mismatchClientsCount, 1);
+  assert.equal(persistedRes.productionMismatchClientsCount, 1);
+  assert.equal(persistedRes.bridgePendingClientsCount, 0);
 });

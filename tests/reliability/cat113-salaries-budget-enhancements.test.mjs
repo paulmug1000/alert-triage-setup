@@ -19,6 +19,7 @@ const {
   computeSteppedMonthlySpread,
   buildRevenueSpreadSuggestions,
   formatBudgetDateDMmmYy,
+  formatBudgetMonthLabel,
 } = await import("../../utils/budgetCalcHelper.js");
 
 const { getMarginThresholdStyle } = await import("../../utils/marginThresholds.js");
@@ -146,6 +147,38 @@ test("Cat113-3: buildRevenueSpreadSuggestions extracts distinct FY insights", ()
   assert.equal(byId.get("recent_3_actuals_avg")?.amount, 14000);
   assert.equal(byId.get("latest_actual_month")?.amount, 15000);
   assert.equal(byId.get("full_year_avg")?.amount, 15500);
+
+  // Excel serial / ISO month labels format cleanly as Mmm-YY (never leaking raw 5-digit serials)
+  assert.equal(formatBudgetMonthLabel(46447), "Mar-27");
+  assert.equal(formatBudgetMonthLabel("46388"), "Jan-27");
+  assert.equal(formatBudgetMonthLabel("2026-10"), "Oct-26");
+  assert.equal(formatBudgetMonthLabel("M1"), "M1");
+
+  const serialSuggestions = buildRevenueSpreadSuggestions(
+    {
+      fyLabel: "FY27",
+      months: [
+        { label: "46113", value: 10000, isActual: true },
+        { label: "46143", value: 11000, isActual: true },
+        { label: "46174", value: 12000, isActual: true },
+        { label: "46204", value: 13000, isActual: true },
+        { label: "46235", value: 14000, isActual: true },
+        { label: "46266", value: 15000, isActual: true },
+        { label: 46296, value: 16000, isActual: true },
+        { label: "46327", value: 17000, isActual: false },
+        { label: "46357", value: 18000, isActual: false },
+        { label: "46388", value: 19000, isActual: false },
+        { label: "46419", value: 20000, isActual: false },
+        { label: "46447", value: 21000, isActual: false },
+      ],
+    },
+    { isIncomeMode: false }
+  );
+  const bySerialId = new Map(serialSuggestions.map((s) => [s.id, s]));
+  assert.equal(bySerialId.get("final_month")?.detail, "Mar-27 · forecast");
+  assert.equal(bySerialId.get("final_quarter_avg")?.detail, "Jan-27–Mar-27 (3 mo)");
+  assert.equal(bySerialId.get("recent_3_actuals_avg")?.detail, "Aug-26–Oct-26 (recent 3 actuals)");
+  assert.equal(bySerialId.get("latest_actual_month")?.label, "Latest actual (Oct-26)");
 
   assert.deepEqual(buildRevenueSpreadSuggestions(null), []);
 });

@@ -1236,6 +1236,10 @@ export function computeOutgoingsRollups({
     : toNumOrZero(tenantKeyInfo.recharged_expenses_delivery_pct);
 
   // Pre-resolve every contractor (section='contractor' + R12..R110) and expense (section='expense' + R125..R224) monthly vector once
+  const bridgeOffForRunRate = String(tenantKeyInfo?.sheet_bridge_mode || "live").trim().toLowerCase() === "off";
+  const winOffForRunRate = bridgeOffForRunRate ? 0 : Math.max(0, Math.trunc(Number(windowOffsetMonths) || 0));
+  const minRunRateStartFy = 3 + Math.floor(winOffForRunRate / 12);
+
   const resolveListVectors = (list) =>
     list.map((it) => {
       const vals = zerosN(totalMonths);
@@ -1256,7 +1260,7 @@ export function computeOutgoingsRollups({
         if (lastPopFy >= 0) {
           const tailVal = toNumOrZero(vals[(lastPopFy + 1) * 12 - 1]);
           if (tailVal !== 0) {
-            for (let fy = Math.max(3, lastPopFy + 1); fy < fyCount; fy++) {
+            for (let fy = Math.max(minRunRateStartFy, lastPopFy + 1); fy < fyCount; fy++) {
               const s = fy * 12;
               const e = Math.min(s + 12, totalMonths);
               for (let m = s; m < e; m++) vals[m] = tailVal;

@@ -350,7 +350,7 @@ export async function projectRelationalTabsForBridge(
   };
 
   const inputsYmLookups =
-    bridgeOffsetYears > 0 && bridgeFyCalendar
+    bridgeFyCalendar
       ? buildBridgeHeaderLookups_(bridgeFyCalendar)
       : inputsBundle
         ? buildClientHeaderYmLookups({ rollups: inputsBundle.rollups, inputsBundle })

@@ -5052,12 +5052,15 @@ export function evaluateVariableRetainerConversionEligibility({
 export function isCashCellEditable(rowNum, colIdx) {
   if (isNaN(colIdx) || colIdx < 1 || colIdx > 240) return false;
   if (rowNum === 4 && colIdx === 1) return true;
+  if (rowNum === 6 && colIdx === 1) return true;
   if (rowNum === 8 && colIdx === 1) return true;
   if (rowNum === 12 && colIdx === 1) return true;
   if (rowNum === 16 && colIdx === 1) return true;
   if (rowNum === 19 && colIdx === 1) return true;
   if (rowNum === 21 && colIdx === 1) return true;
   if (rowNum === 19 && colIdx === 9) return true;
+  if (rowNum === 45 && colIdx === 1) return true;
+  if (rowNum === 54 && colIdx === 1) return true;
   if (rowNum === 61 && colIdx === 1) return true;
   if (rowNum === 63 && colIdx === 1) return true;
   if (rowNum === 61 && colIdx === 9) return true;

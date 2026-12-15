@@ -3,7 +3,8 @@ import React, { useState, useEffect, useCallback } from "react";
 /**
  * Admin-only card for inspecting the continuous Pulse FY horizon alongside the
  * sliding 3-FY Google Sheet Bridge window (`KeyInfo!B2`) and previewing or
- * executing a window rollover.
+ * executing either a whole-year (±1 year) Sheet window rollover or a full
+ * (including non-12-month) financial year re-anchor.
  *
  * Strictly hidden for non-admin sessions (`AGENTS.md` Rule 13) and uses
  * sentence case only (`AGENTS.md` Rule 11).
@@ -14,6 +15,10 @@ export default function AdminSheetWindowCard({ user, clientName, clientId = "", 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [preview, setPreview] = useState(null);
+  const [reanchorOpen, setReanchorOpen] = useState(false);
+  const [targetFyMonth, setTargetFyMonth] = useState("");
+  const [targetSheetMonth, setTargetSheetMonth] = useState("");
+  const [reanchorPreview, setReanchorPreview] = useState(null);
   const [actionBusy, setActionBusy] = useState(false);
   const [statusMessage, setStatusMessage] = useState("");
 
@@ -32,6 +37,12 @@ export default function AdminSheetWindowCard({ user, clientName, clientId = "", 
         setSummary(null);
       } else {
         setSummary(json);
+        if (json.pulseFyStartDate) {
+          setTargetFyMonth(String(json.pulseFyStartDate).slice(0, 7));
+        }
+        if (json.sheetFyStartDate) {
+          setTargetSheetMonth(String(json.sheetFyStartDate).slice(0, 7));
+        }
       }
     } catch (err) {
       setError(err?.message || "Unable to load horizon window details");
@@ -42,17 +53,24 @@ export default function AdminSheetWindowCard({ user, clientName, clientId = "", 
 
   useEffect(() => {
     setPreview(null);
+    setReanchorPreview(null);
     setStatusMessage("");
     fetchSummary();
   }, [fetchSummary]);
 
   if (!isSysAdmin || !clientName) return null;
 
+  const formatMoneyDisplay = (val) => {
+    if (val === null || val === undefined || val === "" || !Number.isFinite(Number(val))) return "—";
+    return Number(val).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  };
+
   const handlePreview = async (deltaYears) => {
     if (actionBusy) return;
     setActionBusy(true);
     setError("");
     setStatusMessage("");
+    setReanchorPreview(null);
     try {
       const res = await fetch("/api/pma/horizon", {
         method: "POST",
@@ -81,7 +99,7 @@ export default function AdminSheetWindowCard({ user, clientName, clientId = "", 
   };
 
   const handleExecute = async () => {
-    if (actionBusy || !preview) return;
+    if (actionBusy || !preview || preview.canRoll === false) return;
     setActionBusy(true);
     setError("");
     setStatusMessage("");
@@ -103,13 +121,89 @@ export default function AdminSheetWindowCard({ user, clientName, clientId = "", 
         setError(json?.error || "Window rollover failed");
       } else {
         setStatusMessage(
-          `Window updated to ${json.targetSheetFyStartDate || "new start date"}. Refreshed linked Google Sheet tabs.`
+          `Window updated to ${json.sheetFyStartDate || preview.targetSheetFyStartDate || "new start date"}. Refreshed linked Google Sheet tabs.`
         );
         setPreview(null);
         await fetchSummary();
       }
     } catch (err) {
       setError(err?.message || "Window rollover failed");
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleReanchorPreview = async () => {
+    if (actionBusy || !/^\d{4}-\d{2}$/.test(targetFyMonth)) {
+      setError("Please select a valid target financial year start month");
+      return;
+    }
+    setActionBusy(true);
+    setError("");
+    setStatusMessage("");
+    setPreview(null);
+    try {
+      const payload = {
+        clientName,
+        ...(clientId ? { clientId } : {}),
+        ...(clientSheetId ? { clientSheetId } : {}),
+        action: "preview_reanchor_fy",
+        targetFyStartDate: `${targetFyMonth}-01`,
+        ...(targetSheetMonth && /^\d{4}-\d{2}$/.test(targetSheetMonth)
+          ? { targetSheetFyStartDate: `${targetSheetMonth}-01` }
+          : {}),
+        dryRun: true,
+      };
+      const res = await fetch("/api/pma/horizon", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.success) {
+        setError(json?.error || "Financial year preview failed");
+        setReanchorPreview(null);
+      } else {
+        setReanchorPreview(json);
+      }
+    } catch (err) {
+      setError(err?.message || "Financial year preview failed");
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleReanchorExecute = async () => {
+    if (actionBusy || !reanchorPreview || reanchorPreview.canReanchor === false) return;
+    setActionBusy(true);
+    setError("");
+    setStatusMessage("");
+    try {
+      const res = await fetch("/api/pma/horizon", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          clientName,
+          ...(clientId ? { clientId } : {}),
+          ...(clientSheetId ? { clientSheetId } : {}),
+          action: "execute_reanchor_fy",
+          targetFyStartDate: reanchorPreview.targetPulseFyStartDate,
+          targetSheetFyStartDate: reanchorPreview.targetSheetFyStartDate,
+          dryRun: false,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.success) {
+        setError(json?.error || "Financial year change failed");
+      } else {
+        setStatusMessage(
+          `Financial year updated to ${json.pulseFyStartDate} (Google Sheet window ${json.sheetFyStartDate}). Refreshed linked Google Sheet tabs.`
+        );
+        setReanchorPreview(null);
+        await fetchSummary();
+      }
+    } catch (err) {
+      setError(err?.message || "Financial year change failed");
     } finally {
       setActionBusy(false);
     }
@@ -278,6 +372,23 @@ export default function AdminSheetWindowCard({ user, clientName, clientId = "", 
               Preview roll back (-1 year)
             </button>
           )}
+          <button
+            type="button"
+            disabled={actionBusy}
+            onClick={() => setReanchorOpen((prevOpen) => !prevOpen)}
+            style={{
+              padding: "7px 12px",
+              borderRadius: "6px",
+              border: "1px solid #cbd5e1",
+              background: "#ffffff",
+              color: "#334155",
+              fontSize: "12px",
+              fontWeight: 600,
+              cursor: actionBusy ? "default" : "pointer",
+            }}
+          >
+            {reanchorOpen ? "Hide financial year change" : "Change financial year or start month"}
+          </button>
         </div>
       )}
 
@@ -293,63 +404,227 @@ export default function AdminSheetWindowCard({ user, clientName, clientId = "", 
             color: "#78350f",
           }}
         >
-          <div style={{ fontWeight: 700, marginBottom: "6px" }}>
-            Dry-run preview: {preview.currentSheetFyStartDate} to {preview.targetSheetFyStartDate}
-          </div>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: "12px", marginBottom: "8px" }}>
-            <span>
-              Closing cash carryover into opening bank balance: <strong>{preview.closingCashCarryover ?? "—"}</strong>
-            </span>
-            {typeof preview.shiftedCashAdjCount === "number" && (
-              <span>Shifted cash adjustments: <strong>{preview.shiftedCashAdjCount}</strong></span>
-            )}
-            {typeof preview.shiftedFormulaCount === "number" && (
-              <span>Re-indexed formulas: <strong>{preview.shiftedFormulaCount}</strong></span>
-            )}
-          </div>
-          {Array.isArray(preview.warnings) && preview.warnings.length > 0 && (
-            <ul style={{ margin: "4px 0 8px", paddingLeft: "18px", color: "#92400e" }}>
-              {preview.warnings.slice(0, 5).map((w, i) => (
-                <li key={i}>{String(w)}</li>
-              ))}
-            </ul>
+          {preview.canRoll === false ? (
+            <div>
+              <div style={{ fontWeight: 700, marginBottom: "4px" }}>Rollover not available</div>
+              <div>{preview.blockedReason}</div>
+            </div>
+          ) : (
+            <>
+              <div style={{ fontWeight: 700, marginBottom: "6px" }}>
+                Dry-run preview: {preview.currentSheetFyStartDate} to {preview.targetSheetFyStartDate}
+              </div>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "12px", marginBottom: "8px" }}>
+                <span>
+                  Opening cash carryover ({preview.openingCashCarry?.sourceClosingYm || "origin"}):{" "}
+                  <strong>{formatMoneyDisplay(preview.openingCashCarry?.value)}</strong>
+                </span>
+                {typeof preview.counts?.cashAdjustmentsStaying === "number" && (
+                  <span>Staying cash entries: <strong>{preview.counts.cashAdjustmentsStaying}</strong></span>
+                )}
+                {typeof preview.counts?.cashAdjustmentsLeaving === "number" && (
+                  <span>Archived leaving cash entries: <strong>{preview.counts.cashAdjustmentsLeaving}</strong></span>
+                )}
+                {typeof preview.counts?.outgNotesLeaving === "number" && (
+                  <span>Archived leaving contractor notes: <strong>{preview.counts.outgNotesLeaving}</strong></span>
+                )}
+              </div>
+              {Array.isArray(preview.formulaWarnings) && preview.formulaWarnings.length > 0 && (
+                <ul style={{ margin: "4px 0 8px", paddingLeft: "18px", color: "#92400e" }}>
+                  {preview.formulaWarnings.slice(0, 5).map((w, i) => (
+                    <li key={i}>{String(w)}</li>
+                  ))}
+                </ul>
+              )}
+              <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+                <button
+                  type="button"
+                  disabled={actionBusy}
+                  onClick={handleExecute}
+                  style={{
+                    padding: "6px 12px",
+                    borderRadius: "6px",
+                    border: "none",
+                    background: "#b45309",
+                    color: "#ffffff",
+                    fontSize: "12px",
+                    fontWeight: 600,
+                    cursor: actionBusy ? "default" : "pointer",
+                  }}
+                >
+                  {actionBusy ? "Applying..." : "Confirm window rollover"}
+                </button>
+                <button
+                  type="button"
+                  disabled={actionBusy}
+                  onClick={() => setPreview(null)}
+                  style={{
+                    padding: "6px 12px",
+                    borderRadius: "6px",
+                    border: "1px solid #d97706",
+                    background: "#ffffff",
+                    color: "#92400e",
+                    fontSize: "12px",
+                    fontWeight: 600,
+                    cursor: actionBusy ? "default" : "pointer",
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+            </>
           )}
-          <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+        </div>
+      )}
+
+      {reanchorOpen && (
+        <div
+          style={{
+            marginTop: "12px",
+            padding: "12px",
+            borderRadius: "8px",
+            background: "#ffffff",
+            border: "1px solid #cbd5e1",
+            fontSize: "12px",
+            color: "#1e293b",
+          }}
+        >
+          <div style={{ fontWeight: 700, marginBottom: "4px" }}>
+            Change financial year or custom start month
+          </div>
+          <p style={{ margin: "0 0 10px", fontSize: "11.5px", color: "#475569" }}>
+            Use this when a client changes their statutory financial year start month (any non-12-month offset). Both Pulse and the paired Google Sheet window re-anchor cleanly while preserving calendar-pinned values, cell notes, and formulas.
+          </p>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "12px", alignItems: "flex-end" }}>
+            <div>
+              <label style={{ display: "block", fontSize: "11px", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>
+                New Pulse financial year start month
+              </label>
+              <input
+                type="month"
+                value={targetFyMonth}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setTargetFyMonth(val);
+                  if (val && /^\d{4}-\d{2}$/.test(val)) {
+                    const offsetY = Number(summary?.bridgeOffsetYears || 0);
+                    const y = Number(val.slice(0, 4)) + offsetY;
+                    setTargetSheetMonth(`${String(y).padStart(4, "0")}-${val.slice(5, 7)}`);
+                  }
+                }}
+                style={{ padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12px" }}
+              />
+            </div>
+            <div>
+              <label style={{ display: "block", fontSize: "11px", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>
+                New Google Sheet 3-year window start
+              </label>
+              <input
+                type="month"
+                value={targetSheetMonth}
+                onChange={(e) => setTargetSheetMonth(e.target.value)}
+                style={{ padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12px" }}
+              />
+            </div>
             <button
               type="button"
               disabled={actionBusy}
-              onClick={handleExecute}
+              onClick={handleReanchorPreview}
               style={{
-                padding: "6px 12px",
+                padding: "7px 12px",
                 borderRadius: "6px",
-                border: "none",
-                background: "#b45309",
+                border: "1px solid #0f172a",
+                background: "#0f172a",
                 color: "#ffffff",
                 fontSize: "12px",
                 fontWeight: 600,
                 cursor: actionBusy ? "default" : "pointer",
               }}
             >
-              {actionBusy ? "Applying..." : "Confirm window rollover"}
-            </button>
-            <button
-              type="button"
-              disabled={actionBusy}
-              onClick={() => setPreview(null)}
-              style={{
-                padding: "6px 12px",
-                borderRadius: "6px",
-                border: "1px solid #d97706",
-                background: "#ffffff",
-                color: "#92400e",
-                fontSize: "12px",
-                fontWeight: 600,
-                cursor: actionBusy ? "default" : "pointer",
-              }}
-            >
-              Cancel
+              Preview financial year change
             </button>
           </div>
+
+          {reanchorPreview && (
+            <div
+              style={{
+                marginTop: "10px",
+                padding: "10px 12px",
+                borderRadius: "6px",
+                background: "#fffbeb",
+                border: "1px solid #fde68a",
+                color: "#78350f",
+              }}
+            >
+              {reanchorPreview.canReanchor === false ? (
+                <div>{reanchorPreview.blockedReason}</div>
+              ) : (
+                <>
+                  <div style={{ fontWeight: 700, marginBottom: "6px" }}>
+                    Dry-run preview ({reanchorPreview.deltaMonths >= 0 ? `+${reanchorPreview.deltaMonths}` : reanchorPreview.deltaMonths} months):{" "}
+                    Pulse {reanchorPreview.currentPulseFyStartDate} to {reanchorPreview.targetPulseFyStartDate} · Sheet{" "}
+                    {reanchorPreview.currentSheetFyStartDate} to {reanchorPreview.targetSheetFyStartDate}
+                  </div>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: "12px", marginBottom: "8px" }}>
+                    <span>
+                      Opening cash carryover: <strong>{formatMoneyDisplay(reanchorPreview.openingCashCarry?.value)}</strong>
+                    </span>
+                    {Array.isArray(reanchorPreview.perFyBudgetMapping) && reanchorPreview.perFyBudgetMapping.length > 0 && (
+                      <span>
+                        Per-year budget remaps: <strong>{reanchorPreview.perFyBudgetMapping.length}</strong> FY lists
+                      </span>
+                    )}
+                    <span>
+                      Staying cash entries: <strong>{reanchorPreview.counts?.cashAdjustmentsStaying ?? 0}</strong>
+                    </span>
+                  </div>
+                  {Array.isArray(reanchorPreview.formulaWarnings) && reanchorPreview.formulaWarnings.length > 0 && (
+                    <ul style={{ margin: "4px 0 8px", paddingLeft: "18px", color: "#92400e" }}>
+                      {reanchorPreview.formulaWarnings.slice(0, 5).map((w, i) => (
+                        <li key={i}>{String(w)}</li>
+                      ))}
+                    </ul>
+                  )}
+                  <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+                    <button
+                      type="button"
+                      disabled={actionBusy}
+                      onClick={handleReanchorExecute}
+                      style={{
+                        padding: "6px 12px",
+                        borderRadius: "6px",
+                        border: "none",
+                        background: "#b45309",
+                        color: "#ffffff",
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        cursor: actionBusy ? "default" : "pointer",
+                      }}
+                    >
+                      {actionBusy ? "Applying..." : "Confirm financial year change"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={actionBusy}
+                      onClick={() => setReanchorPreview(null)}
+                      style={{
+                        padding: "6px 12px",
+                        borderRadius: "6px",
+                        border: "1px solid #d97706",
+                        background: "#ffffff",
+                        color: "#92400e",
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        cursor: actionBusy ? "default" : "pointer",
+                      }}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>

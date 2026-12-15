@@ -25,6 +25,8 @@ import {
   getClientHorizonSummary,
   previewRollClientSheetWindow,
   executeRollClientSheetWindow,
+  previewReanchorClientFinancialYear,
+  executeReanchorClientFinancialYear,
 } from "../../../services/sheetBridge/sheetBridgeWindowService.js";
 
 export default async function handler(req, res) {
@@ -102,7 +104,16 @@ export default async function handler(req, res) {
     }
 
     const body = req.body && typeof req.body === "object" && !Array.isArray(req.body) ? req.body : {};
-    let { clientId = "", clientName = "", clientSheetId = "", action = "preview_rollover", deltaYears = 1, dryRun = true } = body;
+    let {
+      clientId = "",
+      clientName = "",
+      clientSheetId = "",
+      action = "preview_rollover",
+      deltaYears = 1,
+      dryRun = true,
+      targetFyStartDate = "",
+      targetSheetFyStartDate = "",
+    } = body;
 
     if (!clientId && !clientSheetId && clientName) {
       try {
@@ -123,6 +134,61 @@ export default async function handler(req, res) {
       });
     }
 
+    const targetName = binding.clientName || clientName;
+
+    if (action === "preview_reanchor_fy" || action === "execute_reanchor_fy") {
+      const cleanTargetFy = String(targetFyStartDate || "").trim().slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanTargetFy)) {
+        return res.status(400).json({
+          success: false,
+          error: "targetFyStartDate must be in YYYY-MM-DD format.",
+        });
+      }
+      const cleanTargetSheet = targetSheetFyStartDate ? String(targetSheetFyStartDate).trim().slice(0, 10) : null;
+      if (cleanTargetSheet && !/^\d{4}-\d{2}-\d{2}$/.test(cleanTargetSheet)) {
+        return res.status(400).json({
+          success: false,
+          error: "targetSheetFyStartDate must be in YYYY-MM-DD format when supplied.",
+        });
+      }
+      if (action === "preview_reanchor_fy") {
+        try {
+          const preview = await previewReanchorClientFinancialYear({
+            clientName: targetName,
+            targetFyStartDate: cleanTargetFy,
+            targetSheetFyStartDate: cleanTargetSheet,
+          });
+          return res.status(200).json({ success: true, ...preview });
+        } catch (err) {
+          return res.status(500).json({
+            success: false,
+            error: err.message || "Failed to preview financial year change.",
+          });
+        }
+      }
+      if (typeof dryRun !== "boolean") {
+        return res.status(400).json({
+          success: false,
+          error: "dryRun must be a boolean.",
+        });
+      }
+      try {
+        const result = await executeReanchorClientFinancialYear({
+          clientName: targetName,
+          targetFyStartDate: cleanTargetFy,
+          targetSheetFyStartDate: cleanTargetSheet,
+          dryRun,
+          actorEmail: sessionUser.email || "",
+        });
+        return res.status(200).json({ success: true, ...result });
+      } catch (err) {
+        return res.status(500).json({
+          success: false,
+          error: err.message || "Failed to execute financial year change.",
+        });
+      }
+    }
+
     const dy = Number(deltaYears);
     if (!Number.isInteger(dy) || (dy !== 1 && dy !== -1)) {
       return res.status(400).json({
@@ -131,7 +197,6 @@ export default async function handler(req, res) {
       });
     }
 
-    const targetName = binding.clientName || clientName;
     if (action === "preview_rollover") {
       try {
         const preview = await previewRollClientSheetWindow({
@@ -172,7 +237,7 @@ export default async function handler(req, res) {
 
     return res.status(400).json({
       success: false,
-      error: `Unsupported action "${action}". Expected "preview_rollover" or "execute_rollover".`,
+      error: `Unsupported action "${action}". Expected "preview_rollover", "execute_rollover", "preview_reanchor_fy", or "execute_reanchor_fy".`,
     });
   }
 

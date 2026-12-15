@@ -1249,7 +1249,11 @@ export async function restoreClientSnapshot({
       }
       for (let i = 0; i < stamped.length; i += 200) {
         const chunk = stamped.slice(i, i + 200);
-        const { error: insErr } = await sb.from(table).insert(chunk);
+        let { error: insErr } = await sb.from(table).insert(chunk);
+        if (insErr && i === 0 && /duplicate key/i.test(String(insErr.message || ""))) {
+          await sb.from(table).delete().eq("client_id", clientId);
+          ({ error: insErr } = await sb.from(table).insert(chunk));
+        }
         if (insErr) {
           if (optionalTable && isMissingBackupTableErr_(insErr)) break;
           throw new Error(`Format v2 restore insert failed on ${table}: ${insErr.message}`);

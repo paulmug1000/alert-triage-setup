@@ -60,6 +60,37 @@ export function normalizePortalViewSlug(raw) {
   return PORTAL_VIEW_ALIAS_MAP[s.toLowerCase()] || s;
 }
 
+export const PORTAL_NAV_SECTION_VIEWS = Object.freeze({
+  perf: Object.freeze(["dashboard", "ytd", "perfBreakdown"]),
+  cash: Object.freeze(["cash", "cashBreakdown"]),
+  keyData: Object.freeze([
+    "jobs",
+    "invoices",
+    "passthrough",
+    "contractors",
+    "expenses",
+    "salaries",
+    "commissions",
+    "dividends",
+    "nbtofind",
+  ]),
+  analysis: Object.freeze([
+    "scenarios",
+    "leadSourceAnalysis",
+    "viewBudget",
+    "budgetVariance",
+  ]),
+});
+
+export function getPortalNavSectionForView(activeView, { hasCash = true } = {}) {
+  const view = normalizePortalViewSlug(activeView);
+  if (PORTAL_NAV_SECTION_VIEWS.perf.includes(view)) return "perf";
+  if (hasCash && PORTAL_NAV_SECTION_VIEWS.cash.includes(view)) return "cash";
+  if (PORTAL_NAV_SECTION_VIEWS.keyData.includes(view)) return "keyData";
+  if (PORTAL_NAV_SECTION_VIEWS.analysis.includes(view)) return "analysis";
+  return null;
+}
+
 export const ALL_VIEW_STATE_PARAM_KEYS = Object.freeze([
   "period",
   "fy",

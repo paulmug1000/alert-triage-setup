@@ -3125,29 +3125,32 @@ export function evaluateRelationalCrmDomain({
     let cxDeleteOnly = false;
 
     if (flagCheck !== "") {
-      const BJ = (isAlertIgnore(59, alertCol0, /client/i) || Boolean(ovFields.client)) ? "<IGNORE>" : X;
-      const BK = (isAlertIgnore(60, alertCol0, /job\s*name/i) || Boolean(ovFields.jobName)) ? "<IGNORE>" : Y;
+      const isNewJobCreate = AY === 1;
+      const alertIgnoreField = (r0, fieldRegex) => !isNewJobCreate && isAlertIgnore(r0, alertCol0, fieldRegex);
+
+      const BJ = (alertIgnoreField(59, /client/i) || Boolean(ovFields.client)) ? "<IGNORE>" : X;
+      const BK = (alertIgnoreField(60, /job\s*name/i) || Boolean(ovFields.jobName)) ? "<IGNORE>" : Y;
       const BL = Z;
       const BM = isConfMode ? "" : (ovFields.dateConf ? "<IGNORE>" : AI);
       const BN = ovFields.leadSrc ? "<IGNORE>" : AH;
 
-      const CP = (isAlertIgnore(61, alertCol0, /revenue/i) || colIgnore4(93) || Boolean(ovFields.revenue)) ? "<IGNORE>" : AA;
-      const CQ = (isAlertIgnore(62, alertCol0, /direct\s*cost/i) || colIgnore4(94) || Boolean(ovFields.directCosts)) ? "<IGNORE>" : AB;
+      const CP = (alertIgnoreField(61, /revenue/i) || colIgnore4(93) || Boolean(ovFields.revenue)) ? "<IGNORE>" : AA;
+      const CQ = (alertIgnoreField(62, /direct\s*cost/i) || colIgnore4(94) || Boolean(ovFields.directCosts)) ? "<IGNORE>" : AB;
       const CR = isBlankCell(CP) ? "" : isBlankCell(AX) ? "Yes" : colIgnore4(95) ? "<IGNORE>" : AX;
       const CS = isBlankCell(CP) ? "" : (colIgnore4(96) || Boolean(ovFields.projectRetainer)) ? "<IGNORE>" : AG;
       const CT = isBlankCell(CQ) ? "" : (colIgnore4(97) || Boolean(ovFields.prodLine)) ? "<IGNORE>" : AJ;
-      const CU = (isAlertIgnore(63, alertCol0, /start\s*date/i) || colIgnore4(98) || Boolean(ovFields.startDate)) ? "<IGNORE>" : AC;
-      const CV = (isAlertIgnore(64, alertCol0, /end\s*date/i) || colIgnore4(99) || Boolean(ovFields.endDate)) ? "<IGNORE>" : AD;
-      const CW = isConfMode ? "" : (isAlertIgnore(65, alertCol0, /likel/i) || colIgnore4(100) || Boolean(ovFields.likelihood) || ovStage === "confirmed") ? "<IGNORE>" : AE;
+      const CU = (alertIgnoreField(63, /start\s*date/i) || colIgnore4(98) || Boolean(ovFields.startDate)) ? "<IGNORE>" : AC;
+      const CV = (alertIgnoreField(64, /end\s*date/i) || colIgnore4(99) || Boolean(ovFields.endDate)) ? "<IGNORE>" : AD;
+      const CW = isConfMode ? "" : (alertIgnoreField(65, /likel/i) || colIgnore4(100) || Boolean(ovFields.likelihood) || ovStage === "confirmed") ? "<IGNORE>" : AE;
       const CX = isConfMode
         ? (ovStage === "confirmed" || ovStage === "pipeline" ? "" : (BF === 1 ? "DELETE" : ""))
         : (ovStage === "confirmed" ? "Yes" : ovStage === "pipeline" ? "No" : (toNumOrZero(AE) === 1 ? "Yes" : "No"));
 
       actionLeft = [BJ, BK, BL, BM, BN];
       if (isJobCosting || !isBlankCell(getH5(66))) {
-        const BO = (isAlertIgnore(63, alertCol0, /start\s*date/i) || colIgnore4(66) || Boolean(ovFields.startDate)) ? "<IGNORE>" : AC;
-        const BP = (isAlertIgnore(64, alertCol0, /end\s*date/i) || colIgnore4(67) || Boolean(ovFields.endDate)) ? "<IGNORE>" : AD;
-        const BR = (isAlertIgnore(61, alertCol0, /revenue/i) || colIgnore4(69) || Boolean(ovFields.revenue)) ? "<IGNORE>" : AA;
+        const BO = (alertIgnoreField(63, /start\s*date/i) || colIgnore4(66) || Boolean(ovFields.startDate)) ? "<IGNORE>" : AC;
+        const BP = (alertIgnoreField(64, /end\s*date/i) || colIgnore4(67) || Boolean(ovFields.endDate)) ? "<IGNORE>" : AD;
+        const BR = (alertIgnoreField(61, /revenue/i) || colIgnore4(69) || Boolean(ovFields.revenue)) ? "<IGNORE>" : AA;
         actionJC = { BO, BP, BR };
       }
       actionRight = [CP, CQ, CR, CS, CT, CU, CV, CW, CX];

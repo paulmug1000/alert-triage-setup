@@ -9,6 +9,7 @@ import GoogleSheetLinkModal from "../integrations/GoogleSheetLinkModal";
 import ExcelLinkModal from "../integrations/ExcelLinkModal";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { usePortalHelp } from "../../contexts/PortalHelpContext";
+import { PORTAL_NAV_SECTION_VIEWS, getPortalNavSectionForView } from "../../utils/portalUrlState";
 
 export default function PortalShell({
   clientName,
@@ -190,9 +191,21 @@ export default function PortalShell({
     priority: MODAL_ESCAPE_PRIORITY.POPOVER,
   });
 
+  const activeMobileSection = getPortalNavSectionForView(activeView, { hasCash });
+
+  useEffect(() => {
+    if (mobileMenuOpen) {
+      setExpandedMobileSection(activeMobileSection);
+    }
+  }, [mobileMenuOpen, activeMobileSection]);
+
   const toggleMobileMenu = () => {
-    setExpandedMobileSection(null);
-    setMobileMenuOpen(prev => !prev);
+    if (mobileMenuOpen) {
+      closeMobileMenu();
+    } else {
+      setExpandedMobileSection(activeMobileSection);
+      setMobileMenuOpen(true);
+    }
   };
 
   const toggleMobileSection = (sectionKey) => {
@@ -554,9 +567,9 @@ export default function PortalShell({
                   border: "none",
                   cursor: "pointer",
                   fontSize: "15px",
-                  fontWeight: isViewInGroup(["dashboard", "ytd", "perfBreakdown"]) ? 700 : 500,
-                  background: isViewInGroup(["dashboard", "ytd", "perfBreakdown"]) ? "#ffffff" : "transparent",
-                  color: isViewInGroup(["dashboard", "ytd", "perfBreakdown"]) ? "#0047AB" : "#ffffff",
+                  fontWeight: isViewInGroup(PORTAL_NAV_SECTION_VIEWS.perf) ? 700 : 500,
+                  background: isViewInGroup(PORTAL_NAV_SECTION_VIEWS.perf) ? "#ffffff" : "transparent",
+                  color: isViewInGroup(PORTAL_NAV_SECTION_VIEWS.perf) ? "#0047AB" : "#ffffff",
                   display: "flex",
                   alignItems: "center",
                   gap: "6px",
@@ -624,9 +637,9 @@ export default function PortalShell({
                   border: "none",
                   cursor: "pointer",
                   fontSize: "15px",
-                  fontWeight: isViewInGroup(["cash", "cashBreakdown"]) ? 700 : 500,
-                  background: isViewInGroup(["cash", "cashBreakdown"]) ? "#ffffff" : "transparent",
-                  color: isViewInGroup(["cash", "cashBreakdown"]) ? "#0047AB" : "#ffffff",
+                  fontWeight: isViewInGroup(PORTAL_NAV_SECTION_VIEWS.cash) ? 700 : 500,
+                  background: isViewInGroup(PORTAL_NAV_SECTION_VIEWS.cash) ? "#ffffff" : "transparent",
+                  color: isViewInGroup(PORTAL_NAV_SECTION_VIEWS.cash) ? "#0047AB" : "#ffffff",
                   display: "flex",
                   alignItems: "center",
                   gap: "6px",
@@ -671,9 +684,9 @@ export default function PortalShell({
                   border: "none",
                   cursor: "pointer",
                   fontSize: "15px",
-                  fontWeight: isViewInGroup(["jobs", "invoices", "passthrough", "contractors", "expenses", "salaries", "commissions", "dividends", "nbtofind"]) ? 700 : 500,
-                  background: isViewInGroup(["jobs", "invoices", "passthrough", "contractors", "expenses", "salaries", "commissions", "dividends", "nbtofind"]) ? "#ffffff" : "transparent",
-                  color: isViewInGroup(["jobs", "invoices", "passthrough", "contractors", "expenses", "salaries", "commissions", "dividends", "nbtofind"]) ? "#0047AB" : "#ffffff",
+                  fontWeight: isViewInGroup(PORTAL_NAV_SECTION_VIEWS.keyData) ? 700 : 500,
+                  background: isViewInGroup(PORTAL_NAV_SECTION_VIEWS.keyData) ? "#ffffff" : "transparent",
+                  color: isViewInGroup(PORTAL_NAV_SECTION_VIEWS.keyData) ? "#0047AB" : "#ffffff",
                   display: "flex",
                   alignItems: "center",
                   gap: "6px",
@@ -781,9 +794,9 @@ export default function PortalShell({
                   border: "none",
                   cursor: "pointer",
                   fontSize: "15px",
-                  fontWeight: isViewInGroup(["scenarios", "leadSourceAnalysis", "viewBudget", "budgetVariance"]) ? 700 : 500,
-                  background: isViewInGroup(["scenarios", "leadSourceAnalysis", "viewBudget", "budgetVariance"]) ? "#ffffff" : "transparent",
-                  color: isViewInGroup(["scenarios", "leadSourceAnalysis", "viewBudget", "budgetVariance"]) ? "#0047AB" : "#ffffff",
+                  fontWeight: isViewInGroup(PORTAL_NAV_SECTION_VIEWS.analysis) ? 700 : 500,
+                  background: isViewInGroup(PORTAL_NAV_SECTION_VIEWS.analysis) ? "#ffffff" : "transparent",
+                  color: isViewInGroup(PORTAL_NAV_SECTION_VIEWS.analysis) ? "#0047AB" : "#ffffff",
                   display: "flex",
                   alignItems: "center",
                   gap: "6px",
@@ -1371,7 +1384,7 @@ export default function PortalShell({
                   aria-expanded={expandedMobileSection === "perf"}
                   aria-controls="portal-mobile-section-perf"
                   style={mobileSectionButtonStyle(
-                    isViewInGroup(["dashboard", "ytd", "perfBreakdown"]),
+                    isViewInGroup(PORTAL_NAV_SECTION_VIEWS.perf),
                     expandedMobileSection === "perf"
                   )}
                 >
@@ -1401,7 +1414,7 @@ export default function PortalShell({
                     aria-expanded={expandedMobileSection === "cash"}
                     aria-controls="portal-mobile-section-cash"
                     style={mobileSectionButtonStyle(
-                      isViewInGroup(["cash", "cashBreakdown"]),
+                      isViewInGroup(PORTAL_NAV_SECTION_VIEWS.cash),
                       expandedMobileSection === "cash"
                     )}
                   >
@@ -1428,7 +1441,7 @@ export default function PortalShell({
                   aria-expanded={expandedMobileSection === "keyData"}
                   aria-controls="portal-mobile-section-keyData"
                   style={mobileSectionButtonStyle(
-                    isViewInGroup(["jobs", "invoices", "passthrough", "contractors", "expenses", "salaries", "commissions", "dividends", "nbtofind"]),
+                    isViewInGroup(PORTAL_NAV_SECTION_VIEWS.keyData),
                     expandedMobileSection === "keyData"
                   )}
                 >
@@ -1483,7 +1496,7 @@ export default function PortalShell({
                   aria-expanded={expandedMobileSection === "analysis"}
                   aria-controls="portal-mobile-section-analysis"
                   style={mobileSectionButtonStyle(
-                    isViewInGroup(["scenarios", "leadSourceAnalysis", "viewBudget", "budgetVariance"]),
+                    isViewInGroup(PORTAL_NAV_SECTION_VIEWS.analysis),
                     expandedMobileSection === "analysis"
                   )}
                 >

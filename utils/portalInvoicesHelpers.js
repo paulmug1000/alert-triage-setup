@@ -101,6 +101,17 @@ export function parseInvoiceDateToYmd(val) {
     }
   }
 
+  // Mmm-YY or Mmm YYYY (e.g. "Dec-26", "Dec 2026")
+  const myMatch = str.match(/^([a-zA-Z]{3,9})[\s\-\/](\d{2,4})$/);
+  if (myMatch) {
+    const mi = MONTH_NAME_INDEX[myMatch[1].toLowerCase()];
+    let y = parseInt(myMatch[2], 10);
+    if (y < 100) y += 2000;
+    if (mi !== undefined && y >= 1900 && y <= 2100) {
+      return `${y}-${String(mi + 1).padStart(2, "0")}-01`;
+    }
+  }
+
   const parsed = new Date(str);
   if (!Number.isNaN(parsed.getTime())) {
     const y = parsed.getFullYear();
@@ -1763,28 +1774,29 @@ export function findAllTimeJobsTodayAnchorIndex(
 ) {
   if (!Array.isArray(jobs) || jobs.length === 0) return -1;
   const { monthStartYmd, monthEndYmd } = getDefaultMonthBounds(todayYmd);
+  const getJobStartYmd = (j) => parseInvoiceDateToYmd(j?.startDate || j?.rows?.[0]?.startDate);
 
   if (sort === "startDateDesc") {
     const inCurrentMonthIdx = jobs.findIndex((j) => {
-      const y = parseInvoiceDateToYmd(j?.startDate);
+      const y = getJobStartYmd(j);
       return Boolean(y && y <= monthEndYmd && y >= monthStartYmd);
     });
     if (inCurrentMonthIdx >= 0) return inCurrentMonthIdx;
     const beforeMonthIdx = jobs.findIndex((j) => {
-      const y = parseInvoiceDateToYmd(j?.startDate);
+      const y = getJobStartYmd(j);
       return Boolean(y && y < monthStartYmd);
     });
     return beforeMonthIdx >= 0 ? beforeMonthIdx : 0;
   }
 
   const onOrAfterMonthStartIdx = jobs.findIndex((j) => {
-    const y = parseInvoiceDateToYmd(j?.startDate);
+    const y = getJobStartYmd(j);
     return Boolean(y && y >= monthStartYmd);
   });
   if (onOrAfterMonthStartIdx >= 0) return onOrAfterMonthStartIdx;
 
   for (let i = jobs.length - 1; i >= 0; i--) {
-    if (parseInvoiceDateToYmd(jobs[i]?.startDate)) return i;
+    if (getJobStartYmd(jobs[i])) return i;
   }
   return 0;
 }

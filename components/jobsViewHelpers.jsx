@@ -1318,7 +1318,16 @@ export const projectRetainerRowsForEndDate = (job, targetEndDateVal, overrideRev
 };
 
 const pendingTextareaResizes = new Set();
+const postTextareaResizeCallbacks = new Set();
 let resizeBatchScheduled = false;
+
+export function registerAfterNextTextareaResizeFlush(callback) {
+  if (typeof callback !== "function") return () => {};
+  postTextareaResizeCallbacks.add(callback);
+  return () => {
+    postTextareaResizeCallbacks.delete(callback);
+  };
+}
 
 function scheduleTextareaResize(el) {
   if (!el) return;
@@ -1343,6 +1352,15 @@ function scheduleTextareaResize(el) {
       }
       for (let i = 0; i < connected.length; i++) {
         connected[i].style.height = `${heights[i]}px`;
+      }
+      if (postTextareaResizeCallbacks.size > 0) {
+        const callbacks = Array.from(postTextareaResizeCallbacks);
+        postTextareaResizeCallbacks.clear();
+        for (let i = 0; i < callbacks.length; i++) {
+          try {
+            callbacks[i]();
+          } catch {}
+        }
       }
     };
     if (typeof requestAnimationFrame === "function") {

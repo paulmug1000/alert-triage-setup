@@ -1893,6 +1893,7 @@ function updateCheckedRowsOnRepo_({
           const val = dataToCopy[j];
           const str = String(val).trim().toUpperCase();
           const destColAbs = sourceDataStartCol + j;
+          if (isJobCosting && [11, 13, 14, 15, 21, 33, 34, 38, 39, 41].includes(destColAbs)) continue;
           if (str !== "IGNORE" && str !== "<IGNORE>" && str !== "") {
             const isCrmTextCol = [1, 2, 3, 5, 37].includes(destColAbs) || destColAbs === actualSourceIdCol;
             writeJobColFromCrmCell_(repo, newJob, destColAbs - 1, val, { isTextCol: isCrmTextCol });

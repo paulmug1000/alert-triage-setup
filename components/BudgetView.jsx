@@ -2285,12 +2285,16 @@ export default function BudgetView({
       const row = matrix[r - 1];
       if (!row) continue;
       const name = String(row[activeMetaCols.nameCol]?.v || "").trim();
-      const salary = String(row[activeMetaCols.equivCol]?.v || "").trim();
-      const hasContent = Boolean(name || salary || parseNum(row[activeMetaCols.equivCol]?.v) > 0);
+      const equivVal = parseNum(row[activeMetaCols.equivCol]?.v);
+      const hasContent = Boolean(
+        name ||
+        equivVal > 0 ||
+        fyCols.some((cIdx) => Math.abs(parseNum(row[cIdx]?.v)) > 0.005)
+      );
       list.push({ sheetRow: r, row, hasContent, name });
     }
     return list;
-  }, [matrix, activeMetaCols]);
+  }, [matrix, activeMetaCols, fyCols]);
 
   const handleToggleSalarySort = useCallback((key) => {
     setSalarySort((prev) => {
@@ -6652,12 +6656,15 @@ export default function BudgetView({
             {/* Content Table */}
             <div ref={expTableWrapperRef} style={{ overflowX: "auto" }}>
               <table
+                className="budget-expenses-table"
                 data-sum-currency={currencySymbol}
                 data-sum-thousands={thousandsSeparator}
                 style={{
                   width: "100%",
+                  minWidth: "940px",
+                  tableLayout: "fixed",
                   borderCollapse: "collapse",
-                  fontSize: "12px",
+                  fontSize: "var(--exp-font-size, 11.5px)",
                   fontFamily: "var(--font-pulse-sans)",
                 }}
               >
@@ -6666,11 +6673,32 @@ export default function BudgetView({
                     {isAdmin && (
                       <th
                         aria-label="Reorder"
-                        style={{ width: "28px", minWidth: "28px", padding: "8px 4px" }}
+                        style={{ width: "var(--exp-grip-w, 22px)", padding: "7px 2px" }}
                       />
                     )}
-                    <th style={{ padding: "8px 10px", textAlign: "left", minWidth: "240px" }}>Expense category</th>
-                        <th style={{ padding: "8px 6px", textAlign: "center", width: "70px" }}>Del %</th>
+                    <th
+                      style={{
+                        padding: "7px 8px",
+                        textAlign: "left",
+                        fontSize: "var(--exp-header-font-size, 11px)",
+                        whiteSpace: "nowrap",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                      }}
+                    >
+                      Expense category
+                    </th>
+                        <th
+                          style={{
+                            padding: "7px 3px",
+                            textAlign: "center",
+                            width: "var(--exp-del-w, 48px)",
+                            fontSize: "var(--exp-header-font-size, 11px)",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          Del %
+                        </th>
                         {fyCols.map((cIdx, mIdx) => {
                           const mLbl = row0[cIdx]?.v || `M${mIdx + 1}`;
                           return (
@@ -6692,26 +6720,30 @@ export default function BudgetView({
                               }}
                               title={isAdmin ? "Click for copy & paste month actions" : undefined}
                               style={{
-                                padding: "8px 6px",
+                                padding: "7px var(--exp-cell-px, 4px)",
                                 textAlign: "right",
-                                minWidth: "80px",
+                                width: "var(--exp-month-w, 72px)",
+                                fontSize: "var(--exp-header-font-size, 11px)",
+                                whiteSpace: "nowrap",
                                 borderLeft: "1px solid #475569",
                                 cursor: isAdmin ? "pointer" : "default",
                                 userSelect: "none",
                               }}
                             >
-                              <span style={{ display: "inline-flex", alignItems: "center", gap: "3px" }}>
+                              <span style={{ display: "inline-flex", alignItems: "center", gap: "2px" }}>
                                 <span>{mLbl}</span>
-                                {isAdmin && <span style={{ fontSize: "9px", opacity: 0.75 }}>▾</span>}
+                                {isAdmin && <span style={{ fontSize: "8.5px", opacity: 0.75 }}>▾</span>}
                               </span>
                             </th>
                           );
                         })}
                         <th
                           style={{
-                            padding: "8px 8px",
+                            padding: "7px var(--exp-cell-px, 4px)",
                             textAlign: "right",
-                            minWidth: "90px",
+                            width: "var(--exp-total-w, 84px)",
+                            fontSize: "var(--exp-header-font-size, 11px)",
+                            whiteSpace: "nowrap",
                             background: "#1e293b",
                             borderLeft: "1px solid #475569",
                           }}
@@ -6721,9 +6753,9 @@ export default function BudgetView({
                         {isAdmin && (
                           <th
                             style={{
-                              padding: "8px 6px",
+                              padding: "7px 2px",
                               textAlign: "center",
-                              width: "48px",
+                              width: "var(--exp-actions-w, 28px)",
                               background: "#1e293b",
                               borderLeft: "1px solid #475569",
                             }}
@@ -6845,9 +6877,8 @@ export default function BudgetView({
                                 }}
                                 title={reorderingExpenses ? "Reordering..." : "Drag to reorder row"}
                                 style={{
-                                  width: "28px",
-                                  minWidth: "28px",
-                                  padding: "4px",
+                                  width: "var(--exp-grip-w, 22px)",
+                                  padding: "2px",
                                   textAlign: "center",
                                   cursor: reorderingExpenses ? "wait" : "grab",
                                   color: "#94a3b8",
@@ -6856,8 +6887,8 @@ export default function BudgetView({
                                 }}
                               >
                                 <svg
-                                  width="12"
-                                  height="16"
+                                  width="10"
+                                  height="14"
                                   viewBox="0 0 12 16"
                                   fill="currentColor"
                                   aria-hidden="true"
@@ -6878,6 +6909,10 @@ export default function BudgetView({
                               colIdx={activeMetaCols.nameCol}
                               value={name}
                               align="left"
+                              compact={true}
+                              compactVarPrefix="exp"
+                              truncate={true}
+                              truncateFullWidth={true}
                               isSelected={selectedExpCell?.sheetRow === sheetRow && selectedExpCell?.colIdx === activeMetaCols.nameCol}
                               editableOpts={getEditableOpts(sheetRow, activeMetaCols.nameCol, name)}
                               note={row[activeMetaCols.nameCol]?.note || ""}
@@ -6898,6 +6933,8 @@ export default function BudgetView({
                               value={delPct}
                               align="center"
                               isPercent={true}
+                              compact={true}
+                              compactVarPrefix="exp"
                               isSelected={selectedExpCell?.sheetRow === sheetRow && selectedExpCell?.colIdx === activeMetaCols.delCol}
                               editableOpts={getEditableOpts(sheetRow, activeMetaCols.delCol, delPct)}
                               note={row[activeMetaCols.delCol]?.note || ""}
@@ -6949,6 +6986,8 @@ export default function BudgetView({
                                   value={cell?.v}
                                   align="right"
                                   isCurrency={true}
+                                  compact={true}
+                                  compactVarPrefix="exp"
                                   formatDisplay={formatMoney}
                                   isSysAdmin={isSysAdmin}
                                   editableOpts={opts}
@@ -7037,11 +7076,13 @@ export default function BudgetView({
                               data-sum-key={hasContent || liveRowTotal !== 0 ? `bud_exp_tot:${selectedFyIdx}:${sheetRow}` : undefined}
                               data-sum-value={hasContent || liveRowTotal !== 0 ? liveRowTotal : undefined}
                               style={{
-                                padding: "5px 8px",
+                                padding: "var(--exp-cell-py, 5px) var(--exp-cell-px, 4px)",
                                 textAlign: "right",
                                 fontWeight: 700,
                                 background: "#f8fafc",
                                 borderLeft: "1px solid #e2e8f0",
+                                fontSize: "var(--exp-num-font-size, 11px)",
+                                letterSpacing: "-0.015em",
                                 fontVariantNumeric: "tabular-nums",
                                 whiteSpace: "nowrap",
                               }}
@@ -7049,7 +7090,7 @@ export default function BudgetView({
                               {hasContent || liveRowTotal !== 0 ? formatMoney(liveRowTotal) : ""}
                             </td>
                             {isAdmin && (
-                              <td style={{ padding: "4px 6px", textAlign: "center", borderLeft: "1px solid #f1f5f9" }}>
+                              <td style={{ padding: "3px 2px", textAlign: "center", borderLeft: "1px solid #f1f5f9" }}>
                                 <button
                                   type="button"
                                   onClick={() => openDeleteBudgetRowPrompt("expense", sheetRow, name, rowMeta?.id || null)}
@@ -7059,8 +7100,9 @@ export default function BudgetView({
                                     border: "none",
                                     color: "#94a3b8",
                                     cursor: "pointer",
-                                    fontSize: "13px",
-                                    padding: "3px 6px",
+                                    fontSize: "11px",
+                                    lineHeight: 1,
+                                    padding: "2px 3px",
                                     borderRadius: "4px",
                                     fontWeight: 700,
                                   }}
@@ -7130,18 +7172,29 @@ export default function BudgetView({
                                 fontWeight: 700,
                               }}
                             >
-                              {isAdmin && <td style={{ padding: "8px 4px" }} />}
-                              <td style={{ padding: "8px 10px" }}>{tot.label}</td>
-                              <td style={{ padding: "8px 6px" }} />
+                              {isAdmin && <td style={{ padding: "6px 2px" }} />}
+                              <td
+                                style={{
+                                  padding: "6px 8px",
+                                  fontSize: "var(--exp-font-size, 11.5px)",
+                                  lineHeight: 1.2,
+                                  whiteSpace: "normal",
+                                }}
+                              >
+                                {tot.label}
+                              </td>
+                              <td style={{ padding: "6px 3px" }} />
                               {tot.months.map((mv, mIdx) => (
                                 <td
                                   key={fyCols[mIdx]}
                                   data-sum-key={`${tot.sumPrefix}${selectedFyIdx}:${mIdx}`}
                                   data-sum-value={mv}
                                   style={{
-                                    padding: "8px 6px",
+                                    padding: "6px var(--exp-cell-px, 4px)",
                                     textAlign: "right",
                                     borderLeft: "1px solid #cbd5e1",
+                                    fontSize: "var(--exp-num-font-size, 11px)",
+                                    letterSpacing: "-0.015em",
                                     fontVariantNumeric: "tabular-nums",
                                     whiteSpace: "nowrap",
                                   }}
@@ -7153,10 +7206,12 @@ export default function BudgetView({
                                 data-sum-key={`${tot.fyPrefix}${selectedFyIdx}`}
                                 data-sum-value={fySum}
                                 style={{
-                                  padding: "8px 8px",
+                                  padding: "6px var(--exp-cell-px, 4px)",
                                   textAlign: "right",
                                   background: "#e2e8f0",
                                   borderLeft: "1px solid #94a3b8",
+                                  fontSize: "var(--exp-num-font-size, 11px)",
+                                  letterSpacing: "-0.015em",
                                   fontVariantNumeric: "tabular-nums",
                                   whiteSpace: "nowrap",
                                 }}
@@ -8753,6 +8808,60 @@ export default function BudgetView({
             --sal-name-max-w: 86px;
           }
         }
+        .budget-expenses-table {
+          --exp-font-size: 11.5px;
+          --exp-num-font-size: 11px;
+          --exp-header-font-size: 11px;
+          --exp-cell-py: 5px;
+          --exp-cell-px: 4px;
+          --exp-grip-w: 22px;
+          --exp-del-w: 48px;
+          --exp-month-w: 72px;
+          --exp-total-w: 84px;
+          --exp-actions-w: 28px;
+        }
+        @media (max-width: 1440px) {
+          .budget-expenses-table {
+            --exp-font-size: 11px;
+            --exp-num-font-size: 10.5px;
+            --exp-header-font-size: 10.5px;
+            --exp-cell-py: 4.5px;
+            --exp-cell-px: 3px;
+            --exp-grip-w: 20px;
+            --exp-del-w: 44px;
+            --exp-month-w: 66px;
+            --exp-total-w: 76px;
+            --exp-actions-w: 26px;
+          }
+        }
+        @media (max-width: 1320px) {
+          .budget-expenses-table {
+            --exp-font-size: 10.5px;
+            --exp-num-font-size: 10px;
+            --exp-header-font-size: 10px;
+            --exp-cell-py: 4px;
+            --exp-cell-px: 2.5px;
+            --exp-grip-w: 20px;
+            --exp-del-w: 42px;
+            --exp-month-w: 60px;
+            --exp-total-w: 70px;
+            --exp-actions-w: 24px;
+          }
+        }
+        @media (max-width: 1180px) {
+          .budget-expenses-table {
+            --exp-font-size: 10px;
+            --exp-num-font-size: 9.5px;
+            --exp-header-font-size: 9.5px;
+            --exp-cell-py: 4px;
+            --exp-cell-px: 2px;
+            --exp-grip-w: 18px;
+            --exp-del-w: 38px;
+            --exp-month-w: 55px;
+            --exp-total-w: 64px;
+            --exp-actions-w: 22px;
+          }
+        }
       `}</style>
     </div>
   );
@@ -8934,7 +9043,9 @@ function EditableGridCell({
   isCurrency = false,
   isPercent = false,
   compact = false,
+  compactVarPrefix = "sal",
   truncate = false,
+  truncateFullWidth = false,
   formatDisplay = null,
   isSysAdmin = false,
   editableOpts,
@@ -8955,9 +9066,19 @@ function EditableGridCell({
   const selectAllOnFocus = editableOpts?.selectAllOnFocus !== false;
 
   const isNumeric = isCurrency || isPercent;
-  const cellPadding = compact ? "var(--sal-cell-py, 4px) var(--sal-cell-px, 3px)" : "5px 8px";
+  const cellPadding = compact
+    ? compactVarPrefix === "exp"
+      ? "var(--exp-cell-py, 5px) var(--exp-cell-px, 4px)"
+      : "var(--sal-cell-py, 4px) var(--sal-cell-px, 3px)"
+    : "5px 8px";
   const cellFontSize = compact
-    ? (isNumeric ? "var(--sal-num-font-size, 10px)" : "var(--sal-font-size, 10.5px)")
+    ? compactVarPrefix === "exp"
+      ? isNumeric
+        ? "var(--exp-num-font-size, 11px)"
+        : "var(--exp-font-size, 11.5px)"
+      : isNumeric
+        ? "var(--sal-num-font-size, 10px)"
+        : "var(--sal-font-size, 10.5px)"
     : "12px";
   const cellLetterSpacing = compact && isCurrency ? "-0.015em" : undefined;
 
@@ -8998,7 +9119,7 @@ function EditableGridCell({
     compact && truncate ? (
       <div
         style={{
-          maxWidth: "var(--sal-name-max-w, 110px)",
+          ...(truncateFullWidth ? { width: "100%" } : { maxWidth: "var(--sal-name-max-w, 110px)" }),
           overflow: "hidden",
           textOverflow: "ellipsis",
           whiteSpace: "nowrap",
@@ -9021,7 +9142,7 @@ function EditableGridCell({
           textAlign: align,
           fontSize: cellFontSize,
           letterSpacing: cellLetterSpacing,
-          maxWidth: compact && truncate ? "var(--sal-name-max-w, 110px)" : undefined,
+          maxWidth: compact && truncate && !truncateFullWidth ? "var(--sal-name-max-w, 110px)" : undefined,
           borderRight: "1px solid #f1f5f9",
           whiteSpace: "nowrap",
           fontVariantNumeric: isNumeric ? "tabular-nums" : undefined,
@@ -9135,7 +9256,7 @@ function EditableGridCell({
         textAlign: align,
         fontSize: cellFontSize,
         letterSpacing: cellLetterSpacing,
-        maxWidth: compact && truncate ? "var(--sal-name-max-w, 110px)" : undefined,
+        maxWidth: compact && truncate && !truncateFullWidth ? "var(--sal-name-max-w, 110px)" : undefined,
         borderRight: "1px solid #f1f5f9",
         outline: isSelected ? "2px solid #2563eb" : isInFillRange ? "1px dashed #2563eb" : "none",
         outlineOffset: "-2px",

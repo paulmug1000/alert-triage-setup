@@ -3081,6 +3081,7 @@ export async function seedNewClientTemplatesToSupabase(
         use_budget_for_targets: "Yes",
         direct_costs_pct: "0%",
         budget_rollups: {
+          perFyListsEnabled: true,
           targetsConfig: {
             defaultUseBudget: true,
             useBudgetByFy: {},
@@ -3148,18 +3149,7 @@ export async function seedNewClientTemplatesToSupabase(
   if (hasPairedClientSheet && sheets) {
     try {
       const { pushSupabaseClientToSheet } = await import("./clientSheetBridgeService.js");
-      await pushSupabaseClientToSheet(
-        {
-          clientId,
-          clientName,
-          normalizedKey: resolvedNorm,
-          clientSheetId,
-          masterSheetId: masterSheetId || `sb-master-${resolvedNorm}`,
-          reconSheetId: reconSheetId || `sb-recon-${resolvedNorm}`,
-          sheetBridgeMode: "live",
-        },
-        { sheets }
-      );
+      await pushSupabaseClientToSheet(clientName);
     } catch (bridgeErr) {
       console.warn(`[seedNewClientTemplatesToSupabase] Paired Client Google Sheet initial sync note:`, bridgeErr?.message);
     }

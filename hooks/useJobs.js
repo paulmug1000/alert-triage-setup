@@ -7,7 +7,7 @@ export function useJobs(initialClient = null) {
   const [jobsClient, setJobsClient] = useState(initialClient);
   const latestJobsReqIdRef = useRef(0);
   const [jobsTab, setJobsTab] = useState("All");
-  const [jobsSortBy, setJobsSortBy] = useState("startDateDesc");
+  const [jobsSortBy, setJobsSortBy] = useState("startDateAsc");
   const getClientKey = (c) => (resolveClientCacheKey ? resolveClientCacheKey(c) : String(c?.clientId || "").trim());
   const [jobsData, setJobsData] = useState(() => {
     const cid = getClientKey(initialClient);

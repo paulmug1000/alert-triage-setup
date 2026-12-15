@@ -1865,6 +1865,12 @@ export function parseBudgetTabToItems({
     const defs = getBudgetTemplateDefaults_(section);
     const isDynamicList = section === "salary" || section === "contractor" || section === "expense";
 
+    const isRow141DesCosHeader =
+      rowNum === 141 &&
+      section === "contractor" &&
+      !isFormulaStr_(fRow[1]) &&
+      /^des\.?\s*cos\s*%?$/i.test(String(vRow[1] ?? "").trim());
+
     let populated = rowNotes.size > 0;
     if (!populated) {
       if (!isDynamicList) {
@@ -1875,7 +1881,7 @@ export function parseBudgetTabToItems({
         if (isNonEmptyCell_(vRow[0]) || isFormulaStr_(fRow[0]) || isNonEmptyCell_(vRow[2]) || isFormulaStr_(fRow[2]) || isNonEmptyCell_(vRow[3]) || isFormulaStr_(fRow[3])) {
           populated = true;
         }
-        if (!populated) {
+        if (!populated && !isRow141DesCosHeader) {
           if (isFormulaStr_(fRow[1])) populated = true;
           else if (defs.col1 === undefined && isNonEmptyCell_(vRow[1])) populated = true;
           else if (defs.col1 !== undefined && isNonEmptyCell_(vRow[1]) && vRow[1] !== defs.col1) populated = true;

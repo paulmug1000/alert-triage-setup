@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useRef, useCallback } from "react";
+import React, { useState, useMemo, useEffect, useLayoutEffect, useRef, useCallback } from "react";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import { PmaJobsTableSkeleton } from "./Skeleton";
@@ -9,6 +9,7 @@ import { ExternalSheetSyncIcon } from "./ExternalSheetLinkModal";
 import { useJobs } from "../hooks/useJobs";
 import { useAuth } from "../hooks/useAuth";
 import { useAppGlobals } from "../hooks/useAppGlobals";
+import { usePortalTableViewportMaxHeight } from "../hooks/usePortalTableViewportMaxHeight";
 import {
   isPlaceholderInvoice,
   isPlaceholderExpense,
@@ -29,12 +30,15 @@ import {
   extractJobRawSlotsForEligibility,
   formatCompactDateDdMmmYy,
   resolveJobAddedBadgeInfo,
+  getTodayLocalIsoDate,
 } from "../utils/helpers";
+import { findAllTimeJobsTodayAnchorIndex } from "../utils/portalInvoicesHelpers";
 import {
   canUserOverrideCrm,
   isCrmJobFieldLocked,
   normalizeOverrideProjectCode,
 } from "../utils/crmSyncPermissions";
+import { buildJobDetailModalTarget } from "../utils/jobItemsHelpers";
 import {
   AutoResizeTextarea,
   HighlightText,
@@ -49,10 +53,13 @@ import {
   parseLikelihoodValue,
   parseSheetDateToTs,
   projectRetainerRowsForEndDate,
+  registerAfterNextTextareaResizeFlush,
   textMatchesQuery,
   toInputDateFormat,
   toSheetDateFormat,
 } from "./jobsViewHelpers";
+
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 export {
   HighlightText,
   JobDateInput,
@@ -162,6 +169,10 @@ export default function JobsView({
   const [searchScope, setSearchScope] = useState("all");
   const [sortByRelevance, setSortByRelevance] = useState(true);
   const hasActiveSearch = Boolean(searchQuery.trim());
+  const jobsTableScrollRef = useRef(null);
+  const pendingTodayScrollRef = useRef(true);
+  const pendingScrollToTopRef = useRef(false);
+  const cancelPostResizeScrollRef = useRef(null);
 
   useEffect(() => {
     if (!hasActiveSearch) {
@@ -174,6 +185,14 @@ export default function JobsView({
     const descKey = colBase === "clientName" ? "clientDesc" : colBase === "rowNumber" ? "rowNumberDesc" : `${colBase}Desc`;
     if (searchQuery.trim()) {
       setSortByRelevance(false);
+      pendingTodayScrollRef.current = false;
+      pendingScrollToTopRef.current = true;
+    } else if (colBase === "startDate") {
+      pendingScrollToTopRef.current = false;
+      pendingTodayScrollRef.current = true;
+    } else {
+      pendingTodayScrollRef.current = false;
+      pendingScrollToTopRef.current = true;
     }
     setJobsSortBy((prev) => (prev === ascKey ? descKey : prev === descKey ? ascKey : (defaultDir === "desc" ? descKey : ascKey)));
   };
@@ -190,11 +209,17 @@ export default function JobsView({
       <th
         key={colBase}
         onClick={() => toggleJobsSort(colBase, defaultDir)}
+        aria-sort={isAsc && !isRelevanceOverride ? "ascending" : isDesc && !isRelevanceOverride ? "descending" : "none"}
         title={title || `Sort by ${label}`}
         style={{
           cursor: "pointer",
           userSelect: "none",
           whiteSpace: "nowrap",
+          position: "sticky",
+          top: 0,
+          zIndex: 4,
+          background: "#f8fafc",
+          borderBottom: "1px solid #e2e8f0",
           color: isActive ? "#1d4ed8" : isRelevanceOverride ? "#64748b" : style.color,
           ...style,
         }}
@@ -311,6 +336,9 @@ export default function JobsView({
   jobsClientRef.current = jobsClient;
   const jobsClientId = jobsClient?.clientId || "";
   const jobsClientKey = jobsClient?.clientId || jobsClient?.clientName || "";
+  const prevScrollClientKeyRef = useRef(jobsClientKey);
+  const prevSearchActiveRef = useRef(hasActiveSearch);
+  const awaitingClientResetRef = useRef(false);
 
   useEffect(() => {
     setUnlockedCrmJobKeys(new Set());
@@ -320,7 +348,7 @@ export default function JobsView({
     setSortByRelevance(true);
     setFilterType("all");
     setShowZeroPercentJobs(false);
-    setJobsSortBy("startDateDesc");
+    setJobsSortBy("startDateAsc");
     setExpandedJobIds(new Set());
     setDeleteJobMoveSearch("");
   }, [jobsClientKey, setJobsSortBy]);
@@ -2279,11 +2307,7 @@ export default function JobsView({
           const sA = String(a.tabName || rowA.tabName || "Confirmed").trim();
           const sB = String(b.tabName || rowB.tabName || "Confirmed").trim();
           const cmp = jobsSortBy === "statusAsc" ? sA.localeCompare(sB) : sB.localeCompare(sA);
-          return cmp !== 0 ? cmp : compareDateTsBlankLast(parseSheetDateToTs(rowA.startDate), parseSheetDateToTs(rowB.startDate), false);
-        }
-        case "startDateAsc": {
-          const cmp = compareDateTsBlankLast(parseSheetDateToTs(rowA.startDate), parseSheetDateToTs(rowB.startDate), true);
-          return cmp !== 0 ? cmp : tieRow();
+          return cmp !== 0 ? cmp : compareDateTsBlankLast(parseSheetDateToTs(rowA.startDate), parseSheetDateToTs(rowB.startDate), true);
         }
         case "endDateDesc": {
           const cmp = compareDateTsBlankLast(parseSheetDateToTs(rowA.endDate), parseSheetDateToTs(rowB.endDate), false);
@@ -2389,23 +2413,35 @@ export default function JobsView({
         case "rowNumberDesc": {
           return (rowB.rowNum || 0) - (rowA.rowNum || 0);
         }
-        case "startDateDesc":
-        default: {
+        case "startDateDesc": {
           const cmp = compareDateTsBlankLast(parseSheetDateToTs(rowA.startDate), parseSheetDateToTs(rowB.startDate), false);
+          return cmp !== 0 ? cmp : tieRow();
+        }
+        case "startDateAsc":
+        default: {
+          const cmp = compareDateTsBlankLast(parseSheetDateToTs(rowA.startDate), parseSheetDateToTs(rowB.startDate), true);
           return cmp !== 0 ? cmp : tieRow();
         }
       }
     });
   }, [baseMatchedJobs, effectiveViewMode, filterType, jobsTab, jobsSortBy, getJobDateConfTs, searchQuery, searchScope, sortByRelevance, isJobStalePipeline]);
 
+  const todayYmd = useMemo(() => getTodayLocalIsoDate(), []);
+  const todayAnchorIdx = useMemo(() => {
+    if (processedJobs.length === 0 || searchQuery.trim() !== "") return -1;
+    if (jobsSortBy !== "startDateAsc" && jobsSortBy !== "startDateDesc") return -1;
+    return findAllTimeJobsTodayAnchorIndex(processedJobs, { sort: jobsSortBy, todayYmd });
+  }, [processedJobs, jobsSortBy, todayYmd, searchQuery]);
+
   // Reset progressive render window when filter, tab, client, or search changes
   useEffect(() => {
     setVisibleJobsCount(80);
   }, [searchQuery, searchScope, sortByRelevance, filterType, jobsTab, effectiveViewMode, jobsClientId]);
 
+  const minAnchorLimit = todayAnchorIdx >= 0 ? todayAnchorIdx + 80 : 0;
   const visibleJobs = useMemo(() => {
-    if (processedJobs.length <= visibleJobsCount) return processedJobs;
-    let limit = visibleJobsCount;
+    let limit = Math.max(visibleJobsCount, minAnchorLimit);
+    if (processedJobs.length <= limit) return processedJobs;
     if (expandedJobIds.size > 0 || recentlySavedKeys.size > 0) {
       for (let i = limit; i < processedJobs.length; i++) {
         const k = getJobKey(processedJobs[i]);
@@ -2415,7 +2451,10 @@ export default function JobsView({
       }
     }
     return processedJobs.slice(0, limit);
-  }, [processedJobs, visibleJobsCount, expandedJobIds, recentlySavedKeys, getJobKey]);
+  }, [processedJobs, visibleJobsCount, minAnchorLimit, expandedJobIds, recentlySavedKeys, getJobKey]);
+
+  const visibleJobsLengthRef = useRef(visibleJobs.length);
+  visibleJobsLengthRef.current = visibleJobs.length;
 
   const hasMoreVisibleJobs = visibleJobs.length < processedJobs.length;
 
@@ -2426,10 +2465,10 @@ export default function JobsView({
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) {
-          setVisibleJobsCount((prev) => prev + 80);
+          setVisibleJobsCount((prev) => Math.max(prev, visibleJobsLengthRef.current) + 80);
         }
       },
-      { rootMargin: "300px" }
+      { root: jobsTableScrollRef.current || null, rootMargin: "300px" }
     );
     observer.observe(node);
     return () => observer.disconnect();
@@ -2437,6 +2476,120 @@ export default function JobsView({
 
   // Number of unsaved dirty jobs
   const dirtyCount = Object.keys(draftEdits).length;
+
+  const jobsViewportLayoutKey = `${Boolean(jobsData)}|${filterType}|${hasActiveSearch}|${Boolean(actionError)}|${dirtyCount > 0}`;
+  const { maxHeightStyle: jobsTableMaxHeightStyle, measureAndApplyMaxHeight } =
+    usePortalTableViewportMaxHeight(jobsTableScrollRef, jobsViewportLayoutKey);
+
+  useIsomorphicLayoutEffect(() => {
+    measureAndApplyMaxHeight();
+
+    if (prevScrollClientKeyRef.current !== jobsClientKey) {
+      prevScrollClientKeyRef.current = jobsClientKey;
+      pendingScrollToTopRef.current = false;
+      pendingTodayScrollRef.current = true;
+      awaitingClientResetRef.current = Boolean(
+        jobsSortBy !== "startDateAsc" || filterType !== "all" || hasActiveSearch
+      );
+    }
+
+    if (prevSearchActiveRef.current !== hasActiveSearch) {
+      prevSearchActiveRef.current = hasActiveSearch;
+      if (hasActiveSearch) {
+        pendingTodayScrollRef.current = false;
+        pendingScrollToTopRef.current = true;
+      } else if (jobsSortBy === "startDateAsc" || jobsSortBy === "startDateDesc") {
+        pendingScrollToTopRef.current = false;
+        pendingTodayScrollRef.current = true;
+      } else {
+        pendingTodayScrollRef.current = false;
+        pendingScrollToTopRef.current = true;
+      }
+    }
+
+    if (awaitingClientResetRef.current) {
+      if (jobsSortBy === "startDateAsc" && filterType === "all" && !hasActiveSearch) {
+        awaitingClientResetRef.current = false;
+      } else {
+        return undefined;
+      }
+    }
+
+    const containerEl = jobsTableScrollRef.current;
+    if (!containerEl || jobsLoading) return undefined;
+
+    if (pendingScrollToTopRef.current) {
+      if (cancelPostResizeScrollRef.current) {
+        cancelPostResizeScrollRef.current();
+        cancelPostResizeScrollRef.current = null;
+      }
+      pendingScrollToTopRef.current = false;
+      containerEl.scrollTop = 0;
+      return undefined;
+    }
+
+    if (!pendingTodayScrollRef.current || visibleJobs.length === 0) {
+      return undefined;
+    }
+
+    const alignToAnchor = () => {
+      const el = jobsTableScrollRef.current;
+      if (!el) return null;
+      const rowEl =
+        Array.from(el.querySelectorAll('[data-today-anchor="true"]')).find(
+          (n) => n.offsetParent !== null
+        ) || el.querySelector('[data-today-anchor="true"]');
+      if (!rowEl) {
+        el.scrollTop = 0;
+        return 0;
+      }
+      const theadEl = el.querySelector("thead");
+      const theadHeight =
+        theadEl && theadEl.offsetParent !== null ? theadEl.getBoundingClientRect().height : 0;
+      const containerRect = el.getBoundingClientRect();
+      const rowRect = rowEl.getBoundingClientRect();
+      const targetScrollTop = Math.max(
+        0,
+        el.scrollTop + (rowRect.top - containerRect.top) - theadHeight
+      );
+      el.scrollTop = targetScrollTop;
+      return el.scrollTop;
+    };
+
+    const appliedScrollTop = alignToAnchor();
+    pendingTodayScrollRef.current = false;
+
+    if (cancelPostResizeScrollRef.current) {
+      cancelPostResizeScrollRef.current();
+      cancelPostResizeScrollRef.current = null;
+    }
+    if (appliedScrollTop !== null) {
+      const cancel = registerAfterNextTextareaResizeFlush(() => {
+        const el = jobsTableScrollRef.current;
+        if (!el) return;
+        if (Math.abs(el.scrollTop - appliedScrollTop) <= 2) {
+          alignToAnchor();
+        }
+      });
+      cancelPostResizeScrollRef.current = cancel;
+      return () => {
+        cancel();
+        if (cancelPostResizeScrollRef.current === cancel) {
+          cancelPostResizeScrollRef.current = null;
+        }
+      };
+    }
+    return undefined;
+  }, [
+    measureAndApplyMaxHeight,
+    jobsClientKey,
+    jobsLoading,
+    jobsSortBy,
+    filterType,
+    hasActiveSearch,
+    visibleJobs,
+    todayAnchorIdx,
+  ]);
 
   return (
     <>
@@ -2693,7 +2846,16 @@ export default function JobsView({
                           <button
                             key={tab.key}
                             type="button"
-                            onClick={() => setFilterType(tab.key)}
+                            onClick={() => {
+                              if (!hasActiveSearch && (jobsSortBy === "startDateAsc" || jobsSortBy === "startDateDesc")) {
+                                pendingScrollToTopRef.current = false;
+                                pendingTodayScrollRef.current = true;
+                              } else {
+                                pendingTodayScrollRef.current = false;
+                                pendingScrollToTopRef.current = true;
+                              }
+                              setFilterType(tab.key);
+                            }}
                             style={{
                               padding: "6px 14px",
                               border: "none",
@@ -2920,7 +3082,11 @@ export default function JobsView({
                           {searchQuery.trim() ? (
                             <button
                               type="button"
-                              onClick={() => setSortByRelevance((prev) => !prev)}
+                              onClick={() => {
+                                pendingTodayScrollRef.current = false;
+                                pendingScrollToTopRef.current = true;
+                                setSortByRelevance((prev) => !prev);
+                              }}
                               title={sortByRelevance ? "Sorted by best search match first; click to use column sort" : "Click to sort best search matches first"}
                               style={{
                                 padding: "6px 10px",
@@ -3075,20 +3241,39 @@ export default function JobsView({
                   </div>
                 ) : (
                   <>
-                  {/* Modern Table Container (desktop) */}
-                  <div className="pma-jobs-desktop-table" style={{ background: "#ffffff", borderRadius: "10px", border: "1px solid #e2e8f0", overflowX: "auto", boxShadow: "0 1px 3px rgba(0,0,0,0.04)" }}>
-                    <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "13px", textAlign: "left", minWidth: "1040px" }}>
+                  <div
+                    className="pma-jobs-list-card"
+                    style={{
+                      background: "#ffffff",
+                      borderRadius: "10px",
+                      border: "1px solid #e2e8f0",
+                      boxShadow: "0 1px 3px rgba(0,0,0,0.04)",
+                      overflow: "hidden",
+                      width: "100%",
+                    }}
+                  >
+                  <div
+                    ref={jobsTableScrollRef}
+                    style={{
+                      overflowX: "auto",
+                      overflowY: "auto",
+                      maxHeight: jobsTableMaxHeightStyle,
+                      width: "100%",
+                      WebkitOverflowScrolling: "touch",
+                    }}
+                  >
+                    <table className="pma-jobs-desktop-table" style={{ width: "100%", borderCollapse: "separate", borderSpacing: 0, fontSize: "13px", textAlign: "left", minWidth: "1040px" }}>
                       <thead>
-                        <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#475569", fontWeight: "600", fontSize: "12px", letterSpacing: "0.02em" }}>
-                          <th style={{ padding: "10px 10px", width: "36px", textAlign: "center" }}></th>
+                        <tr style={{ background: "#f8fafc", color: "#475569", fontWeight: "600", fontSize: "12px", letterSpacing: "0.02em" }}>
+                          <th style={{ padding: "10px 10px", width: "36px", textAlign: "center", position: "sticky", top: 0, zIndex: 4, background: "#f8fafc", borderBottom: "1px solid #e2e8f0" }}></th>
                           {renderSortableTh({ label: "Status", colBase: "status", defaultDir: "asc", style: { padding: "10px 10px", width: "110px" } })}
-                          <th style={{ padding: "10px 4px", width: "36px", textAlign: "center" }} title="Job notes"></th>
+                          <th style={{ padding: "10px 4px", width: "36px", textAlign: "center", position: "sticky", top: 0, zIndex: 4, background: "#f8fafc", borderBottom: "1px solid #e2e8f0" }} title="Job notes"></th>
                           {renderSortableTh({ label: "Client", colBase: "clientName", defaultDir: "asc", style: { padding: "10px 10px", width: "180px", minWidth: "160px" } })}
                           {renderSortableTh({ label: "Job name", colBase: "jobName", defaultDir: "asc", style: { padding: "10px 10px", width: "240px", minWidth: "200px" } })}
                           {renderSortableTh({ label: "Type", colBase: "type", defaultDir: "asc", style: { padding: "10px 10px", width: "115px" } })}
                           {renderSortableTh({ label: "Revenue", colBase: "rev", defaultDir: "desc", style: { padding: "10px 10px", width: "125px" } })}
                           {renderSortableTh({ label: "Direct costs", colBase: "costs", defaultDir: "desc", style: { padding: "10px 10px", width: "125px" } })}
-                          {renderSortableTh({ label: "Start date", colBase: "startDate", defaultDir: "desc", style: { padding: "10px 10px", width: "130px" } })}
+                          {renderSortableTh({ label: "Start date", colBase: "startDate", defaultDir: "asc", style: { padding: "10px 10px", width: "130px" } })}
                           {renderSortableTh({ label: "End date", colBase: "endDate", defaultDir: "desc", style: { padding: "10px 10px", width: "130px" } })}
                           {renderSortableTh({ label: "Likelihood", colBase: "likelihood", defaultDir: "desc", style: { padding: "10px 8px", width: "86px" } })}
                           {renderSortableTh({
@@ -3229,6 +3414,8 @@ export default function JobsView({
                               <tr
                                 id={`pma-job-row-${jobKey}`}
                                 data-job-key={jobKey}
+                                data-today-anchor={jobRowIdx === todayAnchorIdx ? "true" : undefined}
+                                className={`pma-job-main-row${isExpanded ? " is-expanded" : ""}${isDirty ? " is-dirty" : ""}`}
                                 onClick={(e) => {
                                   // Don't toggle if user clicked directly inside an input, select, textarea, or button
                                   const tag = e.target.tagName.toLowerCase();
@@ -4318,7 +4505,7 @@ export default function JobsView({
                                 </span>
                                 <button
                                   type="button"
-                                  onClick={() => setVisibleJobsCount((prev) => prev + 80)}
+                                  onClick={() => setVisibleJobsCount((prev) => Math.max(prev, visibleJobs.length) + 80)}
                                   style={{
                                     padding: "5px 12px",
                                     borderRadius: "6px",
@@ -4354,11 +4541,10 @@ export default function JobsView({
                         )}
                       </tbody>
                     </table>
-                  </div>
 
                   {/* Mobile Card List (<= 768px) */}
                   <div className="pma-jobs-mobile-cards">
-                    {visibleJobs.map((job) => {
+                    {visibleJobs.map((job, mobileJobIdx) => {
                       const jobKey = getJobKey(job);
                       const isExpanded = expandedJobIds.has(jobKey);
                       const isDirty = isJobDirty(jobKey);
@@ -4454,6 +4640,7 @@ export default function JobsView({
                       return (
                         <div
                           key={`mobile-${jobKey}`}
+                          data-today-anchor={mobileJobIdx === todayAnchorIdx ? "true" : undefined}
                           style={{
                             background: isDirty ? "#fffbeb" : "#ffffff",
                             borderRadius: "10px",
@@ -4688,7 +4875,24 @@ export default function JobsView({
                               </div>
                               <button
                                 type="button"
-                                onClick={() => setSelectedJobForDetail(job)}
+                                onClick={() => {
+                                  if (job.isVariableRetainerSeries) {
+                                    setRetainersEditJob({
+                                      ...job,
+                                      rows: job.varSeriesMonths || [],
+                                    });
+                                    return;
+                                  }
+                                  setSelectedJobForDetail(
+                                    buildJobDetailModalTarget(job, jobsClient, {
+                                      tabName,
+                                      crmTool,
+                                      crmDrives,
+                                      hasAccountingIntegration,
+                                      splitEnabled,
+                                    })
+                                  );
+                                }}
                                 style={{
                                   padding: "7px 12px",
                                   borderRadius: "7px",
@@ -4725,7 +4929,7 @@ export default function JobsView({
                           </span>
                           <button
                             type="button"
-                            onClick={() => setVisibleJobsCount((prev) => prev + 80)}
+                            onClick={() => setVisibleJobsCount((prev) => Math.max(prev, visibleJobs.length) + 80)}
                             style={{
                               padding: "6px 12px",
                               borderRadius: "6px",
@@ -4759,6 +4963,8 @@ export default function JobsView({
                       </div>
                     )}
                   </div>
+                  </div>
+                  </div>
                   </>
                 )}
               </div>
@@ -4790,6 +4996,15 @@ export default function JobsView({
         }}
       />
       <style>{`
+        .pma-jobs-desktop-table tbody > tr.pma-job-main-row > td {
+          border-bottom: 1px solid #f1f5f9;
+        }
+        .pma-jobs-desktop-table tbody > tr.pma-job-main-row.is-expanded > td {
+          border-bottom: none;
+        }
+        .pma-jobs-desktop-table tbody > tr.pma-job-main-row.is-dirty > td:first-child {
+          box-shadow: inset 4px 0 0 #f59e0b;
+        }
         .pma-jobs-mobile-cards {
           display: none;
           flex-direction: column;
@@ -4810,6 +5025,8 @@ export default function JobsView({
           }
           .pma-jobs-mobile-cards {
             display: flex !important;
+            padding: 10px;
+            background: #f8fafc;
           }
           .pma-jobs-header-card {
             padding: 12px 14px !important;

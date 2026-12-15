@@ -190,7 +190,7 @@ function makeMasterSeedGrids() {
   return { keyInfo, alert, crmRawHeaders, crmList, crmComp };
 }
 
-function makeStrictHarness(fixture, { mutateAlertGrid = null, crmConfRules = null } = {}) {
+function makeStrictHarness(fixture, { mutateAlertGrid = null, mutateSeeds = null, crmConfRules = null } = {}) {
   invalidateSheetContextCache();
   invalidateClientRelationalFinancialsCache();
   invalidateTenantKeyInfoCache();
@@ -203,6 +203,7 @@ function makeStrictHarness(fixture, { mutateAlertGrid = null, crmConfRules = nul
   const tables = JSON.parse(JSON.stringify(fixture.tables));
   const seeds = makeMasterSeedGrids();
   if (typeof mutateAlertGrid === "function") mutateAlertGrid(seeds.alert);
+  if (typeof mutateSeeds === "function") mutateSeeds(seeds);
 
   tables.clients = (tables.clients || []).map((c) => ({
     ...c,
@@ -878,4 +879,222 @@ test("Cat15.4 pureCrmAutomatorService: Confirmed DELETE blocks jobs with real li
   assert.equal(Number(promotedConf.direct_costs), 1950, "Ignored/manually-edited Pipeline direct costs preserved on Confirmed");
   assert.equal(promotedConf.product_line, "Advisory", "Blank CRM product line preserves Pipeline product line");
   assert.equal(promotedConf.lead_source, "Referral", "Blank CRM lead source preserves Pipeline lead source");
+});
+
+test("Cat15.5 pureCrmAutomatorService: brand-new 100% CRM deal populates initial Confirmed revenue even when Confirmed Revenue mismatch is Ignore (JobCosting + Standard)", async () => {
+  // 1) JobCosting tenant with dashConf/crmConf Missing job? = Include, Revenue mismatch? = Ignore, Direct costs mismatch? = Ignore
+  {
+    const fixture = buildPureRelationalPhase9TenantFixture();
+    fixture.tables.pulse_jobs = [];
+    fixture.tables.pulse_job_invoices = [];
+    fixture.tables.pulse_job_expenses = [];
+    fixture.tables.crm_deals_raw = [
+      {
+        id: makeSyntheticUuid(9881),
+        client_id: fixture.clientId,
+        client_name: fixture.clientName,
+        project_code: "NEXT15-NEW",
+        company_name: "Next 15",
+        deal_name: "Breakfast Club + Sport Coaching",
+        revenue: 15000,
+        direct_costs: 0,
+        start_date: "2027-01-15",
+        end_date: "2027-12-20",
+        likelihood: 1,
+        status: "Won",
+        deal_type: "Project",
+        lead_source: "Direct",
+        date_added: "2026-12-15",
+        product_line: "",
+        sheet_row_num: 2,
+        sort_order: 2,
+        raw_row: ["Next 15", "Breakfast Club + Sport Coaching", "NEXT15-NEW", 15000, 0, "2027-01-15", "2027-12-20", 1, "Won", "Project", "Direct", "2026-12-15", "", "Yes", ""],
+      },
+    ];
+
+    const { harness } = makeStrictHarness(fixture, {
+      mutateAlertGrid: (alert) => {
+        alert[61][4] = "Ignore"; // dashConf Revenue mismatch?
+        alert[62][4] = "Ignore"; // dashConf Direct costs mismatch?
+        alert[74][4] = "Ignore"; // crmConf Revenue mismatch?
+        alert[75][4] = "Ignore"; // crmConf Direct costs mismatch?
+      },
+      mutateSeeds: (seeds) => {
+        seeds.keyInfo[10][3] = "JobCosting";
+        seeds.keyInfo[11][3] = 2750;
+        seeds.keyInfo[12][3] = 2000;
+        seeds.crmComp[4][66] = "Date job will start";
+        seeds.crmComp[4][67] = "Date job will end";
+        seeds.crmComp[4][69] = "Job revenue";
+        seeds.crmComp[4][175] = "Date job will start";
+        seeds.crmComp[4][176] = "Date job will end";
+        seeds.crmComp[4][178] = "Job revenue";
+      },
+    });
+
+    const ctx = await resolveSupabaseSheetContext({ clientName: fixture.clientName });
+    const repo0 = await loadPureAutomatorRepo(ctx, {
+      includeConfirmed: true,
+      includePipeline: true,
+      includeMasterTables: ["crmDeals"],
+    });
+    const seed0 = buildMasterComparisonSeedGridsFromBundle(repo0.masterBundle);
+    const evalCreate = evaluateRelationalCrmDomain({
+      clientId: repo0.clientId,
+      clientName: repo0.clientName,
+      masterBundle: repo0.masterBundle,
+      confCalcsGrid: [],
+      pipeCalcsGrid: [],
+      dataChgAlertGrid: repo0.masterBundle.config.data_chg_alert_grid,
+      keyInfoGrid: repo0.masterBundle.config.master_key_info_grid,
+      crmListSeed: seed0.CRMList,
+      crmCompSeed: seed0.CRMComp,
+      crmMode: "Confirmed",
+      entityInputs: repo0.buildComparisonEntityInputs(),
+    });
+    const newFlagged = evalCreate.flaggedRows.find((r) => r.side === "app_vs_pulse" && r.entity_key === "NEXT15-NEW");
+    assert.ok(newFlagged, "Brand-new 100% deal should emit app_vs_pulse missingInDash row");
+    assert.equal(newFlagged.discrepancy_flags.missingInDash, true);
+    assert.equal(newFlagged.action_payload.BR, 15000, "New missing job must emit CRM Job revenue (15000), not <IGNORE>");
+
+    const crmRes1 = await runPureCrmSequenceDirect(ctx, {
+      dryRun: false,
+      skipPull: true,
+      nowDate: new Date("2026-12-15T16:40:00.000Z"),
+    });
+    assert.equal(crmRes1.success, true);
+
+    const createdJob = harness.supabase
+      .__getRows("pulse_jobs")
+      .find((j) => j.project_code === "NEXT15-NEW" && j.tab_type === "confirmed");
+    assert.ok(createdJob, "New Confirmed JobCosting job NEXT15-NEW must be created");
+    assert.equal(Number(createdJob.jc_job_revenue), 15000, "New Confirmed JobCosting job must receive jc_job_revenue = 15000");
+    assert.equal(Number(createdJob.revenue), 15000, "New Confirmed JobCosting job must evaluate revenue = 15000");
+    assert.ok(Number(createdJob.direct_costs) > 0, "New Confirmed JobCosting job must evaluate direct_costs > 0");
+    assert.equal(Boolean(createdJob.semantic_formulas?.direct_costs), true, "JobCosting semantic_formulas.direct_costs must be preserved");
+
+    // Subsequent CRM revenue change (15000 -> 22000) must still be suppressed by Revenue mismatch = Ignore
+    await harness.supabase
+      .from("crm_deals_raw")
+      .update({
+        revenue: 22000,
+        raw_row: ["Next 15", "Breakfast Club + Sport Coaching", "NEXT15-NEW", 22000, 0, "2027-01-15", "2027-12-20", 1, "Won", "Project", "Direct", "2026-12-15", "", "Yes", ""],
+      })
+      .eq("id", makeSyntheticUuid(9881));
+    invalidateClientRelationalMasterCache(fixture.clientName);
+
+    const repo1 = await loadPureAutomatorRepo(ctx, {
+      includeConfirmed: true,
+      includePipeline: true,
+      includeMasterTables: ["crmDeals"],
+    });
+    const seed1 = buildMasterComparisonSeedGridsFromBundle(repo1.masterBundle);
+    const evalUpdate = evaluateRelationalCrmDomain({
+      clientId: repo1.clientId,
+      clientName: repo1.clientName,
+      masterBundle: repo1.masterBundle,
+      confCalcsGrid: [],
+      pipeCalcsGrid: [],
+      dataChgAlertGrid: repo1.masterBundle.config.data_chg_alert_grid,
+      keyInfoGrid: repo1.masterBundle.config.master_key_info_grid,
+      crmListSeed: seed1.CRMList,
+      crmCompSeed: seed1.CRMComp,
+      crmMode: "Confirmed",
+      entityInputs: repo1.buildComparisonEntityInputs(),
+    });
+    const existingFlagged = evalUpdate.flaggedRows.find((r) => r.side === "app_vs_pulse" && r.entity_key === "NEXT15-NEW");
+    assert.ok(existingFlagged, "Existing Confirmed job revenue difference should still flag for PMA awareness");
+    assert.equal(existingFlagged.discrepancy_flags.missingInDash, false);
+    assert.equal(existingFlagged.discrepancy_flags.revenueMismatch, true);
+    assert.equal(existingFlagged.action_payload.BR, "<IGNORE>", "Existing Confirmed job BR must honor Revenue mismatch = Ignore");
+    assert.equal(existingFlagged.action_payload.CP, "<IGNORE>", "Existing Confirmed job CP must honor Revenue mismatch = Ignore");
+
+    const crmRes2 = await runPureCrmSequenceDirect(ctx, {
+      dryRun: false,
+      skipPull: true,
+      nowDate: new Date("2026-12-15T17:00:00.000Z"),
+    });
+    assert.equal(crmRes2.success, true);
+
+    const jobAfterUpdate = harness.supabase
+      .__getRows("pulse_jobs")
+      .find((j) => j.project_code === "NEXT15-NEW" && j.tab_type === "confirmed");
+    assert.equal(Number(jobAfterUpdate.jc_job_revenue), 15000, "Automation must NOT overwrite existing Confirmed jc_job_revenue when Revenue mismatch = Ignore");
+    assert.equal(Number(jobAfterUpdate.revenue), 15000, "Automation must NOT overwrite existing Confirmed revenue when Revenue mismatch = Ignore");
+  }
+
+  // 2) Standard (non-JobCosting) tenant with dashConf Missing job? = Include, Revenue mismatch? = Ignore
+  {
+    const fixture = buildPureRelationalPhase9TenantFixture();
+    fixture.tables.pulse_jobs = [];
+    fixture.tables.pulse_job_invoices = [];
+    fixture.tables.pulse_job_expenses = [];
+    fixture.tables.crm_deals_raw = [
+      {
+        id: makeSyntheticUuid(9882),
+        client_id: fixture.clientId,
+        client_name: fixture.clientName,
+        project_code: "STD-NEW-15K",
+        company_name: "Next 15",
+        deal_name: "Standard Confirmed Deal",
+        revenue: 15000,
+        direct_costs: 0,
+        start_date: "2027-01-15",
+        end_date: "2027-12-20",
+        likelihood: 1,
+        status: "Won",
+        deal_type: "Project",
+        lead_source: "Direct",
+        date_added: "2026-12-15",
+        product_line: "",
+        sheet_row_num: 2,
+        sort_order: 2,
+        raw_row: ["Next 15", "Standard Confirmed Deal", "STD-NEW-15K", 15000, 0, "2027-01-15", "2027-12-20", 1, "Won", "Project", "Direct", "2026-12-15", "", "Yes", ""],
+      },
+    ];
+
+    const { harness } = makeStrictHarness(fixture, {
+      mutateAlertGrid: (alert) => {
+        alert[61][4] = "Ignore"; // dashConf Revenue mismatch?
+        alert[74][4] = "Ignore"; // crmConf Revenue mismatch?
+      },
+    });
+
+    const ctx = await resolveSupabaseSheetContext({ clientName: fixture.clientName });
+    const repo0 = await loadPureAutomatorRepo(ctx, {
+      includeConfirmed: true,
+      includePipeline: true,
+      includeMasterTables: ["crmDeals"],
+    });
+    const seed0 = buildMasterComparisonSeedGridsFromBundle(repo0.masterBundle);
+    const evalCreate = evaluateRelationalCrmDomain({
+      clientId: repo0.clientId,
+      clientName: repo0.clientName,
+      masterBundle: repo0.masterBundle,
+      confCalcsGrid: [],
+      pipeCalcsGrid: [],
+      dataChgAlertGrid: repo0.masterBundle.config.data_chg_alert_grid,
+      keyInfoGrid: repo0.masterBundle.config.master_key_info_grid,
+      crmListSeed: seed0.CRMList,
+      crmCompSeed: seed0.CRMComp,
+      crmMode: "Confirmed",
+      entityInputs: repo0.buildComparisonEntityInputs(),
+    });
+    const newFlagged = evalCreate.flaggedRows.find((r) => r.side === "app_vs_pulse" && r.entity_key === "STD-NEW-15K");
+    assert.ok(newFlagged);
+    assert.equal(newFlagged.action_payload.CP, 15000, "New missing Standard job must emit CRM Revenue (15000), not <IGNORE>");
+
+    const crmRes = await runPureCrmSequenceDirect(ctx, {
+      dryRun: false,
+      skipPull: true,
+      nowDate: new Date("2026-12-15T16:40:00.000Z"),
+    });
+    assert.equal(crmRes.success, true);
+
+    const createdStdJob = harness.supabase
+      .__getRows("pulse_jobs")
+      .find((j) => j.project_code === "STD-NEW-15K" && j.tab_type === "confirmed");
+    assert.ok(createdStdJob, "New Confirmed Standard job STD-NEW-15K must be created");
+    assert.equal(Number(createdStdJob.revenue), 15000, "New Confirmed Standard job must receive revenue = 15000");
+  }
 });

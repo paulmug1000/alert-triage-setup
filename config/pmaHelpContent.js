@@ -64,8 +64,8 @@ export const PMA_SETTING_HELP = {
   // ── 1. MAIN SETTINGS (ADMIN ONLY) ───────────────────────────────────────────
   "main.pulseStartDate": {
     title: "Pulse start date",
-    summary: "Sets the opening anchor date for the client's first financial year in Pulse.",
-    details: "All 12-month financial year periods, historical Year 0 boundaries, and forecast horizons calculate forward from this start date.",
+    summary: "Shows the opening anchor date for the client's first financial year in Pulse (read-only here).",
+    details: "All 12-month financial year periods, historical Year 0 boundaries, and forecast horizons calculate forward from this start date. To change it safely without misaligning formulas, cell notes, or cash carryovers, use Change financial year in Horizon and Google Sheet 3-year window below.",
     settingId: "setting-main-pulseStartDate",
     section: "main",
     sectionLabel: "Main",

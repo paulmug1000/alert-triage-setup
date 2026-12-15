@@ -278,3 +278,78 @@ export const getJobExpenseItems = (job, isRetainer) => {
 
   return items;
 };
+
+/**
+ * Builds a complete JobDetailModal target payload by combining job/row metadata
+ * with the active Pulse tenant client context (`clientId`, `clientName`, CRM/accounting flags).
+ */
+export const buildJobDetailModalTarget = (job, tenantClient = null, options = {}) => {
+  if (!job || typeof job !== "object") return null;
+  const parentRow = Array.isArray(job.rows) && job.rows[0] ? job.rows[0] : {};
+  const endClientName =
+    job.endClientName ||
+    (typeof job.client === "string" ? job.client : "") ||
+    (typeof parentRow.client === "string" ? parentRow.client : "");
+  const jobName = job.jobName || parentRow.jobName || "";
+  const rawCode = String(job.projectCode ?? parentRow.projectCode ?? "").trim();
+  const projectCode = ["-", "n/a", "none"].includes(rawCode.toLowerCase()) ? "" : rawCode;
+  const jobUuid = job.jobUuid || parentRow.jobUuid || null;
+  const retainerSeriesId = job.retainerSeriesId || parentRow.retainerSeriesId || null;
+  const rowNum = job.rowNum ?? job.parentRowNum ?? parentRow.rowNum ?? null;
+  const tabName = options.tabName || job.tabName || parentRow.tabName || "Confirmed";
+  const tenantObj =
+    job.client && typeof job.client === "object"
+      ? job.client
+      : tenantClient && typeof tenantClient === "object"
+        ? tenantClient
+        : null;
+  const clientId = job.clientId || tenantObj?.clientId || tenantClient?.clientId || "";
+  const clientName =
+    job.clientName ||
+    tenantObj?.clientName ||
+    tenantObj?.name ||
+    tenantClient?.clientName ||
+    tenantClient?.name ||
+    "";
+  const crmTool =
+    job.crmTool !== undefined
+      ? job.crmTool
+      : options.crmTool !== undefined
+        ? options.crmTool
+        : tenantClient?.crmTool;
+  const crmDrives =
+    job.crmDrives !== undefined
+      ? job.crmDrives
+      : options.crmDrives !== undefined
+        ? options.crmDrives
+        : tenantClient?.crmDrives;
+  const hasAccountingIntegration =
+    job.hasAccountingIntegration !== undefined
+      ? job.hasAccountingIntegration
+      : options.hasAccountingIntegration !== undefined
+        ? options.hasAccountingIntegration
+        : tenantClient?.hasAccountingIntegration;
+  const splitEnabled =
+    job.splitEnabled !== undefined
+      ? job.splitEnabled
+      : options.splitEnabled !== undefined
+        ? options.splitEnabled
+        : tenantClient?.splitEnabled;
+
+  return {
+    client: endClientName,
+    endClientName,
+    jobName,
+    projectCode,
+    jobUuid,
+    ...(retainerSeriesId ? { retainerSeriesId } : {}),
+    rowNum,
+    tabName,
+    ...(clientId ? { clientId } : {}),
+    ...(clientName ? { clientName } : {}),
+    ...(crmTool !== undefined ? { crmTool } : {}),
+    ...(crmDrives !== undefined ? { crmDrives } : {}),
+    ...(hasAccountingIntegration !== undefined ? { hasAccountingIntegration } : {}),
+    ...(splitEnabled !== undefined ? { splitEnabled } : {}),
+  };
+};

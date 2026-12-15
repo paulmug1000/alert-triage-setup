@@ -466,7 +466,7 @@ export default function ClientSelectionView({
                         placeholder="Filter by client or alert type..."
                         style={{ flex: "1 1 220px", maxWidth: "340px", fontSize: "13px", padding: "7px 10px", border: "1px solid #cbd5e1", borderRadius: "6px", backgroundColor: "#ffffff" }}
                       />
-                      <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
+                      <div className="pma-client-filter-pills" style={{ display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
                         {[
                           { key: "all", label: "All", count: tierGlobalCounts.all, bg: "#f1f5f9", color: "#334155", border: "#cbd5e1" },
                           ...ALERT_PRIORITY_TIERS.map((tierKey) => ({
@@ -483,8 +483,12 @@ export default function ClientSelectionView({
                             <button
                               key={pill.key}
                               type="button"
+                              className="pma-client-filter-pill"
                               onClick={() => setPriorityFilter(pill.key)}
                               style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: "5px",
                                 fontSize: "12px",
                                 fontWeight: isActive ? "700" : "500",
                                 padding: "5px 10px",
@@ -495,6 +499,18 @@ export default function ClientSelectionView({
                                 color: isActive ? pill.color : "#475569",
                               }}
                             >
+                              {pill.key !== "all" && (
+                                <span
+                                  aria-hidden="true"
+                                  style={{
+                                    width: "6px",
+                                    height: "6px",
+                                    borderRadius: "50%",
+                                    backgroundColor: pill.color,
+                                    flexShrink: 0,
+                                  }}
+                                />
+                              )}
                               {pill.label} ({pill.count})
                             </button>
                           );
@@ -520,6 +536,7 @@ export default function ClientSelectionView({
                         disabled={selectingClient !== null}
                         style={{
                           ...styles.optionButton,
+                          display: "block",
                           textAlign: "left",
                           padding: "16px",
                           border: `1px solid ${selectingClient === client.clientName ? "#2196f3" : "#ddd"}`,
@@ -530,7 +547,7 @@ export default function ClientSelectionView({
                           opacity: selectingClient !== null && selectingClient !== client.clientName ? 0.5 : 1,
                         }}
                       >
-                        <div className="pma-alert-card-title pma-client-alert-header" style={{ fontWeight: "700", fontSize: "15px", marginBottom: "6px", display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px", color: "#0f172a" }}>
+                        <div className="pma-alert-card-title pma-client-alert-header" style={{ width: "100%", fontWeight: "700", fontSize: "15px", marginBottom: "6px", display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px", color: "#0f172a" }}>
                           <span className="pma-client-alert-name" style={{ display: "inline-flex", alignItems: "center", gap: "8px", minWidth: 0 }}>
                             {selectingClient === client.clientName && <Spinner size={13} />}
                             {client.clientName}

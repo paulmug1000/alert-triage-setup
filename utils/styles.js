@@ -1,3 +1,5 @@
+// Note: components/NavShell.jsx owns <style id="triage-global-styles"> and SSR <style> injection;
+// keep PMA global CSS rules in components/NavShell.jsx in sync with this copy.
 export const GLOBAL_STYLES = `
   html, body { margin: 0; padding: 0; scroll-behavior: auto; background: #f8fafc; color: #0f172a; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
   *, *::before, *::after, button, input, select, textarea { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
@@ -30,27 +32,42 @@ export const GLOBAL_STYLES = `
   }
   @media (max-width: 640px) {
     .pma-client-alert-header {
+      width: 100% !important;
       flex-wrap: nowrap !important;
       align-items: flex-start !important;
     }
     .pma-client-alert-name {
       flex: 1 1 auto !important;
       min-width: 0 !important;
+      overflow-wrap: anywhere !important;
     }
     .pma-client-tier-badges {
       flex-wrap: nowrap !important;
       flex-shrink: 0 !important;
       gap: 4px !important;
+      margin-top: 1px !important;
     }
     .pma-client-tier-label {
       display: none !important;
     }
     .pma-client-tier-pill {
+      display: inline-flex !important;
+      align-items: center !important;
+      justify-content: center !important;
       padding: 1px 6px !important;
       min-width: 20px !important;
+      font-size: 10.5px !important;
       text-align: center !important;
       font-weight: 700 !important;
       line-height: 1.35 !important;
+      white-space: nowrap !important;
+    }
+    .pma-client-filter-pills {
+      gap: 4px !important;
+    }
+    .pma-client-filter-pill {
+      font-size: 11px !important;
+      padding: 4px 8px !important;
     }
   }
   @media (orientation: landscape) and (max-height: 520px), (orientation: landscape) and (max-width: 1024px) {

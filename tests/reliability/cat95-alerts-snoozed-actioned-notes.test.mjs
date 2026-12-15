@@ -158,9 +158,25 @@ test("Cat95.9: ClientSelectionView priority badges condense to compact colour-co
   assert.ok(clientViewSrc.includes("pma-client-alert-header"), "ClientSelectionView must apply pma-client-alert-header");
   assert.ok(clientViewSrc.includes("pma-client-tier-pill"), "ClientSelectionView must apply pma-client-tier-pill");
   assert.ok(clientViewSrc.includes("pma-client-tier-label"), "ClientSelectionView must wrap tier text in pma-client-tier-label");
+  assert.ok(clientViewSrc.includes("pma-client-filter-pills"), "ClientSelectionView must apply pma-client-filter-pills");
+  assert.ok(clientViewSrc.includes("pma-client-filter-pill"), "ClientSelectionView must apply pma-client-filter-pill");
+  assert.match(clientViewSrc, /className="triage-client-card[\s\S]*?display:\s*"block"/);
+  assert.match(clientViewSrc, /className="pma-alert-card-title pma-client-alert-header"[^>]*width:\s*"100%"/);
 
-  const stylesSrc = readRel("utils/styles.js");
-  assert.match(stylesSrc, /@media\s*\(\s*max-width:\s*640px\s*\)/);
-  assert.match(stylesSrc, /\.pma-client-tier-label[\s\S]*?display:\s*none\s*!important/);
-  assert.match(stylesSrc, /\.pma-client-alert-header[\s\S]*?flex-wrap:\s*nowrap\s*!important/);
+  const navShellSrc = readRel("components/NavShell.jsx");
+  assert.ok(
+    navShellSrc.includes("<style dangerouslySetInnerHTML={{ __html: GLOBAL_STYLES }} />"),
+    "NavShell must emit GLOBAL_STYLES via dangerouslySetInnerHTML for SSR"
+  );
+
+  for (const [label, src] of [
+    ["components/NavShell.jsx", navShellSrc],
+    ["utils/styles.js", readRel("utils/styles.js")],
+  ]) {
+    assert.match(src, /@media\s*\(\s*max-width:\s*640px\s*\)/, `${label} must define @media (max-width: 640px)`);
+    assert.match(src, /\.pma-client-tier-label[\s\S]*?display:\s*none\s*!important/, `${label} must hide .pma-client-tier-label on <= 640px`);
+    assert.match(src, /\.pma-client-alert-header[\s\S]*?flex-wrap:\s*nowrap\s*!important/, `${label} must keep .pma-client-alert-header single-row on <= 640px`);
+    assert.match(src, /\.pma-client-tier-pill[\s\S]*?min-width:\s*20px\s*!important/, `${label} must style .pma-client-tier-pill on <= 640px`);
+    assert.match(src, /\.pma-client-filter-pill[\s\S]*?font-size:\s*11px\s*!important/, `${label} must style .pma-client-filter-pill on <= 640px`);
+  }
 });

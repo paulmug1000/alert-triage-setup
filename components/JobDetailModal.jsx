@@ -507,16 +507,16 @@ export default function JobDetailModal({
                 targetProjectCode ? `[${target.projectCode}]` : null,
                 targetEndClient ? targetEndClient : null,
                 target.jobName ? `"${target.jobName}"` : null,
-                isAdmin && targetRow ? `(row ${targetRow})` : null
+                isSysAdmin && targetRow ? `(row ${targetRow})` : null
               ].filter(Boolean).join(" ");
-              setError(`Job ${desc} could not be found in ${isAdmin ? "the client sheet" : "Pulse"}.`);
+              setError(`Job ${desc} could not be found in ${isSysAdmin ? "the client sheet" : "Pulse"}.`);
             }
           }
         } else if (isSilentRefresh) {
           console.warn("Silent refresh returned error; keeping loaded state:", data.error);
         } else {
-          const rawErr = data.error || `Failed to load job details from ${isAdmin ? "spreadsheet" : "Pulse"}.`;
-          setError(isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
+          const rawErr = data.error || `Failed to load job details from ${isSysAdmin ? "spreadsheet" : "Pulse"}.`;
+          setError(isSysAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
         }
       } catch (err) {
         clearTimeout(timeoutId);
@@ -525,13 +525,13 @@ export default function JobDetailModal({
           console.warn("Silent refresh failed/timed out; keeping loaded state:", err?.message || err);
         } else if (err.name === "AbortError") {
           setError(
-            isAdmin
+            isSysAdmin
               ? "Loading timed out. The client spreadsheet is currently undergoing a heavy recalculation in Google Sheets. Please click 'Try again' in a moment."
               : "Loading timed out. Client data is currently updating in the background. Please click 'Try again' in a moment."
           );
         } else {
-          const rawErr = err?.message || (isAdmin ? "Failed to fetch job details from spreadsheet." : "Failed to fetch job details.");
-          setError(isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
+          const rawErr = err?.message || (isSysAdmin ? "Failed to fetch job details from spreadsheet." : "Failed to fetch job details.");
+          setError(isSysAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
         }
       } finally {
         if (isMounted && !isSilentRefresh) setLoading(false);
@@ -595,7 +595,7 @@ export default function JobDetailModal({
         setDraftEdits({});
         const name = target?.clientName || target?.client?.clientName || target?.endClientName || "this client";
         setError(
-          isAdmin
+          isSysAdmin
             ? `Client spreadsheet not found for "${name}". Please ensure the client has a valid Client Sheet URL configured in PMA.`
             : `Client data not found for "${name}".`
         );
@@ -607,7 +607,7 @@ export default function JobDetailModal({
     return () => {
       isMounted = false;
     };
-  }, [isOpen, target, resolvedClientInfo, activeClientsMap, reloadTrigger, isAdmin]);
+  }, [isOpen, target, resolvedClientInfo, activeClientsMap, reloadTrigger, isSysAdmin]);
 
   const isDirty = Object.keys(draftEdits).length > 0 || invoicesModified;
 

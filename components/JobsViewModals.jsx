@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useMemo } from "react";
 import dynamic from "next/dynamic";
 import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../hooks/useModalEscape";
 import Spinner from "./Spinner";
@@ -17,6 +17,7 @@ import ExternalSheetLinkModal from "./ExternalSheetLinkModal";
 const JobDetailModal = dynamic(() => import("./JobDetailModal"), { ssr: false });
 import { formatCurrency, toSheetDateFormat } from "./jobsViewHelpers";
 import { isCrmDeal, getCrmDisplayName } from "../utils/helpers";
+import { buildJobDetailModalTarget } from "../utils/jobItemsHelpers";
 
 export function JobsViewTopModals({ ctx }) {
   const {
@@ -950,6 +951,15 @@ export function JobsViewBottomModals({ ctx }) {
     }
   );
 
+  const resolvedJobDetailTarget = useMemo(() => {
+    if (!selectedJobForDetail) return null;
+    if (selectedJobForDetail.clientId && selectedJobForDetail.clientName) {
+      return selectedJobForDetail;
+    }
+    const built = buildJobDetailModalTarget(selectedJobForDetail, jobsClient);
+    return built ? { ...selectedJobForDetail, ...built } : selectedJobForDetail;
+  }, [selectedJobForDetail, jobsClient]);
+
   return (
     <>
       {isSysAdmin && showPullFromSheetConfirm && jobsClient && (
@@ -1150,10 +1160,10 @@ export function JobsViewBottomModals({ ctx }) {
           }}
         />
       )}
-      {selectedJobForDetail && (
+      {resolvedJobDetailTarget && (
         <JobDetailModal
-          isOpen={Boolean(selectedJobForDetail)}
-          target={selectedJobForDetail}
+          isOpen={Boolean(resolvedJobDetailTarget)}
+          target={resolvedJobDetailTarget}
           isAdmin={isAdmin}
           onMarkPullPending={(masterId) => (outgoingsPullPendingRef.current = masterId)}
           onClose={async (saved) => {

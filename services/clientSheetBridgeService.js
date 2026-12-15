@@ -1063,7 +1063,7 @@ export function isCellInEditableBridgePosition(tabName, row0, col0, options = {}
 
   if (tabName === "KeyInfo") {
     if (row0 < 0 || row0 > 149 || col0 < 0 || col0 > 51) return false;
-    if (row0 === 0 && col0 >= 2 && col0 <= 6) return false; // Preserve C1:G1 sheet pointers
+    if (row0 === 0 && col0 >= 1 && col0 <= 6) return false; // Preserve B1 client name & C1:G1 sheet pointers
     return true;
   }
 
@@ -5947,8 +5947,15 @@ export async function repackIdleBridgedClientSheetsIfDue({
  */
 export async function pushSupabaseClientToSheet(clientName) {
   if (!isSupabaseConfigured()) throw new Error("Supabase is not configured.");
-  const ctx = await resolveSupabaseSheetContext({ clientName });
-  if (!ctx) throw new Error(`Client "${clientName}" not found.`);
+  const targetClientName =
+    typeof clientName === "string"
+      ? clientName.trim()
+      : String(clientName?.clientName || "").trim();
+  const ctx = await resolveSupabaseSheetContext({
+    clientName: targetClientName,
+    ...(clientName && typeof clientName === "object" && clientName.clientId ? { clientId: clientName.clientId } : {}),
+  });
+  if (!ctx) throw new Error(`Client "${targetClientName || String(clientName || "")}" not found.`);
   if (!ctx.clientSheetId || isVirtualSupabaseSheetId(ctx.clientSheetId)) {
     throw new Error(`Client "${ctx.clientName}" has no Google Client Sheet linked.`);
   }

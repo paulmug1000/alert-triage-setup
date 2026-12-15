@@ -754,5 +754,13 @@ test("Cat106.4: CLI --dry-run default, horizon API security gates, and AdminShee
   const cardSrc = fs.readFileSync(path.join(pkgRoot, "components/AdminSheetWindowCard.jsx"), "utf8");
   assert.match(cardSrc, /openingCashCarry\?\.value/);
   assert.match(cardSrc, /formulaWarnings/);
-  assert.match(cardSrc, /Change financial year or start month/);
+  assert.match(cardSrc, /Preview Google Sheet bridge roll forward \(\+1yr\)/);
+  assert.match(cardSrc, /Preview Google Sheet bridge roll back \(-1yr\)/);
+  assert.match(cardSrc, /Change financial year/);
+  assert.doesNotMatch(cardSrc, /Change financial year or start month/);
+  assert.match(cardSrc, /toSheetDateFormat/);
+
+  const settingsViewSrc = fs.readFileSync(path.join(pkgRoot, "components/ClientSettingsView.jsx"), "utf8");
+  assert.match(settingsViewSrc, /delete nextMain\.pulseStartDate/);
+  assert.match(settingsViewSrc, /setting-main-pulseStartDate[\s\S]{0,600}readOnly[\s\S]{0,100}disabled/);
 });

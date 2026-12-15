@@ -2,6 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
+import {
+  PORTAL_NAV_SECTION_VIEWS,
+  VIEW_ALLOWED_PARAM_KEYS,
+  getPortalNavSectionForView,
+} from "../../utils/portalUrlState.js";
 
 const appRoot = fs.existsSync(path.join(process.cwd(), "utils"))
   ? process.cwd()
@@ -187,12 +192,27 @@ test("Cat96.6: Portal Outgoings and Salaries toolbar Edit buttons are icon-only 
   }
 });
 
-test("Cat96.7: Pulse mobile drawer collapses top-level sections by default and removes Notes item", () => {
+test("Cat96.7: Pulse mobile drawer auto-expands only the active view section when opened and removes Notes item", () => {
   const shellSrc = readRel("components/portal/PortalShell.jsx");
   assert.match(
     shellSrc,
     /const\s+\[expandedMobileSection,\s*setExpandedMobileSection\]\s*=\s*useState\(null\)/,
-    "PortalShell must initialise expandedMobileSection to null so sections start collapsed"
+    "PortalShell must initialise expandedMobileSection to null when drawer is closed"
+  );
+  assert.match(
+    shellSrc,
+    /const\s+activeMobileSection\s*=\s*getPortalNavSectionForView\(activeView,\s*\{\s*hasCash\s*\}\)/,
+    "PortalShell must derive activeMobileSection from getPortalNavSectionForView(activeView, { hasCash })"
+  );
+  assert.match(
+    shellSrc,
+    /useEffect\(\(\)\s*=>\s*\{\s*if\s*\(mobileMenuOpen\)\s*\{\s*setExpandedMobileSection\(activeMobileSection\);\s*\}\s*\},\s*\[mobileMenuOpen,\s*activeMobileSection\]\)/,
+    "PortalShell must sync expandedMobileSection to activeMobileSection when mobileMenuOpen is true"
+  );
+  assert.match(
+    shellSrc,
+    /const\s+toggleMobileMenu\s*=\s*\(\)\s*=>\s*\{\s*if\s*\(mobileMenuOpen\)\s*\{\s*closeMobileMenu\(\);\s*\}\s*else\s*\{\s*setExpandedMobileSection\(activeMobileSection\);\s*setMobileMenuOpen\(true\);\s*\}\s*\}/,
+    "toggleMobileMenu must set expandedMobileSection to activeMobileSection before opening"
   );
   assert.ok(
     !/[\u{1F300}-\u{1FAFF}]/u.test(shellSrc),
@@ -230,6 +250,44 @@ test("Cat96.7: Pulse mobile drawer collapses top-level sections by default and r
     assert.ok(
       drawerPart.includes(`expandedMobileSection === "${sectionKey}" && (`),
       `Mobile drawer section "${sectionKey}" sub-items must only render when expanded`
+    );
+  }
+});
+
+test("Cat96.8: getPortalNavSectionForView maps every Portal view to its mobile section or null", () => {
+  for (const v of ["dashboard", "ytd", "perfBreakdown"]) {
+    assert.equal(getPortalNavSectionForView(v), "perf", `${v} should map to perf`);
+  }
+  for (const v of ["cash", "cashBreakdown"]) {
+    assert.equal(getPortalNavSectionForView(v, { hasCash: true }), "cash", `${v} should map to cash when enabled`);
+    assert.equal(getPortalNavSectionForView(v, { hasCash: false }), null, `${v} should map to null when cash is disabled`);
+  }
+  for (const v of [
+    "jobs",
+    "invoices",
+    "passthrough",
+    "contractors",
+    "expenses",
+    "salaries",
+    "commissions",
+    "dividends",
+    "nbtofind",
+  ]) {
+    assert.equal(getPortalNavSectionForView(v), "keyData", `${v} should map to keyData`);
+  }
+  for (const v of ["scenarios", "leadSourceAnalysis", "viewBudget", "budgetVariance"]) {
+    assert.equal(getPortalNavSectionForView(v), "analysis", `${v} should map to analysis`);
+  }
+  for (const v of ["month", "help", "", null, "unknown"]) {
+    assert.equal(getPortalNavSectionForView(v), null, `${String(v)} should map to null`);
+  }
+
+  const allSectionViews = new Set(Object.values(PORTAL_NAV_SECTION_VIEWS).flat());
+  for (const viewKey of Object.keys(VIEW_ALLOWED_PARAM_KEYS)) {
+    if (viewKey === "month" || viewKey === "help") continue;
+    assert.ok(
+      allSectionViews.has(viewKey),
+      `VIEW_ALLOWED_PARAM_KEYS view "${viewKey}" must be covered by PORTAL_NAV_SECTION_VIEWS`
     );
   }
 });

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from "react";
+import { toSheetDateFormat } from "../utils/helpers";
 
 /**
  * Admin-only card for inspecting the continuous Pulse FY horizon alongside the
@@ -9,7 +10,14 @@ import React, { useState, useEffect, useCallback } from "react";
  * Strictly hidden for non-admin sessions (`AGENTS.md` Rule 13) and uses
  * sentence case only (`AGENTS.md` Rule 11).
  */
-export default function AdminSheetWindowCard({ user, clientName, clientId = "", clientSheetId = "" }) {
+export default function AdminSheetWindowCard({
+  user,
+  clientName,
+  clientId = "",
+  clientSheetId = "",
+  openReanchorSignal = 0,
+  onHorizonChanged = null,
+}) {
   const isSysAdmin = Boolean(!user?.isReadOnly && (user?.isAdmin || user?.role === "Admin"));
   const [summary, setSummary] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -58,11 +66,35 @@ export default function AdminSheetWindowCard({ user, clientName, clientId = "", 
     fetchSummary();
   }, [fetchSummary]);
 
+  useEffect(() => {
+    if (openReanchorSignal > 0) {
+      setReanchorOpen(true);
+    }
+  }, [openReanchorSignal]);
+
   if (!isSysAdmin || !clientName) return null;
 
   const formatMoneyDisplay = (val) => {
     if (val === null || val === undefined || val === "" || !Number.isFinite(Number(val))) return "—";
     return Number(val).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  };
+
+  const formatPulseDate = (val, fallback = "") => {
+    if (!val) return fallback;
+    const trimmed = String(val).trim();
+    if (!trimmed) return fallback;
+    if (/^\d{4}-\d{2}$/.test(trimmed)) {
+      return toSheetDateFormat(`${trimmed}-01`) || trimmed;
+    }
+    return toSheetDateFormat(trimmed) || trimmed;
+  };
+
+  const formatYmEndPulseDate = (ym, fallback = "") => {
+    if (!ym) return fallback;
+    const m = String(ym).trim().match(/^(\d{4})-(\d{2})$/);
+    if (!m) return formatPulseDate(ym, fallback);
+    const lastDay = new Date(Date.UTC(Number(m[1]), Number(m[2]), 0)).getUTCDate();
+    return toSheetDateFormat(`${m[1]}-${m[2]}-${String(lastDay).padStart(2, "0")}`) || String(ym);
   };
 
   const handlePreview = async (deltaYears) => {
@@ -120,9 +152,11 @@ export default function AdminSheetWindowCard({ user, clientName, clientId = "", 
       if (!res.ok || !json?.success) {
         setError(json?.error || "Window rollover failed");
       } else {
+        const nextSheetDate = json.sheetFyStartDate || preview.targetSheetFyStartDate;
         setStatusMessage(
-          `Window updated to ${json.sheetFyStartDate || preview.targetSheetFyStartDate || "new start date"}. Refreshed linked Google Sheet tabs.`
+          `Window updated to ${formatPulseDate(nextSheetDate, "new start date")}. Refreshed linked Google Sheet tabs.`
         );
+        onHorizonChanged?.({ sheetFyStartDate: nextSheetDate });
         setPreview(null);
         await fetchSummary();
       }
@@ -197,8 +231,12 @@ export default function AdminSheetWindowCard({ user, clientName, clientId = "", 
         setError(json?.error || "Financial year change failed");
       } else {
         setStatusMessage(
-          `Financial year updated to ${json.pulseFyStartDate} (Google Sheet window ${json.sheetFyStartDate}). Refreshed linked Google Sheet tabs.`
+          `Financial year updated to ${formatPulseDate(json.pulseFyStartDate)} (Google Sheet window ${formatPulseDate(json.sheetFyStartDate)}). Refreshed linked Google Sheet tabs.`
         );
+        onHorizonChanged?.({
+          pulseFyStartDate: json.pulseFyStartDate,
+          sheetFyStartDate: json.sheetFyStartDate,
+        });
         setReanchorPreview(null);
         await fetchSummary();
       }
@@ -213,7 +251,13 @@ export default function AdminSheetWindowCard({ user, clientName, clientId = "", 
     if (!Array.isArray(labels) || labels.length === 0) return "Not configured";
     const first = labels[0];
     const last = labels[labels.length - 1];
-    return `${first.label}–${last.label} (${first.rangeLabel?.split(" - ")?.[0] || ""} – ${last.rangeLabel?.split(" - ")?.[1] || ""})`;
+    const startText = first.startYm
+      ? formatPulseDate(first.startYm)
+      : formatPulseDate(first.rangeLabel?.split(" - ")?.[0] || "");
+    const endText = last.endYm
+      ? formatYmEndPulseDate(last.endYm)
+      : formatPulseDate(last.rangeLabel?.split(" - ")?.[1] || "");
+    return `${first.label}–${last.label} (${startText} – ${endText})`;
   };
 
   return (
@@ -312,7 +356,7 @@ export default function AdminSheetWindowCard({ user, clientName, clientId = "", 
           <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "10px 12px" }}>
             <div style={{ fontSize: "11px", fontWeight: 600, color: "#64748b" }}>Pulse start date</div>
             <div style={{ marginTop: "2px", fontSize: "14px", fontWeight: 700, color: "#0f172a" }}>
-              {summary.pulseFyStartDate || "Not set"} ({summary.fyCount || 0} financial years)
+              {summary.pulseFyStartDate ? formatPulseDate(summary.pulseFyStartDate) : "Not set"} ({summary.fyCount || 0} financial years)
             </div>
             <div style={{ marginTop: "3px", fontSize: "11.5px", color: "#475569" }}>
               {formatFyRange(summary.pulseFyLabels)}
@@ -322,7 +366,7 @@ export default function AdminSheetWindowCard({ user, clientName, clientId = "", 
           <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "10px 12px" }}>
             <div style={{ fontSize: "11px", fontWeight: 600, color: "#64748b" }}>Google Sheet 3-year window</div>
             <div style={{ marginTop: "2px", fontSize: "14px", fontWeight: 700, color: "#0f172a" }}>
-              {summary.sheetFyStartDate || "Aligned to origin"}{" "}
+              {summary.sheetFyStartDate ? formatPulseDate(summary.sheetFyStartDate) : "Aligned to origin"}{" "}
               <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#475569" }}>
                 ({Number(summary.bridgeOffsetYears) > 0 ? `+${summary.bridgeOffsetYears}y offset` : "at origin"})
               </span>
@@ -351,7 +395,7 @@ export default function AdminSheetWindowCard({ user, clientName, clientId = "", 
               cursor: actionBusy ? "default" : "pointer",
             }}
           >
-            Preview roll forward (+1 year)
+            Preview Google Sheet bridge roll forward (+1yr)
           </button>
           {Number(summary.bridgeOffsetYears) > 0 && (
             <button
@@ -369,7 +413,7 @@ export default function AdminSheetWindowCard({ user, clientName, clientId = "", 
                 cursor: actionBusy ? "default" : "pointer",
               }}
             >
-              Preview roll back (-1 year)
+              Preview Google Sheet bridge roll back (-1yr)
             </button>
           )}
           <button
@@ -387,7 +431,7 @@ export default function AdminSheetWindowCard({ user, clientName, clientId = "", 
               cursor: actionBusy ? "default" : "pointer",
             }}
           >
-            {reanchorOpen ? "Hide financial year change" : "Change financial year or start month"}
+            {reanchorOpen ? "Hide financial year change" : "Change financial year"}
           </button>
         </div>
       )}
@@ -412,11 +456,11 @@ export default function AdminSheetWindowCard({ user, clientName, clientId = "", 
           ) : (
             <>
               <div style={{ fontWeight: 700, marginBottom: "6px" }}>
-                Dry-run preview: {preview.currentSheetFyStartDate} to {preview.targetSheetFyStartDate}
+                Dry-run preview: {formatPulseDate(preview.currentSheetFyStartDate)} to {formatPulseDate(preview.targetSheetFyStartDate)}
               </div>
               <div style={{ display: "flex", flexWrap: "wrap", gap: "12px", marginBottom: "8px" }}>
                 <span>
-                  Opening cash carryover ({preview.openingCashCarry?.sourceClosingYm || "origin"}):{" "}
+                  Opening cash carryover ({preview.openingCashCarry?.sourceClosingYm ? formatYmEndPulseDate(preview.openingCashCarry.sourceClosingYm) : "origin"}):{" "}
                   <strong>{formatMoneyDisplay(preview.openingCashCarry?.value)}</strong>
                 </span>
                 {typeof preview.counts?.cashAdjustmentsStaying === "number" && (
@@ -490,7 +534,7 @@ export default function AdminSheetWindowCard({ user, clientName, clientId = "", 
           }}
         >
           <div style={{ fontWeight: 700, marginBottom: "4px" }}>
-            Change financial year or custom start month
+            Change financial year
           </div>
           <p style={{ margin: "0 0 10px", fontSize: "11.5px", color: "#475569" }}>
             Use this when a client changes their statutory financial year start month (any non-12-month offset). Both Pulse and the paired Google Sheet window re-anchor cleanly while preserving calendar-pinned values, cell notes, and formulas.
@@ -514,6 +558,11 @@ export default function AdminSheetWindowCard({ user, clientName, clientId = "", 
                 }}
                 style={{ padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12px" }}
               />
+              {targetFyMonth && (
+                <div style={{ marginTop: "3px", fontSize: "11px", color: "#64748b" }}>
+                  Start date: {formatPulseDate(targetFyMonth)}
+                </div>
+              )}
             </div>
             <div>
               <label style={{ display: "block", fontSize: "11px", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>
@@ -525,6 +574,11 @@ export default function AdminSheetWindowCard({ user, clientName, clientId = "", 
                 onChange={(e) => setTargetSheetMonth(e.target.value)}
                 style={{ padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12px" }}
               />
+              {targetSheetMonth && (
+                <div style={{ marginTop: "3px", fontSize: "11px", color: "#64748b" }}>
+                  Start date: {formatPulseDate(targetSheetMonth)}
+                </div>
+              )}
             </div>
             <button
               type="button"
@@ -562,12 +616,16 @@ export default function AdminSheetWindowCard({ user, clientName, clientId = "", 
                 <>
                   <div style={{ fontWeight: 700, marginBottom: "6px" }}>
                     Dry-run preview ({reanchorPreview.deltaMonths >= 0 ? `+${reanchorPreview.deltaMonths}` : reanchorPreview.deltaMonths} months):{" "}
-                    Pulse {reanchorPreview.currentPulseFyStartDate} to {reanchorPreview.targetPulseFyStartDate} · Sheet{" "}
-                    {reanchorPreview.currentSheetFyStartDate} to {reanchorPreview.targetSheetFyStartDate}
+                    Pulse {formatPulseDate(reanchorPreview.currentPulseFyStartDate)} to {formatPulseDate(reanchorPreview.targetPulseFyStartDate)} · Sheet{" "}
+                    {formatPulseDate(reanchorPreview.currentSheetFyStartDate)} to {formatPulseDate(reanchorPreview.targetSheetFyStartDate)}
                   </div>
                   <div style={{ display: "flex", flexWrap: "wrap", gap: "12px", marginBottom: "8px" }}>
                     <span>
-                      Opening cash carryover: <strong>{formatMoneyDisplay(reanchorPreview.openingCashCarry?.value)}</strong>
+                      Opening cash carryover
+                      {reanchorPreview.openingCashCarry?.sourceClosingYm
+                        ? ` (${formatYmEndPulseDate(reanchorPreview.openingCashCarry.sourceClosingYm)})`
+                        : ""}
+                      : <strong>{formatMoneyDisplay(reanchorPreview.openingCashCarry?.value)}</strong>
                     </span>
                     {Array.isArray(reanchorPreview.perFyBudgetMapping) && reanchorPreview.perFyBudgetMapping.length > 0 && (
                       <span>

@@ -4,7 +4,7 @@ import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import EditClientSelector from "./EditClientSelector";
 import HelpTooltip from "./HelpTooltip";
-import { AUTOMATION_FREQUENCY_OPTIONS, sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { AUTOMATION_FREQUENCY_OPTIONS, sanitizeSpreadsheetTerms, toSheetDateFormat } from "../utils/helpers";
 import { useOptionalAppGlobals } from "../hooks/useAppGlobals";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
 import InvoiceNumberFormattingControl from "./setup/InvoiceNumberFormattingControl";
@@ -825,6 +825,12 @@ export function stripReadOnlySettingsForSnapshot(settingsObj) {
     next.crm = nextCrm;
   }
 
+  if (next.main && typeof next.main === "object") {
+    const nextMain = { ...next.main };
+    delete nextMain.pulseStartDate;
+    next.main = nextMain;
+  }
+
   if (next.accounting && typeof next.accounting === "object") {
     const nextAcc = { ...next.accounting };
     delete nextAcc.chartOfAccounts;
@@ -913,6 +919,7 @@ export default function ClientSettingsView({
   // Admin Cell Reference visibility toggle
   const [showCellRefs, setShowCellRefs] = useState(true);
   const [adminSettingNotes, setAdminSettingNotes] = useState({});
+  const [openReanchorSignal, setOpenReanchorSignal] = useState(0);
 
   // Show/hide Excel Client Secret
   const [showClientSecret, setShowClientSecret] = useState(false);
@@ -3423,11 +3430,48 @@ export default function ClientSettingsView({
                         </label>
                         <input
                           type="text"
-                          value={settings.main?.pulseStartDate || ""}
-                          onChange={(e) => updateSettingsField(prev => ({ ...prev, main: { ...prev.main, pulseStartDate: e.target.value } }))}
-                          placeholder="e.g. 1-Apr-2026"
-                          style={{ width: "100%", padding: "8px 12px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", boxSizing: "border-box" }}
+                          readOnly
+                          disabled
+                          value={settings.main?.pulseStartDate ? (toSheetDateFormat(settings.main.pulseStartDate) || settings.main.pulseStartDate) : ""}
+                          placeholder="Not set"
+                          style={{
+                            width: "100%",
+                            padding: "8px 12px",
+                            borderRadius: "6px",
+                            border: "1px solid #CBD5E1",
+                            background: "#F8FAFC",
+                            color: "#475569",
+                            fontSize: "13px",
+                            boxSizing: "border-box",
+                            cursor: "not-allowed",
+                          }}
                         />
+                        <div style={{ marginTop: "4px", fontSize: "11px", color: "#64748B", display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                          <span>Managed below to keep formulas and rollover carryovers aligned.</span>
+                          {isSysAdmin && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOpenReanchorSignal((n) => n + 1);
+                                if (typeof document !== "undefined") {
+                                  document.getElementById("horizon-sheet-window-card")?.scrollIntoView({ behavior: "smooth", block: "center" });
+                                }
+                              }}
+                              style={{
+                                border: "none",
+                                background: "none",
+                                padding: 0,
+                                color: "#0047AB",
+                                fontSize: "11px",
+                                fontWeight: "600",
+                                cursor: "pointer",
+                                textDecoration: "underline",
+                              }}
+                            >
+                              Change financial year
+                            </button>
+                          )}
+                        </div>
                         {renderCellRef("KeyInfo!B2")}
                       </div>
 
@@ -4232,15 +4276,27 @@ export default function ClientSettingsView({
                   </div>
 
                   {isSysAdmin && (
-                    <AdminSheetWindowCard
-                      user={user}
-                      clientName={selectedClientName}
-                      clientId={
-                        (managedClient?.clientName === selectedClientName
-                          ? managedClient
-                          : allClients.find((c) => c.clientName === selectedClientName))?.clientId || ""
-                      }
-                    />
+                    <div id="horizon-sheet-window-card">
+                      <AdminSheetWindowCard
+                        user={user}
+                        clientName={selectedClientName}
+                        clientId={
+                          (managedClient?.clientName === selectedClientName
+                            ? managedClient
+                            : allClients.find((c) => c.clientName === selectedClientName))?.clientId || ""
+                        }
+                        openReanchorSignal={openReanchorSignal}
+                        onHorizonChanged={({ pulseFyStartDate }) => {
+                          if (pulseFyStartDate) {
+                            setSettings((prev) =>
+                              prev
+                                ? { ...prev, main: { ...(prev.main || {}), pulseStartDate: pulseFyStartDate } }
+                                : prev
+                            );
+                          }
+                        }}
+                      />
+                    </div>
                   )}
 
                 </div>

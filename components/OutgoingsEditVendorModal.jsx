@@ -4,6 +4,7 @@ import Spinner from "./Spinner";
 import { useAuth } from "../hooks/useAuth";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
+import { useModalEscape } from "../hooks/useModalEscape";
 
 export default function OutgoingsEditVendorModal({
   contractor,
@@ -39,6 +40,35 @@ export default function OutgoingsEditVendorModal({
   const [error, setError] = useState("");
   const mobileViewport = useMobileVisualViewport(Boolean(contractor));
   const bodyRef = useRef(null);
+
+  const initialVendorRef = useRef({
+    vendorName: contractor?.name || "",
+    categoryName: contractor?.categoryName || "",
+    vatFlag: String(contractor?.vatFlag || "").toLowerCase().startsWith("n") ? "No" : "Yes",
+    invTiming: String(contractor?.invTiming || "").toLowerCase().startsWith("cur") ? "Curr" : "Next",
+    payTiming: String(contractor?.payTiming || "").toLowerCase().startsWith("cur") ? "Curr" : "Next",
+    deliveryPct: (() => {
+      const raw = String(contractor?.deliveryPct || "100").replace(/%/g, "").trim();
+      const parsed = parseFloat(raw);
+      return Number.isFinite(parsed) ? String(parsed) : "100";
+    })(),
+  });
+
+  const isDirty = Boolean(
+    !effectiveReadOnly &&
+      contractor &&
+      (vendorName !== initialVendorRef.current.vendorName ||
+        categoryName !== initialVendorRef.current.categoryName ||
+        vatFlag !== initialVendorRef.current.vatFlag ||
+        invTiming !== initialVendorRef.current.invTiming ||
+        payTiming !== initialVendorRef.current.payTiming ||
+        deliveryPct !== initialVendorRef.current.deliveryPct)
+  );
+
+  useModalEscape(Boolean(contractor), onClose, {
+    isSaving: Boolean(saving),
+    hasUnsavedChanges: isDirty,
+  });
 
   if (!contractor) return null;
 

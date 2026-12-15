@@ -17,6 +17,7 @@ import {
 } from "../../services/performanceExpansionHelper";
 import { SubtleExpansionArrow, PerformanceExpandedRows } from "./PerformanceExpandedRows";
 import PulseNoteTrigger from "./PulseNoteTrigger";
+import HelpTooltip from "../HelpTooltip";
 import PulseCompareTrigger, { CompareSelectionBadge, getCompareCellOverlayStyle } from "./PulseCompareTrigger";
 import { usePulseCompareOptional } from "../../contexts/PulseCompareContext";
 import {
@@ -1242,8 +1243,9 @@ export default function ScenariosView({
             width: "100%",
           }}
         >
-          <h2 style={{ margin: 0, fontSize: "1.45rem", fontWeight: 700, color: "#0047AB" }}>
-            Scenario planning
+          <h2 style={{ margin: 0, fontSize: "1.45rem", fontWeight: 700, color: "#0047AB", display: "flex", alignItems: "center", gap: "8px" }}>
+            <span>Scenario planning</span>
+            <HelpTooltip scope="portal" helpKey="scenarios.overview" />
           </h2>
 
           {/* Controls */}

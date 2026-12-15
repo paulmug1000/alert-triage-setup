@@ -4,6 +4,7 @@ import Spinner from "./Spinner";
 import DateInput from "./DateInput";
 import { validateDateRange, sanitizeSpreadsheetTerms } from "../utils/helpers";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
+import { useModalEscape } from "../hooks/useModalEscape";
 
 export default function CreateRetainerModal({
   clientName: agencyClientName,
@@ -32,6 +33,38 @@ export default function CreateRetainerModal({
   const [error, setError] = React.useState("");
 
   const close = () => { if (!saving) onClose(); };
+
+  const initialRetainerRef = React.useRef({
+    endClientName: "",
+    jobName: "",
+    monthlyRevenue: "",
+    monthlyDirectCosts: "",
+    vat: defaultVat || "Yes",
+    startDate: "",
+    endDate: "",
+    noEndDate: false,
+    invoiceFrequency: "monthly",
+    retainerMode: "fixed",
+    invoiceSendDay: "",
+  });
+
+  const hasUnsavedChanges =
+    endClientName !== initialRetainerRef.current.endClientName ||
+    jobName !== initialRetainerRef.current.jobName ||
+    monthlyRevenue !== initialRetainerRef.current.monthlyRevenue ||
+    monthlyDirectCosts !== initialRetainerRef.current.monthlyDirectCosts ||
+    vat !== initialRetainerRef.current.vat ||
+    startDate !== initialRetainerRef.current.startDate ||
+    endDate !== initialRetainerRef.current.endDate ||
+    noEndDate !== initialRetainerRef.current.noEndDate ||
+    invoiceFrequency !== initialRetainerRef.current.invoiceFrequency ||
+    retainerMode !== initialRetainerRef.current.retainerMode ||
+    invoiceSendDay !== initialRetainerRef.current.invoiceSendDay;
+
+  useModalEscape(true, close, {
+    isSaving: Boolean(saving),
+    hasUnsavedChanges,
+  });
 
   const inputStyle = { width: "100%", padding: "7px 9px", border: "1px solid #ddd", borderRadius: "5px", fontSize: "16px", boxSizing: "border-box" };
   const labelStyle = { display: "block", fontSize: "11px", fontWeight: "600", color: "#666", marginBottom: "3px" };

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { createPortal } from "react-dom";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
+import { useModalEscape } from "../hooks/useModalEscape";
 import Spinner from "./Spinner";
 import Skeleton from "./Skeleton";
 import UnevenSplitModal from "./UnevenSplitModal";
@@ -597,16 +598,20 @@ export default function JobDetailModal({
     };
   }, [isOpen, target, resolvedClientInfo, activeClientsMap, reloadTrigger, isAdmin]);
 
-  // Close on Escape key if no sub-modal is open
-  useEffect(() => {
-    const handleKeyDown = (e) => {
-      if (e.key === "Escape" && isOpen && !invoicesEditSlot && !directCostsEditSlot && !jobsEditSplit && !assignModalType && !viewingInvoiceDetails && !showCrmUnlockModal && !formulaOverridePrompt) {
-        handleCloseModal();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, invoicesEditSlot, directCostsEditSlot, jobsEditSplit, assignModalType, viewingInvoiceDetails, showCrmUnlockModal, formulaOverridePrompt, handleCloseModal]);
+  const isDirty = Object.keys(draftEdits).length > 0 || invoicesModified;
+
+  useModalEscape(Boolean(isOpen), handleCloseModal, {
+    isSaving: Boolean(saving || resolvingOverride || unlinkingExt),
+    hasUnsavedChanges: Boolean(isDirty),
+    unsavedMessage:
+      "You have unsaved changes to this job. If you close now, your pending changes will be lost.",
+    onDiscard: () => {
+      setDraftEdits({});
+      setHasRechargedExpenses(false);
+      setInvoicesModified(false);
+      handleCloseModal();
+    },
+  });
 
   // Initialize draft invoices from job.rows whenever job loads
   useEffect(() => {
@@ -759,8 +764,6 @@ export default function JobDetailModal({
     }
     setInvoicesModified(false);
   };
-
-  const isDirty = Object.keys(draftEdits).length > 0 || invoicesModified;
 
   const handleRelockCrmJob = () => {
     const hasLockedDraft = Object.keys(draftEdits).some((k) =>

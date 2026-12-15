@@ -4,6 +4,7 @@ import EditClientSelector from "./EditClientSelector";
 import UnmappedPlCategoriesBanner from "./UnmappedPlCategoriesBanner";
 import { useAuth } from "../hooks/useAuth";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
 
 export default function PushOutgoingsTab({
   allOutgoingsClients = [],
@@ -123,6 +124,15 @@ export default function PushOutgoingsTab({
   const quarantinedCategories = useMemo(() => {
     return Array.isArray(plData?.quarantinedCategories) ? plData.quarantinedCategories : [];
   }, [plData?.quarantinedCategories]);
+
+  useModalEscape(
+    Boolean(showPushHeldWarnModal && quarantinedCategories.length > 0),
+    () => setShowPushHeldWarnModal(false),
+    {
+      priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
+      isSaving: Boolean(pushingOutgoings),
+    }
+  );
 
   // Client info from allOutgoingsClients
   const currentClientInfo = useMemo(() => {

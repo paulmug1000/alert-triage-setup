@@ -1,5 +1,6 @@
-import React, { useState, useEffect, useMemo, useCallback } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
+import { useModalEscape } from "../../hooks/useModalEscape";
 import Spinner from "../Spinner";
 import DateInput from "../DateInput";
 import DeferredSearchInput from "../DeferredSearchInput";
@@ -126,6 +127,8 @@ export default function PortalInvoiceDetailModal({
   const [actionBusy, setActionBusy] = useState(false);
   const [actionError, setActionError] = useState("");
   const [actionSuccess, setActionSuccess] = useState("");
+  const editDaysBaselineRef = useRef("");
+  const editSlotBaselineRef = useRef("");
 
   const resetTransientStates = useCallback(() => {
     setPickerMode(null);
@@ -145,28 +148,49 @@ export default function PortalInvoiceDetailModal({
     resetTransientStates();
   }, [isOpen, invoice?.id, resetTransientStates]);
 
-  useEffect(() => {
-    if (!isOpen) return undefined;
-    const handleKeyDown = (e) => {
-      if (e.key === "Escape" && !actionBusy && !showNewJobModal) {
-        e.stopPropagation();
-        if (pickerMode) {
-          setPickerMode(null);
-          setOverrunPrompt(null);
-        } else if (removeConfirmJob) {
-          setRemoveConfirmJob(null);
-        } else if (isEditingDaysToPay) {
-          setIsEditingDaysToPay(false);
-        } else if (isEditingSlot) {
-          setIsEditingSlot(false);
-        } else {
-          onClose?.();
-        }
+  const isDaysDirty = Boolean(
+    isEditingDaysToPay && String(editDays ?? "") !== editDaysBaselineRef.current
+  );
+  const isSlotDirty = Boolean(
+    isEditingSlot &&
+      JSON.stringify({
+        editJobId,
+        editDays,
+        editSendDate,
+        editAmount,
+        editRef,
+        editStatus,
+      }) !== editSlotBaselineRef.current
+  );
+
+  useModalEscape(Boolean(isOpen && invoice), () => onClose?.(), {
+    isSaving: Boolean(actionBusy),
+    hasUnsavedChanges: isDaysDirty || isSlotDirty,
+    onBeforeEscape: () => {
+      if (overrunPrompt) {
+        setOverrunPrompt(null);
+        return true;
       }
-    };
-    window.addEventListener("keydown", handleKeyDown, true);
-    return () => window.removeEventListener("keydown", handleKeyDown, true);
-  }, [isOpen, actionBusy, showNewJobModal, pickerMode, removeConfirmJob, isEditingDaysToPay, isEditingSlot, onClose]);
+      if (pickerMode) {
+        setPickerMode(null);
+        setOverrunPrompt(null);
+        return true;
+      }
+      if (removeConfirmJob) {
+        setRemoveConfirmJob(null);
+        return true;
+      }
+      if (isEditingDaysToPay && !isDaysDirty) {
+        setIsEditingDaysToPay(false);
+        return true;
+      }
+      if (isEditingSlot && !isSlotDirty) {
+        setIsEditingSlot(false);
+        return true;
+      }
+      return false;
+    },
+  });
 
   // Load line-by-line accounting breakdown when opening a real invoice
   useEffect(() => {
@@ -248,12 +272,27 @@ export default function PortalInvoiceDetailModal({
     const primarySlot = balanceSlot || attJob.slots?.[0];
     if (!primarySlot) return;
 
-    setEditJobId(attJob.jobId);
-    setEditDays(String(primarySlot.days ?? invoice?.termsDays ?? 30));
-    setEditSendDate(toInputDateFormat(primarySlot.sendDate || invoice?.sendDate || ""));
-    setEditAmount(String(primarySlot.amount ?? invoice?.netAmount ?? ""));
-    setEditRef(String(primarySlot.ref || ""));
-    setEditStatus(canonicalizeInvoiceStatus(primarySlot.status || "") || "");
+    const nextJobId = attJob.jobId;
+    const nextDays = String(primarySlot.days ?? invoice?.termsDays ?? 30);
+    const nextSendDate = toInputDateFormat(primarySlot.sendDate || invoice?.sendDate || "");
+    const nextAmount = String(primarySlot.amount ?? invoice?.netAmount ?? "");
+    const nextRef = String(primarySlot.ref || "");
+    const nextStatus = canonicalizeInvoiceStatus(primarySlot.status || "") || "";
+
+    setEditJobId(nextJobId);
+    setEditDays(nextDays);
+    setEditSendDate(nextSendDate);
+    setEditAmount(nextAmount);
+    setEditRef(nextRef);
+    setEditStatus(nextStatus);
+    editSlotBaselineRef.current = JSON.stringify({
+      editJobId: nextJobId,
+      editDays: nextDays,
+      editSendDate: nextSendDate,
+      editAmount: nextAmount,
+      editRef: nextRef,
+      editStatus: nextStatus,
+    });
     setIsEditingDaysToPay(false);
     setIsEditingSlot(true);
     setActionError("");
@@ -266,7 +305,9 @@ export default function PortalInvoiceDetailModal({
     if (!primaryAtt) return;
     const balanceSlot = primaryAtt.slots?.find((s) => String(s.status || "").toLowerCase().includes("balance"));
     const primarySlot = balanceSlot || primaryAtt.slots?.[0];
-    setEditDays(String(primarySlot?.days ?? invoice.termsDays ?? invoice.daysToPay ?? 30));
+    const nextDays = String(primarySlot?.days ?? invoice.termsDays ?? invoice.daysToPay ?? 30);
+    setEditDays(nextDays);
+    editDaysBaselineRef.current = nextDays;
     setIsEditingSlot(false);
     setIsEditingDaysToPay(true);
     setActionError("");

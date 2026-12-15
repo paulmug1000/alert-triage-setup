@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
+import { useModalEscape } from "../../hooks/useModalEscape";
 
 let gapiLoadingPromise = null;
 
@@ -101,6 +102,7 @@ export default function GoogleSheetLinkModal({
   const [inspecting, setInspecting] = useState(false);
   const [inspectionData, setInspectionData] = useState(null);
   const [linking, setLinking] = useState(false);
+  const baselineRef = useRef(null);
   const [error, setError] = useState(() => {
     if (typeof window !== "undefined") {
       const p = new URLSearchParams(window.location.search);
@@ -203,6 +205,23 @@ export default function GoogleSheetLinkModal({
         setStartDateCol(data.suggestedMapping.startCol || "");
         setEndDateCol(data.suggestedMapping.endCol || "");
         setStatusCol(data.suggestedMapping.likeCol || "");
+      }
+      if (baselineRef.current && !baselineRef.current.inspected && !baselineRef.current.userSelected) {
+        baselineRef.current = {
+          inspected: true,
+          userSelected: false,
+          snapshot: JSON.stringify({
+            url: targetUrl,
+            selectedTab: chosenTab,
+            headerRowNum: String(data.candidateHeaderRow || 1),
+            clientCol: data.suggestedMapping?.clientCol || "",
+            jobCol: data.suggestedMapping?.jobCol || "",
+            valueCol: data.suggestedMapping?.revCol || "",
+            startDateCol: data.suggestedMapping?.startCol || "",
+            endDateCol: data.suggestedMapping?.endCol || "",
+            statusCol: data.suggestedMapping?.likeCol || "",
+          }),
+        };
       }
     } catch (err) {
       setError(err.message);
@@ -461,6 +480,32 @@ export default function GoogleSheetLinkModal({
     !isClientView &&
     !inspectionData &&
     (inspecting || (isConnected && isSheetSelected && Boolean(url?.trim()) && !error));
+
+  const currentSnapshot = JSON.stringify({
+    url,
+    selectedTab,
+    headerRowNum,
+    clientCol,
+    jobCol,
+    valueCol,
+    startDateCol,
+    endDateCol,
+    statusCol,
+  });
+
+  useEffect(() => {
+    if (isOpen) {
+      baselineRef.current = { inspected: false, userSelected: false, snapshot: currentSnapshot };
+    } else {
+      baselineRef.current = null;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen]);
+
+  useModalEscape(Boolean(isOpen && resolvedClientName), onClose, {
+    isSaving: Boolean(linking || inspecting || openingPicker),
+    hasUnsavedChanges: Boolean(baselineRef.current?.snapshot && currentSnapshot !== baselineRef.current.snapshot),
+  });
 
   if (!isOpen || !resolvedClientName) return null;
 

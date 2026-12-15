@@ -1,4 +1,5 @@
 import React from "react";
+import HelpTooltip from "../HelpTooltip";
 
 /**
  * Top navigation tabs for PMA > Alerts:
@@ -94,6 +95,9 @@ export default function AlertsTopTabBar({
           </button>
         );
       })}
+      <div style={{ marginLeft: "auto", padding: "0 6px", display: "inline-flex", alignItems: "center", flexShrink: 0 }}>
+        <HelpTooltip helpKey="pma.alerts.tabs" />
+      </div>
     </div>
   );
 }

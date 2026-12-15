@@ -9,7 +9,9 @@ import { eomWorkMonthToTargetMonth, sanitizeSpreadsheetTerms } from "../utils/he
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useTriage } from "../contexts/TriageContext";
 import { useAuth } from "../hooks/useAuth";
+import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../hooks/useModalEscape";
 import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
+import HelpTooltip from "./HelpTooltip";
 import BankReconDetailModal, {
   BankReconStatusBadge,
   formatReconMoney,
@@ -233,6 +235,30 @@ export default function ToolsView({
   const [eomNbExcludeRunning, setEomNbExcludeRunning] = useState(false);
   const [eomNbExcludeError, setEomNbExcludeError] = useState("");
   const [formulaOverridePrompt, setFormulaOverridePrompt] = useState(null);
+  const noteletBaselineRef = useRef("");
+  const prevNoteletOpenRef = useRef(false);
+
+  useEffect(() => {
+    if (eomEditingNotelet && !prevNoteletOpenRef.current) {
+      noteletBaselineRef.current = eomNoteletDraft || "";
+    }
+    prevNoteletOpenRef.current = Boolean(eomEditingNotelet);
+  }, [eomEditingNotelet, eomNoteletDraft]);
+
+  useModalEscape(Boolean(eomEditingNotelet), () => setEomEditingNotelet(null), {
+    isSaving: Boolean(eomNoteletSaving),
+    hasUnsavedChanges: () => Boolean(eomEditingNotelet && (eomNoteletDraft || "") !== noteletBaselineRef.current),
+  });
+
+  useModalEscape(Boolean(eomDeactivateConfirm), () => setEomDeactivateConfirm(null), {
+    isSaving: Boolean(eomActionBusy),
+    priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
+  });
+
+  useModalEscape(Boolean(eomNbExcludeModal), () => setEomNbExcludeModal(null), {
+    isSaving: Boolean(eomNbExcludeRunning),
+    priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
+  });
 
   const timeImportEntryRef = useRef(null); // "task_list" | "default" | null
 
@@ -1668,8 +1694,9 @@ export default function ToolsView({
         }}
       >
         <div>
-          <h1 style={{ margin: "0 0 4px 0", fontSize: "20px", fontWeight: "700", color: "#0f172a" }}>
-            EoM{managedClient ? ` — ${managedClient.clientName}` : ""}
+          <h1 style={{ margin: "0 0 4px 0", fontSize: "20px", fontWeight: "700", color: "#0f172a", display: "flex", alignItems: "center", gap: "8px" }}>
+            <span>EoM{managedClient ? ` — ${managedClient.clientName}` : ""}</span>
+            <HelpTooltip helpKey="pma.eom.workflow" />
           </h1>
           <p style={{ margin: 0, fontSize: "13px", color: "#64748b" }}>
             End-of-month checklists, payroll imports, cashflow reconciliations etc

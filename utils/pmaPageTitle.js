@@ -36,7 +36,7 @@ export const PMA_EOM_SUBVIEW_LABELS = new Map([
   ["reporting", "Reporting"],
 ]);
 
-const QUERY_KEYS = ["nav", "tab", "subview", "action", "mode", "integration"];
+const QUERY_KEYS = ["nav", "tab", "subview", "action", "mode", "integration", "article", "category"];
 
 /**
  * Safely extract scalar string query params from Next.js getServerSideProps `context.query`.
@@ -148,6 +148,8 @@ export function getPmaPageTitle({
       return isAdmin ? "PMA - Cross-check" : "PMA - Home";
     case "db":
       return isAdmin ? "PMA - DB" : "PMA - Home";
+    case "help":
+      return "PMA - Help";
     default:
       return "PMA - Pulse Management Area";
   }

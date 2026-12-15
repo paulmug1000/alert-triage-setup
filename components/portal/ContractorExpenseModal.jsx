@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import Spinner from "../Spinner";
 import DateInput from "../DateInput";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
+import { useModalEscape } from "../../hooks/useModalEscape";
 import { parseMoney } from "../../services/deepDiveHelper";
 import {
   isPlaceholderExpense,
@@ -109,6 +110,7 @@ export default function ContractorExpenseModal({
   const { openNotes, getEntitySummary } = usePulseNotes();
   const mobileViewport = useMobileVisualViewport(Boolean(isOpen && contractor));
   const bodyRef = useRef(null);
+  const initialSnapshotRef = useRef("");
 
   React.useEffect(() => {
     if (isOpen) {
@@ -117,11 +119,23 @@ export default function ContractorExpenseModal({
     }
     if (isOpen && contractor) {
       const defaults = resolveContractorExpenseDefaults(contractor, monthLabel, item);
-      setDescription(item?.description || item?.rawDesc || "");
-      setAmount(item?.amount !== undefined ? String(item.amount) : "");
-      setVat(defaults.vat);
-      setRecDate(toInputDateFormat(defaults.recDate) || "");
-      setPayDate(toInputDateFormat(defaults.payDate) || "");
+      const initDesc = item?.description || item?.rawDesc || "";
+      const initAmt = item?.amount !== undefined ? String(item.amount) : "";
+      const initVat = defaults.vat;
+      const initRec = toInputDateFormat(defaults.recDate) || "";
+      const initPay = toInputDateFormat(defaults.payDate) || "";
+      setDescription(initDesc);
+      setAmount(initAmt);
+      setVat(initVat);
+      setRecDate(initRec);
+      setPayDate(initPay);
+      initialSnapshotRef.current = JSON.stringify({
+        description: initDesc,
+        amount: initAmt,
+        vat: initVat,
+        recDate: initRec,
+        payDate: initPay,
+      });
       const dateMatch = String(monthLabel || "").match(/([a-zA-Z]{3})[\s\-]?(\d{2,4})/);
       const dateStr = dateMatch ? `${dateMatch[1]}-${dateMatch[2].slice(-2)}` : "Entry";
       setCurrentAppId(item?.appId !== undefined ? item.appId : generatePlaceholderId(contractor.name, dateStr));
@@ -130,6 +144,34 @@ export default function ContractorExpenseModal({
       setIsDeleting(false);
     }
   }, [isOpen, item, contractor, monthLabel]);
+
+  const isDirtyNow = Boolean(
+    isOpen &&
+      contractor &&
+      !(
+        Boolean(isReadOnly || isMonthLocked) ||
+        (!isNew && String(item?.status || "").toLowerCase() === "paid") ||
+        (!isNew && String(currentAppId || "").trim().toUpperCase().startsWith("PLACE-COMM-"))
+      ) &&
+      JSON.stringify({ description, amount, vat, recDate, payDate }) !==
+        initialSnapshotRef.current
+  );
+
+  useModalEscape(Boolean(isOpen && contractor), onClose, {
+    isSaving: Boolean(isSaving || isDeleting),
+    hasUnsavedChanges: isDirtyNow,
+    onBeforeEscape: () => {
+      if (viewingDetails) {
+        setViewingDetails(false);
+        return true;
+      }
+      if (confirmingDelete) {
+        setConfirmingDelete(false);
+        return true;
+      }
+      return false;
+    },
+  });
 
   if (!isOpen || !contractor) return null;
 

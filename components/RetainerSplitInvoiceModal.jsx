@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
+import { useModalEscape } from "../hooks/useModalEscape";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 
@@ -121,6 +122,13 @@ export default function RetainerSplitInvoiceModal({
   }, [fetchPreview, retryKey]);
 
   const close = () => { if (!applying) onClose(); };
+
+  useModalEscape(true, close, {
+    isSaving: Boolean(applying),
+    hasUnsavedChanges:
+      splitMode !== "extra_revenue" ||
+      costMonth !== (preview?.defaultCostMonth || ""),
+  });
 
   const handleConfirm = async () => {
     if (!preview) return;

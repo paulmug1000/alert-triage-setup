@@ -1,7 +1,9 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import Spinner from "./Spinner";
+import HelpTooltip from "./HelpTooltip";
 import DeferredSearchInput from "./DeferredSearchInput";
 import { useModalScrollLock } from "../hooks/useModalScrollLock";
+import { useModalEscape } from "../hooks/useModalEscape";
 import { formatJobEndDateDisplay } from "../utils/helpers";
 
 const REASON_TAGS = [
@@ -135,6 +137,25 @@ export default function CrossCheckView({
   const [reclassNote, setReclassNote] = useState("");
   const [savingReclass, setSavingReclass] = useState(false);
   const [applyingEaSync, setApplyingEaSync] = useState(false);
+
+  const drillBaselineSignoff =
+    activeDrill?.kind === "job_lifetime" ? activeDrill?.jobIssue?.signoff : activeDrill?.cell?.signoff;
+  const drillBaselineReclass =
+    activeDrill?.kind === "cell" ? activeDrill?.drilldown?.staffDetail?.staffNonOpReclassification : null;
+  const hasUnsavedDrillChanges = Boolean(
+    activeDrill &&
+      (signoffReason !== (drillBaselineSignoff?.reason_tag || REASON_TAGS[0]) ||
+        signoffNote !== (drillBaselineSignoff?.note_text || "") ||
+        (activeDrill.kind === "cell" &&
+          (reclassAmount !== (drillBaselineReclass ? String(drillBaselineReclass.amount) : "") ||
+            reclassLabel !== (drillBaselineReclass?.label || "Director lump-sum pension (non-operating)") ||
+            reclassNote !== (drillBaselineReclass?.note || ""))))
+  );
+
+  useModalEscape(Boolean(activeDrill), () => setActiveDrill(null), {
+    isSaving: Boolean(savingSignoff || savingReclass || applyingEaSync),
+    hasUnsavedChanges: hasUnsavedDrillChanges,
+  });
 
   useEffect(() => {
     if (resolvedManagedName && resolvedManagedName !== selectedClientName) {
@@ -686,8 +707,9 @@ export default function CrossCheckView({
       <div className="pma-page-container">
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "16px", marginBottom: "20px" }}>
           <div>
-            <h1 style={{ margin: 0, fontSize: "22px", fontWeight: 700, color: "#0f172a" }}>
-              Accounting cross-check
+            <h1 style={{ margin: 0, fontSize: "22px", fontWeight: 700, color: "#0f172a", display: "flex", alignItems: "center", gap: "8px" }}>
+              <span>Accounting cross-check</span>
+              <HelpTooltip helpKey="pma.crosscheck.overview" isAdmin={isAdmin} />
             </h1>
             <p style={{ margin: "6px 0 0", fontSize: "13px", color: "#475569" }}>
               Admin-only audit comparing closed historical months in Pulse against connected Xero or QuickBooks P&amp;L and Balance Sheet data (±£1.00 threshold).
@@ -1206,8 +1228,9 @@ export default function CrossCheckView({
                 ← All clients overview
               </button>
             )}
-            <h1 style={{ margin: 0, fontSize: "21px", fontWeight: 700, color: "#0f172a" }}>
-              Accounting cross-check — {clientData?.clientName || selectedClientName}
+            <h1 style={{ margin: 0, fontSize: "21px", fontWeight: 700, color: "#0f172a", display: "inline-flex", alignItems: "center", gap: "8px" }}>
+              <span>Accounting cross-check — {clientData?.clientName || selectedClientName}</span>
+              <HelpTooltip helpKey="pma.crosscheck.overview" isAdmin={isAdmin} />
             </h1>
             {cSummary.status && <StatusBadge status={cSummary.status} />}
           </div>

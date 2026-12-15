@@ -2,6 +2,7 @@ import React, { useState, useRef } from "react";
 import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
+import { useModalEscape } from "../hooks/useModalEscape";
 import { useAuth } from "../hooks/useAuth";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 
@@ -40,6 +41,25 @@ export default function OutgoingsNewVendorModal({
   const [deliveryPct, setDeliveryPct] = useState("100");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const initialNewVendorRef = useRef({
+    vendorName: defaultName,
+    categoryName: newVendorData?.categoryName || defaultCategoryName || "",
+    vatFlag: defaultVatFlag,
+    invTiming: "Next",
+    payTiming: "Next",
+    deliveryPct: "100",
+  });
+
+  useModalEscape(true, onClose, {
+    isSaving: Boolean(saving),
+    hasUnsavedChanges:
+      vendorName !== initialNewVendorRef.current.vendorName ||
+      categoryName !== initialNewVendorRef.current.categoryName ||
+      vatFlag !== initialNewVendorRef.current.vatFlag ||
+      invTiming !== initialNewVendorRef.current.invTiming ||
+      payTiming !== initialNewVendorRef.current.payTiming ||
+      deliveryPct !== initialNewVendorRef.current.deliveryPct,
+  });
 
   const save = async () => {
     if (!vendorName.trim()) { setError("Please enter a vendor name"); return; }

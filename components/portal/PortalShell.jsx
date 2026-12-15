@@ -4,9 +4,11 @@ import { useRouter } from "next/router";
 import { SYSTEM_VERSION, getSystemCopyright } from "../../config/version";
 import { PmaTransitionSkeleton } from "../Skeleton";
 import { useModalScrollLock } from "../../hooks/useModalScrollLock";
+import { useModalEscape } from "../../hooks/useModalEscape";
 import GoogleSheetLinkModal from "../integrations/GoogleSheetLinkModal";
 import ExcelLinkModal from "../integrations/ExcelLinkModal";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
+import { usePortalHelp } from "../../contexts/PortalHelpContext";
 
 export default function PortalShell({
   clientName,
@@ -32,6 +34,7 @@ export default function PortalShell({
   const router = useRouter();
   useModalScrollLock();
   const { openAllNotes, unreadReplyCount, openNotifyCount } = usePulseNotes();
+  const portalHelp = usePortalHelp();
   const hadInitialClientNameRef = useRef(Boolean(clientName));
   const showClientSelectorBox =
     clients.length > 1 ||
@@ -176,27 +179,27 @@ export default function PortalShell({
     };
   }, []);
 
+  const closeMobileMenu = () => {
+    setMobileMenuOpen(false);
+    setExpandedMobileSection(null);
+  };
+
+  useModalEscape(Boolean(mobileMenuOpen), closeMobileMenu);
+
   useEffect(() => {
-    if (!openDropdown && !mobileMenuOpen) return undefined;
+    if (!openDropdown) return undefined;
     function handleKeyDown(e) {
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
         setOpenDropdown(null);
-        setMobileMenuOpen(false);
-        setExpandedMobileSection(null);
       }
     }
     document.addEventListener("keydown", handleKeyDown, true);
     return () => {
       document.removeEventListener("keydown", handleKeyDown, true);
     };
-  }, [openDropdown, mobileMenuOpen]);
-
-  const closeMobileMenu = () => {
-    setMobileMenuOpen(false);
-    setExpandedMobileSection(null);
-  };
+  }, [openDropdown]);
 
   const toggleMobileMenu = () => {
     setExpandedMobileSection(null);
@@ -981,6 +984,45 @@ export default function PortalShell({
               </div>
             )}
 
+            {/* Help Button (opens context-aware Pulse Help drawer) */}
+            <button
+              type="button"
+              onClick={() => portalHelp.openHelpDrawer()}
+              style={{
+                background: "rgba(255, 255, 255, 0.15)",
+                border: "1px solid rgba(255, 255, 255, 0.25)",
+                color: "#ffffff",
+                width: "36px",
+                height: "36px",
+                borderRadius: "50%",
+                cursor: "pointer",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                transition: "background 0.15s",
+              }}
+              onMouseEnter={(e) => { e.currentTarget.style.background = "rgba(255, 255, 255, 0.25)"; }}
+              onMouseLeave={(e) => { e.currentTarget.style.background = "rgba(255, 255, 255, 0.15)"; }}
+              title="Help for this view"
+              aria-label="Open Pulse help"
+            >
+              <svg
+                width="17"
+                height="17"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.1"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <circle cx="12" cy="12" r="10" />
+                <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
+                <line x1="12" y1="17" x2="12.01" y2="17" />
+              </svg>
+            </button>
+
             {/* User Profile / Menu */}
             <div className="portal-nav-dropdown" style={{ position: "relative" }}>
               <button
@@ -1200,6 +1242,19 @@ export default function PortalShell({
                       <span>Pulse Management Area</span>
                     </Link>
                   )}
+
+                  <a
+                    href={getPortalViewHref("help")}
+                    onClick={(e) => handleLinkClick(e, "help")}
+                    style={{
+                      ...dropdownItemStyle(activeView === "help"),
+                      borderBottom: "1px solid #e2e8f0",
+                      color: "#0047AB",
+                      fontWeight: 600,
+                    }}
+                  >
+                    Help centre
+                  </a>
 
                   <div
                     style={{
@@ -1469,6 +1524,14 @@ export default function PortalShell({
                   </div>
                 )}
               </div>
+
+              <a
+                href={getPortalViewHref("help")}
+                onClick={(e) => handleLinkClick(e, "help")}
+                style={mobileNavItemStyle(activeView === "help")}
+              >
+                Help centre
+              </a>
             </div>
           </div>
         </div>

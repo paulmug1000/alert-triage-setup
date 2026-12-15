@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
+import { useModalEscape } from "../hooks/useModalEscape";
 
 const STATUS_OPTIONS = [
   { value: "live", label: "Live" },
@@ -183,14 +184,15 @@ export default function ClientRegistryCard({ automationCommanderSheetId, onClien
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
-  useEffect(() => {
-    if (!showStatusModal) return;
-    const handleKeyDown = (e) => {
-      if (e.key === "Escape") setShowStatusModal(false);
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [showStatusModal]);
+  useModalEscape(Boolean(showStatusModal), () => setShowStatusModal(false));
+  useModalEscape(
+    Boolean(renamingRow),
+    () => setRenamingRow(null),
+    {
+      isSaving: Boolean(renaming),
+      hasUnsavedChanges: renameDraft.trim() !== String(renamingRow?.client_name || "").trim(),
+    }
+  );
 
   const renderStatusHelpButton = () => (
     <button

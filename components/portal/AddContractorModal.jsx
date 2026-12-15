@@ -2,6 +2,7 @@ import React, { useState, useRef } from "react";
 import { createPortal } from "react-dom";
 import Spinner from "../Spinner";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
+import { useModalEscape } from "../../hooks/useModalEscape";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
 
 export default function AddContractorModal({
@@ -22,6 +23,19 @@ export default function AddContractorModal({
   const [error, setError] = useState(null);
   const mobileViewport = useMobileVisualViewport(true);
   const bodyRef = useRef(null);
+
+  const hasUnsavedChanges =
+    name !== "" ||
+    categoryName !== (defaultCategoryName || "") ||
+    vat !== "Yes" ||
+    invoiceTiming !== "Curr" ||
+    paymentTiming !== "Next" ||
+    workType !== "delivery";
+
+  useModalEscape(true, onClose, {
+    isSaving: isSubmitting,
+    hasUnsavedChanges,
+  });
 
   const handleSubmit = async (e) => {
     e?.preventDefault();

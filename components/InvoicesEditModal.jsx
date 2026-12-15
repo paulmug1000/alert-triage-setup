@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
+import { useModalEscape } from "../hooks/useModalEscape";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import { stripCurrency, isPlaceholderInvoice, isDraftInvoice, isFixedScheduleRetainer, hasActiveAccountingIntegration, INVOICE_STATUS_OPTIONS, canonicalizeInvoiceStatus, calculatePaymentDate, sanitizeSpreadsheetTerms } from "../utils/helpers";
@@ -172,13 +173,52 @@ export default function InvoicesEditModal({
 
   const close = useCallback(() => { if (!saving) onClose(); }, [saving, onClose]);
 
-  useEffect(() => {
-    const handleKeyDown = (e) => {
-      if (e.key === "Escape") close();
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [close]);
+  const initialInvRef = useRef({
+    invoiceNo: slot.ref || "",
+    amount: stripCurrency(slot.amount),
+    sentDate: slot.sentDate || "",
+    daysToPay: slot.daysToPay || 30,
+    status: slot.status || "",
+    ofWhichRechgd: isConfirmedTab ? stripCurrency(slot.ofWhichRechgd) : "",
+    costMonth: isConfirmedTab ? (slot.costMonth || "") : "",
+  });
+
+  const hasFormEdits =
+    invoiceNo !== initialInvRef.current.invoiceNo ||
+    amount !== initialInvRef.current.amount ||
+    sentDate !== initialInvRef.current.sentDate ||
+    daysToPay !== initialInvRef.current.daysToPay ||
+    status !== initialInvRef.current.status ||
+    ofWhichRechgd !== initialInvRef.current.ofWhichRechgd ||
+    costMonth !== initialInvRef.current.costMonth;
+
+  useModalEscape(true, close, {
+    isSaving: Boolean(saving),
+    hasUnsavedChanges: hasFormEdits,
+    onBeforeEscape: () => {
+      if (rechargedPrompt) {
+        setRechargedPrompt(null);
+        return true;
+      }
+      if (revenuePrompt) {
+        setRevenuePrompt(null);
+        return true;
+      }
+      if (viewingDetails) {
+        setViewingDetails(false);
+        return true;
+      }
+      if (movingInvoice) {
+        setMovingInvoice(false);
+        return true;
+      }
+      if (confirmingDelete) {
+        setConfirmingDelete(false);
+        return true;
+      }
+      return false;
+    },
+  });
 
   // If availableJobs wasn't passed, load confirmed jobs for this client on demand
   useEffect(() => {

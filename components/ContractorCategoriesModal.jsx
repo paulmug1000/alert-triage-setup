@@ -4,6 +4,7 @@ import Spinner from "./Spinner";
 import { useAuth } from "../hooks/useAuth";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
+import { useModalEscape } from "../hooks/useModalEscape";
 import {
   isContractorCategoryHeader,
   resolveContractorCategoryName,
@@ -47,16 +48,26 @@ export default function ContractorCategoriesModal({
     }
   }, [isOpen]);
 
-  useEffect(() => {
-    if (!isOpen) return undefined;
-    const onKey = (e) => {
-      if (e.key === "Escape" && !busyKey) {
-        onClose?.();
+  useModalEscape(Boolean(isOpen), () => onClose?.(), {
+    isSaving: Boolean(busyKey),
+    hasUnsavedChanges: () => {
+      if (effectiveReadOnly) return false;
+      if (newCategoryName.trim() !== "") return true;
+      if (editingId) {
+        const origName = categories.find((c) => c.id === editingId)?.name || "";
+        if (editingName.trim() !== origName) return true;
       }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [isOpen, busyKey, onClose]);
+      return false;
+    },
+    onBeforeEscape: () => {
+      if (deletingCategory) {
+        setDeletingCategory(null);
+        setReassignTarget("");
+        return true;
+      }
+      return false;
+    },
+  });
 
   const memberCountByLower = useMemo(() => {
     const map = new Map();
@@ -422,6 +433,8 @@ export default function ContractorCategoriesModal({
                                 e.preventDefault();
                                 handleSaveRename(cat);
                               } else if (e.key === "Escape") {
+                                e.preventDefault();
+                                e.stopPropagation();
                                 setEditingId(null);
                                 setEditingName("");
                               }

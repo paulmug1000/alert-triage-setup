@@ -5,6 +5,7 @@ import { BudgetSkeleton } from "./Skeleton";
 import { useAuth } from "../hooks/useAuth";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useFocusRevalidate } from "../hooks/useFocusRevalidate";
+import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
 import { formatMoney as universalFormatMoney } from "../services/deepDiveHelper";
 import { downloadCsv, sanitizeSpreadsheetTerms } from "../utils/helpers";
 import { handleAlwaysRenderedGridKeyDown } from "../utils/spreadsheetNav";
@@ -522,6 +523,11 @@ export default function Year0EditView({
     setPendingNavAction(null);
     setModalSaveError("");
   };
+
+  useModalEscape(Boolean(showUnsavedModal), handleModalCancel, {
+    priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
+    isSaving: Boolean(saving),
+  });
 
   // Currency & formatting matching BudgetView
   const currencySymbol = resolveYear0CurrencySymbol(year0Data?.currencySymbol, year0Data?.currency || "GBP");

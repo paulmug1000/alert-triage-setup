@@ -8,6 +8,7 @@ import PortalShell from "./portal/PortalShell";
 import { MonthViewSkeleton } from "./Skeleton";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useModalScrollLock } from "../hooks/useModalScrollLock";
+import { usePmaHelp } from "../contexts/PmaHelpContext";
 
 // Global styles injected once - handles :hover/:active which React inline styles can't do
 const GLOBAL_STYLES = `
@@ -127,6 +128,7 @@ const GLOBAL_STYLES = `
   .pma-topbar-profile {
     display: flex;
     align-items: center;
+    gap: 8px;
     flex-shrink: 0;
     position: relative;
   }
@@ -308,6 +310,7 @@ export default function NavShell({
 }) {
   const router = useRouter();
   const { preloadClientData } = useAppGlobals();
+  const pmaHelp = usePmaHelp();
   useModalScrollLock();
   const isAdmin = !user?.isReadOnly && !!(user?.isAdmin || user?.role === "Admin");
   const [showMore, setShowMore] = useState(false);
@@ -1031,8 +1034,56 @@ export default function NavShell({
 
             </div>
 
-            {/* Profile Menu Button */}
+            {/* Help & Profile Menu Buttons */}
             <div className="pma-topbar-profile">
+              <button
+                type="button"
+                className="pma-help-btn triage-btn"
+                onClick={() => {
+                  setPulseDropdownOpen(false);
+                  setManageDropdownOpen(false);
+                  setProfileDropdownOpen(false);
+                  setEditDropdownOpen(false);
+                  setViewsDropdownOpen(false);
+                  pmaHelp.openHelpDrawer();
+                }}
+                style={{
+                  background: "rgba(255, 255, 255, 0.72)",
+                  border: "1px solid rgba(0, 71, 171, 0.28)",
+                  color: "#0047AB",
+                  width: "32px",
+                  height: "32px",
+                  borderRadius: "50%",
+                  cursor: "pointer",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  transition: "background 0.15s",
+                  boxShadow: "0 1px 2px rgba(0, 71, 171, 0.14)",
+                  flexShrink: 0,
+                }}
+                onMouseEnter={(e) => { e.currentTarget.style.background = "#ffffff"; }}
+                onMouseLeave={(e) => { e.currentTarget.style.background = "rgba(255, 255, 255, 0.72)"; }}
+                title="Help for this page"
+                aria-label="Open PMA help"
+              >
+                <svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <circle cx="12" cy="12" r="10" />
+                  <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
+                  <line x1="12" y1="17" x2="12.01" y2="17" />
+                </svg>
+              </button>
+
               <button
                 type="button"
                 className="pma-profile-btn triage-btn"
@@ -1090,6 +1141,35 @@ export default function NavShell({
                       {user?.email}
                     </div>
                   </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileDropdownOpen(false);
+                      pmaHelp.openHelpCentre();
+                    }}
+                    style={{
+                      width: "100%",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      padding: "0.6rem 1rem",
+                      fontSize: "13px",
+                      fontWeight: 600,
+                      color: "#0047AB",
+                      background: "transparent",
+                      border: "none",
+                      borderBottom: "1px solid #e2e8f0",
+                      cursor: "pointer",
+                      textAlign: "left",
+                      transition: "background 0.15s",
+                    }}
+                    onMouseEnter={(e) => { e.currentTarget.style.background = "#f0f7ff"; }}
+                    onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}
+                  >
+                    <span>Help centre</span>
+                    <span aria-hidden="true">→</span>
+                  </button>
 
                   <div
                     style={{

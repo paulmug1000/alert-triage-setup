@@ -2,6 +2,7 @@ import React from "react";
 import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
+import { useModalEscape } from "../hooks/useModalEscape";
 import DateInput from "./DateInput";
 import ConvertVariableRetainerModal from "./ConvertVariableRetainerModal";
 import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
@@ -185,6 +186,66 @@ export default function RetainersEditModal({
   const [formulaOverridePrompt, setFormulaOverridePrompt] = React.useState(null);
 
   const close = () => { if (!saving && !deleting) onClose(); };
+
+  const baselineStateRef = React.useRef({
+    jobName: job.jobName || "",
+    projectCode: initialProjectCode,
+    directCosts: initialDirectCostsClean,
+    vat: initialVat,
+    startDate: jobStartISO,
+    endDate: jobEndISO,
+    noEndDate: initialNoEndDate,
+    wholeRetainerAmount: currentRevenueClean,
+    changingAmount: false,
+    newAmount: "",
+    changeMonth: "",
+    varBaseRev: String(job.baseRevenue ?? (currentRevenueClean || "")),
+    varBaseDc: String(job.baseDirectCosts ?? (String(job.directCosts || "0").replace(/[^\d.-]/g, "") || "0")),
+    varSendDay: String(job.sendDay || 28),
+    monthDrafts: (() => {
+      const init = {};
+      (job.rows || []).forEach((mr) => {
+        init[mr.rowNum] = {
+          revenue: String(parseFloat(stripCurrency(mr.revenue)) || 0),
+          directCosts: String(parseFloat(stripCurrency(mr.directCosts)) || 0),
+        };
+      });
+      return init;
+    })(),
+  });
+
+  const hasUnsavedChanges = () => {
+    const b = baselineStateRef.current;
+    return (
+      jobName !== b.jobName ||
+      projectCode !== b.projectCode ||
+      directCosts !== b.directCosts ||
+      vat !== b.vat ||
+      startDate !== b.startDate ||
+      endDate !== b.endDate ||
+      noEndDate !== b.noEndDate ||
+      wholeRetainerAmount !== b.wholeRetainerAmount ||
+      changingAmount !== b.changingAmount ||
+      newAmount !== b.newAmount ||
+      changeMonth !== b.changeMonth ||
+      varBaseRev !== b.varBaseRev ||
+      varBaseDc !== b.varBaseDc ||
+      varSendDay !== b.varSendDay ||
+      JSON.stringify(monthDrafts) !== JSON.stringify(b.monthDrafts)
+    );
+  };
+
+  useModalEscape(true, close, {
+    isSaving: Boolean(saving || deleting || savingMonthRow !== null),
+    hasUnsavedChanges,
+    onBeforeEscape: () => {
+      if (confirmDelete) {
+        setConfirmDelete(false);
+        return true;
+      }
+      return false;
+    },
+  });
 
   const executeDeleteRetainer = async () => {
     if (hasRealInvoices) {
@@ -611,12 +672,20 @@ export default function RetainersEditModal({
         setError(fmtErr(data?.error || "Failed to update month."));
         return;
       }
+      const savedRowDraft = {
+        revenue: String(data.revenue ?? revVal),
+        directCosts: String(data.directCosts ?? dcVal),
+      };
+      baselineStateRef.current = {
+        ...baselineStateRef.current,
+        monthDrafts: {
+          ...baselineStateRef.current.monthDrafts,
+          [mr.rowNum]: savedRowDraft,
+        },
+      };
       setMonthDrafts((prev) => ({
         ...prev,
-        [mr.rowNum]: {
-          revenue: String(data.revenue ?? revVal),
-          directCosts: String(data.directCosts ?? dcVal),
-        },
+        [mr.rowNum]: savedRowDraft,
       }));
       if (onNeedsReload) onNeedsReload();
     } catch (e) {

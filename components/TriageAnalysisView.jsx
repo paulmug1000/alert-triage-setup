@@ -6,6 +6,7 @@ import { useTriage } from "../contexts/TriageContext";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useTasks } from "../contexts/TaskContext";
 import { useAuth } from "../hooks/useAuth";
+import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../hooks/useModalEscape";
 import { stripRowInfo, cleanUserFacingText, sanitizeSpreadsheetTerms, formatSeenTimestamp, isPlaceholderExpense, isPlaceholderInvoice, parseSheetDate, validateDateRange, isNoEndDateSentinel, formatJobEndDateDisplay, isCreditNoteAlert, formatSignedGbp } from "../utils/helpers";
 import JobMatchCard, { buildJobsFromRows } from "./JobMatchCard";
 import ExploreJobsModal from "./ExploreJobsModal";
@@ -82,17 +83,49 @@ export default function TriageAnalysisView({
     }
   }, [isAccepting, isCheckingCell, outgoingsOptionPrompt, revenueMatchPromptModal, currentClientAlertIndex]);
 
-  React.useEffect(() => {
-    if (!revenueMatchPromptModal || isAccepting) return;
-    const onKeyDown = (e) => {
-      if (e.key === "Escape") {
-        setRevenueMatchPromptModal(null);
-        setActiveOptionIdx(null);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [revenueMatchPromptModal, isAccepting]);
+  useModalEscape(
+    Boolean(showIgnoreModal),
+    () => {
+      setShowIgnoreModal(false);
+      setIgnoreReason("");
+      setIgnoreReviewAfterDate("");
+    },
+    {
+      isSaving: Boolean(isIgnoring),
+      hasUnsavedChanges: Boolean(ignoreReason.trim() || ignoreReviewAfterDate),
+    }
+  );
+
+  useModalEscape(Boolean(outgoingsOptionPrompt), () => setOutgoingsOptionPrompt(null), {
+    isSaving: Boolean(isAccepting),
+    priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
+  });
+
+  useModalEscape(
+    Boolean(revenueMatchPromptModal),
+    () => {
+      setRevenueMatchPromptModal(null);
+      setActiveOptionIdx(null);
+    },
+    {
+      isSaving: Boolean(isAccepting),
+      priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
+    }
+  );
+
+  useModalEscape(
+    Boolean(placementPrompt && placementPrompt.type !== "invoice"),
+    () => setPlacementPrompt(null),
+    {
+      isSaving: Boolean(isSavingPlacement),
+      priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
+    }
+  );
+
+  useModalEscape(Boolean(confirmJobModal), () => setConfirmJobModal(null), {
+    isSaving: Boolean(isSavingPlacement),
+    priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
+  });
 
   React.useEffect(() => {
     if (

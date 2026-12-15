@@ -7,6 +7,7 @@ import ClientRegistryCard from "./ClientRegistryCard";
 import UserManagementCard from "./UserManagementCard";
 import { useSettings } from "../hooks/useSettings";
 import { useTriage } from "../contexts/TriageContext";
+import HelpTooltip from "./HelpTooltip";
 
 const ClientSettingsView = dynamic(() => import("./ClientSettingsView"), {
   ssr: false,
@@ -46,7 +47,11 @@ export default function SettingsView({
   initialClientName = "",
   initialSection = "",
   initialSubsection = "",
+  initialSettingsMode = "",
+  initialHighlightSettingId = "",
   onClearSubsection,
+  onClearHighlightSetting,
+  onSettingsModeChange,
   onSelectClient,
   onSelectSection,
   onRegisterNavGuard,
@@ -62,6 +67,11 @@ export default function SettingsView({
 
   // Top tab mode: "system" | "client" | "global" (for admin), or "client" | "notifications" (for non-admin)
   const [settingsMode, setSettingsMode] = useState(() => {
+    if (initialSettingsMode) {
+      if (effectiveIsAdmin && ["system", "client", "global"].includes(initialSettingsMode)) return initialSettingsMode;
+      if (!effectiveIsAdmin && (initialSettingsMode === "system" || initialSettingsMode === "notifications")) return "notifications";
+      if (!effectiveIsAdmin && initialSettingsMode === "client") return "client";
+    }
     if (!effectiveIsAdmin) return "client";
     if (managedClient || initialClientName) return "client";
     if (typeof window !== "undefined") {
@@ -70,6 +80,19 @@ export default function SettingsView({
     }
     return "system";
   });
+
+  useEffect(() => {
+    onSettingsModeChange?.(settingsMode);
+  }, [settingsMode, onSettingsModeChange]);
+
+  useEffect(() => {
+    if (!initialSettingsMode) return;
+    if (effectiveIsAdmin && ["system", "client", "global"].includes(initialSettingsMode)) {
+      setSettingsMode(initialSettingsMode);
+    } else if (!effectiveIsAdmin) {
+      setSettingsMode(initialSettingsMode === "system" || initialSettingsMode === "notifications" ? "notifications" : "client");
+    }
+  }, [initialSettingsMode, effectiveIsAdmin]);
 
   const handleSwitchMode = (targetMode) => {
     if (targetMode === settingsMode) return;
@@ -436,7 +459,9 @@ export default function SettingsView({
           initialClientName={managedClient?.clientName || initialClientName}
           initialSection={initialSection}
           initialSubsection={initialSubsection}
+          initialHighlightSettingId={initialHighlightSettingId}
           onClearSubsection={onClearSubsection}
+          onClearHighlightSetting={onClearHighlightSetting}
           onSelectClient={onSelectClient}
           onSelectSection={onSelectSection}
           user={user}
@@ -468,7 +493,10 @@ export default function SettingsView({
 
           {/* Notifications / Preferences Section (All Users) */}
           <div style={{ background: "#fff", borderRadius: "10px", border: "1px solid #e0e0e0", padding: "16px 20px", marginBottom: "20px" }}>
-            <h3 style={{ margin: "0 0 6px", fontSize: "15px", fontWeight: "700" }}>Notifications</h3>
+            <h3 style={{ margin: "0 0 6px", fontSize: "15px", fontWeight: "700", display: "flex", alignItems: "center", gap: "6px" }}>
+              <span>Notifications</span>
+              <HelpTooltip helpKey="system.dailyDigest" isAdmin={effectiveIsAdmin} />
+            </h3>
             <p style={{ margin: "0 0 14px", fontSize: "12px", color: "#666" }}>
               Configure automated alert digests sent to your email address ({user?.email || "your account"}).
             </p>
@@ -520,7 +548,10 @@ export default function SettingsView({
                 <>
                   {/* Alert System */}
                   <div style={{ background: "#fff", borderRadius: "10px", border: "1px solid #e0e0e0", padding: "16px 20px", marginBottom: "20px" }}>
-                    <h3 style={{ margin: "0 0 6px", fontSize: "16px", fontWeight: "700" }}>Alert system</h3>
+                    <h3 style={{ margin: "0 0 6px", fontSize: "16px", fontWeight: "700", display: "flex", alignItems: "center", gap: "6px" }}>
+                      <span>Alert system</span>
+                      <HelpTooltip helpKey="system.alertSweeps" isAdmin={effectiveIsAdmin} />
+                    </h3>
                     <p style={{ margin: "0 0 18px", fontSize: "12px", color: "#666" }}>
                       Every alert - actionable, informational, or proactive - is detected, resolved, and cleared independently of every other. The three categories below each run on their own schedule.
                     </p>
@@ -768,7 +799,10 @@ export default function SettingsView({
 
                     {/* Alert Types */}
                     <div style={{ marginBottom: "20px", paddingTop: "18px", borderTop: "1px solid #f0f0f0" }}>
-                      <h3 style={{ margin: "0 0 6px", fontSize: "15px", fontWeight: "700" }}>Alert Types</h3>
+                      <h3 style={{ margin: "0 0 6px", fontSize: "15px", fontWeight: "700", display: "flex", alignItems: "center", gap: "6px" }}>
+                        <span>Alert types</span>
+                        <HelpTooltip helpKey="system.alertTypes" isAdmin={effectiveIsAdmin} />
+                      </h3>
                       <p style={{ margin: "0 0 14px", fontSize: "12px", color: "#666" }}>
                         Every alert type the system can raise. Each one is detected, resolved, and cleared entirely on its own - nothing here is grouped, and resolving one alert never depends on or affects any other.
                       </p>
@@ -834,7 +868,10 @@ export default function SettingsView({
                     <div style={{ paddingTop: "18px", borderTop: "1px solid #f0f0f0" }}>
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "14px" }}>
                         <div style={{ paddingRight: "16px" }}>
-                          <h3 style={{ margin: "0 0 6px", fontSize: "15px", fontWeight: "700" }}>Proactive Checks</h3>
+                          <h3 style={{ margin: "0 0 6px", fontSize: "15px", fontWeight: "700", display: "flex", alignItems: "center", gap: "6px" }}>
+                            <span>Proactive checks</span>
+                            <HelpTooltip helpKey="system.proactiveChecks" isAdmin={effectiveIsAdmin} />
+                          </h3>
                           <p style={{ margin: 0, fontSize: "12px", color: "#666" }}>
                             These checks run whenever the proactive category is due (see the frequency setting above), across every client, and surface as alerts on the Home screen when something needs attention.
                           </p>
@@ -904,7 +941,10 @@ export default function SettingsView({
 
                   {/* Limits config */}
                   <div style={{ background: "#fff", borderRadius: "10px", border: "1px solid #e0e0e0", padding: "16px 20px", marginBottom: "20px" }}>
-                    <h3 style={{ margin: "0 0 14px", fontSize: "15px", fontWeight: "700" }}>Usage limits (precompute only)</h3>
+                    <h3 style={{ margin: "0 0 14px", fontSize: "15px", fontWeight: "700", display: "flex", alignItems: "center", gap: "6px" }}>
+                      <span>Usage limits (precompute only)</span>
+                      <HelpTooltip helpKey="system.claudeUsageLimits" isAdmin={effectiveIsAdmin} />
+                    </h3>
                     <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: "16px", marginBottom: "14px" }}>
                       {[
                         { label: "Hourly limit", val: settingsEditHourly, set: setSettingsEditHourly, hint: "Max Claude calls per hour during precompute" },
@@ -974,7 +1014,10 @@ export default function SettingsView({
                       <div>
                         <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
                           <span style={{ fontSize: "16px" }}>🛡️</span>
-                          <h3 style={{ margin: 0, fontSize: "15px", fontWeight: "700" }}>Platform access & security log</h3>
+                          <h3 style={{ margin: 0, fontSize: "15px", fontWeight: "700", display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                            <span>Platform access & security log</span>
+                            <HelpTooltip helpKey="system.securityLog" isAdmin={effectiveIsAdmin} />
+                          </h3>
                         </div>
                         <p style={{ margin: "4px 0 0", fontSize: "12px", color: "#666" }}>
                           Global authentication activity, login requests, verification outcomes, and cross-client portal access.
@@ -1237,7 +1280,10 @@ export default function SettingsView({
 
                   {/* Triage Diagnostic */}
                   <div style={{ background: "#fff", borderRadius: "10px", border: "1px solid #e0e0e0", padding: "16px 20px", marginBottom: "20px" }}>
-                    <h3 style={{ margin: "0 0 6px", fontSize: "15px", fontWeight: "700" }}>Triage Diagnostic</h3>
+                    <h3 style={{ margin: "0 0 6px", fontSize: "15px", fontWeight: "700", display: "flex", alignItems: "center", gap: "6px" }}>
+                      <span>Triage diagnostic</span>
+                      <HelpTooltip helpKey="system.triageDiagnostic" isAdmin={effectiveIsAdmin} />
+                    </h3>
                     <p style={{ margin: "0 0 14px", fontSize: "12px", color: "#666" }}>
                       Compare what the Refresh button generates against AlertMemory for a specific client. Reveals fingerprint mismatches between start_triage and the GAS precompute.
                     </p>

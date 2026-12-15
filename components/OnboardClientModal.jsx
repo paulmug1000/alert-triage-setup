@@ -1,7 +1,8 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import { toSafeExternalHref, buildConnectionEmailContent } from "../utils/helpers";
+import { useModalEscape } from "../hooks/useModalEscape";
 
 export default function OnboardClientModal({ isOpen, onClose, onClientCreated, onGoToChecklist }) {
   const [clientName, setClientName] = useState("");
@@ -40,6 +41,7 @@ export default function OnboardClientModal({ isOpen, onClose, onClientCreated, o
   const [emailSubject, setEmailSubject] = useState("");
   const [emailBody, setEmailBody] = useState("");
   const [sendingEmail, setSendingEmail] = useState(false);
+  const emailBaselineRef = useRef({ subject: "", body: "" });
 
   const currentParentId = breadcrumbs[breadcrumbs.length - 1]?.id || "16qLMIFy1GyiEZ4DkKjVaFXOKGQKDW8Cj";
 
@@ -69,8 +71,9 @@ export default function OnboardClientModal({ isOpen, onClose, onClientCreated, o
   }, [isOpen, needsDriveFolder, folderMode, currentParentId, loadDriveFolders]);
 
   useEffect(() => {
-    if (!isOpen) {
-      setClientName("");
+      if (!isOpen) {
+        emailBaselineRef.current = { subject: "", body: "" };
+        setClientName("");
       setCreateClientGoogleSheet(true);
       setAccountingTool("None");
       setCrmTool("None");
@@ -91,6 +94,33 @@ export default function OnboardClientModal({ isOpen, onClose, onClientCreated, o
       setSendingEmail(false);
     }
   }, [isOpen]);
+
+  const hasUnsavedDraft =
+    modalStep === "form"
+      ? Boolean(
+          clientName.trim() ||
+            createClientGoogleSheet !== true ||
+            accountingTool !== "None" ||
+            crmTool !== "None" ||
+            crmDrives !== "NA" ||
+            folderMode !== "create" ||
+            selectedFolder !== null ||
+            manualFolderInput.trim()
+        )
+      : modalStep === "client_user"
+        ? Boolean(contactName.trim() || contactEmail.trim() || sendEmailChoice !== "")
+        : emailSubject !== emailBaselineRef.current.subject || emailBody !== emailBaselineRef.current.body;
+
+  useModalEscape(Boolean(isOpen), () => {
+    if (modalStep === "email_preview") {
+      finishOnboardingToChecklist(createdData);
+    } else {
+      onClose?.();
+    }
+  }, {
+    isSaving: Boolean(loading || savingClientUser || sendingEmail),
+    hasUnsavedChanges: hasUnsavedDraft,
+  });
 
   if (!isOpen) return null;
 
@@ -224,6 +254,7 @@ export default function OnboardClientModal({ isOpen, onClose, onClientCreated, o
           accountingTool: createdData.accountingTool || accountingTool,
           crmTool: createdData.crmTool || crmTool,
         });
+        emailBaselineRef.current = { subject: draft.subject, body: draft.body };
         setEmailSubject(draft.subject);
         setEmailBody(draft.body);
         setModalStep("email_preview");

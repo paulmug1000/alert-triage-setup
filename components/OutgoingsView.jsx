@@ -33,6 +33,7 @@ import { useAppGlobals } from "../hooks/useAppGlobals";
 import PmaClientNoteBadge from "./PmaClientNoteBadge";
 import { useTriage } from "../contexts/TriageContext";
 import { useAuth } from "../hooks/useAuth";
+import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../hooks/useModalEscape";
 import { useFocusRevalidate } from "../hooks/useFocusRevalidate";
 import {
   isPlaceholderExpense,
@@ -1993,7 +1994,27 @@ export default function OutgoingsView({
     return () => observer.disconnect();
   }, [noClient, displayedInbox.length, effectiveSubTab, outgoingsClient?.clientId]);
 
-  // Close grid shortcuts popover on outside click, Escape, scroll, or resize
+  useModalEscape(Boolean(vendorMismatchPrompt), () => setVendorMismatchPrompt(null), {
+    priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
+  });
+  useModalEscape(Boolean(outgoingsNotice), () => setOutgoingsNotice(null), {
+    priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
+  });
+  useModalEscape(Boolean(outgoingsReplacePrompt), () => setOutgoingsReplacePrompt(null), {
+    isSaving: Boolean(replacingCellAction),
+    priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
+  });
+  useModalEscape(Boolean(gridHelpPopover), () => setGridHelpPopover(null), {
+    priority: MODAL_ESCAPE_PRIORITY.POPOVER,
+  });
+  useModalEscape(Boolean(cellOverflowPopover), () => setCellOverflowPopover(null), {
+    priority: MODAL_ESCAPE_PRIORITY.POPOVER,
+  });
+  useModalEscape(Boolean(contractorContextMenu), () => setContractorContextMenu(null), {
+    priority: MODAL_ESCAPE_PRIORITY.POPOVER,
+  });
+
+  // Close grid shortcuts popover on outside click, scroll, or resize
   useEffect(() => {
     if (!gridHelpPopover) return;
     const handleMouseDown = (e) => {
@@ -2001,42 +2022,32 @@ export default function OutgoingsView({
         setGridHelpPopover(null);
       }
     };
-    const handleKey = (e) => {
-      if (e.key === "Escape") setGridHelpPopover(null);
-    };
     const handleDismiss = () => setGridHelpPopover(null);
     window.addEventListener("mousedown", handleMouseDown);
-    window.addEventListener("keydown", handleKey);
     window.addEventListener("scroll", handleDismiss, true);
     window.addEventListener("resize", handleDismiss);
     return () => {
       window.removeEventListener("mousedown", handleMouseDown);
-      window.removeEventListener("keydown", handleKey);
       window.removeEventListener("scroll", handleDismiss, true);
       window.removeEventListener("resize", handleDismiss);
     };
   }, [gridHelpPopover]);
 
-  // Close cell overflow popover on outside click, Escape, or outer scroll
+  // Close cell overflow popover on outside click or outer scroll
   useEffect(() => {
     if (!cellOverflowPopover) return;
     const handleMouseDown = (e) => {
       if (cellOverflowPopoverRef.current && cellOverflowPopoverRef.current.contains(e.target)) return;
       setCellOverflowPopover(null);
     };
-    const handleKey = (e) => {
-      if (e.key === "Escape") setCellOverflowPopover(null);
-    };
     const handleScroll = (e) => {
       if (cellOverflowPopoverRef.current && cellOverflowPopoverRef.current.contains(e.target)) return;
       setCellOverflowPopover(null);
     };
     window.addEventListener("mousedown", handleMouseDown);
-    window.addEventListener("keydown", handleKey);
     window.addEventListener("scroll", handleScroll, true);
     return () => {
       window.removeEventListener("mousedown", handleMouseDown);
-      window.removeEventListener("keydown", handleKey);
       window.removeEventListener("scroll", handleScroll, true);
     };
   }, [cellOverflowPopover]);
@@ -2601,7 +2612,8 @@ export default function OutgoingsView({
       selectedJobForDetail ||
       directCostsEditSlot ||
       placeholderChoicePrompt ||
-      viewingExpenseDetails
+      viewingExpenseDetails ||
+      showCategoriesModal
     );
 
     const isTypingInFormControl = () => {
@@ -2884,24 +2896,15 @@ export default function OutgoingsView({
     setOutgoingsEditCell,
   ]);
 
-  // Close contractor context menu on outside click, scroll, or Escape key
+  // Close contractor context menu on outside click or scroll
   useEffect(() => {
     if (!contractorContextMenu) return undefined;
     const closeMenu = () => setContractorContextMenu(null);
-    const handleKeyDown = (e) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        closeMenu();
-      }
-    };
     window.addEventListener("click", closeMenu);
     window.addEventListener("scroll", closeMenu, true);
-    window.addEventListener("keydown", handleKeyDown, true);
     return () => {
       window.removeEventListener("click", closeMenu);
       window.removeEventListener("scroll", closeMenu, true);
-      window.removeEventListener("keydown", handleKeyDown, true);
     };
   }, [contractorContextMenu]);
 
@@ -5924,6 +5927,7 @@ export default function OutgoingsView({
                                         handleSaveTarget(targetInputValue);
                                       } else if (e.key === "Escape") {
                                         e.preventDefault();
+                                        e.stopPropagation();
                                         setIsEditingTarget(false);
                                       }
                                     }}

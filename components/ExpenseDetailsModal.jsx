@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
 import { useOptionalAppGlobals } from "../hooks/useAppGlobals";
 import { useMobileVisualViewport } from "../hooks/useMobileVisualViewport";
+import { useModalEscape } from "../hooks/useModalEscape";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 
 let _pdfJsPromise = null;
@@ -1421,17 +1422,7 @@ export default function ExpenseDetailsModal({
     if (typeof onClose === "function") onClose();
   }, [onClose]);
 
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleKeyDown = (e) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        close();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown, true);
-    return () => window.removeEventListener("keydown", handleKeyDown, true);
-  }, [isOpen, close]);
+  useModalEscape(Boolean(isOpen && target), close);
 
   if (!isOpen || !target) return null;
 

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Spinner from "./Spinner";
 import ReportStyleEditorModal from "./ReportStyleEditorModal";
+import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
 import { eomWorkMonthToTargetMonth, toSafeExternalHref } from "../utils/helpers";
 import { CHART_SPEAKER_NOTE_CODES } from "../config/mgmtRepChartCodes";
 
@@ -130,6 +131,53 @@ export default function ReportingTab({
   const [reportPreviewError, setReportPreviewError] = useState("");
   const [reportPreviewData, setReportPreviewData] = useState(null);
   const [reportPreviewTab, setReportPreviewTab] = useState("charts"); // 'charts' | 'tables'
+
+  useModalEscape(Boolean(emailModalClient), () => setEmailModalClient(null), {
+    isSaving: Boolean(emailSaving),
+    hasUnsavedChanges: Boolean(
+      emailModalClient &&
+        (emailForm.to !== (emailModalClient.emailTo || "") ||
+          emailForm.subj !== (emailModalClient.emailSubj || "End of month queries") ||
+          emailForm.body !== (emailModalClient.emailBody || ""))
+    ),
+  });
+  useModalEscape(Boolean(showLogModal), () => setShowLogModal(false));
+  useModalEscape(
+    Boolean(showChartRefsModal),
+    () => {
+      setShowChartRefsModal(false);
+      setEditingRef(null);
+      setRefsModalTab("tables");
+    },
+    { isSaving: Boolean(refSaving || refDeletingCode) }
+  );
+  const editingRefSource = editingRef && !editingRef.isNew
+    ? (chartRefs || []).find((r) => r.code === (editingRef.originalCode || editingRef.code))
+    : null;
+  const isEditingRefDirty = Boolean(
+    editingRef &&
+      (editingRef.isNew
+        ? editingRef.code !== "" || editingRef.range !== "" || (editingRef.label || "") !== ""
+        : editingRef.code !== (editingRefSource?.code || "") ||
+          editingRef.range !== (editingRefSource?.range || "") ||
+          (editingRef.label || "") !== (editingRefSource?.label || ""))
+  );
+  useModalEscape(Boolean(showChartRefsModal && editingRef), () => setEditingRef(null), {
+    priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
+    isSaving: Boolean(refSaving || refDeletingCode),
+    hasUnsavedChanges: isEditingRefDirty,
+  });
+  useModalEscape(Boolean(overheadModalClient), () => setOverheadModalClient(null), {
+    isSaving: Boolean(overheadConfirming || addingBudgetCategory),
+  });
+  useModalEscape(Boolean(narrativeModalClient), () => setNarrativeModalClient(null), {
+    isSaving: Boolean(narrativeSaving || narrativeApplying || generatingSlideNum),
+    hasUnsavedChanges: Boolean(narrativeDirty),
+  });
+  useModalEscape(Boolean(zoomedSlidePreview), () => setZoomedSlidePreview(null), {
+    priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
+  });
+  useModalEscape(Boolean(reportPreviewClient), () => setReportPreviewClient(null));
 
   // Default report covered month is 1 month prior to the EoM work cycle (e.g. 2026-10 cycle reports on 2026-09)
   const defaultReportMonthKey = useMemo(() => {

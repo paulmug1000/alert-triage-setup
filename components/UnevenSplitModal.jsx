@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from "react";
 import SplitMonthCard from "./SplitMonthCard";
 import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
 import { useAuth } from "../hooks/useAuth";
+import { useModalEscape } from "../hooks/useModalEscape";
 import { parseSplitString, formatSplitString } from "../services/splitHelper";
 import { parseVariableRetainerTag, sanitizeSpreadsheetTerms, formatJobEndDateDisplay } from "../utils/helpers";
 
@@ -114,26 +115,38 @@ export default function UnevenSplitModal({ editSplit, client, tabName, allowEnab
   const lockedMonthsRef = useRef(lockedMonths);
   lockedMonthsRef.current = lockedMonths;
 
+  const baselineRef = useRef("");
   const lastRowNumRef = useRef(jobRow.rowNum);
+  const serializeSplitState = (activeFlag, lockedObj) =>
+    JSON.stringify({
+      isActive: Boolean(activeFlag),
+      lockedMonths: Object.keys(lockedObj || {})
+        .sort()
+        .map((k) => [k, lockedObj[k]]),
+    });
+
+  if (!baselineRef.current) {
+    baselineRef.current = serializeSplitState(isActive, lockedMonths);
+  }
+
   useEffect(() => {
     if (lastRowNumRef.current !== jobRow.rowNum) {
       lastRowNumRef.current = jobRow.rowNum;
       const rev = parseFloat(String(jobRow.revenue || "0").replace(/[£$€,\s]/g, "")) || 0;
       const parsed = parseSplitString(jobRow.unevenSplit, months, rev);
+      const nextActive = String(jobRow.unevenSplit || "").toLowerCase().startsWith("[split]");
       setLockedMonths(parsed);
       lockedMonthsRef.current = parsed;
-      setIsActive(String(jobRow.unevenSplit || "").toLowerCase().startsWith("[split]"));
+      setIsActive(nextActive);
       setServerError("");
+      baselineRef.current = serializeSplitState(nextActive, parsed);
     }
   }, [jobRow.rowNum, jobRow.unevenSplit, months, jobRow.revenue]);
 
-  useEffect(() => {
-    const handleKeyDown = (e) => {
-      if (e.key === "Escape" && !saving) onClose();
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [saving, onClose]);
+  useModalEscape(true, onClose, {
+    isSaving: Boolean(saving),
+    hasUnsavedChanges: () => serializeSplitState(isActive, lockedMonths) !== baselineRef.current,
+  });
 
   const validLocked = {};
   let lockedSum = 0;

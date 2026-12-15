@@ -5,6 +5,7 @@ import { ExpenseDetailsContent } from "./ExpenseDetailsModal";
 import { formatCurrency, JobDateInput, toSheetDateFormat } from "./JobsView";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
+import { useModalEscape } from "../hooks/useModalEscape";
 import {
   stripRowInfo,
   isPlaceholderExpense,
@@ -360,21 +361,21 @@ export default function OutgoingsDetailModal({
     };
   }, [isOpen, target, resolvedClientInfo.clientId]);
 
-  // Handle Escape key
-  useEffect(() => {
-    const handleKeyDown = (e) => {
-      if (e.key === "Escape" && isOpen) {
-        if (viewingDetails) {
-          e.stopPropagation();
-          setViewingDetails(false);
-        } else {
-          onClose();
-        }
+  useModalEscape(Boolean(isOpen && target), () => onClose?.(false), {
+    isSaving: Boolean(saving || deleting),
+    hasUnsavedChanges: () => Boolean(userEditedRef.current),
+    onBeforeEscape: () => {
+      if (viewingDetails) {
+        setViewingDetails(false);
+        return true;
       }
-    };
-    window.addEventListener("keydown", handleKeyDown, true);
-    return () => window.removeEventListener("keydown", handleKeyDown, true);
-  }, [isOpen, viewingDetails, onClose]);
+      if (confirmingDelete) {
+        setConfirmingDelete(false);
+        return true;
+      }
+      return false;
+    },
+  });
 
   if (!isOpen || !target) return null;
 

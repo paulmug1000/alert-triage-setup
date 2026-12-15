@@ -12,6 +12,7 @@ import UnallocatedCreditNoteCard from "./alerts/UnallocatedCreditNoteCard";
 import UnlinkedCommissionPayeeCard from "./alerts/UnlinkedCommissionPayeeCard";
 import PayableCommissionAlertCard from "./alerts/PayableCommissionAlertCard";
 import { useAuth } from "../hooks/useAuth";
+import { useModalEscape } from "../hooks/useModalEscape";
 import { canUserOverrideCrm } from "../utils/crmSyncPermissions";
 import { KNOWN_PROACTIVE_ALERT_TYPES, getProactiveAlertBulkKey, stripRowInfo, sanitizeSpreadsheetTerms, parseRetroactiveOutgoingsDetail, parseUnreceivedExpensesDetail, parseStaleExpenseDetail, parseInfoAlertDetail, getInfoCardTitle, getProactiveCardTitle, filterAnalysisResultsForAlert, getNoActionAnalysisBanner, getCleanPLCategoryName, getAlertJobTarget, formatSeenTimestamp, formatAlertNoteDate, parseRevenueMismatchDetail, parseDirectCostsMismatchDetail, toInputDateFormat, parseSheetDate, toSheetDateFormat, isNoEndDateSentinel, formatJobEndDateDisplay, isCreditNoteAlert, formatSignedGbp } from "../utils/helpers";
 
@@ -77,6 +78,8 @@ export default function NonAdminAlertListView({
   const [classificationMsg, setClassificationMsg] = React.useState({});
   const [expandedAutoLogAlerts, setExpandedAutoLogAlerts] = React.useState({});
   const [autoLogModalAlert, setAutoLogModalAlert] = React.useState(null);
+
+  useModalEscape(Boolean(autoLogModalAlert), () => setAutoLogModalAlert(null));
   const [copiedAutoLog, setCopiedAutoLog] = React.useState(false);
   const [partPaidDates, setPartPaidDates] = React.useState({});
   const [updatingPartPaid, setUpdatingPartPaid] = React.useState({});

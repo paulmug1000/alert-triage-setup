@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../hooks/useModalEscape";
 
 export default function CrmOverrideUnlockModal({
   isOpen,
@@ -13,17 +14,13 @@ export default function CrmOverrideUnlockModal({
   useEffect(() => {
     if (!isOpen) {
       setNote("");
-      return undefined;
     }
-    const handleKeyDown = (e) => {
-      if (e.key === "Escape" && typeof onCancel === "function") {
-        e.stopPropagation();
-        onCancel();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown, true);
-    return () => window.removeEventListener("keydown", handleKeyDown, true);
-  }, [isOpen, onCancel]);
+  }, [isOpen]);
+
+  useModalEscape(Boolean(isOpen), () => onCancel?.(), {
+    hasUnsavedChanges: note.trim() !== "",
+    priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
+  });
 
   if (!isOpen) return null;
 

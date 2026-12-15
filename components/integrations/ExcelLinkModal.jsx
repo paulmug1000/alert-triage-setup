@@ -1,4 +1,5 @@
-import React, { useState } from "react";
+import React, { useState, useRef } from "react";
+import { useModalEscape } from "../../hooks/useModalEscape";
 
 export default function ExcelLinkModal({
   isOpen,
@@ -83,6 +84,21 @@ export default function ExcelLinkModal({
   const [inspecting, setInspecting] = useState(false);
   const [inspectionData, setInspectionData] = useState(null);
   const [linking, setLinking] = useState(false);
+  const baselineRef = useRef(null);
+  const getDraftSnapshot = () => ({
+    excelUrl,
+    driveId,
+    fileId,
+    sheetName,
+    rangeAddress,
+    headerRowNum,
+    clientCol,
+    jobCol,
+    valueCol,
+    startDateCol,
+    endDateCol,
+    statusCol,
+  });
   const [error, setError] = useState(() => {
     if (initialError) return initialError;
     if (typeof window !== "undefined") {
@@ -183,6 +199,26 @@ export default function ExcelLinkModal({
         setStartDateCol(data.suggestedMapping.startCol || "");
         setEndDateCol(data.suggestedMapping.endCol || "");
         setStatusCol(data.suggestedMapping.likeCol || "");
+      }
+      if (!baselineRef.current?.inspected && !baselineRef.current?.urlChanged) {
+        baselineRef.current = {
+          inspected: true,
+          urlChanged: false,
+          snapshot: JSON.stringify({
+            excelUrl,
+            driveId: data.driveId || driveId,
+            fileId: data.fileId || fileId,
+            sheetName: chosenSheet,
+            rangeAddress: data.rangeAddress || rangeAddress,
+            headerRowNum: String(data.candidateHeaderRow || 1),
+            clientCol: data.suggestedMapping?.clientCol || "",
+            jobCol: data.suggestedMapping?.jobCol || "",
+            valueCol: data.suggestedMapping?.revCol || "",
+            startDateCol: data.suggestedMapping?.startCol || "",
+            endDateCol: data.suggestedMapping?.endCol || "",
+            statusCol: data.suggestedMapping?.likeCol || "",
+          }),
+        };
       }
     } catch (err) {
       setError(err.message);
@@ -331,10 +367,20 @@ export default function ExcelLinkModal({
 
   const handleExcelUrlChange = (newUrl) => {
     setExcelUrl(newUrl);
+    if (baselineRef.current) baselineRef.current.urlChanged = true;
     if (typeof window !== "undefined" && pendingUrlStorageKey) {
       window.sessionStorage.setItem(pendingUrlStorageKey, newUrl);
     }
   };
+
+  React.useEffect(() => {
+    if (isOpen) {
+      baselineRef.current = { inspected: false, urlChanged: false, snapshot: JSON.stringify(getDraftSnapshot()) };
+    } else {
+      baselineRef.current = null;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen]);
 
   React.useEffect(() => {
     if (typeof window !== "undefined") {
@@ -384,6 +430,18 @@ export default function ExcelLinkModal({
     !isClientView &&
     !inspectionData &&
     (inspecting || (isConnected && isLinkSubmitted && Boolean(excelUrl?.trim()) && !error));
+
+  const hasUnsavedChanges = Boolean(
+    isOpen &&
+    resolvedClientName &&
+    baselineRef.current?.snapshot &&
+    JSON.stringify(getDraftSnapshot()) !== baselineRef.current.snapshot
+  );
+
+  useModalEscape(Boolean(isOpen && resolvedClientName), onClose, {
+    isSaving: Boolean(linking || inspecting),
+    hasUnsavedChanges,
+  });
 
   if (!isOpen || !resolvedClientName) return null;
 

@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
+import { useModalEscape } from "../hooks/useModalEscape";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 
 const TRIGGER_LABELS = {
@@ -109,6 +110,8 @@ export default function JobCommissionsModal({
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [successMsg, setSuccessMsg] = useState("");
+  const formBaselineRef = useRef("");
+  const instBaselineRef = useRef("");
 
   useEffect(() => {
     if (commissionsData) setLocalData(commissionsData);
@@ -129,7 +132,9 @@ export default function JobCommissionsModal({
       setSelectedDealKey("");
       setShowForm(true);
     }
-    setForm(getDefaultAgreementForm((commissionsData || localData)?.settings));
+    const defaultForm = getDefaultAgreementForm((commissionsData || localData)?.settings);
+    setForm(defaultForm);
+    formBaselineRef.current = JSON.stringify(defaultForm);
   }, [isOpen, deal]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
@@ -158,14 +163,19 @@ export default function JobCommissionsModal({
     };
   }, [isOpen, clientId, clientName, surface, commissionsData]);
 
-  useEffect(() => {
-    if (!isOpen || typeof document === "undefined") return undefined;
-    const onKey = (e) => {
-      if (e.key === "Escape") onClose?.();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [isOpen, onClose]);
+  useModalEscape(Boolean(isOpen), () => onClose?.(), {
+    isSaving: Boolean(saving),
+    hasUnsavedChanges: () =>
+      (showForm && JSON.stringify(form) !== formBaselineRef.current) ||
+      Boolean(editingInstId && JSON.stringify(instDraft) !== instBaselineRef.current),
+    onBeforeEscape: () => {
+      if (confirmDeleteId) {
+        setConfirmDeleteId(null);
+        return true;
+      }
+      return false;
+    },
+  });
 
   const activeData = localData || commissionsData || {};
   const availableDeals = useMemo(() => (Array.isArray(activeData.deals) ? activeData.deals : []), [activeData.deals]);
@@ -396,7 +406,7 @@ export default function JobCommissionsModal({
     const expCat = (Array.isArray(activeData.expenseCategories) ? activeData.expenseCategories : []).find(
       (c) => c.id === agr.outgoingItemId
     );
-    setForm({
+    const nextForm = {
       id: agr.id,
       payeeType: agr.payeeType === "employee" ? "employee" : "contractor",
       employeeId: agr.employeeId || "",
@@ -434,7 +444,9 @@ export default function JobCommissionsModal({
           ? (agr.crmLocked !== undefined ? Boolean(agr.crmLocked) : true)
           : Boolean(agr.crmLocked),
       notes: agr.notes || "",
-    });
+    };
+    formBaselineRef.current = JSON.stringify(nextForm);
+    setForm(nextForm);
     setShowForm(true);
     setErrorMsg("");
   };
@@ -1056,12 +1068,14 @@ export default function JobCommissionsModal({
                                                       setEditingInstId(null);
                                                     } else {
                                                       setEditingInstId(inst.id);
-                                                      setInstDraft({
+                                                      const nextInst = {
                                                         status: inst.status,
                                                         overrideYm: inst.overrideYm || inst.scheduledYm || "",
                                                         overridePaymentDate: inst.overridePaymentDate || inst.paymentDate || "",
                                                         overrideAmount: String(inst.overrideAmount ?? inst.unweightedAmount ?? ""),
-                                                      });
+                                                      };
+                                                      instBaselineRef.current = JSON.stringify(nextInst);
+                                                      setInstDraft(nextInst);
                                                     }
                                                   }}
                                                   style={{ padding: "2px 6px", fontSize: "10.5px", fontWeight: 600, borderRadius: "4px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", cursor: "pointer" }}
@@ -1171,12 +1185,14 @@ export default function JobCommissionsModal({
                                               setEditingInstId(null);
                                             } else {
                                               setEditingInstId(inst.id);
-                                              setInstDraft({
+                                              const nextInst = {
                                                 status: inst.status,
                                                 overrideYm: inst.overrideYm || inst.scheduledYm || "",
                                                 overridePaymentDate: inst.overridePaymentDate || inst.paymentDate || "",
                                                 overrideAmount: String(inst.overrideAmount ?? inst.unweightedAmount ?? ""),
-                                              });
+                                              };
+                                              instBaselineRef.current = JSON.stringify(nextInst);
+                                              setInstDraft(nextInst);
                                             }
                                           }}
                                           style={{ flex: "1 1 auto", padding: "6px 10px", fontSize: "11.5px", fontWeight: 600, borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", cursor: "pointer" }}

@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
+import { useModalEscape } from "../hooks/useModalEscape";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 
 export default function RetainerChangeSendDatesModal({
@@ -22,6 +23,12 @@ export default function RetainerChangeSendDatesModal({
   const [error, setError] = useState("");
   const mobileViewport = useMobileVisualViewport(Boolean(isOpen && target));
   const bodyRef = useRef(null);
+
+  useModalEscape(Boolean(isOpen && target), onClose, {
+    isSaving: Boolean(saving),
+    hasUnsavedChanges:
+      sendDay !== "28" || customDay !== "" || applyTo !== "placeholders",
+  });
 
   if (!isOpen || !target) return null;
 

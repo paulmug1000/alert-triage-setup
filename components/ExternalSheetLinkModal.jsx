@@ -1,5 +1,6 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { CrmSyncIcon } from "./CrmSyncBadge";
+import { useModalEscape } from "../hooks/useModalEscape";
 
 export function ExternalSheetSyncIcon({ size = 13, status = "unlinked", title = "" }) {
   let color = "#64748b";
@@ -67,12 +68,22 @@ export default function ExternalSheetLinkModal({
   const [previewResult, setPreviewResult] = useState(null);
   const [errorMsg, setErrorMsg] = useState("");
   const [serviceAccountEmail, setServiceAccountEmail] = useState("");
+  const baselineRef = useRef({ spreadsheetUrl: "", sheetName: "", cellRef: "", autoInspected: false });
 
   useEffect(() => {
     if (!isOpen) return;
-    setSpreadsheetUrl(currentLink?.spreadsheetUrl || "");
-    setSheetName(currentLink?.sheetName || "");
-    setCellRef(currentLink?.cellRef || "");
+    const initUrl = currentLink?.spreadsheetUrl || "";
+    const initSheet = currentLink?.sheetName || "";
+    const initCell = currentLink?.cellRef || "";
+    baselineRef.current = {
+      spreadsheetUrl: initUrl,
+      sheetName: initSheet,
+      cellRef: initCell,
+      autoInspected: !initUrl,
+    };
+    setSpreadsheetUrl(initUrl);
+    setSheetName(initSheet);
+    setCellRef(initCell);
     setAvailableTabs([]);
     setSheetTitle("");
     setManualTabEntry(false);
@@ -104,6 +115,19 @@ export default function ExternalSheetLinkModal({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, fieldType, rowNum, jobUuid]);
+
+  const busy = inspecting || previewing || submitting || syncingNow || unlinking;
+  const hasUnsavedChanges = Boolean(
+    isOpen &&
+      (spreadsheetUrl !== baselineRef.current.spreadsheetUrl ||
+        sheetName !== baselineRef.current.sheetName ||
+        cellRef !== baselineRef.current.cellRef)
+  );
+
+  useModalEscape(Boolean(isOpen), onClose, {
+    isSaving: Boolean(busy),
+    hasUnsavedChanges,
+  });
 
   if (!isOpen) return null;
 
@@ -148,10 +172,21 @@ export default function ExternalSheetLinkModal({
       if (data.spreadsheetUrl) setSpreadsheetUrl(data.spreadsheetUrl);
 
       const keepName = preserveSheetName || sheetName;
+      let resolvedSheetName = sheetName;
       if (keepName && tabs.some((t) => t.title === keepName)) {
+        resolvedSheetName = keepName;
         setSheetName(keepName);
       } else if (data.defaultTabName) {
+        resolvedSheetName = data.defaultTabName;
         setSheetName(data.defaultTabName);
+      }
+      if (!baselineRef.current.autoInspected) {
+        baselineRef.current = {
+          spreadsheetUrl: data.spreadsheetUrl || spreadsheetUrl,
+          sheetName: resolvedSheetName,
+          cellRef,
+          autoInspected: true,
+        };
       }
       setManualTabEntry(tabs.length === 0);
     } catch (e) {
@@ -304,7 +339,7 @@ export default function ExternalSheetLinkModal({
     }
   }
 
-  const busy = inspecting || previewing || submitting || syncingNow || unlinking;
+  const isLinked = Boolean(currentLink?.spreadsheetId);
 
   return (
     <div

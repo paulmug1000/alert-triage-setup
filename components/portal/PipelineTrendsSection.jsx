@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
+import { useModalEscape } from "../../hooks/useModalEscape";
 import { formatMoney as universalFormatMoney } from "../../services/deepDiveHelper";
 import { downloadCsv } from "../../utils/helpers";
 import {
@@ -769,21 +770,18 @@ export function PipelineTrendsWeekPopover({
     setActiveTab(popover?.initialTab || "deals");
   }, [popover]);
 
+  useModalEscape(Boolean(mounted && popover), onClose);
+
   useEffect(() => {
     if (!popover) return undefined;
     openWidthRef.current = window.innerWidth;
-    const onKeyDown = (e) => {
-      if (e.key === "Escape") onClose();
-    };
     const onResize = () => {
       if (Math.abs(window.innerWidth - openWidthRef.current) > 40) {
         onClose();
       }
     };
-    window.addEventListener("keydown", onKeyDown);
     window.addEventListener("resize", onResize);
     return () => {
-      window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("resize", onResize);
     };
   }, [popover, onClose]);

@@ -1,5 +1,6 @@
 import React from "react";
 import dynamic from "next/dynamic";
+import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../hooks/useModalEscape";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import UnevenSplitModal from "./UnevenSplitModal";
@@ -79,6 +80,35 @@ export function JobsViewTopModals({ ctx }) {
     splitEnabled,
     targetJobForMoveDelete,
   } = ctx;
+
+  useModalEscape(
+    Boolean(deletingJob),
+    () => {
+      setDeletingJob(null);
+      setMovingInvoicesForDelete(false);
+      setTargetJobForMoveDelete(null);
+    },
+    {
+      isSaving: Boolean(
+        deletingJob &&
+          (deletingJobKeys.has(getJobKey(deletingJob)) || movingInvoiceThenDeleteLoading)
+      ),
+      priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
+      onBeforeEscape: () => {
+        if (movingInvoicesForDelete) {
+          setMovingInvoicesForDelete(false);
+          setTargetJobForMoveDelete(null);
+          return true;
+        }
+        return false;
+      },
+    }
+  );
+
+  useModalEscape(Boolean(crmWarningPrompt), () => setCrmWarningPrompt(null), {
+    priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
+  });
+
   return (
     <>
       {/* Modals reused across views */}
@@ -910,6 +940,16 @@ export function JobsViewBottomModals({ ctx }) {
     setShowPullFromSheetConfirm,
     showPullFromSheetConfirm,
   } = ctx;
+
+  useModalEscape(
+    Boolean(isSysAdmin && showPullFromSheetConfirm && jobsClient),
+    () => setShowPullFromSheetConfirm(false),
+    {
+      isSaving: Boolean(pullingFromSheet),
+      priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
+    }
+  );
+
   return (
     <>
       {isSysAdmin && showPullFromSheetConfirm && jobsClient && (

@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
 import DateInput from "./DateInput";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
+import { useModalEscape } from "../hooks/useModalEscape";
 import {
   stripCurrency,
   validateDateRange,
@@ -68,6 +69,40 @@ export default function ConvertVariableRetainerModal({
   const close = () => {
     if (!saving && typeof onClose === "function") onClose();
   };
+
+  const initialConvertRef = React.useRef({
+    endClientName: initialClient,
+    jobName: initialJobName,
+    baseRevenue: (() => {
+      const clean = stripCurrency(initialRevRaw);
+      return clean !== "" ? clean : "";
+    })(),
+    baseDirectCosts: (() => {
+      const clean = stripCurrency(initialDcRaw);
+      return clean !== "" ? clean : "0";
+    })(),
+    vat: initialVat === "No" ? "No" : "Yes",
+    startDate: toInputDateFormat(initialStartRaw),
+    endDate: initialNoEnd ? "" : toInputDateFormat(initialEndRaw),
+    noEndDate: initialNoEnd,
+    invoiceSendDay: "28",
+  });
+
+  const hasUnsavedChanges =
+    endClientName !== initialConvertRef.current.endClientName ||
+    jobName !== initialConvertRef.current.jobName ||
+    baseRevenue !== initialConvertRef.current.baseRevenue ||
+    baseDirectCosts !== initialConvertRef.current.baseDirectCosts ||
+    vat !== initialConvertRef.current.vat ||
+    startDate !== initialConvertRef.current.startDate ||
+    endDate !== initialConvertRef.current.endDate ||
+    noEndDate !== initialConvertRef.current.noEndDate ||
+    invoiceSendDay !== initialConvertRef.current.invoiceSendDay;
+
+  useModalEscape(true, close, {
+    isSaving: Boolean(saving),
+    hasUnsavedChanges,
+  });
 
   const inputStyle = {
     width: "100%",

@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from "react";
 import { createPortal } from "react-dom";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
+import { useModalEscape } from "../hooks/useModalEscape";
 import Spinner from "./Spinner";
 import { ExpenseDetailsContent } from "./ExpenseDetailsModal";
 import { isPlaceholderExpense, toSheetDateFormat, toInputDateFormat, isValidCalendarIsoDate, MIN_INPUT_DATE, MAX_INPUT_DATE } from "../utils/helpers";
@@ -216,21 +217,6 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
     setSyncCellToEntries(false);
   }, [editCellData]);
 
-  useEffect(() => {
-    const handleKeyDown = (e) => {
-      if (e.key === "Escape") {
-        if (viewingDetailsBlock) {
-          e.stopPropagation();
-          setViewingDetailsBlock(null);
-        } else if (!saving) {
-          onClose();
-        }
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown, true);
-    return () => window.removeEventListener("keydown", handleKeyDown, true);
-  }, [viewingDetailsBlock, saving, onClose]);
-
   // Month & Timing Date calculations (matching GAS 7_Cost_Sync.gs)
   const monthObj = outgoingsData?.months?.find(m => m.colLetter === colLetter);
   const { baseDate, dateStr } = getMonthDetails(monthObj, monthLabel);
@@ -247,6 +233,25 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
 
   // Track whether blocks or note have been modified since last write
   const dirtyRef = useRef(false);
+
+  useModalEscape(true, onClose, {
+    isSaving: Boolean(saving),
+    hasUnsavedChanges: () =>
+      Boolean(
+        dirtyRef.current ||
+          syncCellToEntries ||
+          newAmount.trim() ||
+          newDescription.trim() ||
+          Object.values(splitAmts || {}).some((v) => String(v || "").trim() !== "")
+      ),
+    onBeforeEscape: () => {
+      if (viewingDetailsBlock) {
+        setViewingDetailsBlock(null);
+        return true;
+      }
+      return false;
+    },
+  });
   const blocksRef = useRef(blocks);
   useEffect(() => { blocksRef.current = blocks; }, [blocks]);
 

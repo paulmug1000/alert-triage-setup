@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from "react";
 import { createPortal } from "react-dom";
 import { usePulseCompareOptional } from "../../contexts/PulseCompareContext";
+import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../../hooks/useModalEscape";
 
 /**
  * Balance scales icon representing figure comparison across all Pulse Portal surfaces.
@@ -108,6 +109,10 @@ export default function PulseCompareTrigger({
     setMounted(true);
   }, []);
 
+  useModalEscape(Boolean(mounted && menuOpen), () => setMenuOpen(false), {
+    priority: MODAL_ESCAPE_PRIORITY.POPOVER,
+  });
+
   useEffect(() => {
     if (!menuOpen) return undefined;
     const handleOutside = (e) => {
@@ -117,18 +122,9 @@ export default function PulseCompareTrigger({
         setMenuOpen(false);
       }
     };
-    const handleKey = (e) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        setMenuOpen(false);
-      }
-    };
     document.addEventListener("mousedown", handleOutside);
-    document.addEventListener("keydown", handleKey, true);
     return () => {
       document.removeEventListener("mousedown", handleOutside);
-      document.removeEventListener("keydown", handleKey, true);
     };
   }, [menuOpen]);
 

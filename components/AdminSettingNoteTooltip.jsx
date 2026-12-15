@@ -1,5 +1,6 @@
 import React, { useState, useRef, useCallback, useEffect } from "react";
 import { createPortal } from "react-dom";
+import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../hooks/useModalEscape";
 
 /**
  * AdminSettingNoteTooltip
@@ -81,14 +82,12 @@ export default function AdminSettingNoteTooltip({ notes, isAdmin = false }) {
     };
   }, [clearCloseTimer]);
 
+  useModalEscape(Boolean(isOpen), closeAll, {
+    priority: MODAL_ESCAPE_PRIORITY.POPOVER,
+  });
+
   useEffect(() => {
     if (!isOpen) return;
-
-    const handleKeyDown = (e) => {
-      if (e.key === "Escape") {
-        closeAll();
-      }
-    };
 
     const handlePointerDownOutside = (e) => {
       if (
@@ -122,13 +121,11 @@ export default function AdminSettingNoteTooltip({ notes, isAdmin = false }) {
       if (updated) setCoords(updated);
     };
 
-    window.addEventListener("keydown", handleKeyDown);
     window.addEventListener("pointerdown", handlePointerDownOutside);
     window.addEventListener("resize", handleViewportChange);
     window.addEventListener("scroll", handleViewportChange, true);
 
     return () => {
-      window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("pointerdown", handlePointerDownOutside);
       window.removeEventListener("resize", handleViewportChange);
       window.removeEventListener("scroll", handleViewportChange, true);

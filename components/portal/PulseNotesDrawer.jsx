@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo, useRef } from "react"
 import Spinner from "../Spinner";
 import { getEntityTypeDisplayLabel, getPortalViewForNote } from "../../utils/pulseNotesKeys";
 import { useMobileVisualViewport } from "../../hooks/useMobileVisualViewport";
+import { useModalEscape } from "../../hooks/useModalEscape";
 
 function formatShortUkDate(iso) {
   if (!iso) return "";
@@ -371,14 +372,23 @@ export default function PulseNotesDrawer({
     };
   }, [canFetch, fetchNotes]);
 
-  useEffect(() => {
-    if (!isOpen) return;
-    const onKeyDown = (e) => {
-      if (e.key === "Escape") onClose?.();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isOpen, onClose]);
+  const hasUnsavedNoteDraft = Boolean(
+    isOpen &&
+      !isReadOnly &&
+      (Boolean(draftBody.trim()) ||
+        Object.values(replyDrafts || {}).some((v) => String(v || "").trim() !== "") ||
+        Boolean(
+          editingNoteId &&
+            editDraft !== (notes.find((n) => n.id === editingNoteId)?.body ?? "")
+        ))
+  );
+
+  useModalEscape(Boolean(isOpen), () => onClose?.(), {
+    isSaving: Boolean(savingMode || replySendingId || busyAction?.noteId),
+    hasUnsavedChanges: hasUnsavedNoteDraft,
+    unsavedMessage:
+      "You have an unsaved note or reply draft. If you close now, your draft will be lost.",
+  });
 
   const showToast = (msg) => {
     setToastMsg(msg);

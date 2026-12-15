@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 import { createPortal } from "react-dom";
 import Spinner from "../Spinner";
 import { computeSnoozePresetIso, formatSnoozePresetShortDate } from "../../utils/helpers";
+import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../../hooks/useModalEscape";
 
 const VIEWPORT_MARGIN = 12;
 const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
@@ -79,6 +80,11 @@ export default function AlertSnoozeMenu({
     };
   }, [open, computeMenuPos]);
 
+  useModalEscape(Boolean(open), () => setOpen(false), {
+    isSaving: Boolean(busyPreset),
+    priority: MODAL_ESCAPE_PRIORITY.POPOVER,
+  });
+
   useEffect(() => {
     if (!open) return undefined;
     const onDocClick = (e) => {
@@ -90,14 +96,9 @@ export default function AlertSnoozeMenu({
         setOpen(false);
       }
     };
-    const onKeyDown = (e) => {
-      if (e.key === "Escape") setOpen(false);
-    };
     document.addEventListener("mousedown", onDocClick);
-    document.addEventListener("keydown", onKeyDown);
     return () => {
       document.removeEventListener("mousedown", onDocClick);
-      document.removeEventListener("keydown", onKeyDown);
     };
   }, [open]);
 

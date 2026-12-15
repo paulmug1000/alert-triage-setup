@@ -10,6 +10,7 @@ import {
   resolveContractorCategoryName,
 } from "../utils/contractorCategoriesHelpers";
 import OutgoingsNewVendorModal from "./OutgoingsNewVendorModal";
+import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../hooks/useModalEscape";
 
 export default function OutgoingsContractorPickerModal({
   isOpen,
@@ -112,16 +113,10 @@ export default function OutgoingsContractorPickerModal({
     fetchOutgoings(false);
   }, [isOpen, clientId, fetchOutgoings]);
 
-  // Close on Escape
-  useEffect(() => {
-    const handleKeyDown = (e) => {
-      if (e.key === "Escape" && isOpen) {
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, onClose]);
+  useModalEscape(Boolean(isOpen), onClose);
+  useModalEscape(Boolean(replacePrompt), () => setReplacePrompt(null), {
+    priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
+  });
 
   // Identify likely matching month
   const likelyMonthColLetter = useMemo(() => {

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useLayoutEffect, useCallback, useRef } from "react";
+import React, { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo } from "react";
 import Head from "next/head";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/router";
@@ -19,6 +19,7 @@ import CompanyChooser from "../../components/portal/CompanyChooser";
 import Spinner from "../../components/Spinner";
 import { PulseNotesProvider } from "../../contexts/PulseNotesContext";
 import { PulseCompareProvider } from "../../contexts/PulseCompareContext";
+import { PortalHelpProvider } from "../../contexts/PortalHelpContext";
 import {
   normalizePortalViewSlug,
   buildPortalViewSwitchUrl,
@@ -78,6 +79,9 @@ const LeadSourceAnalysisView = dynamic(() => import("../../components/portal/Lea
 });
 const SetupHoldingGate = dynamic(() => import("../../components/portal/SetupHoldingGate"), {
   loading: () => <MonthViewSkeleton />,
+});
+const PortalHelpCentreView = dynamic(() => import("../../components/portal/PortalHelpCentreView"), {
+  loading: () => <PerformanceSkeleton isYtd={false} />,
 });
 
 function portalEmailScopeKey(email) {
@@ -252,10 +256,15 @@ export default function PortalPage({
     return () => window.removeEventListener("popstate", handlePopState);
   }, []);
 
+  const [helpInitialTarget, setHelpInitialTarget] = useState({ articleId: "", categoryId: "", nonce: 0 });
+
   const handleSelectView = useCallback((nextViewRaw) => {
     const prevView = activeViewRef.current;
     const nextView = normalizePortalViewSlug(nextViewRaw);
     setActiveView(nextView);
+    if (nextView === "help" && prevView !== "help") {
+      setHelpInitialTarget((prev) => ({ articleId: "", categoryId: "", nonce: prev.nonce + 1 }));
+    }
     if (typeof window !== "undefined") {
       try {
         const nextUrl = buildPortalViewSwitchUrl(
@@ -267,6 +276,35 @@ export default function PortalPage({
         const curUrl = `${window.location.pathname}${window.location.search}`;
         if (nextUrl !== curUrl) {
           window.history.pushState({ view: nextView }, "", nextUrl);
+        }
+      } catch { }
+    }
+  }, []);
+
+  const handleOpenPortalHelpCentre = useCallback((articleId = "", categoryId = "") => {
+    const cleanArticle = typeof articleId === "string" ? articleId : "";
+    const cleanCategory = typeof categoryId === "string" ? categoryId : "";
+    setHelpInitialTarget((prev) => ({
+      articleId: cleanArticle,
+      categoryId: cleanCategory,
+      nonce: prev.nonce + 1,
+    }));
+    setActiveView("help");
+    if (typeof window !== "undefined") {
+      try {
+        const baseUrl = buildPortalViewSwitchUrl(
+          window.location.pathname,
+          window.location.search,
+          "help",
+          { stripViewParams: true }
+        );
+        const u = new URL(baseUrl, window.location.origin);
+        if (cleanArticle) u.searchParams.set("article", cleanArticle);
+        if (cleanCategory) u.searchParams.set("category", cleanCategory);
+        const nextUrl = `${u.pathname}${u.search}`;
+        const curUrl = `${window.location.pathname}${window.location.search}`;
+        if (nextUrl !== curUrl) {
+          window.history.pushState({ view: "help" }, "", nextUrl);
         }
       } catch { }
     }
@@ -1724,6 +1762,19 @@ export default function PortalPage({
       cashflowData?.showExpansionBreakdowns ??
       keyData?.showExpansionBreakdowns) !== false;
 
+  const portalHelpCapabilities = useMemo(
+    () => ({
+      hasCash,
+      hasBudget,
+      hasLeadSourceAnalysis,
+      hasCommissions,
+      isPassThroughMode,
+      isSeniorRestricted,
+      isReadOnly,
+    }),
+    [hasCash, hasBudget, hasLeadSourceAnalysis, hasCommissions, isPassThroughMode, isSeniorRestricted, isReadOnly]
+  );
+
   const [cachedCurrencySymbol, setCachedCurrencySymbol] = useState(null);
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -1947,7 +1998,7 @@ export default function PortalPage({
   return (
     <>
       <Head>
-        <title>{resolvedHeaderClientName ? `Pulse - ${resolvedHeaderClientName}` : "Pulse"}</title>
+        <title>{resolvedHeaderClientName ? `Pulse - ${resolvedHeaderClientName}${activeView === "help" ? " - Help" : ""}` : (activeView === "help" ? "Pulse - Help" : "Pulse")}</title>
         <link rel="preload" as="image" href="/pulselogo-transparent.png" />
       </Head>
 
@@ -1980,6 +2031,12 @@ export default function PortalPage({
         thousandsSeparator={thousandsSeparator}
         onEnsureKeyData={() => selectedClient && !keyData && !loadingKeyData && fetchKeyData(selectedClient)}
         onEnsureBudget={() => selectedClient && hasBudget && !budgetData && !loadingBudget && fetchBudget(selectedClient)}
+      >
+      <PortalHelpProvider
+        activeView={activeView}
+        capabilities={portalHelpCapabilities}
+        onSelectView={handleSelectView}
+        onOpenHelpCentre={handleOpenPortalHelpCentre}
       >
       <PortalShell
         clientName={resolvedHeaderClientName}
@@ -2470,7 +2527,17 @@ export default function PortalPage({
                 />
               )}
 
-              {!["month", "dashboard", "ytd", "perfBreakdown", "cash", "cashBreakdown", "jobs", "invoices", "passthrough", "contractors", "expenses", "salaries", "commissions", "dividends", "nbtofind", "scenarios", "leadSourceAnalysis", "viewBudget", "budgetVariance"].includes(activeView) && (
+              {activeView === "help" && (
+                <PortalHelpCentreView
+                  capabilities={portalHelpCapabilities}
+                  initialArticleId={helpInitialTarget.articleId}
+                  initialCategory={helpInitialTarget.categoryId}
+                  initialNonce={helpInitialTarget.nonce}
+                  onSelectView={handleSelectView}
+                />
+              )}
+
+              {!["month", "dashboard", "ytd", "perfBreakdown", "cash", "cashBreakdown", "jobs", "invoices", "passthrough", "contractors", "expenses", "salaries", "commissions", "dividends", "nbtofind", "scenarios", "leadSourceAnalysis", "viewBudget", "budgetVariance", "help"].includes(activeView) && (
                 <div
                   style={{
                     background: "#ffffff",
@@ -2512,6 +2579,7 @@ export default function PortalPage({
         </>
         </ErrorBoundary>
       </PortalShell>
+      </PortalHelpProvider>
       </PulseCompareProvider>
       </PulseNotesProvider>
     </>
@@ -2538,7 +2606,8 @@ function getViewTitle(key) {
     scenarios: "Scenario planning",
     leadSourceAnalysis: "Bookings & pipeline",
     viewBudget: "Budget overview",
-    budgetVariance: "Budget variance analysis"
+    budgetVariance: "Budget variance analysis",
+    help: "Help centre"
   };
   return titles[key] || "Client portal view";
 }

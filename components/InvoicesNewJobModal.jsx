@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
+import { useModalEscape } from "../hooks/useModalEscape";
 import InvoiceCostMonthControl from "./InvoiceCostMonthControl";
 import { extractSplitMonths } from "../services/splitHelper";
 import Spinner from "./Spinner";
@@ -105,6 +106,29 @@ export default function InvoicesNewJobModal({
   const [clientDefaultDays, setClientDefaultDays] = useState(defaultDaysFallback);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const defaultDaysSyncedRef = useRef(false);
+  const baselineRef = useRef("");
+
+  const serializeNewJobFromInv = (dDays = daysToPay) =>
+    JSON.stringify({
+      jobName,
+      projectCode,
+      revenue,
+      hasRechargedExpenses,
+      ofWhichRechgd,
+      costMonth,
+      directCosts,
+      vatYesNo,
+      projectType,
+      startDate,
+      endDate,
+      noEndDate,
+      daysToPay: dDays,
+    });
+
+  if (!baselineRef.current) {
+    baselineRef.current = serializeNewJobFromInv(calculatedDays);
+  }
 
   // Fetch client's default days to pay from DataChgAlert!B52 (Master Sheet)
   useEffect(() => {
@@ -129,6 +153,7 @@ export default function InvoicesNewJobModal({
         if (isMounted && data?.success && typeof data.defaultDaysToPay === "number") {
           setClientDefaultDays(data.defaultDaysToPay);
           if (!hasExplicitOrDiff) {
+            defaultDaysSyncedRef.current = true;
             setDaysToPay(data.defaultDaysToPay);
           }
         }
@@ -140,7 +165,19 @@ export default function InvoicesNewJobModal({
     return () => { isMounted = false; };
   }, [invoicesClient, hasExplicitOrDiff, surface]);
 
+  useEffect(() => {
+    if (defaultDaysSyncedRef.current) {
+      defaultDaysSyncedRef.current = false;
+      baselineRef.current = serializeNewJobFromInv(daysToPay);
+    }
+  });
+
   const close = () => { if (!saving) onClose(); };
+
+  useModalEscape(true, close, {
+    isSaving: Boolean(saving),
+    hasUnsavedChanges: () => serializeNewJobFromInv() !== baselineRef.current,
+  });
 
   const save = async () => {
     if (!jobName.trim()) { setError("Please enter a job name"); return; }

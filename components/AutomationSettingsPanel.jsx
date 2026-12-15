@@ -1,7 +1,5 @@
-import React, { useState, useEffect } from "react";
-import AdminSettingNoteTooltip from "./AdminSettingNoteTooltip";
-
-let _cachedAdminSettingNotes = null;
+import React from "react";
+import HelpTooltip from "./HelpTooltip";
 
 const MONTHS_COMPARE_OPTIONS = ["1", "3", "6", "7", "12", "13"];
 const INVOICE_HANDLING_METHOD_OPTIONS = ["None", "Look for slot", "Create new job", "Look then create"];
@@ -68,24 +66,6 @@ export default function AutomationSettingsPanel({
   highlightedSettingId = "",
   settingNotes = null,
 }) {
-  const [fallbackNotes, setFallbackNotes] = useState(_cachedAdminSettingNotes);
-
-  useEffect(() => {
-    if (!isAdmin || settingNotes || _cachedAdminSettingNotes) return;
-    let active = true;
-    fetch("/api/client-settings?mode=admin_setting_notes")
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (active && data?.success && data.masterSheetSettingNotes) {
-          _cachedAdminSettingNotes = data.masterSheetSettingNotes;
-          setFallbackNotes(data.masterSheetSettingNotes);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [isAdmin, settingNotes]);
   const highlightStyle = (settingId) =>
     highlightedSettingId && settingId && highlightedSettingId === settingId
       ? {
@@ -106,11 +86,9 @@ export default function AutomationSettingsPanel({
   };
 
   const renderAdminNote = (noteKey) => {
-    if (!isAdmin || !noteKey) return null;
-    const activeNotesMap = settingNotes || fallbackNotes || {};
-    const notes = activeNotesMap[noteKey];
-    if (!notes || notes.length === 0) return null;
-    return <AdminSettingNoteTooltip isAdmin={isAdmin} notes={notes} />;
+    if (!noteKey) return null;
+    const fallbackNotes = isAdmin && settingNotes ? settingNotes[noteKey] : null;
+    return <HelpTooltip helpKey={noteKey} isAdmin={isAdmin} technicalNotes={fallbackNotes} />;
   };
 
   const updateSectionField = (sectionKey, fieldKey, val) => {
@@ -164,9 +142,12 @@ export default function AutomationSettingsPanel({
     </div>
   );
 
-  const renderDiscrepancyBox = (title, sectionKey, rules) => (
+  const renderDiscrepancyBox = (title, sectionKey, rules, headerNoteKey = "") => (
     <div style={{ background: "#F8FAFC", borderRadius: "8px", padding: "16px", border: "1px solid #E2E8F0" }}>
-      <div style={{ fontSize: "13px", fontWeight: "700", color: "#0F172A", marginBottom: "12px" }}>{title}</div>
+      <div style={{ fontSize: "13px", fontWeight: "700", color: "#0F172A", marginBottom: "12px", display: "flex", alignItems: "center", gap: "6px" }}>
+        <span>{title}</span>
+        {headerNoteKey && renderAdminNote(headerNoteKey)}
+      </div>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 200px), 1fr))", gap: "10px" }}>
         {rules.map((r) => (
           <div key={r.key} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", background: "#FFFFFF", padding: "6px 10px", borderRadius: "6px", border: "1px solid #E2E8F0" }}>
@@ -209,7 +190,7 @@ export default function AutomationSettingsPanel({
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: "14px", marginBottom: "20px" }}>
           {renderSelectField("Months to compare", String(automation?.invoices?.monthsToCompare || "6"), MONTHS_COMPARE_OPTIONS, (v) => updateSectionField("invoices", "monthsToCompare", v), { cell: "DataChgAlert!B32", noteKey: "automation.inv.monthsToCompare", suffix: " months", settingId: "setting-automation-inv-monthsToCompare" })}
           {renderSelectField("Months for others", String(automation?.invoices?.monthsForOthers || "6"), MONTHS_COMPARE_OPTIONS, (v) => updateSectionField("invoices", "monthsForOthers", v), { cell: "DataChgAlert!B33", noteKey: "automation.inv.monthsForOthers", suffix: " months", settingId: "setting-automation-inv-monthsForOthers" })}
-          {renderSelectField("Handling method", automation?.invoices?.handlingMethod || INVOICE_HANDLING_METHOD_OPTIONS[1], INVOICE_HANDLING_METHOD_OPTIONS, (v) => updateSectionField("invoices", "handlingMethod", v), { cell: "DataChgAlert!D39", settingId: "setting-automation-inv-handlingMethod" })}
+          {renderSelectField("Handling method", automation?.invoices?.handlingMethod || INVOICE_HANDLING_METHOD_OPTIONS[1], INVOICE_HANDLING_METHOD_OPTIONS, (v) => updateSectionField("invoices", "handlingMethod", v), { cell: "DataChgAlert!D39", noteKey: "automation.inv.handlingMethod", settingId: "setting-automation-inv-handlingMethod" })}
           {renderTextField("Month tolerance", automation?.invoices?.monthTolerance || "0", (v) => updateSectionField("invoices", "monthTolerance", v), { cell: "DataChgAlert!F39", noteKey: "automation.inv.monthTolerance", settingId: "setting-automation-inv-monthTolerance" })}
           {renderSelectField("Include half/third amounts?", automation?.invoices?.includeHalfThird || "Yes", YES_NO_OPTIONS, (v) => updateSectionField("invoices", "includeHalfThird", v), { cell: "DataChgAlert!H39", noteKey: "automation.inv.includeHalfThird", settingId: "setting-automation-inv-includeHalfThird" })}
           {renderSelectField("Default project invoicing", automation?.invoices?.defaultProjectInvoiceDetails || DEFAULT_INVOICING_DETAILS_OPTIONS[2], DEFAULT_INVOICING_DETAILS_OPTIONS, (v) => updateSectionField("invoices", "defaultProjectInvoiceDetails", v), { cell: "DataChgAlert!B50", noteKey: "automation.inv.defaultProjectInvoicing", settingId: "setting-automation-inv-defaultProjectInvoicing" })}
@@ -223,7 +204,7 @@ export default function AutomationSettingsPanel({
         </div>
 
         <div data-setting-id="setting-automation-inv-discrepancies" style={highlightStyle("setting-automation-inv-discrepancies")}>
-          {renderDiscrepancyBox("Invoice discrepancy rules (dashboard compare)", "invoices", INVOICE_DISCREPANCY_RULES)}
+          {renderDiscrepancyBox("Invoice discrepancy rules (dashboard compare)", "invoices", INVOICE_DISCREPANCY_RULES, "automation.inv.discrepancies")}
         </div>
       </div>
 
@@ -231,17 +212,17 @@ export default function AutomationSettingsPanel({
       <div style={{ marginBottom: "28px", paddingTop: "20px", borderTop: "1px solid #F1F5F9" }}>
         <h4 style={{ margin: "0 0 12px", fontSize: "14px", fontWeight: "700", color: "#0F172A" }}>Expenses</h4>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: "14px", marginBottom: "20px" }}>
-          {renderSelectField("Months to compare", String(automation?.expenses?.monthsToCompare || "6"), MONTHS_COMPARE_OPTIONS, (v) => updateSectionField("expenses", "monthsToCompare", v), { cell: "DataChgAlert!B101", suffix: " months", settingId: "setting-automation-exp-monthsToCompare" })}
-          {renderSelectField("Months for others", String(automation?.expenses?.monthsForOthers || "6"), MONTHS_COMPARE_OPTIONS, (v) => updateSectionField("expenses", "monthsForOthers", v), { cell: "DataChgAlert!B102", suffix: " months", settingId: "setting-automation-exp-monthsForOthers" })}
+          {renderSelectField("Months to compare", String(automation?.expenses?.monthsToCompare || "6"), MONTHS_COMPARE_OPTIONS, (v) => updateSectionField("expenses", "monthsToCompare", v), { cell: "DataChgAlert!B101", noteKey: "automation.exp.monthsToCompare", suffix: " months", settingId: "setting-automation-exp-monthsToCompare" })}
+          {renderSelectField("Months for others", String(automation?.expenses?.monthsForOthers || "6"), MONTHS_COMPARE_OPTIONS, (v) => updateSectionField("expenses", "monthsForOthers", v), { cell: "DataChgAlert!B102", noteKey: "automation.exp.monthsForOthers", suffix: " months", settingId: "setting-automation-exp-monthsForOthers" })}
           {renderSelectField("Default direct cost receiving", automation?.expenses?.defaultDirectCostDetails || DEFAULT_INVOICING_DETAILS_OPTIONS[2], DEFAULT_INVOICING_DETAILS_OPTIONS, (v) => updateSectionField("expenses", "defaultDirectCostDetails", v), { cell: "DataChgAlert!B105", noteKey: "automation.exp.defaultDirectCostDetails", settingId: "setting-automation-exp-defaultDirectCostDetails" })}
           {renderTextField("Default retainer expense date", automation?.expenses?.defaultRetainerExpenseDate || "28", (v) => updateSectionField("expenses", "defaultRetainerExpenseDate", v), { cell: "DataChgAlert!B106", noteKey: "automation.exp.defaultRetainerExpenseDate", settingId: "setting-automation-exp-defaultRetainerExpenseDate" })}
-          {renderSelectField("Handling method", automation?.expenses?.handlingMethod || EXPENSE_HANDLING_METHOD_OPTIONS[1], EXPENSE_HANDLING_METHOD_OPTIONS, (v) => updateSectionField("expenses", "handlingMethod", v), { cell: "DataChgAlert!H111", settingId: "setting-automation-exp-handlingMethod" })}
+          {renderSelectField("Handling method", automation?.expenses?.handlingMethod || EXPENSE_HANDLING_METHOD_OPTIONS[1], EXPENSE_HANDLING_METHOD_OPTIONS, (v) => updateSectionField("expenses", "handlingMethod", v), { cell: "DataChgAlert!H111", noteKey: "automation.exp.handlingMethod", settingId: "setting-automation-exp-handlingMethod" })}
           {renderTextField("Month tolerance", automation?.expenses?.monthTolerance || "0", (v) => updateSectionField("expenses", "monthTolerance", v), { cell: "DataChgAlert!J111", noteKey: "automation.exp.monthTolerance", settingId: "setting-automation-exp-monthTolerance" })}
           {renderTextField("Push stale / overdue direct costs by (days)", automation?.expenses?.stalePushDays ?? "10", (v) => updateSectionField("expenses", "stalePushDays", v), { noteKey: "automation.exp.stalePushDays", settingId: "setting-automation-exp-stalePushDays" })}
         </div>
 
         <div data-setting-id="setting-automation-exp-discrepancies" style={highlightStyle("setting-automation-exp-discrepancies")}>
-          {renderDiscrepancyBox("Expense discrepancy rules (dashboard compare)", "expenses", EXPENSE_DISCREPANCY_RULES)}
+          {renderDiscrepancyBox("Expense discrepancy rules (dashboard compare)", "expenses", EXPENSE_DISCREPANCY_RULES, "automation.exp.discrepancies")}
         </div>
       </div>
 

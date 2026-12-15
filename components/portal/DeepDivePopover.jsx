@@ -6,6 +6,7 @@ import { DeepDiveSkeleton } from "../Skeleton";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import PulseCompareTrigger from "./PulseCompareTrigger";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
+import { useModalEscape } from "../../hooks/useModalEscape";
 
 export default function DeepDivePopover({
   isOpen,
@@ -94,14 +95,12 @@ export default function DeepDivePopover({
     };
   }, [targetRect]);
 
-  // Click outside, escape key, and horizontal-only resize dismiss
+  useModalEscape(Boolean(mounted && isOpen && targetRect), onClose);
+
+  // Horizontal-only resize dismiss
   useEffect(() => {
     if (!isOpen) return;
     openWidthRef.current = window.innerWidth;
-
-    const handleKeyDown = (e) => {
-      if (e.key === "Escape") onClose();
-    };
 
     const handleResize = () => {
       if (Math.abs(window.innerWidth - openWidthRef.current) > 40) {
@@ -109,11 +108,9 @@ export default function DeepDivePopover({
       }
     };
 
-    window.addEventListener("keydown", handleKeyDown);
     window.addEventListener("resize", handleResize);
 
     return () => {
-      window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("resize", handleResize);
     };
   }, [isOpen, onClose]);

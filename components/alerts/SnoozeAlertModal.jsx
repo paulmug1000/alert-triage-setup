@@ -1,6 +1,7 @@
-import React from "react";
+import React, { useEffect, useRef } from "react";
 import Spinner from "../Spinner";
 import DateInput from "../DateInput";
+import { useModalEscape } from "../../hooks/useModalEscape";
 import { useTasks } from "../../contexts/TaskContext";
 import { useTriage } from "../../contexts/TriageContext";
 import { useAppGlobals } from "../../hooks/useAppGlobals";
@@ -36,6 +37,42 @@ export default function SnoozeAlertModal({ onSnoozeUpdated }) {
   const isAdmin = Boolean(user?.isAdmin || user?.role === "Admin");
   const cleanText = (txt) => (isAdmin ? String(txt ?? "") : sanitizeSpreadsheetTerms(stripRowInfo(String(txt ?? ""))));
 
+  const closeModal = () => {
+    setShowTaskModal(false);
+    setTaskModalNote("");
+    setTaskModalSnoozeDate("");
+    setTaskModalSnoozeTime("07:00");
+    setSnoozeModalEditMeta(null);
+    setTaskActionError("");
+  };
+
+  const snoozeBaselineRef = useRef("");
+  const prevOpenRef = useRef(false);
+  useEffect(() => {
+    if (showTaskModal && !prevOpenRef.current) {
+      snoozeBaselineRef.current = JSON.stringify({
+        note: taskModalNote || "",
+        date: taskModalSnoozeDate || "",
+        time: taskModalSnoozeTime || "07:00",
+      });
+    }
+    prevOpenRef.current = Boolean(showTaskModal);
+  }, [showTaskModal, taskModalNote, taskModalSnoozeDate, taskModalSnoozeTime]);
+
+  useModalEscape(Boolean(showTaskModal), closeModal, {
+    isSaving: Boolean(taskModalSubmitting),
+    hasUnsavedChanges: () =>
+      Boolean(
+        showTaskModal &&
+          (taskModalNote.trim() !== "" ||
+            JSON.stringify({
+              note: taskModalNote || "",
+              date: taskModalSnoozeDate || "",
+              time: taskModalSnoozeTime || "07:00",
+            }) !== snoozeBaselineRef.current)
+      ),
+  });
+
   if (!showTaskModal) return null;
 
   const isEditingExisting = Boolean(snoozeModalEditMeta?.fingerprintHash);
@@ -54,15 +91,6 @@ export default function SnoozeAlertModal({ onSnoozeUpdated }) {
       setTaskModalSnoozeDate(iso.slice(0, 10));
       setTaskModalSnoozeTime("07:00");
     }
-  };
-
-  const closeModal = () => {
-    setShowTaskModal(false);
-    setTaskModalNote("");
-    setTaskModalSnoozeDate("");
-    setTaskModalSnoozeTime("07:00");
-    setSnoozeModalEditMeta(null);
-    setTaskActionError("");
   };
 
   const submitSnooze = async () => {

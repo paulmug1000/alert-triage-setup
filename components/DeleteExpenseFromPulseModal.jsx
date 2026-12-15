@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from "react";
 import Spinner from "./Spinner";
 import { useAppGlobals } from "../hooks/useAppGlobals";
+import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../hooks/useModalEscape";
 
 export default function DeleteExpenseFromPulseModal({
   isOpen,
@@ -15,6 +16,11 @@ export default function DeleteExpenseFromPulseModal({
   const [liveCheck, setLiveCheck] = useState(null);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState("");
+
+  useModalEscape(Boolean(isOpen && target), onClose, {
+    isSaving: Boolean(deleting),
+    priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
+  });
 
   const resolvedClientId = useMemo(() => {
     if (target?.clientId) return target.clientId;

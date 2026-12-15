@@ -49,6 +49,9 @@ export const PORTAL_VIEW_ALIAS_MAP = Object.freeze({
   "lead-source-analysis": "leadSourceAnalysis",
   "bookings-pipeline": "leadSourceAnalysis",
   bookingspipeline: "leadSourceAnalysis",
+  help: "help",
+  "help-centre": "help",
+  helpcentre: "help",
 });
 
 export function normalizePortalViewSlug(raw) {
@@ -90,6 +93,7 @@ export const ALL_VIEW_STATE_PARAM_KEYS = Object.freeze([
   "weeks",
   "pl",
   "source",
+  "article",
 ]);
 
 export const VIEW_ALLOWED_PARAM_KEYS = Object.freeze({
@@ -112,6 +116,7 @@ export const VIEW_ALLOWED_PARAM_KEYS = Object.freeze({
   budgetVariance: Object.freeze(["mode", "fy", "month"]),
   scenarios: Object.freeze(["scenario", "mode", "fy", "sort"]),
   leadSourceAnalysis: Object.freeze(["metric", "chart", "months", "endMonth", "breakdown", "weighting", "weeks", "pl", "source"]),
+  help: Object.freeze(["article", "category"]),
 });
 
 const MONTH_NAME_MAP = Object.freeze({

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
+import { useModalEscape } from "../hooks/useModalEscape";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import {
@@ -182,13 +183,48 @@ export default function DirectCostsEditModal({
 
   const close = useCallback(() => { if (!saving) onClose(); }, [saving, onClose]);
 
-  useEffect(() => {
-    const handleKeyDown = (e) => {
-      if (e.key === "Escape") close();
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [close]);
+  const initialDcRef = useRef({
+    description: slot.description || "",
+    amount: stripCurrency(slot.amount),
+    vat: /^[£$€]?\d/.test(String(slot.vat || "")) ? "" : (slot.vat || "No"),
+    date: slot.date || "",
+    daysToPay: slot.daysToPay || 30,
+    status: slot.status || "",
+    transactionId: slot.transactionId || "",
+  });
+
+  const hasFormEdits =
+    description !== initialDcRef.current.description ||
+    amount !== initialDcRef.current.amount ||
+    vat !== initialDcRef.current.vat ||
+    date !== initialDcRef.current.date ||
+    daysToPay !== initialDcRef.current.daysToPay ||
+    status !== initialDcRef.current.status ||
+    transactionId !== initialDcRef.current.transactionId;
+
+  useModalEscape(true, close, {
+    isSaving: Boolean(saving),
+    hasUnsavedChanges: hasFormEdits,
+    onBeforeEscape: () => {
+      if (budgetPrompt) {
+        setBudgetPrompt(null);
+        return true;
+      }
+      if (viewingDetails) {
+        setViewingDetails(false);
+        return true;
+      }
+      if (movingExpense) {
+        setMovingExpense(false);
+        return true;
+      }
+      if (confirmingDelete) {
+        setConfirmingDelete(false);
+        return true;
+      }
+      return false;
+    },
+  });
 
   // If availableJobs wasn't passed, load all confirmed jobs for this client on demand
   useEffect(() => {

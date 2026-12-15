@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect } from "react";
 import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
+import { useModalEscape } from "../hooks/useModalEscape";
 import { toSheetDateFormat, toInputDateFormat, isValidCalendarIsoDate, MIN_INPUT_DATE, MAX_INPUT_DATE } from "../utils/helpers";
 
 const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -141,6 +142,15 @@ export default function OutgoingsEstimateModal({ estimateData, outgoingsData, up
   const [desc, setDesc] = useState("");
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
+
+  useModalEscape(true, onClose, {
+    isSaving: Boolean(saving),
+    hasUnsavedChanges:
+      amount !== "" ||
+      desc !== "" ||
+      selectedMonthIdx !== defaultIdx ||
+      payDate !== defaultPayDate,
+  });
 
   useEffect(() => {
     if (selectedMonth) {

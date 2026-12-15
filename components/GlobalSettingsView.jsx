@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Spinner from "./Spinner";
+import HelpTooltip from "./HelpTooltip";
+import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
 
 const GLOBAL_SECTIONS = [
   { id: "payroll", label: "Payroll / UK tax tables" },
@@ -180,6 +182,19 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
   const [pendingNavAction, setPendingNavAction] = useState(null);
   const [modalSaving, setModalSaving] = useState(false);
   const [modalSaveError, setModalSaveError] = useState("");
+
+  useModalEscape(
+    Boolean(showUnsavedModal),
+    () => {
+      setShowUnsavedModal(false);
+      setPendingNavAction(null);
+      setModalSaveError("");
+    },
+    {
+      priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
+      isSaving: Boolean(modalSaving || saving),
+    }
+  );
 
   const isDirty = useMemo(() => {
     if (!formState || !initialSnapshot) return false;
@@ -642,8 +657,9 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
               <div>
                 <div style={{ marginBottom: "18px", borderBottom: "1px solid #F1F5F9", paddingBottom: "12px", display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "12px" }}>
                   <div>
-                    <h3 style={{ margin: "0 0 4px", fontSize: "18px", fontWeight: "700", color: "#0F172A" }}>
-                      Payroll / UK tax tables
+                    <h3 style={{ margin: "0 0 4px", fontSize: "18px", fontWeight: "700", color: "#0F172A", display: "flex", alignItems: "center", gap: "6px" }}>
+                      <span>Payroll / UK tax tables</span>
+                      <HelpTooltip helpKey="global.payrollTaxTables" isAdmin={effectiveIsAdmin} />
                     </h3>
                     <p style={{ margin: 0, fontSize: "13px", color: "#64748B" }}>
                       Monthly NIC, student loan, pension, and PAYE bands synced to active clients. Rational expressions (for example <code style={{ background: "#F1F5F9", padding: "1px 4px", borderRadius: "4px" }}>50270/12</code>) preserve full unrounded precision.
@@ -783,8 +799,9 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
               <div>
                 <div style={{ marginBottom: "18px", borderBottom: "1px solid #F1F5F9", paddingBottom: "12px", display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "12px" }}>
                   <div>
-                    <h3 style={{ margin: "0 0 4px", fontSize: "18px", fontWeight: "700", color: "#0F172A" }}>
-                      Standard lead sources
+                    <h3 style={{ margin: "0 0 4px", fontSize: "18px", fontWeight: "700", color: "#0F172A", display: "flex", alignItems: "center", gap: "6px" }}>
+                      <span>Standard lead sources</span>
+                      <HelpTooltip helpKey="global.standardLeadSources" isAdmin={effectiveIsAdmin} />
                     </h3>
                     <p style={{ margin: 0, fontSize: "13px", color: "#64748B" }}>
                       Shared baseline lead sources ({formState.standardLeadSources.length} configured; sheet slots 1–29 map to <code style={{ background: "#F1F5F9", padding: "1px 4px", borderRadius: "4px" }}>KeyInfo!G32:G60</code>). Client-specific lead sources in <code style={{ background: "#F1F5F9", padding: "1px 4px", borderRadius: "4px" }}>G63:G72</code> are preserved per client.
@@ -908,8 +925,9 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
               <div>
                 <div style={{ marginBottom: "18px", borderBottom: "1px solid #F1F5F9", paddingBottom: "12px", display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "12px" }}>
                   <div>
-                    <h3 style={{ margin: "0 0 4px", fontSize: "18px", fontWeight: "700", color: "#0F172A" }}>
-                      Default KPI colouring rules
+                    <h3 style={{ margin: "0 0 4px", fontSize: "18px", fontWeight: "700", color: "#0F172A", display: "flex", alignItems: "center", gap: "6px" }}>
+                      <span>Default KPI colouring rules</span>
+                      <HelpTooltip helpKey="global.defaultKpiColourRules" isAdmin={effectiveIsAdmin} />
                     </h3>
                     <p style={{ margin: 0, fontSize: "13px", color: "#64748B" }}>
                       System-wide default thresholds (replacing the parent sheet <code style={{ background: "#F1F5F9", padding: "1px 4px", borderRadius: "4px" }}>Info!A110:B131</code> block) used when resetting or propagating client KPI colouring rules.
@@ -1075,8 +1093,9 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
             {/* ── PROPAGATION SCOPE FOOTER (SHOWN ON ALL GLOBAL SECTIONS) ── */}
             <div style={{ marginTop: "24px", paddingTop: "18px", borderTop: "1px solid #E2E8F0" }}>
               <div style={{ background: "#F8FAFC", borderRadius: "10px", border: "1px solid #E2E8F0", padding: "14px 16px" }}>
-                <div style={{ fontSize: "13px", fontWeight: "700", color: "#0F172A", marginBottom: "6px" }}>
-                  Client propagation options
+                <div style={{ fontSize: "13px", fontWeight: "700", color: "#0F172A", marginBottom: "6px", display: "flex", alignItems: "center", gap: "6px" }}>
+                  <span>Client propagation options</span>
+                  <HelpTooltip helpKey="global.fleetPropagation" isAdmin={effectiveIsAdmin} />
                 </div>
                 <div style={{ fontSize: "12px", color: "#64748B", marginBottom: "10px" }}>
                   Active / setup clients: <strong>{fleetStats.totalActiveClients}</strong> · Matching KPI defaults:{" "}

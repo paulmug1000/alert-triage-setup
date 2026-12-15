@@ -1,5 +1,6 @@
 import React from "react";
 import { formatCurrency } from "../utils/helpers";
+import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../hooks/useModalEscape";
 
 export default function PlaceholderChoiceModal({
   isOpen,
@@ -15,6 +16,11 @@ export default function PlaceholderChoiceModal({
   const itemList = Array.isArray(itemsToPlace) && itemsToPlace.length > 0
     ? itemsToPlace
     : (itemToPlace ? [itemToPlace] : []);
+
+  useModalEscape(Boolean(isOpen && job && itemList.length > 0), onClose, {
+    priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
+  });
+
   if (!isOpen || !job || itemList.length === 0) return null;
 
   const isInvoice = type === "invoice";

@@ -1,6 +1,7 @@
-import React, { useEffect } from "react";
+import React from "react";
 import Spinner from "./Spinner";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../hooks/useModalEscape";
 
 export default function FormulaOverrideConfirmModal({
   isOpen,
@@ -11,16 +12,10 @@ export default function FormulaOverrideConfirmModal({
   onCancel,
   onConfirm,
 }) {
-  useEffect(() => {
-    if (!isOpen) return undefined;
-    const handleKeyDown = (e) => {
-      if (e.key === "Escape" && !saving && typeof onCancel === "function") {
-        onCancel();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, saving, onCancel]);
+  useModalEscape(Boolean(isOpen), () => onCancel?.(), {
+    isSaving: Boolean(saving),
+    priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
+  });
 
   if (!isOpen) return null;
 

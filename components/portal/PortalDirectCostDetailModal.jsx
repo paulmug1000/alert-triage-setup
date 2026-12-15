@@ -1,5 +1,6 @@
-import React, { useState, useEffect, useMemo, useCallback } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
+import { useModalEscape } from "../../hooks/useModalEscape";
 import DateInput from "../DateInput";
 import DeferredSearchInput from "../DeferredSearchInput";
 import PlaceholderPill, { generatePlaceholderExpenseId, isAutoPlaceholder } from "../PlaceholderPill";
@@ -150,6 +151,8 @@ export default function PortalDirectCostDetailModal({
   const [actionBusy, setActionBusy] = useState(false);
   const [actionError, setActionError] = useState("");
   const [actionSuccess, setActionSuccess] = useState("");
+  const editDaysBaselineRef = useRef("");
+  const editSlotBaselineRef = useRef("");
 
   const isContractorsMode = directCostsMode === "Contractors";
 
@@ -206,43 +209,59 @@ export default function PortalDirectCostDetailModal({
     setShowContractorPicker(true);
   }, [selectableMonthlyContractors, availableContractorMonths, item, isAdmin]);
 
-  useEffect(() => {
-    if (!isOpen) return undefined;
-    const handleKeyDown = (e) => {
-      if (e.key === "Escape" && !actionBusy && !showAddContractorModal) {
-        e.stopPropagation();
-        if (pickerMode) {
-          setPickerMode(null);
-          setOverrunPrompt(null);
-        } else if (showContractorPicker) {
-          setShowContractorPicker(false);
-        } else if (removeConfirmJob) {
-          setRemoveConfirmJob(null);
-        } else if (deleteConfirmJob) {
-          setDeleteConfirmJob(null);
-        } else if (isEditingDaysToPay) {
-          setIsEditingDaysToPay(false);
-        } else if (isEditingSlot) {
-          setIsEditingSlot(false);
-        } else {
-          onClose?.();
-        }
+  const isDaysDirty = Boolean(
+    isEditingDaysToPay && String(editDays ?? "") !== editDaysBaselineRef.current
+  );
+  const isSlotDirty = Boolean(
+    isEditingSlot &&
+      JSON.stringify({
+        editJobId,
+        editDesc,
+        editAmount,
+        editVat,
+        editRecDate,
+        editDays,
+        editStatus,
+        editAppId,
+      }) !== editSlotBaselineRef.current
+  );
+
+  useModalEscape(Boolean(isOpen && item), () => onClose?.(), {
+    isSaving: Boolean(actionBusy),
+    hasUnsavedChanges: isDaysDirty || isSlotDirty,
+    onBeforeEscape: () => {
+      if (overrunPrompt) {
+        setOverrunPrompt(null);
+        return true;
       }
-    };
-    window.addEventListener("keydown", handleKeyDown, true);
-    return () => window.removeEventListener("keydown", handleKeyDown, true);
-  }, [
-    isOpen,
-    actionBusy,
-    showAddContractorModal,
-    pickerMode,
-    showContractorPicker,
-    removeConfirmJob,
-    deleteConfirmJob,
-    isEditingDaysToPay,
-    isEditingSlot,
-    onClose,
-  ]);
+      if (pickerMode) {
+        setPickerMode(null);
+        setOverrunPrompt(null);
+        return true;
+      }
+      if (showContractorPicker) {
+        setShowContractorPicker(false);
+        return true;
+      }
+      if (removeConfirmJob) {
+        setRemoveConfirmJob(null);
+        return true;
+      }
+      if (deleteConfirmJob) {
+        setDeleteConfirmJob(null);
+        return true;
+      }
+      if (isEditingDaysToPay && !isDaysDirty) {
+        setIsEditingDaysToPay(false);
+        return true;
+      }
+      if (isEditingSlot && !isSlotDirty) {
+        setIsEditingSlot(false);
+        return true;
+      }
+      return false;
+    },
+  });
 
   const candidateConfirmedJobs = useMemo(() => {
     const allJobs = Object.values(jobsById || {});
@@ -274,14 +293,33 @@ export default function PortalDirectCostDetailModal({
     const primarySlot = balanceSlot || attJob.slots?.[0];
     if (!primarySlot) return;
 
-    setEditJobId(attJob.jobId);
-    setEditDesc(String(primarySlot.desc || ""));
-    setEditAmount(String(primarySlot.amount ?? item?.netAmount ?? ""));
-    setEditVat(String(primarySlot.vat || "Yes") === "No" ? "No" : "Yes");
-    setEditRecDate(toInputDateFormat(primarySlot.recDate || item?.recDate || ""));
-    setEditDays(String(primarySlot.days ?? item?.termsDays ?? 30));
-    setEditStatus(canonicalizeExpenseStatus(primarySlot.status || "") || "");
-    setEditAppId(String(primarySlot.appId || ""));
+    const nextJobId = attJob.jobId;
+    const nextDesc = String(primarySlot.desc || "");
+    const nextAmount = String(primarySlot.amount ?? item?.netAmount ?? "");
+    const nextVat = String(primarySlot.vat || "Yes") === "No" ? "No" : "Yes";
+    const nextRecDate = toInputDateFormat(primarySlot.recDate || item?.recDate || "");
+    const nextDays = String(primarySlot.days ?? item?.termsDays ?? 30);
+    const nextStatus = canonicalizeExpenseStatus(primarySlot.status || "") || "";
+    const nextAppId = String(primarySlot.appId || "");
+
+    setEditJobId(nextJobId);
+    setEditDesc(nextDesc);
+    setEditAmount(nextAmount);
+    setEditVat(nextVat);
+    setEditRecDate(nextRecDate);
+    setEditDays(nextDays);
+    setEditStatus(nextStatus);
+    setEditAppId(nextAppId);
+    editSlotBaselineRef.current = JSON.stringify({
+      editJobId: nextJobId,
+      editDesc: nextDesc,
+      editAmount: nextAmount,
+      editVat: nextVat,
+      editRecDate: nextRecDate,
+      editDays: nextDays,
+      editStatus: nextStatus,
+      editAppId: nextAppId,
+    });
     setIsEditingDaysToPay(false);
     setIsEditingSlot(true);
     setActionError("");
@@ -294,7 +332,9 @@ export default function PortalDirectCostDetailModal({
     if (!primaryAtt) return;
     const balanceSlot = primaryAtt.slots?.find((s) => String(s.status || "").toLowerCase().includes("balance"));
     const primarySlot = balanceSlot || primaryAtt.slots?.[0];
-    setEditDays(String(primarySlot?.days ?? item.termsDays ?? item.daysToPay ?? 30));
+    const nextDays = String(primarySlot?.days ?? item.termsDays ?? item.daysToPay ?? 30);
+    setEditDays(nextDays);
+    editDaysBaselineRef.current = nextDays;
     setIsEditingSlot(false);
     setIsEditingDaysToPay(true);
     setActionError("");

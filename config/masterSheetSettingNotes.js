@@ -9,7 +9,7 @@ export const MASTER_SHEET_SETTING_NOTES = {
   "main.vatRate": [
     {
       source: "KeyInfo!B9",
-      text: "NOT USED YET"
+      text: "Stores the default standard VAT rate (for example, 20%) used for tax/VAT estimates and configuration."
     }
   ],
   "main.contractorsHandling": [
@@ -96,8 +96,8 @@ export const MASTER_SHEET_SETTING_NOTES = {
   ],
   "main.invoiceMethod": [
     {
-      source: "Calcs!X1",
-      text: "Calcs!X (Accrual Output VAT on Invoices for the Month)\nSums Invoice 1 VAT (ConfCalcs!GE) for all rows where the invoice sent month (ConfCalcs!GF to GG) matches this calendar month. Because GG is locked to the invoice issue month, this records output VAT in the exact month the invoice was raised."
+      source: "KeyInfo!F8",
+      text: "Controls whether accounting invoices are imported and compared as whole invoices (\"Whole\", one row per invoice) or broken down by individual line items (\"Lines\") in InvAppList and invoice comparison."
     }
   ],
   "main.profitSharePercent": [
@@ -124,6 +124,12 @@ export const MASTER_SHEET_SETTING_NOTES = {
     {
       source: "Cash!B8",
       text: "13-Mar: Determine any profit-share payments from previous financial year that will be paid during first FY of dashboard"
+    }
+  ],
+  "accounting.rechargedExpenses": [
+    {
+      source: "Outgoings!E225:E226",
+      text: "Controls Outgoings!E226 (=IF(KeyInfo!$D$21=\"\", 1, KeyInfo!$D$21)) and Outgoings!E225 (=E226). Set to 100% (1) when pass-through recharged expenses are coded to Cost of Sales in accounting software, or 0% (0) when they sit inside Overhead expense categories."
     }
   ],
   "KeyInfo!D21": [
@@ -163,13 +169,13 @@ export const MASTER_SHEET_SETTING_NOTES = {
   "main.excelAzureAuth": [
     {
       source: "KeyInfo!W33",
-      text: "See instructions in Pulse documentation (EXCEL PIPELINE AZURE SETUP) to get Tenant ID, Client ID and Client Secret\nThen run \"findExcelFieldsUI\" in script file 6 to get the Drive ID and File ID"
+      text: "Configure Tenant ID, Client ID, and Client Secret via the Excel integration setup in PMA Integrations / Settings (see EXCEL PIPELINE AZURE SETUP). Drive ID and File ID can be linked directly through Microsoft OAuth or retrieved via Microsoft Graph Explorer."
     }
   ],
   "main.excelDriveAndFileId": [
     {
       source: "KeyInfo!W36",
-      text: "Run \"findExcelFieldsUI\" in script file 6 to get the Drive ID and File ID\n\n----\n\nOR:\n\nStep 1: Generate the API URL in your Browser\nYou can use your browser to run the encoding logic instantly.\n\nOpen a new tab in your web browser (Chrome, Edge, Firefox, etc.).\n\nPress F12 to open the Developer Tools, and click on the Console tab.\n\nPaste the following JavaScript snippet into the console and press Enter:\n\nJavaScript\nconst url = \"    INSERT URL OF FILE      \";\nconst encoded = \"u!\" + btoa(url).replace(/=/g, '').replace(/\\//g, '_').replace(/\\+/g, '-');\nconsole.log(\"https://graph.microsoft.com/v1.0/shares/\" + encoded + \"/driveItem\");\n\nThis will print a complete [https://graph.microsoft.com/](https://graph.microsoft.com/)... URL directly in your console. Copy that resulting URL.\n\nStep 2: Fetch the IDs using Microsoft Graph Explorer\nNow you just need to query that URL using Microsoft's official testing tool.\n\nGo to Microsoft Graph Explorer.\n\nOn the left side, click Sign in to Graph Explorer and sign in with your Microsoft/SharePoint account (the one that has access to the file).\n\nAt the top of the page, ensure the HTTP method dropdown is set to GET.\n\nPaste the URL you copied from your browser console in Step 1 into the query input box.\n\nClick the Run query button.\n\nStep 3: Read your IDs\nScroll down to the Response preview box at the bottom of the page. You will see a JSON response. You can find your IDs right there:\n\nLook for \"id\": \"...\" — this is your File ID.\n\nLook for the \"parentReference\" block, inside it you will find \"driveId\": \"...\" — this is your Drive ID."
+      text: "Link the Excel file via PMA Integrations / Settings (Microsoft OAuth) to populate Drive ID and File ID automatically.\n\nManual fallback:\n\nStep 1: Generate the API URL in your Browser\nOpen a new tab in your web browser (Chrome, Edge, Firefox, etc.), press F12 to open Developer Tools, click Console, and run:\n\nconst url = \"    INSERT URL OF FILE      \";\nconst encoded = \"u!\" + btoa(url).replace(/=/g, '').replace(/\\//g, '_').replace(/\\+/g, '-');\nconsole.log(\"https://graph.microsoft.com/v1.0/shares/\" + encoded + \"/driveItem\");\n\nStep 2: Fetch the IDs using Microsoft Graph Explorer\nSign in to Microsoft Graph Explorer with your Microsoft/SharePoint account, set HTTP method to GET, paste the printed URL, and click Run query.\n\nStep 3: Read your IDs\nIn the JSON response:\n- \"id\": \"...\" is your File ID.\n- \"parentReference.driveId\": \"...\" is your Drive ID."
     }
   ],
   "main.crmFrequency": [
@@ -225,7 +231,7 @@ export const MASTER_SHEET_SETTING_NOTES = {
   "accounting.manualCategoryTracking": [
     {
       source: "KeyInfo!AW1",
-      text: "Run function \"refreshAccountingToolChartOfAccounts\" to populate this column"
+      text: "Use the \"Fetch updated chart of accounts\" button in PMA Settings to refresh this list natively from the accounting integration."
     },
     {
       source: "KeyInfo!C8",
@@ -507,7 +513,7 @@ export const MASTER_SHEET_SETTING_NOTES = {
   "automation.exp.defaultDirectCostDetails": [
     {
       source: "DataChgAlert!D105",
-      text: "This is the default direct cost invoicing approach - i.e. how the expenses \"gap\" automation assumes the expense invoices will be received.  Note that \"even split\" will split revenue evenly across the months of the project."
+      text: "This is the default direct cost invoicing approach - i.e. how the expenses \"gap\" automation assumes the expense invoices will be received. Note that \"even split\" will split direct costs evenly across the months of the project."
     }
   ],
   "automation.exp.defaultRetainerExpenseDate": [

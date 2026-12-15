@@ -1,6 +1,7 @@
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Spinner from "../Spinner";
 import DateInput from "../DateInput";
+import { useModalEscape } from "../../hooks/useModalEscape";
 import { useTasks } from "../../contexts/TaskContext";
 import { useTriage } from "../../contexts/TriageContext";
 import {
@@ -51,6 +52,33 @@ export default function SnoozedAlertsTabView({
   const [bulkSnoozeDate, setBulkSnoozeDate] = useState(() => computeSnoozePresetIso("1_week").slice(0, 10));
   const [bulkSnoozeTime, setBulkSnoozeTime] = useState("07:00");
   const [bulkSnoozeNote, setBulkSnoozeNote] = useState("");
+  const bulkBaselineRef = useRef("");
+  const prevBulkOpenRef = useRef(false);
+
+  useEffect(() => {
+    if (showBulkDateModal && !prevBulkOpenRef.current) {
+      bulkBaselineRef.current = JSON.stringify({
+        date: bulkSnoozeDate || "",
+        time: bulkSnoozeTime || "07:00",
+        note: bulkSnoozeNote || "",
+      });
+    }
+    prevBulkOpenRef.current = Boolean(showBulkDateModal);
+  }, [showBulkDateModal, bulkSnoozeDate, bulkSnoozeTime, bulkSnoozeNote]);
+
+  useModalEscape(Boolean(showBulkDateModal), () => setShowBulkDateModal(false), {
+    isSaving: Boolean(bulkBusy),
+    hasUnsavedChanges: () =>
+      Boolean(
+        showBulkDateModal &&
+          (bulkSnoozeNote.trim() !== "" ||
+            JSON.stringify({
+              date: bulkSnoozeDate || "",
+              time: bulkSnoozeTime || "07:00",
+              note: bulkSnoozeNote || "",
+            }) !== bulkBaselineRef.current)
+      ),
+  });
 
   const cleanText = useCallback(
     (txt) => {

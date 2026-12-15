@@ -1,6 +1,7 @@
-import React, { useEffect } from "react";
+import React from "react";
 import Spinner from "./Spinner";
 import { useModalScrollLock } from "../hooks/useModalScrollLock";
+import { useModalEscape } from "../hooks/useModalEscape";
 
 export function formatReconMoney(val, symbol = "£") {
   if (val === null || val === undefined || !Number.isFinite(Number(val))) return "—";
@@ -188,17 +189,7 @@ export default function BankReconDetailModal({
   onRefresh = null,
 }) {
   useModalScrollLock();
-
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleKey = (e) => {
-      if (e.key === "Escape") {
-        onClose?.();
-      }
-    };
-    window.addEventListener("keydown", handleKey);
-    return () => window.removeEventListener("keydown", handleKey);
-  }, [isOpen, onClose]);
+  useModalEscape(Boolean(isOpen), () => onClose?.());
 
   if (!isOpen) return null;
 

@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
+import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../hooks/useModalEscape";
 
 /**
  * CellNoteIndicator
@@ -17,14 +18,9 @@ export default function CellNoteIndicator({
   const [isHovered, setIsHovered] = useState(false);
   const hasNote = Boolean(note && String(note).trim());
 
-  useEffect(() => {
-    if (!isHovered) return undefined;
-    const handleKey = (e) => {
-      if (e.key === "Escape") setIsHovered(false);
-    };
-    window.addEventListener("keydown", handleKey, true);
-    return () => window.removeEventListener("keydown", handleKey, true);
-  }, [isHovered]);
+  useModalEscape(Boolean(hasNote && isHovered), () => setIsHovered(false), {
+    priority: MODAL_ESCAPE_PRIORITY.POPOVER,
+  });
 
   if (!hasNote && !showAddOnHover) {
     return null;

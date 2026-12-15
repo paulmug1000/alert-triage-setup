@@ -2,6 +2,7 @@ import React, { useState, useMemo, useRef, useEffect } from "react";
 import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
+import { useModalEscape } from "../hooks/useModalEscape";
 import SplitMonthCard from "./SplitMonthCard";
 import InvoiceCostMonthControl from "./InvoiceCostMonthControl";
 import { formatSplitString, extractSplitMonths } from "../services/splitHelper";
@@ -128,6 +129,36 @@ export default function JobsNewJobModal({
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const defaultDaysAppliedRef = useRef(false);
+  const initialSnapshotRef = useRef("");
+
+  const serializeNewJobDraft = (invList, expList, splitVal, lockedVal) =>
+    JSON.stringify({
+      client,
+      jobName,
+      projectCode,
+      projectRetainer,
+      isVariableRetainer,
+      status,
+      likelihood,
+      revenue,
+      hasRechargedExpenses,
+      rechargedExpenses,
+      directCosts,
+      vat,
+      dateConfirmed,
+      startDate,
+      endDate,
+      noEndDate,
+      productLine,
+      leadSource,
+      showInvoicesSection,
+      invoices: (invList || []).map(({ id, ...rest }) => rest),
+      showExpensesSection,
+      expenses: (expList || []).map(({ id, ...rest }) => rest),
+      enableSplit: Boolean(splitVal),
+      lockedMonths: lockedVal || {},
+    });
 
   // Fetch client's default days to pay from DataChgAlert!B52 (Master Sheet)
   useEffect(() => {
@@ -147,6 +178,7 @@ export default function JobsNewJobModal({
         const data = await res.json();
         if (isMounted && data?.success && typeof data.defaultDaysToPay === "number") {
           const defDays = data.defaultDaysToPay;
+          defaultDaysAppliedRef.current = true;
           setClientDefaultDays(defDays);
           setInvoices(prev => prev.map(inv => (inv.daysToPay === 30 || inv.daysToPay === "" || inv.daysToPay === undefined) ? { ...inv, daysToPay: defDays } : inv));
           setExpenses(prev => prev.map(exp => (exp.daysToPay === 30 || exp.daysToPay === "" || exp.daysToPay === undefined) ? { ...exp, daysToPay: defDays } : exp));
@@ -277,6 +309,22 @@ export default function JobsNewJobModal({
   const [lockedMonths, setLockedMonths] = useState({});
   const lockedMonthsRef = useRef(lockedMonths);
   lockedMonthsRef.current = lockedMonths;
+
+  if (!initialSnapshotRef.current) {
+    initialSnapshotRef.current = serializeNewJobDraft(invoices, expenses, enableSplit, lockedMonths);
+  }
+  useEffect(() => {
+    if (defaultDaysAppliedRef.current) {
+      defaultDaysAppliedRef.current = false;
+      initialSnapshotRef.current = serializeNewJobDraft(invoices, expenses, enableSplit, lockedMonths);
+    }
+  });
+
+  useModalEscape(true, onClose, {
+    isSaving: Boolean(saving),
+    hasUnsavedChanges: () =>
+      serializeNewJobDraft(invoices, expenses, enableSplit, lockedMonths) !== initialSnapshotRef.current,
+  });
 
   const parseModalDate = (dStr) => {
     if (!dStr) return null;

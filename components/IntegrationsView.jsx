@@ -6,6 +6,7 @@ import Skeleton, { PmaIntegrationsSkeleton } from "./Skeleton";
 import GoogleSheetLinkModal from "./integrations/GoogleSheetLinkModal";
 import ExcelLinkModal from "./integrations/ExcelLinkModal";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
 
 // ============================================================================
 // CONFIGURATION & METADATA FOR CRM INTEGRATIONS
@@ -157,6 +158,11 @@ export default function IntegrationsView({
   const [excelModalClient, setExcelModalClient] = useState(null);
   const [disconnectDialog, setDisconnectDialog] = useState(null);
   const [redirectingKey, setRedirectingKey] = useState(null);
+
+  useModalEscape(Boolean(disconnectDialog), () => setDisconnectDialog(null), {
+    priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
+    isSaving: Boolean(disconnectDialog?.loading),
+  });
 
   const highlightedRef = useRef(null);
   const onStatusRefreshRef = useRef(onStatusRefresh);

@@ -1,7 +1,9 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
+import { useModalEscape } from "../../hooks/useModalEscape";
 import { PerformanceSkeleton } from "../Skeleton";
 import PortalErrorCard from "./PortalErrorCard";
+import HelpTooltip from "../HelpTooltip";
 import {
   formatMoney as universalFormatMoney,
   getCurrencySymbol,
@@ -110,21 +112,18 @@ function BreakdownTablePopover({
     setSortDir("desc");
   }, [popover]);
 
+  useModalEscape(Boolean(mounted && popover), onClose);
+
   useEffect(() => {
     if (!popover) return undefined;
     openWidthRef.current = window.innerWidth;
-    const onKeyDown = (e) => {
-      if (e.key === "Escape") onClose();
-    };
     const onResize = () => {
       if (Math.abs(window.innerWidth - openWidthRef.current) > 40) {
         onClose();
       }
     };
-    window.addEventListener("keydown", onKeyDown);
     window.addEventListener("resize", onResize);
     return () => {
-      window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("resize", onResize);
     };
   }, [popover, onClose]);
@@ -1790,8 +1789,9 @@ export default function LeadSourceAnalysisView({
             width: "100%",
           }}
         >
-          <h2 style={{ fontSize: "1.4rem", fontWeight: 700, color: "#0047AB", margin: 0, fontFamily: "var(--font-pulse-sans)" }}>
-            Bookings &amp; pipeline
+          <h2 style={{ fontSize: "1.4rem", fontWeight: 700, color: "#0047AB", margin: 0, fontFamily: "var(--font-pulse-sans)", display: "flex", alignItems: "center", gap: "8px" }}>
+            <span>Bookings &amp; pipeline</span>
+            <HelpTooltip scope="portal" helpKey="leadSource.overview" />
           </h2>
 
           <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>

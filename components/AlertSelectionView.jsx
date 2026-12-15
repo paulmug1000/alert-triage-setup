@@ -28,6 +28,7 @@ import { useTasks } from "../contexts/TaskContext";
 import { useTriage } from "../contexts/TriageContext";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useAuth } from "../hooks/useAuth";
+import { useModalEscape } from "../hooks/useModalEscape";
 import { ADMIN_ONLY_ALERT_TYPES, KNOWN_PROACTIVE_ALERT_TYPES, INFO_ALERT_TYPE_ORDER, PROACTIVE_ALERT_TYPE_ORDER, ALERT_PRIORITY_TIERS, ALERT_PRIORITY_META, getAlertPriorityTier, computeSnoozePresetIso, formatSnoozePresetShortDate, formatAlertNoteDate, groupAlertsDeterministically, getProactiveAlertBulkKey, stripRowInfo, sanitizeSpreadsheetTerms, parseRetroactiveOutgoingsDetail, parseUnreceivedExpensesDetail, parseStaleExpenseDetail, parseInfoAlertDetail, getInfoCardTitle, getProactiveCardTitle, filterAnalysisResultsForAlert, getNoActionAnalysisBanner, getCleanPLCategoryName, getAlertJobTarget, formatSeenTimestamp, formatLikelihood, parseRevenueMismatchDetail, parseDirectCostsMismatchDetail, toInputDateFormat, parseSheetDate, toSheetDateFormat, isNoEndDateSentinel, formatJobEndDateDisplay, isStaleInvoiceSuppressedByRetainerAlert, isCreditNoteAlert, formatSignedGbp } from "../utils/helpers";
 
 const RICH_NOACTION_FLAG_GROUP = {
@@ -327,6 +328,94 @@ export default function AlertSelectionView({
     infoBulkTaskNote, setInfoBulkTaskNote, infoBulkTaskSnoozeDate, setInfoBulkTaskSnoozeDate,
     infoBulkTaskSnoozeTime, setInfoBulkTaskSnoozeTime
   } = useBulkActions();
+
+  const infoBulkBaseRef = React.useRef("");
+  const prevInfoBulkRef = React.useRef(false);
+  useEffect(() => {
+    if (showInfoBulkTaskModal && !prevInfoBulkRef.current) {
+      infoBulkBaseRef.current = JSON.stringify({
+        note: infoBulkTaskNote || "",
+        date: infoBulkTaskSnoozeDate || "",
+        time: infoBulkTaskSnoozeTime || "07:00",
+      });
+    }
+    prevInfoBulkRef.current = Boolean(showInfoBulkTaskModal);
+  }, [showInfoBulkTaskModal, infoBulkTaskNote, infoBulkTaskSnoozeDate, infoBulkTaskSnoozeTime]);
+
+  const proactiveBulkBaseRef = React.useRef("");
+  const prevProactiveBulkRef = React.useRef(false);
+  useEffect(() => {
+    if (showProactiveBulkTaskModal && !prevProactiveBulkRef.current) {
+      proactiveBulkBaseRef.current = JSON.stringify({
+        note: proactiveBulkTaskNote || "",
+        date: proactiveBulkTaskSnoozeDate || "",
+        time: proactiveBulkTaskSnoozeTime || "07:00",
+      });
+    }
+    prevProactiveBulkRef.current = Boolean(showProactiveBulkTaskModal);
+  }, [showProactiveBulkTaskModal, proactiveBulkTaskNote, proactiveBulkTaskSnoozeDate, proactiveBulkTaskSnoozeTime]);
+
+  const bulkTaskBaseRef = React.useRef("");
+  const prevBulkTaskRef = React.useRef(false);
+  useEffect(() => {
+    if (showBulkTaskModal && !prevBulkTaskRef.current) {
+      bulkTaskBaseRef.current = JSON.stringify({
+        note: bulkTaskNote || "",
+        date: bulkTaskSnoozeDate || "",
+        time: bulkTaskSnoozeTime || "07:00",
+      });
+    }
+    prevBulkTaskRef.current = Boolean(showBulkTaskModal);
+  }, [showBulkTaskModal, bulkTaskNote, bulkTaskSnoozeDate, bulkTaskSnoozeTime]);
+
+  useModalEscape(Boolean(showInfoBulkTaskModal), () => setShowInfoBulkTaskModal(false), {
+    isSaving: Boolean(infoBulkSubmitting),
+    hasUnsavedChanges: () =>
+      Boolean(
+        showInfoBulkTaskModal &&
+          (infoBulkTaskNote.trim() !== "" ||
+            JSON.stringify({
+              note: infoBulkTaskNote || "",
+              date: infoBulkTaskSnoozeDate || "",
+              time: infoBulkTaskSnoozeTime || "07:00",
+            }) !== infoBulkBaseRef.current)
+      ),
+  });
+
+  useModalEscape(Boolean(showProactiveBulkTaskModal), () => setShowProactiveBulkTaskModal(false), {
+    isSaving: Boolean(proactiveBulkSubmitting),
+    hasUnsavedChanges: () =>
+      Boolean(
+        showProactiveBulkTaskModal &&
+          (proactiveBulkTaskNote.trim() !== "" ||
+            JSON.stringify({
+              note: proactiveBulkTaskNote || "",
+              date: proactiveBulkTaskSnoozeDate || "",
+              time: proactiveBulkTaskSnoozeTime || "07:00",
+            }) !== proactiveBulkBaseRef.current)
+      ),
+  });
+
+  useModalEscape(Boolean(showBulkIgnoreModal), () => setShowBulkIgnoreModal(false), {
+    isSaving: Boolean(bulkSubmitting),
+    hasUnsavedChanges: Boolean(bulkIgnoreReason.trim() || bulkReviewAfterDate),
+  });
+
+  useModalEscape(Boolean(showBulkTaskModal), () => setShowBulkTaskModal(false), {
+    isSaving: Boolean(bulkSubmitting),
+    hasUnsavedChanges: () =>
+      Boolean(
+        showBulkTaskModal &&
+          (bulkTaskNote.trim() !== "" ||
+            JSON.stringify({
+              note: bulkTaskNote || "",
+              date: bulkTaskSnoozeDate || "",
+              time: bulkTaskSnoozeTime || "07:00",
+            }) !== bulkTaskBaseRef.current)
+      ),
+  });
+
+  useModalEscape(Boolean(autoLogModalAlert), () => setAutoLogModalAlert(null));
 
   const isNoActionResolved = (na, resolvedSet = resolvedNoActionFlags) => {
     if (!resolvedSet || resolvedSet.size === 0) return false;
@@ -3153,7 +3242,7 @@ export default function AlertSelectionView({
 
             {/* Info bulk snooze modal */}
             {showInfoBulkTaskModal && (
-              <div style={styles.modalOverlay} onClick={e => { if (e.target === e.currentTarget) setShowInfoBulkTaskModal(false); }}>
+              <div style={styles.modalOverlay} onClick={e => { if (e.target === e.currentTarget && !infoBulkSubmitting) setShowInfoBulkTaskModal(false); }}>
                 <div style={styles.modalCard}>
                   <h3 style={styles.modalTitle}>Snooze {infoBulkSelected.size} alert{infoBulkSelected.size !== 1 ? "s" : ""}</h3>
                   <p style={styles.modalSubtitle}>Snoozed alerts move to the Snoozed tab and are shared with everyone assigned to this client. They will return automatically when the snooze date arrives.</p>
@@ -3179,7 +3268,7 @@ export default function AlertSelectionView({
                     )}
                   </div>
                   <div style={styles.modalButtons}>
-                    <button className="triage-btn" onClick={() => setShowInfoBulkTaskModal(false)} style={styles.buttonSecondary}>Cancel</button>
+                    <button className="triage-btn" disabled={infoBulkSubmitting} onClick={() => setShowInfoBulkTaskModal(false)} style={styles.buttonSecondary}>Cancel</button>
                     <button className="triage-btn" onClick={infoBulkCreateTasks} disabled={infoBulkSubmitting || !infoBulkTaskSnoozeDate}
                       style={{
                         background: "#d97706", color: "white", border: "none",
@@ -4883,7 +4972,7 @@ export default function AlertSelectionView({
 
         {/* Proactive bulk snooze modal */}
         {showProactiveBulkTaskModal && (
-          <div style={styles.modalOverlay} onClick={e => { if (e.target === e.currentTarget) setShowProactiveBulkTaskModal(false); }}>
+          <div style={styles.modalOverlay} onClick={e => { if (e.target === e.currentTarget && !proactiveBulkSubmitting) setShowProactiveBulkTaskModal(false); }}>
             <div style={styles.modalCard}>
               <h3 style={styles.modalTitle}>Snooze {proactiveBulkSelected.size} alert{proactiveBulkSelected.size !== 1 ? "s" : ""}</h3>
               <p style={styles.modalSubtitle}>Snoozed alerts move to the Snoozed tab and are shared with everyone assigned to this client. They will return automatically when the snooze date arrives.</p>
@@ -4909,7 +4998,7 @@ export default function AlertSelectionView({
                 )}
               </div>
               <div style={styles.modalButtons}>
-                <button className="triage-btn" onClick={() => setShowProactiveBulkTaskModal(false)} style={styles.buttonSecondary}>Cancel</button>
+                <button className="triage-btn" disabled={proactiveBulkSubmitting} onClick={() => setShowProactiveBulkTaskModal(false)} style={styles.buttonSecondary}>Cancel</button>
                 <button className="triage-btn" onClick={proactiveBulkCreateTasks} disabled={proactiveBulkSubmitting || !proactiveBulkTaskSnoozeDate}
                   style={{
                     background: "#d97706", color: "white", border: "none",
@@ -4925,7 +5014,7 @@ export default function AlertSelectionView({
 
         {/* Bulk ignore modal */}
         {showBulkIgnoreModal && (
-          <div style={styles.modalOverlay} onClick={e => { if (e.target === e.currentTarget) setShowBulkIgnoreModal(false); }}>
+          <div style={styles.modalOverlay} onClick={e => { if (e.target === e.currentTarget && !bulkSubmitting) setShowBulkIgnoreModal(false); }}>
             <div style={styles.modalCard}>
               <h3 style={styles.modalTitle}>Ignore {bulkSelected.size} alert{bulkSelected.size !== 1 ? "s" : ""}</h3>
               <p style={styles.modalSubtitle}>These alerts will be marked as ignored and removed from future triage runs.</p>
@@ -4951,7 +5040,7 @@ export default function AlertSelectionView({
                 )}
               </div>
               <div style={styles.modalButtons}>
-                <button className="triage-btn" onClick={() => setShowBulkIgnoreModal(false)} style={styles.buttonSecondary}>Cancel</button>
+                <button className="triage-btn" disabled={bulkSubmitting} onClick={() => setShowBulkIgnoreModal(false)} style={styles.buttonSecondary}>Cancel</button>
                 <button className="triage-btn" onClick={bulkIgnore} disabled={bulkSubmitting}
                   style={{
                     background: "#dc2626", color: "white", border: "none", borderRadius: "6px",
@@ -4967,7 +5056,7 @@ export default function AlertSelectionView({
 
         {/* Bulk snooze modal */}
         {showBulkTaskModal && (
-          <div style={styles.modalOverlay} onClick={e => { if (e.target === e.currentTarget) setShowBulkTaskModal(false); }}>
+          <div style={styles.modalOverlay} onClick={e => { if (e.target === e.currentTarget && !bulkSubmitting) setShowBulkTaskModal(false); }}>
             <div style={styles.modalCard}>
               <h3 style={styles.modalTitle}>Snooze {bulkSelected.size} alert{bulkSelected.size !== 1 ? "s" : ""}</h3>
               <p style={styles.modalSubtitle}>Snoozed alerts move to the Snoozed tab and are shared with everyone assigned to this client. They will return automatically when the snooze date arrives.</p>
@@ -4993,7 +5082,7 @@ export default function AlertSelectionView({
                 )}
               </div>
               <div style={styles.modalButtons}>
-                <button className="triage-btn" onClick={() => setShowBulkTaskModal(false)} style={styles.buttonSecondary}>Cancel</button>
+                <button className="triage-btn" disabled={bulkSubmitting} onClick={() => setShowBulkTaskModal(false)} style={styles.buttonSecondary}>Cancel</button>
                 <button className="triage-btn" onClick={bulkCreateTasks} disabled={bulkSubmitting || !bulkTaskSnoozeDate}
                   style={{
                     background: "#d97706", color: "white", border: "none",

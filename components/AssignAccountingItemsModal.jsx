@@ -7,6 +7,7 @@ import ExpenseDetailsModal from "./ExpenseDetailsModal";
 import { getStatusPill, sanitizeSpreadsheetTerms } from "../utils/helpers";
 import { useOptionalAppGlobals } from "../hooks/useAppGlobals";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
+import { useModalEscape } from "../hooks/useModalEscape";
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
@@ -388,17 +389,21 @@ export default function AssignAccountingItemsModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, itemType]);
 
-  // Escape key handler
-  useEffect(() => {
-    if (!isOpen) return;
-    const onKeyDown = (e) => {
-      if (e.key === "Escape" && !saving && !movingKey) {
-        onClose?.();
+  useModalEscape(Boolean(isOpen), () => onClose?.(), {
+    isSaving: Boolean(saving || movingKey),
+    hasUnsavedChanges: () => pendingAssignKeys.size + pendingUnassignKeys.size > 0,
+    onBeforeEscape: () => {
+      if (overrunPrompt) {
+        setOverrunPrompt(null);
+        return true;
       }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isOpen, saving, movingKey, onClose]);
+      if (confirmMoveKey) {
+        setConfirmMoveKey(null);
+        return true;
+      }
+      return false;
+    },
+  });
 
   const handleLookbackChange = (months) => {
     setLookbackMonths(months);

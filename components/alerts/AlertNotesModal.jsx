@@ -3,6 +3,7 @@ import Spinner from "../Spinner";
 import { useTasks } from "../../contexts/TaskContext";
 import { useTriage } from "../../contexts/TriageContext";
 import { useAppGlobals } from "../../hooks/useAppGlobals";
+import { useModalEscape } from "../../hooks/useModalEscape";
 import {
   formatAlertNoteDate,
   getReadableAlertTypeLabel,
@@ -71,16 +72,10 @@ export default function AlertNotesModal() {
     }
   }, [notesModalTarget, getAlertNotesForItem, updateLocalAlertNotes]);
 
-  useEffect(() => {
-    if (!notesModalTarget) return undefined;
-    const onKeyDown = (e) => {
-      if (e.key === "Escape" && !submitting) {
-        setNotesModalTarget(null);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [notesModalTarget, submitting, setNotesModalTarget]);
+  useModalEscape(Boolean(notesModalTarget), () => setNotesModalTarget(null), {
+    isSaving: Boolean(submitting),
+    hasUnsavedChanges: !isReadOnly && noteInput.trim() !== "",
+  });
 
   if (!notesModalTarget) return null;
 

@@ -1,6 +1,7 @@
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
+import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
 
 export default function EditSetupProcessView({ onBack, user, isAdmin }) {
   const [loading, setLoading] = useState(true);
@@ -37,6 +38,39 @@ export default function EditSetupProcessView({ onBack, user, isAdmin }) {
 
   // Reset to Defaults Modal state
   const [isResetModalOpen, setIsResetModalOpen] = useState(false);
+  const initialAddPhaseRef = useRef("phase_1");
+
+  useModalEscape(Boolean(isAddModalOpen), () => setIsAddModalOpen(false), {
+    isSaving: Boolean(saving),
+    hasUnsavedChanges:
+      newStepTitle !== "" ||
+      newStepDescription !== "" ||
+      newStepAutoCompletable !== false ||
+      newStepPosition !== "end" ||
+      addPhaseId !== initialAddPhaseRef.current,
+  });
+
+  useModalEscape(Boolean(isEditModalOpen && editingTask), () => setIsEditModalOpen(false), {
+    isSaving: Boolean(saving),
+    hasUnsavedChanges: Boolean(
+      editingTask &&
+      (editStepTitle !== (editingTask.title || "") ||
+        editStepPhaseId !== (editingTask.phaseId || "phase_1") ||
+        editStepDescription !== (editingTask.description || "") ||
+        editStepAutoCompletable !== Boolean(editingTask.autoCompletable) ||
+        editStepActive !== (editingTask.active !== false))
+    ),
+  });
+
+  useModalEscape(Boolean(isDeleteModalOpen && deletingTask), () => setIsDeleteModalOpen(false), {
+    priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
+    isSaving: Boolean(saving),
+  });
+
+  useModalEscape(Boolean(isResetModalOpen), () => setIsResetModalOpen(false), {
+    priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
+    isSaving: Boolean(saving),
+  });
 
   // Load template from API
   const loadTemplate = useCallback(async (force = false) => {
@@ -138,6 +172,7 @@ export default function EditSetupProcessView({ onBack, user, isAdmin }) {
 
   // Open Add Step modal
   const handleOpenAddModal = (phaseId = "phase_1") => {
+    initialAddPhaseRef.current = phaseId;
     setAddPhaseId(phaseId);
     setNewStepTitle("");
     setNewStepDescription("");

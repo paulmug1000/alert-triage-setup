@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
+import { useModalEscape } from "../hooks/useModalEscape";
 
 /**
  * CellNoteModal
@@ -30,6 +31,11 @@ export default function CellNoteModal({
       setSaving(false);
     }
   }, [isOpen, initialNote]);
+
+  useModalEscape(Boolean(isOpen), onClose, {
+    isSaving: Boolean(saving),
+    hasUnsavedChanges: !readOnly && noteValue !== (initialNote || ""),
+  });
 
   if (!isOpen) return null;
 

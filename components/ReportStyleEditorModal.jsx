@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import Spinner from "./Spinner";
+import { useModalEscape } from "../hooks/useModalEscape";
 
 const TEXT_COLOR_SWATCHES = [
   { hex: "#ffffff", label: "White" },
@@ -247,6 +248,11 @@ export default function ReportStyleEditorModal({
   }, [blocks, originalBlocksParsed]);
 
   const hasUnsavedChanges = dirtyRanges.size > 0;
+
+  useModalEscape(Boolean(isOpen), onClose, {
+    isSaving: Boolean(saving || resetting),
+    hasUnsavedChanges,
+  });
 
   // Determine which cells in the active block are covered by conditional formatting
   const cfCoordsSet = useMemo(() => {

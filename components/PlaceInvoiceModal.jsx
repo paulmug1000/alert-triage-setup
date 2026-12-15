@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
+import { useModalEscape } from "../hooks/useModalEscape";
 import InvoiceCostMonthControl from "./InvoiceCostMonthControl";
 import { extractSplitMonths } from "../services/splitHelper";
 import { isPlaceholderInvoice, isDraftInvoice, isVariableRetainerRow, parseSheetDate, isNoEndDateSentinel } from "../utils/helpers";
@@ -242,6 +243,45 @@ export default function PlaceInvoiceModal({
   const [updateJobName, setUpdateJobName] = useState(false);
   const [newJobName, setNewJobName] = useState(String(job?.jobName || ""));
   const [validationError, setValidationError] = useState("");
+  const baselineRef = useRef("");
+
+  const serializePlaceInvoiceState = (
+    rechMap,
+    exChoice,
+    rechMode,
+    remChoice,
+    varChoice,
+    credChoice,
+    dateMismatch,
+    updClient,
+    updJob,
+    jobNm
+  ) =>
+    JSON.stringify({
+      perInvoiceRech: Object.keys(rechMap || {})
+        .sort()
+        .map((k) => {
+          const v = rechMap[k] || {};
+          return [
+            k,
+            {
+              selectedLineIndices: Array.from(v.selectedLineIndices || []).sort((a, b) => a - b),
+              hasRechargedExpenses: Boolean(v.hasRechargedExpenses),
+              ofWhichRechgd: String(v.ofWhichRechgd || ""),
+              costMonth: String(v.costMonth || ""),
+            },
+          ];
+        }),
+      excessChoice: exChoice,
+      rechargedUpdateMode: rechMode,
+      remainingExcessChoice: remChoice,
+      varRetRevenueChoice: varChoice,
+      creditRevenueChoice: credChoice,
+      confirmDateMismatch: Boolean(dateMismatch),
+      updateClientName: Boolean(updClient),
+      updateJobName: Boolean(updJob),
+      newJobName: String(jobNm || ""),
+    });
 
   const invoiceInitKey = useMemo(
     () => invoiceList.map((inv, idx) => `${inv?.invoiceNo || ""}:${inv?.amount || ""}:${idx}`).join("|"),
@@ -279,6 +319,7 @@ export default function PlaceInvoiceModal({
       };
     });
 
+    const initNewJobName = String(invoiceList[0]?.job || job?.jobName || "");
     setPerInvoiceRech(initMap);
     setExcessChoice("increase_revenue");
     setRechargedUpdateMode("increase_recharged");
@@ -288,18 +329,39 @@ export default function PlaceInvoiceModal({
     setConfirmDateMismatch(false);
     setUpdateClientName(hasClientMismatch);
     setUpdateJobName(false);
-    setNewJobName(String(invoiceList[0]?.job || job?.jobName || ""));
+    setNewJobName(initNewJobName);
     setValidationError("");
+    baselineRef.current = serializePlaceInvoiceState(
+      initMap,
+      "increase_revenue",
+      "increase_recharged",
+      "increase_revenue",
+      "update_to_invoiced",
+      "reduce_revenue",
+      false,
+      hasClientMismatch,
+      false,
+      initNewJobName
+    );
   }, [isOpen, invoiceInitKey, job?.jobName, job?.client, hasClientMismatch, invoiceList]);
 
-  useEffect(() => {
-    if (!isOpen) return;
-    const onKeyDown = (e) => {
-      if (e.key === "Escape" && !isSaving) onClose?.();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isOpen, isSaving, onClose]);
+  useModalEscape(Boolean(isOpen && job && invoiceList.length > 0), () => onClose?.(), {
+    isSaving: Boolean(isSaving),
+    hasUnsavedChanges: () =>
+      Boolean(baselineRef.current) &&
+      serializePlaceInvoiceState(
+        perInvoiceRech,
+        excessChoice,
+        rechargedUpdateMode,
+        remainingExcessChoice,
+        varRetRevenueChoice,
+        creditRevenueChoice,
+        confirmDateMismatch,
+        updateClientName,
+        updateJobName,
+        newJobName
+      ) !== baselineRef.current,
+  });
 
   if (!isOpen || !job || invoiceList.length === 0) return null;
 

@@ -7,6 +7,7 @@ import {
   formatComparisonValue,
 } from "../../services/figureComparisonHelper";
 import { useMobileVisualViewport } from "../../hooks/useMobileVisualViewport";
+import { useModalEscape } from "../../hooks/useModalEscape";
 
 function statusPillLabel(status) {
   switch (status) {
@@ -53,18 +54,6 @@ export default function PulseCompareDrawer({
     setOpenSteps({});
   }, [isOpen, selectedFigures.length]);
 
-  useEffect(() => {
-    if (!isOpen) return undefined;
-    const onKeyDown = (e) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        onClose?.();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isOpen, onClose]);
-
   const analysis = useMemo(() => {
     if (!isOpen || selectedFigures.length < 2) return null;
     return analyzeFigureComparison(selectedFigures, {
@@ -73,6 +62,11 @@ export default function PulseCompareDrawer({
       isSenior,
     });
   }, [isOpen, selectedFigures, currencySymbol, thousandsSeparator, isSenior]);
+
+  useModalEscape(
+    Boolean(mounted && isOpen && selectedFigures.length >= 2 && analysis),
+    () => onClose?.()
+  );
 
   if (!mounted || !isOpen || selectedFigures.length < 2 || !analysis) {
     return null;

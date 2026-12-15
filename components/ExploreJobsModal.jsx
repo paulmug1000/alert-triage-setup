@@ -3,6 +3,7 @@ import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import JobMatchCard from "./JobMatchCard";
 import ExpenseDetailsModal from "./ExpenseDetailsModal";
+import { useModalEscape } from "../hooks/useModalEscape";
 import { isPlaceholderInvoice, isDraftInvoice, toSheetDateFormat, getStatusPill, isCreditNoteAlert, formatSignedGbp } from "../utils/helpers";
 
 export default function ExploreJobsModal({
@@ -63,16 +64,7 @@ export default function ExploreJobsModal({
     };
   }, [isOpen, clientId]);
 
-  // Close on Escape
-  useEffect(() => {
-    const handleKeyDown = (e) => {
-      if (e.key === "Escape" && isOpen) {
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, onClose]);
+  useModalEscape(Boolean(isOpen), onClose);
 
   // Prioritize jobs with uninvoiced revenue at the top of the list, then filter by search
   const sortedAndFilteredJobs = useMemo(() => {

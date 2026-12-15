@@ -90,6 +90,16 @@ export const CLIENT_SETTINGS_SEARCH_INDEX = [
     adminOnly: true,
   },
   {
+    id: "setting-main-employmentAllowanceOpeningBalance",
+    section: "main",
+    sectionLabel: "Main",
+    group: "Core financial settings",
+    label: "Opening employment allowance balance (non-April FY1)",
+    keywords: "employment allowance opening balance non-april fy1 remaining brought forward",
+    cellRef: "",
+    adminOnly: true,
+  },
+  {
     id: "setting-main-contractorsHandling",
     section: "main",
     sectionLabel: "Main",
@@ -586,6 +596,16 @@ export const CLIENT_SETTINGS_SEARCH_INDEX = [
     group: "Invoices",
     label: "Invoices: push stale / overdue invoices by (days)",
     keywords: "stale unsent overdue invoice push days delay alert 10",
+    adminOnly: true,
+  },
+  {
+    id: "setting-automation-inv-autoMatchDrafts",
+    section: "automation",
+    sectionLabel: "Automations",
+    group: "Invoices",
+    label: "Invoices: auto-match draft invoices",
+    keywords: "auto-match draft invoices exact match only triage",
+    cellRef: "",
     adminOnly: true,
   },
   {

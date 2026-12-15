@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback } from "react";
 import Spinner from "./Spinner";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../hooks/useModalEscape";
 
 export default function RetainerAlertResolutionModal({
   resolutionType,
@@ -112,6 +113,11 @@ export default function RetainerAlertResolutionModal({
   }, [fetchPreview, retryKey]);
 
   const close = () => { if (!applying) onClose(); };
+
+  useModalEscape(true, close, {
+    isSaving: Boolean(applying),
+    priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
+  });
 
   const handleConfirm = async () => {
     if (!preview) return;

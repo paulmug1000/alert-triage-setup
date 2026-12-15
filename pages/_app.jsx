@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import Head from "next/head";
 import { Kumbh_Sans } from "next/font/google";
 import ErrorBoundary from "../components/ErrorBoundary";
+import ModalEscapeHost from "../components/ModalEscapeHost";
 import { AppGlobalsProvider } from "../hooks/useAppGlobals";
 
 const kumbhSans = Kumbh_Sans({
@@ -165,6 +166,7 @@ export default function App({ Component, pageProps }) {
           <ErrorBoundary fallbackTitle="Something went wrong">
             <Component {...pageProps} />
           </ErrorBoundary>
+          <ModalEscapeHost />
         </AppGlobalsProvider>
       </div>
     </>

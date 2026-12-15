@@ -11,6 +11,7 @@ import ErrorBoundary from "../components/ErrorBoundary";
 import dynamic from "next/dynamic";
 import { calculateIntegrationsAttentionCount } from "../utils/integrationsBadge";
 import { getPmaPageTitle, VALID_PMA_EOM_SUBVIEWS } from "../utils/pmaPageTitle";
+import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../hooks/useModalEscape";
 
 // Core initial views loaded statically for instant render
 import ClientSelectionView from "../components/ClientSelectionView";
@@ -50,6 +51,8 @@ const CrossCheckView = dynamic(() => import("../components/CrossCheckView"), { s
 const DbView = dynamic(() => import("../components/DbView"), { loading: () => <PmaSetupOverviewSkeleton standalone /> });
 const IntegrationsView = dynamic(() => import("../components/IntegrationsView"), { loading: () => <PmaIntegrationsSkeleton /> });
 const SetupView = dynamic(() => import("../components/SetupView"), { loading: () => <PmaSetupOverviewSkeleton standalone /> });
+const PmaHelpCentreView = dynamic(() => import("../components/help/PmaHelpCentreView"), { loading: () => <PmaSetupOverviewSkeleton standalone /> });
+import { PmaHelpProvider } from "../contexts/PmaHelpContext";
 import { useAuth } from "../hooks/useAuth";
 import { useOverview } from "../hooks/useOverview";
 import { TaskProvider, useTasks } from "../contexts/TaskContext";
@@ -306,6 +309,21 @@ function TriageSystemContent({
     }
     return "";
   });
+  const [settingsModeOverride, setSettingsModeOverride] = useState("");
+  const [activeSettingsMode, setActiveSettingsMode] = useState("client");
+  const [pendingSettingHighlightId, setPendingSettingHighlightId] = useState("");
+  const [helpArticleId, setHelpArticleId] = useState(() => {
+    if (typeof window !== "undefined") {
+      return new URLSearchParams(window.location.search).get("article") || "";
+    }
+    return "";
+  });
+  const [helpCategory, setHelpCategory] = useState(() => {
+    if (typeof window !== "undefined") {
+      return new URLSearchParams(window.location.search).get("category") || "";
+    }
+    return "";
+  });
   const lastHandledAsPathRef = useRef(typeof window !== "undefined" ? window.location.pathname + window.location.search : "");
 
   // Watch router query changes for client-side Link navigations (e.g. <Link href="/pma?nav=settings...">)
@@ -351,6 +369,16 @@ function TriageSystemContent({
       setSettingsSubsection(query.subsection);
     } else if (asPath && !asPath.includes("subsection=")) {
       setSettingsSubsection("");
+    }
+    if (typeof query.article === "string") {
+      setHelpArticleId(query.article);
+    } else if (asPath && !asPath.includes("article=")) {
+      setHelpArticleId("");
+    }
+    if (typeof query.category === "string") {
+      setHelpCategory(query.category);
+    } else if (asPath && !asPath.includes("category=")) {
+      setHelpCategory("");
     }
     if (query.noteId && typeof query.noteId === "string") {
       setNotesInitialId(query.noteId);
@@ -989,6 +1017,10 @@ function TriageSystemContent({
     setAlertAssignOverlay(null);
   };
 
+  useModalEscape(Boolean(alertAssignOverlay), handleCloseAlertAssignOverlay, {
+    priority: MODAL_ESCAPE_PRIORITY.OVERLAY,
+  });
+
   const clientsLoadedRef = useRef(Boolean(Array.isArray(initialClients) && initialClients.length > 0 && initialClients.every(c => c.directCostsMode)));
   const clientsLoadingRef = useRef(false);
 
@@ -1195,6 +1227,24 @@ function TriageSystemContent({
       setSettingsSection("main");
     }
     setSettingsSubsection(typeof subsection === "string" ? subsection.trim() : "");
+    setSettingsModeOverride("");
+    setActiveNav("settings");
+    loadClients();
+  });
+  const handleNavHelp = (articleId = "", categoryId = "") => navigateWithGuard(() => {
+    fireOutgoingsPullIfPending();
+    setHelpArticleId(typeof articleId === "string" ? articleId : "");
+    setHelpCategory(typeof categoryId === "string" ? categoryId : "");
+    setActiveNav("help");
+  });
+  const handleJumpToSetting = (settingId = "", section = "", settingsMode = "client") => navigateWithGuard(() => {
+    fireOutgoingsPullIfPending();
+    const mode = settingsMode || "client";
+    setSettingsModeOverride(mode);
+    if (mode === "client" && section) {
+      setSettingsSection(section);
+    }
+    setPendingSettingHighlightId(settingId || "");
     setActiveNav("settings");
     loadClients();
   });
@@ -1331,6 +1381,10 @@ function TriageSystemContent({
         urlClient = managedName || settingsClientName;
         if (settingsSection && settingsSection !== "main") params.set("section", settingsSection);
         if (settingsSubsection) params.set("subsection", settingsSubsection);
+      } else if (normalizedNav === "help") {
+        urlClient = managedName;
+        if (helpArticleId) params.set("article", helpArticleId);
+        if (helpCategory) params.set("category", helpCategory);
       } else if (normalizedNav === "db") {
         urlClient = managedName || dbClientName;
       } else if (normalizedNav === "crosscheck") {
@@ -1365,7 +1419,7 @@ function TriageSystemContent({
         window.history.replaceState(historyState, "", target);
       }
     }
-  }, [activeNav, activeViewTab, eomSubView, setupEditingProcess, isAdmin, setupClientName, settingsClientName, settingsSection, settingsSubsection, dbClientName, crossCheckClientName, crossCheckMonth, editStickyClient, viewsStickyClient, managedClient, EDIT_NAV_KEYS, authChecking, isAuthenticated, isPulseOnly, user?.isReadOnly, triageEngine.selectedClient?.clientName, screen, alertsTab]);
+  }, [activeNav, activeViewTab, eomSubView, setupEditingProcess, isAdmin, setupClientName, settingsClientName, settingsSection, settingsSubsection, helpArticleId, helpCategory, dbClientName, crossCheckClientName, crossCheckMonth, editStickyClient, viewsStickyClient, managedClient, EDIT_NAV_KEYS, authChecking, isAuthenticated, isPulseOnly, user?.isReadOnly, triageEngine.selectedClient?.clientName, screen, alertsTab]);
 
   useEffect(() => {
     const onPopState = (e) => {
@@ -1414,6 +1468,8 @@ function TriageSystemContent({
         else setSettingsSection("main");
         const subSecParam = p.get("subsection");
         setSettingsSubsection(subSecParam || "");
+        setHelpArticleId(p.get("article") || "");
+        setHelpCategory(p.get("category") || "");
       } else if (e.state?.nav) {
         setActiveNav(e.state.nav === "vat" ? "taxes" : e.state.nav);
       }
@@ -1461,6 +1517,10 @@ function TriageSystemContent({
       }
       if (sectionParam) setSettingsSection(sectionParam);
       if (subsectionParam) setSettingsSubsection(subsectionParam);
+      const articleParam = p.get("article");
+      const categoryParam = p.get("category");
+      if (articleParam) setHelpArticleId(articleParam);
+      if (categoryParam) setHelpCategory(categoryParam);
       const path = window.location.pathname.toLowerCase();
       if (initialNav) {
         const normalizedInitial = initialNav === "vat" ? "taxes" : initialNav === "tasks" ? "alerts" : initialNav;
@@ -2166,7 +2226,14 @@ function TriageSystemContent({
           initialClientName={managedClient ? managedClient.clientName : settingsClientName}
           initialSection={settingsSection}
           initialSubsection={settingsSubsection}
+          initialSettingsMode={settingsModeOverride}
+          initialHighlightSettingId={pendingSettingHighlightId}
           onClearSubsection={() => setSettingsSubsection("")}
+          onClearHighlightSetting={() => {
+            setPendingSettingHighlightId("");
+            setSettingsModeOverride("");
+          }}
+          onSettingsModeChange={(m) => setActiveSettingsMode(m || "client")}
           onSelectClient={(cName) => {
             setSettingsClientName(cName || "");
             setSettingsSubsection("");
@@ -2256,6 +2323,22 @@ function TriageSystemContent({
       );
     }
 
+    // ── HELP CENTRE SCREEN ──────────────────────────────────────────────────────
+    if (activeNav === "help") {
+      return (
+        <PmaHelpCentreView
+          isAdmin={isAdmin}
+          initialArticleId={helpArticleId}
+          initialCategory={helpCategory}
+          onArticleChange={(artId, catId) => {
+            setHelpArticleId(artId || "");
+            setHelpCategory(catId || "");
+          }}
+          onJumpToSetting={handleJumpToSetting}
+        />
+      );
+    }
+
     // ── DEFAULT FALLBACK SCREEN ─────────────────────────────────────────────────
     return (
       <div className="pma-page-container" style={styles.container}>
@@ -2281,6 +2364,20 @@ function TriageSystemContent({
         <title key="title">{pageTitle}</title>
       </Head>
       <TriageProvider value={triageEngine}>
+      <PmaHelpProvider
+        isAdmin={isAdmin}
+        context={{
+          activeNav,
+          alertsTab: screen === "ignoredAlerts" ? "ignored" : alertsTab,
+          activeViewTab,
+          eomSubView,
+          settingsMode: activeSettingsMode,
+          settingsSection,
+          setupEditingProcess,
+        }}
+        onOpenHelpCentre={handleNavHelp}
+        onJumpToSetting={handleJumpToSetting}
+      >
       <SnoozeAlertModal onSnoozeUpdated={() => setSnoozedRefreshKey((k) => k + 1)} />
       <AlertNotesModal />
       <NavShell
@@ -2574,6 +2671,7 @@ function TriageSystemContent({
           resetKey={`${activeNav}:${activeViewTab || ""}:${managedClient?.clientId || editStickyClient?.clientId || ""}`}
         />
       </NavShell>
+      </PmaHelpProvider>
     </TriageProvider>
     </>
   );

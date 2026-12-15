@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
+import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../../hooks/useModalEscape";
 import Spinner from "../Spinner";
 import DateInput from "../DateInput";
 import DeferredSearchInput from "../DeferredSearchInput";
@@ -239,6 +240,104 @@ export default function PortalJobsView({
   const [isMovingInvoice, setIsMovingInvoice] = useState(false);
   const [crmWarningPrompt, setCrmWarningPrompt] = useState(null); // { type: "duplicate" | "renewal", job }
   const [commissionsModalDeal, setCommissionsModalDeal] = useState(null);
+  const editingJobBaselineRef = useRef("");
+  const prevEditingJobOpenRef = useRef(false);
+  const syncEditingJobBaselineRef = useRef(false);
+
+  const serializeEditingJobState = (jobObj, splitVal, lockedMap) => {
+    if (!jobObj) return "";
+    return JSON.stringify({
+      type: jobObj.type || "",
+      client: jobObj.client || "",
+      jobName: jobObj.jobName || "",
+      projectRetainer: jobObj.projectRetainer || "Project",
+      isVariableRetainer: Boolean(jobObj.isVariableRetainer),
+      likelihood: jobObj.likelihood || "",
+      revenue: jobObj.revenue || "",
+      directCosts: jobObj.directCosts || "",
+      jobRevenue: jobObj.jobRevenue || "",
+      rechargedExpenses: jobObj.rechargedExpenses || "",
+      fixedVariable: jobObj.fixedVariable || "Fixed",
+      contractorCosts: jobObj.contractorCosts || "",
+      externalCosts: jobObj.externalCosts || "",
+      propSuccFeePct: jobObj.propSuccFeePct || "",
+      propSuccFeeRec: jobObj.propSuccFeeRec || "",
+      invNo: jobObj.invNo || "",
+      startDate: jobObj.startDate || "",
+      endDate: jobObj.endDate || "",
+      noEndDate: Boolean(jobObj.noEndDate),
+      productLine: jobObj.productLine || "",
+      leadSource: jobObj.leadSource || "",
+      vat: jobObj.vat || "Yes",
+      projectCode: jobObj.projectCode || "",
+      dateConfirmed: jobObj.dateConfirmed || "",
+      sendDay: jobObj.sendDay || "",
+      effectiveMonth: jobObj.effectiveMonth || "",
+      varMonthForecasts: jobObj.varMonthForecasts || null,
+      invoices: jobObj.invoices || [],
+      directExpenses: jobObj.directExpenses || [],
+      enableSplit: Boolean(splitVal),
+      lockedMonths: lockedMap || {},
+    });
+  };
+
+  useEffect(() => {
+    const isNowOpen = Boolean(editingJob);
+    if (!isNowOpen) {
+      prevEditingJobOpenRef.current = false;
+      editingJobBaselineRef.current = "";
+      syncEditingJobBaselineRef.current = false;
+      return;
+    }
+    if (!prevEditingJobOpenRef.current || syncEditingJobBaselineRef.current) {
+      prevEditingJobOpenRef.current = true;
+      syncEditingJobBaselineRef.current = false;
+      editingJobBaselineRef.current = serializeEditingJobState(editingJob, enableSplit, lockedMonths);
+    }
+  }, [editingJob, enableSplit, lockedMonths]);
+
+  const hasEditingJobChanges = () => {
+    if (!editingJob || isReadOnly || !editingJobBaselineRef.current) return false;
+    return serializeEditingJobState(editingJob, enableSplit, lockedMonths) !== editingJobBaselineRef.current;
+  };
+
+  useModalEscape(
+    Boolean(editingJob),
+    () => {
+      setEditingJob(null);
+      setCustomModalHeading(null);
+    },
+    {
+      isSaving: Boolean(isSaving || isConfirming || isDeleting || isMovingInvoice),
+      hasUnsavedChanges: hasEditingJobChanges,
+      unsavedMessage:
+        "You have unsaved changes to this job. If you close now, your pending changes will be lost.",
+      onBeforeEscape: () => {
+        if (deletePromptInvoice) {
+          setDeletePromptInvoice(null);
+          return true;
+        }
+        if (movingPromptInvoice) {
+          setMovingPromptInvoice(null);
+          return true;
+        }
+        return false;
+      },
+    }
+  );
+
+  useModalEscape(Boolean(deleteJobPrompt), () => setDeleteJobPrompt(null), {
+    isSaving: Boolean(isDeleting),
+    priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
+  });
+
+  useModalEscape(Boolean(underAllocationPrompt), () => setUnderAllocationPrompt(null), {
+    priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
+  });
+
+  useModalEscape(Boolean(crmWarningPrompt), () => setCrmWarningPrompt(null), {
+    priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
+  });
 
   const {
     data: commissionsData,
@@ -634,6 +733,7 @@ export default function PortalJobsView({
 
       const previousInvoices = editingJob?.invoices || [];
       const updatedInvoices = previousInvoices.filter((_, i) => i !== promptInfo.idx);
+      syncEditingJobBaselineRef.current = true;
       setEditingJob((prev) => (prev ? { ...prev, invoices: updatedInvoices } : prev));
 
       if (editingJob?.jobUuid || editingJob?.rowNumber) {
@@ -4422,7 +4522,12 @@ export default function PortalJobsView({
         >
           <div
             aria-hidden="true"
-            onClick={() => !isSaving && !isConfirming && !isDeleting && setEditingJob(null)}
+            onClick={() => {
+              if (!isSaving && !isConfirming && !isDeleting && !isMovingInvoice) {
+                setEditingJob(null);
+                setCustomModalHeading(null);
+              }
+            }}
             style={{
               position: "absolute",
               inset: 0,
@@ -8572,6 +8677,7 @@ export default function PortalJobsView({
           onSuccess={async () => {
             const previousInvoices = editingJob?.invoices || [];
             const updatedInvoices = previousInvoices.filter((_, i) => i !== newJobFromInvoice.idx);
+            syncEditingJobBaselineRef.current = true;
             setEditingJob((prev) => (prev ? { ...prev, invoices: updatedInvoices } : prev));
             if (editingJob?.jobUuid || editingJob?.rowNumber) {
               try {
@@ -8681,6 +8787,7 @@ export default function PortalJobsView({
             })()}
             onCompleted={(res) => {
               setPrefetchedCatalogByType({ invoice: null, directCost: null });
+              syncEditingJobBaselineRef.current = true;
               setEditingJob((prev) => {
                 if (!prev) return prev;
                 const next = { ...prev };

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Spinner from "./Spinner";
 import { downloadCsv } from "../utils/helpers";
+import { useModalEscape } from "../hooks/useModalEscape";
 
 const MASTER_COMP_TABS = ["InvComp", "DirComp", "CRMComp", "PLComp", "TimeComp", "Outgoings"];
 const BRIDGE_TABS = ["Confirmed", "Pipeline", "Outgoings", "OutgNotes", "NBtoFind", "Salaries", "Budget", "Cash", "KeyInfo"];
@@ -52,6 +53,8 @@ export default function AdminRelationalInspectorModal({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const reqIdRef = useRef(0);
+
+  useModalEscape(Boolean(isOpen), onClose);
 
   // Tab 1: Relational domain tables
   const [domainTable, setDomainTable] = useState("pulse_jobs");

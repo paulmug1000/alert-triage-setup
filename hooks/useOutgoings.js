@@ -173,6 +173,7 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
       setOutgoingsData(null);
       setOutgoingsInbox([]);
       setDirectCostsJobs(null);
+      setDirectCostsShowAll(false);
     }
     setOutgoingsClient(client);
     if (!silent) setOutgoingsError("");

@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from "react";
 import Spinner from "../Spinner";
 import DateInput from "../DateInput";
+import DeferredSearchInput from "../DeferredSearchInput";
 import PortalErrorCard from "./PortalErrorCard";
 import { PortalTableSkeleton } from "../Skeleton";
 import { formatMoney, parseMoney } from "../../services/deepDiveHelper";
@@ -8,7 +9,12 @@ import { downloadCsv, sanitizeSpreadsheetTerms } from "../../utils/helpers";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { buildEmployeeNoteKey } from "../../utils/pulseNotesKeys";
-import { readPortalSearchParams, syncPortalViewParams, parseBoolParam } from "../../utils/portalUrlState";
+import {
+  readPortalSearchParams,
+  syncPortalViewParams,
+  parseBoolParam,
+  matchCaseInsensitiveOption,
+} from "../../utils/portalUrlState";
 import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
 import { useClientCommissions } from "../../hooks/useClientCommissions";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../../hooks/useModalEscape";
@@ -169,6 +175,8 @@ function formatToDMmmYy(dateVal) {
   return `${d}-${monthStr}-${yy}`;
 }
 
+const ALLOWED_SALARY_FILTERS = Object.freeze(["all", "delivery", "nonDelivery", "commission"]);
+
 /**
  * Helper to validate Del % (must be between 0 and 100)
  */
@@ -208,8 +216,10 @@ export default function PortalSalariesView({
     propThousandsSeparator ||
     (currencySymbol === "€" ? "." : ",");
 
-  // Toggle state to display former employees
+  // Toggle state to display former employees + search/filter bar state
   const [showFormer, setShowFormer] = useState(false);
+  const [searchTerm, setSearchTerm] = useState("");
+  const [deliveryFilter, setDeliveryFilter] = useState("all");
   const popstateTick = usePortalPopstateTick();
   const hydrateKey = String(popstateTick);
   const [urlHydratedKey, setUrlHydratedKey] = useState("");
@@ -218,6 +228,8 @@ export default function PortalSalariesView({
     if (urlHydratedKey === hydrateKey) return;
     const sp = readPortalSearchParams();
     setShowFormer(parseBoolParam(sp.get("showFormer")));
+    setSearchTerm(sp.get("q") || "");
+    setDeliveryFilter(matchCaseInsensitiveOption(sp.get("filter"), ALLOWED_SALARY_FILTERS) || "all");
     setUrlHydratedKey(hydrateKey);
   }, [urlHydratedKey, hydrateKey]);
 
@@ -225,8 +237,10 @@ export default function PortalSalariesView({
     if (urlHydratedKey !== hydrateKey) return;
     syncPortalViewParams("salaries", {
       showFormer: showFormer ? "1" : null,
+      q: searchTerm.trim() ? searchTerm.trim() : null,
+      filter: deliveryFilter !== "all" ? deliveryFilter : null,
     });
-  }, [urlHydratedKey, hydrateKey, showFormer]);
+  }, [urlHydratedKey, hydrateKey, showFormer, searchTerm, deliveryFilter]);
 
   // Sorting (default Name ascending)
   const [sortConfig, setSortConfig] = useState({ colIdx: 0, dir: "asc" });
@@ -416,6 +430,33 @@ export default function PortalSalariesView({
   const formerCount = useMemo(() => {
     return allEmployees.filter((e) => e.isFormer).length;
   }, [allEmployees]);
+  const currentCount = allEmployees.length - formerCount;
+
+  const matchesSearchAndFilter = useCallback(
+    (emp) => {
+      if (!emp) return false;
+      const q = searchTerm.trim().toLowerCase();
+      if (q) {
+        const empName = String(emp.cells?.[0] || "").toLowerCase();
+        const empRole = String(emp.cells?.[1] || "").toLowerCase();
+        if (!empName.includes(q) && !empRole.includes(q)) {
+          return false;
+        }
+      }
+      if (deliveryFilter === "delivery") {
+        const delPct = parseFloat(String(emp.cells?.[6] || "0").replace(/%/g, "").trim()) || 0;
+        if (delPct <= 0) return false;
+      } else if (deliveryFilter === "nonDelivery") {
+        const delPct = parseFloat(String(emp.cells?.[6] || "0").replace(/%/g, "").trim()) || 0;
+        if (delPct > 0) return false;
+      } else if (deliveryFilter === "commission") {
+        const empKeyLower = String(emp.cells?.[0] || "").trim().toLowerCase();
+        if (!employeeCommissionInfoMap.has(empKeyLower)) return false;
+      }
+      return true;
+    },
+    [searchTerm, deliveryFilter, employeeCommissionInfoMap]
+  );
 
   const compareEmployeeRows = useCallback(
     (a, b) => {
@@ -466,11 +507,23 @@ export default function PortalSalariesView({
 
   // Filtered & sorted employees: when showFormer is true, list former employees at the bottom of the table
   const displayedEmployees = useMemo(() => {
-    const current = allEmployees.filter((e) => !e.isFormer).sort(compareEmployeeRows);
+    const current = allEmployees
+      .filter((e) => !e.isFormer && matchesSearchAndFilter(e))
+      .sort(compareEmployeeRows);
     if (!showFormer) return current;
-    const former = allEmployees.filter((e) => e.isFormer).sort(compareEmployeeRows);
+    const former = allEmployees
+      .filter((e) => e.isFormer && matchesSearchAndFilter(e))
+      .sort(compareEmployeeRows);
     return [...current, ...former];
-  }, [allEmployees, showFormer, compareEmployeeRows]);
+  }, [allEmployees, showFormer, matchesSearchAndFilter, compareEmployeeRows]);
+
+  const hasActiveFilter = Boolean(searchTerm.trim() || deliveryFilter !== "all");
+  const totalScopeCount = showFormer ? allEmployees.length : currentCount;
+  const hiddenFormerMatchCount = useMemo(
+    () => (!showFormer && hasActiveFilter ? allEmployees.filter((e) => e.isFormer && matchesSearchAndFilter(e)).length : 0),
+    [allEmployees, showFormer, hasActiveFilter, matchesSearchAndFilter]
+  );
+  const showCommissionFilterOption = employeeCommissionInfoMap.size > 0 || deliveryFilter === "commission";
 
   const handleToggleSort = useCallback((colIdx) => {
     setSortConfig((prev) =>
@@ -1866,66 +1919,6 @@ export default function PortalSalariesView({
               )
             )}
 
-            {!isReadOnly && !isEditing && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAddEmployeeError("");
-                    setAddEmployeeOpen(true);
-                  }}
-                  style={{
-                    background: "#0047AB",
-                    border: "1px solid #0047AB",
-                    color: "#ffffff",
-                    padding: "5px 11px",
-                    borderRadius: "6px",
-                    fontSize: "12px",
-                    fontWeight: 600,
-                    cursor: "pointer",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "4px",
-                  }}
-                >
-                  <span>+ Add employee</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSalaryIncreasesOpen(true)}
-                  style={{
-                    background: activeSalaryIncreaseRuleCount > 0 ? "#312e81" : "#ffffff",
-                    border: "1px solid #4338ca",
-                    color: activeSalaryIncreaseRuleCount > 0 ? "#ffffff" : "#312e81",
-                    padding: "5px 10px",
-                    borderRadius: "6px",
-                    fontSize: "12px",
-                    fontWeight: 600,
-                    cursor: "pointer",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "5px",
-                  }}
-                >
-                  <span>Salary increases</span>
-                  {activeSalaryIncreaseRuleCount > 0 && (
-                    <span
-                      style={{
-                        background: "#c7d2fe",
-                        color: "#1e1b4b",
-                        borderRadius: "10px",
-                        padding: "0 6px",
-                        fontSize: "10.5px",
-                        fontWeight: 700,
-                      }}
-                    >
-                      {activeSalaryIncreaseRuleCount}
-                    </span>
-                  )}
-                </button>
-              </>
-            )}
-
             <PulseNoteTrigger
               variant="toolbar"
               title="Employee notes"
@@ -1993,59 +1986,6 @@ export default function PortalSalariesView({
             </button>
           </div>
         </div>
-
-        {/* Row 2: Former Employees Toggle */}
-        <div
-          className="portal-subbar-row"
-          style={{
-            display: "flex",
-            alignItems: "center",
-            flexWrap: "wrap",
-            gap: "8px 10px",
-            width: "100%",
-          }}
-        >
-          {/* Subtle option to Display Former Employees */}
-          <label
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: "7px",
-              fontSize: "12px",
-              fontWeight: 500,
-              color: showFormer ? "#0047AB" : "#64748b",
-              cursor: "pointer",
-              userSelect: "none",
-              padding: "4px 9px",
-              borderRadius: "6px",
-              background: showFormer ? "rgba(0, 71, 171, 0.06)" : "#f8fafc",
-              border: `1px solid ${showFormer ? "rgba(0, 71, 171, 0.25)" : "#e2e8f0"}`,
-              transition: "all 0.15s ease",
-            }}
-          >
-            <input
-              type="checkbox"
-              checked={showFormer}
-              onChange={(e) => setShowFormer(e.target.checked)}
-              style={{ cursor: "pointer", accentColor: "#0047AB" }}
-            />
-            <span>Show former employees</span>
-            {formerCount > 0 && (
-              <span
-                style={{
-                  fontSize: "10px",
-                  fontWeight: 700,
-                  background: showFormer ? "#0047AB" : "#94a3b8",
-                  color: "#ffffff",
-                  borderRadius: "10px",
-                  padding: "1px 5px",
-                }}
-              >
-                {formerCount}
-              </span>
-            )}
-          </label>
-        </div>
       </div>
 
       {saveError && (
@@ -2081,20 +2021,234 @@ export default function PortalSalariesView({
         </div>
       )}
 
-      {/* Mobile horizontal scroll hint */}
-      <div className="portal-table-scroll-hint">Scroll sideways to view all columns →</div>
+      <div style={{ display: "flex", flexDirection: "column", gap: "10px", width: "100%" }}>
+        {/* Search, Filter & Action Buttons Bar (directly above employee list table) */}
+        <div
+          className="portal-subbar-row portal-salaries-toolbar"
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "10px",
+            background: "#ffffff",
+            borderRadius: "8px",
+            border: "1px solid #e2e8f0",
+            boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
+            padding: "10px 14px",
+            width: "100%",
+            boxSizing: "border-box",
+          }}
+        >
+          <div
+            className="portal-salaries-filters"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: "8px",
+              flex: "1 1 320px",
+              minWidth: 0,
+            }}
+          >
+            <DeferredSearchInput
+              type="text"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder="Search name or role..."
+              aria-label="Search employees by name or role"
+              showClearButton
+              spinnerColor="#0047AB"
+              style={{
+                padding: "6px 10px",
+                borderRadius: "6px",
+                border: "1px solid #cbd5e1",
+                fontSize: "13px",
+                flex: "1 1 200px",
+                minWidth: "160px",
+                maxWidth: "280px",
+                boxSizing: "border-box",
+                fontFamily: "inherit",
+              }}
+            />
 
-      {/* Main Sheet Table */}
-      <div
-        style={{
-          background: "#ffffff",
-          borderRadius: "8px",
-          boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)",
-          border: "1px solid #e2e8f0",
-          overflow: "hidden",
-          width: "100%",
-        }}
-      >
+            <select
+              value={deliveryFilter}
+              onChange={(e) => setDeliveryFilter(e.target.value)}
+              aria-label="Filter employees by delivery allocation"
+              style={{
+                padding: "6px 10px",
+                borderRadius: "6px",
+                border: "1px solid #cbd5e1",
+                fontSize: "13px",
+                background: "#ffffff",
+                color: "#334155",
+                cursor: "pointer",
+                fontFamily: "inherit",
+                maxWidth: "100%",
+              }}
+            >
+              <option value="all">All staff</option>
+              <option value="delivery">Delivery (&gt;0%)</option>
+              <option value="nonDelivery">Non-delivery (0%)</option>
+              {showCommissionFilterOption && <option value="commission">With commission</option>}
+            </select>
+
+            <label
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "7px",
+                fontSize: "12px",
+                fontWeight: 500,
+                color: showFormer ? "#0047AB" : "#64748b",
+                cursor: "pointer",
+                userSelect: "none",
+                padding: "5px 10px",
+                borderRadius: "6px",
+                background: showFormer ? "rgba(0, 71, 171, 0.06)" : "#f8fafc",
+                border: `1px solid ${showFormer ? "rgba(0, 71, 171, 0.25)" : "#e2e8f0"}`,
+                transition: "all 0.15s ease",
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={showFormer}
+                onChange={(e) => setShowFormer(e.target.checked)}
+                style={{ cursor: "pointer", accentColor: "#0047AB" }}
+              />
+              <span>Show former employees</span>
+              {formerCount > 0 && (
+                <span
+                  style={{
+                    fontSize: "10px",
+                    fontWeight: 700,
+                    background: showFormer ? "#0047AB" : "#94a3b8",
+                    color: "#ffffff",
+                    borderRadius: "10px",
+                    padding: "1px 5px",
+                  }}
+                >
+                  {formerCount}
+                </span>
+              )}
+            </label>
+
+            {hasActiveFilter && (
+              <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                <span style={{ fontSize: "12px", color: "#64748b", whiteSpace: "nowrap" }}>
+                  Showing {displayedEmployees.length} of {totalScopeCount}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchTerm("");
+                    setDeliveryFilter("all");
+                  }}
+                  style={{
+                    background: "transparent",
+                    border: "none",
+                    color: "#0047AB",
+                    fontSize: "12px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                    padding: "2px 4px",
+                  }}
+                >
+                  Clear filters
+                </button>
+              </div>
+            )}
+          </div>
+
+          {!isReadOnly && !isEditing && (
+            <div
+              className="portal-salaries-actions"
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "8px",
+                flexWrap: "wrap",
+                marginLeft: "auto",
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  setAddEmployeeError("");
+                  setAddEmployeeOpen(true);
+                }}
+                style={{
+                  background: "#0047AB",
+                  border: "1px solid #0047AB",
+                  color: "#ffffff",
+                  padding: "6px 12px",
+                  borderRadius: "6px",
+                  fontSize: "12.5px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "4px",
+                  whiteSpace: "nowrap",
+                  fontFamily: "inherit",
+                }}
+              >
+                <span>+ Add employee</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSalaryIncreasesOpen(true)}
+                style={{
+                  background: activeSalaryIncreaseRuleCount > 0 ? "#312e81" : "#ffffff",
+                  border: "1px solid #4338ca",
+                  color: activeSalaryIncreaseRuleCount > 0 ? "#ffffff" : "#312e81",
+                  padding: "6px 12px",
+                  borderRadius: "6px",
+                  fontSize: "12.5px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "5px",
+                  whiteSpace: "nowrap",
+                  fontFamily: "inherit",
+                }}
+              >
+                <span>Salary increases</span>
+                {activeSalaryIncreaseRuleCount > 0 && (
+                  <span
+                    style={{
+                      background: "#c7d2fe",
+                      color: "#1e1b4b",
+                      borderRadius: "10px",
+                      padding: "0 6px",
+                      fontSize: "10.5px",
+                      fontWeight: 700,
+                    }}
+                  >
+                    {activeSalaryIncreaseRuleCount}
+                  </span>
+                )}
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Mobile horizontal scroll hint */}
+        <div className="portal-table-scroll-hint">Scroll sideways to view all columns →</div>
+
+        {/* Main Sheet Table */}
+        <div
+          style={{
+            background: "#ffffff",
+            borderRadius: "8px",
+            boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)",
+            border: "1px solid #e2e8f0",
+            overflow: "hidden",
+            width: "100%",
+          }}
+        >
         <div ref={tableScrollRef} style={{ overflowX: "auto", WebkitOverflowScrolling: "touch", width: "100%" }}>
           <table
             style={{
@@ -2160,7 +2314,53 @@ export default function PortalSalariesView({
               {displayedEmployees.length === 0 ? (
                 <tr>
                   <td colSpan={headers.length + (!isReadOnly ? 1 : 0)} style={{ padding: "3rem", textAlign: "center", color: "#64748b" }}>
-                    No staff records found.
+                    {allEmployees.length > 0 && hasActiveFilter ? (
+                      <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "8px" }}>
+                        <span>No employees match your current search or filter.</span>
+                        {hiddenFormerMatchCount > 0 && (
+                          <span style={{ fontSize: "12px" }}>
+                            {hiddenFormerMatchCount} former {hiddenFormerMatchCount === 1 ? "employee matches" : "employees match"}.{" "}
+                            <button
+                              type="button"
+                              onClick={() => setShowFormer(true)}
+                              style={{
+                                background: "transparent",
+                                border: "none",
+                                color: "#0047AB",
+                                fontWeight: 600,
+                                cursor: "pointer",
+                                padding: 0,
+                                fontSize: "12px",
+                                textDecoration: "underline",
+                              }}
+                            >
+                              Show former employees
+                            </button>
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSearchTerm("");
+                            setDeliveryFilter("all");
+                          }}
+                          style={{
+                            background: "#f8fafc",
+                            border: "1px solid #cbd5e1",
+                            color: "#0047AB",
+                            borderRadius: "6px",
+                            padding: "5px 12px",
+                            fontSize: "12px",
+                            fontWeight: 600,
+                            cursor: "pointer",
+                          }}
+                        >
+                          Clear filters
+                        </button>
+                      </div>
+                    ) : (
+                      "No staff records found."
+                    )}
                   </td>
                 </tr>
               ) : (
@@ -2736,10 +2936,11 @@ export default function PortalSalariesView({
             </tbody>
           </table>
         </div>
+        </div>
       </div>
       <PmaQuickSumBar
         scopeRef={quickSumScopeRef}
-        resetKey={`${clientId || ""}_salaries_${showFormer}_${isEditing}`}
+        resetKey={`${clientId || ""}_salaries_${showFormer}_${deliveryFilter}_${searchTerm}_${isEditing}`}
       />
 
       {/* Add Employee Modal */}
@@ -3093,6 +3294,16 @@ export default function PortalSalariesView({
           .portal-title-row h2 {
             font-size: 1.25rem !important;
             line-height: 1.25 !important;
+          }
+          .portal-salaries-toolbar {
+            padding: 0.65rem 0.75rem !important;
+          }
+          .portal-salaries-toolbar :global(input) {
+            max-width: 100% !important;
+            width: 100% !important;
+          }
+          .portal-salaries-actions {
+            margin-left: 0 !important;
           }
         }
       `}</style>

@@ -126,6 +126,12 @@ export default function AlertSelectionView({
     resolvedNoActionFlagsRef.current = resolvedNoActionFlags;
   }, [resolvedNoActionFlags]);
 
+  useEffect(() => {
+    setAlertSearchQuery("");
+    setAlertPriorityFilter("all");
+    setAlertTypeFilter("all");
+  }, [selectedClient?.clientId, selectedClient?.clientName]);
+
   const clientHasManager = useMemo(() => {
     if (selectedClient?.hasClientManager !== undefined) return !!selectedClient.hasClientManager;
     const cName = selectedClient?.clientName;

@@ -326,6 +326,14 @@ export default function NavShell({
   const [clientsLoading, setClientsLoading] = useState(false);
   const [clientSearch, setClientSearch] = useState("");
   const [manageClientSearch, setManageClientSearch] = useState("");
+
+  useEffect(() => {
+    if (!manageDropdownOpen) setManageClientSearch("");
+  }, [manageDropdownOpen]);
+
+  useEffect(() => {
+    if (!pulseDropdownOpen) setClientSearch("");
+  }, [pulseDropdownOpen]);
   const [signingOut, setSigningOut] = useState(false);
 
   const isSingleClientUser = Boolean(

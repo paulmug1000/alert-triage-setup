@@ -229,8 +229,12 @@ export default function InvoicesView({
     setSelectedInvoiceNos(new Set());
     setInvoicesPlacing(null);
     setPlacementToast(null);
+    setJobsSearchTerm("");
+    setInvoicesShowAll(false);
+    setExpandedRetainerKeys(new Set());
+    setExpandedAllFutureSeriesKeys(new Set());
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [invoicesClient?.clientId]);
+  }, [invoicesClient?.clientId, invoicesClient?.clientName]);
 
   useEffect(() => {
     if (!placementToast) return;
@@ -1813,6 +1817,7 @@ export default function InvoicesView({
                         <span style={{ position: "absolute", left: "10px", top: "50%", transform: "translateY(-50%)", color: "#94a3b8", fontSize: "14px", pointerEvents: "none" }}>🔍</span>
                         <DeferredSearchInput
                           bare
+                          resetKey={invoicesClient?.clientId || invoicesClient?.clientName || ""}
                           className="pma-invoices-search-input"
                           type="text"
                           placeholder="Search jobs..."

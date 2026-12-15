@@ -310,11 +310,20 @@ export default function JobsView({
   const jobsClientRef = useRef(jobsClient);
   jobsClientRef.current = jobsClient;
   const jobsClientId = jobsClient?.clientId || "";
+  const jobsClientKey = jobsClient?.clientId || jobsClient?.clientName || "";
 
   useEffect(() => {
     setUnlockedCrmJobKeys(new Set());
     setCrmUnlockPrompt(null);
-  }, [jobsClientId]);
+    setSearchQuery("");
+    setSearchScope("all");
+    setSortByRelevance(true);
+    setFilterType("all");
+    setShowZeroPercentJobs(false);
+    setJobsSortBy("startDateDesc");
+    setExpandedJobIds(new Set());
+    setDeleteJobMoveSearch("");
+  }, [jobsClientKey, setJobsSortBy]);
 
   // Silently revalidate jobs when user returns to the tab/window after >30s
   // with no active edits or in-flight saves.
@@ -2783,6 +2792,7 @@ export default function JobsView({
                           </span>
                           <DeferredSearchInput
                             bare
+                            resetKey={jobsClientKey}
                             className="pma-jobs-search-input"
                             type="text"
                             placeholder={activeScopeMeta.placeholder}
@@ -4759,6 +4769,7 @@ export default function JobsView({
 
       <JobsViewBottomModals ctx={{ assignModalConfig, confirmingJobKeys, convertVarRetainerTarget, effectiveViewMode, extLinkModalTarget, formulaOverridePrompt, handlePullJobsFromSheet, invalidateClientJobCaches, isAdmin, isSysAdmin, jobsClient, jobsTab, loadJobsData, outgoingsPullPendingRef, pullingFromSheet, retainersEditJob, savingJobKeys, selectedJobForDetail, setAssignModalConfig, setConvertVarRetainerTarget, setDraftEdits, setExtLinkModalTarget, setFormulaOverridePrompt, setRetainersEditJob, setSelectedJobForDetail, setShowPullFromSheetConfirm, showPullFromSheetConfirm }} />
       <JobCommissionsModal
+        key={jobsClientKey || "none"}
         isOpen={Boolean(commissionsModalDeal)}
         onClose={() => setCommissionsModalDeal(null)}
         surface="pma"

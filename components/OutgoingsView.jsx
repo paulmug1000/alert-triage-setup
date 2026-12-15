@@ -621,6 +621,7 @@ export default function OutgoingsView({
       setOutgoingsData(null);
       setOutgoingsClient(null);
       setOutgoingsInbox([]);
+      setDirectCostsShowAll(false);
       if (typeof clearInboxSelection === "function") clearInboxSelection();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2058,7 +2059,7 @@ export default function OutgoingsView({
     }
   }, [hasActiveSelection]);
 
-  // Reset contractor grid interaction state on client switch
+  // Reset contractor grid interaction and search/filter state on client switch
   useEffect(() => {
     setActiveContractorCell(null);
     setCopiedContractorCell(null);
@@ -2076,6 +2077,13 @@ export default function OutgoingsView({
     setContractorRedoStack([]);
     setContractorSaveStatus("idle");
     setCollapsedCategories(new Set());
+    setContractorSearch("");
+    setDirectCostsJobSearch("");
+    setDirectCostsShowAll(false);
+    setExpandedRetainerKeys(new Set());
+    setExpandedAllFutureSeriesKeys(new Set());
+    setSelectedInboxAppIds(new Set());
+    setOutgoingsPlacing(null);
     contractorDragArmedKeyRef.current = null;
     contractorRowDragRef.current = null;
     setContractorRowDrag(null);
@@ -2090,7 +2098,7 @@ export default function OutgoingsView({
       clearTimeout(contractorSaveTimeoutRef.current);
       contractorSaveTimeoutRef.current = null;
     }
-  }, [outgoingsClient?.clientId]);
+  }, [outgoingsClient?.clientId, outgoingsClient?.clientName, setDirectCostsShowAll, setOutgoingsPlacing]);
 
   useEffect(() => {
     return () => {
@@ -3901,6 +3909,7 @@ export default function OutgoingsView({
                       setOutgoingsData(null);
                       setOutgoingsClient(null);
                       setOutgoingsInbox([]);
+                      setDirectCostsShowAll(false);
                       clearInboxSelection();
                       onSelectClient?.(null);
                     }
@@ -3987,6 +3996,7 @@ export default function OutgoingsView({
               setOutgoingsClient(fullC);
               setOutgoingsData(null);
               setDirectCostsJobs(null);
+              setDirectCostsShowAll(false);
               setOutgoingsLoading(true);
               setOutgoingsInboxLoading(true);
               onSelectClient?.(fullC);
@@ -4317,6 +4327,7 @@ export default function OutgoingsView({
                   <span style={{ position: "absolute", left: "10px", top: "50%", transform: "translateY(-50%)", color: "#94a3b8", fontSize: "14px", pointerEvents: "none" }}>🔍</span>
                   <DeferredSearchInput
                     bare
+                    resetKey={outgoingsClient?.clientId || outgoingsClient?.clientName || ""}
                     className="pma-outgoings-search-input"
                     type="text"
                     placeholder="Search vendors..."
@@ -6190,6 +6201,7 @@ export default function OutgoingsView({
                     <span style={{ position: "absolute", left: "10px", top: "50%", transform: "translateY(-50%)", color: "#94a3b8", fontSize: "14px", pointerEvents: "none" }}>🔍</span>
                     <DeferredSearchInput
                       bare
+                      resetKey={outgoingsClient?.clientId || outgoingsClient?.clientName || ""}
                       className="pma-outgoings-search-input"
                       type="text"
                       placeholder="Search jobs..."

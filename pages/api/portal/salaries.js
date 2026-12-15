@@ -227,12 +227,19 @@ export default async function handler(req, res) {
     }
 
     if (action === "preview_pull_budget_salary_increase_rules") {
+      const rawFyStartYm = String(body.fyStartYm || "").trim();
+      const rawFyIdx = body.fyIdx;
       const result = await previewPullBudgetSalaryIncreaseRules({
         clientSheetId: cleanClientSheetId,
         clientName: verifiedClientName,
+        fyStartYm: /^\d{4}-\d{2}$/.test(rawFyStartYm) ? rawFyStartYm : "",
+        fyIdx: Number.isInteger(Number(rawFyIdx)) ? Number(rawFyIdx) : null,
       });
       return res.status(200).json({
         success: true,
+        perFyListsEnabled: Boolean(result.perFyListsEnabled),
+        availableFys: Array.isArray(result.availableFys) ? result.availableFys : [],
+        selectedFyStartYm: result.selectedFyStartYm || "",
         sourceRules: sanitizeRulesForPortal(result.sourceRules, isSysAdmin),
         totalSourceCount: result.totalSourceCount,
       });

@@ -13,6 +13,7 @@ import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 import { SalaryIncreasesModal } from "./budget/BudgetSalaryModals";
+import OneOffBonusesModal from "./salaries/OneOffBonusesModal";
 import {
   aggregateSelectedMonths,
   computeDividendsSelectedTotals,
@@ -394,6 +395,7 @@ export default function SalariesView({
   const [employeeSort, setEmployeeSort] = useState({ key: "name", dir: "asc" });
   const [hoveredRowIndex, setHoveredRowIndex] = useState(null);
   const [salaryIncreasesOpen, setSalaryIncreasesOpen] = useState(false);
+  const [oneOffBonusesOpen, setOneOffBonusesOpen] = useState(null); // null | { initialTab, initialMonthKey }
 
   // Modals / Edit States
   const [editingEmployee, setEditingEmployee] = useState(null); // { sheetRow, employeeData }
@@ -730,7 +732,9 @@ export default function SalariesView({
   useEffect(() => {
     setEmployeeSort({ key: "name", dir: "asc" });
     setSalaryIncreasesOpen(false);
-  }, [selectedClient?.clientId]);
+    setEmployeeSearch("");
+    setEmployeeTab("all");
+  }, [selectedClient?.clientId, selectedClient?.clientName]);
 
   useEffect(() => {
     if (selectedClient) {
@@ -757,6 +761,7 @@ export default function SalariesView({
       !editingActuals &&
       !copyMonthModal &&
       !salaryIncreasesOpen &&
+      !oneOffBonusesOpen &&
       !editingDividendMonth &&
       !inlineDivEdit &&
       !editingDividendPct &&
@@ -2303,6 +2308,46 @@ export default function SalariesView({
                 </button>
                 <button
                   type="button"
+                  onClick={() =>
+                    setOneOffBonusesOpen({
+                      initialTab: "add",
+                      initialMonthKey: currentMonth?.isoMonth || "",
+                    })
+                  }
+                  disabled={loading || saving || !salariesData}
+                  style={{
+                    padding: "7px 14px",
+                    background: (salariesData?.oneOffBonusesActiveCount || 0) > 0 ? "#065f46" : "#ffffff",
+                    border: "1px solid #059669",
+                    borderRadius: "6px",
+                    fontSize: "13px",
+                    fontWeight: 600,
+                    color: (salariesData?.oneOffBonusesActiveCount || 0) > 0 ? "#ffffff" : "#065f46",
+                    cursor: loading || saving || !salariesData ? "not-allowed" : "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "6px",
+                    boxShadow: "0 1px 2px rgba(0,0,0,0.06)",
+                  }}
+                >
+                  <span>One-off bonuses</span>
+                  {(salariesData?.oneOffBonusesActiveCount || 0) > 0 && (
+                    <span
+                      style={{
+                        background: "#a7f3d0",
+                        color: "#064e3b",
+                        borderRadius: "10px",
+                        padding: "0 6px",
+                        fontSize: "11px",
+                        fontWeight: 700,
+                      }}
+                    >
+                      {salariesData.oneOffBonusesActiveCount}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
                   onClick={handleAddEmployee}
                   disabled={loading || saving || !salariesData}
                   style={{
@@ -2494,6 +2539,7 @@ export default function SalariesView({
 
                 <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
                   <DeferredSearchInput
+                    resetKey={selectedClient?.clientId || selectedClient?.clientName || ""}
                     type="text"
                     placeholder="Search employee..."
                     value={employeeSearch}
@@ -3362,6 +3408,35 @@ export default function SalariesView({
                     </button>
                   )}
 
+                  {!isMultiMonth && isAdmin && !user?.isReadOnly && currentMonth?.isoMonth && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setOneOffBonusesOpen({
+                          initialTab: "add",
+                          initialMonthKey: currentMonth.isoMonth,
+                        })
+                      }
+                      disabled={loading || saving || savingActuals}
+                      style={{
+                        padding: "5px 11px",
+                        background: "#ecfdf5",
+                        border: "1px solid #6ee7b7",
+                        borderRadius: "6px",
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        color: "#065f46",
+                        cursor: loading || saving || savingActuals ? "not-allowed" : "pointer",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "5px",
+                      }}
+                      title={`Add or manage one-off bonuses for ${currentMonth.label}`}
+                    >
+                      <span>+ One-off bonuses</span>
+                    </button>
+                  )}
+
                   {!isMultiMonth && isAdmin && currentMonth && (currentMonth.isoMonth || currentMonth.colStartLetter) && (
                     <button
                       type="button"
@@ -3433,6 +3508,53 @@ export default function SalariesView({
                   }}
                 >
                   Note: includes partial actuals in {displayedPeriod.partialActualMonthLabels.join(", ")} (some employees are still using forecast figures).
+                </div>
+              )}
+
+              {!isMultiMonth && currentMonth?.oneOffBonusSummary?.itemCount > 0 && (
+                <div
+                  style={{
+                    padding: "8px 14px",
+                    background: "#ecfdf5",
+                    borderBottom: "1px solid #a7f3d0",
+                    fontSize: "12px",
+                    color: "#065f46",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: "10px",
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <span>
+                    <strong>One-off bonuses ({currentMonth.label}):</strong>{" "}
+                    {currentMonth.oneOffBonusSummary.formattedTotal} across{" "}
+                    {currentMonth.oneOffBonusSummary.employeeCount}{" "}
+                    {currentMonth.oneOffBonusSummary.employeeCount === 1 ? "employee" : "employees"}
+                  </span>
+                  {isAdmin && !user?.isReadOnly && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setOneOffBonusesOpen({
+                          initialTab: "existing",
+                          initialMonthKey: currentMonth.isoMonth || "",
+                        })
+                      }
+                      style={{
+                        padding: "3px 10px",
+                        borderRadius: "5px",
+                        border: "1px solid #6ee7b7",
+                        background: "#ffffff",
+                        color: "#065f46",
+                        fontSize: "11.5px",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                      }}
+                    >
+                      Manage bonuses
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -3699,6 +3821,24 @@ export default function SalariesView({
                               .filter(Boolean)
                               .join("\n")
                           : "";
+                        const bonusTooltip = ea.hasOneOffBonus
+                          ? [
+                              ea.bonusBaseSalaryFormatted ? `Base forecast: ${ea.bonusBaseSalaryFormatted}` : null,
+                              ea.bonusFormatted ? `One-off bonuses: +${ea.bonusFormatted}` : null,
+                              ...(Array.isArray(ea.bonusItems)
+                                ? ea.bonusItems.slice(0, 5).map((bi) => {
+                                    const tag = bi?.label || bi?.note || "Bonus";
+                                    const amt = Number(bi?.amount || 0).toLocaleString("en-GB", {
+                                      minimumFractionDigits: 2,
+                                      maximumFractionDigits: 2,
+                                    });
+                                    return `• ${tag}: ${monthCurrencySym}${amt}`;
+                                  })
+                                : []),
+                            ]
+                              .filter(Boolean)
+                              .join("\n")
+                          : "";
                         return (
                           <tr
                             key={rowKey}
@@ -3726,7 +3866,9 @@ export default function SalariesView({
                                   return;
                                 }
                                 if (!canEditForecast || savingForecast) return;
-                                const numSal = parseNum(ea.salary);
+                                const numSal = ea.hasOneOffBonus
+                                  ? Number(ea.bonusBaseSalary ?? 0)
+                                  : parseNum(ea.salary);
                                 const initForecast = {
                                   employee: ea,
                                   monthIndex: selectedMonthIdx,
@@ -3780,6 +3922,25 @@ export default function SalariesView({
                               }}
                             >
                               <span>{ea.salary || "-"}</span>
+                              {!ea.isActual && ea.hasOneOffBonus && ea.bonusFormatted && (
+                                <span
+                                  title={bonusTooltip}
+                                  style={{
+                                    marginLeft: "6px",
+                                    display: "inline-block",
+                                    padding: "1px 6px",
+                                    borderRadius: "999px",
+                                    fontSize: "10px",
+                                    fontWeight: 700,
+                                    background: "#ecfdf5",
+                                    color: "#065f46",
+                                    border: "1px solid #a7f3d0",
+                                    verticalAlign: "middle",
+                                  }}
+                                >
+                                  +{ea.bonusFormatted} bonus
+                                </span>
+                              )}
                               {!ea.isActual && ea.hasCommissionForecast && ea.commissionFormatted && (
                                 <span
                                   title={commTooltip}
@@ -3861,13 +4022,15 @@ export default function SalariesView({
                             <td style={{ padding: "6px 8px", textAlign: "center", whiteSpace: "nowrap" }}>
                                 <span
                                   title={
-                                    ea.hasCommissionForecast
-                                      ? commTooltip
-                                      : ea.isPlannedIncrease
-                                        ? ea.plannedIncreaseFteSalary != null
-                                          ? `Planned salary increase (FTE salary: ${formatSignedCurrency(ea.plannedIncreaseFteSalary, monthCurrencySym)})`
-                                          : "Planned salary increase"
-                                        : undefined
+                                    ea.hasOneOffBonus
+                                      ? bonusTooltip
+                                      : ea.hasCommissionForecast
+                                        ? commTooltip
+                                        : ea.isPlannedIncrease
+                                          ? ea.plannedIncreaseFteSalary != null
+                                            ? `Planned salary increase (FTE salary: ${formatSignedCurrency(ea.plannedIncreaseFteSalary, monthCurrencySym)})`
+                                            : "Planned salary increase"
+                                          : undefined
                                   }
                                   style={{
                                     display: "inline-block",
@@ -3877,25 +4040,33 @@ export default function SalariesView({
                                     fontWeight: 700,
                                     background: ea.isActual
                                       ? "#dcfce7"
-                                      : hasManualOverride || ea.hasCommissionForecast || ea.isPlannedIncrease
-                                        ? "#e0e7ff"
-                                        : "#eff6ff",
+                                      : ea.hasOneOffBonus && !hasManualOverride
+                                        ? "#ecfdf5"
+                                        : hasManualOverride || ea.hasCommissionForecast || ea.isPlannedIncrease
+                                          ? "#e0e7ff"
+                                          : "#eff6ff",
                                     color: ea.isActual
                                       ? "#166534"
-                                      : hasManualOverride || ea.hasCommissionForecast || ea.isPlannedIncrease
-                                        ? "#3730a3"
-                                        : "#2563eb",
+                                      : ea.hasOneOffBonus && !hasManualOverride
+                                        ? "#065f46"
+                                        : hasManualOverride || ea.hasCommissionForecast || ea.isPlannedIncrease
+                                          ? "#3730a3"
+                                          : "#2563eb",
                                   }}
                                 >
                                   {ea.isActual
                                     ? "Actual"
-                                    : hasManualOverride
-                                      ? "Edited forecast"
-                                      : ea.hasCommissionForecast
-                                        ? "Forecast + comm."
-                                        : ea.isPlannedIncrease
-                                          ? "Planned increase"
-                                          : "Forecast"}
+                                    : hasManualOverride && ea.hasOneOffBonus
+                                      ? "Edited + bonus"
+                                      : hasManualOverride
+                                        ? "Edited forecast"
+                                        : ea.hasOneOffBonus
+                                          ? "Forecast + bonus"
+                                          : ea.hasCommissionForecast
+                                            ? "Forecast + comm."
+                                            : ea.isPlannedIncrease
+                                              ? "Planned increase"
+                                              : "Forecast"}
                                 </span>
                               {canEditActualRow && (
                                 <button
@@ -5513,6 +5684,50 @@ export default function SalariesView({
                 handleSaveForecastOverride({ clear: false });
               }}
             >
+              {editingForecastSalary.employee?.hasOneOffBonus && (
+                <div
+                  style={{
+                    marginBottom: "12px",
+                    padding: "9px 11px",
+                    borderRadius: "6px",
+                    background: "#ecfdf5",
+                    border: "1px solid #a7f3d0",
+                    color: "#065f46",
+                    fontSize: "12px",
+                    lineHeight: 1.45,
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "6px",
+                  }}
+                >
+                  <span>
+                    This month includes <strong>{editingForecastSalary.employee.bonusFormatted}</strong> in one-off bonuses. Changes here update the base forecast; one-off bonuses stay added on top.
+                  </span>
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const ym = editingForecastSalary.isoMonth || "";
+                        setEditingForecastSalary(null);
+                        setOneOffBonusesOpen({ initialTab: "existing", initialMonthKey: ym });
+                      }}
+                      style={{
+                        padding: "3px 9px",
+                        borderRadius: "5px",
+                        border: "1px solid #6ee7b7",
+                        background: "#ffffff",
+                        color: "#065f46",
+                        fontSize: "11.5px",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                      }}
+                    >
+                      Manage bonuses
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div style={{ marginBottom: "14px" }}>
                 <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>
                   Monthly salary ({monthCurrencySym})
@@ -6769,6 +6984,28 @@ export default function SalariesView({
               invalidateCachedClientData(targetKey, ["salaries", "outgoings", "expenses", "nbtofind", "budget", "views", "dashboard", "cash"]);
             }
             showSuccess("Saved planned salary increase rules");
+            if (selectedClient) fetchSalaries(selectedClient, true, true);
+          }}
+        />
+      )}
+
+      {isAdmin && (
+        <OneOffBonusesModal
+          isOpen={Boolean(oneOffBonusesOpen)}
+          onClose={() => setOneOffBonusesOpen(null)}
+          selectedClient={selectedClient}
+          clientId={getClientId(selectedClient)}
+          months={salariesData?.months || []}
+          initialMonthKey={oneOffBonusesOpen?.initialMonthKey || currentMonth?.isoMonth || ""}
+          initialTab={oneOffBonusesOpen?.initialTab || "add"}
+          currencySymbol={monthCurrencySym}
+          isSysAdmin={isSysAdmin}
+          onSaved={(msg) => {
+            const targetKey = getClientId(selectedClient);
+            if (targetKey && invalidateCachedClientData) {
+              invalidateCachedClientData(targetKey, ["salaries", "outgoings", "expenses", "nbtofind", "budget", "views", "dashboard", "cash"]);
+            }
+            showSuccess(msg || "Updated one-off bonuses");
             if (selectedClient) fetchSalaries(selectedClient, true, true);
           }}
         />

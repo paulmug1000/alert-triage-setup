@@ -84,7 +84,7 @@ export const ALL_VIEW_STATE_PARAM_KEYS = Object.freeze([
   "section",
   "status",
   "payee",
-  "month",
+  "tab",
   "metric",
   "chart",
   "months",
@@ -109,7 +109,7 @@ export const VIEW_ALLOWED_PARAM_KEYS = Object.freeze({
   contractors: Object.freeze(["mode", "fy", "filter", "period", "from", "to", "q", "sort", "prePulse", "page"]),
   expenses: Object.freeze(["fy"]),
   dividends: Object.freeze(["fy"]),
-  salaries: Object.freeze(["showFormer"]),
+  salaries: Object.freeze(["showFormer", "q", "filter"]),
   commissions: Object.freeze(["section", "status", "payee", "month", "q", "sort"]),
   nbtofind: Object.freeze(["fy"]),
   viewBudget: Object.freeze(["fy"]),
@@ -271,8 +271,14 @@ export function matchCaseInsensitiveOption(raw, allowedList) {
   return allowedList.find((opt) => String(opt).toLowerCase() === lower) || "";
 }
 
+function isPortalUrlPath() {
+  if (typeof window === "undefined") return false;
+  const path = String(window.location?.pathname || "").toLowerCase();
+  return path === "/pulse" || path === "/portal";
+}
+
 export function readPortalSearchParams() {
-  if (typeof window === "undefined") {
+  if (!isPortalUrlPath()) {
     return new URLSearchParams();
   }
   return new URLSearchParams(window.location.search);
@@ -299,7 +305,7 @@ export function buildPortalViewSwitchUrl(
 }
 
 export function syncPortalViewParams(expectedView, updates) {
-  if (typeof window === "undefined") return;
+  if (!isPortalUrlPath()) return;
   try {
     const p = new URLSearchParams(window.location.search);
     const curView = normalizePortalViewSlug(p.get("view"));

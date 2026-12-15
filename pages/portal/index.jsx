@@ -1434,7 +1434,7 @@ export default function PortalPage({
     if (client?.clientId && client.clientId === selectedClient?.clientId) {
       return;
     }
-    const hadPreviousClient = Boolean(selectedClientRef.current?.clientId);
+    const hadPreviousClient = Boolean(selectedClientRef.current?.clientId || selectedClientRef.current?.clientName);
     const preserveViewParams = Boolean(options?.preserveViewParams);
     activeClientIdRef.current = client?.clientId || null;
     if (client?.setupStatus) {
@@ -1518,6 +1518,7 @@ export default function PortalPage({
         changed = true;
       }
       if (hadPreviousClient && !preserveViewParams) {
+        setHelpInitialTarget({ articleId: "", categoryId: "", nonce: 0 });
         ALL_VIEW_STATE_PARAM_KEYS.forEach((k) => {
           if (p.has(k)) {
             p.delete(k);

@@ -19,10 +19,11 @@ import {
   updateCellNoteDirect,
   validateSpreadViewRowRequest_,
   buildBudgetItemMetaByRow_,
+  buildBudgetItemMetaByFyAndRow_,
 } from "./relationalViewsService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { buildClientHeaderYmLookups } from "./phase8BridgeLayoutService.js";
-import { extractPayrollTaxTable, formatBudgetDateDMmmYy, computeBudgetDefaultFyIndex, formatCleanFyLabel } from "../utils/budgetCalcHelper.js";
+import { extractPayrollTaxTable, formatBudgetDateDMmmYy, computeBudgetDefaultFyIndex, formatCleanFyLabel, isBudgetPerFyEnabled } from "../utils/budgetCalcHelper.js";
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { buildClientTargetsViewPayload } from "./budgetPmaService.js";
 import {
@@ -160,16 +161,28 @@ export function isBudgetCellEditable(sheetRow, colIdx) {
   if (sheetRow >= 5 && sheetRow <= 7) return isMonthCol;
   // Rows 13-15: months
   if (sheetRow >= 13 && sheetRow <= 15) return isMonthCol;
-  // Employees: Rows 58-112, Cols A-E (0-4)
-  if (sheetRow >= 58 && sheetRow <= 112) return colIdx >= 0 && colIdx <= 4;
+  // Employees: Rows 58-112, FY1 A-E (0-4), FY2 U (20)+BP-BS (67-70), FY3 AJ (35)+BU-BX (72-75)
+  if (sheetRow >= 58 && sheetRow <= 112) {
+    return (
+      (colIdx >= 0 && colIdx <= 4) ||
+      colIdx === 20 ||
+      colIdx === 35 ||
+      (colIdx >= 67 && colIdx <= 70) ||
+      (colIdx >= 72 && colIdx <= 75)
+    );
+  }
   // Dividends: Row 119, Col E (4) + months
   if (sheetRow === 119) return colIdx === 4 || isMonthCol;
-  // Contractors: Rows 126-140, Cols A (0) & E (4) + months
-  if (sheetRow >= 126 && sheetRow <= 140) return colIdx === 0 || colIdx === 4 || isMonthCol;
+  // Contractors: Rows 126-140, Cols A (0)/E (4)/U (20)/AJ (35)/BS (70)/BX (75) + months
+  if (sheetRow >= 126 && sheetRow <= 140) {
+    return colIdx === 0 || colIdx === 4 || colIdx === 20 || colIdx === 35 || colIdx === 70 || colIdx === 75 || isMonthCol;
+  }
   // Making up CoS: B142 (Col B = 1)
   if (sheetRow === 142) return colIdx === 1;
-  // Other expenses: Rows 149-251, Cols A (0) & E (4) + months
-  if (sheetRow >= 149 && sheetRow <= 251) return colIdx === 0 || colIdx === 4 || isMonthCol;
+  // Other expenses: Rows 149-251, Cols A (0)/E (4)/U (20)/AJ (35)/BS (70)/BX (75) + months
+  if (sheetRow >= 149 && sheetRow <= 251) {
+    return colIdx === 0 || colIdx === 4 || colIdx === 20 || colIdx === 35 || colIdx === 70 || colIdx === 75 || isMonthCol;
+  }
 
   return false;
 }
@@ -237,11 +250,27 @@ function sanitizeViewDataForUser(result, sessionUser) {
         safeMeta[rk] = rv;
       }
     }
+    let safeMetaByFy = result.budgetItemMetaByFyAndRow;
+    if (safeMetaByFy && typeof safeMetaByFy === "object") {
+      safeMetaByFy = {};
+      for (const [fKey, fMap] of Object.entries(result.budgetItemMetaByFyAndRow)) {
+        const fSafe = {};
+        if (fMap && typeof fMap === "object") {
+          for (const [rk, rv] of Object.entries(fMap)) {
+            const rn = Number(rk);
+            if (Number.isInteger(rn) && rn >= 58 && rn <= 120) continue;
+            fSafe[rk] = rv;
+          }
+        }
+        safeMetaByFy[fKey] = fSafe;
+      }
+    }
     const { payrollTaxTable: _pt, ...restResult } = result;
     return {
       ...restResult,
       salaryIncreaseRules: [],
       budgetItemMetaByRow: safeMeta,
+      ...(safeMetaByFy ? { budgetItemMetaByFyAndRow: safeMetaByFy } : {}),
       matrix: result.matrix.map((row, idx) => {
         const sheetRow = idx + 1;
         if (sheetRow >= 58 && sheetRow <= 120) {
@@ -550,6 +579,8 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
       let profitShareNone = true;
       let useGpMethod = true;
       let budgetItemMetaByRow = {};
+      let budgetItemMetaByFyAndRow = null;
+      let perFyListsEnabled = false;
       let relBundleForTargets = null;
       let dash88RowForTargets = null;
       let dashPrevRevRows = [];
@@ -609,19 +640,23 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
         if (relBundle?.rollups?._budgetRollups || (isPureRel && relBundle)) {
           usedRelReads = true;
           const budState = reconstructRelationalTabFromBundle(relBundle, "Budget");
-          rowData = buildRelationalSheetRowData(budState, "Budget", { startRow0: 0, endRow0: 252, startCol0: 0, endCol0: 49, notesOnly: false });
+          rowData = buildRelationalSheetRowData(budState, "Budget", { startRow0: 0, endRow0: 252, startCol0: 0, endCol0: 76, notesOnly: false });
           salaryIncreaseRules = Array.isArray(relBundle?.rollups?._budgetRollups?.salaryIncreaseRules)
             ? relBundle.rollups._budgetRollups.salaryIncreaseRules
             : [];
+          perFyListsEnabled = isBudgetPerFyEnabled(relBundle.budgetItems || [], relBundle.rollups?._budgetRollups || null);
           const ymLookups = buildClientHeaderYmLookups({ rollups: relBundle.rollups || {}, inputsBundle: relBundle });
           budgetItemMetaByRow = buildBudgetItemMetaByRow_(relBundle.budgetItems || [], ymLookups?.Budget || null);
+          budgetItemMetaByFyAndRow = buildBudgetItemMetaByFyAndRow_(relBundle.budgetItems || [], ymLookups?.Budget || null, {
+            perFyEnabled: perFyListsEnabled,
+          });
         }
       }
       if (!usedRelReads) {
         const [budgetRes, kiResp] = await Promise.all([
           withRetry(() => sheets.spreadsheets.get({
             spreadsheetId: targetBudgetSheetId,
-            ranges: ["Budget!A1:AX253"],
+            ranges: ["Budget!A1:BY253"],
             fields: FIELDS,
           })),
           withRetry(() => sheets.spreadsheets.values.batchGet({
@@ -731,10 +766,14 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
         };
       });
 
+      const fyStartYms = fyConfigs.map((f) => String(f?.months?.[0]?.parsed?.isoMonth || "").trim());
+
       return saveAndReturn({
         success: true,
         tab: "budget",
         fyConfigs,
+        fyStartYms,
+        perFyListsEnabled,
         defaultFyIndex,
         isIncomeMode,
         directCostsMode,
@@ -744,6 +783,7 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
         profitShareNone,
         useGpMethod,
         budgetItemMetaByRow,
+        budgetItemMetaByFyAndRow,
         clientTargets,
         prevFyRevenueByFyIdx,
         matrix, // rows 0 to 252 (Budget rows 1 to 253)

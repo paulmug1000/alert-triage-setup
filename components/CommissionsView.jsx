@@ -384,7 +384,16 @@ export default function CommissionsView({
 
   useEffect(() => {
     setViewingJobTarget(null);
-  }, [selectedClient?.clientId]);
+    setSearchQuery("");
+    setPayeeFilter("all");
+    setStatusFilter("all");
+    setMonthFilter("all");
+    setSortCol("scheduledYm");
+    setSortDir("asc");
+    setModalOpen(false);
+    setModalDeal(null);
+    setConfirmDeleteAgrId(null);
+  }, [selectedClient?.clientId, selectedClient?.clientName]);
 
   const openJobDetailForItem = ({
     jobId = null,
@@ -959,8 +968,10 @@ export default function CommissionsView({
             <div style={{ background: "#ffffff", borderRadius: "8px", border: "1px solid #e2e8f0", padding: "10px 14px", marginBottom: "12px", display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "10px" }}>
               <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center", flex: "1 1 320px", minWidth: 0 }}>
                 <DeferredSearchInput
+                  resetKey={selectedClient?.clientId || selectedClient?.clientName || ""}
                   value={searchQuery}
-                  onChange={setSearchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  showClearButton
                   placeholder="Search payee, job, customer..."
                   style={{ padding: "6px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", minWidth: "200px", maxWidth: "280px", flex: "1 1 200px" }}
                 />
@@ -1975,6 +1986,7 @@ export default function CommissionsView({
 
       {selectedClient && (
         <JobCommissionsModal
+          key={selectedClient?.clientId || selectedClient?.clientName || "none"}
           isOpen={modalOpen}
           onClose={() => setModalOpen(false)}
           surface="pma"

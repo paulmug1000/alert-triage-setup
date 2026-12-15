@@ -30,6 +30,10 @@ import { invalidatePmaClientCache } from "./cacheService.js";
 import { redisClient } from "./redisClient.js";
 import { isActiveClientRow, isCashCellEditable, isPlaceholderExpense, mapWithConcurrency, parseAccountingFloat, toSheetDateFormat } from "../utils/helpers.js";
 import {
+  BUDGET_FY_META_COLS,
+  getBudgetFyMetaCols,
+  isBudgetPerFyEnabled,
+  isPerFyBudgetSection,
   isBudgetSalaryTemplateFormula,
   isBudgetMakingUpCosTemplateFormula,
 } from "../utils/budgetCalcHelper.js";
@@ -1926,6 +1930,35 @@ export function parseBudgetTabToItems({
   return items;
 }
 
+function stampPerFyBudgetSectionHeaders_(valuesGrid, formulasGrid = null) {
+  const hdrs = [
+    [56, 20, "Name (FY2)"],
+    [56, 35, "Name (FY3)"],
+    [56, 67, "Equiv salary (FY2)"],
+    [56, 68, "Start (FY2)"],
+    [56, 69, "End (FY2)"],
+    [56, 70, "Del % (FY2)"],
+    [56, 71, "Cost/mth (FY2)"],
+    [56, 72, "Equiv salary (FY3)"],
+    [56, 73, "Start (FY3)"],
+    [56, 74, "End (FY3)"],
+    [56, 75, "Del % (FY3)"],
+    [56, 76, "Cost/mth (FY3)"],
+    [124, 20, "Contractor (FY2)"],
+    [124, 35, "Contractor (FY3)"],
+    [124, 70, "Del % (FY2)"],
+    [124, 75, "Del % (FY3)"],
+    [147, 20, "Category (FY2)"],
+    [147, 35, "Category (FY3)"],
+    [147, 70, "Del % (FY2)"],
+    [147, 75, "Del % (FY3)"],
+  ];
+  for (const [r0, c0, label] of hdrs) {
+    setGridCellDirect_(valuesGrid, r0, c0, label);
+    if (Array.isArray(formulasGrid)) setGridCellDirect_(formulasGrid, r0, c0, label);
+  }
+}
+
 export function projectBudgetItemsToGrid({
   items = [],
   baseValuesGrid = [],
@@ -1933,6 +1966,7 @@ export function projectBudgetItemsToGrid({
   baseNotesGrid = {},
   ymLookups = null,
   strictYmWindow = false,
+  perFyListsEnabled = false,
 }) {
   const valuesGrid = (Array.isArray(baseValuesGrid) ? baseValuesGrid : []).map((r) => (Array.isArray(r) ? [...r] : []));
   const formulasGrid = (Array.isArray(baseFormulasGrid) && baseFormulasGrid.length ? baseFormulasGrid : valuesGrid).map((r) =>
@@ -1945,20 +1979,42 @@ export function projectBudgetItemsToGrid({
     }
   }
   const budLookup = ymLookups?.Budget || buildHeaderYmLookupFromGrid_("Budget", valuesGrid);
+  const perFy = perFyListsEnabled === true || isBudgetPerFyEnabled(items);
+  const fyStartYms = [
+    String(budLookup?.colToYm?.get(6) || "").trim(),
+    String(budLookup?.colToYm?.get(21) || "").trim(),
+    String(budLookup?.colToYm?.get(36) || "").trim(),
+  ];
+  const resolveItemFyIdx_ = (it) => {
+    const fyYm = String(it?.fy_start_ym || "").trim();
+    if (!fyYm) return -1;
+    return fyStartYms.indexOf(fyYm);
+  };
 
   const occupiedRows = new Set();
+  const occupiedRowsByFy = [new Set(), new Set(), new Set()];
+  const occupiedSharedRows = new Set();
   const placedRowByItemId = new Map();
   for (const it of items || []) {
     const rn = Number(it?.sheet_row_num);
     if (it?.sheet_row_num != null && Number.isInteger(rn) && BUDGET_SECTION_BY_ROW.has(rn)) {
-      occupiedRows.add(rn);
-      if (it.id) placedRowByItemId.set(it.id, rn);
+      if (perFy && isPerFyBudgetSection(it?.section, rn)) {
+        const fIdx = resolveItemFyIdx_(it);
+        if (fIdx >= 0 && fIdx <= 2) {
+          occupiedRowsByFy[fIdx].add(rn);
+          if (it.id) placedRowByItemId.set(it.id, rn);
+        }
+      } else {
+        occupiedRows.add(rn);
+        occupiedSharedRows.add(rn);
+        if (it.id) placedRowByItemId.set(it.id, rn);
+      }
     }
   }
-  const claimFreeBudRow_ = (minR, maxR) => {
+  const claimFreeBudRow_ = (minR, maxR, targetSet) => {
     for (let r = minR; r <= maxR; r++) {
-      if (!occupiedRows.has(r) && BUDGET_SECTION_BY_ROW.has(r)) {
-        occupiedRows.add(r);
+      if (!targetSet.has(r) && BUDGET_SECTION_BY_ROW.has(r)) {
+        targetSet.add(r);
         return r;
       }
     }
@@ -1988,10 +2044,22 @@ export function projectBudgetItemsToGrid({
     const sec = String(it.section || "").trim().toLowerCase();
     const bounds = BUDGET_UNPINNED_BOUNDS[sec];
     if (!bounds) continue;
-    const assigned = claimFreeBudRow_(bounds[0], bounds[1]);
-    if (assigned !== null && it.id) placedRowByItemId.set(it.id, assigned);
+    if (perFy && isPerFyBudgetSection(sec, rn)) {
+      const fIdx = resolveItemFyIdx_(it);
+      if (fIdx >= 0 && fIdx <= 2) {
+        const assigned = claimFreeBudRow_(bounds[0], bounds[1], occupiedRowsByFy[fIdx]);
+        if (assigned !== null && it.id) placedRowByItemId.set(it.id, assigned);
+      }
+    } else {
+      const assigned = claimFreeBudRow_(bounds[0], bounds[1], occupiedSharedRows);
+      if (assigned !== null) {
+        occupiedRows.add(assigned);
+        if (it.id) placedRowByItemId.set(it.id, assigned);
+      }
+    }
   }
-  for (const rowNum of occupiedRows) {
+
+  for (const rowNum of perFy ? occupiedSharedRows : occupiedRows) {
     const r0 = rowNum - 1;
     if (!BUDGET_SECTION_BY_ROW.has(rowNum)) continue;
     if (Array.isArray(valuesGrid[r0])) {
@@ -2012,6 +2080,33 @@ export function projectBudgetItemsToGrid({
     }
   }
 
+  if (perFy) {
+    for (let fIdx = 0; fIdx < 3; fIdx++) {
+      const metaCols = BUDGET_FY_META_COLS[fIdx];
+      const scalarTargets = [metaCols.nameCol, metaCols.equivCol, metaCols.startCol, metaCols.endCol, metaCols.delCol];
+      const clearColSet = new Set(scalarTargets);
+      for (let m = 0; m < 12; m++) clearColSet.add(metaCols.monthStartCol + m);
+      for (const rowNum of occupiedRowsByFy[fIdx]) {
+        const r0 = rowNum - 1;
+        if (!BUDGET_SECTION_BY_ROW.has(rowNum)) continue;
+        if (Array.isArray(valuesGrid[r0])) {
+          for (const c of clearColSet) {
+            if (c < valuesGrid[r0].length) valuesGrid[r0][c] = "";
+          }
+        }
+        if (Array.isArray(formulasGrid[r0])) {
+          for (const c of clearColSet) {
+            if (c < formulasGrid[r0].length) formulasGrid[r0][c] = "";
+          }
+        }
+        for (const c of clearColSet) {
+          delete notesGrid[`${r0}:${c}`];
+        }
+      }
+    }
+    stampPerFyBudgetSectionHeaders_(valuesGrid, formulasGrid);
+  }
+
   for (const it of items || []) {
     const pinnedRn = it?.sheet_row_num != null ? Number(it.sheet_row_num) : NaN;
     const rowNum =
@@ -2020,6 +2115,21 @@ export function projectBudgetItemsToGrid({
         : (it?.id && placedRowByItemId.has(it.id) ? placedRowByItemId.get(it.id) : NaN);
     const r0 = rowNum - 1;
     if (!BUDGET_SECTION_BY_ROW.has(rowNum)) continue;
+
+    const isPerFyItem = perFy && isPerFyBudgetSection(it?.section, rowNum);
+    const itemFyIdx = isPerFyItem ? resolveItemFyIdx_(it) : -1;
+    if (isPerFyItem && (itemFyIdx < 0 || itemFyIdx > 2)) continue;
+    const itemMetaCols = isPerFyItem ? getBudgetFyMetaCols(itemFyIdx, true) : getBudgetFyMetaCols(0, false);
+    const scalarTargetCol = (c) =>
+      c === 0
+        ? itemMetaCols.nameCol
+        : c === 1
+          ? itemMetaCols.equivCol
+          : c === 2
+            ? itemMetaCols.startCol
+            : c === 3
+              ? itemMetaCols.endCol
+              : itemMetaCols.delCol;
 
     const rawScalars = it.raw_scalars && typeof it.raw_scalars === "object" ? it.raw_scalars : {};
     const semMonthly =
@@ -2058,12 +2168,18 @@ export function projectBudgetItemsToGrid({
       const fStr = Object.prototype.hasOwnProperty.call(customFormulas, k) ? customFormulas[k] : undefined;
       const fgOverride = Object.prototype.hasOwnProperty.call(customFormulas, `fg:${k}`) ? customFormulas[`fg:${k}`] : undefined;
       const nStr = Object.prototype.hasOwnProperty.call(cellNotes, k) ? cellNotes[k] : "";
+      const targetC = scalarTargetCol(c);
       if (hasRaw || isNonEmptyCell_(val) || isFormulaStr_(fStr) || fgOverride !== undefined || nStr) {
-        writeCellToProjectedGrid_(valuesGrid, formulasGrid, notesGrid, r0, c, val, fStr, fgOverride, nStr);
+        writeCellToProjectedGrid_(valuesGrid, formulasGrid, notesGrid, r0, targetC, val, fStr, fgOverride, nStr);
       }
     }
 
-    for (const c of MONTHLY_48_COLS) {
+    const activeMonthCols = isPerFyItem
+      ? Array.from({ length: 12 }, (_, m) => itemMetaCols.monthStartCol + m)
+      : MONTHLY_48_COLS;
+    const activeMonthColSet = new Set(activeMonthCols);
+
+    for (const c of activeMonthCols) {
       const k = String(c);
       const rawVal = Object.prototype.hasOwnProperty.call(monthlyValues, k) ? monthlyValues[k] : "";
       const fStr = Object.prototype.hasOwnProperty.call(customFormulas, k) ? customFormulas[k] : undefined;
@@ -2081,8 +2197,10 @@ export function projectBudgetItemsToGrid({
 
     for (const [k, nStr] of Object.entries(cellNotes)) {
       const c = parseInt(k, 10);
-      if (Number.isInteger(c) && !MONTHLY_48_COL_SET.has(c) && c > 4 && nStr) {
-        notesGrid[`${r0}:${c}`] = nStr;
+      if (Number.isInteger(c) && c > 4 && !MONTHLY_48_COL_SET.has(c) && nStr) {
+        if (!isPerFyItem || activeMonthColSet.has(c)) {
+          notesGrid[`${r0}:${c}`] = nStr;
+        }
       }
     }
   }
@@ -2332,7 +2450,12 @@ export function parseBankBreakdownsToRelational({ clientId, clientName, breakdow
 // ============================================================================
 
 const MANAGED_OUTGOINGS_COLS = new Set([0, 1, 2, 3, 4, 5, ...MONTHLY_48_COLS, ...OUTGOINGS_TOTAL_COLS]);
-const MANAGED_BUDGET_COLS = new Set([0, 1, 2, 3, 4, ...MONTHLY_48_COLS, ...OUTGOINGS_TOTAL_COLS]);
+const MANAGED_BUDGET_COLS = new Set([
+  0, 1, 2, 3, 4,
+  20, 35, 67, 68, 69, 70, 72, 73, 74, 75,
+  ...MONTHLY_48_COLS,
+  ...OUTGOINGS_TOTAL_COLS,
+]);
 
 function extractSparseRowCells_(row = [], maxCol = 65, excludeSet = null) {
   const out = {};
@@ -2473,8 +2596,8 @@ function extractBudgetRollups_(valuesGrid = [], notesGrid = {}, occupiedRowNumSe
       const row = Array.isArray(valuesGrid[r0]) ? valuesGrid[r0] : [];
       const isOcc = occupiedRowNumSet.has(r0 + 1);
       const obj = isOcc
-        ? extractSparseRowCells_(row, 66, MANAGED_BUDGET_COLS)
-        : extractSparseRowCells_(row, 66);
+        ? extractSparseRowCells_(row, 76, MANAGED_BUDGET_COLS)
+        : extractSparseRowCells_(row, 76);
       if (Object.keys(obj).length > 0) rows[String(r0)] = obj;
     }
     const vTrimLen = r0 < rowCount && Array.isArray(valuesGrid[r0]) ? trimTrailingEmptyGridCells_(valuesGrid[r0]).length : 0;
@@ -3406,6 +3529,9 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
     );
     if (Array.isArray(prevBudRollups?.salaryIncreaseRules) && prevBudRollups.salaryIncreaseRules.length > 0) {
       budRollups.salaryIncreaseRules = prevBudRollups.salaryIncreaseRules;
+    }
+    if (prevBudRollups?.perFyListsEnabled === true) {
+      budRollups.perFyListsEnabled = true;
     }
     if (prevBudRollups?.targetsConfig && typeof prevBudRollups.targetsConfig === "object") {
       budRollups.targetsConfig = prevBudRollups.targetsConfig;
@@ -4437,7 +4563,7 @@ export async function getClientRelationalInputsLookup(
       ? fetchAllRowsForClient_(supabase, "pulse_contractor_entries", ctx.clientId, { selectCols: "id, outgoing_item_id, sheet_row_num, sheet_col_idx, block_order, external_app_id, is_placeholder" })
       : Promise.resolve([]),
     includeBudget
-      ? fetchAllRowsForClient_(supabase, "pulse_budget_items", ctx.clientId, { selectCols: "id, section, sheet_row_num, name" })
+      ? fetchAllRowsForClient_(supabase, "pulse_budget_items", ctx.clientId, { selectCols: "id, section, sheet_row_num, fy_start_ym, name" })
       : Promise.resolve([]),
   ]);
 
@@ -4485,7 +4611,7 @@ export async function resolveAuthoritativeInputAnchor({
   const tableByType = {
     employee: { table: "pulse_employees", cols: "id, client_id, sheet_row_num, employee_name" },
     outgoing_item: { table: "pulse_outgoing_items", cols: "id, client_id, section, sheet_row_num, name" },
-    budget_item: { table: "pulse_budget_items", cols: "id, client_id, section, sheet_row_num, name" },
+    budget_item: { table: "pulse_budget_items", cols: "id, client_id, section, sheet_row_num, fy_start_ym, name" },
   };
   const cfg = tableByType[entityType];
   if (!cfg) {

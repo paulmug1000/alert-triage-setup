@@ -966,7 +966,7 @@ export async function computeNativeMgmtRepForClient({
       fetchAllMgmtRepPages_((from, to) =>
         sb
           .from("pulse_budget_items")
-          .select("sheet_row_num, section, name, equiv_salary, start_date, end_date, delivery_pct, making_up_cos_pct, monthly_values, monthly_ym_values, fy_totals, raw_scalars")
+          .select("sheet_row_num, fy_start_ym, section, name, equiv_salary, start_date, end_date, delivery_pct, making_up_cos_pct, monthly_values, monthly_ym_values, fy_totals, raw_scalars")
           .eq("client_id", ctx.clientId)
           .order("sheet_row_num", { ascending: true })
           .range(from, to)
@@ -1136,16 +1136,28 @@ export async function computeNativeMgmtRepForClient({
     const rawBud = Array.from({ length: 325 }, () => []);
     applySparse(rawBud, nbData?.budget_rollups?.rows);
     seedHeaderSerials(rawBud, ymLookups?.Budget?.colToYm);
+    const budMod = await import("../utils/budgetCalcHelper.js");
+    const budPerFy = budMod.isBudgetPerFyEnabled(budgetItems, nbData?.budget_rollups);
+    const budFyStartYms = [
+      String(ymLookups?.Budget?.colToYm?.get(6) || "").trim(),
+      String(ymLookups?.Budget?.colToYm?.get(21) || "").trim(),
+      String(ymLookups?.Budget?.colToYm?.get(36) || "").trim(),
+    ];
     const budOccupied = new Set();
+    const budOccupiedByFy = [new Set(), new Set(), new Set()];
     const budPlaced = [];
     const budUnpinned = [];
     for (const it of budgetItems || []) {
       const rn = it.sheet_row_num != null && it.sheet_row_num !== "" ? Number(it.sheet_row_num) : NaN;
+      const isPerFyIt = budPerFy && budMod.isPerFyBudgetSection(it?.section, rn);
+      const fyIdx = isPerFyIt ? budFyStartYms.indexOf(String(it?.fy_start_ym || "").trim()) : -1;
+      if (isPerFyIt && fyIdx < 0) continue;
       if (Number.isInteger(rn) && rn >= 1 && rn <= 325) {
-        budOccupied.add(rn - 1);
-        budPlaced.push({ it, r0: rn - 1 });
+        if (isPerFyIt) budOccupiedByFy[fyIdx].add(rn - 1);
+        else budOccupied.add(rn - 1);
+        budPlaced.push({ it, r0: rn - 1, isPerFyIt, fyIdx });
       } else if (it.sheet_row_num == null) {
-        budUnpinned.push(it);
+        budUnpinned.push({ it, isPerFyIt, fyIdx });
       }
     }
     const budSecRanges = {
@@ -1154,23 +1166,25 @@ export async function computeNativeMgmtRepForClient({
       expenses: [148, 250],
       expense: [148, 250],
     };
-    for (const it of budUnpinned) {
+    for (const { it, isPerFyIt, fyIdx } of budUnpinned) {
       const sec = String(it?.section || "expenses").trim().toLowerCase();
       const [rMin, rMax] = budSecRanges[sec] || [148, 250];
+      const occSet = isPerFyIt ? budOccupiedByFy[fyIdx] : budOccupied;
       let slot = -1;
       for (let cand = rMin; cand <= rMax; cand++) {
-        if (!budOccupied.has(cand)) {
+        if (!occSet.has(cand)) {
           slot = cand;
           break;
         }
       }
       if (slot !== -1) {
-        budOccupied.add(slot);
-        budPlaced.push({ it, r0: slot });
+        occSet.add(slot);
+        budPlaced.push({ it, r0: slot, isPerFyIt, fyIdx });
       }
     }
-    for (const { it, r0 } of budPlaced) {
+    for (const { it, r0, isPerFyIt, fyIdx } of budPlaced) {
       if (r0 < 0 || r0 >= 325) continue;
+      const metaCols = isPerFyIt ? budMod.getBudgetFyMetaCols(fyIdx, true) : budMod.getBudgetFyMetaCols(0, false);
       const rs = it.raw_scalars && typeof it.raw_scalars === "object" ? it.raw_scalars : {};
       const semM = it.monthly_ym_values && Object.keys(it.monthly_ym_values).length > 0 && ymLookups?.Budget?.ymToCol
         ? layoutMod.convertYmMapToColMap(it.monthly_ym_values, ymLookups.Budget.ymToCol)
@@ -1185,19 +1199,33 @@ export async function computeNativeMgmtRepForClient({
       };
       for (let c = 0; c <= 4; c++) {
         const v = Object.prototype.hasOwnProperty.call(rs, String(c)) ? rs[String(c)] : scalarFallback[c];
+        const targetC =
+          c === 0
+            ? metaCols.nameCol
+            : c === 1
+              ? metaCols.equivCol
+              : c === 2
+                ? metaCols.startCol
+                : c === 3
+                  ? metaCols.endCol
+                  : metaCols.delCol;
         if (v !== undefined && v !== null && v !== "") {
-          while (rawBud[r0].length <= c) rawBud[r0].push("");
-          rawBud[r0][c] = v;
+          while (rawBud[r0].length <= targetC) rawBud[r0].push("");
+          rawBud[r0][targetC] = v;
         }
       }
       for (const [cStr, v] of Object.entries(mergedM)) {
         const c = parseInt(cStr, 10);
-        if (Number.isInteger(c) && c >= 0 && c < 67 && v !== undefined && v !== null && v !== "") {
+        const inBand = !isPerFyIt || (c >= metaCols.monthStartCol && c < metaCols.monthStartCol + 12);
+        if (inBand && Number.isInteger(c) && c >= 0 && c < 77 && v !== undefined && v !== null && v !== "") {
           while (rawBud[r0].length <= c) rawBud[r0].push("");
           rawBud[r0][c] = v;
         }
       }
-      for (const b of MGMT_REP_YEAR_MONTH_BANDS) {
+      const bandsToWrite = isPerFyIt
+        ? MGMT_REP_YEAR_MONTH_BANDS.filter((b) => Number(b.fyIndex) === fyIdx + 1)
+        : MGMT_REP_YEAR_MONTH_BANDS;
+      for (const b of bandsToWrite) {
         let tv = it.fy_totals?.[String(b.fyIndex)];
         if (tv === undefined || tv === null || tv === "") {
           let bandSum = 0;
@@ -1211,7 +1239,7 @@ export async function computeNativeMgmtRepForClient({
           }
           if (hasAny) tv = bandSum;
         }
-        if (tv !== undefined && tv !== null && tv !== "" && b.totalCol < 67) {
+        if (tv !== undefined && tv !== null && tv !== "" && b.totalCol < 77) {
           while (rawBud[r0].length <= b.totalCol) rawBud[r0].push("");
           rawBud[r0][b.totalCol] = tv;
         }
@@ -1220,8 +1248,8 @@ export async function computeNativeMgmtRepForClient({
 
     dashGrid = sliceAndFormatMgmtRepGrid_(rawDash, "Dashboard", 150, 67, { formatted: true, notesGrid: dashNotes });
     dashUnfmt = sliceAndFormatMgmtRepGrid_(rawDash, "Dashboard", 150, 67, { formatted: false });
-    budgetGrid = sliceAndFormatMgmtRepGrid_(rawBud, "Budget", 325, 67, { formatted: true });
-    budgetUnfmt = sliceAndFormatMgmtRepGrid_(rawBud, "Budget", 325, 67, { formatted: false });
+    budgetGrid = sliceAndFormatMgmtRepGrid_(rawBud, "Budget", 325, budPerFy ? 77 : 67, { formatted: true });
+    budgetUnfmt = sliceAndFormatMgmtRepGrid_(rawBud, "Budget", 325, budPerFy ? 77 : 67, { formatted: false });
     outgoingsGrid = sliceAndFormatMgmtRepGrid_(rawOut, "Outgoings", 235, 55, { formatted: true });
     outgoingsUnfmt = sliceAndFormatMgmtRepGrid_(rawOut, "Outgoings", 235, 55, { formatted: false });
     cashGrid = sliceAndFormatMgmtRepGrid_(rawCash, "Cash", 80, 71, { formatted: true, notesGrid: cashNotes });

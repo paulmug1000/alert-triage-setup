@@ -3240,6 +3240,7 @@ export default function CashflowReconTab({
       ) : (
         <>
           <CashflowWorkbenchView
+            key={selectedClient || "none"}
             reconData={reconData}
             selectedClient={selectedClient}
             clientInfo={currentClientInfo}

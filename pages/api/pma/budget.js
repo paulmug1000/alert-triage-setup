@@ -45,6 +45,7 @@ import {
   previewPullCurrentExpenses,
   previewPullPrevFyActualExpenses,
   applyPullExpensesToBudget,
+  copyBudgetSectionFromPrevFy,
   saveClientTargets,
 } from "../../../services/budgetPmaService.js";
 import { ISO_YM_RE, PROTOTYPE_KEYS as TARGET_PROTOTYPE_KEYS, parseFiniteTargetNumber } from "../../../utils/clientTargetsHelper.js";
@@ -62,10 +63,24 @@ function sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin) {
         safeMeta[rk] = rv;
       }
     }
+    const safeMetaByFyAndRow = {};
+    if (out.budgetItemMetaByFyAndRow && typeof out.budgetItemMetaByFyAndRow === "object") {
+      for (const [fyKey, fyMap] of Object.entries(out.budgetItemMetaByFyAndRow)) {
+        if (!fyMap || typeof fyMap !== "object") continue;
+        const cleanFyMap = {};
+        for (const [rk, rv] of Object.entries(fyMap)) {
+          const rn = Number(rk);
+          if (rv?.section === "salary" || rv?.section === "dividend" || (Number.isInteger(rn) && rn >= 58 && rn <= 120)) continue;
+          cleanFyMap[rk] = rv;
+        }
+        safeMetaByFyAndRow[fyKey] = cleanFyMap;
+      }
+    }
     out = {
       ...out,
       salaryIncreaseRules: [],
       budgetItemMetaByRow: safeMeta,
+      ...(out.budgetItemMetaByFyAndRow ? { budgetItemMetaByFyAndRow: safeMetaByFyAndRow } : {}),
       ...(Array.isArray(out.updatedMatrix)
         ? {
             updatedMatrix: out.updatedMatrix.map((row, idx) => {
@@ -230,6 +245,8 @@ export default async function handler(req, res) {
         clientName,
         clientSheetId,
         masterSheetId,
+        fyIdx: body.fyIdx ?? null,
+        fyStartYm: body.fyStartYm || "",
         updates,
         cellNotes,
         confirmFormulaOverride: Boolean(body.confirmFormulaOverride),
@@ -247,6 +264,8 @@ export default async function handler(req, res) {
         clientName,
         clientSheetId,
         masterSheetId,
+        fyIdx: body.fyIdx ?? 0,
+        fyStartYm: body.fyStartYm || "",
         category: body.category,
         deliveryPct: body.deliveryPct,
         isSysAdmin,
@@ -280,6 +299,8 @@ export default async function handler(req, res) {
         clientName,
         clientSheetId,
         masterSheetId,
+        fyIdx: body.fyIdx ?? 0,
+        fyStartYm: body.fyStartYm || "",
         orderedSheetRows: orderedSheetRows || [],
         orderedBudgetItemUuids: orderedBudgetItemUuids || [],
         userEmail: sessionUser.email || "",
@@ -312,6 +333,8 @@ export default async function handler(req, res) {
         clientName,
         clientSheetId,
         masterSheetId,
+        fyIdx: body.fyIdx ?? 0,
+        fyStartYm: body.fyStartYm || "",
         orderedSheetRows: orderedSheetRows || [],
         orderedBudgetItemUuids: orderedBudgetItemUuids || [],
         userEmail: sessionUser.email || "",
@@ -324,6 +347,8 @@ export default async function handler(req, res) {
         clientName,
         clientSheetId,
         masterSheetId,
+        fyIdx: body.fyIdx ?? 0,
+        fyStartYm: body.fyStartYm || "",
       });
       return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));
     }
@@ -333,6 +358,8 @@ export default async function handler(req, res) {
         clientName,
         clientSheetId,
         masterSheetId,
+        fyIdx: body.fyIdx ?? 0,
+        fyStartYm: body.fyStartYm || "",
         name: body.name,
         equivSalary: body.equivSalary,
         startDate: body.startDate,
@@ -348,6 +375,8 @@ export default async function handler(req, res) {
         clientName,
         clientSheetId,
         masterSheetId,
+        fyIdx: body.fyIdx ?? 0,
+        fyStartYm: body.fyStartYm || "",
         sheetRow: body.sheetRow,
         budgetItemUuid: body.budgetItemUuid || null,
         userEmail: sessionUser.email || "",
@@ -360,6 +389,8 @@ export default async function handler(req, res) {
         clientName,
         clientSheetId,
         masterSheetId,
+        fyIdx: body.fyIdx ?? 0,
+        fyStartYm: body.fyStartYm || "",
         name: body.name,
         deliveryPct: body.deliveryPct,
         userEmail: sessionUser.email || "",
@@ -375,6 +406,7 @@ export default async function handler(req, res) {
         sheetRow: body.sheetRow,
         budgetItemUuid: body.budgetItemUuid || null,
         fyIdx: body.fyIdx ?? 0,
+        fyStartYm: body.fyStartYm || "",
         scope: body.scope === "fy" ? "fy" : "all",
         userEmail: sessionUser.email || "",
       });
@@ -389,6 +421,7 @@ export default async function handler(req, res) {
         sheetRow: body.sheetRow,
         budgetItemUuid: body.budgetItemUuid || null,
         fyIdx: body.fyIdx ?? 0,
+        fyStartYm: body.fyStartYm || "",
         scope: body.scope === "fy" ? "fy" : "all",
         userEmail: sessionUser.email || "",
       });
@@ -401,6 +434,7 @@ export default async function handler(req, res) {
         clientSheetId,
         masterSheetId,
         fyIdx: body.fyIdx ?? 0,
+        fyStartYm: body.fyStartYm || "",
         mode: body.mode === "fill_zeros_only" ? "fill_zeros_only" : "overwrite",
         clearUnlisted: Boolean(body.clearUnlisted),
         payload: body.payload && typeof body.payload === "object" ? body.payload : {},
@@ -419,6 +453,8 @@ export default async function handler(req, res) {
         clientName,
         clientSheetId,
         masterSheetId,
+        fyIdx: body.fyIdx ?? 0,
+        fyStartYm: body.fyStartYm || "",
         rules,
         userEmail: sessionUser.email || "",
       });
@@ -430,7 +466,8 @@ export default async function handler(req, res) {
         clientName,
         clientSheetId,
         masterSheetId,
-        selectedFyIdx: body.selectedFyIdx,
+        selectedFyIdx: body.selectedFyIdx ?? body.fyIdx ?? 0,
+        fyStartYm: body.fyStartYm || "",
       });
       return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));
     }
@@ -448,6 +485,8 @@ export default async function handler(req, res) {
         clientName,
         clientSheetId,
         masterSheetId,
+        selectedFyIdx: body.selectedFyIdx ?? body.fyIdx ?? 0,
+        fyStartYm: body.fyStartYm || "",
         overwriteAll,
         updates,
         additions,
@@ -463,7 +502,8 @@ export default async function handler(req, res) {
         clientName,
         clientSheetId,
         masterSheetId,
-        selectedFyIdx: body.selectedFyIdx,
+        selectedFyIdx: body.selectedFyIdx ?? body.fyIdx ?? 0,
+        fyStartYm: body.fyStartYm || "",
       });
       return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));
     }
@@ -473,7 +513,8 @@ export default async function handler(req, res) {
         clientName,
         clientSheetId,
         masterSheetId,
-        selectedFyIdx: body.selectedFyIdx,
+        selectedFyIdx: body.selectedFyIdx ?? body.fyIdx ?? 0,
+        fyStartYm: body.fyStartYm || "",
       });
       return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));
     }
@@ -503,7 +544,8 @@ export default async function handler(req, res) {
         clientName,
         clientSheetId,
         masterSheetId,
-        selectedFyIdx: body.selectedFyIdx,
+        selectedFyIdx: body.selectedFyIdx ?? body.fyIdx ?? 0,
+        fyStartYm: body.fyStartYm || "",
         targetMonthIndices,
         targetMonthLabel,
         items,
@@ -514,6 +556,30 @@ export default async function handler(req, res) {
         preserveUncheckedNames: Array.isArray(body.preserveUncheckedNames)
           ? body.preserveUncheckedNames.slice(0, 150)
           : [],
+        userEmail: sessionUser.email || "",
+      });
+      return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));
+    }
+
+    if (action === "copy_budget_section_from_prev_fy") {
+      const section = String(body.section || "").trim().toLowerCase();
+      if (!["salary", "contractor", "expense"].includes(section)) {
+        return res.status(400).json({ success: false, error: "section must be salary, contractor, or expense." });
+      }
+      if (section === "salary" && !canViewSalariesAndDividends(sessionUser)) {
+        return res.status(403).json({ success: false, error: "Forbidden: Salary access restricted." });
+      }
+      const result = await copyBudgetSectionFromPrevFy({
+        clientName,
+        clientSheetId,
+        masterSheetId,
+        section,
+        targetFyIdx: body.targetFyIdx ?? body.fyIdx ?? 1,
+        sourceFyIdx: body.sourceFyIdx ?? null,
+        copySalaryIncreaseRules: Boolean(body.copySalaryIncreaseRules),
+        includeMonthlyAmounts: body.includeMonthlyAmounts !== false,
+        excludeHistoricalLeavers: body.excludeHistoricalLeavers !== false,
+        replaceExisting: body.replaceExisting !== false,
         userEmail: sessionUser.email || "",
       });
       return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));

@@ -125,6 +125,7 @@ export const RELATIONAL_BACKUP_TABLES = Object.freeze([
   { table: "pulse_job_expenses", domain: "client" },
   { table: "pulse_job_period_recognitions", domain: "client", optionalTable: true },
   { table: "pulse_employees", domain: "client" },
+  { table: "pulse_employee_bonuses", domain: "client", optionalTable: true },
   { table: "pulse_outgoing_items", domain: "client" },
   { table: "pulse_job_commissions", domain: "client", optionalTable: true },
   { table: "pulse_job_commission_instalments", domain: "client", optionalTable: true },

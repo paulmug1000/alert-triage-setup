@@ -82,6 +82,13 @@ export default function RevenueCheckTab({
     }
   }, [initialClient, onClearInitialClient, managedClient, selectedClient]);
 
+  useEffect(() => {
+    setFilterMode("all");
+    setSearchQuery("");
+    setNotesEdits({});
+    setAiExplanations(null);
+  }, [selectedClient]);
+
   // Sync default target month if eomMonthKey changes
   useEffect(() => {
     if (!selectedMonthKey && eomMonthKey) {
@@ -964,6 +971,7 @@ export default function RevenueCheckTab({
               </div>
 
               <DeferredSearchInput
+                resetKey={selectedClient || ""}
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}

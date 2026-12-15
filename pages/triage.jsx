@@ -2438,7 +2438,7 @@ function TriageSystemContent({
       >
         <div ref={pmaQuickSumScopeRef} data-pma-quick-sum-scope="true">
           <ErrorBoundary
-            key={`${activeNav}:${activeViewTab || ""}:${managedClient?.clientId || ""}`}
+            key={`${activeNav}:${activeViewTab || ""}:${managedClient?.clientId || managedClient?.clientName || ""}`}
             fallbackTitle="This view encountered an unexpected error"
             isAdmin={isAdmin}
             onReset={() => setActiveNav("home")}

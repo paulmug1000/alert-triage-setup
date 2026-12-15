@@ -1,7 +1,12 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import Spinner from "../Spinner";
 import { useModalEscape } from "../../hooks/useModalEscape";
-import { roundToIncrement, formatCleanFyLabel } from "../../utils/budgetCalcHelper";
+import {
+  getBudgetFyMetaCols,
+  normalizeBudgetCategoryName,
+  roundToIncrement,
+  formatCleanFyLabel,
+} from "../../utils/budgetCalcHelper";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
 
 function parseLocalNum(val) {
@@ -30,6 +35,8 @@ export function computeBudgetExpenseBulkCopyPlan({
   categoryScope = "all", // "all" | "delivery" | "non-delivery"
   overwriteMode = "overwrite", // "overwrite" | "zero-only"
   overrideValuesByRow = null,
+  overrideValuesByName = null,
+  perFyListsEnabled = false,
 }) {
   const targetFy = fyConfigs[targetFyIdx] || null;
   const srcFy = fyConfigs[sourceFyIdx] || null;
@@ -37,18 +44,33 @@ export function computeBudgetExpenseBulkCopyPlan({
     return { changes: [], changedCount: 0, overwrittenNonZeroCount: 0, targetMonthCount: 0, affectedCategoryCount: 0, projectedFyTotal: 0 };
   }
 
+  const targetMetaCols = getBudgetFyMetaCols(targetFyIdx, perFyListsEnabled);
+  const srcMetaCols = getBudgetFyMetaCols(sourceFyIdx, perFyListsEnabled);
+  const crossFy = Boolean(perFyListsEnabled && sourceFyIdx !== targetFyIdx);
+
+  const srcRowByNorm = new Map();
+  if (crossFy) {
+    for (let r = 149; r <= 251; r++) {
+      const row = matrix[r - 1];
+      if (!row) continue;
+      const srcName = String(row[srcMetaCols.nameCol]?.v || "").trim();
+      const norm = normalizeBudgetCategoryName(srcName);
+      if (norm && !srcRowByNorm.has(norm)) srcRowByNorm.set(norm, row);
+    }
+  }
+
   const activeRows = [];
   for (let r = 149; r <= 251; r++) {
     const row = matrix[r - 1];
     if (!row) continue;
-    const name = String(row[0]?.v || "").trim();
+    const name = String(row[targetMetaCols.nameCol]?.v || "").trim();
     if (!name || name.toLowerCase() === "hide") continue;
-    const delRaw = String(row[4]?.v || "0%").replace(/%/g, "").trim();
+    const delRaw = String(row[targetMetaCols.delCol]?.v || "0%").replace(/%/g, "").trim();
     const delNum = parseFloat(delRaw);
     const isDelivery = Number.isFinite(delNum) && delNum > 0;
     if (categoryScope === "delivery" && !isDelivery) continue;
     if (categoryScope === "non-delivery" && isDelivery) continue;
-    activeRows.push({ sheetRow: r, row, name, isDelivery });
+    activeRows.push({ sheetRow: r, row, name, normName: normalizeBudgetCategoryName(name), isDelivery });
   }
 
   const validTargetMonths = [...new Set(targetMonthIndices)]
@@ -70,15 +92,22 @@ export function computeBudgetExpenseBulkCopyPlan({
 
       let srcNum = 0;
       if (sourceMode === "month") {
-        if (overrideValuesByRow && Object.prototype.hasOwnProperty.call(overrideValuesByRow, exp.sheetRow)) {
+        if (crossFy && overrideValuesByName && exp.normName && Object.prototype.hasOwnProperty.call(overrideValuesByName, exp.normName)) {
+          srcNum = parseLocalNum(overrideValuesByName[exp.normName]);
+        } else if (!crossFy && overrideValuesByRow && Object.prototype.hasOwnProperty.call(overrideValuesByRow, exp.sheetRow)) {
           srcNum = parseLocalNum(overrideValuesByRow[exp.sheetRow]);
+        } else if (crossFy) {
+          const matchedSrcRow = exp.normName ? srcRowByNorm.get(exp.normName) : null;
+          const srcCol = srcFy?.monthCols?.[sourceMonthIdx];
+          srcNum = matchedSrcRow && srcCol !== undefined ? parseLocalNum(matchedSrcRow[srcCol]?.v) : 0;
         } else {
           const srcCol = srcFy?.monthCols?.[sourceMonthIdx];
           srcNum = srcCol !== undefined ? parseLocalNum(exp.row[srcCol]?.v) : 0;
         }
       } else {
+        const srcRow = crossFy ? (exp.normName ? srcRowByNorm.get(exp.normName) : null) : exp.row;
         const srcCol = srcFy?.monthCols?.[mIdx];
-        srcNum = srcCol !== undefined ? parseLocalNum(exp.row[srcCol]?.v) : 0;
+        srcNum = srcRow && srcCol !== undefined ? parseLocalNum(srcRow[srcCol]?.v) : 0;
       }
 
       const nextNum = Math.round(srcNum * 100) / 100;
@@ -101,7 +130,7 @@ export function computeBudgetExpenseBulkCopyPlan({
   for (let r = 149; r <= 251; r++) {
     const row = matrix[r - 1];
     if (!row) continue;
-    const name = String(row[0]?.v || "").trim();
+    const name = String(row[targetMetaCols.nameCol]?.v || "").trim();
     if (!name || name.toLowerCase() === "hide") continue;
     targetFy.monthCols.forEach((cIdx, mIdx) => {
       const key = `${r}_${mIdx}`;
@@ -128,6 +157,7 @@ export function PullCurrentExpensesModal({
   onClose,
   selectedClient,
   selectedFyIdx,
+  fyStartYm = "",
   activeFyLabel,
   targetMonthIdx = null,
   targetMonthLabel = "",
@@ -170,6 +200,7 @@ export function PullCurrentExpensesModal({
         clientName: selectedClient.clientName,
         clientId: selectedClient.clientId,
         selectedFyIdx,
+        ...(fyStartYm ? { fyStartYm } : {}),
       }),
     })
       .then((r) => r.json().then((d) => ({ ok: r.ok, d })))
@@ -196,7 +227,7 @@ export function PullCurrentExpensesModal({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, selectedClient, selectedFyIdx, isSysAdmin, isSingleMonth]);
+  }, [isOpen, selectedClient, selectedFyIdx, fyStartYm, isSysAdmin, isSingleMonth]);
 
   const visibleItems = useMemo(() => {
     const items = preview?.items || [];
@@ -265,6 +296,7 @@ export function PullCurrentExpensesModal({
         clientName: selectedClient.clientName,
         clientId: selectedClient.clientId,
         selectedFyIdx,
+        ...(fyStartYm ? { fyStartYm } : {}),
         overwriteMode,
         updateDeliveryPct,
         zeroUnlistedCategories: overwriteMode === "overwrite" && clearUnlisted,
@@ -767,6 +799,7 @@ export function PullPrevFyActualsModal({
   onClose,
   selectedClient,
   selectedFyIdx,
+  fyStartYm = "",
   activeFyLabel,
   currencySymbol = "£",
   formatMoney,
@@ -809,6 +842,7 @@ export function PullPrevFyActualsModal({
         clientName: selectedClient.clientName,
         clientId: selectedClient.clientId,
         selectedFyIdx,
+        ...(fyStartYm ? { fyStartYm } : {}),
       }),
     })
       .then((r) => r.json().then((d) => ({ ok: r.ok, d })))
@@ -837,7 +871,7 @@ export function PullPrevFyActualsModal({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, selectedClient, selectedFyIdx, isSysAdmin]);
+  }, [isOpen, selectedClient, selectedFyIdx, fyStartYm, isSysAdmin]);
 
   const effectiveDivisor = useMemo(() => {
     if (!preview) return 12;
@@ -902,6 +936,7 @@ export function PullPrevFyActualsModal({
           clientName: selectedClient.clientName,
           clientId: selectedClient.clientId,
           selectedFyIdx,
+          ...(fyStartYm ? { fyStartYm } : {}),
           overwriteMode,
           updateDeliveryPct: false,
           zeroUnlistedCategories: overwriteMode === "overwrite" && clearUnlisted,

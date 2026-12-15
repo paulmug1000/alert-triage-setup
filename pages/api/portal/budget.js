@@ -235,6 +235,7 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
           salaryIncreaseRules: Array.isArray(relBundle?.rollups?._budgetRollups?.salaryIncreaseRules)
             ? relBundle.rollups._budgetRollups.salaryIncreaseRules
             : [],
+          perFyListsEnabled: Boolean(relBundle?.rollups?._budgetRollups?.perFyListsEnabled),
           fallbackBudgetTab: rawBudState,
           fallbackPerfTab: finRes?.tabs?.Performance || null,
         });

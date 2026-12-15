@@ -580,6 +580,7 @@ export async function saveBudgetSetupData({
 
     const stageRow = (rowNum, { section, sortOrder, defaultName, name, equivSalary = 0, startDate = "", endDate = "", deliveryPct = 0, makingUpCosPctVal = 0, monthlyPatch = {}, clearFy1Blank = false, rawScalarsPatch = {} }) => {
       const ex = byRow.get(rowNum);
+      const isPerFySec = section === "salary" || section === "contractor" || section === "expense";
       const nextRawScalars = { ...(ex?.raw_scalars || {}), ...rawScalarsPatch };
       const rawResolvedName = name ?? ex?.name ?? defaultName ?? "";
       const resolvedName = stripSheetTextEscape(rawResolvedName);
@@ -624,6 +625,7 @@ export async function saveBudgetSetupData({
         section,
         sort_order: sortOrder,
         sheet_row_num: rowNum,
+        ...(isPerFySec && mCols[0]?.monthKey ? { fy_start_ym: mCols[0].monthKey } : {}),
         name: resolvedName,
         equiv_salary: equivSalary,
         start_date: startDate,
@@ -792,6 +794,24 @@ export async function saveBudgetSetupData({
     }
 
     await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"]);
+    {
+      const { data: nbRec } = await supabase
+        .from("pulse_nb_to_find")
+        .select("id, budget_rollups")
+        .eq("client_id", sbCtx.clientId)
+        .maybeSingle();
+      if (nbRec?.id) {
+        const nextRollups = {
+          ...(nbRec.budget_rollups && typeof nbRec.budget_rollups === "object" ? nbRec.budget_rollups : {}),
+          perFyListsEnabled: true,
+        };
+        await supabase
+          .from("pulse_nb_to_find")
+          .update({ budget_rollups: nextRollups, updated_at: new Date().toISOString() })
+          .eq("id", nbRec.id)
+          .eq("client_id", sbCtx.clientId);
+      }
+    }
     await invalidatePmaClientCache(cleanClientId, cleanMasterId, ["budget", "performance", "dashboard", "views", "all"]).catch(() => {});
     await logPmaActivity(null, {
       clientName: resolvedClientName,

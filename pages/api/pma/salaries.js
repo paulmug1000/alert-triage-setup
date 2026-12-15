@@ -178,10 +178,14 @@ export default async function handler(req, res) {
       }
 
       if (action === "preview_pull_budget_salary_increase_rules") {
+        const rawFyStartYm = String(req.body?.fyStartYm || "").trim();
+        const rawFyIdx = req.body?.fyIdx;
         const result = await previewPullBudgetSalaryIncreaseRules({
           masterSheetId,
           clientSheetId,
           clientName: clientName || "Client",
+          fyStartYm: /^\d{4}-\d{2}$/.test(rawFyStartYm) ? rawFyStartYm : "",
+          fyIdx: Number.isInteger(Number(rawFyIdx)) ? Number(rawFyIdx) : null,
         });
         return res.status(200).json(result);
       }

@@ -57,12 +57,130 @@ export function extractPayrollTaxTable(payrollTaxTables) {
   };
 }
 
+export const PER_FY_BUDGET_SECTIONS = Object.freeze(
+  new Set(["salary", "salaries", "contractor", "contractors", "expense", "expenses"])
+);
+
+/**
+ * Canonical column coordinates per Financial Year on the Google Sheet `Budget` tab (`A:BY`).
+ * Monthly and FY Total columns (`G:R`+`T`, `V:AG`+`AI`, `AK:AV`+`AX`) remain unchanged.
+ * FY2 & FY3 labels occupy spacer columns `U` (20) and `AJ` (35); metadata occupies `BP:BY` (67..76).
+ */
+export const BUDGET_FY_META_COLS = Object.freeze([
+  Object.freeze({
+    fyIdx: 0,
+    nameCol: 0, // A
+    equivCol: 1, // B
+    startCol: 2, // C
+    endCol: 3, // D
+    delCol: 4, // E
+    costCol: 5, // F
+    monthStartCol: 6, // G
+    totalCol: 19, // T
+  }),
+  Object.freeze({
+    fyIdx: 1,
+    nameCol: 20, // U
+    equivCol: 67, // BP
+    startCol: 68, // BQ
+    endCol: 69, // BR
+    delCol: 70, // BS
+    costCol: 71, // BT
+    monthStartCol: 21, // V
+    totalCol: 34, // AI
+  }),
+  Object.freeze({
+    fyIdx: 2,
+    nameCol: 35, // AJ
+    equivCol: 72, // BU
+    startCol: 73, // BV
+    endCol: 74, // BW
+    delCol: 75, // BX
+    costCol: 76, // BY
+    monthStartCol: 36, // AK
+    totalCol: 49, // AX
+  }),
+]);
+
+export function isPerFyBudgetSection(section, rowNum = null) {
+  const cleanSec = String(section || "").trim().toLowerCase();
+  const rn = rowNum !== null && rowNum !== undefined && rowNum !== "" ? Number(rowNum) : NaN;
+  if (cleanSec === "making_up_cos" || cleanSec === "dividend" || cleanSec === "dividends") return false;
+  if (Number.isInteger(rn)) {
+    if (rn === 142 || rn === 143 || (rn >= 118 && rn <= 120) || (rn >= 5 && rn <= 25)) return false;
+    if ((rn >= 58 && rn <= 112) || (rn >= 126 && rn <= 141) || (rn >= 149 && rn <= 251)) return true;
+  }
+  return PER_FY_BUDGET_SECTIONS.has(cleanSec);
+}
+
+export function isBudgetPerFyEnabled(budgetItems = [], budgetRollups = null) {
+  if (budgetRollups && typeof budgetRollups === "object" && budgetRollups.perFyListsEnabled === true) {
+    return true;
+  }
+  for (const it of budgetItems || []) {
+    if (it && /^\d{4}-\d{2}$/.test(String(it.fy_start_ym || "").trim())) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function getBudgetFyMetaCols(fyIdx = 0, perFyEnabled = false) {
+  const idx = Number.isInteger(Number(fyIdx)) ? Math.max(0, Math.min(2, Number(fyIdx))) : 0;
+  const band = BUDGET_FY_META_COLS[idx];
+  if (perFyEnabled) return band;
+  return {
+    ...band,
+    nameCol: 0,
+    equivCol: 1,
+    startCol: 2,
+    endCol: 3,
+    delCol: 4,
+    costCol: 5,
+  };
+}
+
+export function mapBudgetColToCanonicalScalar(colIdx) {
+  const c = Number(colIdx);
+  if (!Number.isInteger(c) || c < 0) return null;
+  if (c >= 0 && c <= 5) return { scalarIdx: c, fyIdx: 0 };
+  if (c === 20) return { scalarIdx: 0, fyIdx: 1 };
+  if (c >= 67 && c <= 71) return { scalarIdx: c - 66, fyIdx: 1 };
+  if (c === 35) return { scalarIdx: 0, fyIdx: 2 };
+  if (c >= 72 && c <= 76) return { scalarIdx: c - 71, fyIdx: 2 };
+  return null;
+}
+
+export function getBudgetColFyIdx(colIdx) {
+  const c = Number(colIdx);
+  if (!Number.isInteger(c) || c < 0) return null;
+  if ((c >= 0 && c <= 5) || (c >= 6 && c <= 17) || c === 19) return 0;
+  if (c === 20 || (c >= 21 && c <= 32) || c === 34 || (c >= 67 && c <= 71)) return 1;
+  if (c === 35 || (c >= 36 && c <= 47) || c === 49 || (c >= 72 && c <= 76)) return 2;
+  return null;
+}
+
+export function filterSalaryIncreaseRulesForFy(rules = [], fyStartYm = "", perFyEnabled = false) {
+  if (!Array.isArray(rules)) return [];
+  const cleanFyYm = String(fyStartYm || "").trim();
+  if (!perFyEnabled || !cleanFyYm) return rules;
+  return rules.filter((r) => {
+    if (!r || typeof r !== "object") return false;
+    const rFyYm = String(r.fyStartYm || "").trim();
+    return rFyYm === cleanFyYm;
+  });
+}
+
 export function isBudgetSalaryTemplateFormula(formulaStr) {
   if (typeof formulaStr !== "string") return false;
   const trimmed = formulaStr.trim();
   if (!trimmed.startsWith("=")) return false;
-  if (/^=\s*if\s*\(\s*\$?B\d+\s*=\s*0\b/i.test(trimmed)) return true;
-  if (/\$?F\d+/i.test(trimmed) && /\$?C\d+/i.test(trimmed) && /\$?D\d+/i.test(trimmed)) {
+  if (/^=\s*if\s*\(\s*\$?(?:B|BP|BU)\d+\s*=\s*0\b/i.test(trimmed)) return true;
+  if (
+    /\$?(?:F|BT|BY)\d+/i.test(trimmed) &&
+    /\$?(?:C|BQ|BV)\d+/i.test(trimmed) &&
+    /\$?(?:D|BR|BW)\d+/i.test(trimmed)
+  ) {
     return true;
   }
   return false;
@@ -208,7 +326,9 @@ export function resolveEffectiveSalaryForMonth({
       const rEmpId = r.employeeId ? String(r.employeeId).trim() : "";
       const rSheetRow = r.sheetRow !== null && r.sheetRow !== undefined && r.sheetRow !== "" ? Number(r.sheetRow) : null;
       const matchesById = Boolean(empIdStr && rEmpId && empIdStr === rEmpId);
-      const matchesByRow = Boolean(Number.isInteger(rowNum) && Number.isInteger(rSheetRow) && rowNum === rSheetRow);
+      const matchesByRow =
+        (!empIdStr || !rEmpId) &&
+        Boolean(Number.isInteger(rowNum) && Number.isInteger(rSheetRow) && rowNum === rSheetRow);
       if (!matchesById && !matchesByRow) continue;
     }
 
@@ -658,6 +778,20 @@ export function buildRevenueSpreadSuggestions(prevFyData, { isIncomeMode = false
   }
 
   return suggestions;
+}
+
+export function shiftBudgetDateByYears(dateVal, deltaYears = 1) {
+  if (dateVal === null || dateVal === undefined || String(dateVal).trim() === "") return "";
+  const serial = parseBudgetDateToSerial(dateVal);
+  if (serial === null) return String(dateVal).trim();
+  const dt = new Date(EXCEL_EPOCH_UTC_MS + serial * MS_PER_DAY);
+  if (Number.isNaN(dt.getTime())) return String(dateVal).trim();
+  const targetYear = dt.getUTCFullYear() + (Number(deltaYears) || 0);
+  const targetMonth = dt.getUTCMonth();
+  const lastDayOfTargetMonth = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
+  const clampedDay = Math.min(dt.getUTCDate(), lastDayOfTargetMonth);
+  const shiftedSerial = utcYmdToSerial(targetYear, targetMonth + 1, clampedDay);
+  return formatBudgetDateDMmmYy(shiftedSerial);
 }
 
 /**

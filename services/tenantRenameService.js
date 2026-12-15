@@ -378,6 +378,7 @@ async function renameKeyedTenantTables_({
     "pulse_job_commissions",
     "pulse_job_commission_instalments",
     "pulse_commission_payee_aliases",
+    "pulse_employee_bonuses",
   ]) {
     const isOptionalTbl = table !== "sync_schedules";
     const { error: byIdErr } = await sb

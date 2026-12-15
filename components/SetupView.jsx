@@ -92,6 +92,12 @@ export default function SetupView({
   const [overviewSearch, setOverviewSearch] = useState("");
   const [overviewFilter, setOverviewFilter] = useState("all"); // 'all' | 'setup' | 'live'
 
+  useEffect(() => {
+    setOverviewSearch("");
+    setOverviewFilter("all");
+    setShowChecklistHistory(false);
+  }, [selectedClientName]);
+
   // Single client form state
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -1074,6 +1080,7 @@ export default function SetupView({
                CLIENT IS IN SETUP MODE: DISPLAY 5-PHASE ONBOARDING CHECKLIST
             ==================================================================== */
             <OnboardingChecklistView
+              key={selectedClient?.clientId || selectedClient?.clientName || selectedClientName || "setup"}
               clientId={selectedClient?.clientId || config?.clientId || ""}
               clientName={selectedClient?.clientName || selectedClientName}
               user={user}
@@ -1341,6 +1348,7 @@ export default function SetupView({
                   {showChecklistHistory && (
                     <div style={{ marginTop: "18px", borderTop: "1px solid #E2E8F0", paddingTop: "18px" }}>
                       <OnboardingChecklistView
+                        key={selectedClient?.clientId || selectedClient?.clientName || selectedClientName || "history"}
                         clientId={selectedClient?.clientId || config?.clientId || ""}
                         clientName={selectedClient?.clientName || selectedClientName}
                         user={user}

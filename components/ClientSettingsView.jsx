@@ -1172,6 +1172,14 @@ export default function ClientSettingsView({
     }
   }, [managedClient, initialClientName, selectedClientName]);
 
+  useEffect(() => {
+    setSettingsSearchQuery("");
+    setBankSearchQuery("");
+    setPreviewJobTab("confirmed");
+    setShowClientSecret(false);
+    setShowBankModal(false);
+  }, [selectedClientName]);
+
   const prevInitialSectionRef = useRef(initialSection);
   useEffect(() => {
     if (initialSection !== prevInitialSectionRef.current) {
@@ -7256,6 +7264,7 @@ export default function ClientSettingsView({
               style={{ padding: "12px 20px", background: "#F8FAFC", borderBottom: "1px solid #E2E8F0", display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px" }}
             >
               <DeferredSearchInput
+                resetKey={selectedClientName || ""}
                 type="text"
                 value={bankSearchQuery}
                 onChange={(e) => setBankSearchQuery(e.target.value)}

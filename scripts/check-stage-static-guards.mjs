@@ -100,6 +100,8 @@ const SERVER_ONLY_IMPORTS = [
   "commissionsSchemaStatus",
   "commissionsScheduleEngine",
   "commissionsService",
+  "employeeBonusesSchemaStatus",
+  "employeeBonusesService",
 ];
 
 const STAGE3_AUTOMATOR_FORBIDDEN_TOKENS = [

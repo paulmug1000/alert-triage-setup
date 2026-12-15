@@ -19,6 +19,10 @@ export default function PmaClientNoteBadge({
   const [summary, setSummary] = useState(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
 
+  useEffect(() => {
+    setDrawerOpen(false);
+  }, [clientName]);
+
   const loadSummary = useCallback(async () => {
     if (!clientName) return;
     try {

@@ -30,6 +30,7 @@ import {
   unpackDomainVectorsFromStorage_,
 } from "./calcEngine/pureRelationalCalcEngine.js";
 import { toNumOrZero, computeBudgetModel } from "./calcEngine/outgoingsCalc.js";
+import { isBudgetPerFyEnabled } from "../utils/budgetCalcHelper.js";
 import { CANONICAL_STATEMENT_SKELETONS } from "./calcEngine/canonicalStatementSkeletonsData.js";
 import {
   formatMoney,
@@ -1607,6 +1608,7 @@ export function buildPortalBudgetPayloadFromSeries({
   kiCtx = {},
   budgetItems = [],
   salaryIncreaseRules = [],
+  perFyListsEnabled = false,
   fallbackBudgetTab = null,
   fallbackPerfTab = null,
   now = new Date(),
@@ -1854,6 +1856,7 @@ export function buildPortalBudgetPayloadFromSeries({
       fyCalendar: series.fyCalendar,
       windowOffsetMonths: (Number(series.bridgeOffsetYears) || 0) * 12,
       salaryIncreaseRules: Array.isArray(salaryIncreaseRules) ? salaryIncreaseRules : [],
+      perFyListsEnabled: perFyListsEnabled === true || isBudgetPerFyEnabled(budgetItems),
     });
     if (budModel?.breakdown) breakdown = budModel.breakdown;
   }

@@ -39,6 +39,7 @@ import {
   monthStartSerial,
 } from "./jobVectors.js";
 import { computeSalariesRollups } from "./salariesCalc.js";
+import { isBudgetPerFyEnabled, isPerFyBudgetSection } from "../../utils/budgetCalcHelper.js";
 import {
   buildCanonicalStatementSkeletonRows,
   buildCanonicalVatSkeletonRows,
@@ -1686,6 +1687,7 @@ export function runPureRelationalCalculation(inputs, options = {}) {
       salaryIncreaseRules: Array.isArray(nbToFindRow?.budget_rollups?.salaryIncreaseRules)
         ? nbToFindRow.budget_rollups.salaryIncreaseRules
         : [],
+      perFyListsEnabled: Boolean(nbToFindRow?.budget_rollups?.perFyListsEnabled),
     });
   } else {
     budgetResult = {
@@ -1706,6 +1708,10 @@ export function runPureRelationalCalculation(inputs, options = {}) {
         dv.budgetResult.salaryItemCostPmById instanceof Map
           ? dv.budgetResult.salaryItemCostPmById
           : hydrateNumArrayMap_(dv.budgetResult.salaryItemCostPmByIdObj, false),
+      salaryItemCostPmByFyAndRow:
+        dv.budgetResult.salaryItemCostPmByFyAndRow instanceof Map
+          ? dv.budgetResult.salaryItemCostPmByFyAndRow
+          : hydrateNumArrayMap_(dv.budgetResult.salaryItemCostPmByFyAndRowObj, false),
     };
   }
 
@@ -2299,11 +2305,13 @@ export function serializeDomainVectorsForDag_({ inputs, result }) {
       salaryItemMonthlyByIdObj: mapToPlain_(serializedBudget.salaryItemMonthlyById),
       salaryItemCostPmByRowObj: mapToPlain_(serializedBudget.salaryItemCostPmByRow),
       salaryItemCostPmByIdObj: mapToPlain_(serializedBudget.salaryItemCostPmById),
+      salaryItemCostPmByFyAndRowObj: mapToPlain_(serializedBudget.salaryItemCostPmByFyAndRow),
     };
     delete serializedBudget.salaryItemMonthlyByRow;
     delete serializedBudget.salaryItemMonthlyById;
     delete serializedBudget.salaryItemCostPmByRow;
     delete serializedBudget.salaryItemCostPmById;
+    delete serializedBudget.salaryItemCostPmByFyAndRow;
   }
 
   let serializedCashMeta = result?.meta?.cashStaticMeta || null;
@@ -3840,6 +3848,13 @@ export async function recalculateClientPureRelational({
       }
     }
     const activeSalRows = new Set();
+    const perFyBud = isBudgetPerFyEnabled(inputs.budgetItems, budgetRollupPatch);
+    if (perFyBud) budgetRollupPatch.perFyListsEnabled = true;
+    const bridgeFyStartYms = [
+      String(bridgeMonths[0]?.ym || "").trim(),
+      String(bridgeMonths[12]?.ym || "").trim(),
+      String(bridgeMonths[24]?.ym || "").trim(),
+    ];
     if (result.budgetResult?.salaryItemMonthlyByRow instanceof Map) {
       for (const [sRowNum, arrN] of result.budgetResult.salaryItemMonthlyByRow.entries()) {
         activeSalRows.add(sRowNum);
@@ -3849,11 +3864,23 @@ export async function recalculateClientPureRelational({
           budgetRollupPatch.rows[r0Str] = {};
         }
         const rowObj = budgetRollupPatch.rows[r0Str];
-        const costPm = result.budgetResult?.salaryItemCostPmByRow?.get(sRowNum);
-        if (typeof costPm === "number" && Number.isFinite(costPm) && costPm !== 0) {
-          rowObj["5"] = costPm;
+        if (perFyBud) {
+          for (const [fyOff, colKey] of [[0, "5"], [1, "71"], [2, "76"]]) {
+            const fyYm = bridgeFyStartYms[fyOff] || "";
+            const costPm = fyYm ? result.budgetResult?.salaryItemCostPmByFyAndRow?.get(`${fyYm}:${sRowNum}`) : undefined;
+            if (typeof costPm === "number" && Number.isFinite(costPm) && costPm !== 0) {
+              rowObj[colKey] = costPm;
+            } else {
+              delete rowObj[colKey];
+            }
+          }
         } else {
-          delete rowObj["5"];
+          const costPm = result.budgetResult?.salaryItemCostPmByRow?.get(sRowNum);
+          if (typeof costPm === "number" && Number.isFinite(costPm) && costPm !== 0) {
+            rowObj["5"] = costPm;
+          } else {
+            delete rowObj["5"];
+          }
         }
         for (let bm = 0; bm < 36; bm++) {
           const colStr = String(colIdxForMonth36(bm));
@@ -3907,20 +3934,30 @@ export async function recalculateClientPureRelational({
   // Keep `pulse_budget_items.fy_totals` in sync (Bridge 3-FY window, including unpinned sheet_row_num = null items)
   const budgetItemUpdates = [];
   if (needBudRollup) {
+    const perFyBudItems = isBudgetPerFyEnabled(inputs.budgetItems, budgetRollupPatch);
+    const bridgeFyStartYms = [
+      String(bridgeMonths[0]?.ym || "").trim(),
+      String(bridgeMonths[12]?.ym || "").trim(),
+      String(bridgeMonths[24]?.ym || "").trim(),
+    ];
     for (const bItem of inputs.budgetItems || []) {
       if (!bItem?.id) continue;
       const rn = Number(bItem?.sheet_row_num);
       const hasValidRow = Number.isInteger(rn) && rn > 0;
+      const itemFyYm = String(bItem?.fy_start_ym || "").trim();
+      const isPerFyItem = perFyBudItems && /^\d{4}-\d{2}$/.test(itemFyYm) && isPerFyBudgetSection(bItem.section, rn);
       let vec36 = null;
       if (bItem.section === "salary" && result.budgetResult?.salaryItemMonthlyById?.has(bItem.id)) {
         vec36 = result.budgetResult.salaryItemMonthlyById.get(bItem.id).slice(wStart, wStart + 36);
-      } else if (bItem.section === "salary" && hasValidRow && result.budgetResult?.salaryItemMonthlyByRow?.has(rn)) {
+      } else if (!isPerFyItem && bItem.section === "salary" && hasValidRow && result.budgetResult?.salaryItemMonthlyByRow?.has(rn)) {
         vec36 = result.budgetResult.salaryItemMonthlyByRow.get(rn).slice(wStart, wStart + 36);
-      } else if (hasValidRow && Array.isArray(result.budgetResult?.rows?.[`R${rn}`])) {
+      } else if (!isPerFyItem && hasValidRow && Array.isArray(result.budgetResult?.rows?.[`R${rn}`])) {
         vec36 = result.budgetResult.rows[`R${rn}`].slice(wStart, wStart + 36);
       } else {
         vec36 = new Array(36).fill("");
+        const itemBridgeFyIdx = isPerFyItem ? bridgeFyStartYms.indexOf(itemFyYm) : -1;
         for (let bm = 0; bm < 36; bm++) {
+          if (isPerFyItem && Math.floor(bm / 12) !== itemBridgeFyIdx) continue;
           const ym = bridgeMonths[bm]?.ym || "";
           const colStr = String(colIdxForMonth36(bm));
           const raw =

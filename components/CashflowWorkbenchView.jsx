@@ -778,6 +778,7 @@ export default function CashflowWorkbenchView({
       setUnreconItems([]);
       setGuidedStep(1);
       setGuidedCashAccountIdx(0);
+      setGuidedReviewSearch("");
       setApiMsg("");
       setIsGuidedSetupOpen(false);
     },
@@ -807,6 +808,15 @@ export default function CashflowWorkbenchView({
     priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
   });
   useModalEscape(Boolean(showSetupCompletePopup), () => setShowSetupCompletePopup(false));
+
+  useEffect(() => {
+    setFilterCategory("ALL");
+    setFilterAccount("ALL");
+    setGroupByAccount(false);
+    setSearchTerm("");
+    setGuidedReviewSearch("");
+    setFilterOnlyUnreconSection(true);
+  }, [selectedClient]);
 
   useEffect(() => {
     setSalariesDrawerOpen(false);
@@ -2857,6 +2867,7 @@ export default function CashflowWorkbenchView({
                   <div style={{ position: "relative" }}>
                     <DeferredSearchInput
                       bare
+                      resetKey={selectedClient || ""}
                       type="text"
                       placeholder="Search payees, amounts, descriptions, categories..."
                       value={searchTerm}
@@ -5771,6 +5782,7 @@ export default function CashflowWorkbenchView({
                     <div style={{ minWidth: "220px", position: "relative" }}>
                       <DeferredSearchInput
                         bare
+                        resetKey={selectedClient || ""}
                         type="text"
                         placeholder="Search transactions..."
                         value={guidedReviewSearch}

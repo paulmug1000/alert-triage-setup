@@ -32,6 +32,7 @@ const {
 const { buildPureRelationalPhase9TenantFixture, makeSyntheticUuid, makeClientRowRecord } = await import(
   "./fixtures/format-v2-snapshots.mjs"
 );
+const { VIEW_ALLOWED_PARAM_KEYS } = await import("../../utils/portalUrlState.js");
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 1. PORTAL BUDGET DEFAULT FY INDEX (NEXT FY FROM MONTH 7 ONWARDS)
@@ -348,7 +349,26 @@ test("Cat113-7: UI surfaces & Portal API implement required controls without Rul
   assert.ok(portalSalSrc.includes("handleConfirmDeleteEmployee"));
   assert.ok(portalSalSrc.includes("sortConfig"));
   assert.ok(portalSalSrc.includes("<SalaryIncreasesModal"));
-  assert.equal(portalSalSrc.includes("marginTop: \"2px\""), false);
+  assert.equal(portalSalSrc.includes('marginTop: "2px"'), false);
+
+  // Portal Salaries: search/filter bar + Add employee & Salary increases relocated above employee table
+  assert.ok(VIEW_ALLOWED_PARAM_KEYS.salaries.includes("showFormer"));
+  assert.ok(VIEW_ALLOWED_PARAM_KEYS.salaries.includes("q"));
+  assert.ok(VIEW_ALLOWED_PARAM_KEYS.salaries.includes("filter"));
+  assert.ok(portalSalSrc.includes("import DeferredSearchInput from \"../DeferredSearchInput\""));
+  const titleRowIdx = portalSalSrc.indexOf("portal-title-row");
+  const subbarIdx = portalSalSrc.indexOf("portal-subbar-row");
+  const toolbarIdx = portalSalSrc.indexOf("portal-salaries-toolbar");
+  const tableIdx = portalSalSrc.indexOf("<table");
+  assert.ok(titleRowIdx !== -1 && subbarIdx > titleRowIdx && toolbarIdx >= subbarIdx && tableIdx > toolbarIdx);
+  const titleRowSection = portalSalSrc.slice(titleRowIdx, subbarIdx);
+  const tableToolbarSection = portalSalSrc.slice(subbarIdx, tableIdx);
+  assert.equal(titleRowSection.includes("+ Add employee"), false);
+  assert.equal(titleRowSection.includes("Salary increases"), false);
+  assert.ok(tableToolbarSection.includes("<DeferredSearchInput"));
+  assert.ok(tableToolbarSection.includes("portal-salaries-actions"));
+  assert.ok(tableToolbarSection.includes("+ Add employee"));
+  assert.ok(tableToolbarSection.includes("Salary increases"));
 
   // Portal Budget: uses computePortalBudgetDefaultFyIndex
   assert.ok(portalBudSrc.includes("computePortalBudgetDefaultFyIndex"));

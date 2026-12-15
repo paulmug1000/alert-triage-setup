@@ -84,6 +84,7 @@ const DeferredSearchInput = forwardRef(function DeferredSearchInput(
     style = {},
     renderRight = null,
     type = "text",
+    resetKey = undefined,
     ...rest
   },
   ref
@@ -95,6 +96,7 @@ const DeferredSearchInput = forwardRef(function DeferredSearchInput(
   const timerRef = useRef(null);
   const committedQueueRef = useRef([]);
   const lastPropValueRef = useRef(normalizedPropValue);
+  const lastResetKeyRef = useRef(resetKey);
 
   const clearPendingTimer = useCallback(() => {
     if (timerRef.current !== null) {
@@ -106,6 +108,16 @@ const DeferredSearchInput = forwardRef(function DeferredSearchInput(
   useEffect(() => {
     return () => clearPendingTimer();
   }, [clearPendingTimer]);
+
+  // Immediately cancel pending debounce and reset local input when resetKey changes (e.g. client switch)
+  useEffect(() => {
+    if (resetKey === undefined || resetKey === lastResetKeyRef.current) return;
+    lastResetKeyRef.current = resetKey;
+    clearPendingTimer();
+    committedQueueRef.current = [];
+    lastPropValueRef.current = normalizedPropValue;
+    setLocalValue(normalizedPropValue);
+  }, [resetKey, normalizedPropValue, clearPendingTimer]);
 
   // Sync external prop changes (e.g. parent "Clear" button or client/tab switch)
   useEffect(() => {

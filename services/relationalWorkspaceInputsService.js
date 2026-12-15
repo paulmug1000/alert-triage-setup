@@ -37,6 +37,7 @@ import {
 import { computePayrollTaxesForMonthlySalary, isEmployeeActiveInMonth } from "./calcEngine/salariesCalc.js";
 import { parseDateToExcelSerial } from "./calcEngine/jobVectors.js";
 import { resolveEffectiveSalaryForMonth } from "../utils/budgetCalcHelper.js";
+import { composeBonusCellNote, stripManagedBonusNoteLines } from "../utils/salaryBonusImport.js";
 import { detectNonJobExternalFormulaConflicts_, recordNonJobFormulaOverrides_ } from "./formulaOverrideHelper.js";
 import { checkContractorCategoriesSchemaStatus } from "./contractorCategoriesSchemaStatus.js";
 import {
@@ -400,7 +401,7 @@ const SALARIES_FORECAST_SUBCOL_KEYS = [
   "paye",
 ];
 
-function readForecastOverrideMonths_(rawScalars) {
+export function readForecastOverrideMonths_(rawScalars) {
   const out = {};
   const src = rawScalars && typeof rawScalars === "object" ? rawScalars._forecastOverrideMonths : null;
   if (!src || typeof src !== "object" || Array.isArray(src)) return out;
@@ -413,7 +414,7 @@ function readForecastOverrideMonths_(rawScalars) {
   return out;
 }
 
-function writeForecastOverrideMonths_(rawScalars, mapObj) {
+export function writeForecastOverrideMonths_(rawScalars, mapObj) {
   if (!rawScalars || typeof rawScalars !== "object") return;
   const clean = {};
   for (const [k, v] of Object.entries(mapObj || {})) {
@@ -434,7 +435,7 @@ function roundTwoDec_(val) {
   return r === 0 ? 0 : r;
 }
 
-function buildAutoCalculatedSalaryAmounts_(salaryNum, { hasStudentLoan, hasPension }, payrollTaxTables, ukTaxYearCode) {
+export function buildAutoCalculatedSalaryAmounts_(salaryNum, { hasStudentLoan, hasPension }, payrollTaxTables, ukTaxYearCode) {
   const res = computePayrollTaxesForMonthlySalary(
     salaryNum,
     { hasStudentLoan, hasPension },
@@ -452,7 +453,7 @@ function buildAutoCalculatedSalaryAmounts_(salaryNum, { hasStudentLoan, hasPensi
   ];
 }
 
-function cloneSalariesLookupWithMonth_(salLookup, startColIdx, ym) {
+export function cloneSalariesLookupWithMonth_(salLookup, startColIdx, ym) {
   const colToKey = new Map(salLookup?.colToKey instanceof Map ? salLookup.colToKey : []);
   const keyToCol = new Map(salLookup?.keyToCol instanceof Map ? salLookup.keyToCol : []);
   const baseColToYm = new Map(salLookup?.baseColToYm instanceof Map ? salLookup.baseColToYm : []);
@@ -469,7 +470,7 @@ function cloneSalariesLookupWithMonth_(salLookup, startColIdx, ym) {
   return { colToKey, keyToCol, baseColToYm, baseYmToCol };
 }
 
-function computeProratedMonthlySalaryForEmployee_(fteSalary, fte, startSerial, endSerial, mInfo) {
+export function computeProratedMonthlySalaryForEmployee_(fteSalary, fte, startSerial, endSerial, mInfo) {
   const baseMonthly = ((Number(fteSalary) || 0) * (Number(fte) || 0)) / 12;
   if (baseMonthly <= 0 || !mInfo) return 0;
   const mStart = mInfo.startSerial;
@@ -589,9 +590,9 @@ export async function syncLiveSalaryIncreaseRulesToEmployees_({
         return (v !== undefined && v !== null && String(v).trim() !== "") || (typeof f === "string" && f.trim().startsWith("="));
       });
 
-      // Never overwrite real payroll actuals or manual/commission overrides
+      // Never overwrite real payroll actuals or manual/commission/one-off-bonus overrides
       if (hasExistingOv && !curMeta) continue;
-      if (curMeta && !curMeta.managedBySalaryRules) continue;
+      if (curMeta && (!curMeta.managedBySalaryRules || curMeta.hasOneOffBonus)) continue;
 
       const isActive =
         fteSalaryVal !== 0 &&
@@ -698,7 +699,26 @@ export async function syncLiveSalaryIncreaseRulesToEmployees_({
     updatedCount += 1;
   }
 
-  return { updatedCount };
+  let bonusNotesChanged = false;
+  let bonusNotesCleared = false;
+  try {
+    const { syncEmployeeOneOffBonusesToEmployees_ } = await import("./employeeBonusesService.js");
+    const bonusRes = await syncEmployeeOneOffBonusesToEmployees_({
+      supabase,
+      sbCtx,
+      employees: updatedCount === 0 && Array.isArray(employees) ? employees : null,
+      rules: ruleList,
+      ymLookups: resolvedLookups,
+      tki: resolvedTki,
+      targetEmployeeIds,
+    });
+    bonusNotesChanged = Boolean(bonusRes?.notesChanged);
+    bonusNotesCleared = Boolean(bonusRes?.notesCleared);
+  } catch (bonusErr) {
+    console.warn("Salary rule -> one-off bonus sync warning:", bonusErr?.message);
+  }
+
+  return { updatedCount, bonusNotesChanged, bonusNotesCleared };
 }
 
 export async function saveEmployeeDataDirect({
@@ -945,6 +965,8 @@ export async function saveEmployeeDataDirect({
     savedEmpRow = inserted;
   }
 
+  let bonusNotesChanged = false;
+  let bonusNotesCleared = false;
   if (savedEmpRow?.id && !savedEmpRow.raw_scalars?._isSystemCommissionRow) {
     const { data: nbMeta } = await supabase
       .from("pulse_nb_to_find")
@@ -956,7 +978,7 @@ export async function saveEmployeeDataDirect({
       ? nbMeta.salaries_rollups.salaryIncreaseRules
       : [];
     if (liveRules.length > 0 || Object.values(fcOvMap).some((m) => m?.managedBySalaryRules)) {
-      await syncLiveSalaryIncreaseRulesToEmployees_({
+      const ruleRes = await syncLiveSalaryIncreaseRulesToEmployees_({
         supabase,
         sbCtx,
         employees: [savedEmpRow],
@@ -964,12 +986,35 @@ export async function saveEmployeeDataDirect({
         ymLookups,
         targetEmployeeIds: [savedEmpRow.id],
       });
+      bonusNotesChanged = Boolean(ruleRes?.bonusNotesChanged);
+      bonusNotesCleared = Boolean(ruleRes?.bonusNotesCleared);
+    } else {
+      try {
+        const { syncEmployeeOneOffBonusesToEmployees_ } = await import("./employeeBonusesService.js");
+        const bonusSyncRes = await syncEmployeeOneOffBonusesToEmployees_({
+          supabase,
+          sbCtx,
+          employees: [savedEmpRow],
+          rules: liveRules,
+          ymLookups,
+          targetEmployeeIds: [savedEmpRow.id],
+        });
+        bonusNotesChanged = Boolean(bonusSyncRes?.notesChanged);
+        bonusNotesCleared = Boolean(bonusSyncRes?.notesCleared);
+      } catch (bonusErr) {
+        console.warn("Employee save -> one-off bonus sync warning:", bonusErr?.message);
+      }
     }
   }
 
+  const anyNotesChanged = Boolean(notesChanged || bonusNotesChanged);
+  const shouldAllowClearAllNotes = Boolean(
+    (notesChanged && !String(employeeData.notes?.name ?? "")) || bonusNotesCleared
+  );
+
   await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"], {
-    notesChangedTabs: notesChanged ? ["Salaries"] : [],
-    ...(notesChanged && !String(employeeData.notes?.name ?? "") ? { allowClearAllNotesTabs: ["Salaries"] } : {}),
+    notesChangedTabs: anyNotesChanged ? ["Salaries"] : [],
+    ...(shouldAllowClearAllNotes ? { allowClearAllNotesTabs: ["Salaries"] } : {}),
   });
 
   return { handled: true, success: true, sheetRow: effectiveSheetRow, employeeUuid: savedUuid, message: "Employee updated successfully." };
@@ -1225,6 +1270,9 @@ export async function saveSalaryForecastOverrideDirect({
   const skippedActualMonths = [];
   const skippedInactiveMonths = [];
   const skippedOutOfRangeMonths = [];
+  const bonusMonthsToResync = [];
+  let notesChanged = false;
+  const currencySymbol = String(tki?.currency_symbol || "£").trim() || "£";
 
   for (const ym of dedupedMonthKeys) {
     const mInfo = fyCalendar?.monthByYm?.get(ym) || null;
@@ -1271,21 +1319,38 @@ export async function saveSalaryForecastOverrideDirect({
       continue;
     }
 
+    const curMeta = forecastMap[ym] || null;
+
     if (clear) {
       if (!isExistingFcOv) {
         continue;
       }
-      for (let k = 0; k < 7; k++) {
-        const colIdx = startColIdx + k;
-        applyNormalizedCellWrite_(monthlyOverrides, customFormulas, String(colIdx), "Salaries", r0, colIdx, "", {
-          preserveFormulaEscape: true,
-        });
+      if (curMeta?.hasOneOffBonus && Number(curMeta?.bonusAmount) > 0) {
+        const nextMeta = { ...curMeta, managedByBonusOnly: true };
+        delete nextMeta.manualBaseSalary;
+        delete nextMeta.managedBySalaryRules;
+        delete nextMeta.effectiveFteSalary;
+        delete nextMeta.appliedRuleIds;
+        delete nextMeta.updatedBy;
+        forecastMap[ym] = nextMeta;
+        bonusMonthsToResync.push(ym);
+        updatedMonths.push(ym);
+      } else {
+        for (let k = 0; k < 7; k++) {
+          const colIdx = startColIdx + k;
+          applyNormalizedCellWrite_(monthlyOverrides, customFormulas, String(colIdx), "Salaries", r0, colIdx, "", {
+            preserveFormulaEscape: true,
+          });
+        }
+        delete forecastMap[ym];
+        updatedMonths.push(ym);
       }
-      delete forecastMap[ym];
-      updatedMonths.push(ym);
     } else {
+      const hasActiveBonus = Boolean(curMeta?.hasOneOffBonus && Number(curMeta?.bonusAmount) > 0);
+      const bonusAmt = hasActiveBonus ? roundTwoDec_(Number(curMeta.bonusAmount)) : 0;
+      const effectiveGross = hasActiveBonus ? roundTwoDec_(roundedSalary + bonusAmt) : roundedSalary;
       const amounts7 = buildAutoCalculatedSalaryAmounts_(
-        roundedSalary,
+        effectiveGross,
         { hasStudentLoan, hasPension },
         tki?.payroll_tax_tables || {},
         mInfo.ukTaxYearCode
@@ -1296,11 +1361,39 @@ export async function saveSalaryForecastOverrideDirect({
           preserveFormulaEscape: true,
         });
       }
-      forecastMap[ym] = {
-        salary: roundedSalary,
-        updatedAt: nowIso,
-        updatedBy: String(sessionUserEmail || "").trim(),
-      };
+      if (hasActiveBonus) {
+        const bonusItemsList = Array.isArray(curMeta.bonusItems) && curMeta.bonusItems.length > 0
+          ? curMeta.bonusItems
+          : [{ amount: bonusAmt, label: "One-off bonus", note: "" }];
+        const prevNote = String(cellNotes[String(startColIdx)] || "");
+        const nextNote = composeBonusCellNote(prevNote, {
+          baseSalary: roundedSalary,
+          bonusItems: bonusItemsList,
+          currencySymbol,
+        });
+        if (nextNote) cellNotes[String(startColIdx)] = nextNote;
+        else delete cellNotes[String(startColIdx)];
+        if (nextNote !== prevNote) notesChanged = true;
+
+        forecastMap[ym] = {
+          salary: amounts7[0],
+          baseSalary: roundedSalary,
+          manualBaseSalary: roundedSalary,
+          hasOneOffBonus: true,
+          bonusAmount: bonusAmt,
+          bonusCount: curMeta.bonusCount || bonusItemsList.length,
+          bonusItems: bonusItemsList,
+          updatedAt: nowIso,
+          updatedBy: String(sessionUserEmail || "").trim(),
+        };
+      } else {
+        forecastMap[ym] = {
+          salary: amounts7[0],
+          manualBaseSalary: roundedSalary,
+          updatedAt: nowIso,
+          updatedBy: String(sessionUserEmail || "").trim(),
+        };
+      }
       updatedMonths.push(ym);
     }
   }
@@ -1386,9 +1479,28 @@ export async function saveSalaryForecastOverrideDirect({
         targetEmployeeIds: [updatedEmpRow.id],
       });
     }
+    if (bonusMonthsToResync.length > 0) {
+      try {
+        const { syncEmployeeOneOffBonusesToEmployees_ } = await import("./employeeBonusesService.js");
+        const bonusRes = await syncEmployeeOneOffBonusesToEmployees_({
+          supabase,
+          sbCtx,
+          rules: liveRules,
+          ymLookups,
+          tki,
+          targetEmployeeIds: [updatedEmpRow.id],
+          targetYms: bonusMonthsToResync,
+        });
+        if (bonusRes?.notesChanged) notesChanged = true;
+      } catch (bonusErr) {
+        console.warn("Forecast reset -> one-off bonus resync warning:", bonusErr?.message);
+      }
+    }
   }
 
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"]);
+  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"], {
+    notesChangedTabs: notesChanged ? ["Salaries"] : [],
+  });
   return {
     handled: true,
     success: true,
@@ -1545,10 +1657,20 @@ export async function saveSalaryAmountOverrideDirect({
     return warningResponse;
   }
 
+  const hasNonEmptyActual = amounts.some((a) => a !== null && a !== undefined && String(a).trim() !== "");
   for (let i = 0; i < amounts.length; i++) {
     const colIdx = startColIdx + i;
     const rawV = sanitizeFormulaInput(amounts[i] === null || amounts[i] === undefined ? "" : amounts[i]);
     applyNormalizedCellWrite_(monthlyOverrides, customFormulas, String(colIdx), "Salaries", r0, colIdx, rawV, { preserveFormulaEscape: true });
+  }
+  let bonusNoteCleared = false;
+  if (resolvedYm && hasNonEmptyActual && cellNotes[String(startColIdx)]) {
+    const stripped = stripManagedBonusNoteLines(cellNotes[String(startColIdx)]);
+    if (stripped !== String(cellNotes[String(startColIdx)])) {
+      bonusNoteCleared = true;
+      if (stripped) cellNotes[String(startColIdx)] = stripped;
+      else delete cellNotes[String(startColIdx)];
+    }
   }
   const existingFcMap = readForecastOverrideMonths_(existing.raw_scalars);
   let rawScalarsUpdate = null;
@@ -1590,11 +1712,28 @@ export async function saveSalaryAmountOverrideDirect({
     .eq("client_id", sbCtx.clientId);
   if (error) throw new Error(`Failed updating salary override: ${error.message}`);
 
+  if (resolvedYm && hasNonEmptyActual) {
+    try {
+      const { markEmployeeBonusesSettledForMonth_ } = await import("./employeeBonusesService.js");
+      await markEmployeeBonusesSettledForMonth_({
+        supabase,
+        clientId: sbCtx.clientId,
+        periodYm: resolvedYm,
+        employeeIds: [existing.id],
+      });
+    } catch (bonusErr) {
+      console.warn("Salary override -> bonus settle warning:", bonusErr?.message);
+    }
+  }
+
   if (formulaConflicts.length > 0 && confirmFormulaOverride) {
     await recordNonJobFormulaOverrides_(supabase, sbCtx.clientId, "Salaries", overridesToRecord);
   }
 
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"]);
+  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"], {
+    notesChangedTabs: bonusNoteCleared ? ["Salaries"] : [],
+    ...(bonusNoteCleared ? { allowClearAllNotesTabs: ["Salaries"] } : {}),
+  });
   return {
     handled: true,
     success: true,
@@ -1843,6 +1982,8 @@ export async function saveSalaryActualsBatchDirect({
   let updatedCount = 0;
   let clearedCount = 0;
 
+  const settledEmpIds = [];
+  let bonusNotesCleared = false;
   for (const item of prepared) {
     const { existing, isClear, normalizedAmounts, monthlyOverrides, customFormulas, cellNotes, r0 } = item;
     for (let i = 0; i < 7; i++) {
@@ -1851,6 +1992,17 @@ export async function saveSalaryActualsBatchDirect({
       applyNormalizedCellWrite_(monthlyOverrides, customFormulas, String(colIdx), "Salaries", r0, colIdx, rawV, {
         preserveFormulaEscape: true,
       });
+    }
+    if (!isClear) {
+      settledEmpIds.push(existing.id);
+      if (cellNotes[String(startColIdx)]) {
+        const stripped = stripManagedBonusNoteLines(cellNotes[String(startColIdx)]);
+        if (stripped !== String(cellNotes[String(startColIdx)])) {
+          bonusNotesCleared = true;
+          if (stripped) cellNotes[String(startColIdx)] = stripped;
+          else delete cellNotes[String(startColIdx)];
+        }
+      }
     }
 
     const existingFcMap = readForecastOverrideMonths_(existing.raw_scalars);
@@ -1898,11 +2050,28 @@ export async function saveSalaryActualsBatchDirect({
     else updatedCount += 1;
   }
 
+  if (resolvedYm && settledEmpIds.length > 0) {
+    try {
+      const { markEmployeeBonusesSettledForMonth_ } = await import("./employeeBonusesService.js");
+      await markEmployeeBonusesSettledForMonth_({
+        supabase,
+        clientId: sbCtx.clientId,
+        periodYm: resolvedYm,
+        employeeIds: settledEmpIds,
+      });
+    } catch (bonusErr) {
+      console.warn("Salary actuals batch -> bonus settle warning:", bonusErr?.message);
+    }
+  }
+
   if (formulaConflicts.length > 0 && confirmFormulaOverride) {
     await recordNonJobFormulaOverrides_(supabase, sbCtx.clientId, "Salaries", overridesToRecord);
   }
 
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"]);
+  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"], {
+    notesChangedTabs: bonusNotesCleared ? ["Salaries"] : [],
+    ...(bonusNotesCleared ? { allowClearAllNotesTabs: ["Salaries"] } : {}),
+  });
   return {
     handled: true,
     success: true,
@@ -2085,6 +2254,8 @@ export async function copySalaryMonthDirect({
     return warningResponse;
   }
 
+  const settledEmpIds = [];
+  let bonusNotesCleared = false;
   for (const item of prepared) {
     const { existing, isClear, targetValues, monthlyOverrides, customFormulas, cellNotes, r0 } = item;
     for (let i = 0; i < 7; i++) {
@@ -2093,6 +2264,17 @@ export async function copySalaryMonthDirect({
       applyNormalizedCellWrite_(monthlyOverrides, customFormulas, String(colIdx), "Salaries", r0, colIdx, rawV, {
         preserveFormulaEscape: true,
       });
+    }
+    if (!isClear) {
+      settledEmpIds.push(existing.id);
+      if (cellNotes[String(targetStartCol)]) {
+        const stripped = stripManagedBonusNoteLines(cellNotes[String(targetStartCol)]);
+        if (stripped !== String(cellNotes[String(targetStartCol)])) {
+          bonusNotesCleared = true;
+          if (stripped) cellNotes[String(targetStartCol)] = stripped;
+          else delete cellNotes[String(targetStartCol)];
+        }
+      }
     }
 
     const existingFcMap = readForecastOverrideMonths_(existing.raw_scalars);
@@ -2140,11 +2322,28 @@ export async function copySalaryMonthDirect({
     else copiedCount += 1;
   }
 
+  if (cleanTarget && settledEmpIds.length > 0) {
+    try {
+      const { markEmployeeBonusesSettledForMonth_ } = await import("./employeeBonusesService.js");
+      await markEmployeeBonusesSettledForMonth_({
+        supabase,
+        clientId: sbCtx.clientId,
+        periodYm: cleanTarget,
+        employeeIds: settledEmpIds,
+      });
+    } catch (bonusErr) {
+      console.warn("Copy salary month -> bonus settle warning:", bonusErr?.message);
+    }
+  }
+
   if (formulaConflicts.length > 0 && confirmFormulaOverride) {
     await recordNonJobFormulaOverrides_(supabase, sbCtx.clientId, "Salaries", overridesToRecord);
   }
 
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"]);
+  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"], {
+    notesChangedTabs: bonusNotesCleared ? ["Salaries"] : [],
+    ...(bonusNotesCleared ? { allowClearAllNotesTabs: ["Salaries"] } : {}),
+  });
   return {
     handled: true,
     success: true,

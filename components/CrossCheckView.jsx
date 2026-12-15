@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Spinner from "./Spinner";
 import HelpTooltip from "./HelpTooltip";
 import DeferredSearchInput from "./DeferredSearchInput";
@@ -174,6 +174,22 @@ export default function CrossCheckView({
       setHighlightedMonth(initialMonthYm || "");
     }
   }, [initialMonthYm, highlightedMonth]);
+
+  const prevCrossCheckClientRef = useRef(selectedClientName);
+  useEffect(() => {
+    if (prevCrossCheckClientRef.current === selectedClientName) return;
+    prevCrossCheckClientRef.current = selectedClientName;
+    setPeriodPreset("all");
+    setFromYm("");
+    setToYm("");
+    setIncludeYear0(false);
+    setShowFullBridge(false);
+    setShowStructuralFooter(false);
+    setActiveDrill(null);
+    setStatusBanner(null);
+    setFleetSearch("");
+    setFleetFilter("all");
+  }, [selectedClientName]);
 
   const selectedClientObj = useMemo(() => {
     if (!selectedClientName) return null;

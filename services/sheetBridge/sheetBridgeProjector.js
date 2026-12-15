@@ -50,7 +50,13 @@ import {
 } from "../calcEngine/statementsCalc.js";
 import { isOverridableJobCostingDefaultFormula_ } from "../formulaOverrideHelper.js";
 import { isJobCostingStyle } from "../../utils/helpers.js";
-import { isBudgetSalaryTemplateFormula } from "../../utils/budgetCalcHelper.js";
+import {
+  getBudgetColFyIdx,
+  getBudgetFyMetaCols,
+  isBudgetPerFyEnabled,
+  isBudgetSalaryTemplateFormula,
+  isPerFyBudgetSection,
+} from "../../utils/budgetCalcHelper.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -606,7 +612,22 @@ export async function projectRelationalTabsForBridge(
 
     if (tabName === "Budget" && inputsBundle) {
       const budItems = inputsBundle.budgetItems || [];
+      const perFy = isBudgetPerFyEnabled(budItems, inputsBundle?.rollups?._budgetRollups);
+      const fyStartYms = [
+        String(inputsYmLookups?.Budget?.colToYm?.get(6) || "").trim(),
+        String(inputsYmLookups?.Budget?.colToYm?.get(21) || "").trim(),
+        String(inputsYmLookups?.Budget?.colToYm?.get(36) || "").trim(),
+      ];
       const occupied = new Set(budItems.map((it) => Number(it.sheet_row_num)).filter(Number.isInteger));
+      const occupiedPerFyRows = [new Set(), new Set(), new Set()];
+      if (perFy) {
+        for (const it of budItems) {
+          const rn = Number(it?.sheet_row_num);
+          if (!Number.isInteger(rn) || !isPerFyBudgetSection(it?.section, rn)) continue;
+          const fIdx = fyStartYms.indexOf(String(it?.fy_start_ym || "").trim());
+          if (fIdx >= 0 && fIdx <= 2) occupiedPerFyRows[fIdx].add(rn);
+        }
+      }
       const recon = reconstructRelationalTabFromBundle(inputsBundle, "Budget", {
         ymLookupsOverride: inputsYmLookups,
         strictYmWindow,
@@ -622,10 +643,52 @@ export async function projectRelationalTabsForBridge(
         notesGrid: cleanBaseNotes,
       });
       const rowsToClear = new Set(
-        baseBudItems.map((it) => Number(it.sheet_row_num)).filter((rn) => Number.isInteger(rn) && !occupied.has(rn))
+        baseBudItems
+          .map((it) => Number(it.sheet_row_num))
+          .filter((rn) => Number.isInteger(rn) && (perFy ? !isPerFyBudgetSection(null, rn) && !occupied.has(rn) : !occupied.has(rn)))
       );
       if (rowsToClear.size > 0) {
         clearUnoccupiedBudgetInputs_(cleanBaseVals, cleanBaseForms, cleanBaseNotes, rowsToClear);
+      }
+      if (perFy) {
+        const allPerFyCandidateRows = new Set();
+        for (let r = 58; r <= 112; r++) allPerFyCandidateRows.add(r);
+        for (let r = 126; r <= 141; r++) allPerFyCandidateRows.add(r);
+        for (let r = 149; r <= 251; r++) allPerFyCandidateRows.add(r);
+        for (let fIdx = 0; fIdx < 3; fIdx++) {
+          const meta = getBudgetFyMetaCols(fIdx, true);
+          const clearCols = [
+            meta.nameCol,
+            meta.equivCol,
+            meta.startCol,
+            meta.endCol,
+            meta.delCol,
+            ...Array.from({ length: 12 }, (_, m) => meta.monthStartCol + m),
+          ];
+          for (const rn of allPerFyCandidateRows) {
+            if (occupiedPerFyRows[fIdx].has(rn)) continue;
+            const r0 = rn - 1;
+            const defs = budgetTemplateDefaultsForRow_(rn);
+            const clearDefaultForCol = (c) => {
+              if (c === meta.equivCol && defs.col1 !== undefined) return defs.col1;
+              if (c === meta.delCol && defs.col4 !== undefined) return defs.col4;
+              return "";
+            };
+            for (const c of clearCols) {
+              if (cleanBaseVals[r0] && c < cleanBaseVals[r0].length) {
+                if (typeof cleanBaseForms?.[r0]?.[c] !== "string" || !cleanBaseForms[r0][c].startsWith("=")) {
+                  cleanBaseVals[r0][c] = clearDefaultForCol(c);
+                }
+              }
+              if (cleanBaseForms[r0] && c < cleanBaseForms[r0].length) {
+                if (typeof cleanBaseForms[r0][c] !== "string" || !cleanBaseForms[r0][c].startsWith("=")) {
+                  cleanBaseForms[r0][c] = clearDefaultForCol(c);
+                }
+              }
+              delete cleanBaseNotes[`${r0}:${c}`];
+            }
+          }
+        }
       }
       if (bridgeOffsetYears > 0) {
         stampBridgeHeaders_(cleanBaseVals, "Budget");
@@ -638,6 +701,7 @@ export async function projectRelationalTabsForBridge(
         baseNotesGrid: cleanBaseNotes,
         ymLookups: inputsYmLookups,
         strictYmWindow,
+        perFyListsEnabled: perFy,
       });
       const budAuthStaticRows0 = new Set();
       if (inputsBundle?.rollups?._budgetRollups?.rows) {
@@ -691,17 +755,28 @@ export async function projectRelationalTabsForBridge(
               ? pinnedRn
               : projected.placedRowByItemId?.get(bi?.id);
           if (!Number.isInteger(rn) || rn < 58 || rn > 112) continue;
+          const itemFyIdx = perFy ? fyStartYms.indexOf(String(bi?.fy_start_ym || "").trim()) : -1;
+          if (perFy && (itemFyIdx < 0 || itemFyIdx > 2)) continue;
+          const itemMeta = getBudgetFyMetaCols(perFy ? itemFyIdx : 0, perFy);
+          const equivL = colIdxToLettersLocal(itemMeta.equivCol);
+          const startL = colIdxToLettersLocal(itemMeta.startCol);
+          const endL = colIdxToLettersLocal(itemMeta.endCol);
+          const costL = colIdxToLettersLocal(itemMeta.costCol);
+          const costColIdx = itemMeta.costCol;
           const r0 = rn - 1;
           const mv = bi?.monthly_values && typeof bi.monthly_values === "object" ? bi.monthly_values : {};
           const cf = bi?.custom_formulas && typeof bi.custom_formulas === "object" ? bi.custom_formulas : {};
-          const curColF = projected.formulasGrid?.[r0]?.[5];
-          const hasColFFormula = typeof curColF === "string" && curColF.trim().startsWith("=");
-          if (!hasColFFormula && cf["5"] !== "" && cf["fg:5"] !== "") {
+          const curCostF = projected.formulasGrid?.[r0]?.[costColIdx];
+          const hasCostFormula = typeof curCostF === "string" && curCostF.trim().startsWith("=");
+          if (!hasCostFormula && cf["5"] !== "" && cf["fg:5"] !== "") {
             while (projected.formulasGrid.length <= r0) projected.formulasGrid.push([]);
-            while (projected.formulasGrid[r0].length <= 5) projected.formulasGrid[r0].push("");
-            projected.formulasGrid[r0][5] = `=(B${rn}/12)+if(B${rn}="","",if(B${rn}/12<KeyInfo!$B$83,0,((B${rn}/12)-KeyInfo!$B$83)*KeyInfo!$C$84))+if((B${rn}/12)<KeyInfo!$B$90,0,if((B${rn}/12)>KeyInfo!$B$91,(KeyInfo!$B$91-KeyInfo!$B$90)*KeyInfo!$C$93,((B${rn}/12)-KeyInfo!$B$90)*KeyInfo!$C$93))`;
+            while (projected.formulasGrid[r0].length <= costColIdx) projected.formulasGrid[r0].push("");
+            projected.formulasGrid[r0][costColIdx] = `=(${equivL}${rn}/12)+if(${equivL}${rn}="","",if(${equivL}${rn}/12<KeyInfo!$B$83,0,((${equivL}${rn}/12)-KeyInfo!$B$83)*KeyInfo!$C$84))+if((${equivL}${rn}/12)<KeyInfo!$B$90,0,if((${equivL}${rn}/12)>KeyInfo!$B$91,(KeyInfo!$B$91-KeyInfo!$B$90)*KeyInfo!$C$93,((${equivL}${rn}/12)-KeyInfo!$B$90)*KeyInfo!$C$93))`;
           }
-          for (const c0 of monthly36Cols) {
+          const targetMonthCols = perFy
+            ? Array.from({ length: 12 }, (_, m) => itemMeta.monthStartCol + m)
+            : monthly36Cols;
+          for (const c0 of targetMonthCols) {
             if (cf[`fg:${c0}`] === "") continue;
             const curF = projected.formulasGrid?.[r0]?.[c0];
             const isTemplateCurF = typeof curF === "string" && isBudgetSalaryTemplateFormula(curF);
@@ -712,12 +787,36 @@ export async function projectRelationalTabsForBridge(
             const colL = colIdxToLettersLocal(c0);
             while (projected.formulasGrid.length <= r0) projected.formulasGrid.push([]);
             while (projected.formulasGrid[r0].length <= c0) projected.formulasGrid[r0].push("");
-            projected.formulasGrid[r0][c0] = `=if($B${rn}=0,"", if(AND($C${rn}<=${colL}$1,OR($D${rn}>${colL}$1,$D${rn}="")),$F${rn},""))`;
+            projected.formulasGrid[r0][c0] = `=if($${equivL}${rn}=0,"", if(AND($${startL}${rn}<=${colL}$1,OR($${endL}${rn}>${colL}$1,$${endL}${rn}="")),$${costL}${rn},""))`;
+          }
+        }
+        if (perFy) {
+          for (const rn of [142, 143]) {
+            const r0 = rn - 1;
+            const srcVal = finalVals?.[r0]?.[4] ?? "";
+            while (finalVals.length <= r0) finalVals.push([]);
+            while (finalVals[r0].length <= 75) finalVals[r0].push("");
+            finalVals[r0][70] = srcVal;
+            finalVals[r0][75] = srcVal;
+            while (projected.formulasGrid.length <= r0) projected.formulasGrid.push([]);
+            while (projected.formulasGrid[r0].length <= 75) projected.formulasGrid[r0].push("");
+            projected.formulasGrid[r0][70] = `=E${rn}`;
+            projected.formulasGrid[r0][75] = `=E${rn}`;
           }
         }
       }
       const ruleCells = inputsBundle?.rollups?._budgetRollups?._salaryRuleCells;
       const prevRuleCells = inputsBundle?.rollups?._budgetRollups?._prevSalaryRuleCells;
+      const ruleFormulaMetaForCol_ = (c0) => {
+        const fyOff = perFy ? (getBudgetColFyIdx(c0) ?? 0) : 0;
+        const m = getBudgetFyMetaCols(fyOff, perFy);
+        return {
+          equivL: colIdxToLettersLocal(m.equivCol),
+          startL: colIdxToLettersLocal(m.startCol),
+          endL: colIdxToLettersLocal(m.endCol),
+          costL: colIdxToLettersLocal(m.costCol),
+        };
+      };
       if (ruleCells && typeof ruleCells === "object") {
         for (const [rcKey, rcVal] of Object.entries(ruleCells)) {
           if (PROTOTYPE_KEYS.has(rcKey)) continue;
@@ -733,19 +832,24 @@ export async function projectRelationalTabsForBridge(
             const numRc =
               rcVal !== undefined && rcVal !== null && String(rcVal).trim() !== "" ? Number(rcVal) : NaN;
             const colL = colIdxToLettersLocal(c0);
+            const { equivL, startL, endL } = ruleFormulaMetaForCol_(c0);
             while (projected.formulasGrid.length <= r0) projected.formulasGrid.push([]);
             while (projected.formulasGrid[r0].length <= c0) projected.formulasGrid[r0].push("");
             projected.formulasGrid[r0][c0] = Number.isFinite(numRc)
-              ? `=if($B${rn}=0,"", if(AND($C${rn}<=${colL}$1,OR($D${rn}>${colL}$1,$D${rn}="")),${numRc},""))`
+              ? `=if($${equivL}${rn}=0,"", if(AND($${startL}${rn}<=${colL}$1,OR($${endL}${rn}>${colL}$1,$${endL}${rn}="")),${numRc},""))`
               : rcVal;
           }
         }
       }
       if (!valuesOnly && prevRuleCells && typeof prevRuleCells === "object") {
         const budItemByRow = new Map();
+        const budItemByFyAndRow = new Map();
         for (const bi of budItems) {
           const brn = Number(bi?.sheet_row_num);
-          if (Number.isInteger(brn)) budItemByRow.set(brn, bi);
+          if (!Number.isInteger(brn)) continue;
+          if (!budItemByRow.has(brn)) budItemByRow.set(brn, bi);
+          const fIdx = perFy ? fyStartYms.indexOf(String(bi?.fy_start_ym || "").trim()) : -1;
+          if (fIdx >= 0) budItemByFyAndRow.set(`${fIdx}:${brn}`, bi);
         }
         for (const rcKey of Object.keys(prevRuleCells)) {
           if (PROTOTYPE_KEYS.has(rcKey)) continue;
@@ -754,15 +858,19 @@ export async function projectRelationalTabsForBridge(
           const rn = Number(rStr);
           const c0 = Number(cStr);
           if (!Number.isInteger(rn) || rn < 58 || rn > 112 || !Number.isInteger(c0) || c0 < 6) continue;
-          const item = budItemByRow.get(rn);
+          const fyOff = perFy ? getBudgetColFyIdx(c0) : null;
+          const item =
+            (perFy && Number.isInteger(fyOff) ? budItemByFyAndRow.get(`${fyOff}:${rn}`) : null) ||
+            budItemByRow.get(rn);
           if (item?.custom_formulas?.[`fg:${c0}`] === "") continue;
           const r0 = rn - 1;
           const curF = projected.formulasGrid?.[r0]?.[c0];
           if (typeof curF === "string" && curF.trim().startsWith("=") && !isBudgetSalaryTemplateFormula(curF)) continue;
           const colL = colIdxToLettersLocal(c0);
+          const { equivL, startL, endL, costL } = ruleFormulaMetaForCol_(c0);
           while (projected.formulasGrid.length <= r0) projected.formulasGrid.push([]);
           while (projected.formulasGrid[r0].length <= c0) projected.formulasGrid[r0].push("");
-          projected.formulasGrid[r0][c0] = `=if($B${rn}=0,"", if(AND($C${rn}<=${colL}$1,OR($D${rn}>${colL}$1,$D${rn}="")),$F${rn},""))`;
+          projected.formulasGrid[r0][c0] = `=if($${equivL}${rn}=0,"", if(AND($${startL}${rn}<=${colL}$1,OR($${endL}${rn}>${colL}$1,$${endL}${rn}="")),$${costL}${rn},""))`;
         }
       }
       const finalNotes = {

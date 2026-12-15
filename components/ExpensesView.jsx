@@ -785,7 +785,7 @@ export default function ExpensesView({
     }
   };
 
-  // Reset grid interaction state when switching clients
+  // Reset grid interaction and search/filter state when switching clients
   useEffect(() => {
     setActiveCell(null);
     setCopiedCell(null);
@@ -797,6 +797,8 @@ export default function ExpensesView({
     setUndoStack([]);
     setRedoStack([]);
     setSaveStatus("idle");
+    setSearchTerm("");
+    setActiveTab("all");
     setBudgetExpensesData(null);
     setBudgetLoading(false);
     setBudgetError(null);
@@ -817,7 +819,7 @@ export default function ExpensesView({
       clearTimeout(saveTimeoutRef.current);
       saveTimeoutRef.current = null;
     }
-  }, [selectedClient?.clientId]);
+  }, [selectedClient?.clientId, selectedClient?.clientName]);
 
   useEffect(() => {
     return () => {
@@ -3660,6 +3662,7 @@ export default function ExpensesView({
 
             <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
               <DeferredSearchInput
+                resetKey={selectedClient?.clientId || selectedClient?.clientName || ""}
                 type="text"
                 placeholder="Search category..."
                 value={searchTerm}

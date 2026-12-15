@@ -1969,7 +1969,7 @@ export default function RetainersView({
 
   return (
     <PulseNotesProvider
-      key={`ret-notes-${retainersClient?.clientId || "none"}`}
+      key={`ret-notes-${retainersClient?.clientId || retainersClient?.clientName || "none"}`}
       clientName={retainersClient?.clientName || ""}
       clientId={retainersClient?.clientId || ""}
       user={auth.user}

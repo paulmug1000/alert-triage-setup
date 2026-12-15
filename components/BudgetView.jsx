@@ -21,13 +21,17 @@ import {
   computeDragEdgeScrollDelta,
   computeSteppedMonthlySpread,
   buildRevenueSpreadSuggestions,
+  filterSalaryIncreaseRulesForFy,
+  getBudgetFyMetaCols,
+  mapBudgetColToCanonicalScalar,
+  normalizeBudgetCategoryName,
 } from "../utils/budgetCalcHelper";
 import CellNoteIndicator from "./CellNoteIndicator";
 import CellNoteModal from "./CellNoteModal";
 import EditClientSelector from "./EditClientSelector";
 import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
 import DeepDivePopover from "./portal/DeepDivePopover";
-import { PullEmployeesModal, SalaryIncreasesModal } from "./budget/BudgetSalaryModals";
+import { CopyBudgetSectionModal, PullEmployeesModal, SalaryIncreasesModal } from "./budget/BudgetSalaryModals";
 import ImportBudgetSpreadsheetModal from "./budget/ImportBudgetSpreadsheetModal";
 import {
   resolveSpreadsheetKeyAction,
@@ -157,26 +161,43 @@ function parsePct(val) {
   return hasPct || num > 1 ? num / 100 : num;
 }
 
-export function isBudgetCellEditable(sheetRow, colIdx) {
-  const isMonthCol =
+function isBudgetMonthColIdx(colIdx) {
+  return (
     (colIdx >= 6 && colIdx <= 17) ||
     (colIdx >= 21 && colIdx <= 32) ||
-    (colIdx >= 36 && colIdx <= 47);
+    (colIdx >= 36 && colIdx <= 47)
+  );
+}
+
+export function isBudgetCellEditable(sheetRow, colIdx) {
+  const isMonthCol = isBudgetMonthColIdx(colIdx);
 
   // Rows 5-7: months
   if (sheetRow >= 5 && sheetRow <= 7) return isMonthCol;
   // Rows 13-15: months
   if (sheetRow >= 13 && sheetRow <= 15) return isMonthCol;
-  // Employees: Rows 58-112, Cols A-E (0-4)
-  if (sheetRow >= 58 && sheetRow <= 112) return colIdx >= 0 && colIdx <= 4;
+  // Employees: Rows 58-112, FY1 A-E (0-4), FY2 U (20) & BP:BS (67-70), FY3 AJ (35) & BU:BX (72-75)
+  if (sheetRow >= 58 && sheetRow <= 112) {
+    return (
+      (colIdx >= 0 && colIdx <= 4) ||
+      colIdx === 20 ||
+      colIdx === 35 ||
+      (colIdx >= 67 && colIdx <= 70) ||
+      (colIdx >= 72 && colIdx <= 75)
+    );
+  }
   // Dividends: Row 119, Col E (4) + months
   if (sheetRow === 119) return colIdx === 4 || isMonthCol;
-  // Contractors: Rows 126-140, Cols A (0) & E (4) + months
-  if (sheetRow >= 126 && sheetRow <= 140) return colIdx === 0 || colIdx === 4 || isMonthCol;
+  // Contractors: Rows 126-140, Cols A/E (0, 4), FY2 U/BS (20, 70), FY3 AJ/BX (35, 75) + months
+  if (sheetRow >= 126 && sheetRow <= 140) {
+    return colIdx === 0 || colIdx === 4 || colIdx === 20 || colIdx === 35 || colIdx === 70 || colIdx === 75 || isMonthCol;
+  }
   // Making up CoS: B142 (Col B = 1)
   if (sheetRow === 142) return colIdx === 1;
-  // Other expenses: Rows 149-251, Cols A (0) & E (4) + months
-  if (sheetRow >= 149 && sheetRow <= 251) return colIdx === 0 || colIdx === 4 || isMonthCol;
+  // Other expenses: Rows 149-251, Cols A/E (0, 4), FY2 U/BS (20, 70), FY3 AJ/BX (35, 75) + months
+  if (sheetRow >= 149 && sheetRow <= 251) {
+    return colIdx === 0 || colIdx === 4 || colIdx === 20 || colIdx === 35 || colIdx === 70 || colIdx === 75 || isMonthCol;
+  }
 
   return false;
 }
@@ -307,6 +328,7 @@ export default function BudgetView({
   const [pullCurrentExpensesOpen, setPullCurrentExpensesOpen] = useState(false);
   const [pullCurrentExpensesTarget, setPullCurrentExpensesTarget] = useState(null); // null (full FY) | { monthIdx, monthLabel }
   const [pullPrevFyOpen, setPullPrevFyOpen] = useState(false);
+  const [copySectionModal, setCopySectionModal] = useState({ isOpen: false, section: "salary" });
 
   // Other Expenses Grid Interaction States (ExpensesView parity)
   const [selectedExpCell, setSelectedExpCell] = useState(null); // { sheetRow, colIdx }
@@ -525,7 +547,16 @@ export default function BudgetView({
     setSalarySort({ key: "name", dir: "asc" });
     setSalRowDragState(null);
     salDragArmedRowRef.current = null;
-  }, [selectedClient?.clientId]);
+    setSalariesSearch("");
+    setContractorsSearch("");
+    setExpensesSearch("");
+    setExpensesFilter("all");
+    setPullEmployeesOpen(false);
+    setSalaryIncreasesOpen(false);
+    setPullCurrentExpensesOpen(false);
+    setPullPrevFyOpen(false);
+    setImportSpreadsheetOpen(false);
+  }, [selectedClient?.clientId, selectedClient?.clientName]);
 
   useEffect(() => {
     setActivePopover(null);
@@ -754,6 +785,7 @@ export default function BudgetView({
       !salaryIncreasesOpen &&
       !pullCurrentExpensesOpen &&
       !pullPrevFyOpen &&
+      !copySectionModal.isOpen &&
       !deleteEmpPrompt &&
       !activePopover?.isOpen,
     onRevalidate: () => {
@@ -770,7 +802,7 @@ export default function BudgetView({
   }, [allOutgoingsClients, clientSearch]);
 
   const matrix = useMemo(() => budgetData?.matrix || [], [budgetData?.matrix]);
-  const fyConfigs = budgetData?.fyConfigs || [];
+  const fyConfigs = useMemo(() => budgetData?.fyConfigs || [], [budgetData?.fyConfigs]);
   const currentFy = fyConfigs[selectedFyIdx] || fyConfigs[0] || null;
   const maxFyIdx = fyConfigs.length > 0 ? fyConfigs.length - 1 : 0;
   const isIncomeMode = budgetData?.isIncomeMode || false;
@@ -792,6 +824,33 @@ export default function BudgetView({
     return fyCols.map((cIdx, i) => row0[cIdx]?.v || `M${i + 1}`);
   }, [fyCols, row0]);
 
+  const activeFyStartYm = useMemo(() => {
+    const fromApi = budgetData?.fyStartYms?.[selectedFyIdx];
+    if (fromApi && ISO_YM_RE.test(fromApi)) return fromApi;
+    const parsedIso = currentFy?.months?.[0]?.parsed?.isoMonth;
+    if (parsedIso && ISO_YM_RE.test(parsedIso)) return parsedIso;
+    const rawHeader = String(row0[fyCols[0]]?.v || "").trim();
+    const parsedFromHeader = parseSheetDate(rawHeader);
+    if (parsedFromHeader && !Number.isNaN(parsedFromHeader.getTime())) {
+      const ym = `${parsedFromHeader.getFullYear()}-${String(parsedFromHeader.getMonth() + 1).padStart(2, "0")}`;
+      if (ISO_YM_RE.test(ym)) return ym;
+    }
+    const fromTargets = budgetData?.clientTargets?.fyStartYms?.[selectedFyIdx];
+    return fromTargets && ISO_YM_RE.test(fromTargets) ? fromTargets : "";
+  }, [budgetData?.fyStartYms, budgetData?.clientTargets?.fyStartYms, currentFy?.months, row0, fyCols, selectedFyIdx]);
+
+  const perFyListsEnabled = Boolean(budgetData?.perFyListsEnabled);
+  const activeMetaCols = useMemo(
+    () => getBudgetFyMetaCols(selectedFyIdx, perFyListsEnabled),
+    [selectedFyIdx, perFyListsEnabled]
+  );
+  const activeItemMetaByRow = useMemo(() => {
+    if (perFyListsEnabled && activeFyStartYm && budgetData?.budgetItemMetaByFyAndRow?.[activeFyStartYm]) {
+      return budgetData.budgetItemMetaByFyAndRow[activeFyStartYm];
+    }
+    return budgetData?.budgetItemMetaByRow || {};
+  }, [perFyListsEnabled, activeFyStartYm, budgetData?.budgetItemMetaByFyAndRow, budgetData?.budgetItemMetaByRow]);
+
   // Desired Making up CoS % from Cell B142 (sheetRow 142, colIdx 1 -> matrix[141][1])
   const desCosPct = useMemo(() => {
     const rawVal = matrix[141]?.[1]?.v;
@@ -802,10 +861,26 @@ export default function BudgetView({
     () => extractPayrollTaxTable(budgetData?.payrollTaxTable ? { default: budgetData.payrollTaxTable } : null),
     [budgetData?.payrollTaxTable]
   );
-  const salaryIncreaseRules = useMemo(
+  const allSalaryIncreaseRules = useMemo(
     () => (Array.isArray(budgetData?.salaryIncreaseRules) ? budgetData.salaryIncreaseRules : []),
     [budgetData?.salaryIncreaseRules]
   );
+  const salaryIncreaseRules = useMemo(
+    () => filterSalaryIncreaseRulesForFy(allSalaryIncreaseRules, activeFyStartYm, perFyListsEnabled),
+    [allSalaryIncreaseRules, activeFyStartYm, perFyListsEnabled]
+  );
+  const sourceRuleCountByFyIdx = useMemo(() => {
+    return [0, 1, 2].map((idx) => {
+      const fyYm =
+        budgetData?.fyStartYms?.[idx] ||
+        fyConfigs?.[idx]?.months?.[0]?.parsed?.isoMonth ||
+        budgetData?.clientTargets?.fyStartYms?.[idx] ||
+        "";
+      return filterSalaryIncreaseRulesForFy(allSalaryIncreaseRules, fyYm, perFyListsEnabled).filter(
+        (r) => r && r.enabled !== false
+      ).length;
+    });
+  }, [allSalaryIncreaseRules, budgetData?.fyStartYms, budgetData?.clientTargets?.fyStartYms, fyConfigs, perFyListsEnabled]);
   const activeSalaryIncreaseRuleCount = useMemo(
     () => salaryIncreaseRules.filter((r) => r && r.enabled !== false).length,
     [salaryIncreaseRules]
@@ -851,7 +926,7 @@ export default function BudgetView({
     const isContrDC = !isRevMode || directCostsMode !== "Pass-through";
 
     // 3. Salaries (Rows 58 to 112 -> matrix[57] to matrix[111])
-    const itemMetaByRow = budgetData?.budgetItemMetaByRow || {};
+    const itemMetaByRow = activeItemMetaByRow;
     const salaryDel = new Array(12).fill(0);
     const salaryNonDel = new Array(12).fill(0);
     const salaryByRow = {};
@@ -861,11 +936,11 @@ export default function BudgetView({
       const sheetRow = rIdx + 1;
       const row = matrix[rIdx];
       if (!row) continue;
-      const equivSalary = parseNum(row[1]?.v);
-      const startStr = row[2]?.v;
-      const endStr = row[3]?.v;
-      const delPct = parsePct(row[4]?.v);
-      const costPm = equivSalary !== 0 ? computeEmployerMonthlyCost(equivSalary, payrollTaxTable) : parseNum(row[5]?.v);
+      const equivSalary = parseNum(row[activeMetaCols.equivCol]?.v);
+      const startStr = row[activeMetaCols.startCol]?.v;
+      const endStr = row[activeMetaCols.endCol]?.v;
+      const delPct = parsePct(row[activeMetaCols.delCol]?.v);
+      const costPm = equivSalary !== 0 ? computeEmployerMonthlyCost(equivSalary, payrollTaxTable) : parseNum(row[activeMetaCols.costCol]?.v);
 
       const meta = itemMetaByRow[sheetRow] || itemMetaByRow[String(sheetRow)] || null;
       const staticSet = new Set(Array.isArray(meta?.staticMonthCols) ? meta.staticMonthCols : []);
@@ -894,7 +969,7 @@ export default function BudgetView({
       const monthValues = rowMonths.map((c) => Math.round((Number(c.value) || 0) * 100) / 100);
       if (monthValues.some((v) => Math.abs(v) >= 0.005)) {
         breakdownSalaries.push({
-          name: String(row[0]?.v || "").trim() || "Unnamed employee",
+          name: String(row[activeMetaCols.nameCol]?.v || "").trim() || "Unnamed employee",
           delPct,
           months: monthValues,
         });
@@ -922,11 +997,11 @@ export default function BudgetView({
     for (let rIdx = 125; rIdx <= 140; rIdx++) {
       const row = matrix[rIdx];
       if (!row) continue;
-      const delPct = parsePct(row[4]?.v);
+      const delPct = parsePct(row[activeMetaCols.delCol]?.v);
       const vals = getMonthVals(rIdx);
       if (vals.some((v) => Math.abs(v) >= 0.005)) {
         breakdownContractors.push({
-          name: String(row[0]?.v || "").trim() || "Unnamed contractor",
+          name: String(row[activeMetaCols.nameCol]?.v || "").trim() || "Unnamed contractor",
           delPct,
           months: vals.map((v) => Math.round((Number(v) || 0) * 100) / 100),
         });
@@ -956,11 +1031,11 @@ export default function BudgetView({
     for (let rIdx = 148; rIdx <= 250; rIdx++) {
       const row = matrix[rIdx];
       if (!row) continue;
-      const delPct = parsePct(row[4]?.v);
+      const delPct = parsePct(row[activeMetaCols.delCol]?.v);
       const vals = getMonthVals(rIdx);
       if (vals.some((v) => Math.abs(v) >= 0.005)) {
         breakdownExpenses.push({
-          name: String(row[0]?.v || "").trim() || "Unnamed expense",
+          name: String(row[activeMetaCols.nameCol]?.v || "").trim() || "Unnamed expense",
           delPct,
           months: vals.map((v) => Math.round((Number(v) || 0) * 100) / 100),
         });
@@ -1148,7 +1223,8 @@ export default function BudgetView({
     currentFy,
     payrollTaxTable,
     salaryIncreaseRules,
-    budgetData?.budgetItemMetaByRow,
+    activeMetaCols,
+    activeItemMetaByRow,
     budgetData?.profitSharePct,
     budgetData?.profitShareNone,
   ]);
@@ -1319,24 +1395,27 @@ export default function BudgetView({
   // ───────────────────────────────────────────────────────────────────────────
   const formatOptimisticDisplayVal = useCallback(
     (sheetRow, colIdx, newValue) => {
+      const scalarMapped = mapBudgetColToCanonicalScalar(colIdx);
+      const canonColIdx = scalarMapped ? scalarMapped.scalarIdx : colIdx;
+      const isMthCol = isBudgetMonthColIdx(colIdx);
       if (newValue === "" || newValue === null || newValue === undefined) {
-        if (sheetRow >= 149 && sheetRow <= 251 && colIdx >= 6) {
+        if (sheetRow >= 149 && sheetRow <= 251 && isMthCol) {
           return formatMoney(0);
         }
         return "";
       }
       const strVal = String(newValue).trim();
       if (strVal.startsWith("=")) return strVal;
-      if (colIdx >= 6) {
+      if (isMthCol) {
         return sheetRow === 119 ? formatMoney2(parseNum(newValue)) : formatMoney(parseNum(newValue));
       }
-      if (sheetRow >= 58 && sheetRow <= 112 && colIdx === 1) {
+      if (sheetRow >= 58 && sheetRow <= 112 && canonColIdx === 1) {
         return formatMoney2(parseNum(newValue));
       }
-      if (sheetRow >= 58 && sheetRow <= 112 && (colIdx === 2 || colIdx === 3)) {
+      if (sheetRow >= 58 && sheetRow <= 112 && (canonColIdx === 2 || canonColIdx === 3)) {
         return formatBudgetSalaryDate(newValue, { parseAllDates: true });
       }
-      if (colIdx === 4 || (sheetRow === 142 && colIdx === 1)) {
+      if (canonColIdx === 4 || (sheetRow === 142 && canonColIdx === 1)) {
         const clean = strVal.replace(/[%\s,]/g, "");
         const num = parseFloat(clean);
         if (!isNaN(num)) {
@@ -1356,6 +1435,14 @@ export default function BudgetView({
         if (!prev || !prev.matrix) return prev;
         const newMatrix = [...prev.matrix];
         let nextMeta = prev.budgetItemMetaByRow ? { ...prev.budgetItemMetaByRow } : null;
+        const curFyYm = activeFyStartYm;
+        let nextMetaByFy =
+          curFyYm && prev.budgetItemMetaByFyAndRow?.[curFyYm]
+            ? {
+                ...prev.budgetItemMetaByFyAndRow,
+                [curFyYm]: { ...prev.budgetItemMetaByFyAndRow[curFyYm] },
+              }
+            : null;
 
         for (const u of updates) {
           const rIdx = u.sheetRow - 1;
@@ -1365,23 +1452,26 @@ export default function BudgetView({
           newRow[u.colIdx] = { ...(newRow[u.colIdx] || {}), v: displayVal };
           newMatrix[rIdx] = newRow;
 
-          if (u.sheetRow === 13 && u.colIdx >= 6 && newMatrix[29]) {
+          if (u.sheetRow === 13 && isBudgetMonthColIdx(u.colIdx) && newMatrix[29]) {
             const row30 = [...newMatrix[29]];
             row30[u.colIdx] = { ...(row30[u.colIdx] || {}), v: displayVal };
             newMatrix[29] = row30;
           }
 
-          if (u.sheetRow >= 58 && u.sheetRow <= 112 && nextMeta) {
-            const existingMeta = nextMeta[u.sheetRow] || nextMeta[String(u.sheetRow)];
-            if (existingMeta) {
-              const staticList = Array.isArray(existingMeta.staticMonthCols) ? [...existingMeta.staticMonthCols] : [];
-              if (u.colIdx >= 6) {
-                const isF = String(u.value ?? "").trim().startsWith("=");
+          if (u.sheetRow >= 58 && u.sheetRow <= 112 && isBudgetMonthColIdx(u.colIdx)) {
+            const isF = String(u.value ?? "").trim().startsWith("=");
+            const updateStaticMeta = (metaMap) => {
+              if (!metaMap) return;
+              const existingMeta = metaMap[u.sheetRow] || metaMap[String(u.sheetRow)];
+              if (existingMeta) {
+                const staticList = Array.isArray(existingMeta.staticMonthCols) ? [...existingMeta.staticMonthCols] : [];
                 const filtered = staticList.filter((c) => c !== u.colIdx);
                 if (!isF && String(u.value ?? "").trim() !== "") filtered.push(u.colIdx);
-                nextMeta[u.sheetRow] = { ...existingMeta, staticMonthCols: filtered };
+                metaMap[u.sheetRow] = { ...existingMeta, staticMonthCols: filtered };
               }
-            }
+            };
+            if (!perFyListsEnabled) updateStaticMeta(nextMeta);
+            if (nextMetaByFy?.[curFyYm]) updateStaticMeta(nextMetaByFy[curFyYm]);
           }
         }
 
@@ -1397,6 +1487,7 @@ export default function BudgetView({
           ...prev,
           matrix: newMatrix,
           ...(nextMeta ? { budgetItemMetaByRow: nextMeta } : {}),
+          ...(nextMetaByFy ? { budgetItemMetaByFyAndRow: nextMetaByFy } : {}),
         };
         const targetKey = getClientId(targetClient);
         if (targetKey) {
@@ -1405,7 +1496,7 @@ export default function BudgetView({
         return nextData;
       });
     },
-    [formatOptimisticDisplayVal, getClientId, setCachedClientData]
+    [formatOptimisticDisplayVal, getClientId, setCachedClientData, activeFyStartYm, perFyListsEnabled]
   );
 
   const flushPendingSaves = useCallback(
@@ -1441,6 +1532,8 @@ export default function BudgetView({
             action: "save_batch",
             clientName: targetClient.clientName,
             clientId: targetKey,
+            fyIdx: selectedFyIdx,
+            ...(activeFyStartYm ? { fyStartYm: activeFyStartYm } : {}),
             updates: updatesToSend,
             cellNotes: notesToSend,
             ...(confirmFormulaOverride ? { confirmFormulaOverride: true } : {}),
@@ -1479,8 +1572,11 @@ export default function BudgetView({
             const merged = {
               ...prev,
               matrix: data.updatedMatrix,
+              ...(typeof data.perFyListsEnabled === "boolean" ? { perFyListsEnabled: data.perFyListsEnabled } : {}),
+              ...(Array.isArray(data.fyStartYms) ? { fyStartYms: data.fyStartYms } : {}),
               ...(Array.isArray(data.salaryIncreaseRules) ? { salaryIncreaseRules: data.salaryIncreaseRules } : {}),
               ...(data.budgetItemMetaByRow ? { budgetItemMetaByRow: data.budgetItemMetaByRow } : {}),
+              ...(data.budgetItemMetaByFyAndRow ? { budgetItemMetaByFyAndRow: data.budgetItemMetaByFyAndRow } : {}),
               ...(data.clientTargets ? { clientTargets: data.clientTargets } : {}),
             };
             if (targetKey) {
@@ -1530,7 +1626,7 @@ export default function BudgetView({
         }
       }
     },
-    [getClientId, fetchBudgetData, invalidateCachedClientData, isAdmin, isSysAdmin, setCachedClientData]
+    [getClientId, fetchBudgetData, invalidateCachedClientData, isAdmin, isSysAdmin, setCachedClientData, selectedFyIdx, activeFyStartYm]
   );
 
   const queueBatchSave = useCallback(
@@ -1569,7 +1665,7 @@ export default function BudgetView({
   const handleUpdateCell = useCallback(
     async (sheetRow, colIdx, newValue, confirmFormulaOverride = false) => {
       if (!isAdmin || !selectedClient) return;
-      const isExpenseMonthCell = sheetRow >= 149 && sheetRow <= 251 && colIdx >= 6;
+      const isExpenseMonthCell = sheetRow >= 149 && sheetRow <= 251 && isBudgetMonthColIdx(colIdx);
       const effectiveVal =
         isExpenseMonthCell && String(newValue ?? "").trim() === "" ? 0 : newValue;
       if (isExpenseMonthCell && !confirmFormulaOverride) {
@@ -1734,9 +1830,11 @@ export default function BudgetView({
 
   const formatBudgetCellSeed = useCallback((sheetRow, colIdx, rawVal) => {
     let val = rawVal ?? "";
-    if (colIdx === 4 || (sheetRow === 142 && colIdx === 1)) {
+    const scalarMapped = mapBudgetColToCanonicalScalar(colIdx);
+    const canonColIdx = scalarMapped ? scalarMapped.scalarIdx : colIdx;
+    if (canonColIdx === 4 || (sheetRow === 142 && canonColIdx === 1)) {
       val = String(val).replace(/%/g, "").trim();
-    } else if (colIdx >= 6 || (sheetRow >= 58 && sheetRow <= 112 && colIdx === 1)) {
+    } else if (isBudgetMonthColIdx(colIdx) || (sheetRow >= 58 && sheetRow <= 112 && canonColIdx === 1)) {
       val = String(val).replace(/[£$€,\s]/g, "").trim();
     }
     return val;
@@ -1745,18 +1843,7 @@ export default function BudgetView({
   // ───────────────────────────────────────────────────────────────────────────
   // CLIENT TARGETS STATE & HANDLERS (BOTTOM OF BUDGET SCREEN)
   // ───────────────────────────────────────────────────────────────────────────
-  const activeFyStartYm = useMemo(() => {
-    const parsedIso = currentFy?.months?.[0]?.parsed?.isoMonth;
-    if (parsedIso && ISO_YM_RE.test(parsedIso)) return parsedIso;
-    const rawHeader = String(row0[fyCols[0]]?.v || "").trim();
-    const parsedFromHeader = parseSheetDate(rawHeader);
-    if (parsedFromHeader && !Number.isNaN(parsedFromHeader.getTime())) {
-      const ym = `${parsedFromHeader.getFullYear()}-${String(parsedFromHeader.getMonth() + 1).padStart(2, "0")}`;
-      if (ISO_YM_RE.test(ym)) return ym;
-    }
-    const fromTargets = budgetData?.clientTargets?.fyStartYms?.[selectedFyIdx];
-    return fromTargets && ISO_YM_RE.test(fromTargets) ? fromTargets : "";
-  }, [currentFy?.months, row0, fyCols, budgetData?.clientTargets?.fyStartYms, selectedFyIdx]);
+  // (activeFyStartYm is derived earlier above computedModel so per-FY lists & rules share the same value)
 
   const activeFyMonthYms = useMemo(() => {
     const out = [];
@@ -2164,13 +2251,13 @@ export default function BudgetView({
     for (let r = 58; r <= 112; r++) {
       const row = matrix[r - 1];
       if (!row) continue;
-      const name = String(row[0]?.v || "").trim();
-      const salary = String(row[1]?.v || "").trim();
-      const hasContent = Boolean(name || salary || parseNum(row[1]?.v) > 0);
+      const name = String(row[activeMetaCols.nameCol]?.v || "").trim();
+      const salary = String(row[activeMetaCols.equivCol]?.v || "").trim();
+      const hasContent = Boolean(name || salary || parseNum(row[activeMetaCols.equivCol]?.v) > 0);
       list.push({ sheetRow: r, row, hasContent, name });
     }
     return list;
-  }, [matrix]);
+  }, [matrix, activeMetaCols]);
 
   const handleToggleSalarySort = useCallback((key) => {
     setSalarySort((prev) => {
@@ -2205,15 +2292,15 @@ export default function BudgetView({
         case "name":
           return String(name || "").trim();
         case "equivSalary":
-          return parseNum(row[1]?.v);
+          return parseNum(row[activeMetaCols.equivCol]?.v);
         case "startDate":
-          return parseBudgetDateToSerial(row[2]?.v);
+          return parseBudgetDateToSerial(row[activeMetaCols.startCol]?.v);
         case "endDate":
-          return parseBudgetDateToSerial(row[3]?.v);
+          return parseBudgetDateToSerial(row[activeMetaCols.endCol]?.v);
         case "deliveryPct":
-          return parsePct(row[4]?.v);
+          return parsePct(row[activeMetaCols.delCol]?.v);
         case "costPm":
-          return calcSalaryRow ? calcSalaryRow.costPm : parseNum(row[5]?.v);
+          return calcSalaryRow ? calcSalaryRow.costPm : parseNum(row[activeMetaCols.costCol]?.v);
         case "total":
           return calcSalaryRow
             ? Number(calcSalaryRow.total) || 0
@@ -2249,14 +2336,14 @@ export default function BudgetView({
       if (nameCmp !== 0) return nameCmp;
       return a.sheetRow - b.sheetRow;
     });
-  }, [salaryRows, salariesSearch, salarySort, computedModel, fyCols]);
+  }, [salaryRows, salariesSearch, salarySort, computedModel, fyCols, activeMetaCols]);
 
   const activeEmployeeCount = useMemo(() => {
     return salaryRows.filter((s) => s.hasContent).length;
   }, [salaryRows]);
 
   const activeSalaryEmployees = useMemo(() => {
-    const itemMetaByRow = budgetData?.budgetItemMetaByRow || {};
+    const itemMetaByRow = activeItemMetaByRow;
     return salaryRows
       .filter((s) => String(s.name || "").trim() !== "")
       .map((s) => {
@@ -2265,10 +2352,10 @@ export default function BudgetView({
           sheetRow: s.sheetRow,
           employeeId: meta?.id || null,
           name: s.name,
-          equivSalary: parseNum(s.row[1]?.v),
+          equivSalary: parseNum(s.row[activeMetaCols.equivCol]?.v),
         };
       });
-  }, [salaryRows, budgetData?.budgetItemMetaByRow]);
+  }, [salaryRows, activeItemMetaByRow, activeMetaCols.equivCol]);
 
   // 2. Contractors (Rows 126 to 140)
   const contractorRows = useMemo(() => {
@@ -2276,14 +2363,14 @@ export default function BudgetView({
     for (let r = 126; r <= 140; r++) {
       const row = matrix[r - 1];
       if (!row) continue;
-      const name = String(row[0]?.v || "").trim();
+      const name = String(row[activeMetaCols.nameCol]?.v || "").trim();
       const hasContent = Boolean(
         name || fyCols.some((cIdx) => parseNum(row[cIdx]?.v) > 0)
       );
       list.push({ sheetRow: r, row, hasContent, name });
     }
     return list;
-  }, [matrix, fyCols]);
+  }, [matrix, fyCols, activeMetaCols.nameCol]);
 
   const filteredContractorRows = useMemo(() => {
     return contractorRows.filter(({ hasContent, name }) => {
@@ -2305,20 +2392,20 @@ export default function BudgetView({
     for (let r = 149; r <= 251; r++) {
       const row = matrix[r - 1];
       if (!row) continue;
-      const name = String(row[0]?.v || "").trim();
+      const name = String(row[activeMetaCols.nameCol]?.v || "").trim();
       const hasContent = Boolean(
         name || fyCols.some((cIdx) => parseNum(row[cIdx]?.v) > 0)
       );
       list.push({ sheetRow: r, row, hasContent, name });
     }
     return list;
-  }, [matrix, fyCols]);
+  }, [matrix, fyCols, activeMetaCols.nameCol]);
 
   const filteredExpenseRows = useMemo(() => {
     return expenseRows.filter(({ hasContent, name, row }) => {
       if (!hasContent) return false;
       if (expensesFilter !== "all") {
-        const isDel = parsePct(row[4]?.v) > 0;
+        const isDel = parsePct(row[activeMetaCols.delCol]?.v) > 0;
         if (expensesFilter === "delivery" && !isDel) return false;
         if (expensesFilter === "non-delivery" && isDel) return false;
       }
@@ -2327,7 +2414,7 @@ export default function BudgetView({
       }
       return true;
     });
-  }, [expenseRows, expensesFilter, expensesSearch]);
+  }, [expenseRows, expensesFilter, expensesSearch, activeMetaCols.delCol]);
 
   const activeExpenseCount = useMemo(() => {
     return expenseRows.filter((e) => e.hasContent).length;
@@ -2344,16 +2431,16 @@ export default function BudgetView({
         sectionCols = fyCols;
       } else if (sheetRow >= 58 && sheetRow <= 112) {
         sectionRowNums = filteredSalaryRows.map((r) => r.sheetRow);
-        sectionCols = [0, 1, 4];
+        sectionCols = [activeMetaCols.nameCol, activeMetaCols.equivCol, activeMetaCols.delCol];
       } else if (sheetRow === 119) {
         sectionRowNums = [119];
         sectionCols = [4, ...fyCols];
       } else if (sheetRow >= 126 && sheetRow <= 140) {
         sectionRowNums = filteredContractorRows.map((r) => r.sheetRow);
-        sectionCols = [0, 4, ...fyCols];
+        sectionCols = [activeMetaCols.nameCol, activeMetaCols.delCol, ...fyCols];
       } else if (sheetRow >= 149 && sheetRow <= 251) {
         sectionRowNums = filteredExpenseRows.map((r) => r.sheetRow);
-        sectionCols = [0, 4, ...fyCols];
+        sectionCols = [activeMetaCols.nameCol, activeMetaCols.delCol, ...fyCols];
       } else {
         return null;
       }
@@ -2377,7 +2464,7 @@ export default function BudgetView({
         colIdx: sectionCols[nextCoord.col],
       };
     },
-    [fyCols, filteredSalaryRows, filteredContractorRows, filteredExpenseRows]
+    [fyCols, filteredSalaryRows, filteredContractorRows, filteredExpenseRows, activeMetaCols]
   );
 
   // Helper for cell editable options
@@ -2531,8 +2618,11 @@ export default function BudgetView({
         const nextData = {
           ...prev,
           ...(data?.updatedMatrix ? { matrix: data.updatedMatrix } : {}),
+          ...(typeof data?.perFyListsEnabled === "boolean" ? { perFyListsEnabled: data.perFyListsEnabled } : {}),
+          ...(Array.isArray(data?.fyStartYms) ? { fyStartYms: data.fyStartYms } : {}),
           ...(Array.isArray(data?.salaryIncreaseRules) ? { salaryIncreaseRules: data.salaryIncreaseRules } : {}),
           ...(data?.budgetItemMetaByRow ? { budgetItemMetaByRow: data.budgetItemMetaByRow } : {}),
+          ...(data?.budgetItemMetaByFyAndRow ? { budgetItemMetaByFyAndRow: data.budgetItemMetaByFyAndRow } : {}),
           ...(data?.clientTargets ? { clientTargets: data.clientTargets } : {}),
         };
         const targetKey = getClientId(targetClient);
@@ -2568,6 +2658,8 @@ export default function BudgetView({
           action: "add_expense_category",
           clientName: selectedClient.clientName,
           clientId: getClientId(selectedClient),
+          fyIdx: selectedFyIdx,
+          ...(activeFyStartYm ? { fyStartYm: activeFyStartYm } : {}),
           category: cat,
           deliveryPct: `${clampedPct}%`,
         }),
@@ -2606,6 +2698,8 @@ export default function BudgetView({
           action: "add_salary_employee",
           clientName: selectedClient.clientName,
           clientId: getClientId(selectedClient),
+          fyIdx: selectedFyIdx,
+          ...(activeFyStartYm ? { fyStartYm: activeFyStartYm } : {}),
           name: empName,
           equivSalary: newEmpSalary,
           startDate: newEmpStartDate,
@@ -2643,6 +2737,8 @@ export default function BudgetView({
           action: "delete_salary_employee",
           clientName: selectedClient.clientName,
           clientId: getClientId(selectedClient),
+          fyIdx: selectedFyIdx,
+          ...(activeFyStartYm ? { fyStartYm: activeFyStartYm } : {}),
           sheetRow: deleteEmpPrompt.sheetRow,
           ...(deleteEmpPrompt.budgetItemUuid ? { budgetItemUuid: deleteEmpPrompt.budgetItemUuid } : {}),
         }),
@@ -2680,6 +2776,8 @@ export default function BudgetView({
           action: "add_contractor",
           clientName: selectedClient.clientName,
           clientId: getClientId(selectedClient),
+          fyIdx: selectedFyIdx,
+          ...(activeFyStartYm ? { fyStartYm: activeFyStartYm } : {}),
           name: cName,
           deliveryPct: `${clampedPct}%`,
         }),
@@ -2723,15 +2821,16 @@ export default function BudgetView({
   const openDeleteBudgetRowPrompt = useCallback(
     (kind, sheetRow, name, budgetItemUuid = null) => {
       if (!isAdmin) return;
+      const metaId = activeItemMetaByRow?.[sheetRow]?.id || activeItemMetaByRow?.[String(sheetRow)]?.id || null;
       setDeleteBudgetRowPrompt({
         kind,
         sheetRow,
-        budgetItemUuid: budgetItemUuid || matrix?.[sheetRow]?.[0]?.id || null,
+        budgetItemUuid: budgetItemUuid || metaId || matrix?.[sheetRow - 1]?.[activeMetaCols.nameCol]?.id || null,
         name: name || (kind === "contractor" ? "Contractor" : "Expense"),
-        otherFyActive: hasOtherFyActivityForSheetRow(sheetRow),
+        otherFyActive: perFyListsEnabled ? false : hasOtherFyActivityForSheetRow(sheetRow),
       });
     },
-    [isAdmin, hasOtherFyActivityForSheetRow, matrix]
+    [isAdmin, activeItemMetaByRow, hasOtherFyActivityForSheetRow, matrix, activeMetaCols.nameCol, perFyListsEnabled]
   );
 
   const handleConfirmDeleteBudgetRow = async (scope = "all") => {
@@ -2751,6 +2850,7 @@ export default function BudgetView({
           sheetRow,
           ...(budgetItemUuid ? { budgetItemUuid } : {}),
           fyIdx: selectedFyIdx,
+          ...(activeFyStartYm ? { fyStartYm: activeFyStartYm } : {}),
           scope,
         }),
       });
@@ -2836,10 +2936,34 @@ export default function BudgetView({
       setBudgetData((prev) => {
         if (!prev || !Array.isArray(prev.matrix)) return prev;
         const newMatrix = [...prev.matrix];
-        for (let i = 0; i < targetSlots.length; i++) {
-          newMatrix[targetSlots[i] - 1] = prev.matrix[nextVisible[i] - 1];
+        if (perFyListsEnabled) {
+          const salColsToSwap = [
+            activeMetaCols.nameCol,
+            activeMetaCols.equivCol,
+            activeMetaCols.startCol,
+            activeMetaCols.endCol,
+            activeMetaCols.delCol,
+            activeMetaCols.costCol,
+            ...fyCols,
+            totalCol,
+          ];
+          const srcSlices = targetSlots.map((_, i) => {
+            const srcRow = prev.matrix[nextVisible[i] - 1] || [];
+            return salColsToSwap.map((c) => srcRow[c]);
+          });
+          for (let i = 0; i < targetSlots.length; i++) {
+            const dstRow = [...(newMatrix[targetSlots[i] - 1] || [])];
+            salColsToSwap.forEach((c, idx) => {
+              dstRow[c] = srcSlices[i][idx];
+            });
+            newMatrix[targetSlots[i] - 1] = dstRow;
+          }
+        } else {
+          for (let i = 0; i < targetSlots.length; i++) {
+            newMatrix[targetSlots[i] - 1] = prev.matrix[nextVisible[i] - 1];
+          }
         }
-        let nextMeta = prev.budgetItemMetaByRow ? { ...prev.budgetItemMetaByRow } : null;
+        let nextMeta = !perFyListsEnabled && prev.budgetItemMetaByRow ? { ...prev.budgetItemMetaByRow } : null;
         if (nextMeta) {
           for (let i = 0; i < targetSlots.length; i++) {
             const srcKey = nextVisible[i];
@@ -2849,9 +2973,30 @@ export default function BudgetView({
             else delete nextMeta[dstKey];
           }
         }
+        let nextMetaByFy =
+          activeFyStartYm && prev.budgetItemMetaByFyAndRow?.[activeFyStartYm]
+            ? {
+                ...prev.budgetItemMetaByFyAndRow,
+                [activeFyStartYm]: { ...prev.budgetItemMetaByFyAndRow[activeFyStartYm] },
+              }
+            : null;
+        if (nextMetaByFy && prev.budgetItemMetaByFyAndRow?.[activeFyStartYm]) {
+          for (let i = 0; i < targetSlots.length; i++) {
+            const srcKey = nextVisible[i];
+            const dstKey = targetSlots[i];
+            const srcVal =
+              prev.budgetItemMetaByFyAndRow[activeFyStartYm][srcKey] ??
+              prev.budgetItemMetaByFyAndRow[activeFyStartYm][String(srcKey)];
+            if (srcVal !== undefined) nextMetaByFy[activeFyStartYm][dstKey] = srcVal;
+            else delete nextMetaByFy[activeFyStartYm][dstKey];
+          }
+        }
         const nextRules = Array.isArray(prev.salaryIncreaseRules)
           ? prev.salaryIncreaseRules.map((rule) => {
               if (!rule || typeof rule !== "object") return rule;
+              if (perFyListsEnabled && activeFyStartYm && String(rule.fyStartYm || "").trim() !== activeFyStartYm) {
+                return rule;
+              }
               if (rule.scope !== "all") {
                 const sr = Number(rule.sheetRow);
                 return Number.isInteger(sr) && rowMoveMap.has(sr)
@@ -2874,6 +3019,7 @@ export default function BudgetView({
           ...prev,
           matrix: newMatrix,
           ...(nextMeta ? { budgetItemMetaByRow: nextMeta } : {}),
+          ...(nextMetaByFy ? { budgetItemMetaByFyAndRow: nextMetaByFy } : {}),
           salaryIncreaseRules: nextRules,
         };
       });
@@ -2885,7 +3031,7 @@ export default function BudgetView({
         const targetClient = selectedClient;
         const targetKey = getClientId(targetClient);
         const orderedBudgetItemUuids = nextVisible
-          .map((sr) => budgetData?.budgetItemMetaByRow?.[sr]?.id || budgetData?.budgetItemMetaByRow?.[String(sr)]?.id || null)
+          .map((sr) => activeItemMetaByRow?.[sr]?.id || activeItemMetaByRow?.[String(sr)]?.id || null)
           .filter(Boolean);
         const res = await fetch("/api/pma/budget", {
           method: "POST",
@@ -2894,6 +3040,8 @@ export default function BudgetView({
             action: "reorder_salary_rows",
             clientName: targetClient.clientName,
             clientId: targetKey,
+            fyIdx: selectedFyIdx,
+            ...(activeFyStartYm ? { fyStartYm: activeFyStartYm } : {}),
             ...(orderedBudgetItemUuids.length === nextVisible.length
               ? { orderedBudgetItemUuids }
               : {}),
@@ -2934,7 +3082,13 @@ export default function BudgetView({
       handleServerPayloadApplied,
       isSysAdmin,
       fetchBudgetData,
-      budgetData?.budgetItemMetaByRow,
+      perFyListsEnabled,
+      activeFyStartYm,
+      selectedFyIdx,
+      activeMetaCols,
+      fyCols,
+      totalCol,
+      activeItemMetaByRow,
     ]
   );
 
@@ -2976,10 +3130,30 @@ export default function BudgetView({
       setBudgetData((prev) => {
         if (!prev || !Array.isArray(prev.matrix)) return prev;
         const newMatrix = [...prev.matrix];
-        for (let i = 0; i < targetSlots.length; i++) {
-          newMatrix[targetSlots[i] - 1] = prev.matrix[nextVisible[i] - 1];
+        if (perFyListsEnabled) {
+          const expColsToSwap = [
+            activeMetaCols.nameCol,
+            activeMetaCols.delCol,
+            ...fyCols,
+            totalCol,
+          ];
+          const srcSlices = targetSlots.map((_, i) => {
+            const srcRow = prev.matrix[nextVisible[i] - 1] || [];
+            return expColsToSwap.map((c) => srcRow[c]);
+          });
+          for (let i = 0; i < targetSlots.length; i++) {
+            const dstRow = [...(newMatrix[targetSlots[i] - 1] || [])];
+            expColsToSwap.forEach((c, idx) => {
+              dstRow[c] = srcSlices[i][idx];
+            });
+            newMatrix[targetSlots[i] - 1] = dstRow;
+          }
+        } else {
+          for (let i = 0; i < targetSlots.length; i++) {
+            newMatrix[targetSlots[i] - 1] = prev.matrix[nextVisible[i] - 1];
+          }
         }
-        let nextMeta = prev.budgetItemMetaByRow ? { ...prev.budgetItemMetaByRow } : null;
+        let nextMeta = !perFyListsEnabled && prev.budgetItemMetaByRow ? { ...prev.budgetItemMetaByRow } : null;
         if (nextMeta) {
           for (let i = 0; i < targetSlots.length; i++) {
             const srcKey = nextVisible[i];
@@ -2989,10 +3163,29 @@ export default function BudgetView({
             else delete nextMeta[dstKey];
           }
         }
+        let nextMetaByFy =
+          activeFyStartYm && prev.budgetItemMetaByFyAndRow?.[activeFyStartYm]
+            ? {
+                ...prev.budgetItemMetaByFyAndRow,
+                [activeFyStartYm]: { ...prev.budgetItemMetaByFyAndRow[activeFyStartYm] },
+              }
+            : null;
+        if (nextMetaByFy && prev.budgetItemMetaByFyAndRow?.[activeFyStartYm]) {
+          for (let i = 0; i < targetSlots.length; i++) {
+            const srcKey = nextVisible[i];
+            const dstKey = targetSlots[i];
+            const srcVal =
+              prev.budgetItemMetaByFyAndRow[activeFyStartYm][srcKey] ??
+              prev.budgetItemMetaByFyAndRow[activeFyStartYm][String(srcKey)];
+            if (srcVal !== undefined) nextMetaByFy[activeFyStartYm][dstKey] = srcVal;
+            else delete nextMetaByFy[activeFyStartYm][dstKey];
+          }
+        }
         return {
           ...prev,
           matrix: newMatrix,
           ...(nextMeta ? { budgetItemMetaByRow: nextMeta } : {}),
+          ...(nextMetaByFy ? { budgetItemMetaByFyAndRow: nextMetaByFy } : {}),
         };
       });
 
@@ -3003,7 +3196,7 @@ export default function BudgetView({
         const targetClient = selectedClient;
         const targetKey = getClientId(targetClient);
         const orderedBudgetItemUuids = nextVisible
-          .map((sr) => budgetData?.budgetItemMetaByRow?.[sr]?.id || budgetData?.budgetItemMetaByRow?.[String(sr)]?.id || null)
+          .map((sr) => activeItemMetaByRow?.[sr]?.id || activeItemMetaByRow?.[String(sr)]?.id || null)
           .filter(Boolean);
         const res = await fetch("/api/pma/budget", {
           method: "POST",
@@ -3012,6 +3205,8 @@ export default function BudgetView({
             action: "reorder_expense_rows",
             clientName: targetClient.clientName,
             clientId: targetKey,
+            fyIdx: selectedFyIdx,
+            ...(activeFyStartYm ? { fyStartYm: activeFyStartYm } : {}),
             ...(orderedBudgetItemUuids.length === nextVisible.length
               ? { orderedBudgetItemUuids }
               : {}),
@@ -3051,7 +3246,13 @@ export default function BudgetView({
       handleServerPayloadApplied,
       isSysAdmin,
       fetchBudgetData,
-      budgetData?.budgetItemMetaByRow,
+      perFyListsEnabled,
+      activeFyStartYm,
+      selectedFyIdx,
+      activeMetaCols,
+      fyCols,
+      totalCol,
+      activeItemMetaByRow,
     ]
   );
 
@@ -4474,6 +4675,26 @@ export default function BudgetView({
                     >
                       Pull latest employees
                     </button>
+                    {fyConfigs.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => setCopySectionModal({ isOpen: true, section: "salary" })}
+                        style={{
+                          padding: "5px 10px",
+                          borderRadius: "4px",
+                          border: "1px solid #cbd5e1",
+                          background: "#ffffff",
+                          color: "#334155",
+                          fontSize: "12px",
+                          fontWeight: 600,
+                          cursor: "pointer",
+                        }}
+                      >
+                        {selectedFyIdx > 0
+                          ? `Copy from ${formatCleanFyLabel(fyConfigs[selectedFyIdx - 1]?.label, `FY${selectedFyIdx}`)}`
+                          : "Copy from another FY"}
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => setSalaryIncreasesOpen(true)}
@@ -4510,6 +4731,7 @@ export default function BudgetView({
                   </>
                 )}
                 <DeferredSearchInput
+                  resetKey={selectedClient?.clientId || selectedClient?.clientName || ""}
                   type="text"
                   placeholder="Search staff..."
                   value={salariesSearch}
@@ -4736,23 +4958,44 @@ export default function BudgetView({
                       {filteredSalaryRows.length === 0 && (
                         <tr>
                           <td colSpan={isAdmin ? 21 : 19} style={{ padding: "14px 12px", textAlign: "center", color: "#64748b", fontSize: "12.5px" }}>
-                            No employees listed. Use Add employee below or Pull latest employees above.
+                            <span>
+                              No employees listed for {activeFyLabel}.
+                              {isAdmin && canViewSalaries && " Use Add employee below, Pull latest employees, or "}
+                            </span>
+                            {isAdmin && canViewSalaries && fyConfigs.length > 1 && selectedFyIdx > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setCopySectionModal({ isOpen: true, section: "salary" })}
+                                style={{
+                                  marginLeft: "4px",
+                                  background: "none",
+                                  border: "none",
+                                  color: "#312e81",
+                                  fontWeight: 700,
+                                  textDecoration: "underline",
+                                  cursor: "pointer",
+                                  fontSize: "12.5px",
+                                }}
+                              >
+                                copy from {formatCleanFyLabel(fyConfigs[selectedFyIdx - 1]?.label, `FY${selectedFyIdx}`)}
+                              </button>
+                            )}
                           </td>
                         </tr>
                       )}
                       {filteredSalaryRows.map(({ sheetRow, row, hasContent }) => {
-                        const rowMeta = budgetData?.budgetItemMetaByRow?.[sheetRow] || budgetData?.budgetItemMetaByRow?.[String(sheetRow)] || null;
-                        const name = row[0]?.v || "";
-                        const equivRaw = row[1]?.v ?? "";
+                        const rowMeta = activeItemMetaByRow?.[sheetRow] || activeItemMetaByRow?.[String(sheetRow)] || null;
+                        const name = row[activeMetaCols.nameCol]?.v || "";
+                        const equivRaw = row[activeMetaCols.equivCol]?.v ?? "";
                         const equivDisplay =
                           equivRaw !== "" && equivRaw !== null && equivRaw !== undefined
                             ? formatMoney2(parseNum(equivRaw))
                             : "";
-                        const startMth = formatBudgetSalaryDate(row[2]?.v, { parseAllDates: true });
-                        const endMth = formatBudgetSalaryDate(row[3]?.v, { parseAllDates: true });
-                        const delPct = row[4]?.v || "";
+                        const startMth = formatBudgetSalaryDate(row[activeMetaCols.startCol]?.v, { parseAllDates: true });
+                        const endMth = formatBudgetSalaryDate(row[activeMetaCols.endCol]?.v, { parseAllDates: true });
+                        const delPct = row[activeMetaCols.delCol]?.v || "";
                         const calcSalaryRow = computedModel?.salaryByRow?.[sheetRow] || null;
-                        const costPmVal = calcSalaryRow ? calcSalaryRow.costPm : parseNum(row[5]?.v);
+                        const costPmVal = calcSalaryRow ? calcSalaryRow.costPm : parseNum(row[activeMetaCols.costCol]?.v);
                         const costPmDisplay = hasContent || costPmVal > 0 ? formatMoney2(costPmVal) : "";
                         const canDragSalRow = isAdmin && !reorderingSalaries;
                         const isDraggingSalRow = salRowDragState?.draggedRow === sheetRow;
@@ -4859,35 +5102,40 @@ export default function BudgetView({
                                 </svg>
                               </td>
                             )}
-                            {/* Col A: Name */}
+                            {/* Name */}
                             <EditableGridCell
                               sheetRow={sheetRow}
-                              colIdx={0}
+                              colIdx={activeMetaCols.nameCol}
                               value={name}
                               align="left"
                               compact={true}
                               truncate={true}
-                              isSelected={selectedExpCell?.sheetRow === sheetRow && selectedExpCell?.colIdx === 0}
-                              editableOpts={getEditableOpts(sheetRow, 0, name)}
-                              note={row[0]?.note || ""}
+                              isSelected={selectedExpCell?.sheetRow === sheetRow && selectedExpCell?.colIdx === activeMetaCols.nameCol}
+                              editableOpts={getEditableOpts(sheetRow, activeMetaCols.nameCol, name)}
+                              note={row[activeMetaCols.nameCol]?.note || ""}
                               onNoteClick={() =>
-                                handleOpenNoteModal(sheetRow, 0, `Cell note: ${name || "Employee"} (Name)`, `Row ${sheetRow}, Col A`)
+                                handleOpenNoteModal(
+                                  sheetRow,
+                                  activeMetaCols.nameCol,
+                                  `Cell note: ${name || "Employee"} (Name)`,
+                                  `Row ${sheetRow}, Col ${colIndexToLetter(activeMetaCols.nameCol + 1)}`
+                                )
                               }
                             />
 
-                            {/* Col B: Equiv Salary (2 decimal places) */}
+                            {/* Equiv Salary (2 decimal places) */}
                             <EditableGridCell
                               sheetRow={sheetRow}
-                              colIdx={1}
+                              colIdx={activeMetaCols.equivCol}
                               value={equivDisplay}
                               align="right"
                               isCurrency={true}
                               compact={true}
                               formatDisplay={formatMoney2}
                               isSysAdmin={isSysAdmin}
-                              isSelected={selectedExpCell?.sheetRow === sheetRow && selectedExpCell?.colIdx === 1}
-                              editableOpts={getEditableOpts(sheetRow, 1, equivRaw)}
-                              note={row[1]?.note || ""}
+                              isSelected={selectedExpCell?.sheetRow === sheetRow && selectedExpCell?.colIdx === activeMetaCols.equivCol}
+                              editableOpts={getEditableOpts(sheetRow, activeMetaCols.equivCol, equivRaw)}
+                              note={row[activeMetaCols.equivCol]?.note || ""}
                               sumProps={
                                 equivRaw !== "" && equivRaw !== null && equivRaw !== undefined
                                   ? {
@@ -4898,11 +5146,16 @@ export default function BudgetView({
                                   : null
                               }
                               onNoteClick={() =>
-                                handleOpenNoteModal(sheetRow, 1, `Cell note: ${name || "Employee"} (Salary)`, `Row ${sheetRow}, Col B`)
+                                handleOpenNoteModal(
+                                  sheetRow,
+                                  activeMetaCols.equivCol,
+                                  `Cell note: ${name || "Employee"} (Salary)`,
+                                  `Row ${sheetRow}, Col ${colIndexToLetter(activeMetaCols.equivCol + 1)}`
+                                )
                               }
                             />
 
-                            {/* Col C: Start Date */}
+                            {/* Start Date */}
                             <td
                               style={{
                                 position: "relative",
@@ -4919,20 +5172,25 @@ export default function BudgetView({
                                 compact={true}
                                 onCommit={(nextVal) => {
                                   if (nextVal !== startMth) {
-                                    queueBatchSave([{ sheetRow, colIdx: 2, value: nextVal }], [], { immediate: true });
+                                    queueBatchSave([{ sheetRow, colIdx: activeMetaCols.startCol, value: nextVal }], [], { immediate: true });
                                   }
                                 }}
                               />
                               <CellNoteIndicator
-                                note={row[2]?.note || ""}
+                                note={row[activeMetaCols.startCol]?.note || ""}
                                 showAddOnHover={isAdmin}
                                 onClick={() =>
-                                  handleOpenNoteModal(sheetRow, 2, `Cell note: ${name || "Employee"} (Start date)`, `Row ${sheetRow}, Col C`)
+                                  handleOpenNoteModal(
+                                    sheetRow,
+                                    activeMetaCols.startCol,
+                                    `Cell note: ${name || "Employee"} (Start date)`,
+                                    `Row ${sheetRow}, Col ${colIndexToLetter(activeMetaCols.startCol + 1)}`
+                                  )
                                 }
                               />
                             </td>
 
-                            {/* Col D: End Date ("No end date" badge when blank) */}
+                            {/* End Date ("No end date" badge when blank) */}
                             <td
                               style={{
                                 position: "relative",
@@ -4949,32 +5207,42 @@ export default function BudgetView({
                                 compact={true}
                                 onCommit={(nextVal) => {
                                   if (nextVal !== endMth) {
-                                    queueBatchSave([{ sheetRow, colIdx: 3, value: nextVal }], [], { immediate: true });
+                                    queueBatchSave([{ sheetRow, colIdx: activeMetaCols.endCol, value: nextVal }], [], { immediate: true });
                                   }
                                 }}
                               />
                               <CellNoteIndicator
-                                note={row[3]?.note || ""}
+                                note={row[activeMetaCols.endCol]?.note || ""}
                                 showAddOnHover={isAdmin}
                                 onClick={() =>
-                                  handleOpenNoteModal(sheetRow, 3, `Cell note: ${name || "Employee"} (End date)`, `Row ${sheetRow}, Col D`)
+                                  handleOpenNoteModal(
+                                    sheetRow,
+                                    activeMetaCols.endCol,
+                                    `Cell note: ${name || "Employee"} (End date)`,
+                                    `Row ${sheetRow}, Col ${colIndexToLetter(activeMetaCols.endCol + 1)}`
+                                  )
                                 }
                               />
                             </td>
 
-                            {/* Col E: Del % */}
+                            {/* Del % */}
                             <EditableGridCell
                               sheetRow={sheetRow}
-                              colIdx={4}
+                              colIdx={activeMetaCols.delCol}
                               value={delPct}
                               align="center"
                               isPercent={true}
                               compact={true}
-                              isSelected={selectedExpCell?.sheetRow === sheetRow && selectedExpCell?.colIdx === 4}
-                              editableOpts={getEditableOpts(sheetRow, 4, delPct)}
-                              note={row[4]?.note || ""}
+                              isSelected={selectedExpCell?.sheetRow === sheetRow && selectedExpCell?.colIdx === activeMetaCols.delCol}
+                              editableOpts={getEditableOpts(sheetRow, activeMetaCols.delCol, delPct)}
+                              note={row[activeMetaCols.delCol]?.note || ""}
                               onNoteClick={() =>
-                                handleOpenNoteModal(sheetRow, 4, `Cell note: ${name || "Employee"} (Delivery %)`, `Row ${sheetRow}, Col E`)
+                                handleOpenNoteModal(
+                                  sheetRow,
+                                  activeMetaCols.delCol,
+                                  `Cell note: ${name || "Employee"} (Delivery %)`,
+                                  `Row ${sheetRow}, Col ${colIndexToLetter(activeMetaCols.delCol + 1)}`
+                                )
                               }
                             />
 
@@ -5285,9 +5553,9 @@ export default function BudgetView({
                     </tbody>
                     <tfoot>
                       {(() => {
-                        const totEquiv = filteredSalaryRows.reduce((s, { row }) => s + parseNum(row[1]?.v), 0);
+                        const totEquiv = filteredSalaryRows.reduce((s, { row }) => s + parseNum(row[activeMetaCols.equivCol]?.v), 0);
                         const totCostPm = filteredSalaryRows.reduce(
-                          (s, { sheetRow, row }) => s + (computedModel?.salaryByRow?.[sheetRow]?.costPm ?? parseNum(row[5]?.v)),
+                          (s, { sheetRow, row }) => s + (computedModel?.salaryByRow?.[sheetRow]?.costPm ?? parseNum(row[activeMetaCols.costCol]?.v)),
                           0
                         );
                         const totMonths = fyCols.map((cIdx, mIdx) =>
@@ -5669,7 +5937,28 @@ export default function BudgetView({
               </div>
 
               <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+                {isAdmin && fyConfigs.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => setCopySectionModal({ isOpen: true, section: "contractor" })}
+                    style={{
+                      padding: "4px 9px",
+                      borderRadius: "4px",
+                      border: "1px solid #cbd5e1",
+                      background: "#ffffff",
+                      color: "#164e63",
+                      fontSize: "12px",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                    }}
+                  >
+                    {selectedFyIdx > 0
+                      ? `Copy from ${formatCleanFyLabel(fyConfigs[selectedFyIdx - 1]?.label, `FY${selectedFyIdx}`)}`
+                      : "Copy from another FY"}
+                  </button>
+                )}
                 <DeferredSearchInput
+                  resetKey={selectedClient?.clientId || selectedClient?.clientName || ""}
                   type="text"
                   placeholder="Search contractors..."
                   value={contractorsSearch}
@@ -5743,9 +6032,40 @@ export default function BudgetView({
                   </tr>
                 </thead>
                 <tbody>
+                  {filteredContractorRows.length === 0 && (
+                    <tr>
+                      <td colSpan={isAdmin ? 16 : 15} style={{ padding: "14px 12px", textAlign: "center", color: "#64748b", fontSize: "12.5px" }}>
+                        <span>
+                          No contractors listed for {activeFyLabel}.
+                          {isAdmin && " Use Add contractor below"}
+                        </span>
+                        {isAdmin && fyConfigs.length > 1 && selectedFyIdx > 0 && (
+                          <>
+                            <span> or </span>
+                            <button
+                              type="button"
+                              onClick={() => setCopySectionModal({ isOpen: true, section: "contractor" })}
+                              style={{
+                                background: "none",
+                                border: "none",
+                                color: "#0e7490",
+                                fontWeight: 700,
+                                textDecoration: "underline",
+                                cursor: "pointer",
+                                fontSize: "12.5px",
+                              }}
+                            >
+                              copy from {formatCleanFyLabel(fyConfigs[selectedFyIdx - 1]?.label, `FY${selectedFyIdx}`)}
+                            </button>
+                          </>
+                        )}
+                      </td>
+                    </tr>
+                  )}
                   {filteredContractorRows.map(({ sheetRow, row, hasContent }) => {
-                    const name = row[0]?.v || "";
-                    const delPct = row[4]?.v || "";
+                    const rowMeta = activeItemMetaByRow?.[sheetRow] || activeItemMetaByRow?.[String(sheetRow)] || null;
+                    const name = row[activeMetaCols.nameCol]?.v || "";
+                    const delPct = row[activeMetaCols.delCol]?.v || "";
 
                     return (
                       <tr
@@ -5758,29 +6078,39 @@ export default function BudgetView({
                         {/* Contractor Name */}
                           <EditableGridCell
                             sheetRow={sheetRow}
-                            colIdx={0}
+                            colIdx={activeMetaCols.nameCol}
                             value={name}
                             align="left"
-                            isSelected={selectedExpCell?.sheetRow === sheetRow && selectedExpCell?.colIdx === 0}
-                            editableOpts={getEditableOpts(sheetRow, 0, name)}
-                            note={row[0]?.note || ""}
+                            isSelected={selectedExpCell?.sheetRow === sheetRow && selectedExpCell?.colIdx === activeMetaCols.nameCol}
+                            editableOpts={getEditableOpts(sheetRow, activeMetaCols.nameCol, name)}
+                            note={row[activeMetaCols.nameCol]?.note || ""}
                             onNoteClick={() =>
-                              handleOpenNoteModal(sheetRow, 0, `Cell note: ${name || "Contractor"} (Name)`, `Row ${sheetRow}, Col A`)
+                              handleOpenNoteModal(
+                                sheetRow,
+                                activeMetaCols.nameCol,
+                                `Cell note: ${name || "Contractor"} (Name)`,
+                                `Row ${sheetRow}, Col ${colIndexToLetter(activeMetaCols.nameCol + 1)}`
+                              )
                             }
                           />
 
                           {/* Del % */}
                           <EditableGridCell
                             sheetRow={sheetRow}
-                            colIdx={4}
+                            colIdx={activeMetaCols.delCol}
                             value={delPct}
                             align="center"
                             isPercent={true}
-                            isSelected={selectedExpCell?.sheetRow === sheetRow && selectedExpCell?.colIdx === 4}
-                            editableOpts={getEditableOpts(sheetRow, 4, delPct)}
-                            note={row[4]?.note || ""}
+                            isSelected={selectedExpCell?.sheetRow === sheetRow && selectedExpCell?.colIdx === activeMetaCols.delCol}
+                            editableOpts={getEditableOpts(sheetRow, activeMetaCols.delCol, delPct)}
+                            note={row[activeMetaCols.delCol]?.note || ""}
                             onNoteClick={() =>
-                              handleOpenNoteModal(sheetRow, 4, `Cell note: ${name || "Contractor"} (Delivery %)`, `Row ${sheetRow}, Col E`)
+                              handleOpenNoteModal(
+                                sheetRow,
+                                activeMetaCols.delCol,
+                                `Cell note: ${name || "Contractor"} (Delivery %)`,
+                                `Row ${sheetRow}, Col ${colIndexToLetter(activeMetaCols.delCol + 1)}`
+                              )
                             }
                           />
 
@@ -5906,7 +6236,7 @@ export default function BudgetView({
                             <td style={{ padding: "4px 6px", textAlign: "center", borderLeft: "1px solid #f1f5f9" }}>
                               <button
                                 type="button"
-                                onClick={() => openDeleteBudgetRowPrompt("contractor", sheetRow, name)}
+                                onClick={() => openDeleteBudgetRowPrompt("contractor", sheetRow, name, rowMeta?.id || null)}
                                 title={`Delete ${name || "contractor"}`}
                                 style={{
                                   background: "none",
@@ -6281,10 +6611,32 @@ export default function BudgetView({
                     >
                       Pull previous FY actuals
                     </button>
+
+                    {fyConfigs.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => setCopySectionModal({ isOpen: true, section: "expense" })}
+                        style={{
+                          padding: "4px 9px",
+                          borderRadius: "4px",
+                          border: "1px solid #cbd5e1",
+                          background: "#ffffff",
+                          color: "#334155",
+                          fontSize: "12px",
+                          fontWeight: 600,
+                          cursor: "pointer",
+                        }}
+                      >
+                        {selectedFyIdx > 0
+                          ? `Copy from ${formatCleanFyLabel(fyConfigs[selectedFyIdx - 1]?.label, `FY${selectedFyIdx}`)}`
+                          : "Copy from another FY"}
+                      </button>
+                    )}
                   </>
                 )}
 
                 <DeferredSearchInput
+                  resetKey={selectedClient?.clientId || selectedClient?.clientName || ""}
                   type="text"
                   placeholder="Search expenses..."
                   value={expensesSearch}
@@ -6413,9 +6765,40 @@ export default function BudgetView({
                       </tr>
                     </thead>
                     <tbody>
+                      {filteredExpenseRows.length === 0 && (
+                        <tr>
+                          <td colSpan={isAdmin ? 17 : 15} style={{ padding: "14px 12px", textAlign: "center", color: "#64748b", fontSize: "12.5px" }}>
+                            <span>
+                              No expense categories listed for {activeFyLabel}.
+                              {isAdmin && " Use Add expense category below"}
+                            </span>
+                            {isAdmin && fyConfigs.length > 1 && selectedFyIdx > 0 && (
+                              <>
+                                <span> or </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setCopySectionModal({ isOpen: true, section: "expense" })}
+                                  style={{
+                                    background: "none",
+                                    border: "none",
+                                    color: "#1e293b",
+                                    fontWeight: 700,
+                                    textDecoration: "underline",
+                                    cursor: "pointer",
+                                    fontSize: "12.5px",
+                                  }}
+                                >
+                                  copy from {formatCleanFyLabel(fyConfigs[selectedFyIdx - 1]?.label, `FY${selectedFyIdx}`)}
+                                </button>
+                              </>
+                            )}
+                          </td>
+                        </tr>
+                      )}
                       {filteredExpenseRows.map(({ sheetRow, row, hasContent }) => {
-                        const name = row[0]?.v || "";
-                        const delPct = row[4]?.v || "";
+                        const rowMeta = activeItemMetaByRow?.[sheetRow] || activeItemMetaByRow?.[String(sheetRow)] || null;
+                        const name = row[activeMetaCols.nameCol]?.v || "";
+                        const delPct = row[activeMetaCols.delCol]?.v || "";
                         const liveRowTotal = fyCols.reduce((s, cIdx) => s + parseNum(row[cIdx]?.v), 0);
                         const canDragExpRow = isAdmin && !reorderingExpenses;
                         const isDraggingExpRow = expRowDragState?.draggedRow === sheetRow;
@@ -6525,29 +6908,39 @@ export default function BudgetView({
                             {/* Expense Name */}
                             <EditableGridCell
                               sheetRow={sheetRow}
-                              colIdx={0}
+                              colIdx={activeMetaCols.nameCol}
                               value={name}
                               align="left"
-                              isSelected={selectedExpCell?.sheetRow === sheetRow && selectedExpCell?.colIdx === 0}
-                              editableOpts={getEditableOpts(sheetRow, 0, name)}
-                              note={row[0]?.note || ""}
+                              isSelected={selectedExpCell?.sheetRow === sheetRow && selectedExpCell?.colIdx === activeMetaCols.nameCol}
+                              editableOpts={getEditableOpts(sheetRow, activeMetaCols.nameCol, name)}
+                              note={row[activeMetaCols.nameCol]?.note || ""}
                               onNoteClick={() =>
-                                handleOpenNoteModal(sheetRow, 0, `Cell note: ${name || "Expense"} (Name)`, `Row ${sheetRow}, Col A`)
+                                handleOpenNoteModal(
+                                  sheetRow,
+                                  activeMetaCols.nameCol,
+                                  `Cell note: ${name || "Expense"} (Name)`,
+                                  `Row ${sheetRow}, Col ${colIndexToLetter(activeMetaCols.nameCol + 1)}`
+                                )
                               }
                             />
 
                             {/* Del % */}
                             <EditableGridCell
                               sheetRow={sheetRow}
-                              colIdx={4}
+                              colIdx={activeMetaCols.delCol}
                               value={delPct}
                               align="center"
                               isPercent={true}
-                              isSelected={selectedExpCell?.sheetRow === sheetRow && selectedExpCell?.colIdx === 4}
-                              editableOpts={getEditableOpts(sheetRow, 4, delPct)}
-                              note={row[4]?.note || ""}
+                              isSelected={selectedExpCell?.sheetRow === sheetRow && selectedExpCell?.colIdx === activeMetaCols.delCol}
+                              editableOpts={getEditableOpts(sheetRow, activeMetaCols.delCol, delPct)}
+                              note={row[activeMetaCols.delCol]?.note || ""}
                               onNoteClick={() =>
-                                handleOpenNoteModal(sheetRow, 4, `Cell note: ${name || "Expense"} (Delivery %)`, `Row ${sheetRow}, Col E`)
+                                handleOpenNoteModal(
+                                  sheetRow,
+                                  activeMetaCols.delCol,
+                                  `Cell note: ${name || "Expense"} (Delivery %)`,
+                                  `Row ${sheetRow}, Col ${colIndexToLetter(activeMetaCols.delCol + 1)}`
+                                )
                               }
                             />
 
@@ -6692,7 +7085,7 @@ export default function BudgetView({
                               <td style={{ padding: "4px 6px", textAlign: "center", borderLeft: "1px solid #f1f5f9" }}>
                                 <button
                                   type="button"
-                                  onClick={() => openDeleteBudgetRowPrompt("expense", sheetRow, name)}
+                                  onClick={() => openDeleteBudgetRowPrompt("expense", sheetRow, name, rowMeta?.id || null)}
                                   title={`Delete ${name || "expense"}`}
                                   style={{
                                     background: "none",
@@ -6725,13 +7118,13 @@ export default function BudgetView({
                       {(() => {
                         const delMonths = fyCols.map((cIdx) =>
                           filteredExpenseRows.reduce(
-                            (s, { row }) => s + parseNum(row[cIdx]?.v) * parsePct(row[4]?.v),
+                            (s, { row }) => s + parseNum(row[cIdx]?.v) * parsePct(row[activeMetaCols.delCol]?.v),
                             0
                           )
                         );
                         const nonDelMonths = fyCols.map((cIdx) =>
                           filteredExpenseRows.reduce(
-                            (s, { row }) => s + parseNum(row[cIdx]?.v) * (1 - parsePct(row[4]?.v)),
+                            (s, { row }) => s + parseNum(row[cIdx]?.v) * (1 - parsePct(row[activeMetaCols.delCol]?.v)),
                             0
                           )
                         );
@@ -7762,10 +8155,16 @@ export default function BudgetView({
             type="button"
             onClick={() => {
               const valuesByRow = {};
+              const valuesByName = {};
+              const srcMetaCols = getBudgetFyMetaCols(expColMenu.fyIdx, perFyListsEnabled);
               for (let r = 149; r <= 251; r++) {
                 const row = matrix[r - 1];
-                if (row && String(row[0]?.v || "").trim()) {
-                  valuesByRow[r] = parseNum(row[expColMenu.colIdx]?.v);
+                const nm = row ? String(row[srcMetaCols.nameCol]?.v || "").trim() : "";
+                if (nm) {
+                  const val = parseNum(row[expColMenu.colIdx]?.v);
+                  valuesByRow[r] = val;
+                  const norm = normalizeBudgetCategoryName(nm);
+                  if (norm) valuesByName[norm] = val;
                 }
               }
               setCopiedExpColumn({
@@ -7773,6 +8172,7 @@ export default function BudgetView({
                 monthIdx: expColMenu.monthIdx,
                 label: expColMenu.label,
                 valuesByRow,
+                valuesByName,
               });
               setExpColMenu(null);
             }}
@@ -7797,6 +8197,8 @@ export default function BudgetView({
                 categoryScope: expensesFilter,
                 overwriteMode: "overwrite",
                 overrideValuesByRow: copiedExpColumn.valuesByRow,
+                overrideValuesByName: copiedExpColumn.valuesByName || null,
+                perFyListsEnabled,
               });
               applyExpenseChangesWithHistory(
                 plan.changes,
@@ -7833,6 +8235,7 @@ export default function BudgetView({
                 targetMonthIndices: targetIndices,
                 categoryScope: expensesFilter,
                 overwriteMode: "overwrite",
+                perFyListsEnabled,
               });
               applyExpenseChangesWithHistory(plan.changes, `Filled ${expColMenu.label} right through ${activeFyLabel}`);
               setExpColMenu(null);
@@ -8023,6 +8426,7 @@ export default function BudgetView({
             onClose={() => setPullEmployeesOpen(false)}
             selectedClient={selectedClient}
             selectedFyIdx={selectedFyIdx}
+            fyStartYm={activeFyStartYm}
             activeFyLabel={activeFyLabel}
             formatMoney2={formatMoney2}
             isSysAdmin={isSysAdmin}
@@ -8048,6 +8452,10 @@ export default function BudgetView({
             isSysAdmin={isSysAdmin}
             mode="budget"
             surface="pma"
+            fyIdx={selectedFyIdx}
+            fyStartYm={activeFyStartYm}
+            fyLabel={activeFyLabel}
+            perFyListsEnabled={perFyListsEnabled}
             onSaved={(data) => handleServerPayloadApplied(data, "Saved planned salary increase rules")}
           />
 
@@ -8147,6 +8555,7 @@ export default function BudgetView({
         }}
         selectedClient={selectedClient}
         selectedFyIdx={selectedFyIdx}
+        fyStartYm={activeFyStartYm}
         activeFyLabel={activeFyLabel}
         targetMonthIdx={pullCurrentExpensesTarget?.monthIdx ?? null}
         targetMonthLabel={pullCurrentExpensesTarget?.monthLabel || ""}
@@ -8177,6 +8586,7 @@ export default function BudgetView({
         onClose={() => setPullPrevFyOpen(false)}
         selectedClient={selectedClient}
         selectedFyIdx={selectedFyIdx}
+        fyStartYm={activeFyStartYm}
         activeFyLabel={activeFyLabel}
         currencySymbol={currencySymbol}
         formatMoney={formatMoney}
@@ -8190,6 +8600,26 @@ export default function BudgetView({
               : `Applied monthly budget averages to ${appliedCount} expense categories in ${activeFyLabel}`;
           handleServerPayloadApplied(data, msg);
         }}
+      />
+
+      <CopyBudgetSectionModal
+        isOpen={copySectionModal.isOpen}
+        onClose={() => setCopySectionModal((prev) => ({ ...prev, isOpen: false }))}
+        selectedClient={selectedClient}
+        section={copySectionModal.section}
+        targetFyIdx={selectedFyIdx}
+        targetFyLabel={activeFyLabel}
+        fyConfigs={fyConfigs}
+        existingTargetCount={
+          copySectionModal.section === "salary"
+            ? activeEmployeeCount
+            : copySectionModal.section === "contractor"
+              ? activeContractorCount
+              : activeExpenseCount
+        }
+        sourceRuleCountByFyIdx={sourceRuleCountByFyIdx}
+        isSysAdmin={isSysAdmin}
+        onCopied={(data, msg) => handleServerPayloadApplied(data, msg)}
       />
 
       {deleteBudgetRowPrompt && (

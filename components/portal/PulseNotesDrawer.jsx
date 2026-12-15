@@ -258,11 +258,14 @@ export default function PulseNotesDrawer({
     if (openSessionKey) {
       setMutationError("");
       setToastMsg("");
+      setSearchTerm("");
       setDraftBody("");
       setShowNewNoteComposer(false);
       setIncludeScenarioSnapshot(true);
       setEditingNoteId("");
       setEditDraft("");
+      setReplyOpenMap({});
+      setReplyDrafts({});
     }
   }, [openSessionKey]);
 

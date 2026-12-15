@@ -116,6 +116,15 @@ export function planOutboundTabProtectionRequests_(sheetsMeta = [], options = {}
     const added = [];
 
     if (title === "Budget") {
+      if (options.hideBudgetTab !== false && sheet?.properties?.hidden !== true) {
+        requests.push({
+          updateSheetProperties: {
+            properties: { sheetId, hidden: true },
+            fields: "hidden",
+          },
+        });
+        added.push("hidden_tab");
+      }
       if (!hasHardWholeSheet) {
         requests.push({
           addProtectedRange: {
@@ -138,7 +147,7 @@ export function planOutboundTabProtectionRequests_(sheetsMeta = [], options = {}
                 startRowIndex: 0,
                 endRowIndex: Math.min(255, Math.max(1, rowCount - 1)),
                 startColumnIndex: 0,
-                endColumnIndex: Math.min(50, Math.max(1, colCount - 1)),
+                endColumnIndex: Math.min(77, Math.max(1, colCount - 1)),
               },
               description: `${PULSE_OUTBOUND_PROTECTION_PREFIX} tab (Budget) — managed in Pulse PMA; edits here are not synced back`,
               warningOnly: true,
@@ -240,7 +249,7 @@ export function planOutboundTabProtectionRequests_(sheetsMeta = [], options = {}
 export async function ensureOutboundOnlyTabProtections(
   rawSheets,
   spreadsheetId,
-  { dryRun = false, targetTabs = BRIDGE_OUTBOUND_ONLY_TABS } = {}
+  { dryRun = false, targetTabs = BRIDGE_OUTBOUND_ONLY_TABS, hideBudgetTab = true } = {}
 ) {
   if (!rawSheets?.spreadsheets?.get || !rawSheets?.spreadsheets?.batchUpdate) {
     throw new Error("rawSheets Google Sheets client is required.");
@@ -253,13 +262,13 @@ export async function ensureOutboundOnlyTabProtections(
   const metaRes = await withRetry(() =>
     rawSheets.spreadsheets.get({
       spreadsheetId: cleanId,
-      fields: "properties.title,sheets(properties(sheetId,title,gridProperties),protectedRanges)",
+      fields: "properties.title,sheets(properties(sheetId,title,hidden,gridProperties),protectedRanges)",
     })
   );
 
   const title = metaRes?.data?.properties?.title || "";
   const sheetsMeta = metaRes?.data?.sheets || [];
-  const { requests, tabSummaries } = planOutboundTabProtectionRequests_(sheetsMeta, { targetTabs });
+  const { requests, tabSummaries } = planOutboundTabProtectionRequests_(sheetsMeta, { targetTabs, hideBudgetTab });
 
   if (!dryRun && requests.length > 0) {
     await withRetry(() =>

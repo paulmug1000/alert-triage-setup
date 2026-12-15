@@ -282,6 +282,17 @@ test("Phase 8: Budget spreadsheet parser & row clearing patch keep fixed sheet_r
   assert.equal(expPatch.section, "expense");
   assert.equal(expPatch.name, "");
   assert.deepEqual(expPatch.monthly_values, {});
+
+  // Budget import modal displays month-by-month preview columns alongside FY total
+  const budgetModalSrc = fs.readFileSync(
+    path.join(ROOT, "components/budget/ImportBudgetSpreadsheetModal.jsx"),
+    "utf8"
+  );
+  assert.ok(budgetModalSrc.includes("displayMonthLabels"));
+  assert.ok(budgetModalSrc.includes("item.months?.[mIdx]"));
+  assert.ok(budgetModalSrc.includes("1440px"));
+  assert.ok(budgetModalSrc.includes("sanitizeSpreadsheetTerms"));
+  assert.match(budgetModalSrc, /\buseModalEscape\s*\(/);
 });
 
 test("Phase 10: Activity event-type classifier and sparse Supabase categories cover Logins & access", () => {

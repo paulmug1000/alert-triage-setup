@@ -6,6 +6,7 @@ import { useModalEscape } from "../../hooks/useModalEscape";
 import {
   computeEmployerMonthlyCost,
   formatBudgetDateDMmmYy,
+  formatCleanFyLabel,
   parseBudgetDateToSerial,
 } from "../../utils/budgetCalcHelper";
 
@@ -20,6 +21,7 @@ export function PullEmployeesModal({
   onClose,
   selectedClient,
   selectedFyIdx,
+  fyStartYm = "",
   activeFyLabel,
   formatMoney2,
   onApplied,
@@ -44,6 +46,7 @@ export function PullEmployeesModal({
     let cancelled = false;
     baselineRef.current = null;
     setSyncMode("merge");
+    setIncludeLeavers(false);
     setLoading(true);
     setError("");
     setPreview(null);
@@ -55,6 +58,7 @@ export function PullEmployeesModal({
         clientName: selectedClient.clientName,
         clientId: selectedClient.clientId,
         selectedFyIdx,
+        ...(fyStartYm ? { fyStartYm } : {}),
       }),
     })
       .then((r) => r.json().then((d) => ({ ok: r.ok, d })))
@@ -93,7 +97,7 @@ export function PullEmployeesModal({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, selectedClient, selectedFyIdx, isSysAdmin]);
+  }, [isOpen, selectedClient, selectedFyIdx, fyStartYm, isSysAdmin]);
 
   const visibleMatched = useMemo(() => {
     if (!preview?.matched) return [];
@@ -182,6 +186,8 @@ export function PullEmployeesModal({
             action: "apply_pull_employees",
             clientName: selectedClient.clientName,
             clientId: selectedClient.clientId,
+            selectedFyIdx,
+            ...(fyStartYm ? { fyStartYm } : {}),
             overwriteAll: true,
             updates: [],
             additions: visibleActualsForOverwrite.map((e) => ({
@@ -241,6 +247,8 @@ export function PullEmployeesModal({
           action: "apply_pull_employees",
           clientName: selectedClient.clientName,
           clientId: selectedClient.clientId,
+          selectedFyIdx,
+          ...(fyStartYm ? { fyStartYm } : {}),
           overwriteAll: false,
           updates,
           additions,
@@ -841,6 +849,10 @@ export function SalaryIncreasesModal({
   isSysAdmin = false,
   mode = "budget", // "budget" | "live"
   surface = "pma", // "pma" | "portal"
+  fyIdx = 0,
+  fyStartYm = "",
+  fyLabel = "",
+  perFyListsEnabled = false,
 }) {
   const isLiveMode = mode === "live";
   const isPortalSurface = surface === "portal";
@@ -862,6 +874,8 @@ export function SalaryIncreasesModal({
   const [pullCandidates, setPullCandidates] = useState([]);
   const [pullSelectedIds, setPullSelectedIds] = useState(new Set());
   const [pullReplaceExisting, setPullReplaceExisting] = useState(false);
+  const [pullAvailableFys, setPullAvailableFys] = useState([]);
+  const [pullSelectedFyStartYm, setPullSelectedFyStartYm] = useState("");
   const wasOpenRef = useRef(false);
   const baselineRulesRef = useRef("[]");
   const defaultEmpKeyRef = useRef("");
@@ -894,6 +908,8 @@ export function SalaryIncreasesModal({
     setPullCandidates([]);
     setPullSelectedIds(new Set());
     setPullReplaceExisting(false);
+    setPullAvailableFys([]);
+    setPullSelectedFyStartYm("");
   }, [isOpen, rules, employees]);
 
   const activeEmployees = useMemo(
@@ -1078,6 +1094,7 @@ export function SalaryIncreasesModal({
     return {
       rule: {
         id: editingRuleId || `inc_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        ...(perFyListsEnabled && fyStartYm && !isLiveMode ? { fyStartYm } : {}),
         scope,
         employeeId: scope === "employee" ? emp.employeeId || null : null,
         ...(!isPortalSurface ? { sheetRow: scope === "employee" ? (emp.sheetRow ?? null) : null } : {}),
@@ -1111,7 +1128,7 @@ export function SalaryIncreasesModal({
     resetForm({ keepScopeAndEmployee: true });
   };
 
-  const handleOpenPullPanel = async () => {
+  const loadPullPreview = async (requestedFyStartYm = "") => {
     if (!selectedClient || pullLoading) return;
     setPullPanelOpen(true);
     setPullLoading(true);
@@ -1128,6 +1145,7 @@ export function SalaryIncreasesModal({
             action: "preview_pull_budget_salary_increase_rules",
             clientName: selectedClient.clientName,
             clientId: selectedClient.clientId,
+            ...(requestedFyStartYm ? { fyStartYm: requestedFyStartYm } : {}),
           }),
         });
       } else if (isLiveMode) {
@@ -1138,6 +1156,7 @@ export function SalaryIncreasesModal({
             action: "preview_pull_budget_salary_increase_rules",
             clientName: selectedClient.clientName,
             clientId: selectedClient.clientId,
+            ...(requestedFyStartYm ? { fyStartYm: requestedFyStartYm } : {}),
           }),
         });
       } else {
@@ -1148,12 +1167,18 @@ export function SalaryIncreasesModal({
             action: "preview_pull_live_salary_increase_rules",
             clientName: selectedClient.clientName,
             clientId: selectedClient.clientId,
+            fyIdx,
+            ...(fyStartYm ? { fyStartYm } : {}),
           }),
         });
       }
       const data = await res.json();
       if (!res.ok || !data?.success) {
         throw new Error(data?.error || "Failed to load salary increase rules");
+      }
+      if (isLiveMode && Array.isArray(data.availableFys)) {
+        setPullAvailableFys(data.availableFys);
+        setPullSelectedFyStartYm(data.selectedFyStartYm || "");
       }
       const list = Array.isArray(data.sourceRules) ? data.sourceRules : [];
       setPullCandidates(list);
@@ -1166,6 +1191,10 @@ export function SalaryIncreasesModal({
     } finally {
       setPullLoading(false);
     }
+  };
+
+  const handleOpenPullPanel = () => {
+    loadPullPreview("");
   };
 
   const handleImportPulledRules = () => {
@@ -1187,6 +1216,7 @@ export function SalaryIncreasesModal({
 
     const imported = selected.map((r) => ({
       id: `inc_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      ...(perFyListsEnabled && fyStartYm && !isLiveMode ? { fyStartYm } : {}),
       scope: r.scope === "all" ? "all" : "employee",
       employeeId: r.scope === "employee" ? r.employeeId || null : null,
       ...(!isPortalSurface ? { sheetRow: r.scope === "employee" ? (r.sheetRow ?? null) : null } : {}),
@@ -1262,6 +1292,8 @@ export function SalaryIncreasesModal({
             action: "save_salary_increase_rules",
             clientName: selectedClient.clientName,
             clientId: selectedClient.clientId,
+            fyIdx,
+            ...(fyStartYm ? { fyStartYm } : {}),
             rules: rulesToSave,
           }),
         });
@@ -1341,10 +1373,14 @@ export function SalaryIncreasesModal({
         >
           <div>
             <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700 }}>
-              Planned salary increases
+              {!isLiveMode && perFyListsEnabled && fyLabel
+                ? `Planned salary increases (${fyLabel})`
+                : "Planned salary increases"}
             </h3>
             <div style={{ fontSize: "12px", color: "#c7d2fe", marginTop: "2px" }}>
-              Stackable across financial years · recalculates Employer NIC &amp; pension automatically
+              {!isLiveMode && perFyListsEnabled && fyLabel
+                ? `Applies to ${fyLabel} budget · recalculates Employer NIC & pension automatically`
+                : "Stackable across financial years · recalculates Employer NIC & pension automatically"}
             </div>
           </div>
           <button
@@ -1391,17 +1427,44 @@ export function SalaryIncreasesModal({
 
             {pullPanelOpen && (
               <div style={{ marginBottom: "14px", padding: "12px 14px", borderRadius: "8px", border: "1px solid #c7d2fe", background: "#f8faff" }}>
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "8px" }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "8px", gap: "8px", flexWrap: "wrap" }}>
                   <strong style={{ fontSize: "12.5px", color: "#312e81" }}>
                     {isLiveMode ? "Pull salary increases from budget" : "Pull salary increases from live salaries"}
                   </strong>
-                  <button
-                    type="button"
-                    onClick={() => setPullPanelOpen(false)}
-                    style={{ background: "none", border: "none", color: "#64748b", fontSize: "12px", fontWeight: 600, cursor: "pointer" }}
-                  >
-                    Close
-                  </button>
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                    {isLiveMode && pullAvailableFys.length > 0 && (
+                      <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", color: "#334155", fontWeight: 600 }}>
+                        <span>Financial year</span>
+                        <select
+                          value={pullSelectedFyStartYm}
+                          disabled={pullLoading}
+                          onChange={(e) => loadPullPreview(e.target.value)}
+                          style={{
+                            padding: "3px 8px",
+                            borderRadius: "4px",
+                            border: "1px solid #cbd5e1",
+                            background: "#ffffff",
+                            color: "#1e293b",
+                            fontSize: "12px",
+                            fontWeight: 600,
+                          }}
+                        >
+                          {pullAvailableFys.map((fy) => (
+                            <option key={fy.fyStartYm || fy.fyIdx} value={fy.fyStartYm}>
+                              {fy.label} ({fy.ruleCount} {fy.ruleCount === 1 ? "rule" : "rules"})
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setPullPanelOpen(false)}
+                      style={{ background: "none", border: "none", color: "#64748b", fontSize: "12px", fontWeight: 600, cursor: "pointer" }}
+                    >
+                      Close
+                    </button>
+                  </div>
                 </div>
 
                 {pullLoading ? (
@@ -1875,6 +1938,348 @@ export function SalaryIncreasesModal({
             <span>{isLiveMode ? "Save and recalculate salaries" : "Save and recalculate budget"}</span>
           </button>
           </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// COPY BUDGET SECTION ACROSS FINANCIAL YEARS MODAL
+// ─────────────────────────────────────────────────────────────────────────────
+export function CopyBudgetSectionModal({
+  isOpen,
+  onClose,
+  selectedClient,
+  section = "salary", // "salary" | "contractor" | "expense"
+  targetFyIdx = 1,
+  targetFyLabel = "",
+  fyConfigs = [],
+  existingTargetCount = 0,
+  sourceRuleCountByFyIdx = [0, 0, 0],
+  onCopied,
+  isSysAdmin = false,
+}) {
+  const sourceOptions = useMemo(() => {
+    const arr = [];
+    const totalFys = Array.isArray(fyConfigs) && fyConfigs.length > 0 ? fyConfigs.length : 3;
+    for (let idx = 0; idx < totalFys; idx++) {
+      if (idx === targetFyIdx) continue;
+      arr.push({
+        idx,
+        label: formatCleanFyLabel(fyConfigs[idx]?.label, `FY${idx + 1}`),
+      });
+    }
+    return arr;
+  }, [fyConfigs, targetFyIdx]);
+
+  const defaultSourceIdx = useMemo(() => {
+    const preferred = targetFyIdx > 0 ? targetFyIdx - 1 : 1;
+    if (sourceOptions.some((o) => o.idx === preferred)) return preferred;
+    return sourceOptions[0]?.idx ?? 0;
+  }, [sourceOptions, targetFyIdx]);
+
+  const [sourceFyIdx, setSourceFyIdx] = useState(defaultSourceIdx);
+  const [copySalaryIncreaseRules, setCopySalaryIncreaseRules] = useState(false);
+  const [includeMonthlyAmounts, setIncludeMonthlyAmounts] = useState(true);
+  const [excludeHistoricalLeavers, setExcludeHistoricalLeavers] = useState(true);
+  const [replaceExisting, setReplaceExisting] = useState(true);
+  const [copying, setCopying] = useState(false);
+  const [error, setError] = useState("");
+  const wasOpenRef = useRef(false);
+
+  useEffect(() => {
+    if (!isOpen) {
+      wasOpenRef.current = false;
+      return;
+    }
+    if (wasOpenRef.current) return;
+    wasOpenRef.current = true;
+    setSourceFyIdx(defaultSourceIdx);
+    const hasSrcRules = (Number(sourceRuleCountByFyIdx?.[defaultSourceIdx]) || 0) > 0;
+    setCopySalaryIncreaseRules(section === "salary" && hasSrcRules);
+    setIncludeMonthlyAmounts(true);
+    setExcludeHistoricalLeavers(true);
+    setReplaceExisting(true);
+    setError("");
+  }, [isOpen, defaultSourceIdx, section, sourceRuleCountByFyIdx]);
+
+  useModalEscape(Boolean(isOpen), () => {
+    if (!copying) onClose?.();
+  }, { isSaving: copying });
+
+  if (!isOpen) return null;
+
+  const sourceOption = sourceOptions.find((o) => o.idx === sourceFyIdx) || sourceOptions[0] || { idx: 0, label: "FY1" };
+  const resolvedSourceLabel = sourceOption.label;
+  const resolvedTargetLabel = targetFyLabel || `FY${targetFyIdx + 1}`;
+  const sourceRuleCount = Number(sourceRuleCountByFyIdx?.[sourceOption.idx]) || 0;
+
+  const sectionNoun =
+    section === "salary"
+      ? "employees"
+      : section === "contractor"
+        ? "contractors"
+        : "expense categories";
+  const sectionNounCap =
+    section === "salary"
+      ? "Employees"
+      : section === "contractor"
+        ? "Contractors"
+        : "Other expenses";
+
+  const handleCopy = async () => {
+    if (!selectedClient || copying) return;
+    setCopying(true);
+    setError("");
+    try {
+      const res = await fetch("/api/pma/budget", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "copy_budget_section_from_prev_fy",
+          clientName: selectedClient.clientName,
+          clientId: selectedClient.clientId,
+          section,
+          targetFyIdx,
+          sourceFyIdx: sourceOption.idx,
+          copySalaryIncreaseRules: section === "salary" ? copySalaryIncreaseRules : false,
+          includeMonthlyAmounts: section === "salary" ? false : includeMonthlyAmounts,
+          excludeHistoricalLeavers: section === "salary" ? excludeHistoricalLeavers : false,
+          replaceExisting: existingTargetCount > 0 ? replaceExisting : true,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || `Failed to copy ${sectionNoun}`);
+      }
+      const msg = `Copied ${data.copiedCount || 0} ${sectionNoun}${data.copiedRulesCount > 0 ? ` and ${data.copiedRulesCount} salary increase rule${data.copiedRulesCount === 1 ? "" : "s"}` : ""} from ${resolvedSourceLabel} into ${resolvedTargetLabel}`;
+      onCopied?.(data, msg);
+      onClose?.();
+    } catch (err) {
+      const msg = err?.message || `Failed to copy ${sectionNoun}`;
+      setError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
+    } finally {
+      setCopying(false);
+    }
+  };
+
+  return (
+    <div
+      onClick={() => !copying && onClose?.()}
+      style={{
+        position: "fixed",
+        inset: 0,
+        background: "rgba(15, 23, 42, 0.55)",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        zIndex: 9999,
+        padding: "16px",
+      }}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          background: "#ffffff",
+          borderRadius: "10px",
+          boxShadow: "0 20px 35px rgba(0, 0, 0, 0.22)",
+          width: "100%",
+          maxWidth: "520px",
+          overflow: "hidden",
+          border: "1px solid #cbd5e1",
+        }}
+      >
+        <div
+          style={{
+            padding: "14px 20px",
+            background: "#1e293b",
+            color: "#ffffff",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+          }}
+        >
+          <div>
+            <h3 style={{ margin: 0, fontSize: "15.5px", fontWeight: 700 }}>
+              Copy {sectionNoun} into {resolvedTargetLabel}
+            </h3>
+            <div style={{ fontSize: "12px", color: "#cbd5e1", marginTop: "2px" }}>
+              {sectionNounCap} are managed independently per financial year
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={copying}
+            onClick={onClose}
+            style={{ background: "none", border: "none", color: "#ffffff", fontSize: "18px", cursor: "pointer" }}
+          >
+            ✕
+          </button>
+        </div>
+
+        <div style={{ padding: "18px 20px", display: "flex", flexDirection: "column", gap: "14px" }}>
+          {error && (
+            <div style={{ padding: "10px 12px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", borderRadius: "6px", fontSize: "12.5px" }}>
+              {error}
+            </div>
+          )}
+
+          <div>
+            <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "6px" }}>
+              Source financial year
+            </label>
+            <select
+              value={sourceOption.idx}
+              disabled={copying}
+              onChange={(e) => {
+                const nextIdx = Number(e.target.value);
+                setSourceFyIdx(nextIdx);
+                if (section === "salary") {
+                  setCopySalaryIncreaseRules((Number(sourceRuleCountByFyIdx?.[nextIdx]) || 0) > 0);
+                }
+              }}
+              style={{
+                width: "100%",
+                padding: "8px 10px",
+                borderRadius: "6px",
+                border: "1px solid #cbd5e1",
+                fontSize: "13px",
+                background: "#ffffff",
+                color: "#0f172a",
+                fontWeight: 600,
+              }}
+            >
+              {sourceOptions.map((opt) => (
+                <option key={opt.idx} value={opt.idx}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {section === "salary" ? (
+            <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+              <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", fontSize: "12.5px", color: "#1e293b", cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={excludeHistoricalLeavers}
+                  onChange={(e) => setExcludeHistoricalLeavers(e.target.checked)}
+                  style={{ marginTop: "2px" }}
+                />
+                <span>Exclude employees who left before {resolvedTargetLabel}</span>
+              </label>
+
+              <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", fontSize: "12.5px", color: "#1e293b", cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={copySalaryIncreaseRules}
+                  onChange={(e) => setCopySalaryIncreaseRules(e.target.checked)}
+                  style={{ marginTop: "2px" }}
+                />
+                <span>
+                  Also copy planned salary increase rules from {resolvedSourceLabel}
+                  <span style={{ display: "block", fontSize: "11.5px", color: "#64748b", marginTop: "2px" }}>
+                    {sourceRuleCount > 0
+                      ? `${sourceRuleCount} rule${sourceRuleCount === 1 ? "" : "s"} in ${resolvedSourceLabel}; effective dates will shift to match ${resolvedTargetLabel}.`
+                      : `No planned salary increase rules currently configured in ${resolvedSourceLabel}.`}
+                  </span>
+                </span>
+              </label>
+            </div>
+          ) : (
+            <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", fontSize: "12.5px", color: "#1e293b", cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={includeMonthlyAmounts}
+                onChange={(e) => setIncludeMonthlyAmounts(e.target.checked)}
+                style={{ marginTop: "2px" }}
+              />
+              <span>
+                {section === "contractor"
+                  ? "Copy monthly amounts as well as names"
+                  : "Copy monthly amounts as well as categories"}
+              </span>
+            </label>
+          )}
+
+          {existingTargetCount > 0 && (
+            <div style={{ padding: "10px 12px", borderRadius: "6px", background: "#f8fafc", border: "1px solid #e2e8f0" }}>
+              <div style={{ fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "8px" }}>
+                {resolvedTargetLabel} already has {existingTargetCount} {existingTargetCount === 1 ? "entry" : "entries"}
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12.5px", color: "#1e293b", cursor: "pointer" }}>
+                  <input
+                    type="radio"
+                    name="copyReplaceMode"
+                    checked={replaceExisting}
+                    onChange={() => setReplaceExisting(true)}
+                  />
+                  <span>Replace existing {sectionNoun} in {resolvedTargetLabel}</span>
+                </label>
+                <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12.5px", color: "#1e293b", cursor: "pointer" }}>
+                  <input
+                    type="radio"
+                    name="copyReplaceMode"
+                    checked={!replaceExisting}
+                    onChange={() => setReplaceExisting(false)}
+                  />
+                  <span>Add missing {sectionNoun} only</span>
+                </label>
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div
+          style={{
+            padding: "12px 20px",
+            borderTop: "1px solid #e2e8f0",
+            background: "#f8fafc",
+            display: "flex",
+            justifyContent: "flex-end",
+            gap: "10px",
+          }}
+        >
+          <button
+            type="button"
+            disabled={copying}
+            onClick={onClose}
+            style={{
+              padding: "7px 14px",
+              borderRadius: "6px",
+              border: "1px solid #cbd5e1",
+              background: "#ffffff",
+              color: "#334155",
+              fontSize: "13px",
+              fontWeight: 600,
+              cursor: "pointer",
+            }}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={copying}
+            onClick={handleCopy}
+            style={{
+              padding: "7px 16px",
+              borderRadius: "6px",
+              border: "none",
+              background: "#1e293b",
+              color: "#ffffff",
+              fontSize: "13px",
+              fontWeight: 600,
+              cursor: copying ? "wait" : "pointer",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "6px",
+            }}
+          >
+            {copying && <Spinner size={13} color="#ffffff" />}
+            <span>Copy from {resolvedSourceLabel}</span>
+          </button>
         </div>
       </div>
     </div>

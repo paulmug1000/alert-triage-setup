@@ -194,7 +194,7 @@ export function isBridgeTextOnlyCell_(tabName, row0, col0) {
     return row0 >= 3 && SALARIES_TEXT_ONLY_COLS.has(col0);
   }
   if (tabName === "Budget") {
-    return row0 >= 1 && col0 === 0;
+    return row0 >= 1 && (col0 === 0 || col0 === 20 || col0 === 35);
   }
   return false;
 }
@@ -327,7 +327,7 @@ export function isCoordWithinFetchedNoteBounds_(tabName, r0, c0, fetchedNoteBoun
     return r0 >= 0 && r0 <= 29 && c0 >= 0 && c0 <= 49;
   }
   if (tabName === "Budget") {
-    return r0 >= 0 && r0 <= 250 && c0 >= 0 && c0 <= 49;
+    return r0 >= 0 && r0 <= 250 && c0 >= 0 && c0 <= 76;
   }
   return true;
 }
@@ -785,7 +785,7 @@ const NOTE_FETCH_RANGES = {
   Cash: { range: "Cash!B1:AK76", startRow0: 0, endRow0: 75, startCol0: 1, endCol0: 36 },
   Salaries: { range: "Salaries!A4:JD60", startRow0: 3, endRow0: 59, startCol0: 0, endCol0: 263 },
   NBtoFind: { range: "NBtoFind!A1:AX30", startRow0: 0, endRow0: 29, startCol0: 0, endCol0: 49 },
-  Budget: { range: "Budget!A1:AX251", startRow0: 0, endRow0: 250, startCol0: 0, endCol0: 49 },
+  Budget: { range: "Budget!A1:BY251", startRow0: 0, endRow0: 250, startCol0: 0, endCol0: 76 },
 };
 
 const _lastReadCheckByClient = new Map();
@@ -1087,23 +1087,33 @@ export function isCellInEditableBridgePosition(tabName, row0, col0, options = {}
   }
 
   if (tabName === "Budget") {
+    if (row0 === 56 || row0 === 124 || row0 === 147) {
+      return col0 === 20 || col0 === 35 || (col0 >= 67 && col0 <= 76);
+    }
     if ((row0 >= 4 && row0 <= 8) || (row0 >= 12 && row0 <= 16) || (row0 >= 20 && row0 <= 24)) {
       return isThreeYearMonthCol;
     }
     if (row0 >= 57 && row0 <= 111) {
-      return (col0 >= 0 && col0 <= 4) || isThreeYearMonthCol;
+      return (
+        (col0 >= 0 && col0 <= 4) ||
+        col0 === 20 ||
+        col0 === 35 ||
+        (col0 >= 67 && col0 <= 70) ||
+        (col0 >= 72 && col0 <= 75) ||
+        isThreeYearMonthCol
+      );
     }
     if (row0 >= 117 && row0 <= 119) {
       return col0 === 0 || col0 === 4 || isThreeYearMonthCol;
     }
     if (row0 >= 125 && row0 <= 140) {
-      return col0 === 0 || col0 === 4 || isThreeYearMonthCol;
+      return col0 === 0 || col0 === 4 || col0 === 20 || col0 === 35 || col0 === 70 || col0 === 75 || isThreeYearMonthCol;
     }
     if (row0 === 141 || row0 === 142) {
-      return col0 === 1 || isThreeYearMonthCol;
+      return col0 === 1 || col0 === 70 || col0 === 75 || isThreeYearMonthCol;
     }
     if (row0 >= 148 && row0 <= 250) {
-      return col0 === 0 || col0 === 4 || isThreeYearMonthCol;
+      return col0 === 0 || col0 === 4 || col0 === 20 || col0 === 35 || col0 === 70 || col0 === 75 || isThreeYearMonthCol;
     }
     return false;
   }
@@ -1155,8 +1165,18 @@ export function isCellAllowedForOutboundBridgeWrite(
   const isSheetFormula = typeof sheetFormulaCell === "string" && sheetFormulaCell.trim().startsWith("=");
   const isNextFormula = typeof nextFormulaOrVal === "string" && nextFormulaOrVal.trim().startsWith("=");
   const isMissingBudgetColFFormulaHeal =
-    tabName === "Budget" && row0 >= 57 && row0 <= 111 && col0 === 5 && !isSheetFormula && isNextFormula;
-  if (!isCellInEditableBridgePosition(tabName, row0, col0, options) && !isMissingBudgetColFFormulaHeal) {
+    tabName === "Budget" &&
+    row0 >= 57 &&
+    row0 <= 111 &&
+    (col0 === 5 || col0 === 71 || col0 === 76) &&
+    !isSheetFormula &&
+    isNextFormula;
+  const isPerFyBudgetSummaryFormulaHeal =
+    tabName === "Budget" &&
+    isNextFormula &&
+    (row0 === 112 || row0 === 113 || row0 === 143 || row0 === 144 || row0 === 251 || row0 === 252) &&
+    ((col0 >= 21 && col0 <= 32) || (col0 >= 36 && col0 <= 47));
+  if (!isCellInEditableBridgePosition(tabName, row0, col0, options) && !isMissingBudgetColFFormulaHeal && !isPerFyBudgetSummaryFormulaHeal) {
     return false;
   }
   if (isSheetFormula && !isNextFormula && !options.allowOverrideEditableFormula) {
@@ -1393,6 +1413,9 @@ export function computeThreeWayTabMerge({
   let formulaCellsProtectedCount = 0;
 
   const isJobsTab = tabName === "Confirmed" || tabName === "Pipeline";
+  const isBudgetPerFyGrid =
+    tabName === "Budget" &&
+    (Boolean(supaValues?.[56]?.[20]) || Boolean(supaValues?.[56]?.[67]));
   const baseNotesByRow = directRelationalProjection && isJobsTab ? parseNotesByRowCol_(baselineNotes) : null;
   const sheetNotesByRow = directRelationalProjection && isJobsTab ? parseNotesByRowCol_(sheetNotes) : null;
   const supaNotesByRow = directRelationalProjection && isJobsTab ? parseNotesByRowCol_(supaNotes) : null;
@@ -1430,7 +1453,7 @@ export function computeThreeWayTabMerge({
       const sheetVal = sRow[c] ?? "";
       const sheetForm = sfRow[c] ?? "";
       const supaVal = uRow[c] ?? "";
-      const supaForm = ufRow[c] ?? "";
+      let supaForm = ufRow[c] ?? "";
 
       const isSheetFormula = typeof sheetForm === "string" && sheetForm.trim().startsWith("=");
       if (isDirectUnoccupiedSpacerRow) {
@@ -1438,6 +1461,32 @@ export function computeThreeWayTabMerge({
         mergedFormulas[r][c] = isSheetFormula ? sheetForm : sheetVal;
         nextBaseRow[c] = baseVal;
         continue;
+      }
+      const isPerFySummaryFormulaRewrite =
+        isBudgetPerFyGrid &&
+        isSheetFormula &&
+        (r === 112 || r === 113 || r === 143 || r === 144 || r === 251 || r === 252) &&
+        ((c >= 21 && c <= 32) || (c >= 36 && c <= 47));
+      if (isPerFySummaryFormulaRewrite) {
+        const targetDelColL = c >= 36 ? "BX" : "BS";
+        const rewrittenSumFormula = sheetForm.replace(
+          /(?<![A-Z0-9_!])(\$?)E(\$?(?:58|112|126|141|143|149|251)\b)/gi,
+          (_, d1, rowPart) => `${d1}${targetDelColL}${rowPart}`
+        );
+        if (rewrittenSumFormula !== sheetForm) {
+          outboundCellChanges.push({
+            tabName,
+            row0: r,
+            col0: c,
+            cellA1: `${colIdx0ToLetter(c)}${r + 1}`,
+            from: sheetForm,
+            to: rewrittenSumFormula,
+            isFormula: true,
+          });
+          mergedFormulas[r][c] = rewrittenSumFormula;
+          nextBaseRow[c] = supaVal !== "" ? supaVal : sheetVal;
+          continue;
+        }
       }
       const isSupaFormula = typeof supaForm === "string" && supaForm.trim().startsWith("=");
       const isEditablePos = isCellInEditableBridgePosition(tabName, r, c, {
@@ -1448,7 +1497,7 @@ export function computeThreeWayTabMerge({
         tabName === "Budget" &&
         r >= 57 &&
         r <= 111 &&
-        c === 5 &&
+        (c === 5 || c === 71 || c === 76) &&
         !isSheetFormula &&
         isSupaFormula;
       if (directRelationalProjection && !isEditablePos && !isMissingBudgetColFHealCandidate) {
@@ -1638,14 +1687,15 @@ export function computeThreeWayTabMerge({
         eqOpts,
       });
 
+      const budgetSalNameCol = isBudgetPerFyGrid ? (c >= 36 ? 35 : c >= 21 ? 20 : 0) : 0;
       const isHarmlessBudgetSalaryTemplateFormula =
         directRelationalProjection &&
         tabName === "Budget" &&
         r >= 57 &&
         r <= 111 &&
         c >= 6 &&
-        !String(uRow[0] ?? "").trim() &&
-        !String(sRow[0] ?? "").trim() &&
+        !String(uRow[budgetSalNameCol] ?? "").trim() &&
+        !String(sRow[budgetSalNameCol] ?? "").trim() &&
         isSheetFormula &&
         String(sheetVal ?? "").trim() === "" &&
         String(supaVal ?? "").trim() === "" &&
@@ -1685,7 +1735,7 @@ export function computeThreeWayTabMerge({
         !isSheetFormula &&
         isSupaFormula &&
         isBudgetSalaryTemplateFormula(supaForm) &&
-        !/\$?F\d+/i.test(supaForm) &&
+        !/\$?(?:F|BT|BY)\d+/i.test(supaForm) &&
         typeof supaVal === "number" &&
         Number.isFinite(supaVal) &&
         areBridgeCellsEquivalent(supaVal, sheetVal, eqOpts) &&
@@ -2853,8 +2903,11 @@ export async function fetchRealSheetTabsAndNotes_(
       noteRangesToFetch.push(`'NBtoFind'!A1:AX${endRow1}`);
     } else if (t === "Budget") {
       const endRow1 = Math.min(251, rowCap);
-      fetchedNoteBoundsByTab.Budget = { startRow0: 0, endRow0: endRow1 - 1, startCol0: 0, endCol0: 49 };
-      noteRangesToFetch.push(`'Budget'!A1:AX${endRow1}`);
+      const colCap = Number(sheetPropsByTitle[t]?.columnCount || 0) || 50;
+      const endCol0 = Math.max(49, Math.min(76, colCap - 1));
+      const endColLetter = colIdx0ToLetter(endCol0);
+      fetchedNoteBoundsByTab.Budget = { startRow0: 0, endRow0: endRow1 - 1, startCol0: 0, endCol0 };
+      noteRangesToFetch.push(`'Budget'!A1:${endColLetter}${endRow1}`);
     } else {
       noteRangesToFetch.push(NOTE_FETCH_RANGES[t].range);
     }
@@ -4652,6 +4705,7 @@ export async function checkAndSyncClientSheetBridge(
       let inboundOutgoingsNoteChanges = [];
       const nextBaselineTabs = { ...baseline.tabs };
       const maxTargetRowByTab = createSafeMap_();
+      const maxTargetColByTab = createSafeMap_();
       const mergedRevByTab = createSafeMap_();
 
       const tabsToProcess = canScopeToDirtyTabsOnly
@@ -4776,6 +4830,8 @@ export async function checkAndSyncClientSheetBridge(
           for (const ch of merge.outboundCellChanges) {
             const curMax = maxTargetRowByTab[tabName] || 0;
             if (ch.row0 + 1 > curMax) maxTargetRowByTab[tabName] = ch.row0 + 1;
+            const curMaxC = maxTargetColByTab[tabName] || 0;
+            if (ch.col0 + 1 > curMaxC) maxTargetColByTab[tabName] = ch.col0 + 1;
           }
           outboundValueRanges.push(...coalesceRowChangesToBatchRanges(tabName, merge.outboundCellChanges));
         }
@@ -4783,6 +4839,8 @@ export async function checkAndSyncClientSheetBridge(
           for (const n of merge.outboundNoteChanges) {
             const curMax = maxTargetRowByTab[tabName] || 0;
             if (n.row0 + 1 > curMax) maxTargetRowByTab[tabName] = n.row0 + 1;
+            const curMaxC = maxTargetColByTab[tabName] || 0;
+            if (n.col0 + 1 > curMaxC) maxTargetColByTab[tabName] = n.col0 + 1;
           }
           outboundNoteRequests.push(...buildUpdateCellsNoteRequests_(sheetTab.sheetId, merge.outboundNoteChanges));
           if (tabName === "Outgoings") {
@@ -4927,7 +4985,7 @@ export async function checkAndSyncClientSheetBridge(
           effectiveRowCountByTab[tName] = Math.max(1, Number(props.rowCount || 0));
         }
 
-        // Expand sheet height if Supabase grew beyond live Google Sheet rowCount during post-shift writes
+        // Expand sheet height / width if Supabase grew beyond live Google Sheet rowCount/columnCount during post-shift writes
         const postShiftExpandBatch = [];
         for (const [tName, props] of Object.entries(sheetBundle?.sheetPropsByTitle || {})) {
           if (PROTOTYPE_KEYS.has(tName)) continue;
@@ -4961,6 +5019,34 @@ export async function checkAndSyncClientSheetBridge(
               );
             }
             effectiveRowCountByTab[tName] = reqMaxRow + 15;
+          }
+          const curCols = Math.max(1, Number(props.columnCount || 0));
+          const reqMaxCol = maxTargetColByTab[tName] || 0;
+          if (reqMaxCol > curCols) {
+            const targetCols = tName === "Budget" ? Math.max(77, reqMaxCol) : reqMaxCol;
+            postShiftExpandBatch.push({
+              appendDimension: {
+                sheetId: props.sheetId,
+                dimension: "COLUMNS",
+                length: targetCols - curCols,
+              },
+            });
+            if (tName === "Budget") {
+              for (const colIdx0 of [20, 35]) {
+                postShiftExpandBatch.push({
+                  updateDimensionProperties: {
+                    range: {
+                      sheetId: props.sheetId,
+                      dimension: "COLUMNS",
+                      startIndex: colIdx0,
+                      endIndex: colIdx0 + 1,
+                    },
+                    properties: { pixelSize: 180 },
+                    fields: "pixelSize",
+                  },
+                });
+              }
+            }
           }
         }
         if (postShiftExpandBatch.length > 0) {
@@ -5818,6 +5904,7 @@ export async function pushSupabaseClientToSheet(clientName) {
     const outboundValueRanges = [];
     const outboundNoteRequests = [];
     const maxTargetRowByTab = createSafeMap_();
+    const maxTargetColByTab = createSafeMap_();
     const nextBaselineTabs = createSafeMap_();
     const pushJobMergeResults = [];
     let totalFormulaProtected = 0;
@@ -5880,6 +5967,8 @@ export async function pushSupabaseClientToSheet(clientName) {
         for (const ch of merge.outboundCellChanges) {
           const curMax = maxTargetRowByTab[tabName] || 0;
           if (ch.row0 + 1 > curMax) maxTargetRowByTab[tabName] = ch.row0 + 1;
+          const curMaxC = maxTargetColByTab[tabName] || 0;
+          if (ch.col0 + 1 > curMaxC) maxTargetColByTab[tabName] = ch.col0 + 1;
         }
         outboundValueRanges.push(...coalesceRowChangesToBatchRanges(tabName, merge.outboundCellChanges));
       }
@@ -5888,6 +5977,8 @@ export async function pushSupabaseClientToSheet(clientName) {
         for (const n of merge.outboundNoteChanges) {
           const curMax = maxTargetRowByTab[tabName] || 0;
           if (n.row0 + 1 > curMax) maxTargetRowByTab[tabName] = n.row0 + 1;
+          const curMaxC = maxTargetColByTab[tabName] || 0;
+          if (n.col0 + 1 > curMaxC) maxTargetColByTab[tabName] = n.col0 + 1;
         }
         outboundNoteRequests.push(...buildUpdateCellsNoteRequests_(sheetTab.sheetId, merge.outboundNoteChanges));
       }
@@ -5924,11 +6015,11 @@ export async function pushSupabaseClientToSheet(clientName) {
       redisClient.del(`pulse:sheet_bridge_dirty:${key}`).catch(() => { });
     }
 
-    // Expand grid rows where Supabase grew beyond the Google Sheet grid height
+    // Expand grid rows / columns where Supabase grew beyond the Google Sheet dimensions
     const structuralBatch = [];
-    for (const [tName, reqMaxRow] of Object.entries(maxTargetRowByTab)) {
+    for (const [tName, props] of Object.entries(sheetBundle?.sheetPropsByTitle || {})) {
       if (PROTOTYPE_KEYS.has(tName)) continue;
-      const props = sheetBundle?.sheetPropsByTitle?.[tName];
+      const reqMaxRow = maxTargetRowByTab[tName] || 0;
       if (props && reqMaxRow > props.rowCount) {
         structuralBatch.push({
           insertDimension: {
@@ -5955,6 +6046,33 @@ export async function pushSupabaseClientToSheet(clientName) {
               canonicalDcTemplate: tmpl.canonicalDcTemplate,
             })
           );
+        }
+      }
+      const reqMaxCol = maxTargetColByTab[tName] || 0;
+      if (props && reqMaxCol > props.columnCount) {
+        const targetCols = tName === "Budget" ? Math.max(77, reqMaxCol) : reqMaxCol;
+        structuralBatch.push({
+          appendDimension: {
+            sheetId: props.sheetId,
+            dimension: "COLUMNS",
+            length: targetCols - props.columnCount,
+          },
+        });
+        if (tName === "Budget") {
+          for (const colIdx0 of [20, 35]) {
+            structuralBatch.push({
+              updateDimensionProperties: {
+                range: {
+                  sheetId: props.sheetId,
+                  dimension: "COLUMNS",
+                  startIndex: colIdx0,
+                  endIndex: colIdx0 + 1,
+                },
+                properties: { pixelSize: 180 },
+                fields: "pixelSize",
+              },
+            });
+          }
         }
       }
     }

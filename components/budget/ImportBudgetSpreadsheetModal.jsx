@@ -145,6 +145,46 @@ export default function ImportBudgetSpreadsheetModal({
     [items]
   );
 
+  const displayMonthLabels = useMemo(
+    () =>
+      Array.from({ length: 12 }, (_, idx) => {
+        const raw = fyMonthLabels?.[idx];
+        return raw ? String(raw) : `M${idx + 1}`;
+      }),
+    [fyMonthLabels]
+  );
+
+  const matchedMonthBySlot = useMemo(() => {
+    const map = new Map();
+    for (const m of matchedMonths || []) {
+      if (Number.isInteger(m?.fySlotIdx) && m.fySlotIdx >= 0 && m.fySlotIdx < 12) {
+        map.set(m.fySlotIdx, m);
+      }
+    }
+    return map;
+  }, [matchedMonths]);
+
+  const fmtAmount = (val) => {
+    const num = Number(val) || 0;
+    return formatMoney ? formatMoney(num) : num.toLocaleString("en-GB");
+  };
+
+  const getMissingDelPctTitle = (section) => {
+    if (section === "overview_revenue" || section === "overview_direct_costs") {
+      return "Not applicable to overview rows";
+    }
+    if (section === "contractor") {
+      return "Not in file — existing contractors keep their current delivery %; new contractors default to 100%";
+    }
+    if (section === "dividends") {
+      return "Not in file — keeps existing delivery % (defaults to 0% if new)";
+    }
+    if (section === "expense") {
+      return "Not in file — existing categories keep their current delivery %; new categories default to 0%";
+    }
+    return "Not specified in file";
+  };
+
   const summaryCounts = useMemo(() => {
     let expenses = 0;
     let contractors = 0;
@@ -202,7 +242,7 @@ export default function ImportBudgetSpreadsheetModal({
           clientId: String(selectedClient.clientId || "").trim(),
           fyIdx: selectedFyIdx,
           mode: importMode,
-          clearUnlisted,
+          clearUnlisted: importMode === "overwrite" && clearUnlisted,
           payload,
         }),
       });
@@ -248,8 +288,8 @@ export default function ImportBudgetSpreadsheetModal({
           background: "#ffffff",
           borderRadius: "10px",
           boxShadow: "0 20px 40px rgba(0, 0, 0, 0.22)",
-          width: "100%",
-          maxWidth: "860px",
+          width: items.length > 0 ? "96vw" : "100%",
+          maxWidth: items.length > 0 ? "1440px" : "860px",
           maxHeight: "90vh",
           display: "flex",
           flexDirection: "column",
@@ -402,12 +442,20 @@ export default function ImportBudgetSpreadsheetModal({
                 </select>
               </label>
 
-              <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", color: "#334155", cursor: "pointer" }}>
+              <label
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "6px",
+                  color: importMode === "fill_zeros_only" ? "#94a3b8" : "#334155",
+                  cursor: importMode === "fill_zeros_only" ? "not-allowed" : "pointer",
+                }}
+              >
                 <input
                   type="checkbox"
-                  checked={clearUnlisted}
+                  checked={importMode === "overwrite" && clearUnlisted}
                   onChange={(e) => setClearUnlisted(e.target.checked)}
-                  disabled={importing}
+                  disabled={importing || importMode === "fill_zeros_only"}
                 />
                 <span>Zero out unlisted expenses &amp; contractors in {activeFyLabel}</span>
               </label>
@@ -458,30 +506,157 @@ export default function ImportBudgetSpreadsheetModal({
                 </div>
               </div>
 
-              <div style={{ border: "1px solid #e2e8f0", borderRadius: "8px", overflowX: "auto", maxHeight: "340px", overflowY: "auto" }}>
-                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+              <div style={{ border: "1px solid #e2e8f0", borderRadius: "8px", overflowX: "auto", maxHeight: "min(52vh, 460px)", overflowY: "auto" }}>
+                <table style={{ width: "100%", minWidth: "1260px", borderCollapse: "separate", borderSpacing: 0, fontSize: "11.5px" }}>
                   <thead>
-                    <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#475569", position: "sticky", top: 0, zIndex: 2 }}>
-                      <th style={{ padding: "8px", textAlign: "center", width: "36px" }}>Import</th>
-                      <th style={{ padding: "8px 10px", textAlign: "left" }}>Line item</th>
-                      <th style={{ padding: "8px 10px", textAlign: "left", width: "210px" }}>Target section</th>
-                      <th style={{ padding: "8px 8px", textAlign: "right", width: "68px" }}>Del %</th>
-                      <th style={{ padding: "8px 10px", textAlign: "right", width: "110px" }}>{activeFyLabel} total</th>
+                    <tr style={{ background: "#f8fafc", color: "#475569" }}>
+                      <th
+                        style={{
+                          padding: "8px 6px",
+                          textAlign: "center",
+                          width: "42px",
+                          minWidth: "42px",
+                          maxWidth: "42px",
+                          boxSizing: "border-box",
+                          position: "sticky",
+                          top: 0,
+                          left: 0,
+                          zIndex: 4,
+                          background: "#f8fafc",
+                          borderBottom: "1px solid #e2e8f0",
+                        }}
+                      >
+                        Import
+                      </th>
+                      <th
+                        style={{
+                          padding: "8px 10px",
+                          textAlign: "left",
+                          minWidth: "175px",
+                          maxWidth: "230px",
+                          boxSizing: "border-box",
+                          position: "sticky",
+                          top: 0,
+                          left: "42px",
+                          zIndex: 4,
+                          background: "#f8fafc",
+                          borderBottom: "1px solid #e2e8f0",
+                          boxShadow: "2px 0 4px rgba(15, 23, 42, 0.06)",
+                        }}
+                      >
+                        Line item
+                      </th>
+                      <th
+                        style={{
+                          padding: "8px 8px",
+                          textAlign: "left",
+                          minWidth: "155px",
+                          width: "160px",
+                          position: "sticky",
+                          top: 0,
+                          zIndex: 2,
+                          background: "#f8fafc",
+                          borderBottom: "1px solid #e2e8f0",
+                        }}
+                      >
+                        Target section
+                      </th>
+                      <th
+                        style={{
+                          padding: "8px 6px",
+                          textAlign: "right",
+                          minWidth: "52px",
+                          width: "52px",
+                          whiteSpace: "nowrap",
+                          position: "sticky",
+                          top: 0,
+                          zIndex: 2,
+                          background: "#f8fafc",
+                          borderBottom: "1px solid #e2e8f0",
+                        }}
+                      >
+                        Del %
+                      </th>
+                      {displayMonthLabels.map((lbl, mIdx) => {
+                        const matched = matchedMonthBySlot.get(mIdx);
+                        const isMatched = Boolean(matched);
+                        const headerTitle =
+                          isMatched && matched.headerText && matched.headerText.toLowerCase() !== lbl.toLowerCase()
+                            ? `Mapped from "${matched.headerText}"`
+                            : isMatched
+                              ? lbl
+                              : `${lbl} was not found in the uploaded file (defaults to 0)`;
+                        return (
+                          <th
+                            key={mIdx}
+                            title={headerTitle}
+                            style={{
+                              padding: "8px 6px",
+                              textAlign: "right",
+                              minWidth: "68px",
+                              whiteSpace: "nowrap",
+                              borderLeft: "1px solid #e2e8f0",
+                              borderBottom: "1px solid #e2e8f0",
+                              position: "sticky",
+                              top: 0,
+                              zIndex: 2,
+                              background: "#f8fafc",
+                              color: isMatched ? "#475569" : "#94a3b8",
+                              fontStyle: isMatched ? "normal" : "italic",
+                            }}
+                          >
+                            {lbl}
+                          </th>
+                        );
+                      })}
+                      <th
+                        style={{
+                          padding: "8px 10px",
+                          textAlign: "right",
+                          minWidth: "92px",
+                          whiteSpace: "nowrap",
+                          position: "sticky",
+                          top: 0,
+                          right: 0,
+                          zIndex: 4,
+                          background: "#eef2f7",
+                          color: "#334155",
+                          borderLeft: "1px solid #cbd5e1",
+                          borderBottom: "1px solid #e2e8f0",
+                          boxShadow: "-2px 0 4px rgba(15, 23, 42, 0.06)",
+                        }}
+                      >
+                        {activeFyLabel} total
+                      </th>
                     </tr>
                   </thead>
                   <tbody>
                     {items.map((item) => {
                       const rowMuted = !item.included || item.section === "ignore";
+                      const rowBg = rowMuted ? "#f8fafc" : "#ffffff";
+                      const totalBg = rowMuted ? "#f1f5f9" : "#f8fafc";
                       return (
                         <tr
                           key={item.id}
                           style={{
-                            borderBottom: "1px solid #f1f5f9",
-                            background: rowMuted ? "#f8fafc" : "#ffffff",
-                            opacity: rowMuted ? 0.65 : 1,
+                            background: rowBg,
                           }}
                         >
-                          <td style={{ padding: "6px 8px", textAlign: "center" }}>
+                          <td
+                            style={{
+                              padding: "6px",
+                              textAlign: "center",
+                              width: "42px",
+                              minWidth: "42px",
+                              maxWidth: "42px",
+                              boxSizing: "border-box",
+                              position: "sticky",
+                              left: 0,
+                              zIndex: 1,
+                              background: rowBg,
+                              borderBottom: "1px solid #f1f5f9",
+                            }}
+                          >
                             <input
                               type="checkbox"
                               checked={item.included && item.section !== "ignore"}
@@ -492,15 +667,30 @@ export default function ImportBudgetSpreadsheetModal({
                               }
                             />
                           </td>
-                          <td style={{ padding: "6px 10px", fontWeight: 600, color: "#0f172a" }}>
+                          <td
+                            style={{
+                              padding: "6px 10px",
+                              fontWeight: 600,
+                              color: rowMuted ? "#94a3b8" : "#0f172a",
+                              minWidth: "175px",
+                              maxWidth: "230px",
+                              boxSizing: "border-box",
+                              position: "sticky",
+                              left: "42px",
+                              zIndex: 1,
+                              background: rowBg,
+                              borderBottom: "1px solid #f1f5f9",
+                              boxShadow: "2px 0 4px rgba(15, 23, 42, 0.06)",
+                            }}
+                          >
                             <div>{item.name}</div>
                             {item.matchedExisting && (
-                              <span style={{ fontSize: "10.5px", color: "#0369a1", fontWeight: 500 }}>
+                              <span style={{ fontSize: "10.5px", color: rowMuted ? "#94a3b8" : "#0369a1", fontWeight: 500 }}>
                                 Matches existing item
                               </span>
                             )}
                           </td>
-                          <td style={{ padding: "6px 10px" }}>
+                          <td style={{ padding: "6px 8px", borderBottom: "1px solid #f1f5f9" }}>
                             <select
                               value={item.section}
                               onChange={(e) => {
@@ -518,8 +708,9 @@ export default function ImportBudgetSpreadsheetModal({
                                 padding: "4px 6px",
                                 borderRadius: "5px",
                                 border: "1px solid #cbd5e1",
-                                fontSize: "12px",
+                                fontSize: "11.5px",
                                 background: "#fff",
+                                opacity: rowMuted ? 0.65 : 1,
                               }}
                             >
                               {sectionOptions.map((opt) => (
@@ -529,11 +720,63 @@ export default function ImportBudgetSpreadsheetModal({
                               ))}
                             </select>
                           </td>
-                          <td style={{ padding: "6px 8px", textAlign: "right", color: "#475569" }}>
+                          <td
+                            title={!item.hasDeliveryPctColumn ? getMissingDelPctTitle(item.section) : undefined}
+                            style={{
+                              padding: "6px",
+                              textAlign: "right",
+                              whiteSpace: "nowrap",
+                              color: rowMuted ? "#94a3b8" : "#475569",
+                              borderBottom: "1px solid #f1f5f9",
+                            }}
+                          >
                             {item.hasDeliveryPctColumn ? `${Math.round(item.deliveryPct)}%` : "—"}
                           </td>
-                          <td style={{ padding: "6px 10px", textAlign: "right", fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>
-                            {formatMoney ? formatMoney(item.total) : item.total.toLocaleString("en-GB")}
+                          {Array.from({ length: 12 }, (_, mIdx) => {
+                            const mv = Number(item.months?.[mIdx]) || 0;
+                            const isZero = Math.abs(mv) < 0.005;
+                            const hasCents = Math.abs(mv % 1) > 0.004;
+                            const cellTitle = !matchedMonthBySlot.has(mIdx)
+                              ? "Month not found in file (0)"
+                              : hasCents
+                                ? mv.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+                                : undefined;
+                            return (
+                              <td
+                                key={mIdx}
+                                title={cellTitle}
+                                style={{
+                                  padding: "6px",
+                                  textAlign: "right",
+                                  whiteSpace: "nowrap",
+                                  fontVariantNumeric: "tabular-nums",
+                                  borderLeft: "1px solid #f1f5f9",
+                                  borderBottom: "1px solid #f1f5f9",
+                                  color: rowMuted || isZero ? "#94a3b8" : "#1e293b",
+                                }}
+                              >
+                                {fmtAmount(mv)}
+                              </td>
+                            );
+                          })}
+                          <td
+                            style={{
+                              padding: "6px 10px",
+                              textAlign: "right",
+                              whiteSpace: "nowrap",
+                              fontWeight: 700,
+                              fontVariantNumeric: "tabular-nums",
+                              position: "sticky",
+                              right: 0,
+                              zIndex: 1,
+                              background: totalBg,
+                              borderLeft: "1px solid #cbd5e1",
+                              borderBottom: "1px solid #f1f5f9",
+                              boxShadow: "-2px 0 4px rgba(15, 23, 42, 0.06)",
+                              color: rowMuted ? "#94a3b8" : "#0f172a",
+                            }}
+                          >
+                            {fmtAmount(item.total)}
                           </td>
                         </tr>
                       );

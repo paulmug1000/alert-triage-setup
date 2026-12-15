@@ -108,6 +108,11 @@ export default function VATView({
   const activeClientIdRef = useRef("");
   activeClientIdRef.current = getClientId(selectedClient);
 
+  useEffect(() => {
+    setShowAllVatBillFys(false);
+    setShowOtherVatScheme(false);
+  }, [selectedClient?.clientId, selectedClient?.clientName]);
+
   // Sync client selection from managedClient or initialClient
   useEffect(() => {
     if (managedClient) {

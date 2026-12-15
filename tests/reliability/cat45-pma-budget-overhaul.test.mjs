@@ -402,7 +402,7 @@ test("Cat45-5: Security, test anchors, and UI invariants on pages/api/pma/budget
       viewSrc.includes("budget-exp-total-nondelivery") &&
       viewSrc.includes("bud_exp_del_gtot:") &&
       viewSrc.includes("bud_exp_nondel_gtot:") &&
-      viewSrc.includes("1 - parsePct(row[4]?.v)"),
+      viewSrc.includes("1 - parsePct(row[activeMetaCols.delCol]?.v)"),
     "BudgetView must use formatCleanFyLabel and render total rows for salaries, contractors, and delivery/non-delivery expenses"
   );
   assert.ok(
@@ -627,7 +627,7 @@ test("Cat45-7: salary rule Sheet Bridge formula projection, inbound guard, stack
   const projectorSrc = readRel("services/sheetBridge/sheetBridgeProjector.js");
   assert.ok(
     projectorSrc.includes("isBudgetSalaryTemplateFormula") &&
-      projectorSrc.includes('if(AND($C${rn}<=${colL}$1,OR($D${rn}>${colL}$1,$D${rn}="")),${numRc},"")'),
+      projectorSrc.includes('if(AND($${startL}${rn}<=${colL}$1,OR($${endL}${rn}>${colL}$1,$${endL}${rn}="")),${numRc},"")'),
     "sheetBridgeProjector must emit template-compatible formulas for _salaryRuleCells"
   );
   const bridgeSrc = readRel("services/clientSheetBridgeService.js");
@@ -713,18 +713,23 @@ test("Cat45-8: Budget tab is outbound-only on Bridge, heals sheet drift outbound
   ];
 
   const planExisting = planOutboundTabProtectionRequests_(sheetsExistingHard);
-  assert.equal(planExisting.requests.length, 2, "Only missing warningOnly overlays planned for Budget and KeyInfo");
+  assert.equal(planExisting.requests.length, 3, "Hides unhidden Budget tab + adds missing warningOnly overlays for Budget and KeyInfo");
+  const warnReqsExisting = planExisting.requests.filter((r) => r.addProtectedRange);
+  const hideReqsExisting = planExisting.requests.filter((r) => r.updateSheetProperties);
+  assert.equal(hideReqsExisting.length, 1);
+  assert.equal(warnReqsExisting.length, 2);
   assert.ok(
-    planExisting.requests.every(
+    warnReqsExisting.every(
       (r) =>
         r.addProtectedRange.protectedRange.warningOnly === true &&
         r.addProtectedRange.protectedRange.description.startsWith(PULSE_OUTBOUND_PROTECTION_PREFIX)
     )
   );
 
-  // Re-running after applying those warnings plans 0 requests
-  sheetsExistingHard[0].protectedRanges.push(planExisting.requests[0].addProtectedRange.protectedRange);
-  sheetsExistingHard[1].protectedRanges.push(planExisting.requests[1].addProtectedRange.protectedRange);
+  // Re-running after hiding Budget and applying those warnings plans 0 requests
+  sheetsExistingHard[0].properties.hidden = true;
+  sheetsExistingHard[0].protectedRanges.push(warnReqsExisting[0].addProtectedRange.protectedRange);
+  sheetsExistingHard[1].protectedRanges.push(warnReqsExisting[1].addProtectedRange.protectedRange);
   const planExistingAgain = planOutboundTabProtectionRequests_(sheetsExistingHard);
   assert.equal(planExistingAgain.requests.length, 0, "Protection planner is 100% idempotent");
 
@@ -755,12 +760,14 @@ test("Cat45-8: Budget tab is outbound-only on Bridge, heals sheet drift outbound
   sheetsDelivered[0].protectedRanges.push(hardDel, warnDel);
   assert.equal(planOutboundTabProtectionRequests_(sheetsDelivered).requests.length, 0);
 
-  // 4) Completely unprotected Budget/KeyInfo adds both hard + warning protections
+  // 4) Completely unprotected Budget/KeyInfo adds hide (for Budget) + hard + warning protections
   const planFresh = planOutboundTabProtectionRequests_([
     { properties: { sheetId: 301, title: "Budget", gridProperties: { rowCount: 300, columnCount: 55 } }, protectedRanges: [] },
     { properties: { sheetId: 302, title: "KeyInfo", gridProperties: { rowCount: 300, columnCount: 52 } }, protectedRanges: [] },
   ]);
-  assert.equal(planFresh.requests.length, 4, "Unprotected Budget and KeyInfo each receive hard + warning protections");
+  assert.equal(planFresh.requests.length, 5, "Unprotected Budget and KeyInfo receive hide (Budget) + hard + warning protections");
+  assert.equal(planFresh.requests.filter((r) => r.addProtectedRange).length, 4);
+  assert.equal(planFresh.requests.filter((r) => r.updateSheetProperties).length, 1);
 });
 
 test("Cat45-9: saveBudgetBatch preserves numeric drag-fill values on expense rows and reorderBudgetExpenseRows repositions safely", async () => {

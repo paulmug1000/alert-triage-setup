@@ -29,10 +29,15 @@ import { scheduleWaitUntil_ } from "./alertState.js";
 import { parseSheetDate, toInputDateFormat, toSheetDateFormat, stripSheetTextEscape } from "../utils/helpers.js";
 import {
   extractPayrollTaxTable,
+  filterSalaryIncreaseRulesForFy,
   formatBudgetDateDMmmYy,
+  formatCleanFyLabel,
+  isBudgetPerFyEnabled,
   normalizeBudgetCategoryName,
   parseBudgetDateToSerial,
 } from "../utils/budgetCalcHelper.js";
+import { loadTenantKeyInfo, computeFyCalendar } from "./tenantKeyInfoService.js";
+import { buildClientHeaderYmLookups } from "./phase8BridgeLayoutService.js";
 import {
   resolveSupabaseSheetContext,
   flushImmediateAndScheduleBackgroundClientRecomputes,
@@ -60,7 +65,6 @@ import {
   saveEmploymentAllowanceActualDirect,
   saveEmploymentAllowanceOpeningBalanceDirect,
 } from "./relationalWorkspaceService.js";
-import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { loadClientProfitShareContextForMonth } from "./profitShareContextHelper.js";
 
 export function colIdxToLetter(colIdx) {
@@ -675,6 +679,9 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
       // Employee amounts for this month
       let monthHasActuals = false;
       let monthHasForecastOverrides = false;
+      let monthBonusTotal = 0;
+      let monthBonusEmployees = 0;
+      let monthBonusItems = 0;
       const employeeAmounts = [];
 
       for (let i = 0; i < 50; i++) {
@@ -699,7 +706,7 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
           (v) => v !== undefined && v !== null && String(v).trim() !== ""
         );
 
-        const relEmp = relLookup?.employeesByRow?.get(emp.sheetRow) || null;
+        const relEmp = relLookup?.employeesByRow?.get(emp.sheetRow) || emp._relEmp || null;
         const fcOvMap =
           relEmp?.raw_scalars?._forecastOverrideMonths && typeof relEmp.raw_scalars._forecastOverrideMonths === "object"
             ? relEmp.raw_scalars._forecastOverrideMonths
@@ -761,11 +768,27 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
         const plannedIncreaseFteSalary = isPlannedIncrease && fcOvEntry?.effectiveFteSalary != null
           ? Number(fcOvEntry.effectiveFteSalary)
           : null;
+        const hasOneOffBonus = Boolean(
+          isForecastOverride && fcOvEntry?.hasOneOffBonus && Number(fcOvEntry?.bonusAmount) > 0
+        );
+        const bonusAmt = hasOneOffBonus ? Math.round((Number(fcOvEntry.bonusAmount) || 0) * 100) / 100 : 0;
+        const bonusBaseSal = hasOneOffBonus
+          ? Math.round((Number(fcOvEntry.baseSalary ?? Math.max(0, empSalaryNum - bonusAmt)) || 0) * 100) / 100
+          : 0;
+        const bonusItemsList = hasOneOffBonus && Array.isArray(fcOvEntry?.bonusItems) ? fcOvEntry.bonusItems : [];
+        const manualBaseSal =
+          isForecastOverride && fcOvEntry?.manualBaseSalary != null ? Number(fcOvEntry.manualBaseSalary) : null;
         const isManualForecastOverride = Boolean(
           isForecastOverride &&
             !isPlannedIncrease &&
+            !fcOvEntry?.managedByBonusOnly &&
             (!hasCommissionForecast || Math.abs(empSalaryNum - (commBase + commAmt)) >= 0.02)
         );
+        if (hasOneOffBonus) {
+          monthBonusTotal = Math.round((monthBonusTotal + bonusAmt) * 100) / 100;
+          monthBonusEmployees += 1;
+          monthBonusItems += bonusItemsList.length || Number(fcOvEntry?.bonusCount) || 1;
+        }
 
         employeeAmounts.push({
           employeeIndex: i,
@@ -778,6 +801,13 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
           isManualForecastOverride,
           isPlannedIncrease,
           plannedIncreaseFteSalary,
+          hasOneOffBonus,
+          bonusAmount: bonusAmt,
+          bonusFormatted: hasOneOffBonus ? formatSalaryTwoDecCurrency_(bonusAmt, monthCurrencySym) : "",
+          bonusBaseSalary: bonusBaseSal,
+          bonusBaseSalaryFormatted: hasOneOffBonus ? formatSalaryTwoDecCurrency_(bonusBaseSal, monthCurrencySym) : "",
+          bonusItems: bonusItemsList,
+          manualBaseSalary: manualBaseSal,
           hasCommissionForecast,
           commissionAmount: commAmt,
           commissionFormatted: hasCommissionForecast ? formatSalaryTwoDecCurrency_(commAmt, monthCurrencySym) : "",
@@ -850,11 +880,27 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
         const plannedIncreaseFteSalaryOv = isPlannedIncreaseOv && fcOvEntryOv?.effectiveFteSalary != null
           ? Number(fcOvEntryOv.effectiveFteSalary)
           : null;
+        const hasOneOffBonusOv = Boolean(
+          isForecastOverride && fcOvEntryOv?.hasOneOffBonus && Number(fcOvEntryOv?.bonusAmount) > 0
+        );
+        const bonusAmtOv = hasOneOffBonusOv ? Math.round((Number(fcOvEntryOv.bonusAmount) || 0) * 100) / 100 : 0;
+        const bonusBaseSalOv = hasOneOffBonusOv
+          ? Math.round((Number(fcOvEntryOv.baseSalary ?? Math.max(0, empSalaryNum - bonusAmtOv)) || 0) * 100) / 100
+          : 0;
+        const bonusItemsListOv = hasOneOffBonusOv && Array.isArray(fcOvEntryOv?.bonusItems) ? fcOvEntryOv.bonusItems : [];
+        const manualBaseSalOv =
+          isForecastOverride && fcOvEntryOv?.manualBaseSalary != null ? Number(fcOvEntryOv.manualBaseSalary) : null;
         const isManualOvOv = Boolean(
           isForecastOverride &&
             !isPlannedIncreaseOv &&
+            !fcOvEntryOv?.managedByBonusOnly &&
             (!hasCommOv || Math.abs(empSalaryNum - (commBaseOv + commAmtOv)) >= 0.02)
         );
+        if (hasOneOffBonusOv) {
+          monthBonusTotal = Math.round((monthBonusTotal + bonusAmtOv) * 100) / 100;
+          monthBonusEmployees += 1;
+          monthBonusItems += bonusItemsListOv.length || Number(fcOvEntryOv?.bonusCount) || 1;
+        }
         employeeAmounts.push({
           employeeIndex: oi,
           sheetRow: null,
@@ -865,6 +911,13 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
           isManualForecastOverride: isManualOvOv,
           isPlannedIncrease: isPlannedIncreaseOv,
           plannedIncreaseFteSalary: plannedIncreaseFteSalaryOv,
+          hasOneOffBonus: hasOneOffBonusOv,
+          bonusAmount: bonusAmtOv,
+          bonusFormatted: hasOneOffBonusOv ? formatSalaryTwoDecCurrency_(bonusAmtOv, monthCurrencySym) : "",
+          bonusBaseSalary: bonusBaseSalOv,
+          bonusBaseSalaryFormatted: hasOneOffBonusOv ? formatSalaryTwoDecCurrency_(bonusBaseSalOv, monthCurrencySym) : "",
+          bonusItems: bonusItemsListOv,
+          manualBaseSalary: manualBaseSalOv,
           hasCommissionForecast: hasCommOv,
           commissionAmount: commAmtOv,
           commissionFormatted: hasCommOv ? formatSalaryTwoDecCurrency_(commAmtOv, monthCurrencySym) : "",
@@ -917,6 +970,12 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
         netPaymentTotalsNum,
         summary,
         summaryNum,
+        oneOffBonusSummary: {
+          totalAmount: monthBonusTotal,
+          formattedTotal: formatSalaryTwoDecCurrency_(monthBonusTotal, monthCurrencySym),
+          employeeCount: monthBonusEmployees,
+          itemCount: monthBonusItems,
+        },
         employeeAmounts,
       });
     }
@@ -989,6 +1048,10 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
             : null,
       },
       inputsReadMode: usedRelReads ? "relational" : "grid",
+      oneOffBonusesActiveCount: months.reduce(
+        (sum, m) => sum + (Number(m?.oneOffBonusSummary?.itemCount) || 0),
+        0
+      ),
     };
 
     return result;
@@ -2645,6 +2708,8 @@ export async function previewPullBudgetSalaryIncreaseRules({
   masterSheetId = null,
   clientSheetId = null,
   clientName = "Client",
+  fyStartYm = "",
+  fyIdx = null,
 }) {
   if (!clientSheetId && !masterSheetId) {
     throw new Error("clientSheetId or masterSheetId is required.");
@@ -2662,7 +2727,7 @@ export async function previewPullBudgetSalaryIncreaseRules({
   }
   const supabase = getSupabaseAdmin();
 
-  const [nbRes, budRes, empRes] = await Promise.all([
+  const [nbRes, budRes, empRes, tki] = await Promise.all([
     supabase
       .from("pulse_nb_to_find")
       .select("budget_rollups")
@@ -2670,7 +2735,7 @@ export async function previewPullBudgetSalaryIncreaseRules({
       .maybeSingle(),
     supabase
       .from("pulse_budget_items")
-      .select("id, sheet_row_num, name, equiv_salary, section")
+      .select("id, sheet_row_num, fy_start_ym, name, equiv_salary, section")
       .eq("client_id", sbCtx.clientId)
       .eq("section", "salary")
       .range(0, 999),
@@ -2680,18 +2745,71 @@ export async function previewPullBudgetSalaryIncreaseRules({
       .eq("client_id", sbCtx.clientId)
       .order("sheet_row_num", { ascending: true })
       .range(0, 999),
+    loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
   ]);
   if (nbRes.error) throw new Error(`Failed loading budget salary rules: ${nbRes.error.message}`);
   if (budRes.error) throw new Error(`Failed loading budget employees: ${budRes.error.message}`);
   if (empRes.error) throw new Error(`Failed loading live employees: ${empRes.error.message}`);
 
-  const rawRules = Array.isArray(nbRes.data?.budget_rollups?.salaryIncreaseRules)
+  const allBudSalaryItems = budRes.data || [];
+  const allRawRules = Array.isArray(nbRes.data?.budget_rollups?.salaryIncreaseRules)
     ? nbRes.data.budget_rollups.salaryIncreaseRules
     : [];
+  const perFyListsEnabled = isBudgetPerFyEnabled(allBudSalaryItems, nbRes.data?.budget_rollups);
+
+  const budLookups = buildClientHeaderYmLookups({
+    rollups: { _budgetRollups: nbRes.data?.budget_rollups || {} },
+    tenantKeyInfo: tki || null,
+  });
+  const cal = tki?.bridgeFyCalendar || (tki?.fy_start_date ? computeFyCalendar(tki.fy_start_date, { fyCount: 3 }) : null);
+  const budHdrRow = nbRes.data?.budget_rollups?.rows?.["0"] || {};
+  const availableFys = [0, 1, 2].map((idx) => {
+    const startCol = idx === 0 ? 6 : idx === 1 ? 21 : 36;
+    const totalCol = idx === 0 ? 19 : idx === 1 ? 34 : 49;
+    const ym =
+      String(budLookups?.Budget?.colToYm?.get(startCol) || cal?.months?.[idx * 12]?.ym || "").trim();
+    const hdrLabel = formatCleanFyLabel(budHdrRow[String(totalCol)] || "", "");
+    const endYr = cal?.months?.[idx * 12 + 11]?.year ?? null;
+    const label = hdrLabel || (endYr ? `FY${String(endYr).slice(-2)}` : `FY${idx + 1}`);
+    const ruleCount = perFyListsEnabled
+      ? filterSalaryIncreaseRulesForFy(allRawRules, ym, true).length
+      : allRawRules.length;
+    const employeeCount = allBudSalaryItems.filter((b) => {
+      if (!String(b?.name || "").trim() && !(Number(b?.equiv_salary) > 0)) return false;
+      if (!perFyListsEnabled) return true;
+      return ym && String(b?.fy_start_ym || "").trim() === ym;
+    }).length;
+    return { fyIdx: idx, fyStartYm: ym, label, ruleCount, employeeCount };
+  });
+
+  const cleanRequestedYm = /^\d{4}-\d{2}$/.test(String(fyStartYm || "").trim())
+    ? String(fyStartYm).trim()
+    : "";
+  const reqIdx = fyIdx !== null && fyIdx !== undefined && fyIdx !== "" ? parseInt(fyIdx, 10) : null;
+  let selectedFyStartYm = "";
+  if (perFyListsEnabled) {
+    if (cleanRequestedYm && availableFys.some((f) => f.fyStartYm === cleanRequestedYm)) {
+      selectedFyStartYm = cleanRequestedYm;
+    } else if (Number.isInteger(reqIdx) && reqIdx >= 0 && reqIdx <= 2 && availableFys[reqIdx]?.fyStartYm) {
+      selectedFyStartYm = availableFys[reqIdx].fyStartYm;
+    } else {
+      const firstWithRules = availableFys.find((f) => f.ruleCount > 0);
+      selectedFyStartYm = firstWithRules?.fyStartYm || availableFys[0]?.fyStartYm || "";
+    }
+  } else {
+    selectedFyStartYm = cleanRequestedYm || availableFys[0]?.fyStartYm || "";
+  }
+
+  const rawRules = perFyListsEnabled
+    ? filterSalaryIncreaseRulesForFy(allRawRules, selectedFyStartYm, true)
+    : allRawRules;
+  const scopedBudItems = perFyListsEnabled
+    ? allBudSalaryItems.filter((b) => String(b?.fy_start_ym || "").trim() === selectedFyStartYm)
+    : allBudSalaryItems;
 
   const budById = new Map();
   const budByRow = new Map();
-  for (const b of budRes.data || []) {
+  for (const b of scopedBudItems) {
     if (b?.id) budById.set(String(b.id), b);
     const rn = Number(b?.sheet_row_num);
     if (Number.isInteger(rn)) budByRow.set(rn, b);
@@ -2808,6 +2926,9 @@ export async function previewPullBudgetSalaryIncreaseRules({
 
   return {
     success: true,
+    perFyListsEnabled,
+    availableFys,
+    selectedFyStartYm,
     sourceRules,
     totalSourceCount: rawRules.length,
   };

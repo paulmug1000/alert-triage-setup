@@ -57,6 +57,11 @@ const clientFilter =
   clientFlagIdx >= 0 && args[clientFlagIdx + 1]
     ? String(args[clientFlagIdx + 1]).trim().toLowerCase()
     : "";
+const tabFlagIdx = args.indexOf("--tab");
+const tabFilter =
+  tabFlagIdx >= 0 && args[tabFlagIdx + 1]
+    ? String(args[tabFlagIdx + 1]).trim()
+    : "";
 
 const { getSupabaseAdmin } = await import("../services/supabaseClient.js");
 const { getPrimaryRawGoogleClients } = await import("../services/sheetsClient.js");
@@ -122,7 +127,10 @@ async function main() {
     }
 
     try {
-      const res = await ensureOutboundOnlyTabProtections(rawSheets, sid, { dryRun: !apply });
+      const res = await ensureOutboundOnlyTabProtections(rawSheets, sid, {
+        dryRun: !apply,
+        ...(tabFilter ? { targetTabs: [tabFilter] } : {}),
+      });
       totalPlanned += res.plannedCount;
       totalApplied += res.appliedCount;
       const tabDesc = res.tabSummaries

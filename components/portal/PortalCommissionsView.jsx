@@ -137,21 +137,23 @@ export default function PortalCommissionsView({
     }
     const params = readPortalSearchParams();
     const sec = params.get("section");
-    if (sec === "agreements" || sec === "schedule") setSection(sec);
+    setSection(sec === "agreements" || sec === "schedule" ? sec : "agreements");
     const st = params.get("status");
-    if (st && ["all", "payable", "scheduled", "pipeline", "invoiced", "paid"].includes(st)) {
-      setStatusFilter(st);
-    }
+    setStatusFilter(
+      st && ["all", "payable", "scheduled", "pipeline", "invoiced", "paid"].includes(st) ? st : "all"
+    );
     const py = params.get("payee");
-    if (py) setPayeeFilter(py);
+    setPayeeFilter(py || "all");
     const mo = params.get("month");
-    if (mo) setMonthFilter(mo);
+    setMonthFilter(mo || "all");
     const q = params.get("q");
-    if (q !== null) setSearchTerm(q);
+    setSearchTerm(q || "");
     const sort = params.get("sort");
-    if (sort && ["monthAsc", "monthDesc", "amountDesc", "amountAsc", "payeeAsc", "payeeDesc"].includes(sort)) {
-      setSortBy(sort);
-    }
+    setSortBy(
+      sort && ["monthAsc", "monthDesc", "amountDesc", "amountAsc", "payeeAsc", "payeeDesc"].includes(sort)
+        ? sort
+        : "monthAsc"
+    );
     setUrlHydratedKey(hydrateKey);
   }, [syncUrl, hydrateKey]);
 

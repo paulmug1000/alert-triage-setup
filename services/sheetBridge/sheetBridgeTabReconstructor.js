@@ -28,6 +28,10 @@ import {
   rebuildReconPlAddsGridFromPeriods,
 } from "../relationalReconService.js";
 import {
+  BUDGET_FY_META_COLS,
+  getBudgetFyMetaCols,
+  isBudgetPerFyEnabled,
+  isPerFyBudgetSection,
   isBudgetSalaryTemplateFormula,
   isBudgetMakingUpCosTemplateFormula,
 } from "../../utils/budgetCalcHelper.js";
@@ -590,19 +594,39 @@ export function reconstructBridgeInputsTabFromBundle(
 
     applySparseRollupsToGrid_(valuesGrid, budR.rows || {}, { skipRow0: strictYmWindow });
 
+    const perFy = isBudgetPerFyEnabled(bundle.budgetItems || [], budR);
+    const fyStartYms = [
+      String(ymLookups?.Budget?.colToYm?.get(6) || "").trim(),
+      String(ymLookups?.Budget?.colToYm?.get(21) || "").trim(),
+      String(ymLookups?.Budget?.colToYm?.get(36) || "").trim(),
+    ];
+    const resolveBudItemFyIdx_ = (it) => {
+      const fyYm = String(it?.fy_start_ym || "").trim();
+      return fyYm ? fyStartYms.indexOf(fyYm) : -1;
+    };
+
     const usedBudRows = new Set();
+    const usedBudRowsByFy = [new Set(), new Set(), new Set()];
     const placedBudRowById = new Map();
     for (const it of bundle.budgetItems || []) {
       const rn = Number(it?.sheet_row_num);
       if (it?.sheet_row_num != null && Number.isInteger(rn) && BUDGET_SECTION_ROWS.has(rn)) {
-        usedBudRows.add(rn);
-        if (it.id) placedBudRowById.set(it.id, rn);
+        if (perFy && isPerFyBudgetSection(it?.section, rn)) {
+          const fIdx = resolveBudItemFyIdx_(it);
+          if (fIdx >= 0 && fIdx <= 2) {
+            usedBudRowsByFy[fIdx].add(rn);
+            if (it.id) placedBudRowById.set(it.id, rn);
+          }
+        } else {
+          usedBudRows.add(rn);
+          if (it.id) placedBudRowById.set(it.id, rn);
+        }
       }
     }
-    const claimFreeBudR_ = (minR, maxR) => {
+    const claimFreeBudR_ = (minR, maxR, targetSet) => {
       for (let r = minR; r <= maxR; r++) {
-        if (!usedBudRows.has(r) && BUDGET_SECTION_ROWS.has(r)) {
-          usedBudRows.add(r);
+        if (!targetSet.has(r) && BUDGET_SECTION_ROWS.has(r)) {
+          targetSet.add(r);
           return r;
         }
       }
@@ -628,10 +652,47 @@ export function reconstructBridgeInputsTabFromBundle(
     for (const it of sortItemsBySortOrder_(bundle.budgetItems || [])) {
       if (!it || placedBudRowById.has(it.id)) continue;
       if (it.sheet_row_num != null && Number.isInteger(Number(it.sheet_row_num)) && BUDGET_SECTION_ROWS.has(Number(it.sheet_row_num))) continue;
-      const bounds = BUD_UNPINNED_BOUNDS[String(it.section || "").trim().toLowerCase()];
+      const sec = String(it.section || "").trim().toLowerCase();
+      const bounds = BUD_UNPINNED_BOUNDS[sec];
       if (!bounds) continue;
-      const assigned = claimFreeBudR_(bounds[0], bounds[1]);
-      if (assigned !== null && it.id) placedBudRowById.set(it.id, assigned);
+      if (perFy && isPerFyBudgetSection(sec, null)) {
+        const fIdx = resolveBudItemFyIdx_(it);
+        if (fIdx >= 0 && fIdx <= 2) {
+          const assigned = claimFreeBudR_(bounds[0], bounds[1], usedBudRowsByFy[fIdx]);
+          if (assigned !== null && it.id) placedBudRowById.set(it.id, assigned);
+        }
+      } else {
+        const assigned = claimFreeBudR_(bounds[0], bounds[1], usedBudRows);
+        if (assigned !== null && it.id) placedBudRowById.set(it.id, assigned);
+      }
+    }
+
+    if (perFy) {
+      const perFyHdrs = [
+        [56, 20, "Name (FY2)"],
+        [56, 35, "Name (FY3)"],
+        [56, 67, "Equiv salary (FY2)"],
+        [56, 68, "Start (FY2)"],
+        [56, 69, "End (FY2)"],
+        [56, 70, "Del % (FY2)"],
+        [56, 71, "Cost/mth (FY2)"],
+        [56, 72, "Equiv salary (FY3)"],
+        [56, 73, "Start (FY3)"],
+        [56, 74, "End (FY3)"],
+        [56, 75, "Del % (FY3)"],
+        [56, 76, "Cost/mth (FY3)"],
+        [124, 20, "Contractor (FY2)"],
+        [124, 35, "Contractor (FY3)"],
+        [124, 70, "Del % (FY2)"],
+        [124, 75, "Del % (FY3)"],
+        [147, 20, "Category (FY2)"],
+        [147, 35, "Category (FY3)"],
+        [147, 70, "Del % (FY2)"],
+        [147, 75, "Del % (FY3)"],
+      ];
+      for (const [r0, c0, label] of perFyHdrs) {
+        setGridCellDirect_(valuesGrid, r0, c0, label);
+      }
     }
 
     for (const it of bundle.budgetItems || []) {
@@ -642,6 +703,21 @@ export function reconstructBridgeInputsTabFromBundle(
           : (it?.id && placedBudRowById.has(it.id) ? placedBudRowById.get(it.id) : NaN);
       const r0 = rowNum - 1;
       if (!BUDGET_SECTION_ROWS.has(rowNum)) continue;
+
+      const isPerFyItem = perFy && isPerFyBudgetSection(it?.section, rowNum);
+      const itemFyIdx = isPerFyItem ? resolveBudItemFyIdx_(it) : -1;
+      if (isPerFyItem && (itemFyIdx < 0 || itemFyIdx > 2)) continue;
+      const itemMetaCols = isPerFyItem ? getBudgetFyMetaCols(itemFyIdx, true) : getBudgetFyMetaCols(0, false);
+      const scalarTargetCol = (c) =>
+        c === 0
+          ? itemMetaCols.nameCol
+          : c === 1
+            ? itemMetaCols.equivCol
+            : c === 2
+              ? itemMetaCols.startCol
+              : c === 3
+                ? itemMetaCols.endCol
+                : itemMetaCols.delCol;
 
       const rawScalars = it.raw_scalars && typeof it.raw_scalars === "object" ? it.raw_scalars : {};
       const semMonthly =
@@ -679,9 +755,15 @@ export function reconstructBridgeInputsTabFromBundle(
         const k = String(c);
         const hasRaw = Object.prototype.hasOwnProperty.call(rawScalars, k);
         const val = hasRaw ? rawScalars[k] : useScalarFallback ? scalarFallback[c] : "";
-        if (isNonEmptyCell_(val)) setGridCellDirect_(valuesGrid, r0, c, val);
+        if (isNonEmptyCell_(val)) setGridCellDirect_(valuesGrid, r0, scalarTargetCol(c), val);
       }
-      for (const c of MONTHLY_48_COLS) {
+
+      const activeMonthCols = isPerFyItem
+        ? Array.from({ length: 12 }, (_, m) => itemMetaCols.monthStartCol + m)
+        : MONTHLY_48_COLS;
+      const activeMonthColSet = new Set(activeMonthCols);
+
+      for (const c of activeMonthCols) {
         const k = String(c);
         const colYm = ymLookups?.Budget?.colToYm?.get(c);
         const fStr =
@@ -697,13 +779,33 @@ export function reconstructBridgeInputsTabFromBundle(
         const val = Object.prototype.hasOwnProperty.call(monthlyValues, k) ? monthlyValues[k] : "";
         if (isNonEmptyCell_(val)) setGridCellDirect_(valuesGrid, r0, c, val);
       }
-      for (const b of YEAR_MONTH_BANDS) {
-        const tv = fyTotals[String(b.fyIndex)];
-        if (isNonEmptyCell_(tv)) setGridCellDirect_(valuesGrid, r0, b.totalCol, tv);
+      if (isPerFyItem) {
+        const tv = fyTotals[String(itemFyIdx + 1)];
+        if (isNonEmptyCell_(tv)) setGridCellDirect_(valuesGrid, r0, itemMetaCols.totalCol, tv);
+      } else {
+        for (const b of YEAR_MONTH_BANDS) {
+          const tv = fyTotals[String(b.fyIndex)];
+          if (isNonEmptyCell_(tv)) setGridCellDirect_(valuesGrid, r0, b.totalCol, tv);
+        }
       }
       for (const [k, nStr] of Object.entries(cellNotes)) {
         const c = parseInt(k, 10);
-        if (Number.isInteger(c) && c >= 0 && nStr) notesGrid[`${r0}:${c}`] = nStr;
+        if (!Number.isInteger(c) || c < 0 || !nStr) continue;
+        if (c <= 4) {
+          notesGrid[`${r0}:${scalarTargetCol(c)}`] = nStr;
+        } else if (!isPerFyItem || activeMonthColSet.has(c)) {
+          notesGrid[`${r0}:${c}`] = nStr;
+        }
+      }
+    }
+
+    if (perFy) {
+      for (const rn of [142, 143]) {
+        const delVal = valuesGrid[rn - 1]?.[4];
+        if (isNonEmptyCell_(delVal)) {
+          setGridCellDirect_(valuesGrid, rn - 1, 70, delVal);
+          setGridCellDirect_(valuesGrid, rn - 1, 75, delVal);
+        }
       }
     }
 

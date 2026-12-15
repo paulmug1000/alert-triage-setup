@@ -1203,6 +1203,11 @@ export async function savePortalJobDirect({
   );
   const isFixedRetainer = isRetainer && !isVarRetainer;
 
+  const workingJob = {
+    ...job,
+    ...(defaultDateConfirmedToday ? { dateConfirmed: defaultDateConfirmedToday } : {}),
+  };
+
   // BRANCH A: Creating new Confirmed Variable Retainer (or promoting Pipeline -> Confirmed)
   if (isTargetConfirmed && isVarRetainer && isEffectiveNewTarget) {
     let promoElig = null;
@@ -1348,10 +1353,6 @@ export async function savePortalJobDirect({
   }
 
   // BRANCH B: Variable Retainer tag preservation on Pipeline / existing Confirmed month
-  const workingJob = {
-    ...job,
-    ...(defaultDateConfirmedToday ? { dateConfirmed: defaultDateConfirmedToday } : {}),
-  };
   if (!isTargetConfirmed && isVarRetainer && !incomingAeTag) {
     workingJob.splitStr = formatVariableRetainerTag({
       seriesName: job.jobName || "",

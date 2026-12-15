@@ -2751,6 +2751,7 @@ export async function provisionNewClientSystem({
   const clientUrl = needsClientSheet ? (clientCopy.data.webViewLink || `https://docs.google.com/spreadsheets/d/${clientSheetId}/edit`) : "";
   const masterUrl = "";
   const reconUrl = "";
+  const now = new Date().toISOString();
   const sheetSyncedAt = now;
 
   // 4. Grant Editor Permissions on created paired Client Google Sheet (when enabled)
@@ -2808,7 +2809,6 @@ export async function provisionNewClientSystem({
   // 6-8. Control-plane Sheets enrollment retired in Phase 11 Stage 1 (Supabase clients table is authoritative).
 
   // 9. Seed Overview & Initial Tasks
-  const now = new Date().toISOString();
   const autoDoneTaskIds = new Set([
     ...(needsDriveFolder ? ["p1_drive_folder", "p1_duplicate_templates"] : []),
   ]);

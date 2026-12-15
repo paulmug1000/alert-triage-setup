@@ -4185,33 +4185,89 @@ export default function BudgetView({
               <>
                 <div style={{ overflowX: "auto" }}>
                   <table
+                    className="budget-salaries-table"
                     data-sum-currency={currencySymbol}
                     data-sum-thousands={thousandsSeparator}
                     data-sum-decimals="2"
                     style={{
                       width: "100%",
                       borderCollapse: "collapse",
-                      fontSize: "12px",
+                      fontSize: "var(--sal-font-size, 10.5px)",
                       fontFamily: "var(--font-pulse-sans)",
                     }}
                   >
                     <thead>
                       <tr style={{ background: "#312e81", color: "#ffffff" }}>
-                        <th style={{ padding: "8px 10px", textAlign: "left", minWidth: "200px" }}>Name</th>
-                        <th style={{ padding: "8px 8px", textAlign: "right", minWidth: "115px" }}>
+                        <th
+                          style={{
+                            padding: "6px 6px",
+                            textAlign: "left",
+                            fontSize: "var(--sal-header-font-size, 10px)",
+                            maxWidth: "var(--sal-name-max-w, 122px)",
+                          }}
+                        >
+                          Name
+                        </th>
+                        <th
+                          style={{
+                            padding: "6px var(--sal-cell-px, 3px)",
+                            textAlign: "right",
+                            fontSize: "var(--sal-header-font-size, 10px)",
+                            lineHeight: 1.15,
+                            whiteSpace: "normal",
+                          }}
+                        >
                           Equiv salary
                         </th>
-                        <th style={{ padding: "8px 6px", textAlign: "center", minWidth: "128px" }}>Start</th>
-                        <th style={{ padding: "8px 6px", textAlign: "center", minWidth: "128px" }}>End</th>
-                        <th style={{ padding: "8px 6px", textAlign: "center", width: "65px" }}>Del %</th>
-                        <th style={{ padding: "8px 8px", textAlign: "right", minWidth: "100px" }}>Cost/mth</th>
+                        <th
+                          style={{
+                            padding: "6px 2px",
+                            textAlign: "center",
+                            fontSize: "var(--sal-header-font-size, 10px)",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          Start
+                        </th>
+                        <th
+                          style={{
+                            padding: "6px 2px",
+                            textAlign: "center",
+                            fontSize: "var(--sal-header-font-size, 10px)",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          End
+                        </th>
+                        <th
+                          style={{
+                            padding: "6px 2px",
+                            textAlign: "center",
+                            width: "38px",
+                            fontSize: "var(--sal-header-font-size, 10px)",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          Del %
+                        </th>
+                        <th
+                          style={{
+                            padding: "6px var(--sal-cell-px, 3px)",
+                            textAlign: "right",
+                            fontSize: "var(--sal-header-font-size, 10px)",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          Cost/mth
+                        </th>
                         {fyCols.map((cIdx) => (
                           <th
                             key={cIdx}
                             style={{
-                              padding: "8px 6px",
+                              padding: "6px var(--sal-cell-px, 3px)",
                               textAlign: "right",
-                              minWidth: "85px",
+                              fontSize: "var(--sal-header-font-size, 10px)",
+                              whiteSpace: "nowrap",
                               borderLeft: "1px solid #4338ca",
                             }}
                           >
@@ -4220,9 +4276,10 @@ export default function BudgetView({
                         ))}
                         <th
                           style={{
-                            padding: "8px 8px",
+                            padding: "6px 4px",
                             textAlign: "right",
-                            minWidth: "95px",
+                            fontSize: "var(--sal-header-font-size, 10px)",
+                            whiteSpace: "nowrap",
                             background: "#1e1b4b",
                             borderLeft: "1px solid #4338ca",
                           }}
@@ -4232,8 +4289,8 @@ export default function BudgetView({
                         {isAdmin && (
                           <th
                             style={{
-                              padding: "8px 6px",
-                              width: "38px",
+                              padding: "6px 2px",
+                              width: "22px",
                               textAlign: "center",
                               background: "#1e1b4b",
                             }}
@@ -4278,6 +4335,8 @@ export default function BudgetView({
                               colIdx={0}
                               value={name}
                               align="left"
+                              compact={true}
+                              truncate={true}
                               isSelected={selectedExpCell?.sheetRow === sheetRow && selectedExpCell?.colIdx === 0}
                               editableOpts={getEditableOpts(sheetRow, 0, name)}
                               note={row[0]?.note || ""}
@@ -4293,6 +4352,7 @@ export default function BudgetView({
                               value={equivDisplay}
                               align="right"
                               isCurrency={true}
+                              compact={true}
                               formatDisplay={formatMoney2}
                               isSysAdmin={isSysAdmin}
                               isSelected={selectedExpCell?.sheetRow === sheetRow && selectedExpCell?.colIdx === 1}
@@ -4316,7 +4376,7 @@ export default function BudgetView({
                             <td
                               style={{
                                 position: "relative",
-                                padding: "3px 4px",
+                                padding: "2px 2px",
                                 textAlign: "center",
                                 borderRight: "1px solid #f1f5f9",
                                 whiteSpace: "nowrap",
@@ -4326,6 +4386,7 @@ export default function BudgetView({
                                 value={startMth}
                                 emptyLabel="Set date"
                                 isAdmin={isAdmin}
+                                compact={true}
                                 onCommit={(nextVal) => {
                                   if (nextVal !== startMth) {
                                     queueBatchSave([{ sheetRow, colIdx: 2, value: nextVal }], [], { immediate: true });
@@ -4345,7 +4406,7 @@ export default function BudgetView({
                             <td
                               style={{
                                 position: "relative",
-                                padding: "3px 4px",
+                                padding: "2px 2px",
                                 textAlign: "center",
                                 borderRight: "1px solid #f1f5f9",
                                 whiteSpace: "nowrap",
@@ -4355,6 +4416,7 @@ export default function BudgetView({
                                 value={endMth}
                                 emptyLabel="No end date"
                                 isAdmin={isAdmin}
+                                compact={true}
                                 onCommit={(nextVal) => {
                                   if (nextVal !== endMth) {
                                     queueBatchSave([{ sheetRow, colIdx: 3, value: nextVal }], [], { immediate: true });
@@ -4377,6 +4439,7 @@ export default function BudgetView({
                               value={delPct}
                               align="center"
                               isPercent={true}
+                              compact={true}
                               isSelected={selectedExpCell?.sheetRow === sheetRow && selectedExpCell?.colIdx === 4}
                               editableOpts={getEditableOpts(sheetRow, 4, delPct)}
                               note={row[4]?.note || ""}
@@ -4390,10 +4453,12 @@ export default function BudgetView({
                               data-sum-key={costPmDisplay ? `bud_sal_cpm:${selectedFyIdx}:${sheetRow}` : undefined}
                               data-sum-value={costPmDisplay ? costPmVal : undefined}
                               style={{
-                                padding: "5px 8px",
+                                padding: "var(--sal-cell-py, 4px) var(--sal-cell-px, 3px)",
                                 textAlign: "right",
                                 color: "#475569",
                                 background: "#f8fafc",
+                                fontSize: "var(--sal-num-font-size, 10px)",
+                                letterSpacing: "-0.015em",
                                 fontVariantNumeric: "tabular-nums",
                                 whiteSpace: "nowrap",
                               }}
@@ -4419,12 +4484,14 @@ export default function BudgetView({
                                   data-sum-key={cellDisplay ? `bud_sal:${selectedFyIdx}:${sheetRow}:${cIdx}` : undefined}
                                   data-sum-value={cellDisplay ? numVal : undefined}
                                   style={{
-                                    padding: "5px 6px",
+                                    padding: "var(--sal-cell-py, 4px) var(--sal-cell-px, 3px)",
                                     textAlign: "right",
                                     borderLeft: "1px solid #f1f5f9",
                                     background: hasIncrease ? "#eef2ff" : "transparent",
                                     color: hasIncrease ? "#312e81" : "#334155",
                                     fontWeight: hasIncrease ? 600 : 400,
+                                    fontSize: "var(--sal-num-font-size, 10px)",
+                                    letterSpacing: "-0.015em",
                                     fontVariantNumeric: "tabular-nums",
                                     whiteSpace: "nowrap",
                                   }}
@@ -4439,11 +4506,13 @@ export default function BudgetView({
                               data-sum-key={hasContent || (calcSalaryRow?.total || 0) > 0 ? `bud_sal_tot:${selectedFyIdx}:${sheetRow}` : undefined}
                               data-sum-value={hasContent || (calcSalaryRow?.total || 0) > 0 ? (calcSalaryRow?.total || 0) : undefined}
                               style={{
-                                padding: "5px 8px",
+                                padding: "var(--sal-cell-py, 4px) 4px",
                                 textAlign: "right",
                                 fontWeight: 700,
                                 background: "#f8fafc",
                                 borderLeft: "1px solid #e2e8f0",
+                                fontSize: "var(--sal-num-font-size, 10px)",
+                                letterSpacing: "-0.015em",
                                 fontVariantNumeric: "tabular-nums",
                                 whiteSpace: "nowrap",
                               }}
@@ -4452,7 +4521,7 @@ export default function BudgetView({
                             </td>
 
                             {isAdmin && (
-                              <td style={{ padding: "4px 6px", textAlign: "center", background: "#f8fafc", borderLeft: "1px solid #f1f5f9" }}>
+                              <td style={{ padding: "3px 2px", textAlign: "center", background: "#f8fafc", borderLeft: "1px solid #f1f5f9" }}>
                                 <button
                                   type="button"
                                   title={`Remove ${name || "employee"}`}
@@ -4468,9 +4537,9 @@ export default function BudgetView({
                                     border: "none",
                                     color: "#94a3b8",
                                     cursor: "pointer",
-                                    padding: "2px 5px",
+                                    padding: "2px 3px",
                                     borderRadius: "4px",
-                                    fontSize: "13px",
+                                    fontSize: "11px",
                                     lineHeight: 1,
                                   }}
                                   onMouseEnter={(e) => {
@@ -4493,24 +4562,66 @@ export default function BudgetView({
                       {/* ── Dividends Row (Row 119, 2 decimal places) ── */}
                       {matrix[118] && (
                         <tr style={{ background: "#fefce8", borderTop: "2px solid #fef08a", fontWeight: 600 }}>
-                          <td style={{ padding: "6px 10px", color: "#854d0e" }}>
-                            <span>{matrix[118][0]?.v || "Div in lieu of salary"}</span>
-                            <span
+                          <td
+                            style={{
+                              padding: "4px 6px",
+                              color: "#854d0e",
+                              maxWidth: "var(--sal-name-max-w, 122px)",
+                            }}
+                          >
+                            <div
                               style={{
-                                fontSize: "10px",
-                                background: "#fef08a",
-                                color: "#854d0e",
-                                padding: "1px 6px",
-                                borderRadius: "4px",
-                                marginLeft: "8px",
+                                display: "flex",
+                                flexWrap: "wrap",
+                                alignItems: "center",
+                                gap: "2px 4px",
+                                lineHeight: 1.2,
                               }}
                             >
-                              Dividends
-                            </span>
+                              <span>{matrix[118][0]?.v || "Div in lieu of salary"}</span>
+                              <span
+                                style={{
+                                  fontSize: "8.5px",
+                                  background: "#fef08a",
+                                  color: "#854d0e",
+                                  padding: "1px 4px",
+                                  borderRadius: "4px",
+                                }}
+                              >
+                                Dividends
+                              </span>
+                            </div>
                           </td>
-                          <td style={{ padding: "6px 8px", textAlign: "right", color: "#94a3b8" }}>—</td>
-                          <td style={{ padding: "6px 6px", textAlign: "center", color: "#94a3b8" }}>—</td>
-                          <td style={{ padding: "6px 6px", textAlign: "center", color: "#94a3b8" }}>—</td>
+                          <td
+                            style={{
+                              padding: "4px var(--sal-cell-px, 3px)",
+                              textAlign: "right",
+                              color: "#94a3b8",
+                              fontSize: "var(--sal-num-font-size, 10px)",
+                            }}
+                          >
+                            —
+                          </td>
+                          <td
+                            style={{
+                              padding: "4px 2px",
+                              textAlign: "center",
+                              color: "#94a3b8",
+                              fontSize: "var(--sal-num-font-size, 10px)",
+                            }}
+                          >
+                            —
+                          </td>
+                          <td
+                            style={{
+                              padding: "4px 2px",
+                              textAlign: "center",
+                              color: "#94a3b8",
+                              fontSize: "var(--sal-num-font-size, 10px)",
+                            }}
+                          >
+                            —
+                          </td>
 
                           {/* Del % (Col E) - Editable */}
                           <EditableGridCell
@@ -4519,6 +4630,7 @@ export default function BudgetView({
                             value={matrix[118][4]?.v || "0%"}
                             align="center"
                             isPercent={true}
+                            compact={true}
                             isSelected={selectedExpCell?.sheetRow === 119 && selectedExpCell?.colIdx === 4}
                             editableOpts={getEditableOpts(119, 4, matrix[118][4]?.v || "0%")}
                             note={matrix[118][4]?.note || ""}
@@ -4527,7 +4639,16 @@ export default function BudgetView({
                             }
                           />
 
-                          <td style={{ padding: "6px 8px", textAlign: "right", color: "#94a3b8" }}>—</td>
+                          <td
+                            style={{
+                              padding: "4px var(--sal-cell-px, 3px)",
+                              textAlign: "right",
+                              color: "#94a3b8",
+                              fontSize: "var(--sal-num-font-size, 10px)",
+                            }}
+                          >
+                            —
+                          </td>
 
                           {/* Monthly Dividend Cells - Editable (2 decimal places) */}
                           {fyCols.map((cIdx, mIdx) => {
@@ -4549,6 +4670,7 @@ export default function BudgetView({
                                 value={displayDiv}
                                 align="right"
                                 isCurrency={true}
+                                compact={true}
                                 formatDisplay={formatMoney2}
                                 isSysAdmin={isSysAdmin}
                                 isSelected={selectedExpCell?.sheetRow === 119 && selectedExpCell?.colIdx === cIdx}
@@ -4614,10 +4736,12 @@ export default function BudgetView({
                             data-sum-key={`bud_div_tot:${selectedFyIdx}`}
                             data-sum-value={fyCols.reduce((s, cIdx) => s + parseNum(matrix[118][cIdx]?.v), 0)}
                             style={{
-                              padding: "6px 8px",
+                              padding: "4px 4px",
                               textAlign: "right",
                               fontWeight: 700,
                               background: "#fef9c3",
+                              fontSize: "var(--sal-num-font-size, 10px)",
+                              letterSpacing: "-0.015em",
                               fontVariantNumeric: "tabular-nums",
                               whiteSpace: "nowrap",
                             }}
@@ -4652,21 +4776,45 @@ export default function BudgetView({
                               fontWeight: 700,
                             }}
                           >
-                            <td style={{ padding: "8px 10px" }}>Total salaries &amp; staff costs</td>
+                            <td
+                              style={{
+                                padding: "6px 6px",
+                                fontSize: "var(--sal-font-size, 10.5px)",
+                                lineHeight: 1.2,
+                                maxWidth: "var(--sal-name-max-w, 122px)",
+                                whiteSpace: "normal",
+                              }}
+                            >
+                              Total salaries &amp; staff costs
+                            </td>
                             <td
                               data-sum-key={`bud_sal_gtot_eq:${selectedFyIdx}`}
                               data-sum-value={totEquiv}
-                              style={{ padding: "8px 8px", textAlign: "right", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}
+                              style={{
+                                padding: "6px var(--sal-cell-px, 3px)",
+                                textAlign: "right",
+                                fontSize: "var(--sal-num-font-size, 10px)",
+                                letterSpacing: "-0.015em",
+                                fontVariantNumeric: "tabular-nums",
+                                whiteSpace: "nowrap",
+                              }}
                             >
                               {formatMoney2(totEquiv)}
                             </td>
-                            <td style={{ padding: "8px 6px" }} />
-                            <td style={{ padding: "8px 6px" }} />
-                            <td style={{ padding: "8px 6px" }} />
+                            <td style={{ padding: "6px 2px" }} />
+                            <td style={{ padding: "6px 2px" }} />
+                            <td style={{ padding: "6px 2px" }} />
                             <td
                               data-sum-key={`bud_sal_gtot_cpm:${selectedFyIdx}`}
                               data-sum-value={totCostPm}
-                              style={{ padding: "8px 8px", textAlign: "right", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}
+                              style={{
+                                padding: "6px var(--sal-cell-px, 3px)",
+                                textAlign: "right",
+                                fontSize: "var(--sal-num-font-size, 10px)",
+                                letterSpacing: "-0.015em",
+                                fontVariantNumeric: "tabular-nums",
+                                whiteSpace: "nowrap",
+                              }}
                             >
                               {formatMoney2(totCostPm)}
                             </td>
@@ -4676,9 +4824,11 @@ export default function BudgetView({
                                 data-sum-key={`bud_sal_gtot:${selectedFyIdx}:${mIdx}`}
                                 data-sum-value={mv}
                                 style={{
-                                  padding: "8px 6px",
+                                  padding: "6px var(--sal-cell-px, 3px)",
                                   textAlign: "right",
                                   borderLeft: "1px solid #c7d2fe",
+                                  fontSize: "var(--sal-num-font-size, 10px)",
+                                  letterSpacing: "-0.015em",
                                   fontVariantNumeric: "tabular-nums",
                                   whiteSpace: "nowrap",
                                 }}
@@ -4690,10 +4840,12 @@ export default function BudgetView({
                               data-sum-key={`bud_sal_gtot_fy:${selectedFyIdx}`}
                               data-sum-value={grandTotal}
                               style={{
-                                padding: "8px 8px",
+                                padding: "6px 4px",
                                 textAlign: "right",
                                 background: "#e0e7ff",
                                 borderLeft: "1px solid #a5b4fc",
+                                fontSize: "var(--sal-num-font-size, 10px)",
+                                letterSpacing: "-0.015em",
                                 fontVariantNumeric: "tabular-nums",
                                 whiteSpace: "nowrap",
                               }}
@@ -7384,6 +7536,38 @@ export default function BudgetView({
           handleServerPayloadApplied(data, `Imported ${count} budget row${count === 1 ? "" : "s"} into ${activeFyLabel}`);
         }}
       />
+
+      <style jsx>{`
+        .budget-salaries-table {
+          --sal-font-size: 10.5px;
+          --sal-num-font-size: 10px;
+          --sal-header-font-size: 10px;
+          --sal-date-font-size: 10px;
+          --sal-cell-py: 4px;
+          --sal-cell-px: 3px;
+          --sal-name-max-w: 122px;
+        }
+        @media (max-width: 1400px) {
+          .budget-salaries-table {
+            --sal-font-size: 10px;
+            --sal-num-font-size: 9.5px;
+            --sal-header-font-size: 9.5px;
+            --sal-date-font-size: 9.5px;
+            --sal-cell-px: 2.5px;
+            --sal-name-max-w: 108px;
+          }
+        }
+        @media (max-width: 1310px) {
+          .budget-salaries-table {
+            --sal-font-size: 9.5px;
+            --sal-num-font-size: 9px;
+            --sal-header-font-size: 9px;
+            --sal-date-font-size: 9px;
+            --sal-cell-px: 2px;
+            --sal-name-max-w: 96px;
+          }
+        }
+      `}</style>
     </div>
   );
 }
@@ -7562,6 +7746,9 @@ function EditableGridCell({
   value,
   align = "left",
   isCurrency = false,
+  isPercent = false,
+  compact = false,
+  truncate = false,
   formatDisplay = null,
   isSysAdmin = false,
   editableOpts,
@@ -7580,6 +7767,13 @@ function EditableGridCell({
   const [isCellHovered, setIsCellHovered] = useState(false);
   const isEditingCell = Boolean(editableOpts?.isEditable && editableOpts?.isEditing);
   const selectAllOnFocus = editableOpts?.selectAllOnFocus !== false;
+
+  const isNumeric = isCurrency || isPercent;
+  const cellPadding = compact ? "var(--sal-cell-py, 4px) var(--sal-cell-px, 3px)" : "5px 8px";
+  const cellFontSize = compact
+    ? (isNumeric ? "var(--sal-num-font-size, 10px)" : "var(--sal-font-size, 10.5px)")
+    : "12px";
+  const cellLetterSpacing = compact && isCurrency ? "-0.015em" : undefined;
 
   useEffect(() => {
     if (!isEditingCell || !inputRef.current) return;
@@ -7611,21 +7805,39 @@ function EditableGridCell({
     return value;
   })();
 
+  const renderedContent =
+    compact && truncate ? (
+      <div
+        style={{
+          maxWidth: "var(--sal-name-max-w, 122px)",
+          overflow: "hidden",
+          textOverflow: "ellipsis",
+          whiteSpace: "nowrap",
+        }}
+      >
+        {displayValue}
+      </div>
+    ) : (
+      displayValue
+    );
+
   if (!editableOpts || !editableOpts.isEditable) {
     return (
       <td
         {...(sumProps || {})}
+        title={compact && truncate && displayValue ? String(displayValue) : undefined}
         style={{
           position: "relative",
-          padding: "5px 8px",
+          padding: cellPadding,
           textAlign: align,
-          fontSize: "12px",
+          fontSize: cellFontSize,
+          letterSpacing: cellLetterSpacing,
           borderRight: "1px solid #f1f5f9",
           whiteSpace: "nowrap",
-          fontVariantNumeric: isCurrency ? "tabular-nums" : undefined,
+          fontVariantNumeric: isNumeric ? "tabular-nums" : undefined,
         }}
       >
-        {displayValue}
+        {renderedContent}
         <CellNoteIndicator note={note} onClick={onNoteClick} />
       </td>
     );
@@ -7635,7 +7847,7 @@ function EditableGridCell({
 
   if (isSaving) {
     return (
-      <td style={{ position: "relative", padding: "5px 8px", textAlign: align, background: "#fef9c3", borderRight: "1px solid #fde047" }}>
+      <td style={{ position: "relative", padding: cellPadding, textAlign: align, background: "#fef9c3", borderRight: "1px solid #fde047" }}>
         <Spinner size={12} color="#ca8a04" />
       </td>
     );
@@ -7643,11 +7855,12 @@ function EditableGridCell({
 
   if (isEditing) {
     return (
-      <td style={{ position: "relative", padding: "2px", textAlign: align, background: "#eff6ff" }}>
+      <td style={{ position: "relative", padding: compact ? "1px 2px" : "2px", textAlign: align, background: "#eff6ff" }}>
         <input
           ref={inputRef}
           data-pma-sum-ignore="true"
           type="text"
+          size={1}
           value={editValue}
           autoFocus
           onMouseDown={() => onInteraction?.()}
@@ -7675,8 +7888,9 @@ function EditableGridCell({
           }}
           style={{
             width: "100%",
-            fontSize: "12px",
-            padding: "3px 5px",
+            minWidth: 0,
+            fontSize: cellFontSize,
+            padding: compact ? "2px 3px" : "3px 5px",
             border: "1px solid #3b82f6",
             borderRadius: "3px",
             textAlign: align,
@@ -7695,6 +7909,8 @@ function EditableGridCell({
       : displayValue !== ""
         ? "transparent"
         : "#fafafa";
+
+  const baseHoverTitle = onSelectCell ? "Click to select, double-click or press Enter to edit" : "Click to edit";
 
   return (
     <td
@@ -7722,23 +7938,24 @@ function EditableGridCell({
         setIsCellHovered(false);
         e.currentTarget.style.backgroundColor = defaultBg;
       }}
-      title={onSelectCell ? "Click to select, double-click or press Enter to edit" : "Click to edit"}
+      title={compact && truncate && displayValue ? `${displayValue} — ${baseHoverTitle}` : baseHoverTitle}
       style={{
         position: "relative",
-        padding: "5px 8px",
+        padding: cellPadding,
         textAlign: align,
-        fontSize: "12px",
+        fontSize: cellFontSize,
+        letterSpacing: cellLetterSpacing,
         borderRight: "1px solid #f1f5f9",
         outline: isSelected ? "2px solid #2563eb" : isInFillRange ? "1px dashed #2563eb" : "none",
         outlineOffset: "-2px",
         cursor: "pointer",
         whiteSpace: "nowrap",
-        fontVariantNumeric: isCurrency ? "tabular-nums" : undefined,
+        fontVariantNumeric: isNumeric ? "tabular-nums" : undefined,
         background: defaultBg,
         transition: "background 0.1s ease",
       }}
     >
-      {displayValue}
+      {renderedContent}
       <CellNoteIndicator note={note} onClick={onNoteClick} showAddOnHover={Boolean(editableOpts?.isEditable)} />
       {fillHandleProps && (isSelected || isCellHovered) && (
         <span
@@ -7765,15 +7982,189 @@ function EditableGridCell({
 // ─────────────────────────────────────────────────────────────────────────────
 // SALARY DATE CELL (DISPLAYS CLEAN "No end date" / "Set date" BADGE WHEN BLANK)
 // ─────────────────────────────────────────────────────────────────────────────
-function BudgetDateCell({ value = "", emptyLabel = "No end date", onCommit, isAdmin = false }) {
+function BudgetDateCell({ value = "", emptyLabel = "No end date", onCommit, isAdmin = false, compact = false }) {
   const [picking, setPicking] = useState(false);
   const pickerWrapperRef = useRef(null);
 
+  const openPicker = () => {
+    setPicking(true);
+    setTimeout(() => {
+      const inp = pickerWrapperRef.current?.querySelector('input[type="date"]');
+      if (inp) {
+        inp.focus();
+        try {
+          if (typeof inp.showPicker === "function") inp.showPicker();
+        } catch { }
+      }
+    }, 20);
+  };
+
   if (!isAdmin) {
     return (
-      <span style={{ color: value ? "#1e293b" : "#94a3b8", fontSize: "12px" }}>
+      <span
+        style={{
+          color: value ? "#1e293b" : "#94a3b8",
+          fontSize: compact ? "var(--sal-date-font-size, 10px)" : "12px",
+          whiteSpace: "nowrap",
+        }}
+      >
         {value || emptyLabel}
       </span>
+    );
+  }
+
+  if (compact) {
+    return (
+      <div
+        ref={pickerWrapperRef}
+        style={{
+          position: "relative",
+          display: "inline-flex",
+          alignItems: "center",
+          justifyContent: "center",
+          gap: "1px",
+          maxWidth: "100%",
+        }}
+      >
+        {value ? (
+          <>
+            <button
+              type="button"
+              onClick={openPicker}
+              title="Click to edit date"
+              style={{
+                padding: "2px 4px",
+                fontSize: "var(--sal-date-font-size, 10px)",
+                lineHeight: 1.2,
+                border: "1px solid #e2e8f0",
+                borderRadius: "4px",
+                background: "#ffffff",
+                color: "#1e293b",
+                cursor: "pointer",
+                whiteSpace: "nowrap",
+                fontVariantNumeric: "tabular-nums",
+              }}
+            >
+              {value}
+            </button>
+            <button
+              type="button"
+              title={`Clear (${emptyLabel.toLowerCase()})`}
+              onClick={(e) => {
+                e.stopPropagation();
+                setPicking(false);
+                onCommit?.("");
+              }}
+              style={{
+                background: "none",
+                border: "none",
+                color: "#94a3b8",
+                cursor: "pointer",
+                padding: "0 1px",
+                fontSize: "11px",
+                lineHeight: 1,
+              }}
+            >
+              ×
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            onClick={openPicker}
+            title="Click to select a date"
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              padding: "2px 4px",
+              borderRadius: "4px",
+              border: "1px dashed #cbd5e1",
+              background: "#f8fafc",
+              color: "#94a3b8",
+              fontSize: "var(--sal-date-font-size, 10px)",
+              lineHeight: 1.2,
+              cursor: "pointer",
+              whiteSpace: "nowrap",
+            }}
+          >
+            {emptyLabel}
+          </button>
+        )}
+
+        {picking && (
+          <div
+            style={{
+              position: "absolute",
+              top: "calc(100% / 2)",
+              left: "calc(100% / 2)",
+              transform: "translate(-50%, -50%)",
+              zIndex: 30,
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "3px",
+              padding: "3px 4px",
+              background: "#ffffff",
+              border: "1px solid #3b82f6",
+              borderRadius: "5px",
+              boxShadow: "0 6px 16px rgba(15, 23, 42, 0.16)",
+            }}
+          >
+            <DateInput
+              value={value}
+              outputFormat="sheet"
+              autoFocus
+              onChange={(e, formatted) => {
+                const nextVal = formatted || e?.target?.value || "";
+                onCommit?.(nextVal);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setPicking(false);
+                }
+              }}
+              onBlur={() => {
+                setTimeout(() => {
+                  if (!pickerWrapperRef.current?.contains(document.activeElement)) {
+                    setPicking(false);
+                  }
+                }, 150);
+              }}
+              style={{
+                width: "112px",
+                padding: "2px 4px",
+                fontSize: "11px",
+                border: "1px solid #cbd5e1",
+                borderRadius: "4px",
+                background: "#ffffff",
+                textAlign: "center",
+                boxSizing: "border-box",
+              }}
+            />
+            <button
+              type="button"
+              title="Done"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setPicking(false)}
+              style={{
+                background: "#eff6ff",
+                border: "1px solid #bfdbfe",
+                color: "#1d4ed8",
+                borderRadius: "3px",
+                padding: "2px 5px",
+                fontSize: "10.5px",
+                fontWeight: 700,
+                lineHeight: 1.1,
+                cursor: "pointer",
+              }}
+            >
+              ✓
+            </button>
+          </div>
+        )}
+      </div>
     );
   }
 
@@ -7834,18 +8225,7 @@ function BudgetDateCell({ value = "", emptyLabel = "No end date", onCommit, isAd
   return (
     <button
       type="button"
-      onClick={() => {
-        setPicking(true);
-        setTimeout(() => {
-          const inp = pickerWrapperRef.current?.querySelector('input[type="date"]');
-          if (inp) {
-            inp.focus();
-            try {
-              if (typeof inp.showPicker === "function") inp.showPicker();
-            } catch { }
-          }
-        }, 20);
-      }}
+      onClick={openPicker}
       title="Click to select a date"
       style={{
         display: "inline-flex",

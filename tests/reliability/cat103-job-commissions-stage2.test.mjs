@@ -184,6 +184,31 @@ function withMockedFrontendLoader(fn) {
                 isVariableRetainer: false,
                 instalmentCount: 1,
               },
+              {
+                id: "agr-ssr-2",
+                jobId: "job-ssr-2",
+                retainerSeriesId: "ser-ssr-2",
+                tabType: "confirmed",
+                payeeType: "contractor",
+                payeeDisplayName: "Noughts & Ones",
+                calcBasis: "pct_fee_revenue",
+                ratePct: 0.1,
+                fixedAmount: 0,
+                calculatedTotal: 250,
+                paymentTrigger: "on_client_payment",
+                retainerDurationMode: "ongoing",
+                source: "manual",
+                customerName: "Beta Co",
+                jobName: "Monthly Support",
+                projectCode: "RET-2",
+                jobRevenue: 2500,
+                jobStartDate: "2026-11-01",
+                jobEndDate: "No end date",
+                jobNoEndDate: true,
+                isRetainer: true,
+                isVariableRetainer: false,
+                instalmentCount: 1,
+              },
             ],
             instalments: [
               {
@@ -196,9 +221,30 @@ function withMockedFrontendLoader(fn) {
                 payeeDisplayName: "Noughts & Ones",
                 customerName: "Alpha Ltd",
                 jobName: "Website Rebuild",
+                jobRevenue: 5000,
+                isRetainer: false,
+                isVariableRetainer: false,
                 effectiveAmount: 500,
                 likelihoodPct: 1,
                 status: "payable",
+              },
+              {
+                id: "inst-ssr-2",
+                commissionId: "agr-ssr-2",
+                jobId: "job-ssr-2",
+                retainerSeriesId: "ser-ssr-2",
+                scheduledYm: "2027-01",
+                paymentDate: "2027-01-31",
+                payeeType: "contractor",
+                payeeDisplayName: "Noughts & Ones",
+                customerName: "Beta Co",
+                jobName: "Monthly Support",
+                jobRevenue: 2500,
+                isRetainer: true,
+                isVariableRetainer: false,
+                effectiveAmount: 250,
+                likelihoodPct: 1,
+                status: "scheduled",
               },
             ],
             deals: [],
@@ -445,6 +491,14 @@ test("Cat103: loadClientCommissionsPayload builds seriesTotalsBySeriesId, collap
   const stdJobAgr = standardView.agreements.find((a) => a.jobId === standardJobId);
   assert.equal(stdJobAgr.jobRevenue, 20000);
   assert.equal(stdJobAgr.isRetainer, false);
+  const stdSeriesInst = standardView.instalments.find((i) => i.commissionId === agrSeriesId);
+  assert.equal(stdSeriesInst.isRetainer, true);
+  assert.equal(stdSeriesInst.isVariableRetainer, true);
+  assert.equal(stdSeriesInst.jobRevenue, 5000);
+  const stdJobInst = standardView.instalments.find((i) => i.commissionId === agrJobId);
+  assert.equal(stdJobInst.isRetainer, false);
+  assert.equal(stdJobInst.isVariableRetainer, false);
+  assert.equal(stdJobInst.jobRevenue, 20000);
 });
 
 test("Cat103: PMA page title and Portal URL state support commissions", async () => {
@@ -498,6 +552,24 @@ test("Cat103: Stage 2 UI components render cleanly via SSR", () => {
       })
     );
 
+    const pmaScheduleHtml = ReactDOMServer.renderToStaticMarkup(
+      React.createElement(CommissionsView, {
+        allOutgoingsClients: [{ clientId: "11111111-1111-4111-8111-111111111111", clientName: "Acme Studio" }],
+        managedClient: { clientId: "11111111-1111-4111-8111-111111111111", clientName: "Acme Studio" },
+        styles: { button: {}, buttonSecondary: {} },
+        initialTab: "instalments",
+      })
+    );
+
+    const portalScheduleHtml = ReactDOMServer.renderToStaticMarkup(
+      React.createElement(PortalCommissionsView, {
+        clientId: "11111111-1111-4111-8111-111111111111",
+        clientName: "Acme Studio",
+        syncUrl: false,
+        initialSection: "schedule",
+      })
+    );
+
     const modalHtml = ReactDOMServer.renderToStaticMarkup(
       React.createElement(JobCommissionsModal, {
         isOpen: true,
@@ -527,7 +599,7 @@ test("Cat103: Stage 2 UI components render cleanly via SSR", () => {
       })
     );
 
-    return { pmaNoClientHtml, pmaWithClientHtml, portalStandardHtml, portalRestrictedHtml, modalHtml };
+    return { pmaNoClientHtml, pmaWithClientHtml, pmaScheduleHtml, portalStandardHtml, portalScheduleHtml, portalRestrictedHtml, modalHtml };
   });
 
   assert.match(htmlResults.pmaNoClientHtml, /Commissions/);
@@ -537,10 +609,18 @@ test("Cat103: Stage 2 UI components render cleanly via SSR", () => {
   assert.match(htmlResults.pmaWithClientHtml, /5-Nov-26/);
   assert.match(htmlResults.pmaWithClientHtml, /31-Dec-26/);
   assert.match(htmlResults.pmaWithClientHtml, /1 instalment<\/div>/);
+  assert.match(htmlResults.pmaWithClientHtml, />Project<\/span>.*£5,000/s);
+  assert.match(htmlResults.pmaWithClientHtml, />Retainer<\/span>.*£2,500/s);
+  assert.match(htmlResults.pmaScheduleHtml, /£5,000.*>Project<\/span>/s);
+  assert.match(htmlResults.pmaScheduleHtml, /£2,500.*>Retainer<\/span>/s);
   assert.match(htmlResults.portalStandardHtml, /Job &amp; customer.*Revenue.*Start date.*End date.*Stage.*Payee.*Basis &amp; rate.*Retainer rule.*Payment trigger/s);
   assert.match(htmlResults.portalStandardHtml, /5-Nov-26/);
   assert.match(htmlResults.portalStandardHtml, /31-Dec-26/);
   assert.match(htmlResults.portalStandardHtml, /1 instalment<\/div>/);
+  assert.match(htmlResults.portalStandardHtml, />Project<\/span>.*£5,000/s);
+  assert.match(htmlResults.portalStandardHtml, />Retainer<\/span>.*£2,500/s);
+  assert.match(htmlResults.portalScheduleHtml, /£5,000.*>Project<\/span>/s);
+  assert.match(htmlResults.portalScheduleHtml, /£2,500.*>Retainer<\/span>/s);
   assert.match(htmlResults.modalHtml, /Job commissions|Brand Sprint/);
   assert.match(htmlResults.modalHtml, /Fee revenue/);
   assert.match(htmlResults.modalHtml, /Direct costs/);
@@ -642,10 +722,18 @@ test("Cat103: Rule 11/13/15 security & UI invariants across Stage 2 files", asyn
   assert.ok(jobCommModalSrc.includes('WebkitOverflowScrolling: "touch"'), "JobCommissionsModal must enable touch scrolling");
 
   // Verify layout & responsiveness fixes across Portal & PMA Commissions
-  assert.ok(portalCommissionSrc.includes('useState("agreements")'), "PortalCommissionsView must default to Agreements by deal");
+  assert.ok(
+    portalCommissionSrc.includes('initialSection = "agreements"') &&
+      portalCommissionSrc.includes('useState(initialSection === "schedule" ? "schedule" : "agreements")'),
+    "PortalCommissionsView must default to Agreements by deal"
+  );
   assert.ok(portalCommissionSrc.includes(".portal-mobile-card-list {\n          display: none;"), "PortalCommissionsView must hide mobile card list on desktop");
   const pmaCommSrc = fs.readFileSync(path.join(ROOT, "components/CommissionsView.jsx"), "utf8");
-  assert.ok(pmaCommSrc.includes('useState("agreements")'), "CommissionsView must default to Agreements by deal");
+  assert.ok(
+    pmaCommSrc.includes('initialTab = "agreements"') &&
+      pmaCommSrc.includes('useState(\n    initialTab === "instalments" || initialTab === "settings" ? initialTab : "agreements"\n  )'),
+    "CommissionsView must default to Agreements by deal"
+  );
   assert.ok(pmaCommSrc.includes(".pma-comm-defaults-grid"), "CommissionsView must define responsive Defaults & aliases grid styles");
   assert.ok(pmaCommSrc.includes("<JobDetailModal"), "CommissionsView must support opening JobDetailModal directly");
   assert.ok(portalJobsSrc.includes("modalOnly = false"), "PortalJobsView must support modalOnly direct job modal rendering");

@@ -229,7 +229,6 @@ export default function PortalJobsView({
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteJobPrompt, setDeleteJobPrompt] = useState(null); // null or job object pending delete confirmation
   const [saveError, setSaveError] = useState(null);
-  const [underAllocationPrompt, setUnderAllocationPrompt] = useState(null); // null or { message }
   const [optimisticJobs, setOptimisticJobs] = useState({}); // { [key]: job }
   const [enableSplit, setEnableSplit] = useState(false);
   const [lockedMonths, setLockedMonths] = useState({});
@@ -336,10 +335,6 @@ export default function PortalJobsView({
 
   useModalEscape(Boolean(deleteJobPrompt), () => setDeleteJobPrompt(null), {
     isSaving: Boolean(isDeleting),
-    priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
-  });
-
-  useModalEscape(Boolean(underAllocationPrompt), () => setUnderAllocationPrompt(null), {
     priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
   });
 
@@ -2369,7 +2364,7 @@ export default function PortalJobsView({
     }
   };
 
-  const handleSaveJob = async (e, bypassUnderAllocationWarning = false) => {
+  const handleSaveJob = async (e) => {
     if (e && typeof e.preventDefault === "function") e.preventDefault();
     if (isReadOnly) return;
     if (!editingJob.client?.trim() || !editingJob.jobName?.trim()) {
@@ -2431,7 +2426,7 @@ export default function PortalJobsView({
       return;
     }
 
-    // Over-allocation & under-allocation checks
+    // Over-allocation checks
     const parsedRev = parseMoney(editingJob.revenue, thousandsSeparator);
     const jobRevenue = isNaN(parsedRev) ? 0 : parsedRev;
     const isConfirmedForRech = editingJob.type === "Confirmed";
@@ -2537,14 +2532,11 @@ export default function PortalJobsView({
     };
 
     let nonAutoInvoicesTotal = 0;
-    let autoInvoicesTotal = 0;
     (editingJob.invoices || []).forEach((inv) => {
       const amt = parseMoney(inv.amount, thousandsSeparator);
       const safeAmt = isNaN(amt) ? 0 : amt;
-      if (isPortalAutoInv(inv)) autoInvoicesTotal += safeAmt;
-      else nonAutoInvoicesTotal += safeAmt;
+      if (!isPortalAutoInv(inv)) nonAutoInvoicesTotal += safeAmt;
     });
-    const totalInvoices = nonAutoInvoicesTotal + autoInvoicesTotal;
 
     let totalRechAllocated = 0;
     if (isConfirmedForRech && !isConvertingExistingToVar) {
@@ -2585,14 +2577,11 @@ export default function PortalJobsView({
     }
 
     let nonAutoExpensesTotal = 0;
-    let autoExpensesTotal = 0;
     (editingJob.directExpenses || []).forEach((exp) => {
       const amt = parseMoney(exp.amount, thousandsSeparator);
       const safeAmt = isNaN(amt) ? 0 : amt;
-      if (isPortalAutoExp(exp)) autoExpensesTotal += safeAmt;
-      else nonAutoExpensesTotal += safeAmt;
+      if (!isPortalAutoExp(exp)) nonAutoExpensesTotal += safeAmt;
     });
-    const totalExpenses = nonAutoExpensesTotal + autoExpensesTotal;
 
     // Over-allocation check (invoices) - skip for Retainers where parent revenue is the monthly fee; auto placeholders shrink on save
     if (!isRetainerJob && nonAutoInvoicesTotal > totalBillable + 0.01) {
@@ -2607,24 +2596,7 @@ export default function PortalJobsView({
       return;
     }
 
-    // Under-allocation warning check (skip invoice gap for Confirmed Retainers as child rows & monthly invoices are created automatically)
-    if (!bypassUnderAllocationWarning && !isConvertingExistingToVar) {
-      const invGap = (!isRetainerJob || !isTargetConfirmedJob) && totalBillable > totalInvoices + 0.01 ? totalBillable - totalInvoices : 0;
-      const expGap = !isRetainerJob && jobDirectCosts > totalExpenses + 0.01 ? jobDirectCosts - totalExpenses : 0;
-
-      if (invGap > 0 || expGap > 0) {
-        let msg = "";
-        if (invGap > 0 && expGap > 0) {
-          msg = `Invoices and direct expenses do not match revenue and direct costs. New automatic placeholders will be created to fill the remaining gaps of ${formatGBP(invGap)} for invoices and ${formatGBP(expGap)} for direct expenses. Would you like to proceed?`;
-        } else if (invGap > 0) {
-          msg = `Invoices do not match revenue. New automatic placeholders will be created to fill the remaining gap of ${formatGBP(invGap)}. Would you like to proceed?`;
-        } else {
-          msg = `Direct expenses do not match direct costs. New automatic placeholders will be created to fill the remaining gap of ${formatGBP(expGap)}. Would you like to proceed?`;
-        }
-        setUnderAllocationPrompt({ message: msg });
-        return;
-      }
-    }
+    // Under-allocation gaps are filled silently behind the scenes by /api/portal/save-job automatic placeholders.
 
     if (editingJob.isVariableRetainerSeries) {
       const sDay = parseInt(editingJob.sendDay, 10) || 28;
@@ -8629,108 +8601,6 @@ export default function PortalJobsView({
           </div>
         );
       })()}
-
-      {/* Under-allocation confirmation prompt */}
-      {underAllocationPrompt && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Under-allocation confirmation"
-          style={{
-            position: "fixed",
-            inset: 0,
-            backgroundColor: "rgba(15, 23, 42, 0.45)",
-            backdropFilter: "blur(2px)",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            zIndex: 10001,
-            padding: "1rem",
-          }}
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setUnderAllocationPrompt(null);
-          }}
-        >
-          <div
-            style={{
-              background: "#ffffff",
-              borderRadius: "12px",
-              padding: "1.5rem",
-              maxWidth: "480px",
-              width: "100%",
-              boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04)",
-              border: "1px solid #e2e8f0",
-            }}
-          >
-            <div style={{ display: "flex", alignItems: "flex-start", gap: "10px", marginBottom: "1rem" }}>
-              <div
-                style={{
-                  width: "32px",
-                  height: "32px",
-                  borderRadius: "50%",
-                  background: "#fef3c7",
-                  color: "#d97706",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  flexShrink: 0,
-                }}
-              >
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z" />
-                  <line x1="12" y1="9" x2="12" y2="13" />
-                  <line x1="12" y1="17" x2="12.01" y2="17" />
-                </svg>
-              </div>
-              <div>
-                <h4 style={{ margin: "0 0 4px 0", fontSize: "15px", fontWeight: 700, color: "#0f172a" }}>
-                  Confirm placeholder allocation
-                </h4>
-                <p style={{ margin: 0, fontSize: "13px", color: "#475569", lineHeight: "1.5" }}>
-                  {underAllocationPrompt.message}
-                </p>
-              </div>
-            </div>
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", marginTop: "1.25rem" }}>
-              <button
-                type="button"
-                onClick={() => setUnderAllocationPrompt(null)}
-                style={{
-                  background: "#ffffff",
-                  border: "1px solid #cbd5e1",
-                  borderRadius: "6px",
-                  padding: "6px 14px",
-                  fontSize: "12.5px",
-                  fontWeight: 600,
-                  color: "#475569",
-                  cursor: "pointer",
-                }}
-              >
-                Adjust
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setUnderAllocationPrompt(null);
-                  handleSaveJob(null, true);
-                }}
-                style={{
-                  background: "#0047AB",
-                  border: "none",
-                  borderRadius: "6px",
-                  padding: "6px 16px",
-                  fontSize: "12.5px",
-                  fontWeight: 700,
-                  color: "#ffffff",
-                  cursor: "pointer",
-                }}
-              >
-                Proceed
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* CRM sync warning confirmation modal */}
       {crmWarningPrompt && (

@@ -82,6 +82,27 @@ function fmtPulseDate(val, fallback = "—") {
   return toSheetDateFormat(val) || fallback;
 }
 
+function renderDealTypeBadge(isRet) {
+  return (
+    <span
+      style={{
+        display: "inline-block",
+        fontSize: "11px",
+        fontWeight: 600,
+        padding: "1px 7px",
+        borderRadius: "999px",
+        lineHeight: "1.35",
+        whiteSpace: "nowrap",
+        background: isRet ? "#eff6ff" : "#f1f5f9",
+        color: isRet ? "#1d4ed8" : "#475569",
+        border: isRet ? "1px solid #bfdbfe" : "1px solid #e2e8f0",
+      }}
+    >
+      {isRet ? "Retainer" : "Project"}
+    </span>
+  );
+}
+
 function buildSettingsFormState(settings) {
   const s = settings || {};
   const cfm = s.crmFieldMappings && typeof s.crmFieldMappings === "object" ? s.crmFieldMappings : {};
@@ -139,6 +160,7 @@ export default function CommissionsView({
   onClearManagedClient = null,
   initialClient = null,
   onSelectClient = null,
+  initialTab = "agreements",
 }) {
   const { user } = useAuth();
   const { invalidateCachedClientData } = useAppGlobals();
@@ -196,7 +218,9 @@ export default function CommissionsView({
     enabled: Boolean(selectedClient?.clientId),
   });
 
-  const [activeTab, setActiveTab] = useState("agreements"); // agreements | instalments | settings
+  const [activeTab, setActiveTab] = useState(
+    initialTab === "instalments" || initialTab === "settings" ? initialTab : "agreements"
+  ); // agreements | instalments | settings
   const [statusFilter, setStatusFilter] = useState("all");
   const [payeeFilter, setPayeeFilter] = useState("all");
   const [monthFilter, setMonthFilter] = useState("all");
@@ -313,7 +337,9 @@ export default function CommissionsView({
       if (monthFilter !== "all" && inst.scheduledYm !== monthFilter) return false;
       if (payeeFilter !== "all" && String(inst.payeeDisplayName || "") !== payeeFilter) return false;
       if (q) {
-        const hay = `${inst.payeeDisplayName || ""} ${inst.customerName || ""} ${inst.jobName || ""} ${inst.description || ""}`.toLowerCase();
+        const agr = agreementsById.get(inst.commissionId);
+        const isRet = Boolean(inst.isRetainer ?? agr?.isRetainer ?? inst.retainerSeriesId ?? agr?.retainerSeriesId);
+        const hay = `${inst.payeeDisplayName || ""} ${inst.customerName || ""} ${inst.jobName || ""} ${inst.description || ""} ${isRet ? "retainer" : "project"}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -336,14 +362,15 @@ export default function CommissionsView({
       if (ymCmp !== 0) return ymCmp * dir;
       return String(a.paymentDate || "").localeCompare(String(b.paymentDate || "")) * dir;
     });
-  }, [instalments, statusFilter, monthFilter, payeeFilter, searchQuery, sortCol, sortDir]);
+  }, [instalments, statusFilter, monthFilter, payeeFilter, searchQuery, sortCol, sortDir, agreementsById]);
 
   const filteredAgreements = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return agreements.filter((agr) => {
       if (payeeFilter !== "all" && String(agr.payeeDisplayName || "") !== payeeFilter) return false;
       if (q) {
-        const hay = `${agr.payeeDisplayName || ""} ${agr.customerName || ""} ${agr.jobName || ""} ${agr.projectCode || ""}`.toLowerCase();
+        const isRet = Boolean(agr.isRetainer || agr.retainerSeriesId);
+        const hay = `${agr.payeeDisplayName || ""} ${agr.customerName || ""} ${agr.jobName || ""} ${agr.projectCode || ""} ${isRet ? "retainer" : "project"}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -402,7 +429,7 @@ export default function CommissionsView({
         jobId: agr.jobId || null,
         retainerSeriesId: agr.retainerSeriesId || null,
         tabType: agr.tabType || "confirmed",
-        isRetainer: Boolean(agr.retainerSeriesId),
+        isRetainer: Boolean(agr.isRetainer || agr.retainerSeriesId),
         customerName: agr.customerName || "",
         jobName: agr.jobName || "",
         projectCode: agr.projectCode || "",
@@ -1023,6 +1050,9 @@ export default function CommissionsView({
                         const agr = agreementsById.get(inst.commissionId);
                         const stBadge = STATUS_BADGES[inst.status] || STATUS_BADGES.scheduled;
                         const canOpenJob = Boolean(inst.jobId || inst.retainerSeriesId || agr?.retainerSeriesId || inst.jobName);
+                        const isRet = Boolean(inst.isRetainer ?? agr?.isRetainer ?? inst.retainerSeriesId ?? agr?.retainerSeriesId);
+                        const isVarRet = Boolean(inst.isVariableRetainer ?? agr?.isVariableRetainer);
+                        const instJobRev = inst.jobRevenue ?? agr?.jobRevenue ?? null;
                         return (
                           <tr key={inst.id} style={{ borderBottom: "1px solid #f1f5f9" }}>
                             <td style={{ padding: "10px 12px", whiteSpace: "nowrap" }}>
@@ -1058,7 +1088,16 @@ export default function CommissionsView({
                               ) : (
                                 <div style={{ fontWeight: 600, color: "#1e293b" }}>{inst.jobName || "Untitled job"}</div>
                               )}
-                              <div style={{ fontSize: "11.5px", color: "#64748b" }}>{inst.customerName || ""}</div>
+                              <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "5px", marginTop: "2px", fontSize: "11.5px", color: "#64748b" }}>
+                                {inst.customerName ? <span>{inst.customerName}</span> : null}
+                                {instJobRev !== null && instJobRev !== undefined ? (
+                                  <span>
+                                    {inst.customerName ? "· " : ""}
+                                    {fmtMoney(instJobRev, currencySymbol, thousandsSeparator)}{isVarRet ? " / mo" : ""}
+                                  </span>
+                                ) : null}
+                                {renderDealTypeBadge(isRet)}
+                              </div>
                             </td>
                             <td style={{ padding: "10px 12px", color: "#475569", fontSize: "12px" }}>
                               <div>{agr ? formatRuleText(agr, currencySymbol, thousandsSeparator) : "-"}</div>
@@ -1170,10 +1209,15 @@ export default function CommissionsView({
                               {agr.customerName || ""}{agr.projectCode ? ` · ${agr.projectCode}` : ""}
                             </div>
                           </td>
-                          <td style={{ padding: "10px 12px", textAlign: "right", fontWeight: 600, color: "#1e293b", whiteSpace: "nowrap" }}>
-                            {agr.jobRevenue !== undefined && agr.jobRevenue !== null
-                              ? `${fmtMoney(agr.jobRevenue, currencySymbol, thousandsSeparator)}${agr.isVariableRetainer ? " / mo" : ""}`
-                              : "—"}
+                          <td style={{ padding: "10px 12px", textAlign: "right", whiteSpace: "nowrap" }}>
+                            <div style={{ display: "inline-flex", alignItems: "center", justifyContent: "flex-end", gap: "6px" }}>
+                              {renderDealTypeBadge(isRet)}
+                              <span style={{ fontWeight: 600, color: "#1e293b" }}>
+                                {agr.jobRevenue !== undefined && agr.jobRevenue !== null
+                                  ? `${fmtMoney(agr.jobRevenue, currencySymbol, thousandsSeparator)}${agr.isVariableRetainer ? " / mo" : ""}`
+                                  : "—"}
+                              </span>
+                            </div>
                           </td>
                           <td style={{ padding: "10px 12px", color: "#475569", whiteSpace: "nowrap" }}>
                             {fmtPulseDate(agr.jobStartDate)}

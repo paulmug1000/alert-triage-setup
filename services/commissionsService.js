@@ -2485,12 +2485,27 @@ export async function loadClientCommissionsPayload({ clientId, clientName = "", 
   const enrichedInstalments = instalments.map((inst) => {
     const agr = agrMap.get(inst.commission_id) || null;
     const job = inst.job_id ? jobsById.get(inst.job_id) || null : null;
+    const isVarTag = normText(job?.uneven_split).startsWith("[varretainer]");
+    const isVariableRetainer = Boolean(agr?.isVariableRetainer || isVarTag);
+    const isRetainer = Boolean(
+      agr?.isRetainer || agr?.retainerSeriesId || job?.retainer_series_id || isVarTag || isRetainerJobRow(job)
+    );
+    const rawInstJobRev = job
+      ? round2(toNum(job?.is_job_costing && job?.jc_job_revenue != null ? job.jc_job_revenue : job?.revenue, 0))
+      : null;
+    const jobRevenue =
+      rawInstJobRev !== null && (rawInstJobRev > 0 || agr?.jobRevenue === undefined || agr?.jobRevenue === null)
+        ? rawInstJobRev
+        : (agr?.jobRevenue ?? null);
     return {
       id: inst.id,
       commissionId: inst.commission_id,
       jobId: inst.job_id || agr?.jobId || null,
       retainerSeriesId: agr?.retainerSeriesId || job?.retainer_series_id || null,
       retainerPeriodId: inst.retainer_period_id,
+      isRetainer,
+      isVariableRetainer,
+      jobRevenue,
       jobInvoiceId: inst.job_invoice_id,
       accountingDirectCostId: inst.accounting_direct_cost_id,
       instalmentIndex: Number(inst.instalment_index) || 0,

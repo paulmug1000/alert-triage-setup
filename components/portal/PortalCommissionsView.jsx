@@ -75,6 +75,27 @@ function fmtPulseDate(val, fallback = "—") {
   return toSheetDateFormat(val) || fallback;
 }
 
+function renderDealTypeBadge(isRet) {
+  return (
+    <span
+      style={{
+        display: "inline-block",
+        fontSize: "11px",
+        fontWeight: 600,
+        padding: "1px 7px",
+        borderRadius: "999px",
+        lineHeight: "1.35",
+        whiteSpace: "nowrap",
+        background: isRet ? "#eff6ff" : "#f1f5f9",
+        color: isRet ? "#1d4ed8" : "#475569",
+        border: isRet ? "1px solid #bfdbfe" : "1px solid #e2e8f0",
+      }}
+    >
+      {isRet ? "Retainer" : "Project"}
+    </span>
+  );
+}
+
 export default function PortalCommissionsView({
   clientId = "",
   clientName = "",
@@ -88,13 +109,14 @@ export default function PortalCommissionsView({
   externalReloadTick = 0,
   onNavigateToJob = null,
   onCommissionsChanged = null,
+  initialSection = "agreements",
 }) {
   const popstateTick = usePortalPopstateTick();
   const hydrateKey = String(popstateTick);
   const [urlHydratedKey, setUrlHydratedKey] = useState("");
   const { maxHeightStyle } = usePortalTableViewportMaxHeight();
 
-  const [section, setSection] = useState("agreements"); // agreements | schedule
+  const [section, setSection] = useState(initialSection === "schedule" ? "schedule" : "agreements"); // agreements | schedule
   const [statusFilter, setStatusFilter] = useState("all");
   const [payeeFilter, setPayeeFilter] = useState("all");
   const [monthFilter, setMonthFilter] = useState("all");
@@ -212,7 +234,9 @@ export default function PortalCommissionsView({
       if (monthFilter !== "all" && inst.scheduledYm !== monthFilter) return false;
       if (payeeFilter !== "all" && String(inst.payeeDisplayName || "") !== payeeFilter) return false;
       if (q) {
-        const hay = `${inst.payeeDisplayName || ""} ${inst.customerName || ""} ${inst.jobName || ""} ${inst.description || ""}`.toLowerCase();
+        const agr = agreementsById.get(inst.commissionId);
+        const isRet = Boolean(inst.isRetainer ?? agr?.isRetainer ?? inst.retainerSeriesId ?? agr?.retainerSeriesId);
+        const hay = `${inst.payeeDisplayName || ""} ${inst.customerName || ""} ${inst.jobName || ""} ${inst.description || ""} ${isRet ? "retainer" : "project"}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -226,14 +250,15 @@ export default function PortalCommissionsView({
       if (sortBy === "monthDesc") return String(b.scheduledYm || "").localeCompare(String(a.scheduledYm || ""));
       return String(a.scheduledYm || "9999-99").localeCompare(String(b.scheduledYm || "9999-99"));
     });
-  }, [instalments, statusFilter, monthFilter, payeeFilter, searchTerm, sortBy]);
+  }, [instalments, statusFilter, monthFilter, payeeFilter, searchTerm, sortBy, agreementsById]);
 
   const filteredAgreements = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     return agreements.filter((agr) => {
       if (payeeFilter !== "all" && String(agr.payeeDisplayName || "") !== payeeFilter) return false;
       if (q) {
-        const hay = `${agr.payeeDisplayName || ""} ${agr.customerName || ""} ${agr.jobName || ""} ${agr.projectCode || ""}`.toLowerCase();
+        const isRet = Boolean(agr.isRetainer || agr.retainerSeriesId);
+        const hay = `${agr.payeeDisplayName || ""} ${agr.customerName || ""} ${agr.jobName || ""} ${agr.projectCode || ""} ${isRet ? "retainer" : "project"}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -257,7 +282,7 @@ export default function PortalCommissionsView({
         jobId: agr.jobId || null,
         retainerSeriesId: agr.retainerSeriesId || null,
         tabType: agr.tabType || "confirmed",
-        isRetainer: Boolean(agr.retainerSeriesId),
+        isRetainer: Boolean(agr.isRetainer || agr.retainerSeriesId),
         customerName: agr.customerName || "",
         jobName: agr.jobName || "",
         projectCode: agr.projectCode || "",
@@ -711,6 +736,9 @@ export default function PortalCommissionsView({
                       filteredInstalments.map((inst) => {
                         const agr = agreementsById.get(inst.commissionId);
                         const stBadge = STATUS_BADGES[inst.status] || STATUS_BADGES.scheduled;
+                        const isRet = Boolean(inst.isRetainer ?? agr?.isRetainer ?? inst.retainerSeriesId ?? agr?.retainerSeriesId);
+                        const isVarRet = Boolean(inst.isVariableRetainer ?? agr?.isVariableRetainer);
+                        const instJobRev = inst.jobRevenue ?? agr?.jobRevenue ?? null;
                         return (
                           <tr key={inst.id} style={{ borderBottom: "1px solid #f1f5f9" }}>
                             <td style={{ padding: "10px 12px", whiteSpace: "nowrap" }}>
@@ -746,7 +774,16 @@ export default function PortalCommissionsView({
                               ) : (
                                 <div style={{ fontWeight: 600, color: "#1e293b" }}>{inst.jobName || "Untitled job"}</div>
                               )}
-                              <div style={{ fontSize: "11.5px", color: "#64748b" }}>{inst.customerName || ""}</div>
+                              <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "5px", marginTop: "2px", fontSize: "11.5px", color: "#64748b" }}>
+                                {inst.customerName ? <span>{inst.customerName}</span> : null}
+                                {instJobRev !== null && instJobRev !== undefined ? (
+                                  <span>
+                                    {inst.customerName ? "· " : ""}
+                                    {fmtMoney(instJobRev, currencySymbol, thousandsSeparator)}{isVarRet ? " / mo" : ""}
+                                  </span>
+                                ) : null}
+                                {renderDealTypeBadge(isRet)}
+                              </div>
                             </td>
                             <td style={{ padding: "10px 12px", fontSize: "12px", color: "#475569" }}>
                               <div>{agr ? formatRuleText(agr, currencySymbol, thousandsSeparator) : "-"}</div>
@@ -854,10 +891,15 @@ export default function PortalCommissionsView({
                               {agr.customerName || ""}{agr.projectCode ? ` · ${agr.projectCode}` : ""}
                             </div>
                           </td>
-                          <td style={{ padding: "10px 12px", textAlign: "right", fontWeight: 600, color: "#1e293b", whiteSpace: "nowrap" }}>
-                            {agr.jobRevenue !== undefined && agr.jobRevenue !== null
-                              ? `${fmtMoney(agr.jobRevenue, currencySymbol, thousandsSeparator)}${agr.isVariableRetainer ? " / mo" : ""}`
-                              : "—"}
+                          <td style={{ padding: "10px 12px", textAlign: "right", whiteSpace: "nowrap" }}>
+                            <div style={{ display: "inline-flex", alignItems: "center", justifyContent: "flex-end", gap: "6px" }}>
+                              {renderDealTypeBadge(isRet)}
+                              <span style={{ fontWeight: 600, color: "#1e293b" }}>
+                                {agr.jobRevenue !== undefined && agr.jobRevenue !== null
+                                  ? `${fmtMoney(agr.jobRevenue, currencySymbol, thousandsSeparator)}${agr.isVariableRetainer ? " / mo" : ""}`
+                                  : "—"}
+                              </span>
+                            </div>
                           </td>
                           <td style={{ padding: "10px 12px", color: "#475569", whiteSpace: "nowrap" }}>
                             {fmtPulseDate(agr.jobStartDate)}
@@ -951,12 +993,15 @@ export default function PortalCommissionsView({
               ? filteredInstalments.map((inst) => {
                   const agr = agreementsById.get(inst.commissionId);
                   const stBadge = STATUS_BADGES[inst.status] || STATUS_BADGES.scheduled;
+                  const isRet = Boolean(inst.isRetainer ?? agr?.isRetainer ?? inst.retainerSeriesId ?? agr?.retainerSeriesId);
+                  const isVarRet = Boolean(inst.isVariableRetainer ?? agr?.isVariableRetainer);
+                  const instJobRev = inst.jobRevenue ?? agr?.jobRevenue ?? null;
                   return (
                     <div key={inst.id} className="portal-mobile-card" style={{ background: "#ffffff", borderRadius: "10px", border: "1px solid #e2e8f0", padding: "12px 14px", display: "flex", flexDirection: "column", gap: "8px" }}>
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px" }}>
                         <div>
                           <div style={{ fontWeight: 700, fontSize: "14px", color: "#1e293b" }}>{inst.payeeDisplayName || "Unlinked payee"}</div>
-                          <div style={{ fontSize: "12px", color: "#64748b" }}>
+                          <div style={{ fontSize: "12px", color: "#64748b", display: "flex", alignItems: "center", flexWrap: "wrap", gap: "5px", marginTop: "2px" }}>
                             {onNavigateToJob && (inst.jobId || inst.retainerSeriesId || agr?.retainerSeriesId) ? (
                               <button
                                 type="button"
@@ -977,7 +1022,11 @@ export default function PortalCommissionsView({
                             ) : (
                               <span>{inst.jobName || ""}</span>
                             )}
-                            {inst.customerName ? ` · ${inst.customerName}` : ""}
+                            {inst.customerName ? <span>{` · ${inst.customerName}`}</span> : null}
+                            {instJobRev !== null && instJobRev !== undefined ? (
+                              <span>{` · ${fmtMoney(instJobRev, currencySymbol, thousandsSeparator)}${isVarRet ? "/mo" : ""}`}</span>
+                            ) : null}
+                            {renderDealTypeBadge(isRet)}
                           </div>
                         </div>
                         <span style={{ fontSize: "11px", fontWeight: 600, padding: "2px 8px", borderRadius: "999px", background: stBadge.bg, color: stBadge.color, border: `1px solid ${stBadge.border}` }}>
@@ -1015,6 +1064,7 @@ export default function PortalCommissionsView({
                 })
               : filteredAgreements.map((agr) => {
                   const instCount = Number(agr.instalmentCount) || 0;
+                  const isRet = Boolean(agr.isRetainer || agr.retainerSeriesId);
                   return (
                   <div key={agr.id} className="portal-mobile-card" style={{ background: "#ffffff", borderRadius: "10px", border: "1px solid #e2e8f0", padding: "12px 14px", display: "flex", flexDirection: "column", gap: "8px" }}>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px" }}>
@@ -1046,12 +1096,15 @@ export default function PortalCommissionsView({
                         <div style={{ fontSize: "11px", color: "#64748b" }}>{instCount} {instCount === 1 ? "instalment" : "instalments"}</div>
                       </div>
                     </div>
-                    <div style={{ fontSize: "12px", color: "#475569" }}>
-                      {agr.jobRevenue !== undefined && agr.jobRevenue !== null
-                        ? `Rev: ${fmtMoney(agr.jobRevenue, currencySymbol, thousandsSeparator)}${agr.isVariableRetainer ? "/mo" : ""}`
-                        : ""}
-                      {agr.jobStartDate ? ` · ${fmtPulseDate(agr.jobStartDate)}` : ""}
-                      {agr.jobNoEndDate || agr.jobEndDate ? ` – ${agr.jobNoEndDate ? "No end date" : fmtPulseDate(agr.jobEndDate)}` : ""}
+                    <div style={{ fontSize: "12px", color: "#475569", display: "flex", alignItems: "center", flexWrap: "wrap", gap: "5px" }}>
+                      {agr.jobRevenue !== undefined && agr.jobRevenue !== null ? (
+                        <span>
+                          {`Rev: ${fmtMoney(agr.jobRevenue, currencySymbol, thousandsSeparator)}${agr.isVariableRetainer ? "/mo" : ""}`}
+                        </span>
+                      ) : null}
+                      {renderDealTypeBadge(isRet)}
+                      {agr.jobStartDate ? <span>{`· ${fmtPulseDate(agr.jobStartDate)}`}</span> : null}
+                      {agr.jobNoEndDate || agr.jobEndDate ? <span>{`– ${agr.jobNoEndDate ? "No end date" : fmtPulseDate(agr.jobEndDate)}`}</span> : null}
                     </div>
                     <div style={{ fontSize: "12px", color: "#475569" }}>
                       {formatRuleText(agr, currencySymbol, thousandsSeparator)} · {TRIGGER_LABELS[agr.paymentTrigger] || agr.paymentTrigger}

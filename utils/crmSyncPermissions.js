@@ -19,6 +19,106 @@ export const CRM_OVERRIDE_FIELD_LABELS = Object.freeze({
   status: "Status",
 });
 
+export const CRM_EXTRA_FIELD_SPECS = Object.freeze([
+  {
+    key: "prodLine",
+    mappingKey: "productLine",
+    flagKey: "productLineMismatch",
+    settingKey: "product_line_mismatch",
+    ruleLabel: "Product line mismatch?",
+    displayName: "Product line",
+    regex: /product\s*line/i,
+    col: "AK",
+    pipeOnly: false,
+    confAlertOnly: false,
+  },
+  {
+    key: "leadSrc",
+    mappingKey: "leadSource",
+    flagKey: "leadSourceMismatch",
+    settingKey: "lead_source_mismatch",
+    ruleLabel: "Lead source mismatch?",
+    displayName: "Lead source",
+    regex: /lead\s*source/i,
+    col: "E",
+    pipeOnly: false,
+    confAlertOnly: false,
+  },
+  {
+    key: "projectRetainer",
+    mappingKey: "projectRetainer",
+    flagKey: "projectRetainerMismatch",
+    settingKey: "project_retainer_mismatch",
+    ruleLabel: "Project / retainer mismatch?",
+    displayName: "Project / retainer",
+    regex: /project\s*\/?\s*retainer/i,
+    col: "AJ",
+    pipeOnly: false,
+    confAlertOnly: true,
+  },
+  {
+    key: "dateConf",
+    mappingKey: "dateAddedToPipeline",
+    flagKey: "dateAddedMismatch",
+    settingKey: "date_added_mismatch",
+    ruleLabel: "Date added mismatch?",
+    displayName: "Date added",
+    regex: /date\s*added/i,
+    col: "D",
+    pipeOnly: true,
+    confAlertOnly: false,
+  },
+]);
+
+export function isCrmExtraFieldMapped(crmFieldMappings, mappingKey) {
+  if (!crmFieldMappings || typeof crmFieldMappings !== "object") return false;
+  let entry = null;
+  if (Array.isArray(crmFieldMappings)) {
+    entry = crmFieldMappings.find((m) => m && m.key === mappingKey) || null;
+  } else {
+    entry = crmFieldMappings[mappingKey] || null;
+  }
+  if (!entry || typeof entry !== "object") return false;
+  return String(entry.crmField || "").trim() !== "";
+}
+
+export function getDefaultExtraCrmRulesForBucket(bucketKey, crmDrives = "") {
+  const isPipe = bucketKey === "dashPipe" || bucketKey === "crmPipe";
+  const drivesNorm = String(crmDrives || "").trim().toLowerCase();
+  const isConfDriven = drivesNorm === "pipeandconf" || drivesNorm === "confirmed";
+  const out = [];
+  for (const spec of CRM_EXTRA_FIELD_SPECS) {
+    if (!isPipe && spec.pipeOnly) continue;
+    if (isPipe) {
+      out.push({ label: spec.ruleLabel, gasAction: "Include", pmaAction: "Include" });
+    } else if (!isConfDriven) {
+      out.push({ label: spec.ruleLabel, gasAction: "Ignore", pmaAction: "Ignore" });
+    } else if (spec.confAlertOnly) {
+      out.push({ label: spec.ruleLabel, gasAction: "Exclude", pmaAction: "Include" });
+    } else {
+      out.push({ label: spec.ruleLabel, gasAction: "Include", pmaAction: "Include" });
+    }
+  }
+  return out;
+}
+
+export function resolveEffectiveCrmRuleList(bucketKey, storedList, { crmDrives = "" } = {}) {
+  const base = Array.isArray(storedList)
+    ? storedList.filter((r) => r && typeof r === "object").map((r) => ({ ...r }))
+    : [];
+  const defaults = getDefaultExtraCrmRulesForBucket(bucketKey, crmDrives);
+  for (const def of defaults) {
+    const spec = CRM_EXTRA_FIELD_SPECS.find((s) => s.ruleLabel === def.label);
+    const exists = spec
+      ? base.some((r) => spec.regex.test(String(r?.label || "")))
+      : base.some((r) => String(r?.label || "").trim().toLowerCase() === def.label.toLowerCase());
+    if (!exists) {
+      base.push({ ...def });
+    }
+  }
+  return base;
+}
+
 const FIELD_RULE_SPEC = Object.freeze({
   client: { regex: /client/i, defaultIdx: 1, pipeOnly: false },
   jobName: { regex: /job\s*name/i, defaultIdx: 2, pipeOnly: false },
@@ -27,6 +127,10 @@ const FIELD_RULE_SPEC = Object.freeze({
   startDate: { regex: /start\s*date/i, defaultIdx: 5, pipeOnly: false },
   endDate: { regex: /end\s*date/i, defaultIdx: 6, pipeOnly: false },
   likelihood: { regex: /likel/i, defaultIdx: 7, pipeOnly: true },
+  prodLine: { regex: /product\s*line/i, defaultIdx: -1, pipeOnly: false },
+  leadSrc: { regex: /lead\s*source/i, defaultIdx: -1, pipeOnly: false },
+  projectRetainer: { regex: /project\s*\/?\s*retainer/i, defaultIdx: -1, pipeOnly: false },
+  dateConf: { regex: /date\s*added/i, defaultIdx: -1, pipeOnly: true },
 });
 
 const CRM_RULE_ROW_INDEX = Object.freeze({
@@ -60,7 +164,8 @@ function findRuleInList_(ruleList, fieldKey, isCrmSide = false) {
   if (hasAnyLabel) return null;
 
   const idx = isCrmSide ? CRM_RULE_ROW_INDEX[fieldKey] : spec.defaultIdx;
-  return idx !== undefined && idx >= 0 && idx < ruleList.length ? ruleList[idx] : null;
+  if (idx === undefined || idx < 0 || idx >= ruleList.length) return null;
+  return ruleList[idx];
 }
 
 function isRuleAutoIgnore_(rule) {
@@ -126,8 +231,12 @@ export function resolveCrmTabFieldLocks({
     };
   }
 
-  const dashList = isConfirmedTab ? crmRules?.dashConf : crmRules?.dashPipe;
-  const crmList = isConfirmedTab ? crmRules?.crmConf : crmRules?.crmPipe;
+  const dashBucket = isConfirmedTab ? "dashConf" : "dashPipe";
+  const crmBucket = isConfirmedTab ? "crmConf" : "crmPipe";
+  const rawDashList = crmRules?.[dashBucket];
+  const rawCrmList = crmRules?.[crmBucket];
+  const dashList = Array.isArray(rawDashList) ? resolveEffectiveCrmRuleList(dashBucket, rawDashList, { crmDrives }) : rawDashList;
+  const crmList = Array.isArray(rawCrmList) ? resolveEffectiveCrmRuleList(crmBucket, rawCrmList, { crmDrives }) : rawCrmList;
 
   const lockedFields = {
     client: !isBothSidesAutoIgnored_(dashList, crmList, "client"),
@@ -139,10 +248,10 @@ export function resolveCrmTabFieldLocks({
     endDate: !isBothSidesAutoIgnored_(dashList, crmList, "endDate"),
     likelihood: isConfirmedTab ? false : !isBothSidesAutoIgnored_(dashList, crmList, "likelihood"),
     vat: false,
-    dateConf: isConfirmedTab ? false : hasMapping_(crmFieldMappings, "dateAddedToPipeline"),
-    leadSrc: hasMapping_(crmFieldMappings, "leadSource"),
-    prodLine: hasMapping_(crmFieldMappings, "productLine"),
-    projectRetainer: isProjectRetainerLocked_(crmFieldMappings),
+    dateConf: isConfirmedTab ? false : (hasMapping_(crmFieldMappings, "dateAddedToPipeline") && !isBothSidesAutoIgnored_(dashList, crmList, "dateConf")),
+    leadSrc: hasMapping_(crmFieldMappings, "leadSource") && !isBothSidesAutoIgnored_(dashList, crmList, "leadSrc"),
+    prodLine: hasMapping_(crmFieldMappings, "productLine") && !isBothSidesAutoIgnored_(dashList, crmList, "prodLine"),
+    projectRetainer: isProjectRetainerLocked_(crmFieldMappings) && !isBothSidesAutoIgnored_(dashList, crmList, "projectRetainer"),
     rechargedExpenses: false,
     status: true,
   };

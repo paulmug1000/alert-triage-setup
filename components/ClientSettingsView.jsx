@@ -7153,6 +7153,7 @@ export default function ClientSettingsView({
                   showHeader
                   highlightedSettingId={highlightedSettingId}
                   settingNotes={adminSettingNotes}
+                  crmFieldMappings={settings.crm?.fieldMappings || []}
                 />
               )}
 

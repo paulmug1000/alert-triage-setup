@@ -5922,6 +5922,131 @@ export function getReadableAlertTypeLabel(rawType, alertOrSubType = null) {
   return key.replace(/_/g, " ");
 }
 
+const LINE_NON_JOB_CODE_PREFIXES = new Set([
+  "PO", "INV", "REF", "NO", "FY",
+  "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
+  "Q1", "Q2", "Q3", "Q4",
+]);
+
+function parseLineMoney_(v) {
+  if (typeof v === "number") return Number.isFinite(v) ? v : 0;
+  const cleaned = String(v ?? "").replace(/[£$€,\s]/g, "").trim();
+  if (!cleaned || cleaned === "-") return 0;
+  const n = parseFloat(cleaned);
+  return Number.isFinite(n) ? n : 0;
+}
+
+/**
+ * Browser-safe extractor for project/ticket codes (e.g. `CRM-256`, `RSC-2698`) from
+ * an invoice line description while rejecting 3-segment PO numbers (e.g. `GCG-2025-0017`),
+ * `PO ...` prefixes, and calendar years.
+ */
+export function extractProjectCodeFromLineText(text) {
+  const raw = String(text ?? "").trim();
+  if (!raw) return "";
+  const codeRe = /\b([A-Za-z]{2,5})-(\d{2,6})\b/g;
+  let match;
+  while ((match = codeRe.exec(raw)) !== null) {
+    const full = match[0];
+    const prefix = match[1].toUpperCase();
+    const digits = match[2];
+    const startIdx = match.index;
+    const endIdx = startIdx + full.length;
+
+    const afterSlice = raw.slice(endIdx);
+    if (/^-\d/.test(afterSlice)) continue;
+    const beforeSlice = raw.slice(Math.max(0, startIdx - 12), startIdx);
+    if (/\d-$/.test(beforeSlice)) continue;
+    if (/(?:^|[\s(])p\.?\s*o\.?[\s:#-]*$/i.test(beforeSlice)) continue;
+    if (LINE_NON_JOB_CODE_PREFIXES.has(prefix)) continue;
+    if (/^20\d{2}$/.test(digits)) continue;
+
+    return full.toUpperCase();
+  }
+  return "";
+}
+
+/**
+ * Normalizes raw invoice line items (compact `{ d, a, r, ac, an }` or detail format)
+ * and filters to non-zero items (`|amount| > 0.005`) while preserving original `index`.
+ */
+export function normalizeMissingInvoiceLineItems(rawLineItems) {
+  let arr = rawLineItems;
+  if (typeof arr === "string") {
+    try {
+      const parsed = JSON.parse(arr);
+      arr = Array.isArray(parsed) ? parsed : [];
+    } catch {
+      arr = [];
+    }
+  }
+  if (!Array.isArray(arr) || arr.length === 0) return [];
+
+  const out = [];
+  for (let idx = 0; idx < arr.length; idx++) {
+    const item = arr[idx];
+    const obj = item && typeof item === "object" ? item : {};
+    const description = String(obj.description ?? obj.d ?? obj.Description ?? "").trim();
+    const rawAmt = obj.amountGbp ?? obj.amount ?? obj.a ?? obj.LineAmount ?? 0;
+    const amount = Math.round(parseLineMoney_(rawAmt) * 100) / 100;
+    if (Math.abs(amount) <= 0.005) continue;
+    const isRecharged =
+      obj.isRecharged !== undefined
+        ? Boolean(obj.isRecharged)
+        : Boolean(obj.r === 1 || obj.r === true || obj.r === "1");
+    const accountCode = String(obj.accountCode ?? obj.ac ?? obj.AccountCode ?? "").trim();
+    const accountName = String(obj.accountName ?? obj.an ?? "").trim();
+    out.push({
+      index: idx,
+      rawIndex: idx,
+      description,
+      amount,
+      isRecharged,
+      accountCode,
+      accountName,
+    });
+  }
+  return out;
+}
+
+/**
+ * Builds pre-fill defaults for `InvoicesNewJobModal` from a single invoice line item.
+ */
+export function buildLineNewJobDefaults(line, parentInvoice = {}) {
+  const descRaw = String(line?.description ?? line?.d ?? "");
+  const projectCode = extractProjectCodeFromLineText(descRaw);
+  const firstLine = descRaw
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .find(Boolean) || "";
+
+  let cleanedName = firstLine;
+  if (projectCode && cleanedName) {
+    const escaped = projectCode.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const leadingRe = new RegExp(`^(?:\\[|\\()?\\s*${escaped}\\s*(?:\\]|\\))?\\s*(?:[:\\-–—]\\s*)?`, "i");
+    const trailingRe = new RegExp(`(?:\\s*[:\\-–—]\\s*)?(?:\\[|\\()?\\s*${escaped}\\s*(?:\\]|\\))?\\s*$`, "i");
+    cleanedName = cleanedName.replace(leadingRe, "").replace(trailingRe, "");
+  }
+  cleanedName = cleanedName.replace(/\s+/g, " ").trim();
+  const jobName = cleanedName || String(parentInvoice?.job || "").trim();
+
+  const amount = Math.round(parseLineMoney_(line?.amount ?? line?.amountGbp ?? line?.a) * 100) / 100;
+  const detectedRechargedAmount = line?.isRecharged ? Math.abs(amount) : 0;
+  const parentVat = parseLineMoney_(parentInvoice?.vatAmount ?? parentInvoice?.vatIncluded);
+  const hasVat = Math.abs(parentVat) > 0.005;
+  const vatAmount = hasVat
+    ? (Math.abs(amount) > 0.005 ? Math.round(Math.abs(amount) * 0.2 * 100) / 100 : Math.abs(parentVat))
+    : 0;
+
+  return {
+    jobName,
+    projectCode,
+    amount,
+    detectedRechargedAmount,
+    vatAmount,
+  };
+}
+
 
 
 

@@ -2997,6 +2997,137 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
     if (alert.type === "crm" || alert.sheetName === "CRMComp") {
       console.log(`  📊 Analyzing CRM alert...`);
 
+      const buildCrmFieldMismatchUpdateOptions_ = ({
+        fieldConfig,
+        mismatchFields,
+        jobRow,
+        jobRowsToUpdate,
+        tabName,
+        summaryInfo,
+        jobName,
+        extraExplanationNote = "",
+      }) => {
+        const tabLabel = tabName === "Pipeline" ? "pipeline jobs" : "confirmed jobs";
+        const actions = [];
+        const structuredUpdates = [];
+        const explanations = [];
+        const blankCrmActions = [];
+        const blankCrmStructuredUpdates = [];
+        const blankCrmExplanations = [];
+        const blankCrmNames = [];
+        const unWritable = [];
+
+        for (const fc of fieldConfig) {
+          if (!mismatchFields.includes(fc.name)) continue;
+          if (!fc.writable) {
+            unWritable.push(fc.name);
+            continue;
+          }
+          const dispSheet = String(fc.sheet ?? "").trim() || "(blank)";
+          const dispCrm = String(fc.crm ?? "").trim() || "(blank)";
+          const expl = `${fc.name} (${tabName}: "${dispSheet}" → CRM: "${dispCrm}")`;
+          if (fc.isExtraField && !String(fc.crm ?? "").trim()) {
+            blankCrmNames.push(fc.name);
+            blankCrmExplanations.push(expl);
+            blankCrmActions.push(`Clear ${fc.col}${jobRow}`);
+            blankCrmStructuredUpdates.push({ cell: `${fc.col}${jobRow}`, value: "" });
+            continue;
+          }
+          explanations.push(expl);
+          const valStr = String(fc.crm ?? "").replace(/"/g, "'");
+          if (fc.name === "Client name" || fc.name === "Job name") {
+            jobRowsToUpdate.forEach((r) => {
+              actions.push(`Write "${valStr}" to ${fc.col}${r}`);
+              structuredUpdates.push({ cell: `${fc.col}${r}`, value: String(fc.crm ?? "") });
+            });
+          } else {
+            actions.push(`Write "${valStr}" to ${fc.col}${jobRow}`);
+            structuredUpdates.push({ cell: `${fc.col}${jobRow}`, value: String(fc.crm ?? "") });
+          }
+        }
+
+        const built = [];
+        if (actions.length > 0) {
+          let titleStr = "";
+          let btnText = "";
+          if (explanations.length === 1) {
+            const singleField = mismatchFields.find((m) => explanations[0]?.startsWith(`${m} (`)) || mismatchFields[0] || "field";
+            const fc = fieldConfig.find((f) => f.name === singleField);
+            titleStr = `Update ${singleField.toLowerCase()} in Pulse to "${fc?.crm || ""}"`;
+            btnText = `Update ${singleField.toLowerCase()} in Pulse`;
+          } else {
+            titleStr = unWritable.length > 0
+              ? `Update writable fields (${explanations.length}) to match CRM`
+              : `Update all ${explanations.length} mismatched fields in Pulse to match CRM`;
+            btnText = `Update fields in Pulse`;
+          }
+          const blankNote = blankCrmNames.length > 0
+            ? ` Blank CRM field(s) (${blankCrmNames.join(", ")}) are not auto-cleared.`
+            : "";
+
+          built.push({
+            optionId: 1,
+            title: titleStr,
+            actionButtonText: btnText,
+            matchType: "existing_job",
+            jobRow,
+            jobName,
+            explanation: `Update ${tabLabel} to match CRM data: ${explanations.join("; ")}.${extraExplanationNote}${blankNote}`,
+            matchingDetails: {
+              unmatchedJobSummary: summaryInfo,
+            },
+            matchAnalysis: {
+              matchConfidence: "High",
+              reasonForChoice: `Mismatched fields: ${explanations.join("; ")}. Updating ${tabLabel} to match CRM data.${extraExplanationNote}${blankNote}`,
+              discrepancies: `Mismatch fields: ${mismatchFields.join(", ")}`,
+            },
+            cellUpdates: structuredUpdates,
+            recommendedActions: [
+              `Update all writable mismatched fields in ${tabLabel} to match CRM values`,
+              ...actions,
+            ],
+          });
+        } else if (blankCrmActions.length > 0) {
+          const singleField = blankCrmNames[0] || "field";
+          const titleStr = blankCrmNames.length === 1
+            ? `Clear ${singleField.toLowerCase()} in Pulse (CRM is blank)`
+            : `Clear ${blankCrmNames.length} fields in Pulse (CRM is blank)`;
+          const btnText = blankCrmNames.length === 1
+            ? `Clear ${singleField.toLowerCase()} in Pulse`
+            : `Clear fields in Pulse`;
+
+          built.push({
+            optionId: 1,
+            title: titleStr,
+            actionButtonText: btnText,
+            matchType: "existing_job",
+            jobRow,
+            jobName,
+            explanation: `CRM is blank for ${blankCrmNames.join(", ")} while ${tabLabel} currently has a value (${blankCrmExplanations.join("; ")}). Clear in Pulse to match CRM, or ignore to keep the existing Pulse value.`,
+            matchingDetails: {
+              unmatchedJobSummary: summaryInfo,
+            },
+            matchAnalysis: {
+              matchConfidence: "Medium",
+              reasonForChoice: `CRM is blank for ${blankCrmNames.join(", ")}. Confirm whether to clear Pulse or keep existing value.`,
+              discrepancies: `Mismatch fields: ${mismatchFields.join(", ")}`,
+            },
+            cellUpdates: blankCrmStructuredUpdates,
+            recommendedActions: [
+              `Clear ${blankCrmNames.join(", ")} in ${tabLabel} to match blank CRM value`,
+              ...blankCrmActions,
+            ],
+          });
+        }
+
+        return {
+          built,
+          unWritable,
+          hasAnyWritableAction: actions.length > 0 || blankCrmActions.length > 0,
+          unWritableOptionNeeded: unWritable.length > 0 && actions.length === 0 && blankCrmActions.length === 0,
+        };
+      };
+
       const alertType = alert.alertType || alert.flagType || "";
 
       // App discrepancy: job exists in sheet (Confirmed/Pipeline) but not in CRM.
@@ -3005,7 +3136,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
       if (alertType === "crmConfAppDiscr" || alertType === "crmPipeAppDiscr") {
         const tabName = alertType === "crmPipeAppDiscr" ? "Pipeline" : "Confirmed";
         const src = alert.data?.sheetData || [];
-        // sheetData: EF=client[0], EG=job[1], EH=code[2], EI=revenue[3], EJ=dirCosts[4], EK=start[5], EL=end[6], EM=likelihood[7]
+        // sheetData: EF=client[0], EG=job[1], EH=code[2], EI=revenue[3], EJ=dirCosts[4], EK=start[5], EL=end[6], EM=likelihood[7], [9]=dateAdded, [10]=leadSource, [11]=productLine, [13]=projOrRet
         let client = String(src[0] || "").trim();
         const jobName = src[1] || "";
         const projectCode = src[2] || "";
@@ -3014,6 +3145,10 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
         const startDate = src[5] || "";
         const endDate = src[6] || "";
         const likelihood = src[7] || "";
+        const dateAdded = src[9] || "";
+        const leadSrc = src[10] || "";
+        const prodLine = src[11] || "";
+        const projRet = src[13] || "";
         let jobDesc = [client, jobName, projectCode].filter(Boolean).join(" - ");
 
         let options = [];
@@ -3022,7 +3157,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
 
         if (alert.subType === "field_mismatch") {
           // Job exists in both sheet and CRM but fields differ
-          // crmData: EU=code[0], EV=client[1], EW=job[2], EX=revenue[3], EY=dirCosts[4], EZ=start[5], FA=end[6], FB=likelihood[7]
+          // crmData: EU=code[0], EV=client[1], EW=job[2], EX=revenue[3], EY=dirCosts[4], EZ=start[5], FA=end[6], FB=likelihood[7], [9]=projOrRet, [10]=leadSource, [11]=dateAdded, [12]=productLine
           const crmSrc = alert.data?.crmData || [];
           const crmCode = crmSrc[0] || "";
           const crmClient = crmSrc[1] || "";
@@ -3032,6 +3167,10 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
           const crmStart = crmSrc[5] || "";
           const crmEnd = crmSrc[6] || "";
           const crmLikely = crmSrc[7] || "";
+          const crmProjRet = crmSrc[9] || "";
+          const crmLeadSrc = crmSrc[10] || "";
+          const crmDateAdded = crmSrc[11] || "";
+          const crmProdLine = crmSrc[12] || "";
 
           // Look up job row in tab for precise cell writes
           let tabRows = [];
@@ -3084,6 +3223,10 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
               { name: "Start date", sheet: startDate, crm: crmStart, col: "F", writable: true },
               { name: "End date", sheet: endDate, crm: crmEnd, col: "G", writable: true },
               { name: "% Likelihood", sheet: likelihood, crm: crmLikely, col: "J", writable: tabName === "Pipeline" },
+              { name: "Product line", sheet: prodLine, crm: crmProdLine, col: "AK", writable: true, isExtraField: true },
+              { name: "Lead source", sheet: leadSrc, crm: crmLeadSrc, col: "E", writable: true, isExtraField: true },
+              { name: "Project / retainer", sheet: projRet, crm: crmProjRet, col: "AJ", writable: tabName === "Pipeline", isExtraField: true },
+              { name: "Date added", sheet: dateAdded, crm: crmDateAdded, col: "D", writable: tabName === "Pipeline", isExtraField: true },
             ]
             : [
               { name: "Client name", sheet: client, crm: crmClient, col: "A", writable: true },
@@ -3093,6 +3236,10 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
               { name: "Start date", sheet: startDate, crm: crmStart, col: "AL", writable: true },
               { name: "End date", sheet: endDate, crm: crmEnd, col: "AM", writable: true },
               { name: "% Likelihood", sheet: likelihood, crm: crmLikely, col: "AN", writable: tabName === "Pipeline" },
+              { name: "Product line", sheet: prodLine, crm: crmProdLine, col: "AK", writable: true, isExtraField: true },
+              { name: "Lead source", sheet: leadSrc, crm: crmLeadSrc, col: "E", writable: true, isExtraField: true },
+              { name: "Project / retainer", sheet: projRet, crm: crmProjRet, col: "AJ", writable: tabName === "Pipeline", isExtraField: true },
+              { name: "Date added", sheet: dateAdded, crm: crmDateAdded, col: "D", writable: tabName === "Pipeline", isExtraField: true },
             ];
 
           if (jobRow) {
@@ -3109,61 +3256,32 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
               }
             }
 
-            const actions = [];
-            const structuredUpdates = [];
-            const explanations = [];
-
-            for (const fc of APP_FIELD_CONFIG) {
-              if (!mismatchFields.includes(fc.name)) continue;
-              if (fc.writable) {
-                explanations.push(`${fc.name} (${tabName}: "${fc.sheet}" → CRM: "${fc.crm}")`);
-                const valStr = String(fc.crm ?? "").replace(/"/g, "'");
-                if (fc.name === "Client name" || fc.name === "Job name") {
-                  jobRowsToUpdate.forEach(r => {
-                    actions.push(`Write "${valStr}" to ${fc.col}${r}`);
-                    structuredUpdates.push({ cell: `${fc.col}${r}`, value: String(fc.crm ?? "") });
-                  });
-                } else {
-                  actions.push(`Write "${valStr}" to ${fc.col}${jobRow}`);
-                  structuredUpdates.push({ cell: `${fc.col}${jobRow}`, value: String(fc.crm ?? "") });
-                }
-              }
-            }
-
-            if (actions.length > 0) {
-              let titleStr = "";
-              let btnText = "";
-              if (explanations.length === 1) {
-                const singleField = mismatchFields[0] || "field";
-                const fc = APP_FIELD_CONFIG.find(f => f.name === singleField);
-                titleStr = `Update ${singleField.toLowerCase()} in Pulse to "${fc?.crm || ''}"`;
-                btnText = `Update ${singleField.toLowerCase()} in Pulse`;
-              } else {
-                titleStr = `Update all ${explanations.length} mismatched fields in Pulse to match CRM`;
-                btnText = `Update fields in Pulse`;
-              }
-
-              const summaryClient = client || crmClient || String(tabRows[jobRow - 1]?.[0] || "").trim() || "(No client)";
+            const summaryClient = client || crmClient || String(tabRows[jobRow - 1]?.[0] || "").trim() || "(No client)";
+            const optRes = buildCrmFieldMismatchUpdateOptions_({
+              fieldConfig: APP_FIELD_CONFIG,
+              mismatchFields,
+              jobRow,
+              jobRowsToUpdate,
+              tabName,
+              summaryInfo: { clientName: summaryClient, jobName: jobName || crmJob, projectCode: projectCode || crmCode },
+              jobName: jobName || crmJob,
+            });
+            options.push(...optRes.built);
+            if (optRes.unWritableOptionNeeded) {
               options.push({
-                optionId: 1,
-                title: titleStr,
-                actionButtonText: btnText,
+                optionId: options.length + 1,
+                title: `Update ${mismatchFields.join(", ")} in Pulse`,
+                actionButtonText: `Update Pulse`,
                 matchType: "existing_job",
-                jobRow,
                 jobName: jobName || crmJob,
-                explanation: `Update ${tabName === "Pipeline" ? "pipeline jobs" : "confirmed jobs"} to match CRM data: ${explanations.join("; ")}`,
-                matchingDetails: {
-                  unmatchedJobSummary: { clientName: summaryClient, jobName: jobName || crmJob, projectCode: projectCode || crmCode },
-                },
+                explanation: `${optRes.unWritable.join(", ")} cannot be updated automatically in ${tabName === "Pipeline" ? "pipeline jobs" : "confirmed jobs"}. Review and update manually.`,
                 matchAnalysis: {
-                  matchConfidence: "High",
-                  reasonForChoice: `Mismatched fields: ${explanations.join("; ")}. Updating ${tabName === "Pipeline" ? "pipeline jobs" : "confirmed jobs"} to match CRM data.`,
-                  discrepancies: `Mismatch fields: ${mismatchFields.join(", ")}`,
+                  matchConfidence: "Medium",
+                  reasonForChoice: `Mismatched fields (${optRes.unWritable.join(", ")}). Updating Pulse to match CRM data.`,
+                  discrepancies: `Mismatched fields: ${optRes.unWritable.join(", ")}`,
                 },
-                cellUpdates: structuredUpdates,
                 recommendedActions: [
-                  `Update all writable mismatched fields in ${tabName === "Pipeline" ? "pipeline jobs" : "confirmed jobs"} to match CRM values`,
-                  ...actions
+                  `Review and update ${optRes.unWritable.join(", ")} in ${tabName === "Pipeline" ? "pipeline jobs" : "confirmed jobs"} manually to match CRM`,
                 ],
               });
             }
@@ -3333,8 +3451,8 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
         const crmArr = alert.data?.crmData || [];
         const shtArr = alert.data?.sheetData || [];
 
-        // CRM layout: [0]=client, [1]=job, [2]=code, [3]=revenue, [4]=dirCosts, [5]=start, [6]=end, [7]=likelihood
-        // Sheet layout: [0]=code, [1]=client, [2]=job, [3]=revenue, [4]=dirCosts, [5]=start, [6]=end, [7]=likelihood
+        // CRM layout: [0]=client, [1]=job, [2]=code, [3]=revenue, [4]=dirCosts, [5]=start, [6]=end, [7]=likelihood, [9]=projOrRet, [10]=leadSource, [11]=dateAdded, [12]=productLine
+        // Sheet layout: [0]=code, [1]=client, [2]=job, [3]=revenue, [4]=dirCosts, [5]=start, [6]=end, [7]=likelihood, [9]=leadSource, [10]=dateAdded, [11]=productLine, [12]=projOrRet
         const crmClient = crmArr[0] || "";
         const crmJob = crmArr[1] || "";
         const crmCode = crmArr[2] || "";
@@ -3343,6 +3461,10 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
         const crmStart = crmArr[5] || "";
         const crmEnd = crmArr[6] || "";
         const crmLikely = crmArr[7] || "";
+        const crmProjRet = crmArr[9] || "";
+        const crmLeadSrc = crmArr[10] || "";
+        const crmDateAdded = crmArr[11] || "";
+        const crmProdLine = crmArr[12] || "";
 
         const shtCode = shtArr[0] || "";
         const shtClient = shtArr[1] || "";
@@ -3352,6 +3474,10 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
         const shtStart = shtArr[5] || "";
         const shtEnd = shtArr[6] || "";
         const shtLikely = shtArr[7] || "";
+        const shtLeadSrc = shtArr[9] || "";
+        const shtDateAdded = shtArr[10] || "";
+        const shtProdLine = shtArr[11] || "";
+        const shtProjRet = shtArr[12] || shtArr[8] || "";
 
         // Find the job row in Pipeline/Confirmed by project code (or client+job fallback)
         let tabRows = [];
@@ -3416,6 +3542,10 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
             { name: "Start date", crm: crmStart, sheet: shtStart, col: "F", writable: true },
             { name: "End date", crm: crmEnd, sheet: shtEnd, col: "G", writable: true },
             { name: "% Likelihood", crm: crmLikely, sheet: shtLikely, col: "J", writable: tabName === "Pipeline" },
+            { name: "Product line", crm: crmProdLine, sheet: shtProdLine, col: "AK", writable: true, isExtraField: true },
+            { name: "Lead source", crm: crmLeadSrc, sheet: shtLeadSrc, col: "E", writable: true, isExtraField: true },
+            { name: "Project / retainer", crm: crmProjRet, sheet: shtProjRet, col: "AJ", writable: tabName === "Pipeline", isExtraField: true },
+            { name: "Date added", crm: crmDateAdded, sheet: shtDateAdded, col: "D", writable: tabName === "Pipeline", isExtraField: true },
           ]
           : [
             { name: "Client name", crm: crmClient, sheet: shtClient, col: "A", writable: true },
@@ -3425,6 +3555,10 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
             { name: "Start date", crm: crmStart, sheet: shtStart, col: "AL", writable: true },
             { name: "End date", crm: crmEnd, sheet: shtEnd, col: "AM", writable: true },
             { name: "% Likelihood", crm: crmLikely, sheet: shtLikely, col: "AN", writable: tabName === "Pipeline" },
+            { name: "Product line", crm: crmProdLine, sheet: shtProdLine, col: "AK", writable: true, isExtraField: true },
+            { name: "Lead source", crm: crmLeadSrc, sheet: shtLeadSrc, col: "E", writable: true, isExtraField: true },
+            { name: "Project / retainer", crm: crmProjRet, sheet: shtProjRet, col: "AJ", writable: tabName === "Pipeline", isExtraField: true },
+            { name: "Date added", crm: crmDateAdded, sheet: shtDateAdded, col: "D", writable: tabName === "Pipeline", isExtraField: true },
           ];
 
         if (jobRow) {
@@ -3442,77 +3576,27 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
             }
           }
 
-          const actions = [];
-          const structuredUpdates = [];
-          const explanations = [];
-          const unWritable = [];
+          const shtRechargedRaw = tabName === "Confirmed" ? String(tabRows[jobRow - 1]?.[17] || "").trim() : "";
+          const shtRechargedVal = parseFloat(shtRechargedRaw.replace(/[£$€,\s]/g, "")) || 0;
+          const rechMismatchNote = (tabName === "Confirmed" && shtRechargedVal > 0 && mismatchFields.includes("Revenue"))
+            ? ` Note: Confirmed stores pure fee revenue (Col AG) separately from recharged expenses (Col R: ${shtRechargedRaw}).`
+            : "";
 
-          for (const fc of FIELD_CONFIG) {
-            if (!mismatchFields.includes(fc.name)) continue;
-            if (fc.writable) {
-              explanations.push(`${fc.name} (${tabName}: "${fc.sheet}" → CRM: "${fc.crm}")`);
-              const valStr = String(fc.crm ?? "").replace(/"/g, "'");
-              // Structural fields map to every row in the block; scalar fields map only to the parent
-              if (fc.name === "Client name" || fc.name === "Job name") {
-                jobRowsToUpdate.forEach(r => {
-                  actions.push(`Write "${valStr}" to ${fc.col}${r}`);
-                  structuredUpdates.push({ cell: `${fc.col}${r}`, value: String(fc.crm ?? "") });
-                });
-              } else {
-                actions.push(`Write "${valStr}" to ${fc.col}${jobRow}`);
-                structuredUpdates.push({ cell: `${fc.col}${jobRow}`, value: String(fc.crm ?? "") });
-              }
-            } else {
-              unWritable.push(fc.name);
-            }
-          }
+          const optRes = buildCrmFieldMismatchUpdateOptions_({
+            fieldConfig: FIELD_CONFIG,
+            mismatchFields,
+            jobRow,
+            jobRowsToUpdate,
+            tabName,
+            summaryInfo: { clientName: shtClient || crmClient, jobName: shtJob || crmJob, projectCode: shtCode || crmCode },
+            jobName: shtJob || crmJob,
+            extraExplanationNote: rechMismatchNote,
+          });
+          options.push(...optRes.built);
+          const unWritable = optRes.unWritable;
 
-          if (actions.length > 0) {
-            const shtRechargedRaw = tabName === "Confirmed" ? String(tabRows[jobRow - 1]?.[17] || "").trim() : "";
-            const shtRechargedVal = parseFloat(shtRechargedRaw.replace(/[£$€,\s]/g, "")) || 0;
-            const rechMismatchNote = (tabName === "Confirmed" && shtRechargedVal > 0 && mismatchFields.includes("Revenue"))
-              ? ` Note: Confirmed stores pure fee revenue (Col AG) separately from recharged expenses (Col R: ${shtRechargedRaw}).`
-              : "";
-            let titleStr = "";
-            let btnText = "";
-            if (explanations.length === 1) {
-              const singleField = mismatchFields[0] || "field";
-              const fc = FIELD_CONFIG.find(f => f.name === singleField);
-              titleStr = `Update ${singleField.toLowerCase()} in Pulse to "${fc?.crm || ''}"`;
-              btnText = `Update ${singleField.toLowerCase()} in Pulse`;
-            } else {
-              titleStr = unWritable.length > 0
-                ? `Update writable fields (${explanations.length}) to match CRM`
-                : `Update all ${explanations.length} mismatched fields in Pulse to match CRM`;
-              btnText = `Update fields in Pulse`;
-            }
-
-            options.push({
-              optionId: options.length + 1,
-              title: titleStr,
-              actionButtonText: btnText,
-              matchType: "existing_job",
-              jobRow,
-              jobName: shtJob || crmJob,
-              explanation: `Update ${tabName === "Pipeline" ? "pipeline jobs" : "confirmed jobs"} to match CRM data: ${explanations.join("; ")}.${rechMismatchNote}`,
-              matchingDetails: {
-                unmatchedJobSummary: { clientName: shtClient || crmClient, jobName: shtJob || crmJob, projectCode: shtCode || crmCode },
-              },
-              matchAnalysis: {
-                matchConfidence: "High",
-                reasonForChoice: `Mismatched fields: ${explanations.join("; ")}. Updating ${tabName === "Pipeline" ? "pipeline jobs" : "confirmed jobs"} to match CRM data.${rechMismatchNote}`,
-                discrepancies: `Mismatch fields: ${mismatchFields.join(", ")}`,
-              },
-              cellUpdates: structuredUpdates,
-              recommendedActions: [
-                `Update all writable mismatched fields in ${tabName === "Pipeline" ? "pipeline jobs" : "confirmed jobs"} to match CRM values`,
-                ...actions
-              ],
-            });
-          }
-
-          // Catch un-writable fields (e.g., Likelihood mismatch on confirmed jobs)
-          if (unWritable.length > 0 && actions.length === 0) {
+          // Catch un-writable fields (e.g., Likelihood or Project / retainer mismatch on confirmed jobs)
+          if (optRes.unWritableOptionNeeded) {
             options.push({
               optionId: options.length + 1,
               title: `Update ${mismatchFields.join(", ")} in Pulse`,
@@ -6109,11 +6193,60 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
         const pipeRowsForSplit = (sharedData && Array.isArray(sharedData.pipelineData))
           ? sharedData.pipelineData
           : ((await relLoader.getJobRows("Pipeline")) || []);
+        let pipelineCopiedColIdx = 107;
+        for (let hr = 0; hr < Math.min(pipeRowsForSplit.length, 5); hr++) {
+          const hRow = pipeRowsForSplit[hr] || [];
+          const foundCopied = hRow.findIndex((h) => {
+            const s = String(h || "").trim().toLowerCase();
+            return s.includes("copied") || s.includes("conf?");
+          });
+          if (foundCopied !== -1) {
+            pipelineCopiedColIdx = foundCopied;
+            break;
+          }
+        }
+        let lastPipeClient = "";
+        let lastPipeJob = "";
         for (let pi = 1; pi < pipeRowsForSplit.length; pi++) {
           const pr = pipeRowsForSplit[pi] || [];
+          const pClient = String(pr[0] || "").trim();
           const pName = String(pr[1] || "").trim();
           const pCode = String(pr[2] || "").trim();
-          if (pName || pCode) pipelineJobsForHints.push({ client: String(pr[0] || "").trim(), jobName: pName, projectCode: pCode });
+          if (!pClient && !pName) continue;
+          const pRev = String(pr[32] || "").trim();
+          const pStart = String(pr[37] || "").trim();
+          const pType = String(pr[35] || "").trim();
+          const isExplicitChild =
+            pi > 1 &&
+            pClient.toLowerCase() === lastPipeClient.toLowerCase() &&
+            pName.toLowerCase() === lastPipeJob.toLowerCase() &&
+            !pRev &&
+            !hasNonZeroMoney_(pr[17]) &&
+            !pCode &&
+            !pStart &&
+            !pType;
+          if (isExplicitChild) continue;
+          lastPipeClient = pClient;
+          lastPipeJob = pName;
+
+          const copiedVal = String(pr[pipelineCopiedColIdx] || "").trim().toLowerCase();
+          if (copiedVal === "yes" || copiedVal === "y") continue;
+          if (!pName && !pCode) continue;
+
+          const pJobUuid = await relLoader.getJobUuidForRow("Pipeline", pi + 1).catch(() => null);
+          pipelineJobsForHints.push({
+            rowNum: pi + 1,
+            ...(pJobUuid ? { jobUuid: pJobUuid } : {}),
+            client: pClient,
+            jobName: pName,
+            projectCode: pCode,
+            revenue: pRev,
+            directCosts: String(pr[33] || "").trim(),
+            vat: String(pr[34] || "Yes").trim(),
+            projectRetainer: pType || "Project",
+            startDate: pStart,
+            endDate: String(pr[38] || "").trim(),
+          });
         }
       } catch (_) { }
 

@@ -76,7 +76,12 @@ import { reconcileClientCrmCommissions } from "../commissionsService.js";
 import { recalculateClientPureRelational } from "../calcEngine/pureRelationalCalcEngine.js";
 import { scheduleOutboundSheetBridgeSync } from "../clientSheetBridgeService.js";
 import { DEFAULT_STALE_PUSH_DAYS, isPlaceholderExpense, parseStalePushDays, toSheetDateFormat } from "../../utils/helpers.js";
-import { normalizeOverrideProjectCode } from "../../utils/crmSyncPermissions.js";
+import {
+  CRM_EXTRA_FIELD_SPECS,
+  getDefaultExtraCrmRulesForBucket,
+  normalizeOverrideProjectCode,
+  resolveEffectiveCrmRuleList,
+} from "../../utils/crmSyncPermissions.js";
 import {
   loadClientCrmOverrides,
   mappedCrmARowToSnapshot_,
@@ -1403,11 +1408,7 @@ function updateCheckedRowsOnRepo_({
     return result;
   }
 
-  const dashOrAppRange =
-    sourceSheetName === "Pipeline"
-      ? (isLeft ? "A59:B66" : "A72:B79")
-      : (isLeft ? "D59:E66" : "D72:E79");
-  const settings = getDiscrepancySettings_(alertAcc, dashOrAppRange);
+  const settings = getEffectiveCrmDiscrepancySettings_(repo, alertAcc, sourceSheetName, side);
   const normalizeHdr = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
 
   if (sourceSheetName !== "Confirmed" && sourceSheetName !== "Pipeline") {
@@ -1728,6 +1729,7 @@ function updateCheckedRowsOnRepo_({
           ) {
             const colToUpdate = sourceDataStartCol + j;
             if (isJobCosting && [11, 13, 14, 15, 21, 33, 34, 38, 39, 41].includes(colToUpdate)) continue;
+            if (sourceSheetName === "Confirmed" && colToUpdate === 36) continue;
             const isCrmTextCol = [1, 2, 3, 5, 37].includes(colToUpdate) || colToUpdate === actualSourceIdCol;
             writeJobColFromCrmCell_(repo, targetJob, colToUpdate - 1, effectiveVal, { isTextCol: isCrmTextCol });
             if (CRM_INVOICE_GAP_IMPACT_COLS_1BASED_.has(colToUpdate)) {
@@ -1953,7 +1955,7 @@ function updateCheckedRowsOnRepo_({
             if (!crmHeaderRaw) continue;
             const val = dataToCopy[j];
             const str = String(val).trim().toUpperCase();
-            if (str !== "IGNORE" && str !== "<IGNORE>") {
+            if (str !== "" && str !== "IGNORE" && str !== "<IGNORE>") {
               dynamicData[crmHeaderRaw] = val;
             }
           }
@@ -2427,6 +2429,51 @@ function processInstantConfirmedJobsPure_({
   return { needsGapAudit: createdJobsCount > 0, logs: instantLogs };
 }
 
+function getEffectiveCrmDiscrepancySettings_(repo, alertAcc, stageName, side) {
+  const isLeft = side === "left";
+  const bucketKey = isLeft
+    ? (stageName === "Confirmed" ? "dashConf" : "dashPipe")
+    : (stageName === "Confirmed" ? "crmConf" : "crmPipe");
+  const crmDrives = String(repo?.tenantKeyInfo?.crm_drives ?? "").trim();
+  const storedRules = repo?.tenantKeyInfo?.automation_config?.crm?.rules?.[bucketKey];
+  if (Array.isArray(storedRules) && storedRules.length > 0) {
+    const out = { include: [], exclude: [], ignore: [] };
+    const effective = resolveEffectiveCrmRuleList(bucketKey, storedRules, { crmDrives });
+    for (const r of effective) {
+      const lbl = String(r?.label || "").trim().replace(/\s+/g, " ");
+      if (!lbl) continue;
+      const act = String(r?.gasAction || "").trim().toLowerCase();
+      if (act === "include") out.include.push(lbl);
+      else if (act === "exclude") out.exclude.push(lbl);
+      else if (act === "ignore") out.ignore.push(lbl);
+    }
+    return out;
+  }
+  const legacyRange =
+    stageName === "Pipeline"
+      ? (isLeft ? "A59:B66" : "A72:B79")
+      : (isLeft ? "D59:E66" : "D72:E79");
+  const base = getDiscrepancySettings_(alertAcc, legacyRange);
+  for (const r of getDefaultExtraCrmRulesForBucket(bucketKey, crmDrives)) {
+    const lbl = String(r?.label || "").trim().replace(/\s+/g, " ");
+    const act = String(r?.gasAction || "").trim().toLowerCase();
+    if (act === "include") base.include.push(lbl);
+    else if (act === "exclude") base.exclude.push(lbl);
+    else if (act === "ignore") base.ignore.push(lbl);
+  }
+  return base;
+}
+
+function hasExtraCrmFlagAction_(extraFlags, ruleLabels) {
+  if (!extraFlags || !Array.isArray(ruleLabels) || ruleLabels.length === 0) return false;
+  for (const spec of CRM_EXTRA_FIELD_SPECS) {
+    if (extraFlags[spec.flagKey] === true && ruleLabels.some((lbl) => spec.regex.test(String(lbl || "")))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 async function processCrmWorkflowPure_({
   repo,
   alertGrid,
@@ -2525,7 +2572,7 @@ async function processCrmWorkflowPure_({
   // LEFT PASS
   {
     const { getIndexesInSec } = getSectionColumnMap(crmCompGrid);
-    const dashSettings = getDiscrepancySettings_(alertAcc, CONFIG_RANGES[stageName].Dashboard);
+    const dashSettings = getEffectiveCrmDiscrepancySettings_(repo, alertAcc, stageName, "left");
     const dashIncIdx = getIndexesInSec("dashboard compare", dashSettings.include);
     const dashExcIdx = getIndexesInSec("dashboard compare", dashSettings.exclude);
     const dashPushIndexes = getIndexesInSec("dashboard compare", ["Update?", "Push?"]);
@@ -2533,10 +2580,12 @@ async function processCrmWorkflowPure_({
 
     if (dashPushIndex !== -1) {
       let ticked = 0;
+      const leftEvalRows = curEval?.domainRes?.leftEvalRows || [];
       for (let i = 5; i < crmCompGrid.length; i++) {
         const row = crmCompGrid[i] || [];
-        if (dashExcIdx.some((idx) => row[idx] === 1)) continue;
-        if (dashIncIdx.some((idx) => row[idx] === 1)) {
+        const rowExtra = leftEvalRows[i - 5]?.extraFlags || null;
+        if (dashExcIdx.some((idx) => row[idx] === 1) || hasExtraCrmFlagAction_(rowExtra, dashSettings.exclude)) continue;
+        if (dashIncIdx.some((idx) => row[idx] === 1) || hasExtraCrmFlagAction_(rowExtra, dashSettings.include)) {
           while (row.length <= dashPushIndex) row.push("");
           row[dashPushIndex] = true;
           crmCompGrid[i] = row;
@@ -2594,7 +2643,7 @@ async function processCrmWorkflowPure_({
   let updatedRight = 0;
   {
     const { getIndexesInSec } = getSectionColumnMap(crmCompGrid);
-    const appSettings = getDiscrepancySettings_(alertAcc, CONFIG_RANGES[stageName].App);
+    const appSettings = getEffectiveCrmDiscrepancySettings_(repo, alertAcc, stageName, "right");
     const crmIncIdx = getIndexesInSec("crm compare", appSettings.include);
     const crmExcIdx = getIndexesInSec("crm compare", appSettings.exclude);
     const crmPushIndexes = getIndexesInSec("crm compare", ["Push?"]);
@@ -2602,10 +2651,12 @@ async function processCrmWorkflowPure_({
 
     if (crmPushIndex !== -1) {
       let ticked = 0;
+      const rightEvalRows = curEval?.domainRes?.rightEvalRows || [];
       for (let i = 5; i < crmCompGrid.length; i++) {
         const row = crmCompGrid[i] || [];
-        if (crmExcIdx.some((idx) => row[idx] === 1)) continue;
-        if (crmIncIdx.some((idx) => row[idx] === 1)) {
+        const rowExtra = rightEvalRows[i - 5]?.extraFlags || null;
+        if (crmExcIdx.some((idx) => row[idx] === 1) || hasExtraCrmFlagAction_(rowExtra, appSettings.exclude)) continue;
+        if (crmIncIdx.some((idx) => row[idx] === 1) || hasExtraCrmFlagAction_(rowExtra, appSettings.include)) {
           while (row.length <= crmPushIndex) row.push("");
           row[crmPushIndex] = true;
           crmCompGrid[i] = row;
@@ -2678,8 +2729,20 @@ async function processCrmWorkflowPure_({
   const allDashIdx = getIndexesInSec("dashboard compare", dashMismatchHeaders);
   const allAppIdx = getIndexesInSec("crm compare", crmMismatchHeaders);
 
-  const dashDiscCount = countRowsWithFlags_(crmCompGrid, 5, allDashIdx);
-  const appDiscCount = countRowsWithFlags_(crmCompGrid, 5, allAppIdx);
+  const countRowsWithExtraFlags_ = (grid, startR, colIndexes, evalRows) => {
+    let count = 0;
+    for (let i = startR; i < grid.length; i++) {
+      const hasCol = colIndexes.some((idx) => grid[i]?.[idx] === 1);
+      const ex = evalRows?.[i - startR]?.extraFlags;
+      const hasEx = Boolean(
+        ex && (ex.productLineMismatch || ex.leadSourceMismatch || ex.projectRetainerMismatch || ex.dateAddedMismatch)
+      );
+      if (hasCol || hasEx) count++;
+    }
+    return count;
+  };
+  const dashDiscCount = countRowsWithExtraFlags_(crmCompGrid, 5, allDashIdx, curEval?.domainRes?.leftEvalRows);
+  const appDiscCount = countRowsWithExtraFlags_(crmCompGrid, 5, allAppIdx, curEval?.domainRes?.rightEvalRows);
 
   if (totalUpdatedThisRun > 0 && valB55 !== valB56) {
     curEval = evalCrmCompFn({ lookbackA2: valB55, stageB2: stageName, e2Value: true });

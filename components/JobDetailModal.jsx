@@ -36,6 +36,7 @@ import {
 } from "./JobsView";
 import {
   isPlaceholderInvoice,
+  isDraftInvoice,
   isPlaceholderExpense,
   getRetainerRowMonthLabel,
   hasActiveAccountingIntegration,
@@ -58,6 +59,7 @@ import {
   evaluateVariableRetainerConversionEligibility,
   extractJobRawSlotsForEligibility
 } from "../utils/helpers";
+import { computeMatchInvoicedRevenueTarget } from "../utils/jobItemsHelpers";
 import CrmSyncBadge, { CrmSyncIcon } from "./CrmSyncBadge";
 import ExternalSheetLinkModal, { ExternalSheetSyncIcon } from "./ExternalSheetLinkModal";
 import { useAppGlobals } from "../hooks/useAppGlobals";
@@ -862,6 +864,14 @@ export default function JobDetailModal({
     endDateVal,
     rechVal
   );
+  const persistedMetrics = getJobFinancialMetrics(
+    job,
+    isRetainer,
+    isConfirmed,
+    undefined,
+    undefined,
+    noEndDateRetainerMonths
+  );
 
   // Active draft invoices (excluding deleted items)
   const activeDraftInvoices = (draftInvoices || []).filter((inv) => !inv.isDeleted);
@@ -870,6 +880,20 @@ export default function JobDetailModal({
   const activeRevenueNum = Math.max(0, parseFloat(stripCurrency(revVal)) || 0);
   const activeRechargedNum = isConfirmed ? Math.max(0, Math.round((parseFloat(stripCurrency(rechVal)) || 0) * 100) / 100) : 0;
   const activeBillableNum = Math.round((activeRevenueNum + activeRechargedNum) * 100) / 100;
+
+  const modalRealInvoiced = invoicesModified
+    ? activeDraftInvoices.reduce((acc, inv) => {
+        const amt = parseFloat(stripCurrency(inv.amount)) || 0;
+        const ref = String(inv.ref || "").trim();
+        if (amt > 0 && ref && !isPlaceholderInvoice(ref, inv.status) && !isDraftInvoice(ref, inv.status)) {
+          return acc + amt;
+        }
+        return acc;
+      }, 0)
+    : metrics.realInvoiced;
+  const modalLiveLeftToInvoice = isConfirmed && !isRetainer && activeBillableNum > 0
+    ? Math.max(0, Math.round((activeBillableNum - modalRealInvoiced) * 100) / 100)
+    : metrics.leftToInvoice;
 
   // Sum of invoiced amounts in draft (for project jobs)
   const draftInvoicedSum = activeDraftInvoices.reduce((acc, inv) => {
@@ -2622,7 +2646,20 @@ export default function JobDetailModal({
                         const revTitle = revExtLinked
                           ? "Synced with Google Sheet — click the sync icon to edit or remove the link"
                           : getFieldLockTooltip(revFieldLocked);
+                        const matchInvoicedTarget = computeMatchInvoicedRevenueTarget({
+                          isConfirmed,
+                          isRetainer,
+                          isVariableRetainer: isVarRetainer,
+                          revenue: activeRevenueNum,
+                          rechargedExpenses: activeRechargedNum,
+                          realInvoiced: modalRealInvoiced,
+                          leftToInvoice: modalLiveLeftToInvoice,
+                          persistedLeftToInvoice: persistedMetrics.leftToInvoice,
+                          isRevenueBlank: String(revVal ?? "").trim() === "",
+                          isDisabled: revDisabled,
+                        });
                         return (
+                          <>
                           <div style={{ display: "flex", alignItems: "center", gap: "5px" }}>
                             <input
                               type="text"
@@ -2670,26 +2707,53 @@ export default function JobDetailModal({
                               </button>
                             )}
                           </div>
+                          <div style={{ fontSize: "10px", color: "#64748b", marginTop: "3px", lineHeight: "1.2" }}>
+                            For retainers, enter the monthly amount
+                          </div>
+                          {isConfirmed && (metrics.revenue > 0 || metrics.rechargedExpenses > 0 || Boolean(matchInvoicedTarget)) && (
+                            <div style={{ marginTop: "4px", display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                              {(metrics.revenue > 0 || metrics.rechargedExpenses > 0) && (
+                                modalLiveLeftToInvoice > 0.005 ? (
+                                  <span style={{ fontSize: "10px", padding: "1px 6px", borderRadius: "6px", fontWeight: "600", background: "#fef3c7", color: "#92400e", border: "1px solid #fde68a" }}>
+                                    Left to inv: {formatCurrency(modalLiveLeftToInvoice)}
+                                  </span>
+                                ) : (
+                                  !isRetainer && (
+                                    <span style={{ fontSize: "10px", padding: "1px 6px", borderRadius: "6px", fontWeight: "600", background: "#dcfce7", color: "#166534", border: "1px solid #bbf7d0" }}>
+                                      ✓ Invoiced
+                                    </span>
+                                  )
+                                )
+                              )}
+                              {matchInvoicedTarget && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleDraftFieldChange("revenue", formatCurrency(matchInvoicedTarget.targetRevenue))}
+                                  title={
+                                    matchInvoicedTarget.rechargedExpenses > 0
+                                      ? `Set fee revenue to ${formatCurrency(matchInvoicedTarget.targetRevenue)} so total billable matches ${formatCurrency(matchInvoicedTarget.realInvoiced)} invoiced (${formatCurrency(matchInvoicedTarget.rechargedExpenses)} recharged)`
+                                      : `Set revenue to match ${formatCurrency(matchInvoicedTarget.realInvoiced)} invoiced so far`
+                                  }
+                                  style={{
+                                    padding: "1px 7px",
+                                    borderRadius: "6px",
+                                    border: "1px solid #93c5fd",
+                                    background: "#eff6ff",
+                                    color: "#1d4ed8",
+                                    fontSize: "10px",
+                                    fontWeight: "600",
+                                    cursor: "pointer",
+                                    whiteSpace: "nowrap",
+                                  }}
+                                >
+                                  Match invoiced ({formatCurrency(matchInvoicedTarget.targetRevenue)})
+                                </button>
+                              )}
+                            </div>
+                          )}
+                          </>
                         );
                       })()}
-                      <div style={{ fontSize: "10px", color: "#64748b", marginTop: "3px", lineHeight: "1.2" }}>
-                        For retainers, enter the monthly amount
-                      </div>
-                      {isConfirmed && metrics.revenue > 0 && (
-                        metrics.leftToInvoice > 0 ? (
-                          <div style={{ marginTop: "4px" }}>
-                            <span style={{ fontSize: "10px", padding: "1px 6px", borderRadius: "6px", fontWeight: "600", background: "#fef3c7", color: "#92400e", border: "1px solid #fde68a" }}>
-                              Left to inv: {formatCurrency(metrics.leftToInvoice)}
-                            </span>
-                          </div>
-                        ) : (
-                          <div style={{ marginTop: "4px" }}>
-                            <span style={{ fontSize: "10px", padding: "1px 6px", borderRadius: "6px", fontWeight: "600", background: "#dcfce7", color: "#166534", border: "1px solid #bbf7d0" }}>
-                              ✓ Invoiced
-                            </span>
-                          </div>
-                        )
-                      )}
                     </div>
 
                     {/* Direct Costs */}

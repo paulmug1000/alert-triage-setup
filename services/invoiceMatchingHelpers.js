@@ -840,20 +840,56 @@ export function buildTriageSplitInvoiceRecommendation_({
   const fakeHeaderMap = { "Project code": 2, "Job name": 1 };
   const rowForJob = (j) => ["", j.jobName || "", j.projectCode || ""];
 
-  const findPipelineHint = (line) => {
+  const findPipelineMatch = (line) => {
     const descLower = String(line.description || "").toLowerCase();
-    for (const pj of pipelineJobs || []) {
-      const pCode = String(pj.projectCode || "").trim();
-      if (isValidProjectCode_(pCode) && hasBoundaryToken_(descLower, pCode.toLowerCase())) {
-        return `Found in pipeline: ${pj.jobName || pCode}`;
+    const descNorm = normalizeTextFn(line.description || "");
+    const activePipeJobs = (pipelineJobs || []).filter((pj) => {
+      const copied = String(pj?.copiedToConfirmed ?? pj?.copiedToConf ?? "").trim().toLowerCase();
+      return copied !== "yes" && copied !== "y";
+    });
+    const isClientCompatible = (pj, hasExactCodeMatch) => {
+      if (hasExactCodeMatch) return true;
+      const pClient = String(pj?.client || "").trim();
+      if (!invoiceClient || !pClient) return true;
+      if (typeof scoreClientMatchFn === "function") {
+        return scoreClientMatchFn(invoiceClient, pClient).score > 0;
       }
-      const pNameNorm = normalizeTextFn(pj.jobName || "");
-      const descNorm = normalizeTextFn(line.description || "");
-      if (pNameNorm.length >= 4 && descNorm.includes(pNameNorm)) {
-        return `Found in pipeline: ${pj.jobName}`;
+      return normalizeTextFn(invoiceClient) === normalizeTextFn(pClient);
+    };
+    const buildPipeObj = (pj) => ({
+      rowNum: pj.rowNum ?? null,
+      ...(pj.jobUuid ? { jobUuid: pj.jobUuid } : {}),
+      client: pj.client || "",
+      jobName: pj.jobName || "",
+      projectCode: pj.projectCode || "",
+      revenue: pj.revenue || "",
+      directCosts: pj.directCosts || "",
+      vat: pj.vat || "Yes",
+      projectRetainer: pj.projectRetainer || "Project",
+      startDate: pj.startDate || "",
+      endDate: pj.endDate || "",
+    });
+    // Pass 1: Project code boundary match
+    for (const pj of activePipeJobs) {
+      const pCode = String(pj.projectCode || "").trim();
+      if (isValidProjectCode_(pCode) && hasBoundaryToken_(descLower, pCode.toLowerCase()) && isClientCompatible(pj, true)) {
+        return {
+          hint: `Found in pipeline: ${pj.jobName || pCode}`,
+          job: buildPipeObj(pj),
+        };
       }
     }
-    return "";
+    // Pass 2: Job name substring match (client-compatible)
+    for (const pj of activePipeJobs) {
+      const pNameNorm = normalizeTextFn(pj.jobName || "");
+      if (pNameNorm.length >= 4 && descNorm.includes(pNameNorm) && isClientCompatible(pj, false)) {
+        return {
+          hint: `Found in pipeline: ${pj.jobName}`,
+          job: buildPipeObj(pj),
+        };
+      }
+    }
+    return { hint: "", job: null };
   };
 
   const remainingByJobParent = new Map();
@@ -863,6 +899,7 @@ export function buildTriageSplitInvoiceRecommendation_({
 
   const lineAssignments = [];
   const unmatchedLines = [];
+  const perLineSuggestions = [];
 
   for (const line of nonZeroLines) {
     const lineLower = line.description.toLowerCase();
@@ -937,13 +974,44 @@ export function buildTriageSplitInvoiceRecommendation_({
       lineAssignments.push({ line, job: chosenJob, matchedBy });
       const prevRem = remainingByJobParent.get(chosenJob.parentRowNum) || 0;
       remainingByJobParent.set(chosenJob.parentRowNum, prevRem - line.amount);
+      perLineSuggestions.push({
+        index: line.index,
+        description: line.description,
+        amount: line.amount,
+        isRecharged: line.isRecharged,
+        accountCode: line.accountCode || "",
+        accountName: line.accountName || "",
+        matchedJob: {
+          jobRow: chosenJob.parentRowNum,
+          ...(chosenJob.jobUuid ? { jobUuid: chosenJob.jobUuid } : {}),
+          clientName: chosenJob.client || invoiceClient,
+          jobName: chosenJob.jobName,
+          projectCode: chosenJob.projectCode || "",
+          matchedBy,
+        },
+        pipelineHint: "",
+        pipelineJob: null,
+      });
     } else {
+      const pipeMatch = findPipelineMatch(line);
       unmatchedLines.push({
         index: line.index,
         description: line.description,
         amount: line.amount,
         isRecharged: line.isRecharged,
-        pipelineHint: findPipelineHint(line),
+        pipelineHint: pipeMatch.hint,
+        ...(pipeMatch.job ? { pipelineJob: pipeMatch.job } : {}),
+      });
+      perLineSuggestions.push({
+        index: line.index,
+        description: line.description,
+        amount: line.amount,
+        isRecharged: line.isRecharged,
+        accountCode: line.accountCode || "",
+        accountName: line.accountName || "",
+        matchedJob: null,
+        pipelineHint: pipeMatch.hint,
+        pipelineJob: pipeMatch.job,
       });
     }
   }
@@ -1048,6 +1116,7 @@ export function buildTriageSplitInvoiceRecommendation_({
     explanation,
     splitAllocations: allocations,
     unmatchedLines,
+    perLineSuggestions,
     allocatedTotal,
     unallocatedTotal,
     invoiceTotal: totalInv,

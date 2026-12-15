@@ -17,6 +17,9 @@ export default function InvoicesNewJobModal({
   onMarkPullPending,
   surface = "pma",
   currencySymbol = "£",
+  stageOnly = false,
+  onStage = null,
+  initialDraft = null,
 }) {
   const auth = useAuth?.() || {};
   const isAdmin = Boolean(!auth.user?.isReadOnly && (auth.user?.isAdmin || auth.user?.role === "Admin"));
@@ -85,24 +88,43 @@ export default function InvoicesNewJobModal({
     return raw > 0.005 ? Math.min(Math.round(raw * 100) / 100, gross > 0 ? gross : raw) : 0;
   }, [invAmountNum, inv.detectedRechargedAmount, inv.rechargedAmount]);
 
-  const [jobName, setJobName] = useState(inv.job || "");
-  const [projectCode, setProjectCode] = useState("");
+  const [jobName, setJobName] = useState(() => (initialDraft?.jobName !== undefined ? initialDraft.jobName : (inv.job || "")));
+  const [projectCode, setProjectCode] = useState(() => (initialDraft?.projectCode !== undefined ? initialDraft.projectCode : (inv.projectCode || "")));
   const [revenue, setRevenue] = useState(() => {
+    if (initialDraft?.revenue !== undefined && initialDraft?.revenue !== null && initialDraft?.revenue !== "") {
+      return Number(initialDraft.revenue).toFixed(2);
+    }
     const gross = invAmountNum;
     if (gross < -0.005) return "0.00";
     return gross > 0 ? Math.max(0, Math.round((gross - detectedRechInit) * 100) / 100).toFixed(2) : "";
   });
-  const [revenueManuallyEdited, setRevenueManuallyEdited] = useState(false);
-  const [hasRechargedExpenses, setHasRechargedExpenses] = useState(() => Math.abs(detectedRechInit) > 0.005);
-  const [ofWhichRechgd, setOfWhichRechgd] = useState(() => (Math.abs(detectedRechInit) > 0.005 ? detectedRechInit.toFixed(2) : ""));
-  const [costMonth, setCostMonth] = useState("");
-  const [directCosts, setDirectCosts] = useState("0.00");
-  const [vatYesNo, setVatYesNo] = useState(inv.vatAmount > 0 ? "Yes" : "No");
-  const [projectType, setProjectType] = useState("Project");
-  const [startDate, setStartDate] = useState(initialStartDate);
-  const [endDate, setEndDate] = useState(initialEndDate);
-  const [noEndDate, setNoEndDate] = useState(false);
-  const [daysToPay, setDaysToPay] = useState(calculatedDays);
+  const [revenueManuallyEdited, setRevenueManuallyEdited] = useState(() => Boolean(initialDraft?.revenueManuallyEdited));
+  const [hasRechargedExpenses, setHasRechargedExpenses] = useState(() =>
+    initialDraft?.hasRechargedExpenses !== undefined
+      ? Boolean(initialDraft.hasRechargedExpenses)
+      : Math.abs(detectedRechInit) > 0.005
+  );
+  const [ofWhichRechgd, setOfWhichRechgd] = useState(() => {
+    if (initialDraft?.hasRechargedExpenses && Math.abs(Number(initialDraft.ofWhichRechgd) || 0) > 0.005) {
+      return Number(initialDraft.ofWhichRechgd).toFixed(2);
+    }
+    return Math.abs(detectedRechInit) > 0.005 ? detectedRechInit.toFixed(2) : "";
+  });
+  const [costMonth, setCostMonth] = useState(() => String(initialDraft?.costMonth || ""));
+  const [directCosts, setDirectCosts] = useState(() =>
+    initialDraft?.directCosts !== undefined ? Number(initialDraft.directCosts || 0).toFixed(2) : "0.00"
+  );
+  const [vatYesNo, setVatYesNo] = useState(() => initialDraft?.vatYesNo || (inv.vatAmount > 0 ? "Yes" : "No"));
+  const [projectType, setProjectType] = useState(() => initialDraft?.projectType || "Project");
+  const [startDate, setStartDate] = useState(() => (initialDraft?.startDate !== undefined ? initialDraft.startDate : initialStartDate));
+  const [endDate, setEndDate] = useState(() => {
+    if (initialDraft?.noEndDate) return "";
+    return initialDraft?.endDate !== undefined ? initialDraft.endDate : initialEndDate;
+  });
+  const [noEndDate, setNoEndDate] = useState(() => Boolean(initialDraft?.noEndDate));
+  const [daysToPay, setDaysToPay] = useState(() =>
+    initialDraft?.daysToPay !== undefined && initialDraft?.daysToPay !== null ? initialDraft.daysToPay : calculatedDays
+  );
   const [clientDefaultDays, setClientDefaultDays] = useState(defaultDaysFallback);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -213,12 +235,39 @@ export default function InvoicesNewJobModal({
       setError(dateCheck.error || "Please enter valid dates.");
       return;
     }
+
+    const parsedDays = parseInt(String(daysToPay).replace(/[^\d-]/g, ""), 10);
+    const safeDaysToPay = !isNaN(parsedDays) && parsedDays >= 0 && parsedDays <= 365 ? parsedDays : clientDefaultDays;
+
+    if (stageOnly && typeof onStage === "function") {
+      const stagedDraft = {
+        stagedId: initialDraft?.stagedId || `new_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        client: inv.client || "",
+        jobName: jobName.trim(),
+        projectCode: projectCode.trim(),
+        revenue: parseFloat(revenue) || 0,
+        revenueManuallyEdited: Boolean(revenueManuallyEdited),
+        directCosts: parseFloat(directCosts) || 0,
+        hasRechargedExpenses: Boolean(hasRechargedExpenses && Math.abs(rechNum) > 0.005),
+        rechargedExpenses: hasRechargedExpenses && Math.abs(rechNum) > 0.005 ? rechNum : 0,
+        ofWhichRechgd: hasRechargedExpenses && Math.abs(rechNum) > 0.005 ? rechNum : 0,
+        costMonth: hasRechargedExpenses && Math.abs(rechNum) > 0.005 ? String(costMonth || "").trim() : "",
+        vatYesNo,
+        projectType,
+        startDate,
+        endDate: isRetainerNoEnd ? "31-Dec-2050" : endDate,
+        noEndDate: isRetainerNoEnd,
+        daysToPay: safeDaysToPay,
+      };
+      onStage(stagedDraft);
+      onClose();
+      return;
+    }
+
     setSaving(true);
     setError("");
     const targetEndpoint = surface === "portal" ? "/api/portal/create-job-from-invoice" : "/api/triage";
     try {
-      const parsedDays = parseInt(String(daysToPay).replace(/[^\d-]/g, ""), 10);
-      const safeDaysToPay = !isNaN(parsedDays) && parsedDays >= 0 && parsedDays <= 365 ? parsedDays : clientDefaultDays;
 
       const res = await fetch(targetEndpoint, {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -545,9 +594,11 @@ export default function InvoicesNewJobModal({
 
         {error && <div style={{ fontSize: "12px", color: "#d32f2f", background: "#fff5f5", padding: "8px", borderRadius: "4px", marginTop: "12px" }}>{error}</div>}
         <p style={{ fontSize: "11px", color: "#999", margin: "12px 0 0" }}>
-          {isAdmin
-            ? "A new job will be added to Pulse confirmed jobs, and this invoice will be written into slot 1."
-            : "A new job will be added to Pulse confirmed jobs, and this invoice will be attached to it."}
+          {stageOnly
+            ? "This new job will be created and attached when you apply your invoice allocations."
+            : isAdmin
+              ? "A new job will be added to Pulse confirmed jobs, and this invoice will be written into slot 1."
+              : "A new job will be added to Pulse confirmed jobs, and this invoice will be attached to it."}
         </p>
         </div>
         <div style={{
@@ -563,7 +614,11 @@ export default function InvoicesNewJobModal({
             style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "13px" }}>Cancel</button>
           <button onClick={save} disabled={saving || !jobName.trim()}
             style={{ padding: "8px 22px", background: saving ? "#4caf50" : "#0066cc", color: "#fff", border: "none", borderRadius: "6px", cursor: saving ? "default" : "pointer", fontSize: "13px", fontWeight: "600", opacity: saving ? 0.8 : 1, display: "inline-flex", alignItems: "center", gap: "6px" }}>
-            {saving ? <><Spinner size={12} color="#fff" /> Creating...</> : "Create job"}
+            {saving
+              ? <><Spinner size={12} color="#fff" /> Creating...</>
+              : stageOnly
+                ? (initialDraft ? "Update staged job" : "Stage new job")
+                : "Create job"}
           </button>
         </div>
       </div>

@@ -39,6 +39,7 @@ import {
   normalizeOverrideProjectCode,
 } from "../utils/crmSyncPermissions";
 import { buildJobDetailModalTarget } from "../utils/jobItemsHelpers";
+import { computeMatchInvoicedRevenueTarget } from "../utils/jobItemsHelpers";
 import {
   AutoResizeTextarea,
   HighlightText,
@@ -303,6 +304,8 @@ export default function JobsView({
   // Modern view filter: 'all' | 'confirmed' | 'pipeline'
   const [filterType, setFilterType] = useState("all");
   const [showZeroPercentJobs, setShowZeroPercentJobs] = useState(false);
+  const [onlyLeftToInvoice, setOnlyLeftToInvoice] = useState(false);
+  const [focusedRevJobKey, setFocusedRevJobKey] = useState(null);
   const [visibleJobsCount, setVisibleJobsCount] = useState(80);
   const loadMoreJobsSentinelRef = useRef(null);
 
@@ -348,6 +351,8 @@ export default function JobsView({
     setSortByRelevance(true);
     setFilterType("all");
     setShowZeroPercentJobs(false);
+    setOnlyLeftToInvoice(false);
+    setFocusedRevJobKey(null);
     setJobsSortBy("startDateAsc");
     setExpandedJobIds(new Set());
     setDeleteJobMoveSearch("");
@@ -2071,10 +2076,19 @@ export default function JobsView({
     return false;
   }, [isPipelineJob, isJobCopiedToConfirmed, isJobZeroPercent]);
 
+  const isJobLeftToInvoice = useCallback((job) => {
+    if (!job || isPipelineJob(job)) return false;
+    const parentRow = job.rows?.[0] || {};
+    const typeVal = String(parentRow.projectRetainer || job.projectRetainer || "Project").toLowerCase();
+    const isRet = typeVal.includes("retainer");
+    const m = getJobFinancialMetrics(job, isRet, true, undefined, undefined, noEndDateRetainerMonths);
+    return Boolean((m.revenue > 0 || m.rechargedExpenses > 0) && m.leftToInvoice > 0.005);
+  }, [isPipelineJob, noEndDateRetainerMonths]);
+
   // Base matched jobs and filter pill counts computed in a single pass
   const { baseMatchedJobs, counts } = useMemo(() => {
     if (!jobsData || !Array.isArray(jobsData)) {
-      return { baseMatchedJobs: [], counts: { all: 0, confirmed: 0, pipeline: 0, stalePipeline: 0 } };
+      return { baseMatchedJobs: [], counts: { all: 0, confirmed: 0, pipeline: 0, stalePipeline: 0, leftToInvoice: 0 } };
     }
     const hasSearch = Boolean(searchQuery.trim());
     const matched = [];
@@ -2113,7 +2127,13 @@ export default function JobsView({
     if (effectiveViewMode !== "modern") {
       return {
         baseMatchedJobs: matched,
-        counts: { all: conf + pipe, confirmed: conf, pipeline: pipe, stalePipeline: stalePipe }
+        counts: {
+          all: conf + pipe,
+          confirmed: conf,
+          pipeline: pipe,
+          stalePipeline: stalePipe,
+          leftToInvoice: matched.filter(isJobLeftToInvoice).length,
+        }
       };
     }
 
@@ -2227,11 +2247,18 @@ export default function JobsView({
     }
 
     const stalePipeCountFinal = finalMatched.filter(isJobStalePipeline).length;
+    const leftToInvoiceCountFinal = finalMatched.filter(isJobLeftToInvoice).length;
     return {
       baseMatchedJobs: finalMatched,
-      counts: { all: groupedConf + pipe, confirmed: groupedConf, pipeline: pipe, stalePipeline: stalePipeCountFinal }
+      counts: {
+        all: groupedConf + pipe,
+        confirmed: groupedConf,
+        pipeline: pipe,
+        stalePipeline: stalePipeCountFinal,
+        leftToInvoice: leftToInvoiceCountFinal,
+      }
     };
-  }, [jobsData, showZeroPercentJobs, draftEdits, searchQuery, searchScope, isJobCopiedToConfirmed, isJobZeroPercent, isPipelineJob, isJobStalePipeline, effectiveViewMode]);
+  }, [jobsData, showZeroPercentJobs, draftEdits, searchQuery, searchScope, isJobCopiedToConfirmed, isJobZeroPercent, isPipelineJob, isJobStalePipeline, isJobLeftToInvoice, effectiveViewMode]);
 
   // Filtered and sorted jobs list
   const processedJobs = useMemo(() => {
@@ -2255,6 +2282,10 @@ export default function JobsView({
       } else {
         list = [...list];
       }
+    }
+
+    if (onlyLeftToInvoice) {
+      list = list.filter(isJobLeftToInvoice);
     } else {
       // In legacy view, filter by jobsTab ("Confirmed" or "Pipeline" or "All")
       if (jobsTab && jobsTab.toLowerCase() !== "all") {
@@ -2266,6 +2297,10 @@ export default function JobsView({
       } else {
         list = [...list];
       }
+    }
+
+    if (onlyLeftToInvoice) {
+      list = list.filter(isJobLeftToInvoice);
     }
 
     // 2. Sort jobs (always using persisted row values, never unsaved draftEdits; blank dates always sort last)
@@ -2424,7 +2459,7 @@ export default function JobsView({
         }
       }
     });
-  }, [baseMatchedJobs, effectiveViewMode, filterType, jobsTab, jobsSortBy, getJobDateConfTs, searchQuery, searchScope, sortByRelevance, isJobStalePipeline]);
+  }, [baseMatchedJobs, effectiveViewMode, filterType, onlyLeftToInvoice, isJobLeftToInvoice, jobsTab, jobsSortBy, getJobDateConfTs, searchQuery, searchScope, sortByRelevance, isJobStalePipeline]);
 
   const todayYmd = useMemo(() => getTodayLocalIsoDate(), []);
   const todayAnchorIdx = useMemo(() => {
@@ -2436,7 +2471,7 @@ export default function JobsView({
   // Reset progressive render window when filter, tab, client, or search changes
   useEffect(() => {
     setVisibleJobsCount(80);
-  }, [searchQuery, searchScope, sortByRelevance, filterType, jobsTab, effectiveViewMode, jobsClientId]);
+  }, [searchQuery, searchScope, sortByRelevance, filterType, onlyLeftToInvoice, jobsTab, effectiveViewMode, jobsClientId]);
 
   const minAnchorLimit = todayAnchorIdx >= 0 ? todayAnchorIdx + 80 : 0;
   const visibleJobs = useMemo(() => {
@@ -2477,7 +2512,7 @@ export default function JobsView({
   // Number of unsaved dirty jobs
   const dirtyCount = Object.keys(draftEdits).length;
 
-  const jobsViewportLayoutKey = `${Boolean(jobsData)}|${filterType}|${hasActiveSearch}|${Boolean(actionError)}|${dirtyCount > 0}`;
+  const jobsViewportLayoutKey = `${Boolean(jobsData)}|${filterType}|${onlyLeftToInvoice}|${hasActiveSearch}|${Boolean(actionError)}|${dirtyCount > 0}`;
   const { maxHeightStyle: jobsTableMaxHeightStyle, measureAndApplyMaxHeight } =
     usePortalTableViewportMaxHeight(jobsTableScrollRef, jobsViewportLayoutKey);
 
@@ -2489,7 +2524,7 @@ export default function JobsView({
       pendingScrollToTopRef.current = false;
       pendingTodayScrollRef.current = true;
       awaitingClientResetRef.current = Boolean(
-        jobsSortBy !== "startDateAsc" || filterType !== "all" || hasActiveSearch
+        jobsSortBy !== "startDateAsc" || filterType !== "all" || hasActiveSearch || onlyLeftToInvoice
       );
     }
 
@@ -2508,7 +2543,7 @@ export default function JobsView({
     }
 
     if (awaitingClientResetRef.current) {
-      if (jobsSortBy === "startDateAsc" && filterType === "all" && !hasActiveSearch) {
+      if (jobsSortBy === "startDateAsc" && filterType === "all" && !hasActiveSearch && !onlyLeftToInvoice) {
         awaitingClientResetRef.current = false;
       } else {
         return undefined;
@@ -2586,6 +2621,7 @@ export default function JobsView({
     jobsLoading,
     jobsSortBy,
     filterType,
+    onlyLeftToInvoice,
     hasActiveSearch,
     visibleJobs,
     todayAnchorIdx,
@@ -2890,8 +2926,67 @@ export default function JobsView({
                       })}
                     </div>
 
-                    {/* Secondary controls: Show 0% jobs */}
-                    <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
+                    {/* Secondary controls: Left to invoice only & Show 0% jobs */}
+                    <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                      <label
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: "6px",
+                          fontSize: "13px",
+                          fontWeight: onlyLeftToInvoice ? "600" : "500",
+                          color: onlyLeftToInvoice ? "#92400e" : "#475569",
+                          cursor: "pointer",
+                          userSelect: "none",
+                          padding: "5px 10px",
+                          borderRadius: "6px",
+                          background: onlyLeftToInvoice ? "#fffbeb" : "#ffffff",
+                          border: `1px solid ${onlyLeftToInvoice ? "#fcd34d" : "#cbd5e1"}`,
+                          boxShadow: "0 1px 2px rgba(0,0,0,0.03)",
+                          transition: "all 0.15s ease"
+                        }}
+                        title="Show only confirmed jobs with an amount left to invoice"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={onlyLeftToInvoice}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            if (checked && (filterType === "pipeline" || filterType === "stale_pipeline")) {
+                              setFilterType("all");
+                            }
+                            if (!hasActiveSearch && (jobsSortBy === "startDateAsc" || jobsSortBy === "startDateDesc")) {
+                              pendingScrollToTopRef.current = false;
+                              pendingTodayScrollRef.current = true;
+                            } else {
+                              pendingTodayScrollRef.current = false;
+                              pendingScrollToTopRef.current = true;
+                            }
+                            setOnlyLeftToInvoice(checked);
+                          }}
+                          style={{
+                            cursor: "pointer",
+                            accentColor: "#d97706",
+                            width: "14px",
+                            height: "14px",
+                            margin: 0
+                          }}
+                        />
+                        <span>Left to invoice only</span>
+                        <span
+                          style={{
+                            fontSize: "11px",
+                            padding: "1px 6px",
+                            borderRadius: "10px",
+                            background: onlyLeftToInvoice ? "#fef3c7" : "#f1f5f9",
+                            color: onlyLeftToInvoice ? "#92400e" : "#64748b",
+                            fontWeight: "600",
+                          }}
+                        >
+                          {counts.leftToInvoice || 0}
+                        </span>
+                      </label>
+
                       {/* Show 0% jobs toggle checkbox */}
                       <label
                         style={{
@@ -3234,6 +3329,32 @@ export default function JobsView({
                         ) : (
                           `No jobs matched query "${searchQuery}".`
                         )
+                      ) : onlyLeftToInvoice ? (
+                        <>
+                          <span>No jobs with an amount left to invoice match the current filter.</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!hasActiveSearch && (jobsSortBy === "startDateAsc" || jobsSortBy === "startDateDesc")) {
+                                pendingScrollToTopRef.current = false;
+                                pendingTodayScrollRef.current = true;
+                              }
+                              setOnlyLeftToInvoice(false);
+                            }}
+                            style={{
+                              padding: "4px 10px",
+                              borderRadius: "6px",
+                              border: "1px solid #93c5fd",
+                              background: "#eff6ff",
+                              color: "#1d4ed8",
+                              fontSize: "12px",
+                              fontWeight: "600",
+                              cursor: "pointer"
+                            }}
+                          >
+                            Show all jobs
+                          </button>
+                        </>
                       ) : (
                         `No ${filterType === "all" ? "" : filterType} jobs found for this client.`
                       )}
@@ -3375,6 +3496,9 @@ export default function JobsView({
                           const metrics = hasFinancialDraft
                             ? getJobFinancialMetrics(effectiveJobForDisplay, isRetainer, isConfirmed, revVal, directCostsVal, noEndDateRetainerMonths, endDateVal, rechVal)
                             : getJobFinancialMetrics(effectiveJobForDisplay, isRetainer, isConfirmed, undefined, undefined, noEndDateRetainerMonths);
+                          const persistedMetrics = hasFinancialDraft
+                            ? getJobFinancialMetrics(job, isRetainer, isConfirmed, undefined, undefined, noEndDateRetainerMonths)
+                            : metrics;
 
                           // Distinct product line and lead source options (computed only when row is expanded)
                           const plOptions = isExpanded ? Array.from(new Set([...(productLines || []), prodLineVal].filter(Boolean))).sort() : [];
@@ -3991,7 +4115,20 @@ export default function JobsView({
                                     const revTitle = revExtLinked
                                       ? "Synced with Google Sheet — click the sync icon to edit or remove"
                                       : getFieldLockTitle(isRevFieldLocked);
+                                    const matchInvoicedTarget = computeMatchInvoicedRevenueTarget({
+                                      isConfirmed,
+                                      isRetainer,
+                                      isVariableRetainer: Boolean(job.isVariableRetainerSeries || job.isVariableRetainer),
+                                      revenue: parseFloat(stripCurrency(revVal)) || 0,
+                                      rechargedExpenses: metrics.rechargedExpenses,
+                                      realInvoiced: metrics.realInvoiced,
+                                      leftToInvoice: metrics.leftToInvoice,
+                                      persistedLeftToInvoice: persistedMetrics.leftToInvoice,
+                                      isRevenueBlank: String(revVal ?? "").trim() === "",
+                                      isDisabled: revDisabled,
+                                    });
                                     return (
+                                      <>
                                       <div style={{ position: "relative", display: "flex", alignItems: "center", gap: "4px" }}>
                                         <input
                                           type="text"
@@ -4026,11 +4163,13 @@ export default function JobsView({
                                           }}
                                           onFocus={(e) => {
                                             if (revDisabled) return;
+                                            setFocusedRevJobKey(jobKey);
                                             e.target.style.background = "#ffffff";
                                             e.target.style.borderColor = "#3b82f6";
                                           }}
                                           onBlur={(e) => {
                                             if (revDisabled) return;
+                                            setFocusedRevJobKey((prev) => (prev === jobKey ? null : prev));
                                             e.target.style.background = "transparent";
                                             e.target.style.borderColor = isDirty && draftEdits[jobKey]?.revenue !== undefined ? "#f59e0b" : "transparent";
                                             if (draftEdits[jobKey]?.revenue !== undefined) {
@@ -4072,6 +4211,37 @@ export default function JobsView({
                                           </button>
                                         )}
                                       </div>
+                                      {focusedRevJobKey === jobKey && matchInvoicedTarget && (
+                                        <div style={{ marginTop: "3px" }}>
+                                          <button
+                                            type="button"
+                                            onMouseDown={(e) => e.preventDefault()}
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              handleDraftFieldChange(job, "revenue", formatCurrency(matchInvoicedTarget.targetRevenue));
+                                            }}
+                                            title={
+                                              matchInvoicedTarget.rechargedExpenses > 0
+                                                ? `Set fee revenue to ${formatCurrency(matchInvoicedTarget.targetRevenue)} so total billable matches ${formatCurrency(matchInvoicedTarget.realInvoiced)} invoiced (${formatCurrency(matchInvoicedTarget.rechargedExpenses)} recharged)`
+                                                : `Set revenue to match ${formatCurrency(matchInvoicedTarget.realInvoiced)} invoiced so far`
+                                            }
+                                            style={{
+                                              padding: "2px 6px",
+                                              borderRadius: "5px",
+                                              border: "1px solid #93c5fd",
+                                              background: "#eff6ff",
+                                              color: "#1d4ed8",
+                                              fontSize: "10px",
+                                              fontWeight: "600",
+                                              cursor: "pointer",
+                                              whiteSpace: "nowrap",
+                                            }}
+                                          >
+                                            Match invoiced ({formatCurrency(matchInvoicedTarget.targetRevenue)})
+                                          </button>
+                                        </div>
+                                      )}
+                                      </>
                                     );
                                   })()}
                                   {isConfirmed && metrics.rechargedExpenses > 0 && (
@@ -4633,6 +4803,20 @@ export default function JobsView({
                       };
                       const commSummary = getDealCommissionSummary(jobDealTarget);
                       const jobAgreements = getDealAgreements(jobDealTarget);
+                      const hasSearch = Boolean(searchQuery.trim());
+                      const showCoreHighlights = hasSearch && (searchScope === "all" || searchScope === "core");
+                      const nestedMatchSummary = hasSearch
+                        ? getJobNestedMatchSummary(job, searchQuery, {
+                          maxItems: 2,
+                          scope: searchScope,
+                          clientText: clientVal,
+                          jobNameText: jobNameVal
+                        })
+                        : null;
+                      const isVarSeries = Boolean(job.isVariableRetainerSeries);
+                      const extLinks = job.externalSheetLinks || parentRow.externalSheetLinks || null;
+                      const revExtLinked = !isVarSeries && Boolean(extLinks?.revenue?.spreadsheetId);
+                      const dcExtLinked = !isVarSeries && Boolean(extLinks?.directCosts?.spreadsheetId);
                       const formattedEndDate = isNoEndDateSentinel(endDateVal)
                         ? "No end date"
                         : formatJobEndDateDisplay(endDateVal) || "—";
@@ -4691,6 +4875,22 @@ export default function JobsView({
                                 >
                                   {typeVal}
                                 </span>
+                                {(job.isVariableRetainerSeries || job.isVariableRetainer) && (
+                                  <span
+                                    style={{
+                                      display: "inline-block",
+                                      padding: "2px 7px",
+                                      borderRadius: "12px",
+                                      fontSize: "10.5px",
+                                      fontWeight: "600",
+                                      background: "#f0f9ff",
+                                      color: "#0284c7",
+                                      border: "1px solid #bae6fd"
+                                    }}
+                                  >
+                                    Variable
+                                  </span>
+                                )}
                                 {!isConfirmed && likelihoodVal && (
                                   <span
                                     style={{
@@ -4708,21 +4908,102 @@ export default function JobsView({
                                   </span>
                                 )}
                                 {isJobFromCrm && <CrmSyncBadge crmDisplayName={crmDisplayName} />}
-                                {addedBadgeInfo.isNew && (
+                                {(revExtLinked || dcExtLinked) && (
                                   <span
+                                    title="Synced with Google Sheet"
                                     style={{
-                                      display: "inline-block",
-                                      padding: "2px 6px",
-                                      borderRadius: "8px",
-                                      fontSize: "10px",
-                                      fontWeight: "700",
-                                      background: "#eef2ff",
-                                      color: "#4338ca",
-                                      border: "1px solid #c7d2fe"
+                                      display: "inline-flex",
+                                      alignItems: "center",
+                                      justifyContent: "center",
+                                      padding: "2px 5px",
+                                      borderRadius: "999px",
+                                      background: "#f0f9ff",
+                                      border: "1px solid #bae6fd"
                                     }}
                                   >
-                                    New
+                                    <ExternalSheetSyncIcon size={11} status="ok" />
                                   </span>
+                                )}
+                                {jobOverride?.hasActiveOverride && (
+                                  <span
+                                    title={
+                                      jobOverride.conflictState
+                                        ? `CRM sync conflict: ${jobOverride.conflictReason || "Review required"}`
+                                        : (jobOverride.stale ? "Manual override active for over 14 days" : `Manual override active (${crmDisplayName})`)
+                                    }
+                                    style={{
+                                      display: "inline-block",
+                                      padding: "1px 6px",
+                                      borderRadius: "10px",
+                                      fontSize: "9.5px",
+                                      fontWeight: "700",
+                                      background: jobOverride.conflictState ? "#fef2f2" : (jobOverride.stale ? "#fff7ed" : "#fefce8"),
+                                      color: jobOverride.conflictState ? "#b91c1c" : (jobOverride.stale ? "#c2410c" : "#a16207"),
+                                      border: jobOverride.conflictState ? "1px solid #fecaca" : (jobOverride.stale ? "1px solid #fed7aa" : "1px solid #fde68a"),
+                                      whiteSpace: "nowrap"
+                                    }}
+                                  >
+                                    {jobOverride.conflictState ? "Sync conflict" : (jobOverride.stale ? "Override stale" : "Overridden")}
+                                  </span>
+                                )}
+                                {isJobFromCrm && canOverrideCrm && !isReadOnlyUser && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      if (isCrmUnlocked) {
+                                        handleRelockCrmJob(job);
+                                      } else {
+                                        handleRequestUnlockCrmJob(job);
+                                      }
+                                    }}
+                                    title={
+                                      isCrmUnlocked
+                                        ? `Manual override active for this ${crmDisplayName} deal. Click to re-lock.`
+                                        : `Unlock this ${crmDisplayName} deal for manual override editing`
+                                    }
+                                    style={{
+                                      display: "inline-flex",
+                                      alignItems: "center",
+                                      gap: "3px",
+                                      padding: "2px 7px",
+                                      borderRadius: "12px",
+                                      fontSize: "10px",
+                                      fontWeight: "700",
+                                      cursor: "pointer",
+                                      background: isCrmUnlocked ? "#fef3c7" : "#f1f5f9",
+                                      color: isCrmUnlocked ? "#92400e" : "#475569",
+                                      border: isCrmUnlocked ? "1px solid #f59e0b" : "1px solid #cbd5e1"
+                                    }}
+                                  >
+                                    {isCrmUnlocked ? "Unlocked" : "Unlock"}
+                                  </button>
+                                )}
+                                {addedBadgeInfo.isNew && (
+                                  <div
+                                    title={addedBadgeInfo.tooltip}
+                                    style={{ display: "inline-flex", alignItems: "center", gap: "4px", flexWrap: "wrap" }}
+                                  >
+                                    <span
+                                      style={{
+                                        display: "inline-block",
+                                        padding: "2px 6px",
+                                        borderRadius: "8px",
+                                        fontSize: "10px",
+                                        fontWeight: "700",
+                                        background: "#eef2ff",
+                                        color: "#4338ca",
+                                        border: "1px solid #c7d2fe"
+                                      }}
+                                    >
+                                      New
+                                    </span>
+                                    {addedBadgeInfo.sourceLabel && (
+                                      <span style={{ fontSize: "10px", color: "#64748b", fontWeight: "500", whiteSpace: "nowrap" }}>
+                                        {addedBadgeInfo.sourceLabel}
+                                      </span>
+                                    )}
+                                  </div>
                                 )}
                               </div>
                               <div style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexShrink: 0 }} onClick={(e) => e.stopPropagation()}>
@@ -4756,11 +5037,107 @@ export default function JobsView({
                             {/* Client & Job Name */}
                             <div>
                               <div style={{ fontSize: "12px", fontWeight: "700", color: "#475569", marginBottom: "2px" }}>
-                                {clientVal || "Unnamed client"}
+                                <HighlightText text={clientVal || "Unnamed client"} query={showCoreHighlights ? searchQuery : ""} />
                               </div>
                               <div style={{ fontSize: "15px", fontWeight: "700", color: "#0f172a", lineHeight: "1.3", wordBreak: "break-word" }}>
-                                {jobNameVal || "Untitled job"}
+                                <HighlightText text={jobNameVal || "Untitled job"} query={showCoreHighlights ? searchQuery : ""} />
                               </div>
+                              {nestedMatchSummary && nestedMatchSummary.totalCount > 0 && (
+                                <div style={{ display: "flex", flexWrap: "wrap", gap: "4px", marginTop: "6px" }}>
+                                  {nestedMatchSummary.collapseToSummary ? (
+                                    <>
+                                      {nestedMatchSummary.countsBySection.expenses > 0 && (
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            expandAndFocusJobSection(jobKey, "expenses");
+                                          }}
+                                          style={{
+                                            fontSize: "11px",
+                                            fontWeight: "600",
+                                            color: "#854d0e",
+                                            background: "#fefce8",
+                                            border: "1px solid #fde68a",
+                                            padding: "1px 7px",
+                                            borderRadius: "999px",
+                                            cursor: "pointer",
+                                          }}
+                                        >
+                                          {nestedMatchSummary.countsBySection.expenses} matching direct {nestedMatchSummary.countsBySection.expenses === 1 ? "cost" : "costs"}
+                                        </button>
+                                      )}
+                                      {nestedMatchSummary.countsBySection.invoices > 0 && (
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            expandAndFocusJobSection(jobKey, "invoices");
+                                          }}
+                                          style={{
+                                            fontSize: "11px",
+                                            fontWeight: "600",
+                                            color: "#854d0e",
+                                            background: "#fefce8",
+                                            border: "1px solid #fde68a",
+                                            padding: "1px 7px",
+                                            borderRadius: "999px",
+                                            cursor: "pointer",
+                                          }}
+                                        >
+                                          {nestedMatchSummary.countsBySection.invoices} matching {nestedMatchSummary.countsBySection.invoices === 1 ? "invoice" : "invoices"}
+                                        </button>
+                                      )}
+                                      {nestedMatchSummary.countsBySection.details > 0 && (
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            expandAndFocusJobSection(jobKey, "details");
+                                          }}
+                                          style={{
+                                            fontSize: "11px",
+                                            fontWeight: "600",
+                                            color: "#854d0e",
+                                            background: "#fefce8",
+                                            border: "1px solid #fde68a",
+                                            padding: "1px 7px",
+                                            borderRadius: "999px",
+                                            cursor: "pointer",
+                                          }}
+                                        >
+                                          {nestedMatchSummary.countsBySection.details} matching {nestedMatchSummary.countsBySection.details === 1 ? "detail" : "details"}
+                                        </button>
+                                      )}
+                                    </>
+                                  ) : (
+                                    nestedMatchSummary.items.map((m, i) => (
+                                      <button
+                                        key={i}
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          expandAndFocusJobSection(jobKey, m.section);
+                                        }}
+                                        title={m.title}
+                                        style={{
+                                          fontSize: "11px",
+                                          background: "#fefce8",
+                                          border: "1px solid #fde68a",
+                                          color: "#713f12",
+                                          padding: "2px 7px",
+                                          borderRadius: "5px",
+                                          cursor: "pointer",
+                                          textAlign: "left",
+                                        }}
+                                      >
+                                        <span style={{ fontSize: "10px", color: "#a16207", fontWeight: "700", marginRight: "4px" }}>{m.label}:</span>
+                                        <HighlightText text={m.snippet} query={searchQuery} />
+                                      </button>
+                                    ))
+                                  )}
+                                </div>
+                              )}
                             </div>
 
                             {/* 2x2 Key Metrics Grid */}
@@ -4768,8 +5145,60 @@ export default function JobsView({
                               <div>
                                 <div style={{ fontSize: "10.5px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>Revenue</div>
                                 <div style={{ fontSize: "13px", fontWeight: "700", color: "#0f172a", fontVariantNumeric: "tabular-nums" }}>
-                                  {formatCurrency(metrics.revenue)}{isRetainer ? <span style={{ fontWeight: "500", color: "#64748b", fontSize: "11px" }}>/mo</span> : null}
+                                  {isRetainer ? (formatCurrency(revVal) || "£0.00") : formatCurrency(metrics.revenue)}{isRetainer ? <span style={{ fontWeight: "500", color: "#64748b", fontSize: "11px" }}>/mo</span> : null}
                                 </div>
+                                {isConfirmed && metrics.rechargedExpenses > 0 && (
+                                  <div style={{ fontSize: "10.5px", fontWeight: "600", color: "#0369a1", marginTop: "2px" }}>
+                                    + {formatCurrency(metrics.rechargedExpenses)} recharged
+                                  </div>
+                                )}
+                                {isConfirmed && (metrics.revenue > 0 || metrics.rechargedExpenses > 0) && (
+                                  metrics.leftToInvoice > 0 ? (
+                                    <div style={{ marginTop: "3px" }}>
+                                      <span
+                                        style={{
+                                          fontSize: "10px",
+                                          padding: "1px 6px",
+                                          borderRadius: "6px",
+                                          fontWeight: "600",
+                                          background: "#fef3c7",
+                                          color: "#92400e",
+                                          border: "1px solid #fde68a",
+                                          display: "inline-block",
+                                          whiteSpace: "nowrap"
+                                        }}
+                                        title={
+                                          isRetainer
+                                            ? `Prior month unbilled revenue: ${formatCurrency(metrics.leftToInvoice)} (${metrics.priorMonthsUninvoicedCount} prior month${metrics.priorMonthsUninvoicedCount === 1 ? "" : "s"} uninvoiced) · Real invoiced to date: ${formatCurrency(metrics.realInvoiced)}`
+                                            : `${metrics.rechargedExpenses > 0 ? `Fee revenue: ${formatCurrency(metrics.revenue)} · Recharged expenses: ${formatCurrency(metrics.rechargedExpenses)} · Total billable: ${formatCurrency(metrics.totalBillable)}` : `Total revenue: ${formatCurrency(metrics.revenue)}`} · Real invoiced: ${formatCurrency(metrics.realInvoiced)} · Left to invoice: ${formatCurrency(metrics.leftToInvoice)}${metrics.draftInvoiced > 0 ? ` · Excludes ${formatCurrency(metrics.draftInvoiced)} in draft invoices` : ""}${metrics.placeholderInvoiced > 0 ? ` · Excludes ${formatCurrency(metrics.placeholderInvoiced)} in gap placeholders` : ""}`
+                                        }
+                                      >
+                                        Left to inv: {formatCurrency(metrics.leftToInvoice)}
+                                      </span>
+                                    </div>
+                                  ) : (
+                                    !isRetainer && (
+                                      <div style={{ marginTop: "3px" }}>
+                                        <span
+                                          style={{
+                                            fontSize: "10px",
+                                            padding: "1px 6px",
+                                            borderRadius: "6px",
+                                            fontWeight: "600",
+                                            background: "#dcfce7",
+                                            color: "#166534",
+                                            border: "1px solid #bbf7d0",
+                                            display: "inline-block",
+                                            whiteSpace: "nowrap"
+                                          }}
+                                          title={`${metrics.rechargedExpenses > 0 ? `Fee revenue: ${formatCurrency(metrics.revenue)} · Recharged expenses: ${formatCurrency(metrics.rechargedExpenses)} · Total billable: ${formatCurrency(metrics.totalBillable)}` : `Total revenue: ${formatCurrency(metrics.revenue)}`} · Real invoiced: ${formatCurrency(metrics.realInvoiced)}`}
+                                        >
+                                          ✓ Invoiced
+                                        </span>
+                                      </div>
+                                    )
+                                  )
+                                )}
                                 {(() => {
                                   const commAmt = Number(commSummary?.totalUnweightedCommission) || 0;
                                   const hasComm = Boolean(commSummary && (commSummary.agreementCount > 0 || commAmt > 0));
@@ -4805,8 +5234,55 @@ export default function JobsView({
                               <div>
                                 <div style={{ fontSize: "10.5px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>Direct costs</div>
                                 <div style={{ fontSize: "13px", fontWeight: "700", color: "#0f172a", fontVariantNumeric: "tabular-nums" }}>
-                                  {formatCurrency(metrics.directCosts)}{isRetainer ? <span style={{ fontWeight: "500", color: "#64748b", fontSize: "11px" }}>/mo</span> : null}
+                                  {isRetainer ? (formatCurrency(directCostsVal) || "£0.00") : formatCurrency(metrics.directCosts)}{isRetainer ? <span style={{ fontWeight: "500", color: "#64748b", fontSize: "11px" }}>/mo</span> : null}
                                 </div>
+                                {isConfirmed && metrics.directCosts > 0 && (
+                                  metrics.costsLeftToReceive > 0 ? (
+                                    <div style={{ marginTop: "3px" }}>
+                                      <span
+                                        style={{
+                                          fontSize: "10px",
+                                          padding: "1px 6px",
+                                          borderRadius: "6px",
+                                          fontWeight: "600",
+                                          background: "#fef3c7",
+                                          color: "#92400e",
+                                          border: "1px solid #fde68a",
+                                          display: "inline-block",
+                                          whiteSpace: "nowrap"
+                                        }}
+                                        title={
+                                          isRetainer
+                                            ? `Prior month unreceived costs: ${formatCurrency(metrics.costsLeftToReceive)} (${metrics.priorMonthsUnreceivedCount} prior month${metrics.priorMonthsUnreceivedCount === 1 ? "" : "s"} unreceived) · Real costs to date: ${formatCurrency(metrics.realCostsReceived)}`
+                                            : `Costs budget: ${formatCurrency(metrics.directCosts)} · Real received: ${formatCurrency(metrics.realCostsReceived)} · Left to receive: ${formatCurrency(metrics.costsLeftToReceive)}${metrics.draftCosts > 0 ? ` · Excludes ${formatCurrency(metrics.draftCosts)} in draft costs` : ""}${metrics.placeholderCosts > 0 ? ` · Excludes ${formatCurrency(metrics.placeholderCosts)} in gap placeholders` : ""}`
+                                        }
+                                      >
+                                        Left to rec: {formatCurrency(metrics.costsLeftToReceive)}
+                                      </span>
+                                    </div>
+                                  ) : (
+                                    !isRetainer && (
+                                      <div style={{ marginTop: "3px" }}>
+                                        <span
+                                          style={{
+                                            fontSize: "10px",
+                                            padding: "1px 6px",
+                                            borderRadius: "6px",
+                                            fontWeight: "600",
+                                            background: "#dcfce7",
+                                            color: "#166534",
+                                            border: "1px solid #bbf7d0",
+                                            display: "inline-block",
+                                            whiteSpace: "nowrap"
+                                          }}
+                                          title={`Costs budget: ${formatCurrency(metrics.directCosts)} · 100% received (${formatCurrency(metrics.realCostsReceived)})`}
+                                        >
+                                          ✓ Received
+                                        </span>
+                                      </div>
+                                    )
+                                  )
+                                )}
                               </div>
                               <div>
                                 <div style={{ fontSize: "10.5px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>Dates</div>
@@ -4814,7 +5290,7 @@ export default function JobsView({
                                   {startDateVal || "—"} → {formattedEndDate}
                                 </div>
                               </div>
-                              <div>
+                              <div title={addedBadgeInfo.tooltip}>
                                 <div style={{ fontSize: "10.5px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>Date added</div>
                                 <div style={{ fontSize: "12px", fontWeight: "500", color: "#334155" }}>
                                   {formatCompactDateDdMmmYy(dateConfVal) || "—"}

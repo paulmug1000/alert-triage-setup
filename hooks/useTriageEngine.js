@@ -967,7 +967,7 @@ export function useTriageEngine({
               body: JSON.stringify({
                 action: "analyze_alert",
                 alert: { ...alert, options: null },
-                forceRefresh: true,
+                forceFresh: true,
               }),
             });
             const refreshData = await refreshResp.json();
@@ -979,10 +979,17 @@ export function useTriageEngine({
                     : a
                 )
               );
+              if (refreshData.options.length > 0) {
+                setClaudeAnalysis(JSON.stringify(refreshData.options));
+              }
             }
           } catch (_) { }
         }
         return { success: true, partialSplit: true, message: data.message };
+      }
+
+      if (addAssignedAppId && option.matchType === "split_invoice" && alert.summary?.invoiceNo) {
+        addAssignedAppId(alert.summary.invoiceNo, selectedClient?.clientName);
       }
 
       const alertId = `${alert.sheetName}-${alert.rowNumber}`;

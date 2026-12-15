@@ -353,3 +353,38 @@ export const buildJobDetailModalTarget = (job, tenantClient = null, options = {}
     ...(splitEnabled !== undefined ? { splitEnabled } : {}),
   };
 };
+
+export function computeMatchInvoicedRevenueTarget({
+  isConfirmed = false,
+  isRetainer = false,
+  isVariableRetainer = false,
+  revenue = 0,
+  rechargedExpenses = 0,
+  realInvoiced = 0,
+  leftToInvoice = 0,
+  persistedLeftToInvoice = 0,
+  isRevenueBlank = false,
+  isDisabled = false,
+} = {}) {
+  if (!isConfirmed || isRetainer || isVariableRetainer || isDisabled) return null;
+  const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+  const revNum = round2(revenue);
+  const rechNum = Math.max(0, round2(rechargedExpenses));
+  const invoicedNum = round2(realInvoiced);
+  const liveLeft = round2(leftToInvoice);
+  const baseLeft = round2(persistedLeftToInvoice);
+  const effectiveLeft = Math.max(liveLeft, baseLeft);
+
+  if (effectiveLeft <= 0.005 || invoicedNum <= 0.005) return null;
+
+  const targetRevenue = Math.max(0, round2(invoicedNum - rechNum));
+  if (!isRevenueBlank && Math.abs(targetRevenue - revNum) <= 0.005) return null;
+
+  return {
+    targetRevenue,
+    realInvoiced: invoicedNum,
+    rechargedExpenses: rechNum,
+    leftToInvoice: liveLeft > 0.005 ? liveLeft : effectiveLeft,
+    reducedBy: round2(revNum - targetRevenue),
+  };
+}

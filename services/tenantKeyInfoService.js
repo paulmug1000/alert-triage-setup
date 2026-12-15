@@ -2214,7 +2214,7 @@ export function patchMasterGridsFromTenantKeyInfo(
       ];
       const patchRuleList = (startR1, nameCol, gasCol, pmaCol, list, defaultLabels) => {
         if (Array.isArray(list) && list.length > 0) {
-          list.forEach((rule, idx) => {
+          list.slice(0, 8).forEach((rule, idx) => {
             if (rule?.label) setGridCell1_(dcaGrid, startR1 + idx, nameCol, rule.label);
             if (rule?.gasAction) setGridCell1_(dcaGrid, startR1 + idx, gasCol, rule.gasAction);
             if (rule?.pmaAction) setGridCell1_(dcaGrid, startR1 + idx, pmaCol, rule.pmaAction);

@@ -56,17 +56,23 @@ import {
 } from "./masterEngineService.js";
 import { syncAndEvaluatePureJobFormulas_ } from "./relationalJobWriteEngine.js";
 import {
+  canonicalizeInvoiceStatus,
   formatTextForSheetUserEntered,
+  getCrmDisplayName,
   getJobCostingRowFormulasMap,
+  hasActiveCrmIntegration,
+  isCrmDrivenTab,
   isDraftInvoice,
   isFixedScheduleRetainer,
   isJobCostingStyle,
+  isNoEndDateSentinel,
   isPlaceholderExpense,
   isPlaceholderInvoice,
   isVariableRetainerRow,
   parseFormattedNumericInput,
   sanitizeFormulaInput,
   toSheetDateFormat,
+  validateDateRange,
 } from "../utils/helpers.js";
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
@@ -2187,12 +2193,15 @@ export async function applyTriageSplitInvoiceDirect({
   }
 
   const rawAllocations = Array.isArray(option?.splitAllocations) ? option.splitAllocations : [];
-  if (rawAllocations.length === 0 || rawAllocations.length > 25) {
+  const rawPromotions = Array.isArray(option?.pipelinePromotions) ? option.pipelinePromotions : [];
+  const rawNewJobs = Array.isArray(option?.newJobAllocations) ? option.newJobAllocations : [];
+  const totalTargets = rawAllocations.length + rawPromotions.length + rawNewJobs.length;
+  if (totalTargets === 0 || totalTargets > 25) {
     return {
       handled: true,
       success: false,
       statusCode: 400,
-      error: rawAllocations.length === 0
+      error: totalTargets === 0
         ? "Select at least one job allocation to place."
         : "Split invoice placement is limited to 25 job allocations per request.",
     };
@@ -2211,44 +2220,141 @@ export async function applyTriageSplitInvoiceDirect({
   const invoiceTotal = round2(
     parseNumericOrDefault_(alert?.summary?.amount ?? option?.invoiceTotal ?? alert?.data?.accounting?.[3], 0)
   );
+  const isCreditNote = Boolean(
+    alert?.isCreditNote ||
+    alert?.summary?.isCreditNote ||
+    invoiceTotal < -0.005
+  );
   const sentDate = String(option?.sentDate || alert?.summary?.sentDate || alert?.data?.accounting?.[6] || "").trim();
   const invoiceStatus = String(option?.invoiceStatus || alert?.summary?.status || alert?.data?.accounting?.[9] || "Sent").trim() || "Sent";
   const authInvClient = String(alert?.summary?.client || alert?.data?.accounting?.[0] || "").trim();
+
+  const validateAmountAndRecharged = (amt, rech, label) => {
+    const validAmt = isCreditNote ? Number.isFinite(amt) && amt < -0.005 : Number.isFinite(amt) && amt > 0;
+    if (!validAmt) {
+      return `Invalid allocation amount for "${label}".`;
+    }
+    const validRech = isCreditNote
+      ? Number.isFinite(rech) && Math.abs(rech) <= Math.abs(amt) + 0.01
+      : Number.isFinite(rech) && rech >= 0 && rech <= amt + 0.01;
+    if (!validRech) {
+      return `Invalid recharged expense amount for "${label}".`;
+    }
+    return null;
+  };
+
+  const normalizeSignedRech = (amt, rech) => {
+    if (!Number.isFinite(rech) || Math.abs(rech) <= 0.005) return 0;
+    if (isCreditNote) {
+      const signed = -Math.abs(rech);
+      return Math.max(amt, round2(signed));
+    }
+    return Math.min(amt, Math.max(0, round2(rech)));
+  };
 
   const parsedAllocs = [];
   for (const raw of rawAllocations) {
     if (!raw || typeof raw !== "object") continue;
     const amt = round2(parseNumericOrDefault_(raw.amount, NaN));
     const rech = round2(parseNumericOrDefault_(raw.ofWhichRechgd, 0));
-    if (!Number.isFinite(amt) || amt <= 0) {
-      return {
-        handled: true,
-        success: false,
-        statusCode: 400,
-        error: `Invalid allocation amount for "${String(raw.jobName || "job")}".`,
-      };
-    }
-    if (!Number.isFinite(rech) || rech < 0 || rech > amt + 0.01) {
-      return {
-        handled: true,
-        success: false,
-        statusCode: 400,
-        error: `Invalid recharged expense amount for "${String(raw.jobName || "job")}".`,
-      };
+    const errMsg = validateAmountAndRecharged(amt, rech, String(raw.jobName || "job"));
+    if (errMsg) {
+      return { handled: true, success: false, statusCode: 400, error: errMsg };
     }
     parsedAllocs.push({
       jobUuid: raw.jobUuid && UUID_REGEX.test(String(raw.jobUuid)) ? String(raw.jobUuid) : null,
       jobRow: Number.isInteger(Number(raw.jobRow)) && Number(raw.jobRow) >= 2 ? Number(raw.jobRow) : null,
       jobName: String(raw.jobName || "").trim(),
       amount: amt,
-      ofWhichRechgd: Math.min(amt, Math.max(0, rech)),
+      ofWhichRechgd: normalizeSignedRech(amt, rech),
+      costMonth: String(raw.costMonth || "").trim(),
       targetRowNum: Number.isInteger(Number(raw.targetRowNum)) && Number(raw.targetRowNum) >= 2 ? Number(raw.targetRowNum) : null,
       slotNum: Number.isInteger(Number(raw.slotNum)) && Number(raw.slotNum) >= 1 && Number(raw.slotNum) <= 3 ? Number(raw.slotNum) : 1,
       updateClientName: Boolean(raw.updateClientName),
+      updateJobRevenue: Boolean(raw.updateJobRevenue),
+      newJobRevenue: raw.newJobRevenue,
+      keepJobRevenue: Boolean(raw.keepJobRevenue),
+      unlinkExternalRevenue: Boolean(raw.unlinkExternalRevenue),
+      updateJobRecharged: Boolean(raw.updateJobRecharged),
+      newJobRecharged: raw.newJobRecharged,
     });
   }
 
-  if (parsedAllocs.length === 0) {
+  const parsedPromotions = [];
+  for (const raw of rawPromotions) {
+    if (!raw || typeof raw !== "object") continue;
+    const amt = round2(parseNumericOrDefault_(raw.amount, NaN));
+    const rech = round2(parseNumericOrDefault_(raw.ofWhichRechgd, 0));
+    const errMsg = validateAmountAndRecharged(amt, rech, String(raw.jobName || "pipeline job"));
+    if (errMsg) {
+      return { handled: true, success: false, statusCode: 400, error: errMsg };
+    }
+    parsedPromotions.push({
+      jobUuid: raw.jobUuid && UUID_REGEX.test(String(raw.jobUuid)) ? String(raw.jobUuid) : null,
+      pipelineRow: Number.isInteger(Number(raw.pipelineRow)) && Number(raw.pipelineRow) >= 2 ? Number(raw.pipelineRow) : null,
+      jobName: String(raw.jobName || "").trim(),
+      crmOverride: Boolean(raw.crmOverride),
+      crmOverrideNote: String(raw.crmOverrideNote || "").slice(0, 300),
+      amount: amt,
+      ofWhichRechgd: normalizeSignedRech(amt, rech),
+      costMonth: String(raw.costMonth || "").trim(),
+      updateClientName: Boolean(raw.updateClientName),
+      updateJobRevenue: Boolean(raw.updateJobRevenue),
+      newJobRevenue: raw.newJobRevenue,
+      keepJobRevenue: Boolean(raw.keepJobRevenue),
+      unlinkExternalRevenue: Boolean(raw.unlinkExternalRevenue),
+      updateJobRecharged: Boolean(raw.updateJobRecharged),
+      newJobRecharged: raw.newJobRecharged,
+    });
+  }
+
+  const parsedNewJobs = [];
+  for (const raw of rawNewJobs) {
+    if (!raw || typeof raw !== "object") continue;
+    const jobName = String(raw.jobName || "").trim();
+    if (!jobName) {
+      return { handled: true, success: false, statusCode: 400, error: "Job name is required for each new job." };
+    }
+    const amt = round2(parseNumericOrDefault_(raw.amount, NaN));
+    const rech = round2(parseNumericOrDefault_(raw.ofWhichRechgd ?? raw.rechargedExpenses, 0));
+    const errMsg = validateAmountAndRecharged(amt, rech, jobName);
+    if (errMsg) {
+      return { handled: true, success: false, statusCode: 400, error: errMsg };
+    }
+    const pType = String(raw.projectType || "Project").trim() || "Project";
+    const isRet = pType.toLowerCase() === "retainer";
+    const dateCheck = validateDateRange(raw.startDate, raw.endDate, {
+      allowNoEndDate: isRet && (Boolean(raw.noEndDate) || isNoEndDateSentinel(raw.endDate)),
+      requireStart: false,
+      requireEnd: false,
+    });
+    if (!dateCheck.valid) {
+      return {
+        handled: true,
+        success: false,
+        statusCode: 400,
+        error: dateCheck.error || `Invalid date range for new job "${jobName}".`,
+      };
+    }
+    parsedNewJobs.push({
+      client: sanitizeFormulaInput(String(raw.client || authInvClient || "").trim()),
+      jobName: sanitizeFormulaInput(jobName),
+      projectCode: sanitizeFormulaInput(String(raw.projectCode || "").trim()),
+      revenue: round2(parseNumericOrDefault_(raw.revenue, 0)),
+      directCosts: round2(parseNumericOrDefault_(raw.directCosts, 0)),
+      ofWhichRechgd: normalizeSignedRech(amt, rech),
+      costMonth: sanitizeFormulaInput(String(raw.costMonth || "").trim()),
+      vatYesNo: String(raw.vatYesNo || "No").trim() === "Yes" ? "Yes" : "No",
+      projectType: pType,
+      startDate: String(raw.startDate || "").trim(),
+      endDate: String(raw.endDate || "").trim(),
+      noEndDate: Boolean(raw.noEndDate),
+      daysToPay: raw.daysToPay,
+      amount: amt,
+    });
+  }
+
+  if (parsedAllocs.length + parsedPromotions.length + parsedNewJobs.length === 0) {
     return {
       handled: true,
       success: false,
@@ -2257,15 +2363,11 @@ export async function applyTriageSplitInvoiceDirect({
     };
   }
 
-  const totalAllocated = round2(parsedAllocs.reduce((s, a) => s + a.amount, 0));
-  if (invoiceTotal > 0 && totalAllocated > invoiceTotal + 0.05) {
-    return {
-      handled: true,
-      success: false,
-      statusCode: 400,
-      error: `Selected allocations (£${totalAllocated.toFixed(2)}) exceed the invoice total (£${invoiceTotal.toFixed(2)}).`,
-    };
-  }
+  const totalAllocated = round2(
+    parsedAllocs.reduce((s, a) => s + a.amount, 0) +
+    parsedPromotions.reduce((s, p) => s + p.amount, 0) +
+    parsedNewJobs.reduce((s, nj) => s + nj.amount, 0)
+  );
 
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (masterSheetId && !sbCtx.masterSheetId) sbCtx.masterSheetId = masterSheetId;
@@ -2275,16 +2377,47 @@ export async function applyTriageSplitInvoiceDirect({
 
   const supabase = getSupabaseAdmin();
   const isPureEntitySplit = resolveStage2WriteMode_(sbCtx) === "pure_entity";
-  const [jobsBundle, tolerances, bpRes, splitTki] = await Promise.all([
-    preloadClientRelationalJobsBundle(sbCtx, { includeConfirmed: true, includePipeline: false }),
+  const [initialBundle, tolerances, bpRes, splitTki] = await Promise.all([
+    preloadClientRelationalJobsBundle(sbCtx, { includeConfirmed: true, includePipeline: parsedPromotions.length > 0 }),
     getToleranceValues(null, sbCtx.masterSheetId || clientSheetId).catch(() => null),
     isPureEntitySplit ? Promise.resolve({ data: null }) : getLiveClientTabGrid_(sbCtx, "Confirmed"),
-    isPureEntitySplit ? loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null) : Promise.resolve(null),
+    (isPureEntitySplit || parsedPromotions.length > 0)
+      ? loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null)
+      : Promise.resolve(null),
   ]);
 
-  const confirmedJobs = (jobsBundle?.confirmedJobs || []).filter(
+  let jobsBundle = initialBundle;
+  let confirmedJobs = (jobsBundle?.confirmedJobs || []).filter(
     (j) => j && j.client_id === sbCtx.clientId && String(j.tab_type || "confirmed").toLowerCase() === "confirmed"
   );
+  const pipelineJobs = (jobsBundle?.pipelineJobs || []).filter(
+    (j) => j && j.client_id === sbCtx.clientId && String(j.tab_type || "").toLowerCase() === "pipeline"
+  );
+
+  const normInvNo = invoiceNo.replace(/^#/, "").toLowerCase();
+  let existingPlacedForInvoiceTotal = 0;
+  for (const cj of confirmedJobs) {
+    const cjInvs = jobsBundle?.invoicesByJobId?.get?.(cj.id) || [];
+    for (const inv of cjInvs) {
+      const ref = String(inv?.invoice_ref || "").trim().replace(/^#/, "").toLowerCase();
+      if (!inv?.is_placeholder && ref && ref === normInvNo) {
+        existingPlacedForInvoiceTotal = round2(existingPlacedForInvoiceTotal + (Number(inv.amount) || 0));
+      }
+    }
+  }
+  const cumulativeAllocated = round2(existingPlacedForInvoiceTotal + totalAllocated);
+  if (
+    (!isCreditNote && invoiceTotal > 0 && cumulativeAllocated > invoiceTotal + 0.05) ||
+    (isCreditNote && Math.abs(invoiceTotal) > 0.005 && Math.abs(cumulativeAllocated) > Math.abs(invoiceTotal) + 0.05)
+  ) {
+    return {
+      handled: true,
+      success: false,
+      statusCode: 400,
+      error: `Selected allocations (£${totalAllocated.toFixed(2)}${Math.abs(existingPlacedForInvoiceTotal) > 0.005 ? `, plus £${existingPlacedForInvoiceTotal.toFixed(2)} already placed` : ""}) exceed the ${isCreditNote ? "credit note" : "invoice"} total (£${invoiceTotal.toFixed(2)}).`,
+    };
+  }
+
   let headerRow = Array.isArray(bpRes?.data?.values_grid?.[0]) ? bpRes.data.values_grid[0] : [];
   if (isPureEntitySplit || headerRow.length === 0) {
     const jcFlag = Boolean(
@@ -2298,18 +2431,22 @@ export async function applyTriageSplitInvoiceDirect({
 
   const parseValidRow_ = (v) =>
     v !== null && v !== undefined && v !== "" && Number.isInteger(Number(v)) && Number(v) >= 2 ? Number(v) : null;
-  const placed = buildPhase8PlacedJobsList_({
-    jobs: confirmedJobs,
-    invoicesByJobId: jobsBundle?.invoicesByJobId,
-    expensesByJobId: jobsBundle?.expensesByJobId,
-    retainerPeriodsByJobId: jobsBundle?.retainerPeriodsByJobId,
-    seriesById: jobsBundle?.relLookup?.seriesById,
-    bridgeLayoutByEntityKey: jobsBundle?.bridgeLayoutByTab?.Confirmed || null,
-  });
-  const placedByJobId = new Map();
-  for (const pj of placed) {
-    if (pj?.job?.id) placedByJobId.set(pj.job.id, { baseRow: pj.baseRow, maxChild: pj.maxChild });
-  }
+  const buildPlacedJobSpanMap = (bundle, confList) => {
+    const placed = buildPhase8PlacedJobsList_({
+      jobs: confList,
+      invoicesByJobId: bundle?.invoicesByJobId,
+      expensesByJobId: bundle?.expensesByJobId,
+      retainerPeriodsByJobId: bundle?.retainerPeriodsByJobId,
+      seriesById: bundle?.relLookup?.seriesById,
+      bridgeLayoutByEntityKey: bundle?.bridgeLayoutByTab?.Confirmed || null,
+    });
+    const map = new Map();
+    for (const pj of placed) {
+      if (pj?.job?.id) map.set(pj.job.id, { baseRow: pj.baseRow, maxChild: pj.maxChild });
+    }
+    return map;
+  };
+  let placedByJobId = buildPlacedJobSpanMap(jobsBundle, confirmedJobs);
   const getJobSpan_ = (j) => {
     const p = placedByJobId.get(j.id);
     if (p) return p;
@@ -2317,7 +2454,7 @@ export async function applyTriageSplitInvoiceDirect({
     return r !== null ? { baseRow: r, maxChild: Math.max(0, Number(j.sheet_child_row_count) || 0) } : null;
   };
 
-  // Resolve and verify every target job before writing anything
+  // Resolve and verify every Confirmed target job before writing anything
   const resolvedAllocs = [];
   const seenJobIds = new Set();
   for (const alloc of parsedAllocs) {
@@ -2363,6 +2500,175 @@ export async function applyTriageSplitInvoiceDirect({
     resolvedAllocs.push({ alloc, job: targetJob });
   }
 
+  // Resolve and pre-verify every Pipeline promotion target before writing anything
+  const resolvedPromotions = [];
+  if (parsedPromotions.length > 0) {
+    const { canUserOverrideCrm } = await import("../utils/crmSyncPermissions.js");
+    const isAdminCaller = Boolean(isSystemAuthorized || sessionUser?.isAdmin || sessionUser?.role === "Admin");
+    const canOverrideCrm = Boolean(isAdminCaller || canUserOverrideCrm(sessionUser));
+    const crmTool = String(splitTki?.crm_tool || "None").trim() || "None";
+    const crmDrives = String(splitTki?.crm_drives || "NA").trim() || "NA";
+    const isPipeCrmDriven = hasActiveCrmIntegration(crmTool) && isCrmDrivenTab("pipeline", crmDrives);
+
+    const pipePlaced = buildPhase8PlacedJobsList_({
+      jobs: pipelineJobs,
+      invoicesByJobId: jobsBundle?.invoicesByJobId,
+      expensesByJobId: jobsBundle?.expensesByJobId,
+      retainerPeriodsByJobId: jobsBundle?.retainerPeriodsByJobId,
+      seriesById: jobsBundle?.relLookup?.seriesById,
+      bridgeLayoutByEntityKey: jobsBundle?.bridgeLayoutByTab?.Pipeline || null,
+    });
+    const pipeSpanById = new Map();
+    for (const pj of pipePlaced) {
+      if (pj?.job?.id) pipeSpanById.set(pj.job.id, { baseRow: pj.baseRow, maxChild: pj.maxChild });
+    }
+    const seenPipeIds = new Set();
+
+    for (const promo of parsedPromotions) {
+      let pipeJob = null;
+      if (promo.jobUuid) {
+        pipeJob = pipelineJobs.find((j) => j.id === promo.jobUuid) || null;
+      }
+      if (!pipeJob && promo.pipelineRow) {
+        pipeJob = pipelineJobs.find((j) => {
+          const sp = pipeSpanById.get(j.id);
+          const r = sp?.baseRow ?? parseValidRow_(j.sheet_row_num);
+          return r !== null && Number(r) === Number(promo.pipelineRow);
+        }) || null;
+      }
+      if (!pipeJob && promo.jobName) {
+        const nameMatches = pipelineJobs.filter(
+          (j) => String(j.job_name || "").trim().toLowerCase() === promo.jobName.toLowerCase()
+        );
+        if (nameMatches.length === 1) pipeJob = nameMatches[0];
+      }
+      if (!pipeJob) {
+        return {
+          handled: true,
+          success: false,
+          statusCode: 409,
+          error: `Pipeline job "${promo.jobName || "target"}" could not be found. Please refresh and try again.`,
+        };
+      }
+      const copiedVal = String(pipeJob.copied_to_confirmed || "").trim().toLowerCase();
+      if (copiedVal === "yes" || copiedVal === "y") {
+        return {
+          handled: true,
+          success: false,
+          statusCode: 409,
+          error: `Pipeline job "${pipeJob.job_name || promo.jobName}" has already been confirmed.`,
+        };
+      }
+      if (seenPipeIds.has(pipeJob.id)) {
+        return {
+          handled: true,
+          success: false,
+          statusCode: 400,
+          error: `Duplicate pipeline promotion for "${pipeJob.job_name || promo.jobName}". Combine amounts per job before placing.`,
+        };
+      }
+      if (String(pipeJob.project_code || "").trim() && isPipeCrmDriven) {
+        if (!canOverrideCrm || !promo.crmOverride) {
+          return {
+            handled: true,
+            success: false,
+            statusCode: canOverrideCrm ? 400 : 403,
+            error: canOverrideCrm
+              ? `CRM override confirmation is required to promote "${pipeJob.job_name || promo.jobName}" from ${getCrmDisplayName(crmTool)}.`
+              : `Cannot promote "${pipeJob.job_name || promo.jobName}": status must be updated in ${getCrmDisplayName(crmTool)}.`,
+          };
+        }
+      }
+      seenPipeIds.add(pipeJob.id);
+      resolvedPromotions.push({ promo, pipeJob });
+    }
+  }
+
+  let totalCellsWritten = 0;
+
+  // Step A: Promote any staged Pipeline jobs into Confirmed and append to resolvedAllocs
+  if (resolvedPromotions.length > 0) {
+    const [{ confirmPortalJobDirect }, { canUserOverrideCrm }] = await Promise.all([
+      import("./relationalPortalJobsService.js"),
+      import("../utils/crmSyncPermissions.js"),
+    ]);
+    const isAdminCaller = Boolean(isSystemAuthorized || sessionUser?.isAdmin || sessionUser?.role === "Admin");
+    const canOverrideCrm = Boolean(isAdminCaller || canUserOverrideCrm(sessionUser));
+    const promotedEntries = [];
+
+    for (const { promo, pipeJob } of resolvedPromotions) {
+      const pRow = parseValidRow_(pipeJob.sheet_row_num);
+      const confRes = await confirmPortalJobDirect({
+        clientSheetId: sbCtx.clientSheetId || clientSheetId,
+        clientName: sbCtx.clientName,
+        pipelineRow: pRow,
+        jobUuid: pipeJob.id,
+        isAdmin: isAdminCaller,
+        canOverrideCrm,
+        crmOverride: Boolean(promo.crmOverride),
+        crmOverrideNote: promo.crmOverrideNote || "",
+        userEmail: sessionUser?.email || "",
+        userRole: sessionUser?.role || (isAdminCaller ? "Admin" : ""),
+      });
+      if (!confRes?.handled || !confRes?.success) {
+        return {
+          handled: true,
+          success: false,
+          statusCode: confRes?.statusCode || 400,
+          error: confRes?.error || `Failed to confirm pipeline job "${pipeJob.job_name || promo.jobName}".`,
+        };
+      }
+      totalCellsWritten += 5;
+      promotedEntries.push({
+        promo,
+        confirmedJobUuid: confRes.confirmedJobUuid || null,
+        confirmedRow: confRes.confirmedRow || null,
+      });
+    }
+
+    jobsBundle = await preloadClientRelationalJobsBundle(sbCtx, { includeConfirmed: true, includePipeline: false });
+    confirmedJobs = (jobsBundle?.confirmedJobs || []).filter(
+      (j) => j && j.client_id === sbCtx.clientId && String(j.tab_type || "confirmed").toLowerCase() === "confirmed"
+    );
+    placedByJobId = buildPlacedJobSpanMap(jobsBundle, confirmedJobs);
+
+    for (const pe of promotedEntries) {
+      let promotedJob =
+        (pe.confirmedJobUuid ? confirmedJobs.find((j) => j.id === pe.confirmedJobUuid) : null) ||
+        (pe.confirmedRow ? confirmedJobs.find((j) => Number(j.sheet_row_num) === Number(pe.confirmedRow)) : null) ||
+        confirmedJobs.find((j) => String(j.job_name || "").trim().toLowerCase() === pe.promo.jobName.toLowerCase()) ||
+        null;
+      if (!promotedJob) {
+        return {
+          handled: true,
+          success: false,
+          statusCode: 500,
+          error: `Promoted job "${pe.promo.jobName}" could not be reloaded after confirmation.`,
+        };
+      }
+      resolvedAllocs.push({
+        alloc: {
+          jobUuid: promotedJob.id,
+          jobRow: parseValidRow_(promotedJob.sheet_row_num) || pe.confirmedRow || 2,
+          jobName: promotedJob.job_name || pe.promo.jobName,
+          amount: pe.promo.amount,
+          ofWhichRechgd: pe.promo.ofWhichRechgd,
+          costMonth: pe.promo.costMonth,
+          targetRowNum: null,
+          slotNum: 1,
+          updateClientName: pe.promo.updateClientName,
+          updateJobRevenue: pe.promo.updateJobRevenue,
+          newJobRevenue: pe.promo.newJobRevenue,
+          keepJobRevenue: pe.promo.keepJobRevenue,
+          unlinkExternalRevenue: pe.promo.unlinkExternalRevenue,
+          updateJobRecharged: pe.promo.updateJobRecharged,
+          newJobRecharged: pe.promo.newJobRecharged,
+        },
+        job: promotedJob,
+      });
+    }
+  }
+
   let daysToPay = Number(tolerances?.defaultDaysToPay) || 30;
   const datePaid = String(alert?.summary?.datePaid || alert?.data?.accounting?.[8] || "").trim();
   if (invoiceStatus.toLowerCase() === "paid" && sentDate && datePaid) {
@@ -2375,13 +2681,13 @@ export async function applyTriageSplitInvoiceDirect({
   }
 
   const invSlotToCol = {
-    1: { a: "AP", ref: "AQ", sent: "AR", days: "AS", st: "AT", rech: "AU" },
-    2: { a: "AW", ref: "AX", sent: "AY", days: "AZ", st: "BA", rech: "BB" },
-    3: { a: "BD", ref: "BE", sent: "BF", days: "BG", st: "BH", rech: "BI" },
+    1: { a: "AP", ref: "AQ", sent: "AR", days: "AS", st: "AT", rech: "AU", cm: "AV" },
+    2: { a: "AW", ref: "AX", sent: "AY", days: "AZ", st: "BA", rech: "BB", cm: "BC" },
+    3: { a: "BD", ref: "BE", sent: "BF", days: "BG", st: "BH", rech: "BI", cm: "BJ" },
   };
   const { resolveLiveInvoiceSlot_, isAutoInvoicePlaceholderRef_ } = await import("./workspaces.js");
-  let totalCellsWritten = 0;
 
+  // Step B: Place invoice slots on Confirmed jobs (existing + newly promoted)
   for (let idx = 0; idx < resolvedAllocs.length; idx++) {
     const { alloc, job } = resolvedAllocs[idx];
     const isLast = idx === resolvedAllocs.length - 1;
@@ -2440,8 +2746,11 @@ export async function applyTriageSplitInvoiceDirect({
           { colLetters: cols.days, value: String(daysToPay) },
           { colLetters: cols.st, value: invoiceStatus },
         ];
-        if (alloc.ofWhichRechgd > 0.005) {
+        if (Math.abs(alloc.ofWhichRechgd) > 0.005) {
           rawSlotWrites.push({ colLetters: cols.rech, value: alloc.ofWhichRechgd.toFixed(2) });
+          if (alloc.costMonth) {
+            rawSlotWrites.push({ colLetters: cols.cm, value: sanitizeFormulaInput(alloc.costMonth) });
+          }
         }
 
         if (alloc.updateClientName && authInvClient) {
@@ -2489,7 +2798,32 @@ export async function applyTriageSplitInvoiceDirect({
           totalCellsWritten++;
         }
 
-        if (!isJobCostingWriteTab && isVariableRetainerRow(valuesGrid[1] || [])) {
+        if (alloc.updateJobRecharged && alloc.newJobRecharged !== undefined) {
+          const newRechNum = Math.max(0, round2(parseNumericOrDefault_(alloc.newJobRecharged, 0)));
+          const rechCellVal = newRechNum > 0 ? newRechNum : "";
+          writeCell(1, 17, rechCellVal);
+          totalCellsWritten++;
+        }
+
+        if (alloc.updateJobRevenue && alloc.newJobRevenue !== undefined) {
+          const requestedBillable = parseNumericOrDefault_(alloc.newJobRevenue, 0);
+          const rechargedExp = parseNumericOrDefault_(valuesGrid?.[1]?.[17], 0);
+          const pureFeeRevenue = Math.max(0, round2(requestedBillable - rechargedExp));
+          if (isJobCostingWriteTab) {
+            writeCell(1, 8, pureFeeRevenue);
+            writeCell(1, 32, `=if(I2=0,"",I2)`);
+          } else {
+            writeCell(1, 32, pureFeeRevenue);
+          }
+          totalCellsWritten++;
+        }
+
+        const hasExtRevLink = Boolean(job?.extra_fields?._externalLinks?.revenue?.spreadsheetId);
+        const shouldUnlinkExternalRevenue = Boolean(
+          alloc.updateJobRevenue && (alloc.unlinkExternalRevenue || (isVariableRetainerRow(valuesGrid[1] || []) && hasExtRevLink))
+        );
+
+        if (!isJobCostingWriteTab && !alloc.updateJobRevenue && !alloc.keepJobRevenue && !hasExtRevLink && isVariableRetainerRow(valuesGrid[1] || [])) {
           let realFee = 0;
           let hasReal = false;
           for (const vr of group.allRowNums || []) {
@@ -2511,19 +2845,118 @@ export async function applyTriageSplitInvoiceDirect({
           }
         }
 
-        return {};
+        return { unlinkExternalRevenue: shouldUnlinkExternalRevenue };
       },
     });
     if (!reconcRes?.handled) return { handled: false };
   }
 
-  const isFullSplit = invoiceTotal > 0 ? Math.abs(invoiceTotal - totalAllocated) <= 0.05 : true;
+  // Step C: Create any staged new Confirmed jobs and attach their combined invoice portion
+  if (parsedNewJobs.length > 0) {
+    const [{ createJobFromInvoiceDirect }, { createFixedRetainerJobDirect }] = await Promise.all([
+      import("./relationalWorkspaceCatalogService.js"),
+      import("./relationalRetainersService.js"),
+    ]);
+
+    for (const nj of parsedNewJobs) {
+      const isRet = String(nj.projectType || "Project").trim().toLowerCase() === "retainer";
+      if (isRet) {
+        let retDaysToPay = daysToPay;
+        if (nj.daysToPay !== undefined && nj.daysToPay !== null && nj.daysToPay !== "") {
+          const parsedD = parseInt(String(nj.daysToPay).replace(/[^\d-]/g, ""), 10);
+          if (!Number.isNaN(parsedD) && parsedD >= 0 && parsedD <= 365) retDaysToPay = parsedD;
+        }
+        const directFixedCreate = await createFixedRetainerJobDirect({
+          clientSheetId: sbCtx.clientSheetId || clientSheetId,
+          masterSheetId: sbCtx.masterSheetId || masterSheetId || "",
+          clientName: sbCtx.clientName,
+          client: nj.client || authInvClient,
+          jobName: nj.jobName,
+          projectCode: nj.projectCode || "",
+          monthlyRevenue: nj.revenue,
+          monthlyDirectCosts: nj.directCosts,
+          rechargedExpenses: nj.ofWhichRechgd,
+          vat: nj.vatYesNo || "No",
+          startDate: toSheetDateFormat(nj.startDate || sentDate),
+          endDate: (nj.endDate && !nj.noEndDate && !isNoEndDateSentinel(nj.endDate))
+            ? toSheetDateFormat(nj.endDate)
+            : "31-Dec-2050",
+          noEndDate: Boolean(!nj.endDate || nj.noEndDate || isNoEndDateSentinel(nj.endDate)),
+          invoiceSendDay: undefined,
+          initialInvoices: [
+            {
+              amount: nj.amount,
+              ref: sanitizeFormulaInput(stripSheetTextEscape(invoiceNo)),
+              sentDate: toSheetDateFormat(sentDate),
+              daysToPay: retDaysToPay,
+              status: canonicalizeInvoiceStatus(invoiceStatus) || "",
+              ofWhichRechgd: Math.abs(nj.ofWhichRechgd) > 0.005 ? nj.ofWhichRechgd : "",
+              costMonth: Math.abs(nj.ofWhichRechgd) > 0.005 ? sanitizeFormulaInput(nj.costMonth || "") : "",
+            },
+          ],
+          useJobCostingCols: true,
+        });
+        if (!directFixedCreate?.handled || !directFixedCreate?.success) {
+          return {
+            handled: true,
+            success: false,
+            statusCode: directFixedCreate?.statusCode || 400,
+            error: directFixedCreate?.error || `Failed creating retainer job "${nj.jobName}".`,
+          };
+        }
+        totalCellsWritten += 8;
+      } else {
+        const directCreateRes = await createJobFromInvoiceDirect({
+          clientSheetId: sbCtx.clientSheetId || clientSheetId,
+          clientName: sbCtx.clientName,
+          masterSheetId: sbCtx.masterSheetId || masterSheetId || "",
+          jobName: nj.jobName,
+          projectCode: nj.projectCode || "",
+          revenue: nj.revenue,
+          directCosts: nj.directCosts,
+          vatYesNo: nj.vatYesNo || "No",
+          projectType: "Project",
+          startDate: nj.startDate || sentDate,
+          endDate: nj.endDate || sentDate,
+          daysToPay: nj.daysToPay !== undefined ? nj.daysToPay : daysToPay,
+          rechargedExpenses: nj.ofWhichRechgd,
+          invoice: {
+            invoiceNo,
+            amount: nj.amount,
+            client: nj.client || authInvClient,
+            job: nj.jobName,
+            sentDate,
+            status: invoiceStatus,
+            vatAmount: nj.vatYesNo === "Yes" ? 1 : 0,
+            daysToPay: nj.daysToPay !== undefined ? nj.daysToPay : daysToPay,
+            ofWhichRechgd: Math.abs(nj.ofWhichRechgd) > 0.005 ? nj.ofWhichRechgd : "",
+            costMonth: Math.abs(nj.ofWhichRechgd) > 0.005 ? nj.costMonth : "",
+          },
+        });
+        if (!directCreateRes?.handled || !directCreateRes?.success) {
+          return {
+            handled: true,
+            success: false,
+            statusCode: directCreateRes?.statusCode || 400,
+            error: directCreateRes?.error || `Failed creating job "${nj.jobName}".`,
+          };
+        }
+        totalCellsWritten += 8;
+      }
+    }
+  }
+
+  const isFullSplit = Math.abs(invoiceTotal) > 0.005 ? Math.abs(invoiceTotal - cumulativeAllocated) <= 0.05 : true;
   return {
     handled: true,
     success: true,
     writeTab: "Confirmed",
-    allocationsWritten: resolvedAllocs.length,
+    allocationsWritten: resolvedAllocs.length + parsedNewJobs.length,
+    existingJobsPlaced: rawAllocations.length,
+    pipelineJobsPromoted: parsedPromotions.length,
+    newJobsCreated: parsedNewJobs.length,
     totalAllocated,
+    cumulativeAllocated,
     invoiceTotal,
     isFullSplit,
     cellsWritten: totalCellsWritten,

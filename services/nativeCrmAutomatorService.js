@@ -51,6 +51,12 @@ export function isJobCostingSheet_(headers, keyInfoTab = null) {
 }
 
 export function getSettingsToHeadersMap_(isJobCosting) {
+  const extraFields = {
+    "Product line mismatch?": ["prod. line", "product line"],
+    "Lead source mismatch?": ["lead src", "lead source"],
+    "Project / retainer mismatch?": ["project / retainer", "type"],
+    "Date added mismatch?": ["date originally added to pipeline", "date added"],
+  };
   if (isJobCosting) {
     return {
       "Client mismatch?": ["client"],
@@ -60,6 +66,7 @@ export function getSettingsToHeadersMap_(isJobCosting) {
       "Start date mismatch?": ["date job will start"],
       "End date mismatch?": ["date job will end"],
       "% likel. mismatch": ["% likel.", "% likel"],
+      ...extraFields,
     };
   }
   return {
@@ -70,6 +77,7 @@ export function getSettingsToHeadersMap_(isJobCosting) {
     "Start date mismatch?": ["start date"],
     "End date mismatch?": ["end date"],
     "% likel. mismatch": ["% likel.", "% likel"],
+    ...extraFields,
   };
 }
 

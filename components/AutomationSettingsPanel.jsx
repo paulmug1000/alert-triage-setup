@@ -1,5 +1,6 @@
 import React from "react";
 import HelpTooltip from "./HelpTooltip";
+import { CRM_EXTRA_FIELD_SPECS, isCrmExtraFieldMapped } from "../utils/crmSyncPermissions";
 
 const MONTHS_COMPARE_OPTIONS = ["1", "3", "6", "7", "12", "13"];
 const INVOICE_HANDLING_METHOD_OPTIONS = ["None", "Look for slot", "Create new job", "Look then create"];
@@ -65,6 +66,7 @@ export default function AutomationSettingsPanel({
   showHeader = true,
   highlightedSettingId = "",
   settingNotes = null,
+  crmFieldMappings = null,
 }) {
   const highlightStyle = (settingId) =>
     highlightedSettingId && settingId && highlightedSettingId === settingId
@@ -271,6 +273,21 @@ export default function AutomationSettingsPanel({
                         (table.key === "crmPipe" || table.key === "crmConf") &&
                         lowerLabel.includes("missing job");
                       const isLikelihoodRule = lowerLabel.includes("likel");
+                      const extraSpec = CRM_EXTRA_FIELD_SPECS.find((s) => s.regex.test(String(r.label || ""))) || null;
+                      const isConfirmedTable = table.key === "dashConf" || table.key === "crmConf";
+                      const isAlertOnlyConfirmed = Boolean(extraSpec?.confAlertOnly && isConfirmedTable);
+                      const isUnmappedInCrm = Boolean(
+                        extraSpec &&
+                        crmFieldMappings &&
+                        !isCrmExtraFieldMapped(crmFieldMappings, extraSpec.mappingKey)
+                      );
+                      const gasOptions = isAlertOnlyConfirmed
+                        ? DISCREPANCY_GAS_OPTIONS.filter((opt) => opt !== "Include")
+                        : DISCREPANCY_GAS_OPTIONS;
+                      const effectiveGasValue =
+                        isAlertOnlyConfirmed && String(r.gasAction || "").trim().toLowerCase() === "include"
+                          ? "Exclude"
+                          : (r.gasAction || "Include");
                       const updateRuleCol = (colField, nextVal) => {
                         onUpdateAutomation?.((prev) => {
                           const nextRules = [...(prev?.crm?.rules?.[table.key] || [])];
@@ -290,19 +307,49 @@ export default function AutomationSettingsPanel({
                       return (
                         <tr key={rIdx} style={{ borderBottom: "1px solid #F1F5F9" }}>
                           <td style={{ padding: "6px 10px", color: "#334155", fontWeight: "500" }}>
-                            <span style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}>
+                            <span style={{ display: "inline-flex", alignItems: "center", flexWrap: "wrap", gap: "5px" }}>
                               <span>{r.label}</span>
                               {isMissingJobRule && renderAdminNote("automation.crm.row.crmMissingJob")}
                               {isLikelihoodRule && renderAdminNote("automation.crm.row.likelihoodMismatch")}
+                              {isUnmappedInCrm && (
+                                <span
+                                  style={{
+                                    fontSize: "10px",
+                                    fontWeight: "600",
+                                    padding: "1px 6px",
+                                    borderRadius: "999px",
+                                    background: "#F1F5F9",
+                                    color: "#64748B",
+                                    border: "1px solid #E2E8F0",
+                                  }}
+                                >
+                                  Not mapped in CRM
+                                </span>
+                              )}
+                              {isAlertOnlyConfirmed && (
+                                <span
+                                  style={{
+                                    fontSize: "10px",
+                                    fontWeight: "600",
+                                    padding: "1px 6px",
+                                    borderRadius: "999px",
+                                    background: "#FEF3C7",
+                                    color: "#92400E",
+                                    border: "1px solid #FDE68A",
+                                  }}
+                                >
+                                  Alert only on confirmed
+                                </span>
+                              )}
                             </span>
                           </td>
                           <td style={{ padding: "6px 10px" }}>
                             <select
-                              value={r.gasAction || "Include"}
+                              value={effectiveGasValue}
                               onChange={(e) => updateRuleCol("gasAction", e.target.value)}
                               style={{ padding: "3px 6px", borderRadius: "4px", border: "1px solid #CBD5E1", fontSize: "11px", fontWeight: "600" }}
                             >
-                              {DISCREPANCY_GAS_OPTIONS.map((opt) => (
+                              {gasOptions.map((opt) => (
                                 <option key={opt} value={opt}>{opt}</option>
                               ))}
                             </select>

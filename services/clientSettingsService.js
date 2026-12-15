@@ -40,6 +40,7 @@ import { memoryCache, del2TierCache, invalidatePmaClientCache, invalidateAllClie
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { clearPortalFeatureFlagsMemoryCache } from "./portalDataService.js";
 import { formatCellForDisplay, formatGridForDisplay } from "./utils/sheetValueUtils.js";
+import { resolveEffectiveCrmRuleList } from "../utils/crmSyncPermissions.js";
 import {
   refreshNativeChartOfAccounts,
   pullLivePLToSupabaseNative,
@@ -864,10 +865,10 @@ function buildSettingsObjectFromRelational_({
         monthsForOthers: String(auto.crm?.monthsToCompare || "6").trim(),
         pipelineAddJobsToConf: String(auto.crm?.pipelineAddJobsToConf || "Yes").trim(),
         rules: {
-          dashPipe: Array.isArray(auto.crm?.rules?.dashPipe) ? auto.crm.rules.dashPipe : [],
-          dashConf: Array.isArray(auto.crm?.rules?.dashConf) ? auto.crm.rules.dashConf : [],
-          crmPipe: Array.isArray(auto.crm?.rules?.crmPipe) ? auto.crm.rules.crmPipe : [],
-          crmConf: Array.isArray(auto.crm?.rules?.crmConf) ? auto.crm.rules.crmConf : [],
+          dashPipe: resolveEffectiveCrmRuleList("dashPipe", auto.crm?.rules?.dashPipe, { crmDrives: effectiveTki?.crm_drives }),
+          dashConf: resolveEffectiveCrmRuleList("dashConf", auto.crm?.rules?.dashConf, { crmDrives: effectiveTki?.crm_drives }),
+          crmPipe: resolveEffectiveCrmRuleList("crmPipe", auto.crm?.rules?.crmPipe, { crmDrives: effectiveTki?.crm_drives }),
+          crmConf: resolveEffectiveCrmRuleList("crmConf", auto.crm?.rules?.crmConf, { crmDrives: effectiveTki?.crm_drives }),
         },
       },
     },
@@ -2483,7 +2484,11 @@ async function saveClientSettingsRelational_({
       const mergeRuleList = (existingList, incomingList) => {
         if (!Array.isArray(incomingList)) return existingList || [];
         return incomingList.map((rule, idx) => {
-          const prevRule = Array.isArray(existingList) ? existingList[idx] : null;
+          const incLabel = String(rule?.label || "").trim().toLowerCase();
+          const prevByLabel = incLabel && Array.isArray(existingList)
+            ? existingList.find((r) => String(r?.label || "").trim().toLowerCase() === incLabel)
+            : null;
+          const prevRule = prevByLabel || (Array.isArray(existingList) ? existingList[idx] : null);
           return {
             ...(rule?.label ? { label: sTrim(rule.label) } : prevRule?.label ? { label: prevRule.label } : {}),
             gasAction: rule?.gasAction ? sTrim(rule.gasAction) : (prevRule?.gasAction || "Include"),
@@ -3560,10 +3565,10 @@ export async function saveClientSettings({
       }
       addMasterCell("DataChgAlert!B82", a.crm.pipelineAddJobsToConf);
       if (a.crm.rules) {
-        // Save dual-action CRM rules
+        // Save dual-action CRM rules (legacy DataChgAlert range holds only rows 59..66 / 72..79; extra rules live in Supabase)
         const writeRules = (startRow, colOffset, ruleList) => {
           if (!Array.isArray(ruleList)) return;
-          ruleList.forEach((rule, idx) => {
+          ruleList.slice(0, 8).forEach((rule, idx) => {
             const rNum = startRow + idx;
             const gasCol = colOffset === 0 ? "B" : "E";
             const pmaCol = colOffset === 0 ? "C" : "F";

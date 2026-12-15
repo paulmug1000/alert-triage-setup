@@ -59,6 +59,8 @@ export default function PlaceInvoiceModal({
   createNewRow = false,
   isAdmin = false,
   allowJobNameEdit = false,
+  stageOnly = false,
+  pipelinePromotion = null,
 }) {
   const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
   const bodyRef = useRef(null);
@@ -242,6 +244,8 @@ export default function PlaceInvoiceModal({
   const [updateClientName, setUpdateClientName] = useState(hasClientMismatch);
   const [updateJobName, setUpdateJobName] = useState(false);
   const [newJobName, setNewJobName] = useState(String(job?.jobName || ""));
+  const [crmOverrideConfirmed, setCrmOverrideConfirmed] = useState(false);
+  const [crmOverrideNote, setCrmOverrideNote] = useState("");
   const [validationError, setValidationError] = useState("");
   const baselineRef = useRef("");
 
@@ -330,6 +334,8 @@ export default function PlaceInvoiceModal({
     setUpdateClientName(hasClientMismatch);
     setUpdateJobName(false);
     setNewJobName(initNewJobName);
+    setCrmOverrideConfirmed(false);
+    setCrmOverrideNote("");
     setValidationError("");
     baselineRef.current = serializePlaceInvoiceState(
       initMap,
@@ -527,6 +533,20 @@ export default function PlaceInvoiceModal({
       return;
     }
 
+    if (pipelinePromotion?.blockedByCrmPermissions) {
+      setValidationError(
+        `This deal is managed by ${pipelinePromotion.crmDisplayName || "your CRM"}. Only users with CRM override permission can promote it in Pulse.`
+      );
+      return;
+    }
+
+    if (pipelinePromotion?.requiresCrmOverride && !crmOverrideConfirmed) {
+      setValidationError(
+        `Please confirm overriding the ${pipelinePromotion.crmDisplayName || "CRM"} pipeline stage to promote this job.`
+      );
+      return;
+    }
+
     if (allowJobNameEdit && updateJobName && !String(newJobName || "").trim()) {
       setValidationError("Please enter a job name or untick the option to update it.");
       return;
@@ -615,6 +635,12 @@ export default function PlaceInvoiceModal({
       newClientName: hasClientMismatch && updateClientName ? invoiceClientName : undefined,
       updateJobName: Boolean(allowJobNameEdit && updateJobName && String(newJobName || "").trim()),
       newJobName: allowJobNameEdit && updateJobName ? String(newJobName || "").trim() : undefined,
+      ...(pipelinePromotion
+        ? {
+            crmOverride: Boolean(pipelinePromotion.requiresCrmOverride && crmOverrideConfirmed),
+            crmOverrideNote: String(crmOverrideNote || "").trim(),
+          }
+        : {}),
     });
   };
 
@@ -987,6 +1013,66 @@ export default function PlaceInvoiceModal({
         >
 
         {/* Target job + invoice summary */}
+        {pipelinePromotion && (
+          <div style={{
+            background: pipelinePromotion.blockedByCrmPermissions ? "#fef2f2" : "#fffbeb",
+            border: `1px solid ${pipelinePromotion.blockedByCrmPermissions ? "#fecaca" : "#fcd34d"}`,
+            borderRadius: "8px",
+            padding: "11px 14px",
+            marginBottom: "14px",
+            fontSize: "12.5px",
+            color: pipelinePromotion.blockedByCrmPermissions ? "#991b1b" : "#92400e",
+          }}>
+            <div style={{ fontWeight: "700", marginBottom: "4px" }}>
+              Confirm pipeline job
+            </div>
+            <div style={{ lineHeight: 1.45 }}>
+              Confirming this allocation will promote <strong>&ldquo;{pipelinePromotion.jobName || job.jobName}&rdquo;</strong> from pipeline to confirmed jobs (100% likelihood).
+            </div>
+            {pipelinePromotion.blockedByCrmPermissions && (
+              <div style={{ marginTop: "8px", fontWeight: "600", color: "#b91c1c" }}>
+                This deal is managed by {pipelinePromotion.crmDisplayName || "CRM"}. Only users with CRM override permission can promote it in Pulse.
+              </div>
+            )}
+            {pipelinePromotion.requiresCrmOverride && !pipelinePromotion.blockedByCrmPermissions && (
+              <div style={{ marginTop: "8px", paddingTop: "8px", borderTop: "1px solid #fde68a" }}>
+                <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", cursor: "pointer", fontWeight: "600", color: "#78350f" }}>
+                  <input
+                    type="checkbox"
+                    checked={crmOverrideConfirmed}
+                    onChange={(e) => {
+                      setCrmOverrideConfirmed(e.target.checked);
+                      setValidationError("");
+                    }}
+                    style={{ marginTop: "2px", accentColor: "#d97706", cursor: "pointer" }}
+                  />
+                  <span>Override {pipelinePromotion.crmDisplayName || "CRM"} pipeline stage and confirm in Pulse</span>
+                </label>
+                {crmOverrideConfirmed && (
+                  <input
+                    className="pma-place-modal-input"
+                    type="text"
+                    value={crmOverrideNote}
+                    onChange={(e) => setCrmOverrideNote(e.target.value)}
+                    placeholder="Override reason (optional)"
+                    maxLength={300}
+                    style={{
+                      marginTop: "8px",
+                      width: "100%",
+                      padding: "7px 10px",
+                      border: "1px solid #fcd34d",
+                      borderRadius: "6px",
+                      fontSize: "12.5px",
+                      boxSizing: "border-box",
+                      backgroundColor: "#ffffff",
+                    }}
+                  />
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
         <div style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "12px 14px", marginBottom: "14px", fontSize: "13px" }}>
           <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
             <div>
@@ -1438,7 +1524,12 @@ export default function PlaceInvoiceModal({
           <button
             type="button"
             onClick={handleConfirmClick}
-            disabled={isSaving || (Boolean(dateMismatch?.requireAck) && !confirmDateMismatch)}
+            disabled={
+              isSaving ||
+              (Boolean(dateMismatch?.requireAck) && !confirmDateMismatch) ||
+              Boolean(pipelinePromotion?.blockedByCrmPermissions) ||
+              Boolean(pipelinePromotion?.requiresCrmOverride && !crmOverrideConfirmed)
+            }
             style={{
               padding: "8px 18px",
               borderRadius: "6px",
@@ -1447,8 +1538,18 @@ export default function PlaceInvoiceModal({
               color: "#ffffff",
               fontSize: "13px",
               fontWeight: "600",
-              cursor: (isSaving || (Boolean(dateMismatch?.requireAck) && !confirmDateMismatch)) ? "not-allowed" : "pointer",
-              opacity: (isSaving || (Boolean(dateMismatch?.requireAck) && !confirmDateMismatch)) ? 0.6 : 1,
+              cursor: (
+                isSaving ||
+                (Boolean(dateMismatch?.requireAck) && !confirmDateMismatch) ||
+                Boolean(pipelinePromotion?.blockedByCrmPermissions) ||
+                Boolean(pipelinePromotion?.requiresCrmOverride && !crmOverrideConfirmed)
+              ) ? "not-allowed" : "pointer",
+              opacity: (
+                isSaving ||
+                (Boolean(dateMismatch?.requireAck) && !confirmDateMismatch) ||
+                Boolean(pipelinePromotion?.blockedByCrmPermissions) ||
+                Boolean(pipelinePromotion?.requiresCrmOverride && !crmOverrideConfirmed)
+              ) ? 0.6 : 1,
               display: "inline-flex",
               alignItems: "center",
               gap: "6px",
@@ -1459,6 +1560,8 @@ export default function PlaceInvoiceModal({
                 <Spinner size={12} color="#ffffff" />
                 <span>Placing...</span>
               </>
+            ) : stageOnly ? (
+              "Stage placement"
             ) : isMulti ? (
               `Confirm and place ${invoiceList.length} invoices`
             ) : (

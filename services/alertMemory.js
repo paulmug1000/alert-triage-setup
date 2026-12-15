@@ -612,15 +612,19 @@ export function extractCrmComparisonSnapshot(alert) {
   if (!jobName) return null;
 
   const FIELD_INDEX = [
-    { key: "revenue", idx: 3 },
-    { key: "directCosts", idx: 4 },
-    { key: "startDate", idx: 5 },
-    { key: "endDate", idx: 6 },
-    { key: "likelihood", idx: 7 },
+    { key: "revenue", crmIdx: 3, sheetIdx: 3 },
+    { key: "directCosts", crmIdx: 4, sheetIdx: 4 },
+    { key: "startDate", crmIdx: 5, sheetIdx: 5 },
+    { key: "endDate", crmIdx: 6, sheetIdx: 6 },
+    { key: "likelihood", crmIdx: 7, sheetIdx: 7 },
+    { key: "projectRetainer", crmIdx: 9, sheetIdx: isDash ? 12 : 13 },
+    { key: "leadSource", crmIdx: 10, sheetIdx: isDash ? 9 : 10 },
+    { key: "dateAdded", crmIdx: 11, sheetIdx: isDash ? 10 : 9 },
+    { key: "productLine", crmIdx: 12, sheetIdx: 11 },
   ];
   const fields = {};
   for (const f of FIELD_INDEX) {
-    fields[f.key] = { crm: clean(crmData[f.idx]), dashboard: clean(sheetData[f.idx]) };
+    fields[f.key] = { crm: clean(crmData[f.crmIdx]), dashboard: clean(sheetData[f.sheetIdx]) };
   }
 
   return { clientName, jobName, fields };

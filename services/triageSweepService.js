@@ -76,7 +76,10 @@ import { toSerialOrNull, edateSerial } from "./utils/sheetPrimitives.js";
 import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import { getSupabaseAdmin, isSupabaseControlPlaneActive } from "./supabaseClient.js";
 import { loadClientCrmOverrides } from "./crmOverridesService.js";
-import { normalizeOverrideProjectCode } from "../utils/crmSyncPermissions.js";
+import {
+  normalizeOverrideProjectCode,
+  resolveEffectiveCrmRuleList,
+} from "../utils/crmSyncPermissions.js";
 import { getGlobalExecutionControls } from "./globalExecutionControlsService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
@@ -1542,23 +1545,56 @@ export async function readCRMCompAlerts(sheets, spreadsheetId, mode, alertTypes,
           }
           if (liveLocks.crm?.locked) return null;
 
-          const SETTING_ROWS = ["missing_job", "client_mismatch", "job_name_mismatch", "revenue_mismatch",
-            "direct_costs_mismatch", "start_date_mismatch", "end_date_mismatch", "likelihood_mismatch"];
-          const parseRuleList = (ruleList) => {
+          const SETTING_ROWS = [
+            "missing_job",
+            "client_mismatch",
+            "job_name_mismatch",
+            "revenue_mismatch",
+            "direct_costs_mismatch",
+            "start_date_mismatch",
+            "end_date_mismatch",
+            "likelihood_mismatch",
+            "product_line_mismatch",
+            "lead_source_mismatch",
+            "project_retainer_mismatch",
+            "date_added_mismatch",
+          ];
+          const SETTING_REGEXES = [
+            /missing\s*job/i,
+            /client/i,
+            /job\s*name/i,
+            /revenue/i,
+            /direct\s*cost/i,
+            /start\s*date/i,
+            /end\s*date/i,
+            /likel/i,
+            /product\s*line/i,
+            /lead\s*source/i,
+            /project\s*\/?\s*retainer/i,
+            /date\s*added/i,
+          ];
+          const parseRuleList = (bucketKey, ruleList) => {
             const s = {};
-            const arr = Array.isArray(ruleList) ? ruleList : [];
+            const arr = resolveEffectiveCrmRuleList(bucketKey, Array.isArray(ruleList) ? ruleList : [], {
+              crmDrives: crmModeVal,
+            });
+            const hasLabels = arr.some((item) => item && String(item.label || "").trim() !== "");
             SETTING_ROWS.forEach((k, i) => {
-              const v = String(arr[i]?.pmaAction || "").trim().toLowerCase();
+              let matched = arr.find((item) => item && SETTING_REGEXES[i].test(String(item.label || "")));
+              if (!matched && !hasLabels && i < 8) {
+                matched = arr[i];
+              }
+              const v = String(matched?.pmaAction || "").trim().toLowerCase();
               s[k] = v !== "ignore";
             });
             return s;
           };
           const crmRules = tki?.automation_config?.crm?.rules || {};
           const triageSettingsRel = {
-            dashPipe: parseRuleList(crmRules.dashPipe),
-            dashConf: parseRuleList(crmRules.dashConf),
-            crmPipe: parseRuleList(crmRules.crmPipe),
-            crmConf: parseRuleList(crmRules.crmConf),
+            dashPipe: parseRuleList("dashPipe", crmRules.dashPipe),
+            dashConf: parseRuleList("dashConf", crmRules.dashConf),
+            crmPipe: parseRuleList("crmPipe", crmRules.crmPipe),
+            crmConf: parseRuleList("crmConf", crmRules.crmConf),
           };
 
           const [crmDisc, auxRes, crmOverridesMap] = await Promise.all([
@@ -1646,8 +1682,33 @@ export async function readCRMCompAlerts(sheets, spreadsheetId, mode, alertTypes,
           }
 
           const relAlerts = [];
-          const SETTING_KEYS = ["missing_job", "client_mismatch", "job_name_mismatch", "revenue_mismatch", "direct_costs_mismatch", "start_date_mismatch", "end_date_mismatch", "likelihood_mismatch"];
-          const MISMATCH_FIELD_NAMES = ["Client name", "Job name", "Revenue", "Direct costs", "Start date", "End date", "% Likelihood"];
+          const SETTING_KEYS = [
+            "missing_job",
+            "client_mismatch",
+            "job_name_mismatch",
+            "revenue_mismatch",
+            "direct_costs_mismatch",
+            "start_date_mismatch",
+            "end_date_mismatch",
+            "likelihood_mismatch",
+            "product_line_mismatch",
+            "lead_source_mismatch",
+            "project_retainer_mismatch",
+            "date_added_mismatch",
+          ];
+          const MISMATCH_FIELD_NAMES = [
+            "Client name",
+            "Job name",
+            "Revenue",
+            "Direct costs",
+            "Start date",
+            "End date",
+            "% Likelihood",
+            "Product line",
+            "Lead source",
+            "Project / retainer",
+            "Date added",
+          ];
 
           for (const alertType of alertTypes) {
             const isDash = alertType === "crmPipeDashDiscr" || alertType === "crmConfDashDiscr";
@@ -1662,8 +1723,34 @@ export async function readCRMCompAlerts(sheets, spreadsheetId, mode, alertTypes,
               const app = dRow.app_snapshot || {};
               const p = dRow.pulse_snapshot || {};
               const flagValues = isDash
-                ? [f.missingInDash, f.clientMismatch, f.jobNameMismatch, f.revenueMismatch, f.directCostsMismatch, f.startDateMismatch, f.endDateMismatch, f.likelihoodMismatch].map((b) => (b ? "1" : ""))
-                : [f.missingInCrm, f.clientMismatch, f.jobNameMismatch, f.revenueMismatch, f.directCostsMismatch, f.startDateMismatch, f.endDateMismatch, f.statusOrLikelMismatch].map((b) => (b ? "1" : ""));
+                ? [
+                    f.missingInDash,
+                    f.clientMismatch,
+                    f.jobNameMismatch,
+                    f.revenueMismatch,
+                    f.directCostsMismatch,
+                    f.startDateMismatch,
+                    f.endDateMismatch,
+                    f.likelihoodMismatch,
+                    f.productLineMismatch,
+                    f.leadSourceMismatch,
+                    f.projectRetainerMismatch,
+                    f.dateAddedMismatch,
+                  ].map((b) => (b ? "1" : ""))
+                : [
+                    f.missingInCrm,
+                    f.clientMismatch,
+                    f.jobNameMismatch,
+                    f.revenueMismatch,
+                    f.directCostsMismatch,
+                    f.startDateMismatch,
+                    f.endDateMismatch,
+                    f.statusOrLikelMismatch,
+                    f.productLineMismatch,
+                    f.leadSourceMismatch,
+                    f.projectRetainerMismatch,
+                    f.dateAddedMismatch,
+                  ].map((b) => (b ? "1" : ""));
 
               if (!flagValues.some((v) => v === "1")) continue;
               const filteredFlags = settingsBlock
@@ -1672,6 +1759,7 @@ export async function readCRMCompAlerts(sheets, spreadsheetId, mode, alertTypes,
 
               if (mode === "Confirmed") {
                 filteredFlags[7] = "0";
+                filteredFlags[11] = "0";
                 if (filteredFlags[1] === "1" && confirmedInvoicedJobsRel.size > 0) {
                   const shtCode = String(p.projectCode || "").trim().toLowerCase();
                   const shtClient = String(p.client || "").trim().toLowerCase();
@@ -1699,6 +1787,10 @@ export async function readCRMCompAlerts(sheets, spreadsheetId, mode, alertTypes,
                 if (fOv.startDate) filteredFlags[5] = "0";
                 if (fOv.endDate) filteredFlags[6] = "0";
                 if (fOv.likelihood) filteredFlags[7] = "0";
+                if (fOv.prodLine) filteredFlags[8] = "0";
+                if (fOv.leadSrc) filteredFlags[9] = "0";
+                if (fOv.projectRetainer) filteredFlags[10] = "0";
+                if (fOv.dateConf) filteredFlags[11] = "0";
                 if (sOv === "confirmed" || sOv === "pipeline") {
                   filteredFlags[7] = "0";
                   if (mode === "Confirmed") filteredFlags[0] = "0";
@@ -1729,14 +1821,32 @@ export async function readCRMCompAlerts(sheets, spreadsheetId, mode, alertTypes,
               const subType = isNotFound ? "not_found" : "field_mismatch";
               const mismatchFields = filteredFlags.slice(1).map((v, i) => (v === "1" ? MISMATCH_FIELD_NAMES[i] : null)).filter(Boolean);
               const row0 = 5 + (Number(dRow.row_index) || 0);
-              const crmData = (isDash
+              const fmtDateCell = (val) => String(formatCellForDisplay("master", "CRMComp", row0, 34, val) ?? "").trim();
+              const fmtTextCell = (val) => String(val ?? "").trim();
+              const crmData = isDash
                 ? [app.client ?? "", app.job ?? "", app.projectCode ?? "", app.revenue ?? "", app.directCosts ?? "", app.startDate ?? "", app.endDate ?? "", app.likelihood ?? "", app.status ?? "", app.projOrRet ?? "", app.leadSource ?? "", app.dateAdded ?? "", app.productLine ?? ""]
-                : [app.projectCode ?? "", app.client ?? "", app.job ?? "", app.revenue ?? "", app.directCosts ?? "", app.startDate ?? "", app.endDate ?? "", app.likelihood ?? "", app.status ?? "", app.projOrRet ?? ""]
-              ).map((val, idx) => String(formatCellForDisplay("master", "CRMComp", row0, (isDash ? 23 : 150) + idx, val) ?? ""));
-              const sheetData = (isDash
-                ? [p.projectCode ?? "", p.client ?? "", p.job ?? "", p.revenue ?? "", p.directCosts ?? "", p.startDate ?? "", p.endDate ?? "", p.likelihood ?? "", p.projOrRet ?? p.copiedToConfirmed ?? ""]
-                : [p.client ?? "", p.job ?? "", p.projectCode ?? "", p.revenue ?? "", p.directCosts ?? "", p.startDate ?? "", p.endDate ?? "", p.likelihood ?? "", p.copiedToConfirmed ?? "", p.dateAdded ?? "", p.leadSource ?? "", p.productLine ?? "", p.vat ?? ""]
-              ).map((val, idx) => String(formatCellForDisplay("master", "CRMComp", row0, (isDash ? 40 : 135) + idx, val) ?? ""));
+                    .map((val, idx) => String(formatCellForDisplay("master", "CRMComp", row0, 23 + idx, val) ?? ""))
+                : [
+                    ...[app.projectCode ?? "", app.client ?? "", app.job ?? "", app.revenue ?? "", app.directCosts ?? "", app.startDate ?? "", app.endDate ?? "", app.likelihood ?? "", app.status ?? "", app.projOrRet ?? ""]
+                      .map((val, idx) => String(formatCellForDisplay("master", "CRMComp", row0, 150 + idx, val) ?? "")),
+                    fmtTextCell(app.leadSource),
+                    fmtDateCell(app.dateAdded),
+                    fmtTextCell(app.productLine),
+                  ];
+              const sheetData = isDash
+                ? [
+                    ...[p.projectCode ?? "", p.client ?? "", p.job ?? "", p.revenue ?? "", p.directCosts ?? "", p.startDate ?? "", p.endDate ?? "", p.likelihood ?? "", p.projOrRet ?? p.copiedToConfirmed ?? ""]
+                      .map((val, idx) => String(formatCellForDisplay("master", "CRMComp", row0, 40 + idx, val) ?? "")),
+                    fmtTextCell(p.leadSource),
+                    fmtDateCell(p.dateAdded),
+                    fmtTextCell(p.productLine),
+                    fmtTextCell(p.projOrRet),
+                  ]
+                : [
+                    ...[p.client ?? "", p.job ?? "", p.projectCode ?? "", p.revenue ?? "", p.directCosts ?? "", p.startDate ?? "", p.endDate ?? "", p.likelihood ?? "", p.copiedToConfirmed ?? "", p.dateAdded ?? "", p.leadSource ?? "", p.productLine ?? "", p.vat ?? ""]
+                      .map((val, idx) => String(formatCellForDisplay("master", "CRMComp", row0, 135 + idx, val) ?? "")),
+                    fmtTextCell(p.projOrRet),
+                  ];
 
               relAlerts.push({
                 type: "crm",

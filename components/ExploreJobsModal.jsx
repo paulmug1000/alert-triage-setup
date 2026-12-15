@@ -15,13 +15,29 @@ export default function ExploreJobsModal({
   alertItem,
   onSelectSlot,
   onViewJob,
-  isAdmin = false
+  isAdmin = false,
+  stagedNewJobs = [],
+  onSelectStagedNewJob = null,
+  allowPipelinePromotion = false,
+  onSelectPipelineJob = null,
+  initialTab = "Confirmed",
+  initialSearchQuery = "",
 }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [jobs, setJobs] = useState([]);
-  const [searchQuery, setSearchQuery] = useState("");
+  const [crmMeta, setCrmMeta] = useState({ crmTool: "None", crmDrives: "NA", crmFieldLocks: null });
+  const [activeTab, setActiveTab] = useState(() =>
+    allowPipelinePromotion && initialTab === "Pipeline" ? "Pipeline" : "Confirmed"
+  );
+  const [searchQuery, setSearchQuery] = useState(() => initialSearchQuery || "");
   const [viewingExpenseDetails, setViewingExpenseDetails] = useState(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setActiveTab(allowPipelinePromotion && initialTab === "Pipeline" ? "Pipeline" : "Confirmed");
+    setSearchQuery(initialSearchQuery || "");
+  }, [isOpen, allowPipelinePromotion, initialTab, initialSearchQuery]);
 
   useEffect(() => {
     if (!isOpen || !clientId) {
@@ -42,13 +58,18 @@ export default function ExploreJobsModal({
           body: JSON.stringify({
             action: "get_all_client_jobs",
             clientId,
-            tabName: "Confirmed"
+            tabName: activeTab,
           })
         });
         const data = await res.json();
         if (!data.success) throw new Error(data.error || "Failed to load jobs");
         if (isMounted) {
           setJobs(data.jobs || []);
+          setCrmMeta({
+            crmTool: data.crmTool || "None",
+            crmDrives: data.crmDrives || "NA",
+            crmFieldLocks: data.crmFieldLocks || null,
+          });
         }
       } catch (err) {
         if (isMounted) setError(err.message);
@@ -62,7 +83,7 @@ export default function ExploreJobsModal({
     return () => {
       isMounted = false;
     };
-  }, [isOpen, clientId]);
+  }, [isOpen, clientId, activeTab]);
 
   useModalEscape(Boolean(isOpen), onClose);
 
@@ -233,7 +254,7 @@ export default function ExploreJobsModal({
         }}>
           <div style={{ flex: 1, minWidth: 0, paddingRight: "16px" }}>
             <h2 style={{ fontSize: "17px", fontWeight: "700", color: "#0f172a", margin: 0 }}>
-              Search & explore all confirmed jobs
+              {activeTab === "Pipeline" ? "Search pipeline jobs (confirm & assign)" : "Search & explore all confirmed jobs"}
             </h2>
             <div style={{ fontSize: "13px", color: "#475569", marginTop: "4px", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
               <span>
@@ -343,6 +364,44 @@ export default function ExploreJobsModal({
 
         {/* Search Bar */}
         <div style={{ padding: "14px 24px", borderBottom: "1px solid #f1f5f9", background: "#ffffff" }}>
+          {allowPipelinePromotion && (
+            <div style={{ display: "flex", gap: "8px", marginBottom: "10px", flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className="triage-btn"
+                onClick={() => setActiveTab("Confirmed")}
+                style={{
+                  padding: "6px 12px",
+                  borderRadius: "6px",
+                  fontSize: "12.5px",
+                  fontWeight: "600",
+                  cursor: "pointer",
+                  border: activeTab === "Confirmed" ? "1px solid #0284c7" : "1px solid #cbd5e1",
+                  background: activeTab === "Confirmed" ? "#e0f2fe" : "#f8fafc",
+                  color: activeTab === "Confirmed" ? "#0369a1" : "#475569",
+                }}
+              >
+                Confirmed jobs
+              </button>
+              <button
+                type="button"
+                className="triage-btn"
+                onClick={() => setActiveTab("Pipeline")}
+                style={{
+                  padding: "6px 12px",
+                  borderRadius: "6px",
+                  fontSize: "12.5px",
+                  fontWeight: "600",
+                  cursor: "pointer",
+                  border: activeTab === "Pipeline" ? "1px solid #d97706" : "1px solid #cbd5e1",
+                  background: activeTab === "Pipeline" ? "#fef3c7" : "#f8fafc",
+                  color: activeTab === "Pipeline" ? "#92400e" : "#475569",
+                }}
+              >
+                Pipeline jobs (confirm & assign)
+              </button>
+            </div>
+          )}
           <div style={{ position: "relative" }}>
             <span style={{ position: "absolute", left: "12px", top: "50%", transform: "translateY(-50%)", fontSize: "14px", color: "#94a3b8" }}>
               🔍
@@ -372,10 +431,73 @@ export default function ExploreJobsModal({
 
         {/* Modal Body / Jobs List */}
         <div style={{ flex: 1, overflowY: "auto", padding: "18px 24px", background: "#f8fafc" }}>
+          {activeTab === "Confirmed" && stagedNewJobs.length > 0 && typeof onSelectStagedNewJob === "function" && (
+            <div style={{ marginBottom: "16px", background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: "8px", padding: "12px 14px" }}>
+              <div style={{ fontSize: "12.5px", fontWeight: "700", color: "#1e3a8a", marginBottom: "8px" }}>
+                Staged new jobs on this invoice
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                {stagedNewJobs.map((snj) => (
+                  <div
+                    key={snj.stagedId}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: "10px",
+                      flexWrap: "wrap",
+                      background: "#ffffff",
+                      border: "1px solid #dbeafe",
+                      borderRadius: "6px",
+                      padding: "8px 12px",
+                    }}
+                  >
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                        <span style={{ fontSize: "13px", fontWeight: "700", color: "#0f172a" }}>{snj.jobName}</span>
+                        {snj.projectCode && (
+                          <span style={{ fontSize: "11px", fontWeight: "600", padding: "1px 6px", borderRadius: "4px", background: "#e0f2fe", color: "#0369a1" }}>
+                            {snj.projectCode}
+                          </span>
+                        )}
+                        <span style={{ fontSize: "11px", color: "#64748b" }}>
+                          {snj.projectType || "Project"}
+                        </span>
+                      </div>
+                      <div style={{ fontSize: "11.5px", color: "#475569", marginTop: "2px" }}>
+                        Currently staged: {formatSignedGbp(snj.stagedAmount || 0)}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="triage-btn"
+                      onClick={() => onSelectStagedNewJob(snj)}
+                      style={{
+                        padding: "6px 12px",
+                        borderRadius: "6px",
+                        border: "1px solid #2563eb",
+                        background: "#2563eb",
+                        color: "#ffffff",
+                        fontSize: "12px",
+                        fontWeight: "600",
+                        cursor: "pointer",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      Attach line to this new job
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {loading && (
             <div style={{ padding: "40px", textAlign: "center", color: "#64748b" }}>
               <Spinner color="#3b82f6" />
-              <div style={{ marginTop: "12px", fontSize: "14px" }}>Loading confirmed jobs...</div>
+              <div style={{ marginTop: "12px", fontSize: "14px" }}>
+                {activeTab === "Pipeline" ? "Loading pipeline jobs..." : "Loading confirmed jobs..."}
+              </div>
             </div>
           )}
 
@@ -389,12 +511,16 @@ export default function ExploreJobsModal({
             <div style={{ padding: "40px", textAlign: "center", color: "#64748b", background: "#ffffff", borderRadius: "8px", border: "1px solid #e2e8f0" }}>
               <div style={{ fontSize: "15px", fontWeight: "600", color: "#334155" }}>No matching jobs found</div>
               <div style={{ fontSize: "13px", marginTop: "4px" }}>
-                {searchQuery ? `No jobs match "${searchQuery}". Try a different keyword.` : "No confirmed jobs found for this client."}
+                {searchQuery
+                  ? `No jobs match "${searchQuery}". Try a different keyword.`
+                  : activeTab === "Pipeline"
+                    ? "No pipeline jobs found for this client."
+                    : "No confirmed jobs found for this client."}
               </div>
             </div>
           )}
 
-          {!loading && !error && sortedAndFilteredJobs.map((job) => (
+          {!loading && !error && activeTab === "Confirmed" && sortedAndFilteredJobs.map((job) => (
             <JobMatchCard
               key={job.id || `explore-job-${job.rows?.[0]?.rowNum || job.jobName}`}
               job={job}
@@ -418,6 +544,103 @@ export default function ExploreJobsModal({
               }}
             />
           ))}
+
+          {!loading && !error && activeTab === "Pipeline" && sortedAndFilteredJobs.map((job) => {
+            const pRow = job.rows?.[0] || {};
+            const rowNum = pRow.rowNum || job.rowNum;
+            const revVal = parseFloat(String(pRow.revenue || job.revenue || "0").replace(/[£$€,\s]/g, "")) || 0;
+            const startD = pRow.startDate || job.startDate || "";
+            const endD = pRow.endDate || job.endDate || "";
+            const jobType = pRow.projectRetainer || job.projectRetainer || "Project";
+            return (
+              <div
+                key={job.id || `explore-pipe-${rowNum || job.jobName}`}
+                style={{
+                  background: "#ffffff",
+                  border: "1px solid #fcd34d",
+                  borderLeft: "4px solid #d97706",
+                  borderRadius: "8px",
+                  padding: "12px 14px",
+                  marginBottom: "10px",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: "12px",
+                  flexWrap: "wrap",
+                }}
+              >
+                <div style={{ minWidth: 0, flex: "1 1 260px" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                    <span style={{ fontSize: "14px", fontWeight: "700", color: "#0f172a" }}>
+                      {job.client ? `${job.client} - ` : ""}{job.jobName}
+                    </span>
+                    {job.projectCode && (
+                      <span style={{ fontSize: "11px", fontWeight: "600", padding: "1px 6px", borderRadius: "4px", background: "#e0f2fe", color: "#0369a1" }}>
+                        {job.projectCode}
+                      </span>
+                    )}
+                    <span style={{ fontSize: "11px", fontWeight: "600", padding: "1px 6px", borderRadius: "10px", background: "#fef3c7", color: "#92400e" }}>
+                      Pipeline · {jobType}
+                    </span>
+                    {isAdmin && rowNum && (
+                      <span style={{ fontSize: "11px", color: "#64748b" }}>Row {rowNum}</span>
+                    )}
+                  </div>
+                  <div style={{ fontSize: "12px", color: "#475569", marginTop: "4px", display: "flex", gap: "12px", flexWrap: "wrap" }}>
+                    <span>Revenue: <strong>{formatSignedGbp(revVal)}</strong></span>
+                    {(startD || endD) && <span>Dates: {startD || "?"}{endD ? ` to ${endD}` : ""}</span>}
+                    {pRow.likelihood && <span>Likelihood: {pRow.likelihood}</span>}
+                  </div>
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: "8px", flexShrink: 0 }}>
+                  {onViewJob && (
+                    <button
+                      type="button"
+                      className="triage-btn"
+                      onClick={() => onViewJob({
+                        clientId,
+                        clientName: job.client || clientName,
+                        jobName: job.jobName,
+                        projectCode: job.projectCode || "",
+                        rowNum,
+                        tabName: "Pipeline",
+                      })}
+                      style={{
+                        padding: "6px 10px",
+                        borderRadius: "6px",
+                        border: "1px solid #cbd5e1",
+                        background: "#ffffff",
+                        color: "#334155",
+                        fontSize: "12px",
+                        fontWeight: "600",
+                        cursor: "pointer",
+                      }}
+                    >
+                      View job
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="triage-btn"
+                    onClick={() => onSelectPipelineJob?.(job, crmMeta)}
+                    style={{
+                      padding: "6px 12px",
+                      borderRadius: "6px",
+                      border: "1px solid #b45309",
+                      background: "#d97706",
+                      color: "#ffffff",
+                      fontSize: "12px",
+                      fontWeight: "600",
+                      cursor: "pointer",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    Confirm job & assign
+                  </button>
+                </div>
+              </div>
+            );
+          })}
 
         </div>
       </div>

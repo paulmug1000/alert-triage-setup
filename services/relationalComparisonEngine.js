@@ -92,7 +92,11 @@ import {
   extractCrmSanitizerTenantConfig,
 } from "./crmDataSanitizer.js";
 import { isActiveClientRow, mapWithConcurrency } from "../utils/helpers.js";
-import { normalizeOverrideProjectCode } from "../utils/crmSyncPermissions.js";
+import {
+  isCrmExtraFieldMapped,
+  normalizeOverrideProjectCode,
+  resolveEffectiveCrmRuleList,
+} from "../utils/crmSyncPermissions.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/relationalComparisonEngine.js must never run in browser code.");
@@ -1100,12 +1104,18 @@ function buildCrmPulseRowsFromEntityInputs_(entityInputs, isConfMode, dmHeaders,
       const rowA = isChild ? childRowCols["0"] : (Object.prototype.hasOwnProperty.call(rawScalars, "0") ? rawScalars["0"] : job.customer_name);
       const rowB = isChild ? childRowCols["1"] : (Object.prototype.hasOwnProperty.call(rawScalars, "1") ? rawScalars["1"] : job.job_name);
       const hasClientOrJob = !isBlankCell(rowA) || !isBlankCell(rowB);
+      const extraFieldsObj = {
+        leadSource: getJobFieldByHeaderForCrm_(job, "Lead src", { isConfMode, isChild, childRowCols }),
+        dateAdded: isConfMode ? "" : getJobFieldByHeaderForCrm_(job, "Date originally added to pipeline", { isConfMode, isChild, childRowCols }),
+        productLine: getJobFieldByHeaderForCrm_(job, "Prod. line", { isConfMode, isChild, childRowCols }),
+        projectRetainer: getJobFieldByHeaderForCrm_(job, "Project / retainer", { isConfMode, isChild, childRowCols }),
+      };
       if (hasClientOrJob && r0 < dmLimitR) {
         const mappedDm = dmHeaders.map((h, cIdx) => {
           if (isConfMode && (cIdx === 7 || cIdx === 8)) return "";
           return getJobFieldByHeaderForCrm_(job, h, { isConfMode, isChild, childRowCols });
         });
-        dmObjs.push({ mapped: mappedDm, jobId: job.id || null, sheetRowNum });
+        dmObjs.push({ mapped: mappedDm, jobId: job.id || null, sheetRowNum, extraFields: extraFieldsObj });
       }
       if (r0 < efLimitR) {
         const rawAl = isChild
@@ -1117,7 +1127,7 @@ function buildCrmPulseRowsFromEntityInputs_(entityInputs, isConfMode, dmHeaders,
             if (isConfMode && cIdx >= 7 && cIdx <= 11) return "";
             return getJobFieldByHeaderForCrm_(job, h, { isConfMode, isChild, childRowCols });
           });
-          efObjs.push({ mapped: mappedEf, jobId: job.id || null, sheetRowNum });
+          efObjs.push({ mapped: mappedEf, jobId: job.id || null, sheetRowNum, extraFields: extraFieldsObj });
         }
       }
     }
@@ -2986,6 +2996,16 @@ export function evaluateRelationalCrmDomain({
     const dashGrid = isConfMode ? confCalcsGrid : pipeCalcsGrid;
     const dashHeaders = Array.isArray(dashGrid) && dashGrid[0] ? dashGrid[0] : [];
     const dmColMap = dmHeaders.map((h) => matchInRow0(h, dashHeaders));
+    const leadColIdx = matchInRow0("Lead src", dashHeaders);
+    const dateAddedColIdx = matchInRow0("Date originally added to pipeline", dashHeaders);
+    const prodLineColIdx = matchInRow0("Prod. line", dashHeaders);
+    const projRetColIdx = matchInRow0("Project / retainer", dashHeaders);
+    const buildGridExtraFields = (row) => ({
+      leadSource: leadColIdx >= 0 ? (row[leadColIdx] ?? "") : "",
+      dateAdded: isConfMode || dateAddedColIdx < 0 ? "" : (row[dateAddedColIdx] ?? ""),
+      productLine: prodLineColIdx >= 0 ? (row[prodLineColIdx] ?? "") : "",
+      projectRetainer: projRetColIdx >= 0 ? (row[projRetColIdx] ?? "") : "",
+    });
 
     if (Array.isArray(dashGrid)) {
       const limitR = isConfMode ? 5001 : 1002;
@@ -2997,7 +3017,7 @@ export function evaluateRelationalCrmDomain({
           return idx >= 0 ? (row[idx] ?? "") : "";
         });
         const jobKey = `${isConfMode ? "confirmed" : "pipeline"}:${r + 1}`;
-        dmObjs.push({ mapped, jobId: jobsByRow.get(jobKey)?.id || null, sheetRowNum: r + 1 });
+        dmObjs.push({ mapped, jobId: jobsByRow.get(jobKey)?.id || null, sheetRowNum: r + 1, extraFields: buildGridExtraFields(row) });
       }
     }
 
@@ -3014,7 +3034,7 @@ export function evaluateRelationalCrmDomain({
           return idx >= 0 ? (row[idx] ?? "") : "";
         });
         const jobKey = `${isConfMode ? "confirmed" : "pipeline"}:${r + 1}`;
-        efObjs.push({ mapped, jobId: jobsByRow.get(jobKey)?.id || null, sheetRowNum: r + 1 });
+        efObjs.push({ mapped, jobId: jobsByRow.get(jobKey)?.id || null, sheetRowNum: r + 1, extraFields: buildGridExtraFields(row) });
       }
     }
   }
@@ -3025,17 +3045,42 @@ export function evaluateRelationalCrmDomain({
     if (key && !dmByProjCode.has(key)) dmByProjCode.set(key, dObj);
   }
 
+  const effectiveCrmDrives = String(tkiEntity?.crm_drives ?? getCell(keyInfoGrid, 8, 16) ?? "").trim();
+  const hasExplicitFieldMappings =
+    tkiEntity?.crm_field_mappings &&
+    typeof tkiEntity.crm_field_mappings === "object" &&
+    Object.keys(tkiEntity.crm_field_mappings).length > 0;
+  const extraMapped = hasExplicitFieldMappings
+    ? {
+        productLine: isCrmExtraFieldMapped(tkiEntity.crm_field_mappings, "productLine"),
+        leadSource: isCrmExtraFieldMapped(tkiEntity.crm_field_mappings, "leadSource"),
+        projectRetainer: isCrmExtraFieldMapped(tkiEntity.crm_field_mappings, "projectRetainer"),
+        dateAddedToPipeline: isCrmExtraFieldMapped(tkiEntity.crm_field_mappings, "dateAddedToPipeline"),
+      }
+    : {
+        productLine: false,
+        leadSource: false,
+        projectRetainer: false,
+        dateAddedToPipeline: false,
+      };
+
   const tkiCrmRules = tkiEntity?.automation_config?.crm?.rules || null;
-  const isAlertIgnore = (r0, c0, fieldRegex = null) => {
+  const isAlertIgnore = (r0, c0, fieldRegex = null, sideHint = null) => {
+    const isRight = sideHint === "right" || (r0 !== null && r0 >= 71);
+    const bucket = isRight ? (c0 === 4 ? "crmConf" : "crmPipe") : (c0 === 4 ? "dashConf" : "dashPipe");
+    if (fieldRegex && (tkiCrmRules || r0 === null)) {
+      const rawArr = Array.isArray(tkiCrmRules?.[bucket]) ? tkiCrmRules[bucket] : [];
+      const effectiveArr = resolveEffectiveCrmRuleList(bucket, rawArr, { crmDrives: effectiveCrmDrives });
+      const matchedRule = effectiveArr.find((item) => item && fieldRegex.test(String(item.label || "")));
+      if (matchedRule && matchedRule.gasAction !== undefined) {
+        return gsEq(String(matchedRule.gasAction || "").trim(), "Ignore");
+      }
+      if (r0 === null) return false;
+    }
     if (tkiCrmRules) {
-      const bucket = r0 >= 71 ? (c0 === 4 ? "crmConf" : "crmPipe") : (c0 === 4 ? "dashConf" : "dashPipe");
       const arr = Array.isArray(tkiCrmRules[bucket]) ? tkiCrmRules[bucket] : null;
-      if (arr && arr.length > 0) {
+      if (arr && arr.length > 0 && r0 !== null) {
         if (fieldRegex) {
-          const matchedRule = arr.find((item) => item && fieldRegex.test(String(item.label || "")));
-          if (matchedRule && matchedRule.gasAction !== undefined) {
-            return gsEq(String(matchedRule.gasAction || "").trim(), "Ignore");
-          }
           const hasAnyLabels = arr.some((item) => item && String(item.label || "").trim() !== "");
           if (hasAnyLabels) return false;
         }
@@ -3046,7 +3091,7 @@ export function evaluateRelationalCrmDomain({
         }
       }
     }
-    return gsEq(getCell(dataChgAlertGrid, r0, c0), "Ignore");
+    return r0 !== null ? gsEq(getCell(dataChgAlertGrid, r0, c0), "Ignore") : false;
   };
   const colIgnore4 = (c0) => gsEq(getH4(c0), "Ignore");
   const getActiveCrmOverride = (codeVal) => {
@@ -3074,6 +3119,9 @@ export function evaluateRelationalCrmDomain({
     return typeof pSer === "number" && typeof cSer === "number" && Math.abs(pSer - cSer) < 1e-9;
   };
 
+  const crmTextEq = (a, b) => gsEq(String(a ?? "").trim(), String(b ?? "").trim());
+  const bothBlank = (a, b) => isBlankCell(a) && isBlankCell(b);
+
   const leftEvalRows = [];
   const flaggedRows = [];
   let crmDashDiscrepancyCount = 0;
@@ -3088,6 +3136,10 @@ export function evaluateRelationalCrmDomain({
     const aoRow = aoToDmMap.map((idx) => (matchedDm && idx >= 0 ? (matchedDm[idx] ?? "") : ""));
     const [AO, AP, AQ, AR, AS, AT, AU, AV, AW, AX] = aoRow;
     const matchedCopiedToConf = matchedDm && copiedDmIdx >= 0 ? (matchedDm[copiedDmIdx] ?? "") : "";
+    const pulseProdLine = matchedDmObj?.extraFields?.productLine ?? "";
+    const pulseLeadSrc = matchedDmObj?.extraFields?.leadSource ?? "";
+    const pulseProjRet = matchedDmObj?.extraFields?.projectRetainer ?? AW ?? "";
+    const pulseDateAdded = isConfMode ? "" : (matchedDmObj?.extraFields?.dateAdded ?? "");
 
     const ov = getActiveCrmOverride(Z);
     const ovFields = ov?.field_overrides || {};
@@ -3102,6 +3154,10 @@ export function evaluateRelationalCrmDomain({
     let BD = hasAO && !crmDateEq(AT, AC) ? 1 : "";
     let BE = hasAO && !crmDateEq(AU, AD) ? 1 : "";
     let BF = isConfMode ? "" : hasAO && !pipelineNumEq(AV, AE) ? 1 : "";
+    let fProdLine = hasAO && extraMapped.productLine && !ovFields.prodLine && !bothBlank(pulseProdLine, AJ) && !crmTextEq(pulseProdLine, AJ) ? 1 : "";
+    let fLeadSrc = hasAO && extraMapped.leadSource && !ovFields.leadSrc && !bothBlank(pulseLeadSrc, AH) && !crmTextEq(pulseLeadSrc, AH) ? 1 : "";
+    let fProjRet = hasAO && extraMapped.projectRetainer && !ovFields.projectRetainer && !bothBlank(pulseProjRet, AG) && !crmTextEq(pulseProjRet, AG) ? 1 : "";
+    let fDateAdded = !isConfMode && hasAO && extraMapped.dateAddedToPipeline && !ovFields.dateConf && !bothBlank(pulseDateAdded, AI) && !crmDateEq(pulseDateAdded, AI) ? 1 : "";
 
     if (ovFields.client) AZ = "";
     if (ovFields.jobName) BA = "";
@@ -3110,13 +3166,17 @@ export function evaluateRelationalCrmDomain({
     if (ovFields.startDate) BD = "";
     if (ovFields.endDate) BE = "";
     if (ovFields.likelihood) BF = "";
+    if (ovFields.prodLine) fProdLine = "";
+    if (ovFields.leadSrc) fLeadSrc = "";
+    if (ovFields.projectRetainer) fProjRet = "";
+    if (ovFields.dateConf) fDateAdded = "";
     if (ovStage === "confirmed") {
       BF = "";
     } else if (ovStage === "pipeline" && isConfMode) {
       AY = "";
     }
 
-    const flagCheck = `${AY}${AZ}${BA}${BB}${BC}${BD}${BE}${BF}`;
+    const flagCheck = `${AY}${AZ}${BA}${BB}${BC}${BD}${BE}${BF}${fProdLine}${fLeadSrc}${fProjRet}${fDateAdded}`;
     const alertCol0 = isConfMode ? 4 : 1;
 
     let actionLeft = null;
@@ -3126,19 +3186,19 @@ export function evaluateRelationalCrmDomain({
 
     if (flagCheck !== "") {
       const isNewJobCreate = AY === 1;
-      const alertIgnoreField = (r0, fieldRegex) => !isNewJobCreate && isAlertIgnore(r0, alertCol0, fieldRegex);
+      const alertIgnoreField = (r0, fieldRegex) => !isNewJobCreate && isAlertIgnore(r0, alertCol0, fieldRegex, "left");
 
       const BJ = (alertIgnoreField(59, /client/i) || Boolean(ovFields.client)) ? "<IGNORE>" : X;
       const BK = (alertIgnoreField(60, /job\s*name/i) || Boolean(ovFields.jobName)) ? "<IGNORE>" : Y;
       const BL = Z;
-      const BM = isConfMode ? "" : (ovFields.dateConf ? "<IGNORE>" : AI);
-      const BN = ovFields.leadSrc ? "<IGNORE>" : AH;
+      const BM = isConfMode ? "" : (alertIgnoreField(null, /date\s*added/i) || Boolean(ovFields.dateConf)) ? "<IGNORE>" : AI;
+      const BN = (alertIgnoreField(null, /lead\s*source/i) || Boolean(ovFields.leadSrc)) ? "<IGNORE>" : AH;
 
       const CP = (alertIgnoreField(61, /revenue/i) || colIgnore4(93) || Boolean(ovFields.revenue)) ? "<IGNORE>" : AA;
       const CQ = (alertIgnoreField(62, /direct\s*cost/i) || colIgnore4(94) || Boolean(ovFields.directCosts)) ? "<IGNORE>" : AB;
       const CR = isBlankCell(CP) ? "" : isBlankCell(AX) ? "Yes" : colIgnore4(95) ? "<IGNORE>" : AX;
-      const CS = isBlankCell(CP) ? "" : (colIgnore4(96) || Boolean(ovFields.projectRetainer)) ? "<IGNORE>" : AG;
-      const CT = isBlankCell(CQ) ? "" : (colIgnore4(97) || Boolean(ovFields.prodLine)) ? "<IGNORE>" : AJ;
+      const CS = (isBlankCell(CP) && !fProjRet) ? "" : (alertIgnoreField(null, /project\s*\/?\s*retainer/i) || colIgnore4(96) || Boolean(ovFields.projectRetainer)) ? "<IGNORE>" : AG;
+      const CT = (isBlankCell(CQ) && !fProdLine) ? "" : (alertIgnoreField(null, /product\s*line/i) || colIgnore4(97) || Boolean(ovFields.prodLine)) ? "<IGNORE>" : AJ;
       const CU = (alertIgnoreField(63, /start\s*date/i) || colIgnore4(98) || Boolean(ovFields.startDate)) ? "<IGNORE>" : AC;
       const CV = (alertIgnoreField(64, /end\s*date/i) || colIgnore4(99) || Boolean(ovFields.endDate)) ? "<IGNORE>" : AD;
       const CW = isConfMode ? "" : (alertIgnoreField(65, /likel/i) || colIgnore4(100) || Boolean(ovFields.likelihood) || ovStage === "confirmed") ? "<IGNORE>" : AE;
@@ -3158,12 +3218,18 @@ export function evaluateRelationalCrmDomain({
       cxDeleteOnly = true;
     }
 
-    const isDashTriggerFlagged = [AY, AZ, BA, BB, BD, BE, BF].some((v) => v === 1);
+    const isDashTriggerFlagged = [AY, AZ, BA, BB, BD, BE, BF, fProdLine, fLeadSrc, fProjRet, fDateAdded].some((v) => v === 1);
     if (isDashTriggerFlagged) crmDashDiscrepancyCount++;
 
     leftEvalRows.push({
       aoRow,
       flagCells: [AY, AZ, BA, BB, BC, BD, BE, BF],
+      extraFlags: {
+        productLineMismatch: fProdLine === 1,
+        leadSourceMismatch: fLeadSrc === 1,
+        projectRetainerMismatch: fProjRet === 1,
+        dateAddedMismatch: fDateAdded === 1,
+      },
       actionLeft,
       actionJC,
       actionRight,
@@ -3192,6 +3258,10 @@ export function evaluateRelationalCrmDomain({
           startDateMismatch: BD === 1,
           endDateMismatch: BE === 1,
           likelihoodMismatch: BF === 1,
+          productLineMismatch: fProdLine === 1,
+          leadSourceMismatch: fLeadSrc === 1,
+          projectRetainerMismatch: fProjRet === 1,
+          dateAddedMismatch: fDateAdded === 1,
         },
         app_snapshot: {
           client: X,
@@ -3219,7 +3289,10 @@ export function evaluateRelationalCrmDomain({
           startDate: AT,
           endDate: AU,
           likelihood: AV,
-          projOrRet: AW,
+          projOrRet: pulseProjRet || AW,
+          leadSource: pulseLeadSrc,
+          dateAdded: pulseDateAdded,
+          productLine: pulseProdLine,
           copiedToConfirmed: isConfMode ? "" : matchedCopiedToConf,
           vat: AX,
         },
@@ -3279,6 +3352,13 @@ export function evaluateRelationalCrmDomain({
 
     const euRow = euToAMap.map((idx) => (matchedA && idx >= 0 ? (matchedA[idx] ?? "") : ""));
     const [EU, EV, EW, EX, EY, EZ, FA, FB, FC, FD] = euRow;
+    const crmLeadSrcRight = matchedA ? (matchedA[10] ?? "") : "";
+    const crmDateAddedRight = matchedA ? (matchedA[11] ?? "") : "";
+    const crmProdLineRight = matchedA ? (matchedA[12] ?? "") : "";
+    const pulseLeadSrcRight = efObj.extraFields?.leadSource ?? EP ?? "";
+    const pulseDateAddedRight = isConfMode ? "" : (efObj.extraFields?.dateAdded ?? EO ?? "");
+    const pulseProdLineRight = efObj.extraFields?.productLine ?? EQ ?? "";
+    const pulseProjRetRight = efObj.extraFields?.projectRetainer ?? "";
 
     const ovRight = getActiveCrmOverride(EH);
     const ovRightFields = ovRight?.field_overrides || {};
@@ -3291,6 +3371,10 @@ export function evaluateRelationalCrmDomain({
     let FI = FE === 1 ? "" : !gsValEq(EJ, EY) ? 1 : "";
     let FJ = FE === 1 ? "" : !crmDateEq(EK, EZ) ? 1 : "";
     let FK = FE === 1 ? "" : !crmDateEq(EL, FA) ? 1 : "";
+    let fProdLineR = FE === 1 ? "" : (extraMapped.productLine && !ovRightFields.prodLine && !bothBlank(pulseProdLineRight, crmProdLineRight) && !crmTextEq(pulseProdLineRight, crmProdLineRight) ? 1 : "");
+    let fLeadSrcR = FE === 1 ? "" : (extraMapped.leadSource && !ovRightFields.leadSrc && !bothBlank(pulseLeadSrcRight, crmLeadSrcRight) && !crmTextEq(pulseLeadSrcRight, crmLeadSrcRight) ? 1 : "");
+    let fProjRetR = FE === 1 ? "" : (extraMapped.projectRetainer && !ovRightFields.projectRetainer && !bothBlank(pulseProjRetRight, FD) && !crmTextEq(pulseProjRetRight, FD) ? 1 : "");
+    let fDateAddedR = (FE === 1 || isConfMode) ? "" : (extraMapped.dateAddedToPipeline && !ovRightFields.dateConf && !bothBlank(pulseDateAddedRight, crmDateAddedRight) && !crmDateEq(pulseDateAddedRight, crmDateAddedRight) ? 1 : "");
 
     let FL = "";
     let rowIsConf = false;
@@ -3329,10 +3413,14 @@ export function evaluateRelationalCrmDomain({
     if (ovRightFields.startDate) FJ = "";
     if (ovRightFields.endDate) FK = "";
     if (ovRightFields.likelihood) FL = "";
+    if (ovRightFields.prodLine) fProdLineR = "";
+    if (ovRightFields.leadSrc) fLeadSrcR = "";
+    if (ovRightFields.projectRetainer) fProjRetR = "";
+    if (ovRightFields.dateConf) fDateAddedR = "";
     if (ovRightStage === "confirmed") FL = "";
     if (ovRightStage === "pipeline" && !isConfMode) FL = "";
 
-    const rFlagCheck = `${FF}${FG}${FH}${FI}${FJ}${FK}${FL}`;
+    const rFlagCheck = `${FF}${FG}${FH}${FI}${FJ}${FK}${FL}${fProdLineR}${fLeadSrcR}${fProjRetR}${fDateAddedR}`;
     const alertCol0 = isConfMode ? 4 : 1;
 
     let actionFO = null;
@@ -3344,31 +3432,31 @@ export function evaluateRelationalCrmDomain({
     let hasHC = false;
 
     if (rFlagCheck !== "") {
-      const FO = (isAlertIgnore(72, alertCol0, /client/i) || Boolean(ovRightFields.client)) ? "<IGNORE>" : EV;
-      const FP = (isAlertIgnore(73, alertCol0, /job\s*name/i) || Boolean(ovRightFields.jobName)) ? "<IGNORE>" : EW;
+      const FO = (isAlertIgnore(72, alertCol0, /client/i, "right") || Boolean(ovRightFields.client)) ? "<IGNORE>" : EV;
+      const FP = (isAlertIgnore(73, alertCol0, /job\s*name/i, "right") || Boolean(ovRightFields.jobName)) ? "<IGNORE>" : EW;
       const FQ = EU;
-      const FR = isConfMode ? "" : (ovRightFields.dateConf ? "<IGNORE>" : EO);
-      const FS = ovRightFields.leadSrc ? "<IGNORE>" : EP;
+      const FR = isConfMode ? "" : (isAlertIgnore(null, alertCol0, /date\s*added/i, "right") || Boolean(ovRightFields.dateConf)) ? "<IGNORE>" : (!isBlankCell(crmDateAddedRight) ? crmDateAddedRight : pulseDateAddedRight);
+      const FS = (isAlertIgnore(null, alertCol0, /lead\s*source/i, "right") || Boolean(ovRightFields.leadSrc)) ? "<IGNORE>" : (!isBlankCell(crmLeadSrcRight) ? crmLeadSrcRight : pulseLeadSrcRight);
 
-      const GU = (isAlertIgnore(74, alertCol0, /revenue/i) || colIgnore4(202) || Boolean(ovRightFields.revenue)) ? "<IGNORE>" : EX;
-      const GV = (isAlertIgnore(75, alertCol0, /direct\s*cost/i) || colIgnore4(203) || Boolean(ovRightFields.directCosts)) ? "<IGNORE>" : EY;
+      const GU = (isAlertIgnore(74, alertCol0, /revenue/i, "right") || colIgnore4(202) || Boolean(ovRightFields.revenue)) ? "<IGNORE>" : EX;
+      const GV = (isAlertIgnore(75, alertCol0, /direct\s*cost/i, "right") || colIgnore4(203) || Boolean(ovRightFields.directCosts)) ? "<IGNORE>" : EY;
       const GW = isBlankCell(GU) ? "" : isBlankCell(ER) ? "Yes" : colIgnore4(204) ? "<IGNORE>" : ER;
-      const GX = isBlankCell(GU) ? "" : (colIgnore4(205) || Boolean(ovRightFields.projectRetainer)) ? "<IGNORE>" : FD;
-      const GY = isBlankCell(GU) ? "" : (colIgnore4(206) || Boolean(ovRightFields.prodLine)) ? "<IGNORE>" : EQ;
-      const GZ = (isAlertIgnore(76, alertCol0, /start\s*date/i) || colIgnore4(207) || Boolean(ovRightFields.startDate)) ? "<IGNORE>" : EZ;
-      const HA = (isAlertIgnore(77, alertCol0, /end\s*date/i) || colIgnore4(208) || Boolean(ovRightFields.endDate)) ? "<IGNORE>" : FA;
+      const GX = (isBlankCell(GU) && !fProjRetR) ? "" : (isAlertIgnore(null, alertCol0, /project\s*\/?\s*retainer/i, "right") || colIgnore4(205) || Boolean(ovRightFields.projectRetainer)) ? "<IGNORE>" : (!isBlankCell(FD) ? FD : pulseProjRetRight);
+      const GY = (isBlankCell(GU) && !fProdLineR) ? "" : (isAlertIgnore(null, alertCol0, /product\s*line/i, "right") || colIgnore4(206) || Boolean(ovRightFields.prodLine)) ? "<IGNORE>" : (!isBlankCell(crmProdLineRight) ? crmProdLineRight : pulseProdLineRight);
+      const GZ = (isAlertIgnore(76, alertCol0, /start\s*date/i, "right") || colIgnore4(207) || Boolean(ovRightFields.startDate)) ? "<IGNORE>" : EZ;
+      const HA = (isAlertIgnore(77, alertCol0, /end\s*date/i, "right") || colIgnore4(208) || Boolean(ovRightFields.endDate)) ? "<IGNORE>" : FA;
 
       actionFO = [FO, FP, FQ, FR, FS];
       if (isJobCosting || !isBlankCell(getH5(175))) {
-        const FT = (isAlertIgnore(76, alertCol0, /start\s*date/i) || colIgnore4(175) || Boolean(ovRightFields.startDate)) ? "<IGNORE>" : EZ;
-        const FU = (isAlertIgnore(77, alertCol0, /end\s*date/i) || colIgnore4(176) || Boolean(ovRightFields.endDate)) ? "<IGNORE>" : FA;
-        const FW = (isAlertIgnore(74, alertCol0, /revenue/i) || colIgnore4(178) || Boolean(ovRightFields.revenue)) ? "<IGNORE>" : EX;
+        const FT = (isAlertIgnore(76, alertCol0, /start\s*date/i, "right") || colIgnore4(175) || Boolean(ovRightFields.startDate)) ? "<IGNORE>" : EZ;
+        const FU = (isAlertIgnore(77, alertCol0, /end\s*date/i, "right") || colIgnore4(176) || Boolean(ovRightFields.endDate)) ? "<IGNORE>" : FA;
+        const FW = (isAlertIgnore(74, alertCol0, /revenue/i, "right") || colIgnore4(178) || Boolean(ovRightFields.revenue)) ? "<IGNORE>" : EX;
         actionJC = { FT, FU, FW };
       }
       actionGU = [GU, GV, GW, GX, GY, GZ, HA];
       if (isJobCosting || !isBlankCell(getH5(209))) {
         hasHB = true;
-        actionHB = isConfMode ? "" : (isAlertIgnore(78, alertCol0, /likel/i) || colIgnore4(209) || Boolean(ovRightFields.likelihood) || ovRightStage === "confirmed") ? "<IGNORE>" : FB;
+        actionHB = isConfMode ? "" : (isAlertIgnore(78, alertCol0, /likel/i, "right") || colIgnore4(209) || Boolean(ovRightFields.likelihood) || ovRightStage === "confirmed") ? "<IGNORE>" : FB;
       }
       if (isJobCosting || !isBlankCell(getH5(210))) {
         hasHC = true;
@@ -3381,12 +3469,18 @@ export function evaluateRelationalCrmDomain({
       actionHC = "DELETE";
     }
 
-    const isAppTriggerFlagged = [FF, FG, FH, FJ, FK, FL].some((v) => v === 1);
+    const isAppTriggerFlagged = [FF, FG, FH, FJ, FK, FL, fProdLineR, fLeadSrcR, fProjRetR, fDateAddedR].some((v) => v === 1);
     if (isAppTriggerFlagged) crmAppDiscrepancyCount++;
 
     rightEvalRows.push({
       euRow,
       flagCells: [FE, FF, FG, FH, FI, FJ, FK, FL],
+      extraFlags: {
+        productLineMismatch: fProdLineR === 1,
+        leadSourceMismatch: fLeadSrcR === 1,
+        projectRetainerMismatch: fProjRetR === 1,
+        dateAddedMismatch: fDateAddedR === 1,
+      },
       actionFO,
       actionJC,
       actionGU,
@@ -3418,6 +3512,10 @@ export function evaluateRelationalCrmDomain({
           startDateMismatch: FJ === 1,
           endDateMismatch: FK === 1,
           statusOrLikelMismatch: FL === 1,
+          productLineMismatch: fProdLineR === 1,
+          leadSourceMismatch: fLeadSrcR === 1,
+          projectRetainerMismatch: fProjRetR === 1,
+          dateAddedMismatch: fDateAddedR === 1,
         },
         app_snapshot: {
           projectCode: EU,
@@ -3430,6 +3528,9 @@ export function evaluateRelationalCrmDomain({
           likelihood: FB,
           status: FC,
           projOrRet: FD,
+          leadSource: crmLeadSrcRight,
+          dateAdded: crmDateAddedRight,
+          productLine: crmProdLineRight,
         },
         pulse_snapshot: {
           client: EF,
@@ -3441,9 +3542,10 @@ export function evaluateRelationalCrmDomain({
           endDate: EL,
           likelihood: EM,
           copiedToConfirmed: EN,
-          dateAdded: EO,
-          leadSource: EP,
-          productLine: EQ,
+          dateAdded: pulseDateAddedRight,
+          leadSource: pulseLeadSrcRight,
+          productLine: pulseProdLineRight,
+          projOrRet: pulseProjRetRight,
           vat: ER,
         },
         action_payload: {

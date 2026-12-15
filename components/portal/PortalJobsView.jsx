@@ -90,6 +90,7 @@ import {
   resolveDateWindowBounds,
   resolveKeyDataCurrentFyBounds,
 } from "../../utils/portalInvoicesHelpers";
+import { computeMatchInvoicedRevenueTarget } from "../../utils/jobItemsHelpers";
 
 const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
@@ -861,6 +862,7 @@ export default function PortalJobsView({
   const jobsData = data?.jobs;
   const [showZeroPercentJobs, setShowZeroPercentJobs] = useState(false);
   const [showCompletedJobs, setShowCompletedJobs] = useState(false);
+  const [onlyLeftToInvoice, setOnlyLeftToInvoice] = useState(false);
 
   useEffect(() => {
     if (prevClientIdRef.current !== clientId) {
@@ -1076,16 +1078,24 @@ export default function PortalJobsView({
         pipeline: jobsData?.pipelineCount || 0,
         project: 0,
         retainer: 0,
+        leftToInvoice: 0,
       };
     }
     let confirmed = 0;
     let pipeline = 0;
     let project = 0;
     let retainer = 0;
+    let leftToInvoice = 0;
     for (let i = 0; i < periodAndSearchJobs.length; i++) {
       const j = periodAndSearchJobs[i];
-      if (j.type === "Confirmed") confirmed++;
-      else if (j.type === "Pipeline") pipeline++;
+      if (j.type === "Confirmed") {
+        confirmed++;
+        if ((completionByJob.get(j)?.leftToInvoice || 0) > 0.01) {
+          leftToInvoice++;
+        }
+      } else if (j.type === "Pipeline") {
+        pipeline++;
+      }
       const kind = String(j.projectRetainer || "").toLowerCase();
       if (kind.includes("retainer")) retainer++;
       else project++;
@@ -1096,8 +1106,9 @@ export default function PortalJobsView({
       pipeline,
       project,
       retainer,
+      leftToInvoice,
     };
-  }, [baseVisibleJobs, periodAndSearchJobs, jobsData?.confirmedCount, jobsData?.pipelineCount]);
+  }, [baseVisibleJobs, periodAndSearchJobs, completionByJob, jobsData?.confirmedCount, jobsData?.pipelineCount]);
 
   const productLineOptions = useMemo(() => {
     const fromApi = data?.formOptions?.productLines || [];
@@ -1130,6 +1141,10 @@ export default function PortalJobsView({
       list = list.filter((j) => String(j.projectRetainer || "").toLowerCase().includes("retainer"));
     } else {
       list = [...list];
+    }
+
+    if (onlyLeftToInvoice) {
+      list = list.filter((j) => j.type === "Confirmed" && (completionByJob.get(j)?.leftToInvoice || 0) > 0.01);
     }
 
     // Sort
@@ -1235,7 +1250,7 @@ export default function PortalJobsView({
     });
 
     return list;
-  }, [baseVisibleJobs, periodAndSearchJobs, filterType, sortBy]);
+  }, [baseVisibleJobs, periodAndSearchJobs, filterType, onlyLeftToInvoice, completionByJob, sortBy]);
 
   const filteredJobsSummary = useMemo(() => {
     let totalRevenue = 0;
@@ -1332,6 +1347,7 @@ export default function PortalJobsView({
     setShowZeroPercentJobs(parseBoolParam(sp.get("zeroPct")));
     const urlCompleted = parseBoolParam(sp.get("completed"));
     setShowCompletedJobs(urlCompleted || nextPeriod === "lastMonth");
+    setOnlyLeftToInvoice(parseBoolParam(sp.get("leftToInv")));
 
     const parsedPage = parseInt(sp.get("page") || "", 10);
     setCurrentPage(Number.isFinite(parsedPage) && parsedPage >= 1 ? parsedPage : 1);
@@ -1359,6 +1375,7 @@ export default function PortalJobsView({
       sort: sortBy === "startDateAsc" ? null : sortBy,
       zeroPct: showZeroPercentJobs ? "1" : null,
       completed: showCompletedJobs ? "1" : null,
+      leftToInv: onlyLeftToInvoice ? "1" : null,
       page: !isContinuousAllTime && currentPage > 1 ? String(currentPage) : null,
     });
   }, [
@@ -1373,6 +1390,7 @@ export default function PortalJobsView({
     sortBy,
     showZeroPercentJobs,
     showCompletedJobs,
+    onlyLeftToInvoice,
     isContinuousAllTime,
     currentPage,
   ]);
@@ -1510,6 +1528,63 @@ export default function PortalJobsView({
     const hasInvRech = (jobObj.invoices || []).some((inv) => (parseMoney(inv.ofWhichRechgd, thousandsSeparator) || 0) > 0.001);
     return hasJobRech || hasInvRech;
   };
+
+  const editingJobInvoiceMatchInfo = useMemo(() => {
+    if (!editingJob) return null;
+    const isConfirmed = editingJob.type === "Confirmed";
+    const isRet = String(editingJob.projectRetainer || "").toLowerCase().includes("retainer");
+    const isVar = Boolean(
+      editingJob.isVariableRetainerSeries ||
+      editingJob.isVariableRetainer ||
+      isConvertingExistingToVar ||
+      (isPersistedEditingJob && editingJob.originalIsVariableRetainer)
+    );
+    const isJc = Boolean(editingJob.isJobCosting || isClientJobCosting);
+    const activeRevStr = isJc ? (editingJob.jobRevenue ?? editingJob.revenue ?? "") : (editingJob.revenue ?? "");
+    const activeRevNum = parseMoney(activeRevStr, thousandsSeparator) || 0;
+    const isRechargedActive = isConfirmed && (
+      editingJob.hasRechargedExpenses !== undefined
+        ? Boolean(editingJob.hasRechargedExpenses)
+        : (
+            (parseMoney(editingJob.rechargedExpenses, thousandsSeparator) || 0) > 0.001 ||
+            (editingJob.invoices || []).some((inv) => (parseMoney(inv.ofWhichRechgd, thousandsSeparator) || 0) > 0.001)
+          )
+    );
+    const activeRechNum = isRechargedActive
+      ? (parseMoney(editingJob.rechargedExpenses, thousandsSeparator) || 0)
+      : 0;
+    const liveComp = evaluatePortalJobCompletion(
+      {
+        ...editingJob,
+        revNum: undefined,
+        revenue: activeRevStr,
+        rechargedExpenses: String(activeRechNum),
+      },
+      { todayYmd, thousandsSeparator }
+    );
+    const origRevNum = parseMoney(editingJob.originalRevenue ?? editingJob.revNum, thousandsSeparator) || 0;
+    const origRechNum = parseMoney(editingJob.originalRechargedExpenses, thousandsSeparator) || 0;
+    const persistedLeft = Math.max(0, Math.round((origRevNum + origRechNum - liveComp.invoicedTotal) * 100) / 100);
+    const matchInvoicedTarget = computeMatchInvoicedRevenueTarget({
+      isConfirmed,
+      isRetainer: isRet,
+      isVariableRetainer: isVar,
+      revenue: activeRevNum,
+      rechargedExpenses: activeRechNum,
+      realInvoiced: liveComp.invoicedTotal,
+      leftToInvoice: liveComp.leftToInvoice,
+      persistedLeftToInvoice: persistedLeft,
+      isRevenueBlank: String(activeRevStr ?? "").trim() === "",
+      isDisabled: false,
+    });
+    return {
+      isConfirmed,
+      isRetainer: isRet,
+      isVariableRetainer: isVar,
+      liveComp,
+      matchInvoicedTarget,
+    };
+  }, [editingJob, isConvertingExistingToVar, isPersistedEditingJob, isClientJobCosting, todayYmd, thousandsSeparator]);
 
   const applyRechargedSmartAllocation = (prevJob, rawRechValue = prevJob?.rechargedExpenses) => {
     if (!prevJob || prevJob.type === "Pipeline") return prevJob;
@@ -1810,6 +1885,8 @@ export default function PortalJobsView({
       likelihood: job?.likelihood ? formatLikelihood(job.likelihood) : (String(job?.type || "").toLowerCase() === "confirmed" ? "100%" : "50%"),
       isJobCosting: jobIsJobCosting,
       jobRevenue: normalizeAmount(job?.jobRevenue || job?.revenue),
+      originalRevenue: normalizeAmount(job?.jobRevenue || job?.revenue),
+      originalRechargedExpenses: normalizeAmount(job?.rechargedExpenses),
       rechargedExpenses: normalizeAmount(job?.rechargedExpenses),
       fixedVariable: job?.fixedVariable || "Fixed",
       contractorCosts: resolveInitialContractorCostsOverride(job),
@@ -3310,14 +3387,27 @@ export default function PortalJobsView({
         </button>
 
         {/* Card 4: Left to invoice */}
-        <div
+        <button
+          type="button"
           className="portal-kpi-card"
+          onClick={() => {
+            setOnlyLeftToInvoice((prev) => {
+              const next = !prev;
+              if (next && filterType === "pipeline") {
+                setFilterType("all");
+              }
+              return next;
+            });
+            setCurrentPage(1);
+          }}
           style={{
-            background: "#ffffff",
-            border:
-              jobsKpis.leftToInvoice.endedToInvoiceCount + jobsKpis.leftToInvoice.endedAwaitingPaymentCount > 0
+            textAlign: "left",
+            background: onlyLeftToInvoice ? "#fffbeb" : "#ffffff",
+            border: onlyLeftToInvoice
+              ? "1px solid #d97706"
+              : (jobsKpis.leftToInvoice.endedToInvoiceCount + jobsKpis.leftToInvoice.endedAwaitingPaymentCount > 0
                 ? "1px solid #fde68a"
-                : "1px solid #e2e8f0",
+                : "1px solid #e2e8f0"),
             borderRadius: "10px",
             padding: "14px 16px",
             minHeight: "116px",
@@ -3326,14 +3416,16 @@ export default function PortalJobsView({
             display: "flex",
             flexDirection: "column",
             gap: "4px",
+            cursor: "pointer",
+            fontFamily: "inherit",
           }}
         >
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", width: "100%" }}>
             <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>
               {jobsKpis.leftToInvoice.title}
             </span>
-            <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>
-              {jobsKpis.leftToInvoice.subtitle}
+            <span style={{ fontSize: "11px", color: onlyLeftToInvoice ? "#b45309" : "#64748b", fontWeight: 600 }}>
+              {onlyLeftToInvoice ? "Filtered" : jobsKpis.leftToInvoice.subtitle}
             </span>
           </div>
           <div className="portal-kpi-value" style={{ fontSize: "1.45rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.2 }}>
@@ -3347,7 +3439,7 @@ export default function PortalJobsView({
               ? `${jobsKpis.leftToInvoice.endedToInvoiceCount} ended to invoice · ${jobsKpis.leftToInvoice.endedAwaitingPaymentCount} awaiting payment`
               : `${jobsKpis.leftToInvoice.unbilledJobCount} ${jobsKpis.leftToInvoice.unbilledJobCount === 1 ? "job" : "jobs"} remaining`}
           </div>
-        </div>
+        </button>
       </div>
 
       {/* Prominent Time Period Selector Bar (left-aligned directly beneath first KPI card) */}
@@ -3500,8 +3592,47 @@ export default function PortalJobsView({
           ))}
         </div>
 
-        {/* Completed & Zero percent toggles */}
+        {/* Left to invoice, Completed & Zero percent toggles */}
         <div className="portal-search-sort" style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+          <label
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "6px",
+              fontSize: "12px",
+              fontWeight: onlyLeftToInvoice ? 600 : 500,
+              color: onlyLeftToInvoice ? "#92400e" : "#475569",
+              cursor: "pointer",
+              userSelect: "none",
+              padding: "4px 8px",
+              borderRadius: "6px",
+              background: onlyLeftToInvoice ? "#fffbeb" : "#ffffff",
+              border: `1px solid ${onlyLeftToInvoice ? "#fcd34d" : "#cbd5e1"}`,
+            }}
+            title="Show only confirmed jobs with an amount left to invoice"
+          >
+            <input
+              type="checkbox"
+              checked={onlyLeftToInvoice}
+              onChange={(e) => {
+                const checked = e.target.checked;
+                if (checked && filterType === "pipeline") {
+                  setFilterType("all");
+                }
+                setOnlyLeftToInvoice(checked);
+                setCurrentPage(1);
+              }}
+              style={{
+                cursor: "pointer",
+                accentColor: "#d97706",
+                width: "13px",
+                height: "13px",
+                margin: 0,
+              }}
+            />
+            <span>Left to invoice only ({visibleJobCounts.leftToInvoice})</span>
+          </label>
+
           <label
             style={{
               display: "inline-flex",
@@ -3768,8 +3899,29 @@ export default function PortalJobsView({
                 <tr>
                   <td colSpan={10} style={{ padding: "3rem", textAlign: "center", color: "#64748b", fontSize: "14px" }}>
                     <div>No jobs match your search or filter criteria.</div>
-                    {((!showCompletedJobs && hiddenCompletedCount > 0) || periodPreset !== "all") && (
+                    {((!showCompletedJobs && hiddenCompletedCount > 0) || periodPreset !== "all" || onlyLeftToInvoice) && (
                       <div style={{ marginTop: "10px", display: "inline-flex", gap: "8px", flexWrap: "wrap", justifyContent: "center" }}>
+                        {onlyLeftToInvoice && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOnlyLeftToInvoice(false);
+                              setCurrentPage(1);
+                            }}
+                            style={{
+                              padding: "5px 12px",
+                              borderRadius: "6px",
+                              border: "1px solid #cbd5e1",
+                              background: "#f8fafc",
+                              color: "#0047AB",
+                              fontSize: "12.5px",
+                              fontWeight: 600,
+                              cursor: "pointer",
+                            }}
+                          >
+                            Show all jobs
+                          </button>
+                        )}
                         {!showCompletedJobs && hiddenCompletedCount > 0 && (
                           <button
                             type="button"
@@ -4116,6 +4268,9 @@ export default function PortalJobsView({
                         const commN = Number(commSummary?.totalUnweightedCommission) || 0;
                         const hasComm = Boolean(commSummary && (commSummary.agreementCount > 0 || commN > 0));
                         const canOpenComm = Boolean(!isSeniorRestricted && commissionsEnabled !== false && (dealTarget.jobId || dealTarget.retainerSeriesId));
+                        const isRet = String(job.projectRetainer || "").toLowerCase().includes("retainer");
+                        const rowLeftToInv = isConfirmed && jobComp ? Number(jobComp.leftToInvoice || 0) : 0;
+                        const rowFullyInvoiced = Boolean(isConfirmed && !isRet && jobComp && jobComp.billableTotal > 0.01 && rowLeftToInv <= 0.01);
                         return (
                           <td style={{ padding: "10px 12px", textAlign: "right", fontWeight: 700, color: "#0047AB", fontSize: "14px" }}>
                             <div>{formatGBP(job.revenue)}</div>
@@ -4124,6 +4279,43 @@ export default function PortalJobsView({
                                 + {formatGBP(job.rechargedExpenses)} recharged
                               </div>
                             )}
+                            {rowLeftToInv > 0.01 ? (
+                              <div style={{ marginTop: "3px", display: "flex", justifyContent: "flex-end" }}>
+                                <span
+                                  style={{
+                                    padding: "1px 6px",
+                                    borderRadius: "6px",
+                                    fontSize: "10px",
+                                    fontWeight: 600,
+                                    background: "#fef3c7",
+                                    color: "#92400e",
+                                    border: "1px solid #fde68a",
+                                    whiteSpace: "nowrap",
+                                  }}
+                                  title={`Billable: ${formatGBP(jobComp.billableTotal)} · Invoiced: ${formatGBP(jobComp.invoicedTotal)} · Left to invoice: ${formatGBP(rowLeftToInv)}`}
+                                >
+                                  Left to inv: {formatGBP(rowLeftToInv)}
+                                </span>
+                              </div>
+                            ) : rowFullyInvoiced ? (
+                              <div style={{ marginTop: "3px", display: "flex", justifyContent: "flex-end" }}>
+                                <span
+                                  style={{
+                                    padding: "1px 6px",
+                                    borderRadius: "6px",
+                                    fontSize: "10px",
+                                    fontWeight: 600,
+                                    background: "#dcfce7",
+                                    color: "#166534",
+                                    border: "1px solid #bbf7d0",
+                                    whiteSpace: "nowrap",
+                                  }}
+                                  title={`Invoiced: ${formatGBP(jobComp.invoicedTotal)}`}
+                                >
+                                  ✓ Invoiced
+                                </span>
+                              </div>
+                            ) : null}
                             {hasComm && (
                               <div style={{ marginTop: "3px", display: "flex", justifyContent: "flex-end" }}>
                                 {canOpenComm ? (
@@ -4233,8 +4425,29 @@ export default function PortalJobsView({
             {paginatedJobs.length === 0 ? (
               <div style={{ padding: "2.25rem 1rem", textAlign: "center", color: "#64748b", fontSize: "13.5px" }}>
                 <div>No jobs match your search or filter criteria.</div>
-                {((!showCompletedJobs && hiddenCompletedCount > 0) || periodPreset !== "all") && (
+                {((!showCompletedJobs && hiddenCompletedCount > 0) || periodPreset !== "all" || onlyLeftToInvoice) && (
                   <div style={{ marginTop: "10px", display: "inline-flex", gap: "8px", flexWrap: "wrap", justifyContent: "center" }}>
+                    {onlyLeftToInvoice && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOnlyLeftToInvoice(false);
+                          setCurrentPage(1);
+                        }}
+                        style={{
+                          padding: "6px 12px",
+                          borderRadius: "6px",
+                          border: "1px solid #cbd5e1",
+                          background: "#f8fafc",
+                          color: "#0047AB",
+                          fontSize: "12.5px",
+                          fontWeight: 600,
+                          cursor: "pointer",
+                        }}
+                      >
+                        Show all jobs
+                      </button>
+                    )}
                     {!showCompletedJobs && hiddenCompletedCount > 0 && (
                       <button
                         type="button"
@@ -4368,20 +4581,29 @@ export default function PortalJobsView({
                           </span>
                         )}
                         {addedBadgeInfo.isNew && (
-                          <span
+                          <div
                             title={addedBadgeInfo.tooltip}
-                            style={{
-                              padding: "1px 5px",
-                              borderRadius: "8px",
-                              fontSize: "9.5px",
-                              fontWeight: 700,
-                              background: "#eef2ff",
-                              color: "#4338ca",
-                              border: "1px solid #c7d2fe",
-                            }}
+                            style={{ display: "inline-flex", alignItems: "center", gap: "4px", flexWrap: "wrap" }}
                           >
-                            New
-                          </span>
+                            <span
+                              style={{
+                                padding: "1px 5px",
+                                borderRadius: "8px",
+                                fontSize: "9.5px",
+                                fontWeight: 700,
+                                background: "#eef2ff",
+                                color: "#4338ca",
+                                border: "1px solid #c7d2fe",
+                              }}
+                            >
+                              New
+                            </span>
+                            {addedBadgeInfo.sourceLabel && (
+                              <span style={{ fontSize: "10px", color: "#64748b", fontWeight: 500, whiteSpace: "nowrap" }}>
+                                {addedBadgeInfo.sourceLabel}
+                              </span>
+                            )}
+                          </div>
                         )}
                         {jobComp?.isCompleted && (
                           <span
@@ -4436,6 +4658,9 @@ export default function PortalJobsView({
                         const mCommAmt = Number(mComm?.totalUnweightedCommission) || 0;
                         const mHasComm = Boolean(mComm && (mComm.agreementCount > 0 || mCommAmt > 0));
                         const mCanOpenComm = Boolean(!isSeniorRestricted && commissionsEnabled !== false && (mDeal.jobId || mDeal.retainerSeriesId));
+                        const mIsRet = String(job.projectRetainer || "").toLowerCase().includes("retainer");
+                        const mLeftToInv = isConfirmed && jobComp ? Number(jobComp.leftToInvoice || 0) : 0;
+                        const mFullyInvoiced = Boolean(isConfirmed && !mIsRet && jobComp && jobComp.billableTotal > 0.01 && mLeftToInv <= 0.01);
                         return (
                           <div style={{ textAlign: "right", flexShrink: 0 }}>
                             <div style={{ fontWeight: 700, color: "#0047AB", fontSize: "14px", fontVariantNumeric: "tabular-nums" }}>
@@ -4446,6 +4671,43 @@ export default function PortalJobsView({
                                 + {formatGBP(job.rechargedExpenses)} recharged
                               </div>
                             )}
+                            {mLeftToInv > 0.01 ? (
+                              <div style={{ marginTop: "3px", display: "flex", justifyContent: "flex-end" }}>
+                                <span
+                                  style={{
+                                    padding: "1px 6px",
+                                    borderRadius: "6px",
+                                    fontSize: "10px",
+                                    fontWeight: 600,
+                                    background: "#fef3c7",
+                                    color: "#92400e",
+                                    border: "1px solid #fde68a",
+                                    whiteSpace: "nowrap",
+                                  }}
+                                  title={`Billable: ${formatGBP(jobComp.billableTotal)} · Invoiced: ${formatGBP(jobComp.invoicedTotal)} · Left to invoice: ${formatGBP(mLeftToInv)}`}
+                                >
+                                  Left to inv: {formatGBP(mLeftToInv)}
+                                </span>
+                              </div>
+                            ) : mFullyInvoiced ? (
+                              <div style={{ marginTop: "3px", display: "flex", justifyContent: "flex-end" }}>
+                                <span
+                                  style={{
+                                    padding: "1px 6px",
+                                    borderRadius: "6px",
+                                    fontSize: "10px",
+                                    fontWeight: 600,
+                                    background: "#dcfce7",
+                                    color: "#166534",
+                                    border: "1px solid #bbf7d0",
+                                    whiteSpace: "nowrap",
+                                  }}
+                                  title={`Invoiced: ${formatGBP(jobComp.invoicedTotal)}`}
+                                >
+                                  ✓ Invoiced
+                                </span>
+                              </div>
+                            ) : null}
                             {mHasComm && (
                               <div style={{ marginTop: "3px", display: "flex", justifyContent: "flex-end" }}>
                                 {mCanOpenComm ? (
@@ -5305,6 +5567,51 @@ export default function PortalJobsView({
                                   : "For retainers, enter the monthly amount"}
                               </div>
                             )}
+                            {editingJobInvoiceMatchInfo?.isConfirmed && !editingJobInvoiceMatchInfo.isRetainer && !editingJobInvoiceMatchInfo.isVariableRetainer && (
+                              editingJobInvoiceMatchInfo.liveComp.leftToInvoice > 0.01 ||
+                              (editingJobInvoiceMatchInfo.matchInvoicedTarget && !jcRevDisabled)
+                            ) && (
+                              <div style={{ marginTop: "5px", display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                                {editingJobInvoiceMatchInfo.liveComp.leftToInvoice > 0.01 && (
+                                  <span style={{ fontSize: "10.5px", padding: "1px 6px", borderRadius: "6px", fontWeight: 600, background: "#fef3c7", color: "#92400e", border: "1px solid #fde68a" }}>
+                                    Left to inv: {formatGBP(editingJobInvoiceMatchInfo.liveComp.leftToInvoice)}
+                                  </span>
+                                )}
+                                {editingJobInvoiceMatchInfo.matchInvoicedTarget && !jcRevDisabled && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      updateJobCostingField({
+                                        jobRevenue: formatMoney(
+                                          editingJobInvoiceMatchInfo.matchInvoicedTarget.targetRevenue,
+                                          2,
+                                          currencySymbol,
+                                          thousandsSeparator
+                                        ),
+                                      })
+                                    }
+                                    title={
+                                      editingJobInvoiceMatchInfo.matchInvoicedTarget.rechargedExpenses > 0
+                                        ? `Set fee revenue to ${formatGBP(editingJobInvoiceMatchInfo.matchInvoicedTarget.targetRevenue)} so total billable matches ${formatGBP(editingJobInvoiceMatchInfo.matchInvoicedTarget.realInvoiced)} invoiced (${formatGBP(editingJobInvoiceMatchInfo.matchInvoicedTarget.rechargedExpenses)} recharged)`
+                                        : `Set revenue to match ${formatGBP(editingJobInvoiceMatchInfo.matchInvoicedTarget.realInvoiced)} invoiced so far`
+                                    }
+                                    style={{
+                                      padding: "2px 8px",
+                                      borderRadius: "6px",
+                                      border: "1px solid #93c5fd",
+                                      background: "#eff6ff",
+                                      color: "#1d4ed8",
+                                      fontSize: "11px",
+                                      fontWeight: 600,
+                                      cursor: "pointer",
+                                      whiteSpace: "nowrap",
+                                    }}
+                                  >
+                                    Match invoiced ({formatGBP(editingJobInvoiceMatchInfo.matchInvoicedTarget.targetRevenue)})
+                                  </button>
+                                )}
+                              </div>
+                            )}
                           </div>
                           {showRechRow && (
                             <>
@@ -5486,6 +5793,56 @@ export default function PortalJobsView({
                             {editingJob.isVariableRetainerSeries || isConvertingExistingToVar || (isPersistedEditingJob && editingJob.originalIsVariableRetainer)
                               ? "Base monthly forecast for uninvoiced future months"
                               : "For retainers, enter the monthly amount"}
+                          </div>
+                        )}
+                        {editingJobInvoiceMatchInfo?.isConfirmed && !editingJobInvoiceMatchInfo.isRetainer && !editingJobInvoiceMatchInfo.isVariableRetainer && (
+                          editingJobInvoiceMatchInfo.liveComp.leftToInvoice > 0.01 ||
+                          (editingJobInvoiceMatchInfo.matchInvoicedTarget && !stdRevDisabled)
+                        ) && (
+                          <div style={{ marginTop: "5px", display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                            {editingJobInvoiceMatchInfo.liveComp.leftToInvoice > 0.01 && (
+                              <span style={{ fontSize: "10.5px", padding: "1px 6px", borderRadius: "6px", fontWeight: 600, background: "#fef3c7", color: "#92400e", border: "1px solid #fde68a" }}>
+                                Left to inv: {formatGBP(editingJobInvoiceMatchInfo.liveComp.leftToInvoice)}
+                              </span>
+                            )}
+                            {editingJobInvoiceMatchInfo.matchInvoicedTarget && !stdRevDisabled && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setEditingJob((prev) =>
+                                    prev
+                                      ? {
+                                          ...prev,
+                                          revenue: formatMoney(
+                                            editingJobInvoiceMatchInfo.matchInvoicedTarget.targetRevenue,
+                                            2,
+                                            currencySymbol,
+                                            thousandsSeparator
+                                          ),
+                                        }
+                                      : prev
+                                  )
+                                }
+                                title={
+                                  editingJobInvoiceMatchInfo.matchInvoicedTarget.rechargedExpenses > 0
+                                    ? `Set fee revenue to ${formatGBP(editingJobInvoiceMatchInfo.matchInvoicedTarget.targetRevenue)} so total billable matches ${formatGBP(editingJobInvoiceMatchInfo.matchInvoicedTarget.realInvoiced)} invoiced (${formatGBP(editingJobInvoiceMatchInfo.matchInvoicedTarget.rechargedExpenses)} recharged)`
+                                    : `Set revenue to match ${formatGBP(editingJobInvoiceMatchInfo.matchInvoicedTarget.realInvoiced)} invoiced so far`
+                                }
+                                style={{
+                                  padding: "2px 8px",
+                                  borderRadius: "6px",
+                                  border: "1px solid #93c5fd",
+                                  background: "#eff6ff",
+                                  color: "#1d4ed8",
+                                  fontSize: "11px",
+                                  fontWeight: 600,
+                                  cursor: "pointer",
+                                  whiteSpace: "nowrap",
+                                }}
+                              >
+                                Match invoiced ({formatGBP(editingJobInvoiceMatchInfo.matchInvoicedTarget.targetRevenue)})
+                              </button>
+                            )}
                           </div>
                         )}
                       </div>

@@ -2085,6 +2085,9 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
         details: {
           invoiceNo: splitInvNo,
           allocationsWritten: splitRes.allocationsWritten,
+          existingJobsPlaced: splitRes.existingJobsPlaced || 0,
+          pipelineJobsPromoted: splitRes.pipelineJobsPromoted || 0,
+          newJobsCreated: splitRes.newJobsCreated || 0,
           totalAllocated: splitRes.totalAllocated,
           isFullSplit: splitRes.isFullSplit,
         },
@@ -2098,15 +2101,27 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
         ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
       ).catch(() => { });
 
+      const splitDetailParts = [];
+      if (splitRes.newJobsCreated > 0) {
+        splitDetailParts.push(`${splitRes.newJobsCreated} new ${splitRes.newJobsCreated === 1 ? "job" : "jobs"} created`);
+      }
+      if (splitRes.pipelineJobsPromoted > 0) {
+        splitDetailParts.push(`${splitRes.pipelineJobsPromoted} confirmed from pipeline`);
+      }
+      const splitDetailSuffix = splitDetailParts.length > 0 ? ` (${splitDetailParts.join(", ")})` : "";
+
       return res.status(200).json({
         success: true,
         partialSplit: !splitRes.isFullSplit,
         allocationsWritten: splitRes.allocationsWritten,
+        existingJobsPlaced: splitRes.existingJobsPlaced || 0,
+        pipelineJobsPromoted: splitRes.pipelineJobsPromoted || 0,
+        newJobsCreated: splitRes.newJobsCreated || 0,
         totalAllocated: splitRes.totalAllocated,
         cellsWritten: splitRes.cellsWritten,
         message: splitRes.isFullSplit
-          ? `Placed split invoice across ${splitRes.allocationsWritten} jobs`
-          : `Placed £${splitRes.totalAllocated.toFixed(2)} across ${splitRes.allocationsWritten} ${splitRes.allocationsWritten === 1 ? "job" : "jobs"}; remaining lines remain open for assignment`,
+          ? `Placed split invoice across ${splitRes.allocationsWritten} ${splitRes.allocationsWritten === 1 ? "job" : "jobs"}${splitDetailSuffix}`
+          : `Placed £${splitRes.totalAllocated.toFixed(2)} across ${splitRes.allocationsWritten} ${splitRes.allocationsWritten === 1 ? "job" : "jobs"}${splitDetailSuffix}; remaining lines remain open for assignment`,
       });
     }
 

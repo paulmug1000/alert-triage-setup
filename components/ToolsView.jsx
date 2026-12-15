@@ -235,6 +235,7 @@ export default function ToolsView({
   const [eomNbExcludeRunning, setEomNbExcludeRunning] = useState(false);
   const [eomNbExcludeError, setEomNbExcludeError] = useState("");
   const [formulaOverridePrompt, setFormulaOverridePrompt] = useState(null);
+  const [eomActionBusy, setEomActionBusy] = useState("");
   const noteletBaselineRef = useRef("");
   const prevNoteletOpenRef = useRef(false);
 
@@ -1295,8 +1296,6 @@ export default function ToolsView({
       finishAdd(templateIdToSave);
     }
   };
-
-  const [eomActionBusy, setEomActionBusy] = useState("");
 
   const handleEomSaveNotes = (task, targetClientName = eomDetailClient) => {
     setEomActionBusy(`notes_${task.taskId}`);

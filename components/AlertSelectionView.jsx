@@ -72,7 +72,7 @@ function AdminBadge({ style = {}, show = true }) {
 export default function AlertSelectionView({
   styles, setScreen, getFlagName, getAlertSummary,
   PROACTIVE_TYPE_LABELS, openCreateTaskModal: propOpenCreateTaskModal, setActiveNav,
-  onNavInvoices, onNavOutgoings, onNavPassThrough,
+  onNavInvoices, onNavOutgoings, onNavPassThrough, onNavCommissions,
   isAdmin: propIsAdmin, user,
   managedClient, onClearManagedClient,
   allClients = [], isSingleClientUser = false,
@@ -2730,6 +2730,7 @@ export default function AlertSelectionView({
             onNavInvoices={onNavInvoices}
             onNavOutgoings={onNavOutgoings}
             onNavPassThrough={onNavPassThrough}
+            onNavCommissions={onNavCommissions}
             freqLabel={freqLabel}
             totalVisibleAlertsCount={totalVisibleAlertsCount}
             onViewJob={handleViewJobOrExpense}
@@ -4719,6 +4720,9 @@ export default function AlertSelectionView({
                                       const cName = alert.clientName || selectedClient?.clientName || "";
                                       const cInfo = getClientInfoForAlert(alert, cName);
                                       const tClientId = cInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
+                                      const targetClient = cInfo
+                                        ? { ...cInfo, ...(tClientId ? { clientId: tClientId } : {}), clientName: cName || cInfo.clientName || "" }
+                                        : { ...(tClientId ? { clientId: tClientId } : {}), clientName: cName };
                                       return (
                                         <UnlinkedCommissionPayeeCard
                                           alert={alert}
@@ -4728,7 +4732,13 @@ export default function AlertSelectionView({
                                           sessionId={sessionId}
                                           invalidateCachedClientData={invalidateCachedClientData}
                                           onResolved={() => removeResolvedProactiveAlert(alert.alertKey, alert.rowIndex)}
-                                          onOpenCommissions={typeof setActiveNav === "function" ? () => setActiveNav("commissions") : null}
+                                          onOpenCommissions={
+                                            typeof onNavCommissions === "function"
+                                              ? () => onNavCommissions(targetClient)
+                                              : typeof setActiveNav === "function"
+                                                ? () => setActiveNav("commissions")
+                                                : null
+                                          }
                                         />
                                       );
                                     })()}
@@ -4737,6 +4747,9 @@ export default function AlertSelectionView({
                                       const cName = alert.clientName || selectedClient?.clientName || "";
                                       const cInfo = getClientInfoForAlert(alert, cName);
                                       const tClientId = cInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
+                                      const targetClient = cInfo
+                                        ? { ...cInfo, ...(tClientId ? { clientId: tClientId } : {}), clientName: cName || cInfo.clientName || "" }
+                                        : { ...(tClientId ? { clientId: tClientId } : {}), clientName: cName };
                                       return (
                                         <PayableCommissionAlertCard
                                           alert={alert}
@@ -4746,7 +4759,13 @@ export default function AlertSelectionView({
                                           sessionId={sessionId}
                                           invalidateCachedClientData={invalidateCachedClientData}
                                           onResolved={() => removeResolvedProactiveAlert(alert.alertKey, alert.rowIndex)}
-                                          onOpenCommissions={typeof setActiveNav === "function" ? () => setActiveNav("commissions") : null}
+                                          onOpenCommissions={
+                                            typeof onNavCommissions === "function"
+                                              ? () => onNavCommissions(targetClient)
+                                              : typeof setActiveNav === "function"
+                                                ? () => setActiveNav("commissions")
+                                                : null
+                                          }
                                         />
                                       );
                                     })()}

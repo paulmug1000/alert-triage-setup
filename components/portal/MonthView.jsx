@@ -4,7 +4,6 @@ import { MonthViewSkeleton } from "../Skeleton";
 import DeepDivePopover from "./DeepDivePopover";
 import PortalErrorCard from "./PortalErrorCard";
 import PulseNoteTrigger from "./PulseNoteTrigger";
-import HelpTooltip from "../HelpTooltip";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { buildScreenNoteKey } from "../../utils/pulseNotesKeys";
 import { getMarginThresholdColor } from "../../utils/marginThresholds";
@@ -472,13 +471,9 @@ export default function MonthView({
                   color: "#0047AB",
                   fontFamily: "var(--font-pulse-sans)",
                   marginBottom: "4px",
-                  display: "flex",
-                  alignItems: "center",
-                  gap: "6px",
                 }}
               >
-                <span>Executive summary</span>
-                <HelpTooltip scope="portal" helpKey="month.overview" />
+                Executive summary
               </div>
               <div
                 className="home-exec-body"

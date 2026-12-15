@@ -150,6 +150,71 @@ function withMockedFrontendLoader(fn) {
     if (request === "next/dynamic") {
       return () => () => null;
     }
+    if (request === "./JobDetailModal" || request.endsWith("/JobDetailModal")) {
+      return () => null;
+    }
+    if (request.endsWith("/hooks/useClientCommissions")) {
+      return {
+        useClientCommissions: () => ({
+          data: {
+            schemaReady: true,
+            settings: {},
+            agreements: [
+              {
+                id: "agr-ssr-1",
+                jobId: "job-ssr-1",
+                tabType: "confirmed",
+                payeeType: "contractor",
+                payeeDisplayName: "Noughts & Ones",
+                calcBasis: "pct_fee_revenue",
+                ratePct: 0.1,
+                fixedAmount: 0,
+                calculatedTotal: 500,
+                paymentTrigger: "on_client_payment",
+                retainerDurationMode: "ongoing",
+                source: "manual",
+                customerName: "Alpha Ltd",
+                jobName: "Website Rebuild",
+                projectCode: "WEB-1",
+                jobRevenue: 5000,
+                jobStartDate: "2026-11-05",
+                jobEndDate: "2026-12-31",
+                jobNoEndDate: false,
+                isRetainer: false,
+                isVariableRetainer: false,
+                instalmentCount: 1,
+              },
+            ],
+            instalments: [
+              {
+                id: "inst-ssr-1",
+                commissionId: "agr-ssr-1",
+                jobId: "job-ssr-1",
+                scheduledYm: "2027-01",
+                paymentDate: "2027-01-31",
+                payeeType: "contractor",
+                payeeDisplayName: "Noughts & Ones",
+                customerName: "Alpha Ltd",
+                jobName: "Website Rebuild",
+                effectiveAmount: 500,
+                likelihoodPct: 1,
+                status: "payable",
+              },
+            ],
+            deals: [],
+            aliases: [],
+            employees: [],
+            contractors: [],
+            expenseCategories: [],
+            externalPayees: [],
+            summary: { totalPayable: 500, totalScheduled: 0, totalPipelineWeighted: 0, totalPaid: 0, unlinkedCount: 0 },
+          },
+          loading: false,
+          error: null,
+          reload: () => Promise.resolve(),
+        }),
+      };
+    }
     if (request.endsWith("/hooks/useAuth")) {
       return {
         useAuth: () => ({
@@ -373,6 +438,13 @@ test("Cat103: loadClientCommissionsPayload builds seriesTotalsBySeriesId, collap
   });
   assert.equal(standardView.agreements.length, 2);
   assert.equal(standardView.deals.length, 2);
+  const stdSeriesAgr = standardView.agreements.find((a) => a.retainerSeriesId === seriesId);
+  assert.equal(stdSeriesAgr.jobRevenue, 5000);
+  assert.equal(stdSeriesAgr.isRetainer, true);
+  assert.equal(stdSeriesAgr.isVariableRetainer, true);
+  const stdJobAgr = standardView.agreements.find((a) => a.jobId === standardJobId);
+  assert.equal(stdJobAgr.jobRevenue, 20000);
+  assert.equal(stdJobAgr.isRetainer, false);
 });
 
 test("Cat103: PMA page title and Portal URL state support commissions", async () => {
@@ -418,6 +490,14 @@ test("Cat103: Stage 2 UI components render cleanly via SSR", () => {
       })
     );
 
+    const pmaWithClientHtml = ReactDOMServer.renderToStaticMarkup(
+      React.createElement(CommissionsView, {
+        allOutgoingsClients: [{ clientId: "11111111-1111-4111-8111-111111111111", clientName: "Acme Studio" }],
+        managedClient: { clientId: "11111111-1111-4111-8111-111111111111", clientName: "Acme Studio" },
+        styles: { button: {}, buttonSecondary: {} },
+      })
+    );
+
     const modalHtml = ReactDOMServer.renderToStaticMarkup(
       React.createElement(JobCommissionsModal, {
         isOpen: true,
@@ -447,12 +527,20 @@ test("Cat103: Stage 2 UI components render cleanly via SSR", () => {
       })
     );
 
-    return { pmaNoClientHtml, portalStandardHtml, portalRestrictedHtml, modalHtml };
+    return { pmaNoClientHtml, pmaWithClientHtml, portalStandardHtml, portalRestrictedHtml, modalHtml };
   });
 
   assert.match(htmlResults.pmaNoClientHtml, /Commissions/);
   assert.match(htmlResults.portalStandardHtml, /Commissions/);
   assert.match(htmlResults.portalRestrictedHtml, /unavailable for your permission level/i);
+  assert.match(htmlResults.pmaWithClientHtml, /Job &amp; customer.*Revenue.*Start date.*End date.*Stage.*Payee.*Basis &amp; rate.*Retainer rule.*Payment trigger/s);
+  assert.match(htmlResults.pmaWithClientHtml, /5-Nov-26/);
+  assert.match(htmlResults.pmaWithClientHtml, /31-Dec-26/);
+  assert.match(htmlResults.pmaWithClientHtml, /1 instalment<\/div>/);
+  assert.match(htmlResults.portalStandardHtml, /Job &amp; customer.*Revenue.*Start date.*End date.*Stage.*Payee.*Basis &amp; rate.*Retainer rule.*Payment trigger/s);
+  assert.match(htmlResults.portalStandardHtml, /5-Nov-26/);
+  assert.match(htmlResults.portalStandardHtml, /31-Dec-26/);
+  assert.match(htmlResults.portalStandardHtml, /1 instalment<\/div>/);
   assert.match(htmlResults.modalHtml, /Job commissions|Brand Sprint/);
   assert.match(htmlResults.modalHtml, /Fee revenue/);
   assert.match(htmlResults.modalHtml, /Direct costs/);
@@ -552,4 +640,13 @@ test("Cat103: Rule 11/13/15 security & UI invariants across Stage 2 files", asyn
     assert.ok(jobCommModalSrc.includes(cls), `JobCommissionsModal must include responsive rule for ${cls}`);
   }
   assert.ok(jobCommModalSrc.includes('WebkitOverflowScrolling: "touch"'), "JobCommissionsModal must enable touch scrolling");
+
+  // Verify layout & responsiveness fixes across Portal & PMA Commissions
+  assert.ok(portalCommissionSrc.includes('useState("agreements")'), "PortalCommissionsView must default to Agreements by deal");
+  assert.ok(portalCommissionSrc.includes(".portal-mobile-card-list {\n          display: none;"), "PortalCommissionsView must hide mobile card list on desktop");
+  const pmaCommSrc = fs.readFileSync(path.join(ROOT, "components/CommissionsView.jsx"), "utf8");
+  assert.ok(pmaCommSrc.includes('useState("agreements")'), "CommissionsView must default to Agreements by deal");
+  assert.ok(pmaCommSrc.includes(".pma-comm-defaults-grid"), "CommissionsView must define responsive Defaults & aliases grid styles");
+  assert.ok(pmaCommSrc.includes("<JobDetailModal"), "CommissionsView must support opening JobDetailModal directly");
+  assert.ok(portalJobsSrc.includes("modalOnly = false"), "PortalJobsView must support modalOnly direct job modal rendering");
 });

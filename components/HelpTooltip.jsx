@@ -1,7 +1,6 @@
 import React, { useState, useRef, useCallback, useEffect } from "react";
 import { createPortal } from "react-dom";
 import { getPmaSettingHelp } from "../config/pmaHelpContent";
-import { getPortalInlineHelp } from "../config/portalHelpContent";
 import { usePmaHelp } from "../contexts/PmaHelpContext";
 import { usePortalHelp } from "../contexts/PortalHelpContext";
 import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../hooks/useModalEscape";
@@ -31,9 +30,7 @@ export default function HelpTooltip({
   const effectiveIsAdmin = Boolean(isAdmin || (scope === "pma" && pmaHelp.isAdmin));
 
   const registryEntry =
-    scope === "portal"
-      ? getPortalInlineHelp(helpKey, portalHelp.capabilities)
-      : getPmaSettingHelp(helpKey, { isAdmin: effectiveIsAdmin });
+    scope === "pma" ? getPmaSettingHelp(helpKey, { isAdmin: effectiveIsAdmin }) : null;
 
   const resolvedTitle = title || registryEntry?.title || "";
   const resolvedSummary = summary || registryEntry?.summary || "";

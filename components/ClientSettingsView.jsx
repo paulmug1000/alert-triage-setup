@@ -898,6 +898,7 @@ export default function ClientSettingsView({
   const [errorMsg, setErrorMsg] = useState("");
   const [saveSuccessMsg, setSaveSuccessMsg] = useState("");
   const [settings, setSettings] = useState(null);
+  const isSettingsLoaded = Boolean(settings);
   const [initialSettingsSnapshot, setInitialSettingsSnapshot] = useState(null);
   const [isDirty, setIsDirty] = useState(false);
   const [fromCache, setFromCache] = useState(false);
@@ -1196,7 +1197,6 @@ export default function ClientSettingsView({
 
   // Track whether we've already scrolled to the requested subsection
   const scrolledSubsectionRef = useRef("");
-  const isSettingsLoaded = Boolean(settings);
 
   // Auto-scroll to requested subsection (e.g. #settings-integration-tools)
   useEffect(() => {

@@ -1071,3 +1071,110 @@ test("Cat105.8: per-client default commission terms fallback (config bounds, par
   assert.ok(settingsViewSrc.includes("DEFAULT TERMS (IF UNMAPPED / BLANK):"));
   assert.ok(settingsViewSrc.includes("formatDefaultCommissionTermsPreview"));
 });
+
+test("Cat105.9: commission_payable_on_payment View job target & client-scoped Open commissions navigation", async () => {
+  const { getAlertJobTarget } = await import("../../utils/helpers.js");
+  const clientId = "11111111-1111-4111-8111-111111111199";
+
+  // 1. Project job commission alert resolves View job target with jobUuid + Confirmed tab
+  const projectAlert = {
+    alertType: "commission_payable_on_payment",
+    clientId,
+    clientName: "Eleven",
+    endClientName: "Acme Client",
+    jobName: "Brand Campaign",
+    projectCode: "AC-101",
+    metadata: {
+      clientId,
+      jobId: "job-1",
+      retainerSeriesId: null,
+      endClientName: "Acme Client",
+      jobName: "Brand Campaign",
+      projectCode: "AC-101",
+    },
+  };
+  const projectTarget = getAlertJobTarget(projectAlert, false, { clientId, clientName: "Eleven" });
+  assert.ok(projectTarget, "commission_payable_on_payment should produce a View job target");
+  assert.equal(projectTarget.isOutgoings, false);
+  assert.equal(projectTarget.tabName, "Confirmed");
+  assert.equal(projectTarget.jobUuid, "job-1");
+  assert.equal(projectTarget.clientId, clientId);
+  assert.equal(projectTarget.clientName, "Eleven");
+  assert.equal(projectTarget.endClientName, "Acme Client");
+  assert.equal(projectTarget.jobName, "Brand Campaign");
+  assert.equal(projectTarget.projectCode, "AC-101");
+
+  // 2. Retainer-series commission alert (jobId: null, retainerSeriesId set) resolves retainerSeriesId
+  const retainerAlert = {
+    alertType: "commission_payable_on_payment",
+    clientId,
+    clientName: "Eleven",
+    endClientName: "Retainer Co",
+    jobName: "Monthly SEO",
+    metadata: {
+      clientId,
+      jobId: null,
+      retainerSeriesId: "series-1",
+      endClientName: "Retainer Co",
+      jobName: "Monthly SEO",
+    },
+  };
+  const retainerTarget = getAlertJobTarget(retainerAlert, false, { clientId, clientName: "Eleven" });
+  assert.ok(retainerTarget, "Retainer commission alert should produce a View job target");
+  assert.equal(retainerTarget.tabName, "Confirmed");
+  assert.equal(retainerTarget.retainerSeriesId, "series-1");
+  assert.equal(retainerTarget.jobUuid, undefined);
+
+  // 3. Alert missing all job identifiers returns null
+  const emptyTarget = getAlertJobTarget(
+    { alertType: "commission_payable_on_payment", clientName: "Eleven", metadata: {} },
+    false,
+    { clientId, clientName: "Eleven" }
+  );
+  assert.equal(emptyTarget, null);
+
+  // 4. Source/wiring contracts for JobDetailModal, triage.jsx, AlertSelectionView, NonAdminAlertListView, CommissionsView
+  const jobDetailSrc = fs.readFileSync(path.join(ROOT, "components/JobDetailModal.jsx"), "utf8");
+  assert.ok(
+    jobDetailSrc.includes("targetRetainerSeriesId") && jobDetailSrc.includes("j.retainerSeriesId === targetRetainerSeriesId"),
+    "JobDetailModal must match retainerSeriesId in matchTargetJob"
+  );
+  assert.ok(
+    jobDetailSrc.includes('retainerSeriesId: target?.retainerSeriesId || ""'),
+    "JobDetailModal must include retainerSeriesId in targetKey"
+  );
+
+  const triageSrc = fs.readFileSync(path.join(ROOT, "pages/triage.jsx"), "utf8");
+  assert.ok(
+    triageSrc.includes("handleNavCommissionsForClient") &&
+      triageSrc.includes("setEditStickyClient(resolved)") &&
+      triageSrc.includes('setActiveNav("commissions")'),
+    "pages/triage.jsx must define handleNavCommissionsForClient setting editStickyClient and activeNav='commissions'"
+  );
+  assert.ok(
+    triageSrc.includes("onNavCommissions={handleNavCommissionsForClient}"),
+    "pages/triage.jsx must pass onNavCommissions={handleNavCommissionsForClient} to AlertSelectionView"
+  );
+
+  const alertSelSrc = fs.readFileSync(path.join(ROOT, "components/AlertSelectionView.jsx"), "utf8");
+  assert.ok(alertSelSrc.includes("onNavCommissions={onNavCommissions}"), "AlertSelectionView must forward onNavCommissions to NonAdminAlertListView");
+  assert.equal(
+    (alertSelSrc.match(/onNavCommissions\(targetClient\)/g) || []).length,
+    2,
+    "AlertSelectionView must call onNavCommissions(targetClient) for both unlinked_commission_payee and commission_payable_on_payment"
+  );
+
+  const nonAdminSrc = fs.readFileSync(path.join(ROOT, "components/NonAdminAlertListView.jsx"), "utf8");
+  assert.ok(nonAdminSrc.includes("onNavCommissions,"), "NonAdminAlertListView must accept onNavCommissions prop");
+  assert.equal(
+    (nonAdminSrc.match(/onNavCommissions\(targetClient\)/g) || []).length,
+    2,
+    "NonAdminAlertListView must call onNavCommissions(targetClient) for both unlinked_commission_payee and commission_payable_on_payment"
+  );
+
+  const commViewSrc = fs.readFileSync(path.join(ROOT, "components/CommissionsView.jsx"), "utf8");
+  assert.ok(
+    commViewSrc.includes("resolveCommissionsClient") && commViewSrc.includes("userClearedClientRef"),
+    "CommissionsView must resolve initialClient by clientId/clientName and guard Back with userClearedClientRef"
+  );
+});

@@ -360,6 +360,8 @@ export default function PortalPage({
   // Budget Views data state (Budget Overview, Budget Variance)
   const [budgetData, setBudgetData] = useState(null);
   const [commissionsActivatedLocal, setCommissionsActivatedLocal] = useState(false);
+  const [commissionsJobModalTarget, setCommissionsJobModalTarget] = useState(null);
+  const [commissionsReloadTick, setCommissionsReloadTick] = useState(0);
   const [loadingBudget, setLoadingBudget] = useState(false);
   const [budgetError, setBudgetError] = useState(null);
 
@@ -985,10 +987,10 @@ export default function PortalPage({
     }
   }, [activeView, selectedClient, budgetData, loadingBudget, budgetError, fetchBudget]);
 
-  // For Scenarios, we ensure both performance and key data are loaded
+  // For Scenarios and Commissions, ensure key data is loaded so job details & modals open instantaneously
   useEffect(() => {
-    if (activeView === "scenarios" && selectedClient?.clientId) {
-      if (!loadingPayload && !inFlightPayloadRef.current && !performanceData && !loadingPerformance && !perfError) {
+    if ((activeView === "scenarios" || activeView === "commissions") && selectedClient?.clientId) {
+      if (activeView === "scenarios" && !loadingPayload && !inFlightPayloadRef.current && !performanceData && !loadingPerformance && !perfError) {
         fetchPerformance(selectedClient, false);
       }
       if (!keyData && !loadingKeyData && !keyDataError) fetchKeyData(selectedClient, false);
@@ -1130,7 +1132,7 @@ export default function PortalPage({
       if (["cash", "cashBreakdown"].includes(activeView)) {
         fetchCashflow(selectedClient, false, true);
       }
-      if (["month", "dashboard", "ytd", "cash", "jobs", "contractors", "expenses", "salaries", "dividends", "nbtofind", "cashBreakdown", "scenarios", "perfBreakdown"].includes(activeView)) {
+      if (["month", "dashboard", "ytd", "cash", "jobs", "commissions", "contractors", "expenses", "salaries", "dividends", "nbtofind", "cashBreakdown", "scenarios", "perfBreakdown"].includes(activeView)) {
         fetchKeyData(selectedClient, false, true);
       }
       if (activeView === "invoices") {
@@ -1469,6 +1471,7 @@ export default function PortalPage({
     setLoadingInvoices(false);
     setInvoicesError(null);
     setCommissionsActivatedLocal(false);
+    setCommissionsJobModalTarget(null);
 
     inFlightDirectCostsClientIdRef.current = null;
     directCostsLoadingVisibleRef.current = false;
@@ -1593,6 +1596,7 @@ export default function PortalPage({
     setLoadingInvoices(false);
     setInvoicesError(null);
     setCommissionsActivatedLocal(false);
+    setCommissionsJobModalTarget(null);
 
     inFlightDirectCostsClientIdRef.current = null;
     directCostsLoadingVisibleRef.current = false;
@@ -2393,39 +2397,104 @@ export default function PortalPage({
               )}
 
               {activeView === "commissions" && !isSeniorRestricted && (
-                <PortalCommissionsView
-                  key={selectedClient?.clientId || "commissions"}
-                  clientName={selectedClient?.clientName || "Client"}
-                  clientId={selectedClient?.clientId}
-                  currencySymbol={currencySymbol}
-                  thousandsSeparator={thousandsSeparator}
-                  isReadOnly={isReadOnly}
-                  isSeniorRestricted={isSeniorRestricted}
-                  isSysAdmin={Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin"))}
-                  onNavigateToJob={({ jobName, customerName, stage } = {}) => {
-                    const qStr = String(jobName || customerName || "").trim();
-                    if (typeof window !== "undefined") {
-                      try {
-                        const baseUrl = buildPortalViewSwitchUrl(
-                          window.location.pathname,
-                          window.location.search,
-                          "jobs",
-                          { stripViewParams: true }
-                        );
-                        const u = new URL(baseUrl, window.location.origin);
-                        if (stage === "pipeline") u.searchParams.set("stage", "pipeline");
-                        if (qStr) u.searchParams.set("q", qStr);
-                        window.history.pushState({ view: "jobs" }, "", `${u.pathname}${u.search}`);
-                      } catch { }
-                    }
-                    setActiveView("jobs");
-                  }}
-                  onCommissionsChanged={() => {
-                    setCommissionsActivatedLocal(true);
-                    handleRefreshKeyData();
-                    if (selectedClient) fetchPayload(selectedClient, true);
-                  }}
-                />
+                <>
+                  <PortalCommissionsView
+                    key={selectedClient?.clientId || "commissions"}
+                    clientName={selectedClient?.clientName || "Client"}
+                    clientId={selectedClient?.clientId}
+                    currencySymbol={currencySymbol}
+                    thousandsSeparator={thousandsSeparator}
+                    isReadOnly={isReadOnly}
+                    isSeniorRestricted={isSeniorRestricted}
+                    isSysAdmin={Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin"))}
+                    externalReloadTick={commissionsReloadTick}
+                    onNavigateToJob={(jobTarget = {}) => {
+                      if (selectedClient && !keyData && !loadingKeyData) {
+                        fetchKeyData(selectedClient, false);
+                      }
+                      setCommissionsJobModalTarget({
+                        ...jobTarget,
+                        requestKey: `${Date.now()}_${Math.random()}`,
+                      });
+                    }}
+                    onCommissionsChanged={() => {
+                      setCommissionsActivatedLocal(true);
+                      handleRefreshKeyData();
+                      if (selectedClient) fetchPayload(selectedClient, true);
+                    }}
+                  />
+                  {commissionsJobModalTarget && (
+                    <PortalJobsView
+                      modalOnly={true}
+                      externalOpenJobTarget={commissionsJobModalTarget}
+                      onCloseExternalJobModal={() => setCommissionsJobModalTarget(null)}
+                      clientName={selectedClient?.clientName || "Client"}
+                      clientId={selectedClient?.clientId}
+                      data={keyData}
+                      currencySymbol={currencySymbol}
+                      thousandsSeparator={thousandsSeparator}
+                      isLoading={loadingKeyData}
+                      error={keyDataError}
+                      onRefresh={() => {
+                        handleRefreshKeyData();
+                        setCommissionsReloadTick((t) => t + 1);
+                      }}
+                      onAfterCrmSync={handleAfterCrmSync}
+                      onNavigateToInvoice={(invRef) => {
+                        setCommissionsJobModalTarget(null);
+                        if (typeof window !== "undefined") {
+                          try {
+                            const baseUrl = buildPortalViewSwitchUrl(
+                              window.location.pathname,
+                              window.location.search,
+                              "invoices",
+                              { stripViewParams: true }
+                            );
+                            const u = new URL(baseUrl, window.location.origin);
+                            u.searchParams.set("period", "all");
+                            u.searchParams.set("prePulse", "1");
+                            const cleanRef = String(invRef || "").replace(/^['#]+/, "").trim();
+                            if (cleanRef) u.searchParams.set("q", cleanRef);
+                            window.history.pushState({ view: "invoices" }, "", `${u.pathname}${u.search}`);
+                          } catch { }
+                        }
+                        setActiveView("invoices");
+                      }}
+                      isPassThroughMode={isPassThroughMode}
+                      onNavigateToDirectCost={(searchQuery) => {
+                        setCommissionsJobModalTarget(null);
+                        const targetView = isPassThroughMode ? "passthrough" : "contractors";
+                        if (typeof window !== "undefined") {
+                          try {
+                            const baseUrl = buildPortalViewSwitchUrl(
+                              window.location.pathname,
+                              window.location.search,
+                              targetView,
+                              { stripViewParams: true }
+                            );
+                            const u = new URL(baseUrl, window.location.origin);
+                            if (targetView === "contractors") u.searchParams.set("mode", "jobs");
+                            u.searchParams.set("period", "all");
+                            u.searchParams.set("prePulse", "1");
+                            const cleanQ = String(searchQuery || "").trim();
+                            if (cleanQ) u.searchParams.set("q", cleanQ);
+                            window.history.pushState({ view: targetView }, "", `${u.pathname}${u.search}`);
+                          } catch { }
+                        }
+                        setActiveView(targetView);
+                      }}
+                      isReadOnly={isReadOnly}
+                      isSeniorRestricted={isSeniorRestricted}
+                      commissionsEnabled={commissionsEnabled}
+                      onCommissionsChanged={() => {
+                        setCommissionsActivatedLocal(true);
+                        setCommissionsReloadTick((t) => t + 1);
+                        handleRefreshKeyData();
+                        if (selectedClient) fetchPayload(selectedClient, true);
+                      }}
+                    />
+                  )}
+                </>
               )}
 
               {activeView === "nbtofind" && (

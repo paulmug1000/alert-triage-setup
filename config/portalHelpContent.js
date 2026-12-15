@@ -375,39 +375,7 @@ export const PORTAL_HELP_ARTICLES = [
   },
 ];
 
-export const PORTAL_INLINE_HELP = {
-  "month.overview": {
-    title: "Monthly performance overview",
-    summary: "Shows your headline figures for the selected month. Click any highlighted value to inspect the underlying jobs, invoices, or cost categories.",
-    articleId: "portal-month-home",
-  },
-  "cash.forecast": {
-    title: "Rolling cashflow forecast",
-    summary: "Projects month-end bank balances starting from verified cash, factoring in expected invoice receipts, supplier bills, payroll, and tax payments.",
-    articleId: "portal-cashflow",
-    requires: "hasCash",
-  },
-  "scenarios.overview": {
-    title: "What-if scenario modelling",
-    summary: "Experiment freely with confirming pipeline jobs, toggling New business to find, or adding cost/revenue adjustments without changing live data.",
-    articleId: "portal-scenarios",
-  },
-  "budgetVariance.overview": {
-    title: "Budget variance analysis",
-    summary: "Compares your live actuals and forecast against your baseline budget, highlighting favourable and adverse variances.",
-    articleId: "portal-budget",
-    requires: "hasBudget",
-  },
-  "leadSource.overview": {
-    title: "Bookings & pipeline analysis",
-    summary: "Tracks won bookings, pipeline progression, and performance across your marketing lead sources and service lines.",
-    articleId: "portal-bookings-pipeline",
-    requires: "hasLeadSourceAnalysis",
-  },
-};
-
 const PORTAL_ARTICLE_MAP = new Map(PORTAL_HELP_ARTICLES.map((a) => [a.id, a]));
-const PORTAL_INLINE_MAP = new Map(Object.entries(PORTAL_INLINE_HELP));
 
 const PORTAL_VIEW_LABELS = new Map([
   ["month", "Home (Month)"],
@@ -471,13 +439,6 @@ export function getPortalContextualArticles(activeView = "month", capabilities =
 
 export function getPortalContextLabel(activeView = "month") {
   return PORTAL_VIEW_LABELS.get(String(activeView || "month")) || "Pulse";
-}
-
-export function getPortalInlineHelp(helpKey, capabilities = {}) {
-  if (!helpKey || typeof helpKey !== "string") return null;
-  const item = PORTAL_INLINE_MAP.get(helpKey);
-  if (!item || !matchesCapabilities(item, capabilities)) return null;
-  return { key: helpKey, ...item };
 }
 
 export function searchPortalHelp(query, capabilities = {}) {

@@ -3,10 +3,11 @@ import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import EditClientSelector from "./EditClientSelector";
 import JobCommissionsModal from "./JobCommissionsModal";
+import JobDetailModal from "./JobDetailModal";
 import { useClientCommissions } from "../hooks/useClientCommissions";
 import { useAuth } from "../hooks/useAuth";
 import { useAppGlobals } from "../hooks/useAppGlobals";
-import { downloadCsv, sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { downloadCsv, sanitizeSpreadsheetTerms, toSheetDateFormat, isNoEndDateSentinel } from "../utils/helpers";
 
 const TRIGGER_LABELS = {
   on_client_payment: "When client pays invoice",
@@ -75,6 +76,12 @@ function formatPayeeType(payeeType) {
   return "Unlinked";
 }
 
+function fmtPulseDate(val, fallback = "—") {
+  if (!val) return fallback;
+  if (isNoEndDateSentinel(val)) return "No end date";
+  return toSheetDateFormat(val) || fallback;
+}
+
 function buildSettingsFormState(settings) {
   const s = settings || {};
   const cfm = s.crmFieldMappings && typeof s.crmFieldMappings === "object" ? s.crmFieldMappings : {};
@@ -106,6 +113,25 @@ function buildSettingsFormState(settings) {
   };
 }
 
+function resolveCommissionsClient(candidate, clientsList) {
+  if (!candidate) return null;
+  const list = Array.isArray(clientsList) ? clientsList : [];
+  if (typeof candidate === "string") {
+    const lower = candidate.trim().toLowerCase();
+    return lower ? list.find((c) => String(c?.clientName || "").trim().toLowerCase() === lower) || null : null;
+  }
+  if (candidate.clientId) {
+    const byId = list.find((c) => c?.clientId === candidate.clientId);
+    if (byId) return byId;
+    return candidate;
+  }
+  const lower = String(candidate.clientName || "").trim().toLowerCase();
+  if (lower) {
+    return list.find((c) => String(c?.clientName || "").trim().toLowerCase() === lower) || null;
+  }
+  return null;
+}
+
 export default function CommissionsView({
   allOutgoingsClients = [],
   styles = {},
@@ -120,24 +146,40 @@ export default function CommissionsView({
   const isSysAdmin = Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin"));
 
   const [selectedClient, setSelectedClient] = useState(() => {
-    if (managedClient?.clientId) return managedClient;
-    if (initialClient?.clientId) return initialClient;
+    if (managedClient?.clientId) return resolveCommissionsClient(managedClient, allOutgoingsClients) || managedClient;
+    const fromInitial = resolveCommissionsClient(initialClient, allOutgoingsClients);
+    if (fromInitial?.clientId) return fromInitial;
     if (Array.isArray(allOutgoingsClients) && allOutgoingsClients.length === 1) return allOutgoingsClients[0];
     return null;
   });
   const prevInitialClientRef = useRef(initialClient);
+  const userClearedClientRef = useRef(false);
 
   useEffect(() => {
     if (managedClient?.clientId) {
-      setSelectedClient(managedClient);
+      userClearedClientRef.current = false;
+      setSelectedClient(resolveCommissionsClient(managedClient, allOutgoingsClients) || managedClient);
       return;
     }
-    if (initialClient && initialClient !== prevInitialClientRef.current) {
+    if (initialClient !== prevInitialClientRef.current) {
       prevInitialClientRef.current = initialClient;
-      setSelectedClient(initialClient);
-      return;
+      if (initialClient) {
+        userClearedClientRef.current = false;
+        const resolved = resolveCommissionsClient(initialClient, allOutgoingsClients);
+        if (resolved?.clientId) {
+          setSelectedClient(resolved);
+        }
+        return;
+      }
     }
-    if (!selectedClient && Array.isArray(allOutgoingsClients) && allOutgoingsClients.length === 1) {
+    if (!selectedClient && !userClearedClientRef.current && initialClient) {
+      const resolved = resolveCommissionsClient(initialClient, allOutgoingsClients);
+      if (resolved?.clientId) {
+        setSelectedClient(resolved);
+        return;
+      }
+    }
+    if (!selectedClient && !userClearedClientRef.current && Array.isArray(allOutgoingsClients) && allOutgoingsClients.length === 1) {
       setSelectedClient(allOutgoingsClients[0]);
     }
   }, [managedClient, initialClient, allOutgoingsClients, selectedClient]);
@@ -154,7 +196,7 @@ export default function CommissionsView({
     enabled: Boolean(selectedClient?.clientId),
   });
 
-  const [activeTab, setActiveTab] = useState("instalments"); // instalments | agreements | settings
+  const [activeTab, setActiveTab] = useState("agreements"); // agreements | instalments | settings
   const [statusFilter, setStatusFilter] = useState("all");
   const [payeeFilter, setPayeeFilter] = useState("all");
   const [monthFilter, setMonthFilter] = useState("all");
@@ -164,6 +206,7 @@ export default function CommissionsView({
 
   const [modalOpen, setModalOpen] = useState(false);
   const [modalDeal, setModalDeal] = useState(null);
+  const [viewingJobTarget, setViewingJobTarget] = useState(null);
   const [busyInstId, setBusyInstId] = useState(null);
   const [confirmDeleteAgrId, setConfirmDeleteAgrId] = useState(null);
   const [deletingAgrId, setDeletingAgrId] = useState(null);
@@ -311,6 +354,32 @@ export default function CommissionsView({
     () => filteredInstalments.reduce((sum, inst) => sum + (Number(inst.effectiveAmount) || 0), 0),
     [filteredInstalments]
   );
+
+  useEffect(() => {
+    setViewingJobTarget(null);
+  }, [selectedClient?.clientId]);
+
+  const openJobDetailForItem = ({
+    jobId = null,
+    retainerSeriesId = null,
+    projectCode = "",
+    jobName = "",
+    customerName = "",
+    tabType = "confirmed",
+  } = {}) => {
+    if (!selectedClient?.clientId) return;
+    setViewingJobTarget({
+      clientId: selectedClient.clientId,
+      clientName: selectedClient.clientName,
+      client: selectedClient,
+      jobUuid: jobId || null,
+      retainerSeriesId: retainerSeriesId || null,
+      projectCode: projectCode || "",
+      jobName: jobName || "",
+      endClientName: customerName || "",
+      tabName: tabType === "pipeline" ? "Pipeline" : "Confirmed",
+    });
+  };
 
   const toggleSort = (col) => {
     if (sortCol === col) {
@@ -545,7 +614,7 @@ export default function CommissionsView({
       const agr = agreementsById.get(inst.commissionId);
       return [
         inst.scheduledYm || "",
-        inst.paymentDate || "",
+        fmtPulseDate(inst.paymentDate, ""),
         inst.payeeDisplayName || "",
         formatPayeeType(inst.payeeType),
         inst.customerName || "",
@@ -588,6 +657,7 @@ export default function CommissionsView({
                 if (managedClient && onClearManagedClient) {
                   onClearManagedClient();
                 } else {
+                  userClearedClientRef.current = true;
                   setSelectedClient(null);
                   onSelectClient?.(null);
                 }
@@ -666,19 +736,6 @@ export default function CommissionsView({
                 <span>Refresh</span>
               )}
             </button>
-            {!isReadOnly && (
-              <button
-                type="button"
-                className="triage-btn"
-                onClick={() => {
-                  setModalDeal(null);
-                  setModalOpen(true);
-                }}
-                style={{ ...styles.button, fontSize: "12px", padding: "6px 14px" }}
-              >
-                + Add commission
-              </button>
-            )}
           </div>
         )}
       </div>
@@ -840,44 +897,45 @@ export default function CommissionsView({
             </button>
           </div>
 
-          {/* Sub-tabs & Filter Controls */}
-          <div style={{ background: "#ffffff", borderRadius: "8px", border: "1px solid #e2e8f0", padding: "12px 16px", marginBottom: "16px", display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "12px" }}>
-            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-              {[
-                { id: "instalments", label: `Instalment schedule (${instalments.length})` },
-                { id: "agreements", label: `Agreements by deal (${agreements.length})` },
-                { id: "settings", label: "Defaults & aliases" },
-              ].map((t) => {
-                const active = activeTab === t.id;
-                return (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() => setActiveTab(t.id)}
-                    style={{
-                      padding: "6px 14px",
-                      borderRadius: "6px",
-                      fontSize: "13px",
-                      fontWeight: 600,
-                      border: active ? "1px solid #0047AB" : "1px solid #cbd5e1",
-                      background: active ? "#0047AB" : "#ffffff",
-                      color: active ? "#ffffff" : "#334155",
-                      cursor: "pointer",
-                    }}
-                  >
-                    {t.label}
-                  </button>
-                );
-              })}
-            </div>
+          {/* Sub-tabs */}
+          <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", marginBottom: "14px" }}>
+            {[
+              { id: "agreements", label: `Agreements by deal (${agreements.length})` },
+              { id: "instalments", label: `Instalment schedule (${instalments.length})` },
+              { id: "settings", label: "Defaults & aliases" },
+            ].map((t) => {
+              const active = activeTab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setActiveTab(t.id)}
+                  style={{
+                    padding: "6px 14px",
+                    borderRadius: "6px",
+                    fontSize: "13px",
+                    fontWeight: 600,
+                    border: active ? "1px solid #0047AB" : "1px solid #cbd5e1",
+                    background: active ? "#0047AB" : "#ffffff",
+                    color: active ? "#ffffff" : "#334155",
+                    cursor: "pointer",
+                  }}
+                >
+                  {t.label}
+                </button>
+              );
+            })}
+          </div>
 
-            {activeTab !== "settings" && (
-              <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
+          {/* Search, Filter & Add Commission Bar (directly above table) */}
+          {activeTab !== "settings" && (
+            <div style={{ background: "#ffffff", borderRadius: "8px", border: "1px solid #e2e8f0", padding: "10px 14px", marginBottom: "12px", display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "10px" }}>
+              <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center", flex: "1 1 320px", minWidth: 0 }}>
                 <DeferredSearchInput
                   value={searchQuery}
                   onChange={setSearchQuery}
                   placeholder="Search payee, job, customer..."
-                  style={{ padding: "6px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", minWidth: "200px" }}
+                  style={{ padding: "6px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", minWidth: "200px", maxWidth: "280px", flex: "1 1 200px" }}
                 />
                 <select
                   value={payeeFilter}
@@ -916,14 +974,27 @@ export default function CommissionsView({
                   </>
                 )}
               </div>
-            )}
-          </div>
+              {!isReadOnly && (
+                <button
+                  type="button"
+                  className="triage-btn"
+                  onClick={() => {
+                    setModalDeal(null);
+                    setModalOpen(true);
+                  }}
+                  style={{ ...styles.button, fontSize: "12.5px", padding: "7px 14px", marginLeft: "auto", whiteSpace: "nowrap" }}
+                >
+                  + Add commission
+                </button>
+              )}
+            </div>
+          )}
 
           {/* TAB 1: INSTALMENT SCHEDULE */}
           {activeTab === "instalments" && (
             <div style={{ background: "#ffffff", borderRadius: "8px", border: "1px solid #e2e8f0", overflow: "hidden", boxShadow: "0 1px 3px rgba(0,0,0,0.04)" }}>
               <div style={{ padding: "10px 16px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", fontSize: "12.5px", color: "#475569" }}>
-                <span>Showing <strong>{filteredInstalments.length}</strong> instalments</span>
+                <span>Showing <strong>{filteredInstalments.length}</strong> {filteredInstalments.length === 1 ? "instalment" : "instalments"}</span>
                 <span>Filtered total: <strong style={{ color: "#1e293b" }}>{fmtMoney(filteredTotalAmount, currencySymbol, thousandsSeparator)}</strong></span>
               </div>
               <div style={{ overflowX: "auto" }}>
@@ -951,11 +1022,12 @@ export default function CommissionsView({
                       filteredInstalments.map((inst) => {
                         const agr = agreementsById.get(inst.commissionId);
                         const stBadge = STATUS_BADGES[inst.status] || STATUS_BADGES.scheduled;
+                        const canOpenJob = Boolean(inst.jobId || inst.retainerSeriesId || agr?.retainerSeriesId || inst.jobName);
                         return (
                           <tr key={inst.id} style={{ borderBottom: "1px solid #f1f5f9" }}>
                             <td style={{ padding: "10px 12px", whiteSpace: "nowrap" }}>
                               <div style={{ fontWeight: 600, color: "#1e293b" }}>{fmtYm(inst.scheduledYm)}</div>
-                              {inst.paymentDate && <div style={{ fontSize: "11px", color: "#64748b" }}>{inst.paymentDate}</div>}
+                              {inst.paymentDate && <div style={{ fontSize: "11px", color: "#64748b" }}>{fmtPulseDate(inst.paymentDate)}</div>}
                             </td>
                             <td style={{ padding: "10px 12px", fontWeight: 600, color: inst.payeeType === "unlinked" ? "#b91c1c" : "#1e293b" }}>
                               {inst.payeeDisplayName || "Unlinked payee"}
@@ -966,7 +1038,26 @@ export default function CommissionsView({
                               </span>
                             </td>
                             <td style={{ padding: "10px 12px" }}>
-                              <div style={{ fontWeight: 600, color: "#1e293b" }}>{inst.jobName || "Untitled job"}</div>
+                              {canOpenJob ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    openJobDetailForItem({
+                                      jobId: inst.jobId || agr?.jobId || null,
+                                      retainerSeriesId: inst.retainerSeriesId || agr?.retainerSeriesId || null,
+                                      projectCode: inst.projectCode || agr?.projectCode || "",
+                                      jobName: inst.jobName || agr?.jobName || "",
+                                      customerName: inst.customerName || agr?.customerName || "",
+                                      tabType: inst.tabType || agr?.tabType || "confirmed",
+                                    })
+                                  }
+                                  style={{ background: "none", border: "none", padding: 0, textAlign: "left", color: "#0047AB", fontWeight: 600, cursor: "pointer", fontSize: "13px", fontFamily: "inherit", textDecoration: "underline", textDecorationColor: "rgba(0,71,171,0.3)", textUnderlineOffset: "2px" }}
+                                >
+                                  {inst.jobName || "Untitled job"}
+                                </button>
+                              ) : (
+                                <div style={{ fontWeight: 600, color: "#1e293b" }}>{inst.jobName || "Untitled job"}</div>
+                              )}
                               <div style={{ fontSize: "11.5px", color: "#64748b" }}>{inst.customerName || ""}</div>
                             </td>
                             <td style={{ padding: "10px 12px", color: "#475569", fontSize: "12px" }}>
@@ -1028,11 +1119,14 @@ export default function CommissionsView({
                   <thead>
                     <tr style={{ background: "#f1f5f9", color: "#334155", textAlign: "left", borderBottom: "1px solid #e2e8f0" }}>
                       <th style={{ padding: "10px 12px" }}>Job & customer</th>
+                      <th style={{ padding: "10px 12px", textAlign: "right", whiteSpace: "nowrap" }}>Revenue</th>
+                      <th style={{ padding: "10px 12px", whiteSpace: "nowrap" }}>Start date</th>
+                      <th style={{ padding: "10px 12px", whiteSpace: "nowrap" }}>End date</th>
                       <th style={{ padding: "10px 12px" }}>Stage</th>
                       <th style={{ padding: "10px 12px" }}>Payee</th>
                       <th style={{ padding: "10px 12px" }}>Basis & rate</th>
-                      <th style={{ padding: "10px 12px" }}>Payment trigger</th>
                       <th style={{ padding: "10px 12px" }}>Retainer rule</th>
+                      <th style={{ padding: "10px 12px" }}>Payment trigger</th>
                       <th style={{ padding: "10px 12px", textAlign: "right" }}>Calculated total</th>
                       <th style={{ padding: "10px 12px", textAlign: "right" }}>Actions</th>
                     </tr>
@@ -1040,18 +1134,52 @@ export default function CommissionsView({
                   <tbody>
                     {filteredAgreements.length === 0 ? (
                       <tr>
-                        <td colSpan={8} style={{ padding: "36px 16px", textAlign: "center", color: "#64748b" }}>
+                        <td colSpan={11} style={{ padding: "36px 16px", textAlign: "center", color: "#64748b" }}>
                           {"No commission agreements found. Click \"+ Add commission\" to attach one to a job or retainer."}
                         </td>
                       </tr>
                     ) : (
-                      filteredAgreements.map((agr) => (
+                      filteredAgreements.map((agr) => {
+                        const instCount = Number(agr.instalmentCount) || 0;
+                        const isRet = Boolean(agr.isRetainer || agr.retainerSeriesId);
+                        const canOpenJob = Boolean(agr.jobId || agr.retainerSeriesId || agr.jobName);
+                        return (
                         <tr key={agr.id} style={{ borderBottom: "1px solid #f1f5f9" }}>
                           <td style={{ padding: "10px 12px" }}>
-                            <div style={{ fontWeight: 600, color: "#1e293b" }}>{agr.jobName || "Untitled job"}</div>
+                            {canOpenJob ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openJobDetailForItem({
+                                    jobId: agr.jobId || null,
+                                    retainerSeriesId: agr.retainerSeriesId || null,
+                                    projectCode: agr.projectCode || "",
+                                    jobName: agr.jobName || "",
+                                    customerName: agr.customerName || "",
+                                    tabType: agr.tabType || "confirmed",
+                                  })
+                                }
+                                style={{ background: "none", border: "none", padding: 0, textAlign: "left", color: "#0047AB", fontWeight: 600, cursor: "pointer", fontSize: "13px", fontFamily: "inherit", textDecoration: "underline", textDecorationColor: "rgba(0,71,171,0.3)", textUnderlineOffset: "2px" }}
+                              >
+                                {agr.jobName || "Untitled job"}
+                              </button>
+                            ) : (
+                              <div style={{ fontWeight: 600, color: "#1e293b" }}>{agr.jobName || "Untitled job"}</div>
+                            )}
                             <div style={{ fontSize: "11.5px", color: "#64748b" }}>
                               {agr.customerName || ""}{agr.projectCode ? ` · ${agr.projectCode}` : ""}
                             </div>
+                          </td>
+                          <td style={{ padding: "10px 12px", textAlign: "right", fontWeight: 600, color: "#1e293b", whiteSpace: "nowrap" }}>
+                            {agr.jobRevenue !== undefined && agr.jobRevenue !== null
+                              ? `${fmtMoney(agr.jobRevenue, currencySymbol, thousandsSeparator)}${agr.isVariableRetainer ? " / mo" : ""}`
+                              : "—"}
+                          </td>
+                          <td style={{ padding: "10px 12px", color: "#475569", whiteSpace: "nowrap" }}>
+                            {fmtPulseDate(agr.jobStartDate)}
+                          </td>
+                          <td style={{ padding: "10px 12px", color: "#475569", whiteSpace: "nowrap" }}>
+                            {agr.jobNoEndDate ? "No end date" : fmtPulseDate(agr.jobEndDate)}
                           </td>
                           <td style={{ padding: "10px 12px", whiteSpace: "nowrap" }}>
                             <span style={{ fontSize: "11.5px", fontWeight: 600, padding: "2px 8px", borderRadius: "999px", background: agr.tabType === "pipeline" ? "#e0f2fe" : "#dcfce7", color: agr.tabType === "pipeline" ? "#0369a1" : "#166534" }}>
@@ -1069,20 +1197,22 @@ export default function CommissionsView({
                             <div style={{ fontWeight: 600, color: "#1e293b" }}>{formatRuleText(agr, currencySymbol, thousandsSeparator)}</div>
                             <div style={{ fontSize: "11.5px", color: "#64748b" }}>{BASIS_LABELS[agr.calcBasis] || agr.calcBasis}</div>
                           </td>
-                          <td style={{ padding: "10px 12px", fontSize: "12.5px", color: "#334155" }}>
-                            {TRIGGER_LABELS[agr.paymentTrigger] || agr.paymentTrigger}
-                            {agr.paymentTrigger === "monthly_spread" ? ` (${agr.spreadMonths}m)` : ""}
-                          </td>
-                          <td style={{ padding: "10px 12px", fontSize: "12px", color: "#475569" }}>
-                            {agr.retainerSeriesId
+                          <td style={{ padding: "10px 12px", fontSize: "12px", color: "#475569", whiteSpace: "nowrap" }}>
+                            {isRet
                               ? (agr.retainerDurationMode === "first_x_months"
                                   ? `First ${agr.retainerDurationMonths || 12} months`
                                   : RETAINER_MODE_LABELS[agr.retainerDurationMode] || "Ongoing")
                               : "-"}
                           </td>
+                          <td style={{ padding: "10px 12px", fontSize: "12.5px", color: "#334155" }}>
+                            {TRIGGER_LABELS[agr.paymentTrigger] || agr.paymentTrigger}
+                            {agr.paymentTrigger === "monthly_spread" ? ` (${agr.spreadMonths}m)` : ""}
+                          </td>
                           <td style={{ padding: "10px 12px", textAlign: "right", fontWeight: 700, color: "#1e293b", whiteSpace: "nowrap" }}>
-                            {fmtMoney(agr.calculatedTotal, currencySymbol, thousandsSeparator)}
-                            <div style={{ fontSize: "11px", fontWeight: 500, color: "#64748b" }}>{agr.instalmentCount || 0} instalments</div>
+                            <div>{fmtMoney(agr.calculatedTotal, currencySymbol, thousandsSeparator)}</div>
+                            <div style={{ fontSize: "11px", fontWeight: 500, color: "#64748b" }}>
+                              {instCount} {instCount === 1 ? "instalment" : "instalments"}
+                            </div>
                           </td>
                           <td style={{ padding: "10px 12px", textAlign: "right", whiteSpace: "nowrap" }}>
                             <div style={{ display: "inline-flex", gap: "6px", alignItems: "center" }}>
@@ -1125,7 +1255,8 @@ export default function CommissionsView({
                             </div>
                           </td>
                         </tr>
-                      ))
+                        );
+                      })
                     )}
                   </tbody>
                 </table>
@@ -1135,9 +1266,9 @@ export default function CommissionsView({
 
           {/* TAB 3: DEFAULTS & ALIASES */}
           {activeTab === "settings" && (
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(360px, 1fr))", gap: "16px" }}>
+            <div className="pma-comm-defaults-grid">
               {/* Left: Client commission rules */}
-              <form onSubmit={handleSaveSettings} style={{ background: "#ffffff", borderRadius: "8px", border: "1px solid #e2e8f0", padding: "18px 20px", display: "flex", flexDirection: "column", gap: "12px" }}>
+              <form onSubmit={handleSaveSettings} className="pma-comm-card" style={{ background: "#ffffff", borderRadius: "8px", border: "1px solid #e2e8f0", padding: "18px 20px", display: "flex", flexDirection: "column", gap: "12px" }}>
                 <h3 style={{ margin: 0, fontSize: "15px", fontWeight: 700, color: "#1e293b" }}>Client commission rules</h3>
                 <p style={{ margin: 0, fontSize: "12.5px", color: "#64748b" }}>
                   Configure default payment triggers, default retainer duration (also applied automatically when a CRM deal has no mapped commission terms), employee payroll cutoff timing, external payee payment lag, expense category routing, and Pulse Portal visibility.
@@ -1153,7 +1284,7 @@ export default function CommissionsView({
                   <span>Enable commission forecasting for this client</span>
                 </label>
 
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
+                <div className="pma-comm-rules-grid">
                   <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "12px", fontWeight: 600, color: "#334155" }}>
                     <span>Portal menu visibility</span>
                     <select
@@ -1342,16 +1473,16 @@ export default function CommissionsView({
               </form>
 
               {/* Right: CRM payee aliases */}
-              <div style={{ background: "#ffffff", borderRadius: "8px", border: "1px solid #e2e8f0", padding: "18px 20px", display: "flex", flexDirection: "column", gap: "12px" }}>
+              <div className="pma-comm-card" style={{ background: "#ffffff", borderRadius: "8px", border: "1px solid #e2e8f0", padding: "18px 20px", display: "flex", flexDirection: "column", gap: "12px" }}>
                 <h3 style={{ margin: 0, fontSize: "15px", fontWeight: 700, color: "#1e293b" }}>CRM payee name aliases</h3>
                 <p style={{ margin: 0, fontSize: "12.5px", color: "#64748b" }}>
                   Map nicknames or trading names imported from CRM commission fields directly to an employee or external payee.
                 </p>
 
                 {!isReadOnly && (
-                  <form onSubmit={handleSaveAlias} style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 140px 1fr auto", gap: "8px", alignItems: "end" }}>
-                      <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "11.5px", fontWeight: 600, color: "#334155" }}>
+                  <form onSubmit={handleSaveAlias} style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                    <div className="pma-comm-alias-top-grid">
+                      <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "11.5px", fontWeight: 600, color: "#334155", minWidth: 0 }}>
                         <span>CRM name</span>
                         <input
                           type="text"
@@ -1361,7 +1492,7 @@ export default function CommissionsView({
                           style={{ padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px" }}
                         />
                       </label>
-                      <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "11.5px", fontWeight: 600, color: "#334155" }}>
+                      <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "11.5px", fontWeight: 600, color: "#334155", minWidth: 0 }}>
                         <span>Payee type</span>
                         <select
                           value={aliasForm.payeeType}
@@ -1372,7 +1503,9 @@ export default function CommissionsView({
                           <option value="employee">Employee</option>
                         </select>
                       </label>
-                      <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "11.5px", fontWeight: 600, color: "#334155" }}>
+                    </div>
+                    <div style={{ display: "flex", gap: "8px", alignItems: "flex-end", flexWrap: "wrap" }}>
+                      <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "11.5px", fontWeight: 600, color: "#334155", flex: "1 1 200px", minWidth: 0 }}>
                         <span>{aliasForm.createNewContractor ? "New external payee name" : "Target payee"}</span>
                         {aliasForm.payeeType === "employee" ? (
                           <select
@@ -1412,14 +1545,14 @@ export default function CommissionsView({
                       <button
                         type="submit"
                         disabled={savingAlias}
-                        style={{ ...styles.button, padding: "7px 12px", fontSize: "12px", height: "32px" }}
+                        style={{ ...styles.button, padding: "7px 14px", fontSize: "12.5px", height: "33px", flexShrink: 0 }}
                       >
                         {savingAlias ? "Saving..." : "Add"}
                       </button>
                     </div>
                     {aliasForm.payeeType === "contractor" && (
-                      <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", alignItems: "center", fontSize: "12px", color: "#475569" }}>
-                        <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", cursor: "pointer" }}>
+                      <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center", fontSize: "12px", color: "#475569" }}>
+                        <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", cursor: "pointer", flexShrink: 0 }}>
                           <input
                             type="checkbox"
                             checked={Boolean(aliasForm.createNewContractor)}
@@ -1436,7 +1569,7 @@ export default function CommissionsView({
                         <select
                           value={aliasForm.costType}
                           onChange={(e) => setAliasForm((p) => ({ ...p, costType: e.target.value }))}
-                          style={{ padding: "3px 6px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "11.5px" }}
+                          style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", flex: "1 1 160px", width: "auto" }}
                         >
                           <option value="delivery">Other costs - delivery</option>
                           <option value="non_delivery">Other costs - non-delivery</option>
@@ -1445,7 +1578,7 @@ export default function CommissionsView({
                           <select
                             value={aliasForm.expenseItemId}
                             onChange={(e) => setAliasForm((p) => ({ ...p, expenseItemId: e.target.value }))}
-                            style={{ padding: "3px 6px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "11.5px" }}
+                            style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", flex: "1 1 160px", width: "auto" }}
                           >
                             <option value="">Default category</option>
                             {expenseCategories.map((cat) => (
@@ -1471,8 +1604,8 @@ export default function CommissionsView({
                       const expName = expenseCategories.find((c) => c.id === al.outgoingItemId)?.name;
                       const targetLabel = empName || extName || contrName || expName || "Matched payee";
                       return (
-                        <div key={al.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "7px 10px", background: "#f8fafc", borderRadius: "6px", border: "1px solid #e2e8f0", fontSize: "12.5px" }}>
-                          <div>
+                        <div key={al.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", padding: "7px 10px", background: "#f8fafc", borderRadius: "6px", border: "1px solid #e2e8f0", fontSize: "12.5px", minWidth: 0 }}>
+                          <div style={{ minWidth: 0, wordBreak: "break-word" }}>
                             <strong>{al.aliasRaw}</strong> → <span>{targetLabel}</span>{" "}
                             <span style={{ fontSize: "11px", color: "#64748b" }}>({formatPayeeType(al.payeeType)})</span>
                           </div>
@@ -1481,7 +1614,7 @@ export default function CommissionsView({
                               type="button"
                               disabled={deletingAliasId === al.id}
                               onClick={() => handleDeleteAlias(al.id)}
-                              style={{ padding: "3px 8px", borderRadius: "5px", border: "1px solid #fecaca", background: "#fef2f2", color: "#b91c1c", fontSize: "11.5px", cursor: "pointer" }}
+                              style={{ padding: "3px 8px", borderRadius: "5px", border: "1px solid #fecaca", background: "#fef2f2", color: "#b91c1c", fontSize: "11.5px", cursor: "pointer", flexShrink: 0 }}
                             >
                               {deletingAliasId === al.id ? "..." : "Remove"}
                             </button>
@@ -1494,7 +1627,7 @@ export default function CommissionsView({
               </div>
 
               {/* Full width: CRM field mappings & lead-source rules */}
-              <div style={{ gridColumn: "1 / -1", background: "#ffffff", borderRadius: "8px", border: "1px solid #e2e8f0", padding: "18px 20px", display: "flex", flexDirection: "column", gap: "14px" }}>
+              <div className="pma-comm-card" style={{ gridColumn: "1 / -1", background: "#ffffff", borderRadius: "8px", border: "1px solid #e2e8f0", padding: "18px 20px", display: "flex", flexDirection: "column", gap: "14px" }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "10px" }}>
                   <div>
                     <h3 style={{ margin: 0, fontSize: "15px", fontWeight: 700, color: "#1e293b" }}>CRM field mappings &amp; lead-source rules</h3>
@@ -1781,6 +1914,21 @@ export default function CommissionsView({
         </>
       )}
 
+      {viewingJobTarget && (
+        <JobDetailModal
+          isOpen={Boolean(viewingJobTarget)}
+          target={viewingJobTarget}
+          isAdmin={isSysAdmin}
+          onClose={(saved) => {
+            setViewingJobTarget(null);
+            if (saved && selectedClient?.clientId) {
+              reload({ silent: true });
+              invalidateCachedClientData?.(selectedClient.clientId);
+            }
+          }}
+        />
+      )}
+
       {selectedClient && (
         <JobCommissionsModal
           isOpen={modalOpen}
@@ -1800,6 +1948,53 @@ export default function CommissionsView({
           }}
         />
       )}
+
+      <style>{`
+        .pma-comm-defaults-grid {
+          display: grid;
+          grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+          gap: 16px;
+          align-items: start;
+        }
+        .pma-comm-card {
+          box-sizing: border-box;
+          min-width: 0;
+          max-width: 100%;
+          overflow: hidden;
+        }
+        .pma-comm-card label {
+          min-width: 0;
+          max-width: 100%;
+        }
+        .pma-comm-card input:not([type="checkbox"]),
+        .pma-comm-card select {
+          width: 100%;
+          min-width: 0;
+          max-width: 100%;
+          box-sizing: border-box;
+        }
+        .pma-comm-rules-grid {
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: 12px;
+        }
+        .pma-comm-alias-top-grid {
+          display: grid;
+          grid-template-columns: minmax(0, 1fr) 160px;
+          gap: 10px;
+        }
+        @media (max-width: 980px) {
+          .pma-comm-defaults-grid {
+            grid-template-columns: minmax(0, 1fr);
+          }
+        }
+        @media (max-width: 640px) {
+          .pma-comm-rules-grid,
+          .pma-comm-alias-top-grid {
+            grid-template-columns: minmax(0, 1fr);
+          }
+        }
+      `}</style>
     </div>
   );
 }

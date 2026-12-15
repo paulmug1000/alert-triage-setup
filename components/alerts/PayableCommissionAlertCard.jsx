@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { toSheetDateFormat } from "../../utils/helpers";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -10,11 +11,8 @@ function fmtMoney(amount) {
 
 function formatYmdDisplay(ymd) {
   const clean = String(ymd || "").trim();
-  const m = clean.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (!m) return clean;
-  const monIdx = parseInt(m[2], 10) - 1;
-  const mon = MONTHS[monIdx] || m[2];
-  return `${m[3]} ${mon} ${m[1]}`;
+  if (!clean) return "";
+  return toSheetDateFormat(clean) || clean;
 }
 
 function formatYmDisplay(ym) {

@@ -201,6 +201,9 @@ export default function PortalJobsView({
   isSeniorRestricted = false,
   commissionsEnabled = true,
   onCommissionsChanged = null,
+  modalOnly = false,
+  externalOpenJobTarget = null,
+  onCloseExternalJobModal = null,
 }) {
   const [filterType, setFilterType] = useState("all"); // 'all' | 'confirmed' | 'pipeline' | 'project' | 'retainer'
   const [periodPreset, setPeriodPreset] = useState("all");
@@ -243,6 +246,11 @@ export default function PortalJobsView({
   const editingJobBaselineRef = useRef("");
   const prevEditingJobOpenRef = useRef(false);
   const syncEditingJobBaselineRef = useRef(false);
+  const openedExternalKeyRef = useRef(null);
+  const externalModalWasOpenedRef = useRef(false);
+  const handleOpenEditJobRef = useRef(null);
+  const onCloseExternalJobModalRef = useRef(onCloseExternalJobModal);
+  onCloseExternalJobModalRef.current = onCloseExternalJobModal;
 
   const serializeEditingJobState = (jobObj, splitVal, lockedMap) => {
     if (!jobObj) return "";
@@ -1272,6 +1280,10 @@ export default function PortalJobsView({
     usePortalTableViewportMaxHeight(jobsTableScrollRef, jobsViewportLayoutKey);
 
   useEffect(() => {
+    if (modalOnly) {
+      setUrlHydratedKey(hydrateKey);
+      return;
+    }
     if (urlHydratedKey === hydrateKey) return;
     const sp = readPortalSearchParams();
     const matchedFilter = matchCaseInsensitiveOption(sp.get("filter"), [
@@ -1330,7 +1342,7 @@ export default function PortalJobsView({
     setCurrentPage(Number.isFinite(parsedPage) && parsedPage >= 1 ? parsedPage : 1);
 
     setUrlHydratedKey(hydrateKey);
-  }, [urlHydratedKey, hydrateKey]);
+  }, [urlHydratedKey, hydrateKey, modalOnly]);
 
   useEffect(() => {
     if (urlHydratedKey !== hydrateKey || !hasJobsData) return;
@@ -1340,6 +1352,7 @@ export default function PortalJobsView({
   }, [urlHydratedKey, hydrateKey, hasJobsData, currentPage, totalPages]);
 
   useEffect(() => {
+    if (modalOnly) return;
     if (urlHydratedKey !== hydrateKey) return;
     const cleanQ = searchTerm.trim().slice(0, 120);
     syncPortalViewParams("jobs", {
@@ -1354,6 +1367,7 @@ export default function PortalJobsView({
       page: !isContinuousAllTime && currentPage > 1 ? String(currentPage) : null,
     });
   }, [
+    modalOnly,
     urlHydratedKey,
     hydrateKey,
     filterType,
@@ -1837,6 +1851,88 @@ export default function PortalJobsView({
         : [{ num: 1, desc: "", amount: "", vat: "Yes", recDate: "", days: "30", status: "" }],
     });
   };
+  handleOpenEditJobRef.current = handleOpenEditJob;
+
+  useEffect(() => {
+    if (!modalOnly) {
+      openedExternalKeyRef.current = null;
+      externalModalWasOpenedRef.current = false;
+      return;
+    }
+    if (!externalOpenJobTarget) {
+      openedExternalKeyRef.current = null;
+      return;
+    }
+    if (!baseVisibleJobs) return;
+    const reqKey = String(
+      externalOpenJobTarget.requestKey ||
+        externalOpenJobTarget.retainerSeriesId ||
+        externalOpenJobTarget.jobId ||
+        externalOpenJobTarget.jobName ||
+        ""
+    );
+    if (!reqKey || openedExternalKeyRef.current === reqKey) return;
+
+    const candidates = [...baseVisibleJobs, ...(Array.isArray(jobsData?.all) ? jobsData.all : [])];
+    const targetSeriesId = String(externalOpenJobTarget.retainerSeriesId || "").trim();
+    const targetJobId = String(externalOpenJobTarget.jobId || "").trim();
+    const targetCode = String(externalOpenJobTarget.projectCode || "").trim().toLowerCase();
+    const targetCustomer = String(externalOpenJobTarget.customerName || "").trim().toLowerCase();
+    const targetJobName = String(externalOpenJobTarget.jobName || "").trim().toLowerCase();
+    const targetStage = String(externalOpenJobTarget.stage || "").trim().toLowerCase();
+
+    let matched = null;
+    if (targetSeriesId) {
+      matched = candidates.find(
+        (j) =>
+          j?.retainerSeriesId === targetSeriesId ||
+          (Array.isArray(j?.varSeriesMonths) && j.varSeriesMonths.some((m) => m?.retainerSeriesId === targetSeriesId))
+      );
+    }
+    if (!matched && targetJobId) {
+      matched = candidates.find(
+        (j) =>
+          j?.jobUuid === targetJobId ||
+          (Array.isArray(j?.varSeriesMonths) && j.varSeriesMonths.some((m) => m?.jobUuid === targetJobId))
+      );
+    }
+    if (!matched && targetCode) {
+      const codeMatches = candidates.filter(
+        (j) => String(j?.projectCode || "").trim().toLowerCase() === targetCode
+      );
+      matched =
+        codeMatches.find((j) => !targetStage || String(j?.type || "").trim().toLowerCase() === targetStage) ||
+        codeMatches[0] ||
+        null;
+    }
+    if (!matched && targetJobName) {
+      const nameMatches = candidates.filter((j) => {
+        const jName = String(j?.seriesName || j?.jobName || "").trim().toLowerCase();
+        const jCust = String(j?.client || "").trim().toLowerCase();
+        return jName === targetJobName && (!targetCustomer || jCust === targetCustomer);
+      });
+      matched =
+        nameMatches.find((j) => !targetStage || String(j?.type || "").trim().toLowerCase() === targetStage) ||
+        nameMatches[0] ||
+        null;
+    }
+
+    openedExternalKeyRef.current = reqKey;
+    if (matched && typeof handleOpenEditJobRef.current === "function") {
+      externalModalWasOpenedRef.current = true;
+      handleOpenEditJobRef.current(matched);
+    } else if (!isLoading) {
+      onCloseExternalJobModalRef.current?.();
+    }
+  }, [modalOnly, externalOpenJobTarget, baseVisibleJobs, jobsData?.all, isLoading]);
+
+  useEffect(() => {
+    if (!modalOnly) return;
+    if (externalModalWasOpenedRef.current && !editingJob) {
+      externalModalWasOpenedRef.current = false;
+      onCloseExternalJobModalRef.current?.();
+    }
+  }, [modalOnly, editingJob]);
 
   const handleDuplicateJobClick = (job) => {
     if (isCrmDeal(job, crmTool, crmDrives)) {
@@ -2742,6 +2838,56 @@ export default function PortalJobsView({
   };
 
   if (error && !jobsData) {
+    if (modalOnly) {
+      return (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={() => onCloseExternalJobModalRef.current?.()}
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 9999,
+            background: "rgba(15, 23, 42, 0.52)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "16px",
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              background: "#ffffff",
+              borderRadius: "10px",
+              padding: "20px",
+              maxWidth: "420px",
+              width: "100%",
+              boxShadow: "0 20px 40px rgba(15, 23, 42, 0.25)",
+            }}
+          >
+            <h4 style={{ margin: "0 0 6px 0", fontWeight: 700, color: "#991b1b" }}>Unable to load job details</h4>
+            <p style={{ margin: "0 0 14px 0", fontSize: "13px", color: "#475569" }}>{error}</p>
+            <div style={{ display: "flex", gap: "8px", justifyContent: "flex-end" }}>
+              <button
+                type="button"
+                onClick={() => onRefresh?.()}
+                style={{ padding: "6px 12px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#1e293b", fontSize: "12.5px", fontWeight: 600, cursor: "pointer" }}
+              >
+                Try again
+              </button>
+              <button
+                type="button"
+                onClick={() => onCloseExternalJobModalRef.current?.()}
+                style={{ padding: "6px 12px", borderRadius: "6px", border: "none", background: "#0047AB", color: "#ffffff", fontSize: "12.5px", fontWeight: 600, cursor: "pointer" }}
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
     return (
       <div
         style={{
@@ -2774,6 +2920,42 @@ export default function PortalJobsView({
   }
 
   if (!jobsData) {
+    if (modalOnly) {
+      return (
+        <div
+          role="dialog"
+          aria-modal="true"
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 9999,
+            background: "rgba(15, 23, 42, 0.52)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "16px",
+          }}
+        >
+          <div
+            style={{
+              background: "#ffffff",
+              borderRadius: "10px",
+              padding: "18px 24px",
+              display: "flex",
+              alignItems: "center",
+              gap: "10px",
+              boxShadow: "0 20px 40px rgba(15, 23, 42, 0.25)",
+              fontSize: "13.5px",
+              fontWeight: 600,
+              color: "#334155",
+            }}
+          >
+            <Spinner size={18} color="#0047AB" />
+            <span>Loading job details...</span>
+          </div>
+        </div>
+      );
+    }
     return <PortalTableSkeleton title="Jobs" columns={7} />;
   }
 
@@ -2787,7 +2969,9 @@ export default function PortalJobsView({
   });
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "1rem", width: "100%", fontFamily: "var(--font-pulse-sans)" }}>
+    <div style={modalOnly ? { display: "contents" } : { display: "flex", flexDirection: "column", gap: "1rem", width: "100%", fontFamily: "var(--font-pulse-sans)" }}>
+      {!modalOnly && (
+        <>
       {/* Action Bar */}
       <div
         className="portal-action-bar"
@@ -4496,6 +4680,8 @@ export default function PortalJobsView({
           </div>
         )}
       </div>
+        </>
+      )}
 
       {/* Job Edit / Add Modal */}
       {editingJob && (

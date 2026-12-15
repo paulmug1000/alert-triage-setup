@@ -2315,12 +2315,16 @@ export async function loadClientCommissionsPayload({ clientId, clientName = "", 
     fetchAllPagedRows(() =>
       supabase
         .from("pulse_jobs")
-        .select("id, tab_type, customer_name, job_name, project_code, lead_source, revenue, direct_costs, recharged_expenses, likelihood_pct, job_type, uneven_split, retainer_series_id, copied_to_confirmed")
+        .select(
+          "id, tab_type, customer_name, job_name, project_code, lead_source, revenue, direct_costs, recharged_expenses, start_date, end_date, no_end_date, likelihood_pct, job_type, uneven_split, retainer_series_id, copied_to_confirmed, is_job_costing, jc_job_revenue, jc_start_date, jc_end_date"
+        )
         .eq("client_id", clientId)
     ),
     supabase
       .from("pulse_retainer_series")
-      .select("id, tab_type, series_type, customer_name, series_name, project_code, base_revenue, base_direct_costs")
+      .select(
+        "id, tab_type, series_type, customer_name, series_name, project_code, base_revenue, base_direct_costs, start_date, end_date, no_end_date"
+      )
       .eq("client_id", clientId),
   ]);
 
@@ -2343,6 +2347,15 @@ export async function loadClientCommissionsPayload({ clientId, clientName = "", 
   for (const inst of instalments) {
     if (!instsByAgrId.has(inst.commission_id)) instsByAgrId.set(inst.commission_id, []);
     instsByAgrId.get(inst.commission_id).push(inst);
+  }
+  const seriesJobsBySeriesId = new Map();
+  for (const j of jobsRes.data || []) {
+    if (!j?.retainer_series_id) continue;
+    if (!seriesJobsBySeriesId.has(j.retainer_series_id)) seriesJobsBySeriesId.set(j.retainer_series_id, []);
+    seriesJobsBySeriesId.get(j.retainer_series_id).push(j);
+  }
+  for (const list of seriesJobsBySeriesId.values()) {
+    list.sort((a, b) => String(a?.start_date || "").localeCompare(String(b?.start_date || "")));
   }
 
   let totalPayable = 0;
@@ -2403,12 +2416,37 @@ export async function loadClientCommissionsPayload({ clientId, clientName = "", 
           : "non_delivery"
         : "delivery";
 
+    const isVarTag = normText(job?.uneven_split).startsWith("[varretainer]");
+    const isVariableRetainer = Boolean(series ? normText(series.series_type) === "variable" : isVarTag);
+    const isRetainer = Boolean(series || isVarTag || isRetainerJobRow(job));
+    const seriesJobs = series ? seriesJobsBySeriesId.get(series.id) || [] : [];
+    const firstSJob = seriesJobs[0] || null;
+    const lastSJob = seriesJobs[seriesJobs.length - 1] || null;
+    const jobRevenue = series
+      ? round2(toNum(series.base_revenue, 0))
+      : round2(toNum(job?.is_job_costing && job?.jc_job_revenue != null ? job.jc_job_revenue : job?.revenue, 0));
+    const jobStartDate = series
+      ? String(series.start_date || firstSJob?.start_date || "").trim()
+      : String((job?.is_job_costing && job?.jc_start_date ? job.jc_start_date : job?.start_date) || "").trim();
+    const rawJobEndDate = series
+      ? String(series.end_date || lastSJob?.end_date || "").trim()
+      : String((job?.is_job_costing && job?.jc_end_date ? job.jc_end_date : job?.end_date) || "").trim();
+    const jobNoEndDate = series ? Boolean(series.no_end_date) : Boolean(job?.no_end_date);
+    const jobEndDate = jobNoEndDate ? "No end date" : rawJobEndDate;
+    const resolvedJobId = agr.job_id || firstSJob?.id || null;
+
     return {
       id: agr.id,
       clientId: agr.client_id,
-      jobId: agr.job_id,
+      jobId: resolvedJobId,
       retainerSeriesId: agr.retainer_series_id,
       tabType: agr.tab_type,
+      isRetainer,
+      isVariableRetainer,
+      jobRevenue,
+      jobStartDate,
+      jobEndDate,
+      jobNoEndDate,
       payeeType: agr.payee_type,
       employeeId: agr.employee_id,
       outgoingItemId: agr.outgoing_item_id,
@@ -2450,7 +2488,8 @@ export async function loadClientCommissionsPayload({ clientId, clientName = "", 
     return {
       id: inst.id,
       commissionId: inst.commission_id,
-      jobId: inst.job_id,
+      jobId: inst.job_id || agr?.jobId || null,
+      retainerSeriesId: agr?.retainerSeriesId || job?.retainer_series_id || null,
       retainerPeriodId: inst.retainer_period_id,
       jobInvoiceId: inst.job_invoice_id,
       accountingDirectCostId: inst.accounting_direct_cost_id,
@@ -2476,6 +2515,8 @@ export async function loadClientCommissionsPayload({ clientId, clientName = "", 
       costType: agr?.costType || "delivery",
       customerName: job?.customer_name || agr?.customerName || "",
       jobName: job?.job_name || agr?.jobName || "",
+      projectCode: job?.project_code || agr?.projectCode || "",
+      tabType: job?.tab_type || agr?.tabType || "confirmed",
     };
   });
 
@@ -2487,7 +2528,12 @@ export async function loadClientCommissionsPayload({ clientId, clientName = "", 
     const serTab = normText(s.tab_type) === "pipeline" ? "pipeline" : "confirmed";
     const feeRev = round2(toNum(s.base_revenue, 0));
     const directCosts = round2(toNum(s.base_direct_costs, 0));
-    const firstSeriesJob = (jobsRes.data || []).find((j) => j.retainer_series_id === s.id) || null;
+    const seriesJobs = seriesJobsBySeriesId.get(s.id) || [];
+    const firstSeriesJob = seriesJobs[0] || null;
+    const lastSeriesJob = seriesJobs[seriesJobs.length - 1] || null;
+    const serNoEnd = Boolean(s.no_end_date);
+    const serStart = String(s.start_date || firstSeriesJob?.start_date || "").trim();
+    const serEnd = serNoEnd ? "No end date" : String(s.end_date || lastSeriesJob?.end_date || "").trim();
     deals.push({
       dealKey: `series:${s.id}`,
       jobId: firstSeriesJob?.id || null,
@@ -2498,6 +2544,9 @@ export async function loadClientCommissionsPayload({ clientId, clientName = "", 
       customerName: String(s.customer_name || "").trim(),
       jobName: String(s.series_name || "").trim(),
       projectCode: String(s.project_code || "").trim(),
+      startDate: serStart,
+      endDate: serEnd,
+      noEndDate: serNoEnd,
       feeRevenue: feeRev,
       rechargedExpenses: 0,
       directCosts,
@@ -2513,6 +2562,9 @@ export async function loadClientCommissionsPayload({ clientId, clientName = "", 
     const feeCtx = computeJobFeeAndMarginForCommission(j);
     const isVarTag = normText(j.uneven_split).startsWith("[varretainer]");
     const isRet = Boolean(j.retainer_series_id || isVarTag || isRetainerJobRow(j));
+    const jNoEnd = Boolean(j.no_end_date);
+    const jStart = String((j.is_job_costing && j.jc_start_date ? j.jc_start_date : j.start_date) || "").trim();
+    const jEnd = jNoEnd ? "No end date" : String((j.is_job_costing && j.jc_end_date ? j.jc_end_date : j.end_date) || "").trim();
     deals.push({
       dealKey: `job:${j.id}`,
       jobId: j.id,
@@ -2523,6 +2575,9 @@ export async function loadClientCommissionsPayload({ clientId, clientName = "", 
       customerName: String(j.customer_name || "").trim(),
       jobName: String(j.job_name || "").trim(),
       projectCode: String(j.project_code || "").trim(),
+      startDate: jStart,
+      endDate: jEnd,
+      noEndDate: jNoEnd,
       feeRevenue: feeCtx.feeRevenue,
       rechargedExpenses: round2(toNum(j.recharged_expenses, 0)),
       directCosts: feeCtx.directCosts,

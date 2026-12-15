@@ -21,12 +21,10 @@ import {
 import {
   PORTAL_HELP_CATEGORIES,
   PORTAL_HELP_ARTICLES,
-  PORTAL_INLINE_HELP,
   getPortalVisibleCategories,
   getPortalVisibleArticles,
   getPortalContextualArticles,
   getPortalContextLabel,
-  getPortalInlineHelp,
   searchPortalHelp,
 } from "../../config/portalHelpContent.js";
 import { getPmaPageTitle } from "../../utils/pmaPageTitle.js";
@@ -97,12 +95,6 @@ test("Cat109.2: Cross-reference integrity across PMA and Portal help registries"
   const portalArticleIds = new Set(PORTAL_HELP_ARTICLES.map((a) => a.id));
   const portalCategoryIds = new Set(PORTAL_HELP_CATEGORIES.map((c) => c.id));
 
-  for (const [key, item] of Object.entries(PORTAL_INLINE_HELP)) {
-    if (item.articleId) {
-      assert.ok(portalArticleIds.has(item.articleId), `PORTAL_INLINE_HELP["${key}"].articleId "${item.articleId}" not found`);
-    }
-  }
-
   for (const art of PORTAL_HELP_ARTICLES) {
     assert.ok(portalCategoryIds.has(art.category), `Portal article "${art.id}" has unknown category "${art.category}"`);
     for (const relId of art.relatedArticles || []) {
@@ -140,16 +132,6 @@ test("Cat109.3: Rule 13 zero spreadsheet awareness across non-admin PMA help and
         FORBIDDEN_SPREADSHEET_RE.test(text),
         false,
         `Portal article "${art.id}" leaked spreadsheet term in: "${text}"`
-      );
-    }
-  }
-
-  for (const [key, item] of Object.entries(PORTAL_INLINE_HELP)) {
-    for (const text of flattenStrings(item)) {
-      assert.equal(
-        FORBIDDEN_SPREADSHEET_RE.test(text),
-        false,
-        `PORTAL_INLINE_HELP["${key}"] leaked spreadsheet term in: "${text}"`
       );
     }
   }
@@ -208,10 +190,6 @@ test("Cat109.4: Role and capability filtering enforces Admin/ClientManager and S
   for (const hiddenId of ["portal-cashflow", "portal-budget", "portal-bookings-pipeline", "portal-commissions", "portal-passthrough"]) {
     assert.equal(minimalArts.some((a) => a.id === hiddenId), false, `Expected ${hiddenId} to be hidden`);
   }
-  assert.equal(getPortalInlineHelp("cash.forecast", minimalCaps), null);
-  assert.equal(getPortalInlineHelp("budgetVariance.overview", minimalCaps), null);
-  assert.equal(getPortalInlineHelp("leadSource.overview", minimalCaps), null);
-  assert.ok(getPortalInlineHelp("month.overview", minimalCaps));
 
   const seniorSalaryCtx = getPortalContextualArticles("salaries", { isSeniorRestricted: true });
   assert.equal(seniorSalaryCtx.some((a) => a.id === "portal-salaries-dividends"), false);

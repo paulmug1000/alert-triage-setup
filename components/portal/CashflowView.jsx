@@ -18,7 +18,6 @@ import {
 } from "./PerformanceExpandedRows";
 import { downloadCsv } from "../../utils/helpers";
 import PulseNoteTrigger from "./PulseNoteTrigger";
-import HelpTooltip from "../HelpTooltip";
 import PulseCompareTrigger, { CompareSelectionBadge, getCompareCellOverlayStyle } from "./PulseCompareTrigger";
 import { usePulseCompareOptional } from "../../contexts/PulseCompareContext";
 import {
@@ -996,9 +995,8 @@ export default function CashflowView({
           padding: "0.25rem 0",
         }}
       >
-        <h2 style={{ margin: 0, fontSize: "1.45rem", fontWeight: 700, color: "#0047AB", display: "flex", alignItems: "center", gap: "8px" }}>
-          <span>Cashflow forecast</span>
-          <HelpTooltip scope="portal" helpKey="cash.forecast" />
+        <h2 style={{ margin: 0, fontSize: "1.45rem", fontWeight: 700, color: "#0047AB" }}>
+          Cashflow forecast
         </h2>
 
         <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>

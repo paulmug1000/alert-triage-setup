@@ -4,7 +4,7 @@ import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
 import { useModalEscape } from "../hooks/useModalEscape";
-import { sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { sanitizeSpreadsheetTerms, toSheetDateFormat, isNoEndDateSentinel, toInputDateFormat } from "../utils/helpers";
 
 const TRIGGER_LABELS = {
   on_client_payment: "When client pays invoice",
@@ -43,6 +43,12 @@ function fmtMoney(val, currencySymbol = "£", thousandsSeparator = ",") {
   const grouped = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, thousandsSeparator || ",");
   const formatted = decPart === "00" ? grouped : `${grouped}.${decPart}`;
   return `${n < 0 ? "-" : ""}${currencySymbol}${formatted}`;
+}
+
+function fmtPulseDate(val, fallback = "—") {
+  if (!val) return fallback;
+  if (isNoEndDateSentinel(val)) return "No end date";
+  return toSheetDateFormat(val) || fallback;
 }
 
 function getDefaultAgreementForm(settings = {}) {
@@ -669,7 +675,11 @@ export default function JobCommissionsModal({
               }}
             >
               {activeDeal
-                ? `${activeDeal.customerName || "Client"} — ${activeDeal.jobName || "Job"}`
+                ? `${activeDeal.customerName || "Client"} — ${activeDeal.jobName || "Job"}${
+                    activeDeal.startDate || activeDeal.endDate
+                      ? ` (${fmtPulseDate(activeDeal.startDate, "")}${activeDeal.startDate && (activeDeal.endDate || activeDeal.noEndDate) ? " to " : ""}${activeDeal.noEndDate ? "No end date" : fmtPulseDate(activeDeal.endDate, "")})`
+                      : ""
+                  }`
                 : "Select a job or retainer to attach a commission"}
             </div>
           </div>
@@ -1014,7 +1024,7 @@ export default function JobCommissionsModal({
                                             )}
                                           </td>
                                           <td style={{ padding: "6px", color: "#334155", whiteSpace: "nowrap" }}>{inst.scheduledYm || "—"}</td>
-                                          <td style={{ padding: "6px", color: "#64748b", whiteSpace: "nowrap" }}>{inst.paymentDate || "—"}</td>
+                                          <td style={{ padding: "6px", color: "#64748b", whiteSpace: "nowrap" }}>{fmtPulseDate(inst.paymentDate)}</td>
                                           <td style={{ padding: "6px", textAlign: "right", fontWeight: 700, color: "#0f172a", whiteSpace: "nowrap" }}>
                                             {fmtMoney(inst.effectiveAmount, currencySymbol, thousandsSeparator)}
                                             {inst.status === "pipeline" && inst.unweightedAmount !== inst.effectiveAmount && (
@@ -1071,7 +1081,7 @@ export default function JobCommissionsModal({
                                                       const nextInst = {
                                                         status: inst.status,
                                                         overrideYm: inst.overrideYm || inst.scheduledYm || "",
-                                                        overridePaymentDate: inst.overridePaymentDate || inst.paymentDate || "",
+                                                        overridePaymentDate: toInputDateFormat(inst.overridePaymentDate || inst.paymentDate || ""),
                                                         overrideAmount: String(inst.overrideAmount ?? inst.unweightedAmount ?? ""),
                                                       };
                                                       instBaselineRef.current = JSON.stringify(nextInst);
@@ -1140,7 +1150,7 @@ export default function JobCommissionsModal({
                                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap", fontSize: "11.5px", color: "#475569" }}>
                                       <span>
                                         Month: <strong style={{ color: "#1e293b" }}>{inst.scheduledYm || "—"}</strong>
-                                        {inst.paymentDate ? ` · Pay: ${inst.paymentDate}` : ""}
+                                        {inst.paymentDate ? ` · Pay: ${fmtPulseDate(inst.paymentDate)}` : ""}
                                       </span>
                                       <span
                                         style={{
@@ -1188,7 +1198,7 @@ export default function JobCommissionsModal({
                                               const nextInst = {
                                                 status: inst.status,
                                                 overrideYm: inst.overrideYm || inst.scheduledYm || "",
-                                                overridePaymentDate: inst.overridePaymentDate || inst.paymentDate || "",
+                                                overridePaymentDate: toInputDateFormat(inst.overridePaymentDate || inst.paymentDate || ""),
                                                 overrideAmount: String(inst.overrideAmount ?? inst.unweightedAmount ?? ""),
                                               };
                                               instBaselineRef.current = JSON.stringify(nextInst);

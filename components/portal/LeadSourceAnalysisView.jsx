@@ -3,7 +3,6 @@ import { createPortal } from "react-dom";
 import { useModalEscape } from "../../hooks/useModalEscape";
 import { PerformanceSkeleton } from "../Skeleton";
 import PortalErrorCard from "./PortalErrorCard";
-import HelpTooltip from "../HelpTooltip";
 import {
   formatMoney as universalFormatMoney,
   getCurrencySymbol,
@@ -1789,9 +1788,8 @@ export default function LeadSourceAnalysisView({
             width: "100%",
           }}
         >
-          <h2 style={{ fontSize: "1.4rem", fontWeight: 700, color: "#0047AB", margin: 0, fontFamily: "var(--font-pulse-sans)", display: "flex", alignItems: "center", gap: "8px" }}>
-            <span>Bookings &amp; pipeline</span>
-            <HelpTooltip scope="portal" helpKey="leadSource.overview" />
+          <h2 style={{ fontSize: "1.4rem", fontWeight: 700, color: "#0047AB", margin: 0, fontFamily: "var(--font-pulse-sans)" }}>
+            Bookings &amp; pipeline
           </h2>
 
           <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>

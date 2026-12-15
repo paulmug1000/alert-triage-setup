@@ -72,6 +72,7 @@ function matchTargetJob(jobs, target) {
   const targetRow = target?.rowNum ? Number(target.rowNum) : null;
   const targetTab = String(target?.tabName || "").trim().toLowerCase();
   const targetJobUuid = String(target?.jobUuid || "").trim();
+  const targetRetainerSeriesId = String(target?.retainerSeriesId || "").trim();
 
   let found = null;
   const tabMatches = (j) => !targetTab || String(j.tabName || "").toLowerCase() === targetTab;
@@ -81,6 +82,15 @@ function matchTargetJob(jobs, target) {
     const matchesUuid = (j) =>
       j.jobUuid === targetJobUuid || (j.rows || []).some((r) => r.jobUuid === targetJobUuid);
     found = jobs.find((j) => tabMatches(j) && matchesUuid(j)) || jobs.find(matchesUuid) || null;
+    if (found) return found;
+  }
+
+  // 0b. Match by authoritative Retainer Series ID when present (e.g. retainer commission alerts)
+  if (targetRetainerSeriesId) {
+    const matchesSeries = (j) =>
+      j.retainerSeriesId === targetRetainerSeriesId ||
+      (j.rows || []).some((r) => r.retainerSeriesId === targetRetainerSeriesId);
+    found = jobs.find((j) => tabMatches(j) && matchesSeries(j)) || jobs.find(matchesSeries) || null;
     if (found) return found;
   }
 
@@ -416,6 +426,7 @@ export default function JobDetailModal({
       clientId: clientId || "",
       tabName: target?.tabName || "",
       jobUuid: target?.jobUuid || "",
+      retainerSeriesId: target?.retainerSeriesId || "",
       rowNum: target?.rowNum || "",
       jobName: target?.jobName || "",
       endClientName: target?.endClientName || (typeof target?.client === "string" ? target.client : "") || "",

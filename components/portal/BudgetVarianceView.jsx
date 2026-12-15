@@ -15,7 +15,6 @@ import {
 } from "./PerformanceExpandedRows";
 import { downloadCsv } from "../../utils/helpers";
 import PulseNoteTrigger from "./PulseNoteTrigger";
-import HelpTooltip from "../HelpTooltip";
 import PulseCompareTrigger, { CompareSelectionBadge, getCompareCellOverlayStyle } from "./PulseCompareTrigger";
 import { usePulseCompareOptional } from "../../contexts/PulseCompareContext";
 import { createFigureSnapshot } from "../../services/figureComparisonHelper";
@@ -1087,9 +1086,8 @@ export default function BudgetVarianceView({
             width: "100%",
           }}
         >
-          <h2 style={{ fontSize: "1.4rem", fontWeight: 700, color: "#0047AB", margin: 0, fontFamily: "var(--font-pulse-sans)", display: "flex", alignItems: "center", gap: "8px" }}>
-            <span>Budget variance analysis</span>
-            <HelpTooltip scope="portal" helpKey="budgetVariance.overview" />
+          <h2 style={{ fontSize: "1.4rem", fontWeight: 700, color: "#0047AB", margin: 0, fontFamily: "var(--font-pulse-sans)" }}>
+            Budget variance analysis
           </h2>
 
           {/* Actions */}

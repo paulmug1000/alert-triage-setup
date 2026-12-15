@@ -1292,6 +1292,17 @@ function TriageSystemContent({
   const handleNavRetainers = () => navigateWithGuard(() => { setActiveNav("retainers"); loadClients(); });
   const handleNavSalaries = () => navigateWithGuard(() => { setActiveNav("salaries"); loadClients(); });
   const handleNavCommissions = () => navigateWithGuard(() => { setActiveNav("commissions"); loadClients(); });
+  const handleNavCommissionsForClient = (client) => navigateWithGuard(() => {
+    fireOutgoingsPullIfPending();
+    if (client) {
+      const resolved = typeof client === "string"
+        ? (client.trim() ? resolveFullClient({ clientName: client.trim() }) : null)
+        : resolveFullClient(client);
+      if (resolved) setEditStickyClient(resolved);
+    }
+    setActiveNav("commissions");
+    loadClients();
+  });
   const handleNavExpenses = () => navigateWithGuard(() => { setActiveNav("expenses"); loadClients(); });
   const handleNavNBToFind = () => navigateWithGuard(() => { setActiveNav("nbtofind"); loadClients(); });
   const handleNavBudget = (clientName = "") => navigateWithGuard(() => {
@@ -1890,6 +1901,7 @@ function TriageSystemContent({
             onNavInvoices={handleNavInvoicesForClient}
             onNavOutgoings={handleNavOutgoingsForClient}
             onNavPassThrough={handleNavPassThroughForClient}
+            onNavCommissions={handleNavCommissionsForClient}
             isAdmin={isAdmin}
             user={user}
             managedClient={managedClient}

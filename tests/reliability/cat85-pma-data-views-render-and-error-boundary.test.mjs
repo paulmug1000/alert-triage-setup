@@ -5,6 +5,7 @@ import path from "node:path";
 import Module, { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { Linter } from "eslint";
 import { resetOfflineHarness } from "./helpers/offline-harness.mjs";
 
 resetOfflineHarness();
@@ -469,4 +470,246 @@ test("Cat85: all PMA Alerts screens, sub-tabs, and HomeView render without TDZ o
       assert.ok(typeof html === "string" && html.length > 0, `${label} should render non-empty HTML without TDZ/ReferenceError`);
     }
   });
+});
+
+test("Cat85: EoM (ToolsView + sub-tabs) and ClientSettingsView render without TDZ or ReferenceError crashes", () => {
+  withMockedFrontendLoader(() => {
+    const React = require("react");
+    const ReactDOMServer = require("react-dom/server");
+    const { AppGlobalsProvider } = require(path.join(ROOT, "hooks/useAppGlobals.js"));
+    const { TriageProvider } = require(path.join(ROOT, "contexts/TriageContext.js"));
+    const { TaskProvider } = require(path.join(ROOT, "contexts/TaskContext.js"));
+    const { styles } = require(path.join(ROOT, "utils/styles.js"));
+
+    const mockTriage = {
+      clientsWithFlags: [],
+      proactiveAlerts: [],
+      proactiveCountsByClient: {},
+      sessionId: "sess-cat85-eom",
+      selectedClient: null,
+      clientAlerts: [],
+      liveAlertCount: 0,
+      triageComplete: true,
+      computeAlertCheckCount: () => 0,
+      isLoading: false,
+      startTriage: () => {},
+      refreshTriage: () => {},
+      reloadFromCache: () => {},
+      setSelectedClient: () => {},
+      selectClient: () => {},
+    };
+
+    const mockClients = [
+      {
+        clientId: "11111111-1111-4111-8111-111111111111",
+        clientName: "Acme Agency",
+        directCostsMode: "Contractors",
+      },
+    ];
+
+    const renderWithProviders = (Comp, props, managedClient = null) => {
+      const tree = React.createElement(
+        AppGlobalsProvider,
+        null,
+        React.createElement(
+          TaskProvider,
+          { managedClient },
+          React.createElement(
+            TriageProvider,
+            { value: mockTriage },
+            React.createElement(Comp, props)
+          )
+        )
+      );
+      return ReactDOMServer.renderToStaticMarkup(tree);
+    };
+
+    const ToolsView = require(path.join(ROOT, "components/ToolsView.jsx")).default;
+    for (const activeSubView of ["overview", "payroll", "time", "cash"]) {
+      for (const managedClient of [null, mockClients[0]]) {
+        for (const isAdmin of [true, false]) {
+          const html = renderWithProviders(
+            ToolsView,
+            {
+              allOutgoingsClients: mockClients,
+              allClientsLoaded: true,
+              styles,
+              managedClient,
+              onClearManagedClient: () => {},
+              isAdmin,
+              activeSubView,
+              onSelectSubView: () => {},
+            },
+            managedClient
+          );
+          assert.ok(
+            typeof html === "string" && html.length > 0,
+            `ToolsView [${activeSubView}, ${managedClient ? "managed" : "all"}, admin=${isAdmin}] should render non-empty HTML`
+          );
+        }
+      }
+    }
+
+    const subTabs = [
+      ["PushOutgoingsTab", "components/PushOutgoingsTab.jsx"],
+      ["CashflowReconTab", "components/CashflowReconTab.jsx"],
+      ["RevenueCheckTab", "components/RevenueCheckTab.jsx"],
+      ["ReportingTab", "components/ReportingTab.jsx"],
+    ];
+    for (const [label, relFile] of subTabs) {
+      const SubComp = require(path.join(ROOT, relFile)).default;
+      const html = renderWithProviders(SubComp, {
+        allOutgoingsClients: mockClients,
+        eomMonthKey: "2026-12",
+        styles,
+        isAdmin: true,
+        managedClient: null,
+      });
+      assert.ok(
+        typeof html === "string" && html.length > 0,
+        `${label} should render non-empty HTML without TDZ/ReferenceError`
+      );
+    }
+
+    const ClientSettingsView = require(path.join(ROOT, "components/ClientSettingsView.jsx")).default;
+    const adminUser = { email: "admin@thrive.test", isAdmin: true, role: "Admin" };
+    const managerUser = { email: "mgr@thrive.test", isAdmin: false, role: "ClientManager", assignedClients: ["Acme Agency"] };
+    for (const managedClient of [null, mockClients[0]]) {
+      for (const [isAdmin, user] of [
+        [true, adminUser],
+        [false, managerUser],
+      ]) {
+        const html = renderWithProviders(
+          ClientSettingsView,
+          {
+            allClients: mockClients,
+            managedClient,
+            initialHighlightSettingId: "company_name",
+            user,
+            isAdmin,
+          },
+          managedClient
+        );
+        assert.ok(
+          typeof html === "string" && html.length > 0,
+          `ClientSettingsView [${managedClient ? "managed" : "all"}, admin=${isAdmin}] should render non-empty HTML`
+        );
+      }
+    }
+  });
+});
+
+test("Cat85: zero synchronous TDZ (use-before-define) bugs across frontend components, pages, hooks, and contexts", () => {
+  const dirs = ["components", "pages", "hooks", "contexts"];
+  const files = [];
+  function walk(d) {
+    for (const entry of fs.readdirSync(d, { withFileTypes: true })) {
+      const p = path.join(d, entry.name);
+      if (entry.isDirectory()) walk(p);
+      else if (/\.(js|jsx|mjs)$/.test(entry.name)) files.push(p);
+    }
+  }
+  for (const d of dirs) {
+    const absDir = path.join(ROOT, d);
+    if (fs.existsSync(absDir)) walk(absDir);
+  }
+
+  const SYNC_ARRAY_METHODS = new Set([
+    "map",
+    "filter",
+    "reduce",
+    "reduceRight",
+    "find",
+    "findIndex",
+    "some",
+    "every",
+    "forEach",
+    "flatMap",
+    "sort",
+  ]);
+
+  function isSyncCallback(fnNode) {
+    const parent = fnNode.parent;
+    if (!parent || parent.type !== "CallExpression") return false;
+    if (parent.callee === fnNode) return true; // IIFE
+    const callee = parent.callee;
+    let name = null;
+    if (callee.type === "Identifier") {
+      name = callee.name;
+    } else if (
+      callee.type === "MemberExpression" &&
+      !callee.computed &&
+      callee.property.type === "Identifier"
+    ) {
+      name = callee.property.name;
+    }
+    if ((name === "useMemo" || name === "useState") && parent.arguments[0] === fnNode) return true;
+    if (SYNC_ARRAY_METHODS.has(name) && parent.arguments[0] === fnNode) return true;
+    return false;
+  }
+
+  const syncTdzRule = {
+    create(context) {
+      const sourceCode = context.sourceCode || context.getSourceCode();
+      return {
+        "Program:exit"() {
+          for (const scope of sourceCode.scopeManager.scopes) {
+            for (const ref of scope.references) {
+              const def = ref.resolved;
+              if (!def || !def.defs || def.defs.length === 0) continue;
+              const d = def.defs[0];
+              if (d.type === "FunctionName" || d.type === "Parameter" || d.type === "ImportBinding") continue;
+              if (d.type === "Variable" && d.parent && d.parent.kind === "var") continue;
+              const defNode = d.name;
+              const refNode = ref.identifier;
+              if (refNode.range[0] >= defNode.range[0]) continue;
+              let cur = ref.from;
+              let crossedDeferredFn = false;
+              while (cur && cur !== def.scope) {
+                if (cur.type === "function" && !isSyncCallback(cur.block)) {
+                  crossedDeferredFn = true;
+                  break;
+                }
+                cur = cur.upper;
+              }
+              if (!crossedDeferredFn) {
+                context.report({
+                  node: refNode,
+                  message: `Synchronous TDZ: "${refNode.name}" used at L${refNode.loc.start.line} before declaration at L${defNode.loc.start.line}`,
+                });
+              }
+            }
+          }
+        },
+      };
+    },
+  };
+
+  const linter = new Linter({ configType: "flat" });
+  const config = [
+    {
+      files: ["**/*.{js,jsx,mjs}"],
+      plugins: { local: { rules: { "sync-tdz": syncTdzRule } } },
+      languageOptions: {
+        ecmaVersion: "latest",
+        sourceType: "module",
+        parserOptions: { ecmaFeatures: { jsx: true } },
+      },
+      rules: { "local/sync-tdz": "error" },
+    },
+  ];
+
+  const violations = [];
+  for (const f of files) {
+    const src = fs.readFileSync(f, "utf8");
+    const msgs = linter
+      .verify(src, config, { filename: f })
+      .filter((m) => m.ruleId === "local/sync-tdz");
+    for (const m of msgs) {
+      const rel = path.relative(ROOT, f).replace(/\\/g, "/");
+      violations.push(`${rel}:${m.line}:${m.column} ${m.message}`);
+    }
+  }
+
+  assert.deepEqual(violations, [], `Expected zero synchronous TDZ bugs, found:\n${violations.join("\n")}`);
 });

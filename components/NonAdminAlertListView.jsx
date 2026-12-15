@@ -34,6 +34,7 @@ export default function NonAdminAlertListView({
   onNavInvoices,
   onNavOutgoings,
   onNavPassThrough,
+  onNavCommissions,
   resolvedNoActionFlags,
   noActionAnalysis,
   noActionAnalysisLoading,
@@ -2288,6 +2289,9 @@ export default function NonAdminAlertListView({
                           const cName = alert.clientName || selectedClient?.clientName || "";
                           const cInfo = getClientInfoForAlert(alert, cName);
                           const tClientId = cInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
+                          const targetClient = cInfo
+                            ? { ...cInfo, ...(tClientId ? { clientId: tClientId } : {}), clientName: cName || cInfo.clientName || "" }
+                            : { ...(tClientId ? { clientId: tClientId } : {}), clientName: cName };
                           return (
                             <UnlinkedCommissionPayeeCard
                               alert={alert}
@@ -2302,7 +2306,13 @@ export default function NonAdminAlertListView({
                                   acknowledgeProactiveAlert(alert.alertKey, alert.rowIndex);
                                 }
                               }}
-                              onOpenCommissions={typeof setActiveNav === "function" ? () => setActiveNav("commissions") : null}
+                              onOpenCommissions={
+                                typeof onNavCommissions === "function"
+                                  ? () => onNavCommissions(targetClient)
+                                  : typeof setActiveNav === "function"
+                                    ? () => setActiveNav("commissions")
+                                    : null
+                              }
                             />
                           );
                         })()}
@@ -2311,6 +2321,9 @@ export default function NonAdminAlertListView({
                           const cName = alert.clientName || selectedClient?.clientName || "";
                           const cInfo = getClientInfoForAlert(alert, cName);
                           const tClientId = cInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
+                          const targetClient = cInfo
+                            ? { ...cInfo, ...(tClientId ? { clientId: tClientId } : {}), clientName: cName || cInfo.clientName || "" }
+                            : { ...(tClientId ? { clientId: tClientId } : {}), clientName: cName };
                           return (
                             <PayableCommissionAlertCard
                               alert={alert}
@@ -2325,7 +2338,13 @@ export default function NonAdminAlertListView({
                                   acknowledgeProactiveAlert(alert.alertKey, alert.rowIndex);
                                 }
                               }}
-                              onOpenCommissions={typeof setActiveNav === "function" ? () => setActiveNav("commissions") : null}
+                              onOpenCommissions={
+                                typeof onNavCommissions === "function"
+                                  ? () => onNavCommissions(targetClient)
+                                  : typeof setActiveNav === "function"
+                                    ? () => setActiveNav("commissions")
+                                    : null
+                              }
                             />
                           );
                         })()}

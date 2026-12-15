@@ -3331,6 +3331,37 @@ function getAlertJobTargetInternal_(alertOrNa, isInfo = false, clientInfo = null
     };
   }
 
+  if (alertType === "commission_payable_on_payment") {
+    const jobUuid = String(m.jobId || alertOrNa.jobId || m.jobUuid || alertOrNa.jobUuid || "").trim();
+    const retainerSeriesId = String(m.retainerSeriesId || alertOrNa.retainerSeriesId || "").trim();
+    const projectCode = String(m.projectCode || alertOrNa.projectCode || "").trim();
+    const jobName = String(m.jobName || alertOrNa.jobName || "").trim();
+    const endClientName = String(m.endClientName || alertOrNa.endClientName || "").trim();
+    if (!jobUuid && !retainerSeriesId && !projectCode && !jobName) {
+      return null;
+    }
+    const resolvedClientId =
+      effectiveClient?.clientId ||
+      alertOrNa.pulseClientId ||
+      m.clientId ||
+      alertOrNa.clientId ||
+      "";
+    return {
+      isOutgoings: false,
+      client: effectiveClient,
+      ...(resolvedClientId ? { clientId: resolvedClientId } : {}),
+      clientName: cName,
+      clientSheetId: cSheetId,
+      rowNum: null,
+      tabName: "Confirmed",
+      ...(jobUuid ? { jobUuid } : {}),
+      ...(retainerSeriesId ? { retainerSeriesId } : {}),
+      jobName,
+      endClientName,
+      projectCode,
+    };
+  }
+
   if (alertType === "crm_sync_blocked" || alertType === "crm_wipe") {
     return null;
   }

@@ -17,6 +17,11 @@ const {
   evaluateDraftMatchPolicy_,
   buildTriageSplitInvoiceRecommendation_,
 } = await import("../../services/invoiceMatchingHelpers.js");
+const {
+  extractProjectCodeFromLineText,
+  normalizeMissingInvoiceLineItems,
+  buildLineNewJobDefaults,
+} = await import("../../utils/helpers.js");
 
 function makeFullConfirmedHeaders() {
   const h = new Array(105).fill("");
@@ -690,4 +695,112 @@ test("Cat29.7: Triage buildTriageSplitInvoiceRecommendation_ builds partial & fu
     }),
     null
   );
+});
+
+test("Cat29.8: buildTriageSplitInvoiceRecommendation_ enriches structured pipelineJob metadata, skips copied pipeline jobs, and emits perLineSuggestions", () => {
+  const lineItems = [
+    { a: 3187.5, d: "Meta Locator RSC-3156 (November and December)", r: 0, ac: "202", an: "Sales - projects" },
+    { a: 5000, d: "Support & maintenance (November and December) CRM-256", r: 0, ac: "202", an: "Sales - projects" },
+    { a: 2250, d: "Storyblok Preview Workflow RSC-2698", r: 0, ac: "202", an: "Sales - projects" },
+  ];
+
+  const candidateJobs = [
+    {
+      parentRowNum: 176,
+      jobUuid: "11111111-1111-1111-1111-111111111176",
+      client: "Gong cha Ltd",
+      jobName: "GC : Store locator replacement",
+      projectCode: "RSC-3156",
+      revenueNum: 16875,
+      uninvoicedRevenue: 16875,
+      nonRealSlots: [{ sheetRow: 176, slotNum: 1, amt: 4218.75, isManualPlaceholder: false }],
+      firstAvailSlot: { sheetRow: 176, slotNum: 1, amt: 4218.75 },
+    },
+  ];
+
+  const pipelineJobs = [
+    {
+      rowNum: 50,
+      jobUuid: "22222222-2222-2222-2222-222222222050",
+      client: "Gong cha Ltd",
+      jobName: "Old copied CRM-256 job",
+      projectCode: "CRM-256",
+      copiedToConfirmed: "Yes",
+    },
+    {
+      rowNum: 61,
+      jobUuid: "22222222-2222-2222-2222-222222222061",
+      client: "Gong cha Ltd",
+      jobName: "Support & maintenance (Nov/Dec)",
+      projectCode: "CRM-256",
+      revenue: "5000",
+      projectRetainer: "Project",
+      startDate: "1-Nov-26",
+      endDate: "31-Dec-26",
+      copiedToConfirmed: "",
+    },
+  ];
+
+  const res = buildTriageSplitInvoiceRecommendation_({
+    invoiceRef: "1234",
+    invoiceClient: "Gong cha Ltd",
+    invoiceAmount: 10437.5,
+    sentDate: "15-Dec-26",
+    daysToPay: 30,
+    invoiceStatus: "Sent",
+    lineItems,
+    candidateJobs,
+    pipelineJobs,
+    invoiceMethod: "Whole",
+    scoreClientMatchFn: scoreClientMatch_,
+    normalizeTextFn: normalizeClientMatchText_,
+  });
+
+  assert.ok(res);
+  assert.equal(res.unmatchedLines.length, 2);
+  assert.equal(res.unmatchedLines[0].pipelineJob?.rowNum, 61);
+  assert.equal(res.unmatchedLines[0].pipelineJob?.jobUuid, "22222222-2222-2222-2222-222222222061");
+  assert.equal(res.unmatchedLines[0].pipelineJob?.projectCode, "CRM-256");
+  assert.equal(res.unmatchedLines[1].pipelineJob, undefined);
+
+  assert.equal(res.perLineSuggestions.length, 3);
+  assert.equal(res.perLineSuggestions[0].matchedJob?.projectCode, "RSC-3156");
+  assert.equal(res.perLineSuggestions[1].matchedJob, null);
+  assert.equal(res.perLineSuggestions[1].pipelineJob?.jobUuid, "22222222-2222-2222-2222-222222222061");
+  assert.equal(res.perLineSuggestions[2].matchedJob, null);
+  assert.equal(res.perLineSuggestions[2].pipelineJob, null);
+});
+
+test("Cat29.9: Browser-safe line helpers extract project codes safely, preserve indices, and build new job pre-fill defaults", () => {
+  assert.equal(extractProjectCodeFromLineText("Support & maintenance (November and December) CRM-256"), "CRM-256");
+  assert.equal(extractProjectCodeFromLineText("November 26 - PO GCG-2025-0017"), "");
+  assert.equal(extractProjectCodeFromLineText("Q1 2026 PO-1234 FY-2026"), "");
+  assert.equal(extractProjectCodeFromLineText("ezCater store links RSC-3546 (recharge to US)"), "RSC-3546");
+
+  const rawLines = [
+    { a: 0, d: "Header note PO GCG-2025-0017", r: 0 },
+    { a: 5000, d: "Support & maintenance (November and December) CRM-256", r: 0, ac: "202", an: "Sales - projects" },
+    { a: 1500, d: "ezCater store links RSC-3546 (recharge to US)", r: 1, ac: "202", an: "Sales - projects" },
+    { a: 750, d: "Brand facts and llms.txt \nConsistent store counts and facts across\nGong cha's sites", r: 0, ac: "202", an: "Sales - projects" },
+  ];
+  const normalized = normalizeMissingInvoiceLineItems(rawLines);
+  assert.equal(normalized.length, 3);
+  assert.deepEqual(normalized.map((l) => l.rawIndex), [1, 2, 3]);
+
+  const parentInv = { job: "November 26 - PO GCG-2025-0017", vatAmount: 3997.5 };
+  const def1 = buildLineNewJobDefaults(normalized[0], parentInv);
+  assert.equal(def1.projectCode, "CRM-256");
+  assert.equal(def1.jobName, "Support & maintenance (November and December)");
+  assert.equal(def1.amount, 5000);
+  assert.equal(def1.detectedRechargedAmount, 0);
+  assert.equal(def1.vatAmount, 1000);
+
+  const def2 = buildLineNewJobDefaults(normalized[1], parentInv);
+  assert.equal(def2.projectCode, "RSC-3546");
+  assert.equal(def2.detectedRechargedAmount, 1500);
+
+  const def3 = buildLineNewJobDefaults(normalized[2], { job: "Fallback", vatAmount: 0 });
+  assert.equal(def3.projectCode, "");
+  assert.equal(def3.jobName, "Brand facts and llms.txt");
+  assert.equal(def3.vatAmount, 0);
 });

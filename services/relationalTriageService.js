@@ -2646,6 +2646,15 @@ export async function applyTriageSplitInvoiceDirect({
           error: `Promoted job "${pe.promo.jobName}" could not be reloaded after confirmation.`,
         };
       }
+      if (seenJobIds.has(promotedJob.id)) {
+        return {
+          handled: true,
+          success: false,
+          statusCode: 400,
+          error: `Duplicate allocation for "${promotedJob.job_name || pe.promo.jobName}". Combine amounts per job before placing.`,
+        };
+      }
+      seenJobIds.add(promotedJob.id);
       resolvedAllocs.push({
         alloc: {
           jobUuid: promotedJob.id,
@@ -2894,7 +2903,7 @@ export async function applyTriageSplitInvoiceDirect({
               costMonth: Math.abs(nj.ofWhichRechgd) > 0.005 ? sanitizeFormulaInput(nj.costMonth || "") : "",
             },
           ],
-          useJobCostingCols: true,
+          useJobCostingCols: isJobCostingWriteTab,
         });
         if (!directFixedCreate?.handled || !directFixedCreate?.success) {
           return {

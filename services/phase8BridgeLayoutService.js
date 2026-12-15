@@ -55,6 +55,10 @@ import {
   parseVariableRetainerTag,
   toSheetDateFormat,
 } from "../utils/helpers.js";
+import {
+  isBudgetSalaryTemplateFormula,
+  isBudgetMakingUpCosTemplateFormula,
+} from "../utils/budgetCalcHelper.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/phase8BridgeLayoutService.js must never run in browser code.");
@@ -245,6 +249,74 @@ const BUDGET_COL_TO_FIELD = new Map([
   [3, "end_date"],
   [4, "delivery_pct"],
 ]);
+
+const BUDGET_PER_FY_EXTRA_SCALAR_COL_TO_FIELD = new Map([
+  [20, "name"],
+  [67, "equiv_or_pct"],
+  [68, "start_date"],
+  [69, "end_date"],
+  [70, "delivery_pct"],
+  [35, "name"],
+  [72, "equiv_or_pct"],
+  [73, "start_date"],
+  [74, "end_date"],
+  [75, "delivery_pct"],
+]);
+
+const CANONICAL_OUTGOINGS_TEMPLATE_ROWS = new Set([111, 225, 226, 238]);
+const MONTHLY_48_COL_SET_LAYOUT = new Set(MONTHLY_48_COLS);
+
+/**
+ * Returns true if `formulaStr` at `colKey` on `tabName` is a canonical positional
+ * column-template formula bound to a fixed sheet column (`6..47` or `5,71,76`)
+ * rather than a calendar `YYYY-MM` user formula.
+ */
+export function isCanonicalPositionalMonthlyFormula(tabName, record, colKey, formulaStr) {
+  if (typeof formulaStr !== "string" || !formulaStr.trim().startsWith("=")) return false;
+  const cleanKey = String(colKey || "").trim();
+  if (!cleanKey || cleanKey.startsWith("_") || cleanKey.startsWith("fg:")) return false;
+
+  if (tabName === "Outgoings") {
+    const c = /^\d+$/.test(cleanKey) ? parseInt(cleanKey, 10) : NaN;
+    if (!MONTHLY_48_COL_SET_LAYOUT.has(c)) return false;
+    const rn = Number(record?.sheet_row_num);
+    return CANONICAL_OUTGOINGS_TEMPLATE_ROWS.has(rn) || Boolean(record?.is_system_row);
+  }
+
+  if (tabName === "Budget") {
+    const rn = Number(record?.sheet_row_num);
+    const sec = String(record?.section || "").trim().toLowerCase();
+    if (cleanKey === "5" || cleanKey === "71" || cleanKey === "76") {
+      return sec === "salary" || (Number.isInteger(rn) && rn >= 58 && rn <= 112);
+    }
+    const c = /^\d+$/.test(cleanKey) ? parseInt(cleanKey, 10) : NaN;
+    if (!MONTHLY_48_COL_SET_LAYOUT.has(c)) return false;
+    if (rn === 142 || sec === "making_up_cos") {
+      return isBudgetMakingUpCosTemplateFormula(formulaStr) || /\$?(?:B|BP|BU)\$?142\b/i.test(formulaStr);
+    }
+    if (sec === "salary" || (Number.isInteger(rn) && rn >= 58 && rn <= 112)) {
+      return isBudgetSalaryTemplateFormula(formulaStr);
+    }
+    return false;
+  }
+
+  if (tabName === "NBtoFind") {
+    const colon = cleanKey.indexOf(":");
+    if (colon <= 0) return false;
+    const r0 = parseInt(cleanKey.slice(0, colon), 10);
+    const c0 = parseInt(cleanKey.slice(colon + 1), 10);
+    if (!MONTHLY_48_COL_SET_LAYOUT.has(c0)) return false;
+    if (r0 === 11) {
+      return /^=\s*if\s*\(\s*\$?A12\s*=\s*"Yes"\s*,\s*Budget!/i.test(formulaStr.trim());
+    }
+    if (r0 === 19) {
+      return /^=\s*if\s*\(\s*\$?A21\s*=\s*0\s*,/i.test(formulaStr.trim());
+    }
+    return false;
+  }
+
+  return false;
+}
 
 const NBTF_ROW_TO_KEY = new Map([
   [2, "manual_revenue_targets"],
@@ -877,6 +949,9 @@ export function splitEntityFormulasAndNotes({
 
     const mapColToSemanticField = (colIdx) => {
       if (scalarMap.has(colIdx)) return scalarMap.get(colIdx);
+      if (entityType === "budget_item" && BUDGET_PER_FY_EXTRA_SCALAR_COL_TO_FIELD.has(colIdx)) {
+        return BUDGET_PER_FY_EXTRA_SCALAR_COL_TO_FIELD.get(colIdx);
+      }
       if (colToYm instanceof Map && colToYm.has(colIdx)) {
         return `ym:${colToYm.get(colIdx)}`;
       }
@@ -884,7 +959,7 @@ export function splitEntityFormulasAndNotes({
     };
 
     for (const [k, v] of Object.entries(rawFormulas)) {
-      if (PROTOTYPE_KEYS.has(k)) continue;
+      if (PROTOTYPE_KEYS.has(k) || k.startsWith("_")) continue;
       if (k.startsWith("fg:")) {
         sheetCellFormulas[k] = v;
         continue;
@@ -935,7 +1010,7 @@ export function splitEntityFormulasAndNotes({
 
   if (entityType === "nb_to_find") {
     for (const [k, v] of Object.entries(rawFormulas)) {
-      if (PROTOTYPE_KEYS.has(k)) continue;
+      if (PROTOTYPE_KEYS.has(k) || k.startsWith("_")) continue;
       if (k.startsWith("fg:")) {
         sheetCellFormulas[k] = v;
         continue;

@@ -34,6 +34,7 @@ import {
   isPerFyBudgetSection,
   isBudgetSalaryTemplateFormula,
   isBudgetMakingUpCosTemplateFormula,
+  resolveMakingUpCosPctForFy,
 } from "../../utils/budgetCalcHelper.js";
 
 if (typeof window !== "undefined") {
@@ -754,8 +755,17 @@ export function reconstructBridgeInputsTabFromBundle(
       for (let c = 0; c <= 4; c++) {
         const k = String(c);
         const hasRaw = Object.prototype.hasOwnProperty.call(rawScalars, k);
-        const val = hasRaw ? rawScalars[k] : useScalarFallback ? scalarFallback[c] : "";
-        if (isNonEmptyCell_(val)) setGridCellDirect_(valuesGrid, r0, scalarTargetCol(c), val);
+        let val = hasRaw ? rawScalars[k] : useScalarFallback ? scalarFallback[c] : "";
+        if (perFy && it.section === "making_up_cos" && c === 1) {
+          val = resolveMakingUpCosPctForFy(it, fyStartYms[0] || "", true);
+        }
+        if (isNonEmptyCell_(val) || (perFy && it.section === "making_up_cos" && c === 1)) {
+          setGridCellDirect_(valuesGrid, r0, scalarTargetCol(c), val);
+        }
+      }
+      if (perFy && it.section === "making_up_cos") {
+        setGridCellDirect_(valuesGrid, r0, 67, resolveMakingUpCosPctForFy(it, fyStartYms[1] || "", true));
+        setGridCellDirect_(valuesGrid, r0, 72, resolveMakingUpCosPctForFy(it, fyStartYms[2] || "", true));
       }
 
       const activeMonthCols = isPerFyItem

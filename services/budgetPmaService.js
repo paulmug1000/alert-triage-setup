@@ -933,21 +933,50 @@ export async function saveBudgetBatch({
         }
       }
 
-      applyNormalizedCellWrite_(st.rawScalars, st.customFormulas, String(cIdx), "Budget", r0, cIdx, valToWrite);
-      if (cIdx === 0) {
-        st.updatePatch.name = String(st.rawScalars["0"] ?? valToWrite).trim();
-      } else if (cIdx === 1) {
-        if (section === "salary") st.updatePatch.equiv_salary = parseNumericOrDefault_(st.rawScalars["1"], 0);
-        else if (section === "making_up_cos") st.updatePatch.making_up_cos_pct = parseDeliveryFraction_(st.rawScalars["1"], 0);
-      } else if (cIdx === 2 && section === "salary") {
-        st.updatePatch.start_date = formatBudgetDateDMmmYy(formatExcelSerialOrDateText_(st.rawScalars["2"] ?? ""));
-      } else if (cIdx === 3 && section === "salary") {
-        st.updatePatch.end_date = formatBudgetDateDMmmYy(formatExcelSerialOrDateText_(st.rawScalars["3"] ?? ""));
-      } else if (cIdx === 4) {
-        const clearedDel = !Object.prototype.hasOwnProperty.call(st.rawScalars, "4") && String(valToWrite ?? "").trim() === "";
-        st.updatePatch.delivery_pct = clearedDel
-          ? 0
-          : parseDeliveryFraction_(st.rawScalars["4"] ?? valToWrite, st.existing.delivery_pct ?? 0);
+      const isMakingUpCosTargetEdit = (section === "making_up_cos" || effRowNum === 142) && cIdx === 1;
+      if (isMakingUpCosTargetEdit && perFyEnabled) {
+        const mappedOrigin = Number.isInteger(u.origColIdx) ? mapBudgetColToCanonicalScalar(u.origColIdx) : null;
+        const targetFyIdx = Number.isInteger(mappedOrigin?.fyIdx) ? mappedOrigin.fyIdx : fyCtx.cleanFyIdx;
+        const targetFyYm = fyCtx.fyStartYms[targetFyIdx] || "";
+        const newFrac = parseDeliveryFraction_(valToWrite, 0);
+        if (targetFyYm) {
+          const prevDefaultFrac = parseDeliveryFraction_(
+            st.existing.making_up_cos_pct ?? st.existing.raw_scalars?.["1"] ?? 0,
+            0
+          );
+          const nextPctByFy =
+            st.rawScalars._pctByFy && typeof st.rawScalars._pctByFy === "object"
+              ? { ...st.rawScalars._pctByFy }
+              : {};
+          for (const fyYm of fyCtx.fyStartYms || []) {
+            if (fyYm && !Object.prototype.hasOwnProperty.call(nextPctByFy, fyYm)) {
+              nextPctByFy[fyYm] = prevDefaultFrac;
+            }
+          }
+          nextPctByFy[targetFyYm] = newFrac;
+          st.rawScalars._pctByFy = nextPctByFy;
+        }
+        if (targetFyIdx === 0 || !targetFyYm) {
+          applyNormalizedCellWrite_(st.rawScalars, st.customFormulas, String(cIdx), "Budget", r0, cIdx, valToWrite);
+          st.updatePatch.making_up_cos_pct = newFrac;
+        }
+      } else {
+        applyNormalizedCellWrite_(st.rawScalars, st.customFormulas, String(cIdx), "Budget", r0, cIdx, valToWrite);
+        if (cIdx === 0) {
+          st.updatePatch.name = String(st.rawScalars["0"] ?? valToWrite).trim();
+        } else if (cIdx === 1) {
+          if (section === "salary") st.updatePatch.equiv_salary = parseNumericOrDefault_(st.rawScalars["1"], 0);
+          else if (section === "making_up_cos") st.updatePatch.making_up_cos_pct = parseDeliveryFraction_(st.rawScalars["1"], 0);
+        } else if (cIdx === 2 && section === "salary") {
+          st.updatePatch.start_date = formatBudgetDateDMmmYy(formatExcelSerialOrDateText_(st.rawScalars["2"] ?? ""));
+        } else if (cIdx === 3 && section === "salary") {
+          st.updatePatch.end_date = formatBudgetDateDMmmYy(formatExcelSerialOrDateText_(st.rawScalars["3"] ?? ""));
+        } else if (cIdx === 4) {
+          const clearedDel = !Object.prototype.hasOwnProperty.call(st.rawScalars, "4") && String(valToWrite ?? "").trim() === "";
+          st.updatePatch.delivery_pct = clearedDel
+            ? 0
+            : parseDeliveryFraction_(st.rawScalars["4"] ?? valToWrite, st.existing.delivery_pct ?? 0);
+        }
       }
       if (section === "salary" && (cIdx === 1 || cIdx === 2 || cIdx === 3)) {
         for (const mc of MONTHLY_36_COLS) {
@@ -1862,6 +1891,44 @@ export function healPoisonedSalaryRuleCellsForRow_({
 }
 
 /**
+ * Strips matching `_salaryRuleCells` entries (by month column band and optional sheetRow)
+ * and marks them in `_prevSalaryRuleCells` so concurrent Bridge syncs do not push stale
+ * rule overrides before recalculation completes.
+ */
+function pruneBudgetSalaryRuleCells_(budgetRollups, { monthCols = null, sheetRow = null } = {}) {
+  const prevRuleCells =
+    budgetRollups?._salaryRuleCells && typeof budgetRollups._salaryRuleCells === "object"
+      ? budgetRollups._salaryRuleCells
+      : null;
+  if (!prevRuleCells) {
+    return { changed: false, nextRuleCells: undefined, nextPrevRuleCells: undefined };
+  }
+  const colSet = Array.isArray(monthCols) && monthCols.length > 0 ? new Set(monthCols.map(Number)) : null;
+  const targetRn = Number.isInteger(sheetRow) ? sheetRow : null;
+  const nextRuleCells = {};
+  const nextPrevRuleCells =
+    budgetRollups?._prevSalaryRuleCells && typeof budgetRollups._prevSalaryRuleCells === "object"
+      ? { ...budgetRollups._prevSalaryRuleCells }
+      : {};
+  let changed = false;
+  for (const [rcKey, rcVal] of Object.entries(prevRuleCells)) {
+    if (PROTOTYPE_KEYS.has(rcKey)) continue;
+    const [rStr, cStr] = rcKey.split(":");
+    const rNum = Number(rStr);
+    const cNum = Number(cStr);
+    const matchesRow = targetRn === null || rNum === targetRn;
+    const matchesCol = !colSet || colSet.has(cNum);
+    if (matchesRow && matchesCol) {
+      nextPrevRuleCells[rcKey] = true;
+      changed = true;
+    } else {
+      nextRuleCells[rcKey] = rcVal;
+    }
+  }
+  return { changed, nextRuleCells, nextPrevRuleCells };
+}
+
+/**
  * Validates and persists salary increase rules to `pulse_nb_to_find.budget_rollups.salaryIncreaseRules`,
  * then recomputes Budget, downstream statements, and Sheet Bridge `_salaryRuleCells`.
  */
@@ -2601,14 +2668,21 @@ export async function applyPullLatestEmployees({
       });
     }
 
-    // Remap or prune budget_rollups.salaryIncreaseRules against the fresh employee roster
+    // Remap or prune budget_rollups.salaryIncreaseRules and stale _salaryRuleCells against the fresh employee roster
     const { data: nbRow, error: nbErr } = await supabase
       .from("pulse_nb_to_find")
       .select("id, budget_rollups")
       .eq("client_id", sbCtx.clientId)
       .maybeSingle();
-    if (!nbErr && nbRow?.id && Array.isArray(nbRow.budget_rollups?.salaryIncreaseRules)) {
-      const prevRules = nbRow.budget_rollups.salaryIncreaseRules;
+    if (
+      !nbErr &&
+      nbRow?.id &&
+      (Array.isArray(nbRow.budget_rollups?.salaryIncreaseRules) ||
+        (nbRow.budget_rollups?._salaryRuleCells && typeof nbRow.budget_rollups._salaryRuleCells === "object"))
+    ) {
+      const prevRules = Array.isArray(nbRow.budget_rollups.salaryIncreaseRules)
+        ? nbRow.budget_rollups.salaryIncreaseRules
+        : [];
       const nextRules = [];
       for (const r of prevRules) {
         if (!r || typeof r !== "object") continue;
@@ -2664,8 +2738,20 @@ export async function applyPullLatestEmployees({
           });
         }
       }
-      if (JSON.stringify(nextRules) !== JSON.stringify(prevRules)) {
-        const nextRollups = { ...nbRow.budget_rollups, salaryIncreaseRules: nextRules };
+      const prunedCells = pruneBudgetSalaryRuleCells_(nbRow.budget_rollups, {
+        monthCols: perFyEnabled ? fyCtx.monthCols : null,
+      });
+      if (JSON.stringify(nextRules) !== JSON.stringify(prevRules) || prunedCells.changed) {
+        const nextRollups = {
+          ...nbRow.budget_rollups,
+          salaryIncreaseRules: nextRules,
+          ...(prunedCells.changed
+            ? {
+                _salaryRuleCells: prunedCells.nextRuleCells,
+                _prevSalaryRuleCells: prunedCells.nextPrevRuleCells,
+              }
+            : {}),
+        };
         await supabase
           .from("pulse_nb_to_find")
           .update({ budget_rollups: nextRollups, updated_at: new Date().toISOString() })
@@ -3899,10 +3985,16 @@ export async function deleteBudgetSalaryEmployee({
     .eq("id", target.id);
   if (delErr) throw new Error(`Failed removing budget salary entry: ${delErr.message}`);
 
-  // Clean up any salary increase rules targeting or excluding this employee
+  // Clean up any salary increase rules and cached _salaryRuleCells targeting or excluding this employee
   const nbRow = perFyCtx?.nbRow || null;
-  if (nbRow?.id && Array.isArray(nbRow.budget_rollups?.salaryIncreaseRules)) {
-    const prevRules = nbRow.budget_rollups.salaryIncreaseRules;
+  if (
+    nbRow?.id &&
+    (Array.isArray(nbRow.budget_rollups?.salaryIncreaseRules) ||
+      (nbRow.budget_rollups?._salaryRuleCells && typeof nbRow.budget_rollups._salaryRuleCells === "object"))
+  ) {
+    const prevRules = Array.isArray(nbRow.budget_rollups.salaryIncreaseRules)
+      ? nbRow.budget_rollups.salaryIncreaseRules
+      : [];
     let rulesChanged = false;
     const nextRules = [];
     for (const r of prevRules) {
@@ -3934,8 +4026,21 @@ export async function deleteBudgetSalaryEmployee({
         }
       }
     }
-    if (rulesChanged) {
-      const nextRollups = { ...nbRow.budget_rollups, salaryIncreaseRules: nextRules };
+    const prunedCells = pruneBudgetSalaryRuleCells_(nbRow.budget_rollups, {
+      monthCols: perFyEnabled ? fyCtx.monthCols : null,
+      sheetRow: Number.isInteger(resolvedSheetRow) ? resolvedSheetRow : null,
+    });
+    if (rulesChanged || prunedCells.changed) {
+      const nextRollups = {
+        ...nbRow.budget_rollups,
+        salaryIncreaseRules: nextRules,
+        ...(prunedCells.changed
+          ? {
+              _salaryRuleCells: prunedCells.nextRuleCells,
+              _prevSalaryRuleCells: prunedCells.nextPrevRuleCells,
+            }
+          : {}),
+      };
       await supabase
         .from("pulse_nb_to_find")
         .update({ budget_rollups: nextRollups, updated_at: new Date().toISOString() })

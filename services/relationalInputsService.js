@@ -36,6 +36,7 @@ import {
   isPerFyBudgetSection,
   isBudgetSalaryTemplateFormula,
   isBudgetMakingUpCosTemplateFormula,
+  resolveMakingUpCosPctForFy,
 } from "../utils/budgetCalcHelper.js";
 import {
   buildContractorBillNoteKey,
@@ -50,6 +51,7 @@ import {
   convertYmMapToColMap,
   convertSalariesColMapToSemanticMap,
   convertSalariesSemanticMapToColMap,
+  isCanonicalPositionalMonthlyFormula,
   splitEntityFormulasAndNotes,
 } from "./phase8BridgeLayoutService.js";
 import {
@@ -356,6 +358,7 @@ function buildHeaderYmLookupFromGrid_(tabName, valuesGrid = []) {
 }
 
 function resolveEntityColFormulasAndNotesSemanticFirst_(record, { tabName, fieldToCol, ymLookup, strictYmWindow = false }) {
+  const BUDGET_EXTRA_SCALAR_COLS = new Set([20, 35, 67, 68, 69, 70, 72, 73, 74, 75]);
   const isMonthlyColKey_ = (k) => {
     const raw = k.startsWith("fg:") ? k.slice(3) : k;
     const c = parseInt(raw, 10);
@@ -367,8 +370,10 @@ function resolveEntityColFormulasAndNotesSemanticFirst_(record, { tabName, field
   const customFormulas = {};
   if (record?.custom_formulas && typeof record.custom_formulas === "object") {
     for (const [k, v] of Object.entries(record.custom_formulas)) {
-      if (PROTOTYPE_KEYS.has(k)) continue;
-      if (strictYmWindow && isMonthlyColKey_(k)) continue;
+      if (PROTOTYPE_KEYS.has(k) || k.startsWith("_")) continue;
+      if (strictYmWindow && isMonthlyColKey_(k)) {
+        if (!isCanonicalPositionalMonthlyFormula(tabName, record, k, v)) continue;
+      }
       customFormulas[k] = v;
     }
   }
@@ -377,6 +382,14 @@ function resolveEntityColFormulasAndNotesSemanticFirst_(record, { tabName, field
     for (const [k, v] of Object.entries(record.cell_notes)) {
       if (PROTOTYPE_KEYS.has(k)) continue;
       if (strictYmWindow && isMonthlyColKey_(k)) continue;
+      if (
+        strictYmWindow &&
+        tabName === "Budget" &&
+        record?.fy_start_ym &&
+        BUDGET_EXTRA_SCALAR_COLS.has(parseInt(k, 10))
+      ) {
+        continue;
+      }
       cellNotes[k] = v;
     }
   }
@@ -404,6 +417,27 @@ function resolveEntityColFormulasAndNotesSemanticFirst_(record, { tabName, field
     }
     return null;
   };
+
+  const ymFormulasMeta = record?.custom_formulas?._ymFormulas;
+  if (ymFormulasMeta && typeof ymFormulasMeta === "object" && !Array.isArray(ymFormulasMeta)) {
+    for (const [ymKey, fVal] of Object.entries(ymFormulasMeta)) {
+      if (PROTOTYPE_KEYS.has(ymKey) || !isFormulaStr_(fVal)) continue;
+      const colIdx = mapSemanticKeyToCol(`ym:${ymKey}`);
+      if (Number.isInteger(colIdx)) {
+        customFormulas[String(colIdx)] = fVal;
+      }
+    }
+  }
+  const ymFgMeta = record?.custom_formulas?._ymFgOverrides;
+  if (ymFgMeta && typeof ymFgMeta === "object" && !Array.isArray(ymFgMeta)) {
+    for (const [ymKey, fgVal] of Object.entries(ymFgMeta)) {
+      if (PROTOTYPE_KEYS.has(ymKey)) continue;
+      const colIdx = mapSemanticKeyToCol(`ym:${ymKey}`);
+      if (Number.isInteger(colIdx)) {
+        customFormulas[`fg:${colIdx}`] = fgVal;
+      }
+    }
+  }
 
   const ff = record?.field_formulas && typeof record.field_formulas === "object" ? record.field_formulas : {};
   for (const [semKey, fVal] of Object.entries(ff)) {
@@ -774,7 +808,7 @@ function preserveOutOfWindowSemMap_(existingMap, nextInWindowMap, inWindowYmToCo
     let ym = null;
     if (/^\d{4}-\d{2}$/.test(k)) ym = k;
     else if (/^\d{4}-\d{2}:/.test(k)) ym = k.slice(0, 7);
-    else if (/^ym:\d{4}-\d{2}$/.test(k)) ym = k.slice(3);
+    else if (/^ym:\d{4}-\d{2}(?::|$)/.test(k)) ym = k.slice(3, 10);
     if (ym && !inWinKeys.has(ym)) {
       out[k] = v;
     }
@@ -1661,12 +1695,14 @@ export function projectNbToFindRecordToGrid({
     const rawCellNotes = record.cell_notes && typeof record.cell_notes === "object" ? record.cell_notes : {};
     const customFormulas = {};
     for (const [k, v] of Object.entries(rawCustomFormulas)) {
-      if (PROTOTYPE_KEYS.has(k)) continue;
+      if (PROTOTYPE_KEYS.has(k) || k.startsWith("_")) continue;
       if (strictYmWindow) {
         const cleanK = k.startsWith("fg:") ? k.slice(3) : k;
         const colon = cleanK.indexOf(":");
         const c0 = colon > 0 ? parseInt(cleanK.slice(colon + 1), 10) : -1;
-        if (MONTHLY_48_COL_SET.has(c0)) continue;
+        if (MONTHLY_48_COL_SET.has(c0) && !isCanonicalPositionalMonthlyFormula("NBtoFind", record, cleanK, v)) {
+          continue;
+        }
       }
       customFormulas[k] = v;
     }
@@ -1679,6 +1715,20 @@ export function projectNbToFindRecordToGrid({
       dc_calc_row: 19,
       use_nb_flags: 24,
     };
+    const nbYmFormulas = rawCustomFormulas?._ymFormulas;
+    if (nbYmFormulas && typeof nbYmFormulas === "object" && !Array.isArray(nbYmFormulas)) {
+      for (const [semKey, fVal] of Object.entries(nbYmFormulas)) {
+        if (PROTOTYPE_KEYS.has(semKey) || !isFormulaStr_(fVal)) continue;
+        const colon = semKey.indexOf(":");
+        if (colon <= 0) continue;
+        const rowOrKey = semKey.slice(0, colon);
+        const ymPart = semKey.slice(colon + 1);
+        const r0 = /^\d+$/.test(rowOrKey) ? parseInt(rowOrKey, 10) : NBTF_ROWKEY_TO_ROW0[rowOrKey];
+        if (!Number.isInteger(r0)) continue;
+        const c0 = ymPart === "setting" ? 0 : nbLookup?.ymToCol instanceof Map ? nbLookup.ymToCol.get(ymPart) : null;
+        if (Number.isInteger(c0)) customFormulas[`${r0}:${c0}`] = fVal;
+      }
+    }
     const ff = record.field_formulas && typeof record.field_formulas === "object" ? record.field_formulas : {};
     for (const [semKey, fVal] of Object.entries(ff)) {
       if (PROTOTYPE_KEYS.has(semKey) || !isFormulaStr_(fVal)) continue;
@@ -1702,7 +1752,13 @@ export function projectNbToFindRecordToGrid({
       const r0 = parseInt(k.slice(0, colon), 10);
       const c0 = parseInt(k.slice(colon + 1), 10);
       if (!Number.isInteger(r0) || !Number.isInteger(c0)) continue;
-      if (strictYmWindow && MONTHLY_48_COL_SET.has(c0)) continue;
+      if (
+        strictYmWindow &&
+        MONTHLY_48_COL_SET.has(c0) &&
+        !Object.prototype.hasOwnProperty.call(customFormulas, k)
+      ) {
+        continue;
+      }
       const val = Object.prototype.hasOwnProperty.call(rawCells, k) ? rawCells[k] : "";
       const fStr = Object.prototype.hasOwnProperty.call(customFormulas, k) ? customFormulas[k] : undefined;
       const fgOverride = Object.prototype.hasOwnProperty.call(customFormulas, `fg:${k}`) ? customFormulas[`fg:${k}`] : undefined;
@@ -2164,14 +2220,23 @@ export function projectBudgetItemsToGrid({
     for (let c = 0; c <= 4; c++) {
       const k = String(c);
       const hasRaw = Object.prototype.hasOwnProperty.call(rawScalars, k);
-      const val = hasRaw ? rawScalars[k] : useScalarFallback ? scalarFallback[c] : "";
+      let val = hasRaw ? rawScalars[k] : useScalarFallback ? scalarFallback[c] : "";
+      if (perFy && it.section === "making_up_cos" && c === 1) {
+        val = resolveMakingUpCosPctForFy(it, fyStartYms[0] || "", true);
+      }
       const fStr = Object.prototype.hasOwnProperty.call(customFormulas, k) ? customFormulas[k] : undefined;
       const fgOverride = Object.prototype.hasOwnProperty.call(customFormulas, `fg:${k}`) ? customFormulas[`fg:${k}`] : undefined;
       const nStr = Object.prototype.hasOwnProperty.call(cellNotes, k) ? cellNotes[k] : "";
       const targetC = scalarTargetCol(c);
-      if (hasRaw || isNonEmptyCell_(val) || isFormulaStr_(fStr) || fgOverride !== undefined || nStr) {
+      if (hasRaw || isNonEmptyCell_(val) || isFormulaStr_(fStr) || fgOverride !== undefined || nStr || (perFy && it.section === "making_up_cos" && c === 1)) {
         writeCellToProjectedGrid_(valuesGrid, formulasGrid, notesGrid, r0, targetC, val, fStr, fgOverride, nStr);
       }
+    }
+    if (perFy && it.section === "making_up_cos") {
+      const fy1Pct = resolveMakingUpCosPctForFy(it, fyStartYms[1] || "", true);
+      const fy2Pct = resolveMakingUpCosPctForFy(it, fyStartYms[2] || "", true);
+      writeCellToProjectedGrid_(valuesGrid, formulasGrid, notesGrid, r0, 67, fy1Pct, undefined, undefined, "");
+      writeCellToProjectedGrid_(valuesGrid, formulasGrid, notesGrid, r0, 72, fy2Pct, undefined, undefined, "");
     }
 
     const activeMonthCols = isPerFyItem
@@ -2911,6 +2976,26 @@ async function reconcileRowBasedTable_(supabase, tableName, desiredRows, existin
             payload[jf] = preserveOutOfWindowSemMap_(prev[jf], payload[jf], options.inWindowYmToCol);
           }
         }
+        if (prev?.custom_formulas?._ymFormulas || prev?.custom_formulas?._ymFgOverrides) {
+          const nextCf = payload.custom_formulas && typeof payload.custom_formulas === "object"
+            ? { ...payload.custom_formulas }
+            : {};
+          if (prev.custom_formulas._ymFormulas) {
+            nextCf._ymFormulas = preserveOutOfWindowSemMap_(
+              prev.custom_formulas._ymFormulas,
+              nextCf._ymFormulas || {},
+              options.inWindowYmToCol
+            );
+          }
+          if (prev.custom_formulas._ymFgOverrides) {
+            nextCf._ymFgOverrides = preserveOutOfWindowSemMap_(
+              prev.custom_formulas._ymFgOverrides,
+              nextCf._ymFgOverrides || {},
+              options.inWindowYmToCol
+            );
+          }
+          payload.custom_formulas = nextCf;
+        }
       }
       resolvedRows.push(payload);
       if (forceFullUpsert || hasRecordChanged_(prev, payload, numericCols, jsonCols)) {
@@ -3199,7 +3284,7 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
         "field_notes",
       ],
       forceFullUpsert,
-      { inWindowYmToCol: salLookups?.Salaries?.ymToCol || null }
+      { inWindowYmToCol: salLookups?.Salaries?.baseYmToCol || salLookups?.Salaries?.ymToCol || null }
     );
     employeesCount = desired.length;
     deltaStats.employeesMutated = r.mutatedCount;

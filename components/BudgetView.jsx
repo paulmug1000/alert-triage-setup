@@ -201,8 +201,8 @@ export function isBudgetCellEditable(sheetRow, colIdx) {
   if (sheetRow >= 126 && sheetRow <= 140) {
     return colIdx === 0 || colIdx === 4 || colIdx === 20 || colIdx === 35 || colIdx === 70 || colIdx === 75 || isMonthCol;
   }
-  // Making up CoS: B142 (Col B = 1)
-  if (sheetRow === 142) return colIdx === 1;
+  // Making up CoS: B142 (Col B = 1), BP142 (Col BP = 67), BU142 (Col BU = 72)
+  if (sheetRow === 142) return colIdx === 1 || colIdx === 67 || colIdx === 72;
   // Other expenses: Rows 149-251, Cols A/E (0, 4), FY2 U/BS (20, 70), FY3 AJ/BX (35, 75) + months
   if (sheetRow >= 149 && sheetRow <= 251) {
     return colIdx === 0 || colIdx === 4 || colIdx === 20 || colIdx === 35 || colIdx === 70 || colIdx === 75 || isMonthCol;
@@ -866,11 +866,21 @@ export default function BudgetView({
     return budgetData?.budgetItemMetaByRow || {};
   }, [perFyListsEnabled, activeFyStartYm, selectedFyIdx, budgetData?.budgetItemMetaByFyAndRow, budgetData?.budgetItemMetaByRow]);
 
-  // Desired Making up CoS % from Cell B142 (sheetRow 142, colIdx 1 -> matrix[141][1])
+  // Desired Making up CoS % for active FY (`B142` for FY1, `BP142` for FY2, `BU142` for FY3)
+  const desCosColIdx = perFyListsEnabled ? activeMetaCols.equivCol : 1;
   const desCosPct = useMemo(() => {
-    const rawVal = matrix[141]?.[1]?.v;
+    const fyVal = matrix[141]?.[desCosColIdx]?.v;
+    const rawVal =
+      fyVal !== undefined && fyVal !== null && String(fyVal).trim() !== ""
+        ? fyVal
+        : matrix[141]?.[1]?.v;
     return parsePct(rawVal);
-  }, [matrix]);
+  }, [matrix, desCosColIdx]);
+
+  useEffect(() => {
+    setIsEditingCosTarget(false);
+    setCosTargetError("");
+  }, [selectedFyIdx]);
 
   const payrollTaxTable = useMemo(
     () => extractPayrollTaxTable(budgetData?.payrollTaxTable ? { default: budgetData.payrollTaxTable } : null),
@@ -5792,8 +5802,8 @@ export default function BudgetView({
                     marginLeft: "8px",
                   }}
                 >
-                  <span style={{ fontWeight: 600, color: "#7e22ce" }}>Making up CoS target{isSysAdmin ? " (B142)" : ""}:</span>
-                  {savingKey === "142_1" ? (
+                  <span style={{ fontWeight: 600, color: "#7e22ce" }}>Making up CoS target{isSysAdmin ? ` (${colIndexToLetter(desCosColIdx + 1)}142)` : ""}:</span>
+                  {savingKey === `142_${desCosColIdx}` ? (
                     <Spinner size={12} color="#7e22ce" />
                   ) : isAdmin && isEditingCosTarget ? (
                     <div style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
@@ -5833,7 +5843,7 @@ export default function BudgetView({
                             const rounded = Math.round(num * 100) / 100;
                             setCosTargetError("");
                             setIsEditingCosTarget(false);
-                            queueBatchSave([{ sheetRow: 142, colIdx: 1, value: `${rounded}%` }], [], { immediate: true });
+                            queueBatchSave([{ sheetRow: 142, colIdx: desCosColIdx, value: `${rounded}%` }], [], { immediate: true });
                           }}
                           style={{
                             width: "56px",
@@ -5856,11 +5866,7 @@ export default function BudgetView({
                     <button
                       type="button"
                       onClick={() => {
-                        const cur = matrix[141]?.[1]?.v;
-                        const cleaned = cur !== undefined && cur !== null && String(cur).trim() !== ""
-                          ? String(cur).replace(/[%\s,]/g, "").trim()
-                          : "0";
-                        const num = parseFloat(cleaned);
+                        const num = Math.round(desCosPct * 10000) / 100;
                         setCosTargetInput(Number.isFinite(num) ? String(num) : "0");
                         setCosTargetError("");
                         setIsEditingCosTarget(true);

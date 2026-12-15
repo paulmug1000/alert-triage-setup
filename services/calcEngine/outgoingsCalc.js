@@ -29,6 +29,7 @@ import {
   resolveEffectiveSalaryForMonth,
   isBudgetPerFyEnabled,
   filterSalaryIncreaseRulesForFy,
+  resolveMakingUpCosPctForFy,
 } from "../../utils/budgetCalcHelper.js";
 import {
   ISO_YM_RE,
@@ -425,7 +426,6 @@ export function computeBudgetModel({
     return r.section === "income" || r.section === "manual_income";
   });
 
-  const b142 = toNumOrZero(makingUpItem142?.making_up_cos_pct ?? makingUpItem142?.raw_scalars?.["1"] ?? 0);
   const del142 = toNumOrZero(makingUpItem142?.delivery_pct ?? 1);
   const del143 = toNumOrZero(contrItem143?.delivery_pct ?? 1);
   const del119 = toNumOrZero(divItem?.delivery_pct ?? 0.5);
@@ -661,6 +661,7 @@ export function computeBudgetModel({
     if (contr143Entry) contr143Entry.months[m] = r143Val;
 
     let r142 = 0;
+    const b142 = resolveMakingUpCosPctForFy(makingUpItem142, curFyStartYm, perFy);
     let r259 = 0;
     let r257 = 0;
     let r258 = 0;

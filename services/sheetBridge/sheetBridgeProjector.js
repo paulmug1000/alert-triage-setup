@@ -668,21 +668,15 @@ export async function projectRelationalTabsForBridge(
           for (const rn of allPerFyCandidateRows) {
             if (occupiedPerFyRows[fIdx].has(rn)) continue;
             const r0 = rn - 1;
-            const defs = budgetTemplateDefaultsForRow_(rn);
-            const clearDefaultForCol = (c) => {
-              if (c === meta.equivCol && defs.col1 !== undefined) return defs.col1;
-              if (c === meta.delCol && defs.col4 !== undefined) return defs.col4;
-              return "";
-            };
             for (const c of clearCols) {
               if (cleanBaseVals[r0] && c < cleanBaseVals[r0].length) {
                 if (typeof cleanBaseForms?.[r0]?.[c] !== "string" || !cleanBaseForms[r0][c].startsWith("=")) {
-                  cleanBaseVals[r0][c] = clearDefaultForCol(c);
+                  cleanBaseVals[r0][c] = "";
                 }
               }
               if (cleanBaseForms[r0] && c < cleanBaseForms[r0].length) {
                 if (typeof cleanBaseForms[r0][c] !== "string" || !cleanBaseForms[r0][c].startsWith("=")) {
-                  cleanBaseForms[r0][c] = clearDefaultForCol(c);
+                  cleanBaseForms[r0][c] = "";
                 }
               }
               delete cleanBaseNotes[`${r0}:${c}`];
@@ -802,6 +796,46 @@ export async function projectRelationalTabsForBridge(
             while (projected.formulasGrid[r0].length <= 75) projected.formulasGrid[r0].push("");
             projected.formulasGrid[r0][70] = `=E${rn}`;
             projected.formulasGrid[r0][75] = `=E${rn}`;
+          }
+          // Rewrite legacy FY1 column refs ($B-$F / $B$142) inside FY2/FY3 projected formulas so supaFormulas match healed Sheet formulas.
+          const perFySummaryRows0 = [112, 113, 141, 143, 144, 251, 252];
+          for (const r0 of perFySummaryRows0) {
+            const fRow = projected.formulasGrid?.[r0];
+            if (!Array.isArray(fRow)) continue;
+            for (let c0 = 21; c0 <= 47; c0++) {
+              if (c0 > 32 && c0 < 36) continue;
+              const f = fRow[c0];
+              if (typeof f !== "string" || !f.trim().startsWith("=")) continue;
+              const targetDelColL = c0 >= 36 ? "BX" : "BS";
+              let nextF = f.replace(
+                /(?<![A-Z0-9_!])(\$?)E(\$?(?:58|112|126|141|143|149|251)\b)/gi,
+                (_, d1, rowPart) => `${d1}${targetDelColL}${rowPart}`
+              );
+              if (r0 === 141) {
+                const targetPctColL = c0 >= 36 ? "BU" : "BP";
+                nextF = nextF.replace(
+                  /(?<![A-Z0-9_!])(\$?)B(\$?142\b)/gi,
+                  (_, d1, rowPart) => `${d1}${targetPctColL}${rowPart}`
+                );
+              }
+              if (nextF !== f) fRow[c0] = nextF;
+            }
+          }
+          for (let r0 = 57; r0 <= 111; r0++) {
+            const fRow = projected.formulasGrid?.[r0];
+            if (!Array.isArray(fRow)) continue;
+            const rNum = r0 + 1;
+            const salRe = new RegExp(`(?<![A-Z0-9_!])(\\$?)([B-F])(\\$?${rNum}\\b)`, "gi");
+            for (let c0 = 21; c0 <= 47; c0++) {
+              if (c0 > 32 && c0 < 36) continue;
+              const f = fRow[c0];
+              if (typeof f !== "string" || !isBudgetSalaryTemplateFormula(f, rNum)) continue;
+              const colMap = c0 >= 36
+                ? { B: "BU", C: "BV", D: "BW", E: "BX", F: "BY" }
+                : { B: "BP", C: "BQ", D: "BR", E: "BS", F: "BT" };
+              const nextF = f.replace(salRe, (_, d1, colL, rowPart) => `${d1}${colMap[colL.toUpperCase()]}${rowPart}`);
+              if (nextF !== f) fRow[c0] = nextF;
+            }
           }
         }
       }

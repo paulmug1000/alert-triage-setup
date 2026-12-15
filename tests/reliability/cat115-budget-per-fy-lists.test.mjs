@@ -17,6 +17,7 @@ const {
   mapBudgetColToCanonicalScalar,
   shiftBudgetDateByYears,
   filterSalaryIncreaseRulesForFy,
+  resolveMakingUpCosPctForFy,
 } = await import("../../utils/budgetCalcHelper.js");
 
 const { computeBudgetModel } = await import("../../services/calcEngine/outgoingsCalc.js");
@@ -26,7 +27,7 @@ const { reconstructBridgeInputsTabFromBundle } = await import(
   "../../services/sheetBridge/sheetBridgeTabReconstructor.js"
 );
 const { projectRelationalTabForBridge } = await import("../../services/sheetBridge/sheetBridgeProjector.js");
-const { copyBudgetSectionFromPrevFy, applyPullLatestEmployees, importBudgetFySpreadsheet } = await import(
+const { copyBudgetSectionFromPrevFy, applyPullLatestEmployees, importBudgetFySpreadsheet, saveBudgetBatch } = await import(
   "../../services/budgetPmaService.js"
 );
 const { formatCellForDisplay } = await import("../../services/utils/sheetValueUtils.js");
@@ -1291,4 +1292,421 @@ test("Cat115-11: FY2/FY3 Del % formats as 100%/0% and importBudgetFySpreadsheet 
   assert.equal(crossFyRow.monthly_ym_values["2026-04"], 0, "Unlisted cross-FY row zeroed in target FY2");
   assert.equal(replacedRow.name, "Fresh FY2 Expense");
   assert.equal(replacedRow.monthly_ym_values["2026-04"], 500);
+});
+
+test("Cat115-12: Per-FY Making up CoS target % isolates B142/BP142/BU142, computes independent R142, and rewrites V142/AK142 Bridge formulas", async () => {
+  assert.equal(
+    resolveMakingUpCosPctForFy({ making_up_cos_pct: 0.45, raw_scalars: { "1": 0.45 } }, "2026-04", true),
+    0.45,
+    "Falls back to making_up_cos_pct when _pctByFy absent"
+  );
+  const sampleItem = {
+    making_up_cos_pct: 0.3,
+    raw_scalars: { "1": "30%", _pctByFy: { "2025-04": 0.3, "2026-04": 0.6, "2027-04": 0 } },
+  };
+  assert.equal(resolveMakingUpCosPctForFy(sampleItem, "2025-04", true), 0.3);
+  assert.equal(resolveMakingUpCosPctForFy(sampleItem, "2026-04", true), 0.6);
+  assert.equal(resolveMakingUpCosPctForFy(sampleItem, "2027-04", true), 0);
+
+  const cal = computeFyCalendar("1-Apr-25", { fyCount: 3 });
+  const revMonthly = {};
+  for (let m = 0; m < 36; m++) revMonthly[cal.months[m].ym] = 10000;
+  const budModel = computeBudgetModel({
+    budgetItems: [
+      { id: makeSyntheticUuid(11541), section: "revenue", sheet_row_num: 5, name: "Confirmed revenue", monthly_ym_values: revMonthly },
+      { id: makeSyntheticUuid(11542), section: "making_up_cos", sheet_row_num: 142, name: "Making up CoS", delivery_pct: 1, making_up_cos_pct: 0.3, raw_scalars: sampleItem.raw_scalars },
+    ],
+    tenantKeyInfo: { revenue_or_income_mode: "Revenue", direct_costs_mode: "Contractors", use_gross_profit_method: "Yes", profit_share_pct: 0, profit_share_accrual: "None" },
+    fyCalendar: cal,
+    perFyListsEnabled: true,
+  });
+  assert.equal(Math.round(budModel.rows.R142[0]), 3000, "FY1 Making up CoS uses 30%");
+  assert.equal(Math.round(budModel.rows.R142[12]), 6000, "FY2 Making up CoS uses 60%");
+  assert.equal(Math.round(budModel.rows.R142[24]), 0, "FY3 Making up CoS uses 0%");
+
+  const { supabase, clientId, clientName, masterSheetId, clientSheetId } = makePerFyTenantSetup({
+    clientIdNum: 11540,
+    clientName: "Cat115 MakingUpCoS",
+    rollups: { perFyListsEnabled: true },
+    budgetItems: [
+      {
+        id: makeSyntheticUuid(11543),
+        client_name: "Cat115 MakingUpCoS",
+        section: "making_up_cos",
+        sort_order: 142,
+        sheet_row_num: 142,
+        fy_start_ym: null,
+        name: "Making up CoS",
+        delivery_pct: 1,
+        making_up_cos_pct: 0.45,
+        raw_scalars: { "0": "Making up CoS", "1": 0.45, "4": 1 },
+      },
+    ],
+  });
+
+  // Edit FY2 BP142 (col 67) -> 60%
+  await saveBudgetBatch({
+    clientName,
+    clientSheetId,
+    masterSheetId,
+    fyIdx: 1,
+    fyStartYm: "2026-04",
+    updates: [{ sheetRow: 142, colIdx: 67, value: "60%" }],
+    isSysAdmin: true,
+  });
+  let { data: r142Row } = await supabase
+    .from("pulse_budget_items")
+    .select("making_up_cos_pct, raw_scalars")
+    .eq("client_id", clientId)
+    .eq("sheet_row_num", 142)
+    .single();
+  assert.deepEqual(r142Row.raw_scalars._pctByFy, { "2025-04": 0.45, "2026-04": 0.6, "2027-04": 0.45 });
+  assert.equal(r142Row.making_up_cos_pct, 0.45, "FY1 scalar remains unchanged when editing FY2 BP142");
+
+  // Edit FY1 B142 (col 1) -> 30%
+  await saveBudgetBatch({
+    clientName,
+    clientSheetId,
+    masterSheetId,
+    fyIdx: 0,
+    fyStartYm: "2025-04",
+    updates: [{ sheetRow: 142, colIdx: 1, value: "30%" }],
+    isSysAdmin: true,
+  });
+  ({ data: r142Row } = await supabase
+    .from("pulse_budget_items")
+    .select("making_up_cos_pct, raw_scalars")
+    .eq("client_id", clientId)
+    .eq("sheet_row_num", 142)
+    .single());
+  assert.deepEqual(r142Row.raw_scalars._pctByFy, { "2025-04": 0.3, "2026-04": 0.6, "2027-04": 0.45 });
+  assert.equal(r142Row.making_up_cos_pct, 0.3);
+
+  // Bridge formula rewrite for V142 & AK142 preserving KeyInfo!$B$15
+  const mkGrid = () => Array.from({ length: 145 }, () => new Array(77).fill(""));
+  const baselineValues = mkGrid();
+  const sheetValues = mkGrid();
+  const sheetFormulas = mkGrid();
+  const supaValues = mkGrid();
+  const supaFormulas = mkGrid();
+  supaValues[56][20] = "Name (FY2)";
+  supaValues[56][67] = "Equiv salary (FY2)";
+  sheetFormulas[141][21] = '=if(KeyInfo!$B$15="Income",(V$26*$B$142)-sumproduct(V126:V141*$E$126:$E$141),(V$10*$B$142)-sumproduct(V126:V141*$E$126:$E$141))';
+  sheetFormulas[141][36] = '=if(KeyInfo!$B$15="Income",(AK$26*$B$142)-sumproduct(AK126:AK141*$E$126:$E$141),(AK$10*$B$142)-sumproduct(AK126:AK141*$E$126:$E$141))';
+
+  const diffRes = computeThreeWayTabMerge({
+    tabName: "Budget",
+    baselineValues,
+    sheetValues,
+    sheetFormulas,
+    supaValues,
+    supaFormulas,
+    allowInbound: false,
+    directRelationalProjection: true,
+  });
+  const byA1 = new Map(diffRes.outboundCellChanges.map((ch) => [ch.cellA1, ch]));
+  assert.equal(
+    byA1.get("V142")?.to,
+    '=if(KeyInfo!$B$15="Income",(V$26*$BP$142)-sumproduct(V126:V141*$BS$126:$BS$141),(V$10*$BP$142)-sumproduct(V126:V141*$BS$126:$BS$141))'
+  );
+  assert.equal(
+    byA1.get("AK142")?.to,
+    '=if(KeyInfo!$B$15="Income",(AK$26*$BU$142)-sumproduct(AK126:AK141*$BX$126:$BX$141),(AK$10*$BU$142)-sumproduct(AK126:AK141*$BX$126:$BX$141))'
+  );
+});
+
+test("Cat115-13: Bug A (no V142/AK142 ping-pong) & Bug B (empty FY1 slots stay blank when FY2 uses row)", async () => {
+  // 1) Even when stale supaFormulas still has legacy $B$142 / $E$126:$E$141 and supaVal differs from baseline,
+  //    computeThreeWayTabMerge must NOT revert already-healed V142/AK142 sheet formulas back to $B$142.
+  const mkGrid = () => Array.from({ length: 145 }, () => new Array(77).fill(""));
+  const baselineValues = mkGrid();
+  const sheetValues = mkGrid();
+  const sheetFormulas = mkGrid();
+  const supaValues = mkGrid();
+  const supaFormulas = mkGrid();
+
+  sheetValues[56][20] = "Name";
+  sheetValues[56][67] = "Equiv salary";
+  supaValues[56][20] = "Name";
+  supaValues[56][67] = "Equiv salary";
+
+  baselineValues[141][21] = 100;
+  sheetValues[141][21] = 100;
+  supaValues[141][21] = 200; // simulated Making up CoS recalculation in Supabase
+  sheetFormulas[141][21] =
+    '=if(KeyInfo!$B$15="Income",(V$26*$BP$142)-sumproduct(V126:V141*$BS$126:$BS$141),(V$10*$BP$142)-sumproduct(V126:V141*$BS$126:$BS$141))';
+  sheetFormulas[141][36] =
+    '=if(KeyInfo!$B$15="Income",(AK$26*$BU$142)-sumproduct(AK126:AK141*$BX$126:$BX$141),(AK$10*$BU$142)-sumproduct(AK126:AK141*$BX$126:$BX$141))';
+  supaFormulas[141][21] =
+    '=if(KeyInfo!$B$15="Income",(V$26*$B$142)-sumproduct(V126:V141*$E$126:$E$141),(V$10*$B$142)-sumproduct(V126:V141*$E$126:$E$141))';
+  supaFormulas[141][36] =
+    '=if(KeyInfo!$B$15="Income",(AK$26*$B$142)-sumproduct(AK126:AK141*$E$126:$E$141),(AK$10*$B$142)-sumproduct(AK126:AK141*$E$126:$E$141))';
+
+  const noPingPong = computeThreeWayTabMerge({
+    tabName: "Budget",
+    baselineValues,
+    sheetValues,
+    sheetFormulas,
+    supaValues,
+    supaFormulas,
+    allowInbound: false,
+    directRelationalProjection: true,
+  });
+  const byA1 = new Map(noPingPong.outboundCellChanges.map((c) => [c.cellA1, c]));
+  assert.equal(byA1.get("V142"), undefined, "V142 must not ping-pong back to $B$142");
+  assert.equal(byA1.get("AK142"), undefined, "AK142 must not ping-pong back to $B$142");
+  assert.equal(noPingPong.mergedFormulas[141][21], sheetFormulas[141][21]);
+  assert.equal(noPingPong.mergedFormulas[141][36], sheetFormulas[141][36]);
+
+  // 2) projectRelationalTabForBridge:
+  //    - Leaves unoccupied FY1 cells blank ("") instead of 0/1 when FY2 occupies rows 59 & 126
+  //    - Emits rewritten per-FY formulas in formulas_grid for V142, AK142, and salary template V59
+  const { clientName, masterSheetId } = makePerFyTenantSetup({
+    clientIdNum: 11550,
+    clientName: "Cat115 Bridge Projector Fix",
+    rollups: { perFyListsEnabled: true },
+    budgetItems: [
+      {
+        id: makeSyntheticUuid(11551),
+        client_name: "Cat115 Bridge Projector Fix",
+        section: "salary",
+        sort_order: 58,
+        sheet_row_num: 58,
+        fy_start_ym: "2025-04",
+        name: "FY1 Emp Row58",
+        equiv_salary: 50000,
+        start_date: "1-Apr-25",
+        end_date: "",
+        delivery_pct: 1,
+        raw_scalars: { "0": "FY1 Emp Row58", "1": 50000, "2": "1-Apr-25", "3": "", "4": "100%" },
+      },
+      {
+        id: makeSyntheticUuid(11552),
+        client_name: "Cat115 Bridge Projector Fix",
+        section: "salary",
+        sort_order: 59,
+        sheet_row_num: 59,
+        fy_start_ym: "2026-04",
+        name: "FY2 Emp Row59",
+        equiv_salary: 60000,
+        start_date: "1-Apr-26",
+        end_date: "",
+        delivery_pct: 1,
+        custom_formulas: {
+          "21": '=if($B59=0,"",if(AND($C59<=V$1,OR($D59>V$1,$D59="")),$F59,""))',
+        },
+        raw_scalars: { "0": "FY2 Emp Row59", "1": 60000, "2": "1-Apr-26", "3": "", "4": "100%" },
+      },
+      {
+        id: makeSyntheticUuid(11553),
+        client_name: "Cat115 Bridge Projector Fix",
+        section: "contractor",
+        sort_order: 126,
+        sheet_row_num: 126,
+        fy_start_ym: "2026-04",
+        name: "FY2 Con Row126",
+        delivery_pct: 1,
+        monthly_ym_values: { "2026-04": 1000 },
+        raw_scalars: { "0": "FY2 Con Row126", "4": "100%" },
+      },
+      {
+        id: makeSyntheticUuid(11554),
+        client_name: "Cat115 Bridge Projector Fix",
+        section: "making_up_cos",
+        sort_order: 142,
+        sheet_row_num: 142,
+        fy_start_ym: null,
+        name: "Making up CoS",
+        making_up_cos_pct: 0.3,
+        delivery_pct: 1,
+        custom_formulas: {
+          "21": '=if(KeyInfo!$B$15="Income",(V$26*$B$142)-sumproduct(V126:V141*$E$126:$E$141),(V$10*$B$142)-sumproduct(V126:V141*$E$126:$E$141))',
+          "36": '=if(KeyInfo!$B$15="Income",(AK$26*$B$142)-sumproduct(AK126:AK141*$E$126:$E$141),(AK$10*$B$142)-sumproduct(AK126:AK141*$E$126:$E$141))',
+        },
+        raw_scalars: {
+          "0": "Making up CoS",
+          "1": 0.3,
+          "4": "100%",
+          _pctByFy: { "2025-04": 0.3, "2026-04": 0.6, "2027-04": 0 },
+        },
+      },
+    ],
+  });
+
+  const sbCtx = await resolveSupabaseSheetContext({ clientName, masterSheetId });
+  const projected = await projectRelationalTabForBridge(sbCtx, "Budget");
+  assert.equal(projected.values_grid[58]?.[1] ?? "", "", "Empty FY1 salary cell B59 must stay blank");
+  assert.equal(projected.values_grid[58]?.[4] ?? "", "", "Empty FY1 del% cell E59 must stay blank");
+  assert.equal(projected.values_grid[125]?.[4] ?? "", "", "Empty FY1 contractor del% E126 must stay blank");
+  assert.equal(projected.values_grid[58]?.[67], 60000, "FY2 BP59 populated");
+  assert.equal(projected.values_grid[125]?.[70], "100%", "FY2 BS126 populated");
+
+  assert.equal(
+    projected.formulas_grid[58]?.[21],
+    '=if($BP59=0,"", if(AND($BQ59<=V$1,OR($BR59>V$1,$BR59="")),$BT59,""))',
+    "Projected V59 formula uses $BP59..$BT59"
+  );
+  assert.equal(
+    projected.formulas_grid[141]?.[21],
+    '=if(KeyInfo!$B$15="Income",(V$26*$BP$142)-sumproduct(V126:V141*$BS$126:$BS$141),(V$10*$BP$142)-sumproduct(V126:V141*$BS$126:$BS$141))',
+    "Projected V142 formula uses $BP$142 and $BS$126:$BS$141"
+  );
+  assert.equal(
+    projected.formulas_grid[141]?.[36],
+    '=if(KeyInfo!$B$15="Income",(AK$26*$BU$142)-sumproduct(AK126:AK141*$BX$126:$BX$141),(AK$10*$BU$142)-sumproduct(AK126:AK141*$BX$126:$BX$141))',
+    "Projected AK142 formula uses $BU$142 and $BX$126:$BX$141"
+  );
+});
+
+test("Cat115-14: Bug C (_salaryRuleCells atomic cleanup) & Bug D (cleared employee preserves Google Sheet template formula)", async () => {
+  // 1) Clearing a Budget salary row must preserve $F/$BT/$BY template formulas on Google Sheet,
+  //    while still allowing numeric rule override formulas (AB58) to be restored back to $BT58.
+  const mkGrid = () => Array.from({ length: 65 }, () => new Array(77).fill(""));
+  const baselineValues = mkGrid();
+  const sheetValues = mkGrid();
+  const sheetFormulas = mkGrid();
+  const supaValues = mkGrid();
+  const supaFormulas = mkGrid();
+
+  sheetValues[56][20] = "Name";
+  sheetValues[56][67] = "Equiv salary";
+  supaValues[56][20] = "Name";
+  supaValues[56][67] = "Equiv salary";
+
+  // Cleared FY2 employee at row 59 (V59, col0=21): Sheet keeps template formula, Supabase employee deleted
+  const v59Template = '=if($BP59=0,"", if(AND($BQ59<=V$1,OR($BR59>V$1,$BR59="")),$BT59,""))';
+  sheetFormulas[58][21] = v59Template;
+  sheetValues[58][21] = 4838.52;
+  baselineValues[58][21] = 4838.52;
+  supaValues[58][20] = "";
+  supaValues[58][21] = "";
+  supaFormulas[58][21] = "";
+
+  // Overwritten FY2 employee at row 58 (AB58, col0=27): Sheet holds stale numeric rule formula, Supabase restores $BT58
+  sheetFormulas[57][27] = '=if($BP58=0,"", if(AND($BQ58<=AB$1,OR($BR58>AB$1,$BR58="")),7637.52,""))';
+  sheetValues[57][27] = 7637.52;
+  baselineValues[57][27] = 7637.52;
+  supaValues[57][20] = "Angie Passmore";
+  supaValues[57][27] = 3511.02;
+  supaFormulas[57][27] = '=if($BP58=0,"", if(AND($BQ58<=AB$1,OR($BR58>AB$1,$BR58="")),$BT58,""))';
+
+  const resMerge = computeThreeWayTabMerge({
+    tabName: "Budget",
+    baselineValues,
+    sheetValues,
+    sheetFormulas,
+    supaValues,
+    supaFormulas,
+    allowInbound: false,
+    directRelationalProjection: true,
+    authorizedRowReorder: { minRow0: 57, maxRow0: 111, expiresAt: new Date(Date.now() + 60000).toISOString() },
+  });
+  const byA1 = new Map(resMerge.outboundCellChanges.map((c) => [c.cellA1, c]));
+  assert.equal(byA1.get("V59"), undefined, "Cleared FY2 employee slot V59 must preserve Sheet template formula (zero outbound wipe)");
+  assert.equal(resMerge.mergedFormulas[58][21], v59Template, "mergedFormulas keeps V59 template formula intact");
+  assert.equal(resMerge.nextBaselineValues[58]?.[21] ?? "", "", "Baseline V59 resets cleanly to blank");
+  assert.equal(byA1.get("AB58")?.to, supaFormulas[57][27], "AB58 stale numeric rule formula is replaced with $BT58");
+  assert.equal(byA1.get("AB58")?.isFormula, true);
+
+  // 2) applyPullLatestEmployees overwriteAll on FY2 atomically prunes FY2 _salaryRuleCells into _prevSalaryRuleCells while preserving FY3
+  const bobFy2Id = makeSyntheticUuid(11561);
+  const bobFy3Id = makeSyntheticUuid(11562);
+  const { supabase, clientId, clientName, masterSheetId, clientSheetId } = makePerFyTenantSetup({
+    clientIdNum: 11560,
+    clientName: "Cat115 RuleCells Prune",
+    employees: [
+      {
+        id: makeSyntheticUuid(11563),
+        client_name: "Cat115 RuleCells Prune",
+        employee_name: "Actual Angie",
+        sort_order: 55,
+        equiv_salary: 36500,
+        start_date: "1-Jan-21",
+        end_date: "",
+        delivery_pct: 1,
+      },
+    ],
+    budgetItems: [
+      {
+        id: bobFy2Id,
+        client_name: "Cat115 RuleCells Prune",
+        section: "salary",
+        sort_order: 58,
+        sheet_row_num: 58,
+        fy_start_ym: "2026-04",
+        name: "Bob FY2",
+        equiv_salary: 72000,
+        start_date: "1-Apr-26",
+        end_date: "",
+        delivery_pct: 0.5,
+        raw_scalars: { "0": "Bob FY2", "1": 72000, "2": "1-Apr-26", "3": "", "4": "50%" },
+      },
+      {
+        id: bobFy3Id,
+        client_name: "Cat115 RuleCells Prune",
+        section: "salary",
+        sort_order: 58,
+        sheet_row_num: 58,
+        fy_start_ym: "2027-04",
+        name: "Bob FY3",
+        equiv_salary: 72000,
+        start_date: "1-Apr-27",
+        end_date: "",
+        delivery_pct: 0.5,
+        raw_scalars: { "0": "Bob FY3", "1": 72000, "2": "1-Apr-27", "3": "", "4": "50%" },
+      },
+    ],
+    rollups: {
+      perFyListsEnabled: true,
+      _salaryRuleCells: {
+        "58:27": 7637.52,
+        "58:42": 7637.52,
+      },
+      salaryIncreaseRules: [
+        {
+          id: makeSyntheticUuid(11564),
+          fyStartYm: "2027-04",
+          scope: "employee",
+          employeeId: bobFy3Id,
+          sheetRow: 58,
+          employeeName: "Bob FY3",
+          adjustmentType: "pct",
+          value: 10,
+          effectiveDate: "1-Oct-27",
+          enabled: true,
+        },
+      ],
+    },
+  });
+
+  await applyPullLatestEmployees({
+    clientName,
+    clientSheetId,
+    masterSheetId,
+    selectedFyIdx: 1,
+    fyStartYm: "2026-04",
+    overwriteAll: true,
+    updates: [],
+    additions: [
+      {
+        name: "Actual Angie",
+        equivSalary: 36500,
+        startDate: "1-Jan-21",
+        endDate: "",
+        deliveryPct: 100,
+      },
+    ],
+    removeSheetRows: [],
+    removeBudgetItemUuids: [],
+    userEmail: "test@pulse.local",
+  });
+
+  const { data: nbAfter } = await supabase
+    .from("pulse_nb_to_find")
+    .select("budget_rollups")
+    .eq("client_id", clientId)
+    .maybeSingle();
+  assert.equal(nbAfter?.budget_rollups?._salaryRuleCells?.["58:27"], undefined, "FY2 rule cell 58:27 pruned");
+  assert.equal(nbAfter?.budget_rollups?._prevSalaryRuleCells?.["58:27"], true, "FY2 rule cell 58:27 recorded in _prevSalaryRuleCells");
+  assert.notEqual(nbAfter?.budget_rollups?._salaryRuleCells?.["58:42"], undefined, "FY3 rule cell 58:42 preserved");
 });

@@ -191,6 +191,45 @@ export function isBudgetMakingUpCosTemplateFormula(formulaStr) {
   return /^=\s*if\s*\(\s*KeyInfo!\$?B\$?15\s*=\s*"Income"/i.test(formulaStr.trim());
 }
 
+/**
+ * Resolves the Making up CoS target % (as a decimal fraction 0..1) for a specific FY
+ * (`raw_scalars._pctByFy[fyStartYm]`), falling back to the legacy `making_up_cos_pct` / `B142` scalar.
+ */
+export function resolveMakingUpCosPctForFy(item, fyStartYm = "", perFyEnabled = false) {
+  const parsePctFrac = (val) => {
+    if (typeof val === "number") {
+      if (!Number.isFinite(val)) return 0;
+      const frac = val > 1 ? val / 100 : val;
+      return frac < 0 ? 0 : frac;
+    }
+    if (val === null || val === undefined || val === "") return 0;
+    const rawStr = String(val).trim();
+    if (!rawStr) return 0;
+    const hasPct = rawStr.includes("%");
+    const cleaned = rawStr.replace(/[£$€%,\s]/g, "");
+    if (!cleaned) return 0;
+    const n = Number(cleaned);
+    if (!Number.isFinite(n)) return 0;
+    const frac = hasPct || n > 1 ? n / 100 : n;
+    return frac < 0 ? 0 : frac;
+  };
+  const cleanFy = String(fyStartYm || "").trim();
+  if (perFyEnabled && /^\d{4}-\d{2}$/.test(cleanFy) && !PROTOTYPE_KEYS.has(cleanFy)) {
+    const map = item?.raw_scalars?._pctByFy;
+    if (
+      map &&
+      typeof map === "object" &&
+      Object.prototype.hasOwnProperty.call(map, cleanFy) &&
+      map[cleanFy] !== "" &&
+      map[cleanFy] !== null &&
+      map[cleanFy] !== undefined
+    ) {
+      return parsePctFrac(map[cleanFy]);
+    }
+  }
+  return parsePctFrac(item?.making_up_cos_pct ?? item?.raw_scalars?.["1"] ?? 0);
+}
+
 function utcYmdToSerial(year, month1, day = 1) {
   return Math.round((Date.UTC(year, month1 - 1, day) - EXCEL_EPOCH_UTC_MS) / MS_PER_DAY);
 }

@@ -177,8 +177,8 @@ export function isBudgetCellEditable(sheetRow, colIdx) {
   if (sheetRow >= 126 && sheetRow <= 140) {
     return colIdx === 0 || colIdx === 4 || colIdx === 20 || colIdx === 35 || colIdx === 70 || colIdx === 75 || isMonthCol;
   }
-  // Making up CoS: B142 (Col B = 1)
-  if (sheetRow === 142) return colIdx === 1;
+  // Making up CoS: B142 (Col B = 1), BP142 (Col BP = 67), BU142 (Col BU = 72)
+  if (sheetRow === 142) return colIdx === 1 || colIdx === 67 || colIdx === 72;
   // Other expenses: Rows 149-251, Cols A (0)/E (4)/U (20)/AJ (35)/BS (70)/BX (75) + months
   if (sheetRow >= 149 && sheetRow <= 251) {
     return colIdx === 0 || colIdx === 4 || colIdx === 20 || colIdx === 35 || colIdx === 70 || colIdx === 75 || isMonthCol;

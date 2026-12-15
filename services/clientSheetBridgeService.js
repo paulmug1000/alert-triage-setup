@@ -1110,7 +1110,7 @@ export function isCellInEditableBridgePosition(tabName, row0, col0, options = {}
       return col0 === 0 || col0 === 4 || col0 === 20 || col0 === 35 || col0 === 70 || col0 === 75 || isThreeYearMonthCol;
     }
     if (row0 === 141 || row0 === 142) {
-      return col0 === 1 || col0 === 70 || col0 === 75 || isThreeYearMonthCol;
+      return col0 === 1 || col0 === 67 || col0 === 70 || col0 === 72 || col0 === 75 || isThreeYearMonthCol;
     }
     if (row0 >= 148 && row0 <= 250) {
       return col0 === 0 || col0 === 4 || col0 === 20 || col0 === 35 || col0 === 70 || col0 === 75 || isThreeYearMonthCol;
@@ -1174,7 +1174,7 @@ export function isCellAllowedForOutboundBridgeWrite(
   const isPerFyBudgetSummaryFormulaHeal =
     tabName === "Budget" &&
     isNextFormula &&
-    (row0 === 112 || row0 === 113 || row0 === 143 || row0 === 144 || row0 === 251 || row0 === 252) &&
+    (row0 === 112 || row0 === 113 || row0 === 141 || row0 === 143 || row0 === 144 || row0 === 251 || row0 === 252) &&
     ((col0 >= 21 && col0 <= 32) || (col0 >= 36 && col0 <= 47));
   if (!isCellInEditableBridgePosition(tabName, row0, col0, options) && !isMissingBudgetColFFormulaHeal && !isPerFyBudgetSummaryFormulaHeal) {
     return false;
@@ -1466,14 +1466,21 @@ export function computeThreeWayTabMerge({
       const isPerFySummaryFormulaRewrite =
         isBudgetPerFyGrid &&
         isSheetFormula &&
-        (r === 112 || r === 113 || r === 143 || r === 144 || r === 251 || r === 252) &&
+        (r === 112 || r === 113 || r === 141 || r === 143 || r === 144 || r === 251 || r === 252) &&
         ((c >= 21 && c <= 32) || (c >= 36 && c <= 47));
       if (isPerFySummaryFormulaRewrite) {
         const targetDelColL = c >= 36 ? "BX" : "BS";
-        const rewrittenSumFormula = sheetForm.replace(
+        let rewrittenSumFormula = sheetForm.replace(
           /(?<![A-Z0-9_!])(\$?)E(\$?(?:58|112|126|141|143|149|251)\b)/gi,
           (_, d1, rowPart) => `${d1}${targetDelColL}${rowPart}`
         );
+        if (r === 141) {
+          const targetPctColL = c >= 36 ? "BU" : "BP";
+          rewrittenSumFormula = rewrittenSumFormula.replace(
+            /(?<![A-Z0-9_!])(\$?)B(\$?142\b)/gi,
+            (_, d1, rowPart) => `${d1}${targetPctColL}${rowPart}`
+          );
+        }
         if (rewrittenSumFormula !== sheetForm) {
           outboundCellChanges.push({
             tabName,
@@ -1486,6 +1493,11 @@ export function computeThreeWayTabMerge({
           });
           mergedFormulas[r][c] = rewrittenSumFormula;
           nextBaseRow[c] = supaVal !== "" ? supaVal : sheetVal;
+          continue;
+        } else {
+          // Sheet formula is already rewritten to the FY-specific column; keep it even if supaForm holds legacy $E/$B$142.
+          mergedFormulas[r][c] = sheetForm;
+          nextBaseRow[c] = sheetVal;
           continue;
         }
       }
@@ -1577,6 +1589,26 @@ export function computeThreeWayTabMerge({
         (!formulaOverrideEntry.formula ||
           String(sheetForm || "").trim() === String(formulaOverrideEntry.formula).trim())
       );
+      const budgetSalNameColForEmpty = isBudgetPerFyGrid ? (c >= 36 ? 35 : c >= 21 ? 20 : 0) : 0;
+      const isPreservedClearedBudgetSalaryTemplateFormula =
+        directRelationalProjection &&
+        tabName === "Budget" &&
+        r >= 57 &&
+        r <= 111 &&
+        c >= 6 &&
+        isSheetFormula &&
+        !isSupaFormula &&
+        !isAuthorizedFormulaOverride &&
+        String(supaVal ?? "").trim() === "" &&
+        !String(uRow[budgetSalNameColForEmpty] ?? "").trim() &&
+        isBudgetSalaryTemplateFormula(sheetForm) &&
+        /\$?(?:F|BT|BY)\d+/i.test(sheetForm);
+      if (isPreservedClearedBudgetSalaryTemplateFormula) {
+        mergedValues[r][c] = "";
+        mergedFormulas[r][c] = sheetForm;
+        nextBaseRow[c] = "";
+        continue;
+      }
       const isAuthorizedReorderEditableFormulaCell = Boolean(
         authorizedRowReorder &&
         isEditablePos &&
@@ -4315,11 +4347,39 @@ export async function checkAndSyncClientSheetBridge(
   const effectiveMode = mode === "live" ? "live" : "dry_run";
   const key = normalizeKey_(ctx.clientName);
 
-  if (_inFlightBridgeByClient.has(key)) {
-    return await _inFlightBridgeByClient.get(key);
-  }
-
   const wantsOutboundOuter = direction === "outbound" || direction === "both";
+
+  if (_inFlightBridgeByClient.has(key)) {
+    const callerArrivedAt = Date.now();
+    const existingInFlight = _inFlightBridgeByClient.get(key);
+    if (
+      wantsOutboundOuter &&
+      effectiveMode === "live" &&
+      _rerunDepth === 0 &&
+      (existingInFlight?._startedAt || 0) <= callerArrivedAt
+    ) {
+      if (redisClient?.isOpen) {
+        const dirtyToPreserve =
+          Array.isArray(dirtyTabsHint) && dirtyTabsHint.length > 0
+            ? dirtyTabsHint.filter((t) => BRIDGE_ALL_SYNCED_TABS.includes(t))
+            : BRIDGE_ALL_SYNCED_TABS;
+        markBridgeDirtyTabsInRedis_(key, dirtyToPreserve, { bumpSeq: true, markRerun: true });
+      }
+      await existingInFlight.catch(() => {});
+      const nextInFlight = _inFlightBridgeByClient.get(key);
+      if (nextInFlight && (nextInFlight._startedAt || 0) >= callerArrivedAt) {
+        return await nextInFlight;
+      }
+      return await checkAndSyncClientSheetBridge(ctx.clientName, {
+        direction,
+        force,
+        allowDryRunApplyInbound,
+        dirtyTabsHint,
+        _rerunDepth: 1,
+      });
+    }
+    return await existingInFlight;
+  }
 
   const runPromise = (async () => {
     const requireRedisLock = effectiveMode === "live" && wantsOutboundOuter;
@@ -5524,6 +5584,7 @@ export async function checkAndSyncClientSheetBridge(
     }
   })();
 
+  runPromise._startedAt = Date.now();
   _inFlightBridgeByClient.set(key, runPromise);
   let res;
   try {

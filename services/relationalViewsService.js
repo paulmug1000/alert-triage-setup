@@ -989,19 +989,68 @@ export async function updateViewCellDirect({
       ) {
         normalizedSafeValue = toSheetDateFormat(safeValue.trim()) || safeValue.trim();
       }
-      applyNormalizedCellWrite_(rawScalars, customFormulas, String(effColIdx), "Budget", r0, effColIdx, normalizedSafeValue);
-      if (effColIdx === 0) {
-        updatePatch.name = String(rawScalars["0"] ?? normalizedSafeValue).trim();
-      } else if (effColIdx === 1) {
-        if (existing.section === "salary") updatePatch.equiv_salary = parseNumericOrDefault_(rawScalars["1"], 0);
-        else if (existing.section === "making_up_cos") updatePatch.making_up_cos_pct = parseDeliveryFraction_(rawScalars["1"], 0);
-      } else if (effColIdx === 2 && existing.section === "salary") {
-        updatePatch.start_date = formatBudgetDateDMmmYy(formatExcelSerialOrDateText_(rawScalars["2"] ?? ""));
-      } else if (effColIdx === 3 && existing.section === "salary") {
-        updatePatch.end_date = formatBudgetDateDMmmYy(formatExcelSerialOrDateText_(rawScalars["3"] ?? ""));
-      } else if (effColIdx === 4) {
-        const clearedDel = !Object.prototype.hasOwnProperty.call(rawScalars, "4") && String(normalizedSafeValue ?? "").trim() === "";
-        updatePatch.delivery_pct = clearedDel ? 0 : parseDeliveryFraction_(rawScalars["4"] ?? normalizedSafeValue, existing.delivery_pct ?? 0);
+      const isMakingUpCosTarget = (existing.section === "making_up_cos" || effRowNum === 142) && effColIdx === 1;
+      if (isMakingUpCosTarget) {
+        const fyStartYms = [
+          String(ymLookups?.Budget?.colToYm?.get(6) || "").trim(),
+          String(ymLookups?.Budget?.colToYm?.get(21) || "").trim(),
+          String(ymLookups?.Budget?.colToYm?.get(36) || "").trim(),
+        ];
+        let perFyEnabled = Boolean(
+          (scalarMapped && scalarMapped.fyIdx > 0) ||
+          (rawScalars._pctByFy && typeof rawScalars._pctByFy === "object")
+        );
+        if (!perFyEnabled) {
+          const [nbRes, budFlagRes] = await Promise.all([
+            supabase.from("pulse_nb_to_find").select("budget_rollups").eq("client_id", sbCtx.clientId).maybeSingle(),
+            supabase.from("pulse_budget_items").select("id").eq("client_id", sbCtx.clientId).not("fy_start_ym", "is", null).limit(1),
+          ]);
+          perFyEnabled =
+            nbRes.data?.budget_rollups?.perFyListsEnabled === true ||
+            (Array.isArray(budFlagRes.data) && budFlagRes.data.length > 0);
+        }
+        const targetFyIdx = scalarMapped?.fyIdx ?? 0;
+        const targetFyYm = fyStartYms[targetFyIdx] || "";
+        const newFrac = parseDeliveryFraction_(normalizedSafeValue, 0);
+        if (perFyEnabled && targetFyYm) {
+          const prevDefaultFrac = parseDeliveryFraction_(
+            existing.making_up_cos_pct ?? existing.raw_scalars?.["1"] ?? 0,
+            0
+          );
+          const nextPctByFy =
+            rawScalars._pctByFy && typeof rawScalars._pctByFy === "object"
+              ? { ...rawScalars._pctByFy }
+              : {};
+          for (const fyYm of fyStartYms) {
+            if (fyYm && !Object.prototype.hasOwnProperty.call(nextPctByFy, fyYm)) {
+              nextPctByFy[fyYm] = prevDefaultFrac;
+            }
+          }
+          nextPctByFy[targetFyYm] = newFrac;
+          rawScalars._pctByFy = nextPctByFy;
+          if (targetFyIdx === 0) {
+            applyNormalizedCellWrite_(rawScalars, customFormulas, "1", "Budget", r0, 1, normalizedSafeValue);
+            updatePatch.making_up_cos_pct = newFrac;
+          }
+        } else {
+          applyNormalizedCellWrite_(rawScalars, customFormulas, String(effColIdx), "Budget", r0, effColIdx, normalizedSafeValue);
+          updatePatch.making_up_cos_pct = newFrac;
+        }
+      } else {
+        applyNormalizedCellWrite_(rawScalars, customFormulas, String(effColIdx), "Budget", r0, effColIdx, normalizedSafeValue);
+        if (effColIdx === 0) {
+          updatePatch.name = String(rawScalars["0"] ?? normalizedSafeValue).trim();
+        } else if (effColIdx === 1) {
+          if (existing.section === "salary") updatePatch.equiv_salary = parseNumericOrDefault_(rawScalars["1"], 0);
+          else if (existing.section === "making_up_cos") updatePatch.making_up_cos_pct = parseDeliveryFraction_(rawScalars["1"], 0);
+        } else if (effColIdx === 2 && existing.section === "salary") {
+          updatePatch.start_date = formatBudgetDateDMmmYy(formatExcelSerialOrDateText_(rawScalars["2"] ?? ""));
+        } else if (effColIdx === 3 && existing.section === "salary") {
+          updatePatch.end_date = formatBudgetDateDMmmYy(formatExcelSerialOrDateText_(rawScalars["3"] ?? ""));
+        } else if (effColIdx === 4) {
+          const clearedDel = !Object.prototype.hasOwnProperty.call(rawScalars, "4") && String(normalizedSafeValue ?? "").trim() === "";
+          updatePatch.delivery_pct = clearedDel ? 0 : parseDeliveryFraction_(rawScalars["4"] ?? normalizedSafeValue, existing.delivery_pct ?? 0);
+        }
       }
       if (existing.section === "salary" && (effColIdx === 1 || effColIdx === 2 || effColIdx === 3)) {
         for (const c of MONTHLY_48_COLS) {

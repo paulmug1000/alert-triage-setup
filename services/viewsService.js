@@ -23,7 +23,7 @@ import {
 } from "./relationalViewsService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { buildClientHeaderYmLookups } from "./phase8BridgeLayoutService.js";
-import { extractPayrollTaxTable, formatBudgetDateDMmmYy, computeBudgetDefaultFyIndex, formatCleanFyLabel, isBudgetPerFyEnabled } from "../utils/budgetCalcHelper.js";
+import { extractPayrollTaxTable, formatBudgetDateDMmmYy, computeBudgetDefaultFyIndex, formatCleanFyLabel, isBudgetPerFyEnabled, mapBudgetColToCanonicalScalar } from "../utils/budgetCalcHelper.js";
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { buildClientTargetsViewPayload } from "./budgetPmaService.js";
 import {
@@ -63,7 +63,7 @@ export function normalizeBudgetSalaryDatesInMatrix_(matrix) {
   for (let rIdx = 57; rIdx <= 111 && rIdx < matrix.length; rIdx++) {
     const row = matrix[rIdx];
     if (!Array.isArray(row)) continue;
-    for (const cIdx of [2, 3]) {
+    for (const cIdx of [2, 3, 68, 69, 73, 74]) {
       if (row[cIdx]?.v !== undefined && row[cIdx]?.v !== "") {
         const formatted = formatBudgetSerialMonth_(row[cIdx].v);
         if (formatted !== row[cIdx].v) {
@@ -84,7 +84,7 @@ export function parseMonthHeader(label) {
   if (month === undefined) return null;
   let year = parseInt(match[2], 10);
   if (year < 100) year += 2000;
-  return { month, year, label: `${match[1]} ${String(year).slice(-2)}` };
+  return { month, year, label: `${match[1]} ${String(year).slice(-2)}`, isoMonth: `${year}-${String(month + 1).padStart(2, "0")}` };
 }
 
 export function getFullMonthYear(label) {
@@ -580,6 +580,7 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
       let useGpMethod = true;
       let budgetItemMetaByRow = {};
       let budgetItemMetaByFyAndRow = null;
+      let budgetYmLookups = null;
       let perFyListsEnabled = false;
       let relBundleForTargets = null;
       let dash88RowForTargets = null;
@@ -646,6 +647,7 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
             : [];
           perFyListsEnabled = isBudgetPerFyEnabled(relBundle.budgetItems || [], relBundle.rollups?._budgetRollups || null);
           const ymLookups = buildClientHeaderYmLookups({ rollups: relBundle.rollups || {}, inputsBundle: relBundle });
+          budgetYmLookups = ymLookups;
           budgetItemMetaByRow = buildBudgetItemMetaByRow_(relBundle.budgetItems || [], ymLookups?.Budget || null);
           budgetItemMetaByFyAndRow = buildBudgetItemMetaByFyAndRow_(relBundle.budgetItems || [], ymLookups?.Budget || null, {
             perFyEnabled: perFyListsEnabled,
@@ -766,7 +768,13 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
         };
       });
 
-      const fyStartYms = fyConfigs.map((f) => String(f?.months?.[0]?.parsed?.isoMonth || "").trim());
+      const fyStartYms = [6, 21, 36].map((startCol, idx) =>
+        String(
+          budgetYmLookups?.Budget?.colToYm?.get(startCol) ||
+          fyConfigs[idx]?.months?.[0]?.parsed?.isoMonth ||
+          ""
+        ).trim()
+      );
 
       return saveAndReturn({
         success: true,
@@ -940,13 +948,15 @@ export async function handleUpdateViewCell(req, res, sheets) {
   // Column-specific data validation
   const strVal = String(value ?? "").trim();
   if (screenTab === "budget") {
-    if (colIndex === 4 || (rowNum === 142 && colIndex === 1)) {
+    const budScalar = mapBudgetColToCanonicalScalar(colIndex);
+    const canonBudgetCol = budScalar ? budScalar.scalarIdx : colIndex;
+    if (canonBudgetCol === 4 || (rowNum === 142 && canonBudgetCol === 1)) {
       if (strVal !== "") {
         const cleanNum = parseFloat(strVal.replace(/%/g, ""));
         if (isNaN(cleanNum) || cleanNum < 0 || cleanNum > 100) {
           return res.status(400).json({
             success: false,
-            error: `${rowNum === 142 && colIndex === 1 ? "Des. CoS %" : "Del %"} must be a percentage between 0 and 100`
+            error: `${rowNum === 142 && canonBudgetCol === 1 ? "Des. CoS %" : "Del %"} must be a percentage between 0 and 100`
           });
         }
       }
@@ -1029,7 +1039,7 @@ export async function handleUpdateViewCell(req, res, sheets) {
         rawHeader = directRes.headerLabel;
       }
       updatedMatrix = directRes.updatedMatrix || null;
-      if (screenTab === "budget" && rowNum >= 58 && rowNum <= 112 && (colIndex === 2 || colIndex === 3)) {
+      if (screenTab === "budget" && rowNum >= 58 && rowNum <= 112 && (colIndex === 2 || colIndex === 3 || colIndex === 68 || colIndex === 69 || colIndex === 73 || colIndex === 74)) {
         formattedValue = formatBudgetSerialMonth_(formattedValue);
       }
     } else {
@@ -1049,7 +1059,7 @@ export async function handleUpdateViewCell(req, res, sheets) {
       if (returnedCellVal !== undefined) {
         formattedValue = returnedCellVal;
       }
-      if (screenTab === "budget" && rowNum >= 58 && rowNum <= 112 && (colIndex === 2 || colIndex === 3)) {
+      if (screenTab === "budget" && rowNum >= 58 && rowNum <= 112 && (colIndex === 2 || colIndex === 3 || colIndex === 68 || colIndex === 69 || colIndex === 73 || colIndex === 74)) {
         formattedValue = formatBudgetSerialMonth_(formattedValue);
       }
 
@@ -1058,7 +1068,7 @@ export async function handleUpdateViewCell(req, res, sheets) {
           const getBudgetRes = await withRetry(() =>
             sheets.spreadsheets.get({
               spreadsheetId: sheetIdClean,
-              ranges: ["Budget!A1:AX253"],
+              ranges: ["Budget!A1:BY253"],
               fields: FIELDS,
             })
           );
@@ -1070,7 +1080,9 @@ export async function handleUpdateViewCell(req, res, sheets) {
       }
     }
 
-    const monthText = colIndex >= 6 && rawHeader ? getFullMonthYear(rawHeader) : "";
+    const budLogScalar = screenTab === "budget" ? mapBudgetColToCanonicalScalar(colIndex) : null;
+    const logColIdx = budLogScalar ? budLogScalar.scalarIdx : colIndex;
+    const monthText = logColIdx >= 6 && rawHeader ? getFullMonthYear(rawHeader) : "";
 
     (async () => {
       try {
@@ -1079,7 +1091,7 @@ export async function handleUpdateViewCell(req, res, sheets) {
           resolvedClient = await resolveClientNameBySheetId(sheets, sheetIdClean, req.body.automationCommanderSheetId);
         }
         let headerForLog = rawHeader;
-        if (!headerForLog && colIndex >= 6 && !directRes?.handled) {
+        if (!headerForLog && logColIdx >= 6 && !directRes?.handled) {
           try {
             const hRes = await sheets.spreadsheets.values.get({
               spreadsheetId: sheetIdClean,
@@ -1089,12 +1101,12 @@ export async function handleUpdateViewCell(req, res, sheets) {
             headerForLog = hRes.data?.values?.[0]?.[0] || "";
           } catch (_) { }
         }
-        const resolvedMonthText = colIndex >= 6 ? getFullMonthYear(headerForLog) : "";
+        const resolvedMonthText = logColIdx >= 6 ? getFullMonthYear(headerForLog) : "";
         const ident = contractorName || rowDescription || `Row ${rowNum}`;
         const isCleared = formattedValue === "" || formattedValue === null || formattedValue === undefined;
         let summary = "";
 
-        if (colIndex >= 6) {
+        if (logColIdx >= 6) {
           if (resolvedMonthText) {
             summary = isCleared
               ? `Updated ${ident} for ${resolvedMonthText} (cleared)`
@@ -1104,12 +1116,12 @@ export async function handleUpdateViewCell(req, res, sheets) {
               ? `Updated ${ident} (cleared)`
               : `Updated ${ident} to ${formattedValue}`;
           }
-        } else if (colIndex === 0) {
+        } else if (logColIdx === 0) {
           const typeLabel = screenTab === "contractors" ? "contractor name" : (screenTab === "budget" ? "name / description" : "outgoing description");
           summary = isCleared
             ? `Cleared ${typeLabel} (was "${ident}")`
             : `Updated ${typeLabel} to "${formattedValue}"`;
-        } else if (colIndex === 1) {
+        } else if (logColIdx === 1) {
           if (screenTab === "budget" && rowNum === 142) {
             summary = isCleared
               ? `Cleared Des. CoS % for Making up CoS`
@@ -1123,7 +1135,7 @@ export async function handleUpdateViewCell(req, res, sheets) {
               ? `Cleared VAT? for ${ident}`
               : `Updated VAT? for ${ident} to "${formattedValue}"`;
           }
-        } else if (colIndex === 2) {
+        } else if (logColIdx === 2) {
           if (screenTab === "budget" && rowNum >= 58 && rowNum <= 112) {
             summary = isCleared
               ? `Cleared start month for ${ident}`
@@ -1133,7 +1145,7 @@ export async function handleUpdateViewCell(req, res, sheets) {
               ? `Cleared Inv? for ${ident}`
               : `Updated Inv? for ${ident} to "${formattedValue}"`;
           }
-        } else if (colIndex === 3) {
+        } else if (logColIdx === 3) {
           if (screenTab === "budget" && rowNum >= 58 && rowNum <= 112) {
             summary = isCleared
               ? `Cleared end month for ${ident}`
@@ -1143,11 +1155,11 @@ export async function handleUpdateViewCell(req, res, sheets) {
               ? `Cleared Pay? for ${ident}`
               : `Updated Pay? for ${ident} to "${formattedValue}"`;
           }
-        } else if (colIndex === 4) {
+        } else if (logColIdx === 4) {
           summary = isCleared
             ? `Cleared Del for ${ident}`
             : `Updated Del for ${ident} to "${formattedValue}"`;
-        } else if (colIndex === 5) {
+        } else if (logColIdx === 5) {
           summary = isCleared
             ? `Cleared Likl. % for ${ident}`
             : `Updated Likl. % for ${ident} to "${formattedValue}"`;
@@ -1335,7 +1347,7 @@ export async function handleSpreadViewRow(req, res, sheets) {
         const getBudgetRes = await withRetry(() =>
           sheets.spreadsheets.get({
             spreadsheetId: sheetIdClean,
-            ranges: ["Budget!A1:AX253"],
+            ranges: ["Budget!A1:BY253"],
             fields: FIELDS,
           })
         );

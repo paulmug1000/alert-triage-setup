@@ -291,8 +291,17 @@ test("Phase 8: Budget spreadsheet parser & row clearing patch keep fixed sheet_r
   assert.ok(budgetModalSrc.includes("displayMonthLabels"));
   assert.ok(budgetModalSrc.includes("item.months?.[mIdx]"));
   assert.ok(budgetModalSrc.includes("1440px"));
+  assert.ok(budgetModalSrc.includes('useState("replace")'));
+  assert.ok(budgetModalSrc.includes("Start from scratch"));
   assert.ok(budgetModalSrc.includes("sanitizeSpreadsheetTerms"));
   assert.match(budgetModalSrc, /\buseModalEscape\s*\(/);
+
+  // BudgetView removes Cost/mth column, formats Del % as %, and narrows Name column by 10%
+  const budgetViewSrc = fs.readFileSync(path.join(ROOT, "components/BudgetView.jsx"), "utf8");
+  assert.equal(budgetViewSrc.includes("<span>Cost/mth</span>"), false);
+  assert.ok(budgetViewSrc.includes("colSpan={isAdmin ? 20 : 18}"));
+  assert.ok(budgetViewSrc.includes("--sal-name-max-w: 110px"));
+  assert.ok(budgetViewSrc.includes("formatBudgetPctDisplay"));
 });
 
 test("Phase 10: Activity event-type classifier and sparse Supabase categories cover Logins & access", () => {

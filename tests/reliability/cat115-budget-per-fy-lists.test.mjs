@@ -26,15 +26,20 @@ const { reconstructBridgeInputsTabFromBundle } = await import(
   "../../services/sheetBridge/sheetBridgeTabReconstructor.js"
 );
 const { projectRelationalTabForBridge } = await import("../../services/sheetBridge/sheetBridgeProjector.js");
-const { copyBudgetSectionFromPrevFy, applyPullLatestEmployees } = await import(
+const { copyBudgetSectionFromPrevFy, applyPullLatestEmployees, importBudgetFySpreadsheet } = await import(
   "../../services/budgetPmaService.js"
 );
+const { formatCellForDisplay } = await import("../../services/utils/sheetValueUtils.js");
 const { previewPullBudgetSalaryIncreaseRules } = await import("../../services/salariesService.js");
 const { default: portalSalariesHandler } = await import("../../pages/api/portal/salaries.js");
 const { planOutboundTabProtectionRequests_ } = await import(
   "../../services/sheetBridge/sheetBridgeProtectionService.js"
 );
-const { isBudgetCellEditable } = await import("../../services/viewsService.js");
+const { isBudgetCellEditable, parseMonthHeader, normalizeBudgetSalaryDatesInMatrix_ } = await import(
+  "../../services/viewsService.js"
+);
+const { buildBudgetItemMetaByFyAndRow_ } = await import("../../services/relationalViewsService.js");
+const { computeThreeWayTabMerge } = await import("../../services/clientSheetBridgeService.js");
 const {
   resolveSupabaseSheetContext,
   invalidateSheetContextCache,
@@ -1000,4 +1005,290 @@ test("Cat115-8: BudgetView, Modals, ExpensesModals, API routes & backfill CLI ca
   assert.ok(apiBudgetSrc.includes("budgetItemMetaByFyAndRow"), "API redacts budgetItemMetaByFyAndRow for restricted users");
 
   assert.ok(backfillSrc.includes("--apply") && backfillSrc.includes("0051_budget_per_fy_lists.sql"), "Backfill defaults to dry-run and guards on 0051 schema");
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 9. REGRESSION TESTS FOR LIVE AUDIT FIXES (v2.790)
+// ─────────────────────────────────────────────────────────────────────────────
+test("Cat115-9: parseMonthHeader, normalizeBudgetSalaryDatesInMatrix_, and buildBudgetItemMetaByFyAndRow_ per-FY keys", () => {
+  const hdr = parseMonthHeader("Jan 25");
+  assert.deepEqual(hdr, { month: 0, year: 2025, label: "Jan 25", isoMonth: "2025-01" });
+
+  const matrix = Array.from({ length: 60 }, () => []);
+  matrix[57][2] = { v: 45748 }; // 1-Apr-25 (C58)
+  matrix[57][3] = { v: "46113" }; // 1-Apr-26 (D58)
+  matrix[57][68] = { v: 45962 }; // 1-Nov-25 (BQ58)
+  matrix[57][69] = { v: "46508" }; // 1-May-27 (BR58)
+  matrix[57][73] = { v: 46113 }; // 1-Apr-26 (BV58)
+  matrix[57][74] = { v: "46478" }; // 1-Apr-27 (BW58)
+  normalizeBudgetSalaryDatesInMatrix_(matrix);
+  assert.equal(matrix[57][2].v, "1-Apr-25");
+  assert.equal(matrix[57][3].v, "1-Apr-26");
+  assert.equal(matrix[57][68].v, "1-Nov-25");
+  assert.equal(matrix[57][69].v, "1-May-27");
+  assert.equal(matrix[57][73].v, "1-Apr-26");
+  assert.equal(matrix[57][74].v, "1-Apr-27");
+
+  const ymLookup = {
+    colToYm: new Map([
+      [6, "2025-01"],
+      [21, "2026-01"],
+      [36, "2027-01"],
+    ]),
+  };
+  const empFy1 = makeSyntheticUuid(11591);
+  const empFy2 = makeSyntheticUuid(11592);
+  const empFy3 = makeSyntheticUuid(11593);
+  const byFy = buildBudgetItemMetaByFyAndRow_(
+    [
+      { id: empFy1, section: "salary", sheet_row_num: 58, fy_start_ym: "2025-01", name: "Alice FY1" },
+      { id: empFy2, section: "salary", sheet_row_num: 58, fy_start_ym: "2026-01", name: "Alice FY2" },
+      { id: empFy3, section: "salary", sheet_row_num: 58, fy_start_ym: "2027-01", name: "Alice FY3" },
+    ],
+    ymLookup,
+    { perFyEnabled: true }
+  );
+  assert.deepEqual(Object.keys(byFy), ["2025-01", "2026-01", "2027-01"]);
+  assert.equal(byFy["2025-01"][58]?.id, empFy1);
+  assert.equal(byFy["2026-01"][58]?.id, empFy2);
+  assert.equal(byFy["2027-01"][58]?.id, empFy3);
+});
+
+test("Cat115-10: computeThreeWayTabMerge self-heals legacy FY2/FY3 salary template formulas on Budget Bridge", () => {
+  const mkGrid = () => Array.from({ length: 60 }, () => new Array(77).fill(""));
+  const baselineValues = mkGrid();
+  const sheetValues = mkGrid();
+  const sheetFormulas = mkGrid();
+  const supaValues = mkGrid();
+  const supaFormulas = mkGrid();
+
+  // Trigger isBudgetPerFyGrid via header U57 / BP57
+  supaValues[56][20] = "Name (FY2)";
+  supaValues[56][67] = "Equiv salary (FY2)";
+
+  // Legacy sheet formulas in V58 (col 21, FY2) and AK58 (col 36, FY3) referencing $B/$C/$D/$F
+  const legacyFy2 = '=if($B58=0,"", if(AND($C58<=V$1,OR($D58>V$1,$D58="")),$F58,""))';
+  const legacyFy3 = '=if($B58=0,"", if(AND($C58<=AK$1,OR($D58>AK$1,$D58="")),$F58,""))';
+  sheetFormulas[57][21] = legacyFy2;
+  sheetFormulas[57][36] = legacyFy3;
+  // Also test AF$1 (month header) + sheetVal === supaVal (e.g. both "" when FY2/FY3 slot blank)
+  sheetFormulas[57][31] = '=if($B58=0,"", if(AND($C58<=AF$1,OR($D58>AF$1,$D58="")),$F58,""))';
+
+  supaFormulas[57][21] = '=if($BP58=0,"", if(AND($BQ58<=V$1,OR($BR58>V$1,$BR58="")),$BT58,""))';
+  supaFormulas[57][36] = '=if($BU58=0,"", if(AND($BV58<=AK$1,OR($BW58>AK$1,$BW58="")),$BY58,""))';
+
+  const res = computeThreeWayTabMerge({
+    tabName: "Budget",
+    baselineValues,
+    sheetValues,
+    sheetFormulas,
+    supaValues,
+    supaFormulas,
+    allowInbound: false,
+    directRelationalProjection: true,
+  });
+
+  const byA1 = new Map(res.outboundCellChanges.map((ch) => [ch.cellA1, ch]));
+  assert.equal(
+    byA1.get("V58")?.to,
+    '=if($BP58=0,"", if(AND($BQ58<=V$1,OR($BR58>V$1,$BR58="")),$BT58,""))',
+    "FY2 salary cell V58 must rewrite $B/$C/$D/$F to $BP/$BQ/$BR/$BT"
+  );
+  assert.equal(
+    byA1.get("AK58")?.to,
+    '=if($BU58=0,"", if(AND($BV58<=AK$1,OR($BW58>AK$1,$BW58="")),$BY58,""))',
+    "FY3 salary cell AK58 must rewrite $B/$C/$D/$F to $BU/$BV/$BW/$BY"
+  );
+  assert.equal(
+    byA1.get("AF58")?.to,
+    '=if($BP58=0,"", if(AND($BQ58<=AF$1,OR($BR58>AF$1,$BR58="")),$BT58,""))',
+    "Header reference AF$1 must stay untouched while row 58 refs rewrite"
+  );
+});
+
+test("Cat115-11: FY2/FY3 Del % formats as 100%/0% and importBudgetFySpreadsheet mode=replace starts from scratch cleanly", async () => {
+  assert.equal(formatCellForDisplay("client", "Budget", 57, 70, 1), "100%");
+  assert.equal(formatCellForDisplay("client", "Budget", 57, 70, 0), "0%");
+  assert.equal(formatCellForDisplay("client", "Budget", 148, 75, 1), "100%");
+  assert.equal(formatCellForDisplay("client", "Budget", 148, 75, 0), "0%");
+
+  // A) Per-FY mode: mode='replace' deletes existing FY2 expenses and inserts fresh rows from 150,
+  // leaving FY1 expenses, FY2 contractors, and FY2 salaries completely untouched.
+  const { supabase, clientId, clientName, masterSheetId, clientSheetId } = makePerFyTenantSetup({
+    clientIdNum: 11520,
+    clientName: "Cat115 Replace PerFy",
+    rollups: { perFyListsEnabled: true },
+    budgetItems: [
+      {
+        id: makeSyntheticUuid(11521),
+        client_name: "Cat115 Replace PerFy",
+        section: "salary",
+        sort_order: 58,
+        sheet_row_num: 58,
+        fy_start_ym: "2026-04",
+        name: "Keep Employee",
+        equiv_salary: 50000,
+        start_date: "1-Apr-26",
+        end_date: "",
+        delivery_pct: 1,
+        raw_scalars: { "0": "Keep Employee", "1": 50000, "2": "1-Apr-26", "3": "", "4": "100%" },
+      },
+      {
+        id: makeSyntheticUuid(11522),
+        client_name: "Cat115 Replace PerFy",
+        section: "contractor",
+        sort_order: 126,
+        sheet_row_num: 126,
+        fy_start_ym: "2026-04",
+        name: "Keep Contractor",
+        delivery_pct: 1,
+        monthly_ym_values: { "2026-04": 1500 },
+        raw_scalars: { "0": "Keep Contractor", "4": "100%" },
+      },
+      {
+        id: makeSyntheticUuid(11523),
+        client_name: "Cat115 Replace PerFy",
+        section: "expense",
+        sort_order: 150,
+        sheet_row_num: 150,
+        fy_start_ym: "2025-04",
+        name: "FY1 Rent",
+        delivery_pct: 0,
+        monthly_ym_values: { "2025-04": 1000 },
+        raw_scalars: { "0": "FY1 Rent", "4": "0%" },
+      },
+      {
+        id: makeSyntheticUuid(11524),
+        client_name: "Cat115 Replace PerFy",
+        section: "expense",
+        sort_order: 150,
+        sheet_row_num: 150,
+        fy_start_ym: "2026-04",
+        name: "Old FY2 Software",
+        delivery_pct: 0,
+        monthly_ym_values: { "2026-04": 400 },
+        raw_scalars: { "0": "Old FY2 Software", "4": "0%" },
+      },
+      {
+        id: makeSyntheticUuid(11525),
+        client_name: "Cat115 Replace PerFy",
+        section: "expense",
+        sort_order: 151,
+        sheet_row_num: 151,
+        fy_start_ym: "2026-04",
+        name: "Old FY2 Travel",
+        delivery_pct: 0,
+        monthly_ym_values: { "2026-04": 250 },
+        raw_scalars: { "0": "Old FY2 Travel", "4": "0%" },
+      },
+    ],
+  });
+
+  const resPerFy = await importBudgetFySpreadsheet({
+    clientName,
+    clientSheetId,
+    masterSheetId,
+    fyIdx: 1,
+    fyStartYm: "2026-04",
+    mode: "replace",
+    canViewSalaries: true,
+    payload: {
+      contractors: [],
+      expenses: [
+        {
+          name: "New FY2 Marketing",
+          deliveryPct: 25,
+          months: [900, 900, 900, 900, 900, 900, 900, 900, 900, 900, 900, 900],
+        },
+      ],
+    },
+  });
+  assert.equal(resPerFy.success, true);
+  assert.equal(resPerFy.importSummary.removedExisting, 2);
+  assert.equal(resPerFy.importSummary.expensesUpdated, 1);
+
+  const { data: rowsAfterPerFy } = await supabase
+    .from("pulse_budget_items")
+    .select("*")
+    .eq("client_id", clientId);
+  const fy2ExpAfter = rowsAfterPerFy.filter((r) => r.section === "expense" && r.fy_start_ym === "2026-04");
+  const fy1ExpAfter = rowsAfterPerFy.filter((r) => r.section === "expense" && r.fy_start_ym === "2025-04");
+  const fy2ConAfter = rowsAfterPerFy.filter((r) => r.section === "contractor" && r.fy_start_ym === "2026-04");
+  const fy2SalAfter = rowsAfterPerFy.filter((r) => r.section === "salary" && r.fy_start_ym === "2026-04");
+  assert.equal(fy2ExpAfter.length, 1);
+  assert.equal(fy2ExpAfter[0].name, "New FY2 Marketing");
+  assert.equal(fy2ExpAfter[0].sheet_row_num, 150);
+  assert.equal(fy2ExpAfter[0].delivery_pct, 0.25);
+  assert.equal(fy2ExpAfter[0].monthly_ym_values["2026-04"], 900);
+  assert.equal(fy1ExpAfter.length, 1);
+  assert.equal(fy1ExpAfter[0].name, "FY1 Rent");
+  assert.equal(fy2ConAfter.length, 1);
+  assert.equal(fy2ConAfter[0].name, "Keep Contractor");
+  assert.equal(fy2SalAfter.length, 1);
+  assert.equal(fy2SalAfter[0].name, "Keep Employee");
+
+  // B) Legacy shared-list mode (perFyEnabled=false): wipes FY2-only expense row cleanly while keeping cross-FY row's FY1 value
+  const legacySetup = makePerFyTenantSetup({
+    clientIdNum: 11530,
+    clientName: "Cat115 Replace Legacy",
+    rollups: { perFyListsEnabled: false },
+    budgetItems: [
+      {
+        id: makeSyntheticUuid(11531),
+        client_name: "Cat115 Replace Legacy",
+        section: "expense",
+        sort_order: 150,
+        sheet_row_num: 150,
+        fy_start_ym: null,
+        name: "Cross-FY Rent",
+        delivery_pct: 0,
+        monthly_ym_values: { "2025-04": 1200, "2026-04": 1300 },
+        raw_scalars: { "0": "Cross-FY Rent", "4": "0%" },
+      },
+      {
+        id: makeSyntheticUuid(11532),
+        client_name: "Cat115 Replace Legacy",
+        section: "expense",
+        sort_order: 151,
+        sheet_row_num: 151,
+        fy_start_ym: null,
+        name: "FY2-Only Legacy",
+        delivery_pct: 0,
+        monthly_ym_values: { "2026-04": 300 },
+        raw_scalars: { "0": "FY2-Only Legacy", "4": "0%" },
+      },
+    ],
+  });
+
+  const resLegacy = await importBudgetFySpreadsheet({
+    clientName: legacySetup.clientName,
+    clientSheetId: legacySetup.clientSheetId,
+    masterSheetId: legacySetup.masterSheetId,
+    fyIdx: 1,
+    mode: "replace",
+    canViewSalaries: true,
+    payload: {
+      contractors: [],
+      expenses: [
+        {
+          name: "Fresh FY2 Expense",
+          deliveryPct: 0,
+          months: [500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500],
+        },
+      ],
+    },
+  });
+  assert.equal(resLegacy.success, true);
+
+  const { data: legacyRowsAfter } = await legacySetup.supabase
+    .from("pulse_budget_items")
+    .select("*")
+    .eq("client_id", legacySetup.clientId);
+  const crossFyRow = legacyRowsAfter.find((r) => r.sheet_row_num === 150);
+  const replacedRow = legacyRowsAfter.find((r) => r.sheet_row_num === 151);
+  assert.equal(crossFyRow.name, "Cross-FY Rent");
+  assert.equal(crossFyRow.monthly_ym_values["2025-04"], 1200, "FY1 value preserved on cross-FY row");
+  assert.equal(crossFyRow.monthly_ym_values["2026-04"], 0, "Unlisted cross-FY row zeroed in target FY2");
+  assert.equal(replacedRow.name, "Fresh FY2 Expense");
+  assert.equal(replacedRow.monthly_ym_values["2026-04"], 500);
 });

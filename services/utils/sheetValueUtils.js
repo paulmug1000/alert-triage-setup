@@ -270,7 +270,13 @@ export function isDateCellCoord(sheetRole, tabName, row0, col0, val, fullGrid = 
   if (tabName === "Salaries" && row0 >= 3 && (col0 === 4 || col0 === 5) && isPlausibleSerial) {
     return true;
   }
-  if (tabName === "Budget" && row0 >= 57 && row0 <= 111 && (col0 === 2 || col0 === 3) && isPlausibleSerial) {
+  if (
+    tabName === "Budget" &&
+    row0 >= 57 &&
+    row0 <= 111 &&
+    (col0 === 2 || col0 === 3 || col0 === 68 || col0 === 69 || col0 === 73 || col0 === 74) &&
+    isPlausibleSerial
+  ) {
     return true;
   }
   if (tabName === "Calcs" && row0 >= 1 && (col0 === 1 || col0 === 2) && isPlausibleSerial) {
@@ -435,7 +441,7 @@ export function formatCellForDisplay(sheetRole, tabName, row0, col0, val, fullGr
     tabName === "Budget" &&
     row0 >= 57 &&
     row0 <= 111 &&
-    (col0 === 2 || col0 === 3) &&
+    (col0 === 2 || col0 === 3 || col0 === 68 || col0 === 69 || col0 === 73 || col0 === 74) &&
     /^\d{5}(?:\.\d+)?$/.test(val.trim())
   ) {
     const parsedNum = Number(val.trim());
@@ -460,6 +466,7 @@ export function formatCellForDisplay(sheetRole, tabName, row0, col0, val, fullGr
         row0 >= 1 &&
         col0 === 39) ||
       ((tabName === "Outgoings" || tabName === "Budget") && row0 >= 11 && col0 === 4 && val <= 1) ||
+      (tabName === "Budget" && row0 >= 57 && (col0 === 70 || col0 === 75) && val >= 0 && val <= 1) ||
       (tabName === "Outgoings" && row0 === 111 && col0 === 0) ||
       (tabName === "Budget" && row0 === 141 && col0 === 1) ||
       (tabName === "NBtoFind" && row0 === 20 && col0 === 0)

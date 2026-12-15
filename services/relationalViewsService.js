@@ -492,18 +492,25 @@ export function buildBudgetItemMetaByRow_(budgetItems = [], ymLookup = null) {
 
 export function buildBudgetItemMetaByFyAndRow_(budgetItems = [], ymLookup = null, { perFyEnabled = false } = {}) {
   const perFy = perFyEnabled === true || isBudgetPerFyEnabled(budgetItems);
-  if (!perFy) {
-    const flat = buildBudgetItemMetaByRow_(budgetItems, ymLookup);
-    return { 0: flat, 1: flat, 2: flat };
-  }
   const fyStartYms = [
     String(ymLookup?.colToYm?.get(6) || "").trim(),
     String(ymLookup?.colToYm?.get(21) || "").trim(),
     String(ymLookup?.colToYm?.get(36) || "").trim(),
   ];
-  const byFy = { 0: {}, 1: {}, 2: {} };
+  if (!perFy) {
+    const flat = buildBudgetItemMetaByRow_(budgetItems, ymLookup);
+    const out = {};
+    for (let fIdx = 0; fIdx < 3; fIdx++) {
+      const bucketKey = fyStartYms[fIdx] || String(fIdx);
+      out[bucketKey] = flat;
+    }
+    return out;
+  }
+  const byFy = {};
   for (let fIdx = 0; fIdx < 3; fIdx++) {
     const targetFyYm = fyStartYms[fIdx] || "";
+    const bucketKey = targetFyYm || String(fIdx);
+    byFy[bucketKey] = {};
     const fyColStart = fIdx === 0 ? 6 : fIdx === 1 ? 21 : 36;
     const fyCols = Array.from({ length: 12 }, (_, m) => fyColStart + m);
     const itemsForFy = (budgetItems || []).filter((item) => {
@@ -565,7 +572,7 @@ export function buildBudgetItemMetaByFyAndRow_(budgetItems = [], ymLookup = null
           ? pinnedRn
           : (item?.id && placedRowById.has(item.id) ? placedRowById.get(item.id) : NaN);
       if (!Number.isInteger(rn) || rn < 1) continue;
-      byFy[fIdx][rn] = buildBudgetItemMetaEntry_(item, rn, ymLookup, fyCols);
+      byFy[bucketKey][rn] = buildBudgetItemMetaEntry_(item, rn, ymLookup, fyCols);
     }
   }
   return byFy;

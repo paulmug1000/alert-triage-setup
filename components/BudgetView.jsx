@@ -161,6 +161,15 @@ function parsePct(val) {
   return hasPct || num > 1 ? num / 100 : num;
 }
 
+function formatBudgetPctDisplay(val) {
+  if (val === null || val === undefined || String(val).trim() === "") return "";
+  const str = String(val).trim();
+  if (str.startsWith("=")) return str;
+  const pct = parsePct(str);
+  const rounded = Math.round(pct * 10000) / 100;
+  return `${rounded}%`;
+}
+
 function isBudgetMonthColIdx(colIdx) {
   return (
     (colIdx >= 6 && colIdx <= 17) ||
@@ -845,11 +854,17 @@ export default function BudgetView({
     [selectedFyIdx, perFyListsEnabled]
   );
   const activeItemMetaByRow = useMemo(() => {
-    if (perFyListsEnabled && activeFyStartYm && budgetData?.budgetItemMetaByFyAndRow?.[activeFyStartYm]) {
-      return budgetData.budgetItemMetaByFyAndRow[activeFyStartYm];
+    if (perFyListsEnabled) {
+      const byFy = budgetData?.budgetItemMetaByFyAndRow;
+      if (activeFyStartYm && byFy?.[activeFyStartYm]) {
+        return byFy[activeFyStartYm];
+      }
+      if (byFy?.[selectedFyIdx]) {
+        return byFy[selectedFyIdx];
+      }
     }
     return budgetData?.budgetItemMetaByRow || {};
-  }, [perFyListsEnabled, activeFyStartYm, budgetData?.budgetItemMetaByFyAndRow, budgetData?.budgetItemMetaByRow]);
+  }, [perFyListsEnabled, activeFyStartYm, selectedFyIdx, budgetData?.budgetItemMetaByFyAndRow, budgetData?.budgetItemMetaByRow]);
 
   // Desired Making up CoS % from Cell B142 (sheetRow 142, colIdx 1 -> matrix[141][1])
   const desCosPct = useMemo(() => {
@@ -1833,7 +1848,15 @@ export default function BudgetView({
     const scalarMapped = mapBudgetColToCanonicalScalar(colIdx);
     const canonColIdx = scalarMapped ? scalarMapped.scalarIdx : colIdx;
     if (canonColIdx === 4 || (sheetRow === 142 && canonColIdx === 1)) {
-      val = String(val).replace(/%/g, "").trim();
+      const str = String(val).trim();
+      if (str === "" || str.startsWith("=")) return str;
+      if (!str.includes("%")) {
+        const n = parseFloat(str.replace(/[,\s]/g, ""));
+        if (Number.isFinite(n) && n >= 0 && n <= 1) {
+          return String(Math.round(n * 10000) / 100);
+        }
+      }
+      val = str.replace(/%/g, "").trim();
     } else if (isBudgetMonthColIdx(colIdx) || (sheetRow >= 58 && sheetRow <= 112 && canonColIdx === 1)) {
       val = String(val).replace(/[£$€,\s]/g, "").trim();
     }
@@ -2299,8 +2322,6 @@ export default function BudgetView({
           return parseBudgetDateToSerial(row[activeMetaCols.endCol]?.v);
         case "deliveryPct":
           return parsePct(row[activeMetaCols.delCol]?.v);
-        case "costPm":
-          return calcSalaryRow ? calcSalaryRow.costPm : parseNum(row[activeMetaCols.costCol]?.v);
         case "total":
           return calcSalaryRow
             ? Number(calcSalaryRow.total) || 0
@@ -3423,10 +3444,12 @@ export default function BudgetView({
         }
       }
 
+      const kbMapped = mapBudgetColToCanonicalScalar(colIdx);
+      const kbCanonCol = kbMapped ? kbMapped.scalarIdx : colIdx;
       const cellMode =
-        colIdx === 0
+        kbCanonCol === 0
           ? "text"
-          : colIdx === 4 || (sheetRow === 142 && colIdx === 1)
+          : kbCanonCol === 4 || (sheetRow === 142 && kbCanonCol === 1)
             ? "percent"
             : "numeric";
 
@@ -3474,7 +3497,7 @@ export default function BudgetView({
       }
 
       if (action.action === "clearValue") {
-        if (colIdx === 0) return;
+        if (kbCanonCol === 0) return;
         e.preventDefault();
         if (isExpenseMonth) {
           applyExpenseChangesWithHistory([{ sheetRow, colIdx, value: 0 }], "Cleared expense amount");
@@ -4795,8 +4818,8 @@ export default function BudgetView({
                                 aria-label="Reorder"
                                 style={{
                                   padding: "6px 2px",
-                                  width: "24px",
-                                  minWidth: "24px",
+                                  width: "22px",
+                                  minWidth: "22px",
                                 }}
                               />
                             )}
@@ -4807,8 +4830,11 @@ export default function BudgetView({
                               style={{
                                 padding: "6px 6px",
                                 textAlign: "left",
-                                fontSize: "var(--sal-header-font-size, 10px)",
-                                maxWidth: "var(--sal-name-max-w, 122px)",
+                                fontSize: "var(--sal-header-font-size, 10.5px)",
+                                width: "var(--sal-name-max-w, 110px)",
+                                maxWidth: "var(--sal-name-max-w, 110px)",
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
                                 cursor: "pointer",
                                 userSelect: "none",
                                 whiteSpace: "nowrap",
@@ -4871,10 +4897,10 @@ export default function BudgetView({
                               aria-sort={getAriaSort("deliveryPct")}
                               title="Sort by delivery %"
                               style={{
-                                padding: "6px 2px",
+                                padding: "6px 3px",
                                 textAlign: "center",
-                                width: "38px",
-                                fontSize: "var(--sal-header-font-size, 10px)",
+                                width: "42px",
+                                fontSize: "var(--sal-header-font-size, 10.5px)",
                                 whiteSpace: "nowrap",
                                 cursor: "pointer",
                                 userSelect: "none",
@@ -4882,22 +4908,6 @@ export default function BudgetView({
                             >
                               <span>Del %</span>
                               {renderSortArrow("deliveryPct")}
-                            </th>
-                            <th
-                              onClick={() => handleToggleSalarySort("costPm")}
-                              aria-sort={getAriaSort("costPm")}
-                              title="Sort by monthly employer cost"
-                              style={{
-                                padding: "6px var(--sal-cell-px, 3px)",
-                                textAlign: "right",
-                                fontSize: "var(--sal-header-font-size, 10px)",
-                                whiteSpace: "nowrap",
-                                cursor: "pointer",
-                                userSelect: "none",
-                              }}
-                            >
-                              <span>Cost/mth</span>
-                              {renderSortArrow("costPm")}
                             </th>
                             {fyCols.map((cIdx, mIdx) => {
                               const mSortKey = `month_${mIdx}`;
@@ -4957,7 +4967,7 @@ export default function BudgetView({
                     <tbody>
                       {filteredSalaryRows.length === 0 && (
                         <tr>
-                          <td colSpan={isAdmin ? 21 : 19} style={{ padding: "14px 12px", textAlign: "center", color: "#64748b", fontSize: "12.5px" }}>
+                          <td colSpan={isAdmin ? 20 : 18} style={{ padding: "14px 12px", textAlign: "center", color: "#64748b", fontSize: "12.5px" }}>
                             <span>
                               No employees listed for {activeFyLabel}.
                               {isAdmin && canViewSalaries && " Use Add employee below, Pull latest employees, or "}
@@ -4993,10 +5003,8 @@ export default function BudgetView({
                             : "";
                         const startMth = formatBudgetSalaryDate(row[activeMetaCols.startCol]?.v, { parseAllDates: true });
                         const endMth = formatBudgetSalaryDate(row[activeMetaCols.endCol]?.v, { parseAllDates: true });
-                        const delPct = row[activeMetaCols.delCol]?.v || "";
+                        const delPct = row[activeMetaCols.delCol]?.v ?? "";
                         const calcSalaryRow = computedModel?.salaryByRow?.[sheetRow] || null;
-                        const costPmVal = calcSalaryRow ? calcSalaryRow.costPm : parseNum(row[activeMetaCols.costCol]?.v);
-                        const costPmDisplay = hasContent || costPmVal > 0 ? formatMoney2(costPmVal) : "";
                         const canDragSalRow = isAdmin && !reorderingSalaries;
                         const isDraggingSalRow = salRowDragState?.draggedRow === sheetRow;
                         const isSalDropTarget =
@@ -5075,8 +5083,8 @@ export default function BudgetView({
                                 }}
                                 title={reorderingSalaries ? "Reordering..." : "Drag to reorder employee"}
                                 style={{
-                                  width: "24px",
-                                  minWidth: "24px",
+                                  width: "22px",
+                                  minWidth: "22px",
                                   padding: "2px",
                                   textAlign: "center",
                                   cursor: reorderingSalaries ? "wait" : "grab",
@@ -5246,24 +5254,6 @@ export default function BudgetView({
                               }
                             />
 
-                            {/* Col F: Cost pm (2 decimal places) */}
-                            <td
-                              data-sum-key={costPmDisplay ? `bud_sal_cpm:${selectedFyIdx}:${sheetRow}` : undefined}
-                              data-sum-value={costPmDisplay ? costPmVal : undefined}
-                              style={{
-                                padding: "var(--sal-cell-py, 4px) var(--sal-cell-px, 3px)",
-                                textAlign: "right",
-                                color: "#475569",
-                                background: "#f8fafc",
-                                fontSize: "var(--sal-num-font-size, 10px)",
-                                letterSpacing: "-0.015em",
-                                fontVariantNumeric: "tabular-nums",
-                                whiteSpace: "nowrap",
-                              }}
-                            >
-                              {costPmDisplay}
-                            </td>
-
                             {/* Live Monthly Salary Columns across FY (2 decimal places) */}
                             {fyCols.map((cIdx, mIdx) => {
                               const mCalc = calcSalaryRow?.months?.[mIdx] || null;
@@ -5365,7 +5355,7 @@ export default function BudgetView({
                             style={{
                               padding: "4px 6px",
                               color: "#854d0e",
-                              maxWidth: "var(--sal-name-max-w, 122px)",
+                              maxWidth: "var(--sal-name-max-w, 110px)",
                             }}
                           >
                             <div
@@ -5426,28 +5416,17 @@ export default function BudgetView({
                           <EditableGridCell
                             sheetRow={119}
                             colIdx={4}
-                            value={matrix[118][4]?.v || "0%"}
+                            value={matrix[118][4]?.v ?? "0%"}
                             align="center"
                             isPercent={true}
                             compact={true}
                             isSelected={selectedExpCell?.sheetRow === 119 && selectedExpCell?.colIdx === 4}
-                            editableOpts={getEditableOpts(119, 4, matrix[118][4]?.v || "0%")}
+                            editableOpts={getEditableOpts(119, 4, matrix[118][4]?.v ?? "0%")}
                             note={matrix[118][4]?.note || ""}
                             onNoteClick={() =>
                               handleOpenNoteModal(119, 4, "Cell note: Dividends (Delivery %)", "Row 119, Col E")
                             }
                           />
-
-                          <td
-                            style={{
-                              padding: "4px var(--sal-cell-px, 3px)",
-                              textAlign: "right",
-                              color: "#94a3b8",
-                              fontSize: "var(--sal-num-font-size, 10px)",
-                            }}
-                          >
-                            —
-                          </td>
 
                           {/* Monthly Dividend Cells - Editable (2 decimal places) */}
                           {fyCols.map((cIdx, mIdx) => {
@@ -5554,10 +5533,6 @@ export default function BudgetView({
                     <tfoot>
                       {(() => {
                         const totEquiv = filteredSalaryRows.reduce((s, { row }) => s + parseNum(row[activeMetaCols.equivCol]?.v), 0);
-                        const totCostPm = filteredSalaryRows.reduce(
-                          (s, { sheetRow, row }) => s + (computedModel?.salaryByRow?.[sheetRow]?.costPm ?? parseNum(row[activeMetaCols.costCol]?.v)),
-                          0
-                        );
                         const totMonths = fyCols.map((cIdx, mIdx) =>
                           filteredSalaryRows.reduce(
                             (s, { sheetRow, row }) =>
@@ -5581,7 +5556,7 @@ export default function BudgetView({
                                 padding: "6px 6px",
                                 fontSize: "var(--sal-font-size, 10.5px)",
                                 lineHeight: 1.2,
-                                maxWidth: "var(--sal-name-max-w, 122px)",
+                                maxWidth: "var(--sal-name-max-w, 110px)",
                                 whiteSpace: "normal",
                               }}
                             >
@@ -5604,20 +5579,6 @@ export default function BudgetView({
                             <td style={{ padding: "6px 2px" }} />
                             <td style={{ padding: "6px 2px" }} />
                             <td style={{ padding: "6px 2px" }} />
-                            <td
-                              data-sum-key={`bud_sal_gtot_cpm:${selectedFyIdx}`}
-                              data-sum-value={totCostPm}
-                              style={{
-                                padding: "6px var(--sal-cell-px, 3px)",
-                                textAlign: "right",
-                                fontSize: "var(--sal-num-font-size, 10px)",
-                                letterSpacing: "-0.015em",
-                                fontVariantNumeric: "tabular-nums",
-                                whiteSpace: "nowrap",
-                              }}
-                            >
-                              {formatMoney2(totCostPm)}
-                            </td>
                             {totMonths.map((mv, mIdx) => (
                               <td
                                 key={fyCols[mIdx]}
@@ -6065,7 +6026,7 @@ export default function BudgetView({
                   {filteredContractorRows.map(({ sheetRow, row, hasContent }) => {
                     const rowMeta = activeItemMetaByRow?.[sheetRow] || activeItemMetaByRow?.[String(sheetRow)] || null;
                     const name = row[activeMetaCols.nameCol]?.v || "";
-                    const delPct = row[activeMetaCols.delCol]?.v || "";
+                    const delPct = row[activeMetaCols.delCol]?.v ?? "";
 
                     return (
                       <tr
@@ -6798,7 +6759,7 @@ export default function BudgetView({
                       {filteredExpenseRows.map(({ sheetRow, row, hasContent }) => {
                         const rowMeta = activeItemMetaByRow?.[sheetRow] || activeItemMetaByRow?.[String(sheetRow)] || null;
                         const name = row[activeMetaCols.nameCol]?.v || "";
-                        const delPct = row[activeMetaCols.delCol]?.v || "";
+                        const delPct = row[activeMetaCols.delCol]?.v ?? "";
                         const liveRowTotal = fyCols.reduce((s, cIdx) => s + parseNum(row[cIdx]?.v), 0);
                         const canDragExpRow = isAdmin && !reorderingExpenses;
                         const isDraggingExpRow = expRowDragState?.draggedRow === sheetRow;
@@ -8736,6 +8697,7 @@ export default function BudgetView({
         selectedClient={selectedClient}
         selectedFyIdx={selectedFyIdx}
         activeFyLabel={activeFyLabel}
+        activeFyStartYm={activeFyStartYm}
         fyMonthLabels={monthHeaders}
         existingExpenseCategories={expenseRows.map((e) => e.name).filter(Boolean)}
         existingContractors={contractorRows.map((c) => c.name).filter(Boolean)}
@@ -8745,38 +8707,44 @@ export default function BudgetView({
         onImported={(data) => {
           const sum = data?.importSummary || {};
           const count = (sum.overviewUpdated || 0) + (sum.dividendsUpdated || 0) + (sum.contractorsUpdated || 0) + (sum.expensesUpdated || 0);
-          handleServerPayloadApplied(data, `Imported ${count} budget row${count === 1 ? "" : "s"} into ${activeFyLabel}`);
+          const removed = Number(sum.removedExisting) || 0;
+          const msg = removed > 0
+            ? `Replaced ${removed} existing row${removed === 1 ? "" : "s"} and imported ${count} budget row${count === 1 ? "" : "s"} into ${activeFyLabel}`
+            : `Imported ${count} budget row${count === 1 ? "" : "s"} into ${activeFyLabel}`;
+          handleServerPayloadApplied(data, msg);
         }}
       />
 
       <style jsx>{`
         .budget-salaries-table {
-          --sal-font-size: 10.5px;
-          --sal-num-font-size: 10px;
-          --sal-header-font-size: 10px;
+          --sal-font-size: 11px;
+          --sal-num-font-size: 10.5px;
+          --sal-header-font-size: 10.5px;
           --sal-date-font-size: 10px;
-          --sal-cell-py: 4px;
-          --sal-cell-px: 3px;
-          --sal-name-max-w: 122px;
+          --sal-cell-py: 5px;
+          --sal-cell-px: 3.5px;
+          --sal-name-max-w: 110px;
         }
-        @media (max-width: 1400px) {
+        @media (max-width: 1440px) {
           .budget-salaries-table {
-            --sal-font-size: 10px;
-            --sal-num-font-size: 9.5px;
-            --sal-header-font-size: 9.5px;
+            --sal-font-size: 10.5px;
+            --sal-num-font-size: 10px;
+            --sal-header-font-size: 10px;
             --sal-date-font-size: 9.5px;
+            --sal-cell-py: 4px;
             --sal-cell-px: 2.5px;
-            --sal-name-max-w: 108px;
+            --sal-name-max-w: 97px;
           }
         }
-        @media (max-width: 1310px) {
+        @media (max-width: 1320px) {
           .budget-salaries-table {
             --sal-font-size: 9.5px;
             --sal-num-font-size: 9px;
             --sal-header-font-size: 9px;
             --sal-date-font-size: 9px;
+            --sal-cell-py: 4px;
             --sal-cell-px: 2px;
-            --sal-name-max-w: 96px;
+            --sal-name-max-w: 86px;
           }
         }
       `}</style>
@@ -9014,6 +8982,9 @@ function EditableGridCell({
     if (isCurrency && typeof formatDisplay === "function") {
       return formatDisplay(parseNum(str));
     }
+    if (isPercent) {
+      return formatBudgetPctDisplay(str);
+    }
     return value;
   })();
 
@@ -9021,7 +8992,7 @@ function EditableGridCell({
     compact && truncate ? (
       <div
         style={{
-          maxWidth: "var(--sal-name-max-w, 122px)",
+          maxWidth: "var(--sal-name-max-w, 110px)",
           overflow: "hidden",
           textOverflow: "ellipsis",
           whiteSpace: "nowrap",
@@ -9044,6 +9015,7 @@ function EditableGridCell({
           textAlign: align,
           fontSize: cellFontSize,
           letterSpacing: cellLetterSpacing,
+          maxWidth: compact && truncate ? "var(--sal-name-max-w, 110px)" : undefined,
           borderRight: "1px solid #f1f5f9",
           whiteSpace: "nowrap",
           fontVariantNumeric: isNumeric ? "tabular-nums" : undefined,
@@ -9157,6 +9129,7 @@ function EditableGridCell({
         textAlign: align,
         fontSize: cellFontSize,
         letterSpacing: cellLetterSpacing,
+        maxWidth: compact && truncate ? "var(--sal-name-max-w, 110px)" : undefined,
         borderRight: "1px solid #f1f5f9",
         outline: isSelected ? "2px solid #2563eb" : isInFillRange ? "1px dashed #2563eb" : "none",
         outlineOffset: "-2px",

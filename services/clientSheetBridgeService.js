@@ -1462,6 +1462,7 @@ export function computeThreeWayTabMerge({
         nextBaseRow[c] = baseVal;
         continue;
       }
+      const isSupaFormula = typeof supaForm === "string" && supaForm.trim().startsWith("=");
       const isPerFySummaryFormulaRewrite =
         isBudgetPerFyGrid &&
         isSheetFormula &&
@@ -1488,7 +1489,41 @@ export function computeThreeWayTabMerge({
           continue;
         }
       }
-      const isSupaFormula = typeof supaForm === "string" && supaForm.trim().startsWith("=");
+      const isPerFySalaryTemplateFormulaRewrite =
+        isBudgetPerFyGrid &&
+        isSheetFormula &&
+        r >= 57 &&
+        r <= 111 &&
+        ((c >= 21 && c <= 32) || (c >= 36 && c <= 47)) &&
+        isBudgetSalaryTemplateFormula(sheetForm);
+      if (isPerFySalaryTemplateFormulaRewrite) {
+        const rn = r + 1;
+        const colMap = c >= 36
+          ? { B: "BU", C: "BV", D: "BW", F: "BY" }
+          : { B: "BP", C: "BQ", D: "BR", F: "BT" };
+        const rewrittenSalFormula = sheetForm.replace(
+          new RegExp(`(?<![A-Z0-9_!])(\\$?)([BCDF])(\\$?${rn})\\b`, "gi"),
+          (_, d1, colL, rowPart) => `${d1}${colMap[colL.toUpperCase()]}${rowPart}`
+        );
+        if (rewrittenSalFormula !== sheetForm) {
+          const targetSalFormula =
+            isSupaFormula && isBudgetSalaryTemplateFormula(supaForm)
+              ? supaForm
+              : rewrittenSalFormula;
+          outboundCellChanges.push({
+            tabName,
+            row0: r,
+            col0: c,
+            cellA1: `${colIdx0ToLetter(c)}${rn}`,
+            from: sheetForm,
+            to: targetSalFormula,
+            isFormula: true,
+          });
+          mergedFormulas[r][c] = targetSalFormula;
+          nextBaseRow[c] = supaVal !== "" ? supaVal : sheetVal;
+          continue;
+        }
+      }
       const isEditablePos = isCellInEditableBridgePosition(tabName, r, c, {
         isJobCosting,
         headerRow,

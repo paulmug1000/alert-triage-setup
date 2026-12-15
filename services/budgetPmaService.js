@@ -4346,7 +4346,13 @@ export async function importBudgetFySpreadsheet({
     throw err;
   }
 
-  const overwriteMode = mode === "fill_zeros_only" ? "fill_zeros_only" : "overwrite";
+  const overwriteMode =
+    mode === "fill_zeros_only"
+      ? "fill_zeros_only"
+      : mode === "replace"
+        ? "replace"
+        : "overwrite";
+  const isStartFromScratch = overwriteMode === "replace";
   const inPayload = payload && typeof payload === "object" ? payload : {};
   const inContractors = Array.isArray(inPayload.contractors) ? inPayload.contractors : [];
   const inExpenses = Array.isArray(inPayload.expenses) ? inPayload.expenses : [];
@@ -4400,13 +4406,22 @@ export async function importBudgetFySpreadsheet({
 
   const toInsert = [];
   const toUpdate = [];
+  const toDeleteIds = [];
   const touchedRowNums = new Set();
-  const summary = { overviewUpdated: 0, dividendsUpdated: 0, contractorsUpdated: 0, expensesUpdated: 0, clearedUnlisted: 0 };
+  const summary = {
+    overviewUpdated: 0,
+    dividendsUpdated: 0,
+    contractorsUpdated: 0,
+    expensesUpdated: 0,
+    clearedUnlisted: 0,
+    removedExisting: 0,
+  };
 
   const prepareRowWrite = ({
     targetRowNum,
     section,
     existing,
+    reuseRowId = null,
     nameStr = null,
     delPctRaw = undefined,
     months12 = [],
@@ -4484,10 +4499,189 @@ export async function importBudgetFySpreadsheet({
     };
 
     touchedRowNums.add(targetRowNum);
-    if (existing?.id) {
-      toUpdate.push({ id: existing.id, patch });
+    const targetUpdateId = existing?.id || reuseRowId || null;
+    if (targetUpdateId) {
+      toUpdate.push({ id: targetUpdateId, patch });
     } else {
       toInsert.push({ ...buildEmptyBudgetRowPayload(sbCtx, targetRowNum, section, targetFyTag), ...patch });
+    }
+  };
+
+  const zeroRowActiveFyMonths_ = (r) => {
+    if (!r?.id) return;
+    const rn = Number(r.sheet_row_num);
+    const monthlyValues = resolveSemanticMonthlyColMap_(
+      r,
+      "monthly_ym_values",
+      "monthly_values",
+      ymLookups.Budget.ymToCol
+    );
+    const { customFormulas, cellNotes } = hydrateEntityFormulasAndNotes_(r, {
+      entityType: "budget_item",
+      ymLookup: ymLookups.Budget,
+    });
+    const r0 = Number.isInteger(rn) ? rn - 1 : 148;
+    for (let m = 0; m < 12; m++) {
+      const cIdx = startCol + m;
+      applyNormalizedCellWrite_(monthlyValues, customFormulas, String(cIdx), "Budget", r0, cIdx, 0);
+    }
+    const split = splitEntityFormulasAndNotes({
+      entityType: "budget_item",
+      record: {
+        custom_formulas: customFormulas,
+        cell_notes: cellNotes,
+        field_formulas: r.field_formulas || {},
+        field_notes: r.field_notes || {},
+      },
+      tabName: "Budget",
+      colToYm: ymLookups.Budget.colToYm,
+    });
+    toUpdate.push({
+      id: r.id,
+      patch: {
+        monthly_values: monthlyValues,
+        monthly_ym_values: mergePreservedOutOfWindowYmMap_(
+          r.monthly_ym_values,
+          convertColMapToYmMap(monthlyValues, ymLookups.Budget.colToYm),
+          ymLookups.Budget.ymToCol
+        ),
+        custom_formulas: customFormulas,
+        cell_notes: cellNotes,
+        field_formulas: split.fieldFormulas,
+        field_notes: split.fieldNotes,
+      },
+    });
+  };
+
+  const applyStartFromScratchSection_ = ({ section, incomingItems, allCandidateSlots, maxLabel }) => {
+    const cleanItems = (incomingItems || [])
+      .map((it) => ({
+        ...it,
+        cleanName: stripSheetTextEscape(String(it?.name || "").trim()),
+      }))
+      .filter((it) => Boolean(it.cleanName));
+    if (cleanItems.length === 0) return;
+
+    const sectionExistingRows = scopedExistingRows.filter((r) => {
+      const rn = Number(r?.sheet_row_num);
+      if (section === "contractor") return r?.section === "contractor" || (Number.isInteger(rn) && rn >= 126 && rn <= 140);
+      return r?.section === "expense" || (Number.isInteger(rn) && rn >= 149 && rn <= 251);
+    });
+
+    if (perFyEnabled) {
+      if (cleanItems.length > allCandidateSlots.length) {
+        const err = new Error(`Not enough free ${maxLabel} remaining (maximum ${allCandidateSlots.length} ${maxLabel}).`);
+        err.statusCode = 400;
+        throw err;
+      }
+      for (const r of sectionExistingRows) {
+        if (r?.id) {
+          toDeleteIds.push(r.id);
+          if (String(r.name || "").trim()) summary.removedExisting += 1;
+        }
+      }
+      for (let i = 0; i < cleanItems.length; i++) {
+        const item = cleanItems[i];
+        prepareRowWrite({
+          targetRowNum: allCandidateSlots[i],
+          section,
+          existing: null,
+          nameStr: item.cleanName,
+          delPctRaw: item?.deliveryPct,
+          months12: Array.isArray(item?.months) ? item.months : [],
+        });
+        if (section === "contractor") summary.contractorsUpdated += 1;
+        else summary.expensesUpdated += 1;
+      }
+      return;
+    }
+
+    const preservedRows = [];
+    const replaceableByRow = new Map();
+    const preservedByNorm = new Map();
+    const reservedSlotNums = new Set();
+
+    for (const r of sectionExistingRows) {
+      const rn = Number(r?.sheet_row_num);
+      if (hasOtherFyBudgetActivity_(r, cleanFyIdx, ymLookups)) {
+        preservedRows.push(r);
+        if (Number.isInteger(rn)) reservedSlotNums.add(rn);
+        const norm = normalizeBudgetCategoryName(r.name);
+        if (norm && !preservedByNorm.has(norm)) preservedByNorm.set(norm, r);
+      } else if (Number.isInteger(rn) && !replaceableByRow.has(rn)) {
+        replaceableByRow.set(rn, r);
+      }
+    }
+
+    const freeSlotPool = allCandidateSlots
+      .filter((rn) => !reservedSlotNums.has(rn))
+      .map((rn) => ({ rowNum: rn, existing: replaceableByRow.get(rn) || null }));
+
+    const preMatchedPreservedIds = new Set();
+    let neededSlots = 0;
+    for (const item of cleanItems) {
+      const norm = normalizeBudgetCategoryName(item.cleanName);
+      const preserved = norm ? preservedByNorm.get(norm) : null;
+      if (preserved && preserved.id && !preMatchedPreservedIds.has(preserved.id)) {
+        preMatchedPreservedIds.add(preserved.id);
+      } else {
+        neededSlots += 1;
+      }
+    }
+    if (neededSlots > freeSlotPool.length) {
+      const err = new Error(`Not enough free ${maxLabel} remaining (maximum ${allCandidateSlots.length} ${maxLabel}).`);
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const matchedPreservedIds = new Set();
+    let slotIdx = 0;
+    for (const item of cleanItems) {
+      const norm = normalizeBudgetCategoryName(item.cleanName);
+      const preserved = norm ? preservedByNorm.get(norm) : null;
+      if (preserved && preserved.id && !matchedPreservedIds.has(preserved.id)) {
+        matchedPreservedIds.add(preserved.id);
+        const preservedRn = preserved.sheet_row_num != null ? Number(preserved.sheet_row_num) : allCandidateSlots[0];
+        prepareRowWrite({
+          targetRowNum: preservedRn,
+          section,
+          existing: preserved,
+          nameStr: item.cleanName,
+          delPctRaw: item?.deliveryPct,
+          months12: Array.isArray(item?.months) ? item.months : [],
+        });
+      } else {
+        const slot = freeSlotPool[slotIdx++];
+        if (slot.existing?.id && String(slot.existing.name || "").trim()) {
+          summary.removedExisting += 1;
+        }
+        prepareRowWrite({
+          targetRowNum: slot.rowNum,
+          section,
+          existing: null,
+          reuseRowId: slot.existing?.id || null,
+          nameStr: item.cleanName,
+          delPctRaw: item?.deliveryPct,
+          months12: Array.isArray(item?.months) ? item.months : [],
+        });
+      }
+      if (section === "contractor") summary.contractorsUpdated += 1;
+      else summary.expensesUpdated += 1;
+    }
+
+    for (const slot of freeSlotPool.slice(slotIdx)) {
+      if (!slot.existing?.id) continue;
+      const hadName = Boolean(String(slot.existing.name || "").trim());
+      if (hadName || hasResidualBudgetRowData_(slot.existing, ymLookups)) {
+        toUpdate.push({ id: slot.existing.id, patch: buildClearedBudgetRowPatch_(slot.rowNum, section) });
+        if (hadName) summary.removedExisting += 1;
+      }
+    }
+
+    for (const r of preservedRows) {
+      if (!r?.id || matchedPreservedIds.has(r.id)) continue;
+      zeroRowActiveFyMonths_(r);
+      summary.clearedUnlisted += 1;
     }
   };
 
@@ -4499,6 +4693,12 @@ export async function importBudgetFySpreadsheet({
       nameStr: byRow.get(5)?.name || "Revenue",
       months12: inPayload.overviewRevenueMonths,
     });
+    if (isStartFromScratch) {
+      for (const rn of [6, 7]) {
+        const extraRevRow = byRow.get(rn);
+        if (extraRevRow?.id) zeroRowActiveFyMonths_(extraRevRow);
+      }
+    }
     summary.overviewUpdated += 1;
   }
 
@@ -4510,6 +4710,12 @@ export async function importBudgetFySpreadsheet({
       nameStr: byRow.get(13)?.name || "Direct costs",
       months12: inPayload.overviewDirectCostsMonths,
     });
+    if (isStartFromScratch) {
+      for (const rn of [14, 15]) {
+        const extraDcRow = byRow.get(rn);
+        if (extraDcRow?.id) zeroRowActiveFyMonths_(extraDcRow);
+      }
+    }
     summary.overviewUpdated += 1;
   }
 
@@ -4525,114 +4731,99 @@ export async function importBudgetFySpreadsheet({
     summary.dividendsUpdated += 1;
   }
 
-  const freeContractorSlots = findFreeBudgetSlots_(byRow, 126, 140, ymLookups);
-  let conSlotIdx = 0;
-  for (const item of inContractors) {
-    const cleanName = stripSheetTextEscape(String(item?.name || "").trim());
-    if (!cleanName) continue;
-    const matched = contractorByNorm.get(normalizeBudgetCategoryName(cleanName)) || null;
-    let targetRowNum = matched?.sheet_row_num != null ? Number(matched.sheet_row_num) : null;
-    let targetExisting = matched;
-    if (!targetExisting) {
-      if (conSlotIdx >= freeContractorSlots.length) {
-        const err = new Error("Not enough free contractor slots remaining (maximum 15 contractors).");
-        err.statusCode = 400;
-        throw err;
-      }
-      const slot = freeContractorSlots[conSlotIdx++];
-      targetRowNum = slot.rowNum;
-      targetExisting = slot.existing;
-    }
-    prepareRowWrite({
-      targetRowNum,
+  if (isStartFromScratch) {
+    applyStartFromScratchSection_({
       section: "contractor",
-      existing: targetExisting,
-      nameStr: cleanName,
-      delPctRaw: item?.deliveryPct,
-      months12: Array.isArray(item?.months) ? item.months : [],
+      incomingItems: inContractors,
+      allCandidateSlots: Array.from({ length: 15 }, (_, i) => 126 + i),
+      maxLabel: "contractors",
     });
-    summary.contractorsUpdated += 1;
-  }
-
-  const freeExpenseSlots = findFreeBudgetSlots_(byRow, 150, 251, ymLookups, [149]);
-  let expSlotIdx = 0;
-  for (const item of inExpenses) {
-    const cleanName = stripSheetTextEscape(String(item?.name || "").trim());
-    if (!cleanName) continue;
-    const matched = expenseByNorm.get(normalizeBudgetCategoryName(cleanName)) || null;
-    let targetRowNum = matched?.sheet_row_num != null ? Number(matched.sheet_row_num) : null;
-    let targetExisting = matched;
-    if (!targetExisting) {
-      if (expSlotIdx >= freeExpenseSlots.length) {
-        const err = new Error("Not enough free expense slots remaining (maximum 103 expense categories).");
-        err.statusCode = 400;
-        throw err;
-      }
-      const slot = freeExpenseSlots[expSlotIdx++];
-      targetRowNum = slot.rowNum;
-      targetExisting = slot.existing;
-    }
-    prepareRowWrite({
-      targetRowNum,
+    applyStartFromScratchSection_({
       section: "expense",
-      existing: targetExisting,
-      nameStr: cleanName,
-      delPctRaw: item?.deliveryPct,
-      months12: Array.isArray(item?.months) ? item.months : [],
+      incomingItems: inExpenses,
+      allCandidateSlots: [...Array.from({ length: 102 }, (_, i) => 150 + i), 149],
+      maxLabel: "expense categories",
     });
-    summary.expensesUpdated += 1;
+  } else {
+    const freeContractorSlots = findFreeBudgetSlots_(byRow, 126, 140, ymLookups);
+    let conSlotIdx = 0;
+    for (const item of inContractors) {
+      const cleanName = stripSheetTextEscape(String(item?.name || "").trim());
+      if (!cleanName) continue;
+      const matched = contractorByNorm.get(normalizeBudgetCategoryName(cleanName)) || null;
+      let targetRowNum = matched?.sheet_row_num != null ? Number(matched.sheet_row_num) : null;
+      let targetExisting = matched;
+      if (!targetExisting) {
+        if (conSlotIdx >= freeContractorSlots.length) {
+          const err = new Error("Not enough free contractor slots remaining (maximum 15 contractors).");
+          err.statusCode = 400;
+          throw err;
+        }
+        const slot = freeContractorSlots[conSlotIdx++];
+        targetRowNum = slot.rowNum;
+        targetExisting = slot.existing;
+      }
+      prepareRowWrite({
+        targetRowNum,
+        section: "contractor",
+        existing: targetExisting,
+        nameStr: cleanName,
+        delPctRaw: item?.deliveryPct,
+        months12: Array.isArray(item?.months) ? item.months : [],
+      });
+      summary.contractorsUpdated += 1;
+    }
+
+    const freeExpenseSlots = findFreeBudgetSlots_(byRow, 150, 251, ymLookups, [149]);
+    let expSlotIdx = 0;
+    for (const item of inExpenses) {
+      const cleanName = stripSheetTextEscape(String(item?.name || "").trim());
+      if (!cleanName) continue;
+      const matched = expenseByNorm.get(normalizeBudgetCategoryName(cleanName)) || null;
+      let targetRowNum = matched?.sheet_row_num != null ? Number(matched.sheet_row_num) : null;
+      let targetExisting = matched;
+      if (!targetExisting) {
+        if (expSlotIdx >= freeExpenseSlots.length) {
+          const err = new Error("Not enough free expense slots remaining (maximum 103 expense categories).");
+          err.statusCode = 400;
+          throw err;
+        }
+        const slot = freeExpenseSlots[expSlotIdx++];
+        targetRowNum = slot.rowNum;
+        targetExisting = slot.existing;
+      }
+      prepareRowWrite({
+        targetRowNum,
+        section: "expense",
+        existing: targetExisting,
+        nameStr: cleanName,
+        delPctRaw: item?.deliveryPct,
+        months12: Array.isArray(item?.months) ? item.months : [],
+      });
+      summary.expensesUpdated += 1;
+    }
+
+    if (clearUnlisted && overwriteMode === "overwrite") {
+      for (const r of scopedExistingRows) {
+        const rn = Number(r.sheet_row_num);
+        const isCon = r.section === "contractor" || (rn >= 126 && rn <= 140);
+        const isExp = r.section === "expense" || (rn >= 149 && rn <= 251);
+        if ((!isCon && !isExp) || !r.id || touchedRowNums.has(rn)) continue;
+        if (!String(r.name || "").trim()) continue;
+        zeroRowActiveFyMonths_(r);
+        summary.clearedUnlisted += 1;
+      }
+    }
   }
 
-  if (clearUnlisted && overwriteMode === "overwrite") {
-    for (const r of scopedExistingRows) {
-      const rn = Number(r.sheet_row_num);
-      const isCon = r.section === "contractor" || (rn >= 126 && rn <= 140);
-      const isExp = r.section === "expense" || (rn >= 149 && rn <= 251);
-      if ((!isCon && !isExp) || !r.id || touchedRowNums.has(rn)) continue;
-      if (!String(r.name || "").trim()) continue;
-      const monthlyValues = resolveSemanticMonthlyColMap_(
-        r,
-        "monthly_ym_values",
-        "monthly_values",
-        ymLookups.Budget.ymToCol
-      );
-      const { customFormulas, cellNotes } = hydrateEntityFormulasAndNotes_(r, {
-        entityType: "budget_item",
-        ymLookup: ymLookups.Budget,
-      });
-      const r0 = Number.isInteger(rn) ? rn - 1 : 148;
-      for (let m = 0; m < 12; m++) {
-        const cIdx = startCol + m;
-        applyNormalizedCellWrite_(monthlyValues, customFormulas, String(cIdx), "Budget", r0, cIdx, 0);
-      }
-      const split = splitEntityFormulasAndNotes({
-        entityType: "budget_item",
-        record: {
-          custom_formulas: customFormulas,
-          cell_notes: cellNotes,
-          field_formulas: r.field_formulas || {},
-          field_notes: r.field_notes || {},
-        },
-        tabName: "Budget",
-        colToYm: ymLookups.Budget.colToYm,
-      });
-      toUpdate.push({
-        id: r.id,
-        patch: {
-          monthly_values: monthlyValues,
-          monthly_ym_values: mergePreservedOutOfWindowYmMap_(
-            r.monthly_ym_values,
-            convertColMapToYmMap(monthlyValues, ymLookups.Budget.colToYm),
-            ymLookups.Budget.ymToCol
-          ),
-          custom_formulas: customFormulas,
-          cell_notes: cellNotes,
-          field_formulas: split.fieldFormulas,
-          field_notes: split.fieldNotes,
-        },
-      });
-      summary.clearedUnlisted += 1;
-    }
+  for (let i = 0; i < toDeleteIds.length; i += 100) {
+    const slice = toDeleteIds.slice(i, i + 100);
+    const { error: delErr } = await supabase
+      .from("pulse_budget_items")
+      .delete()
+      .eq("client_id", sbCtx.clientId)
+      .in("id", slice);
+    if (delErr) throw new Error(`Failed clearing existing Budget rows before import: ${delErr.message}`);
   }
 
   await persistBudgetItemUpdates(supabase, sbCtx.clientId, { toInsert, toUpdate });

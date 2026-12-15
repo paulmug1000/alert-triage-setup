@@ -435,7 +435,12 @@ export default async function handler(req, res) {
         masterSheetId,
         fyIdx: body.fyIdx ?? 0,
         fyStartYm: body.fyStartYm || "",
-        mode: body.mode === "fill_zeros_only" ? "fill_zeros_only" : "overwrite",
+        mode:
+          body.mode === "fill_zeros_only"
+            ? "fill_zeros_only"
+            : body.mode === "replace"
+              ? "replace"
+              : "overwrite",
         clearUnlisted: Boolean(body.clearUnlisted),
         payload: body.payload && typeof body.payload === "object" ? body.payload : {},
         canViewSalaries: canViewSalariesAndDividends(sessionUser),

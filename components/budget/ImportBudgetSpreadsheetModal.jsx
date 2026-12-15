@@ -16,6 +16,7 @@ export default function ImportBudgetSpreadsheetModal({
   selectedClient,
   selectedFyIdx,
   activeFyLabel,
+  activeFyStartYm = "",
   fyMonthLabels = [],
   existingExpenseCategories = [],
   existingContractors = [],
@@ -35,7 +36,7 @@ export default function ImportBudgetSpreadsheetModal({
   const [warnings, setWarnings] = useState([]);
   const [matchedMonths, setMatchedMonths] = useState([]);
   const [items, setItems] = useState([]);
-  const [importMode, setImportMode] = useState("overwrite"); // "overwrite" | "fill_zeros_only"
+  const [importMode, setImportMode] = useState("replace"); // "replace" | "overwrite" | "fill_zeros_only"
   const [clearUnlisted, setClearUnlisted] = useState(false);
 
   useEffect(() => {
@@ -50,7 +51,7 @@ export default function ImportBudgetSpreadsheetModal({
       setWarnings([]);
       setMatchedMonths([]);
       setItems([]);
-      setImportMode("overwrite");
+      setImportMode("replace");
       setClearUnlisted(false);
     }
   }, [isOpen]);
@@ -173,6 +174,18 @@ export default function ImportBudgetSpreadsheetModal({
     if (section === "overview_revenue" || section === "overview_direct_costs") {
       return "Not applicable to overview rows";
     }
+    if (importMode === "replace") {
+      if (section === "contractor") {
+        return "Not in file — defaults to 100% when starting from scratch";
+      }
+      if (section === "dividends") {
+        return "Not in file — keeps existing delivery % (defaults to 0% if new)";
+      }
+      if (section === "expense") {
+        return "Not in file — defaults to 0% when starting from scratch";
+      }
+      return "Not specified in file";
+    }
     if (section === "contractor") {
       return "Not in file — existing contractors keep their current delivery %; new contractors default to 100%";
     }
@@ -241,6 +254,7 @@ export default function ImportBudgetSpreadsheetModal({
           clientName: selectedClient.clientName,
           clientId: String(selectedClient.clientId || "").trim(),
           fyIdx: selectedFyIdx,
+          ...(activeFyStartYm ? { fyStartYm: activeFyStartYm } : {}),
           mode: importMode,
           clearUnlisted: importMode === "overwrite" && clearUnlisted,
           payload,
@@ -437,28 +451,44 @@ export default function ImportBudgetSpreadsheetModal({
                   disabled={importing}
                   style={{ padding: "4px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", background: "#fff" }}
                 >
+                  <option value="replace">Start from scratch (remove existing entries first)</option>
                   <option value="overwrite">Overwrite existing monthly values</option>
                   <option value="fill_zeros_only">Only fill empty or zero cells</option>
                 </select>
               </label>
 
-              <label
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "6px",
-                  color: importMode === "fill_zeros_only" ? "#94a3b8" : "#334155",
-                  cursor: importMode === "fill_zeros_only" ? "not-allowed" : "pointer",
-                }}
-              >
-                <input
-                  type="checkbox"
-                  checked={importMode === "overwrite" && clearUnlisted}
-                  onChange={(e) => setClearUnlisted(e.target.checked)}
-                  disabled={importing || importMode === "fill_zeros_only"}
-                />
-                <span>Zero out unlisted expenses &amp; contractors in {activeFyLabel}</span>
-              </label>
+              {importMode !== "replace" && (
+                <label
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "6px",
+                    color: importMode === "fill_zeros_only" ? "#94a3b8" : "#334155",
+                    cursor: importMode === "fill_zeros_only" ? "not-allowed" : "pointer",
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={importMode === "overwrite" && clearUnlisted}
+                    onChange={(e) => setClearUnlisted(e.target.checked)}
+                    disabled={importing || importMode === "fill_zeros_only"}
+                  />
+                  <span>Zero out unlisted expenses &amp; contractors in {activeFyLabel}</span>
+                </label>
+              )}
+            </div>
+          )}
+
+          {/* Start from scratch scope notice */}
+          {items.length > 0 && importMode === "replace" && activeItems.length > 0 && (
+            <div style={{ padding: "10px 12px", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "6px", fontSize: "12px", color: "#92400e" }}>
+              {summaryCounts.expenses > 0 && summaryCounts.contractors > 0
+                ? `Start from scratch will remove all existing other expenses and contractors in ${activeFyLabel} before importing the selected rows. Salaries are not affected.`
+                : summaryCounts.expenses > 0
+                  ? `Start from scratch will remove all existing other expenses in ${activeFyLabel} before importing the selected rows. Contractors and salaries are not affected.`
+                  : summaryCounts.contractors > 0
+                    ? `Start from scratch will remove all existing contractors in ${activeFyLabel} before importing the selected rows. Other expenses and salaries are not affected.`
+                    : `Start from scratch will replace the selected overview and dividend figures in ${activeFyLabel}. Other expenses, contractors, and salaries are not affected.`}
             </div>
           )}
 

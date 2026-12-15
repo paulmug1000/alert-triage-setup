@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from "react";
 import Spinner from "../Spinner";
 import DateInput from "../DateInput";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
+import { useModalEscape } from "../../hooks/useModalEscape";
 import {
   computeEmployerMonthlyCost,
   formatBudgetDateDMmmYy,
@@ -32,10 +33,15 @@ export function PullEmployeesModal({
   const [selectedUpdateRows, setSelectedUpdateRows] = useState(new Set());
   const [selectedAdditionIds, setSelectedAdditionIds] = useState(new Set());
   const [removeBudgetRows, setRemoveBudgetRows] = useState(new Set());
+  const baselineRef = useRef(null);
 
   useEffect(() => {
-    if (!isOpen || !selectedClient) return;
+    if (!isOpen || !selectedClient) {
+      baselineRef.current = null;
+      return undefined;
+    }
     let cancelled = false;
+    baselineRef.current = null;
     setLoading(true);
     setError("");
     setPreview(null);
@@ -54,22 +60,25 @@ export function PullEmployeesModal({
         if (cancelled) return;
         if (!ok || !d?.success) throw new Error(d?.error || "Failed to load latest employee details");
         setPreview(d);
-        setSelectedUpdateRows(
-          new Set(
-            (d.matched || [])
-              .filter((m) => m.hasChanges && !m.isHistoricalLeaver)
-              .map((m) => getPullEmployeeMatchKey(m))
-              .filter(Boolean)
-          )
+        const initUpdate = new Set(
+          (d.matched || [])
+            .filter((m) => m.hasChanges && !m.isHistoricalLeaver)
+            .map((m) => getPullEmployeeMatchKey(m))
+            .filter(Boolean)
         );
-        setSelectedAdditionIds(
-          new Set(
-            (d.newFromSalaries || [])
-              .filter((n) => !n.isHistoricalLeaver)
-              .map((n) => n.employeeId)
-          )
+        const initAdd = new Set(
+          (d.newFromSalaries || [])
+            .filter((n) => !n.isHistoricalLeaver)
+            .map((n) => n.employeeId)
         );
+        setSelectedUpdateRows(initUpdate);
+        setSelectedAdditionIds(initAdd);
         setRemoveBudgetRows(new Set());
+        baselineRef.current = JSON.stringify({
+          updateRows: [...initUpdate].sort(),
+          additionIds: [...initAdd].sort(),
+          removeRows: [],
+        });
       })
       .catch((err) => {
         const msg = err.message || "Failed to load latest employee details";
@@ -99,6 +108,18 @@ export function PullEmployeesModal({
     const nCount = (preview.newFromSalaries || []).filter((n) => n.isHistoricalLeaver).length;
     return mCount + nCount;
   }, [preview, includeLeavers]);
+
+  useModalEscape(Boolean(isOpen), () => onClose?.(), {
+    isSaving: Boolean(applying),
+    hasUnsavedChanges: Boolean(
+      baselineRef.current &&
+        JSON.stringify({
+          updateRows: [...selectedUpdateRows].sort(),
+          additionIds: [...selectedAdditionIds].sort(),
+          removeRows: [...removeBudgetRows].sort(),
+        }) !== baselineRef.current
+    ),
+  });
 
   if (!isOpen) return null;
 
@@ -606,6 +627,8 @@ export function SalaryIncreasesModal({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const wasOpenRef = useRef(false);
+  const baselineRulesRef = useRef("[]");
+  const defaultEmpKeyRef = useRef("");
 
   useEffect(() => {
     if (!isOpen) {
@@ -614,10 +637,14 @@ export function SalaryIncreasesModal({
     }
     if (wasOpenRef.current) return;
     wasOpenRef.current = true;
-    setLocalRules(Array.isArray(rules) ? rules.map((r) => ({ ...r })) : []);
+    const initRules = Array.isArray(rules) ? rules.map((r) => ({ ...r })) : [];
+    const initEmpKey = employees[0] ? String(employees[0].sheetRow) : "";
+    baselineRulesRef.current = JSON.stringify(initRules);
+    defaultEmpKeyRef.current = initEmpKey;
+    setLocalRules(initRules);
     setEditingRuleId(null);
     setScope("all");
-    setSelectedEmpKey(employees[0] ? String(employees[0].sheetRow) : "");
+    setSelectedEmpKey(initEmpKey);
     setAdjustmentType("pct");
     setAmountInput("3");
     setEffectiveDate("");
@@ -674,6 +701,24 @@ export function SalaryIncreasesModal({
       nextCostPm: computeEmployerMonthlyCost(clamped, payrollTaxTable),
     };
   }, [amountInput, scope, selectedEmpKey, activeEmployees, adjustmentType, excludedKeys, payrollTaxTable]);
+
+  const hasUnsavedIncreasesChanges = Boolean(
+    isOpen &&
+      (JSON.stringify(localRules) !== baselineRulesRef.current ||
+        editingRuleId !== null ||
+        scope !== "all" ||
+        (scope === "employee" && selectedEmpKey !== defaultEmpKeyRef.current) ||
+        adjustmentType !== "pct" ||
+        amountInput !== "3" ||
+        String(effectiveDate || "").trim() !== "" ||
+        String(label || "").trim() !== "" ||
+        excludedKeys.size > 0)
+  );
+
+  useModalEscape(Boolean(isOpen), () => onClose?.(), {
+    isSaving: Boolean(saving),
+    hasUnsavedChanges: hasUnsavedIncreasesChanges,
+  });
 
   if (!isOpen) return null;
 

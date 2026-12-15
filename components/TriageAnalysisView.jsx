@@ -92,7 +92,7 @@ export default function TriageAnalysisView({
     },
     {
       isSaving: Boolean(isIgnoring),
-      hasUnsavedChanges: Boolean(ignoreReason.trim() || ignoreReviewAfterDate),
+      hasUnsavedChanges: Boolean(String(ignoreReason || "").trim() || ignoreReviewAfterDate),
     }
   );
 

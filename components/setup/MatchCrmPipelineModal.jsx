@@ -1,6 +1,7 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import Spinner from "../Spinner";
 import { formatCurrency } from "../../utils/helpers";
+import { useModalEscape } from "../../hooks/useModalEscape";
 
 export default function MatchCrmPipelineModal({
   clientId = "",
@@ -18,6 +19,7 @@ export default function MatchCrmPipelineModal({
 
   // Selected projectCode -> pipelineRow mapping (clearMatches pre-checked; possibleMatches unchecked)
   const [selectedMap, setSelectedMap] = useState({});
+  const baselineRef = useRef("");
 
   const hydrateScan = useCallback((data) => {
     setScanData(data);
@@ -27,6 +29,7 @@ export default function MatchCrmPipelineModal({
       const rowNum = m?.pipelineRow?.rowNum ?? m?.pipelineRow?.lineId;
       if (code && rowNum) nextMap[code] = rowNum;
     }
+    baselineRef.current = JSON.stringify(nextMap);
     setSelectedMap(nextMap);
   }, []);
 
@@ -57,6 +60,7 @@ export default function MatchCrmPipelineModal({
 
   useEffect(() => {
     loadScanSeqRef.current++;
+    baselineRef.current = "";
     setScanData(null);
     setSelectedMap({});
     setFeedback(null);
@@ -66,6 +70,13 @@ export default function MatchCrmPipelineModal({
       setLoading(false);
     }
   }, [isOpen, clientId, clientName, loadScan]);
+
+  useModalEscape(Boolean(isOpen), onClose, {
+    isSaving: Boolean(saving || pulling),
+    hasUnsavedChanges: Boolean(
+      isOpen && !loading && baselineRef.current && JSON.stringify(selectedMap) !== baselineRef.current
+    ),
+  });
 
   if (!isOpen) return null;
 

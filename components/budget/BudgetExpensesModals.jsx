@@ -1,5 +1,6 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import Spinner from "../Spinner";
+import { useModalEscape } from "../../hooks/useModalEscape";
 import { roundToIncrement, formatCleanFyLabel } from "../../utils/budgetCalcHelper";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
 
@@ -145,23 +146,15 @@ export function PullCurrentExpensesModal({
   const [updateDeliveryPct, setUpdateDeliveryPct] = useState(true);
   const [clearUnlisted, setClearUnlisted] = useState(!isSingleMonth);
   const [searchQuery, setSearchQuery] = useState("");
+  const baselineRef = useRef(null);
 
   useEffect(() => {
-    if (!isOpen) return undefined;
-    const handleKey = (e) => {
-      if (e.key === "Escape" && !applying) {
-        e.preventDefault();
-        e.stopPropagation();
-        onClose?.();
-      }
-    };
-    window.addEventListener("keydown", handleKey, true);
-    return () => window.removeEventListener("keydown", handleKey, true);
-  }, [isOpen, applying, onClose]);
-
-  useEffect(() => {
-    if (!isOpen || !selectedClient) return;
+    if (!isOpen || !selectedClient) {
+      baselineRef.current = null;
+      return undefined;
+    }
     let cancelled = false;
+    baselineRef.current = null;
     setLoading(true);
     setError("");
     setPreview(null);
@@ -184,7 +177,14 @@ export function PullCurrentExpensesModal({
         if (cancelled) return;
         if (!ok || !d?.success) throw new Error(d?.error || "Failed to load actual expenses");
         setPreview(d);
-        setSelectedNames(new Set((d.items || []).map((it) => it.name)));
+        const defaultSet = new Set((d.items || []).map((it) => it.name));
+        setSelectedNames(defaultSet);
+        baselineRef.current = JSON.stringify({
+          names: [...defaultSet].sort(),
+          overwriteMode: "overwrite",
+          updateDeliveryPct: true,
+          clearUnlisted: !isSingleMonth,
+        });
       })
       .catch((err) => {
         const msg = err.message || "Failed to load actual expenses";
@@ -238,6 +238,19 @@ export function PullCurrentExpensesModal({
   const unnamedToClear = overwriteMode === "overwrite" && clearUnlisted ? (preview?.unnamedWithBudget || []) : [];
   const unnamedTotal = unnamedToClear.reduce((s, u) => s + (Number(u.currentAnnualTotal) || 0), 0);
   const canApply = selectedNames.size > 0 || unlistedToClear.length > 0 || unnamedToClear.length > 0;
+
+  useModalEscape(Boolean(isOpen), () => onClose?.(), {
+    isSaving: Boolean(applying),
+    hasUnsavedChanges: Boolean(
+      baselineRef.current &&
+        JSON.stringify({
+          names: [...selectedNames].sort(),
+          overwriteMode,
+          updateDeliveryPct,
+          clearUnlisted,
+        }) !== baselineRef.current
+    ),
+  });
 
   if (!isOpen) return null;
 
@@ -770,23 +783,15 @@ export function PullPrevFyActualsModal({
   const [clearUnlisted, setClearUnlisted] = useState(true);
   const [selectedNames, setSelectedNames] = useState(new Set());
   const [manualAmounts, setManualAmounts] = useState({}); // { [name]: string }
+  const baselineRef = useRef(null);
 
   useEffect(() => {
-    if (!isOpen) return undefined;
-    const handleKey = (e) => {
-      if (e.key === "Escape" && !applying) {
-        e.preventDefault();
-        e.stopPropagation();
-        onClose?.();
-      }
-    };
-    window.addEventListener("keydown", handleKey, true);
-    return () => window.removeEventListener("keydown", handleKey, true);
-  }, [isOpen, applying, onClose]);
-
-  useEffect(() => {
-    if (!isOpen || !selectedClient) return;
+    if (!isOpen || !selectedClient) {
+      baselineRef.current = null;
+      return undefined;
+    }
     let cancelled = false;
+    baselineRef.current = null;
     setLoading(true);
     setError("");
     setPreview(null);
@@ -811,7 +816,16 @@ export function PullPrevFyActualsModal({
         if (cancelled) return;
         if (!ok || !d?.success) throw new Error(d?.error || "Failed to load previous year expenses");
         setPreview(d);
-        setSelectedNames(new Set((d.categories || []).map((c) => c.name)));
+        const defaultSet = new Set((d.categories || []).map((c) => c.name));
+        setSelectedNames(defaultSet);
+        baselineRef.current = JSON.stringify({
+          names: [...defaultSet].sort(),
+          divisorMode: "completed",
+          roundingInc: 10,
+          overwriteMode: "overwrite",
+          clearUnlisted: true,
+          manualAmounts: {},
+        });
       })
       .catch((err) => {
         const msg = err.message || "Failed to load previous year expenses";
@@ -849,6 +863,21 @@ export function PullPrevFyActualsModal({
       };
     });
   }, [preview, divisorMode, effectiveDivisor, roundingInc, manualAmounts]);
+
+  useModalEscape(Boolean(isOpen), () => onClose?.(), {
+    isSaving: Boolean(applying),
+    hasUnsavedChanges: Boolean(
+      baselineRef.current &&
+        JSON.stringify({
+          names: [...selectedNames].sort(),
+          divisorMode,
+          roundingInc,
+          overwriteMode,
+          clearUnlisted,
+          manualAmounts,
+        }) !== baselineRef.current
+    ),
+  });
 
   if (!isOpen) return null;
 

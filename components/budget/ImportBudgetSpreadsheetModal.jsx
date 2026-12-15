@@ -6,6 +6,7 @@ import {
   parseBudgetWorkbookBuffer,
 } from "../../utils/budgetSpreadsheetImport";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
+import { useModalEscape } from "../../hooks/useModalEscape";
 
 const MAX_UPLOAD_BYTES = 15 * 1024 * 1024; // 15 MB
 
@@ -219,6 +220,11 @@ export default function ImportBudgetSpreadsheetModal({
       setImporting(false);
     }
   };
+
+  useModalEscape(Boolean(isOpen), () => onClose?.(), {
+    isSaving: Boolean(importing || parsing),
+    hasUnsavedChanges: Boolean(fileBuffer || items.length > 0),
+  });
 
   if (!isOpen) return null;
 

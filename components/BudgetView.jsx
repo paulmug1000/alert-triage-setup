@@ -6,6 +6,7 @@ import DateInput from "./DateInput";
 import { useAuth } from "../hooks/useAuth";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useFocusRevalidate } from "../hooks/useFocusRevalidate";
+import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
 import { formatMoney as universalFormatMoney, buildBudgetDeepDiveData } from "../services/deepDiveHelper";
 import { downloadCsv, sanitizeSpreadsheetTerms } from "../utils/helpers";
 import {
@@ -331,8 +332,34 @@ export default function BudgetView({
     label: "",
     annualTotal: "",
   });
+  const spreadInitialRef = useRef("");
   const [savingSpread, setSavingSpread] = useState(false);
   const [savingTargets, setSavingTargets] = useState(false);
+
+  useModalEscape(
+    Boolean(spreadModal.isOpen),
+    () => setSpreadModal((prev) => ({ ...prev, isOpen: false })),
+    {
+      isSaving: Boolean(savingSpread || savingTargets),
+      hasUnsavedChanges: String(spreadModal.annualTotal || "") !== String(spreadInitialRef.current || ""),
+    }
+  );
+  useModalEscape(Boolean(canViewSalaries && deleteEmpPrompt), () => setDeleteEmpPrompt(null), {
+    priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
+    isSaving: Boolean(deletingEmp),
+  });
+  useModalEscape(Boolean(deleteBudgetRowPrompt), () => setDeleteBudgetRowPrompt(null), {
+    priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
+    isSaving: Boolean(deletingBudgetRow),
+  });
+  useModalEscape(
+    Boolean(expColMenu || expCellCtxMenu),
+    () => {
+      setExpColMenu(null);
+      setExpCellCtxMenu(null);
+    },
+    { priority: MODAL_ESCAPE_PRIORITY.POPOVER }
+  );
   const [selectedTargetMIdx, setSelectedTargetMIdx] = useState(null);
   const [editingTargetCell, setEditingTargetCell] = useState(null); // { mIdx, ym, editValue, initialVal, quickEntry, selectAllOnOpen }
   const [targetFillDragState, setTargetFillDragState] = useState(null);
@@ -2608,25 +2635,16 @@ export default function BudgetView({
     }
   };
 
-  // Close menus on outside click or Escape key
+  // Close menus on outside click
   useEffect(() => {
     if (!expColMenu && !expCellCtxMenu) return undefined;
     const handleOutside = () => {
       setExpColMenu(null);
       setExpCellCtxMenu(null);
     };
-    const handleKeyDown = (e) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        handleOutside();
-      }
-    };
     window.addEventListener("click", handleOutside);
-    window.addEventListener("keydown", handleKeyDown, true);
     return () => {
       window.removeEventListener("click", handleOutside);
-      window.removeEventListener("keydown", handleKeyDown, true);
     };
   }, [expColMenu, expCellCtxMenu]);
 
@@ -3774,14 +3792,16 @@ export default function BudgetView({
                               </span>
                               <button
                                 type="button"
-                                onClick={() =>
+                                onClick={() => {
+                                  const initTotal = r.data[12] ? String(r.data[12]) : "";
+                                  spreadInitialRef.current = initTotal;
                                   setSpreadModal({
                                     isOpen: true,
                                     sheetRow: r.sheetRow,
                                     label: r.label,
-                                    annualTotal: r.data[12] ? String(r.data[12]) : "",
-                                  })
-                                }
+                                    annualTotal: initTotal,
+                                  });
+                                }}
                                 style={{
                                   fontSize: "11px",
                                   fontWeight: 600,
@@ -6276,15 +6296,17 @@ export default function BudgetView({
                   <button
                     type="button"
                     disabled={savingTargets || !activeFyStartYm}
-                    onClick={() =>
+                    onClick={() => {
+                      const initTotal = activeTargetTotal ? String(Math.round(activeTargetTotal)) : "";
+                      spreadInitialRef.current = initTotal;
                       setSpreadModal({
                         isOpen: true,
                         mode: "targets",
                         sheetRow: null,
                         label: isRevMode ? "revenue targets" : "income targets",
-                        annualTotal: activeTargetTotal ? String(Math.round(activeTargetTotal)) : "",
-                      })
-                    }
+                        annualTotal: initTotal,
+                      });
+                    }}
                     style={{
                       padding: "5px 11px",
                       borderRadius: "6px",

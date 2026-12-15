@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import Spinner from "../Spinner";
+import { useModalEscape } from "../../hooks/useModalEscape";
 import {
   computeBudgetEmployeeCostPm,
   parseStarterPlDate,
@@ -50,43 +51,54 @@ export default function CreateBudgetModal({
 
   const loadReqIdRef = useRef(0);
   const abortRef = useRef(null);
+  const baselineRef = useRef("");
 
   const hydrate = (payload) => {
     setData(payload);
-    setRevenueRows({
+    const nextRevenue = {
       confirmed: { ...(payload?.revenueRows?.confirmed || {}) },
       pipeline: { ...(payload?.revenueRows?.pipeline || {}) },
       nbToFind: { ...(payload?.revenueRows?.nbToFind || {}) },
-    });
-    setDirectCostRows({
+    };
+    const nextDirectCost = {
       confirmed: { ...(payload?.directCostRows?.confirmed || {}) },
       pipeline: { ...(payload?.directCostRows?.pipeline || {}) },
       nbToFind: { ...(payload?.directCostRows?.nbToFind || {}) },
-    });
-    setSalaryRows(
-      (payload?.salaryRows || []).map((s) => ({
-        ...s,
-        monthlyValues: { ...(s.monthlyValues || {}) },
-      }))
-    );
-    setDividendRow({
+    };
+    const nextSalaryRows = (payload?.salaryRows || []).map((s) => ({
+      ...s,
+      monthlyValues: { ...(s.monthlyValues || {}) },
+    }));
+    const nextDividendRow = {
       name: payload?.dividendRow?.name || "Div in lieu of salary",
       deliveryPct: payload?.dividendRow?.deliveryPct ?? 0,
       monthlyValues: { ...(payload?.dividendRow?.monthlyValues || {}) },
+    };
+    const nextContractorRows = (payload?.contractorRows || []).map((c) => ({
+      ...c,
+      monthlyValues: { ...(c.monthlyValues || {}) },
+    }));
+    const nextMakingUp = String(payload?.makingUpCosPct ?? 0);
+    const nextExpenseRows = (payload?.expenseRows || []).map((e) => ({
+      ...e,
+      monthlyValues: { ...(e.monthlyValues || {}) },
+    }));
+    setRevenueRows(nextRevenue);
+    setDirectCostRows(nextDirectCost);
+    setSalaryRows(nextSalaryRows);
+    setDividendRow(nextDividendRow);
+    setContractorRows(nextContractorRows);
+    setMakingUpCosPct(nextMakingUp);
+    setExpenseRows(nextExpenseRows);
+    baselineRef.current = JSON.stringify({
+      revenueRows: nextRevenue,
+      directCostRows: nextDirectCost,
+      salaryRows: nextSalaryRows,
+      dividendRow: nextDividendRow,
+      contractorRows: nextContractorRows,
+      makingUpCosPct: nextMakingUp,
+      expenseRows: nextExpenseRows,
     });
-    setContractorRows(
-      (payload?.contractorRows || []).map((c) => ({
-        ...c,
-        monthlyValues: { ...(c.monthlyValues || {}) },
-      }))
-    );
-    setMakingUpCosPct(String(payload?.makingUpCosPct ?? 0));
-    setExpenseRows(
-      (payload?.expenseRows || []).map((e) => ({
-        ...e,
-        monthlyValues: { ...(e.monthlyValues || {}) },
-      }))
-    );
   };
 
   const loadSeededBudget = async () => {
@@ -127,6 +139,7 @@ export default function CreateBudgetModal({
   useEffect(() => {
     loadReqIdRef.current++;
     if (abortRef.current) abortRef.current.abort();
+    baselineRef.current = "";
     setData(null);
     setFeedback(null);
     setRevenueRows({ confirmed: {}, pipeline: {}, nbToFind: {} });
@@ -331,6 +344,21 @@ export default function CreateBudgetModal({
       setSaving(false);
     }
   };
+
+  const currentSnap = JSON.stringify({
+    revenueRows,
+    directCostRows,
+    salaryRows,
+    dividendRow,
+    contractorRows,
+    makingUpCosPct,
+    expenseRows,
+  });
+
+  useModalEscape(Boolean(isOpen), onClose, {
+    isSaving: Boolean(saving),
+    hasUnsavedChanges: Boolean(isOpen && !loading && baselineRef.current && currentSnap !== baselineRef.current),
+  });
 
   if (!isOpen) return null;
 

@@ -4,6 +4,7 @@ import { CashflowSkeleton } from "./Skeleton";
 import { useAuth } from "../hooks/useAuth";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useFocusRevalidate } from "../hooks/useFocusRevalidate";
+import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
 import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
 import ActualTaxBillModal from "./ActualTaxBillModal";
 import CellNoteIndicator from "./CellNoteIndicator";
@@ -122,6 +123,11 @@ export default function CashEditView({
   const [taxBillModalCtx, setTaxBillModalCtx] = useState(null);
   const [taxBillsScheduleMeta, setTaxBillsScheduleMeta] = useState({ taxPaymentMethod: "Standard", horizonMonths: [] });
   const [loadingTaxBillModal, setLoadingTaxBillModal] = useState(false);
+
+  useModalEscape(Boolean(taxBillConfirmPrompt), () => setTaxBillConfirmPrompt(null), {
+    priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
+    isSaving: Boolean(loadingTaxBillModal),
+  });
   const saveTimeoutRef = useRef(null);
   const pendingUpdatesRef = useRef(new Map()); // key: `${rowKey}_${colIdx}` -> { rowKey, sheetRow?, colIdx, colLetter?, value }
   const pendingNotesRef = useRef(new Map()); // key: `${rowKey}_${colIdx}` -> { rowKey, sheetRow?, colIdx, colLetter?, note }
@@ -1018,7 +1024,7 @@ export default function CashEditView({
   useEffect(() => {
     const handleKeyDown = (e) => {
       // Don't intercept if user is typing in a modal or non-grid input
-      if (noteModal.isOpen || bankModal.isOpen) return;
+      if (noteModal.isOpen || bankModal.isOpen || taxBillConfirmPrompt || taxBillModalCtx || formulaOverridePrompt) return;
       if (document.activeElement?.tagName === "TEXTAREA" || (document.activeElement?.tagName === "INPUT" && !document.activeElement?.classList.contains("cash-grid-input"))) {
         return;
       }
@@ -1183,7 +1189,7 @@ export default function CashEditView({
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isAdmin, isSysAdmin, currencySymbol, activeCell, editingCell, matrix, visibleRowKeys, noteModal.isOpen, bankModal.isOpen, cashData, handleUndo, handleRedo, applyCellChanges, openNoteModalForCell, openBankBreakdownModalForCell]);
+  }, [isAdmin, isSysAdmin, currencySymbol, activeCell, editingCell, matrix, visibleRowKeys, noteModal.isOpen, bankModal.isOpen, taxBillConfirmPrompt, taxBillModalCtx, formulaOverridePrompt, cashData, handleUndo, handleRedo, applyCellChanges, openNoteModalForCell, openBankBreakdownModalForCell]);
 
   const openTaxBillModalFromCell = useCallback(async (meta) => {
     const cid = getClientId(selectedClient);

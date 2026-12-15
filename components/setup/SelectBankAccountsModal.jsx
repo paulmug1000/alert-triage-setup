@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import Spinner from "../Spinner";
+import { useModalEscape } from "../../hooks/useModalEscape";
 
 function normalizeName(s) {
   return String(s || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -41,6 +42,7 @@ export default function SelectBankAccountsModal({
 
   const reqIdRef = useRef(0);
   const abortRef = useRef(null);
+  const baselineRef = useRef("");
 
   const accountKey = (acc) => acc.id || acc.name;
 
@@ -63,6 +65,7 @@ export default function SelectBankAccountsModal({
       else if (matchIn(acc, nonCashList)) nextRoles[k] = "non_cash";
       else nextRoles[k] = "ignore";
     }
+    baselineRef.current = JSON.stringify(nextRoles);
     setRoleByKey(nextRoles);
   };
 
@@ -104,6 +107,7 @@ export default function SelectBankAccountsModal({
   useEffect(() => {
     reqIdRef.current++;
     if (abortRef.current) abortRef.current.abort();
+    baselineRef.current = "";
     setData(null);
     setFeedback(null);
     setRoleByKey({});
@@ -193,6 +197,13 @@ export default function SelectBankAccountsModal({
       setSaving(false);
     }
   };
+
+  useModalEscape(Boolean(isOpen), onClose, {
+    isSaving: Boolean(saving),
+    hasUnsavedChanges: Boolean(
+      isOpen && !loading && baselineRef.current && JSON.stringify(roleByKey) !== baselineRef.current
+    ),
+  });
 
   if (!isOpen) return null;
 

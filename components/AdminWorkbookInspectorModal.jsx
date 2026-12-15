@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from "react";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import { downloadCsv } from "../utils/helpers";
+import { useModalEscape } from "../hooks/useModalEscape";
 
 function colIdxToLetter(idx0) {
   let n = Number(idx0) + 1;
@@ -255,6 +256,22 @@ export default function AdminWorkbookInspectorModal({
       rows
     );
   };
+
+  const originalSelectedCellVal =
+    sheetRole === "executions"
+      ? ""
+      : String(
+          viewMode === "formulas"
+            ? gridData.formulasGrid?.[selectedCell.r]?.[selectedCell.c] ??
+                gridData.valuesGrid?.[selectedCell.r]?.[selectedCell.c] ??
+                ""
+            : gridData.valuesGrid?.[selectedCell.r]?.[selectedCell.c] ?? ""
+        );
+
+  useModalEscape(Boolean(isOpen), onClose, {
+    isSaving: Boolean(savingCell || runningSyncType),
+    hasUnsavedChanges: Boolean(!loading && sheetRole !== "executions" && editValue !== originalSelectedCellVal),
+  });
 
   if (!isOpen) return null;
 

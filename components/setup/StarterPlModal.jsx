@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import Spinner from "../Spinner";
+import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../../hooks/useModalEscape";
 import {
   parseKeyInfoTaxTable,
   computePayrollFromGross,
@@ -101,6 +102,7 @@ export default function StarterPlModal({
 
   const loadRequestIdRef = useRef(0);
   const abortControllerRef = useRef(null);
+  const baselineRef = useRef("");
 
   // Salaries state
   const [salaryEmployees, setSalaryEmployees] = useState([]);
@@ -139,59 +141,72 @@ export default function StarterPlModal({
       ? payload.defaultCheckedMonthKeys
       : [];
     const months = payload?.outgoingsMonths || [];
+    const nextConfirmOverwrite = !(payload?.hasExistingOutgoings || payload?.hasExistingSalaries);
+    const nextExpenseItems = (payload?.expenseCategories || []).map((c) =>
+      prepareExpenseItem(c, "trailing12", defaultChecked, months)
+    );
+    const nextDepreciationItem = payload?.depreciationItem
+      ? prepareExpenseItem(payload.depreciationItem, "trailing12", defaultChecked, months)
+      : null;
+    const nextNonOpIncomeItems = (payload?.nonOpIncomeCategories || []).map((c) =>
+      prepareExpenseItem(c, "trailing12", defaultChecked, months)
+    );
+    const nextNonOpExpenseItems = (payload?.nonOpExpenseCategories || []).map((c) =>
+      prepareExpenseItem(c, "trailing12", defaultChecked, months)
+    );
+    const nextContractors = (payload?.contractors || []).map((c) => ({
+      ...c,
+      manualForecastOverride: false,
+      historicalTransactions: (c.historicalTransactions || []).map((t) => ({
+        ...t,
+        assignedMonthKey: t.assignedMonthKey || t.monthKey,
+      })),
+      forecastByMonth: { ...(c.forecastByMonth || {}) },
+    }));
+    const emps = payload?.salaryEmployees || [];
+    const nextSalaryEmployees = emps.map((e) => ({ ...e, monthlyOverrides: { ...(e.monthlyOverrides || {}) } }));
+    const nextCombineSalaries = emps.length <= 1;
+    const nextDivDeliveryPct = String(round2(payload?.dividends?.deliveryPct ?? 0));
+    const nextDivMonthlyByKey = { ...(payload?.dividends?.monthlyByKey || {}) };
+    const nextDivApplyFutureVal = payload?.dividends?.forecastDefaultAmount
+      ? String(round2(payload.dividends.forecastDefaultAmount))
+      : "";
+
     setCheckedMonthKeys(defaultChecked);
     setForecastBasis("trailing12");
-    setConfirmOverwrite(!(payload?.hasExistingOutgoings || payload?.hasExistingSalaries));
+    setConfirmOverwrite(nextConfirmOverwrite);
     setMappingSelections({});
     setMappingBusyCat("");
     setHistoryVendorId("");
-
-    setExpenseItems(
-      (payload?.expenseCategories || []).map((c) =>
-        prepareExpenseItem(c, "trailing12", defaultChecked, months)
-      )
-    );
-    setDepreciationItem(
-      payload?.depreciationItem
-        ? prepareExpenseItem(payload.depreciationItem, "trailing12", defaultChecked, months)
-        : null
-    );
-    setNonOpIncomeItems(
-      (payload?.nonOpIncomeCategories || []).map((c) =>
-        prepareExpenseItem(c, "trailing12", defaultChecked, months)
-      )
-    );
-    setNonOpExpenseItems(
-      (payload?.nonOpExpenseCategories || []).map((c) =>
-        prepareExpenseItem(c, "trailing12", defaultChecked, months)
-      )
-    );
-
-    setContractors(
-      (payload?.contractors || []).map((c) => ({
-        ...c,
-        manualForecastOverride: false,
-        historicalTransactions: (c.historicalTransactions || []).map((t) => ({
-          ...t,
-          assignedMonthKey: t.assignedMonthKey || t.monthKey,
-        })),
-        forecastByMonth: { ...(c.forecastByMonth || {}) },
-      }))
-    );
+    setExpenseItems(nextExpenseItems);
+    setDepreciationItem(nextDepreciationItem);
+    setNonOpIncomeItems(nextNonOpIncomeItems);
+    setNonOpExpenseItems(nextNonOpExpenseItems);
+    setContractors(nextContractors);
     setContractorForecastBasis("trailing12");
-
-    const emps = payload?.salaryEmployees || [];
-    setSalaryEmployees(emps.map((e) => ({ ...e, monthlyOverrides: { ...(e.monthlyOverrides || {}) } })));
-    setCombineSalariesAsSingleRow(emps.length <= 1);
+    setSalaryEmployees(nextSalaryEmployees);
+    setCombineSalariesAsSingleRow(nextCombineSalaries);
     setExpandedSalaryMonthKey(defaultChecked[defaultChecked.length - 1] || "");
+    setDivDeliveryPct(nextDivDeliveryPct);
+    setDivMonthlyByKey(nextDivMonthlyByKey);
+    setDivApplyFutureVal(nextDivApplyFutureVal);
 
-    setDivDeliveryPct(String(round2(payload?.dividends?.deliveryPct ?? 0)));
-    setDivMonthlyByKey({ ...(payload?.dividends?.monthlyByKey || {}) });
-    setDivApplyFutureVal(
-      payload?.dividends?.forecastDefaultAmount
-        ? String(round2(payload.dividends.forecastDefaultAmount))
-        : ""
-    );
+    baselineRef.current = JSON.stringify({
+      checkedMonthKeys: defaultChecked,
+      forecastBasis: "trailing12",
+      expenseItems: nextExpenseItems,
+      depreciationItem: nextDepreciationItem,
+      nonOpIncomeItems: nextNonOpIncomeItems,
+      nonOpExpenseItems: nextNonOpExpenseItems,
+      mappingSelections: {},
+      contractors: nextContractors,
+      contractorForecastBasis: "trailing12",
+      salaryEmployees: nextSalaryEmployees,
+      combineSalariesAsSingleRow: nextCombineSalaries,
+      divDeliveryPct: nextDivDeliveryPct,
+      divMonthlyByKey: nextDivMonthlyByKey,
+      divApplyFutureVal: nextDivApplyFutureVal,
+    });
   };
 
   const loadStarterPl = async () => {
@@ -238,6 +253,7 @@ export default function StarterPlModal({
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
     }
+    baselineRef.current = "";
     setData(null);
     setFeedback(null);
     setCurrentStep(1);
@@ -821,6 +837,31 @@ export default function StarterPlModal({
       setSaving(false);
     }
   };
+
+  const currentSnap = JSON.stringify({
+    checkedMonthKeys,
+    forecastBasis,
+    expenseItems,
+    depreciationItem,
+    nonOpIncomeItems,
+    nonOpExpenseItems,
+    mappingSelections,
+    contractors,
+    contractorForecastBasis,
+    salaryEmployees,
+    combineSalariesAsSingleRow,
+    divDeliveryPct,
+    divMonthlyByKey,
+    divApplyFutureVal,
+  });
+
+  useModalEscape(Boolean(isOpen), onClose, {
+    isSaving: Boolean(saving || mappingBusyCat),
+    hasUnsavedChanges: Boolean(isOpen && !loading && baselineRef.current && currentSnap !== baselineRef.current),
+  });
+  useModalEscape(Boolean(isOpen && historyVendorId), () => setHistoryVendorId(""), {
+    priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
+  });
 
   if (!isOpen) return null;
 

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import Spinner from "./Spinner";
 import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
+import { useModalEscape } from "../hooks/useModalEscape";
 import {
   resolveSpreadsheetKeyAction,
   resolveReadyCellKeyAction,
@@ -70,6 +71,12 @@ export default function EditableSheetEditor({
   const [error, setError] = useState("");
   const [budgetFyIdx, setBudgetFyIdx] = useState(0);
   const [formulaOverridePrompt, setFormulaOverridePrompt] = useState(null);
+  const [tableEditState, setTableEditState] = useState({ isSavingCell: false, isEditingCell: false });
+
+  useModalEscape(true, () => onClose?.(), {
+    isSaving: Boolean(tableEditState.isSavingCell),
+    hasUnsavedChanges: Boolean(tableEditState.isEditingCell),
+  });
 
   const cacheRef = useRef({});
   const clientKey = client?.clientSheetId || (client?.clientId ? `ws_${client.clientId}` : "") || "";
@@ -374,6 +381,7 @@ export default function EditableSheetEditor({
               onFyChange={setBudgetFyIdx}
               isAdmin={isAdmin}
               onUpdateCell={(sheetRow, colIdx, val) => handleUpdateCell("budget", sheetRow, colIdx, val)}
+              onEditStateChange={setTableEditState}
             />
           )}
         </div>
@@ -402,12 +410,16 @@ export default function EditableSheetEditor({
 // ─────────────────────────────────────────────────────────────────────────────
 // BUDGET TABLE COMPONENT
 // ─────────────────────────────────────────────────────────────────────────────
-function BudgetTableView({ data, fyIdx, onFyChange, onUpdateCell, isAdmin = false }) {
+function BudgetTableView({ data, fyIdx, onFyChange, onUpdateCell, isAdmin = false, onEditStateChange }) {
   const [selectedCell, setSelectedCell] = useState(null);
   const [editingCell, setEditingCell] = useState(null);
   const [savingKey, setSavingKey] = useState(null);
   const committingRef = useRef(false);
   const committedByKeyRef = useRef(false);
+
+  useEffect(() => {
+    onEditStateChange?.({ isSavingCell: Boolean(savingKey), isEditingCell: Boolean(editingCell) });
+  }, [savingKey, editingCell, onEditStateChange]);
 
   const matrix = data?.matrix || null;
   const fyConfigs = data?.fyConfigs || null;

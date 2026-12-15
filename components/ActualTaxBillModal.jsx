@@ -1,6 +1,7 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import Spinner from "./Spinner";
 import { formatMoney as universalFormatMoney } from "../services/deepDiveHelper";
+import { useModalEscape } from "../hooks/useModalEscape";
 
 function round2(n) {
   return Math.round((Number(n) || 0) * 100) / 100;
@@ -51,6 +52,34 @@ export default function ActualTaxBillModal({
   const [reverting, setReverting] = useState(false);
   const [confirmRevert, setConfirmRevert] = useState(false);
   const [error, setError] = useState(null);
+  const baselineSnapshotRef = useRef("");
+
+  const serializeTaxBillDraft = (d) =>
+    JSON.stringify({
+      direction: d.direction,
+      absAmountStr: d.absAmountStr,
+      cashflowMode: d.cashflowMode,
+      scheduleMode: d.scheduleMode,
+      singlePaymentYm: d.singlePaymentYm,
+      instalments: (d.instalments || []).map((r) => ({
+        payment_ym: r.payment_ym,
+        amountStr: r.amountStr,
+        note: r.note || "",
+      })),
+      rebalanceDirection: d.rebalanceDirection,
+      rebalanceScheduleMode: d.rebalanceScheduleMode,
+      rebalanceSingleYm: d.rebalanceSingleYm,
+      rebalanceAbsStr: d.rebalanceAbsStr,
+      rebalanceItems: (d.rebalanceItems || []).map((r) => ({
+        payment_ym: r.payment_ym,
+        amountStr: r.amountStr,
+        note: r.note || "",
+      })),
+      status: d.status,
+      source: d.source,
+      reference: d.reference,
+      notes: d.notes,
+    });
 
   const fmtMoney = (val) => universalFormatMoney(Number(val) || 0, 2, currencySymbol, thousandsSeparator);
 
@@ -76,16 +105,20 @@ export default function ActualTaxBillModal({
         ? billContext.modelledAmount
         : 0;
 
+    let nextDirection = "payable";
+    let nextAbsAmountStr = "";
     if (Math.abs(seedAmt) < 0.005) {
-      setDirection(existing ? "nil" : "payable");
-      setAbsAmountStr(existing ? "0" : "");
+      nextDirection = existing ? "nil" : "payable";
+      nextAbsAmountStr = existing ? "0" : "";
     } else if (seedAmt < 0) {
-      setDirection("refund");
-      setAbsAmountStr(String(round2(Math.abs(seedAmt))));
+      nextDirection = "refund";
+      nextAbsAmountStr = String(round2(Math.abs(seedAmt)));
     } else {
-      setDirection("payable");
-      setAbsAmountStr(String(round2(seedAmt)));
+      nextDirection = "payable";
+      nextAbsAmountStr = String(round2(seedAmt));
     }
+    setDirection(nextDirection);
+    setAbsAmountStr(nextAbsAmountStr);
 
     const defaultYm = billContext.defaultDueYm || monthOptions[0]?.ym || "";
     const nextMode = existing?.cashflowMode
@@ -96,31 +129,37 @@ export default function ActualTaxBillModal({
     setCashflowMode(nextMode);
 
     const existingSched = Array.isArray(existing?.paymentSchedule) ? existing.paymentSchedule : [];
+    let nextScheduleMode = "single";
+    let nextSinglePaymentYm = existingSched[0]?.payment_ym || defaultYm;
+    let nextInstalments = [];
     if (existingSched.length > 1) {
-      setScheduleMode("split");
-      setInstalments(
-        existingSched.map((s, idx) => ({
-          id: s.id || `inst_${idx + 1}`,
-          payment_ym: s.payment_ym || defaultYm,
-          amountStr: String(round2(s.amount)),
-          note: s.note || "",
-        }))
-      );
+      nextScheduleMode = "split";
+      nextInstalments = existingSched.map((s, idx) => ({
+        id: s.id || `inst_${idx + 1}`,
+        payment_ym: s.payment_ym || defaultYm,
+        amountStr: String(round2(s.amount)),
+        note: s.note || "",
+      }));
+      setScheduleMode(nextScheduleMode);
+      setInstalments(nextInstalments);
       setSplitStartYm(existingSched[0]?.payment_ym || defaultYm);
-      setSinglePaymentYm(existingSched[0]?.payment_ym || defaultYm);
+      setSinglePaymentYm(nextSinglePaymentYm);
     } else {
-      setScheduleMode("single");
+      nextScheduleMode = "single";
       const pYm = existingSched[0]?.payment_ym || defaultYm;
-      setSinglePaymentYm(pYm);
-      setSplitStartYm(pYm);
-      setInstalments([
+      nextSinglePaymentYm = pYm;
+      nextInstalments = [
         {
           id: createInstId(),
           payment_ym: pYm,
           amountStr: String(round2(seedAmt)),
           note: "",
         },
-      ]);
+      ];
+      setScheduleMode(nextScheduleMode);
+      setSinglePaymentYm(pYm);
+      setSplitStartYm(pYm);
+      setInstalments(nextInstalments);
     }
 
     const existingRebal = Array.isArray(existing?.rebalanceSchedule) ? existing.rebalanceSchedule : [];
@@ -128,40 +167,72 @@ export default function ActualTaxBillModal({
       billContext.transfersSetAside !== null && billContext.transfersSetAside !== undefined
         ? round2(seedAmt - billContext.transfersSetAside)
         : 0;
+    let nextRebalanceScheduleMode = "single";
+    let nextRebalanceDirection = "topup";
+    let nextRebalanceAbsStr = "0";
+    let nextRebalanceSingleYm = existingRebal[0]?.payment_ym || defaultYm;
+    let nextRebalanceItems = [];
     if (existingRebal.length > 1) {
-      setRebalanceScheduleMode("split");
-      setRebalanceItems(
-        existingRebal.map((s, idx) => ({
-          id: s.id || `reb_${idx + 1}`,
-          payment_ym: s.payment_ym || defaultYm,
-          amountStr: String(round2(s.amount)),
-          note: s.note || "",
-        }))
-      );
-      setRebalanceSingleYm(existingRebal[0]?.payment_ym || defaultYm);
+      nextRebalanceScheduleMode = "split";
+      nextRebalanceItems = existingRebal.map((s, idx) => ({
+        id: s.id || `reb_${idx + 1}`,
+        payment_ym: s.payment_ym || defaultYm,
+        amountStr: String(round2(s.amount)),
+        note: s.note || "",
+      }));
       const totReb = round2(existingRebal.reduce((acc, s) => acc + (Number(s.amount) || 0), 0));
-      setRebalanceDirection(totReb < 0 ? "sweepback" : "topup");
-      setRebalanceAbsStr(String(round2(Math.abs(totReb))));
+      nextRebalanceDirection = totReb < 0 ? "sweepback" : "topup";
+      nextRebalanceAbsStr = String(round2(Math.abs(totReb)));
+      setRebalanceScheduleMode(nextRebalanceScheduleMode);
+      setRebalanceItems(nextRebalanceItems);
+      setRebalanceSingleYm(nextRebalanceSingleYm);
+      setRebalanceDirection(nextRebalanceDirection);
+      setRebalanceAbsStr(nextRebalanceAbsStr);
     } else {
-      setRebalanceScheduleMode("single");
+      nextRebalanceScheduleMode = "single";
       const rebAmt = existingRebal.length === 1 ? Number(existingRebal[0].amount) || 0 : defaultPotVar;
-      setRebalanceDirection(rebAmt < 0 ? "sweepback" : "topup");
-      setRebalanceAbsStr(String(round2(Math.abs(rebAmt))));
-      setRebalanceSingleYm(existingRebal[0]?.payment_ym || defaultYm);
-      setRebalanceItems([
+      nextRebalanceDirection = rebAmt < 0 ? "sweepback" : "topup";
+      nextRebalanceAbsStr = String(round2(Math.abs(rebAmt)));
+      nextRebalanceItems = [
         {
           id: createInstId(),
-          payment_ym: existingRebal[0]?.payment_ym || defaultYm,
+          payment_ym: nextRebalanceSingleYm,
           amountStr: String(round2(rebAmt)),
           note: "",
         },
-      ]);
+      ];
+      setRebalanceScheduleMode(nextRebalanceScheduleMode);
+      setRebalanceDirection(nextRebalanceDirection);
+      setRebalanceAbsStr(nextRebalanceAbsStr);
+      setRebalanceSingleYm(nextRebalanceSingleYm);
+      setRebalanceItems(nextRebalanceItems);
     }
 
-    setStatus(existing?.status || "confirmed");
-    setSource(existing?.source || "Client");
-    setReference(existing?.reference || "");
-    setNotes(existing?.notes || "");
+    const nextStatus = existing?.status || "confirmed";
+    const nextSource = existing?.source || "Client";
+    const nextReference = existing?.reference || "";
+    const nextNotes = existing?.notes || "";
+    setStatus(nextStatus);
+    setSource(nextSource);
+    setReference(nextReference);
+    setNotes(nextNotes);
+    baselineSnapshotRef.current = serializeTaxBillDraft({
+      direction: nextDirection,
+      absAmountStr: nextAbsAmountStr,
+      cashflowMode: nextMode,
+      scheduleMode: nextScheduleMode,
+      singlePaymentYm: nextSinglePaymentYm,
+      instalments: nextInstalments,
+      rebalanceDirection: nextRebalanceDirection,
+      rebalanceScheduleMode: nextRebalanceScheduleMode,
+      rebalanceSingleYm: nextRebalanceSingleYm,
+      rebalanceAbsStr: nextRebalanceAbsStr,
+      rebalanceItems: nextRebalanceItems,
+      status: nextStatus,
+      source: nextSource,
+      reference: nextReference,
+      notes: nextNotes,
+    });
   }, [isOpen, billContext, isTransfersMode, monthOptions]);
 
   const signedActualAmount = useMemo(() => {
@@ -314,6 +385,39 @@ export default function ActualTaxBillModal({
       setReverting(false);
     }
   };
+
+  useModalEscape(Boolean(isOpen && billContext), () => onClose?.(), {
+    isSaving: Boolean(saving || reverting),
+    hasUnsavedChanges: Boolean(
+      isOpen &&
+        billContext &&
+        baselineSnapshotRef.current &&
+        serializeTaxBillDraft({
+          direction,
+          absAmountStr,
+          cashflowMode,
+          scheduleMode,
+          singlePaymentYm,
+          instalments,
+          rebalanceDirection,
+          rebalanceScheduleMode,
+          rebalanceSingleYm,
+          rebalanceAbsStr,
+          rebalanceItems,
+          status,
+          source,
+          reference,
+          notes,
+        }) !== baselineSnapshotRef.current
+    ),
+    onBeforeEscape: () => {
+      if (confirmRevert) {
+        setConfirmRevert(false);
+        return true;
+      }
+      return false;
+    },
+  });
 
   if (!isOpen || !billContext) return null;
 

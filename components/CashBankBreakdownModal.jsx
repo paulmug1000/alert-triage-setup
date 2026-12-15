@@ -1,6 +1,7 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import Spinner from "./Spinner";
 import { formatMoney as universalFormatMoney } from "../services/deepDiveHelper";
+import { useModalEscape } from "../hooks/useModalEscape";
 
 function normalizeName(s) {
   return String(s || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -33,6 +34,7 @@ export default function CashBankBreakdownModal({
 }) {
   const [rows, setRows] = useState([]);
   const [localError, setLocalError] = useState(null);
+  const baselineRowsRef = useRef("");
 
   useEffect(() => {
     if (!isOpen) return;
@@ -103,6 +105,9 @@ export default function CashBankBreakdownModal({
     }
 
     setRows(nextRows);
+    baselineRowsRef.current = JSON.stringify(
+      nextRows.map((r) => ({ name: r.name, accountId: r.accountId || "", amount: String(r.amount ?? "") }))
+    );
   }, [isOpen, configuredBankAccounts, initialBreakdown, currentCellNumericValue]);
 
   const liveTotal = useMemo(() => {
@@ -115,17 +120,16 @@ export default function CashBankBreakdownModal({
     );
   }, [rows]);
 
-  useEffect(() => {
-    if (!isOpen) return;
-    const onKeyDown = (e) => {
-      if (e.key === "Escape" && !saving) {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isOpen, saving, onClose]);
+  useModalEscape(Boolean(isOpen), onClose, {
+    isSaving: Boolean(saving),
+    hasUnsavedChanges: Boolean(
+      isOpen &&
+        baselineRowsRef.current &&
+        JSON.stringify(
+          rows.map((r) => ({ name: r.name, accountId: r.accountId || "", amount: String(r.amount ?? "") }))
+        ) !== baselineRowsRef.current
+    ),
+  });
 
   if (!isOpen) return null;
 

@@ -10,6 +10,7 @@ import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useFocusRevalidate } from "../hooks/useFocusRevalidate";
 import PmaClientNoteBadge from "./PmaClientNoteBadge";
 import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
+import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 import {
   aggregateSelectedMonths,
@@ -401,6 +402,22 @@ export default function SalariesView({
   const [copyMonthModal, setCopyMonthModal] = useState(null); // { sourceMonthKey, targetMonthKey, clearTargetOnlyEmployees, jumpToTarget }
   const [copyingMonth, setCopyingMonth] = useState(false);
   const [copyMonthError, setCopyMonthError] = useState("");
+  const editingEmployeeBaselineRef = useRef("");
+  const forecastBaselineRef = useRef("");
+  const copyMonthBaselineRef = useRef("");
+  const serializeEmployeeModalDraft = (e) =>
+    JSON.stringify({
+      name: e?.name || "",
+      role: e?.role || "",
+      fteSalary: e?.fteSalary || "",
+      fte: e?.fte || "",
+      startDate: e?.startDate || "",
+      endDate: e?.endDate || "",
+      deliveryPct: e?.deliveryPct || "",
+      studentLoan: e?.studentLoan || "No",
+      pension: e?.pension || "Yes",
+      note: e?.notes?.name || "",
+    });
   const [hoveredActualCell, setHoveredActualCell] = useState(null); // { rowKey, fieldIdx }
   const [resettingRow, setResettingRow] = useState(null);
   const [hoveredSalaryCell, setHoveredSalaryCell] = useState(null);
@@ -510,16 +527,60 @@ export default function SalariesView({
     return () => clearTimeout(t);
   }, [actualsFocusTarget]);
 
-  useEffect(() => {
-    if (!isActualsModalOpen) return undefined;
-    const onKeyDown = (e) => {
-      if (e.key === "Escape" && !savingActuals && !hasFormulaOverridePrompt) {
-        setEditingActuals(null);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isActualsModalOpen, savingActuals, hasFormulaOverridePrompt]);
+  useModalEscape(
+    Boolean(periodPickerOpen),
+    () => {
+      setPeriodPickerOpen(false);
+      setPickerDraftEmpty(false);
+    },
+    { priority: MODAL_ESCAPE_PRIORITY.POPOVER }
+  );
+  useModalEscape(Boolean(editingEmployee), () => setEditingEmployee(null), {
+    isSaving: Boolean(saving),
+    hasUnsavedChanges: Boolean(
+      editingEmployee &&
+        editingEmployeeBaselineRef.current &&
+        serializeEmployeeModalDraft(editingEmployee) !== editingEmployeeBaselineRef.current
+    ),
+  });
+  useModalEscape(Boolean(editingForecastSalary), () => setEditingForecastSalary(null), {
+    isSaving: Boolean(savingForecast),
+    hasUnsavedChanges: Boolean(
+      editingForecastSalary &&
+        forecastBaselineRef.current &&
+        JSON.stringify({
+          salaryInput: editingForecastSalary.salaryInput,
+          applyScope: editingForecastSalary.applyScope,
+          endMonthIndex: editingForecastSalary.endMonthIndex,
+        }) !== forecastBaselineRef.current
+    ),
+  });
+  useModalEscape(isActualsModalOpen, () => setEditingActuals(null), {
+    isSaving: Boolean(savingActuals),
+    hasUnsavedChanges: Boolean(
+      editingActuals?.rows?.some((r) => r.isDirty || r.wasAdded || r.isCleared)
+    ),
+  });
+  useModalEscape(Boolean(editingDividendMonth), () => setEditingDividendMonth(null), {
+    isSaving: Boolean(saving),
+    hasUnsavedChanges: () => {
+      const el = typeof document !== "undefined" ? document.getElementById("editDividendInput") : null;
+      return Boolean(el && String(el.value ?? "") !== String(editingDividendMonth?.value ?? ""));
+    },
+  });
+  useModalEscape(Boolean(copyMonthModal), () => setCopyMonthModal(null), {
+    isSaving: Boolean(copyingMonth),
+    hasUnsavedChanges: Boolean(
+      copyMonthModal &&
+        copyMonthBaselineRef.current &&
+        JSON.stringify({
+          sourceMonthKey: copyMonthModal.sourceMonthKey,
+          targetMonthKey: copyMonthModal.targetMonthKey,
+          clearTargetOnlyEmployees: Boolean(copyMonthModal.clearTargetOnlyEmployees),
+          jumpToTarget: Boolean(copyMonthModal.jumpToTarget),
+        }) !== copyMonthBaselineRef.current
+    ),
+  });
 
   useEffect(() => {
     if (!periodPickerOpen) return undefined;
@@ -529,19 +590,9 @@ export default function SalariesView({
         setPickerDraftEmpty(false);
       }
     };
-    const handleKeyDown = (e) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        setPeriodPickerOpen(false);
-        setPickerDraftEmpty(false);
-      }
-    };
     window.addEventListener("mousedown", handlePointerDown);
-    window.addEventListener("keydown", handleKeyDown, true);
     return () => {
       window.removeEventListener("mousedown", handlePointerDown);
-      window.removeEventListener("keydown", handleKeyDown, true);
     };
   }, [periodPickerOpen]);
 
@@ -1166,7 +1217,7 @@ export default function SalariesView({
   const handleAddEmployee = () => {
     if (!salariesData?.employees) return;
     const firstEmpty = salariesData.employees.find((e) => !e.isPopulated) || null;
-    setEditingEmployee({
+    const initEmp = {
       sheetRow: firstEmpty?.sheetRow ?? null,
       employeeUuid: null,
       name: "",
@@ -1179,7 +1230,9 @@ export default function SalariesView({
       studentLoan: "No",
       pension: "Yes",
       isNew: true,
-    });
+    };
+    editingEmployeeBaselineRef.current = serializeEmployeeModalDraft(initEmp);
+    setEditingEmployee(initEmp);
   };
 
   // Filtered client list
@@ -1814,12 +1867,14 @@ export default function SalariesView({
       "";
 
     setCopyMonthError("");
-    setCopyMonthModal({
+    const initCopy = {
       sourceMonthKey: defaultSource,
       targetMonthKey: defaultTarget,
       clearTargetOnlyEmployees: false,
       jumpToTarget: true,
-    });
+    };
+    copyMonthBaselineRef.current = JSON.stringify(initCopy);
+    setCopyMonthModal(initCopy);
   };
 
   const handleCopySalaryMonthSubmit = async (confirmFormulaOverride = false) => {
@@ -1986,7 +2041,11 @@ export default function SalariesView({
             {!emp.isSystemCommissionRow && (
               <button
                 type="button"
-                onClick={() => setEditingEmployee({ ...emp })}
+                onClick={() => {
+                  const initEmp = { ...emp };
+                  editingEmployeeBaselineRef.current = serializeEmployeeModalDraft(initEmp);
+                  setEditingEmployee(initEmp);
+                }}
                 style={{
                   background: "#f1f5f9",
                   border: "1px solid #cbd5e1",
@@ -3446,7 +3505,7 @@ export default function SalariesView({
                                 }
                                 if (!canEditForecast || savingForecast) return;
                                 const numSal = parseNum(ea.salary);
-                                setEditingForecastSalary({
+                                const initForecast = {
                                   employee: ea,
                                   monthIndex: selectedMonthIdx,
                                   monthLabel: currentMonth?.label || "",
@@ -3454,7 +3513,13 @@ export default function SalariesView({
                                   salaryInput: Number.isFinite(numSal) ? String(numSal) : "",
                                   applyScope: "single",
                                   endMonthIndex: selectedMonthIdx,
+                                };
+                                forecastBaselineRef.current = JSON.stringify({
+                                  salaryInput: initForecast.salaryInput,
+                                  applyScope: initForecast.applyScope,
+                                  endMonthIndex: initForecast.endMonthIndex,
                                 });
+                                setEditingForecastSalary(initForecast);
                               }}
                               onMouseEnter={() => {
                                 if (canEditActualRow) setHoveredActualCell({ rowKey, fieldIdx: 0 });
@@ -5226,11 +5291,6 @@ export default function SalariesView({
                   required
                   value={editingForecastSalary.salaryInput}
                   onChange={(e) => setEditingForecastSalary({ ...editingForecastSalary, salaryInput: e.target.value })}
-                  onKeyDown={(e) => {
-                    if (e.key === "Escape" && !savingForecast) {
-                      setEditingForecastSalary(null);
-                    }
-                  }}
                   style={{
                     width: "100%",
                     padding: "8px 10px",

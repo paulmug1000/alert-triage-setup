@@ -380,7 +380,11 @@ test("Dropdowns and floating menus across Pulse & PMA dismiss on Escape key", ()
   ];
   for (const rel of expectedCaptureFiles) {
     const src = fs.readFileSync(path.join(ROOT, rel), "utf8");
-    assert.match(src, /addEventListener\(\s*"keydown",\s*\w+,\s*true\s*\)/, `Expected capture-phase keydown Escape handler in ${rel}`);
+    assert.match(
+      src,
+      /(?:useModalEscape\s*\(|addEventListener\(\s*"keydown",\s*\w+,\s*true\s*\))/,
+      `Expected Escape handler (useModalEscape or capture-phase keydown listener) in ${rel}`
+    );
   }
 });
 
@@ -498,7 +502,7 @@ test("Expenses spreadsheet import API, service, and UI contracts satisfy hardeni
   assert.ok(modalSrc.includes("MAX_UPLOAD_BYTES"));
   assert.ok(modalSrc.includes("FormulaOverrideConfirmModal"));
   assert.ok(modalSrc.includes("sanitizeSpreadsheetTerms"));
-  assert.match(modalSrc, /addEventListener\(\s*"keydown",\s*\w+,\s*true\s*\)/);
+  assert.match(modalSrc, /\buseModalEscape\s*\(/);
 
   const viewSrc = fs.readFileSync(path.join(ROOT, "components/ExpensesView.jsx"), "utf8");
   assert.ok(viewSrc.includes("ImportExpensesSpreadsheetModal"));

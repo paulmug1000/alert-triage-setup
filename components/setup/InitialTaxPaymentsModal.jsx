@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import Spinner from "../Spinner";
 import { calculateUkTieredCorpTax } from "../../utils/helpers";
+import { useModalEscape } from "../../hooks/useModalEscape";
 
 function round2(n) {
   return Math.round((Number(n) || 0) * 100) / 100;
@@ -48,15 +49,25 @@ export default function InitialTaxPaymentsModal({
 
   const abortRef = useRef(null);
   const reqIdRef = useRef(0);
+  const baselineRef = useRef("");
 
   const hydrate = (payload) => {
     setData(payload);
-    setCorpTaxAmount(String(round2(payload?.corpTax?.recommendedAmount ?? 0)));
+    const nextCorpTax = String(round2(payload?.corpTax?.recommendedAmount ?? 0));
+    setCorpTaxAmount(nextCorpTax);
     const nextVat = {};
     (payload?.vatSlots || []).forEach((s) => {
       nextVat[s.slotKey] = String(round2(s.recommendedAmount ?? 0));
     });
     setVatAmountsByKey(nextVat);
+    baselineRef.current = JSON.stringify({
+      corpTaxAmount: nextCorpTax,
+      vatAmountsByKey: nextVat,
+      smallRatePct,
+      mainRatePct,
+      lowerLimit,
+      upperLimit,
+    });
   };
 
   const loadTaxEstimates = async () => {
@@ -97,6 +108,7 @@ export default function InitialTaxPaymentsModal({
   useEffect(() => {
     reqIdRef.current++;
     if (abortRef.current) abortRef.current.abort();
+    baselineRef.current = "";
     setData(null);
     setFeedback(null);
     setCorpTaxAmount("0");
@@ -159,6 +171,20 @@ export default function InitialTaxPaymentsModal({
       setSaving(false);
     }
   };
+
+  const currentSnap = JSON.stringify({
+    corpTaxAmount,
+    vatAmountsByKey,
+    smallRatePct,
+    mainRatePct,
+    lowerLimit,
+    upperLimit,
+  });
+
+  useModalEscape(Boolean(isOpen), onClose, {
+    isSaving: Boolean(saving),
+    hasUnsavedChanges: Boolean(isOpen && !loading && baselineRef.current && currentSnap !== baselineRef.current),
+  });
 
   if (!isOpen) return null;
 

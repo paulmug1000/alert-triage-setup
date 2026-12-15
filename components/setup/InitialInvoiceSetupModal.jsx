@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import Spinner from "../Spinner";
 import DateInput from "../DateInput";
+import { useModalEscape } from "../../hooks/useModalEscape";
 
 function formatMoney(val, currency = "GBP") {
   const num = Number(val) || 0;
@@ -46,9 +47,17 @@ export default function InitialInvoiceSetupModal({
   const [startDateOverrides, setStartDateOverrides] = useState({});
   const [endDateOverrides, setEndDateOverrides] = useState({});
   const [finalSummary, setFinalSummary] = useState(null);
+  const retainersBaselineRef = useRef("");
+  const remainingBaselineRef = useRef("");
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      retainersBaselineRef.current = "";
+      remainingBaselineRef.current = "";
+      return;
+    }
+    retainersBaselineRef.current = "";
+    remainingBaselineRef.current = "";
     setStep("import");
     setLoading(false);
     setSubmitting(false);
@@ -89,6 +98,11 @@ export default function InitialInvoiceSetupModal({
       const suggested = json.suggestedRetainers || [];
       setRetainers(suggested);
       setSelectedRetainerIds(new Set(suggested.map((r) => r.id)));
+      retainersBaselineRef.current = JSON.stringify({
+        selectedRetainerIds: suggested.map((r) => r.id).sort(),
+        retainers: suggested,
+        includeAllInvoiceDetail: false,
+      });
       setStep("retainers");
     } catch (err) {
       setFeedback({ type: "error", message: err.message || "Failed to import invoices." });
@@ -117,7 +131,14 @@ export default function InitialInvoiceSetupModal({
       if (newlyAssignedSet.has(String(inv.invoiceNoKey || inv.invoiceNo || "").toLowerCase())) return false;
       return inv.sendDateIso >= cutoffIso;
     });
-    setSelectedRemainingIds(new Set(nextRemaining.map((i) => i.id)));
+    const initIds = nextRemaining.map((i) => i.id);
+    setSelectedRemainingIds(new Set(initIds));
+    remainingBaselineRef.current = JSON.stringify({
+      selectedRemainingIds: [...initIds].sort(),
+      jobNameOverrides,
+      startDateOverrides,
+      endDateOverrides,
+    });
     setStep("remaining");
   };
 
@@ -269,6 +290,31 @@ export default function InitialInvoiceSetupModal({
       })
     );
   };
+
+  const retainersDirty = Boolean(
+    step === "retainers" &&
+      retainersBaselineRef.current &&
+      JSON.stringify({
+        selectedRetainerIds: [...selectedRetainerIds].sort(),
+        retainers,
+        includeAllInvoiceDetail,
+      }) !== retainersBaselineRef.current
+  );
+  const remainingDirty = Boolean(
+    step === "remaining" &&
+      remainingBaselineRef.current &&
+      JSON.stringify({
+        selectedRemainingIds: [...selectedRemainingIds].sort(),
+        jobNameOverrides,
+        startDateOverrides,
+        endDateOverrides,
+      }) !== remainingBaselineRef.current
+  );
+
+  useModalEscape(Boolean(isOpen), onClose, {
+    isSaving: Boolean(loading || submitting),
+    hasUnsavedChanges: step === "retainers" ? retainersDirty : step === "remaining" ? remainingDirty : false,
+  });
 
   if (!isOpen) return null;
 

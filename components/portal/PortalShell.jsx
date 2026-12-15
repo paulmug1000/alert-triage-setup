@@ -4,7 +4,7 @@ import { useRouter } from "next/router";
 import { SYSTEM_VERSION, getSystemCopyright } from "../../config/version";
 import { PmaTransitionSkeleton } from "../Skeleton";
 import { useModalScrollLock } from "../../hooks/useModalScrollLock";
-import { useModalEscape } from "../../hooks/useModalEscape";
+import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../../hooks/useModalEscape";
 import GoogleSheetLinkModal from "../integrations/GoogleSheetLinkModal";
 import ExcelLinkModal from "../integrations/ExcelLinkModal";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
@@ -186,20 +186,9 @@ export default function PortalShell({
 
   useModalEscape(Boolean(mobileMenuOpen), closeMobileMenu);
 
-  useEffect(() => {
-    if (!openDropdown) return undefined;
-    function handleKeyDown(e) {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        setOpenDropdown(null);
-      }
-    }
-    document.addEventListener("keydown", handleKeyDown, true);
-    return () => {
-      document.removeEventListener("keydown", handleKeyDown, true);
-    };
-  }, [openDropdown]);
+  useModalEscape(Boolean(openDropdown), () => setOpenDropdown(null), {
+    priority: MODAL_ESCAPE_PRIORITY.POPOVER,
+  });
 
   const toggleMobileMenu = () => {
     setExpandedMobileSection(null);

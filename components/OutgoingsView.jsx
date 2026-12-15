@@ -2894,6 +2894,7 @@ export default function OutgoingsView({
     handleContractorRedo,
     startInlineContractorEdit,
     setOutgoingsEditCell,
+    showCategoriesModal,
   ]);
 
   // Close contractor context menu on outside click or scroll

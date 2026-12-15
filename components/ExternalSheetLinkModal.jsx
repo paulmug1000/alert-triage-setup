@@ -339,8 +339,6 @@ export default function ExternalSheetLinkModal({
     }
   }
 
-  const isLinked = Boolean(currentLink?.spreadsheetId);
-
   return (
     <div
       style={{

@@ -17,6 +17,7 @@ import {
 import { useAuth } from "../hooks/useAuth";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useFocusRevalidate } from "../hooks/useFocusRevalidate";
+import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 import { resolveSpreadsheetKeyAction, findNextGridCoordinate, scrollGridCellIntoView } from "../utils/spreadsheetNav";
 
@@ -654,6 +655,7 @@ export default function ExpensesView({
     newCategoryVatMap: {},
     showUnmatchedDetails: false,
   });
+  const copyModalBaselineRef = useRef("");
   const [importSpreadsheetOpen, setImportSpreadsheetOpen] = useState(false);
   const budgetFetchedForClientRef = useRef(null);
 
@@ -692,6 +694,50 @@ export default function ExpensesView({
   const [newExpVat, setNewExpVat] = useState("No");
   const [newExpDelivery, setNewExpDelivery] = useState("0%"); // "0%" | "100%"
   const [savingRowAction, setSavingRowAction] = useState(null);
+
+  useModalEscape(Boolean(editingCell && !editingCell.inline), () => setEditingCell(null), {
+    isSaving: Boolean(saving),
+    hasUnsavedChanges: Boolean(
+      editingCell &&
+        !editingCell.inline &&
+        (String(cellInputValue ?? "") !== String(editingCell.value ?? "") ||
+          String(cellNoteValue ?? "") !== String(editingCell.note ?? ""))
+    ),
+  });
+  useModalEscape(Boolean(editingCategory), () => setEditingCategory(null), {
+    isSaving: Boolean(saving || savingRowAction),
+    hasUnsavedChanges: Boolean(editingCategory && categoryNameInput !== String(editingCategory.category ?? "")),
+  });
+  useModalEscape(
+    Boolean(copyModal.isOpen && isAdmin && expensesData),
+    () => setCopyModal((prev) => ({ ...prev, isOpen: false })),
+    {
+      isSaving: Boolean(saving),
+      hasUnsavedChanges: Boolean(
+        copyModal.isOpen &&
+          copyModalBaselineRef.current &&
+          JSON.stringify({
+            sourceMode: copyModal.sourceMode,
+            sourceFyIdx: copyModal.sourceFyIdx,
+            sourceMonthIdx: copyModal.sourceMonthIdx,
+            targetFyIdx: copyModal.targetFyIdx,
+            targetMonthIndices: copyModal.targetMonthIndices,
+            categoryScope: copyModal.categoryScope,
+            overwriteMode: copyModal.overwriteMode,
+            createMissingCategories: copyModal.createMissingCategories,
+            newCategoryVatMap: copyModal.newCategoryVatMap,
+          }) !== copyModalBaselineRef.current
+      ),
+    }
+  );
+  useModalEscape(
+    Boolean(contextMenu || columnMenu),
+    () => {
+      setContextMenu(null);
+      setColumnMenu(null);
+    },
+    { priority: MODAL_ESCAPE_PRIORITY.POPOVER }
+  );
 
   // Resolve active client
   useEffect(() => {
@@ -1502,10 +1548,6 @@ export default function ExpensesView({
           setActivePopover(null);
           return;
         }
-        if (copyModal.isOpen) {
-          setCopyModal((prev) => ({ ...prev, isOpen: false }));
-          return;
-        }
         if (columnMenu) {
           setColumnMenu(null);
           return;
@@ -1740,27 +1782,18 @@ export default function ExpensesView({
     handleRedo,
   ]);
 
-  // Close context menu and column menu on outside click, scroll, or Escape key
+  // Close context menu and column menu on outside click or scroll
   useEffect(() => {
     if (!contextMenu && !columnMenu) return undefined;
     const closeMenus = () => {
       setContextMenu(null);
       setColumnMenu(null);
     };
-    const handleKeyDown = (e) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        closeMenus();
-      }
-    };
     window.addEventListener("click", closeMenus);
     window.addEventListener("scroll", closeMenus, true);
-    window.addEventListener("keydown", handleKeyDown, true);
     return () => {
       window.removeEventListener("click", closeMenus);
       window.removeEventListener("scroll", closeMenus, true);
-      window.removeEventListener("keydown", handleKeyDown, true);
     };
   }, [contextMenu, columnMenu]);
 
@@ -2070,7 +2103,7 @@ export default function ExpensesView({
 
     setColumnMenu(null);
     setContextMenu(null);
-    setCopyModal({
+    const nextCopyModal = {
       isOpen: true,
       sourceMode: nextSourceMode,
       sourceFyIdx: nextSourceFyIdx,
@@ -2082,7 +2115,19 @@ export default function ExpensesView({
       createMissingCategories: overrides.createMissingCategories ?? true,
       newCategoryVatMap: overrides.newCategoryVatMap || {},
       showUnmatchedDetails: false,
+    };
+    copyModalBaselineRef.current = JSON.stringify({
+      sourceMode: nextCopyModal.sourceMode,
+      sourceFyIdx: nextCopyModal.sourceFyIdx,
+      sourceMonthIdx: nextCopyModal.sourceMonthIdx,
+      targetFyIdx: nextCopyModal.targetFyIdx,
+      targetMonthIndices: nextCopyModal.targetMonthIndices,
+      categoryScope: nextCopyModal.categoryScope,
+      overwriteMode: nextCopyModal.overwriteMode,
+      createMissingCategories: nextCopyModal.createMissingCategories,
+      newCategoryVatMap: nextCopyModal.newCategoryVatMap,
     });
+    setCopyModal(nextCopyModal);
 
     if (nextSourceMode === "budget") {
       loadBudgetExpenses(true);
@@ -4520,7 +4565,6 @@ export default function ExpensesView({
                 autoFocus
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.shiftKey) handleSaveAmount();
-                  if (e.key === "Escape") setEditingCell(null);
                 }}
                 style={{
                   width: "100%",
@@ -4640,7 +4684,6 @@ export default function ExpensesView({
                 autoFocus
                 onKeyDown={(e) => {
                   if (e.key === "Enter") handleSaveCategoryName();
-                  if (e.key === "Escape") setEditingCategory(null);
                 }}
                 style={{
                   width: "100%",

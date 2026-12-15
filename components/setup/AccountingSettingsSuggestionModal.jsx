@@ -1,5 +1,6 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import Spinner from "../Spinner";
+import { useModalEscape } from "../../hooks/useModalEscape";
 
 const VAT_QUARTERS_OPTIONS = [
   "Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec",
@@ -31,8 +32,10 @@ export default function AccountingSettingsSuggestionModal({
   const [vatRate, setVatRate] = useState("20%");
   const [payeCycle, setPayeCycle] = useState("Monthly");
   const [primaryCurrency, setPrimaryCurrency] = useState("GBP");
+  const baselineRef = useRef("");
 
   useEffect(() => {
+    baselineRef.current = "";
     setData(null);
     setFeedback(null);
     setStartDate("");
@@ -55,14 +58,28 @@ export default function AccountingSettingsSuggestionModal({
         if (!isMounted) return;
         if (result.success) {
           setData(result);
+          const nextStart = result.suggestions?.startDate || "";
+          const nextVatQuarters = result.suggestions?.vatQuarters || VAT_QUARTERS_OPTIONS[0];
+          const nextVatScheme = result.suggestions?.vatScheme || "Accrual";
+          const nextVatRate = result.suggestions?.vatRate || "20%";
+          const nextPayeCycle = result.suggestions?.payeCycle || "Monthly";
+          const nextPrimaryCurrency = result.suggestions?.primaryCurrency || "GBP";
           if (result.suggestions) {
-            setStartDate(result.suggestions.startDate || "");
-            setVatQuarters(result.suggestions.vatQuarters || VAT_QUARTERS_OPTIONS[0]);
-            setVatScheme(result.suggestions.vatScheme || "Accrual");
-            setVatRate(result.suggestions.vatRate || "20%");
-            setPayeCycle(result.suggestions.payeCycle || "Monthly");
-            setPrimaryCurrency(result.suggestions.primaryCurrency || "GBP");
+            setStartDate(nextStart);
+            setVatQuarters(nextVatQuarters);
+            setVatScheme(nextVatScheme);
+            setVatRate(nextVatRate);
+            setPayeCycle(nextPayeCycle);
+            setPrimaryCurrency(nextPrimaryCurrency);
           }
+          baselineRef.current = JSON.stringify({
+            startDate: nextStart,
+            vatQuarters: nextVatQuarters,
+            vatScheme: nextVatScheme,
+            vatRate: nextVatRate,
+            payeCycle: nextPayeCycle,
+            primaryCurrency: nextPrimaryCurrency,
+          });
         } else {
           setFeedback({ type: "error", message: result.error || "Failed to load accounting suggestions." });
         }
@@ -79,6 +96,20 @@ export default function AccountingSettingsSuggestionModal({
       isMounted = false;
     };
   }, [isOpen, clientId, clientName]);
+
+  const currentSnap = JSON.stringify({
+    startDate,
+    vatQuarters,
+    vatScheme,
+    vatRate,
+    payeCycle,
+    primaryCurrency,
+  });
+
+  useModalEscape(Boolean(isOpen), onClose, {
+    isSaving: Boolean(saving),
+    hasUnsavedChanges: Boolean(isOpen && !loading && baselineRef.current && currentSnap !== baselineRef.current),
+  });
 
   if (!isOpen) return null;
 

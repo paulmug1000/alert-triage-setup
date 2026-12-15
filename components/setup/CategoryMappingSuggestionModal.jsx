@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import Spinner from "../Spinner";
 import DeferredSearchInput from "../DeferredSearchInput";
+import { useModalEscape } from "../../hooks/useModalEscape";
 
 const SECTIONS = [
   { key: "cosStaffCosts", label: "CoS staff costs", max: 500, range: "Relational category group", badgeColor: "#DCFCE7", textColor: "#15803D", desc: "Salaries, Wages, Employers NI, Staff Pension, Freelancers" },
@@ -46,9 +47,14 @@ export default function CategoryMappingSuggestionModal({
     ignore: [],
     overheads: []
   });
+  const baselineRef = useRef("");
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      baselineRef.current = "";
+      return;
+    }
+    baselineRef.current = "";
     setLoading(false);
     setHasPulled(false);
     setFeedback(null);
@@ -105,7 +111,7 @@ export default function CategoryMappingSuggestionModal({
       setSourceOrigin(result.sourceOrigin || (isAdmin ? "Master sheet P&L" : "P&L"));
       setTotalCategories(Number(result.totalCandidateCategories) || 0);
       if (result.suggested) {
-        setMappings({
+        const nextMappings = {
           cosStaffCosts: result.suggested.cosStaffCosts || [],
           nonCosStaffCosts: result.suggested.nonCosStaffCosts || [],
           revenue: result.suggested.revenue || [],
@@ -116,7 +122,9 @@ export default function CategoryMappingSuggestionModal({
           nonOperatingExpenses: result.suggested.nonOperatingExpenses || [],
           ignore: result.suggested.ignore || [],
           overheads: result.suggested.overheads || []
-        });
+        };
+        baselineRef.current = JSON.stringify(nextMappings);
+        setMappings(nextMappings);
       }
       setHasPulled(true);
     } catch (err) {
@@ -125,6 +133,13 @@ export default function CategoryMappingSuggestionModal({
       setLoading(false);
     }
   };
+
+  useModalEscape(Boolean(isOpen), onClose, {
+    isSaving: Boolean(saving || loading),
+    hasUnsavedChanges: Boolean(
+      isOpen && hasPulled && baselineRef.current && JSON.stringify(mappings) !== baselineRef.current
+    ),
+  });
 
   if (!isOpen) return null;
 

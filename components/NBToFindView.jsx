@@ -7,6 +7,7 @@ import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
 import { useAuth } from "../hooks/useAuth";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useFocusRevalidate } from "../hooks/useFocusRevalidate";
+import { useModalEscape } from "../hooks/useModalEscape";
 import {
   getNbMonthKey,
   parseNbAmount,
@@ -105,6 +106,9 @@ export default function NBToFindView({
     amount: "",
     scope: "all", // "all" | "active_only"
   });
+  const targetsBaselineRef = useRef("{}");
+  const singleCellBaselineRef = useRef({ value: "", note: "" });
+  const setYearBaselineRef = useRef({ mode: "monthly", scope: "all" });
 
   // Drag-to-fill & per-cell save feedback (Option 2)
   const [dragState, setDragState] = useState(null);
@@ -298,6 +302,35 @@ export default function NBToFindView({
   }, [allOutgoingsClients, clientSearch]);
 
   const currentFy = nbData?.fyConfigs?.[selectedFyIdx] || null;
+
+  useModalEscape(Boolean(editingTargets && currentFy), () => setEditingTargets(false), {
+    isSaving: Boolean(saving),
+    hasUnsavedChanges: Boolean(
+      editingTargets && currentFy && JSON.stringify(targetInputs) !== targetsBaselineRef.current
+    ),
+  });
+  useModalEscape(Boolean(editingSingleCell), () => setEditingSingleCell(null), {
+    isSaving: Boolean(saving),
+    hasUnsavedChanges: Boolean(
+      editingSingleCell &&
+        (singleCellValue !== singleCellBaselineRef.current.value ||
+          singleCellNoteValue !== singleCellBaselineRef.current.note)
+    ),
+  });
+  useModalEscape(
+    Boolean(setYearModal.isOpen && currentFy),
+    () => setSetYearModal((prev) => ({ ...prev, isOpen: false })),
+    {
+      isSaving: Boolean(saving),
+      hasUnsavedChanges: Boolean(
+        setYearModal.isOpen &&
+          currentFy &&
+          (String(setYearModal.amount || "").trim() !== "" ||
+            setYearModal.mode !== setYearBaselineRef.current.mode ||
+            setYearModal.scope !== setYearBaselineRef.current.scope)
+      ),
+    }
+  );
   const activeFyStartYm = currentFy?.fyStartYm || currentFy?.monthCols?.[0]?.isoMonth || "";
   const activeFyBudgetSetting =
     (activeFyStartYm && nbData?.settings?.useBudgetByFy?.[activeFyStartYm]) ||
@@ -869,6 +902,7 @@ export default function NBToFindView({
       initial[getNbMonthKey(m, idx)] = normalizeCurrency(m.value);
     });
     setEditingTargetsRow(targetRow);
+    targetsBaselineRef.current = JSON.stringify(initial);
     setTargetInputs(initial);
     setEditingTargets(true);
   };
@@ -1152,7 +1186,8 @@ export default function NBToFindView({
               <button
                 type="button"
                 disabled={saving || loading}
-                onClick={() =>
+                onClick={() => {
+                  setYearBaselineRef.current = { mode: "monthly", scope: "all" };
                   setSetYearModal({
                     isOpen: true,
                     rowNum,
@@ -1160,8 +1195,8 @@ export default function NBToFindView({
                     mode: "monthly",
                     amount: "",
                     scope: "all",
-                  })
-                }
+                  });
+                }}
                 title={`Set a monthly or annual amount for ${currentFy.label}`}
                 style={{
                   display: "inline-flex",
@@ -1237,6 +1272,9 @@ export default function NBToFindView({
                 e.preventDefault();
                 setActiveCell({ rowNum, colIdx });
                 setInlineEditCell(null);
+                const normVal = normalizeCurrency(m.value);
+                const initNote = m.note || "";
+                singleCellBaselineRef.current = { value: normVal, note: initNote };
                 setEditingSingleCell({
                   rowNum,
                   colLetter: m.colLetter,
@@ -1244,10 +1282,10 @@ export default function NBToFindView({
                   label: m.monthLabel,
                   value: m.value,
                   title: modalTitle,
-                  note: m.note || "",
+                  note: initNote,
                 });
-                setSingleCellValue(normalizeCurrency(m.value));
-                setSingleCellNoteValue(m.note || "");
+                setSingleCellValue(normVal);
+                setSingleCellNoteValue(initNote);
               }}
               onMouseEnter={() => {
                 const activeDrag = dragRef.current;
@@ -2550,7 +2588,6 @@ export default function NBToFindView({
                 autoFocus
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.shiftKey) handleSaveSingleCell();
-                  if (e.key === "Escape") setEditingSingleCell(null);
                 }}
                 style={{
                   width: "100%",
@@ -2756,9 +2793,6 @@ export default function NBToFindView({
                   if (e.key === "Enter" && setYearPlan.valid && !saving) {
                     e.preventDefault();
                     handleApplySetForYear();
-                  }
-                  if (e.key === "Escape" && !saving) {
-                    setSetYearModal((prev) => ({ ...prev, isOpen: false }));
                   }
                 }}
                 style={{

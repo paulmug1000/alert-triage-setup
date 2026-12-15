@@ -1,5 +1,6 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import Spinner from "../Spinner";
+import { useModalEscape } from "../../hooks/useModalEscape";
 
 export default function CrmMappingSuggestionModal({
   clientId = "",
@@ -29,8 +30,10 @@ export default function CrmMappingSuggestionModal({
   const [confirmedStatus, setConfirmedStatus] = useState("");
   const [confirmedOperator, setConfirmedOperator] = useState("Or");
   const [pipelineExcludedStatuses, setPipelineExcludedStatuses] = useState("");
+  const baselineRef = useRef("");
 
   useEffect(() => {
+    baselineRef.current = "";
     setDetectedCrmTool("");
     setTotalRecordsAnalysed(0);
     setAvailableHeaders([]);
@@ -55,25 +58,39 @@ export default function CrmMappingSuggestionModal({
       .then(result => {
         if (!isMounted) return;
         if (result.success) {
+          const nextFieldMappings = result.fieldMappings || [];
+          const nextCommissionFieldMappings = result.commissionFieldMappings || {
+            commissionPayee: "",
+            commissionRateOrAmount: "",
+            commissionTerms: ""
+          };
+          const nextConfirmedLikelihood = result.jobDefinitions?.confirmedLikelihood || "100%";
+          const nextConfirmedStatus = result.jobDefinitions?.confirmedStatus || "";
+          const nextConfirmedOperator = result.jobDefinitions?.confirmedOperator || "Or";
+          const nextPipelineExcludedStatuses = result.jobDefinitions?.pipelineExcludedStatuses || "";
+
           setDetectedCrmTool(result.detectedCrmTool || "Custom / Google Sheets");
           setTotalRecordsAnalysed(result.totalRecordsAnalysed || 0);
           setAvailableHeaders(result.availableHeaders || []);
           setUniqueStatusOptions(result.uniqueStatusOptions || []);
-          setFieldMappings(result.fieldMappings || []);
-          setCommissionFieldMappings(
-            result.commissionFieldMappings || {
-              commissionPayee: "",
-              commissionRateOrAmount: "",
-              commissionTerms: ""
-            }
-          );
+          setFieldMappings(nextFieldMappings);
+          setCommissionFieldMappings(nextCommissionFieldMappings);
 
           if (result.jobDefinitions) {
-            setConfirmedLikelihood(result.jobDefinitions.confirmedLikelihood || "100%");
-            setConfirmedStatus(result.jobDefinitions.confirmedStatus || "");
-            setConfirmedOperator(result.jobDefinitions.confirmedOperator || "Or");
-            setPipelineExcludedStatuses(result.jobDefinitions.pipelineExcludedStatuses || "");
+            setConfirmedLikelihood(nextConfirmedLikelihood);
+            setConfirmedStatus(nextConfirmedStatus);
+            setConfirmedOperator(nextConfirmedOperator);
+            setPipelineExcludedStatuses(nextPipelineExcludedStatuses);
           }
+
+          baselineRef.current = JSON.stringify({
+            fieldMappings: nextFieldMappings,
+            commissionFieldMappings: nextCommissionFieldMappings,
+            confirmedLikelihood: nextConfirmedLikelihood,
+            confirmedStatus: nextConfirmedStatus,
+            confirmedOperator: nextConfirmedOperator,
+            pipelineExcludedStatuses: nextPipelineExcludedStatuses,
+          });
         } else {
           setFeedback({ type: "error", message: result.error || "Failed to load CRM suggestions." });
         }
@@ -90,6 +107,20 @@ export default function CrmMappingSuggestionModal({
       isMounted = false;
     };
   }, [isOpen, clientId, clientName]);
+
+  const currentSnap = JSON.stringify({
+    fieldMappings,
+    commissionFieldMappings,
+    confirmedLikelihood,
+    confirmedStatus,
+    confirmedOperator,
+    pipelineExcludedStatuses,
+  });
+
+  useModalEscape(Boolean(isOpen), onClose, {
+    isSaving: Boolean(saving),
+    hasUnsavedChanges: Boolean(isOpen && !loading && baselineRef.current && currentSnap !== baselineRef.current),
+  });
 
   if (!isOpen) return null;
 

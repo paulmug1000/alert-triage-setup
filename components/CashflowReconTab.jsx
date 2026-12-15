@@ -9,6 +9,7 @@ import EditClientSelector from "./EditClientSelector";
 import UnmappedPlCategoriesBanner from "./UnmappedPlCategoriesBanner";
 import { cashRowNumToKey } from "../utils/cashRowKeys";
 import { eomWorkMonthToTargetMonth, sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
 import BankReconDetailModal, {
   BankReconStatusBadge,
   formatReconMoney,
@@ -152,6 +153,9 @@ export default function CashflowReconTab({
   const [generalNoteDraft, setGeneralNoteDraft] = useState("");
   const [pulseNoteDraft, setPulseNoteDraft] = useState("");
   const [savingNote, setSavingNote] = useState(false);
+  const editModalBaselineRef = useRef({ val: "", general: "", pulse: "" });
+  const noteModalBaselineRef = useRef({ general: "", pulse: "" });
+  const offsetModalBaselineRef = useRef("");
 
   // Status and visual progress for Reconciled & ready automated P&L updates
   const [updatingReconStatus, setUpdatingReconStatus] = useState(false);
@@ -1064,17 +1068,23 @@ export default function CashflowReconTab({
     });
     const rawStr = cell.rawVal !== null && cell.rawVal !== undefined ? String(cell.rawVal) : (cell.v || "");
     const cleanRaw = rawStr.replace(/^['’]=/, "=");
+    let initEditVal = cleanRaw;
     if (!isAdmin && (cleanRaw.startsWith("=") || cell.hasFormula)) {
       const displayNum = cell.v ? String(cell.v).replace(/[£,\s]/g, "") : "0";
+      initEditVal = displayNum;
       setEditValue(displayNum);
     } else {
       setEditValue(cleanRaw);
     }
 
     const existingParts = parseNoteParts(cell.note || "");
+    let initGeneralNote = "";
+    let initPulseNote = "";
     if (existingParts.generalNote || existingParts.pulseNote) {
-      setEditGeneralNote(existingParts.generalNote);
-      setEditPulseNote(existingParts.pulseNote);
+      initGeneralNote = existingParts.generalNote;
+      initPulseNote = existingParts.pulseNote;
+      setEditGeneralNote(initGeneralNote);
+      setEditPulseNote(initPulseNote);
     } else if (Math.abs(curNum) >= 0.005) {
       const suggested = generateSuggestedNotesForRow({
         rowLabel: parentBaseRow?.label || row.label,
@@ -1083,12 +1093,15 @@ export default function CashflowReconTab({
         targetAdjVal: curNum,
         nextOffsetVal: null
       });
-      setEditGeneralNote(suggested.targetGeneral);
-      setEditPulseNote(suggested.targetPulse);
+      initGeneralNote = suggested.targetGeneral;
+      initPulseNote = suggested.targetPulse;
+      setEditGeneralNote(initGeneralNote);
+      setEditPulseNote(initPulseNote);
     } else {
       setEditGeneralNote("");
       setEditPulseNote("");
     }
+    editModalBaselineRef.current = { val: initEditVal, general: initGeneralNote, pulse: initPulseNote };
   };
 
   // Optimistically update adjustment cell(s) and summary rows in local state so the table updates in place without flashing
@@ -1915,6 +1928,7 @@ export default function CashflowReconTab({
       pulseDraft = suggested.targetPulse;
     }
 
+    noteModalBaselineRef.current = { general: generalDraft, pulse: pulseDraft };
     setGeneralNoteDraft(generalDraft);
     setPulseNoteDraft(pulseDraft);
     setNoteModal({
@@ -2115,7 +2129,7 @@ export default function CashflowReconTab({
       isLinkedOffset: initialMode === "linked"
     });
 
-    setOffsetModal({
+    const nextOffsetPayload = {
       title: title || baseRow?.label || adjRow?.label,
       mappedItemType,
       baseRowKey: getReconRowKey(baseRow) || null,
@@ -2143,7 +2157,17 @@ export default function CashflowReconTab({
       targetPulseNote: existingTargetNotes.pulseNote || suggested.targetPulse,
       nextGeneralNote: existingNextNotes.generalNote || suggested.nextGeneral,
       nextPulseNote: existingNextNotes.pulseNote || suggested.nextPulse
+    };
+    offsetModalBaselineRef.current = JSON.stringify({
+      applyTargetRecon: nextOffsetPayload.applyTargetRecon,
+      offsetMode: nextOffsetPayload.offsetMode,
+      customAmount: nextOffsetPayload.customAmount,
+      targetGeneralNote: nextOffsetPayload.targetGeneralNote,
+      targetPulseNote: nextOffsetPayload.targetPulseNote,
+      nextGeneralNote: nextOffsetPayload.nextGeneralNote,
+      nextPulseNote: nextOffsetPayload.nextPulseNote,
     });
+    setOffsetModal(nextOffsetPayload);
   }, [targetCol, nextCol, reconData, getCategoryTxAmount, combinedTransferTxVal, isReconUsedForTransfer, isReconUsedForRow, parseNoteParts, generateSuggestedNotesForRow, getSettlementVarianceForType]);
 
   const handleRefreshOffsetSuggestedNotes = useCallback((modalState) => {
@@ -2305,6 +2329,59 @@ export default function CashflowReconTab({
         (t.name && t.name.toLowerCase().includes("reconcile cashflow forecast against actual")))
     );
   }, [eomAllTasks, selectedClient]);
+
+  useModalEscape(Boolean(isMatrixModalOpen), () => setIsMatrixModalOpen(false), {
+    priority: MODAL_ESCAPE_PRIORITY.OVERLAY,
+  });
+  useModalEscape(Boolean(editingCell), () => setEditingCell(null), {
+    isSaving: Boolean(savingEdit),
+    hasUnsavedChanges: Boolean(
+      editingCell &&
+        (editValue !== editModalBaselineRef.current.val ||
+          editGeneralNote !== editModalBaselineRef.current.general ||
+          editPulseNote !== editModalBaselineRef.current.pulse)
+    ),
+  });
+  useModalEscape(Boolean(overwriteModal), () => setOverwriteModal(null), {
+    priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
+    isSaving: Boolean(applyingRecon),
+  });
+  useModalEscape(Boolean(showMatchConfirm), () => setShowMatchConfirm(false), {
+    priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
+    isSaving: Boolean(matchingActuals),
+  });
+  useModalEscape(Boolean(noteModal), () => setNoteModal(null), {
+    isSaving: Boolean(savingNote),
+    hasUnsavedChanges: Boolean(
+      noteModal &&
+        (generalNoteDraft !== noteModalBaselineRef.current.general ||
+          pulseNoteDraft !== noteModalBaselineRef.current.pulse)
+    ),
+  });
+  useModalEscape(Boolean(offsetModal && targetCol && nextCol), () => setOffsetModal(null), {
+    isSaving: Boolean(savingOffset),
+    hasUnsavedChanges: Boolean(
+      offsetModal &&
+        offsetModalBaselineRef.current &&
+        JSON.stringify({
+          applyTargetRecon: offsetModal.applyTargetRecon,
+          offsetMode: offsetModal.offsetMode,
+          customAmount: offsetModal.customAmount,
+          targetGeneralNote: offsetModal.targetGeneralNote,
+          targetPulseNote: offsetModal.targetPulseNote,
+          nextGeneralNote: offsetModal.nextGeneralNote,
+          nextPulseNote: offsetModal.nextPulseNote,
+        }) !== offsetModalBaselineRef.current
+    ),
+  });
+  useModalEscape(
+    Boolean(showEomCompleteWarnModal && linkedTask && onTaskMarkedDone),
+    () => setShowEomCompleteWarnModal(false),
+    {
+      priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
+      isSaving: Boolean(updatingReconStatus),
+    }
+  );
 
   // Check if linked task is already marked done
   const isLinkedTaskDone = useMemo(() => {
@@ -5039,7 +5116,6 @@ export default function CashflowReconTab({
               autoFocus
               onKeyDown={e => {
                 if (e.key === "Enter") handleSaveEdit();
-                if (e.key === "Escape") setEditingCell(null);
               }}
               style={{
                 width: "100%",

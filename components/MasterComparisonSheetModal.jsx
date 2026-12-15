@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef, useCallback } from "react"
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import { downloadCsv } from "../utils/helpers";
+import { useModalEscape } from "../hooks/useModalEscape";
 import { useResizableSheetColumns } from "../hooks/useResizableSheetColumns";
 import {
   COMPARISON_SHEET_SPECS,
@@ -407,6 +408,12 @@ export default function MasterComparisonSheetModal({
     }
     downloadCsv(`${clientName}_${activeTab}.csv`, rows);
   };
+
+  const selectedCellDisplayed = String(gridData.valuesGrid?.[selectedCell.r]?.[selectedCell.c] ?? "");
+  useModalEscape(Boolean(isOpen), onClose, {
+    isSaving: Boolean(updatingCellKey || recomputing),
+    hasUnsavedChanges: Boolean(editingTextCell && formulaBarDraft !== selectedCellDisplayed),
+  });
 
   if (!isOpen) return null;
 
@@ -976,6 +983,14 @@ export default function MasterComparisonSheetModal({
                 autoFocus
                 value={formulaBarDraft}
                 onChange={(e) => setFormulaBarDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setEditingTextCell(false);
+                    setFormulaBarDraft(String(gridData.valuesGrid?.[selR]?.[selC] ?? ""));
+                  }
+                }}
                 style={{
                   flex: 1,
                   padding: "3px 8px",

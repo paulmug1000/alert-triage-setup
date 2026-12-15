@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import Spinner from "../Spinner";
+import { useModalEscape } from "../../hooks/useModalEscape";
 
 function round2(n) {
   return Math.round((Number(n) || 0) * 100) / 100;
@@ -38,6 +39,7 @@ export default function CashOpeningModal({
 
   const reqIdRef = useRef(0);
   const abortRef = useRef(null);
+  const baselineRef = useRef("");
 
   const recomputeEntryTotals = (entry, nextBasis = null) => {
     const accounts = entry.accounts || [];
@@ -91,14 +93,14 @@ export default function CashOpeningModal({
         setFeedback({ type: "error", message: json.error || "Failed to detect cash opening balances." });
       } else {
         setData(json);
-        setEntries(
-          (json.entries || []).map((e) => ({
-            ...e,
-            selectedBasis: e.preferredBasis || "statement",
-            amount: e.suggestedAmount ?? 0,
-            manualOverride: false,
-          }))
-        );
+        const nextEntries = (json.entries || []).map((e) => ({
+          ...e,
+          selectedBasis: e.preferredBasis || "statement",
+          amount: e.suggestedAmount ?? 0,
+          manualOverride: false,
+        }));
+        baselineRef.current = JSON.stringify(nextEntries);
+        setEntries(nextEntries);
       }
     } catch (err) {
       if (err?.name === "AbortError" || reqId !== reqIdRef.current) return;
@@ -111,6 +113,7 @@ export default function CashOpeningModal({
   useEffect(() => {
     reqIdRef.current++;
     if (abortRef.current) abortRef.current.abort();
+    baselineRef.current = "";
     setData(null);
     setEntries([]);
     setFeedback(null);
@@ -195,6 +198,13 @@ export default function CashOpeningModal({
       setSaving(false);
     }
   };
+
+  useModalEscape(Boolean(isOpen), onClose, {
+    isSaving: Boolean(saving),
+    hasUnsavedChanges: Boolean(
+      isOpen && !loading && baselineRef.current && JSON.stringify(entries) !== baselineRef.current
+    ),
+  });
 
   if (!isOpen) return null;
 

@@ -6,6 +6,7 @@ import {
   parseExpensesWorkbookBuffer,
 } from "../../utils/expensesSpreadsheetImport";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
+import { useModalEscape } from "../../hooks/useModalEscape";
 
 const MAX_UPLOAD_BYTES = 15 * 1024 * 1024; // 15 MB
 
@@ -57,20 +58,10 @@ export default function ImportExpensesSpreadsheetModal({
     }
   }, [isOpen]);
 
-  // Dismiss modal on Escape (capture phase so background grid listeners do not interfere)
-  useEffect(() => {
-    if (!isOpen) return undefined;
-    const handleKeyDown = (e) => {
-      if (e.key === "Escape") {
-        if (formulaOverridePrompt || importing) return;
-        e.preventDefault();
-        e.stopPropagation();
-        onClose?.();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown, true);
-    return () => window.removeEventListener("keydown", handleKeyDown, true);
-  }, [isOpen, importing, formulaOverridePrompt, onClose]);
+  useModalEscape(Boolean(isOpen), () => onClose?.(), {
+    isSaving: Boolean(importing || parsing),
+    hasUnsavedChanges: Boolean(fileBuffer || items.length > 0),
+  });
 
   const fyMonthLabels = useMemo(
     () => (fyMonthCols || []).map((m, idx) => String(m?.label || `Month ${idx + 1}`)),

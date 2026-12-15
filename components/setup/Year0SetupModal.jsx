@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import Spinner from "../Spinner";
+import { useModalEscape } from "../../hooks/useModalEscape";
 import {
   roundYear0 as round2,
   toYear0InputStrings as toInputStrings,
@@ -52,19 +53,33 @@ export default function Year0SetupModal({
   const [dividendHints, setDividendHints] = useState(null);
   const [detectDividendsError, setDetectDividendsError] = useState("");
   const loadedScopeRef = React.useRef("");
+  const baselineRef = useRef("");
 
   const hydrateFromPayload = (payload) => {
     setData(payload);
-    setDeliveryPct(String(round2(payload?.dividends?.deliveryPct ?? 0)));
-    setDividendInputs(toInputStrings(payload?.dividends?.monthly));
-    setRevAdjInputs(toInputStrings(payload?.adjustments?.revenue));
-    setCosAdjInputs(toInputStrings(payload?.adjustments?.costOfSales));
-    setOhAdjInputs(toInputStrings(payload?.adjustments?.overheads));
+    const nextPct = String(round2(payload?.dividends?.deliveryPct ?? 0));
+    const nextDivs = toInputStrings(payload?.dividends?.monthly);
+    const nextRev = toInputStrings(payload?.adjustments?.revenue);
+    const nextCos = toInputStrings(payload?.adjustments?.costOfSales);
+    const nextOh = toInputStrings(payload?.adjustments?.overheads);
+    setDeliveryPct(nextPct);
+    setDividendInputs(nextDivs);
+    setRevAdjInputs(nextRev);
+    setCosAdjInputs(nextCos);
+    setOhAdjInputs(nextOh);
+    baselineRef.current = JSON.stringify({
+      deliveryPct: nextPct,
+      dividendInputs: nextDivs,
+      revAdjInputs: nextRev,
+      cosAdjInputs: nextCos,
+      ohAdjInputs: nextOh,
+    });
   };
 
   useEffect(() => {
     const scopeKey = `${clientName || ""}::${clientId || ""}`;
     loadedScopeRef.current = "";
+    baselineRef.current = "";
     setData(null);
     setFeedback(null);
     setDeliveryPct("0");
@@ -245,6 +260,19 @@ export default function Year0SetupModal({
       }),
     [data, deliveryPct, dividendInputs, revAdjInputs, cosAdjInputs, ohAdjInputs]
   );
+
+  const currentSnap = JSON.stringify({
+    deliveryPct,
+    dividendInputs,
+    revAdjInputs,
+    cosAdjInputs,
+    ohAdjInputs,
+  });
+
+  useModalEscape(Boolean(isOpen), onClose, {
+    isSaving: Boolean(saving || pulling),
+    hasUnsavedChanges: Boolean(isOpen && !loading && baselineRef.current && currentSnap !== baselineRef.current),
+  });
 
   if (!isOpen) return null;
 

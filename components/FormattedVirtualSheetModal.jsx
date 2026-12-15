@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef, useCallback } from "react"
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import { downloadCsv } from "../utils/helpers";
+import { useModalEscape } from "../hooks/useModalEscape";
 import { useResizableSheetColumns } from "../hooks/useResizableSheetColumns";
 import { colIndexToLetter } from "../utils/masterComparisonSheetSpec";
 import {
@@ -746,6 +747,26 @@ export default function FormattedVirtualSheetModal({
     }
     downloadCsv(`${clientName}_${activeTab}.csv`, rows);
   };
+
+  const hasUnsavedCellEdit = Boolean(
+    isOpen &&
+      spec &&
+      (editingMode === "cell"
+        ? inlineDraft !== inlineInitialValueRef.current
+        : editingMode === "formulaBar"
+          ? formulaBarDraft !== String(
+              gridData.formulasGrid?.[anchorCell.r]?.[anchorCell.c] ||
+                gridData.rawValuesGrid?.[anchorCell.r]?.[anchorCell.c] ||
+                gridData.valuesGrid?.[anchorCell.r]?.[anchorCell.c] ||
+                ""
+            )
+          : false)
+  );
+
+  useModalEscape(Boolean(isOpen && spec), onClose, {
+    isSaving: Boolean(isMutating),
+    hasUnsavedChanges: hasUnsavedCellEdit,
+  });
 
   if (!isOpen || !spec) return null;
 
@@ -1492,6 +1513,8 @@ export default function FormattedVirtualSheetModal({
                 onChange={(e) => setFormulaBarDraft(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
                     setEditingMode(null);
                     setFormulaBarDraft(getEditableValue(selR, selC));
                   }

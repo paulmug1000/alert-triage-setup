@@ -4,6 +4,7 @@ import TaxTransferBreakdownDrawer from "./TaxTransferBreakdownDrawer";
 import SalariesBreakdownDrawer from "./SalariesBreakdownDrawer";
 import DeferredSearchInput from "./DeferredSearchInput";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
 import { performTransactionsUpdate } from "../services/reconTransactionsMerge";
 import {
   formatDateDMmmYy,
@@ -769,6 +770,43 @@ export default function CashflowWorkbenchView({
   const [taxDrawerOpen, setTaxDrawerOpen] = useState(false);
   const [taxTxnsListOpen, setTaxTxnsListOpen] = useState(false);
   const [applyingSalariesNote, setApplyingSalariesNote] = useState(false);
+
+  useModalEscape(
+    Boolean(isGuidedSetupOpen),
+    () => {
+      setBankTxns([]);
+      setUnreconItems([]);
+      setGuidedStep(1);
+      setGuidedCashAccountIdx(0);
+      setApiMsg("");
+      setIsGuidedSetupOpen(false);
+    },
+    {
+      priority: MODAL_ESCAPE_PRIORITY.OVERLAY,
+      isSaving: Boolean(isFinishingGuided || updatingTxns || fetchingApi || syncing || updatingDa1),
+      hasUnsavedChanges: Boolean(guidedStep > 1 || bankTxns.length > 0 || unreconItems.length > 0),
+      unsavedMessage:
+        "Closing guided reconciliation setup will clear your in-progress setup state. Are you sure you want to close?",
+    }
+  );
+  useModalEscape(
+    Boolean(showPasteModal),
+    () => {
+      setShowPasteModal(false);
+      setPasteRawText("");
+      setParsedPreview(null);
+      setParsedItems([]);
+      setShowSkippedAccordion(false);
+    },
+    {
+      isSaving: Boolean(pasteParsing || updatingTxns),
+      hasUnsavedChanges: Boolean(pasteRawText.trim() || parsedPreview || parsedItems.length > 0),
+    }
+  );
+  useModalEscape(Boolean(customModal), () => setCustomModal(null), {
+    priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
+  });
+  useModalEscape(Boolean(showSetupCompletePopup), () => setShowSetupCompletePopup(false));
 
   useEffect(() => {
     setSalariesDrawerOpen(false);

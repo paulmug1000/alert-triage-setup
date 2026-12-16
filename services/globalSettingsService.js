@@ -17,6 +17,7 @@
  * ============================================================================
  */
 
+import { waitUntil } from "@vercel/functions";
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
 import {
@@ -484,6 +485,7 @@ export async function saveGlobalSettings({
   propagateToClients = true,
   applyKpiToMatchingDefaults = true,
   overwriteCustomKpiOverrides = false,
+  deferFleetRecalc = false,
   updatedBy = "Admin",
   supabase = null,
 } = {}) {
@@ -651,11 +653,14 @@ export async function saveGlobalSettings({
       if (taxChanged) {
         recalcQueue.push(client);
       } else if (String(client.metadata?.sheet_bridge_mode || "").trim().toLowerCase() === "live") {
-        const { scheduleOutboundSheetBridgeSync } = await import("./clientSheetBridgeService.js");
-        const dirtyTabs = taxChanged
-          ? ["KeyInfo", "Salaries", "Outgoings", "Performance", "Dashboard", "Cash", "VAT"]
-          : ["KeyInfo"];
-        scheduleOutboundSheetBridgeSync(client.client_name, dirtyTabs);
+        const bridgePromise = import("./clientSheetBridgeService.js")
+          .then(({ scheduleOutboundSheetBridgeSync }) =>
+            scheduleOutboundSheetBridgeSync(client.client_name, ["KeyInfo"])
+          )
+          .catch(() => {});
+        try {
+          waitUntil(bridgePromise);
+        } catch {}
       }
 
       propagation.updatedClients++;
@@ -668,54 +673,79 @@ export async function saveGlobalSettings({
     }
   }
 
-  // Run pure_relational recalculations in small batches of 3 to avoid saturating DB/event loop
-  for (let i = 0; i < recalcQueue.length; i += 3) {
-    const batch = recalcQueue.slice(i, i + 3);
-    await Promise.all(
-      batch.map(async (client) => {
-        try {
-          await recalculateClientPureRelational({
-            clientId: client.id,
-            clientName: client.client_name,
-            persist: true,
-          });
-          propagation.recalculatedClients++;
-          await import("./nativeMasterComparisonService.js")
-            .then(async ({ invalidateClientNativeMasterCompCache, computeAndPersistNativeMasterComparisons }) => {
-              invalidateClientNativeMasterCompCache(client.client_name);
-              await computeAndPersistNativeMasterComparisons(
-                {
-                  clientId: client.id,
-                  clientName: client.client_name,
-                  reconSheetId: client.recon_sheet_id || "",
-                  masterComputeMode: "native",
-                  comparisonExecMode: "relational",
-                },
-                { domains: ["dir"], source: "db" }
-              ).catch(() => {});
-            })
-            .catch(() => {});
-          if (String(client.metadata?.sheet_bridge_mode || "").trim().toLowerCase() === "live") {
-            const { scheduleOutboundSheetBridgeSync } = await import("./clientSheetBridgeService.js");
-            scheduleOutboundSheetBridgeSync(client.client_name, [
-              "KeyInfo",
-              "Salaries",
-              "Outgoings",
-              "Performance",
-              "Dashboard",
-              "Cash",
-              "VAT",
-            ]);
+  const runFleetRecalcPass_ = async () => {
+    // Run pure_relational recalculations in small batches of 3 to avoid saturating DB/event loop
+    for (let i = 0; i < recalcQueue.length; i += 3) {
+      const batch = recalcQueue.slice(i, i + 3);
+      await Promise.all(
+        batch.map(async (client) => {
+          try {
+            await recalculateClientPureRelational({
+              clientId: client.id,
+              clientName: client.client_name,
+              persist: true,
+            });
+            propagation.recalculatedClients++;
+            await import("./nativeMasterComparisonService.js")
+              .then(async ({ invalidateClientNativeMasterCompCache, computeAndPersistNativeMasterComparisons }) => {
+                invalidateClientNativeMasterCompCache(client.client_name);
+                await computeAndPersistNativeMasterComparisons(
+                  {
+                    clientId: client.id,
+                    clientName: client.client_name,
+                    reconSheetId: client.recon_sheet_id || "",
+                    masterComputeMode: "native",
+                    comparisonExecMode: "relational",
+                  },
+                  { domains: ["dir"], source: "db" }
+                ).catch(() => {});
+              })
+              .catch(() => {});
+            if (String(client.metadata?.sheet_bridge_mode || "").trim().toLowerCase() === "live") {
+              const bridgePromise = import("./clientSheetBridgeService.js")
+                .then(({ scheduleOutboundSheetBridgeSync }) =>
+                  scheduleOutboundSheetBridgeSync(client.client_name, [
+                    "KeyInfo",
+                    "Salaries",
+                    "Outgoings",
+                    "Performance",
+                    "Dashboard",
+                    "Cash",
+                    "VAT",
+                  ])
+                )
+                .catch(() => {});
+              try {
+                waitUntil(bridgePromise);
+              } catch {}
+            }
+          } catch (recalcErr) {
+            console.warn(`⚠️ Pure-relational recalc failed for ${client.client_name}:`, recalcErr.message);
+            propagation.failedClients.push({
+              clientName: client.client_name,
+              error: `Recalc warning: ${recalcErr.message}`,
+            });
           }
-        } catch (recalcErr) {
-          console.warn(`⚠️ Pure-relational recalc failed for ${client.client_name}:`, recalcErr.message);
-          propagation.failedClients.push({
-            clientName: client.client_name,
-            error: `Recalc warning: ${recalcErr.message}`,
-          });
-        }
-      })
-    );
+        })
+      );
+    }
+  };
+
+  if (recalcQueue.length > 0) {
+    if (deferFleetRecalc && typeof waitUntil === "function") {
+      propagation.queuedRecalculations = recalcQueue.length;
+      try {
+        waitUntil(
+          runFleetRecalcPass_().catch((err) => {
+            console.warn("[globalSettingsService] Background fleet recalc warning:", err?.message || err);
+          })
+        );
+      } catch {
+        await runFleetRecalcPass_();
+      }
+    } else {
+      await runFleetRecalcPass_();
+    }
   }
 
   return {

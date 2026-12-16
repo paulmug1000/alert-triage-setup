@@ -1695,10 +1695,18 @@ export async function commitDirectRelationalProjectionToEngine_(
       }
     }
   }
+  const commSyncDirtyDomains = Array.isArray(p9Res?.commSyncDirtyDomains) ? p9Res.commSyncDirtyDomains : [];
+  const commSyncOutboundTabs = [];
+  for (const d of commSyncDirtyDomains) {
+    if (d === "dir" && !commSyncOutboundTabs.includes("Salaries")) commSyncOutboundTabs.push("Salaries");
+    else if (d === "pl" && !commSyncOutboundTabs.includes("Outgoings")) commSyncOutboundTabs.push("Outgoings");
+  }
+  const bridgeOutboundTabs = [...new Set([...(Array.isArray(tabs) ? tabs : []), ...commSyncOutboundTabs])];
+
   if (!ctx._suppressBridgeOutbound && ctx.sheetBridgeMode && ctx.sheetBridgeMode !== "off") {
     const bridgePromise = import("./clientSheetBridgeService.js")
       .then(({ scheduleOutboundSheetBridgeSync }) =>
-        scheduleOutboundSheetBridgeSync(ctx.clientName, tabs)
+        scheduleOutboundSheetBridgeSync(ctx.clientName, bridgeOutboundTabs)
       )
       .catch(() => { });
     try {
@@ -1712,6 +1720,8 @@ export async function commitDirectRelationalProjectionToEngine_(
     counts: p9Res?.counts || null,
     budgetResult: p9Res?.result?.budgetResult || null,
     budgetRollups: p9Res?.inputs?.nbToFindRow?.budget_rollups || null,
+    commSyncDirtyDomains,
+    commSyncOutboundTabs,
     didInvalidateCache: true,
   };
 }

@@ -22,6 +22,14 @@
  */
 
 import { getSupabaseAdmin, fetchAllPagedRows, isSupabaseConfigured } from "./supabaseClient.js";
+
+async function runChunkedParallel_(items, concurrency, fn) {
+  const list = Array.isArray(items) ? items : [];
+  const step = Math.max(1, Number(concurrency) || 10);
+  for (let i = 0; i < list.length; i += step) {
+    await Promise.all(list.slice(i, i + step).map(fn));
+  }
+}
 import { checkCommissionsSchemaStatus, isMissingCommissionsSchemaError } from "./commissionsSchemaStatus.js";
 import {
   computeDualFyCalendars,
@@ -645,12 +653,20 @@ function sanitizeJsonStringField(val) {
 export async function relinkCommissionsForJobTransition({
   supabase = null,
   clientId,
-  fromJobId,
+  fromJobId = null,
+  fromRetainerSeriesId = null,
   toJobId = null,
   toRetainerSeriesId = null,
   toTabType = "confirmed",
+  clearRetainerSeriesIfAbsent = false,
 } = {}) {
-  if (!clientId || !fromJobId || !UUID_RE.test(String(clientId)) || !UUID_RE.test(String(fromJobId))) {
+  if (!clientId || !UUID_RE.test(String(clientId))) {
+    return { handled: false, updated: 0 };
+  }
+  const cleanFromJobId = fromJobId && UUID_RE.test(String(fromJobId)) ? String(fromJobId) : null;
+  const cleanFromSeriesId =
+    fromRetainerSeriesId && UUID_RE.test(String(fromRetainerSeriesId)) ? String(fromRetainerSeriesId) : null;
+  if (!cleanFromJobId && !cleanFromSeriesId) {
     return { handled: false, updated: 0 };
   }
   const sb = supabase || (isSupabaseConfigured() ? getSupabaseAdmin() : null);
@@ -659,28 +675,65 @@ export async function relinkCommissionsForJobTransition({
   const status = await checkCommissionsSchemaStatus(sb);
   if (!status.schemaReady) return { handled: false, updated: 0 };
 
-  const { data: matchingAgreements, error: findErr } = await sb
-    .from("pulse_job_commissions")
-    .select("id, job_id, retainer_series_id, tab_type")
-    .eq("client_id", clientId)
-    .eq("job_id", fromJobId);
-  if (findErr) {
-    if (isMissingCommissionsSchemaError(findErr)) return { handled: false, updated: 0 };
-    throw new Error(`Failed loading commissions for job relink: ${findErr.message}`);
+  const byId = new Map();
+  if (cleanFromJobId) {
+    const { data, error } = await sb
+      .from("pulse_job_commissions")
+      .select("id, job_id, retainer_series_id, tab_type")
+      .eq("client_id", clientId)
+      .eq("job_id", cleanFromJobId);
+    if (error) {
+      if (isMissingCommissionsSchemaError(error)) return { handled: false, updated: 0 };
+      throw new Error(`Failed loading commissions for job relink: ${error.message}`);
+    }
+    for (const r of data || []) {
+      if (r?.id) byId.set(r.id, r);
+    }
   }
-  if (!matchingAgreements || matchingAgreements.length === 0) {
+  if (cleanFromSeriesId) {
+    const { data, error } = await sb
+      .from("pulse_job_commissions")
+      .select("id, job_id, retainer_series_id, tab_type")
+      .eq("client_id", clientId)
+      .eq("retainer_series_id", cleanFromSeriesId);
+    if (error) {
+      if (isMissingCommissionsSchemaError(error)) return { handled: false, updated: 0 };
+      throw new Error(`Failed loading commissions by retainer series for relink: ${error.message}`);
+    }
+    for (const r of data || []) {
+      if (r?.id) byId.set(r.id, r);
+    }
+  }
+
+  const matchingAgreements = [...byId.values()];
+  if (matchingAgreements.length === 0) {
     return { handled: true, updated: 0 };
   }
 
   const nextTab = String(toTabType || "confirmed").toLowerCase() === "pipeline" ? "pipeline" : "confirmed";
+  const cleanToJobId = toJobId && UUID_RE.test(String(toJobId)) ? String(toJobId) : null;
+  const cleanToSeriesId =
+    toRetainerSeriesId && UUID_RE.test(String(toRetainerSeriesId)) ? String(toRetainerSeriesId) : null;
   const agreementIds = matchingAgreements.map((a) => a.id);
+
+  // Respect chk_pulse_job_commissions_anchor (job_id IS NOT NULL OR retainer_series_id IS NOT NULL)
+  const canSafelyClearSeries = Boolean(
+    cleanToJobId || matchingAgreements.every((a) => Boolean(a.job_id))
+  );
+  const shouldClearSeries = Boolean(
+    !cleanToSeriesId &&
+    canSafelyClearSeries &&
+    (clearRetainerSeriesIfAbsent || nextTab === "pipeline" || Boolean(cleanFromSeriesId))
+  );
 
   const patch = {
     tab_type: nextTab,
-    ...(toJobId && UUID_RE.test(String(toJobId)) ? { job_id: toJobId } : {}),
-    ...(toRetainerSeriesId && UUID_RE.test(String(toRetainerSeriesId))
-      ? { retainer_series_id: toRetainerSeriesId }
-      : {}),
+    ...(cleanToJobId ? { job_id: cleanToJobId } : {}),
+    ...(cleanToSeriesId
+      ? { retainer_series_id: cleanToSeriesId }
+      : shouldClearSeries
+        ? { retainer_series_id: null }
+        : {}),
   };
 
   const { error: updErr } = await sb
@@ -690,16 +743,178 @@ export async function relinkCommissionsForJobTransition({
     .in("id", agreementIds);
   if (updErr) throw new Error(`Failed relinking commission agreements: ${updErr.message}`);
 
-  if (toJobId && UUID_RE.test(String(toJobId)) && toJobId !== fromJobId) {
+  if (cleanToJobId) {
     const { error: instErr } = await sb
       .from("pulse_job_commission_instalments")
-      .update({ job_id: toJobId })
+      .update({ job_id: cleanToJobId })
       .eq("client_id", clientId)
       .in("commission_id", agreementIds);
     if (instErr) throw new Error(`Failed relinking commission instalments: ${instErr.message}`);
   }
 
   return { handled: true, updated: agreementIds.length };
+}
+
+/**
+ * Propagates percentage-based ongoing or remaining fixed-term commissions onto a
+ * newly created split retainer (`changeRetainerMonthlyAmountDirect`) or extra-revenue
+ * split retainer row (`applyRetainerSplitInvoiceDirect`). Non-blocking if schema `0050` is not applied.
+ */
+export async function propagateCommissionsForRetainerSplit({
+  supabase = null,
+  clientId,
+  clientName = "",
+  fromJobId = null,
+  fromRetainerSeriesId = null,
+  toJobId = null,
+  toRetainerSeriesId = null,
+  preSplitElapsedMonths = 0,
+  isSingleExtraMonthSplit = false,
+} = {}) {
+  if (!clientId || !UUID_RE.test(String(clientId))) {
+    return { handled: false, created: 0 };
+  }
+  const cleanFromJobId = fromJobId && UUID_RE.test(String(fromJobId)) ? String(fromJobId) : null;
+  const cleanFromSeriesId =
+    fromRetainerSeriesId && UUID_RE.test(String(fromRetainerSeriesId)) ? String(fromRetainerSeriesId) : null;
+  const cleanToJobId = toJobId && UUID_RE.test(String(toJobId)) ? String(toJobId) : null;
+  const cleanToSeriesId =
+    toRetainerSeriesId && UUID_RE.test(String(toRetainerSeriesId)) ? String(toRetainerSeriesId) : null;
+  if ((!cleanFromJobId && !cleanFromSeriesId) || (!cleanToJobId && !cleanToSeriesId)) {
+    return { handled: false, created: 0 };
+  }
+  const sb = supabase || (isSupabaseConfigured() ? getSupabaseAdmin() : null);
+  if (!sb) return { handled: false, created: 0 };
+
+  const status = await checkCommissionsSchemaStatus(sb);
+  if (!status.schemaReady) return { handled: false, created: 0 };
+
+  const sourceById = new Map();
+  if (cleanFromJobId) {
+    const { data, error } = await sb
+      .from("pulse_job_commissions")
+      .select("*")
+      .eq("client_id", clientId)
+      .eq("job_id", cleanFromJobId);
+    if (error) {
+      if (isMissingCommissionsSchemaError(error)) return { handled: false, created: 0 };
+      throw new Error(`Failed loading source commissions for retainer split: ${error.message}`);
+    }
+    for (const r of data || []) {
+      if (r?.id) sourceById.set(r.id, r);
+    }
+  }
+  if (cleanFromSeriesId) {
+    const { data, error } = await sb
+      .from("pulse_job_commissions")
+      .select("*")
+      .eq("client_id", clientId)
+      .eq("retainer_series_id", cleanFromSeriesId);
+    if (error) {
+      if (isMissingCommissionsSchemaError(error)) return { handled: false, created: 0 };
+      throw new Error(`Failed loading series commissions for retainer split: ${error.message}`);
+    }
+    for (const r of data || []) {
+      if (r?.id) sourceById.set(r.id, r);
+    }
+  }
+
+  const sourceAgreements = [...sourceById.values()].filter(
+    (a) => a && normText(a.tab_type) !== "pipeline"
+  );
+  if (sourceAgreements.length === 0) {
+    return { handled: true, created: 0 };
+  }
+
+  // Load existing target agreements to keep split propagation idempotent
+  const existingTargetKeys = new Set();
+  const addTargetSig = (a) => {
+    const sig = `${a.payee_type}|${a.employee_id || ""}|${a.outgoing_item_id || ""}|${normText(a.payee_display_name)}|${a.calc_basis}|${a.source || "manual"}`;
+    existingTargetKeys.add(sig);
+  };
+  if (cleanToJobId) {
+    const { data } = await sb
+      .from("pulse_job_commissions")
+      .select("payee_type, employee_id, outgoing_item_id, payee_display_name, calc_basis, source")
+      .eq("client_id", clientId)
+      .eq("job_id", cleanToJobId);
+    for (const r of data || []) addTargetSig(r);
+  }
+  if (cleanToSeriesId) {
+    const { data } = await sb
+      .from("pulse_job_commissions")
+      .select("payee_type, employee_id, outgoing_item_id, payee_display_name, calc_basis, source")
+      .eq("client_id", clientId)
+      .eq("retainer_series_id", cleanToSeriesId);
+    for (const r of data || []) addTargetSig(r);
+  }
+
+  const elapsed = Math.max(0, Math.trunc(Number(preSplitElapsedMonths) || 0));
+  const inserts = [];
+  for (const agr of sourceAgreements) {
+    const durMode = String(agr.retainer_duration_mode || "ongoing").trim().toLowerCase();
+    if (durMode === "one_off") continue;
+    // Clone percentage-based commissions; fixed_amount agreements stay on the parent deal unless explicitly added
+    if (agr.calc_basis !== "pct_fee_revenue" && agr.calc_basis !== "pct_gross_margin") continue;
+
+    let nextDurMode = "ongoing";
+    let nextDurMonths = null;
+    if (durMode === "first_x_months") {
+      const cap = Math.max(0, Math.trunc(Number(agr.retainer_duration_months) || 0));
+      const remaining = cap - elapsed;
+      if (remaining <= 0) continue;
+      nextDurMode = "first_x_months";
+      nextDurMonths = isSingleExtraMonthSplit ? 1 : remaining;
+    } else if (isSingleExtraMonthSplit) {
+      nextDurMode = "first_x_months";
+      nextDurMonths = 1;
+    }
+
+    const sig = `${agr.payee_type}|${agr.employee_id || ""}|${agr.outgoing_item_id || ""}|${normText(agr.payee_display_name)}|${agr.calc_basis}|${agr.source || "manual"}`;
+    if (existingTargetKeys.has(sig)) continue;
+    existingTargetKeys.add(sig);
+
+    inserts.push({
+      client_id: clientId,
+      client_name: clientName || agr.client_name || "",
+      job_id: cleanToJobId,
+      retainer_series_id: cleanToSeriesId,
+      tab_type: "confirmed",
+      payee_type: agr.payee_type,
+      employee_id: agr.employee_id || null,
+      outgoing_item_id: agr.outgoing_item_id || null,
+      payee_display_name: agr.payee_display_name || "",
+      calc_basis: agr.calc_basis,
+      rate_pct: agr.rate_pct,
+      fixed_amount: agr.fixed_amount || 0,
+      payment_trigger: agr.payment_trigger,
+      spread_months: agr.spread_months || 1,
+      spread_anchor: agr.spread_anchor || "confirmation",
+      retainer_duration_mode: nextDurMode,
+      retainer_duration_months: nextDurMonths,
+      timing_override_mode: agr.timing_override_mode || "inherit",
+      timing_cutoff_day: agr.timing_cutoff_day ?? null,
+      timing_lag_days: agr.timing_lag_days ?? null,
+      custom_schedule: Array.isArray(agr.custom_schedule) ? agr.custom_schedule : [],
+      source: agr.source || "manual",
+      crm_locked: Boolean(agr.crm_locked),
+      crm_raw_payee: agr.crm_raw_payee || "",
+      crm_raw_rate: agr.crm_raw_rate || "",
+      crm_raw_terms: agr.crm_raw_terms || "",
+      notes: agr.notes || "",
+      sort_order: agr.sort_order ?? 0,
+      created_by: agr.created_by || "",
+    });
+  }
+
+  if (inserts.length === 0) {
+    return { handled: true, created: 0 };
+  }
+
+  const { error: insErr } = await sb.from("pulse_job_commissions").insert(inserts);
+  if (insErr) throw new Error(`Failed propagating commissions for retainer split: ${insErr.message}`);
+
+  return { handled: true, created: inserts.length };
 }
 
 async function autoPromoteCopiedPipelineCommissions_({
@@ -1184,6 +1399,15 @@ async function projectEmployeeCommissionsToSalaries_({
         if (sVec) {
           for (let k = 0; k < 7; k++) settledSum7[k] = round2(settledSum7[k] + sVec[k]);
         } else {
+          // Never double-count commission instalments whose payout month already has actual
+          // imported payroll on this employee (payslip already reflects the commission payout).
+          const instPayoutYm =
+            inst.status === "paid" && ISO_YM_RE.test(String(inst.paid_month_ym || "").trim())
+              ? String(inst.paid_month_ym).trim()
+              : String(inst.scheduled_ym || "").trim();
+          if (ISO_YM_RE.test(instPayoutYm) && hasEmployeeActualPayrollForYm_(emp, instPayoutYm)) {
+            continue;
+          }
           unsettledGross = round2(unsettledGross + round2(toNum(inst.effective_amount, 0)));
         }
       }
@@ -3026,13 +3250,15 @@ async function syncCommissionCashAdjustments_({
     }
     cashChanged = true;
   }
-  for (const upd of toUpdate) {
-    const { error: updErr } = await supabase
-      .from("pulse_cash_adjustments")
-      .update(upd.patch)
-      .eq("client_id", clientId)
-      .eq("id", upd.id);
-    if (updErr) throw new Error(`Failed updating commission cash adjustment: ${updErr.message}`);
+  if (toUpdate.length > 0) {
+    await runChunkedParallel_(toUpdate, 10, async (upd) => {
+      const { error: updErr } = await supabase
+        .from("pulse_cash_adjustments")
+        .update(upd.patch)
+        .eq("client_id", clientId)
+        .eq("id", upd.id);
+      if (updErr) throw new Error(`Failed updating commission cash adjustment: ${updErr.message}`);
+    });
     cashChanged = true;
   }
   if (toInsert.length > 0) {
@@ -3372,14 +3598,14 @@ export async function syncClientCommissionsBeforeRecalc(supabase, clientId, { cl
     }
   }
 
-  for (const upd of instRowsToUpdate) {
+  await runChunkedParallel_(instRowsToUpdate, 10, async (upd) => {
     const { error: updErr } = await supabase
       .from("pulse_job_commission_instalments")
       .update(upd.patch)
       .eq("client_id", clientId)
       .eq("id", upd.id);
     if (updErr) throw new Error(`Failed updating commission instalment ${upd.id}: ${updErr.message}`);
-  }
+  });
 
   if (instRowsToInsert.length > 0) {
     for (let i = 0; i < instRowsToInsert.length; i += 200) {
@@ -6385,6 +6611,7 @@ export async function reconcileClientContractorCommissionBills({
   }
 
   // Pass B: Upgrade existing `invoiced` instalments -> `paid` once the accounting bill is settled
+  const paidUpgradeQueue = [];
   for (const inst of instalments) {
     if (inst.status !== "invoiced") continue;
     const extId = String(inst.external_bill_id || "").trim();
@@ -6404,19 +6631,15 @@ export async function reconcileClientContractorCommissionBills({
       ) || todayYmd;
     const paidYm = paidYmd ? paidYmd.slice(0, 7) : "";
 
-    if (!dryRun) {
-      const { error: updErr } = await supabase
-        .from("pulse_job_commission_instalments")
-        .update({
-          status: "paid",
-          paid_date: paidYmd,
-          paid_month_ym: paidYm,
-          ...(accCost?.id && !inst.accounting_direct_cost_id ? { accounting_direct_cost_id: accCost.id } : {}),
-        })
-        .eq("client_id", clientId)
-        .eq("id", inst.id);
-      if (updErr) throw new Error(`Failed upgrading external commission status to paid: ${updErr.message}`);
-    }
+    paidUpgradeQueue.push({
+      id: inst.id,
+      patch: {
+        status: "paid",
+        paid_date: paidYmd,
+        paid_month_ym: paidYm,
+        ...(accCost?.id && !inst.accounting_direct_cost_id ? { accounting_direct_cost_id: accCost.id } : {}),
+      },
+    });
 
     const agr = agrById.get(inst.commission_id);
     const payeeName = getAgrDisplayName(agr);
@@ -6424,6 +6647,16 @@ export async function reconcileClientContractorCommissionBills({
     logs.push(
       `[Commissions] Commission bill paid: ${payeeName} — ${formatGbpSimple(inst.effective_amount)} (${extId || accCost?.id || ""})`
     );
+  }
+  if (!dryRun && paidUpgradeQueue.length > 0) {
+    await runChunkedParallel_(paidUpgradeQueue, 10, async (item) => {
+      const { error: updErr } = await supabase
+        .from("pulse_job_commission_instalments")
+        .update(item.patch)
+        .eq("client_id", clientId)
+        .eq("id", item.id);
+      if (updErr) throw new Error(`Failed upgrading external commission status to paid: ${updErr.message}`);
+    });
   }
 
   let dirtyDomains = [];
@@ -6984,24 +7217,21 @@ export async function reconcileClientCrmCommissions({
   const logs = [];
 
   // Pass 1: Self-heal any previously unlinked agreements if a matching employee/external payee/alias now exists
+  const unlinkedUpdQueue = [];
   for (const agr of existingAgreements) {
     if (agr.payee_type !== "unlinked") continue;
     const rawCandidate = agr.crm_raw_payee || agr.payee_display_name || "";
     const resolved = await resolvePayee(rawCandidate);
     if (resolved.payeeType === "employee" || resolved.payeeType === "contractor") {
-      if (!dryRun) {
-        const { error: updErr } = await supabase
-          .from("pulse_job_commissions")
-          .update({
-            payee_type: resolved.payeeType,
-            employee_id: resolved.employeeId,
-            outgoing_item_id: resolved.outgoingItemId,
-            payee_display_name: resolved.payeeDisplayName,
-          })
-          .eq("client_id", clientId)
-          .eq("id", agr.id);
-        if (updErr) throw new Error(`Failed self-healing unlinked commission payee: ${updErr.message}`);
-      }
+      unlinkedUpdQueue.push({
+        id: agr.id,
+        patch: {
+          payee_type: resolved.payeeType,
+          employee_id: resolved.employeeId,
+          outgoing_item_id: resolved.outgoingItemId,
+          payee_display_name: resolved.payeeDisplayName,
+        },
+      });
       agr.payee_type = resolved.payeeType;
       agr.employee_id = resolved.employeeId;
       agr.outgoing_item_id = resolved.outgoingItemId;
@@ -7009,6 +7239,16 @@ export async function reconcileClientCrmCommissions({
       linkedCount++;
       logs.push(`[Commissions] Linked payee '${rawCandidate}' -> ${resolved.payeeDisplayName} (${resolved.payeeType}).`);
     }
+  }
+  if (!dryRun && unlinkedUpdQueue.length > 0) {
+    await runChunkedParallel_(unlinkedUpdQueue, 10, async (item) => {
+      const { error: updErr } = await supabase
+        .from("pulse_job_commissions")
+        .update(item.patch)
+        .eq("client_id", clientId)
+        .eq("id", item.id);
+      if (updErr) throw new Error(`Failed self-healing unlinked commission payee: ${updErr.message}`);
+    });
   }
 
   if (!hasCrmMappings && activeLeadRules.length === 0) {
@@ -7486,35 +7726,39 @@ export async function reconcileClientCrmCommissions({
           !matchedExistingAutoIds.has(a.id) &&
           !lockedCommissionIds.has(a.id)
       );
-      for (const stale of staleAutoRows) {
-        if (!dryRun) {
-          const { data: staleInsts } = await fetchAllPagedRows(() =>
-            supabase
-              .from("pulse_job_commission_instalments")
-              .select("id")
-              .eq("client_id", clientId)
-              .eq("commission_id", stale.id)
-          );
-          const staleInstIds = (staleInsts || []).map((i) => i?.id).filter(Boolean);
-          if (staleInstIds.length > 0) {
-            await supabase
-              .from("pulse_contractor_entries")
-              .delete()
-              .eq("client_id", clientId)
-              .in("commission_instalment_id", staleInstIds);
-          }
+      if (!dryRun && staleAutoRows.length > 0) {
+        const staleIds = staleAutoRows.map((s) => s.id);
+        const { data: staleInsts } = await fetchAllPagedRows(() =>
+          supabase
+            .from("pulse_job_commission_instalments")
+            .select("id")
+            .eq("client_id", clientId)
+            .in("commission_id", staleIds)
+        );
+        const staleInstIds = (staleInsts || []).map((i) => i?.id).filter(Boolean);
+        for (let i = 0; i < staleInstIds.length; i += 200) {
+          await supabase
+            .from("pulse_contractor_entries")
+            .delete()
+            .eq("client_id", clientId)
+            .in("commission_instalment_id", staleInstIds.slice(i, i + 200));
+        }
+        for (let i = 0; i < staleIds.length; i += 200) {
+          const chunkIds = staleIds.slice(i, i + 200);
           await supabase
             .from("pulse_job_commission_instalments")
             .delete()
             .eq("client_id", clientId)
-            .eq("commission_id", stale.id);
+            .in("commission_id", chunkIds);
           const { error: delAgrErr } = await supabase
             .from("pulse_job_commissions")
             .delete()
             .eq("client_id", clientId)
-            .eq("id", stale.id);
+            .in("id", chunkIds);
           if (delAgrErr) throw new Error(`Failed removing stale CRM split commission: ${delAgrErr.message}`);
         }
+      }
+      for (const stale of staleAutoRows) {
         const idxInDeal = existingForDeal.indexOf(stale);
         if (idxInDeal >= 0) existingForDeal.splice(idxInDeal, 1);
         const idxInAll = existingAgreements.indexOf(stale);

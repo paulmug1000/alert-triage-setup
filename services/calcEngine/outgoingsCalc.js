@@ -510,8 +510,24 @@ export function computeBudgetModel({
     typeof tenantKeyInfo.key_info_extra.defaultMaternityPolicy === "object"
       ? tenantKeyInfo.key_info_extra.defaultMaternityPolicy
       : null;
+  const normBudgetEmpName_ = (s) => String(s || "").trim().toLowerCase().replace(/\s+/g, " ");
+  const budgetNameByItemId = new Map();
+  const budgetNameByFyRow = new Map();
+  for (const b of salaryItems) {
+    const bName = normBudgetEmpName_(b?.name);
+    if (!bName) continue;
+    if (b?.id) budgetNameByItemId.set(String(b.id), bName);
+    const bRn = Number(b?.sheet_row_num);
+    if (Number.isInteger(bRn)) {
+      const bFy = String(b?.fy_start_ym || "").trim();
+      if (bFy) budgetNameByFyRow.set(`${bFy}::${bRn}`, bName);
+      if (!budgetNameByFyRow.has(`::${bRn}`)) budgetNameByFyRow.set(`::${bRn}`, bName);
+    }
+  }
+
   const budAdjByItemId = new Map();
   const budAdjByFyRow = new Map();
+  const budAdjByNormName = new Map();
   for (const adj of employeeAdjustments || []) {
     if (!adj || adj.enabled === false) continue;
     if (String(adj.scope || "").toLowerCase() !== "budget") continue;
@@ -523,6 +539,18 @@ export function computeBudgetModel({
       const fk = `${String(adj.fy_start_ym || "").trim()}::${Number(adj.sheet_row_num)}`;
       if (!budAdjByFyRow.has(fk)) budAdjByFyRow.set(fk, []);
       budAdjByFyRow.get(fk).push(adj);
+    }
+    const adjNormName =
+      (adj.employee_name && normBudgetEmpName_(adj.employee_name)) ||
+      (adj.budget_item_id && budgetNameByItemId.get(String(adj.budget_item_id))) ||
+      (Number.isInteger(Number(adj.sheet_row_num))
+        ? budgetNameByFyRow.get(`${String(adj.fy_start_ym || "").trim()}::${Number(adj.sheet_row_num)}`) ||
+          budgetNameByFyRow.get(`::${Number(adj.sheet_row_num)}`)
+        : "") ||
+      "";
+    if (adjNormName) {
+      if (!budAdjByNormName.has(adjNormName)) budAdjByNormName.set(adjNormName, []);
+      budAdjByNormName.get(adjNormName).push(adj);
     }
   }
 
@@ -682,11 +710,40 @@ export function computeBudgetModel({
       const sStart = parseDateToExcelSerial(sItem.start_date);
       const sEnd = parseDateToExcelSerial(sItem.end_date);
       const sRowNumAdj = Number(sItem?.sheet_row_num);
-      const itemAdjustments =
-        (sItem?.id && budAdjByItemId.get(String(sItem.id))) ||
-        (Number.isInteger(sRowNumAdj) &&
-          (budAdjByFyRow.get(`${curFyStartYm}::${sRowNumAdj}`) || budAdjByFyRow.get(`::${sRowNumAdj}`))) ||
-        [];
+      const directAdj = [
+        ...((sItem?.id && budAdjByItemId.get(String(sItem.id))) || []),
+        ...(Number.isInteger(sRowNumAdj)
+          ? [
+              ...(budAdjByFyRow.get(`${curFyStartYm}::${sRowNumAdj}`) || []),
+              ...(budAdjByFyRow.get(`::${sRowNumAdj}`) || []),
+            ]
+          : []),
+      ];
+      const seenAdjIds = new Set();
+      const seenDirectSigs = new Set();
+      const itemAdjustments = [];
+      for (const da of directAdj) {
+        const idKey = da?.id ? String(da.id) : null;
+        if (idKey && seenAdjIds.has(idKey)) continue;
+        if (idKey) seenAdjIds.add(idKey);
+        seenDirectSigs.add(
+          `${String(da?.adjustment_type || "")}::${String(da?.start_date || "")}::${String(da?.end_date || "")}`
+        );
+        itemAdjustments.push(da);
+      }
+      const sNormName = normBudgetEmpName_(sItem?.name);
+      if (sNormName && budAdjByNormName.has(sNormName)) {
+        for (const ca of budAdjByNormName.get(sNormName)) {
+          const idKey = ca?.id ? String(ca.id) : null;
+          if (idKey && seenAdjIds.has(idKey)) continue;
+          const adjFy = String(ca?.fy_start_ym || "").trim();
+          if (adjFy && curFyStartYm && adjFy === curFyStartYm) continue;
+          const sig = `${String(ca?.adjustment_type || "")}::${String(ca?.start_date || "")}::${String(ca?.end_date || "")}`;
+          if (seenDirectSigs.has(sig)) continue;
+          if (idKey) seenAdjIds.add(idKey);
+          itemAdjustments.push(ca);
+        }
+      }
 
       if (isParityMonth) {
         const { fteSalary, fte, equivSalary, hasPension } = resolveBudgetSalaryFields(sItem);

@@ -2802,7 +2802,9 @@ export async function saveLiveSalaryIncreaseRules({
     tki,
   });
 
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"]);
+  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"], {
+    deferComparisonRecompute: true,
+  });
   await invalidateSalariesCache(masterSheetId, clientSheetId, { skipRecomputeFlush: true });
 
   scheduleWaitUntil_(

@@ -484,6 +484,9 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
         },
         fyCalendar: fyCal,
         windowOffsetMonths: 0,
+        perFyListsEnabled: Boolean(relBundleRef?.rollups?._budgetRollups?.perFyListsEnabled),
+        salaryParityMinFyStartYm: relBundleRef?.rollups?._budgetRollups?.salaryParityMinFyStartYm || undefined,
+        salaryParityByFy: relBundleRef?.rollups?._budgetRollups?.salaryParityByFy || null,
         salaryIncreaseRules,
         employeeAdjustments: Array.isArray(relBundleRef?.employeeAdjustments)
           ? relBundleRef.employeeAdjustments.filter((a) => String(a?.scope || "").toLowerCase() === "budget")

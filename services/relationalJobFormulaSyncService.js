@@ -945,20 +945,38 @@ export async function syncRelationalJobCustomFormulasDirect_(
       }
     }
 
-    for (const u of jobUpdates) {
-      const { error } = await supabase.from("pulse_jobs").update(u.patch).eq("client_id", ctx.clientId).eq("id", u.id);
-      if (error) throw new Error(`Failed updating formula-derived pulse_jobs row: ${error.message}`);
-      totalUpdatedJobs++;
+    for (let i = 0; i < jobUpdates.length; i += 10) {
+      const results = await Promise.all(
+        jobUpdates.slice(i, i + 10).map((u) =>
+          supabase.from("pulse_jobs").update(u.patch).eq("client_id", ctx.clientId).eq("id", u.id)
+        )
+      );
+      for (const { error } of results) {
+        if (error) throw new Error(`Failed updating formula-derived pulse_jobs row: ${error.message}`);
+        totalUpdatedJobs++;
+      }
     }
-    for (const u of invUpdates) {
-      const { error } = await supabase.from("pulse_job_invoices").update(u.patch).eq("client_id", ctx.clientId).eq("id", u.id);
-      if (error) throw new Error(`Failed updating formula-derived pulse_job_invoices row: ${error.message}`);
-      totalUpdatedInvoices++;
+    for (let i = 0; i < invUpdates.length; i += 10) {
+      const results = await Promise.all(
+        invUpdates.slice(i, i + 10).map((u) =>
+          supabase.from("pulse_job_invoices").update(u.patch).eq("client_id", ctx.clientId).eq("id", u.id)
+        )
+      );
+      for (const { error } of results) {
+        if (error) throw new Error(`Failed updating formula-derived pulse_job_invoices row: ${error.message}`);
+        totalUpdatedInvoices++;
+      }
     }
-    for (const u of expUpdates) {
-      const { error } = await supabase.from("pulse_job_expenses").update(u.patch).eq("client_id", ctx.clientId).eq("id", u.id);
-      if (error) throw new Error(`Failed updating formula-derived pulse_job_expenses row: ${error.message}`);
-      totalUpdatedExpenses++;
+    for (let i = 0; i < expUpdates.length; i += 10) {
+      const results = await Promise.all(
+        expUpdates.slice(i, i + 10).map((u) =>
+          supabase.from("pulse_job_expenses").update(u.patch).eq("client_id", ctx.clientId).eq("id", u.id)
+        )
+      );
+      for (const { error } of results) {
+        if (error) throw new Error(`Failed updating formula-derived pulse_job_expenses row: ${error.message}`);
+        totalUpdatedExpenses++;
+      }
     }
 
     }

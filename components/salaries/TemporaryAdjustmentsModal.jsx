@@ -338,12 +338,32 @@ export default function TemporaryAdjustmentsModal({
   ]);
 
   const visibleAdjustments = useMemo(() => {
-    if (!filterEmpId) return adjustments;
-    return adjustments.filter((a) => {
+    let list = adjustments;
+    if (isBudgetMode && /^\d{4}-\d{2}$/.test(String(fyStartYm || "").trim())) {
+      const cleanFy = String(fyStartYm).trim();
+      const [sy, sm] = cleanFy.split("-").map(Number);
+      const fyStartYmd = `${cleanFy}-01`;
+      const fyEndYmd = new Date(Date.UTC(sy, sm + 11, 0)).toISOString().slice(0, 10);
+      list = list.filter((a) => {
+        if (!a) return false;
+        if (!a.fy_start_ym || a.fy_start_ym === cleanFy) return true;
+        return Boolean(a.start_date && a.end_date && String(a.start_date) <= fyEndYmd && String(a.end_date) >= fyStartYmd);
+      });
+    }
+    if (!filterEmpId) return list;
+    const selectedEmp = empByKey.get(String(filterEmpId)) || null;
+    const selectedNormName = selectedEmp?.name
+      ? String(selectedEmp.name).trim().toLowerCase().replace(/\s+/g, " ")
+      : "";
+    return list.filter((a) => {
       const k = isBudgetMode ? String(a.budget_item_id || "") : String(a.employee_id || "");
-      return k === filterEmpId;
+      if (k === filterEmpId) return true;
+      if (isBudgetMode && selectedNormName && a.employee_name) {
+        return String(a.employee_name).trim().toLowerCase().replace(/\s+/g, " ") === selectedNormName;
+      }
+      return false;
     });
-  }, [adjustments, filterEmpId, isBudgetMode]);
+  }, [adjustments, filterEmpId, isBudgetMode, fyStartYm, empByKey]);
 
   if (!isOpen) return null;
 
@@ -886,7 +906,7 @@ export default function TemporaryAdjustmentsModal({
                         <div style={{ minWidth: "240px", flex: 1 }}>
                           <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                             <span style={{ fontSize: "13.5px", fontWeight: 700, color: "#0f172a" }}>
-                              {emp?.name || "Employee"}
+                              {emp?.name || adj.employee_name || "Employee"}
                             </span>
                             <span
                               style={{

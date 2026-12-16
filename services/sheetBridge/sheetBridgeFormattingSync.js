@@ -537,31 +537,17 @@ export function buildCanonicalInsertedRowFormulaRequests_({
     const r1 = r0 + 1;
     const cellEntries = [];
     if (isJobCosting) {
-      if (tabName === "Confirmed") {
-        cellEntries.push(
-          [10, `=M${r1}*KeyInfo!$D$13`],
-          [12, `=I${r1}/KeyInfo!$D$12`],
-          [13, `=M${r1}*KeyInfo!$D$13`],
-          [14, `=N${r1}-K${r1}`],
-          [20, `=(I${r1}-Q${r1})*T${r1}`],
-          [32, `=if(I${r1}=0,"",I${r1})`],
-          [33, `=if(K${r1}+Q${r1}+U${r1}=0,"",K${r1}+Q${r1}+U${r1})`],
-          [37, `=F${r1}`],
-          [38, `=G${r1}`]
-        );
-      } else {
-        cellEntries.push(
-          [32, `=I${r1}`],
-          [
-            33,
-            commissionsEnabled
-              ? `=if(AG${r1}="","",((AG${r1}/KeyInfo!$D$12)*KeyInfo!$D$13))`
-              : `=if(AG${r1}="","",((AG${r1}/KeyInfo!$D$12)*KeyInfo!$D$13)+(AG${r1}*0.1))`,
-          ],
-          [37, `=F${r1}`],
-          [38, `=G${r1}`]
-        );
-      }
+      cellEntries.push(
+        [10, `=M${r1}*KeyInfo!$D$13`],
+        [12, `=I${r1}/KeyInfo!$D$12`],
+        [13, `=M${r1}*KeyInfo!$D$13`],
+        [14, `=N${r1}-K${r1}`],
+        [20, `=(I${r1}-Q${r1})*T${r1}`],
+        [32, `=if(I${r1}=0,"",I${r1})`],
+        [33, `=if(K${r1}+Q${r1}+U${r1}=0,"",K${r1}+Q${r1}+U${r1})`],
+        [37, `=F${r1}`],
+        [38, `=G${r1}`]
+      );
     }
     cellEntries.push(
       [40, `=if(AL${r1}>AM${r1},"Err","")`],

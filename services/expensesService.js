@@ -18,7 +18,7 @@ import { waitUntil } from "@vercel/functions";
 import { getSheetsClient, withRetry, getSheetGid, getSheetTitles, colLetterToNum, extractSheetIdFromUrl } from "./sheetsClient.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { sanitizeFormulaInput, formatTextForSheetUserEntered, stripSheetTextEscape, unwrapSheetId } from "./userPermissions.js";
-import { extractOutgoingFyVisibility, ISO_FY_YM_RE } from "../utils/outgoingFyVisibilityHelpers.js";
+import { extractOutgoingFyVisibility, ISO_FY_YM_RE, isCommissionPhasingExpenseLabel, isCommissionPhasingOutgoingRow } from "../utils/outgoingFyVisibilityHelpers.js";
 import { setOutgoingItemsFyVisibilityDirect } from "./outgoingFyVisibilityService.js";
 import { memoryCache, resolvePortalCache, invalidatePmaClientCache } from "./cacheService.js";
 import { redisClient, ensureRedisConnected } from "./redisClient.js";
@@ -468,7 +468,8 @@ export async function fetchExpensesData(clientName, clientSheetId, bypassCache =
         sheetRow === 225 ||
         sheetRow === 226 ||
         /^recharged expenses\s*\((forecast|recovery)\)$/i.test(category) ||
-        category.toLowerCase() === "recharged expenses recovery";
+        category.toLowerCase() === "recharged expenses recovery" ||
+        isCommissionPhasingExpenseLabel(category);
       const isPopulated = category !== "" && !isHidden;
 
       if (category === "" && !isSystemRow && sheetRow <= 224 && firstEmptyRow === null) {
@@ -555,7 +556,7 @@ export async function fetchExpensesData(clientName, clientSheetId, bypassCache =
         deliveryPct,
         isDelivery,
         isPopulated: category !== "" && !isHidden,
-        isSystemRow: false,
+        isSystemRow: Boolean(oe.is_system_row) || isCommissionPhasingOutgoingRow(oe),
         fyVisibility: extractOutgoingFyVisibility(oe),
         fyData,
       });
@@ -795,7 +796,7 @@ export async function fetchBudgetExpensesData(clientName, clientSheetId, bypassC
       const sheetRow = 149 + i;
       const category = String(row[0] ?? "").trim();
       const isHidden = category.toLowerCase() === "hide";
-      const isSystemLine = Boolean(category && /^recharged expenses|^total\b|^other expenses\b/i.test(category));
+      const isSystemLine = Boolean(category && (/^recharged expenses|^total\b|^other expenses\b/i.test(category) || isCommissionPhasingExpenseLabel(category)));
       if (isHidden || isSystemLine) continue;
 
       const deliveryPct = String(row[4] ?? "").trim() || "0%";
@@ -942,7 +943,7 @@ export async function saveExpenseMetadata({
       : isValidUnpinnedExpense
         ? null
         : parseInt(sheetRow, 10);
-  if (!isValidUnpinnedExpense && (isNaN(rowNum) || rowNum < 126 || rowNum > 224)) {
+  if (anchor?.isSystemRow || isCommissionPhasingExpenseLabel(category) || (!isValidUnpinnedExpense && (isNaN(rowNum) || rowNum < 126 || rowNum > 224))) {
     throw new Error("Invalid or system-managed expense entry.");
   }
 
@@ -1046,7 +1047,7 @@ export async function toggleExpenseDelivery({
       : isValidUnpinnedExpense
         ? null
         : parseInt(sheetRow, 10);
-  if (!isValidUnpinnedExpense && (isNaN(rowNum) || rowNum < 126 || rowNum > 224)) {
+  if (anchor?.isSystemRow || (!isValidUnpinnedExpense && (isNaN(rowNum) || rowNum < 126 || rowNum > 224))) {
     throw new Error("Invalid or system-managed expense entry.");
   }
 
@@ -1139,7 +1140,7 @@ export async function saveExpenseAmount({
       : isValidUnpinnedExpense
         ? null
         : parseInt(sheetRow, 10);
-  if (!isValidUnpinnedExpense && (isNaN(rowNum) || rowNum < 126 || rowNum > 224)) {
+  if (anchor?.isSystemRow || (!isValidUnpinnedExpense && (isNaN(rowNum) || rowNum < 126 || rowNum > 224))) {
     throw new Error("Invalid or system-managed expense entry.");
   }
 
@@ -1438,7 +1439,7 @@ export async function saveExpenseBatch({
   const normalizedNewCatMap = new Map();
   for (const nc of rawNewCategories) {
     const cleanCategory = sanitizeFormulaInput(String(nc?.category || "").trim());
-    if (!cleanCategory || cleanCategory.toLowerCase() === "hide" || /^recharged expenses/i.test(cleanCategory)) {
+    if (!cleanCategory || cleanCategory.toLowerCase() === "hide" || /^recharged expenses/i.test(cleanCategory) || isCommissionPhasingExpenseLabel(cleanCategory)) {
       continue;
     }
     const cleanVat = nc?.vat === "Yes" || nc?.vat === true ? "Yes" : "No";
@@ -1810,6 +1811,7 @@ export async function addExpenseCategory({
     deliveryPct,
     userEmail,
     _skipFormulaRecompute: hasMonthlyAmounts,
+    _skipCacheInvalidate: hasMonthlyAmounts,
   });
 
   // If monthly amounts provided, save them too (reuse already-fetched currentData)
@@ -1926,7 +1928,7 @@ export async function importExpensesFySpreadsheet({
   const existingByNorm = new Map();
   for (const exp of currentData?.expenses || []) {
     const rawCat = String(exp?.category || "").trim();
-    if (!rawCat || exp?.isSystemRow || rawCat.toLowerCase() === "hide" || /^recharged expenses/i.test(rawCat)) {
+    if (!rawCat || exp?.isSystemRow || rawCat.toLowerCase() === "hide" || /^recharged expenses/i.test(rawCat) || isCommissionPhasingExpenseLabel(rawCat)) {
       continue;
     }
     existingPopulated.push(exp);
@@ -1940,7 +1942,7 @@ export async function importExpensesFySpreadsheet({
   const incomingMap = new Map();
   for (const rawItem of items) {
     const rawClean = stripSheetTextEscape(String(rawItem?.name || "").trim()).slice(0, 150);
-    if (!rawClean || rawClean.toLowerCase() === "hide" || /^recharged expenses/i.test(rawClean)) {
+    if (!rawClean || rawClean.toLowerCase() === "hide" || /^recharged expenses/i.test(rawClean) || isCommissionPhasingExpenseLabel(rawClean)) {
       continue;
     }
     const cleanCategory = sanitizeFormulaInput(rawClean);

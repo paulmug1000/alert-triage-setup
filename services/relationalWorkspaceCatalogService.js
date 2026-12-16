@@ -1081,6 +1081,7 @@ export async function moveInvoiceToJobDirect({
   });
 
   await commitDirectRelationalProjectionToEngine_(sbCtx, [effectiveTab], {
+    deferComparisonRecompute: true,
     ...(tgtReconcRes.notesDidChange || srcReconcRes?.notesDidChange ? { notesChangedTabs: [effectiveTab], allowClearAllNotesTabs: [effectiveTab] } : {}),
   });
 
@@ -1465,6 +1466,7 @@ export async function moveExpenseToJobDirect({
   });
 
   await commitDirectRelationalProjectionToEngine_(sbCtx, [effectiveTab], {
+    deferComparisonRecompute: true,
     ...(tgtReconcRes.notesDidChange || srcReconcRes?.notesDidChange ? { notesChangedTabs: [effectiveTab], allowClearAllNotesTabs: [effectiveTab] } : {}),
   });
 
@@ -1517,6 +1519,8 @@ export async function createJobFromInvoiceDirect({
   daysToPay,
   rechargedExpenses,
   invoice,
+  skipCommit = false,
+  deferComparisonRecompute = true,
 }) {
   if (!invoice || String(projectType || "").trim().toLowerCase() === "retainer") {
     return { handled: false };
@@ -1804,7 +1808,9 @@ export async function createJobFromInvoiceDirect({
   if (invErr) throw new Error(`Failed inserting initial invoice on new job: ${invErr.message}`);
 
   await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: "Confirmed", jobId: insertedJob.id, repackSlots: true });
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"]);
+  if (!skipCommit) {
+    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], { deferComparisonRecompute });
+  }
 
   return {
     handled: true,
@@ -2816,6 +2822,7 @@ export async function moveAccountingItemToJobDirect({
     });
 
     await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], {
+      deferComparisonRecompute: true,
       ...(tgtReconcRes.notesDidChange || srcReconcRes?.notesDidChange ? { notesChangedTabs: ["Confirmed"], allowClearAllNotesTabs: ["Confirmed"] } : {}),
     });
 
@@ -3028,6 +3035,7 @@ export async function moveAccountingItemToJobDirect({
     await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed", "Outgoings", "OutgNotes"], {
       notesChangedTabs: ["Outgoings"],
       allowClearAllNotesTabs: ["Outgoings"],
+      deferComparisonRecompute: true,
     });
 
     const realParent = parseValidSheetRow_(tgtReconcRes.job.sheet_row_num) ?? 2;
@@ -3354,7 +3362,7 @@ export async function deleteJobDirect({
     }
   }
 
-  await commitDirectRelationalProjectionToEngine_(sbCtx, [jobEffectiveTab]);
+  await commitDirectRelationalProjectionToEngine_(sbCtx, [jobEffectiveTab], { deferComparisonRecompute: true });
   const unassignedExpenses = [];
   for (const exp of expRows || []) {
     const extId = String(exp.external_app_id || "").trim();
@@ -3635,7 +3643,7 @@ export async function deleteVariableRetainerSeriesDirect({
     }
   }
 
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"]);
+  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], { deferComparisonRecompute: true });
   return {
     handled: true,
     success: true,
@@ -3670,6 +3678,7 @@ export async function saveTableDataDirect({
   confirmFormulaOverride = false,
   isSysAdmin = false,
   thousandsSeparator = null,
+  skipCommit = false,
 }) {
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "inputs")) return { handled: false };
@@ -4437,17 +4446,40 @@ export async function saveTableDataDirect({
     affectedTabs.push("NBtoFind");
   }
 
-  if (affectedTabs.length > 0) {
-    await commitDirectRelationalProjectionToEngine_(sbCtx, [...new Set(affectedTabs)]);
+  const uniqueAffectedTabs = [...new Set(affectedTabs)];
+  if (!skipCommit && uniqueAffectedTabs.length > 0) {
+    await commitDirectRelationalProjectionToEngine_(sbCtx, uniqueAffectedTabs, { deferComparisonRecompute: true });
   }
 
   return {
     handled: true,
     success: true,
     updatedCount: (cellWrites?.length || 0) + entityWriteCount,
+    affectedTabs: uniqueAffectedTabs,
     clientName: sbCtx.clientName,
     masterSheetId: sbCtx.masterSheetId,
   };
+}
+
+export async function commitTableDataBatchDirect({
+  clientSheetId,
+  clientName = "",
+  tabs = [],
+  notesChangedTabs = [],
+  allowClearAllNotesTabs = [],
+  skipPrimaryRelationalInputsSync = false,
+}) {
+  const uniqueTabs = [...new Set((tabs || []).filter(Boolean))];
+  if (uniqueTabs.length === 0) return { handled: true, committed: false };
+  const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
+  if (!isDirectRelationalWriteEnabled(sbCtx, "inputs")) return { handled: false };
+  await commitDirectRelationalProjectionToEngine_(sbCtx, uniqueTabs, {
+    deferComparisonRecompute: true,
+    ...(notesChangedTabs.length > 0 ? { notesChangedTabs } : {}),
+    ...(allowClearAllNotesTabs.length > 0 ? { allowClearAllNotesTabs } : {}),
+    ...(skipPrimaryRelationalInputsSync ? { skipPrimaryRelationalInputsSync: true } : {}),
+  });
+  return { handled: true, committed: true };
 }
 
 // ============================================================================

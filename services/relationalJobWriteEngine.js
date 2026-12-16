@@ -933,6 +933,7 @@ export async function persistPureJobStateDiffDirect_({
   skipBridgeSync = false,
   notesDidChange = false,
   insertNewJob = false,
+  deferComparisonRecompute = true,
 }) {
   const { invFkByRef, expFkByExtId } = await resolveSlotFkMapsEngine_(supabase, sbCtx.clientId, {
     invoiceRefs: nextInvs.filter((i) => !i.is_placeholder && i.invoice_ref).map((i) => i.invoice_ref),
@@ -1259,6 +1260,7 @@ export async function persistPureJobStateDiffDirect_({
   if (!skipCommit) {
     const { commitDirectRelationalProjectionToEngine_ } = await import("./masterEngineService.js");
     await commitDirectRelationalProjectionToEngine_(sbCtx, [tabName], {
+      deferComparisonRecompute,
       ...(notesDidChange ? { notesChangedTabs: [tabName], allowClearAllNotesTabs: [tabName] } : {}),
     });
   }
@@ -1471,6 +1473,7 @@ export async function reconcileJobPureEntityAdapter_({
   repackSlots = true,
   skipCommit = false,
   skipBridgeSync = false,
+  deferComparisonRecompute = true,
   mutateProjectedGridFn,
 }) {
   const {
@@ -1878,6 +1881,7 @@ export async function reconcileJobPureEntityAdapter_({
     skipCommit,
     skipBridgeSync,
     notesDidChange,
+    deferComparisonRecompute,
   });
 
   if (mutRes && typeof mutRes === "object" && Object.prototype.hasOwnProperty.call(mutRes, "valuesGridRef")) {

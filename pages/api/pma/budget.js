@@ -609,6 +609,7 @@ export default async function handler(req, res) {
         targetFyIdx: body.targetFyIdx ?? body.fyIdx ?? 1,
         sourceFyIdx: body.sourceFyIdx ?? null,
         copySalaryIncreaseRules: Boolean(body.copySalaryIncreaseRules),
+        copyTemporaryAdjustments: Boolean(body.copyTemporaryAdjustments),
         includeMonthlyAmounts: body.includeMonthlyAmounts !== false,
         excludeHistoricalLeavers: body.excludeHistoricalLeavers !== false,
         replaceExisting: body.replaceExisting !== false,

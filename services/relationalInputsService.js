@@ -3208,6 +3208,7 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
       if (Number.isInteger(Number(ex.sheet_row_num))) existingByRow.set(Number(ex.sheet_row_num), ex);
     }
     const SAL_FORECAST_SUBCOLS = ["salary", "ee_nic", "er_nic", "student_loan", "ee_pension", "er_pension", "paye"];
+    const settledBonusEmpIdsByYm = new Map();
 
     for (const emp of desired) {
       emp.monthly_ym_overrides = convertSalariesColMapToSemanticMap(emp.monthly_overrides, salLookups.Salaries);
@@ -3239,14 +3240,14 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
         }
       }
       const prevFcOv = matchedEx?.raw_scalars?._forecastOverrideMonths;
+      const prevSemOv =
+        matchedEx?.monthly_ym_overrides &&
+          typeof matchedEx.monthly_ym_overrides === "object" &&
+          Object.keys(matchedEx.monthly_ym_overrides).length > 0
+          ? matchedEx.monthly_ym_overrides
+          : convertSalariesColMapToSemanticMap(matchedEx?.monthly_overrides || {}, salLookups.Salaries);
+      const nextFcOv = {};
       if (prevFcOv && typeof prevFcOv === "object" && !Array.isArray(prevFcOv)) {
-        const prevSemOv =
-          matchedEx?.monthly_ym_overrides &&
-            typeof matchedEx.monthly_ym_overrides === "object" &&
-            Object.keys(matchedEx.monthly_ym_overrides).length > 0
-            ? matchedEx.monthly_ym_overrides
-            : convertSalariesColMapToSemanticMap(matchedEx?.monthly_overrides || {}, salLookups.Salaries);
-        const nextFcOv = {};
         for (const [ym, meta] of Object.entries(prevFcOv)) {
           if (PROTOTYPE_KEYS.has(ym) || !/^\d{4}-\d{2}$/.test(ym) || !meta || typeof meta !== "object") continue;
           let hasAnyNonEmpty = false;
@@ -3283,6 +3284,22 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
           emp.raw_scalars = { ...(emp.raw_scalars || {}), _forecastOverrideMonths: nextFcOv };
         }
       }
+      if (matchedEx?.id && !emp.raw_scalars?._isSystemCommissionRow) {
+        for (const [semK, curSalVal] of Object.entries(emp.monthly_ym_overrides || {})) {
+          if (!semK.endsWith(":salary")) continue;
+          const ym = semK.slice(0, -7);
+          if (!/^\d{4}-\d{2}$/.test(ym) || nextFcOv[ym]) continue;
+          const curEmpty = curSalVal === undefined || curSalVal === null || String(curSalVal).trim() === "";
+          if (curEmpty || !Number.isFinite(Number(curSalVal))) continue;
+          const hadPrevFc = Boolean(prevFcOv && Object.prototype.hasOwnProperty.call(prevFcOv, ym));
+          const prevSalVal = prevSemOv?.[semK];
+          const prevEmpty = prevSalVal === undefined || prevSalVal === null || String(prevSalVal).trim() === "";
+          if (hadPrevFc || prevEmpty) {
+            if (!settledBonusEmpIdsByYm.has(ym)) settledBonusEmpIdsByYm.set(ym, new Set());
+            settledBonusEmpIdsByYm.get(ym).add(String(matchedEx.id));
+          }
+        }
+      }
     }
     const r = await reconcileRowBasedTable_(
       supabase,
@@ -3307,6 +3324,17 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
       forceFullUpsert,
       { inWindowYmToCol: salLookups?.Salaries?.baseYmToCol || salLookups?.Salaries?.ymToCol || null }
     );
+    if (settledBonusEmpIdsByYm.size > 0) {
+      const { markEmployeeBonusesSettledForMonth_ } = await import("./employeeBonusesService.js");
+      for (const [ym, empIdSet] of settledBonusEmpIdsByYm.entries()) {
+        await markEmployeeBonusesSettledForMonth_({
+          supabase,
+          clientId: ctx.clientId,
+          periodYm: ym,
+          employeeIds: [...empIdSet],
+        }).catch(() => {});
+      }
+    }
     employeesCount = desired.length;
     deltaStats.employeesMutated = r.mutatedCount;
     totalStructuralChanges += r.structuralChangeCount || 0;
@@ -3408,7 +3436,7 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
       for (const item of desiredOuts) {
         const matchedOut = existingOutByKey.get(outMatchKey(item)) || null;
         if (matchedOut?.raw_scalars) {
-          for (const ik of ["_commissionProjectedByYm", "_commissionExclusiveRow", "_fyVisibility"]) {
+          for (const ik of ["_commissionProjectedByYm", "_commissionExclusiveRow", "_isCommissionPhasingRow", "_commissionPhasingBucket", "_fyVisibility"]) {
             if (Object.prototype.hasOwnProperty.call(matchedOut.raw_scalars, ik)) {
               item.raw_scalars = { ...(item.raw_scalars || {}), [ik]: structuredClone(matchedOut.raw_scalars[ik]) };
             }

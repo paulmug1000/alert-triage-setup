@@ -5103,6 +5103,7 @@ export async function checkAndSyncClientSheetBridge(
         }
       }
 
+      let commSyncOutboundTabsFromInbound = [];
       if (shouldApplyInboundNow) {
         _suppressOutboundByClient.add(key);
         try {
@@ -5115,6 +5116,9 @@ export async function checkAndSyncClientSheetBridge(
             isBridgeTextOnlyCell: isBridgeTextOnlyCell_,
             isCellInEditableBridgePosition,
           });
+          if (Array.isArray(commitRes?.commSyncOutboundTabs)) {
+            commSyncOutboundTabsFromInbound = commitRes.commSyncOutboundTabs;
+          }
           if (commitRes?.masterCompRefreshed && ctx.masterComputeMode === "native") {
             markMasterComparisonsFresh(ctx.clientName);
           }
@@ -5127,6 +5131,9 @@ export async function checkAndSyncClientSheetBridge(
           } catch { }
         } finally {
           _suppressOutboundByClient.delete(key);
+        }
+        if (effectiveMode === "live" && commSyncOutboundTabsFromInbound.length > 0) {
+          scheduleOutboundSheetBridgeSync(ctx.clientName, commSyncOutboundTabsFromInbound);
         }
       }
 

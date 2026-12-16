@@ -17,6 +17,7 @@
  *    OutgNotes, and Salaries without double counting.
  */
 
+import { waitUntil } from "@vercel/functions";
 import {
   getSheetsClient,
   withRetry,
@@ -2299,24 +2300,32 @@ export async function pushStarterPlSetup({
       import("./masterEngineService.js").then(({ invalidateMasterEngineCache }) =>
         invalidateMasterEngineCache(resolvedName, "client", null, { invalidateSheetContext: false })
       ),
-      import("./nativeMasterComparisonService.js").then(
-        async ({ invalidateClientNativeMasterCompCache, computeAndPersistNativeMasterComparisons }) => {
-          invalidateClientNativeMasterCompCache(resolvedName);
-          if (
-            sbCtx.masterComputeMode === "native" ||
-            sbCtx.masterComputeMode === "shadow" ||
-            sbCtx.comparisonExecMode === "relational"
-          ) {
-            await computeAndPersistNativeMasterComparisons(sbCtx, { domains: ["dir"], source: "db" }).catch(() => {});
-          }
-        }
-      ),
-      import("./clientSheetBridgeService.js").then(({ scheduleOutboundSheetBridgeSync }) => {
-        if (sbCtx.sheetBridgeMode && sbCtx.sheetBridgeMode !== "off") {
-          scheduleOutboundSheetBridgeSync(resolvedName, ["Outgoings", "Salaries"]);
-        }
-      }),
     ]);
+    const starterCompPromise = import("./nativeMasterComparisonService.js")
+      .then(async ({ invalidateClientNativeMasterCompCache, computeAndPersistNativeMasterComparisons }) => {
+        invalidateClientNativeMasterCompCache(resolvedName);
+        if (
+          sbCtx.masterComputeMode === "native" ||
+          sbCtx.masterComputeMode === "shadow" ||
+          sbCtx.comparisonExecMode === "relational"
+        ) {
+          await computeAndPersistNativeMasterComparisons(sbCtx, { domains: ["dir"], source: "db" }).catch(() => {});
+        }
+      })
+      .catch(() => {});
+    try {
+      waitUntil(starterCompPromise);
+    } catch {}
+    if (sbCtx.sheetBridgeMode && sbCtx.sheetBridgeMode !== "off") {
+      const starterBridgePromise = import("./clientSheetBridgeService.js")
+        .then(({ scheduleOutboundSheetBridgeSync }) =>
+          scheduleOutboundSheetBridgeSync(resolvedName, ["Outgoings", "Salaries"])
+        )
+        .catch(() => {});
+      try {
+        waitUntil(starterBridgePromise);
+      } catch {}
+    }
 
     await logPmaActivity(null, {
       clientName: resolvedName,
@@ -2540,25 +2549,31 @@ export async function assignStarterPlCategoryMapping({
     }).catch((err) => {
       console.warn("[starterPlService] recalculateClientPureRelational warning:", err?.message || err);
     });
-    await Promise.allSettled([
-      import("./nativeMasterComparisonService.js").then(
-        async ({ invalidateClientNativeMasterCompCache, computeAndPersistNativeMasterComparisons }) => {
-          invalidateClientNativeMasterCompCache(resolvedName);
-          if (
-            sbCtx.masterComputeMode === "native" ||
-            sbCtx.masterComputeMode === "shadow" ||
-            sbCtx.comparisonExecMode === "relational"
-          ) {
-            await computeAndPersistNativeMasterComparisons(sbCtx, { domains: ["pl"], source: "db" }).catch(() => {});
-          }
+    const mapCompPromise = import("./nativeMasterComparisonService.js")
+      .then(async ({ invalidateClientNativeMasterCompCache, computeAndPersistNativeMasterComparisons }) => {
+        invalidateClientNativeMasterCompCache(resolvedName);
+        if (
+          sbCtx.masterComputeMode === "native" ||
+          sbCtx.masterComputeMode === "shadow" ||
+          sbCtx.comparisonExecMode === "relational"
+        ) {
+          await computeAndPersistNativeMasterComparisons(sbCtx, { domains: ["pl"], source: "db" }).catch(() => {});
         }
-      ),
-      import("./clientSheetBridgeService.js").then(({ scheduleOutboundSheetBridgeSync }) => {
-        if (sbCtx.sheetBridgeMode && sbCtx.sheetBridgeMode !== "off") {
-          scheduleOutboundSheetBridgeSync(resolvedName, ["KeyInfo"]);
-        }
-      }),
-    ]);
+      })
+      .catch(() => {});
+    try {
+      waitUntil(mapCompPromise);
+    } catch {}
+    if (sbCtx.sheetBridgeMode && sbCtx.sheetBridgeMode !== "off") {
+      const mapBridgePromise = import("./clientSheetBridgeService.js")
+        .then(({ scheduleOutboundSheetBridgeSync }) =>
+          scheduleOutboundSheetBridgeSync(resolvedName, ["KeyInfo"])
+        )
+        .catch(() => {});
+      try {
+        waitUntil(mapBridgePromise);
+      } catch {}
+    }
     await invalidatePmaClientCache(sbCtx.clientSheetId || null, effectiveMasterId, ["setup", "all"]).catch(() => {});
     await logPmaActivity(null, {
       clientName: resolvedName,

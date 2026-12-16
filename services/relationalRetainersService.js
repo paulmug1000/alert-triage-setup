@@ -47,6 +47,7 @@ import {
   rewriteSheetFormulaForRowAndSlotShift,
   splitEntityFormulasAndNotes,
   syncJobBridgeLayoutAfterDirectWrite,
+  syncManyJobBridgeLayoutsAfterDirectWrite,
 } from "./phase8BridgeLayoutService.js";
 import { getToleranceValues } from "./sharedHelpers.js";
 import { getExternalSheetLinksMapForClient, getJobExternalSheetLinks } from "./externalSheetLinksService.js";
@@ -182,12 +183,18 @@ async function repackConfirmedAndSyncBridgeSafely_(
     await runRepack_();
   }
 
-  await commitDirectRelationalProjectionToEngine_(targetCtx, tabNames, { deferComparisonRecompute });
+  const engineRes = await commitDirectRelationalProjectionToEngine_(targetCtx, tabNames, { deferComparisonRecompute });
+  const bridgePushTabs = [
+    ...new Set([
+      ...(Array.isArray(tabNames) ? tabNames : []),
+      ...(Array.isArray(engineRes?.commSyncOutboundTabs) ? engineRes.commSyncOutboundTabs : []),
+    ]),
+  ];
 
   if (isScopedPush) {
     const { pushSupabaseClientToSheet } = await import("./clientSheetBridgeService.js");
     const bgPush = pushSupabaseClientToSheet(sbCtx.clientName, {
-      tabNames,
+      tabNames: bridgePushTabs,
       waitForLockMs: 15000,
     }).catch((err) => {
       console.warn(`[relationalRetainers] Live sheet bridge sync warning (${sbCtx.clientName}):`, err?.message);
@@ -364,7 +371,7 @@ export async function tidyUpRetainersDirect({
   }
 
   if (sbCtx.sheetBridgeMode === "off") {
-    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"]);
+    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], { deferComparisonRecompute: true });
     return {
       handled: true,
       success: true,
@@ -1175,7 +1182,31 @@ export async function renameRetainerJobDirect({
     }
 
     let writesCount = 0;
-    let seriesUpdated = false;
+    const varRenameTasks = [];
+    const varSeriesId = siblingJobs.find((sj) => sj.retainer_series_id)?.retainer_series_id || null;
+    if (varSeriesId) {
+      const firstSeriesJob = siblingJobs.find((sj) => sj.retainer_series_id === varSeriesId) || job;
+      const { error: serUpdErr } = await supabase
+        .from("pulse_retainer_series")
+        .update({
+          series_name: cleanNewSeries,
+          series_key: buildVarSeriesKey_(firstSeriesJob.customer_name, cleanNewSeries),
+        })
+        .eq("id", varSeriesId)
+        .eq("client_id", sbCtx.clientId);
+      if (serUpdErr) {
+        if (serUpdErr.code === "23505" || /duplicate key/i.test(serUpdErr.message || "")) {
+          return {
+            handled: true,
+            statusCode: 409,
+            success: false,
+            error: "A retainer with that client and series name already exists.",
+          };
+        }
+        throw new Error(`Failed updating variable retainer series name: ${serUpdErr.message}`);
+      }
+    }
+
     for (const sj of siblingJobs) {
       const rMeta = parseVariableRetainerTag(sj.uneven_split || sj.raw_scalars?.["30"]) || vrMeta;
       const startRaw = sj.is_job_costing ? (sj.jc_start_date || sj.start_date) : sj.start_date;
@@ -1205,45 +1236,7 @@ export async function renameRetainerJobDirect({
         tabName: "Confirmed",
       });
 
-      const { error: uErr } = await supabase
-        .from("pulse_jobs")
-        .update({
-          job_name: newMonthJobName,
-          uneven_split: updatedTag,
-          raw_scalars: nextScalars,
-          custom_formulas: nextFormulas,
-          field_formulas: sp.fieldFormulas,
-          field_notes: sp.fieldNotes,
-          extra_fields: nextExtra,
-        })
-        .eq("id", sj.id)
-        .eq("client_id", sbCtx.clientId);
-      if (uErr) throw new Error(`Failed renaming variable retainer month ${sj.id}: ${uErr.message}`);
       writesCount += 2;
-
-      if (!seriesUpdated && sj.retainer_series_id) {
-        seriesUpdated = true;
-        const { error: serUpdErr } = await supabase
-          .from("pulse_retainer_series")
-          .update({
-            series_name: cleanNewSeries,
-            series_key: buildVarSeriesKey_(sj.customer_name, cleanNewSeries),
-          })
-          .eq("id", sj.retainer_series_id)
-          .eq("client_id", sbCtx.clientId);
-        if (serUpdErr) {
-          if (serUpdErr.code === "23505" || /duplicate key/i.test(serUpdErr.message || "")) {
-            return {
-              handled: true,
-              statusCode: 409,
-              success: false,
-              error: "A retainer with that client and series name already exists.",
-            };
-          }
-          throw new Error(`Failed updating variable retainer series name: ${serUpdErr.message}`);
-        }
-      }
-
       const oldSjKey = buildJobNoteKey({
         client: sj.customer_name || oldClient,
         jobName: sj.job_name || "",
@@ -1256,25 +1249,50 @@ export async function renameRetainerJobDirect({
         projectCode: sj.project_code || "",
         rowNumber: sj.sheet_row_num,
       });
-      if (oldSjKey !== newSjKey) {
-        await relinkNotesForJobChange({
-          clientName: sbCtx.clientName,
-          oldJobKey: oldSjKey,
-          newJobKey: newSjKey,
-          newJobLabel: buildJobNoteLabel({
-            client: sj.customer_name || oldClient,
-            jobName: newMonthJobName,
-            projectCode: sj.project_code || "",
-          }),
-          invoices: (sibInvsByJob.get(sj.id) || []).map((i) => ({ amount: i.amount, ref: i.invoice_ref, sendDate: i.send_date })),
-          directExpenses: (sibExpsByJob.get(sj.id) || []).map((e) => ({ desc: e.description, amount: e.amount, recDate: e.received_date, appId: e.external_app_id })),
-        }).catch(() => { });
-      }
 
-      await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: "Confirmed", jobId: sj.id, repackSlots: false });
+      varRenameTasks.push(async () => {
+        const { error: uErr } = await supabase
+          .from("pulse_jobs")
+          .update({
+            job_name: newMonthJobName,
+            uneven_split: updatedTag,
+            raw_scalars: nextScalars,
+            custom_formulas: nextFormulas,
+            field_formulas: sp.fieldFormulas,
+            field_notes: sp.fieldNotes,
+            extra_fields: nextExtra,
+          })
+          .eq("id", sj.id)
+          .eq("client_id", sbCtx.clientId);
+        if (uErr) throw new Error(`Failed renaming variable retainer month ${sj.id}: ${uErr.message}`);
+
+        if (oldSjKey !== newSjKey) {
+          await relinkNotesForJobChange({
+            clientName: sbCtx.clientName,
+            oldJobKey: oldSjKey,
+            newJobKey: newSjKey,
+            newJobLabel: buildJobNoteLabel({
+              client: sj.customer_name || oldClient,
+              jobName: newMonthJobName,
+              projectCode: sj.project_code || "",
+            }),
+            invoices: (sibInvsByJob.get(sj.id) || []).map((i) => ({ amount: i.amount, ref: i.invoice_ref, sendDate: i.send_date })),
+            directExpenses: (sibExpsByJob.get(sj.id) || []).map((e) => ({ desc: e.description, amount: e.amount, recDate: e.received_date, appId: e.external_app_id })),
+          }).catch(() => { });
+        }
+      });
     }
 
-    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"]);
+    for (let i = 0; i < varRenameTasks.length; i += 8) {
+      await Promise.all(varRenameTasks.slice(i, i + 8).map((fn) => fn()));
+    }
+    await syncManyJobBridgeLayoutsAfterDirectWrite(supabase, sbCtx, {
+      tabName: "Confirmed",
+      jobIds: siblingJobs.map((sj) => sj.id),
+      repackSlots: false,
+    });
+
+    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], { deferComparisonRecompute: true });
     return {
       handled: true,
       success: true,
@@ -1356,7 +1374,7 @@ export async function renameRetainerJobDirect({
     expenses: ctx.expenses,
   });
   await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: "Confirmed", jobId: job.id, repackSlots: false });
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"]);
+  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], { deferComparisonRecompute: true });
 
   return {
     handled: true,
@@ -3365,7 +3383,7 @@ export async function changeRetainerMonthlyAmountDirect({
     .single();
   if (oldUpdErr) throw new Error(`Failed updating old retainer after split: ${oldUpdErr.message}`);
 
-  await Promise.all([
+  const [, newSeriesSync] = await Promise.all([
     syncFixedRetainerPeriodsAndSeriesDirect_(supabase, sbCtx, {
       tabName: "Confirmed",
       job: updatedOldJob,
@@ -3381,6 +3399,35 @@ export async function changeRetainerMonthlyAmountDirect({
       billingIntervalMonths: intervalMonths,
     }),
   ]);
+  const newSplitSeriesId = newSeriesSync?.seriesId || insertedNewJob?.retainer_series_id || null;
+
+  {
+    const { relinkCommissionsForJobTransition, propagateCommissionsForRetainerSplit } = await import("./commissionsService.js");
+    // If clearing a source standalone Confirmed job whose invoice was adopted onto child 1 of newJob, relink any commissions first
+    if (sourceJobToDelete?.id) {
+      await relinkCommissionsForJobTransition({
+        supabase,
+        clientId: sbCtx.clientId,
+        fromJobId: sourceJobToDelete.id,
+        fromRetainerSeriesId: sourceJobToDelete.retainer_series_id || null,
+        toJobId: insertedNewJob.id,
+        toRetainerSeriesId: newSplitSeriesId,
+        toTabType: "confirmed",
+        clearRetainerSeriesIfAbsent: true,
+      }).catch(() => { });
+    }
+    await propagateCommissionsForRetainerSplit({
+      supabase,
+      clientId: sbCtx.clientId,
+      clientName: sbCtx.clientName || "",
+      fromJobId: job.id,
+      fromRetainerSeriesId: job.retainer_series_id || null,
+      toJobId: insertedNewJob.id,
+      toRetainerSeriesId: newSplitSeriesId,
+      preSplitElapsedMonths: splitOffset * Math.max(1, Number(intervalMonths) || 1),
+      isSingleExtraMonthSplit: false,
+    }).catch(() => { });
+  }
 
   // If clearing a source standalone Confirmed job whose invoice was adopted onto child 1 of newJob:
   if (sourceJobToDelete?.id) {
@@ -3661,7 +3708,7 @@ export async function provisionRetainerChildRowsDirect({
   if (!plan || plan.rowsToCreate <= 0) {
     if (!skipCommit) {
       await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: "Confirmed", jobId: job.id, repackSlots: false });
-      await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"]);
+      await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], { deferComparisonRecompute: true });
     }
     const validParentRow =
       job.sheet_row_num !== null && job.sheet_row_num !== undefined && Number.isInteger(Number(job.sheet_row_num)) && Number(job.sheet_row_num) >= 2
@@ -3780,7 +3827,7 @@ export async function provisionRetainerChildRowsDirect({
   const postParentRow = parseValidRowNum_(postJob?.sheet_row_num ?? reconcRes.job.sheet_row_num);
 
   if (!skipCommit) {
-    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"]);
+    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], { deferComparisonRecompute: true });
   }
 
   return {
@@ -3823,6 +3870,8 @@ export async function createFixedRetainerJobDirect({
   propSuccFeeRec = undefined,
   invNo = undefined,
   addedSource = "manual",
+  skipCommit = false,
+  deferComparisonRecompute = true,
 }) {
   if (!clientSheetId || !client || !jobName) return { handled: false };
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
@@ -4187,7 +4236,9 @@ export async function createFixedRetainerJobDirect({
     tenantKeyInfo: tabMetaRes.isPureEntity ? tabMetaRes.tenantKeyInfo : null,
   });
   await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: "Confirmed", jobId: insertedJob.id, repackSlots: false });
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"]);
+  if (!skipCommit) {
+    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], { deferComparisonRecompute });
+  }
 
   // Re-map childRowsForUi real row numbers cleanly relative to final newParentRowNum
   const childRowsForUi = (plan?.childRowsForUi || []).map((cr, idx) => ({
@@ -4724,7 +4775,7 @@ export async function applyRetainerSplitInvoiceDirect({
       expenses: reconcRes.persistedExps,
     });
     await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: "Confirmed", jobId: job.id, repackSlots: false });
-    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"]);
+    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], { deferComparisonRecompute: true });
 
     return {
       handled: true,
@@ -4848,8 +4899,20 @@ export async function applyRetainerSplitInvoiceDirect({
         });
       }
       await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: "Confirmed", jobId: exJob.id, repackSlots: false });
+      const { propagateCommissionsForRetainerSplit } = await import("./commissionsService.js");
+      await propagateCommissionsForRetainerSplit({
+        supabase,
+        clientId: sbCtx.clientId,
+        clientName: sbCtx.clientName || "",
+        fromJobId: job.id,
+        fromRetainerSeriesId: job.retainer_series_id || null,
+        toJobId: exJob.id,
+        toRetainerSeriesId: exJob.retainer_series_id || null,
+        preSplitElapsedMonths: Math.max(0, targetOffset - 1),
+        isSingleExtraMonthSplit: true,
+      }).catch(() => { });
     }
-    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"]);
+    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], { deferComparisonRecompute: true });
     return {
       handled: true,
       success: true,
@@ -5000,7 +5063,21 @@ export async function applyRetainerSplitInvoiceDirect({
     jobIds: [insertedExtraJob.id],
   });
   await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: "Confirmed", jobId: insertedExtraJob.id, repackSlots: false });
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"]);
+  {
+    const { propagateCommissionsForRetainerSplit } = await import("./commissionsService.js");
+    await propagateCommissionsForRetainerSplit({
+      supabase,
+      clientId: sbCtx.clientId,
+      clientName: sbCtx.clientName || "",
+      fromJobId: job.id,
+      fromRetainerSeriesId: job.retainer_series_id || null,
+      toJobId: insertedExtraJob.id,
+      toRetainerSeriesId: insertedExtraJob.retainer_series_id || null,
+      preSplitElapsedMonths: Math.max(0, targetOffset - 1),
+      isSingleExtraMonthSplit: true,
+    }).catch(() => { });
+  }
+  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], { deferComparisonRecompute: true });
 
   return {
     handled: true,
@@ -5307,6 +5384,8 @@ export async function createVariableRetainerSeriesDirect(params = {}) {
     preservedExtraFields = null,
     useJobCostingCols = false,
     addedSource = "manual",
+    skipCommit = false,
+    deferComparisonRecompute = true,
   } = params;
 
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
@@ -5904,10 +5983,14 @@ export async function createVariableRetainerSeriesDirect(params = {}) {
     jobIds: [...jobIdByRow.values()],
     tenantKeyInfo: tabMetaRes?.isPureEntity ? tabMetaRes.tenantKeyInfo : null,
   });
-  for (const jId of jobIdByRow.values()) {
-    await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: "Confirmed", jobId: jId, repackSlots: false });
+  await syncManyJobBridgeLayoutsAfterDirectWrite(supabase, sbCtx, {
+    tabName: "Confirmed",
+    jobIds: [...jobIdByRow.values()],
+    repackSlots: false,
+  });
+  if (!skipCommit) {
+    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], { deferComparisonRecompute });
   }
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"]);
 
   return {
     handled: true,
@@ -6381,9 +6464,11 @@ export async function updateVariableRetainerBaseDirect({
     await repackClientBridgeLayoutMap(sbCtx, { tabNames: ["Confirmed"], recompute: false, forceForOffBridge: true });
     await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], { deferComparisonRecompute: true });
   } else {
-    for (const jId of [...keptMonths.map((m) => m.job.id), ...grownJobIds]) {
-      await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: "Confirmed", jobId: jId, repackSlots: false });
-    }
+    await syncManyJobBridgeLayoutsAfterDirectWrite(supabase, sbCtx, {
+      tabName: "Confirmed",
+      jobIds: [...keptMonths.map((m) => m.job.id), ...grownJobIds],
+      repackSlots: false,
+    });
     await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], { deferComparisonRecompute: true });
   }
 
@@ -7684,9 +7769,11 @@ export async function saveVariableRetainerSeriesDirect({
     await repackClientBridgeLayoutMap(sbCtx, { tabNames: ["Confirmed"], recompute: false, forceForOffBridge: true });
     await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], { deferComparisonRecompute: true });
   } else {
-    for (const jId of [...monthPlans.map((p) => p.m.job.id), ...grownJobIds]) {
-      await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: "Confirmed", jobId: jId, repackSlots: false });
-    }
+    await syncManyJobBridgeLayoutsAfterDirectWrite(supabase, sbCtx, {
+      tabName: "Confirmed",
+      jobIds: [...monthPlans.map((p) => p.m.job.id), ...grownJobIds],
+      repackSlots: false,
+    });
     await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], { deferComparisonRecompute: true });
   }
 
@@ -8388,9 +8475,11 @@ export async function convertJobToVariableRetainerDirect(params = {}) {
       supabase,
       clientId: sbCtx.clientId,
       fromJobId: job.id,
+      fromRetainerSeriesId: job.retainer_series_id || null,
       toJobId: firstCreatedJobId,
       toRetainerSeriesId: varRes.retainerSeriesId || null,
       toTabType: "confirmed",
+      clearRetainerSeriesIfAbsent: true,
     }).catch(() => { });
   }
 
@@ -8482,9 +8571,11 @@ export async function convertJobToVariableRetainerDirect(params = {}) {
   }
 
   if (sbCtx.sheetBridgeMode === "live") {
-    for (const jId of varRes.createdJobIds || []) {
-      await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: "Confirmed", jobId: jId, repackSlots: false });
-    }
+    await syncManyJobBridgeLayoutsAfterDirectWrite(supabase, sbCtx, {
+      tabName: "Confirmed",
+      jobIds: varRes.createdJobIds || [],
+      repackSlots: false,
+    });
     await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], { deferComparisonRecompute: true });
   } else {
     await repackClientBridgeLayoutMap(sbCtx, { tabNames: ["Confirmed"], recompute: false, forceForOffBridge: true });

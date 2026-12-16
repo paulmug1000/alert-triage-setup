@@ -33,6 +33,25 @@ const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const YM_RE = /^(\d{4})-(\d{2})$/;
 
+export const MANAGED_ADJ_NOTE_PREFIX = "[Temporary adjustment]";
+
+export function stripManagedAdjustmentNoteLines(noteStr) {
+  const raw = String(noteStr || "");
+  if (!raw) return "";
+  return raw
+    .split(/\r?\n/)
+    .filter((line) => !line.trim().startsWith(MANAGED_ADJ_NOTE_PREFIX))
+    .join("\n")
+    .trim();
+}
+
+export function mergeManagedAdjustmentNoteLines(existingNote, summaryLine) {
+  const cleaned = stripManagedAdjustmentNoteLines(existingNote);
+  const safeLine = summaryLine ? `${MANAGED_ADJ_NOTE_PREFIX} ${summaryLine}`.trim() : "";
+  if (!safeLine) return cleaned;
+  return cleaned ? `${cleaned}\n${safeLine}` : safeLine;
+}
+
 export const ADJUSTMENT_TYPES = Object.freeze({
   maternity: Object.freeze({
     id: "maternity",

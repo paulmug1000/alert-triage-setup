@@ -309,26 +309,26 @@ export function ensureJobCostingSemanticFormulasLocal_(
   if (!job) return;
   job.is_job_costing = true;
   const nextSf = job.semantic_formulas && typeof job.semantic_formulas === "object" ? { ...job.semantic_formulas } : {};
-  const map = isConfirmed
-    ? {
-        jc_contractor_costs: "=@{job.jc_equiv_days}*@{keyinfo.contractor_day_rate}",
-        jc_equiv_days: "=@{job.jc_job_revenue}/@{keyinfo.standard_charge_out_rate}",
-        jc_equiv_contractor_costs: "=@{job.jc_equiv_days}*@{keyinfo.contractor_day_rate}",
-        jc_contractor_costs_check: "=@{job.jc_equiv_contractor_costs}-@{job.jc_contractor_costs}",
-        jc_prop_succ_fee_amt: "=(@{job.jc_job_revenue}-@{job.jc_external_costs})*@{job.jc_prop_succ_fee_pct}",
-        revenue: "=if(@{job.jc_job_revenue}=0,\"\",@{job.jc_job_revenue})",
-        direct_costs: "=if(@{job.jc_contractor_costs}+@{job.jc_external_costs}+@{job.jc_prop_succ_fee_amt}=0,\"\",@{job.jc_contractor_costs}+@{job.jc_external_costs}+@{job.jc_prop_succ_fee_amt})",
-        start_date: "=@{job.jc_start_date}",
-        end_date: "=@{job.jc_end_date}",
-        jc_date_err_check: "=if(@{job.start_date}>@{job.end_date},\"Err\",\"\")",
-      }
-    : {
-        revenue: "=@{job.jc_job_revenue}",
-        direct_costs: commissionsEnabled ? COMM_JC_PIPELINE_DC_SEMANTIC_FORMULA : LEGACY_JC_PIPELINE_DC_SEMANTIC_FORMULA,
-        start_date: "=@{job.jc_start_date}",
-        end_date: "=@{job.jc_end_date}",
-        jc_date_err_check: "=if(@{job.start_date}>@{job.end_date},\"Err\",\"\")",
-      };
+  const map = {
+    jc_contractor_costs: "=@{job.jc_equiv_days}*@{keyinfo.contractor_day_rate}",
+    jc_equiv_days: "=@{job.jc_job_revenue}/@{keyinfo.standard_charge_out_rate}",
+    jc_equiv_contractor_costs: "=@{job.jc_equiv_days}*@{keyinfo.contractor_day_rate}",
+    jc_contractor_costs_check: "=@{job.jc_equiv_contractor_costs}-@{job.jc_contractor_costs}",
+    jc_prop_succ_fee_amt: "=(@{job.jc_job_revenue}-@{job.jc_external_costs})*@{job.jc_prop_succ_fee_pct}",
+    revenue: "=if(@{job.jc_job_revenue}=0,\"\",@{job.jc_job_revenue})",
+    direct_costs: "=if(@{job.jc_contractor_costs}+@{job.jc_external_costs}+@{job.jc_prop_succ_fee_amt}=0,\"\",@{job.jc_contractor_costs}+@{job.jc_external_costs}+@{job.jc_prop_succ_fee_amt})",
+    start_date: "=@{job.jc_start_date}",
+    end_date: "=@{job.jc_end_date}",
+    jc_date_err_check: "=if(@{job.start_date}>@{job.end_date},\"Err\",\"\")",
+  };
+  const normFormula = (s) => String(s || "").replace(/\s+/g, "");
+  const wasLegacyPipelineFormulaJob = Boolean(
+    !isConfirmed &&
+      isExistingJob &&
+      nextSf.direct_costs &&
+      (normFormula(nextSf.direct_costs) === normFormula(LEGACY_JC_PIPELINE_DC_SEMANTIC_FORMULA) ||
+        normFormula(nextSf.direct_costs) === normFormula(COMM_JC_PIPELINE_DC_SEMANTIC_FORMULA))
+  );
   const tabLabel = isConfirmed ? "Confirmed" : "Pipeline";
   for (const [k, f] of Object.entries(map)) {
     if (forceReset) {
@@ -336,11 +336,9 @@ export function ensureJobCostingSemanticFormulasLocal_(
       continue;
     }
     if (
-      !isConfirmed &&
-      commissionsEnabled &&
-      k === "direct_costs" &&
-      nextSf[k] &&
-      String(nextSf[k]).replace(/\s+/g, "") === LEGACY_JC_PIPELINE_DC_SEMANTIC_FORMULA.replace(/\s+/g, "")
+      wasLegacyPipelineFormulaJob &&
+      (k === "direct_costs" ||
+        (k === "revenue" && normFormula(nextSf.revenue) === "=@{job.jc_job_revenue}"))
     ) {
       nextSf[k] = f;
       continue;
@@ -352,7 +350,9 @@ export function ensureJobCostingSemanticFormulasLocal_(
       const existingRawF = getExistingJobRawFormulaForField_(job, k, col0);
       if (k === "jc_contractor_costs") {
         // Never overwrite manual static or custom-formula contractor cost overrides on existing jobs
-        if (!existingRawF || !isOverridableJobCostingDefaultFormula_("Confirmed", 10, existingRawF, true)) {
+        const canUpgradeFromLegacyPipe =
+          wasLegacyPipelineFormulaJob && !hasStaticJobValueForField_(job, "jc_contractor_costs", 10);
+        if (!canUpgradeFromLegacyPipe && (!existingRawF || !isOverridableJobCostingDefaultFormula_("Confirmed", 10, existingRawF, true))) {
           continue;
         }
       } else if (existingRawF) {

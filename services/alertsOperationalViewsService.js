@@ -1,6 +1,7 @@
 import { getSupabaseAdmin, fetchAllPagedRows, isSupabaseConfigured } from "./supabaseClient.js";
 import { isUserAuthorizedForClient } from "./userPermissions.js";
 import { matchesClientName, sanitizeSpreadsheetTerms } from "../utils/helpers.js";
+import { convertAccountingInvoiceAmountToBase, matchInvoiceRowByNumberAndRule } from "./sharedHelpers.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/alertsOperationalViewsService.js must never run in browser code.");
@@ -77,6 +78,18 @@ function normRef_(val) {
   return String(val ?? "").replace(/^'/, "").replace(/^#/, "").trim().toLowerCase();
 }
 
+function normalizeInvoiceRefWithRule_(raw, rule = "") {
+  const clean = normRef_(raw).replace(/^0+(?=\d)/, "");
+  if (!clean) return "";
+  const r = String(rule || "").trim().toLowerCase();
+  if (r === "strippre") return clean.replace(/^[^-]+-/, "").replace(/^0+(?=\d)/, "");
+  if (r === "right3" || r === "right4" || r === "right5") {
+    const n = parseInt(r.replace("right", ""), 10);
+    return n > 0 && clean.length >= n ? clean.slice(-n).replace(/^0+(?=\d)/, "") : clean;
+  }
+  return clean;
+}
+
 export function classifyAgingBucket_(daysOverdue) {
   const days = Number(daysOverdue) || 0;
   if (days <= 30) return "1_30";
@@ -94,6 +107,7 @@ export function evaluateOverdueInvoicesRows_({
   jobInvoices = [],
   jobsById = new Map(),
   clientMapById = new Map(),
+  tenantKeyInfoById = new Map(),
   todayDate = new Date(),
   isAdmin = false,
 } = {}) {
@@ -108,9 +122,13 @@ export function evaluateOverdueInvoicesRows_({
   const clientLookup = clientMapById instanceof Map
     ? clientMapById
     : new Map(Object.entries(clientMapById || {}));
+  const tkiLookup = tenantKeyInfoById instanceof Map
+    ? tenantKeyInfoById
+    : new Map(Object.entries(tenantKeyInfoById || {}));
 
   const jobInvByAccId = new Map();
   const jobInvByClientRef = new Map();
+  const jobInvByClientList = new Map();
   for (const ji of jobInvoices || []) {
     if (!ji || ji.is_placeholder) continue;
     if (ji.accounting_invoice_id && !jobInvByAccId.has(ji.accounting_invoice_id)) {
@@ -120,6 +138,10 @@ export function evaluateOverdueInvoicesRows_({
     if (r && ji.client_id) {
       const key = `${ji.client_id}|${r}`;
       if (!jobInvByClientRef.has(key)) jobInvByClientRef.set(key, ji);
+    }
+    if (ji.client_id) {
+      if (!jobInvByClientList.has(ji.client_id)) jobInvByClientList.set(ji.client_id, []);
+      jobInvByClientList.get(ji.client_id).push(ji);
     }
   }
 
@@ -143,8 +165,8 @@ export function evaluateOverdueInvoicesRows_({
     const statusUpper = String(inv.status || "").trim().toUpperCase();
     if (EXCLUDED_INVOICE_STATUSES.has(statusUpper)) continue;
 
-    const amountDue = Number(inv.amount_due) || 0;
-    if (!(amountDue > 0.01)) continue;
+    const rawAmountDue = Number(inv.amount_due) || 0;
+    if (!(rawAmountDue > 0.01)) continue;
 
     const dueParsed = parseFlexibleDate_(inv.due_date);
     if (!dueParsed) continue;
@@ -154,10 +176,24 @@ export function evaluateOverdueInvoicesRows_({
     const agingBucket = classifyAgingBucket_(daysOverdue);
     const clientMeta = clientLookup.get(inv.client_id) || null;
     const clientName = clientMeta?.client_name || inv.client_name || "";
+    const clientTki = tkiLookup.get(inv.client_id) || null;
+    const invFormatRule = String(clientTki?.automation_config?.invoiceNumberFormatting || "StripPre").trim();
+    const clientJobInvs = jobInvByClientList.get(inv.client_id) || [];
+    const normInvWithRule = normalizeInvoiceRefWithRule_(inv.invoice_number, invFormatRule);
 
     const matchedJobInv =
       (inv.id ? jobInvByAccId.get(inv.id) : null) ||
       jobInvByClientRef.get(`${inv.client_id}|${normRef_(inv.invoice_number)}`) ||
+      clientJobInvs.find((ji) => {
+        const refNorm = normalizeInvoiceRefWithRule_(ji?.invoice_ref, invFormatRule);
+        return Boolean(normInvWithRule && refNorm && normInvWithRule === refNorm);
+      }) ||
+      matchInvoiceRowByNumberAndRule(
+        clientJobInvs,
+        invFormatRule,
+        inv.invoice_number,
+        (r) => r?.invoice_ref
+      ) ||
       null;
     const linkedJob = matchedJobInv?.job_id ? (jobLookup.get(matchedJobInv.job_id) || null) : null;
 
@@ -171,9 +207,31 @@ export function evaluateOverdueInvoicesRows_({
       pulseExpectedPayDate = formatIsoDate_(exp);
     }
 
-    const totalAmt = Math.round((Number(inv.total) || 0) * 100) / 100;
-    const amountPaid = Math.round((Number(inv.amount_paid) || 0) * 100) / 100;
-    const roundedDue = Math.round(amountDue * 100) / 100;
+    const baseCurrency = String(clientTki?.primary_currency || "GBP").trim().toUpperCase() || "GBP";
+    const acctTool = String(clientTki?.accounting_tool || "").trim();
+    const docCurrency = String(inv.currency_code || baseCurrency).trim().toUpperCase() || baseCurrency;
+    const totalAmt = convertAccountingInvoiceAmountToBase(inv.total, {
+      currencyCode: docCurrency,
+      baseCurrency,
+      currencyRate: inv.currency_rate,
+      accountingTool: acctTool,
+      invoiceType: inv.invoice_type,
+    });
+    const amountPaid = convertAccountingInvoiceAmountToBase(inv.amount_paid, {
+      currencyCode: docCurrency,
+      baseCurrency,
+      currencyRate: inv.currency_rate,
+      accountingTool: acctTool,
+      invoiceType: inv.invoice_type,
+    });
+    const roundedDue = convertAccountingInvoiceAmountToBase(rawAmountDue, {
+      currencyCode: docCurrency,
+      baseCurrency,
+      currencyRate: inv.currency_rate,
+      accountingTool: acctTool,
+      invoiceType: inv.invoice_type,
+    });
+    const nativeAmountDue = Math.round(rawAmountDue * 100) / 100;
 
     totalAmountDue = Math.round((totalAmountDue + roundedDue) * 100) / 100;
     buckets[agingBucket].count += 1;
@@ -201,7 +259,9 @@ export function evaluateOverdueInvoicesRows_({
       total: totalAmt,
       amountPaid,
       amountDue: roundedDue,
-      currencyCode: String(inv.currency_code || "GBP").trim() || "GBP",
+      ...(docCurrency !== baseCurrency ? { nativeAmountDue } : {}),
+      currencyCode: docCurrency,
+      baseCurrency,
       ...(isAdmin && linkedJob?.sheet_row_num ? { sheetRow: linkedJob.sheet_row_num } : {}),
     };
     items.push(item);
@@ -398,18 +458,33 @@ export async function handleGetOverdueInvoices(req, res, sessionUser) {
     const clientMapById = new Map(targetClients.map(c => [c.id, c]));
     const targetClientIds = targetClients.map(c => c.id);
 
-    const invRes = await fetchAllPagedRows(
-      () =>
-        sb
-          .from("accounting_invoices")
-          .select("id, client_id, client_name, external_id, invoice_number, contact_name, description, reference, issue_date, due_date, status, invoice_type, record_kind, total, amount_paid, amount_due, currency_code, raw_row")
-          .in("client_id", targetClientIds)
-          .eq("record_kind", "invoice")
-          .gt("amount_due", 0.01)
-          .order("id", { ascending: true }),
-      1000
-    );
+    const [invRes, tkiRes] = await Promise.all([
+      fetchAllPagedRows(
+        () =>
+          sb
+            .from("accounting_invoices")
+            .select("id, client_id, client_name, external_id, invoice_number, contact_name, description, reference, issue_date, due_date, status, invoice_type, record_kind, total, amount_paid, amount_due, currency_code, currency_rate, raw_row")
+            .in("client_id", targetClientIds)
+            .eq("record_kind", "invoice")
+            .gt("amount_due", 0.01)
+            .order("id", { ascending: true }),
+        1000
+      ),
+      fetchAllPagedRows(
+        () =>
+          sb
+            .from("tenant_key_info")
+            .select("client_id, accounting_tool, primary_currency, automation_config")
+            .in("client_id", targetClientIds),
+        1000
+      ),
+    ]);
     if (invRes.error) throw new Error(invRes.error.message || "Failed to load invoices.");
+
+    const tenantKeyInfoById = new Map();
+    for (const row of tkiRes?.data || []) {
+      if (row?.client_id) tenantKeyInfoById.set(row.client_id, row);
+    }
 
     let jobInvoices = [];
     const jobsById = new Map();
@@ -447,6 +522,7 @@ export async function handleGetOverdueInvoices(req, res, sessionUser) {
       jobInvoices,
       jobsById,
       clientMapById,
+      tenantKeyInfoById,
       todayDate: new Date(),
       isAdmin,
     });

@@ -1401,7 +1401,7 @@ export function buildAllClientJobsDirectFromBundle(
   }
 
   const isJobCosting = isJobCostingStyle({
-    d11Val: jobCostingStyle,
+    keyInfoD11: jobCostingStyle,
     headers: typedConf?.trimmedHeader || typedPipe?.trimmedHeader || [],
   });
 
@@ -1568,6 +1568,7 @@ export function buildAllClientJobsDirectFromBundle(
         ...(addedMeta.createdAt ? { createdAt: addedMeta.createdAt } : {}),
         tabName: currentTab,
         status: currentTab,
+        isJobCosting,
         client,
         jobName,
         projectCode: cells[2] || "",
@@ -1645,7 +1646,7 @@ export function buildAllClientJobsDirectFromBundle(
     contractorDayRate,
     splitEnabled,
     splitMethod,
-    commissionsEnabled: Boolean(relBundle?.tenantKeyInfo?.key_info_extra?.commissions?.enabled),
+    commissionsEnabled: Boolean(effTki?.key_info_extra?.commissions?.enabled),
     externalSheetLinkingEnabled: Boolean(shared?.externalSheetLinkingEnabled),
   };
 }

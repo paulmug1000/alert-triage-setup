@@ -1459,7 +1459,7 @@ export async function saveInitialTaxSetupData({
       if (vatErr) throw new Error(`Failed saving initial VAT schedule: ${vatErr.message}`);
     }
 
-    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Cash", "VAT"]);
+    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Cash", "VAT"], { deferComparisonRecompute: true });
     if (sbCtx.sheetBridgeMode === "live" && sbCtx.clientSheetId && !isVirtualSupabaseSheetId(sbCtx.clientSheetId)) {
       try {
         const bridgeSheets = await getSheetsClient();

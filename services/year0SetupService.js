@@ -16,6 +16,7 @@
  *    and Client sheets.
  */
 
+import { waitUntil } from "@vercel/functions";
 import { getSheetsClient, withRetry, extractSheetIdFromUrl, colIndexToLetter } from "./sheetsClient.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
 import { resolveAccountingToolAuth } from "./accountingSuggestionsService.js";
@@ -942,19 +943,22 @@ export async function pullYear0PL({ clientName, masterSheetId }) {
       import("./masterEngineService.js").then(({ invalidateMasterEngineCache }) =>
         invalidateMasterEngineCache(resolvedName, "client", null, { invalidateSheetContext: false })
       ),
-      import("./nativeMasterComparisonService.js").then(
-        async ({ invalidateClientNativeMasterCompCache, computeAndPersistNativeMasterComparisons }) => {
-          invalidateClientNativeMasterCompCache(resolvedName);
-          if (
-            sbCtx.masterComputeMode === "native" ||
-            sbCtx.masterComputeMode === "shadow" ||
-            sbCtx.comparisonExecMode === "relational"
-          ) {
-            await computeAndPersistNativeMasterComparisons(sbCtx, { domains: ["pl"], source: "db" }).catch(() => {});
-          }
-        }
-      ),
     ]);
+    const y0CompPromise = import("./nativeMasterComparisonService.js")
+      .then(async ({ invalidateClientNativeMasterCompCache, computeAndPersistNativeMasterComparisons }) => {
+        invalidateClientNativeMasterCompCache(resolvedName);
+        if (
+          sbCtx.masterComputeMode === "native" ||
+          sbCtx.masterComputeMode === "shadow" ||
+          sbCtx.comparisonExecMode === "relational"
+        ) {
+          await computeAndPersistNativeMasterComparisons(sbCtx, { domains: ["pl"], source: "db" }).catch(() => {});
+        }
+      })
+      .catch(() => {});
+    try {
+      waitUntil(y0CompPromise);
+    } catch {}
 
     const cleanClientId = sbCtx.clientSheetId || (sbCtx.normalizedKey ? `sb-client-${sbCtx.normalizedKey}` : null);
     await invalidatePmaClientCache(cleanClientId, effectiveMasterId, ["setup", "dashboard", "mgmtRep", "all"]).catch(() => { });

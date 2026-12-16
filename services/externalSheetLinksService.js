@@ -19,6 +19,7 @@
  * ============================================================================
  */
 
+import { waitUntil } from "@vercel/functions";
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { getSheetsClient, getPrimaryRawGoogleClients, withRetry } from "./sheetsClient.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
@@ -27,6 +28,7 @@ import {
   resolveSupabaseSheetContext,
   invalidateMasterEngineCache,
   flushImmediateAndScheduleBackgroundClientRecomputes,
+  markClientRecentDirectEdit,
 } from "./masterEngineService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { extractCrmFieldMappingsFromTki, resolveCrmTabFieldLocks } from "../utils/crmSyncPermissions.js";
@@ -530,7 +532,12 @@ async function resolveTargetPulseJob_({ sb, sbCtx, jobUuid, tabName, rowNum }) {
   return null;
 }
 
-async function invalidateClientAfterExternalSync_(sheets, ctx, dirtyTabs = ["Confirmed", "Pipeline"]) {
+async function invalidateClientAfterExternalSync_(
+  sheets,
+  ctx,
+  dirtyTabs = ["Confirmed", "Pipeline"],
+  { deferBridgeSync = true } = {}
+) {
   await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, ctx.clientName).catch(() => { });
   invalidateMasterEngineCache(ctx.clientName, "client", [
     "Confirmed",
@@ -549,13 +556,27 @@ async function invalidateClientAfterExternalSync_(sheets, ctx, dirtyTabs = ["Con
     ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
   ).catch(() => { });
   if (ctx?.clientName) {
-    const { checkAndSyncClientSheetBridge } = await import("./clientSheetBridgeService.js");
-    await checkAndSyncClientSheetBridge(ctx.clientName, {
-      direction: "both",
-      dirtyTabsHint: Array.isArray(dirtyTabs) && dirtyTabs.length > 0 ? dirtyTabs : ["Confirmed", "Pipeline"],
-    }).catch((err) => {
-      console.warn(`[externalSheetLinks] Bridge sync warning (${ctx.clientName}):`, err?.message || err);
-    });
+    await markClientRecentDirectEdit(ctx.clientName).catch(() => {});
+    const runBridgeSync_ = () =>
+      import("./clientSheetBridgeService.js")
+        .then(({ checkAndSyncClientSheetBridge }) =>
+          checkAndSyncClientSheetBridge(ctx.clientName, {
+            direction: "both",
+            dirtyTabsHint: Array.isArray(dirtyTabs) && dirtyTabs.length > 0 ? dirtyTabs : ["Confirmed", "Pipeline"],
+          })
+        )
+        .catch((err) => {
+          console.warn(`[externalSheetLinks] Bridge sync warning (${ctx.clientName}):`, err?.message || err);
+        });
+    if (deferBridgeSync && typeof waitUntil === "function") {
+      try {
+        waitUntil(runBridgeSync_());
+      } catch {
+        await runBridgeSync_();
+      }
+    } else {
+      await runBridgeSync_();
+    }
   }
 }
 

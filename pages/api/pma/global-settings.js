@@ -85,6 +85,7 @@ export default async function handler(req, res) {
         propagateToClients: Boolean(propagateToClients),
         applyKpiToMatchingDefaults: Boolean(applyKpiToMatchingDefaults),
         overwriteCustomKpiOverrides: Boolean(overwriteCustomKpiOverrides),
+        deferFleetRecalc: true,
         updatedBy: sessionUser.email || "Admin",
       });
       return res.status(200).json(result);

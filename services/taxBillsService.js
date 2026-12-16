@@ -1254,6 +1254,7 @@ export async function upsertClientTaxBill({
   await commitDirectRelationalProjectionToEngine_(sbCtx, dirtyTabs, {
     notesChangedTabs: ["Cash"],
     skipPrimaryRelationalInputsSync: true,
+    deferComparisonRecompute: true,
   });
 
   const resolvedCleanId = unwrapSheetId(sbCtx.clientSheetId || cleanSheetId || "");
@@ -1325,6 +1326,7 @@ export async function reapplyClientTaxBillToCash({
   await commitDirectRelationalProjectionToEngine_(sbCtx, syncRes.vatPlaceholderTouched ? ["Cash", "VAT"] : ["Cash"], {
     notesChangedTabs: ["Cash"],
     skipPrimaryRelationalInputsSync: true,
+    deferComparisonRecompute: true,
   });
 
   const resolvedCleanId = unwrapSheetId(sbCtx.clientSheetId || cleanSheetId || "");
@@ -1408,6 +1410,7 @@ export async function deleteClientTaxBill({
     notesChangedTabs: ["Cash"],
     allowClearAllNotesTabs: ["Cash"],
     skipPrimaryRelationalInputsSync: true,
+    deferComparisonRecompute: true,
   });
 
   const resolvedCleanId = unwrapSheetId(sbCtx.clientSheetId || cleanSheetId || "");

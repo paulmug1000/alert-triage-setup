@@ -1057,7 +1057,7 @@ export function sanitizeJobSlice(slice, { isJobCosting = false, isPrimaryRange =
   });
 }
 
-const SLICE_PRIMARY_TEXT_IDX = new Set([0, 1, 2, 4, 7, 27, 30, 34, 35, 36]);
+const SLICE_PRIMARY_TEXT_IDX = new Set([0, 1, 2, 4, 7, 21, 27, 30, 34, 35, 36]);
 const SLICE_INVOICE_TEXT_OFFSET = new Set([1, 4]); // ref, status (within each 7-col slot starting at AP=41)
 const SLICE_EXPENSE_TEXT_OFFSET = new Set([0, 2, 5, 6]); // desc, vat, status, appId (within each 7-col slot starting at BX=75)
 

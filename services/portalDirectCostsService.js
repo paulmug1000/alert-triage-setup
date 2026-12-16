@@ -350,7 +350,7 @@ function extractOutgoingsAndMonthlyContractors(inputsBundle, tki, reconRows = []
       outgoingItemUuid: it.id || "",
       name: cName,
       categoryName: resolveContractorCategoryName(it),
-      vat: String(it.vat_yn || it.raw_scalars?.["1"] || "Yes").trim() || "Yes",
+      vat: String(it.vat_applicable ?? it.vat_yn ?? it.raw_scalars?.["1"] ?? "Yes").trim() || "Yes",
       blocksByYm: Object.create(null),
     });
 
@@ -420,7 +420,7 @@ function extractOutgoingsAndMonthlyContractors(inputsBundle, tki, reconRows = []
             description: String(ce.description || "").trim(),
             appId: String(ce.external_app_id || "").trim(),
             status: String(ce.status || "").trim(),
-            paidDate: String(ce.paid_date || "").trim(),
+            paidDate: String(ce.payment_date ?? ce.paid_date ?? "").trim(),
           },
         ];
       }
@@ -487,7 +487,7 @@ export async function buildPortalDirectCostsPayload({
         relBundleRes.tabHeaders?.Pipeline || (relBundleRes.jobsByTab?.Pipeline || []).length > 0
       );
       const isJobCosting = isJobCostingStyle({
-        d11Val: tki?.job_costing_style || "",
+        keyInfoD11: tki?.job_costing_style || "",
         headers: [],
       });
       confirmedJobs = hasConf

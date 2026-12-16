@@ -38,6 +38,7 @@ import { computePayrollTaxesForMonthlySalary, isEmployeeActiveInMonth } from "./
 import { parseDateToExcelSerial } from "./calcEngine/jobVectors.js";
 import { resolveEffectiveSalaryForMonth } from "../utils/budgetCalcHelper.js";
 import { composeBonusCellNote, stripManagedBonusNoteLines } from "../utils/salaryBonusImport.js";
+import { stripManagedAdjustmentNoteLines } from "../utils/salaryAdjustmentCore.js";
 import { detectNonJobExternalFormulaConflicts_, recordNonJobFormulaOverrides_ } from "./formulaOverrideHelper.js";
 import { checkContractorCategoriesSchemaStatus } from "./contractorCategoriesSchemaStatus.js";
 import {
@@ -52,6 +53,8 @@ import {
   extractOutgoingFyVisibility,
   isOutgoingPinnedInFy,
   normalizeOutgoingMatchName,
+  isCommissionPhasingExpenseLabel,
+  isCommissionPhasingOutgoingRow,
 } from "../utils/outgoingFyVisibilityHelpers.js";
 import {
   planOutgoingsContractorCategoryLayout_,
@@ -766,6 +769,7 @@ export async function saveEmployeeDataDirect({
   employeeUuid = null,
   employeeData,
   thousandsSeparator = null,
+  skipCommit = false,
 }) {
   const sbCtx = await resolveDirectWriteContext_({
     spreadsheetId: clientSheetId || masterSheetId,
@@ -1064,12 +1068,23 @@ export async function saveEmployeeDataDirect({
     (notesChanged && !String(employeeData.notes?.name ?? "")) || bonusNotesCleared
   );
 
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"], {
-    notesChangedTabs: anyNotesChanged ? ["Salaries"] : [],
-    ...(shouldAllowClearAllNotes ? { allowClearAllNotesTabs: ["Salaries"] } : {}),
-  });
+  if (!skipCommit) {
+    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"], {
+      deferComparisonRecompute: true,
+      notesChangedTabs: anyNotesChanged ? ["Salaries"] : [],
+      ...(shouldAllowClearAllNotes ? { allowClearAllNotesTabs: ["Salaries"] } : {}),
+    });
+  }
 
-  return { handled: true, success: true, sheetRow: effectiveSheetRow, employeeUuid: savedUuid, message: "Employee updated successfully." };
+  return {
+    handled: true,
+    success: true,
+    sheetRow: effectiveSheetRow,
+    employeeUuid: savedUuid,
+    notesChanged: anyNotesChanged,
+    allowClearAllNotes: shouldAllowClearAllNotes,
+    message: "Employee updated successfully.",
+  };
 }
 
 export async function deleteEmployeeDataDirect({
@@ -1176,7 +1191,7 @@ export async function deleteEmployeeDataDirect({
     }
   }
 
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"]);
+  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"], { deferComparisonRecompute: true });
 
   return {
     handled: true,
@@ -1418,7 +1433,8 @@ export async function saveSalaryForecastOverrideDirect({
           ? curMeta.bonusItems
           : [{ amount: bonusAmt, label: "One-off bonus", note: "" }];
         const prevNote = String(cellNotes[String(startColIdx)] || "");
-        const nextNote = composeBonusCellNote(prevNote, {
+        const cleanedPrev = stripManagedAdjustmentNoteLines(prevNote);
+        const nextNote = composeBonusCellNote(cleanedPrev, {
           baseSalary: roundedSalary,
           bonusItems: bonusItemsList,
           currencySymbol,
@@ -1439,6 +1455,13 @@ export async function saveSalaryForecastOverrideDirect({
           updatedBy: String(sessionUserEmail || "").trim(),
         };
       } else {
+        const prevNote = String(cellNotes[String(startColIdx)] || "");
+        const cleanedNote = stripManagedAdjustmentNoteLines(stripManagedBonusNoteLines(prevNote));
+        if (cleanedNote !== prevNote) {
+          if (cleanedNote) cellNotes[String(startColIdx)] = cleanedNote;
+          else delete cellNotes[String(startColIdx)];
+          notesChanged = true;
+        }
         forecastMap[ym] = {
           salary: amounts7[0],
           manualBaseSalary: roundedSalary,
@@ -1569,6 +1592,7 @@ export async function saveSalaryForecastOverrideDirect({
   }
 
   await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"], {
+    deferComparisonRecompute: true,
     notesChangedTabs: notesChanged ? ["Salaries"] : [],
   });
   return {
@@ -1801,6 +1825,7 @@ export async function saveSalaryAmountOverrideDirect({
   }
 
   await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"], {
+    deferComparisonRecompute: true,
     notesChangedTabs: bonusNoteCleared ? ["Salaries"] : [],
     ...(bonusNoteCleared ? { allowClearAllNotesTabs: ["Salaries"] } : {}),
   });
@@ -2054,6 +2079,15 @@ export async function saveSalaryActualsBatchDirect({
 
   const settledEmpIds = [];
   let bonusNotesCleared = false;
+  const empUpdatePayloads = [];
+  let stripAdjFn = null;
+  if (prepared.some((p) => !p.isClear && p.cellNotes[String(startColIdx)])) {
+    try {
+      const adjMod = await import("./employeeAdjustmentsService.js");
+      stripAdjFn = adjMod.stripManagedAdjustmentNoteLines || null;
+    } catch {}
+  }
+
   for (const item of prepared) {
     const { existing, isClear, normalizedAmounts, monthlyOverrides, customFormulas, cellNotes, r0 } = item;
     for (let i = 0; i < 7; i++) {
@@ -2067,10 +2101,7 @@ export async function saveSalaryActualsBatchDirect({
       settledEmpIds.push(existing.id);
       if (cellNotes[String(startColIdx)]) {
         let stripped = stripManagedBonusNoteLines(cellNotes[String(startColIdx)]);
-        try {
-          const { stripManagedAdjustmentNoteLines } = await import("./employeeAdjustmentsService.js");
-          stripped = stripManagedAdjustmentNoteLines(stripped);
-        } catch {}
+        if (stripAdjFn) stripped = stripAdjFn(stripped);
         if (stripped !== String(cellNotes[String(startColIdx)])) {
           bonusNotesCleared = true;
           if (stripped) cellNotes[String(startColIdx)] = stripped;
@@ -2101,9 +2132,10 @@ export async function saveSalaryActualsBatchDirect({
       colToYm: salLookup.colToKey,
     });
 
-    const { error } = await supabase
-      .from("pulse_employees")
-      .update({
+    empUpdatePayloads.push({
+      id: existing.id,
+      isClear,
+      payload: {
         monthly_overrides: monthlyOverrides,
         monthly_ym_overrides: mergePreservedOutOfWindowSalariesYmMap_(
           existing?.monthly_ym_overrides,
@@ -2115,13 +2147,28 @@ export async function saveSalaryActualsBatchDirect({
         cell_notes: cellNotes,
         field_formulas: split.fieldFormulas,
         field_notes: split.fieldNotes,
-      })
-      .eq("id", existing.id)
-      .eq("client_id", sbCtx.clientId);
-    if (error) throw new Error(`Failed updating salary actuals: ${error.message}`);
+      },
+    });
+  }
 
-    if (isClear) clearedCount += 1;
-    else updatedCount += 1;
+  for (let i = 0; i < empUpdatePayloads.length; i += 10) {
+    const chunk = empUpdatePayloads.slice(i, i + 10);
+    const results = await Promise.all(
+      chunk.map((item) =>
+        supabase
+          .from("pulse_employees")
+          .update(item.payload)
+          .eq("id", item.id)
+          .eq("client_id", sbCtx.clientId)
+      )
+    );
+    for (let idx = 0; idx < results.length; idx++) {
+      if (results[idx].error) {
+        throw new Error(`Failed updating salary actuals: ${results[idx].error.message}`);
+      }
+      if (chunk[idx].isClear) clearedCount += 1;
+      else updatedCount += 1;
+    }
   }
 
   if (resolvedYm && settledEmpIds.length > 0) {
@@ -2143,6 +2190,7 @@ export async function saveSalaryActualsBatchDirect({
   }
 
   await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"], {
+    deferComparisonRecompute: true,
     notesChangedTabs: bonusNotesCleared ? ["Salaries"] : [],
     ...(bonusNotesCleared ? { allowClearAllNotesTabs: ["Salaries"] } : {}),
   });
@@ -2415,6 +2463,7 @@ export async function copySalaryMonthDirect({
   }
 
   await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"], {
+    deferComparisonRecompute: true,
     notesChangedTabs: bonusNotesCleared ? ["Salaries"] : [],
     ...(bonusNotesCleared ? { allowClearAllNotesTabs: ["Salaries"] } : {}),
   });
@@ -2447,6 +2496,7 @@ export async function saveDividendsDataDirect({
   isSysAdmin = false,
   returnGrid = undefined,
   thousandsSeparator = null,
+  skipCommit = false,
 }) {
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "inputs")) return { handled: false };
@@ -2692,7 +2742,12 @@ export async function saveDividendsDataDirect({
     await recordNonJobFormulaOverrides_(supabase, sbCtx.clientId, "Outgoings", overridesToRecord);
   }
 
-  const projRes = await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings"], { skipPrimaryRelationalInputsSync: true });
+  const projRes = skipCommit
+    ? null
+    : await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings"], {
+        skipPrimaryRelationalInputsSync: true,
+        deferComparisonRecompute: true,
+      });
   let outgoingsGrid = Array.isArray(projRes?.grids?.Outgoings)
     ? projRes.grids.Outgoings
     : Array.isArray(projRes?.grids?.Outgoings?.values)
@@ -2702,7 +2757,7 @@ export async function saveDividendsDataDirect({
         : null;
   let outgoingsNotes =
     projRes?.grids?.Outgoings?.notes || projRes?.grids?.Outgoings?.notes_grid || {};
-  if (!outgoingsGrid && returnGrid !== false) {
+  if (!outgoingsGrid && returnGrid !== false && !skipCommit) {
     const { projectRelationalTabForBridge } = await import("./sheetBridge/sheetBridgeProjector.js");
     const projOut = await projectRelationalTabForBridge(sbCtx, "Outgoings", { valuesOnly: true, includeNotes: true }).catch(() => null);
     if (Array.isArray(projOut?.values_grid)) {
@@ -2867,7 +2922,10 @@ export async function saveProfitShareReleaseDirect({
   }
 
   if (existing?.id || !isClearing) {
-    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings"], { skipPrimaryRelationalInputsSync: true });
+    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings"], {
+      skipPrimaryRelationalInputsSync: true,
+      deferComparisonRecompute: true,
+    });
   }
 
   return {
@@ -2989,7 +3047,10 @@ export async function saveEmploymentAllowanceActualDirect({
     }
   }
 
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"], { skipPrimaryRelationalInputsSync: true });
+  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"], {
+    skipPrimaryRelationalInputsSync: true,
+    deferComparisonRecompute: true,
+  });
 
   return {
     handled: true,
@@ -3052,7 +3113,10 @@ export async function saveEmploymentAllowanceOpeningBalanceDirect({
     },
   };
   await upsertTenantKeyInfo(sbCtx, nextTki, { supabase });
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"], { skipPrimaryRelationalInputsSync: true });
+  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"], {
+    skipPrimaryRelationalInputsSync: true,
+    deferComparisonRecompute: true,
+  });
 
   return {
     handled: true,
@@ -3104,6 +3168,9 @@ export async function saveExpenseMetadataDirect({
   }
 
   const cleanCategory = sanitizeFormulaInput(category || "");
+  if (isCommissionPhasingExpenseLabel(cleanCategory)) {
+    throw new Error("Invalid or system-managed expense entry.");
+  }
   const cleanVat = vat === "Yes" || vat === true ? "Yes" : "No";
   const pctNum = parseFloat(String(deliveryPct ?? "").replace(/%/g, "").trim());
   const cleanDelPct = Number.isFinite(pctNum) ? `${Math.max(0, Math.min(100, pctNum))}%` : "0%";
@@ -3128,7 +3195,7 @@ export async function saveExpenseMetadataDirect({
     if (fetchErr) throw new Error(`Failed loading expense row ${rowNum}: ${fetchErr.message}`);
     existing = data;
   }
-  if (!existing && rowNum === null && !_allowNullSheetRow) {
+  if ((!existing && rowNum === null && !_allowNullSheetRow) || (existing && (existing.is_system_row === true || isCommissionPhasingOutgoingRow(existing)))) {
     throw new Error("Invalid or system-managed expense entry.");
   }
   const effectiveSheetRow = existing ? (existing.sheet_row_num != null ? Number(existing.sheet_row_num) : null) : rowNum;
@@ -3221,7 +3288,10 @@ export async function saveExpenseMetadataDirect({
   }
 
   if (!_skipProjection) {
-    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings"], { skipPrimaryRelationalInputsSync: true });
+    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings"], {
+      skipPrimaryRelationalInputsSync: true,
+      deferComparisonRecompute: true,
+    });
   }
   return { handled: true, success: true, sheetRow: rowNum, outgoingItemUuid: savedUuid, cleanCategory, cleanVat, cleanDelPct, fyVisibility: nextFyVis };
 }
@@ -3308,6 +3378,9 @@ export async function createOutgoingExpenseCategoryDirect({
 
   const cleanCategory = sanitizeFormulaInput(String(category || "").trim());
   if (!cleanCategory) throw new Error("Expense category name is required.");
+  if (isCommissionPhasingExpenseLabel(cleanCategory)) {
+    throw new Error("Cannot create a system-managed expense category.");
+  }
 
   const hasMonthly = Boolean(monthlyAmounts && Object.keys(monthlyAmounts).length > 0);
   const supabase = getSupabaseAdmin();
@@ -3390,7 +3463,10 @@ export async function createOutgoingExpenseCategoryDirect({
         }
       }
       if (needsReuseProj) {
-        await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings"], { skipPrimaryRelationalInputsSync: true });
+        await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings"], {
+          skipPrimaryRelationalInputsSync: true,
+          deferComparisonRecompute: true,
+        });
       }
       const delNum = Number(existingMatch.delivery_pct);
       const existingDelPct = Number.isFinite(delNum) ? `${Math.round((delNum <= 1 ? delNum * 100 : delNum) * 100) / 100}%` : deliveryPct;
@@ -3460,7 +3536,10 @@ export async function createOutgoingExpenseCategoryDirect({
     }
   }
   if (needsFallbackProjection) {
-    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings"], { skipPrimaryRelationalInputsSync: true });
+    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings"], {
+      skipPrimaryRelationalInputsSync: true,
+      deferComparisonRecompute: true,
+    });
   }
 
   return {
@@ -3524,8 +3603,10 @@ export async function toggleExpenseDeliveryDirect({
   }
   if (!existing?.id) return { handled: false };
   if (
-    existing.sheet_row_num !== null &&
-    (Number(existing.sheet_row_num) < 126 || Number(existing.sheet_row_num) > 224)
+    existing.is_system_row === true ||
+    isCommissionPhasingOutgoingRow(existing) ||
+    (existing.sheet_row_num !== null &&
+      (Number(existing.sheet_row_num) < 126 || Number(existing.sheet_row_num) > 224))
   ) {
     throw new Error("Invalid or system-managed expense entry.");
   }
@@ -3564,7 +3645,10 @@ export async function toggleExpenseDeliveryDirect({
     .eq("id", existing.id);
   if (error) throw new Error(`Failed updating expense delivery %: ${error.message}`);
 
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings"], { skipPrimaryRelationalInputsSync: true });
+  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings"], {
+    skipPrimaryRelationalInputsSync: true,
+    deferComparisonRecompute: true,
+  });
   return { handled: true, success: true, sheetRow: effRowNum, outgoingItemUuid: existing.id, deliveryPct: newDelPct };
 }
 
@@ -3580,6 +3664,7 @@ export async function saveExpenseAmountDirect({
   confirmFormulaOverride = false,
   isSysAdmin = false,
   thousandsSeparator = null,
+  skipCommit = false,
 }) {
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "inputs")) return { handled: false };
@@ -3661,6 +3746,14 @@ export async function saveExpenseAmountDirect({
     existing = data;
   }
   if (!existing?.id) return { handled: false };
+  if (
+    existing.is_system_row === true ||
+    isCommissionPhasingOutgoingRow(existing) ||
+    (existing.sheet_row_num !== null &&
+      (Number(existing.sheet_row_num) < 126 || Number(existing.sheet_row_num) > 224))
+  ) {
+    throw new Error("Invalid or system-managed expense entry.");
+  }
 
   const monthlyMap = resolveSemanticMonthlyColMap_(existing, "monthly_ym_amounts", "monthly_amounts", ymLookups.Outgoings.ymToCol);
   const outOfWinYmAmounts =
@@ -3790,13 +3883,26 @@ export async function saveExpenseAmountDirect({
     await recordNonJobFormulaOverrides_(supabase, sbCtx.clientId, "Outgoings", overridesToRecord);
   }
 
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings"], {
-    notesChangedTabs: notesCount > 0 ? ["Outgoings"] : [],
-    allowClearAllNotesTabs:
-      notesCount > 0 && Object.values(cellNotes || {}).some((v) => !String(v ?? "")) ? ["Outgoings"] : [],
-    skipPrimaryRelationalInputsSync: true,
-  });
-  return { handled: true, success: true, sheetRow: rowNum, outgoingItemUuid: existing.id, updated: updatedCount };
+  const expNotesCleared = Boolean(
+    notesCount > 0 && Object.values(cellNotes || {}).some((v) => !String(v ?? ""))
+  );
+  if (!skipCommit) {
+    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings"], {
+      notesChangedTabs: notesCount > 0 ? ["Outgoings"] : [],
+      allowClearAllNotesTabs: expNotesCleared ? ["Outgoings"] : [],
+      skipPrimaryRelationalInputsSync: true,
+      deferComparisonRecompute: true,
+    });
+  }
+  return {
+    handled: true,
+    success: true,
+    sheetRow: rowNum,
+    outgoingItemUuid: existing.id,
+    updated: updatedCount,
+    notesChanged: notesCount > 0,
+    allowClearAllNotes: expNotesCleared,
+  };
 }
 
 export async function saveExpenseBatchDirect({
@@ -3839,7 +3945,7 @@ export async function saveExpenseBatchDirect({
     }
     const { data: anchorRows, error: anchorErr } = await supabase
       .from("pulse_outgoing_items")
-      .select("id, client_id, section, sheet_row_num, is_system_row")
+      .select("id, client_id, section, sheet_row_num, is_system_row, name, raw_scalars")
       .eq("client_id", sbCtx.clientId)
       .in("id", uniqueUuids);
     if (anchorErr) {
@@ -3853,7 +3959,7 @@ export async function saveExpenseBatchDirect({
       }
       const hasRow = rec.sheet_row_num !== null && rec.sheet_row_num !== undefined && rec.sheet_row_num !== "";
       const anchoredRow = hasRow ? Number(rec.sheet_row_num) : null;
-      if (rec.is_system_row === true || (anchoredRow !== null && (!Number.isInteger(anchoredRow) || anchoredRow < 126 || anchoredRow > 224))) {
+      if (rec.is_system_row === true || isCommissionPhasingOutgoingRow(rec) || (anchoredRow !== null && (!Number.isInteger(anchoredRow) || anchoredRow < 126 || anchoredRow > 224))) {
         const err = new Error("Invalid or system-managed expense entry.");
         err.statusCode = 400;
         throw err;
@@ -4462,6 +4568,7 @@ export async function saveExpenseBatchDirect({
     notesChangedTabs: noteItems.length > 0 ? ["Outgoings"] : [],
     allowClearAllNotesTabs: noteItems.some((n) => !n.note) ? ["Outgoings"] : [],
     skipPrimaryRelationalInputsSync: true,
+    deferComparisonRecompute: true,
   });
   if (rawNewCategories.length === 0) {
     return {
@@ -4673,7 +4780,7 @@ export async function createOutgoingsVendorDirect({
   await commitDirectRelationalProjectionToEngine_(
     sbCtx,
     reorderedOnSheet ? ["Outgoings", "OutgNotes"] : ["Outgoings"],
-    { skipPrimaryRelationalInputsSync: true }
+    { skipPrimaryRelationalInputsSync: true, deferComparisonRecompute: true }
   );
   return {
     handled: true,
@@ -4897,7 +5004,7 @@ export async function updateOutgoingsVendorDirect({
   await commitDirectRelationalProjectionToEngine_(
     sbCtx,
     reorderedOnSheet ? ["Outgoings", "OutgNotes"] : ["Outgoings"],
-    { skipPrimaryRelationalInputsSync: true }
+    { skipPrimaryRelationalInputsSync: true, deferComparisonRecompute: true }
   );
   return {
     handled: true,
@@ -4995,7 +5102,10 @@ export async function setMakingUpCosZeroDirect({
     if (error) throw new Error(`Failed inserting Making up CoS row 112: ${error.message}`);
   }
 
-  const commitRes = await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings"], { skipPrimaryRelationalInputsSync: true });
+  const commitRes = await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings"], {
+    skipPrimaryRelationalInputsSync: true,
+    deferComparisonRecompute: true,
+  });
 
   // Read recalculated Row 111 (preferring fresh evaluated grid in blueprint_ast/shadow mode)
   let recalculatedAmount = 0;
@@ -5156,7 +5266,10 @@ export async function setMakingUpCosTargetDirect({
     console.warn("[setMakingUpCosTargetDirect] tenant_key_info sync warning:", e.message)
   );
 
-  const commitRes = await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings"], { skipPrimaryRelationalInputsSync: true });
+  const commitRes = await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings"], {
+    skipPrimaryRelationalInputsSync: true,
+    deferComparisonRecompute: true,
+  });
 
   // Read recalculated rows 111 & 112 (preferring fresh evaluated grid in blueprint_ast/shadow mode)
   const commitOutValues = Array.isArray(commitRes?.grids?.Outgoings?.values) && commitRes.grids.Outgoings.values.length > 111
@@ -5365,26 +5478,38 @@ export async function syncOutgoingsContractorEntriesForCells_(supabase, sbCtx, y
     }
   }
 
+  const delTasks = [];
+  const allEntriesToInsert = [];
+  const effectiveHeaderRow = Array.isArray(headerRow) && headerRow.length > 0 ? headerRow : buildOutgoingsHeaderRowFromLookups_(ymLookups);
+
   for (const p of validPayloads) {
     if (Number.isInteger(p.rowNum) && Number.isInteger(p.colIdx)) {
-      const { error: delErr } = await supabase
-        .from("pulse_contractor_entries")
-        .delete()
-        .eq("client_id", sbCtx.clientId)
-        .eq("sheet_row_num", p.rowNum)
-        .eq("sheet_col_idx", p.colIdx);
-      if (delErr) throw new Error(`Failed clearing contractor entries row ${p.rowNum} col ${p.colIdx}: ${delErr.message}`);
+      delTasks.push(() =>
+        supabase
+          .from("pulse_contractor_entries")
+          .delete()
+          .eq("client_id", sbCtx.clientId)
+          .eq("sheet_row_num", p.rowNum)
+          .eq("sheet_col_idx", p.colIdx)
+          .then(({ error: delErr }) => {
+            if (delErr) throw new Error(`Failed clearing contractor entries row ${p.rowNum} col ${p.colIdx}: ${delErr.message}`);
+          })
+      );
     }
 
     const resolvedPeriodYm = String(p.periodYm || ymLookups?.Outgoings?.colToYm?.get(p.colIdx) || "").trim();
     if (p.outgoingItemId && resolvedPeriodYm) {
-      const { error: delItemErr } = await supabase
-        .from("pulse_contractor_entries")
-        .delete()
-        .eq("client_id", sbCtx.clientId)
-        .eq("outgoing_item_id", p.outgoingItemId)
-        .eq("period_ym", resolvedPeriodYm);
-      if (delItemErr) throw new Error(`Failed clearing contractor entries item ${p.outgoingItemId} ym ${resolvedPeriodYm}: ${delItemErr.message}`);
+      delTasks.push(() =>
+        supabase
+          .from("pulse_contractor_entries")
+          .delete()
+          .eq("client_id", sbCtx.clientId)
+          .eq("outgoing_item_id", p.outgoingItemId)
+          .eq("period_ym", resolvedPeriodYm)
+          .then(({ error: delItemErr }) => {
+            if (delItemErr) throw new Error(`Failed clearing contractor entries item ${p.outgoingItemId} ym ${resolvedPeriodYm}: ${delItemErr.message}`);
+          })
+      );
     }
 
     const cleanNote = String(p.noteStr || "");
@@ -5395,7 +5520,7 @@ export async function syncOutgoingsContractorEntriesForCells_(supabase, sbCtx, y
     const synthColIdx = isInWindowCol ? p.colIdx : 6;
     const valuesGrid = [];
     const formulasGrid = [];
-    valuesGrid[0] = Array.isArray(headerRow) && headerRow.length > 0 ? headerRow : buildOutgoingsHeaderRowFromLookups_(ymLookups);
+    valuesGrid[0] = effectiveHeaderRow;
     if (!isInWindowCol && resolvedPeriodYm) {
       valuesGrid[0] = [...valuesGrid[0]];
       valuesGrid[0][synthColIdx] = resolvedPeriodYm;
@@ -5412,15 +5537,21 @@ export async function syncOutgoingsContractorEntriesForCells_(supabase, sbCtx, y
       accCostFkByExtId,
       colToYm: isInWindowCol ? (ymLookups?.Outgoings?.colToYm || null) : new Map([[synthColIdx, resolvedPeriodYm]]),
     });
-    const entries = rawEntries.map((ent) => ({
-      ...ent,
-      ...(Number.isInteger(p.rowNum) ? {} : { sheet_row_num: null }),
-      ...(isInWindowCol ? {} : { sheet_col_idx: null, period_ym: resolvedPeriodYm }),
-    }));
-    if (entries.length > 0) {
-      const { error: insErr } = await supabase.from("pulse_contractor_entries").insert(entries);
-      if (insErr) throw new Error(`Failed inserting contractor entries row ${p.rowNum} col ${p.colIdx}: ${insErr.message}`);
+    for (const ent of rawEntries) {
+      allEntriesToInsert.push({
+        ...ent,
+        ...(Number.isInteger(p.rowNum) ? {} : { sheet_row_num: null }),
+        ...(isInWindowCol ? {} : { sheet_col_idx: null, period_ym: resolvedPeriodYm }),
+      });
     }
+  }
+
+  for (let i = 0; i < delTasks.length; i += 10) {
+    await Promise.all(delTasks.slice(i, i + 10).map((fn) => fn()));
+  }
+  for (let i = 0; i < allEntriesToInsert.length; i += 200) {
+    const { error: insErr } = await supabase.from("pulse_contractor_entries").insert(allEntriesToInsert.slice(i, i + 200));
+    if (insErr) throw new Error(`Failed inserting contractor entries: ${insErr.message}`);
   }
 }
 
@@ -5433,6 +5564,7 @@ export async function recomputeMakingUpCosNotesForCols_(supabase, sbCtx, ymLooku
     allowClearAllNotesTabs: ["Outgoings"],
     deferBackgroundRecompute: true,
     skipPrimaryRelationalInputsSync: true,
+    deferComparisonRecompute: true,
   });
 
   const isPureEntityOut = resolveStage2WriteMode_(sbCtx) === "pure_entity";
@@ -6057,6 +6189,7 @@ export async function updateOutgoingNoteDirect({
       notesChangedTabs: isOutOfWindowYm ? [] : ["Outgoings"],
       allowClearAllNotesTabs: !isOutOfWindowYm && (!noteStr || cosNoteChanged) ? ["Outgoings"] : [],
       skipPrimaryRelationalInputsSync: true,
+      deferComparisonRecompute: true,
     });
   } else {
     scheduleBackgroundClientRecompute_(sbCtx);
@@ -6338,6 +6471,7 @@ export async function updateOutgoingNotesBatchDirect({
         notesChangedTabs: ["Outgoings"],
         allowClearAllNotesTabs: ["Outgoings"],
         skipPrimaryRelationalInputsSync: true,
+        deferComparisonRecompute: true,
       });
     } else {
       scheduleBackgroundClientRecompute_(sbCtx);
@@ -6601,6 +6735,7 @@ export async function writeOutgoingsExpenseDirect({
     notesChangedTabs: ["Outgoings"],
     allowClearAllNotesTabs: !newNote ? ["Outgoings"] : [],
     skipPrimaryRelationalInputsSync: true,
+    deferComparisonRecompute: true,
   });
 
   return {
@@ -6858,6 +6993,7 @@ export async function updatePartPaidDateDirect({
     await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], {
       notesChangedTabs: ["Confirmed"],
       allowClearAllNotesTabs: ["Confirmed"],
+      deferComparisonRecompute: true,
     });
 
     return {
@@ -7018,6 +7154,7 @@ export async function updatePartPaidDateDirect({
       notesChangedTabs: ["Outgoings"],
       allowClearAllNotesTabs: ["Outgoings"],
       skipPrimaryRelationalInputsSync: true,
+      deferComparisonRecompute: true,
     });
 
     return {
@@ -7295,6 +7432,7 @@ export async function provisionPlCategoryInOutgoingsDirect({
   await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings"], {
     deferBackgroundRecompute: resolvedMasterCtx?.masterMode === "supabase",
     skipPrimaryRelationalInputsSync: true,
+    deferComparisonRecompute: true,
     skipComparisonRecompute: Boolean(options?.skipComparisonRecompute),
   });
 

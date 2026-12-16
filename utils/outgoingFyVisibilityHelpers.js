@@ -402,3 +402,26 @@ export function evaluatePortalOutgoingFyRelevance(
     canPin: !hasActivity && !isPinned && !item?.isSystemRow,
   };
 }
+
+/**
+ * Matches auto-managed Commission phasing outgoing expense categories
+ * (`Commission phasing` and `Commission phasing (Non-delivery)`).
+ * Client- and server-safe so both UI grids and backend engines stay aligned.
+ */
+export function isCommissionPhasingExpenseLabel(name) {
+  const s = String(name || "").trim();
+  if (!s) return false;
+  return /^commission phasing(?:\s*\(non-delivery\))?$/i.test(s);
+}
+
+/**
+ * Returns true if an outgoing/expense row is an auto-managed Commission phasing system row.
+ */
+export function isCommissionPhasingOutgoingRow(row) {
+  if (!row || typeof row !== "object") return false;
+  const rs = row.raw_scalars && typeof row.raw_scalars === "object" ? row.raw_scalars : {};
+  if (row._isCommissionPhasingRow || rs._isCommissionPhasingRow || rs._commissionPhasingBucket) {
+    return true;
+  }
+  return isCommissionPhasingExpenseLabel(row.category ?? row.name ?? "");
+}

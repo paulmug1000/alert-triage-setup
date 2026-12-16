@@ -1422,6 +1422,7 @@ export async function saveEmployeeBonusesBatch({
 
   await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"], {
     notesChangedTabs: syncRes.notesChanged ? ["Salaries"] : [],
+    deferComparisonRecompute: true,
   });
 
   const { invalidateSalariesCache } = await import("./salariesService.js");
@@ -1515,6 +1516,7 @@ export async function updateSingleEmployeeBonus({
 
   await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"], {
     notesChangedTabs: syncRes.notesChanged ? ["Salaries"] : [],
+    deferComparisonRecompute: true,
   });
 
   const { invalidateSalariesCache } = await import("./salariesService.js");
@@ -1596,6 +1598,7 @@ export async function deleteEmployeeBonuses({
   await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"], {
     notesChangedTabs: syncRes.notesChanged ? ["Salaries"] : [],
     ...(syncRes.notesCleared ? { allowClearAllNotesTabs: ["Salaries"] } : {}),
+    deferComparisonRecompute: true,
   });
 
   const { invalidateSalariesCache } = await import("./salariesService.js");

@@ -30,6 +30,7 @@ import {
 import { logPmaActivity } from "./pmaLogger.js";
 import { sanitizeFormulaInput, stripSheetTextEscape } from "./userPermissions.js";
 import { toSheetDateFormat } from "../utils/helpers.js";
+import { isCommissionPhasingExpenseLabel } from "../utils/outgoingFyVisibilityHelpers.js";
 import {
   computeBudgetEmployeeCostPm,
   parseStarterPlDate,
@@ -422,7 +423,7 @@ export async function pullBudgetSetupData({ clientName, masterSheetId }) {
     const row = outgGrid[r] || [];
     const name = String(row[0] || "").trim();
     if (!name) continue;
-    if (/^recharged expenses|^total\b|^non-operating|^profit share/i.test(name)) continue;
+    if (/^recharged expenses|^total\b|^non-operating|^profit share/i.test(name) || isCommissionPhasingExpenseLabel(name)) continue;
     const delRaw = parseYear0Number(row[4]);
     const deliveryPct = round2(delRaw <= 1 && delRaw > 0 ? delRaw * 100 : delRaw);
     const monthlyValues = {};
@@ -793,7 +794,7 @@ export async function saveBudgetSetupData({
       if (insErr) throw new Error(`Failed inserting Budget items: ${insErr.message}`);
     }
 
-    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"]);
+    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], { deferComparisonRecompute: true });
     {
       const { data: nbRec } = await supabase
         .from("pulse_nb_to_find")

@@ -14,6 +14,7 @@
  *     KeyInfo!Q9: CRM Drives ('NA', 'Pipeline', 'PipeAndConf')
  */
 
+import { waitUntil } from "@vercel/functions";
 import { redisClient, scanRedisKeys, ensureRedisConnected } from "./redisClient.js";
 import { invalidateAllClientsRedisKeys } from "./cacheService.js";
 import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive, shouldDualWriteLegacyControlPlaneSheets } from "./supabaseClient.js";
@@ -624,9 +625,12 @@ export async function saveClientSetupConfig({
     console.warn("ClientSetupOverview sync notice:", overviewErr.message);
   }
 
-  import("./clientSheetBridgeService.js")
+  const setupBridgePromise = import("./clientSheetBridgeService.js")
     .then(({ scheduleOutboundSheetBridgeSync }) => scheduleOutboundSheetBridgeSync(clientName, ["KeyInfo"]))
     .catch(() => {});
+  try {
+    waitUntil(setupBridgePromise);
+  } catch {}
 
   return await getClientSetupConfig({ clientName, masterSheetId });
 }
@@ -2322,28 +2326,34 @@ export async function saveMasterKeyInfoSettings(sheets, { masterSheetId, clientN
       clientName: targetClientName,
       persist: true,
     });
-    await Promise.allSettled([
-      import("./relationalMasterService.js").then(({ invalidateClientRelationalMasterCache }) =>
-        invalidateClientRelationalMasterCache(targetClientName)
-      ),
-      import("./nativeMasterComparisonService.js").then(
-        async ({ invalidateClientNativeMasterCompCache, computeAndPersistNativeMasterComparisons }) => {
-          invalidateClientNativeMasterCompCache(targetClientName);
-          if (
-            supaCtx.masterComputeMode === "native" ||
-            supaCtx.masterComputeMode === "shadow" ||
-            supaCtx.comparisonExecMode === "relational"
-          ) {
-            await computeAndPersistNativeMasterComparisons(supaCtx, { source: "db" }).catch(() => {});
-          }
+    await import("./relationalMasterService.js")
+      .then(({ invalidateClientRelationalMasterCache }) => invalidateClientRelationalMasterCache(targetClientName))
+      .catch(() => {});
+    const bgCompPromise = import("./nativeMasterComparisonService.js")
+      .then(async ({ invalidateClientNativeMasterCompCache, computeAndPersistNativeMasterComparisons }) => {
+        invalidateClientNativeMasterCompCache(targetClientName);
+        if (
+          supaCtx.masterComputeMode === "native" ||
+          supaCtx.masterComputeMode === "shadow" ||
+          supaCtx.comparisonExecMode === "relational"
+        ) {
+          await computeAndPersistNativeMasterComparisons(supaCtx, { source: "db" }).catch(() => {});
         }
-      ),
-      import("./clientSheetBridgeService.js").then(({ scheduleOutboundSheetBridgeSync }) => {
-        if (supaCtx.sheetBridgeMode && supaCtx.sheetBridgeMode !== "off") {
-          scheduleOutboundSheetBridgeSync(targetClientName, ["KeyInfo"]);
-        }
-      }),
-    ]);
+      })
+      .catch(() => {});
+    try {
+      waitUntil(bgCompPromise);
+    } catch {}
+    if (supaCtx.sheetBridgeMode && supaCtx.sheetBridgeMode !== "off") {
+      const bgBridgePromise = import("./clientSheetBridgeService.js")
+        .then(({ scheduleOutboundSheetBridgeSync }) =>
+          scheduleOutboundSheetBridgeSync(targetClientName, ["KeyInfo"])
+        )
+        .catch(() => {});
+      try {
+        waitUntil(bgBridgePromise);
+      } catch {}
+    }
     await invalidatePmaClientCache(supaCtx.clientSheetId || null, masterSheetId, ["setup", "settings", "vat", "cash", "views", "dashboard", "performance", "all"]).catch(() => { });
 
     logPmaActivity({

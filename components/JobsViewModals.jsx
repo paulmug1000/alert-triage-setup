@@ -24,6 +24,8 @@ export function JobsViewTopModals({ ctx }) {
     applyDuplicateJob,
     applyRenewalJob,
     cellNoteModalConfig,
+    clientIsJobCosting = false,
+    contractorDayRate = 0,
     crmDrives,
     crmTool,
     crmUnlockPrompt,
@@ -33,6 +35,7 @@ export function JobsViewTopModals({ ctx }) {
     deletingJobKeys,
     deletingJobRealInvoices,
     directCostsEditSlot,
+    effectiveClientCommissionsEnabled = false,
     existingClients,
     filterType,
     getJobKey,
@@ -79,6 +82,7 @@ export function JobsViewTopModals({ ctx }) {
     setTargetJobForMoveDelete,
     showAddJobModal,
     splitEnabled,
+    standardChargeOutRate = 0,
     targetJobForMoveDelete,
   } = ctx;
 
@@ -725,6 +729,10 @@ export function JobsViewTopModals({ ctx }) {
           leadSources={leadSources}
           existingClients={existingClients}
           splitEnabled={splitEnabled}
+          isJobCosting={Boolean(newJobModalInitialData?.isJobCosting || clientIsJobCosting)}
+          standardChargeOutRate={standardChargeOutRate}
+          contractorDayRate={contractorDayRate}
+          commissionsEnabled={effectiveClientCommissionsEnabled}
           initialJobData={newJobModalInitialData}
           onClose={() => {
             setShowAddJobModal(false);

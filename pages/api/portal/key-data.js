@@ -10,7 +10,7 @@ import {
   isContractorCategoryHeader,
   resolveContractorCategoryName,
 } from "../../../utils/contractorCategoriesHelpers.js";
-import { extractOutgoingFyVisibility } from "../../../utils/outgoingFyVisibilityHelpers.js";
+import { extractOutgoingFyVisibility, isCommissionPhasingExpenseLabel, isCommissionPhasingOutgoingRow } from "../../../utils/outgoingFyVisibilityHelpers.js";
 import { extractCrmFieldMappingsFromTki, resolveCrmFieldLocksForClient } from "../../../utils/crmSyncPermissions.js";
 import { loadTenantKeyInfo } from "../../../services/tenantKeyInfoService.js";
 import { extractPayrollTaxTable } from "../../../utils/budgetCalcHelper.js";
@@ -807,10 +807,13 @@ export async function buildPortalKeyDataPayload({
   const crmTool = String(crmToolRows?.[0]?.[0] || "None").trim();
   const crmDrives = String(crmToolRows?.[1]?.[0] || "NA").trim();
   const hasAccountingIntegration = ["xero", "quickbooks", "qb"].some((t) => accountingTool.toLowerCase().includes(t));
-  const commissionsEnabled = Boolean(preloadedRelBundle?.tenantKeyInfo?.key_info_extra?.commissions?.enabled);
+  const commissionsEnabled = Boolean(
+    preloadedRelBundle?.tenantKeyInfo?.key_info_extra?.commissions?.enabled ??
+      preloadedKiCtx?.tki?.key_info_extra?.commissions?.enabled
+  );
   const jobCostingStyleRaw = String(jobCostingRows?.[0]?.[0] || "").trim();
   const isJobCosting = isJobCostingStyle({
-    d11Val: jobCostingStyleRaw,
+    keyInfoD11: jobCostingStyleRaw,
     headers: confirmedRows?.[0] || pipelineRows?.[0] || []
   });
   const jobCostingStyle = isJobCosting ? "JobCosting" : "Standard";
@@ -994,8 +997,9 @@ export async function buildPortalKeyDataPayload({
     }
   }
 
-  const totalHeadcount = salariesList.length;
-  const deliveryHeadcount = salariesList.filter((s) => s.isDelivery).length;
+  const humanSalariesList = salariesList.filter((s) => !s.isSystemCommissionRow);
+  const totalHeadcount = humanSalariesList.length;
+  const deliveryHeadcount = humanSalariesList.filter((s) => s.isDelivery).length;
   const nonDeliveryHeadcount = totalHeadcount - deliveryHeadcount;
   const totalPayroll = salariesList.reduce((acc, s) => acc + s.actualAnnualCost, 0);
 
@@ -1070,7 +1074,7 @@ export async function buildPortalKeyDataPayload({
         paymentTiming,
         deliveryPct,
         isDelivery: deliveryPct === "100%" || (parseFloat(deliveryPct) || 0) > 0,
-        isSystemRow: r === 224 || r === 225,
+        isSystemRow: r === 224 || r === 225 || isCommissionPhasingExpenseLabel(name),
         fyVisibility: extractOutgoingFyVisibility(relOut),
         ...(relOut?.row_type !== undefined
           ? {
@@ -1157,7 +1161,7 @@ export async function buildPortalKeyDataPayload({
         paymentTiming: String(oe.payment_timing || "").trim(),
         deliveryPct,
         isDelivery: deliveryPct === "100%" || (parseFloat(deliveryPct) || 0) > 0,
-        isSystemRow: false,
+        isSystemRow: Boolean(oe.is_system_row) || isCommissionPhasingOutgoingRow(oe),
         fyVisibility: extractOutgoingFyVisibility(oe),
         ...(oe.row_type !== undefined
           ? {

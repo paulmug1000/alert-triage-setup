@@ -1897,6 +1897,7 @@ export async function applyTriageCellUpdatesDirect({
       repackSlots: Boolean(slotType),
       skipCommit: !isLastGroup,
       deferBackgroundRecompute: true,
+      deferComparisonRecompute: false,
       mutateProjectedGridFn: async ({ group, valuesGrid, formulasGrid, appendVirtualChildRow, writeCell }) => {
         const realToVirtual = (rNum) => {
           const v = 2 + Math.max(0, rNum - realParent);
@@ -2602,7 +2603,8 @@ export async function applyTriageSplitInvoiceDirect({
     const canOverrideCrm = Boolean(isAdminCaller || canUserOverrideCrm(sessionUser));
     const promotedEntries = [];
 
-    for (const { promo, pipeJob } of resolvedPromotions) {
+    for (let pIdx = 0; pIdx < resolvedPromotions.length; pIdx++) {
+      const { promo, pipeJob } = resolvedPromotions[pIdx];
       const pRow = parseValidRow_(pipeJob.sheet_row_num);
       const confRes = await confirmPortalJobDirect({
         clientSheetId: sbCtx.clientSheetId || clientSheetId || sbCtx.clientId,
@@ -2615,6 +2617,8 @@ export async function applyTriageSplitInvoiceDirect({
         crmOverrideNote: promo.crmOverrideNote || "",
         userEmail: sessionUser?.email || "",
         userRole: sessionUser?.role || (isAdminCaller ? "Admin" : ""),
+        skipCommit: pIdx < resolvedPromotions.length - 1 || resolvedAllocs.length > 0 || parsedNewJobs.length > 0,
+        deferComparisonRecompute: false,
       });
       if (!confRes?.handled || !confRes?.success) {
         return {
@@ -2716,8 +2720,9 @@ export async function applyTriageSplitInvoiceDirect({
       normalizeKind: "invoice",
       tolerances,
       repackSlots: true,
-      skipCommit: !isLast,
+      skipCommit: !isLast || parsedNewJobs.length > 0,
       deferBackgroundRecompute: true,
+      deferComparisonRecompute: false,
       mutateProjectedGridFn: async ({ group, valuesGrid, formulasGrid, appendVirtualChildRow, writeCell }) => {
         const realToVirtual = (rNum) => 2 + Math.max(0, rNum - realParent);
         const vOrigRow = alloc.targetRowNum
@@ -2873,7 +2878,9 @@ export async function applyTriageSplitInvoiceDirect({
       import("./relationalRetainersService.js"),
     ]);
 
-    for (const nj of parsedNewJobs) {
+    for (let nIdx = 0; nIdx < parsedNewJobs.length; nIdx++) {
+      const nj = parsedNewJobs[nIdx];
+      const isLastNewJob = nIdx === parsedNewJobs.length - 1;
       const isRet = String(nj.projectType || "Project").trim().toLowerCase() === "retainer";
       if (isRet) {
         let retDaysToPay = daysToPay;
@@ -2910,6 +2917,8 @@ export async function applyTriageSplitInvoiceDirect({
             },
           ],
           useJobCostingCols: isJobCostingWriteTab,
+          skipCommit: !isLastNewJob,
+          deferComparisonRecompute: false,
         });
         if (!directFixedCreate?.handled || !directFixedCreate?.success) {
           return {
@@ -2947,6 +2956,8 @@ export async function applyTriageSplitInvoiceDirect({
             ofWhichRechgd: Math.abs(nj.ofWhichRechgd) > 0.005 ? nj.ofWhichRechgd : "",
             costMonth: Math.abs(nj.ofWhichRechgd) > 0.005 ? nj.costMonth : "",
           },
+          skipCommit: !isLastNewJob,
+          deferComparisonRecompute: false,
         });
         if (!directCreateRes?.handled || !directCreateRes?.success) {
           return {

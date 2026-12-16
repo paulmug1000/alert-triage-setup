@@ -263,6 +263,11 @@ export function resolveCrmTabFieldLocks({
         projectCode: false,
         revenue: false,
         directCosts: false,
+        fixedVariable: false,
+        contractorCosts: false,
+        externalCosts: false,
+        propSuccFeePct: false,
+        propSuccFeeRec: false,
         startDate: false,
         endDate: false,
         likelihood: false,
@@ -290,6 +295,11 @@ export function resolveCrmTabFieldLocks({
     projectCode: true,
     revenue: !isBothSidesAutoIgnored_(dashList, crmList, "revenue"),
     directCosts: Boolean(isJobCosting) ? false : !isBothSidesAutoIgnored_(dashList, crmList, "directCosts"),
+    fixedVariable: false,
+    contractorCosts: Boolean(isJobCosting) ? false : !isBothSidesAutoIgnored_(dashList, crmList, "directCosts"),
+    externalCosts: false,
+    propSuccFeePct: false,
+    propSuccFeeRec: false,
     startDate: !isBothSidesAutoIgnored_(dashList, crmList, "startDate"),
     endDate: !isBothSidesAutoIgnored_(dashList, crmList, "endDate"),
     likelihood: isConfirmedTab ? false : !isBothSidesAutoIgnored_(dashList, crmList, "likelihood"),
@@ -355,15 +365,24 @@ export function resolveCrmFieldKeyForCol(tabName, colLetters) {
     case "G":
     case "AM":
       return "endDate";
+    case "H":
+      return "fixedVariable";
     case "I":
     case "AG":
     case "AE":
       return "revenue";
     case "K":
+      return "contractorCosts";
     case "AH":
       return "directCosts";
+    case "Q":
+      return "externalCosts";
     case "R":
       return isConfirmedTab ? "rechargedExpenses" : "other";
+    case "T":
+      return "propSuccFeePct";
+    case "V":
+      return "propSuccFeeRec";
     case "AI":
       return "vat";
     case "AJ":
@@ -392,8 +411,26 @@ export function isCrmJobFieldLocked(job, fieldKey, { crmTool, crmDrives, crmFiel
   if (fieldKey === "vat") return false;
   if (fieldKey === "dateConf" && tabKey === "Confirmed") return false;
   if (fieldKey === "likelihood" && tabKey === "Confirmed") return false;
+  if (
+    fieldKey === "fixedVariable" ||
+    fieldKey === "externalCosts" ||
+    fieldKey === "propSuccFeePct" ||
+    fieldKey === "propSuccFeeRec"
+  ) {
+    return false;
+  }
 
   const lockedMap = crmFieldLocks?.[tabKey]?.lockedFields || null;
+  if (fieldKey === "contractorCosts") {
+    if (Boolean(job?.isJobCosting || job?.rows?.[0]?.isJobCosting)) return false;
+    if (lockedMap && Object.prototype.hasOwnProperty.call(lockedMap, "contractorCosts")) {
+      return Boolean(lockedMap.contractorCosts);
+    }
+    if (lockedMap && Object.prototype.hasOwnProperty.call(lockedMap, "directCosts")) {
+      return Boolean(lockedMap.directCosts);
+    }
+    return true;
+  }
   if (lockedMap && Object.prototype.hasOwnProperty.call(lockedMap, fieldKey)) {
     return Boolean(lockedMap[fieldKey]);
   }

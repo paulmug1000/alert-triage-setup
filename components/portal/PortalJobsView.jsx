@@ -356,6 +356,8 @@ export default function PortalJobsView({
       feeRevenue: revNum,
       rechargedExpenses: rechNum,
       directCosts: dcNum,
+      externalCosts: parseMoney(jobObj?.externalCosts, thousandsSeparator) || 0,
+      isJobCosting: Boolean(jobObj?.isJobCosting || data?.isJobCosting),
       likelihoodPct: likFraction,
     };
   };
@@ -1429,7 +1431,6 @@ export default function PortalJobsView({
     const jobRevNum = parseMoney(jobState?.jobRevenue, thousandsSeparator) || 0;
     const rechExpNum = parseMoney(jobState?.rechargedExpenses, thousandsSeparator) || 0;
     const totalRevNum = jobRevNum + rechExpNum;
-    const isPipeState = String(jobState?.type || "").toLowerCase() === "pipeline";
 
     const rawContractor = String(jobState?.contractorCosts ?? "").trim();
     const hasManualContractor = rawContractor !== "";
@@ -1443,11 +1444,9 @@ export default function PortalJobsView({
     const extCostsNum = parseMoney(jobState?.externalCosts, thousandsSeparator) || 0;
     const succPctRaw = parseFloat(String(jobState?.propSuccFeePct ?? "").replace(/[%,\s]/g, ""));
     const succPct = !isNaN(succPctRaw) ? (succPctRaw > 1 ? succPctRaw / 100 : succPctRaw) : 0;
-    const propSuccFeeAmt = isPipeState ? 0 : Math.max(0, jobRevNum - extCostsNum) * succPct;
+    const propSuccFeeAmt = Math.max(0, jobRevNum - extCostsNum) * succPct;
 
-    const totalDcNum = isPipeState
-      ? (effectiveCommissionsEnabled ? equivContractorCosts : equivContractorCosts + jobRevNum * 0.1)
-      : (equivContractorCosts + extCostsNum + propSuccFeeAmt);
+    const totalDcNum = equivContractorCosts + extCostsNum + propSuccFeeAmt;
 
     return {
       jobRevNum,

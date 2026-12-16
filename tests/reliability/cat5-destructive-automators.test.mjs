@@ -817,9 +817,18 @@ test("F5.8 (Guarded): buildCanonicalJobTabHeaderRow emits exact non-shifted 107/
   const jcPipe = buildCanonicalJobTabHeaderRow("Pipeline", { isJobCosting: true });
   assert.equal(jcPipe[5], "Date job will start");
   assert.equal(jcPipe[6], "Date job will end");
+  assert.equal(jcPipe[7], "Fixed / variable");
   assert.equal(jcPipe[8], "Job revenue");
-  assert.equal(jcPipe[7], "");
-  assert.equal(jcPipe[10], "");
+  assert.equal(jcPipe[10], "Contractor costs");
+  assert.equal(jcPipe[14], "Cont. costs check");
+  assert.equal(jcPipe[16], "External costs");
+  assert.equal(jcPipe[17], "");
+  assert.equal(jcPipe[19], "% prop succ fee");
+  assert.equal(jcPipe[20], "£ prop succ fee");
+  assert.equal(jcPipe[21], "Prop succ. fee rec");
+  assert.equal(jcPipe[27], "Inv no");
+  assert.equal(jcPipe[39], "% likel.");
+  assert.equal(jcPipe[107], "Copied to confirmed tab?");
 
   const calcsGrid = synthesizeJobCalcsGrid({
     tabName: "PipeCalcs",

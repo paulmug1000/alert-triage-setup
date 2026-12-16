@@ -55,6 +55,7 @@ import {
   convertSalariesColMapToSemanticMap,
   splitEntityFormulasAndNotes,
   syncJobBridgeLayoutAfterDirectWrite,
+  syncManyJobBridgeLayoutsAfterDirectWrite,
 } from "./phase8BridgeLayoutService.js";
 import { commitDirectRelationalProjectionToEngine_, resolveStage2WriteMode_ } from "./masterEngineService.js";
 import { loadTenantKeyInfo, computeFyCalendar } from "./tenantKeyInfoService.js";
@@ -1470,6 +1471,7 @@ export async function updateCellNoteDirect({
       notesChangedTabs: ["Outgoings"],
       allowClearAllNotesTabs: !cleanNote ? ["Outgoings"] : [],
       deferBackgroundRecompute: true,
+      deferComparisonRecompute: true,
     });
     return { handled: true, success: true, cleanNote, clientName: sbCtx.clientName, masterSheetId: sbCtx.masterSheetId };
   }
@@ -1586,6 +1588,7 @@ export async function updateCellNoteDirect({
       notesChangedTabs: ["Budget"],
       allowClearAllNotesTabs: !cleanNote ? ["Budget"] : [],
       deferBackgroundRecompute: true,
+      deferComparisonRecompute: true,
     });
     return { handled: true, success: true, cleanNote, clientName: sbCtx.clientName, masterSheetId: sbCtx.masterSheetId };
   }
@@ -1686,6 +1689,7 @@ export async function updateCellNoteDirect({
       notesChangedTabs: ["Salaries"],
       allowClearAllNotesTabs: !cleanNote ? ["Salaries"] : [],
       deferBackgroundRecompute: true,
+      deferComparisonRecompute: true,
     });
     return { handled: true, success: true, cleanNote, clientName: sbCtx.clientName, masterSheetId: sbCtx.masterSheetId };
   }
@@ -1767,6 +1771,7 @@ export async function updateCellNoteDirect({
       notesChangedTabs: ["NBtoFind"],
       allowClearAllNotesTabs: !cleanNote ? ["NBtoFind"] : [],
       deferBackgroundRecompute: true,
+      deferComparisonRecompute: true,
     });
     return { handled: true, success: true, cleanNote, clientName: sbCtx.clientName, masterSheetId: sbCtx.masterSheetId };
   }
@@ -2006,6 +2011,7 @@ export async function updateCellNoteDirect({
       notesChangedTabs: [targetTab],
       allowClearAllNotesTabs: !cleanNote ? [targetTab] : [],
       deferBackgroundRecompute: true,
+      deferComparisonRecompute: true,
     });
     return { handled: true, success: true, cleanNote, clientName: sbCtx.clientName, masterSheetId: sbCtx.masterSheetId };
   }
@@ -2054,6 +2060,7 @@ export async function updateCellNoteDirect({
       notesChangedTabs: ["Cash"],
       allowClearAllNotesTabs: !cleanNote ? ["Cash"] : [],
       deferBackgroundRecompute: true,
+      deferComparisonRecompute: true,
     });
     return { handled: true, success: true, cleanNote, clientName: sbCtx.clientName, masterSheetId: sbCtx.masterSheetId };
   }
@@ -2217,7 +2224,7 @@ export async function addZeroBudgetCategoriesDirect({
     }
   }
 
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"]);
+  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], { deferComparisonRecompute: true });
   return {
     handled: true,
     success: true,
@@ -2443,6 +2450,7 @@ export async function saveCashflowReconCellsDirect({
     structuralRequests,
     sheetGidByTabName: cashTabSheetId ? { Cash: cashTabSheetId } : {},
     skipPrimaryRelationalInputsSync: true,
+    deferComparisonRecompute: true,
   });
 
   let cashRec = projRes?.grids?.Cash || null;
@@ -2952,7 +2960,7 @@ export async function importPayrollMonthDirect({
     }
   }
 
-  const projRes = await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"]);
+  const projRes = await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"], { deferComparisonRecompute: true });
   let updatedSalGrid = projRes?.grids?.Salaries?.values || projRes?.grids?.Salaries?.values_grid || null;
   if (!updatedSalGrid) {
     const { projectRelationalTabForBridge } = await import("./sheetBridge/sheetBridgeProjector.js");
@@ -3143,12 +3151,16 @@ export async function applyExternalSheetJobUpdatesDirect({
   if (fErr) throw new Error(`Failed loading externally linked jobs: ${fErr.message}`);
   const jobById = new Map((jobs || []).map((j) => [j.id, j]));
   const affectedTabs = new Set();
+  const jobIdsByTab = new Map();
+  const pendingUpdates = [];
 
   for (const upd of jobUpdates) {
     const job = jobById.get(upd.jobId);
     if (!job?.id) continue;
     const resolvedTab = String(job.tab_type || "").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed";
     affectedTabs.add(resolvedTab);
+    if (!jobIdsByTab.has(resolvedTab)) jobIdsByTab.set(resolvedTab, []);
+    jobIdsByTab.get(resolvedTab).push(job.id);
 
     const rawScalars = job.raw_scalars && typeof job.raw_scalars === "object" ? { ...job.raw_scalars } : {};
     const customFormulas = job.custom_formulas && typeof job.custom_formulas === "object" ? { ...job.custom_formulas } : {};
@@ -3171,26 +3183,42 @@ export async function applyExternalSheetJobUpdatesDirect({
       tabName: resolvedTab,
     });
 
-    const { error: uErr } = await supabase
-      .from("pulse_jobs")
-      .update({
+    pendingUpdates.push({
+      id: job.id,
+      payload: {
         ...patch,
         raw_scalars: rawScalars,
         custom_formulas: customFormulas,
         field_formulas: sp.fieldFormulas,
         field_notes: sp.fieldNotes,
         updated_at: new Date().toISOString(),
-      })
-      .eq("id", job.id)
-      .eq("client_id", sbCtx.clientId);
-    if (uErr) throw new Error(`Failed updating externally linked job ${job.id}: ${uErr.message}`);
+      },
+    });
+  }
 
-    await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: resolvedTab, jobId: job.id, repackSlots: false });
+  for (let i = 0; i < pendingUpdates.length; i += 8) {
+    const results = await Promise.all(
+      pendingUpdates.slice(i, i + 8).map((u) =>
+        supabase
+          .from("pulse_jobs")
+          .update(u.payload)
+          .eq("id", u.id)
+          .eq("client_id", sbCtx.clientId)
+      )
+    );
+    for (let k = 0; k < results.length; k++) {
+      if (results[k]?.error) {
+        throw new Error(`Failed updating externally linked job ${pendingUpdates[i + k].id}: ${results[k].error.message}`);
+      }
+    }
+  }
+  for (const [resolvedTab, tabJobIds] of jobIdsByTab.entries()) {
+    await syncManyJobBridgeLayoutsAfterDirectWrite(supabase, sbCtx, { tabName: resolvedTab, jobIds: tabJobIds, repackSlots: false });
   }
 
   const tabsArr = [...affectedTabs];
   if (tabsArr.length > 0) {
-    await commitDirectRelationalProjectionToEngine_(sbCtx, tabsArr);
+    await commitDirectRelationalProjectionToEngine_(sbCtx, tabsArr, { deferComparisonRecompute: true });
   }
   return {
     handled: true,
@@ -3267,8 +3295,8 @@ export async function applyBlankCodePipelineMatchesDirect({
     validatedQueue.push({ job, rowNum: hasRow ? rowNum : job.sheet_row_num, projectCode });
   }
 
-  let appliedCount = 0;
-  for (const { job, rowNum, projectCode } of validatedQueue) {
+  const appliedJobIds = [];
+  const pipeUpdTasks = validatedQueue.map(({ job, rowNum, projectCode }) => {
     const safeCode = sanitizeFormulaInput(projectCode);
     const rawScalars = job.raw_scalars && typeof job.raw_scalars === "object" ? { ...job.raw_scalars } : {};
     const customFormulas = job.custom_formulas && typeof job.custom_formulas === "object" ? { ...job.custom_formulas } : {};
@@ -3279,27 +3307,31 @@ export async function applyBlankCodePipelineMatchesDirect({
       record: { ...job, custom_formulas: customFormulas },
       tabName: "Pipeline",
     });
+    return async () => {
+      const { error: updErr } = await supabase
+        .from("pulse_jobs")
+        .update({
+          project_code: safeCode,
+          raw_scalars: rawScalars,
+          custom_formulas: customFormulas,
+          field_formulas: sp.fieldFormulas,
+          field_notes: sp.fieldNotes,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", job.id)
+        .eq("client_id", sbCtx.clientId);
+      if (updErr) throw new Error(`Failed setting project code on Pipeline row ${rowNum}: ${updErr.message}`);
+      appliedJobIds.push(job.id);
+    };
+  });
 
-    const { error: updErr } = await supabase
-      .from("pulse_jobs")
-      .update({
-        project_code: safeCode,
-        raw_scalars: rawScalars,
-        custom_formulas: customFormulas,
-        field_formulas: sp.fieldFormulas,
-        field_notes: sp.fieldNotes,
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", job.id)
-      .eq("client_id", sbCtx.clientId);
-    if (updErr) throw new Error(`Failed setting project code on Pipeline row ${rowNum}: ${updErr.message}`);
-
-    await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: "Pipeline", jobId: job.id, repackSlots: false });
-    appliedCount++;
+  for (let i = 0; i < pipeUpdTasks.length; i += 8) {
+    await Promise.all(pipeUpdTasks.slice(i, i + 8).map((fn) => fn()));
   }
-
-  if (appliedCount > 0) {
-    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Pipeline"]);
+  const appliedCount = appliedJobIds.length;
+  if (appliedJobIds.length > 0) {
+    await syncManyJobBridgeLayoutsAfterDirectWrite(supabase, sbCtx, { tabName: "Pipeline", jobIds: appliedJobIds, repackSlots: false });
+    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Pipeline"], { deferComparisonRecompute: true });
   }
 
   return {

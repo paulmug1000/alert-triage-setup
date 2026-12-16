@@ -741,13 +741,20 @@ export async function commitInboundBridgeMergesDirect({
     await syncRelationalJobCustomFormulasDirect_(ctx, ["Confirmed", "Pipeline"]);
   }
 
+  let recalcRes = null;
   if (inboundAppliedTabs.length > 0) {
-    await recalculateClientPureRelational({
+    recalcRes = await recalculateClientPureRelational({
       clientId: ctx.clientId,
       clientName: ctx.clientName,
       persist: true,
     });
     invalidateClientRelationalFinancialsCache(ctx.clientName);
+  }
+  const commSyncDirtyDomains = Array.isArray(recalcRes?.commSyncDirtyDomains) ? recalcRes.commSyncDirtyDomains : [];
+  const commSyncOutboundTabs = [];
+  for (const d of commSyncDirtyDomains) {
+    if (d === "dir" && !commSyncOutboundTabs.includes("Salaries")) commSyncOutboundTabs.push("Salaries");
+    else if (d === "pl" && !commSyncOutboundTabs.includes("Outgoings")) commSyncOutboundTabs.push("Outgoings");
   }
 
   const compAffectedTabs = inboundAppliedTabs.filter((t) => MASTER_COMP_AFFECTING_TABS.has(t));
@@ -782,5 +789,7 @@ export async function commitInboundBridgeMergesDirect({
   return {
     committedTabs: [...inboundAppliedTabs],
     masterCompRefreshed,
+    commSyncDirtyDomains,
+    commSyncOutboundTabs,
   };
 }

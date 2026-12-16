@@ -479,7 +479,9 @@ export function computeSalariesRollups({
         }
       }
 
-      if (fc.statutoryRecoveryAmount > 0) {
+      const hasManualBaseSalaryOverride =
+        ctx.emp?.raw_scalars?._forecastOverrideMonths?.[mInfo.ym]?.manualBaseSalary !== undefined;
+      if (fc.statutoryRecoveryAmount > 0 && !hasManualBaseSalaryOverride) {
         statutoryRecoveryModelled += fc.statutoryRecoveryAmount;
         deliveryStatutoryRecoveryModelled += fc.statutoryRecoveryAmount * ctx.deliveryPct;
         nonDeliveryStatutoryRecoveryModelled += fc.statutoryRecoveryAmount * (1 - ctx.deliveryPct);

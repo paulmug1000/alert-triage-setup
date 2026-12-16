@@ -4130,8 +4130,9 @@ export function assertTrustedOAuthConnectNavigation(req, res = null) {
 /**
  * Detects whether a Confirmed or Pipeline sheet uses the Extended JobCosting setup style.
  */
-export function isJobCostingStyle({ headers, keyInfoD11 } = {}) {
-  if (String(keyInfoD11 || "").trim().toLowerCase() === "jobcosting") return true;
+export function isJobCostingStyle({ headers, keyInfoD11, d11Val, keyInfoStyle } = {}) {
+  const rawStyle = keyInfoD11 ?? d11Val ?? keyInfoStyle ?? "";
+  if (String(rawStyle).trim().toLowerCase() === "jobcosting") return true;
   if (Array.isArray(headers)) {
     const h5 = String(headers[5] || "").trim().toLowerCase();
     const h8 = String(headers[8] || "").trim().toLowerCase();
@@ -4144,34 +4145,18 @@ export function isJobCostingStyle({ headers, keyInfoD11 } = {}) {
  * Returns 0-indexed column -> formula map for a JobCosting row on Confirmed or Pipeline.
  */
 export function getJobCostingRowFormulasMap(sheetNameOrRowNum, maybeRowNumOrOpts, maybeOpts = {}) {
-  let sheetName = "Confirmed";
   let rowNum = sheetNameOrRowNum;
-  let opts = (typeof maybeRowNumOrOpts === "object" && maybeRowNumOrOpts !== null) ? maybeRowNumOrOpts : maybeOpts;
   if (typeof sheetNameOrRowNum === "string") {
-    sheetName = sheetNameOrRowNum;
     rowNum = maybeRowNumOrOpts;
-    opts = (typeof maybeOpts === "object" && maybeOpts !== null) ? maybeOpts : {};
-  }
-  const commissionsEnabled = Boolean(opts?.commissionsEnabled);
-  if (sheetName === "Confirmed") {
-    return {
-      10: `=M${rowNum}*KeyInfo!$D$13`,
-      12: `=I${rowNum}/KeyInfo!$D$12`,
-      13: `=M${rowNum}*KeyInfo!$D$13`,
-      14: `=N${rowNum}-K${rowNum}`,
-      20: `=(I${rowNum}-Q${rowNum})*T${rowNum}`,
-      32: `=if(I${rowNum}=0,"",I${rowNum})`,
-      33: `=if(K${rowNum}+Q${rowNum}+U${rowNum}=0,"",K${rowNum}+Q${rowNum}+U${rowNum})`,
-      37: `=F${rowNum}`,
-      38: `=G${rowNum}`,
-      40: `=if(AL${rowNum}>AM${rowNum},"Err","")`,
-    };
   }
   return {
-    32: `=I${rowNum}`,
-    33: commissionsEnabled
-      ? `=if(AG${rowNum}="","",((AG${rowNum}/KeyInfo!$D$12)*KeyInfo!$D$13))`
-      : `=if(AG${rowNum}="","",((AG${rowNum}/KeyInfo!$D$12)*KeyInfo!$D$13)+(AG${rowNum}*0.1))`,
+    10: `=M${rowNum}*KeyInfo!$D$13`,
+    12: `=I${rowNum}/KeyInfo!$D$12`,
+    13: `=M${rowNum}*KeyInfo!$D$13`,
+    14: `=N${rowNum}-K${rowNum}`,
+    20: `=(I${rowNum}-Q${rowNum})*T${rowNum}`,
+    32: `=if(I${rowNum}=0,"",I${rowNum})`,
+    33: `=if(K${rowNum}+Q${rowNum}+U${rowNum}=0,"",K${rowNum}+Q${rowNum}+U${rowNum})`,
     37: `=F${rowNum}`,
     38: `=G${rowNum}`,
     40: `=if(AL${rowNum}>AM${rowNum},"Err","")`,
@@ -4252,65 +4237,37 @@ export function buildJobRowClearAndRestorePlan({
       );
       if (shouldClearDD) clearRanges.push(`${sheetName}!DD${r}`);
     } else {
-      if (isConfirmed) {
-        clearRanges.push(
-          `${sheetName}!A${r}:J${r}`,
-          `${sheetName}!L${r}`,
-          `${sheetName}!P${r}:T${r}`,
-          `${sheetName}!V${r}:AF${r}`,
-          `${sheetName}!AI${r}:AK${r}`,
-          `${sheetName}!AN${r}`,
-          `${sheetName}!AP${r}:BJ${r}`,
-          `${sheetName}!BX${r}:CR${r}`
-        );
-      } else {
-        clearRanges.push(
-          `${sheetName}!A${r}:AF${r}`,
-          `${sheetName}!AI${r}:AK${r}`,
-          `${sheetName}!AN${r}`,
-          `${sheetName}!AP${r}:BH${r}`,
-          `${sheetName}!BX${r}:CR${r}`
-        );
-      }
+      clearRanges.push(
+        `${sheetName}!A${r}:J${r}`,
+        `${sheetName}!L${r}`,
+        `${sheetName}!P${r}:T${r}`,
+        `${sheetName}!V${r}:AF${r}`,
+        `${sheetName}!AI${r}:AK${r}`,
+        `${sheetName}!AN${r}`,
+        `${sheetName}!AP${r}:${invRangeSuffix}${r}`,
+        `${sheetName}!BX${r}:CR${r}`
+      );
       if (shouldClearDD) clearRanges.push(`${sheetName}!DD${r}`);
 
-      if (isConfirmed) {
-        restoreData.push(
-          { range: `${sheetName}!K${r}`, values: [[`=M${r}*KeyInfo!$D$13`]] },
-          {
-            range: `${sheetName}!M${r}:O${r}`,
-            values: [[`=I${r}/KeyInfo!$D$12`, `=M${r}*KeyInfo!$D$13`, `=N${r}-K${r}`]],
-          },
-          { range: `${sheetName}!U${r}`, values: [[`=(I${r}-Q${r})*T${r}`]] },
-          {
-            range: `${sheetName}!AG${r}:AH${r}`,
-            values: [
-              [
-                `=if(I${r}=0,"",I${r})`,
-                `=if(K${r}+Q${r}+U${r}=0,"",K${r}+Q${r}+U${r})`,
-              ],
+      restoreData.push(
+        { range: `${sheetName}!K${r}`, values: [[`=M${r}*KeyInfo!$D$13`]] },
+        {
+          range: `${sheetName}!M${r}:O${r}`,
+          values: [[`=I${r}/KeyInfo!$D$12`, `=M${r}*KeyInfo!$D$13`, `=N${r}-K${r}`]],
+        },
+        { range: `${sheetName}!U${r}`, values: [[`=(I${r}-Q${r})*T${r}`]] },
+        {
+          range: `${sheetName}!AG${r}:AH${r}`,
+          values: [
+            [
+              `=if(I${r}=0,"",I${r})`,
+              `=if(K${r}+Q${r}+U${r}=0,"",K${r}+Q${r}+U${r})`,
             ],
-          },
-          { range: `${sheetName}!AL${r}:AM${r}`, values: [[`=F${r}`, `=G${r}`]] },
-          { range: `${sheetName}!AO${r}`, values: [[`=if(AL${r}>AM${r},"Err","")`]] }
-        );
-      } else {
-        restoreData.push(
-          {
-            range: `${sheetName}!AG${r}:AH${r}`,
-            values: [
-              [
-                `=I${r}`,
-                commissionsEnabled
-                  ? `=if(AG${r}="","",((AG${r}/KeyInfo!$D$12)*KeyInfo!$D$13))`
-                  : `=if(AG${r}="","",((AG${r}/KeyInfo!$D$12)*KeyInfo!$D$13)+(AG${r}*0.1))`,
-              ],
-            ],
-          },
-          { range: `${sheetName}!AL${r}:AM${r}`, values: [[`=F${r}`, `=G${r}`]] },
-          { range: `${sheetName}!AO${r}`, values: [[`=if(AL${r}>AM${r},"Err","")`]] }
-        );
-      }
+          ],
+        },
+        { range: `${sheetName}!AL${r}:AM${r}`, values: [[`=F${r}`, `=G${r}`]] },
+        { range: `${sheetName}!AO${r}`, values: [[`=if(AL${r}>AM${r},"Err","")`]] }
+      );
     }
   }
 
@@ -4348,13 +4305,6 @@ export function rewriteRowFormulasToTargetRow(
     }
   }
   if (isJobCosting && targetSheetName) {
-    if (targetSheetName === "Pipeline") {
-      // Clear Confirmed-only columns (H and J..AD) when moving to Pipeline
-      out[7] = "";
-      for (let c = 9; c <= 29; c++) {
-        out[c] = "";
-      }
-    }
     const hasFGI =
       (out[5] !== "" && out[5] !== null && out[5] !== undefined) ||
       (out[6] !== "" && out[6] !== null && out[6] !== undefined) ||
@@ -4363,7 +4313,8 @@ export function rewriteRowFormulasToTargetRow(
       const fMap = getJobCostingRowFormulasMap(targetSheetName, targetRowNum, { commissionsEnabled });
       for (const [colStr, formula] of Object.entries(fMap)) {
         const c = Number(colStr);
-        // Keep custom formula in K (col 10) if one was already entered on that row
+        // Keep custom formula or explicit numeric override in K (col 10) on parent rows
+        if (c === 10 && isParentRow && out[10] !== "" && out[10] !== null && out[10] !== undefined) continue;
         if (c === 10 && typeof out[10] === "string" && out[10].startsWith("=")) continue;
         out[c] = formula;
       }

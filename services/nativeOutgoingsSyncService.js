@@ -100,6 +100,7 @@ export function isValidExpenseCategory_(name) {
   if (!name) return false;
   const str = String(name).trim();
   if (!str) return false;
+  if (isCommissionPhasingCategoryName_(str)) return false;
   const lower = str.toLowerCase();
   if (
     str.startsWith("#") ||

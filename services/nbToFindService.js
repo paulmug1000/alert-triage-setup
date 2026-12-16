@@ -504,6 +504,7 @@ export async function saveNBToFindSettings({
   fyStartYm = "",
   directCostsPercentage, // e.g. "0%", "15%" (Cell A21)
   userEmail,
+  skipCommit = false,
 }) {
   if (!clientSheetId) throw new Error("Client identifier is required.");
 
@@ -514,6 +515,7 @@ export async function saveNBToFindSettings({
     useBudgetForIncomeTargets,
     fyStartYm,
     directCostsPercentage,
+    skipCommit,
   });
   if (directRes?.handled) {
     if (directRes.updated > 0) {
@@ -620,6 +622,7 @@ export async function saveNBToFindMonthlyValues({
   userEmail,
   confirmFormulaOverride = false,
   isSysAdmin = false,
+  skipCommit = false,
 }) {
   if (!clientSheetId) throw new Error("Client identifier is required.");
   const FIELD_TO_ROW = {
@@ -645,6 +648,7 @@ export async function saveNBToFindMonthlyValues({
     cellNotes,
     confirmFormulaOverride,
     isSysAdmin,
+    skipCommit,
   });
   if (directRes?.requiresFormulaOverride) {
     return directRes;
@@ -677,6 +681,9 @@ export async function saveNBToFindMonthlyValues({
       success: true,
       ...(directRes.sheetRow ? { sheetRow: directRes.sheetRow } : {}),
       updated: directRes.updated,
+      affectedTabs: directRes.affectedTabs,
+      notesChanged: Boolean(directRes.notesChanged),
+      allowClearAllNotes: Boolean(directRes.allowClearAllNotes),
     };
   }
 

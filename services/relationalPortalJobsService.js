@@ -143,6 +143,7 @@ function readCrmConfigFromKeyInfoGrid_(keyInfoGrid) {
 }
 
 function buildHeaderColDict_(headerRow, isTargetConfirmed) {
+  const isJc = isJobCostingStyle({ headers: headerRow });
   const headers = (headerRow || []).map((h) => String(h || "").toLowerCase().trim().replace(/\s+/g, " "));
   const colMap = {};
   const cleanColMap = {};
@@ -171,16 +172,16 @@ function buildHeaderColDict_(headerRow, isTargetConfirmed) {
     lead: getColIdx(["lead"], -1),
     dateConfirmed: getColIdx(["date conf", "date originally added to pipeline", "date confirmed", "date added"], 3),
     leadSource: getColIdx(["lead src", "lead source"], 4),
-    jobStartDate: getColIdx(["date job will start"], -1),
-    jobEndDate: getColIdx(["date job will end"], -1),
-    fixedVariable: getColIdx(["fixed / variable"], -1),
-    jobRevenue: getColIdx(["job revenue"], -1),
-    contractorCosts: getColIdx(["contractor costs"], -1),
-    externalCosts: getColIdx(["external costs"], -1),
+    jobStartDate: getColIdx(["date job will start"], isJc ? 5 : -1),
+    jobEndDate: getColIdx(["date job will end"], isJc ? 6 : -1),
+    fixedVariable: getColIdx(["fixed / variable"], isJc ? 7 : -1),
+    jobRevenue: getColIdx(["job revenue"], isJc ? 8 : -1),
+    contractorCosts: getColIdx(["contractor costs"], isJc ? 10 : -1),
+    externalCosts: getColIdx(["external costs"], isJc ? 16 : -1),
     rechargedExpenses: isTargetConfirmed ? getColIdx(["recharged expenses (excl vat)", "rechgd exp", "recharged expenses"], 17) : -1,
-    propSuccFeePct: getColIdx(["% prop succ fee"], -1),
-    propSuccFeeRec: getColIdx(["prop succ. fee rec", "prop succ fee rec"], -1),
-    invNo: getColIdx(["inv no"], -1),
+    propSuccFeePct: getColIdx(["% prop succ fee"], isJc ? 19 : -1),
+    propSuccFeeRec: getColIdx(["prop succ. fee rec", "prop succ fee rec"], isJc ? 21 : -1),
+    invNo: getColIdx(["inv no"], isJc ? 27 : -1),
     splitStr: getColIdx(["revunevensplit", "rev uneven split", "rev_uneven_split", "uneven split"], 30),
     revenue: getColIdx(["revenue (proj total / ongoing pm) - excl vat", "revenue"], 32),
     directCosts: getColIdx(["direct costs (proj total / ongoing pm) - excl vat", "direct costs"], 33),
@@ -307,7 +308,7 @@ function applyParentRowValuesDirect_(rowArray, job, cols, invoiceSlots, expenseS
       if (cols.contractorCosts !== -1 && job.contractorCosts !== undefined) {
         const rawCc = String(job.contractorCosts ?? "").trim();
         if (rawCc === "") {
-          rowArray[cols.contractorCosts] = sheetName === "Confirmed" ? `=M${rowNum}*KeyInfo!$D$13` : "";
+          rowArray[cols.contractorCosts] = `=M${rowNum}*KeyInfo!$D$13`;
         } else if (rawCc.startsWith("=")) {
           rowArray[cols.contractorCosts] = canEnterFormulas ? rawCc : sanitizeFormulaInput(rawCc);
         } else {
@@ -870,7 +871,7 @@ export async function savePortalJobDirect({
   userRole = "",
   skipRecordStageOverride = false,
   skipRecordFieldOverride = false,
-  deferComparisonRecompute = false,
+  deferComparisonRecompute = true,
 }) {
   if (!clientSheetId || !job) return { handled: false };
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
@@ -2211,6 +2212,8 @@ export async function confirmPortalJobDirect({
   userEmail = "",
   userRole = "",
   skipRecordStageOverride = false,
+  skipCommit = false,
+  deferComparisonRecompute = true,
 }) {
   if (!clientSheetId) return { handled: false };
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
@@ -2452,6 +2455,8 @@ export async function confirmPortalJobDirect({
       setDateConf: true,
       preservedExtraFields: pipeJob.extra_fields || null,
       useJobCostingCols: isJobCosting,
+      skipCommit,
+      deferComparisonRecompute,
       addedSource: "promoted",
     });
     if (!varRes.success) {
@@ -2462,9 +2467,8 @@ export async function confirmPortalJobDirect({
         error: varRes.error || "Failed to confirm variable retainer",
       };
     }
-    await markPipelineCopiedHelper_();
-    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Pipeline"]);
     const targetVarNoteJobId = varRes.targetActualJobId || varRes.createdJobIds?.[0] || null;
+    await markPipelineCopiedHelper_();
     if (targetVarNoteJobId) {
       await relinkPulseNotesJobIdDirect_(supabase, sbCtx, pipeJob.id, targetVarNoteJobId);
       const { relinkCommissionsForJobTransition } = await import("./commissionsService.js");
@@ -2472,10 +2476,15 @@ export async function confirmPortalJobDirect({
         supabase,
         clientId: sbCtx.clientId,
         fromJobId: pipeJob.id,
+        fromRetainerSeriesId: pipeJob.retainer_series_id || null,
         toJobId: targetVarNoteJobId,
         toRetainerSeriesId: varRes.retainerSeriesId || null,
         toTabType: "confirmed",
+        clearRetainerSeriesIfAbsent: true,
       }).catch(() => { });
+    }
+    if (!skipCommit) {
+      await commitDirectRelationalProjectionToEngine_(sbCtx, ["Pipeline"], { deferComparisonRecompute });
     }
     relinkNotesForJobChange({
       clientName: sbCtx.clientName || parentClient || "",
@@ -2627,6 +2636,7 @@ export async function confirmPortalJobDirect({
   let finalParentRow = Number(persistConf.savedJob.sheet_row_num || targetParentRow);
   let confirmedChildRows = Array.from({ length: childRowsData.length }, (_, idx) => finalParentRow + 1 + idx);
 
+  let confirmedSeriesId = persistConf.savedJob.retainer_series_id || null;
   if (shouldProvisionRetainer) {
     const provRes = await provisionRetainerChildRowsDirect({
       clientSheetId: sbCtx.clientSheetId || clientSheetId,
@@ -2667,23 +2677,21 @@ export async function confirmPortalJobDirect({
     await repackClientBridgeLayoutMap(sbCtx, { tabNames: ["Confirmed"], recompute: false, forceForOffBridge: true });
   } else {
     if (isRetainer) {
-      await syncFixedRetainerPeriodsAndSeriesDirect_(supabase, sbCtx, {
+      const fixSerSync = await syncFixedRetainerPeriodsAndSeriesDirect_(supabase, sbCtx, {
         tabName: "Confirmed",
         job: persistConf.savedJob,
         invoices: persistConf.persistedInvs,
         expenses: persistConf.persistedExps,
       });
+      if (fixSerSync?.seriesId) confirmedSeriesId = fixSerSync.seriesId;
     }
     await repackClientBridgeLayoutMap(sbCtx, { tabNames: ["Confirmed"], recompute: false, forceForOffBridge: true });
   }
 
-  await markPipelineCopiedHelper_();
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Pipeline", "Confirmed"]);
-
-  // Re-read authoritative parent row after repack
+  // Re-read authoritative parent row & retainer_series_id after repack before relinking commissions and recomputing
   const { data: postConfJob } = await supabase
     .from("pulse_jobs")
-    .select("sheet_row_num, sheet_child_row_count")
+    .select("sheet_row_num, sheet_child_row_count, retainer_series_id")
     .eq("id", persistConf.savedJob.id)
     .eq("client_id", sbCtx.clientId)
     .maybeSingle();
@@ -2691,7 +2699,11 @@ export async function confirmPortalJobDirect({
     finalParentRow = Number(postConfJob.sheet_row_num);
     confirmedChildRows = Array.from({ length: Math.max(0, Number(postConfJob.sheet_child_row_count) || 0) }, (_, idx) => finalParentRow + 1 + idx);
   }
+  if (postConfJob?.retainer_series_id) {
+    confirmedSeriesId = postConfJob.retainer_series_id;
+  }
 
+  await markPipelineCopiedHelper_();
   await relinkPulseNotesJobIdDirect_(supabase, sbCtx, pipeJob.id, persistConf.savedJob.id);
   {
     const { relinkCommissionsForJobTransition } = await import("./commissionsService.js");
@@ -2699,10 +2711,15 @@ export async function confirmPortalJobDirect({
       supabase,
       clientId: sbCtx.clientId,
       fromJobId: pipeJob.id,
+      fromRetainerSeriesId: pipeJob.retainer_series_id || null,
       toJobId: persistConf.savedJob.id,
-      toRetainerSeriesId: persistConf.savedJob.retainer_series_id || null,
+      toRetainerSeriesId: confirmedSeriesId || null,
       toTabType: "confirmed",
+      clearRetainerSeriesIfAbsent: true,
     }).catch(() => { });
+  }
+  if (!skipCommit) {
+    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Pipeline", "Confirmed"], { deferComparisonRecompute });
   }
   relinkNotesForJobChange({
     clientName: sbCtx.clientName || parentClient || "",
@@ -2759,6 +2776,7 @@ export async function unconfirmPortalJobDirect({
   userEmail = "",
   userRole = "",
   skipRecordStageOverride = false,
+  deferComparisonRecompute = true,
 }) {
   if (!clientSheetId) return { handled: false };
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
@@ -3138,16 +3156,18 @@ export async function unconfirmPortalJobDirect({
     addedMetaOverride: buildJobAddedMeta("unconfirmed"),
   });
 
+  let pipeSeriesId = persistPipe.savedJob.retainer_series_id || null;
   if (
     String(persistPipe.savedJob.job_type || "").trim().toLowerCase() === "retainer" &&
     !parseVariableRetainerTag(persistPipe.savedJob.uneven_split)
   ) {
-    await syncFixedRetainerPeriodsAndSeriesDirect_(supabase, sbCtx, {
+    const pipeSerSync = await syncFixedRetainerPeriodsAndSeriesDirect_(supabase, sbCtx, {
       tabName: "Pipeline",
       job: persistPipe.savedJob,
       invoices: persistPipe.persistedInvs,
       expenses: persistPipe.persistedExps,
     });
+    if (pipeSerSync?.seriesId) pipeSeriesId = pipeSerSync.seriesId;
   }
 
   const oldSeriesId = confJob.retainer_series_id;
@@ -3158,9 +3178,11 @@ export async function unconfirmPortalJobDirect({
       supabase,
       clientId: sbCtx.clientId,
       fromJobId: confJob.id,
+      fromRetainerSeriesId: oldSeriesId || null,
       toJobId: persistPipe.savedJob.id,
-      toRetainerSeriesId: persistPipe.savedJob.retainer_series_id || null,
+      toRetainerSeriesId: pipeSeriesId || null,
       toTabType: "pipeline",
+      clearRetainerSeriesIfAbsent: true,
     }).catch(() => { });
   }
   const { error: delConfErr } = await supabase
@@ -3172,8 +3194,7 @@ export async function unconfirmPortalJobDirect({
   await cleanupOrphanFixedSeriesIfUnusedDirect_(supabase, sbCtx, oldSeriesId);
 
   await repackClientBridgeLayoutMap(sbCtx, { tabNames: ["Pipeline", "Confirmed"], recompute: false, forceForOffBridge: true });
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Pipeline", "Confirmed"]);
-
+  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Pipeline", "Confirmed"], { deferComparisonRecompute });
   const { data: postPipeJob } = await supabase
     .from("pulse_jobs")
     .select("sheet_row_num, sheet_child_row_count")

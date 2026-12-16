@@ -3,6 +3,7 @@
  * Universal Math Engine & Deep Dive Aggregation matching client-GAS-scripts/WebApp.html
  */
 import { isNoEndDateSentinel, NO_END_DATE_DISPLAY_LABEL } from "../utils/helpers.js";
+import { isCommissionPhasingExpenseLabel } from "../utils/outgoingFyVisibilityHelpers.js";
 
 /**
  * Normalizes float/formatting artifacts in auto-generated Making up CoS labels
@@ -3088,17 +3089,20 @@ export function buildDeepDiveData({
           Boolean(keyData.outgoings?.reconciledMonths?.[foundY]?.[foundC]) || mList.length > 0;
         const isRechForecast = eNorm === "recharged expenses (forecast)";
         const isRechRecovery = eNorm === "recharged expenses recovery";
-        if (!matchedInMonth && Math.abs(monthAllocAmt) >= 0.01 && ((eNorm.includes("depreciation") && isMonthReconciled) || isRechForecast || isRechRecovery)) {
+        const isCommPhasing = isCommissionPhasingExpenseLabel(eNorm);
+        if (!matchedInMonth && Math.abs(monthAllocAmt) >= 0.01 && ((eNorm.includes("depreciation") && isMonthReconciled) || isRechForecast || isRechRecovery || isCommPhasing)) {
           const lastDayOfMonth = new Date(currDate.getFullYear(), currDate.getMonth() + 1, 0);
           const synthSupplier = isRechForecast
             ? "Recharged expenses forecast (from Confirmed jobs)"
             : isRechRecovery
               ? "Recharged expenses offset (contra recovery)"
-              : "Depreciation (from P&L)";
+              : isCommPhasing
+                ? "Commission phasing (from Commissions)"
+                : "Depreciation (from P&L)";
           categoryTxns.push({
             date: DeepDiveEngine.formatShortDate(lastDayOfMonth),
             supplier: synthSupplier,
-            ref: (isRechForecast || isRechRecovery) ? "System" : "P&L",
+            ref: (isRechForecast || isRechRecovery || isCommPhasing) ? "System" : "P&L",
             net: monthAllocAmt,
             vat: 0,
             gross: monthAllocAmt,
@@ -3689,7 +3693,8 @@ export function buildExpenseCategoryDeepDiveData({
 
   const isRechForecast = targetNorm === "recharged expenses (forecast)";
   const isRechRecovery = targetNorm === "recharged expenses recovery";
-  if (items.length === 0 && (targetNorm.includes("depreciation") || isRechForecast || isRechRecovery) && Math.abs(parsedCellVal) >= 0.01) {
+  const isCommPhasing = isCommissionPhasingExpenseLabel(targetNorm);
+  if (items.length === 0 && (targetNorm.includes("depreciation") || isRechForecast || isRechRecovery || isCommPhasing) && Math.abs(parsedCellVal) >= 0.01) {
     const hdrLabel = periodLabel || outgoingsData.headers?.[yearIndex]?.[monthIndex] || "";
     const hd = DeepDiveEngine.parseHeaderDate(hdrLabel);
     const monthEndStr = hd
@@ -3702,8 +3707,10 @@ export function buildExpenseCategoryDeepDiveData({
         ? "Recharged expenses forecast (from Confirmed jobs)"
         : isRechRecovery
           ? "Recharged expenses offset (contra recovery)"
-          : "Depreciation (from P&L)",
-      ref: (isRechForecast || isRechRecovery) ? "System" : "P&L",
+          : isCommPhasing
+            ? "Commission phasing (from Commissions)"
+            : "Depreciation (from P&L)",
+      ref: (isRechForecast || isRechRecovery || isCommPhasing) ? "System" : "P&L",
       net: parsedCellVal,
       vat: 0,
       gross: parsedCellVal,

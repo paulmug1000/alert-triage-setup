@@ -127,6 +127,7 @@ export async function saveNBToFindSettingsDirect({
   useBudgetForIncomeTargets,
   fyStartYm = "",
   directCostsPercentage,
+  skipCommit = false,
 }) {
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "inputs")) return { handled: false };
@@ -322,8 +323,13 @@ export async function saveNBToFindSettingsDirect({
     .eq("id", existing.id);
   if (error) throw new Error(`Failed updating NBtoFind settings: ${error.message}`);
 
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["NBtoFind", "Dashboard"], { skipPrimaryRelationalInputsSync: true });
-  return { handled: true, success: true, updated };
+  if (!skipCommit) {
+    await commitDirectRelationalProjectionToEngine_(sbCtx, ["NBtoFind", "Dashboard"], {
+      skipPrimaryRelationalInputsSync: true,
+      deferComparisonRecompute: true,
+    });
+  }
+  return { handled: true, success: true, updated, affectedTabs: ["NBtoFind", "Dashboard"] };
 }
 
 export async function saveNBToFindMonthlyValuesDirect({
@@ -336,6 +342,7 @@ export async function saveNBToFindMonthlyValuesDirect({
   confirmFormulaOverride = false,
   isSysAdmin = false,
   thousandsSeparator = null,
+  skipCommit = false,
 }) {
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "inputs")) return { handled: false };
@@ -583,13 +590,26 @@ export async function saveNBToFindMonthlyValuesDirect({
     await recordNonJobFormulaOverrides_(supabase, sbCtx.clientId, "NBtoFind", overridesToRecord);
   }
 
-  await commitDirectRelationalProjectionToEngine_(sbCtx, rowNum === 10 ? ["NBtoFind", "Dashboard"] : ["NBtoFind"], {
-    notesChangedTabs: notesUpdated > 0 ? ["NBtoFind"] : [],
-    allowClearAllNotesTabs:
-      notesUpdated > 0 && Object.values(cellNotes || {}).some((v) => !String(v ?? "")) ? ["NBtoFind"] : [],
-    skipPrimaryRelationalInputsSync: true,
-  });
-  return { handled: true, success: true, sheetRow: rowNum, updated };
+  const nbNotesCleared = Boolean(
+    notesUpdated > 0 && Object.values(cellNotes || {}).some((v) => !String(v ?? ""))
+  );
+  if (!skipCommit) {
+    await commitDirectRelationalProjectionToEngine_(sbCtx, rowNum === 10 ? ["NBtoFind", "Dashboard"] : ["NBtoFind"], {
+      notesChangedTabs: notesUpdated > 0 ? ["NBtoFind"] : [],
+      allowClearAllNotesTabs: nbNotesCleared ? ["NBtoFind"] : [],
+      skipPrimaryRelationalInputsSync: true,
+      deferComparisonRecompute: true,
+    });
+  }
+  return {
+    handled: true,
+    success: true,
+    sheetRow: rowNum,
+    updated,
+    notesChanged: notesUpdated > 0,
+    allowClearAllNotes: nbNotesCleared,
+    affectedTabs: rowNum === 10 ? ["NBtoFind", "Dashboard"] : ["NBtoFind"],
+  };
 }
 
 // ============================================================================
@@ -1017,6 +1037,7 @@ export async function saveCashBatchDirect({
     notesChangedTabs: validNotes.length > 0 ? ["Cash"] : [],
     allowClearAllNotesTabs: validNotes.some((n) => !n.note) ? ["Cash"] : [],
     skipPrimaryRelationalInputsSync: true,
+    deferComparisonRecompute: true,
   });
 
   // Delete stale bank-account breakdowns when Row 36 is edited directly via saveCashBatchDirect
@@ -1395,7 +1416,7 @@ export async function markPipelineCopiedDirect({
   if (error) throw new Error(`Failed updating Pipeline DD${job.sheet_row_num || parsedPipeRow}: ${error.message}`);
 
   await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: "Pipeline", jobId: job.id, repackSlots: false });
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Pipeline"]);
+  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Pipeline"], { deferComparisonRecompute: true });
   return { handled: true, success: true };
 }
 
@@ -1685,6 +1706,7 @@ export async function updatePerformanceInputCellDirect({
   await commitDirectRelationalProjectionToEngine_(sbCtx, ["Performance"], {
     deferBackgroundRecompute: Boolean(deferBackgroundRecompute),
     skipPrimaryRelationalInputsSync: true,
+    deferComparisonRecompute: true,
   });
   return {
     handled: true,

@@ -1013,19 +1013,49 @@ export function matchInvoiceRowByNumberAndRule(rows, invFormatRule = "", invoice
 }
 
 /**
+ * Converts an invoice amount from its document currency into the client's base currency.
+ * QuickBooks stores foreign-currency invoices as native amounts with `currency_rate` as
+ * home-per-foreign (`multiply`), whereas Xero stores foreign-per-home (`divide`).
+ */
+export function convertAccountingInvoiceAmountToBase(
+  amount,
+  { currencyCode = "GBP", baseCurrency = "GBP", currencyRate = 1, accountingTool = "", invoiceType = "" } = {}
+) {
+  const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+  const val = Number(amount) || 0;
+  const cCode = String(currencyCode ?? "GBP").replace(/^'/, "").trim().toUpperCase() || "GBP";
+  const bCode = String(baseCurrency ?? "GBP").replace(/^'/, "").trim().toUpperCase() || "GBP";
+  const rateRaw = parseInvDetailNum_(currencyRate, 1);
+  const rate = rateRaw > 0 ? rateRaw : 1;
+  if (rate === 1 || cCode === bCode) return round2(val);
+  const upperType = String(invoiceType ?? "").replace(/^'/, "").trim().toUpperCase();
+  const isQb =
+    /quickbooks|\bqbo\b/i.test(String(accountingTool || "")) ||
+    upperType === "INVOICE" ||
+    upperType === "CREDITMEMO";
+  return isQb ? round2(val * rate) : round2(val / rate);
+}
+
+/**
  * Normalizes a single `public.accounting_invoices` relational database row into the
  * full invoice detail payload shape used by the UI.
  */
-export function normalizeAccountingInvoiceDbRow(row) {
+export function normalizeAccountingInvoiceDbRow(row, { accountingTool = "", baseCurrency = "GBP" } = {}) {
   if (!row || typeof row !== "object") return null;
   const rateRaw = parseInvDetailNum_(row.currency_rate, 1);
   const currencyRate = rateRaw > 0 ? rateRaw : 1;
   const currencyCode = String(row.currency_code ?? "").replace(/^'/, "").trim().toUpperCase() || "GBP";
   const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
-  const toGbp = (n) => round2((Number(n) || 0) / currencyRate);
-
   const rawType = String(row.invoice_type ?? "").replace(/^'/, "").trim();
   const upperType = rawType.toUpperCase();
+  const toGbp = (n) =>
+    convertAccountingInvoiceAmountToBase(n, {
+      currencyCode,
+      baseCurrency,
+      currencyRate,
+      accountingTool,
+      invoiceType: rawType,
+    });
   const isCreditNoteType = upperType === "ACCRECCREDIT" || upperType === "CREDITMEMO";
   let creditNoteMeta = null;
   const rawMetaCell = Array.isArray(row.raw_row) ? row.raw_row[19] : null;

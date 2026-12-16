@@ -18,6 +18,7 @@
  * ============================================================================
  */
 
+import { waitUntil } from "@vercel/functions";
 import { getSupabaseAdmin } from "../supabaseClient.js";
 import {
   resolveSupabaseSheetContext,
@@ -807,17 +808,22 @@ async function restoreBoundaryCashCarryovers_({
   if (!Array.isArray(ledgerEntries) || ledgerEntries.length === 0) return;
   const nowIso = new Date().toISOString();
   const toRestore = [];
+  const delTasks = [];
   for (const entry of ledgerEntries) {
     if (!entry?.section_key || !entry?.period_ym || !entry?.semantic_line_key) continue;
     if (!entry.existed || !entry.prev_state) {
-      const { error: delErr } = await supabase
-        .from("pulse_cash_adjustments")
-        .delete()
-        .eq("client_id", ctx.clientId)
-        .eq("section_key", entry.section_key)
-        .eq("period_ym", entry.period_ym)
-        .eq("semantic_line_key", entry.semantic_line_key);
-      if (delErr) throw new Error(`Failed removing synthetic cash carryover: ${delErr.message}`);
+      delTasks.push(() =>
+        supabase
+          .from("pulse_cash_adjustments")
+          .delete()
+          .eq("client_id", ctx.clientId)
+          .eq("section_key", entry.section_key)
+          .eq("period_ym", entry.period_ym)
+          .eq("semantic_line_key", entry.semantic_line_key)
+          .then(({ error: delErr }) => {
+            if (delErr) throw new Error(`Failed removing synthetic cash carryover: ${delErr.message}`);
+          })
+      );
     } else {
       const inTarget = newBridgeCal?.monthByYm?.get(entry.period_ym);
       const colIdx = inTarget ? inTarget.index + 1 : null;
@@ -839,6 +845,9 @@ async function restoreBoundaryCashCarryovers_({
       });
     }
   }
+  for (let i = 0; i < delTasks.length; i += 10) {
+    await Promise.all(delTasks.slice(i, i + 10).map((fn) => fn()));
+  }
   if (toRestore.length > 0) {
     const { error: upErr } = await supabase
       .from("pulse_cash_adjustments")
@@ -854,6 +863,7 @@ export async function executeRollClientSheetWindow({
   clientName,
   deltaYears = 1,
   dryRun = true,
+  deferOutboundPush = false,
   actorEmail = "",
 } = {}) {
   if (dryRun !== false) {
@@ -987,27 +997,46 @@ export async function executeRollClientSheetWindow({
     import("../relationalWorkspaceInputsService.js").then(({ invalidateClientYmLookupsCache }) =>
       invalidateClientYmLookupsCache(ctx.clientId)
     ),
-    import("../masterEngineService.js").then(({ invalidateMasterEngineCache }) =>
-      invalidateMasterEngineCache(ctx.clientName, "client", null, { invalidateSheetContext: false })
-    ),
-    import("../nativeMasterComparisonService.js").then(
-      async ({ invalidateClientNativeMasterCompCache, computeAndPersistNativeMasterComparisons }) => {
-        invalidateClientNativeMasterCompCache(ctx.clientName);
-        if (
-          ctx.masterComputeMode === "native" ||
-          ctx.masterComputeMode === "shadow" ||
-          ctx.comparisonExecMode === "relational"
-        ) {
-          await computeAndPersistNativeMasterComparisons(ctx, { source: "db" }).catch(() => {});
-        }
-      }
-    ),
+    import("../masterEngineService.js").then(async ({ invalidateMasterEngineCache, markClientRecentDirectEdit }) => {
+      invalidateMasterEngineCache(ctx.clientName, "client", null, { invalidateSheetContext: false });
+      await markClientRecentDirectEdit(ctx.clientName).catch(() => {});
+    }),
+    import("../nativeMasterComparisonService.js").then(({ invalidateClientNativeMasterCompCache }) => {
+      invalidateClientNativeMasterCompCache(ctx.clientName);
+    }),
   ]);
+
+  const shouldRefreshComp =
+    ctx.masterComputeMode === "native" ||
+    ctx.masterComputeMode === "shadow" ||
+    ctx.comparisonExecMode === "relational";
+  const runDeferredRolloverTasks_ = async () => {
+    if (shouldRefreshComp) {
+      await import("../nativeMasterComparisonService.js")
+        .then(({ computeAndPersistNativeMasterComparisons }) =>
+          computeAndPersistNativeMasterComparisons(ctx, { source: "db" })
+        )
+        .catch(() => {});
+    }
+    if (hasLiveSheet) {
+      return pushSupabaseClientToSheet(ctx.clientName).catch((err) => {
+        console.warn(`[sheetBridgeWindow] Background rollover push failed (${ctx.clientName}):`, err?.message || err);
+        return null;
+      });
+    }
+    return null;
+  };
 
   // 7. Push new 3-FY window out to paired Client Google Sheet & update baseline
   let outboundPush = null;
-  if (hasLiveSheet) {
-    outboundPush = await pushSupabaseClientToSheet(ctx.clientName);
+  if (deferOutboundPush && typeof waitUntil === "function") {
+    try {
+      waitUntil(runDeferredRolloverTasks_());
+    } catch {
+      outboundPush = await runDeferredRolloverTasks_();
+    }
+  } else {
+    outboundPush = await runDeferredRolloverTasks_();
   }
 
   await logPmaActivity({
@@ -1032,6 +1061,7 @@ export async function executeRollClientSheetWindow({
     openingCashCarryValue,
     inboundPreFlush: inboundPreFlush ? { synced: !inboundPreFlush.skipped } : null,
     outboundPushed: Boolean(outboundPush?.ok || outboundPush?.pushed || outboundPush),
+    ...(deferOutboundPush ? { outboundPushScheduled: Boolean(hasLiveSheet) } : {}),
   };
 }
 
@@ -1404,6 +1434,7 @@ export async function executeReanchorClientFinancialYear({
   targetFyStartDate,
   targetSheetFyStartDate = null,
   dryRun = true,
+  deferOutboundPush = false,
   actorEmail = "",
 } = {}) {
   if (dryRun !== false) {
@@ -1631,26 +1662,45 @@ export async function executeReanchorClientFinancialYear({
     import("../relationalWorkspaceInputsService.js").then(({ invalidateClientYmLookupsCache }) =>
       invalidateClientYmLookupsCache(ctx.clientId)
     ),
-    import("../masterEngineService.js").then(({ invalidateMasterEngineCache }) =>
-      invalidateMasterEngineCache(ctx.clientName, "client", null, { invalidateSheetContext: false })
-    ),
-    import("../nativeMasterComparisonService.js").then(
-      async ({ invalidateClientNativeMasterCompCache, computeAndPersistNativeMasterComparisons }) => {
-        invalidateClientNativeMasterCompCache(ctx.clientName);
-        if (
-          ctx.masterComputeMode === "native" ||
-          ctx.masterComputeMode === "shadow" ||
-          ctx.comparisonExecMode === "relational"
-        ) {
-          await computeAndPersistNativeMasterComparisons(ctx, { source: "db" }).catch(() => {});
-        }
-      }
-    ),
+    import("../masterEngineService.js").then(async ({ invalidateMasterEngineCache, markClientRecentDirectEdit }) => {
+      invalidateMasterEngineCache(ctx.clientName, "client", null, { invalidateSheetContext: false });
+      await markClientRecentDirectEdit(ctx.clientName).catch(() => {});
+    }),
+    import("../nativeMasterComparisonService.js").then(({ invalidateClientNativeMasterCompCache }) => {
+      invalidateClientNativeMasterCompCache(ctx.clientName);
+    }),
   ]);
 
+  const shouldRefreshReanchorComp =
+    ctx.masterComputeMode === "native" ||
+    ctx.masterComputeMode === "shadow" ||
+    ctx.comparisonExecMode === "relational";
+  const runDeferredReanchorTasks_ = async () => {
+    if (shouldRefreshReanchorComp) {
+      await import("../nativeMasterComparisonService.js")
+        .then(({ computeAndPersistNativeMasterComparisons }) =>
+          computeAndPersistNativeMasterComparisons(ctx, { source: "db" })
+        )
+        .catch(() => {});
+    }
+    if (hasLiveSheet) {
+      return pushSupabaseClientToSheet(ctx.clientName).catch((err) => {
+        console.warn(`[sheetBridgeWindow] Background FY re-anchor push failed (${ctx.clientName}):`, err?.message || err);
+        return null;
+      });
+    }
+    return null;
+  };
+
   let outboundPush = null;
-  if (hasLiveSheet) {
-    outboundPush = await pushSupabaseClientToSheet(ctx.clientName);
+  if (deferOutboundPush && typeof waitUntil === "function") {
+    try {
+      waitUntil(runDeferredReanchorTasks_());
+    } catch {
+      outboundPush = await runDeferredReanchorTasks_();
+    }
+  } else {
+    outboundPush = await runDeferredReanchorTasks_();
   }
 
   await logPmaActivity({
@@ -1673,6 +1723,7 @@ export async function executeReanchorClientFinancialYear({
     pulseFyStartDate: newPulseCal.fyStartIso,
     previousSheetFyStartDate: oldBridgeCal.fyStartIso,
     sheetFyStartDate: newBridgeCal.fyStartIso,
+    ...(deferOutboundPush ? { outboundPushScheduled: Boolean(hasLiveSheet) } : {}),
     bridgeOffsetYears: preview.targetBridgeOffsetYears,
     openingCashCarryValue: preview.openingCashCarry?.value ?? nextOpeningCash,
     inboundPreFlush: inboundPreFlush ? { synced: !inboundPreFlush.skipped } : null,
@@ -1876,6 +1927,7 @@ export async function reprojectTenantBridgeInputsForCalendarChange({
   const stdMonthlySet = new Set(MONTHLY_48_COLS);
   const nowIso = new Date().toISOString();
 
+  const outgoingUpdateTasks = [];
   for (const item of loadedInputs.outgoingItems || []) {
     if (!item?.id) continue;
     const fromCol = convertColMapToYmMap(item.monthly_amounts || {}, stdColToYm);
@@ -1902,21 +1954,28 @@ export async function reprojectTenantBridgeInputsForCalendarChange({
       JSON.stringify(nextCellNotes) !== JSON.stringify(item.cell_notes || {}) ||
       JSON.stringify(nextCustomF) !== JSON.stringify(item.custom_formulas || {})
     ) {
-      const { error: uErr } = await supabase
-        .from("pulse_outgoing_items")
-        .update({
-          monthly_ym_amounts: mergedYm,
-          monthly_amounts: nextMonthlyAmounts,
-          field_formulas: nextFf,
-          field_notes: nextFn,
-          cell_notes: nextCellNotes,
-          custom_formulas: nextCustomF,
-          updated_at: nowIso,
-        })
-        .eq("id", item.id)
-        .eq("client_id", ctx.clientId);
-      if (uErr) throw new Error(`Failed backfilling outgoing item YYYY-MM: ${uErr.message}`);
+      outgoingUpdateTasks.push(() =>
+        supabase
+          .from("pulse_outgoing_items")
+          .update({
+            monthly_ym_amounts: mergedYm,
+            monthly_amounts: nextMonthlyAmounts,
+            field_formulas: nextFf,
+            field_notes: nextFn,
+            cell_notes: nextCellNotes,
+            custom_formulas: nextCustomF,
+            updated_at: nowIso,
+          })
+          .eq("id", item.id)
+          .eq("client_id", ctx.clientId)
+          .then(({ error: uErr }) => {
+            if (uErr) throw new Error(`Failed backfilling outgoing item YYYY-MM: ${uErr.message}`);
+          })
+      );
     }
+  }
+  for (let i = 0; i < outgoingUpdateTasks.length; i += 10) {
+    await Promise.all(outgoingUpdateTasks.slice(i, i + 10).map((fn) => fn()));
   }
 
   // Budget items (supporting shared rows AND Per-FY `fy_start_ym` rows)
@@ -2092,6 +2151,7 @@ export async function reprojectTenantBridgeInputsForCalendarChange({
     }
   }
 
+  const budgetUpdateTasks = [];
   for (const rb of reprojectedBudgets) {
     const bItem = rb.orig;
     const isPerFyItem = Boolean(rb.fy_start_ym) && isPerFyBudgetSection(bItem.section, Number(bItem.sheet_row_num));
@@ -2129,24 +2189,32 @@ export async function reprojectTenantBridgeInputsForCalendarChange({
       JSON.stringify(rb.nextCellNotes) !== JSON.stringify(bItem.cell_notes || {}) ||
       JSON.stringify(rb.nextCustomF) !== JSON.stringify(bItem.custom_formulas || {})
     ) {
-      const { error: uErr } = await supabase
-        .from("pulse_budget_items")
-        .update({
-          ...(rb.fy_start_ym ? { fy_start_ym: rb.fy_start_ym } : {}),
-          monthly_ym_values: rb.mergedYm,
-          monthly_values: nextMonthlyValues,
-          field_formulas: rb.nextFf,
-          field_notes: rb.nextFn,
-          cell_notes: rb.nextCellNotes,
-          custom_formulas: rb.nextCustomF,
-          updated_at: nowIso,
-        })
-        .eq("id", bItem.id)
-        .eq("client_id", ctx.clientId);
-      if (uErr) throw new Error(`Failed backfilling budget item YYYY-MM: ${uErr.message}`);
+      budgetUpdateTasks.push(() =>
+        supabase
+          .from("pulse_budget_items")
+          .update({
+            ...(rb.fy_start_ym ? { fy_start_ym: rb.fy_start_ym } : {}),
+            monthly_ym_values: rb.mergedYm,
+            monthly_values: nextMonthlyValues,
+            field_formulas: rb.nextFf,
+            field_notes: rb.nextFn,
+            cell_notes: rb.nextCellNotes,
+            custom_formulas: rb.nextCustomF,
+            updated_at: nowIso,
+          })
+          .eq("id", bItem.id)
+          .eq("client_id", ctx.clientId)
+          .then(({ error: uErr }) => {
+            if (uErr) throw new Error(`Failed backfilling budget item YYYY-MM: ${uErr.message}`);
+          })
+      );
     }
   }
+  for (let i = 0; i < budgetUpdateTasks.length; i += 10) {
+    await Promise.all(budgetUpdateTasks.slice(i, i + 10).map((fn) => fn()));
+  }
 
+  const empUpdateTasks = [];
   for (const emp of loadedInputs.employees || []) {
     if (!emp?.id) continue;
     const fromCol = convertSalariesColMapToSemanticMap(emp.monthly_overrides || {}, { colToKey: salColToKey });
@@ -2173,21 +2241,28 @@ export async function reprojectTenantBridgeInputsForCalendarChange({
       JSON.stringify(nextCellNotes) !== JSON.stringify(emp.cell_notes || {}) ||
       JSON.stringify(nextCustomF) !== JSON.stringify(emp.custom_formulas || {})
     ) {
-      const { error: uErr } = await supabase
-        .from("pulse_employees")
-        .update({
-          monthly_ym_overrides: mergedYm,
-          monthly_overrides: nextMonthlyOverrides,
-          field_formulas: nextFf,
-          field_notes: nextFn,
-          cell_notes: nextCellNotes,
-          custom_formulas: nextCustomF,
-          updated_at: nowIso,
-        })
-        .eq("id", emp.id)
-        .eq("client_id", ctx.clientId);
-      if (uErr) throw new Error(`Failed backfilling employee YYYY-MM: ${uErr.message}`);
+      empUpdateTasks.push(() =>
+        supabase
+          .from("pulse_employees")
+          .update({
+            monthly_ym_overrides: mergedYm,
+            monthly_overrides: nextMonthlyOverrides,
+            field_formulas: nextFf,
+            field_notes: nextFn,
+            cell_notes: nextCellNotes,
+            custom_formulas: nextCustomF,
+            updated_at: nowIso,
+          })
+          .eq("id", emp.id)
+          .eq("client_id", ctx.clientId)
+          .then(({ error: uErr }) => {
+            if (uErr) throw new Error(`Failed backfilling employee YYYY-MM: ${uErr.message}`);
+          })
+      );
     }
+  }
+  for (let i = 0; i < empUpdateTasks.length; i += 10) {
+    await Promise.all(empUpdateTasks.slice(i, i + 10).map((fn) => fn()));
   }
 
   if (loadedInputs.nbToFindRow?.id) {
@@ -2333,6 +2408,7 @@ export async function reprojectTenantBridgeInputsForCalendarChange({
     if (nbErr) throw new Error(`Failed backfilling NBtoFind YYYY-MM: ${nbErr.message}`);
   }
 
+  const contractorUpdateTasks = [];
   for (const entry of loadedInputs.contractorEntries || []) {
     if (!entry?.id) continue;
     const existingYm = String(entry.period_ym || "").trim();
@@ -2344,13 +2420,20 @@ export async function reprojectTenantBridgeInputsForCalendarChange({
       ? MONTHLY_48_COLS[newBridgeCal.monthByYm.get(resolvedYm).index]
       : null;
     if (resolvedYm !== existingYm || newColIdx !== entry.sheet_col_idx) {
-      const { error: uErr } = await supabase
-        .from("pulse_contractor_entries")
-        .update({ period_ym: resolvedYm, sheet_col_idx: newColIdx, updated_at: nowIso })
-        .eq("id", entry.id)
-        .eq("client_id", ctx.clientId);
-      if (uErr) throw new Error(`Failed re-indexing contractor entry YYYY-MM: ${uErr.message}`);
+      contractorUpdateTasks.push(() =>
+        supabase
+          .from("pulse_contractor_entries")
+          .update({ period_ym: resolvedYm, sheet_col_idx: newColIdx, updated_at: nowIso })
+          .eq("id", entry.id)
+          .eq("client_id", ctx.clientId)
+          .then(({ error: uErr }) => {
+            if (uErr) throw new Error(`Failed re-indexing contractor entry YYYY-MM: ${uErr.message}`);
+          })
+      );
     }
+  }
+  for (let i = 0; i < contractorUpdateTasks.length; i += 10) {
+    await Promise.all(contractorUpdateTasks.slice(i, i + 10).map((fn) => fn()));
   }
 
   // Re-index Cash adjustments by YYYY-MM (`sheet_col_idx = 1..36` in window, `null` out of window)
@@ -2364,6 +2447,7 @@ export async function reprojectTenantBridgeInputsForCalendarChange({
       : {};
   const nextCashOrigins = { ...prevCashOrigins };
 
+  const cashAdjUpdateTasks = [];
   for (const adj of cashAdjs) {
     if (!adj?.id) continue;
     const existingYm = String(adj.period_ym || "").trim();
@@ -2450,19 +2534,26 @@ export async function reprojectTenantBridgeInputsForCalendarChange({
       nextFormula !== (adj.formula || "") ||
       nextSemFormula !== (adj.semantic_formula || "")
     ) {
-      const { error: uErr } = await supabase
-        .from("pulse_cash_adjustments")
-        .update({
-          period_ym: resolvedYm,
-          sheet_col_idx: nextColIdx,
-          formula: nextFormula,
-          semantic_formula: nextSemFormula,
-          updated_at: nowIso,
-        })
-        .eq("id", adj.id)
-        .eq("client_id", ctx.clientId);
-      if (uErr) throw new Error(`Failed re-indexing cash adjustment YYYY-MM: ${uErr.message}`);
+      cashAdjUpdateTasks.push(() =>
+        supabase
+          .from("pulse_cash_adjustments")
+          .update({
+            period_ym: resolvedYm,
+            sheet_col_idx: nextColIdx,
+            formula: nextFormula,
+            semantic_formula: nextSemFormula,
+            updated_at: nowIso,
+          })
+          .eq("id", adj.id)
+          .eq("client_id", ctx.clientId)
+          .then(({ error: uErr }) => {
+            if (uErr) throw new Error(`Failed re-indexing cash adjustment YYYY-MM: ${uErr.message}`);
+          })
+      );
     }
+  }
+  for (let i = 0; i < cashAdjUpdateTasks.length; i += 10) {
+    await Promise.all(cashAdjUpdateTasks.slice(i, i + 10).map((fn) => fn()));
   }
 
   if (tkiForCash && JSON.stringify(nextCashOrigins) !== JSON.stringify(prevCashOrigins)) {

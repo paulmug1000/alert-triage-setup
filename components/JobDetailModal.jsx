@@ -14,6 +14,8 @@ import ConvertVariableRetainerModal from "./ConvertVariableRetainerModal";
 import InvoiceCostMonthControl from "./InvoiceCostMonthControl";
 import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
 import CrmOverrideUnlockModal from "./CrmOverrideUnlockModal";
+import JobCommissionsModal from "./JobCommissionsModal";
+import { useClientCommissions } from "../hooks/useClientCommissions";
 import {
   canUserOverrideCrm,
   isCrmJobFieldLocked,
@@ -301,6 +303,7 @@ export default function JobDetailModal({
   const [retainerChangeSendDates, setRetainerChangeSendDates] = useState(null);
   const [showConvertVarModal, setShowConvertVarModal] = useState(false);
   const [formulaOverridePrompt, setFormulaOverridePrompt] = useState(null);
+  const [commissionsModalDeal, setCommissionsModalDeal] = useState(null);
   const [draftInvoices, setDraftInvoices] = useState([]);
   const [invoicesModified, setInvoicesModified] = useState(false);
   const [hasRechargedExpenses, setHasRechargedExpenses] = useState(false);
@@ -385,6 +388,18 @@ export default function JobDetailModal({
 
     return { client, clientId };
   }, [target, activeClientsMap]);
+
+  const {
+    data: commissionsData,
+    reload: reloadCommissions,
+    getDealCommissionSummary,
+    getDealAgreements,
+  } = useClientCommissions({
+    clientId: resolvedClientInfo?.clientId || "",
+    clientName: resolvedClientInfo?.client?.clientName || target?.clientName || "",
+    surface: "pma",
+    enabled: Boolean(isOpen && resolvedClientInfo?.clientId && clientJobCostingMeta.commissionsEnabled),
+  });
 
   useEffect(() => {
     if (target?.hasAccountingIntegration !== undefined) {
@@ -905,10 +920,8 @@ export default function JobDetailModal({
     const extCostsNum = parseFloat(String(stripCurrency(externalCostsVal) ?? "").replace(/[£$€,\s]/g, "")) || 0;
     const succPctRaw = parseFloat(String(propSuccFeePctVal ?? "").replace(/[%,\s]/g, ""));
     const succPct = !isNaN(succPctRaw) ? (succPctRaw > 1 ? succPctRaw / 100 : succPctRaw) : 0;
-    const propSuccFeeAmt = isConfirmed ? Math.max(0, jobRevNum - extCostsNum) * succPct : 0;
-    const totalDcNum = isConfirmed
-      ? (equivContractorCosts + extCostsNum + propSuccFeeAmt)
-      : (effectiveCommissionsEnabled ? equivContractorCosts : equivContractorCosts + jobRevNum * 0.1);
+    const propSuccFeeAmt = Math.max(0, jobRevNum - extCostsNum) * succPct;
+    const totalDcNum = equivContractorCosts + extCostsNum + propSuccFeeAmt;
     return {
       equivDays,
       equivContractorCosts,
@@ -2853,7 +2866,7 @@ export default function JobDetailModal({
                           value={jcTotals.totalDcFormatted}
                           readOnly
                           disabled
-                          title={isConfirmed ? "Calculated from contractor costs, external costs, and any proposal success fee" : "Auto-calculated from day rates"}
+                          title="Calculated from contractor costs, external costs, and any proposal success fee"
                           style={{
                             width: "100%", padding: "6px 8px", borderRadius: "5px",
                             border: "1px solid #e2e8f0",
@@ -3015,7 +3028,7 @@ export default function JobDetailModal({
                       )}
                     </div>
 
-                    {isConfirmed && effectiveIsJobCosting && (() => {
+                    {effectiveIsJobCosting && (() => {
                       const existingFeePctNum = parseFloat(String(propSuccFeePctVal ?? "").replace(/[%,\s]/g, "")) || 0;
                       const showLegacyPropSuccFee = !effectiveCommissionsEnabled || existingFeePctNum > 0;
                       const jcFieldLocked = (key) => isFieldLocked(key);
@@ -3566,6 +3579,71 @@ export default function JobDetailModal({
                             )}
                           </div>
                         </div>
+                        );
+                      })()}
+
+                      {Boolean(commissionsData?.settings?.enabled ?? effectiveCommissionsEnabled) && (() => {
+                        const revNumComm = parseFloat(String(stripCurrency(revVal) ?? "").replace(/[£$€,\s]/g, "")) || 0;
+                        const rechNumComm = parseFloat(String(stripCurrency(rechVal) ?? "").replace(/[£$€,\s]/g, "")) || 0;
+                        const dcNumComm = effectiveIsJobCosting
+                          ? jcTotals.totalDcNum
+                          : (parseFloat(String(stripCurrency(directCostsVal) ?? "").replace(/[£$€,\s]/g, "")) || 0);
+                        const likRaw = parseFloat(String(likelihoodVal || "50").replace(/[%,\s]/g, "")) || 0;
+                        const likFrac = isConfirmed ? 1 : Math.max(0, Math.min(1, likRaw > 1 ? likRaw / 100 : likRaw));
+                        const dealTarget = {
+                          jobId: job?.jobUuid || parentRow?.jobUuid || null,
+                          retainerSeriesId: job?.retainerSeriesId || null,
+                          tabType: isConfirmed ? "confirmed" : "pipeline",
+                          isRetainer,
+                          isVariableRetainer: Boolean(job?.isVariableRetainerSeries || job?.isVariableRetainer),
+                          customerName: clientVal || "",
+                          jobName: jobNameVal || "",
+                          projectCode: projectCodeVal || "",
+                          feeRevenue: revNumComm,
+                          rechargedExpenses: rechNumComm,
+                          directCosts: dcNumComm,
+                          externalCosts: effectiveIsJobCosting ? jcTotals.extCostsNum : 0,
+                          isJobCosting: effectiveIsJobCosting,
+                          likelihoodPct: likFrac,
+                        };
+                        const dealAgreements = typeof getDealAgreements === "function" ? getDealAgreements(dealTarget) : [];
+                        const commSummary = typeof getDealCommissionSummary === "function" ? getDealCommissionSummary(dealTarget) : null;
+                        const totalUnweighted = Number(commSummary?.totalUnweightedCommission) || 0;
+                        return (
+                          <div style={{ gridColumn: "span 2", marginTop: "4px", padding: "8px 10px", background: "#f8fafc", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
+                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                              <div>
+                                <div style={{ fontSize: "11px", fontWeight: "700", color: "#334155" }}>Commissions</div>
+                                <div style={{ fontSize: "11px", color: "#64748b" }}>
+                                  {dealAgreements.length > 0
+                                    ? `${dealAgreements.length} ${dealAgreements.length === 1 ? "agreement" : "agreements"} · ${formatCurrency(totalUnweighted)}`
+                                    : "No commissions attached"}
+                                </div>
+                              </div>
+                              {(!isReadOnly || dealAgreements.length > 0) && (
+                                <button
+                                  type="button"
+                                  onClick={() => setCommissionsModalDeal(dealTarget)}
+                                  style={{
+                                    padding: "4px 9px",
+                                    borderRadius: "5px",
+                                    border: dealAgreements.length > 0 ? "1px solid #bae6fd" : "1px solid #cbd5e1",
+                                    background: dealAgreements.length > 0 ? "#f0f9ff" : "#ffffff",
+                                    color: dealAgreements.length > 0 ? "#0369a1" : "#334155",
+                                    fontSize: "11px",
+                                    fontWeight: "600",
+                                    cursor: "pointer"
+                                  }}
+                                >
+                                  {isReadOnly
+                                    ? "View commissions"
+                                    : dealAgreements.length > 0
+                                      ? "Manage commissions"
+                                      : "Add commission"}
+                                </button>
+                              )}
+                            </div>
+                          </div>
                         );
                       })()}
                     </div>
@@ -4971,6 +5049,30 @@ export default function JobDetailModal({
             setReloadTrigger((t) => t + 1);
             if (typeof onJobSaved === "function") onJobSaved({ rowNum: parentRow?.rowNum, subModalSaved: true });
             if (typeof onSaved === "function") onSaved({ rowNum: parentRow?.rowNum, subModalSaved: true });
+          }}
+        />
+      )}
+
+      {commissionsModalDeal && (
+        <JobCommissionsModal
+          key={resolvedClientInfo?.clientId || "none"}
+          isOpen={Boolean(commissionsModalDeal)}
+          onClose={() => setCommissionsModalDeal(null)}
+          surface="pma"
+          clientId={resolvedClientInfo?.clientId || ""}
+          clientName={resolvedClientInfo?.client?.clientName || target?.clientName || ""}
+          deal={commissionsModalDeal}
+          commissionsData={commissionsData}
+          currencySymbol="£"
+          thousandsSeparator=","
+          isReadOnly={Boolean(isReadOnly)}
+          isSysAdmin={isSysAdmin}
+          onSaved={async () => {
+            await reloadCommissions({ silent: true });
+            hasSavedChangesRef.current = true;
+            setReloadTrigger((t) => t + 1);
+            if (typeof onJobSaved === "function") onJobSaved({ rowNum: parentRow?.rowNum, commissionsSaved: true });
+            if (typeof onSaved === "function") onSaved({ rowNum: parentRow?.rowNum, commissionsSaved: true });
           }}
         />
       )}

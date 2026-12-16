@@ -29,6 +29,10 @@ import {
   executeReanchorClientFinancialYear,
 } from "../../../services/sheetBridge/sheetBridgeWindowService.js";
 
+export const config = {
+  maxDuration: 300,
+};
+
 export default async function handler(req, res) {
   res.setHeader("Cache-Control", "private, no-store");
 
@@ -178,6 +182,7 @@ export default async function handler(req, res) {
           targetFyStartDate: cleanTargetFy,
           targetSheetFyStartDate: cleanTargetSheet,
           dryRun,
+          deferOutboundPush: true,
           actorEmail: sessionUser.email || "",
         });
         return res.status(200).json({ success: true, ...result });
@@ -224,6 +229,7 @@ export default async function handler(req, res) {
           clientName: targetName,
           deltaYears: dy,
           dryRun,
+          deferOutboundPush: true,
           actorEmail: sessionUser.email || "",
         });
         return res.status(200).json({ success: true, ...result });

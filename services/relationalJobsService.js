@@ -4478,7 +4478,7 @@ export async function preloadClientRelationalJobsBundle(
     try {
       const { data, error } = await supabase
         .from("tenant_key_info")
-        .select("vat_rate, uneven_split, date_adjustment_rules, no_end_date_retainer_months")
+        .select("vat_rate, uneven_split, date_adjustment_rules, no_end_date_retainer_months, job_costing_style, standard_charge_out_rate, contractor_day_rate, key_info_extra")
         .eq("client_id", ctx.clientId)
         .maybeSingle();
       return error ? null : data || null;
@@ -4649,19 +4649,17 @@ export function buildCanonicalJobTabHeaderRow(tabName = "Confirmed", { isJobCost
   if (isJobCosting) {
     row[5] = "Date job will start";
     row[6] = "Date job will end";
+    row[7] = "Fixed / variable";
     row[8] = "Job revenue";
-    if (!isPipeline) {
-      row[7] = "Fixed / variable";
-      row[10] = "Contractor costs";
-      row[12] = "Equiv no of days in project";
-      row[13] = "Equiv contr costs";
-      row[14] = "Cont. costs check";
-      row[16] = "External costs";
-      row[19] = "% prop succ fee";
-      row[20] = "£ prop succ fee";
-      row[21] = "Prop succ. fee rec";
-      row[27] = "Inv no";
-    }
+    row[10] = "Contractor costs";
+    row[12] = "Equiv no of days in project";
+    row[13] = "Equiv contr costs";
+    row[14] = "Cont. costs check";
+    row[16] = "External costs";
+    row[19] = "% prop succ fee";
+    row[20] = "£ prop succ fee";
+    row[21] = "Prop succ. fee rec";
+    row[27] = "Inv no";
   }
   if (!isPipeline) {
     row[17] = "Recharged expenses (excl VAT)";

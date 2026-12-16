@@ -216,7 +216,10 @@ export function shouldRedirectJobCostingSummaryCol_({
 
   const existingFormula = readFormulaAt_(summaryIdx);
   if (existingFormula) {
-    return isJobCostingSummaryFormula_(colUp, existingFormula);
+    return (
+      isJobCostingSummaryFormula_(colUp, existingFormula) ||
+      (tabName === "Pipeline" && colUp === "AH" && /^=\s*if\s*\(\s*\$?AG\$?\d+\s*=\s*""/i.test(existingFormula))
+    );
   }
   if (hasNonEmptyStaticAt_(summaryIdx, colUp)) {
     return false;
@@ -242,9 +245,6 @@ export function shouldRedirectJobCostingSummaryCol_({
   ].some(([idx, letter]) => hasNonEmptyStaticAt_(idx, letter));
 
   if (!hasAnySummaryJcFormula && !hasAnyJcInput && hasAnyOtherStaticSummary) {
-    return false;
-  }
-  if (tabName === "Pipeline" && colUp === "AH") {
     return false;
   }
   return true;
@@ -277,16 +277,54 @@ export function shouldStampJobCostingFormulaCol_({
     return isJobCostingFormulaColumnFormula_(up, existingF, tabName);
   }
 
-  if (up === "AL") return Boolean(writtenColsParent?.has?.("F"));
-  if (up === "AM") return Boolean(writtenColsParent?.has?.("G"));
-  if (up === "AG") return Boolean(writtenColsParent?.has?.("I"));
+  const isActiveJcRow = Boolean(
+    isBlankNewRow ||
+    writtenColsParent?.has?.("F") ||
+    writtenColsParent?.has?.("G") ||
+    writtenColsParent?.has?.("I") ||
+    writtenColsParent?.has?.("K") ||
+    writtenColsParent?.has?.("Q") ||
+    writtenColsParent?.has?.("T") ||
+    (Array.isArray(valuesRow) && String(valuesRow[8] ?? "").trim() !== "") ||
+    (Array.isArray(formulasRow) &&
+      (isJobCostingFormulaColumnFormula_("AG", formulasRow[32], tabName) ||
+        isJobCostingFormulaColumnFormula_("AH", formulasRow[33], tabName)))
+  );
+
+  if (up === "AL") return Boolean(writtenColsParent?.has?.("F") || (isBlankNewRow && isActiveJcRow));
+  if (up === "AM") return Boolean(writtenColsParent?.has?.("G") || (isBlankNewRow && isActiveJcRow));
+  if (up === "AG") return Boolean(writtenColsParent?.has?.("I") || (isBlankNewRow && isActiveJcRow));
   if (up === "AH") {
-    if (tabName === "Pipeline") {
-      return Boolean(isBlankNewRow && (writtenColsParent?.has?.("I") || writtenColsParent?.has?.("AG")));
-    }
-    return Boolean(writtenColsParent?.has?.("K") || writtenColsParent?.has?.("Q") || writtenColsParent?.has?.("U"));
+    return Boolean(
+      isActiveJcRow &&
+      (isBlankNewRow ||
+        writtenColsParent?.has?.("I") ||
+        writtenColsParent?.has?.("K") ||
+        writtenColsParent?.has?.("Q") ||
+        writtenColsParent?.has?.("T") ||
+        writtenColsParent?.has?.("U"))
+    );
   }
-  return Boolean(isBlankNewRow);
+  const rawAhF = Array.isArray(formulasRow) ? formulasRow[33] : "";
+  const existingAhF = typeof rawAhF === "string" && rawAhF.trim().startsWith("=") ? rawAhF.trim() : "";
+  const existingAhV = Array.isArray(valuesRow) ? valuesRow[33] : "";
+  const hasStaticAh = !existingAhF && existingAhV !== undefined && existingAhV !== null && String(existingAhV).trim() !== "";
+  const wroteJcCostInput = Boolean(
+    writtenColsParent?.has?.("K") ||
+    writtenColsParent?.has?.("Q") ||
+    writtenColsParent?.has?.("T")
+  );
+  if (["K", "M", "N", "O", "U"].includes(up) && !isBlankNewRow && hasStaticAh && !wroteJcCostInput) {
+    return false;
+  }
+  return Boolean(
+    isActiveJcRow &&
+    (isBlankNewRow ||
+      writtenColsParent?.has?.("I") ||
+      writtenColsParent?.has?.("K") ||
+      writtenColsParent?.has?.("Q") ||
+      writtenColsParent?.has?.("T"))
+  );
 }
 
 /**

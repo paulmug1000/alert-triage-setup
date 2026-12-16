@@ -3130,6 +3130,7 @@ export async function recalculateClientPureRelational({
   fyCount = null,
   forwardYearsAfterCurrent = 4,
   dirtyDomains = null,
+  skipCommissionsSync = false,
   readConcurrency = 8,
   writeConcurrency = 4,
 } = {}) {
@@ -3141,6 +3142,7 @@ export async function recalculateClientPureRelational({
   const COMMISSION_TRIGGER_DOMAINS = new Set(["confirmed", "pipeline", "salaries", "outgoings"]);
   const shouldSyncCommissions =
     persist &&
+    !skipCommissionsSync &&
     (!Array.isArray(dirtyDomains) ||
       dirtyDomains.length === 0 ||
       dirtyDomains.some((d) => COMMISSION_TRIGGER_DOMAINS.has(String(d || "").trim().toLowerCase())));

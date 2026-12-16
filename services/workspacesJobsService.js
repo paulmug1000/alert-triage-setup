@@ -1148,7 +1148,7 @@ export async function handleGetAllClientJobs(req, res, sheets) {
         }
 
         const isJobCosting = isJobCostingStyle({
-          d11Val: jobCostingStyle,
+          keyInfoD11: jobCostingStyle,
           headers: confRows?.[0] || pipeRows?.[0] || []
         });
 
@@ -1289,6 +1289,7 @@ export async function handleGetAllClientJobs(req, res, sheets) {
               ...(addedMeta.createdAt ? { createdAt: addedMeta.createdAt } : {}),
               tabName: currentTab,
               status: currentTab,
+              isJobCosting,
               client,
               jobName,
               projectCode: row[2] || "",
@@ -1380,6 +1381,7 @@ export async function handleGetAllClientJobs(req, res, sheets) {
           contractorDayRate,
           splitEnabled,
           splitMethod,
+          commissionsEnabled: Boolean(tkiMeta?.key_info_extra?.commissions?.enabled),
           externalSheetLinkingEnabled: Boolean(shared?.externalSheetLinkingEnabled),
         };
         if (effectiveStage1Mode === "shadow_entity" && preloadedBundle) {
@@ -1803,8 +1805,16 @@ export async function handleUpdateJobField(req, res, sheets) {
       targetRow &&
       (["AG", "AH", "AL", "AM", "I", "K", "F", "G"].includes(targetCol) || (tabName === "Confirmed" && targetCol === "R"));
 
-    const TEXT_JOB_COLS = new Set(["A", "B", "C", "E", "H", "AB", "AE", "AI", "AJ", "AK"]);
+    const TEXT_JOB_COLS = new Set(["A", "B", "C", "E", "H", "V", "AB", "AE", "AI", "AJ", "AK"]);
     const formatJobColForSheet = (colL, v) => {
+      if (String(colL || "").toUpperCase() === "T" && !(typeof v === "string" && v.trim().startsWith("="))) {
+        const trimmedT = String(v ?? "").trim();
+        if (trimmedT === "") return "";
+        let pVal = parseFloat(trimmedT.replace(/[%,\s]/g, ""));
+        if (Number.isNaN(pVal)) return "";
+        if (pVal > 1) pVal = pVal / 100;
+        return pVal;
+      }
       if (TEXT_JOB_COLS.has(colL) && !(typeof v === "string" && v.trim().startsWith("="))) {
         return formatTextForSheetUserEntered(v);
       }
@@ -2619,6 +2629,19 @@ export async function handleUpdateJobFields(req, res, sheets) {
         v = NO_END_DATE_SHEET_VALUE;
       } else if (colUp === "AN") {
         v = normalizeLikelihoodInput(v);
+      } else if (isJobCosting && colUp === "T" && !(typeof v === "string" && v.trim().startsWith("="))) {
+        const trimmedT = String(v ?? "").trim();
+        if (trimmedT === "") {
+          v = "";
+        } else {
+          let pVal = parseFloat(trimmedT.replace(/[%,\s]/g, ""));
+          if (Number.isNaN(pVal)) {
+            v = "";
+          } else {
+            if (pVal > 1) pVal = pVal / 100;
+            v = pVal;
+          }
+        }
       }
       const isParentRowUpdate = !targetRowNum || uRowNum === targetRowNum;
       const { writeCol: resolvedCol } = resolveEffectiveJobWriteCol_({
@@ -2654,7 +2677,7 @@ export async function handleUpdateJobFields(req, res, sheets) {
           }
         }
       }
-      const TEXT_JOB_COLS_MULTI = new Set(["A", "B", "C", "E", "H", "AB", "AE", "AI", "AJ", "AK"]);
+      const TEXT_JOB_COLS_MULTI = new Set(["A", "B", "C", "E", "H", "V", "AB", "AE", "AI", "AJ", "AK"]);
       const sheetCellVal =
         TEXT_JOB_COLS_MULTI.has(writeCol) && !(typeof safeVal === "string" && safeVal.trim().startsWith("="))
           ? formatTextForSheetUserEntered(safeVal)
@@ -3991,18 +4014,26 @@ export async function handleAddNewJob(req, res, sheets) {
         (jobData.contractorCosts !== undefined && String(jobData.contractorCosts).trim() !== "") ||
         (jobData.contractorCosts === undefined && parsedDir > 0);
       if (hasExplicitContractor) {
-        const cVal = jobData.contractorCosts !== undefined ? (parseFloat(jobData.contractorCosts) || 0) : parsedDir;
+        const cVal = jobData.contractorCosts !== undefined
+          ? (parseFloat(String(jobData.contractorCosts).replace(/[£$€,\s]/g, "")) || 0)
+          : parsedDir;
         updateData.push({ range: `${targetTab}!K${targetRow}`, values: [[cVal]] });
       }
       if (jobData.externalCosts !== undefined && String(jobData.externalCosts).trim() !== "") {
-        updateData.push({ range: `${targetTab}!Q${targetRow}`, values: [[parseFloat(jobData.externalCosts) || 0]] });
+        updateData.push({
+          range: `${targetTab}!Q${targetRow}`,
+          values: [[parseFloat(String(jobData.externalCosts).replace(/[£$€,\s]/g, "")) || 0]],
+        });
       }
       if (jobData.propSuccFeePct !== undefined && String(jobData.propSuccFeePct).trim() !== "") {
-        let rVal = parseFloat(String(jobData.propSuccFeeRec).replace(/%/g, ""));
-        if (!isNaN(rVal)) {
-          if (rVal > 1) rVal = rVal / 100;
-          updateData.push({ range: `${targetTab}!V${targetRow}`, values: [[rVal]] });
+        let pVal = parseFloat(String(jobData.propSuccFeePct).replace(/[%,\s]/g, ""));
+        if (!isNaN(pVal)) {
+          if (pVal > 1) pVal = pVal / 100;
+          updateData.push({ range: `${targetTab}!T${targetRow}`, values: [[pVal]] });
         }
+      }
+      if (jobData.propSuccFeeRec !== undefined && String(jobData.propSuccFeeRec).trim() !== "") {
+        updateData.push({ range: `${targetTab}!V${targetRow}`, values: [[formatTextForSheetUserEntered(jobData.propSuccFeeRec || "")]] });
       }
       if (jobData.invNo !== undefined) {
         updateData.push({ range: `${targetTab}!AB${targetRow}`, values: [[formatTextForSheetUserEntered(jobData.invNo || "")]] });

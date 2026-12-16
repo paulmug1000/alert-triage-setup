@@ -23,6 +23,7 @@
  */
 
 import { loadPureAutomatorRepo, syncProjectChildRowExtraFields } from "./relationalAutomatorRepo.js";
+import { isCommissionPhasingExpenseLabel } from "../../utils/outgoingFyVisibilityHelpers.js";
 import { resolvePureAutomatorConfig } from "./pureAutomatorConfigHelpers.js";
 import { acquireSequenceLock, persistRollingExecHistory, releaseSequenceLock } from "./sequenceLockService.js";
 import { auditRetainerInvoicesOnRepo_, detectCollapsedRepoInvoiceInputs_ } from "./pureInvoiceAutomatorService.js";
@@ -343,7 +344,7 @@ function getAllActiveOutgoingItems_(repo) {
       const markerD = String(it.payment_timing || it.raw_scalars?.["3"] || "").trim().toUpperCase();
       if (markerD === "ZERO? -->") return false;
       const nameL = String(it.name || "").trim().toLowerCase();
-      if (nameL === "recharged expenses (forecast)" || nameL === "recharged expenses recovery") return false;
+      if (nameL === "recharged expenses (forecast)" || nameL === "recharged expenses recovery" || isCommissionPhasingExpenseLabel(nameL)) return false;
       return true;
     })
     .sort((a, b) => (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0) || (Number(a.sheet_row_num) || 0) - (Number(b.sheet_row_num) || 0));

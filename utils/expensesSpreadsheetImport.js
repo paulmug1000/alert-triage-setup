@@ -11,6 +11,7 @@ import {
   parseBudgetAmountCell,
   parseBudgetPercentCell,
 } from "./budgetSpreadsheetImport.js";
+import { isCommissionPhasingExpenseLabel } from "./outgoingFyVisibilityHelpers.js";
 
 function round2(n) {
   return Math.round((Number(n) || 0) * 100) / 100;
@@ -64,7 +65,7 @@ export function parseExpenseDeliveryPctCell(raw) {
 
 function isExpenseSummaryOrSkippedLabel(labelNorm) {
   if (!labelNorm) return true;
-  if (labelNorm === "hide" || /^recharged expenses\b/.test(labelNorm)) return true;
+  if (labelNorm === "hide" || /^recharged expenses\b/.test(labelNorm) || isCommissionPhasingExpenseLabel(labelNorm)) return true;
   if (/^(fy\s*)?total(\b|\s)|^subtotal\b|^grand total\b/.test(labelNorm)) return true;
   if (
     /^(gross profit|operating profit|net profit|profit before tax|ebitda|gross margin|operating margin|net margin|profit share|making up cos|budgeted overheads|overheads as %|total cost of sales|total cos|total overheads|total other expenses|total contractors|total salaries|total remuneration|total staff|cost of sales total)/.test(
@@ -374,7 +375,7 @@ export function parseExpensesSpreadsheetRows(
   let existingPopulatedCount = 0;
   for (const exp of existingExpenses || []) {
     const rawCat = String(exp?.category || "").trim();
-    if (!rawCat || exp?.isSystemRow || rawCat.toLowerCase() === "hide" || /^recharged expenses/i.test(rawCat)) {
+    if (!rawCat || exp?.isSystemRow || rawCat.toLowerCase() === "hide" || /^recharged expenses/i.test(rawCat) || isCommissionPhasingExpenseLabel(rawCat)) {
       continue;
     }
     const norm = normalizeMatchKey(rawCat);
@@ -584,7 +585,7 @@ export async function buildExpensesImportTemplateBlob({
   const populatedRows = (existingExpenses || [])
     .filter((exp) => {
       const cat = String(exp?.category || "").trim();
-      return cat && !exp?.isSystemRow && cat.toLowerCase() !== "hide" && !/^recharged expenses/i.test(cat);
+      return cat && !exp?.isSystemRow && cat.toLowerCase() !== "hide" && !/^recharged expenses/i.test(cat) && !isCommissionPhasingExpenseLabel(cat);
     })
     .slice(0, 99)
     .map((exp) => [

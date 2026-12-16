@@ -115,7 +115,7 @@ export async function buildPortalInvoicesPayload({
         relBundleRes.tabHeaders?.Pipeline || (relBundleRes.jobsByTab?.Pipeline || []).length > 0
       );
       const isJobCosting = isJobCostingStyle({
-        d11Val: tki?.job_costing_style || "",
+        keyInfoD11: tki?.job_costing_style || "",
         headers: [],
       });
       confirmedJobs = hasConf
@@ -153,9 +153,11 @@ export async function buildPortalInvoicesPayload({
       const rawAcctRows = (masterBundleRes.accountingInvoices || []).filter(
         (r) => r && String(r.record_kind || "invoice") === "invoice"
       );
+      const accountingTool = String(tki?.accounting_tool || "").trim();
+      const baseCurrency = String(tki?.primary_currency || "GBP").trim() || "GBP";
 
       accountingInvoices = rawAcctRows.map((rec) => {
-        const detail = normalizeAccountingInvoiceDbRow(rec);
+        const detail = normalizeAccountingInvoiceDbRow(rec, { accountingTool, baseCurrency });
         const lineItems = Array.isArray(detail?.lineItems) ? detail.lineItems : [];
         return {
           id: rec.id,

@@ -12,6 +12,7 @@
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
+import { waitUntil } from "@vercel/functions";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import {
   resolveSupabaseSheetContext,
@@ -2372,7 +2373,7 @@ async function refreshReconPlAddsAndNativeMasterPl_(
   supabase,
   ctx,
   updatedPeriodRow,
-  { prependTabMeta = null } = {}
+  { prependTabMeta = null, deferNativeCompRefresh = true } = {}
 ) {
   const [periodMetaRows, cfg] = await Promise.all([
     fetchAllSelectByClientId_(
@@ -2431,7 +2432,24 @@ async function refreshReconPlAddsAndNativeMasterPl_(
       } = await import("./nativeMasterComparisonService.js");
       await syncMasterContextGridsToConfig(ctx, { PLAdds: rebuiltPlAddsGrid });
       invalidateClientNativeMasterCompCache(ctx.clientName);
-      await computeAndPersistNativeMasterComparisons(ctx, { source: "db", domains: ["pl"] });
+      if (deferNativeCompRefresh && typeof waitUntil === "function") {
+        const compPromise = computeAndPersistNativeMasterComparisons(ctx, {
+          source: "db",
+          domains: ["pl"],
+        }).catch((compErr) => {
+          console.warn(
+            `[relationalReconService] Deferred comparison refresh warning (${ctx.clientName}):`,
+            compErr?.message
+          );
+        });
+        try {
+          waitUntil(compPromise);
+        } catch {
+          await compPromise;
+        }
+      } else {
+        await computeAndPersistNativeMasterComparisons(ctx, { source: "db", domains: ["pl"] });
+      }
     } catch (compErr) {
       console.warn(
         `[relationalReconService] Native comparison refresh warning (${ctx.clientName}):`,
@@ -2737,6 +2755,7 @@ async function recomputeCashIfReconReferenced_(supabase, ctx, cleanTabs = null) 
       if (fullCtx?.clientId) {
         await commitDirectRelationalProjectionToEngine_(fullCtx, ["Cash"], {
           skipPrimaryRelationalInputsSync: true,
+          deferComparisonRecompute: true,
         });
       }
     }

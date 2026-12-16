@@ -61,7 +61,7 @@ import { DEFAULT_MATERNITY_POLICY, normalizeMaternityPolicy } from "../utils/sal
 import { loadTenantKeyInfo, computeFyCalendar } from "./tenantKeyInfoService.js";
 import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
 import { fetchExpensesData, parseBudgetMonthHeader } from "./expensesService.js";
-import { evaluatePmaExpenseFyRelevance } from "../utils/outgoingFyVisibilityHelpers.js";
+import { evaluatePmaExpenseFyRelevance, isCommissionPhasingExpenseLabel } from "../utils/outgoingFyVisibilityHelpers.js";
 import {
   isBudgetCellEditable,
   parseCell,
@@ -3127,7 +3127,7 @@ export async function previewPullCurrentExpenses({
     const rn = Number(exp.sheetRow);
     if (Number.isInteger(rn) && (rn < 126 || rn > 224)) continue;
     const name = String(exp.category || "").trim();
-    if (!name || /^recharged expenses/i.test(name) || name.toLowerCase() === "hide") continue;
+    if (!name || /^recharged expenses/i.test(name) || isCommissionPhasingExpenseLabel(name) || name.toLowerCase() === "hide") continue;
     if (!evaluatePmaExpenseFyRelevance(exp, effectiveFyCfg).isRelevant) continue;
 
     const delPct = round2(parseDeliveryFraction_(exp.deliveryPct, exp.isDelivery ? 1 : 0) * 100);
@@ -3478,7 +3478,7 @@ export async function previewPullPrevFyActualExpenses({
       if (exp.is_hidden || exp.is_system_row || rn === 225 || rn === 226 || rn === 238) continue;
       const name = String(exp.name || "").trim();
       const norm = normalizeBudgetCategoryName(name);
-      if (!name || /^recharged expenses/i.test(name) || name.toLowerCase() === "hide") continue;
+      if (!name || /^recharged expenses/i.test(name) || isCommissionPhasingExpenseLabel(name) || name.toLowerCase() === "hide") continue;
       seenNorms.add(norm);
 
       const amtMap = resolveSemanticMonthlyColMap_(exp, "monthly_ym_amounts", "monthly_amounts", ymLookups.Outgoings.ymToCol);
@@ -3683,7 +3683,7 @@ export async function applyPullExpensesToBudget({
 
   for (const item of items) {
     const cleanName = stripSheetTextEscape(String(item?.name || "").trim());
-    if (!cleanName) continue;
+    if (!cleanName || /^recharged expenses/i.test(cleanName) || isCommissionPhasingExpenseLabel(cleanName)) continue;
     const norm = normalizeBudgetCategoryName(cleanName);
     appliedNorms.add(norm);
     const existing = byNorm.get(norm) || null;

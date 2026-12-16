@@ -934,6 +934,7 @@ async function fetchContractorItemsForClient_(supabase, clientId) {
 async function finalizeCategoryMutation_(sbCtx, supabase) {
   await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings", "OutgNotes"], {
     skipPrimaryRelationalInputsSync: true,
+    deferComparisonRecompute: true,
   });
   invalidateMasterEngineCache(sbCtx.clientName, "client");
   await invalidatePmaClientCache(sbCtx.clientSheetId, sbCtx.masterSheetId, ["outgoings"]).catch(() => {});

@@ -27,6 +27,7 @@ import {
   flushImmediateAndScheduleBackgroundClientRecomputes,
   resolveClientSheetIdFromMaster,
   resolveSupabaseSheetContext,
+  commitDirectRelationalProjectionToEngine_,
 } from "./masterEngineService.js";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
@@ -1284,7 +1285,7 @@ async function readConfirmedMetadataRelational_(sbCtx, tki = null) {
       : (buildRelationalFormattedTabRowsFromBundle(bundle, "Confirmed")?.rows || []);
   let headers = Array.isArray(rows[0]) ? rows[0] : [];
   const isJcHint = Boolean(
-    isJobCostingStyle({ keyInfoStyle: tki?.job_costing_style || sbCtx?.metadata?.jobCosting || "" })
+    isJobCostingStyle({ keyInfoD11: tki?.job_costing_style || sbCtx?.metadata?.jobCosting || "" })
   );
   if (headers.length === 0) {
     headers = buildCanonicalJobTabHeaderRow("Confirmed", { isJobCosting: isJcHint });
@@ -1643,6 +1644,8 @@ export async function createInitialRetainerJobs({
         invoiceSendDay: ret.invoiceSendDay || 28,
         initialInvoices,
         useJobCostingCols: meta.isJobCosting,
+        skipCommit: true,
+        deferComparisonRecompute: true,
       });
 
       if (!res?.handled || !res?.success) {
@@ -1657,12 +1660,10 @@ export async function createInitialRetainerJobs({
       }
     }
 
-    await recalculateClientPureRelational({
-      clientId: sbCtx.clientId,
-      clientName: resolvedName,
-      persist: true,
+    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], {
+      deferComparisonRecompute: true,
     }).catch((err) => {
-      console.warn("[initialInvoicesService] recalculateClientPureRelational warning:", err?.message || err);
+      console.warn("[initialInvoicesService] commitDirectRelationalProjectionToEngine_ warning:", err?.message || err);
     });
     await invalidatePmaClientCache(cleanClientId, effectiveMasterId, ["jobs", "invoices", "retainers", "cash", "dashboard"]).catch(() => { });
     await logPmaActivity(null, {
@@ -1911,6 +1912,8 @@ export async function createInitialProjectJobs({
         },
         defaultDaysToPay: inv.daysToPay || 30,
         tolerances: tki?.tolerance_rules || null,
+        skipCommit: true,
+        deferComparisonRecompute: true,
       });
 
       if (!res?.handled || !res?.success) {
@@ -1919,12 +1922,10 @@ export async function createInitialProjectJobs({
       createdRefs.push(inv.resolvedRef);
     }
 
-    await recalculateClientPureRelational({
-      clientId: sbCtx.clientId,
-      clientName: resolvedName,
-      persist: true,
+    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], {
+      deferComparisonRecompute: true,
     }).catch((err) => {
-      console.warn("[initialInvoicesService] recalculateClientPureRelational warning:", err?.message || err);
+      console.warn("[initialInvoicesService] commitDirectRelationalProjectionToEngine_ warning:", err?.message || err);
     });
     await invalidatePmaClientCache(cleanClientId, effectiveMasterId, ["jobs", "invoices", "retainers", "cash", "dashboard"]).catch(() => { });
     await logPmaActivity(null, {

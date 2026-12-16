@@ -8,6 +8,8 @@
  * ============================================================================
  */
 
+import { isCommissionPhasingExpenseLabel } from "../../utils/outgoingFyVisibilityHelpers.js";
+
 if (typeof window !== "undefined") {
   throw new Error(
     "SECURITY VIOLATION: services/utils/plCategoryHelpers.js must never run in browser code."
@@ -124,6 +126,7 @@ export function isInvalidPlExpenseLabel(rawName) {
     lower.startsWith("---") ||
     lower.startsWith("===") ||
     lower.startsWith("recharged expenses") ||
+    isCommissionPhasingExpenseLabel(lower) ||
     lower.startsWith("other expenses -") ||
     lower.includes("depreciation") ||
     STRUCTURAL_PL_HEADERS.has(lower)

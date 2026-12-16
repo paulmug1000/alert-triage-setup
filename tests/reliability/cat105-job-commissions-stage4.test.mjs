@@ -1556,17 +1556,22 @@ test("Cat105.11: extractDirectCostSupplierPayees & loadClientCommissionsPayload 
   );
 });
 
-test("cat105 JobCosting Pipeline formulas omit +10% when commissionsEnabled and preserve legacy formula otherwise", async () => {
+test("cat105 JobCosting Pipeline formulas match Confirmed unified breakdown regardless of commissionsEnabled", async () => {
   const { getJobCostingRowFormulasMap } = await import("../../utils/helpers.js");
   const { ensureJobCostingSemanticFormulasLocal_ } = await import("../../services/automators/pureCrmAutomatorService.js");
 
   const defaultPipe = getJobCostingRowFormulasMap("Pipeline", 10);
   const legacyPipe = getJobCostingRowFormulasMap("Pipeline", 10, { commissionsEnabled: false });
   const commPipe = getJobCostingRowFormulasMap("Pipeline", 10, { commissionsEnabled: true });
+  const confMap = getJobCostingRowFormulasMap("Confirmed", 10);
 
-  assert.equal(defaultPipe[33], '=if(AG10="","",((AG10/KeyInfo!$D$12)*KeyInfo!$D$13)+(AG10*0.1))');
-  assert.equal(legacyPipe[33], '=if(AG10="","",((AG10/KeyInfo!$D$12)*KeyInfo!$D$13)+(AG10*0.1))');
-  assert.equal(commPipe[33], '=if(AG10="","",((AG10/KeyInfo!$D$12)*KeyInfo!$D$13))');
+  assert.deepEqual(defaultPipe, confMap);
+  assert.deepEqual(legacyPipe, confMap);
+  assert.deepEqual(commPipe, confMap);
+  assert.equal(defaultPipe[10], "=M10*KeyInfo!$D$13");
+  assert.equal(defaultPipe[20], "=(I10-Q10)*T10");
+  assert.equal(defaultPipe[32], '=if(I10=0,"",I10)');
+  assert.equal(defaultPipe[33], '=if(K10+Q10+U10=0,"",K10+Q10+U10)');
 
   const legacyJob = {
     semantic_formulas: {
@@ -1574,13 +1579,29 @@ test("cat105 JobCosting Pipeline formulas omit +10% when commissionsEnabled and 
         '=if(@{job.revenue}="","",((@{job.revenue}/@{keyinfo.standard_charge_out_rate})*@{keyinfo.contractor_day_rate})+(@{job.revenue}*0.1))',
     },
   };
-  ensureJobCostingSemanticFormulasLocal_(legacyJob, false, false, { commissionsEnabled: false });
-  assert.match(legacyJob.semantic_formulas.direct_costs, /\*\s*0\.1/);
-
-  ensureJobCostingSemanticFormulasLocal_(legacyJob, false, false, { commissionsEnabled: true });
+  ensureJobCostingSemanticFormulasLocal_(legacyJob, false, false, { isExistingJob: true, commissionsEnabled: false });
   assert.equal(
     legacyJob.semantic_formulas.direct_costs,
-    '=if(@{job.revenue}="","",((@{job.revenue}/@{keyinfo.standard_charge_out_rate})*@{keyinfo.contractor_day_rate}))'
+    '=if(@{job.jc_contractor_costs}+@{job.jc_external_costs}+@{job.jc_prop_succ_fee_amt}=0,"",@{job.jc_contractor_costs}+@{job.jc_external_costs}+@{job.jc_prop_succ_fee_amt})'
+  );
+  assert.equal(
+    legacyJob.semantic_formulas.jc_contractor_costs,
+    "=@{job.jc_equiv_days}*@{keyinfo.contractor_day_rate}"
+  );
+
+  // Manual static contractor cost override on existing Pipeline job must NOT be overwritten
+  const manualOverrideJob = {
+    jc_contractor_costs: 4500,
+    semantic_formulas: {
+      direct_costs:
+        '=if(@{job.revenue}="","",((@{job.revenue}/@{keyinfo.standard_charge_out_rate})*@{keyinfo.contractor_day_rate}))',
+    },
+  };
+  ensureJobCostingSemanticFormulasLocal_(manualOverrideJob, false, false, { isExistingJob: true, commissionsEnabled: true });
+  assert.equal(manualOverrideJob.semantic_formulas.jc_contractor_costs, undefined);
+  assert.equal(
+    manualOverrideJob.semantic_formulas.direct_costs,
+    '=if(@{job.jc_contractor_costs}+@{job.jc_external_costs}+@{job.jc_prop_succ_fee_amt}=0,"",@{job.jc_contractor_costs}+@{job.jc_external_costs}+@{job.jc_prop_succ_fee_amt})'
   );
 });
 
@@ -1864,3 +1885,67 @@ test("cat105 syncClientCommissionsBeforeRecalc treats all months <= maxClosedYm 
   assert.equal(outRow.raw_scalars?._commissionProjectedByYm?.["2026-06"], undefined);
   assert.equal(outRow.field_notes?.["ym:2026-06"], undefined);
 });
+
+test("cat105 isJobCostingStyle detects pure_entity KeyInfo style without headers and unlocks JC breakdown fields under CRM", async () => {
+  const {
+    isJobCostingStyle,
+    buildJobRowClearAndRestorePlan,
+    rewriteRowFormulasToTargetRow,
+  } = await import("../../utils/helpers.js");
+  const { isCrmJobFieldLocked } = await import("../../utils/crmSyncPermissions.js");
+
+  // pure_entity / Beyond the Blueprint regression: headers are empty []
+  assert.equal(isJobCostingStyle({ headers: [], keyInfoD11: "JobCosting" }), true);
+  assert.equal(isJobCostingStyle({ headers: [], d11Val: "JobCosting" }), true);
+  assert.equal(isJobCostingStyle({ headers: [], keyInfoStyle: "JobCosting" }), true);
+  assert.equal(isJobCostingStyle({ headers: [], keyInfoD11: "Standard" }), false);
+
+  // CRM locks must allow editing Job Costing breakdown fields for both Confirmed & Pipeline
+  const jcCrmJob = { tabName: "Pipeline", projectCode: "hs-123", isJobCosting: true, leadSrc: "HubSpot" };
+  assert.equal(isCrmJobFieldLocked(jcCrmJob, "revenue", { crmTool: "HubSpot", crmDrives: "Pipe & Conf" }), true);
+  for (const fieldKey of ["fixedVariable", "contractorCosts", "externalCosts", "propSuccFeePct", "propSuccFeeRec"]) {
+    assert.equal(
+      isCrmJobFieldLocked(jcCrmJob, fieldKey, { crmTool: "HubSpot", crmDrives: "Pipe & Conf" }),
+      false,
+      `${fieldKey} must remain editable on Job Costing CRM deals`
+    );
+  }
+
+  // Confirmed <-> Pipeline Job Costing clear/restore/rewrite preserves H, K, Q, T, V without wiping H..AD
+  const confirmedRow = new Array(42).fill("");
+  confirmedRow[5] = "01/05/2026";
+  confirmedRow[6] = "31/05/2026";
+  confirmedRow[7] = "Variable";
+  confirmedRow[8] = 10000;
+  confirmedRow[10] = 3500;
+  confirmedRow[16] = 1200;
+  confirmedRow[19] = 0.1;
+  confirmedRow[21] = "Alex";
+  confirmedRow[32] = '=if(I5=0,"",I5)';
+  confirmedRow[33] = '=if(K5+Q5+U5=0,"",K5+Q5+U5)';
+
+  const toPipePlan = buildJobRowClearAndRestorePlan({
+    sheetName: "Pipeline",
+    rowNums: [12],
+    isJobCosting: true,
+  });
+  assert.ok(toPipePlan.clearRanges.includes("Pipeline!A12:J12"));
+  assert.ok(toPipePlan.clearRanges.includes("Pipeline!P12:T12"));
+  assert.equal(
+    toPipePlan.restoreData.find((d) => d.range === "Pipeline!AG12:AH12")?.values?.[0]?.[1],
+    '=if(K12+Q12+U12=0,"",K12+Q12+U12)'
+  );
+  assert.equal(
+    toPipePlan.restoreData.find((d) => d.range === "Pipeline!U12")?.values?.[0]?.[0],
+    "=(I12-Q12)*T12"
+  );
+
+  const migratedRow = rewriteRowFormulasToTargetRow(confirmedRow, 5, 12, "Pipeline", true, true);
+  assert.equal(migratedRow[7], "Variable");
+  assert.equal(migratedRow[10], 3500);
+  assert.equal(migratedRow[16], 1200);
+  assert.equal(migratedRow[19], 0.1);
+  assert.equal(migratedRow[21], "Alex");
+  assert.equal(migratedRow[33], '=if(K12+Q12+U12=0,"",K12+Q12+U12)');
+});
+

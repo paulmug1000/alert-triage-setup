@@ -2968,7 +2968,7 @@ async function saveClientSettingsRelational_({
       jobs.jobCostingStyle !== undefined
     ) {
       const { syncRelationalJobCustomFormulasDirect_ } = await import("./relationalJobFormulaSyncService.js");
-      await syncRelationalJobCustomFormulasDirect_(sbCtx, ["Confirmed", "Pipeline"]);
+      await syncRelationalJobCustomFormulasDirect_(sb, sbCtx, ["Confirmed", "Pipeline"]);
     }
     await recalculateClientPureRelational({
       clientId: sbCtx.clientId,

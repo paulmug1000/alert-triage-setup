@@ -228,7 +228,16 @@ export default function JobCommissionsModal({
           if (deal.jobId && d.jobId === deal.jobId) return true;
           return false;
         }) || null;
-      return matched ? { ...deal, ...matched } : deal;
+      return matched
+        ? {
+            ...matched,
+            ...deal,
+            dealKey: matched.dealKey || deal.dealKey,
+            commissions: matched.commissions ?? deal.commissions,
+            isJobCosting: deal.isJobCosting ?? matched.isJobCosting,
+            externalCosts: deal.externalCosts ?? matched.externalCosts,
+          }
+        : deal;
     }
     if (!selectedDealKey) return null;
     return availableDeals.find((d) => d.dealKey === selectedDealKey) || null;

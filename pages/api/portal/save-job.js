@@ -336,7 +336,7 @@ function applyParentRowValues(rowArray, job, cols, invoiceSlots, expenseSlots, o
       if (cols.contractorCosts !== -1 && job.contractorCosts !== undefined) {
         const rawCc = String(job.contractorCosts ?? "").trim();
         if (rawCc === "") {
-          rowArray[cols.contractorCosts] = sheetName === "Confirmed" ? `=M${rowNum}*KeyInfo!$D$13` : "";
+          rowArray[cols.contractorCosts] = `=M${rowNum}*KeyInfo!$D$13`;
         } else if (rawCc.startsWith("=")) {
           rowArray[cols.contractorCosts] = canEnterFormulas ? rawCc : sanitizeFormulaInput(rawCc);
         } else {
@@ -876,6 +876,8 @@ export default async function handler(req, res) {
       return fallbackIdx;
     };
 
+    const isJcCols = isJobCostingStyle({ headers: headerResp.data?.values?.[0] || [] });
+
     // Exact dictionary column mapping with standard schema fallback offsets
     const cols = {
       client: getColIdx(["client"], 0),
@@ -884,16 +886,16 @@ export default async function handler(req, res) {
       lead: getColIdx(["lead"], -1),
       dateConfirmed: getColIdx(["date conf", "date originally added to pipeline", "date confirmed", "date added"], 3),
       leadSource: getColIdx(["lead src", "lead source"], 4),
-      jobStartDate: getColIdx(["date job will start"], -1),
-      jobEndDate: getColIdx(["date job will end"], -1),
-      fixedVariable: getColIdx(["fixed / variable"], -1),
-      jobRevenue: getColIdx(["job revenue"], -1),
-      contractorCosts: getColIdx(["contractor costs"], -1),
-      externalCosts: getColIdx(["external costs"], -1),
+      jobStartDate: getColIdx(["date job will start"], isJcCols ? 5 : -1),
+      jobEndDate: getColIdx(["date job will end"], isJcCols ? 6 : -1),
+      fixedVariable: getColIdx(["fixed / variable"], isJcCols ? 7 : -1),
+      jobRevenue: getColIdx(["job revenue"], isJcCols ? 8 : -1),
+      contractorCosts: getColIdx(["contractor costs"], isJcCols ? 10 : -1),
+      externalCosts: getColIdx(["external costs"], isJcCols ? 16 : -1),
       rechargedExpenses: isTargetConfirmed ? getColIdx(["recharged expenses (excl vat)", "rechgd exp", "recharged expenses"], 17) : -1,
-      propSuccFeePct: getColIdx(["% prop succ fee"], -1),
-      propSuccFeeRec: getColIdx(["prop succ. fee rec", "prop succ fee rec"], -1),
-      invNo: getColIdx(["inv no"], -1),
+      propSuccFeePct: getColIdx(["% prop succ fee"], isJcCols ? 19 : -1),
+      propSuccFeeRec: getColIdx(["prop succ. fee rec", "prop succ fee rec"], isJcCols ? 21 : -1),
+      invNo: getColIdx(["inv no"], isJcCols ? 27 : -1),
       splitStr: getColIdx(["revunevensplit", "rev uneven split", "rev_uneven_split", "uneven split"], 30),
       revenue: getColIdx(["revenue (proj total / ongoing pm) - excl vat", "revenue"], 32),
       directCosts: getColIdx(["direct costs (proj total / ongoing pm) - excl vat", "direct costs"], 33),

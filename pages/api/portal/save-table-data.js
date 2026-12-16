@@ -8,7 +8,7 @@ import { logPulseActivity } from "../../../services/pulseLogger.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms, normalizeLocalizedNumericString_ } from "../../../utils/helpers.js";
 import { flushImmediateAndScheduleBackgroundClientRecomputes } from "../../../services/masterEngineService.js";
 import { fetchOutgoingsReconciledColLetters } from "../../../services/expensesService.js";
-import { saveTableDataDirect } from "../../../services/relationalWorkspaceService.js";
+import { saveTableDataDirect, commitTableDataBatchDirect } from "../../../services/relationalWorkspaceService.js";
 import { loadTenantKeyInfo } from "../../../services/tenantKeyInfoService.js";
 
 function colIdxToLetter_(idx) {
@@ -331,6 +331,7 @@ export default async function handler(req, res) {
           confirmFormulaOverride: Boolean(req.body?.confirmFormulaOverride),
           isSysAdmin: Boolean(sessionUser?.isAdmin),
           thousandsSeparator: tenantThousandsSep,
+          skipCommit: hasEntityWrites,
         })
       : { handled: true };
     if (directRes?.requiresFormulaOverride || directRes?.success === false) {
@@ -338,6 +339,10 @@ export default async function handler(req, res) {
     }
 
     let entityWriteCount = 0;
+    const batchCommitTabs = new Set(Array.isArray(directRes?.affectedTabs) ? directRes.affectedTabs : []);
+    const batchNotesChangedTabs = new Set();
+    const batchAllowClearAllNotesTabs = new Set();
+    let entityDirectWritten = false;
     if (hasEntityWrites) {
       if (canonicalSheetName === "Outgoings") {
         const {
@@ -408,9 +413,15 @@ export default async function handler(req, res) {
               confirmFormulaOverride: Boolean(req.body?.confirmFormulaOverride),
               isSysAdmin: Boolean(sessionUser?.isAdmin),
               thousandsSeparator: tenantThousandsSep,
+              returnGrid: false,
+              skipCommit: true,
             });
             if (divRes?.requiresFormulaOverride || divRes?.success === false) {
               return res.status(divRes.statusCode || 409).json(divRes);
+            }
+            if (divRes?.handled) {
+              entityDirectWritten = true;
+              batchCommitTabs.add("Outgoings");
             }
             entityWriteCount += Math.max(1, Object.keys(safeMonthly).length + (ew.deliveryPct !== undefined ? 1 : 0));
           } else if (Object.keys(safeMonthly).length > 0) {
@@ -424,9 +435,16 @@ export default async function handler(req, res) {
               confirmFormulaOverride: Boolean(req.body?.confirmFormulaOverride),
               isSysAdmin: Boolean(sessionUser?.isAdmin),
               thousandsSeparator: tenantThousandsSep,
+              skipCommit: true,
             });
             if (expRes?.requiresFormulaOverride || expRes?.success === false) {
               return res.status(expRes.statusCode || 409).json(expRes);
+            }
+            if (expRes?.handled) {
+              entityDirectWritten = true;
+              batchCommitTabs.add("Outgoings");
+              if (expRes.notesChanged) batchNotesChangedTabs.add("Outgoings");
+              if (expRes.allowClearAllNotes) batchAllowClearAllNotesTabs.add("Outgoings");
             }
             entityWriteCount += Object.keys(safeMonthly).length;
           }
@@ -457,10 +475,15 @@ export default async function handler(req, res) {
             employeeUuid: empUuid,
             employeeData: cleanEmp,
             thousandsSeparator: tenantThousandsSep,
+            skipCommit: true,
           });
           if (!empRes?.handled) {
             return res.status(400).json({ success: false, error: "Salaries entityWrites requires relational storage." });
           }
+          entityDirectWritten = true;
+          batchCommitTabs.add("Salaries");
+          if (empRes.notesChanged) batchNotesChangedTabs.add("Salaries");
+          if (empRes.allowClearAllNotes) batchAllowClearAllNotesTabs.add("Salaries");
           entityWriteCount += 1;
         }
       } else if (canonicalSheetName === "NBtoFind") {
@@ -474,7 +497,11 @@ export default async function handler(req, res) {
               useBudgetForIncomeTargets: ew.settings.useBudgetForIncomeTargets,
               directCostsPercentage: ew.settings.directCostsPercentage,
               userEmail: sessionUser.email || sessionUser.name,
+              skipCommit: true,
             });
+            entityDirectWritten = true;
+            batchCommitTabs.add("NBtoFind");
+            batchCommitTabs.add("Dashboard");
             entityWriteCount += 1;
           } else if (ew?.settingKey) {
             await saveNBToFindSettings({
@@ -484,7 +511,11 @@ export default async function handler(req, res) {
               ...(ew.settingKey === "useBudgetForIncomeTargets" ? { useBudgetForIncomeTargets: ew.value } : {}),
               ...(ew.settingKey === "directCostsPercentage" ? { directCostsPercentage: ew.value } : {}),
               userEmail: sessionUser.email || sessionUser.name,
+              skipCommit: true,
             });
+            entityDirectWritten = true;
+            batchCommitTabs.add("NBtoFind");
+            batchCommitTabs.add("Dashboard");
             entityWriteCount += 1;
           } else if (ew?.fieldKey) {
             const safeMonthly = {};
@@ -503,10 +534,15 @@ export default async function handler(req, res) {
                 userEmail: sessionUser.email || sessionUser.name,
                 confirmFormulaOverride: Boolean(req.body?.confirmFormulaOverride),
                 isSysAdmin: Boolean(sessionUser?.isAdmin),
+                skipCommit: true,
               });
               if (nbRes?.requiresFormulaOverride || nbRes?.success === false) {
                 return res.status(nbRes.statusCode || 409).json(nbRes);
               }
+              entityDirectWritten = true;
+              for (const t of nbRes?.affectedTabs || ["NBtoFind"]) batchCommitTabs.add(t);
+              if (nbRes?.notesChanged) batchNotesChangedTabs.add("NBtoFind");
+              if (nbRes?.allowClearAllNotes) batchAllowClearAllNotesTabs.add("NBtoFind");
               entityWriteCount += Object.keys(safeMonthly).length;
             }
           }
@@ -514,6 +550,18 @@ export default async function handler(req, res) {
       } else {
         return res.status(400).json({ success: false, error: "Unsupported section for entityWrites." });
       }
+    }
+
+    if ((entityDirectWritten || (hasUpdates && hasEntityWrites && directRes?.handled)) && batchCommitTabs.size > 0) {
+      await commitTableDataBatchDirect({
+        clientSheetId: cleanClientSheetId,
+        clientName: verifiedClientName,
+        tabs: [...batchCommitTabs],
+        notesChangedTabs: [...batchNotesChangedTabs],
+        allowClearAllNotesTabs: [...batchAllowClearAllNotesTabs],
+        skipPrimaryRelationalInputsSync:
+          canonicalSheetName === "Outgoings" || canonicalSheetName === "NBtoFind",
+      });
     }
 
     if (!directRes?.handled && hasUpdates) {

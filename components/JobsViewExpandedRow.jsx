@@ -86,6 +86,8 @@ export default function JobsViewExpandedRow({ ctx, row }) {
   const {
     crmDisplayName,
     dateConfVal,
+    effectiveCommissionsEnabled = false,
+    effectiveIsJobCosting = false,
     effectiveJobForDisplay,
     endDateVal,
     isConfirmed,
@@ -97,6 +99,7 @@ export default function JobsViewExpandedRow({ ctx, row }) {
     isJobLocked,
     isRetainer,
     isSaving,
+    jcInfo = null,
     job,
     jobDealTarget,
     jobKey,
@@ -1237,6 +1240,185 @@ export default function JobsViewExpandedRow({ ctx, row }) {
                                                       >
                                                         Configure split
                                                       </button>
+                                                    )}
+                                                  </div>
+                                                </div>
+                                              );
+                                            })()}
+
+                                            {/* Job costing breakdown (Confirmed & Pipeline when client uses Job Costing) */}
+                                            {effectiveIsJobCosting && jcInfo && (() => {
+                                              const {
+                                                fixedVariableVal,
+                                                contractorCostsVal,
+                                                externalCostsVal,
+                                                propSuccFeePctVal,
+                                                propSuccFeeRecVal,
+                                                jcTotals,
+                                              } = jcInfo;
+                                              const existingFeePctNum = parseFloat(String(propSuccFeePctVal ?? "").replace(/[%,\s]/g, "")) || 0;
+                                              const showLegacyPropSuccFee = !effectiveCommissionsEnabled || existingFeePctNum > 0;
+                                              const jcLocked = (key) => isFieldLockedForJob(job, key, isCrmUnlocked);
+                                              const getJcTitle = (locked) => (
+                                                locked
+                                                  ? (auth?.user?.isReadOnly
+                                                    ? "Read-only session"
+                                                    : `Locked — syncing with ${crmDisplayName}${canOverrideCrm ? ". Click unlock to edit." : ""}`)
+                                                  : undefined
+                                              );
+                                              return (
+                                                <div style={{ gridColumn: "span 2", marginTop: "4px", padding: "10px 12px", background: "#f8fafc", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
+                                                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px", gap: "8px", flexWrap: "wrap" }}>
+                                                    <div style={{ fontSize: "11px", fontWeight: "700", color: "#334155" }}>Job costing breakdown</div>
+                                                    <div style={{ fontSize: "11px", fontWeight: "700", color: "#0f172a" }}>
+                                                      Total direct costs (excl. VAT): {jcTotals.totalDcFormatted}
+                                                    </div>
+                                                  </div>
+                                                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
+                                                    <div>
+                                                      <label style={{ display: "block", fontSize: "10.5px", fontWeight: "600", color: "#64748b", marginBottom: "3px" }}>Fixed or variable</label>
+                                                      <select
+                                                        value={fixedVariableVal || "Fixed"}
+                                                        disabled={jcLocked("fixedVariable")}
+                                                        title={getJcTitle(jcLocked("fixedVariable"))}
+                                                        onChange={(e) => handleDraftFieldChange(job, "fixedVariable", e.target.value)}
+                                                        style={{
+                                                          width: "100%",
+                                                          padding: "4px 6px",
+                                                          borderRadius: "4px",
+                                                          border: draftEdits[jobKey]?.fixedVariable !== undefined ? "1px solid #f59e0b" : "1px solid #cbd5e1",
+                                                          fontSize: "12px",
+                                                          color: jcLocked("fixedVariable") ? "#64748b" : "#1e293b",
+                                                          background: jcLocked("fixedVariable") ? "#f8fafc" : "#ffffff",
+                                                          cursor: jcLocked("fixedVariable") ? "not-allowed" : "pointer",
+                                                          outline: "none",
+                                                          boxSizing: "border-box"
+                                                        }}
+                                                      >
+                                                        <option value="Fixed">Fixed</option>
+                                                        <option value="Variable">Variable</option>
+                                                      </select>
+                                                    </div>
+                                                    <div>
+                                                      <label style={{ display: "block", fontSize: "10.5px", fontWeight: "600", color: "#64748b", marginBottom: "3px" }}>Contractor costs (override)</label>
+                                                      <input
+                                                        type="text"
+                                                        value={contractorCostsVal}
+                                                        disabled={jcLocked("contractorCosts")}
+                                                        readOnly={jcLocked("contractorCosts")}
+                                                        title={getJcTitle(jcLocked("contractorCosts"))}
+                                                        placeholder={`Auto (${jcTotals.equivDaysFormatted}d · ${jcTotals.equivContractorFormatted})`}
+                                                        onChange={(e) => handleDraftFieldChange(job, "contractorCosts", e.target.value)}
+                                                        onBlur={(e) => {
+                                                          if (!jcLocked("contractorCosts") && draftEdits[jobKey]?.contractorCosts !== undefined && String(e.target.value || "").trim() !== "") {
+                                                            const fmt = formatCurrency(e.target.value);
+                                                            if (fmt && fmt !== draftEdits[jobKey].contractorCosts) {
+                                                              handleDraftFieldChange(job, "contractorCosts", fmt);
+                                                            }
+                                                          }
+                                                        }}
+                                                        style={{
+                                                          width: "100%",
+                                                          padding: "4px 6px",
+                                                          borderRadius: "4px",
+                                                          border: draftEdits[jobKey]?.contractorCosts !== undefined ? "1px solid #f59e0b" : "1px solid #cbd5e1",
+                                                          fontSize: "12px",
+                                                          color: jcLocked("contractorCosts") ? "#64748b" : "#1e293b",
+                                                          background: jcLocked("contractorCosts") ? "#f8fafc" : "#ffffff",
+                                                          cursor: jcLocked("contractorCosts") ? "not-allowed" : "text",
+                                                          outline: "none",
+                                                          boxSizing: "border-box"
+                                                        }}
+                                                      />
+                                                    </div>
+                                                    <div style={!showLegacyPropSuccFee ? { gridColumn: "span 2" } : undefined}>
+                                                      <label style={{ display: "block", fontSize: "10.5px", fontWeight: "600", color: "#64748b", marginBottom: "3px" }}>External costs</label>
+                                                      <input
+                                                        type="text"
+                                                        value={externalCostsVal}
+                                                        disabled={jcLocked("externalCosts")}
+                                                        readOnly={jcLocked("externalCosts")}
+                                                        title={getJcTitle(jcLocked("externalCosts"))}
+                                                        placeholder="£0.00"
+                                                        onChange={(e) => handleDraftFieldChange(job, "externalCosts", e.target.value)}
+                                                        onBlur={(e) => {
+                                                          if (!jcLocked("externalCosts") && draftEdits[jobKey]?.externalCosts !== undefined && String(e.target.value || "").trim() !== "") {
+                                                            const fmt = formatCurrency(e.target.value);
+                                                            if (fmt && fmt !== draftEdits[jobKey].externalCosts) {
+                                                              handleDraftFieldChange(job, "externalCosts", fmt);
+                                                            }
+                                                          }
+                                                        }}
+                                                        style={{
+                                                          width: "100%",
+                                                          padding: "4px 6px",
+                                                          borderRadius: "4px",
+                                                          border: draftEdits[jobKey]?.externalCosts !== undefined ? "1px solid #f59e0b" : "1px solid #cbd5e1",
+                                                          fontSize: "12px",
+                                                          color: jcLocked("externalCosts") ? "#64748b" : "#1e293b",
+                                                          background: jcLocked("externalCosts") ? "#f8fafc" : "#ffffff",
+                                                          cursor: jcLocked("externalCosts") ? "not-allowed" : "text",
+                                                          outline: "none",
+                                                          boxSizing: "border-box"
+                                                        }}
+                                                      />
+                                                    </div>
+                                                    {showLegacyPropSuccFee && (
+                                                      <>
+                                                        <div>
+                                                          <label style={{ display: "block", fontSize: "10.5px", fontWeight: "600", color: "#64748b", marginBottom: "3px" }}>% prop. success fee</label>
+                                                          <input
+                                                            type="text"
+                                                            value={propSuccFeePctVal}
+                                                            disabled={jcLocked("propSuccFeePct")}
+                                                            readOnly={jcLocked("propSuccFeePct")}
+                                                            title={getJcTitle(jcLocked("propSuccFeePct"))}
+                                                            placeholder="0%"
+                                                            onChange={(e) => handleDraftFieldChange(job, "propSuccFeePct", e.target.value)}
+                                                            style={{
+                                                              width: "100%",
+                                                              padding: "4px 6px",
+                                                              borderRadius: "4px",
+                                                              border: draftEdits[jobKey]?.propSuccFeePct !== undefined ? "1px solid #f59e0b" : "1px solid #cbd5e1",
+                                                              fontSize: "12px",
+                                                              color: jcLocked("propSuccFeePct") ? "#64748b" : "#1e293b",
+                                                              background: jcLocked("propSuccFeePct") ? "#f8fafc" : "#ffffff",
+                                                              cursor: jcLocked("propSuccFeePct") ? "not-allowed" : "text",
+                                                              outline: "none",
+                                                              boxSizing: "border-box"
+                                                            }}
+                                                          />
+                                                        </div>
+                                                        <div style={{ gridColumn: "span 2" }}>
+                                                          <label style={{ display: "block", fontSize: "10.5px", fontWeight: "600", color: "#64748b", marginBottom: "3px" }}>Prop. success fee rec.</label>
+                                                          <input
+                                                            type="text"
+                                                            value={propSuccFeeRecVal}
+                                                            disabled={jcLocked("propSuccFeeRec")}
+                                                            readOnly={jcLocked("propSuccFeeRec")}
+                                                            title={getJcTitle(jcLocked("propSuccFeeRec"))}
+                                                            placeholder="Recipient name"
+                                                            onChange={(e) => handleDraftFieldChange(job, "propSuccFeeRec", e.target.value)}
+                                                            style={{
+                                                              width: "100%",
+                                                              padding: "4px 6px",
+                                                              borderRadius: "4px",
+                                                              border: draftEdits[jobKey]?.propSuccFeeRec !== undefined ? "1px solid #f59e0b" : "1px solid #cbd5e1",
+                                                              fontSize: "12px",
+                                                              color: jcLocked("propSuccFeeRec") ? "#64748b" : "#1e293b",
+                                                              background: jcLocked("propSuccFeeRec") ? "#f8fafc" : "#ffffff",
+                                                              cursor: jcLocked("propSuccFeeRec") ? "not-allowed" : "text",
+                                                              outline: "none",
+                                                              boxSizing: "border-box"
+                                                            }}
+                                                          />
+                                                          {jcTotals.propSuccFeeAmt > 0 && (
+                                                            <div style={{ fontSize: "10.5px", color: "#64748b", marginTop: "3px" }}>
+                                                              Fee: {jcTotals.propSuccFeeAmtFormatted}
+                                                            </div>
+                                                          )}
+                                                        </div>
+                                                      </>
                                                     )}
                                                   </div>
                                                 </div>

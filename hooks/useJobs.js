@@ -134,6 +134,38 @@ export function useJobs(initialClient = null) {
     }
     return 18;
   });
+  const [isJobCosting, setIsJobCosting] = useState(() => {
+    const cid = getClientKey(initialClient);
+    if (cid) {
+      const cached = getCachedClientData(cid, "jobs_All");
+      if (cached?.data?.isJobCosting !== undefined) return Boolean(cached.data.isJobCosting);
+    }
+    return false;
+  });
+  const [standardChargeOutRate, setStandardChargeOutRate] = useState(() => {
+    const cid = getClientKey(initialClient);
+    if (cid) {
+      const cached = getCachedClientData(cid, "jobs_All");
+      if (typeof cached?.data?.standardChargeOutRate === "number") return cached.data.standardChargeOutRate;
+    }
+    return 0;
+  });
+  const [contractorDayRate, setContractorDayRate] = useState(() => {
+    const cid = getClientKey(initialClient);
+    if (cid) {
+      const cached = getCachedClientData(cid, "jobs_All");
+      if (typeof cached?.data?.contractorDayRate === "number") return cached.data.contractorDayRate;
+    }
+    return 0;
+  });
+  const [commissionsEnabled, setCommissionsEnabled] = useState(() => {
+    const cid = getClientKey(initialClient);
+    if (cid) {
+      const cached = getCachedClientData(cid, "jobs_All");
+      if (cached?.data?.commissionsEnabled !== undefined) return Boolean(cached.data.commissionsEnabled);
+    }
+    return false;
+  });
 
   useEffect(() => {
     if (jobsClient?.crmTool) setCrmTool(jobsClient.crmTool);
@@ -169,6 +201,10 @@ export function useJobs(initialClient = null) {
       if (cached.data.crmOverridesByCode !== undefined) setCrmOverridesByCode(cached.data.crmOverridesByCode || {});
       if (cached.data.clientMode) setClientMode(cached.data.clientMode);
       if (typeof cached.data.noEndDateRetainerMonths === "number") setNoEndDateRetainerMonths(cached.data.noEndDateRetainerMonths);
+      setIsJobCosting(Boolean(cached.data.isJobCosting));
+      setStandardChargeOutRate(Number(cached.data.standardChargeOutRate) || 0);
+      setContractorDayRate(Number(cached.data.contractorDayRate) || 0);
+      setCommissionsEnabled(Boolean(cached.data.commissionsEnabled));
       if (cached.data.hasAccountingIntegration !== undefined) setHasAccountingIntegration(Boolean(cached.data.hasAccountingIntegration));
       else if (client.hasAccountingIntegration !== undefined) setHasAccountingIntegration(Boolean(client.hasAccountingIntegration));
       if (cached.data.splitEnabled !== undefined) setSplitEnabled(Boolean(cached.data.splitEnabled));
@@ -202,6 +238,10 @@ export function useJobs(initialClient = null) {
             if (fresh.data.crmOverridesByCode !== undefined) setCrmOverridesByCode(fresh.data.crmOverridesByCode || {});
             if (fresh.data.clientMode) setClientMode(fresh.data.clientMode);
             if (typeof fresh.data.noEndDateRetainerMonths === "number") setNoEndDateRetainerMonths(fresh.data.noEndDateRetainerMonths);
+            setIsJobCosting(Boolean(fresh.data.isJobCosting));
+            setStandardChargeOutRate(Number(fresh.data.standardChargeOutRate) || 0);
+            setContractorDayRate(Number(fresh.data.contractorDayRate) || 0);
+            setCommissionsEnabled(Boolean(fresh.data.commissionsEnabled));
             if (fresh.data.hasAccountingIntegration !== undefined) setHasAccountingIntegration(Boolean(fresh.data.hasAccountingIntegration));
             else if (client.hasAccountingIntegration !== undefined) setHasAccountingIntegration(Boolean(client.hasAccountingIntegration));
             if (fresh.data.splitEnabled !== undefined) setSplitEnabled(Boolean(fresh.data.splitEnabled));
@@ -262,6 +302,10 @@ export function useJobs(initialClient = null) {
         setCrmOverridesByCode(data.crmOverridesByCode || {});
         setClientMode(data.clientMode || "sheet");
         if (typeof data.noEndDateRetainerMonths === "number") setNoEndDateRetainerMonths(data.noEndDateRetainerMonths);
+        setIsJobCosting(Boolean(data.isJobCosting));
+        setStandardChargeOutRate(Number(data.standardChargeOutRate) || 0);
+        setContractorDayRate(Number(data.contractorDayRate) || 0);
+        setCommissionsEnabled(Boolean(data.commissionsEnabled));
         if (data.hasAccountingIntegration !== undefined) setHasAccountingIntegration(Boolean(data.hasAccountingIntegration));
         else if (client.hasAccountingIntegration !== undefined) setHasAccountingIntegration(Boolean(client.hasAccountingIntegration));
         if (data.splitEnabled !== undefined) setSplitEnabled(Boolean(data.splitEnabled));
@@ -302,6 +346,10 @@ export function useJobs(initialClient = null) {
     externalSheetLinkingEnabled,
     jobsLastUpdatedAt,
     noEndDateRetainerMonths,
+    isJobCosting,
+    standardChargeOutRate,
+    contractorDayRate,
+    commissionsEnabled,
     loadJobsData
   };
 }

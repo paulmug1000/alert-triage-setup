@@ -1002,11 +1002,36 @@ export default function BudgetView({
     const nonDeliveryGrossByMonth = [];
     const applyByMonth = [];
 
+    const normBudgetEmpName = (s) => String(s || "").trim().toLowerCase().replace(/\s+/g, " ");
+    const budgetNameByItemId = new Map();
+    const budgetNameByFyRow = new Map();
+    for (let fIdxScan = 0; fIdxScan < fyCount; fIdxScan++) {
+      const sCfg = fyConfigs[fIdxScan] || {};
+      const sCols =
+        Array.isArray(sCfg.monthCols) && sCfg.monthCols.length === 12
+          ? sCfg.monthCols
+          : Array.from({ length: 12 }, (_, mIdx) => (fIdxScan === 0 ? 6 : fIdxScan === 1 ? 21 : 36) + mIdx);
+      const sStartYm = resolveFyStartYmForIdx(fIdxScan, sCfg, sCols);
+      const sMetaCols = getBudgetFyMetaCols(fIdxScan, perFyListsEnabled);
+      const sItemMetaByRow = resolveItemMetaForFyIdx(fIdxScan, sStartYm);
+      for (let rIdxScan = 57; rIdxScan <= 111; rIdxScan++) {
+        const sRow = rIdxScan + 1;
+        const sMeta = sItemMetaByRow[sRow] || sItemMetaByRow[String(sRow)] || null;
+        const rawName = String(sMeta?.name || matrix[rIdxScan]?.[sMetaCols.nameCol]?.v || "").trim();
+        const normN = normBudgetEmpName(rawName);
+        if (!normN) continue;
+        if (sMeta?.id) budgetNameByItemId.set(String(sMeta.id), normN);
+        if (sStartYm) budgetNameByFyRow.set(`${sStartYm}::${sRow}`, normN);
+        if (!budgetNameByFyRow.has(`::${sRow}`)) budgetNameByFyRow.set(`::${sRow}`, normN);
+      }
+    }
+
     const allBudgetAdjustments = Array.isArray(budgetData?.temporaryAdjustments)
       ? budgetData.temporaryAdjustments.filter((a) => a && (a.scope || "budget") === "budget" && a.enabled !== false)
       : [];
     const budAdjByItemId = new Map();
     const budAdjByFyRow = new Map();
+    const budAdjByNormName = new Map();
     for (const adj of allBudgetAdjustments) {
       if (adj.budget_item_id) {
         const key = String(adj.budget_item_id);
@@ -1018,6 +1043,18 @@ export default function BudgetView({
         const fyKey = `${String(adj.fy_start_ym || "").trim()}::${rNum}`;
         if (!budAdjByFyRow.has(fyKey)) budAdjByFyRow.set(fyKey, []);
         budAdjByFyRow.get(fyKey).push(adj);
+      }
+      const adjNorm =
+        (adj.employee_name && normBudgetEmpName(adj.employee_name)) ||
+        (adj.budget_item_id && budgetNameByItemId.get(String(adj.budget_item_id))) ||
+        (Number.isInteger(rNum)
+          ? budgetNameByFyRow.get(`${String(adj.fy_start_ym || "").trim()}::${rNum}`) ||
+            budgetNameByFyRow.get(`::${rNum}`)
+          : "") ||
+        "";
+      if (adjNorm) {
+        if (!budAdjByNormName.has(adjNorm)) budAdjByNormName.set(adjNorm, []);
+        budAdjByNormName.get(adjNorm).push(adj);
       }
     }
     const serEligible = Boolean(budgetData?.statutoryRecoveryConfig?.smallEmployersReliefEligible);
@@ -1083,11 +1120,36 @@ export default function BudgetView({
         const endStr = row[fMetaCols.endCol]?.v;
         const delPct = parsePct(row[fMetaCols.delCol]?.v);
         const staticSet = new Set(Array.isArray(meta?.staticMonthCols) ? meta.staticMonthCols : []);
-        const itemAdjustments =
-          (meta?.id && budAdjByItemId.get(String(meta.id))) ||
-          budAdjByFyRow.get(`${fStartYm}::${sheetRow}`) ||
-          budAdjByFyRow.get(`::${sheetRow}`) ||
-          [];
+        const directAdj = [
+          ...((meta?.id && budAdjByItemId.get(String(meta.id))) || []),
+          ...(budAdjByFyRow.get(`${fStartYm}::${sheetRow}`) || []),
+          ...(budAdjByFyRow.get(`::${sheetRow}`) || []),
+        ];
+        const seenAdjIds = new Set();
+        const seenDirectSigs = new Set();
+        const itemAdjustments = [];
+        for (const da of directAdj) {
+          const idKey = da?.id ? String(da.id) : null;
+          if (idKey && seenAdjIds.has(idKey)) continue;
+          if (idKey) seenAdjIds.add(idKey);
+          seenDirectSigs.add(
+            `${String(da?.adjustment_type || "")}::${String(da?.start_date || "")}::${String(da?.end_date || "")}`
+          );
+          itemAdjustments.push(da);
+        }
+        const rowEmpNorm = normBudgetEmpName(meta?.name || row[fMetaCols.nameCol]?.v || "");
+        if (rowEmpNorm && budAdjByNormName.has(rowEmpNorm)) {
+          for (const ca of budAdjByNormName.get(rowEmpNorm)) {
+            const idKey = ca?.id ? String(ca.id) : null;
+            if (idKey && seenAdjIds.has(idKey)) continue;
+            const adjFy = String(ca?.fy_start_ym || "").trim();
+            if (adjFy && fStartYm && adjFy === fStartYm) continue;
+            const sig = `${String(ca?.adjustment_type || "")}::${String(ca?.start_date || "")}::${String(ca?.end_date || "")}`;
+            if (seenDirectSigs.has(sig)) continue;
+            if (idKey) seenAdjIds.add(idKey);
+            itemAdjustments.push(ca);
+          }
+        }
 
         let costPm = 0;
         if (fParity) {
@@ -2721,14 +2783,22 @@ export default function BudgetView({
 
   const activeBudgetTempAdjCount = useMemo(() => {
     const list = Array.isArray(budgetData?.temporaryAdjustments) ? budgetData.temporaryAdjustments : [];
-    const fyItemIds = new Set(activeSalaryEmployees.map((e) => String(e.budgetItemUuid || "")).filter(Boolean));
+    let fyStartYmd = "";
+    let fyEndYmd = "";
+    if (activeFyStartYm && ISO_YM_RE.test(activeFyStartYm)) {
+      const [sy, sm] = activeFyStartYm.split("-").map(Number);
+      fyStartYmd = `${activeFyStartYm}-01`;
+      fyEndYmd = new Date(Date.UTC(sy, sm + 11, 0)).toISOString().slice(0, 10);
+    }
     return list.filter((a) => {
       if (!a || (a.scope || "budget") !== "budget" || a.enabled === false) return false;
-      if (a.fy_start_ym && activeFyStartYm) return a.fy_start_ym === activeFyStartYm;
-      if (a.budget_item_id && fyItemIds.size > 0) return fyItemIds.has(String(a.budget_item_id));
-      return true;
+      if (!a.fy_start_ym || !activeFyStartYm || a.fy_start_ym === activeFyStartYm) return true;
+      if (fyStartYmd && fyEndYmd && a.start_date && a.end_date) {
+        return String(a.start_date) <= fyEndYmd && String(a.end_date) >= fyStartYmd;
+      }
+      return false;
     }).length;
-  }, [budgetData?.temporaryAdjustments, activeSalaryEmployees, activeFyStartYm]);
+  }, [budgetData?.temporaryAdjustments, activeFyStartYm]);
 
   // 2. Contractors (Rows 126 to 140)
   const contractorRows = useMemo(() => {

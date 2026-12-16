@@ -56,6 +56,8 @@ import {
   formatShortUkDate,
   normalizeAdjustmentConfig,
   normalizeMaternityPolicy,
+  stripManagedAdjustmentNoteLines,
+  mergeManagedAdjustmentNoteLines,
   validateAdjustmentDraft,
 } from "../utils/salaryAdjustmentCore.js";
 
@@ -82,29 +84,12 @@ const EMPLOYEE_SELECT_COLS =
 const BUDGET_ITEM_SELECT_COLS =
   "id, client_id, sheet_row_num, section, fy_start_ym, name, equiv_salary, fte_salary, fte, pension_opt_in, start_date, end_date, delivery_pct, raw_scalars";
 
-const MANAGED_ADJ_NOTE_PREFIX = "[Temporary adjustment]";
-
 function round2_(val) {
   const r = Math.round((Number(val) || 0) * 100) / 100;
   return r === 0 ? 0 : r;
 }
 
-export function stripManagedAdjustmentNoteLines(noteStr) {
-  const raw = String(noteStr || "");
-  if (!raw) return "";
-  return raw
-    .split(/\r?\n/)
-    .filter((line) => !line.trim().startsWith(MANAGED_ADJ_NOTE_PREFIX))
-    .join("\n")
-    .trim();
-}
-
-export function mergeManagedAdjustmentNoteLines(existingNote, summaryLine) {
-  const cleaned = stripManagedAdjustmentNoteLines(existingNote);
-  const safeLine = summaryLine ? `${MANAGED_ADJ_NOTE_PREFIX} ${summaryLine}`.trim() : "";
-  if (!safeLine) return cleaned;
-  return cleaned ? `${cleaned}\n${safeLine}` : safeLine;
-}
+export { stripManagedAdjustmentNoteLines, mergeManagedAdjustmentNoteLines };
 
 async function fetchPagedList_(queryFactory, { ignoreMissingSchema = false } = {}) {
   const res = await fetchAllPagedRows(queryFactory);
@@ -614,25 +599,57 @@ export async function listClientEmployeeAdjustments({
     };
   }
 
+  // Always return all adjustments for the requested scope so cross-FY temporary adjustments
+  // stay visible and switching/saving on one FY never wipes other FYs' state in BudgetView.
   const rows = await fetchPagedList_(
-    () => {
-      let q = supabase
+    () =>
+      supabase
         .from("pulse_employee_adjustments")
         .select(ADJUSTMENT_SELECT_COLS)
         .eq("client_id", sbCtx.clientId)
         .eq("scope", cleanScope)
-        .order("start_date", { ascending: true });
-      if (cleanScope === "budget" && cleanFyYm) {
-        q = q.in("fy_start_ym", [cleanFyYm, ""]);
-      }
-      return q;
-    },
+        .order("start_date", { ascending: true }),
     { ignoreMissingSchema: true }
   );
 
+  let enrichedRows = rows;
+  if (cleanScope === "budget" && rows.length > 0) {
+    const budgetSalaryRows = await fetchPagedList_(
+      () =>
+        supabase
+          .from("pulse_budget_items")
+          .select("id, sheet_row_num, fy_start_ym, name")
+          .eq("client_id", sbCtx.clientId)
+          .eq("section", "salary"),
+      { ignoreMissingSchema: true }
+    );
+    const nameById = new Map();
+    const nameByFyRow = new Map();
+    for (const b of budgetSalaryRows || []) {
+      const bName = String(b?.name || "").trim();
+      if (!bName) continue;
+      if (b?.id) nameById.set(String(b.id), bName);
+      const rNum = Number(b?.sheet_row_num);
+      if (Number.isInteger(rNum)) {
+        nameByFyRow.set(`${String(b?.fy_start_ym || "").trim()}::${rNum}`, bName);
+        if (!nameByFyRow.has(`::${rNum}`)) nameByFyRow.set(`::${rNum}`, bName);
+      }
+    }
+    enrichedRows = rows.map((adj) => {
+      const resolvedName =
+        (adj.budget_item_id && nameById.get(String(adj.budget_item_id))) ||
+        (Number.isInteger(Number(adj.sheet_row_num))
+          ? nameByFyRow.get(`${String(adj.fy_start_ym || "").trim()}::${Number(adj.sheet_row_num)}`) ||
+            nameByFyRow.get(`::${Number(adj.sheet_row_num)}`)
+          : "") ||
+        "";
+      return resolvedName ? { ...adj, employee_name: resolvedName } : adj;
+    });
+  }
+
   return {
     schemaReady: true,
-    adjustments: rows,
+    adjustments: enrichedRows,
     smallEmployersReliefEligible,
     defaultMaternityPolicy,
     payrollTaxTables: tki?.payroll_tax_tables || {},
@@ -835,6 +852,7 @@ export async function saveEmployeeAdjustment({
 
   await commitDirectRelationalProjectionToEngine_(sbCtx, [cleanScope === "budget" ? "Budget" : "Salaries"], {
     skipPrimaryRelationalInputsSync: true,
+    deferComparisonRecompute: true,
     notesChangedTabs: notesChanged ? ["Salaries"] : [],
     ...(notesCleared ? { allowClearAllNotesTabs: ["Salaries"] } : {}),
   });
@@ -930,6 +948,7 @@ export async function toggleEmployeeAdjustment({
     [existing.scope === "budget" ? "Budget" : "Salaries"],
     {
       skipPrimaryRelationalInputsSync: true,
+      deferComparisonRecompute: true,
       notesChangedTabs: notesChanged ? ["Salaries"] : [],
       ...(notesCleared ? { allowClearAllNotesTabs: ["Salaries"] } : {}),
     }
@@ -1000,6 +1019,7 @@ export async function deleteEmployeeAdjustment({
     [existing.scope === "budget" ? "Budget" : "Salaries"],
     {
       skipPrimaryRelationalInputsSync: true,
+      deferComparisonRecompute: true,
       notesChangedTabs: notesChanged ? ["Salaries"] : [],
       ...(notesCleared ? { allowClearAllNotesTabs: ["Salaries"] } : {}),
     }
@@ -1037,20 +1057,24 @@ export async function saveClientDefaultMaternityPolicy({
     defaultMaternityPolicy: normalizedPolicy,
   };
 
-  await upsertTenantKeyInfo(
+  const upRes = await upsertTenantKeyInfo(
     {
-      ...(existingTki || {}),
-      client_id: sbCtx.clientId,
-      client_name: sbCtx.clientName || existingTki?.client_name || "",
-      key_info_extra: nextExtra,
+      clientId: sbCtx.clientId,
+      clientName: sbCtx.clientName || existingTki?.client_name || "",
+      normalizedKey: existingTki?.normalized_key || "",
     },
+    { key_info_extra: nextExtra },
     { supabase }
   );
+  if (!upRes?.ok) {
+    throw new Error(`Failed persisting default maternity policy (${upRes?.reason || "unknown"}).`);
+  }
 
   // Resync any live adjustments using schemeMode === 'client_default'
   const stackRes = await resyncLiveEmployeeStack_(supabase, sbCtx, {});
   await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries", "Budget"], {
     skipPrimaryRelationalInputsSync: true,
+    deferComparisonRecompute: true,
     notesChangedTabs: stackRes.notesChanged ? ["Salaries"] : [],
     ...(stackRes.notesCleared ? { allowClearAllNotesTabs: ["Salaries"] } : {}),
   });
@@ -1085,19 +1109,23 @@ export async function saveClientSmallEmployersRelief({
     smallEmployersReliefEligible: isSer ? "Yes" : "No",
   };
 
-  await upsertTenantKeyInfo(
+  const upRes = await upsertTenantKeyInfo(
     {
-      ...(existingTki || {}),
-      client_id: sbCtx.clientId,
-      client_name: sbCtx.clientName || existingTki?.client_name || "",
-      key_info_extra: nextExtra,
+      clientId: sbCtx.clientId,
+      clientName: sbCtx.clientName || existingTki?.client_name || "",
+      normalizedKey: existingTki?.normalized_key || "",
     },
+    { key_info_extra: nextExtra },
     { supabase }
   );
+  if (!upRes?.ok) {
+    throw new Error(`Failed persisting Small Employers' Relief setting (${upRes?.reason || "unknown"}).`);
+  }
 
   const stackRes = await resyncLiveEmployeeStack_(supabase, sbCtx, {});
   await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries", "Budget"], {
     skipPrimaryRelationalInputsSync: true,
+    deferComparisonRecompute: true,
     notesChangedTabs: stackRes.notesChanged ? ["Salaries"] : [],
     ...(stackRes.notesCleared ? { allowClearAllNotesTabs: ["Salaries"] } : {}),
   });
@@ -1210,6 +1238,7 @@ export async function saveStatutoryRecoveryActualDirect({
 
   await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"], {
     skipPrimaryRelationalInputsSync: true,
+    deferComparisonRecompute: true,
   });
   await invalidateAdjustmentCaches_(sbCtx);
 
@@ -1487,6 +1516,7 @@ export async function applyPullLiveTemporaryAdjustments({
 
   await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
     skipPrimaryRelationalInputsSync: true,
+    deferComparisonRecompute: true,
   });
   await invalidateAdjustmentCaches_(sbCtx);
 

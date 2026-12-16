@@ -15,6 +15,7 @@
  * ============================================================================
  */
 
+import { waitUntil } from "@vercel/functions";
 import { resolveLiveSessionUser, getTrustedClientIp, checkRateLimit } from "../../../services/authService.js";
 import {
   deleteClientCommissionPayeeAlias,
@@ -225,13 +226,19 @@ export default async function handler(req, res) {
       return res.status(400).json({ success: false, error: `Unsupported action: ${action}` });
     }
 
-    await recalculateClientPureRelational({
-      clientId,
-      clientName,
-      persist: true,
-    }).catch((err) => {
-      console.warn(`[pma/commissions] Recalc warning (${clientId}):`, err?.message || err);
-    });
+    const commDirtyDomains = actionRes?.syncRes?.dirtyDomains || actionRes?.dirtyDomains || [];
+    const hasSyncRes = Boolean(actionRes?.syncRes);
+    if (!hasSyncRes || commDirtyDomains.length > 0) {
+      await recalculateClientPureRelational({
+        clientId,
+        clientName,
+        persist: true,
+        ...(commDirtyDomains.length > 0 ? { dirtyDomains: commDirtyDomains } : {}),
+        ...(hasSyncRes ? { skipCommissionsSync: true } : {}),
+      }).catch((err) => {
+        console.warn(`[pma/commissions] Recalc warning (${clientId}):`, err?.message || err);
+      });
+    }
 
     await invalidatePmaClientCache(clientSheetId || clientId, null, [
       "salaries",
@@ -244,16 +251,18 @@ export default async function handler(req, res) {
     clearPortalFeatureFlagsMemoryCache(clientId);
     if (clientSheetId) clearPortalFeatureFlagsMemoryCache(clientSheetId);
 
-    const commDirtyDomains = actionRes?.syncRes?.dirtyDomains || actionRes?.dirtyDomains || [];
     if (clientName && Array.isArray(commDirtyDomains) && commDirtyDomains.length > 0) {
       const bridgeTabs = [];
       if (commDirtyDomains.includes("salaries")) bridgeTabs.push("Salaries");
       if (commDirtyDomains.includes("outgoings")) bridgeTabs.push("Outgoings", "OutgNotes");
       if (commDirtyDomains.includes("cash")) bridgeTabs.push("Cash");
       if (bridgeTabs.length > 0) {
-        import("../../../services/clientSheetBridgeService.js")
+        const bridgePromise = import("../../../services/clientSheetBridgeService.js")
           .then(({ scheduleOutboundSheetBridgeSync }) => scheduleOutboundSheetBridgeSync(clientName, bridgeTabs))
           .catch(() => {});
+        try {
+          waitUntil(bridgePromise);
+        } catch {}
       }
     }
 

@@ -148,12 +148,6 @@ export default async function handler(req, res) {
               expenseIds: delExpIds,
             }).catch(() => { });
           }
-          const compPromise = import("../../../services/masterSyncEngine.js")
-            .then(({ recomputeClientComparisonsInSupabase }) =>
-              recomputeClientComparisonsInSupabase(sheets, verifiedClientName || clientName)
-            )
-            .catch(() => { });
-          try { waitUntil(compPromise); } catch (_) { }
         }
 
         logPulseActivity(sheets, {
@@ -216,15 +210,6 @@ export default async function handler(req, res) {
             directVarDel.masterSheetId || null,
             ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
           ).catch(() => { });
-
-          if (verifiedClientName || clientName) {
-            const compPromise = import("../../../services/masterSyncEngine.js")
-              .then(({ recomputeClientComparisonsInSupabase }) =>
-                recomputeClientComparisonsInSupabase(sheets, verifiedClientName || clientName)
-              )
-              .catch(() => { });
-            try { waitUntil(compPromise); } catch (_) { }
-          }
 
           logPulseActivity(sheets, {
             clientName: verifiedClientName || clientName || directVarDel.endClient || "Client",

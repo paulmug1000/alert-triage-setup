@@ -95,6 +95,111 @@ const JOB_FIELD_COL_MAP = {
   likelihood: 7,
 };
 
+const buildJobsViewFieldMap = (tabName, isJobCosting) => ({
+  client: { colLetter: "A", fieldName: "Client" },
+  jobName: { colLetter: "B", fieldName: "Job Name" },
+  projectCode: { colLetter: "C", fieldName: "Project Code" },
+  dateConf: { colLetter: "D", fieldName: tabName === "Pipeline" ? "Date Added" : "Date Confirmed", isDate: true },
+  leadSrc: { colLetter: "E", fieldName: "Lead Source" },
+  revenue: { colLetter: "AG", fieldName: "Revenue" },
+  directCosts: { colLetter: "AH", fieldName: "Direct Costs" },
+  vat: { colLetter: "AI", fieldName: "VAT" },
+  projectRetainer: { colLetter: "AJ", fieldName: "Type" },
+  prodLine: { colLetter: "AK", fieldName: "Product Line" },
+  startDate: { colLetter: "AL", fieldName: "Start Date", isDate: true },
+  endDate: { colLetter: "AM", fieldName: "End Date", isDate: true },
+  likelihood: { colLetter: "AN", fieldName: "Likelihood" },
+  ...(tabName === "Confirmed" ? { rechargedExpenses: { colLetter: "R", fieldName: "Recharged expenses" } } : {}),
+  ...(isJobCosting
+    ? {
+        fixedVariable: { colLetter: "H", fieldName: "Fixed or variable" },
+        contractorCosts: { colLetter: "K", fieldName: "Contractor costs" },
+        externalCosts: { colLetter: "Q", fieldName: "External costs" },
+        propSuccFeePct: { colLetter: "T", fieldName: "Proposal success fee %" },
+        propSuccFeeRec: { colLetter: "V", fieldName: "Proposal success fee recipient" },
+      }
+    : {}),
+});
+
+const resolveContractorOverrideDisplay = (parentRow, revVal, chargeOutRate, dayRate) => {
+  const raw = String(parentRow?.contractorCosts ?? "").trim();
+  if (!raw) return "";
+  const kNum = parseFloat(String(stripCurrency(raw) ?? "").replace(/[£$€,\s]/g, ""));
+  const revRaw = revVal !== undefined ? revVal : parentRow?.revenue;
+  const revNum = parseFloat(String(stripCurrency(revRaw) ?? "").replace(/[£$€,\s]/g, ""));
+  const cRate = Number(chargeOutRate) || 2750;
+  const dRate = Number(dayRate) || 2000;
+  if (!Number.isNaN(kNum) && !Number.isNaN(revNum) && revNum > 0 && cRate > 0) {
+    const autoVal = (revNum / cRate) * dRate;
+    if (Math.abs(kNum - autoVal) <= 0.02) return "";
+  }
+  return formatCurrency(raw);
+};
+
+const computeJobsViewJobCostingInfo = (parentRow, draft, revVal, chargeOutRate, dayRate) => {
+  const effChargeOut = Number(chargeOutRate) || 2750;
+  const effDayRate = Number(dayRate) || 2000;
+  const fixedVariableVal =
+    draft?.fixedVariable !== undefined ? draft.fixedVariable : (parentRow?.fixedVariable || "Fixed");
+  const contractorCostsVal =
+    draft?.contractorCosts !== undefined
+      ? draft.contractorCosts
+      : resolveContractorOverrideDisplay(parentRow, revVal, effChargeOut, effDayRate);
+  const externalCostsVal =
+    draft?.externalCosts !== undefined
+      ? draft.externalCosts
+      : (parentRow?.externalCosts !== undefined && parentRow?.externalCosts !== ""
+        ? formatCurrency(parentRow.externalCosts)
+        : "");
+  const propSuccFeePctVal =
+    draft?.propSuccFeePct !== undefined ? draft.propSuccFeePct : (parentRow?.propSuccFeePct ?? "");
+  const propSuccFeeRecVal =
+    draft?.propSuccFeeRec !== undefined ? draft.propSuccFeeRec : (parentRow?.propSuccFeeRec ?? "");
+
+  const jobRevNum = parseFloat(String(stripCurrency(revVal) ?? "").replace(/[£$€,\s]/g, "")) || 0;
+  const rawContractor = String(contractorCostsVal ?? "").trim();
+  const hasManualContractor = rawContractor !== "";
+  const manualContractorNum = hasManualContractor
+    ? (parseFloat(String(stripCurrency(rawContractor) ?? "").replace(/[£$€,\s]/g, "")) || 0)
+    : 0;
+  const equivDays = hasManualContractor
+    ? (effDayRate > 0 ? manualContractorNum / effDayRate : 0)
+    : (effChargeOut > 0 ? jobRevNum / effChargeOut : 0);
+  const equivContractorCosts = equivDays * effDayRate;
+  const extCostsNum = parseFloat(String(stripCurrency(externalCostsVal) ?? "").replace(/[£$€,\s]/g, "")) || 0;
+  const succPctRaw = parseFloat(String(propSuccFeePctVal ?? "").replace(/[%,\s]/g, ""));
+  const succPct = !isNaN(succPctRaw) ? (succPctRaw > 1 ? succPctRaw / 100 : succPctRaw) : 0;
+  const propSuccFeeAmt = Math.max(0, jobRevNum - extCostsNum) * succPct;
+  const totalDcNum = equivContractorCosts + extCostsNum + propSuccFeeAmt;
+
+  return {
+    fixedVariableVal,
+    contractorCostsVal,
+    externalCostsVal,
+    propSuccFeePctVal,
+    propSuccFeeRecVal,
+    jcTotals: {
+      equivDays,
+      equivDaysFormatted: Number.isInteger(equivDays) ? String(equivDays) : equivDays.toFixed(2).replace(/\.?0+$/, ""),
+      equivContractorCosts,
+      equivContractorFormatted: formatCurrency(equivContractorCosts),
+      extCostsNum,
+      extCostsFormatted: formatCurrency(extCostsNum),
+      propSuccFeeAmt,
+      propSuccFeeAmtFormatted: formatCurrency(propSuccFeeAmt),
+      totalDcNum,
+      totalDcFormatted: formatCurrency(totalDcNum),
+    },
+  };
+};
+
+const toJcModalMoney = (v) => {
+  const s = stripCurrency(v);
+  if (s === "" || s === null || s === undefined) return "";
+  const n = parseFloat(String(s).replace(/,/g, ""));
+  return Number.isNaN(n) ? "" : n.toFixed(2);
+};
+
 export default function JobsView({
   allOutgoingsClients,
   styles = {},
@@ -132,6 +237,10 @@ export default function JobsView({
     externalSheetLinkingEnabled,
     jobsLastUpdatedAt,
     noEndDateRetainerMonths,
+    isJobCosting: clientIsJobCosting,
+    standardChargeOutRate,
+    contractorDayRate,
+    commissionsEnabled: clientCommissionsEnabled,
     loadJobsData
   } = useJobs(managedClient || initialClient);
 
@@ -160,6 +269,10 @@ export default function JobsView({
     surface: "pma",
     enabled: Boolean(jobsClient?.clientId),
   });
+
+  const effectiveClientCommissionsEnabled = Boolean(
+    commissionsData?.settings?.enabled ?? clientCommissionsEnabled
+  );
 
   const [searchQuery, setSearchQuery] = useState("");
   const [sortByRelevance, setSortByRelevance] = useState(true);
@@ -946,22 +1059,10 @@ export default function JobsView({
       }
     }
 
-    const FIELD_MAP = {
-      client: { colLetter: "A", fieldName: "Client" },
-      jobName: { colLetter: "B", fieldName: "Job Name" },
-      projectCode: { colLetter: "C", fieldName: "Project Code" },
-      dateConf: { colLetter: "D", fieldName: tabName === "Pipeline" ? "Date Added" : "Date Confirmed", isDate: true },
-      leadSrc: { colLetter: "E", fieldName: "Lead Source" },
-      revenue: { colLetter: "AG", fieldName: "Revenue" },
-      directCosts: { colLetter: "AH", fieldName: "Direct Costs" },
-      vat: { colLetter: "AI", fieldName: "VAT" },
-      projectRetainer: { colLetter: "AJ", fieldName: "Type" },
-      prodLine: { colLetter: "AK", fieldName: "Product Line" },
-      startDate: { colLetter: "AL", fieldName: "Start Date", isDate: true },
-      endDate: { colLetter: "AM", fieldName: "End Date", isDate: true },
-      likelihood: { colLetter: "AN", fieldName: "Likelihood" },
-      ...(tabName === "Confirmed" ? { rechargedExpenses: { colLetter: "R", fieldName: "Recharged expenses" } } : {})
-    };
+    const FIELD_MAP = buildJobsViewFieldMap(
+      tabName,
+      Boolean(job?.isJobCosting || parentRow?.isJobCosting || clientIsJobCosting)
+    );
 
     const updates = [];
     Object.keys(currentDraft).forEach((fieldKey) => {
@@ -1586,6 +1687,11 @@ export default function JobsView({
     const numRevenue = stripCurrency(revVal);
     const numDirectCosts = stripCurrency(dcVal);
 
+    const dupIsJobCosting = Boolean(job?.isJobCosting || parentRow?.isJobCosting || clientIsJobCosting);
+    const jcDupInfo = dupIsJobCosting
+      ? computeJobsViewJobCostingInfo(parentRow, draft, revVal, standardChargeOutRate, contractorDayRate)
+      : null;
+
     setNewJobModalInitialData({
       client: clientVal,
       jobName: newJobName,
@@ -1593,7 +1699,9 @@ export default function JobsView({
       status: "Confirmed",
       likelihood: "100%",
       revenue: numRevenue !== "" ? (parseFloat(numRevenue) || 0).toFixed(2) : "0.00",
-      directCosts: numDirectCosts !== "" ? (parseFloat(numDirectCosts) || 0).toFixed(2) : "0.00",
+      directCosts: jcDupInfo
+        ? jcDupInfo.jcTotals.totalDcNum.toFixed(2)
+        : (numDirectCosts !== "" ? (parseFloat(numDirectCosts) || 0).toFixed(2) : "0.00"),
       startDate: toInputDateFormat(startDateVal),
       endDate: hasNoEndDate ? "" : toInputDateFormat(endDateVal),
       noEndDate: hasNoEndDate,
@@ -1601,6 +1709,14 @@ export default function JobsView({
       productLine: parentRow.prodLine || job.prodLine || "",
       vat: parentRow.vat || job.vat || "Yes",
       projectCode: "",
+      isJobCosting: dupIsJobCosting,
+      ...(jcDupInfo ? {
+        fixedVariable: jcDupInfo.fixedVariableVal || "Fixed",
+        contractorCosts: toJcModalMoney(jcDupInfo.contractorCostsVal),
+        externalCosts: toJcModalMoney(jcDupInfo.externalCostsVal),
+        propSuccFeePct: jcDupInfo.propSuccFeePctVal || "",
+        propSuccFeeRec: jcDupInfo.propSuccFeeRecVal || "",
+      } : {}),
       creationOrigin: "duplicate",
       modalTitle: "Add new job (duplicated)"
     });
@@ -1630,6 +1746,11 @@ export default function JobsView({
     const numRevenue = stripCurrency(revVal);
     const numDirectCosts = stripCurrency(dcVal);
 
+    const renIsJobCosting = Boolean(job?.isJobCosting || parentRow?.isJobCosting || clientIsJobCosting);
+    const jcRenInfo = renIsJobCosting
+      ? computeJobsViewJobCostingInfo(parentRow, draft, revVal, standardChargeOutRate, contractorDayRate)
+      : null;
+
     setNewJobModalInitialData({
       client: clientVal,
       jobName: renewalName,
@@ -1637,7 +1758,9 @@ export default function JobsView({
       status: "Pipeline",
       likelihood: "50%",
       revenue: numRevenue !== "" ? (parseFloat(numRevenue) || 0).toFixed(2) : "0.00",
-      directCosts: numDirectCosts !== "" ? (parseFloat(numDirectCosts) || 0).toFixed(2) : "0.00",
+      directCosts: jcRenInfo
+        ? jcRenInfo.jcTotals.totalDcNum.toFixed(2)
+        : (numDirectCosts !== "" ? (parseFloat(numDirectCosts) || 0).toFixed(2) : "0.00"),
       startDate: dates.startDateISO,
       endDate: dates.endDateISO,
       noEndDate: false,
@@ -1645,6 +1768,14 @@ export default function JobsView({
       productLine: parentRow.prodLine || job.prodLine || "",
       vat: parentRow.vat || job.vat || "Yes",
       projectCode: "",
+      isJobCosting: renIsJobCosting,
+      ...(jcRenInfo ? {
+        fixedVariable: jcRenInfo.fixedVariableVal || "Fixed",
+        contractorCosts: toJcModalMoney(jcRenInfo.contractorCostsVal),
+        externalCosts: toJcModalMoney(jcRenInfo.externalCostsVal),
+        propSuccFeePct: jcRenInfo.propSuccFeePctVal || "",
+        propSuccFeeRec: jcRenInfo.propSuccFeeRecVal || "",
+      } : {}),
       creationOrigin: "renewal",
       modalTitle: "Add renewal in pipeline"
     });
@@ -1691,23 +1822,8 @@ export default function JobsView({
     }
 
     const parentRowNum = parentRow.rowNum;
-
-    const FIELD_MAP = {
-      client: { colLetter: "A", fieldName: "Client" },
-      jobName: { colLetter: "B", fieldName: "Job Name" },
-      projectCode: { colLetter: "C", fieldName: "Project Code" },
-      dateConf: { colLetter: "D", fieldName: tabName === "Pipeline" ? "Date Added" : "Date Confirmed", isDate: true },
-      leadSrc: { colLetter: "E", fieldName: "Lead Source" },
-      revenue: { colLetter: "AG", fieldName: "Revenue" },
-      directCosts: { colLetter: "AH", fieldName: "Direct Costs" },
-      vat: { colLetter: "AI", fieldName: "VAT" },
-      projectRetainer: { colLetter: "AJ", fieldName: "Type" },
-      prodLine: { colLetter: "AK", fieldName: "Product Line" },
-      startDate: { colLetter: "AL", fieldName: "Start Date", isDate: true },
-      endDate: { colLetter: "AM", fieldName: "End Date", isDate: true },
-      likelihood: { colLetter: "AN", fieldName: "Likelihood" },
-      ...(tabName === "Confirmed" ? { rechargedExpenses: { colLetter: "R", fieldName: "Recharged expenses" } } : {})
-    };
+    const isJobCostingRow = Boolean(job?.isJobCosting || parentRow?.isJobCosting || clientIsJobCosting);
+    const FIELD_MAP = buildJobsViewFieldMap(tabName, isJobCostingRow);
 
     if (tabName === "Confirmed" && currentDraft.rechargedExpenses !== undefined) {
       const parseAmt = (v) => parseFloat(String(v ?? "").replace(/[£$€,\s]/g, "")) || 0;
@@ -1826,7 +1942,7 @@ export default function JobsView({
         Object.keys(currentDraft).forEach((f) => {
           let nextVal = currentDraft[f];
           if (FIELD_MAP[f]?.isDate && nextVal) nextVal = toSheetDateFormat(nextVal);
-          if ((f === "revenue" || f === "directCosts" || f === "rechargedExpenses") && nextVal !== "" && nextVal !== null && nextVal !== undefined) {
+          if ((f === "revenue" || f === "directCosts" || f === "rechargedExpenses" || f === "contractorCosts" || f === "externalCosts") && nextVal !== "" && nextVal !== null && nextVal !== undefined) {
             nextVal = formatCurrency(nextVal);
           }
           if (f === "likelihood" && nextVal !== "" && nextVal !== null && nextVal !== undefined) {
@@ -1836,6 +1952,11 @@ export default function JobsView({
             nextRow[f] = nextVal;
           }
         });
+        if (rIdx === 0 && isJobCostingRow && ["revenue", "contractorCosts", "externalCosts", "propSuccFeePct", "fixedVariable", "propSuccFeeRec"].some((k) => currentDraft[k] !== undefined)) {
+          const effRevForDc = currentDraft.revenue !== undefined ? currentDraft.revenue : nextRow.revenue;
+          const jcComputed = computeJobsViewJobCostingInfo(nextRow, currentDraft, effRevForDc, standardChargeOutRate, contractorDayRate);
+          nextRow.directCosts = jcComputed.jcTotals.totalDcFormatted;
+        }
         if (invUpdatesMap && invUpdatesMap.size > 0 && Array.isArray(nextRow.invoiceSlots)) {
           nextRow.invoiceSlots = nextRow.invoiceSlots.map((sl) => {
             const match = invUpdatesMap.get(`${r.rowNum}_${sl.slotNum}`);
@@ -2544,7 +2665,7 @@ export default function JobsView({
 
   return (
     <>
-      <JobsViewTopModals ctx={{ applyDuplicateJob, applyRenewalJob, cellNoteModalConfig, crmDrives, crmTool, crmUnlockPrompt, crmWarningPrompt, deleteJobMoveSearch, deletingJob, deletingJobKeys, deletingJobRealInvoices, directCostsEditSlot, existingClients, filterType, getJobKey, handleConfirmUnlockCrmJob, handleDeleteJobDirect, handleMoveInvoicesThenDelete, handleSaveCellNote, hasAccountingIntegration, invalidateClientJobCaches, invoicesEditSlot, isAdmin, isJobZeroPercent, jobsClient, jobsData, jobsEditSplit, jobsTab, leadSources, loadJobsData, movingInvoiceThenDeleteLoading, movingInvoicesForDelete, newJobModalInitialData, outgoingsPullPendingRef, productLines, recentlyDeletedJobKeysRef, recentlyDeletedJobRowsRef, setCellNoteModalConfig, setCrmUnlockPrompt, setCrmWarningPrompt, setDeleteJobMoveSearch, setDeletingJob, setDirectCostsEditSlot, setDraftEdits, setExpandedJobIds, setFilterType, setInvoicesEditSlot, setJobsData, setJobsEditSplit, setMovingInvoicesForDelete, setNewJobModalInitialData, setRecentlySavedKeys, setSearchQuery, setShowAddJobModal, setShowZeroPercentJobs, setTargetJobForMoveDelete, showAddJobModal, splitEnabled, targetJobForMoveDelete }} />
+      <JobsViewTopModals ctx={{ applyDuplicateJob, applyRenewalJob, cellNoteModalConfig, clientIsJobCosting, contractorDayRate, crmDrives, crmTool, crmUnlockPrompt, crmWarningPrompt, deleteJobMoveSearch, deletingJob, deletingJobKeys, deletingJobRealInvoices, directCostsEditSlot, effectiveClientCommissionsEnabled, existingClients, filterType, getJobKey, handleConfirmUnlockCrmJob, handleDeleteJobDirect, handleMoveInvoicesThenDelete, handleSaveCellNote, hasAccountingIntegration, invalidateClientJobCaches, invoicesEditSlot, isAdmin, isJobZeroPercent, jobsClient, jobsData, jobsEditSplit, jobsTab, leadSources, loadJobsData, movingInvoiceThenDeleteLoading, movingInvoicesForDelete, newJobModalInitialData, outgoingsPullPendingRef, productLines, recentlyDeletedJobKeysRef, recentlyDeletedJobRowsRef, setCellNoteModalConfig, setCrmUnlockPrompt, setCrmWarningPrompt, setDeleteJobMoveSearch, setDeletingJob, setDirectCostsEditSlot, setDraftEdits, setExpandedJobIds, setFilterType, setInvoicesEditSlot, setJobsData, setJobsEditSplit, setMovingInvoicesForDelete, setNewJobModalInitialData, setRecentlySavedKeys, setSearchQuery, setShowAddJobModal, setShowZeroPercentJobs, setTargetJobForMoveDelete, showAddJobModal, splitEnabled, standardChargeOutRate, targetJobForMoveDelete }} />
       <div className="pma-page-container" style={{ width: "100%", maxWidth: "100%", margin: "0 auto", padding: "20px 32px 60px", boxSizing: "border-box" }}>
         {/* Top Header Card */}
         <div
@@ -3474,12 +3595,24 @@ export default function JobsView({
                           const costsOutstandingVal = parentRow.costsOutstanding || "";
 
                           const jobDraft = isDirty ? draftEdits[jobKey] : null;
+                          const effectiveIsJobCosting = Boolean(job?.isJobCosting || parentRow?.isJobCosting || clientIsJobCosting);
+                          const jcInfo = effectiveIsJobCosting
+                            ? computeJobsViewJobCostingInfo(parentRow, jobDraft, revVal, standardChargeOutRate, contractorDayRate)
+                            : null;
+                          const effectiveDirectCostsForDisplay = jcInfo ? jcInfo.jcTotals.totalDcFormatted : directCostsVal;
+                          const storedDcNum = parseFloat(String(stripCurrency(parentRow?.directCosts) ?? "").replace(/[£$€,\s]/g, "")) || 0;
+                          const hasJcCostMismatch = Boolean(jcInfo && Math.abs(storedDcNum - jcInfo.jcTotals.totalDcNum) >= 0.01);
                           const hasFinancialDraft = Boolean(
                             jobDraft &&
                             (jobDraft.revenue !== undefined ||
                               jobDraft.directCosts !== undefined ||
                               jobDraft.endDate !== undefined ||
-                              jobDraft.rechargedExpenses !== undefined)
+                              jobDraft.rechargedExpenses !== undefined ||
+                              jobDraft.fixedVariable !== undefined ||
+                              jobDraft.contractorCosts !== undefined ||
+                              jobDraft.externalCosts !== undefined ||
+                              jobDraft.propSuccFeePct !== undefined ||
+                              jobDraft.propSuccFeeRec !== undefined)
                           );
 
                           const shouldProjectRetainerPreview = Boolean(
@@ -3500,11 +3633,11 @@ export default function JobsView({
                             : job;
 
                           // Calculate real revenue and direct cost metrics strictly excluding gap sweep placeholders (cached when unedited)
-                          const metrics = hasFinancialDraft
-                            ? getJobFinancialMetrics(effectiveJobForDisplay, isRetainer, isConfirmed, revVal, directCostsVal, noEndDateRetainerMonths, endDateVal, rechVal)
+                          const metrics = (hasFinancialDraft || hasJcCostMismatch)
+                            ? getJobFinancialMetrics(effectiveJobForDisplay, isRetainer, isConfirmed, revVal, effectiveDirectCostsForDisplay, noEndDateRetainerMonths, endDateVal, rechVal)
                             : getJobFinancialMetrics(effectiveJobForDisplay, isRetainer, isConfirmed, undefined, undefined, noEndDateRetainerMonths);
                           const persistedMetrics = hasFinancialDraft
-                            ? getJobFinancialMetrics(job, isRetainer, isConfirmed, undefined, undefined, noEndDateRetainerMonths)
+                            ? getJobFinancialMetrics(job, isRetainer, isConfirmed, undefined, hasJcCostMismatch ? effectiveDirectCostsForDisplay : undefined, noEndDateRetainerMonths)
                             : metrics;
 
                           // Distinct product line and lead source options (computed only when row is expanded)
@@ -3522,6 +3655,8 @@ export default function JobsView({
                             feeRevenue: metrics.revenue,
                             rechargedExpenses: metrics.rechargedExpenses || 0,
                             directCosts: metrics.directCosts,
+                            externalCosts: jcInfo ? jcInfo.jcTotals.extCostsNum : 0,
+                            isJobCosting: effectiveIsJobCosting,
                             likelihoodPct: isConfirmed ? 1 : (parseLikelihoodValue(likelihoodVal) || 0) / 100,
                           };
                           const commSummary = getDealCommissionSummary(jobDealTarget);
@@ -4336,7 +4471,23 @@ export default function JobsView({
                                     const dcTitle = dcExtLinked
                                       ? "Synced with Google Sheet — click the sync icon to edit or remove"
                                       : getFieldLockTitle(isDcFieldLocked);
-                                    return (
+                                    return effectiveIsJobCosting ? (
+                                      <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+                                        <span
+                                          title="Calculated from contractor costs, external costs, and any proposal success fee"
+                                          style={{
+                                            fontSize: "13px",
+                                            fontWeight: "600",
+                                            color: "#334155",
+                                            fontVariantNumeric: "tabular-nums",
+                                            padding: "4px 6px",
+                                            display: "inline-block"
+                                          }}
+                                        >
+                                          {jcInfo ? jcInfo.jcTotals.totalDcFormatted : (formatCurrency(effectiveDirectCostsForDisplay) || "£0.00")}
+                                        </span>
+                                      </div>
+                                    ) : (
                                       <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
                                         <input
                                           type="text"
@@ -4651,7 +4802,7 @@ export default function JobsView({
                                 </td>
                               </tr>
 
-                              {isExpanded && <JobsViewExpandedRow ctx={{ auth, canOverrideCrm, commissionsSummary: commSummary, commissionsAgreementsCount: jobAgreements.length, deletingJobKeys, draftEdits, effectiveViewMode, externalLinkToggleByKey, externalSheetLinkingEnabled, filterType, handleAddNewExpensePlaceholder, handleAddNewInvoicePlaceholder, handleConfirmJob, handleDiscardChanges, handleDraftFieldChange, handleDuplicateJobClick, handleFieldKeyDown, handleMarkAlreadyConfirmed, handleQuickResolveCrmOverride, handleRelockCrmJob, handleRenewalJobClick, handleRequestUnlockCrmJob, handleSaveJob, handleUnconfirmJob, hasAccountingIntegration, invalidateClientJobCaches, isAdmin, isFieldLockedForJob, isSysAdmin, jobsClient, jobsTab, loadJobsData, markingAlreadyConfirmedKeys, openSlotNoteModal, outgoingsPullPendingRef, rechargedToggleByKey, resolvingOverrideCode, searchQuery, searchScope: "all", setAssignModalConfig, setCommissionsModalDeal, setDeletingJob, setDirectCostsEditSlot, setExtLinkModalTarget, setExternalLinkToggleByKey, setInvoicesEditSlot, setJobsEditSplit, setRechargedToggleByKey, setRetainersEditJob, setSelectedJobForDetail, setUnlinkingExtKeys, splitEnabled, unlinkingExtKeys }} row={{ crmDisplayName, dateConfVal, effectiveJobForDisplay, endDateVal, isConfirmed, isConfirming, isCrmUnlocked, isDirty, isExpanded, isJobFromCrm, isJobLocked, isRetainer, isSaving, job, jobDealTarget, jobKey, jobOverride, leadSrcVal, likelihoodVal, lockTooltip, lsOptions, metrics, parentRow, plOptions, prodLineVal, projectCodeVal, rechVal, tabName, unevenSplitVal, vatVal }} />}
+                              {isExpanded && <JobsViewExpandedRow ctx={{ auth, canOverrideCrm, commissionsSummary: commSummary, commissionsAgreementsCount: jobAgreements.length, deletingJobKeys, draftEdits, effectiveViewMode, externalLinkToggleByKey, externalSheetLinkingEnabled, filterType, handleAddNewExpensePlaceholder, handleAddNewInvoicePlaceholder, handleConfirmJob, handleDiscardChanges, handleDraftFieldChange, handleDuplicateJobClick, handleFieldKeyDown, handleMarkAlreadyConfirmed, handleQuickResolveCrmOverride, handleRelockCrmJob, handleRenewalJobClick, handleRequestUnlockCrmJob, handleSaveJob, handleUnconfirmJob, hasAccountingIntegration, invalidateClientJobCaches, isAdmin, isFieldLockedForJob, isSysAdmin, jobsClient, jobsTab, loadJobsData, markingAlreadyConfirmedKeys, openSlotNoteModal, outgoingsPullPendingRef, rechargedToggleByKey, resolvingOverrideCode, searchQuery, searchScope: "all", setAssignModalConfig, setCommissionsModalDeal, setDeletingJob, setDirectCostsEditSlot, setExtLinkModalTarget, setExternalLinkToggleByKey, setInvoicesEditSlot, setJobsEditSplit, setRechargedToggleByKey, setRetainersEditJob, setSelectedJobForDetail, setUnlinkingExtKeys, splitEnabled, unlinkingExtKeys }} row={{ crmDisplayName, dateConfVal, effectiveCommissionsEnabled: effectiveClientCommissionsEnabled, effectiveIsJobCosting, effectiveJobForDisplay, endDateVal, isConfirmed, isConfirming, isCrmUnlocked, isDirty, isExpanded, isJobFromCrm, isJobLocked, isRetainer, isSaving, jcInfo, job, jobDealTarget, jobKey, jobOverride, leadSrcVal, likelihoodVal, lockTooltip, lsOptions, metrics, parentRow, plOptions, prodLineVal, projectCodeVal, rechVal, tabName, unevenSplitVal, vatVal }} />}
                             </React.Fragment>
                           );
                         })}
@@ -4749,12 +4900,24 @@ export default function JobsView({
                       const unevenSplitVal = getJobFieldValue(job, "unevenSplit") || parentRow.unevenSplit || "";
 
                       const jobDraft = isDirty ? draftEdits[jobKey] : null;
+                      const effectiveIsJobCosting = Boolean(job?.isJobCosting || parentRow?.isJobCosting || clientIsJobCosting);
+                      const jcInfo = effectiveIsJobCosting
+                        ? computeJobsViewJobCostingInfo(parentRow, jobDraft, revVal, standardChargeOutRate, contractorDayRate)
+                        : null;
+                      const effectiveDirectCostsForDisplay = jcInfo ? jcInfo.jcTotals.totalDcFormatted : directCostsVal;
+                      const storedDcNum = parseFloat(String(stripCurrency(parentRow?.directCosts) ?? "").replace(/[£$€,\s]/g, "")) || 0;
+                      const hasJcCostMismatch = Boolean(jcInfo && Math.abs(storedDcNum - jcInfo.jcTotals.totalDcNum) >= 0.01);
                       const hasFinancialDraft = Boolean(
                         jobDraft &&
                         (jobDraft.revenue !== undefined ||
                           jobDraft.directCosts !== undefined ||
                           jobDraft.endDate !== undefined ||
-                          jobDraft.rechargedExpenses !== undefined)
+                          jobDraft.rechargedExpenses !== undefined ||
+                          jobDraft.fixedVariable !== undefined ||
+                          jobDraft.contractorCosts !== undefined ||
+                          jobDraft.externalCosts !== undefined ||
+                          jobDraft.propSuccFeePct !== undefined ||
+                          jobDraft.propSuccFeeRec !== undefined)
                       );
                       const shouldProjectRetainerPreview = Boolean(
                         isRetainer &&
@@ -4772,8 +4935,8 @@ export default function JobsView({
                           ),
                         }
                         : job;
-                      const metrics = hasFinancialDraft
-                        ? getJobFinancialMetrics(effectiveJobForDisplay, isRetainer, isConfirmed, revVal, directCostsVal, noEndDateRetainerMonths, endDateVal, rechVal)
+                      const metrics = (hasFinancialDraft || hasJcCostMismatch)
+                        ? getJobFinancialMetrics(effectiveJobForDisplay, isRetainer, isConfirmed, revVal, effectiveDirectCostsForDisplay, noEndDateRetainerMonths, endDateVal, rechVal)
                         : getJobFinancialMetrics(effectiveJobForDisplay, isRetainer, isConfirmed, undefined, undefined, noEndDateRetainerMonths);
                       const plOptions = isExpanded ? Array.from(new Set([...(productLines || []), prodLineVal].filter(Boolean))).sort() : [];
                       const lsOptions = isExpanded ? Array.from(new Set([...(leadSources || []), leadSrcVal].filter(Boolean))).sort() : [];
@@ -4789,6 +4952,8 @@ export default function JobsView({
                         feeRevenue: metrics.revenue,
                         rechargedExpenses: metrics.rechargedExpenses || 0,
                         directCosts: metrics.directCosts,
+                        externalCosts: jcInfo ? jcInfo.jcTotals.extCostsNum : 0,
+                        isJobCosting: effectiveIsJobCosting,
                         likelihoodPct: isConfirmed ? 1 : (parseLikelihoodValue(likelihoodVal) || 0) / 100,
                       };
                       const commSummary = getDealCommissionSummary(jobDealTarget);
@@ -5224,9 +5389,11 @@ export default function JobsView({
                                 })()}
                               </div>
                               <div>
-                                <div style={{ fontSize: "10.5px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>Direct costs</div>
+                                <div style={{ fontSize: "10.5px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>
+                                  {effectiveIsJobCosting ? "Total direct costs" : "Direct costs"}
+                                </div>
                                 <div style={{ fontSize: "13px", fontWeight: "700", color: "#0f172a", fontVariantNumeric: "tabular-nums" }}>
-                                  {isRetainer ? (formatCurrency(directCostsVal) || "£0.00") : formatCurrency(metrics.directCosts)}{isRetainer ? <span style={{ fontWeight: "500", color: "#64748b", fontSize: "11px" }}>/mo</span> : null}
+                                  {isRetainer ? (formatCurrency(effectiveDirectCostsForDisplay) || "£0.00") : formatCurrency(metrics.directCosts)}{isRetainer ? <span style={{ fontWeight: "500", color: "#64748b", fontSize: "11px" }}>/mo</span> : null}
                                 </div>
                                 {isConfirmed && metrics.directCosts > 0 && (
                                   metrics.costsLeftToReceive > 0 ? (
@@ -5381,7 +5548,7 @@ export default function JobsView({
                             <div style={{ borderTop: "1px solid #e2e8f0", background: "#f8fafc" }}>
                               <table style={{ width: "100%", borderCollapse: "collapse", tableLayout: "fixed" }}>
                                 <tbody>
-                                  <JobsViewExpandedRow ctx={{ auth, canOverrideCrm, commissionsSummary: commSummary, commissionsAgreementsCount: jobAgreements.length, deletingJobKeys, draftEdits, effectiveViewMode, externalLinkToggleByKey, externalSheetLinkingEnabled, filterType, handleAddNewExpensePlaceholder, handleAddNewInvoicePlaceholder, handleConfirmJob, handleDiscardChanges, handleDraftFieldChange, handleDuplicateJobClick, handleFieldKeyDown, handleMarkAlreadyConfirmed, handleQuickResolveCrmOverride, handleRelockCrmJob, handleRenewalJobClick, handleRequestUnlockCrmJob, handleSaveJob, handleUnconfirmJob, hasAccountingIntegration, invalidateClientJobCaches, isAdmin, isFieldLockedForJob, isSysAdmin, jobsClient, jobsTab, loadJobsData, markingAlreadyConfirmedKeys, openSlotNoteModal, outgoingsPullPendingRef, rechargedToggleByKey, resolvingOverrideCode, searchQuery, searchScope: "all", setAssignModalConfig, setCommissionsModalDeal, setDeletingJob, setDirectCostsEditSlot, setExtLinkModalTarget, setExternalLinkToggleByKey, setInvoicesEditSlot, setJobsEditSplit, setRechargedToggleByKey, setRetainersEditJob, setSelectedJobForDetail, setUnlinkingExtKeys, splitEnabled, unlinkingExtKeys }} row={{ crmDisplayName, dateConfVal, effectiveJobForDisplay, endDateVal, isConfirmed, isConfirming, isCrmUnlocked, isDirty, isExpanded, isJobFromCrm, isJobLocked, isRetainer, isSaving, job, jobDealTarget, jobKey, jobOverride, leadSrcVal, likelihoodVal, lockTooltip, lsOptions, metrics, parentRow, plOptions, prodLineVal, projectCodeVal, rechVal, tabName, unevenSplitVal, vatVal }} />
+                                  <JobsViewExpandedRow ctx={{ auth, canOverrideCrm, commissionsSummary: commSummary, commissionsAgreementsCount: jobAgreements.length, deletingJobKeys, draftEdits, effectiveViewMode, externalLinkToggleByKey, externalSheetLinkingEnabled, filterType, handleAddNewExpensePlaceholder, handleAddNewInvoicePlaceholder, handleConfirmJob, handleDiscardChanges, handleDraftFieldChange, handleDuplicateJobClick, handleFieldKeyDown, handleMarkAlreadyConfirmed, handleQuickResolveCrmOverride, handleRelockCrmJob, handleRenewalJobClick, handleRequestUnlockCrmJob, handleSaveJob, handleUnconfirmJob, hasAccountingIntegration, invalidateClientJobCaches, isAdmin, isFieldLockedForJob, isSysAdmin, jobsClient, jobsTab, loadJobsData, markingAlreadyConfirmedKeys, openSlotNoteModal, outgoingsPullPendingRef, rechargedToggleByKey, resolvingOverrideCode, searchQuery, searchScope: "all", setAssignModalConfig, setCommissionsModalDeal, setDeletingJob, setDirectCostsEditSlot, setExtLinkModalTarget, setExternalLinkToggleByKey, setInvoicesEditSlot, setJobsEditSplit, setRechargedToggleByKey, setRetainersEditJob, setSelectedJobForDetail, setUnlinkingExtKeys, splitEnabled, unlinkingExtKeys }} row={{ crmDisplayName, dateConfVal, effectiveCommissionsEnabled: effectiveClientCommissionsEnabled, effectiveIsJobCosting, effectiveJobForDisplay, endDateVal, isConfirmed, isConfirming, isCrmUnlocked, isDirty, isExpanded, isJobFromCrm, isJobLocked, isRetainer, isSaving, jcInfo, job, jobDealTarget, jobKey, jobOverride, leadSrcVal, likelihoodVal, lockTooltip, lsOptions, metrics, parentRow, plOptions, prodLineVal, projectCodeVal, rechVal, tabName, unevenSplitVal, vatVal }} />
                                 </tbody>
                               </table>
                             </div>

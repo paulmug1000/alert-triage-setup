@@ -587,7 +587,7 @@ export async function updateJobFieldDirect({
     }
 
     await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName, jobId: job.id, repackSlots: false });
-    await commitDirectRelationalProjectionToEngine_(sbCtx, [tabName]);
+    await commitDirectRelationalProjectionToEngine_(sbCtx, [tabName], { deferComparisonRecompute: true });
     if (crmOverrideUsed && !skipRecordFieldOverride && sbCtx.clientId && singleColFieldKey !== "other") {
       await recordCrmFieldOverrides({
         clientId: sbCtx.clientId,
@@ -647,7 +647,7 @@ export async function updateJobFieldDirect({
         jobName: reconcAj.job?.job_name || job.job_name || jobName || "",
       });
       if (!provRes?.handled || !provRes.success || (provRes.childRowCount || 0) <= 0) {
-        await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"]);
+        await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], { deferComparisonRecompute: true });
       }
       if (provRes?.handled && !provRes.success) {
         return {
@@ -755,12 +755,29 @@ export async function updateJobFieldDirect({
           const n = parseFloat(rawPct);
           if (!Number.isNaN(n)) writeVal = n > 1 ? n / 100 : n;
         }
-      } else if (isJobCosting && tabName === "Confirmed" && writeCol === "K" && String(writeVal ?? "").trim() === "") {
+      } else if (isJobCosting && writeCol === "K" && String(writeVal ?? "").trim() === "") {
         writeVal = `=M${2 + rowOffset}*KeyInfo!$D$13`;
       }
-      const hadExistingExplicitContractor =
+      let hadExistingExplicitContractor =
         String(preEditValuesRow[10] ?? "").trim() !== "" &&
         !(typeof preEditFormulasRow[10] === "string" && preEditFormulasRow[10].trim().startsWith("="));
+      if (
+        isJobCosting &&
+        tabName === "Pipeline" &&
+        hadExistingExplicitContractor &&
+        writeCol === "I" &&
+        tkiForJcField &&
+        Number(tkiForJcField.standard_charge_out_rate) > 0 &&
+        Number(tkiForJcField.contractor_day_rate) > 0
+      ) {
+        const preRevNum = parseFloat(String(preEditValuesRow[8] ?? "").replace(/[£$€,\s]/g, "")) || 0;
+        const preKNum = parseFloat(String(preEditValuesRow[10] ?? "").replace(/[£$€,\s]/g, ""));
+        const autoK = (preRevNum / Number(tkiForJcField.standard_charge_out_rate)) * Number(tkiForJcField.contractor_day_rate);
+        if (Number.isFinite(preKNum) && (preKNum === 0 || Math.abs(preKNum - autoK) <= 0.05)) {
+          hadExistingExplicitContractor = false;
+          preEditValuesRow[10] = "";
+        }
+      }
       const hasExplicitContractorCosts = writeCol === "K"
         ? (String(safeValue || "").trim() !== "" && !isSafeValueFormula)
         : hadExistingExplicitContractor;
@@ -1254,7 +1271,7 @@ export async function updateJobFieldsDirect({
       }).catch(() => { });
     }
     await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName, jobId: job.id, repackSlots: false });
-    await commitDirectRelationalProjectionToEngine_(sbCtx, [tabName]);
+    await commitDirectRelationalProjectionToEngine_(sbCtx, [tabName], { deferComparisonRecompute: true });
     return {
       handled: true,
       success: true,
@@ -1304,7 +1321,7 @@ export async function updateJobFieldsDirect({
     const touchedAnyParentMeta = { a: false, b: false, ai: false };
     const writtenColsParent = new Set();
     const childCount = Math.max(0, Number(job.sheet_child_row_count) || 0);
-    const hadExistingExplicitContractor =
+    let hadExistingExplicitContractor =
       String(preEditValuesRow[10] ?? "").trim() !== "" &&
       !(typeof preEditFormulasRow[10] === "string" && preEditFormulasRow[10].trim().startsWith("="));
 
@@ -1344,7 +1361,7 @@ export async function updateJobFieldsDirect({
           const n = parseFloat(rawPct);
           if (!Number.isNaN(n)) v = n > 1 ? n / 100 : n;
         }
-      } else if (isJobCosting && tabName === "Confirmed" && writeCol === "K" && String(v ?? "").trim() === "") {
+      } else if (isJobCosting && writeCol === "K" && String(v ?? "").trim() === "") {
         v = `=M${2 + rowOff}*KeyInfo!$D$13`;
       }
       const writeColIdx0 = colLetterToNum(writeCol) - 1;
@@ -1365,6 +1382,23 @@ export async function updateJobFieldsDirect({
     }
 
     if (isJobCosting) {
+      if (
+        tabName === "Pipeline" &&
+        hadExistingExplicitContractor &&
+        writtenColsParent.has("I") &&
+        !writtenColsParent.has("K") &&
+        tkiForJcBatch &&
+        Number(tkiForJcBatch.standard_charge_out_rate) > 0 &&
+        Number(tkiForJcBatch.contractor_day_rate) > 0
+      ) {
+        const preRevNum = parseFloat(String(preEditValuesRow[8] ?? "").replace(/[£$€,\s]/g, "")) || 0;
+        const preKNum = parseFloat(String(preEditValuesRow[10] ?? "").replace(/[£$€,\s]/g, ""));
+        const autoK = (preRevNum / Number(tkiForJcBatch.standard_charge_out_rate)) * Number(tkiForJcBatch.contractor_day_rate);
+        if (Number.isFinite(preKNum) && (preKNum === 0 || Math.abs(preKNum - autoK) <= 0.05)) {
+          hadExistingExplicitContractor = false;
+          preEditValuesRow[10] = "";
+        }
+      }
       const hasExplicitContractorCosts = writtenColsParent.has("K")
         ? (String(costUpdate?.value ?? "").trim() !== "" && !(typeof costUpdate?.value === "string" && costUpdate.value.trim().startsWith("=")))
         : hadExistingExplicitContractor;
@@ -1420,7 +1454,7 @@ export async function updateJobFieldsDirect({
     const ensurePreReconcCommitted_ = async () => {
       if (initialUpdates.length > 0) {
         await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName, jobId: curJobForRet.id, repackSlots: false });
-        await commitDirectRelationalProjectionToEngine_(sbCtx, [tabName]);
+        await commitDirectRelationalProjectionToEngine_(sbCtx, [tabName], { deferComparisonRecompute: true });
       }
     };
 
@@ -2213,6 +2247,7 @@ export async function reconcileAndPersistJobSlotsDirect_({
   repackSlots = true,
   skipCommit = false,
   skipBridgeSync = false,
+  deferComparisonRecompute = true,
   mutateProjectedGridFn,
 }) {
   if (resolveStage2WriteMode_(sbCtx) === "pure_entity") {
@@ -2228,6 +2263,7 @@ export async function reconcileAndPersistJobSlotsDirect_({
       repackSlots,
       skipCommit,
       skipBridgeSync,
+      deferComparisonRecompute,
       mutateProjectedGridFn,
     });
   }
@@ -2907,6 +2943,7 @@ export async function reconcileAndPersistJobSlotsDirect_({
 
   if (!skipCommit) {
     await commitDirectRelationalProjectionToEngine_(sbCtx, [tabName], {
+      deferComparisonRecompute,
       ...(notesDidChange ? { notesChangedTabs: [tabName], allowClearAllNotesTabs: [tabName] } : {}),
     });
   }
@@ -2931,6 +2968,8 @@ export async function addNewJobDirect({
   defaultDaysToPay = 30,
   tolerances = null,
   addedSource = "",
+  skipCommit = false,
+  deferComparisonRecompute = true,
 }) {
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "jobs")) return { handled: false };
@@ -2999,8 +3038,8 @@ export async function addNewJobDirect({
   const resolvedEndDate = isRetainerJob
     ? ((jobData.endDate && !jobData.noEndDate && !isNoEndDateSentinel(jobData.endDate)) ? toSheetDateFormat(jobData.endDate) : NO_END_DATE_SHEET_VALUE)
     : (isNoEndDateSentinel(jobData.endDate) ? NO_END_DATE_SHEET_VALUE : toSheetDateFormat(jobData.endDate));
-  let parsedRev = parseFloat(jobData.jobRevenue ?? jobData.revenue) || 0;
-  let parsedDir = parseFloat(jobData.directCosts) || 0;
+  let parsedRev = parseFloat(String(jobData.jobRevenue ?? jobData.revenue ?? "").replace(/[£$€,\s]/g, "")) || 0;
+  let parsedDir = parseFloat(String(jobData.directCosts ?? "").replace(/[£$€,\s]/g, "")) || 0;
   const parsedRechgd = isConfTarget ? Math.round((parseFloat(jobData.rechargedExpenses) || 0) * 100) / 100 : 0;
   const hasExplicitLikelihood =
     effectiveTab === "Pipeline" &&
@@ -3026,26 +3065,36 @@ export async function addNewJobDirect({
     const preHasExplicitContractor =
       (jobData.contractorCosts !== undefined && String(jobData.contractorCosts).trim() !== "") ||
       (jobData.contractorCosts === undefined && parsedDir > 0);
+    const preContractorVal = preHasExplicitContractor
+      ? (jobData.contractorCosts !== undefined
+        ? (parseFloat(String(jobData.contractorCosts).replace(/[£$€,\s]/g, "")) || 0)
+        : parsedDir)
+      : null;
     if (preHasExplicitContractor) {
-      const cValPre = jobData.contractorCosts !== undefined ? (parseFloat(jobData.contractorCosts) || 0) : parsedDir;
-      preScalarEntries.push([10, cValPre]);
+      preScalarEntries.push([10, preContractorVal]);
     }
-    if (jobData.externalCosts !== undefined && String(jobData.externalCosts).trim() !== "") {
-      preScalarEntries.push([16, parseFloat(jobData.externalCosts) || 0]);
+    const preExternalVal =
+      jobData.externalCosts !== undefined && String(jobData.externalCosts).trim() !== ""
+        ? (parseFloat(String(jobData.externalCosts).replace(/[£$€,\s]/g, "")) || 0)
+        : null;
+    if (preExternalVal !== null) {
+      preScalarEntries.push([16, preExternalVal]);
     }
+    let prePctVal = null;
     if (jobData.propSuccFeePct !== undefined && String(jobData.propSuccFeePct).trim() !== "") {
-      let pValPre = parseFloat(String(jobData.propSuccFeePct).replace(/%/g, ""));
+      let pValPre = parseFloat(String(jobData.propSuccFeePct).replace(/[%,\s]/g, ""));
       if (!Number.isNaN(pValPre)) {
         if (pValPre > 1) pValPre = pValPre / 100;
+        prePctVal = pValPre;
         preScalarEntries.push([19, pValPre]);
       }
     }
-    if (jobData.propSuccFeeRec !== undefined && String(jobData.propSuccFeeRec).trim() !== "") {
-      let rValPre = parseFloat(String(jobData.propSuccFeeRec).replace(/%/g, ""));
-      if (!Number.isNaN(rValPre)) {
-        if (rValPre > 1) rValPre = rValPre / 100;
-        preScalarEntries.push([21, rValPre]);
-      }
+    const preRecVal =
+      jobData.propSuccFeeRec !== undefined && String(jobData.propSuccFeeRec).trim() !== ""
+        ? sanitizeFormulaInput(String(jobData.propSuccFeeRec).trim())
+        : "";
+    if (preRecVal) {
+      preScalarEntries.push([21, preRecVal]);
     }
     const preJcFormulas = getJobCostingRowFormulasLetterMap(effectiveTab, 2, {
       hasExplicitContractorCosts: preHasExplicitContractor,
@@ -3075,9 +3124,12 @@ export async function addNewJobDirect({
         end_date: resolvedEndDate,
         jc_start_date: resolvedStartStr,
         jc_end_date: resolvedEndDate,
+        jc_fixed_variable: jobData.fixedVariable !== undefined ? sanitizeFormulaInput(jobData.fixedVariable || "") : "",
         jc_job_revenue: parsedRev,
-        jc_contractor_costs: preHasExplicitContractor ? (jobData.contractorCosts !== undefined ? (parseFloat(jobData.contractorCosts) || 0) : parsedDir) : null,
-        jc_external_costs: jobData.externalCosts !== undefined && String(jobData.externalCosts).trim() !== "" ? (parseFloat(jobData.externalCosts) || 0) : null,
+        jc_contractor_costs: preContractorVal,
+        jc_external_costs: preExternalVal,
+        jc_prop_succ_fee_pct: prePctVal,
+        jc_prop_succ_fee_rec: preRecVal,
         raw_scalars: preRawScalars,
         custom_formulas: prePrefixedF,
         field_formulas: preJobSplit.fieldFormulas,
@@ -3303,7 +3355,7 @@ export async function addNewJobDirect({
   if (isJobCosting) {
     jcStart = resolvedStartStr;
     jcEnd = resolvedEndDate;
-    jcRev = parseFloat(jobData.jobRevenue ?? jobData.revenue) || 0;
+    jcRev = parseFloat(String(jobData.jobRevenue ?? jobData.revenue ?? "").replace(/[£$€,\s]/g, "")) || 0;
     scalarEntries.push([5, resolvedStartStr], [6, resolvedEndDate], [8, jcRev]);
     if (effectiveTab === "Pipeline" && formattedLikelihood && jcLikel === null) {
       jcLikel = parseNullableLikelihood_(formattedLikelihood);
@@ -3317,16 +3369,18 @@ export async function addNewJobDirect({
       (jobData.contractorCosts !== undefined && String(jobData.contractorCosts).trim() !== "") ||
       (jobData.contractorCosts === undefined && parsedDir > 0);
     if (hasExplicitContractor) {
-      const cVal = jobData.contractorCosts !== undefined ? (parseFloat(jobData.contractorCosts) || 0) : parsedDir;
+      const cVal = jobData.contractorCosts !== undefined
+        ? (parseFloat(String(jobData.contractorCosts).replace(/[£$€,\s]/g, "")) || 0)
+        : parsedDir;
       jcContractor = cVal;
       scalarEntries.push([10, cVal]);
     }
     if (jobData.externalCosts !== undefined && String(jobData.externalCosts).trim() !== "") {
-      jcExt = parseFloat(jobData.externalCosts) || 0;
+      jcExt = parseFloat(String(jobData.externalCosts).replace(/[£$€,\s]/g, "")) || 0;
       scalarEntries.push([16, jcExt]);
     }
     if (jobData.propSuccFeePct !== undefined && String(jobData.propSuccFeePct).trim() !== "") {
-      let pVal = parseFloat(String(jobData.propSuccFeePct).replace(/%/g, ""));
+      let pVal = parseFloat(String(jobData.propSuccFeePct).replace(/[%,\s]/g, ""));
       if (!Number.isNaN(pVal)) {
         if (pVal > 1) pVal = pVal / 100;
         jcPct = pVal;
@@ -3334,12 +3388,8 @@ export async function addNewJobDirect({
       }
     }
     if (jobData.propSuccFeeRec !== undefined && String(jobData.propSuccFeeRec).trim() !== "") {
-      let rVal = parseFloat(String(jobData.propSuccFeeRec).replace(/%/g, ""));
-      if (!Number.isNaN(rVal)) {
-        if (rVal > 1) rVal = rVal / 100;
-        jcRec = String(rVal);
-        scalarEntries.push([21, rVal]);
-      }
+      jcRec = sanitizeFormulaInput(String(jobData.propSuccFeeRec).trim());
+      if (jcRec) scalarEntries.push([21, jcRec]);
     }
     if (jobData.invNo !== undefined) {
       jcInvNo = sanitizeFormulaInput(jobData.invNo || "");
@@ -3595,7 +3645,9 @@ export async function addNewJobDirect({
   }
 
   await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: effectiveTab, jobId: insertedJob.id, repackSlots: true });
-  await commitDirectRelationalProjectionToEngine_(sbCtx, [effectiveTab]);
+  if (!skipCommit) {
+    await commitDirectRelationalProjectionToEngine_(sbCtx, [effectiveTab], { deferComparisonRecompute });
+  }
 
   const totalInvoicedAmt = finalInvoicesList.reduce((sum, i) => sum + (parseFloat(i.amt) || 0), 0);
   const totalExpensesAmt = finalExpensesList.reduce((sum, e) => sum + (parseFloat(e.amt) || 0), 0);
@@ -4011,7 +4063,7 @@ export async function updateInvoiceSlotDirect({
         const pureFeeRevenue = Math.max(0, Math.round((requestedBillable - rechargedExp) * 100) / 100);
         if (isJobCosting) {
           writeCell(1, 8, pureFeeRevenue);
-          writeCell(1, 32, isConfTab ? `=if(I2=0,"",I2)` : `=I2`);
+          writeCell(1, 32, `=if(I2=0,"",I2)`);
         } else {
           writeCell(1, 32, pureFeeRevenue);
         }

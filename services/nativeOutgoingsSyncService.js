@@ -88,6 +88,10 @@ export async function getPhase7eAutomatorOverviewStats() {
   };
 }
 
+function isCommissionPhasingCategoryName_(raw) {
+  return String(raw || "").trim().toLowerCase().startsWith("commission phasing");
+}
+
 // ============================================================================
 // 2. SHARED VERBATIM CATEGORY & DATE HELPERS
 // ============================================================================
@@ -866,7 +870,8 @@ export function computeQuarantineUnmappedPLCategories_({
         !cl.startsWith("total") &&
         !cl.startsWith("---") &&
         cl !== "recharged expenses (forecast)" &&
-        cl !== "recharged expenses recovery"
+        cl !== "recharged expenses recovery" &&
+        !isCommissionPhasingCategoryName_(cl)
       ) {
         addKnown(c);
       }
@@ -1648,6 +1653,9 @@ export async function computeExpenseTransactionBreakdownEdits_({
         lowerCat.startsWith("---") ||
         lowerCat.startsWith("===");
       if (!isInvalid) {
+        if (isCommissionPhasingCategoryName_(lowerCat)) {
+          continue;
+        }
         const isDep = lowerCat.includes("depreciation") || r === depreciationTargetRow;
         const norm = catName.replace(/^\d+\s*[-–]\s*/, "").toLowerCase().trim();
         const isRechargedSystem = r === 225 || r === 226 || r === 238 || lowerCat.startsWith("recharged expenses");

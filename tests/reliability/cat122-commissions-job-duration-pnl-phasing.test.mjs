@@ -1289,3 +1289,220 @@ test("Cat122.6: Cash R17 bank-recon formula preserves numeric raw_value, compile
   assert.equal(typeof r17After.raw_value, "number");
   assert.equal(r17After.semantic_formula, "=-@{cash.primary.other_expenses_outgoing:2026-05}-5028.11+(250)");
 });
+
+test("Cat122.7: Automatic P&L breakdown sync preserves Commission phasing rows without false alerts, and late Xero bill match realigns overridden instalment month cleanly", async () => {
+  const { computeExpenseTransactionBreakdownEdits_ } = await import("../../services/nativeOutgoingsSyncService.js");
+  const { invalidateTenantKeyInfoCache } = await import("../../services/tenantKeyInfoService.js");
+  const { syncClientCommissionsBeforeRecalc, reconcileClientContractorCommissionBills } = await import(
+    "../../services/commissionsService.js"
+  );
+
+  invalidateTenantKeyInfoCache();
+
+  // Part A: computeExpenseTransactionBreakdownEdits_ updates finalised month on `Successful proposal development fees`
+  // without zeroing or logging `Commission phasing` rows (`Row 158` & `Row 159`).
+  const outgoingsValues = Array.from({ length: 310 }, () => Array(50).fill(""));
+  outgoingsValues[0][6] = "Nov 26";
+  outgoingsValues[117][0] = "Overheads";
+  outgoingsValues[123][0] = "Other expenses";
+  outgoingsValues[152][0] = "Successful proposal development fees";
+  outgoingsValues[152][6] = 0;
+  outgoingsValues[157][0] = "Commission phasing";
+  outgoingsValues[157][6] = 288.89;
+  outgoingsValues[158][0] = "Commission phasing (non-delivery)";
+  outgoingsValues[158][6] = -120;
+  outgoingsValues[226][0] = "Total other expenses";
+
+  const plCompGrid = Array.from({ length: 240 }, () => Array(20).fill(""));
+  plCompGrid[19][5] = "Cost of Sale";
+  plCompGrid[29][4] = "Successful proposal development fees";
+
+  const plFromAppGrid = [
+    ["Description", "November 2026"],
+    ["Successful proposal development fees", 1375],
+  ];
+
+  const reconGrid = Array.from({ length: 5 }, () => Array(100).fill(""));
+  reconGrid[1][95] = true;
+
+  const bdRes = await computeExpenseTransactionBreakdownEdits_({
+    outgoingsValues,
+    plCompGrid,
+    plFromAppGrid,
+    keyInfoGrid: Array.from({ length: 60 }, () => Array(55).fill("")),
+    reconTabsMap: { "2611": reconGrid },
+    expenseRows: [
+      [
+        "2026-11-09",
+        "Tune In Limited (Win Fees Hablaw Phase 2)",
+        1375,
+        275,
+        1650,
+        "1057",
+        "403 - Successful proposal development fees",
+        "PAID",
+        "2a0881c3-93ad-4c30-8e88-af9239544ef5",
+        "2026-11-15",
+      ],
+    ],
+    storedFingerprints: {},
+    nowDate: new Date("2026-12-16T17:20:00Z"),
+    allowQuarantine: false,
+  });
+
+  assert.equal(bdRes.success, true);
+  assert.equal(bdRes.nextOutgoingsValues[152][6], 1375, "Underlying P&L category must update to £1,375");
+  assert.equal(bdRes.nextOutgoingsValues[157][6], 288.89, "Commission phasing row must not be overwritten to 0");
+  assert.equal(bdRes.nextOutgoingsValues[158][6], -120, "Commission phasing (non-delivery) row must not be overwritten to 0");
+  assert.equal(bdRes.dirtyCategoryRowNums.includes(158), false, "Row 158 must not be marked dirty by P&L breakdown sync");
+  assert.equal(bdRes.dirtyCategoryRowNums.includes(159), false, "Row 159 must not be marked dirty by P&L breakdown sync");
+  assert.equal(bdRes.autoLogEntries.length, 1);
+  assert.equal(bdRes.autoLogEntries[0].summary, "P&L outgoings updated: 2026-11 (+£1,375.00)");
+  assert.ok(bdRes.autoLogEntries[0].details.includes("Successful proposal development fees: £0.00 → £1,375.00"));
+  assert.equal(/commission phasing/i.test(bdRes.autoLogEntries[0].details), false, "Alert must not reference Commission phasing");
+
+  // Part B: Matching a late Nov Xero expense bill against a manually overridden Dec payable instalment
+  // realigns `scheduled_ym` to 2026-11, clears open Dec forecast, and keeps net P&L evenly spread across Oct-Dec.
+  const clientId = "11111111-1111-4111-8111-111111111701";
+  const expRowId = "22222222-2222-4222-8222-222222222701";
+  const jobId = "33333333-3333-4333-8333-333333333701";
+  const agrId = "44444444-4444-4444-8444-444444444701";
+
+  const stub = createCommissionsPhasingStub({
+    tenant_key_info: [{
+      client_id: clientId,
+      client_name: "AutoPL Commission Co",
+      fy_start_date: "2026-04-01",
+      sheet_fy_start_date: "2026-04-01",
+      fy_count: 3,
+      revenue_spread_method: "EvenByMonth",
+      key_info_extra: {
+        commissions: {
+          enabled: true,
+          pnlRecognitionMode: "job_duration",
+          deliveryExpenseItemId: expRowId,
+        },
+      },
+    }],
+    pulse_vat_period_actuals: [
+      { client_id: clientId, period_ym: "2026-10", is_reconciled: true },
+      { client_id: clientId, period_ym: "2026-11", is_reconciled: true },
+    ],
+    pulse_outgoing_items: [{
+      id: expRowId,
+      client_id: clientId,
+      client_name: "AutoPL Commission Co",
+      section: "expense",
+      row_type: "item",
+      sheet_row_num: 153,
+      sort_order: 153,
+      name: "Successful proposal development fees",
+      delivery_pct: 1,
+      vat_applicable: "Yes",
+      monthly_ym_amounts: { "2026-10": 1375, "2026-11": 1375 },
+      monthly_amounts: {},
+      raw_scalars: { _commissionExclusiveRow: true },
+      field_notes: {},
+      cell_notes: {},
+    }],
+    pulse_jobs: [{
+      id: jobId,
+      client_id: clientId,
+      tab_type: "confirmed",
+      customer_name: "Hablaw",
+      job_name: "Hablaw Phase 2",
+      revenue: 27500,
+      start_date: "2026-10-01",
+      end_date: "2026-12-31", // 3 months => 2750 / 3 => 916.67, 916.67, 916.66
+    }],
+    pulse_job_commissions: [{
+      id: agrId,
+      client_id: clientId,
+      client_name: "AutoPL Commission Co",
+      job_id: jobId,
+      tab_type: "confirmed",
+      payee_type: "contractor",
+      outgoing_item_id: expRowId,
+      payee_display_name: "Tune In Limited",
+      calc_basis: "fixed_amount",
+      fixed_amount: 2750,
+      payment_trigger: "on_client_invoice",
+      source: "manual",
+    }],
+    pulse_job_commission_instalments: [
+      {
+        id: "55555555-5555-4555-8555-555555555701",
+        client_id: clientId,
+        commission_id: agrId,
+        job_id: jobId,
+        instalment_index: 0,
+        status: "paid",
+        trigger_date: "2026-10-15",
+        scheduled_ym: "2026-10",
+        payment_date: "2026-10-20",
+        paid_date: "2026-10-20",
+        paid_month_ym: "2026-10",
+        unweighted_amount: 1375,
+        likelihood_pct: 1,
+        effective_amount: 1375,
+        external_bill_id: "bill-oct-1001",
+      },
+      {
+        id: "55555555-5555-4555-8555-555555555702",
+        client_id: clientId,
+        commission_id: agrId,
+        job_id: jobId,
+        instalment_index: 1,
+        status: "payable",
+        trigger_date: "2026-12-01",
+        scheduled_ym: "2026-12",
+        payment_date: "2026-12-01",
+        unweighted_amount: 1375,
+        likelihood_pct: 1,
+        effective_amount: 1375,
+        is_manual_override: true,
+        override_ym: "2026-12",
+        override_amount: 1375,
+      },
+    ],
+  });
+
+  await syncClientCommissionsBeforeRecalc(stub, clientId, { clientName: "AutoPL Commission Co" });
+  const expRowBefore = stub.tables.pulse_outgoing_items.find((o) => o.id === expRowId);
+  assert.equal(expRowBefore.monthly_ym_amounts["2026-12"], 1375);
+
+  const matchRes = await reconcileClientContractorCommissionBills({
+    clientId,
+    clientName: "AutoPL Commission Co",
+    supabase: stub,
+    liveExpenseTransactions: [
+      [
+        "2026-11-09",
+        "Tune In Limited (Win Fees Hablaw Phase 2)",
+        1375,
+        275,
+        1650,
+        "1057",
+        "403 - Successful proposal development fees",
+        "PAID",
+        "2a0881c3-93ad-4c30-8e88-af9239544ef5",
+        "2026-11-15",
+      ],
+    ],
+  });
+
+  assert.equal(matchRes.matchedCount, 1);
+  const inst1 = stub.tables.pulse_job_commission_instalments.find((i) => i.id === "55555555-5555-4555-8555-555555555702");
+  assert.equal(inst1.status, "paid");
+  assert.equal(inst1.scheduled_ym, "2026-11", "Expense-category bill match must align scheduled_ym to Nov Xero bill month");
+
+  const expRowAfter = stub.tables.pulse_outgoing_items.find((o) => o.id === expRowId);
+  const phasingAfter = stub.tables.pulse_outgoing_items.find((o) => o.name === "Commission phasing");
+  assert.equal(expRowAfter.monthly_ym_amounts["2026-12"] ?? 0, 0, "Open Dec forecast must clear once Nov bill is matched");
+
+  const netMonthCost = (ym) =>
+    Math.round(((expRowAfter.monthly_ym_amounts[ym] || 0) + (phasingAfter.monthly_ym_amounts[ym] || 0)) * 100) / 100;
+  assert.equal(netMonthCost("2026-10"), 916.67);
+  assert.equal(netMonthCost("2026-11"), 916.67);
+  assert.equal(netMonthCost("2026-12"), 916.66);
+});

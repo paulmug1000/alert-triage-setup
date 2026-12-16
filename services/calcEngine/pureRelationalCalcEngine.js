@@ -3137,6 +3137,7 @@ export async function recalculateClientPureRelational({
   if (!supabase) throw new Error("Supabase admin client unavailable.");
 
   let effectiveDirtyDomains = dirtyDomains;
+  let commSyncDirtyDomains = [];
   const COMMISSION_TRIGGER_DOMAINS = new Set(["confirmed", "pipeline", "salaries", "outgoings"]);
   const shouldSyncCommissions =
     persist &&
@@ -3147,8 +3148,9 @@ export async function recalculateClientPureRelational({
     try {
       const { syncClientCommissionsBeforeRecalc } = await import("../commissionsService.js");
       const commSync = await syncClientCommissionsBeforeRecalc(supabase, clientId, { clientName });
-      if (commSync?.dirtyDomains?.length > 0 && Array.isArray(effectiveDirtyDomains) && effectiveDirtyDomains.length > 0) {
-        effectiveDirtyDomains = [...new Set([...effectiveDirtyDomains, ...commSync.dirtyDomains])];
+      commSyncDirtyDomains = Array.isArray(commSync?.dirtyDomains) ? [...commSync.dirtyDomains] : [];
+      if (commSyncDirtyDomains.length > 0 && Array.isArray(effectiveDirtyDomains) && effectiveDirtyDomains.length > 0) {
+        effectiveDirtyDomains = [...new Set([...effectiveDirtyDomains, ...commSyncDirtyDomains])];
       }
     } catch (commErr) {
       console.warn(`[pureRelationalCalcEngine] Commissions sync warning (${clientId}):`, commErr?.message || commErr);
@@ -4625,6 +4627,7 @@ export async function recalculateClientPureRelational({
     persisted: true,
     clientId,
     clientName: resolvedName,
+    commSyncDirtyDomains,
     counts: {
       rollups: rollupUpserts.length,
       statements: stmtUpserts.length,

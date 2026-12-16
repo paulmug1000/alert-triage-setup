@@ -6149,7 +6149,6 @@ export async function reconcileClientContractorCommissionBills({
     const billYm = billYmd ? billYmd.slice(0, 7) : "";
     const shouldAlignToBillMonth =
       Boolean(isExpRow) &&
-      !inst.is_manual_override &&
       ISO_YM_RE.test(billYm) &&
       billYm !== String(inst.scheduled_ym || "");
 

@@ -1929,11 +1929,19 @@ export async function loadPureAutomatorRepo(
 
       try {
         if ((hasEntityMutations || forceRecompute) && !skipRecompute) {
-          await recalculateClientPureRelational({
+          const recalcRes = await recalculateClientPureRelational({
             clientId,
             clientName,
             persist: true,
           });
+          for (const dom of recalcRes?.commSyncDirtyDomains || []) {
+            if (dom === "salaries") bridgeTabsSet.add("Salaries");
+            if (dom === "outgoings") {
+              bridgeTabsSet.add("Outgoings");
+              bridgeTabsSet.add("OutgNotes");
+            }
+            if (dom === "cash") bridgeTabsSet.add("Cash");
+          }
           invalidateMasterEngineCache(clientName, "client", null, { invalidateSheetContext: false });
           invalidateClientNativeMasterCompCache(clientName);
         }

@@ -71,6 +71,12 @@ const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const MONTHLY_COLS = new Set(Array.from({ length: 36 }, (_, m) => colIdxForMonth36(m)));
 const MANAGED_MONTHLY_AND_META_COLS = new Set([0, 1, 2, 3, 4, 5, ...MONTHLY_COLS]);
 
+function isCommissionPhasingOutgoingItem_(item, fallbackName = "") {
+  if (item?.raw_scalars?._isCommissionPhasingRow) return true;
+  const nm = String(item?.name || fallbackName || "").trim().toLowerCase();
+  return nm === "commission phasing" || nm === "commission phasing (non-delivery)" || nm.startsWith("commission phasing");
+}
+
 export function buildOutgoingsMatricesFromRepo_(repo) {
   const outR =
     repo.nbToFindRow?.outgoings_rollups && typeof repo.nbToFindRow.outgoings_rollups === "object"
@@ -322,6 +328,7 @@ function applyOutgoingsMatrixDiffsToRepo_(repo, { nextValues, nextFormulas, item
   // 1. Delete cleared invalid rows from repo.outgoingItems (e.g., row 125 or error categories)
   for (const rNum of clearedRows1 || []) {
     const existing = itemsByRowNum.get(rNum);
+    if (isCommissionPhasingOutgoingItem_(existing)) continue;
     if (existing?.id) {
       repo.removeOutgoingItem(existing.id);
       itemsByRowNum.delete(rNum);
@@ -375,6 +382,7 @@ function applyOutgoingsMatrixDiffsToRepo_(repo, { nextValues, nextFormulas, item
     const fRow = nextFormulas[r0] || [];
     const existing = itemsByRowNum.get(rowNum) || null;
     const nameStr = String(vRow[0] ?? "").trim();
+    if (isCommissionPhasingOutgoingItem_(existing, nameStr)) continue;
 
     let hasMonthly = false;
     for (const c of MONTHLY_COLS) {

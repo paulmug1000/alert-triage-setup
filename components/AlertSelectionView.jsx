@@ -4346,7 +4346,7 @@ export default function AlertSelectionView({
                                         <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                                           {md.category && <div style={{ marginBottom: "2px" }}><strong>Category / step:</strong> {md.category}</div>}
                                           {md.occurrenceCount && <div style={{ marginBottom: "2px" }}><strong>Occurrences (last 100 log rows):</strong> {md.occurrenceCount}</div>}
-                                          {md.timestamp && <div style={{ marginBottom: "2px" }}><strong>Last seen in log:</strong> {md.timestamp}</div>}
+                                          {md.timestamp && <div style={{ marginBottom: "2px" }}><strong>Last seen in log:</strong> {formatSeenTimestamp(md.timestamp)}</div>}
                                           {md.errorSnippet && (
                                             <div style={{ marginTop: "4px" }}>
                                               <strong>Extracted error:</strong>

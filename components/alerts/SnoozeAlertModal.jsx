@@ -11,7 +11,7 @@ import {
   stripRowInfo,
   sanitizeSpreadsheetTerms,
   computeSnoozePresetIso,
-  formatSnoozePresetShortDate,
+  getAlertSnoozePresets,
 } from "../../utils/helpers";
 import { styles } from "../../utils/styles";
 
@@ -79,13 +79,6 @@ export default function SnoozeAlertModal({ onSnoozeUpdated }) {
   const isInfo = !taskModalIsProactive && !!(taskModalIsInfo || (taskModalAlert && (taskModalAlert.isNoAction || taskModalAlert.noAction || (!taskModalAlert.sheetName && taskModalAlert.flagType))));
 
   const applyPreset = (presetKey) => {
-    if (presetKey === "tomorrow") {
-      const d = new Date();
-      d.setDate(d.getDate() + 1);
-      setTaskModalSnoozeDate(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`);
-      setTaskModalSnoozeTime("07:00");
-      return;
-    }
     const iso = computeSnoozePresetIso(presetKey);
     if (iso) {
       setTaskModalSnoozeDate(iso.slice(0, 10));
@@ -376,9 +369,7 @@ export default function SnoozeAlertModal({ onSnoozeUpdated }) {
     }
   };
 
-  const oneWeekIso = computeSnoozePresetIso("1_week");
-  const monthEndIso = computeSnoozePresetIso("month_end");
-  const nextMonthIso = computeSnoozePresetIso("next_month");
+  const quickPresets = getAlertSnoozePresets();
 
   return (
     <div style={styles.modalOverlay} onClick={e => { if (e.target === e.currentTarget && !taskModalSubmitting) closeModal(); }}>
@@ -404,12 +395,7 @@ export default function SnoozeAlertModal({ onSnoozeUpdated }) {
         <div style={{ marginBottom: "14px" }}>
           <div style={{ fontSize: "12px", fontWeight: "600", color: "#475569", marginBottom: "6px" }}>Quick presets</div>
           <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
-            {[
-              { key: "tomorrow", label: "Tomorrow" },
-              { key: "1_week", label: `In 1 week (${formatSnoozePresetShortDate(oneWeekIso)})` },
-              { key: "month_end", label: `Month-end (${formatSnoozePresetShortDate(monthEndIso)})` },
-              { key: "next_month", label: `1st next month (${formatSnoozePresetShortDate(nextMonthIso)})` },
-            ].map((p) => (
+            {quickPresets.map((p) => (
               <button
                 key={p.key}
                 type="button"

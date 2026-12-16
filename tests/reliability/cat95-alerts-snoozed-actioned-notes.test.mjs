@@ -5,6 +5,7 @@ import path from "node:path";
 
 import {
   formatAlertNoteDate,
+  formatSeenTimestamp,
   normalizeAlertNotesFromSnapshot,
   getReadableAlertTypeLabel,
 } from "../../utils/helpers.js";
@@ -151,6 +152,11 @@ test("Cat95.8: AlertSnoozeMenu portals menu with viewport-aware upward flip and 
   assert.ok(menuSrc.includes("window.innerHeight"), "AlertSnoozeMenu must check viewport height for upward flip");
   assert.ok(menuSrc.includes('position: "fixed"'), "AlertSnoozeMenu must use fixed positioning");
   assert.ok(menuSrc.includes("menuRef.current.contains"), "AlertSnoozeMenu must exclude portaled menuRef from outside-click close");
+  assert.ok(menuSrc.includes("getAlertSnoozePresets("), "AlertSnoozeMenu must use shared getAlertSnoozePresets helper");
+  assert.ok(menuSrc.includes(">\n                  Custom\n"), "AlertSnoozeMenu must render Custom option");
+
+  const modalSrc = readRel("components/alerts/SnoozeAlertModal.jsx");
+  assert.ok(modalSrc.includes("getAlertSnoozePresets("), "SnoozeAlertModal must use shared getAlertSnoozePresets helper");
 });
 
 test("Cat95.9: ClientSelectionView priority badges condense to compact colour-coded counts on mobile (<= 640px)", () => {
@@ -179,4 +185,56 @@ test("Cat95.9: ClientSelectionView priority badges condense to compact colour-co
     assert.match(src, /\.pma-client-tier-pill[\s\S]*?min-width:\s*20px\s*!important/, `${label} must style .pma-client-tier-pill on <= 640px`);
     assert.match(src, /\.pma-client-filter-pill[\s\S]*?font-size:\s*11px\s*!important/, `${label} must style .pma-client-filter-pill on <= 640px`);
   }
+});
+
+test("Cat95.10: formatSeenTimestamp formats alert first/last seen timestamps in Pulse d-Mmm-yy format and UI views wire seen timestamps through it", () => {
+  const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const expectedLocalFromDate = (d) =>
+    `${d.getDate()}-${MONTHS[d.getMonth()]}-${String(d.getFullYear()).slice(-2)} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+
+  assert.equal(formatSeenTimestamp(""), "");
+  assert.equal(formatSeenTimestamp(null), "");
+  assert.equal(formatSeenTimestamp(undefined), "");
+
+  assert.equal(formatSeenTimestamp("2026-04-05T09:05:12"), "5-Apr-26 09:05");
+  assert.equal(formatSeenTimestamp("2026-12-16T14:30:00"), "16-Dec-26 14:30");
+
+  const utcIso = "2026-04-05T09:05:12.345Z";
+  assert.equal(formatSeenTimestamp(utcIso), expectedLocalFromDate(new Date(utcIso)));
+
+  assert.equal(formatSeenTimestamp("2026-04-05 09:05:12"), "5-Apr-26 09:05");
+  assert.equal(formatSeenTimestamp("2026-04-05 09:05"), "5-Apr-26 09:05");
+  assert.equal(
+    formatSeenTimestamp("2026-04-05 09:05:12+00"),
+    formatSeenTimestamp("2026-04-05T09:05:12+00:00")
+  );
+
+  assert.equal(formatSeenTimestamp("05/04/2026 09:05:12"), "5-Apr-26 09:05");
+  assert.equal(formatSeenTimestamp("05-Apr-26 09:05"), "5-Apr-26 09:05");
+
+  assert.equal(formatSeenTimestamp("2026-04-05"), "5-Apr-26");
+  assert.equal(formatSeenTimestamp("05/04/2026"), "5-Apr-26");
+  assert.equal(formatSeenTimestamp("05-Apr-2026"), "5-Apr-26");
+
+  assert.equal(formatSeenTimestamp(new Date(2026, 3, 5, 9, 5)), "5-Apr-26 09:05");
+
+  assert.equal(formatSeenTimestamp("2026-02-31 09:05"), "2026-02-31 09:05");
+  assert.equal(formatSeenTimestamp("recently"), "recently");
+
+  const alertSelectionSrc = readRel("components/AlertSelectionView.jsx");
+  assert.ok(alertSelectionSrc.includes("formatSeenTimestamp(alert.firstSeen)"));
+  assert.ok(alertSelectionSrc.includes("formatSeenTimestamp(alert.lastSeen)"));
+  assert.ok(alertSelectionSrc.includes("formatSeenTimestamp(md.timestamp)"));
+
+  const nonAdminSrc = readRel("components/NonAdminAlertListView.jsx");
+  assert.ok(nonAdminSrc.includes("formatSeenTimestamp(alert.firstSeen)"));
+  assert.ok(nonAdminSrc.includes("formatSeenTimestamp(alert.lastSeen)"));
+  assert.ok(nonAdminSrc.includes("formatSeenTimestamp(md.timestamp)"));
+
+  const triageAnalysisSrc = readRel("components/TriageAnalysisView.jsx");
+  assert.ok(triageAnalysisSrc.includes("formatSeenTimestamp(alert.firstSeen)"));
+  assert.ok(triageAnalysisSrc.includes("formatSeenTimestamp(alert.lastSeen)"));
+
+  const ignoredSrc = readRel("components/IgnoredAlertsView.jsx");
+  assert.ok(ignoredSrc.includes("formatSeenTimestamp(a.lastSeen)"));
 });

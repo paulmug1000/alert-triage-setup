@@ -3752,29 +3752,116 @@ export function getRetainerDurationMonths(job, retainerDurMode) {
   return 1;
 }
 
+const SEEN_MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const SEEN_MONTH_MAP = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
+
+function formatSeenDatePart_(d) {
+  return `${d.getDate()}-${SEEN_MONTH_NAMES[d.getMonth()]}-${String(d.getFullYear()).slice(-2)}`;
+}
+
+function formatSeenTimePart_(d) {
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+function isWithinValidDateYear_(d) {
+  const yr = d.getFullYear();
+  return yr >= MIN_VALID_DATE_YEAR && yr <= MAX_VALID_DATE_YEAR;
+}
+
 export function formatSeenTimestamp(ts) {
   if (!ts) return "";
+  if (ts instanceof Date) {
+    if (!Number.isNaN(ts.getTime()) && isWithinValidDateYear_(ts)) {
+      return `${formatSeenDatePart_(ts)} ${formatSeenTimePart_(ts)}`;
+    }
+    return "";
+  }
   const str = String(ts).trim();
   if (!str) return "";
+
   if (str.includes("T")) {
     try {
       const d = new Date(str);
-      if (!isNaN(d.getTime())) {
-        const yyyy = d.getFullYear();
-        const mm = String(d.getMonth() + 1).padStart(2, "0");
-        const dd = String(d.getDate()).padStart(2, "0");
-        const hh = String(d.getHours()).padStart(2, "0");
-        const min = String(d.getMinutes()).padStart(2, "0");
-        return `${yyyy}-${mm}-${dd} ${hh}:${min}`;
+      if (!Number.isNaN(d.getTime()) && isWithinValidDateYear_(d)) {
+        return `${formatSeenDatePart_(d)} ${formatSeenTimePart_(d)}`;
       }
     } catch (e) { }
     const [datePart, timePart] = str.split("T");
-    const timeClean = (timePart || "").slice(0, 5);
-    return timeClean ? `${datePart} ${timeClean}` : datePart;
+    const dp = parseSheetDate(datePart);
+    const formattedDate = dp ? formatSeenDatePart_(dp) : datePart;
+    const timeMatch = String(timePart || "").match(/^(\d{2}:\d{2})/);
+    return timeMatch ? `${formattedDate} ${timeMatch[1]}` : formattedDate;
   }
-  if (/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}/.test(str)) {
-    return str.slice(0, 16);
+
+  const spaceIsoMatch = str.match(
+    /^(\d{4})-(\d{1,2})-(\d{1,2})\s+(\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(?:\s*(Z|[+-]\d{2}(?::?\d{2})?))?$/i
+  );
+  if (spaceIsoMatch) {
+    const yr = Number(spaceIsoMatch[1]);
+    const mIdx = Number(spaceIsoMatch[2]) - 1;
+    const day = Number(spaceIsoMatch[3]);
+    const hh = Number(spaceIsoMatch[4]);
+    const mm = Number(spaceIsoMatch[5]);
+    const ss = spaceIsoMatch[6] !== undefined ? Number(spaceIsoMatch[6]) : 0;
+    const localDate = buildValidatedDate_(yr, mIdx, day);
+    if (!localDate || hh > 23 || mm > 59 || ss > 59) return str;
+    const tzRaw = spaceIsoMatch[8];
+    if (tzRaw) {
+      let tzNorm = tzRaw.toUpperCase();
+      if (/^[+-]\d{2}$/.test(tzNorm)) tzNorm = `${tzNorm}:00`;
+      else if (/^[+-]\d{4}$/.test(tzNorm)) tzNorm = `${tzNorm.slice(0, 3)}:${tzNorm.slice(3)}`;
+      const msPart = spaceIsoMatch[7] ? `.${spaceIsoMatch[7]}` : "";
+      const isoStr = `${String(yr).padStart(4, "0")}-${String(mIdx + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}T${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}:${String(ss).padStart(2, "0")}${msPart}${tzNorm}`;
+      const d = new Date(isoStr);
+      if (!Number.isNaN(d.getTime()) && isWithinValidDateYear_(d)) {
+        return `${formatSeenDatePart_(d)} ${formatSeenTimePart_(d)}`;
+      }
+      return str;
+    }
+    return `${formatSeenDatePart_(localDate)} ${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
   }
+
+  const ukDtMatch = str.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+  if (ukDtMatch) {
+    let yr = parseInt(ukDtMatch[3], 10);
+    if (ukDtMatch[3].length === 2) yr += yr <= 69 ? 2000 : 1900;
+    else if (ukDtMatch[3].length !== 4) return str;
+    const d = buildValidatedDate_(yr, parseInt(ukDtMatch[2], 10) - 1, parseInt(ukDtMatch[1], 10));
+    const hh = Number(ukDtMatch[4]);
+    const mm = Number(ukDtMatch[5]);
+    const ss = ukDtMatch[6] !== undefined ? Number(ukDtMatch[6]) : 0;
+    if (!d || hh > 23 || mm > 59 || ss > 59) return str;
+    return `${formatSeenDatePart_(d)} ${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+  }
+
+  const monDtMatch = str.match(/^(\d{1,2})[-\s]([A-Za-z]{3})[-\s](\d{2,4}),?\s+(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+  if (monDtMatch) {
+    const mIdx = SEEN_MONTH_MAP[monDtMatch[2].toLowerCase()];
+    if (mIdx === undefined) return str;
+    let yr = parseInt(monDtMatch[3], 10);
+    if (monDtMatch[3].length === 2) yr += yr <= 69 ? 2000 : 1900;
+    else if (monDtMatch[3].length !== 4) return str;
+    const d = buildValidatedDate_(yr, mIdx, parseInt(monDtMatch[1], 10));
+    const hh = Number(monDtMatch[4]);
+    const mm = Number(monDtMatch[5]);
+    const ss = monDtMatch[6] !== undefined ? Number(monDtMatch[6]) : 0;
+    if (!d || hh > 23 || mm > 59 || ss > 59) return str;
+    return `${formatSeenDatePart_(d)} ${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+  }
+
+  if (!/\d{1,2}:\d{2}/.test(str)) {
+    const d = parseSheetDate(str);
+    if (d && isWithinValidDateYear_(d)) {
+      return formatSeenDatePart_(d);
+    }
+    return str;
+  }
+
+  const d = new Date(str);
+  if (!Number.isNaN(d.getTime()) && isWithinValidDateYear_(d)) {
+    return `${formatSeenDatePart_(d)} ${formatSeenTimePart_(d)}`;
+  }
+
   return str;
 }
 
@@ -6004,7 +6091,23 @@ export function computeSnoozePresetIso(preset, now = new Date()) {
   let targetMonth = base.getMonth();
   let targetDay = base.getDate();
 
-  if (preset === "1_week") {
+  if (preset === "tomorrow") {
+    const d = new Date(targetYear, targetMonth, targetDay + 1);
+    targetYear = d.getFullYear();
+    targetMonth = d.getMonth();
+    targetDay = d.getDate();
+  } else if (preset === "2_days") {
+    const d = new Date(targetYear, targetMonth, targetDay + 2);
+    targetYear = d.getFullYear();
+    targetMonth = d.getMonth();
+    targetDay = d.getDate();
+  } else if (preset === "next_week") {
+    const daysUntilMonday = ((8 - base.getDay()) % 7) || 7;
+    const d = new Date(targetYear, targetMonth, targetDay + daysUntilMonday);
+    targetYear = d.getFullYear();
+    targetMonth = d.getMonth();
+    targetDay = d.getDate();
+  } else if (preset === "1_week") {
     const d = new Date(targetYear, targetMonth, targetDay + 7);
     targetYear = d.getFullYear();
     targetMonth = d.getMonth();
@@ -6021,9 +6124,15 @@ export function computeSnoozePresetIso(preset, now = new Date()) {
     }
   } else if (preset === "next_month") {
     const firstNext = new Date(targetYear, targetMonth + 1, 1);
+    const dow = firstNext.getDay();
+    if (dow === 6) {
+      firstNext.setDate(3);
+    } else if (dow === 0) {
+      firstNext.setDate(2);
+    }
     targetYear = firstNext.getFullYear();
     targetMonth = firstNext.getMonth();
-    targetDay = 1;
+    targetDay = firstNext.getDate();
   } else {
     return "";
   }
@@ -6039,6 +6148,27 @@ export function formatSnoozePresetShortDate(isoStr) {
   const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
   if (isNaN(d.getTime())) return "";
   return d.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+}
+
+export function getAlertSnoozePresets(now = new Date()) {
+  const definitions = [
+    { key: "tomorrow", title: "Tomorrow" },
+    { key: "2_days", title: "In two days" },
+    { key: "next_week", title: "Next week" },
+    { key: "1_week", title: "One week's time" },
+    { key: "next_month", title: "Next month" },
+  ];
+  return definitions.map(({ key, title }) => {
+    const iso = computeSnoozePresetIso(key, now);
+    const shortDate = formatSnoozePresetShortDate(iso);
+    return {
+      key,
+      title,
+      iso,
+      shortDate,
+      label: shortDate ? `${title} (${shortDate})` : title,
+    };
+  });
 }
 
 export function formatAlertNoteDate(note, includeTime = true) {

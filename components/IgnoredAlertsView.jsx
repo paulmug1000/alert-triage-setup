@@ -3,7 +3,7 @@ import Spinner from "./Spinner";
 import Skeleton from "./Skeleton";
 import { useIgnoredAlerts } from "../hooks/useIgnoredAlerts";
 import { useTriage } from "../contexts/TriageContext";
-import { getFlagName as defaultGetFlagName, PROACTIVE_TYPE_LABELS as DEFAULT_PROACTIVE_LABELS, parseSheetDate } from "../utils/helpers";
+import { getFlagName as defaultGetFlagName, PROACTIVE_TYPE_LABELS as DEFAULT_PROACTIVE_LABELS, parseSheetDate, formatSeenTimestamp } from "../utils/helpers";
 
 export default function IgnoredAlertsView({
   styles,
@@ -200,7 +200,7 @@ export default function IgnoredAlertsView({
                     {a.alertSummary || "(no summary)"}
                   </div>
                   <div style={styles.ignoredAlertMeta}>
-                    {a.clientName} · {a.status === "superseded" ? "⚠ Data changed since ignored" : `Ignored ${a.lastSeen || "—"}`}
+                    {a.clientName} · {a.status === "superseded" ? "⚠ Data changed since ignored" : `Ignored ${a.lastSeen ? formatSeenTimestamp(a.lastSeen) : "—"}`}
                   </div>
                   {a.ignoreReason && (
                     <div style={{ fontSize: "12px", color: "#64748b", marginTop: "4px", fontStyle: "italic" }}>

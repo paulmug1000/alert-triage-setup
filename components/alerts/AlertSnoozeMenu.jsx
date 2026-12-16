@@ -1,15 +1,15 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Spinner from "../Spinner";
-import { computeSnoozePresetIso, formatSnoozePresetShortDate } from "../../utils/helpers";
+import { getAlertSnoozePresets } from "../../utils/helpers";
 import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../../hooks/useModalEscape";
 
 const VIEWPORT_MARGIN = 12;
 const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 /**
- * Compact one-click snooze menu for alerts ("Snooze 1 week", "Until month-end",
- * "Until 1st of next month", or "Custom date & note...").
+ * Compact one-click snooze menu for alerts ("Tomorrow", "In two days",
+ * "Next week", "One week's time", "Next month", or "Custom").
  */
 export default function AlertSnoozeMenu({
   alert,
@@ -35,7 +35,7 @@ export default function AlertSnoozeMenu({
     if (typeof window === "undefined" || !buttonRef.current) return null;
     const rect = buttonRef.current.getBoundingClientRect();
     const estWidth = menuRef.current?.offsetWidth || 235;
-    const estHeight = menuRef.current?.offsetHeight || 180;
+    const estHeight = menuRef.current?.offsetHeight || 245;
     const spaceBelow = window.innerHeight - rect.bottom;
     const spaceAbove = rect.top;
     const openUpward = spaceBelow < estHeight + VIEWPORT_MARGIN && spaceAbove > spaceBelow;
@@ -104,15 +104,7 @@ export default function AlertSnoozeMenu({
 
   if (isReadOnly) return null;
 
-  const oneWeekIso = computeSnoozePresetIso("1_week");
-  const monthEndIso = computeSnoozePresetIso("month_end");
-  const nextMonthIso = computeSnoozePresetIso("next_month");
-
-  const presets = [
-    { key: "1_week", label: `Snooze 1 week (${formatSnoozePresetShortDate(oneWeekIso)})`, iso: oneWeekIso },
-    { key: "month_end", label: `Until month-end (${formatSnoozePresetShortDate(monthEndIso)})`, iso: monthEndIso },
-    { key: "next_month", label: `Until 1st of next month (${formatSnoozePresetShortDate(nextMonthIso)})`, iso: nextMonthIso },
-  ];
+  const presets = open ? getAlertSnoozePresets() : [];
 
   const handleSelectPreset = async (preset) => {
     if (!alert || busyPreset) return;
@@ -264,7 +256,7 @@ export default function AlertSnoozeMenu({
                   onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = "#f5f3ff"; }}
                   onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = "transparent"; }}
                 >
-                  Custom date & note...
+                  Custom
                 </button>
               </>
             )}

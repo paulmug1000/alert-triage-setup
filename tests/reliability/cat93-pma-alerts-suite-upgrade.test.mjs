@@ -17,6 +17,7 @@ const {
   getAlertPriorityTier,
   computeSnoozePresetIso,
   formatSnoozePresetShortDate,
+  getAlertSnoozePresets,
   classifyRevenueMismatchInvoiceSlot,
 } = await import("../../utils/helpers.js");
 const {
@@ -196,6 +197,21 @@ test("Cat93.4: alert priority tiers & snooze preset helpers", () => {
   assert.equal(getAlertPriorityTier({ flagType: "invoiceStaleUnsentChanges", isInfo: true }), "info");
 
   const refNow = new Date(2026, 11, 12, 9, 30, 0);
+  assert.equal(computeSnoozePresetIso("tomorrow", refNow), "2026-12-13T07:00:00");
+  assert.equal(computeSnoozePresetIso("tomorrow", new Date(2026, 11, 31, 9, 30, 0)), "2027-01-01T07:00:00");
+
+  assert.equal(computeSnoozePresetIso("2_days", refNow), "2026-12-14T07:00:00");
+  assert.equal(computeSnoozePresetIso("2_days", new Date(2026, 11, 30, 9, 30, 0)), "2027-01-01T07:00:00");
+
+  // Next week (following Monday strictly after refNow across all 7 weekdays)
+  assert.equal(computeSnoozePresetIso("next_week", new Date(2026, 11, 13, 9, 0, 0)), "2026-12-14T07:00:00"); // Sun -> Mon
+  assert.equal(computeSnoozePresetIso("next_week", new Date(2026, 11, 14, 9, 0, 0)), "2026-12-21T07:00:00"); // Mon -> next Mon
+  assert.equal(computeSnoozePresetIso("next_week", new Date(2026, 11, 15, 9, 0, 0)), "2026-12-21T07:00:00"); // Tue -> Mon
+  assert.equal(computeSnoozePresetIso("next_week", new Date(2026, 11, 16, 9, 0, 0)), "2026-12-21T07:00:00"); // Wed -> Mon
+  assert.equal(computeSnoozePresetIso("next_week", new Date(2026, 11, 17, 9, 0, 0)), "2026-12-21T07:00:00"); // Thu -> Mon
+  assert.equal(computeSnoozePresetIso("next_week", new Date(2026, 11, 18, 9, 0, 0)), "2026-12-21T07:00:00"); // Fri -> Mon
+  assert.equal(computeSnoozePresetIso("next_week", new Date(2026, 11, 19, 9, 0, 0)), "2026-12-21T07:00:00"); // Sat -> Mon
+
   const oneWeek = computeSnoozePresetIso("1_week", refNow);
   assert.equal(oneWeek, "2026-12-19T07:00:00");
   assert.equal(formatSnoozePresetShortDate(oneWeek), "19 Dec");
@@ -203,8 +219,33 @@ test("Cat93.4: alert priority tiers & snooze preset helpers", () => {
   const monthEnd = computeSnoozePresetIso("month_end", refNow);
   assert.equal(monthEnd, "2026-12-31T07:00:00");
 
+  // Next month (first working day Mon-Fri of the following month)
   const nextMonth = computeSnoozePresetIso("next_month", refNow);
-  assert.equal(nextMonth, "2027-01-01T07:00:00");
+  assert.equal(nextMonth, "2027-01-01T07:00:00"); // Jan 1 2027 is Friday
+  assert.equal(computeSnoozePresetIso("next_month", new Date(2027, 3, 15, 9, 0, 0)), "2027-05-03T07:00:00"); // May 1 2027 is Saturday -> Mon 3 May
+  assert.equal(computeSnoozePresetIso("next_month", new Date(2026, 9, 15, 9, 0, 0)), "2026-11-02T07:00:00"); // Nov 1 2026 is Sunday -> Mon 2 Nov
+  assert.equal(computeSnoozePresetIso("next_month", new Date(2027, 6, 15, 9, 0, 0)), "2027-08-02T07:00:00"); // Aug 1 2027 is Sunday -> Mon 2 Aug
+  assert.equal(computeSnoozePresetIso("next_month", new Date(2026, 0, 31, 9, 0, 0)), "2026-02-02T07:00:00"); // Feb 1 2026 is Sunday -> Mon 2 Feb
+
+  const presets = getAlertSnoozePresets(new Date(2026, 11, 16, 9, 0, 0));
+  assert.deepEqual(
+    presets.map((p) => p.key),
+    ["tomorrow", "2_days", "next_week", "1_week", "next_month"]
+  );
+  assert.deepEqual(
+    presets.map((p) => p.title),
+    ["Tomorrow", "In two days", "Next week", "One week's time", "Next month"]
+  );
+  assert.deepEqual(
+    presets.map((p) => p.label),
+    [
+      "Tomorrow (17 Dec)",
+      "In two days (18 Dec)",
+      "Next week (21 Dec)",
+      "One week's time (23 Dec)",
+      "Next month (1 Jan)",
+    ]
+  );
 });
 
 test("Cat93.5: daily digest delta computation & HTML priority deep-linking", () => {

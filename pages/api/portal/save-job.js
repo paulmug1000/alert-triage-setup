@@ -274,7 +274,7 @@ async function findAndMoveBlankRow(sheets, spreadsheetId, sheetId, sheetName, in
  * Writes parent row values into rowArray preserving formulas in unmapped columns.
  */
 function applyParentRowValues(rowArray, job, cols, invoiceSlots, expenseSlots, options = {}) {
-  const { isJobCosting = false, sheetName = "Confirmed", rowNum = 2, canEnterFormulas = false } = options;
+  const { isJobCosting = false, sheetName = "Confirmed", rowNum = 2, canEnterFormulas = false, commissionsEnabled = false } = options;
 
   // Basic Info
   if (cols.client !== -1 && job.client !== undefined) rowArray[cols.client] = formatTextForSheetUserEntered(job.client);
@@ -362,7 +362,7 @@ function applyParentRowValues(rowArray, job, cols, invoiceSlots, expenseSlots, o
         rowArray[cols.invNo] = formatTextForSheetUserEntered(job.invNo);
       }
 
-      const fMap = getJobCostingRowFormulasMap(sheetName, rowNum);
+      const fMap = getJobCostingRowFormulasMap(sheetName, rowNum, { commissionsEnabled });
       for (const [colStr, formula] of Object.entries(fMap)) {
         const c = Number(colStr);
         // Preserve custom contractorCosts value or formula in K (col 10) if one was set
@@ -461,7 +461,7 @@ function applyParentRowValues(rowArray, job, cols, invoiceSlots, expenseSlots, o
  * Revenue, Direct Costs, Dates, etc. are cleared.
  */
 function applyChildRowValues(rowArray, job, cols, invoiceSlots, expenseSlots, options = {}) {
-  const { isJobCosting = false, sheetName = "Confirmed", rowNum = 3 } = options;
+  const { isJobCosting = false, sheetName = "Confirmed", rowNum = 3, commissionsEnabled = false } = options;
 
   // Inherit Client, Job name, and VAT status from parent (critical for VAT & calculation formulas)
   if (cols.client !== -1 && job.client !== undefined) rowArray[cols.client] = formatTextForSheetUserEntered(job.client);
@@ -482,7 +482,7 @@ function applyChildRowValues(rowArray, job, cols, invoiceSlots, expenseSlots, op
     for (const c of [5, 6, 7, 8, 9, 11, 15, 16, 17, 18, 19, 21, 22, 23, 25, 26, 27, 28, 29, 31]) {
       rowArray[c] = "";
     }
-    const fMap = getJobCostingRowFormulasMap(sheetName, rowNum);
+    const fMap = getJobCostingRowFormulasMap(sheetName, rowNum, { commissionsEnabled });
     for (const [colStr, formula] of Object.entries(fMap)) {
       rowArray[Number(colStr)] = formula;
     }
@@ -1769,6 +1769,17 @@ export default async function handler(req, res) {
     const canEnterFormulas = Boolean(
       !sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin")
     );
+    let legacyCommissionsEnabled = false;
+    try {
+      const legacySbCtx = await resolveSupabaseSheetContext({
+        spreadsheetId: clientSheetId,
+        clientName: verifiedClientName || clientName || "",
+      }).catch(() => null);
+      if (legacySbCtx?.clientId) {
+        const legacyTki = await loadTenantKeyInfo(legacySbCtx.clientId).catch(() => null);
+        legacyCommissionsEnabled = Boolean(legacyTki?.key_info_extra?.commissions?.enabled);
+      }
+    } catch { }
     if (
       ((origId === "new" || !job.rowNumber) || (wasPipeline && isTargetConfirmed)) &&
       !String(job.dateConfirmed || "").trim()
@@ -1780,6 +1791,7 @@ export default async function handler(req, res) {
       sheetName,
       rowNum: parentRow,
       canEnterFormulas,
+      commissionsEnabled: legacyCommissionsEnabled,
     });
     if (!isNewJob) {
       const sbCtxForLinks = await resolveSupabaseSheetContext({
@@ -1892,6 +1904,7 @@ export default async function handler(req, res) {
           sheetName,
           rowNum: childRowNum,
           canEnterFormulas,
+          commissionsEnabled: legacyCommissionsEnabled,
         }
       );
 

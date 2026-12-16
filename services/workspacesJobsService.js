@@ -94,7 +94,7 @@ import {
 import { createFixedRetainerJobDirect } from "./relationalRetainersService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { loadClientCrmOverrides, serializeCrmOverridesForClient } from "./crmOverridesService.js";
-import { canUserOverrideCrm, resolveCrmFieldLocksForClient, resolveCrmTabFieldLocks, resolveCrmFieldKeyForCol } from "../utils/crmSyncPermissions.js";
+import { canUserOverrideCrm, extractCrmFieldMappingsFromTki, resolveCrmFieldLocksForClient, resolveCrmTabFieldLocks, resolveCrmFieldKeyForCol } from "../utils/crmSyncPermissions.js";
 import {
   getPendingJobFieldOverlay_,
   applyPendingJobFieldOverlayToJobs_,
@@ -1352,7 +1352,7 @@ export async function handleGetAllClientJobs(req, res, sheets) {
         const crmFieldLocks = resolveCrmFieldLocksForClient({
           crmTool,
           crmDrives,
-          crmFieldMappings: tkiMeta?.automation_config?.crm?.fieldMappings || null,
+          crmFieldMappings: extractCrmFieldMappingsFromTki(tkiMeta),
           crmRules: tkiMeta?.automation_config?.crm?.rules || null,
           isJobCosting,
         });
@@ -1567,7 +1567,7 @@ async function resolveCrmSyncLockStateLegacy_(
   const resolved = resolveCrmTabFieldLocks({
     crmTool,
     crmDrives,
-    crmFieldMappings: tki?.automation_config?.crm?.fieldMappings || null,
+    crmFieldMappings: extractCrmFieldMappingsFromTki(tki),
     crmRules: tki?.automation_config?.crm?.rules || null,
     tabName,
     isJobCosting: String(tki?.job_costing_style || "").trim().toLowerCase() === "jobcosting",
@@ -5384,11 +5384,20 @@ export async function handleTidyJobLayout(req, res, sheets) {
           tabNames: [targetTab],
           targetJobId: matchedJob.id,
           recompute: true,
+          deferComparisonRecompute: true,
         }
       );
       const changed = Number(repackRes?.repackedJobs || 0) > 0 || didSlotNormChange;
       if (tidySbCtx.sheetBridgeMode === "live" && changed) {
-        await pushSupabaseClientToSheet(tidySbCtx.clientName);
+        const bgPush = pushSupabaseClientToSheet(tidySbCtx.clientName, {
+          tabNames: [targetTab],
+          waitForLockMs: 15000,
+        }).catch((err) => {
+          console.warn(`[workspacesJobs] Live sheet bridge sync warning (${tidySbCtx.clientName}):`, err?.message);
+        });
+        try {
+          if (typeof waitUntil === "function") waitUntil(bgPush);
+        } catch { }
       }
 
       const resolvedJobLabel = `${String(matchedJob.customer_name || endClientName || "").trim()} - ${String(matchedJob.job_name || jobName || "").trim()}`.replace(/^ - | - $/g, "");

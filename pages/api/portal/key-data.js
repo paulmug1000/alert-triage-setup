@@ -11,7 +11,7 @@ import {
   resolveContractorCategoryName,
 } from "../../../utils/contractorCategoriesHelpers.js";
 import { extractOutgoingFyVisibility } from "../../../utils/outgoingFyVisibilityHelpers.js";
-import { resolveCrmFieldLocksForClient } from "../../../utils/crmSyncPermissions.js";
+import { extractCrmFieldMappingsFromTki, resolveCrmFieldLocksForClient } from "../../../utils/crmSyncPermissions.js";
 import { loadTenantKeyInfo } from "../../../services/tenantKeyInfoService.js";
 import { extractPayrollTaxTable } from "../../../utils/budgetCalcHelper.js";
 import { loadClientCrmOverrides, serializeCrmOverridesForClient } from "../../../services/crmOverridesService.js";
@@ -331,7 +331,9 @@ export default async function handler(req, res) {
           (p._horizonV === 3 || p._horizonV === 4) &&
           p._salCashV === 2 &&
           p.outgoingsMeta &&
-          (p.salaries === null || Array.isArray(p.salaries?.salaryIncreaseRules))
+          (p.salaries === null ||
+            (Array.isArray(p.salaries?.salaryIncreaseRules) &&
+              Array.isArray(p.salaries?.temporaryAdjustments)))
         ),
       fetchFreshFn: () =>
         buildPortalKeyDataPayload({
@@ -805,6 +807,7 @@ export async function buildPortalKeyDataPayload({
   const crmTool = String(crmToolRows?.[0]?.[0] || "None").trim();
   const crmDrives = String(crmToolRows?.[1]?.[0] || "NA").trim();
   const hasAccountingIntegration = ["xero", "quickbooks", "qb"].some((t) => accountingTool.toLowerCase().includes(t));
+  const commissionsEnabled = Boolean(preloadedRelBundle?.tenantKeyInfo?.key_info_extra?.commissions?.enabled);
   const jobCostingStyleRaw = String(jobCostingRows?.[0]?.[0] || "").trim();
   const isJobCosting = isJobCostingStyle({
     d11Val: jobCostingStyleRaw,
@@ -1991,10 +1994,20 @@ export async function buildPortalKeyDataPayload({
     return safeRule;
   });
   const portalPayrollTaxTable = extractPayrollTaxTable(portalSalTki?.payroll_tax_tables);
+  const rawLiveAdjustments = Array.isArray(relInputsBundle?.employeeAdjustments)
+    ? relInputsBundle.employeeAdjustments.filter((a) => a && (a.scope || "live") === "live")
+    : [];
+  const portalTemporaryAdjustments = rawLiveAdjustments.map((adj) => {
+    const { sheet_row_num: _srn, ...safeAdj } = adj;
+    return safeAdj;
+  });
+  const portalTemporaryAdjustmentsActiveCount = portalTemporaryAdjustments.filter(
+    (a) => a && a.enabled !== false
+  ).length;
   const crmFieldLocks = resolveCrmFieldLocksForClient({
     crmTool,
     crmDrives,
-    crmFieldMappings: crmTki?.automation_config?.crm?.fieldMappings || null,
+    crmFieldMappings: extractCrmFieldMappingsFromTki(crmTki),
     crmRules: crmTki?.automation_config?.crm?.rules || null,
     isJobCosting,
   });
@@ -2029,7 +2042,10 @@ export async function buildPortalKeyDataPayload({
       totalPayroll,
       averageSalary: totalHeadcount > 0 ? Math.round(totalPayroll / totalHeadcount) : 0,
       salaryIncreaseRules: portalSalaryIncreaseRules,
+      temporaryAdjustments: portalTemporaryAdjustments,
+      temporaryAdjustmentsActiveCount: portalTemporaryAdjustmentsActiveCount,
       payrollTaxTable: portalPayrollTaxTable,
+      payrollTaxTables: portalSalTki?.payroll_tax_tables || null,
     },
     outgoings: {
       headers: {
@@ -2098,6 +2114,7 @@ export async function buildPortalKeyDataPayload({
     jobCostingStyle,
     standardChargeOutRate,
     contractorDayRate,
+    commissionsEnabled,
     formOptions: {
       leadSources,
       productLines,
@@ -2107,6 +2124,7 @@ export async function buildPortalKeyDataPayload({
       jobCostingStyle,
       standardChargeOutRate,
       contractorDayRate,
+      commissionsEnabled,
     },
     splitEnabled,
     splitMethod,
@@ -2129,6 +2147,7 @@ export async function buildPortalKeyDataPayload({
       jobCostingStyle,
       standardChargeOutRate,
       contractorDayRate,
+      commissionsEnabled,
     },
   };
 

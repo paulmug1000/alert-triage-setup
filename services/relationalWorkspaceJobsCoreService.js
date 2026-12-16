@@ -42,7 +42,7 @@ import { splitEntityFormulasAndNotes, syncJobBridgeLayoutAfterDirectWrite } from
 import { commitDirectRelationalProjectionToEngine_, resolveStage2WriteMode_ } from "./masterEngineService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { recordCrmFieldOverrides } from "./crmOverridesService.js";
-import { resolveCrmFieldKeyForCol, resolveCrmTabFieldLocks } from "../utils/crmSyncPermissions.js";
+import { extractCrmFieldMappingsFromTki, resolveCrmFieldKeyForCol, resolveCrmTabFieldLocks } from "../utils/crmSyncPermissions.js";
 import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
 import {
   reconcileJobPureEntityAdapter_,
@@ -286,7 +286,7 @@ export async function resolveCrmSyncLockStateDirect_(sbCtx, tabName, job) {
   const resolved = resolveCrmTabFieldLocks({
     crmTool,
     crmDrives,
-    crmFieldMappings: tki?.automation_config?.crm?.fieldMappings || null,
+    crmFieldMappings: extractCrmFieldMappingsFromTki(tki),
     crmRules: tki?.automation_config?.crm?.rules || null,
     tabName,
     isJobCosting,
@@ -465,6 +465,10 @@ export async function updateJobFieldDirect({
   }
 
   const isJobCostingCtx = Boolean(job?.is_job_costing || sbCtx?.metadata?.jobCosting);
+  const tkiForJcField = isJobCostingCtx
+    ? await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null)
+    : null;
+  const commissionsEnabledField = Boolean(tkiForJcField?.key_info_extra?.commissions?.enabled);
   const { conflicts: formulaConflicts, overridesToRecord } = detectJobFormulaConflicts_({
     job,
     tabName,
@@ -680,7 +684,8 @@ export async function updateJobFieldDirect({
   const needsExpenseAdj =
     (tabName === "Confirmed" || tabName === "Pipeline") &&
     rowOffset === 0 &&
-    ["AH", "K", "AL", "AM", "F", "G"].includes(targetCol);
+    (["AH", "K", "Q", "T", "AL", "AM", "F", "G"].includes(targetCol) ||
+      (isJobCostingCtx && ["AG", "I"].includes(targetCol)));
   const normalizeKind =
     needsInvoiceAdj && needsExpenseAdj
       ? "both"
@@ -692,10 +697,14 @@ export async function updateJobFieldDirect({
 
   const parseNumField_ = (v) => parseFloat(String(v ?? "").replace(/[£$€,\s]/g, "")) || 0;
   let jobBudgetOrRevenue;
-  if (targetCol === "AG" || targetCol === "I") {
+  if (!isJobCostingCtx && (targetCol === "AG" || targetCol === "I")) {
     jobBudgetOrRevenue = isSafeValueFormula ? undefined : parseNumField_(safeValue);
-  } else if (targetCol === "AH" || targetCol === "K") {
+  } else if (!isJobCostingCtx && (targetCol === "AH" || targetCol === "K")) {
     jobBudgetOrRevenue = isSafeValueFormula ? undefined : parseNumField_(safeValue);
+  } else if (isJobCostingCtx && (targetCol === "AG" || targetCol === "I")) {
+    jobBudgetOrRevenue = isSafeValueFormula
+      ? undefined
+      : { invoice: parseNumField_(safeValue), expense: undefined };
   } else if (tabName === "Confirmed" && targetCol === "R") {
     jobBudgetOrRevenue = undefined;
   }
@@ -738,6 +747,16 @@ export async function updateJobFieldDirect({
       let writeVal = writeCol === "AN" || writeCol === "J" ? normalizeLikelihoodInput(safeValue) : safeValue;
       if ((writeCol === "AM" || writeCol === "G") && isRetainerForDate && isNoEndDateSentinel(writeVal)) {
         writeVal = NO_END_DATE_SHEET_VALUE;
+      } else if (isJobCosting && writeCol === "T") {
+        const rawPct = String(writeVal ?? "").replace(/[%\s]/g, "");
+        if (rawPct === "") {
+          writeVal = "";
+        } else {
+          const n = parseFloat(rawPct);
+          if (!Number.isNaN(n)) writeVal = n > 1 ? n / 100 : n;
+        }
+      } else if (isJobCosting && tabName === "Confirmed" && writeCol === "K" && String(writeVal ?? "").trim() === "") {
+        writeVal = `=M${2 + rowOffset}*KeyInfo!$D$13`;
       }
       const hadExistingExplicitContractor =
         String(preEditValuesRow[10] ?? "").trim() !== "" &&
@@ -759,6 +778,7 @@ export async function updateJobFieldDirect({
         const writtenColsParent = new Set([writeCol]);
         const jcFormulas = getJobCostingRowFormulasLetterMap(tabName, 2, {
           hasExplicitContractorCosts,
+          commissionsEnabled: commissionsEnabledField,
         });
         for (const [fCol, fStr] of Object.entries(jcFormulas)) {
           if (["K", "AG", "AH", "AL", "AM", "M", "N", "O", "U", "AO"].includes(fCol)) {
@@ -1100,6 +1120,10 @@ export async function updateJobFieldsDirect({
     (isChangingToRetainer || (isExistingRetainer && (startDateUpdate || endDateUpdate)));
 
   const isJobCostingCtx = Boolean(job?.is_job_costing || sbCtx?.metadata?.jobCosting);
+  const tkiForJcBatch = isJobCostingCtx
+    ? await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null)
+    : null;
+  const commissionsEnabledBatch = Boolean(tkiForJcBatch?.key_info_extra?.commissions?.enabled);
   const childCountForConflict = Math.max(0, Number(job.sheet_child_row_count) || 0);
   const conflictCandidates = workingUpdates.map((u) => {
     const uRowNum = u?._coord?.rowNum;
@@ -1312,6 +1336,17 @@ export async function updateJobFieldsDirect({
         formulasRow: rowOff === 0 ? preEditFormulasRow : null,
         isJobCosting,
       });
+      if (isJobCosting && writeCol === "T") {
+        const rawPct = String(v ?? "").replace(/[%\s]/g, "");
+        if (rawPct === "") {
+          v = "";
+        } else {
+          const n = parseFloat(rawPct);
+          if (!Number.isNaN(n)) v = n > 1 ? n / 100 : n;
+        }
+      } else if (isJobCosting && tabName === "Confirmed" && writeCol === "K" && String(v ?? "").trim() === "") {
+        v = `=M${2 + rowOff}*KeyInfo!$D$13`;
+      }
       const writeColIdx0 = colLetterToNum(writeCol) - 1;
       const safeVal = sanitizeFormulaInput(v);
       writeCell(1 + rowOff, writeColIdx0, safeVal);
@@ -1335,6 +1370,7 @@ export async function updateJobFieldsDirect({
         : hadExistingExplicitContractor;
       const jcFormulas = getJobCostingRowFormulasLetterMap(tabName, 2, {
         hasExplicitContractorCosts,
+        commissionsEnabled: commissionsEnabledBatch,
       });
       for (const [fCol, fStr] of Object.entries(jcFormulas)) {
         if (["K", "AG", "AH", "AL", "AM", "M", "N", "O", "U", "AO"].includes(fCol)) {
@@ -1537,22 +1573,24 @@ export async function updateJobFieldsDirect({
   }
 
   // Full batch: revenue/cost/dates/JobCosting/hasInvoices
+  const jcSubCostUpdate = findUpdateByCol_(["Q", "T"]);
   const needInvNorm = !hasInvoices && Boolean(revUpdate || rechUpdate || (!isExistingRetainer && dateUpdate));
-  const needExpNorm = Boolean(costUpdate || (!isExistingRetainer && dateUpdate));
+  const needExpNorm = Boolean(costUpdate || jcSubCostUpdate || (isJobCostingCtx && revUpdate) || (!isExistingRetainer && dateUpdate));
   const normalizeKind = needInvNorm && needExpNorm ? "both" : needInvNorm ? "invoice" : needExpNorm ? "expense" : null;
 
   const parseMoneyField_ = (v) => parseFloat(String(v ?? "").replace(/[£$€,\s]/g, "")) || 0;
   const revIsFormula = Boolean(revUpdate && typeof revUpdate.value === "string" && !revUpdate.value.startsWith("'") && revUpdate.value.trim().startsWith("="));
   const costIsFormula = Boolean(costUpdate && typeof costUpdate.value === "string" && !costUpdate.value.startsWith("'") && costUpdate.value.trim().startsWith("="));
+  const expBudgetOverride = !isJobCostingCtx && costUpdate && !costIsFormula ? parseMoneyField_(costUpdate.value) : undefined;
   let jobBudgetOrRevenue;
   if (needInvNorm && !needExpNorm) {
     jobBudgetOrRevenue = revUpdate && !revIsFormula ? parseMoneyField_(revUpdate.value) : undefined;
   } else if (needExpNorm && !needInvNorm) {
-    jobBudgetOrRevenue = costUpdate && !costIsFormula ? parseMoneyField_(costUpdate.value) : undefined;
+    jobBudgetOrRevenue = expBudgetOverride;
   } else if (needInvNorm && needExpNorm) {
     jobBudgetOrRevenue = {
       invoice: revUpdate && !revIsFormula ? parseMoneyField_(revUpdate.value) : undefined,
-      expense: costUpdate && !costIsFormula ? parseMoneyField_(costUpdate.value) : undefined,
+      expense: expBudgetOverride,
     };
   }
 
@@ -3011,6 +3049,7 @@ export async function addNewJobDirect({
     }
     const preJcFormulas = getJobCostingRowFormulasLetterMap(effectiveTab, 2, {
       hasExplicitContractorCosts: preHasExplicitContractor,
+      commissionsEnabled: Boolean(tkiForJc?.key_info_extra?.commissions?.enabled),
     });
     for (const [fCol, fStr] of Object.entries(preJcFormulas)) {
       preScalarEntries.push([colLetterToNum(fCol) - 1, fStr]);
@@ -3308,6 +3347,7 @@ export async function addNewJobDirect({
     }
     const jcFormulas = getJobCostingRowFormulasLetterMap(effectiveTab, targetRow, {
       hasExplicitContractorCosts: hasExplicitContractor,
+      commissionsEnabled: Boolean(tkiForJc?.key_info_extra?.commissions?.enabled),
     });
     for (const [fCol, fStr] of Object.entries(jcFormulas)) {
       const cIdx = colLetterToNum(fCol) - 1;

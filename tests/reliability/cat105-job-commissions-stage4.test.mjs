@@ -1554,3 +1554,167 @@ test("Cat105.11: extractDirectCostSupplierPayees & loadClientCommissionsPayload 
     ]
   );
 });
+
+test("cat105 JobCosting Pipeline formulas omit +10% when commissionsEnabled and preserve legacy formula otherwise", async () => {
+  const { getJobCostingRowFormulasMap } = await import("../../utils/helpers.js");
+  const { ensureJobCostingSemanticFormulasLocal_ } = await import("../../services/automators/pureCrmAutomatorService.js");
+
+  const defaultPipe = getJobCostingRowFormulasMap("Pipeline", 10);
+  const legacyPipe = getJobCostingRowFormulasMap("Pipeline", 10, { commissionsEnabled: false });
+  const commPipe = getJobCostingRowFormulasMap("Pipeline", 10, { commissionsEnabled: true });
+
+  assert.equal(defaultPipe[33], '=if(AG10="","",((AG10/KeyInfo!$D$12)*KeyInfo!$D$13)+(AG10*0.1))');
+  assert.equal(legacyPipe[33], '=if(AG10="","",((AG10/KeyInfo!$D$12)*KeyInfo!$D$13)+(AG10*0.1))');
+  assert.equal(commPipe[33], '=if(AG10="","",((AG10/KeyInfo!$D$12)*KeyInfo!$D$13))');
+
+  const legacyJob = {
+    semantic_formulas: {
+      direct_costs:
+        '=if(@{job.revenue}="","",((@{job.revenue}/@{keyinfo.standard_charge_out_rate})*@{keyinfo.contractor_day_rate})+(@{job.revenue}*0.1))',
+    },
+  };
+  ensureJobCostingSemanticFormulasLocal_(legacyJob, false, false, { commissionsEnabled: false });
+  assert.match(legacyJob.semantic_formulas.direct_costs, /\*\s*0\.1/);
+
+  ensureJobCostingSemanticFormulasLocal_(legacyJob, false, false, { commissionsEnabled: true });
+  assert.equal(
+    legacyJob.semantic_formulas.direct_costs,
+    '=if(@{job.revenue}="","",((@{job.revenue}/@{keyinfo.standard_charge_out_rate})*@{keyinfo.contractor_day_rate}))'
+  );
+});
+
+test("cat105 reconcileClientCrmCommissions skips deals and series stamped with _commissionCrmSkip", async () => {
+  const { invalidateTenantKeyInfoCache } = await import("../../services/tenantKeyInfoService.js");
+  const { reconcileClientCrmCommissions } = await import("../../services/commissionsService.js");
+
+  const clientId = "88888888-8888-4888-8888-888888888822";
+  invalidateTenantKeyInfoCache();
+  const stub = createStage4SupabaseStub({
+    tenant_key_info: [
+      {
+        client_id: clientId,
+        client_name: "BtB Skip Guard Co",
+        fy_start_date: "2026-04-01",
+        sheet_fy_start_date: "2026-04-01",
+        fy_count: 3,
+        job_costing_style: "JobCosting",
+        payroll_tax_tables: {},
+        connector_state: { crm_raw_headers: ["Client", "Deal", "BD Leads"] },
+        key_info_extra: {
+          commissions: {
+            enabled: true,
+            defaultRatePct: 0.1,
+            defaultCalcBasis: "pct_gross_margin",
+            externalPayees: [{ id: "ext-1", name: "Tune In Limited", vatApplicable: "Yes", defaultCostType: "delivery" }],
+            crmFieldMappings: { commissionPayee: "BD Leads", commissionRateOrAmount: "", commissionTerms: "" },
+          },
+        },
+      },
+    ],
+    pulse_retainer_series: [
+      {
+        id: "ser-skip-1",
+        client_id: clientId,
+        tab_type: "confirmed",
+        customer_name: "Client A",
+        series_name: "Skipped Series",
+        project_code: "SK-1",
+      },
+    ],
+    pulse_jobs: [
+      {
+        id: "job-ser-member",
+        client_id: clientId,
+        tab_type: "confirmed",
+        retainer_series_id: "ser-skip-1",
+        customer_name: "Client A",
+        job_name: "Skipped Series",
+        project_code: "SK-1",
+        extra_fields: { _commissionCrmSkip: true },
+      },
+      {
+        id: "job-skip-standalone",
+        client_id: clientId,
+        tab_type: "confirmed",
+        retainer_series_id: null,
+        customer_name: "Transform UK",
+        job_name: "Jane Barrett Coaching (Q2 2026)",
+        project_code: "JB-Q2",
+        extra_fields: { _commissionCrmSkip: true },
+      },
+      {
+        id: "job-active-crm",
+        client_id: clientId,
+        tab_type: "pipeline",
+        retainer_series_id: null,
+        customer_name: "Acme Ltd",
+        job_name: "New CRM Deal",
+        project_code: "NEW-1",
+        likelihood_pct: 0.5,
+        extra_fields: {},
+      },
+    ],
+    crm_deals_raw: [
+      {
+        id: "crm-1",
+        client_id: clientId,
+        deal_name: "Skipped Series",
+        company_name: "Client A",
+        project_code: "SK-1",
+        matched_job_id: "job-ser-member",
+        raw_payload: { "BD Leads": "Gareth" },
+      },
+      {
+        id: "crm-2",
+        client_id: clientId,
+        deal_name: "Jane Barrett Coaching (Q2 2026)",
+        company_name: "Transform UK",
+        project_code: "JB-Q2",
+        matched_job_id: "job-skip-standalone",
+        raw_payload: { "BD Leads": "Gareth" },
+      },
+      {
+        id: "crm-3",
+        client_id: clientId,
+        deal_name: "New CRM Deal",
+        company_name: "Acme Ltd",
+        project_code: "NEW-1",
+        matched_job_id: "job-active-crm",
+        raw_payload: { "BD Leads": "Gareth" },
+      },
+    ],
+    pulse_commission_payee_aliases: [
+      {
+        id: "al-gareth",
+        client_id: clientId,
+        alias_normalized: "gareth",
+        alias_raw: "Gareth",
+        payee_type: "contractor",
+        employee_id: null,
+        outgoing_item_id: "out-del-1",
+      },
+    ],
+    pulse_outgoing_items: [
+      {
+        id: "out-del-1",
+        client_id: clientId,
+        name: "Referral fees",
+        section: "expense",
+        row_type: "item",
+        vat_applicable: "Yes",
+        delivery_pct: 1,
+      },
+    ],
+  });
+
+  const res = await reconcileClientCrmCommissions({
+    clientId,
+    clientName: "BtB Skip Guard Co",
+    dryRun: false,
+    supabase: stub,
+  });
+  assert.equal(res.createdCount, 1);
+  const { data: createdAgrs } = await stub.from("pulse_job_commissions").select("*").eq("client_id", clientId);
+  assert.equal(createdAgrs.length, 1);
+  assert.equal(createdAgrs[0].job_id, "job-active-crm");
+});

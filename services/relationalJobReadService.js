@@ -43,7 +43,7 @@ import {
 } from "./tenantKeyInfoService.js";
 import { sanitizeExternalLinksForPortal } from "./externalSheetLinksService.js";
 import { serializeCrmOverridesForClient } from "./crmOverridesService.js";
-import { resolveCrmFieldLocksForClient } from "../utils/crmSyncPermissions.js";
+import { extractCrmFieldMappingsFromTki, resolveCrmFieldLocksForClient } from "../utils/crmSyncPermissions.js";
 import { buildInvFromAppMetaMap, lookupInvFromAppMeta } from "./sharedHelpers.js";
 import {
   canonicalizeInvoiceStatus,
@@ -1616,7 +1616,7 @@ export function buildAllClientJobsDirectFromBundle(
   const crmFieldLocks = resolveCrmFieldLocksForClient({
     crmTool,
     crmDrives,
-    crmFieldMappings: effTki?.automation_config?.crm?.fieldMappings || null,
+    crmFieldMappings: extractCrmFieldMappingsFromTki(effTki),
     crmRules: effTki?.automation_config?.crm?.rules || null,
     isJobCosting,
   });
@@ -1645,6 +1645,7 @@ export function buildAllClientJobsDirectFromBundle(
     contractorDayRate,
     splitEnabled,
     splitMethod,
+    commissionsEnabled: Boolean(relBundle?.tenantKeyInfo?.key_info_extra?.commissions?.enabled),
     externalSheetLinkingEnabled: Boolean(shared?.externalSheetLinkingEnabled),
   };
 }

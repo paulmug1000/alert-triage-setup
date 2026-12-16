@@ -55,6 +55,18 @@ const TAX_GROUPS = [
       { key: "payeTaperRate", label: "Personal allowance taper rate (%)", kind: "percent" },
     ],
   },
+  {
+    title: "Statutory leave & sick pay",
+    fields: [
+      { key: "statutoryFamilyWeeklyRate", label: "Statutory family pay flat rate (pw)", kind: "weekly_currency" },
+      { key: "statutoryLelWeekly", label: "Lower earnings limit (pw)", kind: "weekly_currency" },
+      { key: "statutoryRecoveryRateStandard", label: "HMRC standard recovery rate (%)", kind: "percent" },
+      { key: "statutoryRecoveryRateSer", label: "HMRC Small Employers' Relief recovery rate (%)", kind: "percent" },
+      { key: "sspWeeklyRate", label: "Statutory sick pay flat rate (pw)", kind: "weekly_currency" },
+      { key: "sspEarningsCapPct", label: "SSP earnings cap (% of AWE, from Apr 2026)", kind: "percent" },
+      { key: "sspWaitingDays", label: "SSP waiting days (0 from Apr 2026)", kind: "integer" },
+    ],
+  },
 ];
 
 function formatTaxYearLabel(code) {
@@ -115,6 +127,9 @@ function formatDecimalForInput(val, kind) {
   if (kind === "percent") {
     const pct = Math.round(num * 1e6) / 1e4;
     return `${pct}%`;
+  }
+  if (kind === "integer") {
+    return String(Math.max(0, Math.trunc(num)));
   }
   return String(num);
 }
@@ -348,7 +363,12 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
       return next;
     });
     const parsedNum = parseSafeRationalOrNumber(rawInput, 0);
-    const decimalVal = kind === "percent" ? Math.round(parsedNum * 1e6) / 1e8 : parsedNum;
+    const decimalVal =
+      kind === "percent"
+        ? Math.round(parsedNum * 1e6) / 1e8
+        : kind === "integer"
+          ? Math.max(0, Math.min(14, Math.trunc(parsedNum)))
+          : parsedNum;
     setFormState((prev) => {
       if (!prev) return prev;
       const curYear = prev.payrollTaxTables?.[activeTaxYear] || {};
@@ -762,7 +782,9 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
                           const annualPreview =
                             f.kind === "currency" && Number(rawNum) > 0
                               ? `Annual: £${(Number(rawNum) * 12).toLocaleString("en-GB", { maximumFractionDigits: 2 })}`
-                              : null;
+                              : f.kind === "weekly_currency" && Number(rawNum) > 0
+                                ? `Annual (52w): £${(Number(rawNum) * 52).toLocaleString("en-GB", { maximumFractionDigits: 2 })}`
+                                : null;
 
                           return (
                             <div key={f.key}>

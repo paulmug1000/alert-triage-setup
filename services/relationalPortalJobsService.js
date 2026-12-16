@@ -49,7 +49,7 @@ import { getJobExternalSheetLinks } from "./externalSheetLinksService.js";
 import { getToleranceValues } from "./sharedHelpers.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { recordCrmFieldOverrides, recordCrmStageOverride, overrideValuesEqual_ } from "./crmOverridesService.js";
-import { resolveCrmTabFieldLocks } from "../utils/crmSyncPermissions.js";
+import { extractCrmFieldMappingsFromTki, resolveCrmTabFieldLocks } from "../utils/crmSyncPermissions.js";
 import { relinkNotesForJobChange } from "./pulseNotesService.js";
 import { buildJobNoteKey, buildJobNoteLabel } from "../utils/pulseNotesKeys.js";
 import {
@@ -256,7 +256,7 @@ function buildHeaderColDict_(headerRow, isTargetConfirmed) {
 }
 
 function applyParentRowValuesDirect_(rowArray, job, cols, invoiceSlots, expenseSlots, options = {}) {
-  const { isJobCosting = false, sheetName = "Confirmed", rowNum = 2, canEnterFormulas = false } = options;
+  const { isJobCosting = false, sheetName = "Confirmed", rowNum = 2, canEnterFormulas = false, commissionsEnabled = false } = options;
 
   if (cols.client !== -1 && job.client !== undefined) rowArray[cols.client] = parseTextVal_(job.client);
   if (cols.jobName !== -1 && job.jobName !== undefined) rowArray[cols.jobName] = parseTextVal_(job.jobName);
@@ -326,7 +326,7 @@ function applyParentRowValuesDirect_(rowArray, job, cols, invoiceSlots, expenseS
       if (cols.propSuccFeeRec !== -1 && job.propSuccFeeRec !== undefined) rowArray[cols.propSuccFeeRec] = parseTextVal_(job.propSuccFeeRec);
       if (cols.invNo !== -1 && job.invNo !== undefined) rowArray[cols.invNo] = parseTextVal_(job.invNo);
 
-      const fMap = getJobCostingRowFormulasMap(sheetName, rowNum);
+      const fMap = getJobCostingRowFormulasMap(sheetName, rowNum, { commissionsEnabled });
       for (const [colStr, formula] of Object.entries(fMap)) {
         const c = Number(colStr);
         if (c === 10 && rowArray[10] !== "" && rowArray[10] !== undefined) continue;
@@ -410,7 +410,7 @@ function applyParentRowValuesDirect_(rowArray, job, cols, invoiceSlots, expenseS
 }
 
 function applyChildRowValuesDirect_(rowArray, job, cols, invoiceSlots, expenseSlots, options = {}) {
-  const { isJobCosting = false, sheetName = "Confirmed", rowNum = 3 } = options;
+  const { isJobCosting = false, sheetName = "Confirmed", rowNum = 3, commissionsEnabled = false } = options;
 
   if (cols.client !== -1 && job.client !== undefined) rowArray[cols.client] = parseTextVal_(job.client);
   if (cols.jobName !== -1 && job.jobName !== undefined) rowArray[cols.jobName] = parseTextVal_(job.jobName);
@@ -428,7 +428,7 @@ function applyChildRowValuesDirect_(rowArray, job, cols, invoiceSlots, expenseSl
     for (const c of [5, 6, 7, 8, 9, 11, 15, 16, 17, 18, 19, 21, 22, 23, 25, 26, 27, 28, 29, 31]) {
       rowArray[c] = "";
     }
-    const fMap = getJobCostingRowFormulasMap(sheetName, rowNum);
+    const fMap = getJobCostingRowFormulasMap(sheetName, rowNum, { commissionsEnabled });
     for (const [colStr, formula] of Object.entries(fMap)) {
       rowArray[Number(colStr)] = formula;
     }
@@ -1079,7 +1079,7 @@ export async function savePortalJobDirect({
         const { lockedFields } = resolveCrmTabFieldLocks({
           crmTool,
           crmDrives,
-          crmFieldMappings: tkiForCrm?.automation_config?.crm?.fieldMappings || null,
+          crmFieldMappings: extractCrmFieldMappingsFromTki(tkiForCrm),
           crmRules: tkiForCrm?.automation_config?.crm?.rules || null,
           tabName: expectedSourceTab,
           isJobCosting,
@@ -1838,11 +1838,13 @@ export async function savePortalJobDirect({
     }
   }
 
+  const saveCommissionsEnabled = Boolean(tkiDirect?.key_info_extra?.commissions?.enabled);
   applyParentRowValuesDirect_(updatedParentRow, workingJob, cols, parentInvoices, parentExpenses, {
     isJobCosting,
     sheetName,
     rowNum: targetParentRow,
     canEnterFormulas,
+    commissionsEnabled: saveCommissionsEnabled,
   });
 
   if (extLinks) {
@@ -1921,6 +1923,7 @@ export async function savePortalJobDirect({
       sheetName,
       rowNum: childRowNum,
       canEnterFormulas,
+      commissionsEnabled: saveCommissionsEnabled,
     });
     applyBandSanitize_(baseChild, false);
     mixedRows.push(baseChild);

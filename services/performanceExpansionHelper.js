@@ -461,9 +461,12 @@ function buildGroupedJobNodes({
           isPipeline: isPipe,
           likelihood: rawLik,
           likelihoodBucket: resolveLikelihoodBucketLabel(rawLik),
+          jobTarget: item.jobTarget || null,
           monthlyValues: new Array(monthCount).fill(0),
         };
         jobMap.set(key, rec);
+      } else if (!rec.jobTarget && item.jobTarget) {
+        rec.jobTarget = item.jobTarget;
       }
       rec.monthlyValues[m] = round2(rec.monthlyValues[m] + (Number(item.amount) || 0));
     }
@@ -484,6 +487,7 @@ function buildGroupedJobNodes({
           jobName: j.name,
           subLabel: `${statusTag}${j.typeLabel}`,
           depth: 1,
+          ...(j.jobTarget ? { jobTarget: j.jobTarget } : {}),
           monthlyValues: j.monthlyValues,
           totalValue: j.totalValue,
           children: [],
@@ -545,6 +549,7 @@ function buildGroupedJobNodes({
             jobName: j.name,
             subLabel: childSub || undefined,
             depth: 2,
+            ...(j.jobTarget ? { jobTarget: j.jobTarget } : {}),
             monthlyValues: j.monthlyValues,
             totalValue: j.totalValue,
             children: [],
@@ -1141,9 +1146,12 @@ function buildStaffNodes({
             rec = {
               label: jobLabel ? `${b.vendor} (${jobLabel})` : b.vendor,
               subLabel: j.status === "pipeline" ? `${j.likelihood || "50%"} likelihood` : undefined,
+              jobTarget: j.jobTarget || null,
               monthlyValues: new Array(monthCount).fill(0),
             };
             dcJobMap.set(key, rec);
+          } else if (!rec.jobTarget && j.jobTarget) {
+            rec.jobTarget = j.jobTarget;
           }
           rec.monthlyValues[m] = round2(rec.monthlyValues[m] + (Number(b.amount) || 0));
         }
@@ -1157,6 +1165,7 @@ function buildStaffNodes({
           key: `${prefix}:con_dc:${dcIdx++}:${rec.label}`,
           label: rec.label,
           subLabel: rec.subLabel,
+          ...(rec.jobTarget ? { jobTarget: rec.jobTarget } : {}),
           depth: 2,
           monthlyValues: rec.monthlyValues,
           totalValue: round2(sumArr(rec.monthlyValues)),
@@ -2026,6 +2035,7 @@ export function buildBudgetVarianceExpansionNodes({
         budTotal,
         isCost,
         hideVariance: budTotal === null || metricKey === "conf" || metricKey === "pipe",
+        ...(node.jobTarget ? { jobTarget: node.jobTarget } : {}),
         children,
       };
     };
@@ -2066,6 +2076,7 @@ export function buildBudgetVarianceExpansionNodes({
           budChildren: [],
           hasActualNode: false,
           hasBudgetNode: false,
+          jobTarget: null,
         };
         mergedMap.set(nk, entry);
       }
@@ -2076,6 +2087,7 @@ export function buildBudgetVarianceExpansionNodes({
       const e = ensureEntry(a.label, Boolean(a.isAdjustment));
       e.hasActualNode = true;
       if (a.subLabel) e.subLabel = a.subLabel;
+      if (a.jobTarget && !e.jobTarget) e.jobTarget = a.jobTarget;
       for (let m = 0; m < fullMonthCount; m++) {
         e.actMonthly12[m] = round2(e.actMonthly12[m] + (Number(a.monthlyValues?.[m]) || 0));
       }
@@ -2138,6 +2150,7 @@ export function buildBudgetVarianceExpansionNodes({
         budTotal,
         isCost,
         hideVariance: Boolean(e.isAdjustment),
+        ...(e.jobTarget ? { jobTarget: e.jobTarget } : {}),
         children,
       });
     });
@@ -2589,11 +2602,14 @@ export function buildCashflowExpansionNodes({
               subLabel: ddType === "cashContractors" && j.jobStatus === "pipeline"
                 ? `Pipeline (${j.likelihood || "50%"})`
                 : undefined,
+              jobTarget: j.jobTarget || null,
               isMakingUpCos: false,
               monthlyValues: new Array(monthCount).fill(0),
               txns: [],
             };
             vendorMap.set(recKey, rec);
+          } else if (!rec.jobTarget && j.jobTarget) {
+            rec.jobTarget = j.jobTarget;
           }
           rec.monthlyValues[m] = round2(rec.monthlyValues[m] + (Number(j.amount) || 0));
         }
@@ -2646,6 +2662,7 @@ export function buildCashflowExpansionNodes({
           ...(n.jobName ? { jobName: n.jobName } : {}),
           ...(n.subLabel ? { subLabel: n.subLabel } : {}),
           ...(n.staffKind ? { staffKind: n.staffKind } : {}),
+          ...(n.jobTarget ? { jobTarget: n.jobTarget } : {}),
           depth: 1,
           monthlyValues: n.monthlyValues,
           totalValue: round2(sumArr(n.monthlyValues)),
@@ -2862,6 +2879,7 @@ export function buildNodeCellPopoverData({ node, mIdx = 0, periodLabel = "", cel
       name: ch.label,
       detail: ch.subLabel || "",
       amount: round2(amt),
+      ...(ch.jobTarget ? { jobTarget: ch.jobTarget } : {}),
     });
   }
 

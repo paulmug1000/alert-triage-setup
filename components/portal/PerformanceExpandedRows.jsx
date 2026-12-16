@@ -3,6 +3,22 @@ import Spinner from "../Spinner";
 import { formatMoney as universalFormatMoney } from "../../services/deepDiveHelper";
 import { hasNodeCellPopoverBreakdown } from "../../services/performanceExpansionHelper";
 import { CompareSelectionBadge, getCompareCellOverlayStyle } from "./PulseCompareTrigger";
+import { usePortalJobModal } from "../../contexts/PortalJobModalContext";
+
+const expandedJobLinkBtnStyle = {
+  display: "inline",
+  background: "none",
+  border: "none",
+  padding: 0,
+  margin: 0,
+  font: "inherit",
+  color: "inherit",
+  textAlign: "left",
+  cursor: "pointer",
+  textDecoration: "underline",
+  textDecorationColor: "rgba(0, 71, 171, 0.35)",
+  textUnderlineOffset: "2px",
+};
 
 /**
  * Subtle inline expansion triangle rendered inside the existing left gutter
@@ -107,7 +123,9 @@ export function PerformanceExpandedRows({
   totalUnderlineColor = "#0047AB",
   alignSummaryCenter = false,
   emptyMessage = "No breakdown items in this period.",
+  disableJobLinks = false,
 }) {
+  const { openJobModal } = usePortalJobModal();
   if (isLoading) {
     return (
       <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", height: "24px" }}>
@@ -232,6 +250,15 @@ export function PerformanceExpandedRows({
         const fontWeight = (depth === 1 && !isAdj) || (depth === 2 && hasChildren && !isAdj) ? 500 : 400;
         const arrowLeftPx = `${Math.max(4, indentPx - 12)}px`;
         const fullTitle = node.subLabel ? `${node.label} (${node.subLabel})` : node.label;
+        const canLinkJob = Boolean(
+          !disableJobLinks &&
+            !hasChildren &&
+            !isAdj &&
+            !isDimGroup &&
+            !isDimEmpty &&
+            node.jobTarget &&
+            typeof openJobModal === "function"
+        );
 
         return (
           <tr
@@ -274,7 +301,21 @@ export function PerformanceExpandedRows({
                   label={node.label}
                 />
               )}
-              <span>{node.label}</span>
+              {canLinkJob ? (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    openJobModal(node.jobTarget);
+                  }}
+                  title="Open job details"
+                  style={expandedJobLinkBtnStyle}
+                >
+                  {node.label}
+                </button>
+              ) : (
+                <span>{node.label}</span>
+              )}
               {node.subLabel && (
                 <span
                   style={{
@@ -460,7 +501,9 @@ export function VarianceExpandedRows({
   thousandsSeparator = ",",
   getVarCells,
   isLoading = false,
+  disableJobLinks = false,
 }) {
+  const { openJobModal } = usePortalJobModal();
   const fmt = (v) => universalFormatMoney(v, 0, currencySymbol, thousandsSeparator);
 
   if (isLoading) {
@@ -531,6 +574,15 @@ export function VarianceExpandedRows({
         const labelColor = "#0047AB";
         const fontSize = viewMode === "fy" ? (depth === 1 ? 10 : 9.5) : depth === 1 ? 11 : 10.5;
         const arrowLeftPx = `${Math.max(4, indentPx - 12)}px`;
+        const canLinkJob = Boolean(
+          !disableJobLinks &&
+            !hasChildren &&
+            !isAdj &&
+            !isDimGroup &&
+            !isDimEmpty &&
+            node.jobTarget &&
+            typeof openJobModal === "function"
+        );
         const showBud = !hideCellNumbers && node.budTotal !== null && node.budTotal !== undefined;
         const varCells =
           showBud && !node.hideVariance && typeof getVarCells === "function"
@@ -580,7 +632,21 @@ export function VarianceExpandedRows({
                   label={node.label}
                 />
               )}
-              <span>{node.label}</span>
+              {canLinkJob ? (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    openJobModal(node.jobTarget);
+                  }}
+                  title="Open job details"
+                  style={expandedJobLinkBtnStyle}
+                >
+                  {node.label}
+                </button>
+              ) : (
+                <span>{node.label}</span>
+              )}
               {node.subLabel && (
                 <span style={{ marginLeft: "5px", fontSize: "9.5px", color: "rgba(0, 71, 171, 0.68)" }}>
                   {node.subLabel}

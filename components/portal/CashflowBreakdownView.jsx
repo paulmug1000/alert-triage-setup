@@ -6,7 +6,22 @@ import { CashDeepDiveEngine, DeepDiveEngine, formatMoney as universalFormatMoney
 import { downloadCsv } from "../../utils/helpers";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
+import { usePortalJobModal } from "../../contexts/PortalJobModalContext";
 import { buildScreenNoteKey } from "../../utils/pulseNotesKeys";
+
+const cfJobLinkBtnStyle = {
+  background: "none",
+  border: "none",
+  padding: 0,
+  margin: 0,
+  font: "inherit",
+  color: "#0047AB",
+  textAlign: "left",
+  cursor: "pointer",
+  textDecoration: "underline",
+  textDecorationColor: "rgba(0, 71, 171, 0.32)",
+  textUnderlineOffset: "2px",
+};
 import {
   readPortalSearchParams,
   syncPortalViewParams,
@@ -29,6 +44,7 @@ export default function CashflowBreakdownView({
 }) {
   const [activeCategory, setActiveCategory] = useState("cashConfInc");
   const { openNotes, getEntitySummary } = usePulseNotes();
+  const { openJobModal } = usePortalJobModal();
 
   const formatMoney = (val) => {
     return universalFormatMoney(val, 2, currencySymbol, thousandsSeparator);
@@ -380,12 +396,14 @@ export default function CashflowBreakdownView({
           ? `${jobCtx} — ${j.billDesc}`
           : (jobCtx || j.billDesc || j.desc || "—");
         const pipeTag = j.jobStatus === "pipeline" ? ` (${j.likelihood || "50%"} pipeline)` : "";
+        const jobDescSuffix = `${jobCtx && j.billDesc && j.billDesc !== jobCtx ? ` — ${j.billDesc}` : ""}${pipeTag}`;
         return {
           payDate: j.payDate,
           vendor: j.vendor || j.name || "—",
           contractorName: j.vendor || j.name || "—",
           contractorKey: `job_${String(j.jobKey || jobCtx || jIdx).toLowerCase()}_${String(j.vendor || j.name || "").toLowerCase()}`,
           isJobDirectCost: true,
+          ...(j.jobTarget ? { jobTarget: j.jobTarget, jobLabel: jobCtx, jobDescSuffix } : {}),
           itemDesc: `${baseDesc}${pipeTag}`,
           amountNet: j.amountNet ?? j.amount,
           vatAmount: j.vatAmount ?? 0,
@@ -536,9 +554,11 @@ export default function CashflowBreakdownView({
             j.status || "",
           ].filter(Boolean);
           const subText = subParts.join(" • ");
+          const subLabelTail = subParts.slice(1).join(" • ");
           results.push({
             name: j.vendor || j.name || "Contractor TBC",
             subLabel: subText,
+            ...(j.jobTarget ? { jobTarget: j.jobTarget, jobLabel: jobCtx, subLabelTail } : {}),
             desc: subText,
             amount: Math.round((Number(j.amount) || 0) * 100) / 100,
           });
@@ -1097,7 +1117,23 @@ export default function CashflowBreakdownView({
                               {DeepDiveEngine.formatShortDate(inv.sendDate)}
                             </td>
                             <td style={{ padding: "12px 10px", fontWeight: 600, color: "#111827" }}>{inv.client}</td>
-                            <td style={{ padding: "12px 10px", color: "#475569" }}>{inv.jobName}</td>
+                            <td style={{ padding: "12px 10px", color: "#475569" }}>
+                              {inv.jobTarget && openJobModal ? (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openJobModal(inv.jobTarget);
+                                  }}
+                                  title="Open job details"
+                                  style={cfJobLinkBtnStyle}
+                                >
+                                  {inv.jobName}
+                                </button>
+                              ) : (
+                                inv.jobName
+                              )}
+                            </td>
                             <td style={{ padding: "12px 10px", color: "#6b7280" }}>{inv.type}</td>
                             <td style={{ padding: "12px 10px", color: "#6b7280" }}>{inv.ref || ""}</td>
                             <td style={{ padding: "12px 10px", textAlign: "right", color: "#111827", lineHeight: "1.2" }}>
@@ -1141,7 +1177,23 @@ export default function CashflowBreakdownView({
                               {DeepDiveEngine.formatShortDate(inv.sendDate)}
                             </td>
                             <td style={{ padding: "12px 10px", fontWeight: 600, color: "#111827" }}>{inv.client}</td>
-                            <td style={{ padding: "12px 10px", color: "#475569" }}>{inv.jobName}</td>
+                            <td style={{ padding: "12px 10px", color: "#475569" }}>
+                              {inv.jobTarget && openJobModal ? (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openJobModal(inv.jobTarget);
+                                  }}
+                                  title="Open job details"
+                                  style={cfJobLinkBtnStyle}
+                                >
+                                  {inv.jobName}
+                                </button>
+                              ) : (
+                                inv.jobName
+                              )}
+                            </td>
                             <td style={{ padding: "12px 10px", color: "#6b7280" }}>{inv.type}</td>
                             <td style={{ padding: "12px 10px", color: "#6b7280" }}>{inv.ref || ""}</td>
                             <td style={{ padding: "12px 10px", textAlign: "right", color: "#111827", lineHeight: "1.2" }}>
@@ -1238,7 +1290,24 @@ export default function CashflowBreakdownView({
                             {item.vendor || item.contractorName || "—"}
                           </td>
                           <td style={{ padding: "12px 10px", color: "#475569", minWidth: "220px" }}>
-                            {item.itemDesc || "—"}
+                            {item.jobTarget && openJobModal ? (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openJobModal(item.jobTarget);
+                                  }}
+                                  title="Open job details"
+                                  style={cfJobLinkBtnStyle}
+                                >
+                                  {item.jobLabel || item.itemDesc || "—"}
+                                </button>
+                                {item.jobLabel && item.jobDescSuffix ? item.jobDescSuffix : ""}
+                              </>
+                            ) : (
+                              item.itemDesc || "—"
+                            )}
                           </td>
                           <td style={{ padding: "12px 10px", textAlign: "right", color: "#111827", whiteSpace: "nowrap" }}>
                             <div>{formatMoney(item.amountNet)}</div>
@@ -1338,7 +1407,24 @@ export default function CashflowBreakdownView({
                               {tx.vendor || tx.contractorName || "—"}
                             </td>
                             <td style={{ padding: "9px 10px", color: "#475569", fontSize: "0.9em", minWidth: "220px" }}>
-                              {tx.itemDesc || "—"}
+                              {tx.jobTarget && openJobModal ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      openJobModal(tx.jobTarget);
+                                    }}
+                                    title="Open job details"
+                                    style={cfJobLinkBtnStyle}
+                                  >
+                                    {tx.jobLabel || tx.itemDesc || "—"}
+                                  </button>
+                                  {tx.jobLabel && tx.jobDescSuffix ? tx.jobDescSuffix : ""}
+                                </>
+                              ) : (
+                                tx.itemDesc || "—"
+                              )}
                             </td>
                             <td style={{ padding: "9px 10px", textAlign: "right", color: "#334155", fontSize: "0.9em", whiteSpace: "nowrap" }}>
                               {formatMoney(tx.amountNet)}
@@ -1431,7 +1517,21 @@ export default function CashflowBreakdownView({
                             {item.vendor || item.name || ""}
                           </td>
                           <td style={{ padding: "12px 10px", color: "#475569" }}>
-                            {item.jobLabel || (item.client ? `${item.client} – ${item.name || ""}` : (item.name || ""))}
+                            {item.jobTarget && openJobModal ? (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openJobModal(item.jobTarget);
+                                }}
+                                title="Open job details"
+                                style={cfJobLinkBtnStyle}
+                              >
+                                {item.jobLabel || (item.client ? `${item.client} – ${item.name || ""}` : (item.name || ""))}
+                              </button>
+                            ) : (
+                              item.jobLabel || (item.client ? `${item.client} – ${item.name || ""}` : (item.name || ""))
+                            )}
                           </td>
                           <td style={{ padding: "12px 10px", color: "#6b7280" }}>
                             {item.type || "—"}
@@ -1446,7 +1546,21 @@ export default function CashflowBreakdownView({
                             {item.client || ""}
                           </td>
                           <td style={{ padding: "12px 10px", color: "#475569" }}>
-                            {item.name || ""}
+                            {item.jobTarget && openJobModal ? (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openJobModal(item.jobTarget);
+                                }}
+                                title="Open job details"
+                                style={cfJobLinkBtnStyle}
+                              >
+                                {item.name || ""}
+                              </button>
+                            ) : (
+                              item.name || ""
+                            )}
                           </td>
                           <td style={{ padding: "12px 10px", color: "#6b7280" }}>
                             {item.type || "—"}
@@ -1765,7 +1879,24 @@ export default function CashflowBreakdownView({
                         <div>{item.name || item.client}</div>
                         {item.subLabel && (
                           <div style={{ fontSize: "12.5px", color: "#64748b", fontWeight: 400, marginTop: "2px" }}>
-                            {item.subLabel}
+                            {item.jobTarget && openJobModal ? (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openJobModal(item.jobTarget);
+                                  }}
+                                  title="Open job details"
+                                  style={cfJobLinkBtnStyle}
+                                >
+                                  {item.jobLabel || item.subLabel}
+                                </button>
+                                {item.jobLabel && item.subLabelTail ? ` • ${item.subLabelTail}` : ""}
+                              </>
+                            ) : (
+                              item.subLabel
+                            )}
                           </div>
                         )}
                       </td>

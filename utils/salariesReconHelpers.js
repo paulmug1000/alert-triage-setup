@@ -254,6 +254,7 @@ export function buildSalariesElementBreakdown({
   cashflowComparisons = [],
   liveCategoryTotals = null,
   salariesProfitShare = null,
+  salariesStatutoryRecovery = null,
   salariesBaseVal = null,
   salariesAdjVal = null,
   salariesPulseTotalVal = null,
@@ -298,6 +299,18 @@ export function buildSalariesElementBreakdown({
 
   const hasProfitShare = Math.abs(profitSharePulse) >= 0.01;
 
+  const statRecovAmt = round2_(
+    Number(
+      salariesStatutoryRecovery && typeof salariesStatutoryRecovery === "object"
+        ? salariesStatutoryRecovery.claimedAmount ?? salariesStatutoryRecovery.amount ?? 0
+        : salariesStatutoryRecovery
+    ) || 0
+  );
+  const payeSubLabel =
+    statRecovAmt > 0.005
+      ? `PAYE & National Insurance (includes -${fmtMoneyPlain_(statRecovAmt)} HMRC statutory pay recovery)`
+      : "PAYE & National Insurance (NICs)";
+
   const rows = [
     {
       key: "wages",
@@ -310,7 +323,7 @@ export function buildSalariesElementBreakdown({
     {
       key: "paye",
       label: "PAYE / HMRC",
-      subLabel: "PAYE & National Insurance (NICs)",
+      subLabel: payeSubLabel,
       pulse: payePulse,
       tx: payeTx,
       diff: round2_(payeTx - payePulse),

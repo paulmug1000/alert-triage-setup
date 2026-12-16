@@ -17,6 +17,45 @@ const EXCEL_EPOCH_UTC_MS = Date.UTC(1899, 11, 30);
 
 export const DEFAULT_SALARY_PARITY_MIN_FY_START_YM = "2027-01";
 
+export const DEFAULT_STATUTORY_RATES_BY_YEAR = Object.freeze({
+  "25": Object.freeze({
+    statutoryFamilyWeeklyRate: 184.03,
+    statutoryLelWeekly: 123,
+    statutoryRecoveryRateStandard: 0.92,
+    statutoryRecoveryRateSer: 1.03,
+    sspWeeklyRate: 116.75,
+    sspEarningsCapPct: 0,
+    sspWaitingDays: 3,
+  }),
+  "26": Object.freeze({
+    statutoryFamilyWeeklyRate: 187.18,
+    statutoryLelWeekly: 125,
+    statutoryRecoveryRateStandard: 0.92,
+    statutoryRecoveryRateSer: 1.085,
+    sspWeeklyRate: 118.75,
+    sspEarningsCapPct: 0,
+    sspWaitingDays: 3,
+  }),
+  "27": Object.freeze({
+    statutoryFamilyWeeklyRate: 194.32,
+    statutoryLelWeekly: 129,
+    statutoryRecoveryRateStandard: 0.92,
+    statutoryRecoveryRateSer: 1.09,
+    sspWeeklyRate: 123.25,
+    sspEarningsCapPct: 0.80,
+    sspWaitingDays: 0,
+  }),
+  "28": Object.freeze({
+    statutoryFamilyWeeklyRate: 201.11,
+    statutoryLelWeekly: 133,
+    statutoryRecoveryRateStandard: 0.92,
+    statutoryRecoveryRateSer: 1.09,
+    sspWeeklyRate: 127.55,
+    sspEarningsCapPct: 0.80,
+    sspWaitingDays: 0,
+  }),
+});
+
 export const DEFAULT_PAYROLL_TAX_TABLE = Object.freeze({
   erNicThresholdMonthly: 417,
   erNicRate: 0.15,
@@ -76,6 +115,41 @@ export function ukTaxYearCodeForYm(ym) {
   if (!Number.isInteger(year) || !Number.isInteger(month1) || month1 < 1 || month1 > 12) return "";
   const taxYearEnd = month1 <= 3 ? year : year + 1;
   return String(taxYearEnd).slice(-2).padStart(2, "0");
+}
+
+/**
+ * Exact UK tax year code for a given Excel serial date using the 6 April boundary
+ * (e.g. 5 Apr 2026 => "26", 6 Apr 2026 => "27").
+ */
+export function ukTaxYearCodeForSerial(excelSerial) {
+  const serial = Number(excelSerial);
+  if (!Number.isFinite(serial)) return "";
+  const dt = new Date(EXCEL_EPOCH_UTC_MS + Math.trunc(serial) * MS_PER_DAY);
+  if (Number.isNaN(dt.getTime())) return "";
+  const year = dt.getUTCFullYear();
+  const month1 = dt.getUTCMonth() + 1;
+  const day = dt.getUTCDate();
+  const taxYearEnd = month1 > 4 || (month1 === 4 && day >= 6) ? year + 1 : year;
+  return String(taxYearEnd).slice(-2).padStart(2, "0");
+}
+
+export function getDefaultStatutoryRatesForTaxYear(ukTaxYearCode = "") {
+  const digits = String(ukTaxYearCode || "").replace(/[^\d]/g, "");
+  if (digits && Object.prototype.hasOwnProperty.call(DEFAULT_STATUTORY_RATES_BY_YEAR, digits)) {
+    return { ...DEFAULT_STATUTORY_RATES_BY_YEAR[digits] };
+  }
+  const keys = Object.keys(DEFAULT_STATUTORY_RATES_BY_YEAR)
+    .map((k) => ({ k, n: parseInt(k, 10) }))
+    .sort((a, b) => a.n - b.n);
+  const targetNum = digits ? parseInt(digits, 10) : NaN;
+  if (Number.isFinite(targetNum)) {
+    let best = keys[0];
+    for (const item of keys) {
+      if (item.n <= targetNum) best = item;
+    }
+    return { ...DEFAULT_STATUTORY_RATES_BY_YEAR[best.k] };
+  }
+  return { ...DEFAULT_STATUTORY_RATES_BY_YEAR["27"] };
 }
 
 export function buildMonthMetaFromSerial(startSerial) {
@@ -175,6 +249,70 @@ export function normalizePayrollTaxTableEntry(rawTbl) {
     payeTaperEnd: toNum(tbl.payeTaperEnd, 0),
     payeTaperRate: toNum(tbl.payeTaperRate, 0),
     payeTaperMaxReduction: toNum(tbl.payeTaperMaxReduction, 0),
+    statutoryFamilyWeeklyRate: toNum(tbl.statutoryFamilyWeeklyRate, 0),
+    statutoryLelWeekly: toNum(tbl.statutoryLelWeekly, 0),
+    statutoryRecoveryRateStandard: toNum(tbl.statutoryRecoveryRateStandard, 0),
+    statutoryRecoveryRateSer: toNum(tbl.statutoryRecoveryRateSer, 0),
+    sspWeeklyRate: toNum(tbl.sspWeeklyRate, 0),
+    sspEarningsCapPct: toNum(tbl.sspEarningsCapPct, 0),
+    sspWaitingDays: Math.max(0, Math.trunc(toNum(tbl.sspWaitingDays, 0))),
+  };
+}
+
+export function resolveStatutoryRatesForTaxYear(taxTablesOrTable, ukTaxYearCode = "") {
+  const defaults = getDefaultStatutoryRatesForTaxYear(ukTaxYearCode);
+  const cleanCode = String(ukTaxYearCode || "").trim();
+  const digits = cleanCode.replace(/[^\d]/g, "");
+  let rawEntry = null;
+  if (taxTablesOrTable && typeof taxTablesOrTable === "object") {
+    if (isSingleTaxTableObject(taxTablesOrTable)) {
+      rawEntry = taxTablesOrTable;
+    } else if (
+      cleanCode &&
+      !PROTOTYPE_KEYS.has(cleanCode) &&
+      Object.prototype.hasOwnProperty.call(taxTablesOrTable, cleanCode) &&
+      taxTablesOrTable[cleanCode] &&
+      typeof taxTablesOrTable[cleanCode] === "object"
+    ) {
+      rawEntry = taxTablesOrTable[cleanCode];
+    } else if (
+      digits &&
+      !PROTOTYPE_KEYS.has(digits) &&
+      Object.prototype.hasOwnProperty.call(taxTablesOrTable, digits) &&
+      taxTablesOrTable[digits] &&
+      typeof taxTablesOrTable[digits] === "object"
+    ) {
+      rawEntry = taxTablesOrTable[digits];
+    } else {
+      rawEntry = resolvePayrollTaxTableForMonth(taxTablesOrTable, ukTaxYearCode);
+    }
+  }
+  if (!rawEntry || typeof rawEntry !== "object" || isAllZeroPlaceholderTaxTable(rawEntry)) {
+    return defaults;
+  }
+  const famRate = toNum(rawEntry.statutoryFamilyWeeklyRate, 0);
+  const lel = toNum(rawEntry.statutoryLelWeekly, 0);
+  const recStd = toNum(rawEntry.statutoryRecoveryRateStandard, 0);
+  const recSer = toNum(rawEntry.statutoryRecoveryRateSer, 0);
+  const sspRate = toNum(rawEntry.sspWeeklyRate, 0);
+  const hasExplicitStatutory = famRate > 0 || sspRate > 0 || recStd > 0 || recSer > 0;
+  if (!hasExplicitStatutory) {
+    return defaults;
+  }
+  return {
+    statutoryFamilyWeeklyRate: famRate > 0 ? famRate : defaults.statutoryFamilyWeeklyRate,
+    statutoryLelWeekly: lel > 0 ? lel : defaults.statutoryLelWeekly,
+    statutoryRecoveryRateStandard: recStd > 0 ? recStd : defaults.statutoryRecoveryRateStandard,
+    statutoryRecoveryRateSer: recSer > 0 ? recSer : defaults.statutoryRecoveryRateSer,
+    sspWeeklyRate: sspRate > 0 ? sspRate : defaults.sspWeeklyRate,
+    sspEarningsCapPct:
+      rawEntry.sspEarningsCapPct !== undefined && rawEntry.sspEarningsCapPct !== null && rawEntry.sspEarningsCapPct !== ""
+        ? Math.max(0, toNum(rawEntry.sspEarningsCapPct, defaults.sspEarningsCapPct))
+        : defaults.sspEarningsCapPct,
+    sspWaitingDays:
+      rawEntry.sspWaitingDays !== undefined && rawEntry.sspWaitingDays !== null && rawEntry.sspWaitingDays !== ""
+        ? Math.max(0, Math.trunc(toNum(rawEntry.sspWaitingDays, defaults.sspWaitingDays)))
+        : defaults.sspWaitingDays,
   };
 }
 
@@ -324,33 +462,142 @@ export function prorateMonthlySalary(baseMonthly, startSerial, endSerial, mStart
  */
 export function computeEmployerPayrollComponents(
   monthlyGross,
-  { hasPension = true } = {},
+  { hasPension = true, erPensionBaseSalary = null } = {},
   rawTaxTable = null
 ) {
   const gross = Number.isFinite(Number(monthlyGross)) ? Number(monthlyGross) : 0;
-  if (gross <= 0) {
+  const hasCustomErPensionBase =
+    erPensionBaseSalary !== null &&
+    erPensionBaseSalary !== undefined &&
+    Number.isFinite(Number(erPensionBaseSalary));
+  const erPensionBase = hasCustomErPensionBase ? Number(erPensionBaseSalary) : gross;
+  if (gross <= 0 && (!hasCustomErPensionBase || erPensionBase <= 0)) {
     return { gross: gross < 0 ? gross : 0, erNic: 0, erPension: 0, totalCost: gross < 0 ? gross : 0 };
   }
   const tbl = normalizePayrollTaxTableEntry(rawTaxTable);
   const erNic =
-    gross < tbl.erNicSecondaryThreshold
+    gross <= 0 || gross < tbl.erNicSecondaryThreshold
       ? 0
       : (gross - tbl.erNicSecondaryThreshold) * tbl.erNicRateAboveSt;
 
   let erPension = 0;
-  if (hasPension && gross >= tbl.pensionMinThreshold) {
+  if (hasPension && erPensionBase >= tbl.pensionMinThreshold) {
     const band =
-      gross > tbl.pensionMaxThreshold
+      erPensionBase > tbl.pensionMaxThreshold
         ? tbl.pensionMaxThreshold - tbl.pensionMinThreshold
-        : gross - tbl.pensionMinThreshold;
+        : erPensionBase - tbl.pensionMinThreshold;
     erPension = Math.max(0, band * tbl.pensionErRate);
   }
 
   return {
-    gross,
+    gross: gross < 0 ? gross : Math.max(0, gross),
     erNic,
     erPension,
     totalCost: gross + erNic + erPension,
+  };
+}
+
+/**
+ * Computes monthly UK payroll taxes (EE NIC, ER NIC, Student Loan, EE/ER Pension, PAYE w/ PA taper)
+ * verbatim from `Salaries!M154:R154`, supporting split employer pension base (`erPensionBaseSalary`)
+ * for UK statutory family leave.
+ */
+export function computePayrollTaxesForMonthlySalaryCore(
+  monthlySalary,
+  { hasStudentLoan = false, hasPension = true, erPensionBaseSalary = null } = {},
+  taxTablesOrTable = null,
+  ukTaxYearCode = ""
+) {
+  const salary = Number.isFinite(Number(monthlySalary)) ? Number(monthlySalary) : 0;
+  const hasCustomErPensionBase =
+    erPensionBaseSalary !== null &&
+    erPensionBaseSalary !== undefined &&
+    Number.isFinite(Number(erPensionBaseSalary));
+  const erPensionBase = hasCustomErPensionBase ? Number(erPensionBaseSalary) : salary;
+
+  let tbl = null;
+  if (taxTablesOrTable && typeof taxTablesOrTable === "object") {
+    tbl = isSingleTaxTableObject(taxTablesOrTable)
+      ? normalizePayrollTaxTableEntry(taxTablesOrTable)
+      : resolvePayrollTaxTableForMonth(taxTablesOrTable, ukTaxYearCode);
+  }
+
+  if (!tbl || (salary <= 0 && (!hasCustomErPensionBase || erPensionBase <= 0))) {
+    return { salary, ee_nic: 0, er_nic: 0, student_loan: 0, ee_pension: 0, er_pension: 0, paye: 0 };
+  }
+
+  // EE NIC (`M154`)
+  let ee_nic = 0;
+  if (salary >= tbl.eeNicPrimaryThreshold && salary > 0) {
+    if (salary > tbl.eeNicUel) {
+      ee_nic = tbl.eeNicMaxMain + (salary - tbl.eeNicUel) * tbl.eeNicRateAboveUel;
+    } else {
+      ee_nic = (salary - tbl.eeNicPrimaryThreshold) * tbl.eeNicRateMain;
+    }
+  }
+
+  // ER NIC (`N154`)
+  const er_nic =
+    salary <= 0 || salary < tbl.erNicSecondaryThreshold
+      ? 0
+      : (salary - tbl.erNicSecondaryThreshold) * tbl.erNicRateAboveSt;
+
+  // Student Loan (`O154`)
+  const student_loan =
+    hasStudentLoan && salary > tbl.studentLoanThreshold
+      ? (salary - tbl.studentLoanThreshold) * tbl.studentLoanRate
+      : 0;
+
+  // Pensions (`P154` & `Q154`): EE on actual pay, ER on `erPensionBase` (normal pay during statutory leave)
+  let ee_pension = 0;
+  if (hasPension && salary >= tbl.pensionMinThreshold && salary > 0) {
+    const band =
+      salary > tbl.pensionMaxThreshold
+        ? tbl.pensionMaxThreshold - tbl.pensionMinThreshold
+        : salary - tbl.pensionMinThreshold;
+    ee_pension = Math.max(0, band * tbl.pensionEeRate);
+  }
+  let er_pension = 0;
+  if (hasPension && erPensionBase >= tbl.pensionMinThreshold && erPensionBase > 0) {
+    const band =
+      erPensionBase > tbl.pensionMaxThreshold
+        ? tbl.pensionMaxThreshold - tbl.pensionMinThreshold
+        : erPensionBase - tbl.pensionMinThreshold;
+    er_pension = Math.max(0, band * tbl.pensionErRate);
+  }
+
+  // PAYE w/ Personal Allowance Taper (`R154`)
+  let payeBand = 0;
+  if (salary >= tbl.payePersonalAllowance && salary > 0) {
+    if (salary < tbl.payeBasicLimit) {
+      payeBand = (salary - tbl.payePersonalAllowance) * tbl.payeBasicRate;
+    } else if (salary < tbl.payeHigherLimit) {
+      payeBand = tbl.payeBasicTaxMax + (salary - tbl.payeBasicLimit) * tbl.payeHigherRate;
+    } else {
+      payeBand =
+        tbl.payeBasicTaxMax +
+        tbl.payeHigherTaxMax +
+        (salary - tbl.payeHigherLimit) * tbl.payeAdditionalRate;
+    }
+  }
+
+  let payeTaper = 0;
+  if (salary >= tbl.payeTaperStart && salary > 0) {
+    if (salary < tbl.payeTaperEnd) {
+      payeTaper = (salary - tbl.payeTaperStart) * tbl.payeTaperRate * tbl.payeHigherRate;
+    } else {
+      payeTaper = tbl.payeTaperMaxReduction * tbl.payeHigherRate;
+    }
+  }
+
+  return {
+    salary,
+    ee_nic,
+    er_nic,
+    student_loan,
+    ee_pension,
+    er_pension,
+    paye: payeBand + payeTaper,
   };
 }
 

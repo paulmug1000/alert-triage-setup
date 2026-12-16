@@ -235,6 +235,9 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
           salaryIncreaseRules: Array.isArray(relBundle?.rollups?._budgetRollups?.salaryIncreaseRules)
             ? relBundle.rollups._budgetRollups.salaryIncreaseRules
             : [],
+          employeeAdjustments: Array.isArray(relBundle?.employeeAdjustments)
+            ? relBundle.employeeAdjustments.filter((a) => String(a?.scope || "").toLowerCase() === "budget")
+            : [],
           perFyListsEnabled: Boolean(relBundle?.rollups?._budgetRollups?.perFyListsEnabled),
           salaryParityMinFyStartYm: relBundle?.rollups?._budgetRollups?.salaryParityMinFyStartYm || undefined,
           salaryParityByFy: relBundle?.rollups?._budgetRollups?.salaryParityByFy || null,
@@ -482,6 +485,9 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
         fyCalendar: fyCal,
         windowOffsetMonths: 0,
         salaryIncreaseRules,
+        employeeAdjustments: Array.isArray(relBundleRef?.employeeAdjustments)
+          ? relBundleRef.employeeAdjustments.filter((a) => String(a?.scope || "").toLowerCase() === "budget")
+          : [],
       });
       breakdown = budModel?.breakdown || null;
     } else if (budStateRef) {

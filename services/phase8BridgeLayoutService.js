@@ -4398,7 +4398,7 @@ export async function syncJobBridgeLayoutAfterDirectWrite(
  */
 export async function repackClientBridgeLayoutMap(
   ctx,
-  { tabNames = ["Confirmed", "Pipeline"], targetJobId = null, recompute = true, forceForOffBridge = false, uniformShiftAfterRow = null, autoRecordInsertOps = null } = {}
+  { tabNames = ["Confirmed", "Pipeline"], targetJobId = null, recompute = true, forceForOffBridge = false, uniformShiftAfterRow = null, autoRecordInsertOps = null, deferComparisonRecompute = false } = {}
 ) {
   if (!isSupabaseConfigured() || !ctx?.clientId) {
     return { success: false, repackedJobs: 0, changedTabs: [] };
@@ -4421,7 +4421,7 @@ export async function repackClientBridgeLayoutMap(
     if (fast?.synced && !fast.fullTabRepacked) {
       if (recompute && fast.changed) {
         const { commitDirectRelationalProjectionToEngine_ } = await import("./masterEngineService.js");
-        await commitDirectRelationalProjectionToEngine_(ctx, targetTabs).catch(() => { });
+        await commitDirectRelationalProjectionToEngine_(ctx, targetTabs, { deferComparisonRecompute }).catch(() => { });
       }
       return {
         success: true,
@@ -4508,6 +4508,10 @@ export async function repackClientBridgeLayoutMap(
       !uniformShiftAfterRow &&
       !isBridgeOff &&
       (autoRecordInsertOps !== null ? Boolean(autoRecordInsertOps) : !ctx?._suppressBridgeOutbound);
+    const uniformExcludeSet =
+      uniformShiftAfterRow && Array.isArray(uniformShiftAfterRow.excludeJobIds)
+        ? new Set(uniformShiftAfterRow.excludeJobIds.filter(Boolean))
+        : null;
     let cumulativeInsertDelta = 0;
     const autoInsertOps = [];
 
@@ -4528,6 +4532,7 @@ export async function repackClientBridgeLayoutMap(
       const rawOldJobRow = hasPinnedRow ? Number(jobPin?.sheet_row_num ?? job.sheet_row_num) : cursorRow;
       let shiftedOldJobRow =
         uniformShiftAfterRow &&
+        !(uniformExcludeSet && uniformExcludeSet.has(job.id)) &&
         Number.isInteger(rawOldJobRow) &&
         rawOldJobRow >= Number(uniformShiftAfterRow.startRow1)
           ? rawOldJobRow + Number(uniformShiftAfterRow.delta || 0)
@@ -4661,17 +4666,25 @@ export async function repackClientBridgeLayoutMap(
       p.invPlacements.forEach((ip, orderIdx) => {
         const inv = ip.invoice;
         const lm = layoutByKey.get(`job_invoice:${inv.id}`);
-        const oldOff = lm ? Number(lm.row_offset) : Number(inv.row_offset || 0);
+        const isMovedAcrossJobs = Boolean(lm && lm.parent_entity_id && lm.parent_entity_id !== job.id);
+        const oldOff = isMovedAcrossJobs
+          ? Number(inv.row_offset || 0)
+          : lm
+            ? Number(lm.row_offset)
+            : Number(inv.row_offset || 0);
         const oldSlot = lm ? Number(lm.slot_index) : Number(inv.slot_index || 0);
+        const oldItemRow1 = isMovedAcrossJobs
+          ? Number(lm.sheet_row_num) || oldJobRow + oldOff
+          : oldJobRow + oldOff;
         const rwInv = rewriteFormulaMapForShift_(inv.custom_formulas, {
-          oldRow1: oldJobRow + oldOff,
+          oldRow1: oldItemRow1,
           newRow1: nextJobRow + ip.rowOffset,
           oldSlotStartCol0: INV_SLOT_STARTS_0[oldSlot] ?? null,
           newSlotStartCol0: INV_SLOT_STARTS_0[ip.slotIndex] ?? null,
           forbidChildToParentScalarRebind: oldOff > 0 && ip.rowOffset === 0,
           oldBlockStartRow1: oldJobRow,
           oldBlockEndRow1: oldJobRow + oldChildRowCount,
-          blockRowDelta: jobRowDelta,
+          blockRowDelta: isMovedAcrossJobs ? (nextJobRow + ip.rowOffset) - oldItemRow1 : jobRowDelta,
         });
         const invSplit = splitEntityFormulasAndNotes({
           entityType: "job_invoice",
@@ -4718,17 +4731,25 @@ export async function repackClientBridgeLayoutMap(
       p.expPlacements.forEach((ep, orderIdx) => {
         const exp = ep.expense;
         const lm = layoutByKey.get(`job_expense:${exp.id}`);
-        const oldOff = lm ? Number(lm.row_offset) : Number(exp.row_offset || 0);
+        const isMovedAcrossJobs = Boolean(lm && lm.parent_entity_id && lm.parent_entity_id !== job.id);
+        const oldOff = isMovedAcrossJobs
+          ? Number(exp.row_offset || 0)
+          : lm
+            ? Number(lm.row_offset)
+            : Number(exp.row_offset || 0);
         const oldSlot = lm ? Number(lm.slot_index) : Number(exp.slot_index || 0);
+        const oldItemRow1 = isMovedAcrossJobs
+          ? Number(lm.sheet_row_num) || oldJobRow + oldOff
+          : oldJobRow + oldOff;
         const rwExp = rewriteFormulaMapForShift_(exp.custom_formulas, {
-          oldRow1: oldJobRow + oldOff,
+          oldRow1: oldItemRow1,
           newRow1: nextJobRow + ep.rowOffset,
           oldSlotStartCol0: EXP_SLOT_STARTS_0[oldSlot] ?? null,
           newSlotStartCol0: EXP_SLOT_STARTS_0[ep.slotIndex] ?? null,
           forbidChildToParentScalarRebind: oldOff > 0 && ep.rowOffset === 0,
           oldBlockStartRow1: oldJobRow,
           oldBlockEndRow1: oldJobRow + oldChildRowCount,
-          blockRowDelta: jobRowDelta,
+          blockRowDelta: isMovedAcrossJobs ? (nextJobRow + ep.rowOffset) - oldItemRow1 : jobRowDelta,
         });
         const expSplit = splitEntityFormulasAndNotes({
           entityType: "job_expense",
@@ -4886,7 +4907,7 @@ export async function repackClientBridgeLayoutMap(
 
   if (recompute && changedTabs.length > 0) {
     const { commitDirectRelationalProjectionToEngine_ } = await import("./masterEngineService.js");
-    await commitDirectRelationalProjectionToEngine_(ctx, changedTabs).catch(() => { });
+    await commitDirectRelationalProjectionToEngine_(ctx, changedTabs, { deferComparisonRecompute }).catch(() => { });
   }
 
   return { success: true, repackedJobs, changedTabs };

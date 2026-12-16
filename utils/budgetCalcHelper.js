@@ -25,6 +25,7 @@ import {
   resolvePayrollTaxTableForMonth,
   ukTaxYearCodeForYm,
 } from "./payrollCalcCore.js";
+import { computeEmployeeAdjustmentForMonth } from "./salaryAdjustmentCore.js";
 
 export {
   DEFAULT_PAYROLL_TAX_TABLE,
@@ -473,6 +474,10 @@ export function computeSalaryRowMonthValue({
   daysInMonth = null,
   ukTaxYearCode = "",
   payrollTaxTables = null,
+  adjustments = [],
+  monthYm = "",
+  smallEmployersReliefEligible = false,
+  defaultMaternityPolicy = null,
 }) {
   if (isParityMode) {
     const cleanFte = Number.isFinite(Number(fte)) && Number(fte) > 0 ? Number(fte) : 1;
@@ -549,13 +554,46 @@ export function computeSalaryRowMonthValue({
       monthStartSerial: mStart,
       rules,
     });
+    const safeAdjustments = Array.isArray(adjustments) ? adjustments : [];
+    const resolvedYm = monthYm || meta?.ym || "";
+    const adjRes =
+      safeAdjustments.length > 0
+        ? computeEmployeeAdjustmentForMonth({
+            baseFteSalary,
+            effectiveFteSalary: resolved.effectiveSalary,
+            fte: cleanFte,
+            empStartSerial: sStart,
+            empEndSerial: sEnd,
+            monthMeta: {
+              ym: resolvedYm,
+              daysInMonth: mDays,
+              startSerial: mStart,
+              endSerial: mEnd,
+              ukTaxYearCode: resolvedTaxCode,
+            },
+            adjustments: safeAdjustments,
+            payrollTaxTables: payrollTaxTables || mTaxTbl,
+            smallEmployersReliefEligible: Boolean(smallEmployersReliefEligible),
+            defaultMaternityPolicy,
+          })
+        : null;
     const baseMonthly = (resolved.effectiveSalary * cleanFte) / 12;
-    const proratedGross = prorateMonthlySalary(baseMonthly, sStart, sEnd, mStart, mEnd, mDays);
-    const isProrated = Math.abs(proratedGross - baseMonthly) > 0.005;
-    const comp = computeEmployerPayrollComponents(proratedGross, { hasPension }, mTaxTbl);
+    const proratedGross = adjRes?.hasAdjustment
+      ? adjRes.salary
+      : prorateMonthlySalary(baseMonthly, sStart, sEnd, mStart, mEnd, mDays);
+    const isProrated = adjRes?.hasAdjustment ? false : Math.abs(proratedGross - baseMonthly) > 0.005;
+    const comp = computeEmployerPayrollComponents(
+      proratedGross,
+      {
+        hasPension,
+        erPensionBaseSalary: adjRes?.hasAdjustment ? adjRes.erPensionBaseSalary : null,
+      },
+      mTaxTbl
+    );
+    const itemStatRecov = adjRes?.hasAdjustment ? Number(adjRes.statutoryRecoveryAmount) || 0 : 0;
 
     return {
-      value: comp.totalCost,
+      value: comp.totalCost - itemStatRecov,
       isActive: true,
       hasIncrease: resolved.hasIncrease,
       appliedRules: resolved.appliedRules,
@@ -565,8 +603,11 @@ export function computeSalaryRowMonthValue({
       gross: comp.gross,
       erNic: comp.erNic,
       erPension: comp.erPension,
+      statutoryRecovery: itemStatRecov,
+      hasTemporaryAdjustment: Boolean(adjRes?.hasAdjustment),
+      temporaryAdjustmentSummary: adjRes?.hasAdjustment ? adjRes.phaseSummary || "" : "",
       isProrated,
-      source: resolved.hasIncrease ? "rule" : "formula",
+      source: adjRes?.hasAdjustment ? "adjustment" : resolved.hasIncrease ? "rule" : "formula",
     };
   }
 
@@ -610,6 +651,71 @@ export function computeSalaryRowMonthValue({
     monthStartSerial,
     rules,
   });
+  const safeAdjustments = Array.isArray(adjustments) ? adjustments : [];
+  if (safeAdjustments.length > 0) {
+    const cleanFteLegacy = Number.isFinite(Number(fte)) && Number(fte) > 0 ? Number(fte) : 1;
+    const baseFteSalLegacy =
+      fteSalary !== null && fteSalary !== undefined && fteSalary !== "" && Number.isFinite(Number(fteSalary))
+        ? Number(fteSalary)
+        : cleanFteLegacy > 0
+          ? eqSal / cleanFteLegacy
+          : eqSal;
+    const effFteSalLegacy = cleanFteLegacy > 0 ? resolved.effectiveSalary / cleanFteLegacy : resolved.effectiveSalary;
+    const meta =
+      monthEndSerial !== null && monthEndSerial !== undefined && daysInMonth
+        ? {
+            startSerial: monthStartSerial,
+            endSerial: monthEndSerial,
+            daysInMonth,
+            ym: monthYm || "",
+            ukTaxYearCode: ukTaxYearCode || "",
+          }
+        : buildMonthMetaFromSerial(monthStartSerial);
+    const adjRes = computeEmployeeAdjustmentForMonth({
+      baseFteSalary: baseFteSalLegacy,
+      effectiveFteSalary: effFteSalLegacy,
+      fte: cleanFteLegacy,
+      empStartSerial: sStart,
+      empEndSerial: sEnd,
+      monthMeta: {
+        ym: monthYm || meta?.ym || "",
+        daysInMonth: meta?.daysInMonth ?? 30,
+        startSerial: meta?.startSerial ?? monthStartSerial,
+        endSerial: meta?.endSerial ?? monthEndSerial,
+        ukTaxYearCode: ukTaxYearCode || meta?.ukTaxYearCode || "",
+      },
+      adjustments: safeAdjustments,
+      payrollTaxTables: payrollTaxTables || taxTable,
+      smallEmployersReliefEligible: Boolean(smallEmployersReliefEligible),
+      defaultMaternityPolicy,
+    });
+    if (adjRes?.hasAdjustment) {
+      const mTaxTblLegacy = resolvePayrollTaxTableForMonth(
+        payrollTaxTables || (taxTable ? { default: taxTable } : null),
+        ukTaxYearCode || meta?.ukTaxYearCode || ""
+      );
+      const comp = computeEmployerPayrollComponents(
+        adjRes.salary,
+        { hasPension, erPensionBaseSalary: adjRes.erPensionBaseSalary },
+        mTaxTblLegacy
+      );
+      const itemStatRecov = Number(adjRes.statutoryRecoveryAmount) || 0;
+      return {
+        value: comp.totalCost - itemStatRecov,
+        isActive: true,
+        hasIncrease: resolved.hasIncrease,
+        appliedRules: resolved.appliedRules,
+        effectiveSalary: resolved.effectiveSalary,
+        gross: comp.gross,
+        erNic: comp.erNic,
+        erPension: comp.erPension,
+        statutoryRecovery: itemStatRecov,
+        hasTemporaryAdjustment: true,
+        temporaryAdjustmentSummary: adjRes.phaseSummary || "",
+        source: "adjustment",
+      };
+    }
+  }
   const monthlyCost = computeEmployerMonthlyCost(resolved.effectiveSalary, taxTable);
 
   return {

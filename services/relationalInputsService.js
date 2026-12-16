@@ -20,6 +20,7 @@ import fs from "fs";
 import path from "path";
 import { waitUntil } from "@vercel/functions";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
+import { checkEmployeeAdjustmentsSchemaStatus } from "./employeeAdjustmentsSchemaStatus.js";
 import {
   resolveSupabaseSheetContext,
   invalidateSheetContextCache,
@@ -3187,6 +3188,15 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
     if (prevSalRollups?.eaOpeningBalance !== undefined && prevSalRollups.eaOpeningBalance !== null) {
       salRollups.eaOpeningBalance = prevSalRollups.eaOpeningBalance;
     }
+    if (
+      prevSalRollups?.statutoryRecoveryActualsByYm &&
+      typeof prevSalRollups.statutoryRecoveryActualsByYm === "object"
+    ) {
+      salRollups.statutoryRecoveryActualsByYm = prevSalRollups.statutoryRecoveryActualsByYm;
+    }
+    if (prevSalRollups?.statutoryRecoveryByYm && typeof prevSalRollups.statutoryRecoveryByYm === "object") {
+      salRollups.statutoryRecoveryByYm = prevSalRollups.statutoryRecoveryByYm;
+    }
     const salLookups = buildClientHeaderYmLookups({
       rollups: { ...fallbackRollupsSnapshot, _salariesRollups: salRollups },
     });
@@ -4798,15 +4808,22 @@ export async function preloadClientRelationalInputsBundle(
   if (!supabase) return null;
 
   const needNbRollups = includeSalaries || includeOutgoings || includeNbToFind || includeBudget;
-  const stage3Status = includeOutgoings
-    ? await checkStage3SchemaStatus({ supabase }).catch(() => ({
-        periodActualsReady: false,
-        cashflowHorizonReady: false,
-        nonOpSectionsReady: false,
-      }))
-    : { periodActualsReady: false, cashflowHorizonReady: false, nonOpSectionsReady: false };
+  const needAdjustments = includeSalaries || includeBudget;
+  const [stage3Status, adjStatus] = await Promise.all([
+    includeOutgoings
+      ? checkStage3SchemaStatus({ supabase }).catch(() => ({
+          periodActualsReady: false,
+          cashflowHorizonReady: false,
+          nonOpSectionsReady: false,
+        }))
+      : Promise.resolve({ periodActualsReady: false, cashflowHorizonReady: false, nonOpSectionsReady: false }),
+    needAdjustments
+      ? checkEmployeeAdjustmentsSchemaStatus(supabase).catch(() => ({ schemaReady: false }))
+      : Promise.resolve({ schemaReady: false }),
+  ]);
   const [
     employees,
+    employeeAdjustments,
     outgoingItems,
     contractorEntries,
     nbResp,
@@ -4818,6 +4835,16 @@ export async function preloadClientRelationalInputsBundle(
   ] =
     await Promise.all([
       includeSalaries ? fetchAllRowsForClient_(supabase, "pulse_employees", ctx.clientId) : Promise.resolve([]),
+      needAdjustments && adjStatus.schemaReady
+        ? Promise.resolve(
+            supabase
+              .from("pulse_employee_adjustments")
+              .select("id, client_id, client_name, scope, employee_id, budget_item_id, sheet_row_num, fy_start_ym, adjustment_type, label, start_date, end_date, enabled, config, note")
+              .eq("client_id", ctx.clientId)
+              .order("start_date", { ascending: true })
+              .range(0, 999)
+          ).then((r) => (Array.isArray(r?.data) ? r.data : []), () => [])
+        : Promise.resolve([]),
       includeOutgoings ? fetchAllRowsForClient_(supabase, "pulse_outgoing_items", ctx.clientId) : Promise.resolve([]),
       includeOutgNotes ? fetchAllRowsForClient_(supabase, "pulse_contractor_entries", ctx.clientId) : Promise.resolve([]),
       needNbRollups
@@ -4853,6 +4880,7 @@ export async function preloadClientRelationalInputsBundle(
     ctx,
     clientId: ctx.clientId,
     employees,
+    employeeAdjustments,
     outgoingItems,
     contractorEntries,
     nbRecord,

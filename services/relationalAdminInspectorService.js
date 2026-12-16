@@ -167,6 +167,14 @@ export const INSPECTABLE_RELATIONAL_TABLES = Object.freeze({
     orderBy: [{ col: "period_ym", ascending: false }, { col: "updated_at", ascending: false }],
     searchCols: ["period_ym", "label", "note", "source", "status"],
   }),
+  pulse_employee_adjustments: Object.freeze({
+    group: "Operating inputs & cash",
+    scope: "client_id",
+    label: "Employee salary adjustments",
+    cols: "id, client_id, scope, employee_id, budget_item_id, sheet_row_num, fy_start_ym, adjustment_type, label, start_date, end_date, enabled, note, created_by, updated_at",
+    orderBy: [{ col: "start_date", ascending: false }, { col: "updated_at", ascending: false }],
+    searchCols: ["adjustment_type", "label", "note", "scope", "fy_start_ym"],
+  }),
   pulse_outgoing_items: Object.freeze({
     group: "Operating inputs & cash",
     scope: "client_id",

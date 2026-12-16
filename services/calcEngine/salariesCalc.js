@@ -20,10 +20,12 @@ import { evaluateSemanticFormula } from "../semanticFormulaService.js";
 import { parseDateToExcelSerial } from "./jobVectors.js";
 import { resolveEffectiveSalaryForMonth } from "../../utils/budgetCalcHelper.js";
 import {
+  computePayrollTaxesForMonthlySalaryCore,
   isEmployeeActiveInMonthSerial,
   prorateMonthlySalary,
   resolveEaAnnualCapForTaxYear,
 } from "../../utils/payrollCalcCore.js";
+import { computeEmployeeAdjustmentForMonth } from "../../utils/salaryAdjustmentCore.js";
 
 if (typeof window !== "undefined") {
   throw new Error("calcEngine/salariesCalc.js is server-only and must not be imported in client code.");
@@ -120,85 +122,30 @@ export function isEmployeeActiveInMonth(empCtxOrRow, mInfo) {
  */
 export function computePayrollTaxesForMonthlySalary(
   monthlySalary,
-  { hasStudentLoan = false, hasPension = true } = {},
+  { hasStudentLoan = false, hasPension = true, erPensionBaseSalary = null } = {},
   taxTablesOrTable = null,
   ukTaxYearCode = ""
 ) {
-  const salary = Number.isFinite(Number(monthlySalary)) ? Number(monthlySalary) : 0;
-  const isSingleTable =
-    taxTablesOrTable &&
-    typeof taxTablesOrTable === "object" &&
-    (Object.prototype.hasOwnProperty.call(taxTablesOrTable, "eeNicPrimaryThreshold") ||
-      Object.prototype.hasOwnProperty.call(taxTablesOrTable, "payePersonalAllowance"));
-  const tbl = isSingleTable ? taxTablesOrTable : resolveTaxTable_(taxTablesOrTable, ukTaxYearCode);
-
-  if (!tbl || salary <= 0) {
-    return { salary, ee_nic: 0, er_nic: 0, student_loan: 0, ee_pension: 0, er_pension: 0, paye: 0 };
-  }
-
-  // EE NIC (`M154`)
-  let ee_nic = 0;
-  if (salary >= tbl.eeNicPrimaryThreshold) {
-    if (salary > tbl.eeNicUel) {
-      ee_nic = tbl.eeNicMaxMain + (salary - tbl.eeNicUel) * tbl.eeNicRateAboveUel;
-    } else {
-      ee_nic = (salary - tbl.eeNicPrimaryThreshold) * tbl.eeNicRateMain;
-    }
-  }
-
-  // ER NIC (`N154`)
-  const er_nic =
-    salary < tbl.erNicSecondaryThreshold ? 0 : (salary - tbl.erNicSecondaryThreshold) * tbl.erNicRateAboveSt;
-
-  // Student Loan (`O154`)
-  const student_loan =
-    hasStudentLoan && salary > tbl.studentLoanThreshold ? (salary - tbl.studentLoanThreshold) * tbl.studentLoanRate : 0;
-
-  // Pensions (`P154` & `Q154`)
-  let ee_pension = 0;
-  let er_pension = 0;
-  if (hasPension && salary >= tbl.pensionMinThreshold) {
-    const band =
-      salary > tbl.pensionMaxThreshold
-        ? tbl.pensionMaxThreshold - tbl.pensionMinThreshold
-        : salary - tbl.pensionMinThreshold;
-    ee_pension = band * tbl.pensionEeRate;
-    er_pension = band * tbl.pensionErRate;
-  }
-
-  // PAYE w/ Personal Allowance Taper (`R154`)
-  let payeBand = 0;
-  if (salary >= tbl.payePersonalAllowance) {
-    if (salary < tbl.payeBasicLimit) {
-      payeBand = (salary - tbl.payePersonalAllowance) * tbl.payeBasicRate;
-    } else if (salary < tbl.payeHigherLimit) {
-      payeBand = tbl.payeBasicTaxMax + (salary - tbl.payeBasicLimit) * tbl.payeHigherRate;
-    } else {
-      payeBand = tbl.payeBasicTaxMax + tbl.payeHigherTaxMax + (salary - tbl.payeHigherLimit) * tbl.payeAdditionalRate;
-    }
-  }
-
-  let payeTaper = 0;
-  if (salary >= tbl.payeTaperStart) {
-    if (salary < tbl.payeTaperEnd) {
-      payeTaper = (salary - tbl.payeTaperStart) * tbl.payeTaperRate * tbl.payeHigherRate;
-    } else {
-      payeTaper = tbl.payeTaperMaxReduction * tbl.payeHigherRate;
-    }
-  }
-
-  return {
-    salary,
-    ee_nic,
-    er_nic,
-    student_loan,
-    ee_pension,
-    er_pension,
-    paye: payeBand + payeTaper,
-  };
+  return computePayrollTaxesForMonthlySalaryCore(
+    monthlySalary,
+    { hasStudentLoan, hasPension, erPensionBaseSalary },
+    taxTablesOrTable,
+    ukTaxYearCode
+  );
 }
 
-function computeEmployeeForecastForMonth_(empCtx, mInfo, tbl, salaryIncreaseRules = []) {
+function computeEmployeeForecastForMonth_(
+  empCtx,
+  mInfo,
+  tbl,
+  salaryIncreaseRules = [],
+  {
+    employeeAdjustments = [],
+    taxTables = null,
+    smallEmployersReliefEligible = false,
+    defaultMaternityPolicy = null,
+  } = {}
+) {
   const { fteSalary, fte, startSerial, endSerial, hasStudentLoan, hasPension, isSystemCommissionRow } = empCtx;
   const mStart = mInfo.startSerial;
   const mEnd = mInfo.endSerial;
@@ -209,6 +156,12 @@ function computeEmployeeForecastForMonth_(empCtx, mInfo, tbl, salaryIncreaseRule
     return {
       active: false,
       hasSalaryIncrease: false,
+      hasTemporaryAdjustment: false,
+      phaseSummary: "",
+      activeAdjustmentIds: [],
+      activeAdjustmentTypes: [],
+      statutoryRecoverableGross: 0,
+      statutoryRecoveryAmount: 0,
       effectiveFteSalary: fteSalary,
       appliedIncreaseRules: [],
       salary: 0,
@@ -238,12 +191,42 @@ function computeEmployeeForecastForMonth_(empCtx, mInfo, tbl, salaryIncreaseRule
   }
 
   const baseMonthly = (effectiveFteSalary * fte) / 12;
-  const salary = prorateMonthlySalary(baseMonthly, startSerial, endSerial, mStart, mEnd, daysInM);
+  let salary = prorateMonthlySalary(baseMonthly, startSerial, endSerial, mStart, mEnd, daysInM);
+  let erPensionBaseSalary = null;
+  let adjResult = null;
+  if (!isSystemCommissionRow && Array.isArray(employeeAdjustments) && employeeAdjustments.length > 0) {
+    adjResult = computeEmployeeAdjustmentForMonth({
+      baseFteSalary: fteSalary,
+      effectiveFteSalary,
+      fte,
+      empStartSerial: startSerial,
+      empEndSerial: endSerial,
+      monthMeta: mInfo,
+      adjustments: employeeAdjustments,
+      payrollTaxTables: taxTables || tbl,
+      smallEmployersReliefEligible,
+      defaultMaternityPolicy,
+    });
+    if (adjResult?.hasAdjustment) {
+      salary = adjResult.salary;
+      erPensionBaseSalary = adjResult.erPensionBaseSalary;
+    }
+  }
 
-  const taxes = computePayrollTaxesForMonthlySalary(salary, { hasStudentLoan, hasPension }, tbl);
+  const taxes = computePayrollTaxesForMonthlySalary(
+    salary,
+    { hasStudentLoan, hasPension, erPensionBaseSalary },
+    tbl
+  );
   return {
     active: true,
     hasSalaryIncrease,
+    hasTemporaryAdjustment: Boolean(adjResult?.hasAdjustment),
+    phaseSummary: adjResult?.phaseSummary || "",
+    activeAdjustmentIds: (adjResult?.activeAdjustments || []).map((a) => a.id).filter(Boolean),
+    activeAdjustmentTypes: (adjResult?.activeAdjustments || []).map((a) => a.adjustment_type).filter(Boolean),
+    statutoryRecoverableGross: adjResult?.statutoryRecoverableGross || 0,
+    statutoryRecoveryAmount: adjResult?.statutoryRecoveryAmount || 0,
     effectiveFteSalary,
     appliedIncreaseRules,
     ...taxes,
@@ -355,6 +338,8 @@ export function computeSalariesRollups({
   eaActualsByYm = null,
   eaOpeningBalance = null,
   salaryIncreaseRules = [],
+  employeeAdjustments = [],
+  statutoryRecoveryActualsByYm = null,
 } = {}) {
   const getSummaryOverride_ = (mIdx, ym, fieldKey) => {
     if (!summaryOverrides || typeof summaryOverrides !== "object") return null;
@@ -395,6 +380,36 @@ export function computeSalariesRollups({
     return sa - sb;
   });
 
+  const rawSer =
+    tenantKeyInfo?.key_info_extra?.smallEmployersReliefEligible ??
+    tenantKeyInfo?.small_employers_relief_eligible;
+  const smallEmployersReliefEligible =
+    rawSer === true ||
+    isYes_(rawSer) ||
+    String(rawSer ?? "").trim().toLowerCase() === "true" ||
+    String(rawSer ?? "").trim() === "1";
+  const defaultMaternityPolicy =
+    tenantKeyInfo?.key_info_extra?.defaultMaternityPolicy &&
+    typeof tenantKeyInfo.key_info_extra.defaultMaternityPolicy === "object"
+      ? tenantKeyInfo.key_info_extra.defaultMaternityPolicy
+      : null;
+
+  const adjustmentsByEmpId = new Map();
+  const adjustmentsByRow = new Map();
+  for (const adj of employeeAdjustments || []) {
+    if (!adj || adj.enabled === false) continue;
+    if (String(adj.scope || "live").toLowerCase() === "budget") continue;
+    if (adj.employee_id) {
+      const k = String(adj.employee_id);
+      if (!adjustmentsByEmpId.has(k)) adjustmentsByEmpId.set(k, []);
+      adjustmentsByEmpId.get(k).push(adj);
+    } else if (Number.isInteger(Number(adj.sheet_row_num))) {
+      const rn = Number(adj.sheet_row_num);
+      if (!adjustmentsByRow.has(rn)) adjustmentsByRow.set(rn, []);
+      adjustmentsByRow.get(rn).push(adj);
+    }
+  }
+
   const empContexts = sortedEmps.map((emp) => ({
     emp,
     id: emp.id || null,
@@ -430,9 +445,22 @@ export function computeSalariesRollups({
     const actualDeliveryTotals = { salary: 0, ee_nic: 0, er_nic: 0, student_loan: 0, ee_pension: 0, er_pension: 0, paye: 0 };
     const actualNonDeliveryTotals = { salary: 0, ee_nic: 0, er_nic: 0, student_loan: 0, ee_pension: 0, er_pension: 0, paye: 0 };
 
+    let statutoryRecoveryModelled = 0;
+    let deliveryStatutoryRecoveryModelled = 0;
+    let nonDeliveryStatutoryRecoveryModelled = 0;
+
     for (let eIdx = 0; eIdx < empContexts.length; eIdx++) {
       const ctx = empContexts[eIdx];
-      const fc = computeEmployeeForecastForMonth_(ctx, mInfo, tbl, salaryIncreaseRules);
+      const empAdjList =
+        (ctx.id && adjustmentsByEmpId.get(String(ctx.id))) ||
+        (ctx.sheetRowNum > 0 && adjustmentsByRow.get(ctx.sheetRowNum)) ||
+        [];
+      const fc = computeEmployeeForecastForMonth_(ctx, mInfo, tbl, salaryIncreaseRules, {
+        employeeAdjustments: empAdjList,
+        taxTables,
+        smallEmployersReliefEligible,
+        defaultMaternityPolicy,
+      });
       const eff = {};
 
       for (const f of SAL_FIELDS) {
@@ -449,6 +477,12 @@ export function computeSalariesRollups({
           actualTotals[f.key] += ov;
           actualDeliveryTotals[f.key] += ov * ctx.deliveryPct;
         }
+      }
+
+      if (fc.statutoryRecoveryAmount > 0) {
+        statutoryRecoveryModelled += fc.statutoryRecoveryAmount;
+        deliveryStatutoryRecoveryModelled += fc.statutoryRecoveryAmount * ctx.deliveryPct;
+        nonDeliveryStatutoryRecoveryModelled += fc.statutoryRecoveryAmount * (1 - ctx.deliveryPct);
       }
 
       employeeBreakdowns[eIdx].months.push({
@@ -518,16 +552,53 @@ export function computeSalariesRollups({
     const erNicPayable = totals.er_nic - eaClaimed; // R68
     const eaRemaining = Math.max(0, eaAvailable - eaClaimed); // R69
 
-    // Net Staff Cost split (`R62`, `R63`)
+    const rawStatRecovEntry =
+      statutoryRecoveryActualsByYm &&
+      typeof statutoryRecoveryActualsByYm === "object" &&
+      mInfo.ym &&
+      Object.prototype.hasOwnProperty.call(statutoryRecoveryActualsByYm, mInfo.ym)
+        ? statutoryRecoveryActualsByYm[mInfo.ym]
+        : undefined;
+    const rawStatRecovVal =
+      rawStatRecovEntry && typeof rawStatRecovEntry === "object"
+        ? rawStatRecovEntry.amount
+        : rawStatRecovEntry;
+    const statutoryRecoveryActualSource =
+      rawStatRecovEntry && typeof rawStatRecovEntry === "object" && rawStatRecovEntry.source
+        ? String(rawStatRecovEntry.source)
+        : "";
+    const parsedStatRecovActual =
+      rawStatRecovVal !== null &&
+      rawStatRecovVal !== undefined &&
+      rawStatRecovVal !== "" &&
+      Number.isFinite(Number(rawStatRecovVal))
+        ? Math.max(0, Number(rawStatRecovVal))
+        : null;
+    const statutoryRecoveryIsActual = parsedStatRecovActual !== null;
+    const statutoryRecoveryClaimed = statutoryRecoveryIsActual
+      ? parsedStatRecovActual
+      : statutoryRecoveryModelled;
+    const statRecovDelRatio =
+      statutoryRecoveryModelled > 0
+        ? deliveryStatutoryRecoveryModelled / statutoryRecoveryModelled
+        : grossStaffCost !== 0
+          ? deliveryGrossStaffCost / grossStaffCost
+          : 1;
+    const deliveryStatutoryRecovery = statutoryRecoveryClaimed * statRecovDelRatio;
+    const nonDeliveryStatutoryRecovery = statutoryRecoveryClaimed - deliveryStatutoryRecovery;
+
+    // Net Staff Cost split (`R62`, `R63`), adjusted for EA and HMRC statutory pay recovery
     const netDeliveryStaffCost =
-      grossStaffCost !== 0 ? deliveryGrossStaffCost - (eaClaimed / grossStaffCost) * deliveryGrossStaffCost : 0; // R62
+      (grossStaffCost !== 0 ? deliveryGrossStaffCost - (eaClaimed / grossStaffCost) * deliveryGrossStaffCost : 0) -
+      deliveryStatutoryRecovery; // R62
     const netNonDeliveryStaffCost =
-      grossStaffCost !== 0
+      (grossStaffCost !== 0
         ? nonDeliveryGrossStaffCost - (eaClaimed / grossStaffCost) * nonDeliveryGrossStaffCost
-        : 0; // R63
+        : 0) - nonDeliveryStatutoryRecovery; // R63
 
     // HMRC Payable (`R71`)
-    const hmrcPayable = totals.ee_nic + erNicPayable + totals.student_loan + totals.paye; // R71
+    const hmrcPayableBeforeRecovery = totals.ee_nic + erNicPayable + totals.student_loan + totals.paye;
+    const hmrcPayable = hmrcPayableBeforeRecovery - statutoryRecoveryClaimed; // R71
 
     // Cash outflows (`R73..R77`)
     // Verbatim Salaries!R73 across all live tenants:
@@ -589,6 +660,13 @@ export function computeSalariesRollups({
       eaActualSource,
       erNicPayable, // R68
       eaRemaining, // R69
+      statutoryRecoveryModelled,
+      statutoryRecoveryClaimed,
+      statutoryRecoveryIsActual,
+      statutoryRecoveryActualSource,
+      deliveryStatutoryRecovery,
+      nonDeliveryStatutoryRecovery,
+      hmrcPayableBeforeRecovery,
       hmrcPayable, // R71
       netPayCash, // R73
       hmrcCash, // R74

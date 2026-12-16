@@ -19,6 +19,7 @@ import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
 import { useClientCommissions } from "../../hooks/useClientCommissions";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../../hooks/useModalEscape";
 import { SalaryIncreasesModal } from "../budget/BudgetSalaryModals";
+import TemporaryAdjustmentsModal from "../salaries/TemporaryAdjustmentsModal";
 import { parseBudgetDateToSerial } from "../../utils/budgetCalcHelper";
 import {
   resolveSpreadsheetKeyAction,
@@ -264,6 +265,7 @@ export default function PortalSalariesView({
   const [deletingEmployee, setDeletingEmployee] = useState(false);
   const [deleteEmployeeError, setDeleteEmployeeError] = useState("");
   const [salaryIncreasesOpen, setSalaryIncreasesOpen] = useState(false);
+  const [tempAdjustmentsOpen, setTempAdjustmentsOpen] = useState(null); // null | { initialTab, initialEmployeeId }
 
   // Edit mode & grid states
   const [isEditing, setIsEditing] = useState(false);
@@ -351,6 +353,7 @@ export default function PortalSalariesView({
     setAddEmployeeOpen(false);
     setDeleteEmployeeTarget(null);
     setSalaryIncreasesOpen(false);
+    setTempAdjustmentsOpen(null);
   }, [clientId]);
 
   useModalEscape(Boolean(addEmployeeOpen), () => setAddEmployeeOpen(false), {
@@ -549,6 +552,41 @@ export default function PortalSalariesView({
   const activeSalaryIncreaseRuleCount = Array.isArray(salariesData?.salaryIncreaseRules)
     ? salariesData.salaryIncreaseRules.length
     : 0;
+
+  const tempAdjustmentEmployees = useMemo(() => {
+    return allEmployees
+      .filter((e) => !e.isSystemCommissionRow && e.employeeUuid && String(e.cells?.[0] || "").trim() !== "")
+      .map((e) => ({
+        employeeUuid: e.employeeUuid,
+        name: String(e.cells?.[0] || "").trim(),
+        role: String(e.cells?.[1] || "").trim(),
+        fteSalary: parseMoney(e.cells?.[2], thousandsSeparator) || 0,
+        fte: parseFloat(String(e.cells?.[3] || "1")) || 1,
+        startDate: e.cells?.[4] || "",
+        endDate: e.cells?.[5] || "",
+        deliveryPct: e.cells?.[6] || "0%",
+        pension: String(e.cells?.[8] || "").toLowerCase().startsWith("y") ? "Yes" : "No",
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+  }, [allEmployees, thousandsSeparator]);
+
+  const activeTempAdjEmpIds = useMemo(() => {
+    const set = new Set();
+    const list = Array.isArray(salariesData?.temporaryAdjustments) ? salariesData.temporaryAdjustments : [];
+    for (const adj of list) {
+      if (adj && adj.enabled !== false && adj.employee_id) {
+        set.add(String(adj.employee_id));
+      }
+    }
+    return set;
+  }, [salariesData?.temporaryAdjustments]);
+
+  const activeTempAdjustmentCount = Number(
+    salariesData?.temporaryAdjustmentsActiveCount ??
+      (Array.isArray(salariesData?.temporaryAdjustments)
+        ? salariesData.temporaryAdjustments.filter((a) => a && a.enabled !== false).length
+        : 0)
+  );
 
   const formatMoney2 = useCallback(
     (val) => formatMoney(val, 2, currencySymbol, thousandsSeparator),
@@ -2231,6 +2269,41 @@ export default function PortalSalariesView({
                   </span>
                 )}
               </button>
+              <button
+                type="button"
+                onClick={() => setTempAdjustmentsOpen({ initialTab: "list", initialEmployeeId: "" })}
+                style={{
+                  background: activeTempAdjustmentCount > 0 ? "#92400e" : "#ffffff",
+                  border: "1px solid #d97706",
+                  color: activeTempAdjustmentCount > 0 ? "#ffffff" : "#92400e",
+                  padding: "6px 12px",
+                  borderRadius: "6px",
+                  fontSize: "12.5px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "5px",
+                  whiteSpace: "nowrap",
+                  fontFamily: "inherit",
+                }}
+              >
+                <span>Temporary adjustments</span>
+                {activeTempAdjustmentCount > 0 && (
+                  <span
+                    style={{
+                      background: "#fde68a",
+                      color: "#78350f",
+                      borderRadius: "10px",
+                      padding: "0 6px",
+                      fontSize: "10.5px",
+                      fontWeight: 700,
+                    }}
+                  >
+                    {activeTempAdjustmentCount}
+                  </span>
+                )}
+              </button>
             </div>
           )}
         </div>
@@ -2801,6 +2874,32 @@ export default function PortalSalariesView({
                                     Former
                                   </span>
                                 )}
+                                {isFirstCol && emp.employeeUuid && activeTempAdjEmpIds.has(String(emp.employeeUuid)) && (
+                                  <span
+                                    onClick={(e) => {
+                                      if (isReadOnly) return;
+                                      e.stopPropagation();
+                                      setTempAdjustmentsOpen({
+                                        initialTab: "list",
+                                        initialEmployeeId: emp.employeeUuid,
+                                      });
+                                    }}
+                                    title="Active temporary salary or leave adjustment — click to view"
+                                    style={{
+                                      fontSize: "10px",
+                                      fontWeight: 600,
+                                      padding: "1px 5px",
+                                      borderRadius: "4px",
+                                      background: "#fef3c7",
+                                      color: "#92400e",
+                                      border: "1px solid #fcd34d",
+                                      cursor: isReadOnly ? "default" : "pointer",
+                                      whiteSpace: "nowrap",
+                                    }}
+                                  >
+                                    Leave / temp adj.
+                                  </span>
+                                )}
                                 {isFirstCol && (() => {
                                   const empKeyLower = String(emp.cells?.[0] || "").trim().toLowerCase();
                                   const commInfo = employeeCommissionInfoMap.get(empKeyLower);
@@ -2892,40 +2991,67 @@ export default function PortalSalariesView({
                           }}
                         >
                           {!emp.isSystemCommissionRow && emp.employeeUuid && !isEditing && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setDeleteEmployeeError("");
-                                setDeleteEmployeeTarget({
-                                  empKey: emp.empKey,
-                                  employeeUuid: emp.employeeUuid,
-                                  name: String(emp.cells?.[0] || "Employee").trim(),
-                                });
-                              }}
-                              title={`Remove ${emp.cells?.[0] || "employee"}`}
-                              aria-label={`Remove ${emp.cells?.[0] || "employee"}`}
-                              style={{
-                                background: "none",
-                                border: "none",
-                                color: "#94a3b8",
-                                cursor: "pointer",
-                                padding: "3px 5px",
-                                borderRadius: "4px",
-                                fontSize: "12px",
-                                lineHeight: 1,
-                              }}
-                              onMouseEnter={(e) => {
-                                e.currentTarget.style.color = "#dc2626";
-                                e.currentTarget.style.background = "#fee2e2";
-                              }}
-                              onMouseLeave={(e) => {
-                                e.currentTarget.style.color = "#94a3b8";
-                                e.currentTarget.style.background = "transparent";
-                              }}
-                            >
-                              ✕
-                            </button>
+                            <div style={{ display: "inline-flex", alignItems: "center", gap: "2px" }}>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setTempAdjustmentsOpen({
+                                    initialTab: activeTempAdjEmpIds.has(String(emp.employeeUuid)) ? "list" : "form",
+                                    initialEmployeeId: emp.employeeUuid,
+                                  });
+                                }}
+                                title={`Manage temporary adjustments or leave for ${emp.cells?.[0] || "employee"}`}
+                                aria-label={`Manage temporary adjustments for ${emp.cells?.[0] || "employee"}`}
+                                style={{
+                                  background: activeTempAdjEmpIds.has(String(emp.employeeUuid)) ? "#fef3c7" : "none",
+                                  border: "none",
+                                  color: activeTempAdjEmpIds.has(String(emp.employeeUuid)) ? "#92400e" : "#64748b",
+                                  cursor: "pointer",
+                                  padding: "3px 5px",
+                                  borderRadius: "4px",
+                                  fontSize: "11px",
+                                  fontWeight: 600,
+                                  lineHeight: 1,
+                                }}
+                              >
+                                Adj.
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setDeleteEmployeeError("");
+                                  setDeleteEmployeeTarget({
+                                    empKey: emp.empKey,
+                                    employeeUuid: emp.employeeUuid,
+                                    name: String(emp.cells?.[0] || "Employee").trim(),
+                                  });
+                                }}
+                                title={`Remove ${emp.cells?.[0] || "employee"}`}
+                                aria-label={`Remove ${emp.cells?.[0] || "employee"}`}
+                                style={{
+                                  background: "none",
+                                  border: "none",
+                                  color: "#94a3b8",
+                                  cursor: "pointer",
+                                  padding: "3px 5px",
+                                  borderRadius: "4px",
+                                  fontSize: "12px",
+                                  lineHeight: 1,
+                                }}
+                                onMouseEnter={(e) => {
+                                  e.currentTarget.style.color = "#dc2626";
+                                  e.currentTarget.style.background = "#fee2e2";
+                                }}
+                                onMouseLeave={(e) => {
+                                  e.currentTarget.style.color = "#94a3b8";
+                                  e.currentTarget.style.background = "transparent";
+                                }}
+                              >
+                                ✕
+                              </button>
+                            </div>
                           )}
                         </td>
                       )}
@@ -3262,6 +3388,25 @@ export default function PortalSalariesView({
           isSysAdmin={false}
           mode="live"
           surface="portal"
+        />
+      )}
+
+      {/* Temporary Adjustments & Statutory Leave Modal (Live Salaries) */}
+      {!isReadOnly && (
+        <TemporaryAdjustmentsModal
+          isOpen={Boolean(tempAdjustmentsOpen)}
+          onClose={() => setTempAdjustmentsOpen(null)}
+          selectedClient={{ clientId, clientName }}
+          employees={tempAdjustmentEmployees}
+          salaryIncreaseRules={salariesData?.salaryIncreaseRules || []}
+          payrollTaxTables={salariesData?.payrollTaxTables || null}
+          currencySymbol={currencySymbol}
+          isSysAdmin={false}
+          mode="live"
+          surface="portal"
+          initialTab={tempAdjustmentsOpen?.initialTab || "list"}
+          initialEmployeeId={tempAdjustmentsOpen?.initialEmployeeId || ""}
+          onSaved={() => onRefresh?.()}
         />
       )}
 

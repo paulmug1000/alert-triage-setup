@@ -41,6 +41,7 @@ import { getSupabaseAdmin } from "./supabaseClient.js";
 import { clearPortalFeatureFlagsMemoryCache } from "./portalDataService.js";
 import { formatCellForDisplay, formatGridForDisplay } from "./utils/sheetValueUtils.js";
 import { resolveEffectiveCrmRuleList } from "../utils/crmSyncPermissions.js";
+import { DEFAULT_MATERNITY_POLICY, normalizeMaternityPolicy } from "../utils/salaryAdjustmentCore.js";
 import {
   refreshNativeChartOfAccounts,
   pullLivePLToSupabaseNative,
@@ -707,6 +708,13 @@ function buildSettingsObjectFromRelational_({
         effectiveTki?.key_info_extra?.employmentAllowanceOpeningBalance !== null
           ? String(effectiveTki.key_info_extra.employmentAllowanceOpeningBalance)
           : "",
+      smallEmployersReliefEligible:
+        String(effectiveTki?.key_info_extra?.smallEmployersReliefEligible || "No").trim().toLowerCase() === "yes"
+          ? "Yes"
+          : "No",
+      defaultMaternityPolicy: normalizeMaternityPolicy(
+        effectiveTki?.key_info_extra?.defaultMaternityPolicy || DEFAULT_MATERNITY_POLICY
+      ),
       contractorsHandling: normalizeContractorsHandling_(effectiveTki?.cashflow_contractors_method, "Notes metadata"),
       useGrossProfitMethod: normalizeYesNo_(effectiveTki?.use_gross_profit_method, "Yes"),
       revenueSpreadMethod: normalizeRevenueSpreadMethod_(effectiveTki?.revenue_spread_method, "EvenByMonth"),
@@ -1983,6 +1991,12 @@ async function saveClientSettingsRelational_({
   const externalSheetLinking = settings.main?.externalSheetLinking !== undefined
     ? (String(settings.main.externalSheetLinking || "No").trim().toLowerCase() === "yes" ? "Yes" : "No")
     : (String(tki.external_sheet_linking || "No").trim().toLowerCase() === "yes" ? "Yes" : "No");
+  const smallEmployersReliefEligible = settings.main?.smallEmployersReliefEligible !== undefined
+    ? (String(settings.main.smallEmployersReliefEligible || "No").trim().toLowerCase() === "yes" ? "Yes" : "No")
+    : (String(tki.key_info_extra?.smallEmployersReliefEligible || "No").trim().toLowerCase() === "yes" ? "Yes" : "No");
+  const defaultMaternityPolicy = settings.main?.defaultMaternityPolicy !== undefined
+    ? normalizeMaternityPolicy(settings.main.defaultMaternityPolicy)
+    : normalizeMaternityPolicy(tki.key_info_extra?.defaultMaternityPolicy || DEFAULT_MATERNITY_POLICY);
 
   // Merge Section 2: CUSTOMISATION
   const revFocus = settings.customisation
@@ -2650,6 +2664,8 @@ async function saveClientSettingsRelational_({
       clientLeadSources,
       kpiParentFormula,
       employmentAllowanceOpeningBalance,
+      smallEmployersReliefEligible,
+      defaultMaternityPolicy,
       ...(nextCommissionsConfig ? { commissions: nextCommissionsConfig } : {}),
     },
   };

@@ -15,8 +15,26 @@ import {
   previewPullBudgetSalaryIncreaseRules,
 } from "../../../services/salariesService.js";
 import { loadTenantKeyInfo } from "../../../services/tenantKeyInfoService.js";
-import { flushImmediateAndScheduleBackgroundClientRecomputes } from "../../../services/masterEngineService.js";
+import { flushImmediateAndScheduleBackgroundClientRecomputes, resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
+import {
+  listClientEmployeeAdjustments,
+  saveEmployeeAdjustment,
+  deleteEmployeeAdjustment,
+  toggleEmployeeAdjustment,
+  saveClientDefaultMaternityPolicy,
+  saveClientSmallEmployersRelief,
+  saveStatutoryRecoveryActualDirect,
+} from "../../../services/employeeAdjustmentsService.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms, normalizeLocalizedNumericString_ } from "../../../utils/helpers.js";
+
+function sanitizeAdjustmentsForPortal(list, isSysAdmin) {
+  if (isSysAdmin || !Array.isArray(list)) return list;
+  return list.map((adj) => {
+    if (!adj || typeof adj !== "object") return adj;
+    const { sheet_row_num: _srn, ...rest } = adj;
+    return rest;
+  });
+}
 
 function sanitizeRulesForPortal(rules, isSysAdmin) {
   if (isSysAdmin || !Array.isArray(rules)) return rules;
@@ -54,7 +72,9 @@ export default async function handler(req, res) {
 
   const body = req.body || {};
   const action = String(body.action || "").trim();
-  const isReadPreview = action === "preview_pull_budget_salary_increase_rules";
+  const isReadPreview =
+    action === "preview_pull_budget_salary_increase_rules" ||
+    action === "list_temporary_adjustments";
 
   if (!isReadPreview && isReadOnlySession(sessionUser)) {
     return res.status(403).json({
@@ -243,6 +263,109 @@ export default async function handler(req, res) {
         sourceRules: sanitizeRulesForPortal(result.sourceRules, isSysAdmin),
         totalSourceCount: result.totalSourceCount,
       });
+    }
+
+    if (
+      action === "list_temporary_adjustments" ||
+      action === "save_temporary_adjustment" ||
+      action === "delete_temporary_adjustment" ||
+      action === "toggle_temporary_adjustment" ||
+      action === "save_default_maternity_policy" ||
+      action === "save_small_employers_relief" ||
+      action === "save_statutory_recovery_actual"
+    ) {
+      const sbCtx = await resolveSupabaseSheetContext({
+        clientId: auth.clientId || reqClientId,
+        clientName: verifiedClientName,
+        spreadsheetId: cleanClientSheetId,
+      });
+      if (!sbCtx?.clientId) {
+        return res.status(404).json({ success: false, error: "Client workspace not found." });
+      }
+
+      if (action === "list_temporary_adjustments") {
+        const data = await listClientEmployeeAdjustments({ sbCtx, scope: "live" });
+        return res.status(200).json({
+          success: true,
+          ...data,
+          adjustments: sanitizeAdjustmentsForPortal(data.adjustments, isSysAdmin),
+        });
+      }
+
+      if (action === "save_temporary_adjustment") {
+        const result = await saveEmployeeAdjustment({
+          sbCtx,
+          scope: "live",
+          adjustmentId: body.adjustmentId || null,
+          payload: body.adjustment && typeof body.adjustment === "object" ? body.adjustment : body,
+          sessionUser,
+        });
+        await invalidateAllCaches();
+        return res.status(200).json({
+          ...result,
+          adjustments: sanitizeAdjustmentsForPortal(result.adjustments, isSysAdmin),
+        });
+      }
+
+      if (action === "delete_temporary_adjustment") {
+        const result = await deleteEmployeeAdjustment({
+          sbCtx,
+          adjustmentId: body.adjustmentId,
+          sessionUser,
+        });
+        await invalidateAllCaches();
+        return res.status(200).json({
+          ...result,
+          adjustments: sanitizeAdjustmentsForPortal(result.adjustments, isSysAdmin),
+        });
+      }
+
+      if (action === "toggle_temporary_adjustment") {
+        const result = await toggleEmployeeAdjustment({
+          sbCtx,
+          adjustmentId: body.adjustmentId,
+          enabled: body.enabled,
+          sessionUser,
+        });
+        await invalidateAllCaches();
+        return res.status(200).json({
+          ...result,
+          adjustments: sanitizeAdjustmentsForPortal(result.adjustments, isSysAdmin),
+        });
+      }
+
+      if (action === "save_default_maternity_policy") {
+        const result = await saveClientDefaultMaternityPolicy({
+          sbCtx,
+          policy: body.policy || {},
+          sessionUser,
+        });
+        await invalidateAllCaches();
+        return res.status(200).json(result);
+      }
+
+      if (action === "save_small_employers_relief") {
+        const result = await saveClientSmallEmployersRelief({
+          sbCtx,
+          eligible: body.eligible,
+          sessionUser,
+        });
+        await invalidateAllCaches();
+        return res.status(200).json(result);
+      }
+
+      if (action === "save_statutory_recovery_actual") {
+        const result = await saveStatutoryRecoveryActualDirect({
+          sbCtx,
+          monthKey: body.monthKey,
+          amount: body.amount,
+          source: body.source || "manual",
+          clear: Boolean(body.clear),
+          sessionUser,
+        });
+        await invalidateAllCaches();
+        return res.status(200).json(result);
+      }
     }
 
     return res.status(400).json({ success: false, error: "Invalid action specified." });

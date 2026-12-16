@@ -14,6 +14,7 @@ import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 import { SalaryIncreasesModal } from "./budget/BudgetSalaryModals";
 import OneOffBonusesModal from "./salaries/OneOffBonusesModal";
+import TemporaryAdjustmentsModal from "./salaries/TemporaryAdjustmentsModal";
 import {
   aggregateSelectedMonths,
   computeDividendsSelectedTotals,
@@ -396,6 +397,7 @@ export default function SalariesView({
   const [hoveredRowIndex, setHoveredRowIndex] = useState(null);
   const [salaryIncreasesOpen, setSalaryIncreasesOpen] = useState(false);
   const [oneOffBonusesOpen, setOneOffBonusesOpen] = useState(null); // null | { initialTab, initialMonthKey }
+  const [tempAdjustmentsOpen, setTempAdjustmentsOpen] = useState(null); // null | { initialTab, initialEmployeeId }
 
   // Modals / Edit States
   const [editingEmployee, setEditingEmployee] = useState(null); // { sheetRow, employeeData }
@@ -447,6 +449,11 @@ export default function SalariesView({
   const [savingEaActual, setSavingEaActual] = useState(false);
   const [eaError, setEaError] = useState("");
   const [eaSuccess, setEaSuccess] = useState("");
+  const [statRecovEditorOpenYm, setStatRecovEditorOpenYm] = useState("");
+  const [statRecovInputVal, setStatRecovInputVal] = useState("");
+  const [savingStatRecovActual, setSavingStatRecovActual] = useState(false);
+  const [statRecovError, setStatRecovError] = useState("");
+  const [statRecovSuccess, setStatRecovSuccess] = useState("");
   const [dividendDragState, setDividendDragState] = useState(null); // { sheetRow, startIdx, currentIdx, sourceValue, colLetters }
   const [dividendSaveStatus, setDividendSaveStatus] = useState("idle"); // "idle" | "saving" | "saved" | "error"
   const [dividendSaveError, setDividendSaveError] = useState("");
@@ -502,6 +509,11 @@ export default function SalariesView({
     setEaInputVal("");
     setEaError("");
     setEaSuccess("");
+    setTempAdjustmentsOpen(null);
+    setStatRecovEditorOpenYm("");
+    setStatRecovInputVal("");
+    setStatRecovError("");
+    setStatRecovSuccess("");
     setActiveDivCell(null);
     setInlineDivEdit(null);
   }, [selectedClientKey]);
@@ -2348,6 +2360,46 @@ export default function SalariesView({
                 </button>
                 <button
                   type="button"
+                  onClick={() =>
+                    setTempAdjustmentsOpen({
+                      initialTab: "list",
+                      initialEmployeeId: "",
+                    })
+                  }
+                  disabled={loading || saving || !salariesData}
+                  style={{
+                    padding: "7px 14px",
+                    background: (salariesData?.temporaryAdjustmentsActiveCount || 0) > 0 ? "#92400e" : "#ffffff",
+                    border: "1px solid #d97706",
+                    borderRadius: "6px",
+                    fontSize: "13px",
+                    fontWeight: 600,
+                    color: (salariesData?.temporaryAdjustmentsActiveCount || 0) > 0 ? "#ffffff" : "#92400e",
+                    cursor: loading || saving || !salariesData ? "not-allowed" : "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "6px",
+                    boxShadow: "0 1px 2px rgba(0,0,0,0.06)",
+                  }}
+                >
+                  <span>Temporary adjustments</span>
+                  {(salariesData?.temporaryAdjustmentsActiveCount || 0) > 0 && (
+                    <span
+                      style={{
+                        background: "#fde68a",
+                        color: "#78350f",
+                        borderRadius: "10px",
+                        padding: "0 6px",
+                        fontSize: "11px",
+                        fontWeight: 700,
+                      }}
+                    >
+                      {salariesData.temporaryAdjustmentsActiveCount}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
                   onClick={handleAddEmployee}
                   disabled={loading || saving || !salariesData}
                   style={{
@@ -3936,8 +3988,32 @@ export default function SalariesView({
                                     </span>
                                   )}
                                 </div>
-                                {!ea.isActual && ((ea.hasOneOffBonus && ea.bonusFormatted) || (ea.hasCommissionForecast && ea.commissionFormatted)) && (
+                                {!ea.isActual && ((ea.hasOneOffBonus && ea.bonusFormatted) || (ea.hasCommissionForecast && ea.commissionFormatted) || ea.hasTemporaryAdjustment) && (
                                   <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "flex-end", gap: "2px" }}>
+                                    {ea.hasTemporaryAdjustment && (
+                                      <span
+                                        title={
+                                          (ea.temporaryAdjustmentSummary || "Temporary salary adjustment active") +
+                                          (Number(ea.statutoryRecoveryAmount || 0) > 0.005
+                                            ? ` · HMRC recovery: -${formatSignedCurrency(ea.statutoryRecoveryAmount, monthCurrencySym)}`
+                                            : "")
+                                        }
+                                        style={{
+                                          display: "inline-block",
+                                          padding: "1px 5px",
+                                          borderRadius: "999px",
+                                          fontSize: "9.5px",
+                                          lineHeight: 1.25,
+                                          fontWeight: 700,
+                                          background: "#fef3c7",
+                                          color: "#92400e",
+                                          border: "1px solid #fcd34d",
+                                          whiteSpace: "nowrap",
+                                        }}
+                                      >
+                                        Leave / temp adj.
+                                      </span>
+                                    )}
                                     {ea.hasOneOffBonus && ea.bonusFormatted && (
                                       <span
                                         title={bonusTooltip}
@@ -4031,15 +4107,20 @@ export default function SalariesView({
                               <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "center", gap: "3px" }}>
                                 <span
                                   title={
-                                    ea.hasOneOffBonus
-                                      ? bonusTooltip
-                                      : ea.hasCommissionForecast
-                                        ? commTooltip
-                                        : ea.isPlannedIncrease
-                                          ? ea.plannedIncreaseFteSalary != null
-                                            ? `Planned salary increase (FTE salary: ${formatSignedCurrency(ea.plannedIncreaseFteSalary, monthCurrencySym)})`
-                                            : "Planned salary increase"
-                                          : undefined
+                                    ea.hasTemporaryAdjustment
+                                      ? (ea.temporaryAdjustmentSummary || "Temporary salary adjustment active") +
+                                        (Number(ea.statutoryRecoveryAmount || 0) > 0.005
+                                          ? ` · HMRC recovery: -${formatSignedCurrency(ea.statutoryRecoveryAmount, monthCurrencySym)}`
+                                          : "")
+                                      : ea.hasOneOffBonus
+                                        ? bonusTooltip
+                                        : ea.hasCommissionForecast
+                                          ? commTooltip
+                                          : ea.isPlannedIncrease
+                                            ? ea.plannedIncreaseFteSalary != null
+                                              ? `Planned salary increase (FTE salary: ${formatSignedCurrency(ea.plannedIncreaseFteSalary, monthCurrencySym)})`
+                                              : "Planned salary increase"
+                                            : undefined
                                   }
                                   style={{
                                     display: "inline-block",
@@ -4050,33 +4131,39 @@ export default function SalariesView({
                                     whiteSpace: "nowrap",
                                     background: ea.isActual
                                       ? "#dcfce7"
-                                      : ea.hasOneOffBonus && !hasManualOverride
-                                        ? "#ecfdf5"
-                                        : hasManualOverride || ea.hasCommissionForecast || ea.isPlannedIncrease
-                                          ? "#e0e7ff"
-                                          : "#eff6ff",
+                                      : ea.hasTemporaryAdjustment && !hasManualOverride
+                                        ? "#fef3c7"
+                                        : ea.hasOneOffBonus && !hasManualOverride
+                                          ? "#ecfdf5"
+                                          : hasManualOverride || ea.hasCommissionForecast || ea.isPlannedIncrease
+                                            ? "#e0e7ff"
+                                            : "#eff6ff",
                                     color: ea.isActual
                                       ? "#166534"
-                                      : ea.hasOneOffBonus && !hasManualOverride
-                                        ? "#065f46"
-                                        : hasManualOverride || ea.hasCommissionForecast || ea.isPlannedIncrease
-                                          ? "#3730a3"
-                                          : "#2563eb",
+                                      : ea.hasTemporaryAdjustment && !hasManualOverride
+                                        ? "#92400e"
+                                        : ea.hasOneOffBonus && !hasManualOverride
+                                          ? "#065f46"
+                                          : hasManualOverride || ea.hasCommissionForecast || ea.isPlannedIncrease
+                                            ? "#3730a3"
+                                            : "#2563eb",
                                   }}
                                 >
                                   {ea.isActual
                                     ? "Actual"
-                                    : hasManualOverride && ea.hasOneOffBonus
-                                      ? "Edited + bonus"
-                                      : hasManualOverride
-                                        ? "Edited forecast"
-                                        : ea.hasOneOffBonus
-                                          ? "Forecast + bonus"
-                                          : ea.hasCommissionForecast
-                                            ? "Forecast + comm."
-                                            : ea.isPlannedIncrease
-                                              ? "Planned increase"
-                                              : "Forecast"}
+                                    : ea.hasTemporaryAdjustment && !hasManualOverride
+                                      ? "Leave / temp adj."
+                                      : hasManualOverride && ea.hasOneOffBonus
+                                        ? "Edited + bonus"
+                                        : hasManualOverride
+                                          ? "Edited forecast"
+                                          : ea.hasOneOffBonus
+                                            ? "Forecast + bonus"
+                                            : ea.hasCommissionForecast
+                                              ? "Forecast + comm."
+                                              : ea.isPlannedIncrease
+                                                ? "Planned increase"
+                                                : "Forecast"}
                                 </span>
                                 {canEditActualRow && (
                                   <button
@@ -4366,6 +4453,153 @@ export default function SalariesView({
                         );
                       })()}
                     </div>
+
+                    {(parseNum(displayedPeriod?.summary?.statutoryRecovery) > 0.005 ||
+                      currentMonth?.statutoryRecoveryMeta?.isActual ||
+                      (salariesData?.temporaryAdjustmentsActiveCount || 0) > 0) && (
+                      <div style={{ background: "#fff", padding: "8px 12px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
+                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                            <span style={{ fontSize: "11px", color: "#64748b" }}>Statutory pay recovery (HMRC)</span>
+                            {!isMultiMonth && currentMonth?.isoMonth && (
+                              <span
+                                style={{
+                                  fontSize: "10px",
+                                  fontWeight: 600,
+                                  padding: "1px 6px",
+                                  borderRadius: "999px",
+                                  background: currentMonth.statutoryRecoveryMeta?.isActual ? "#dcfce7" : "#f1f5f9",
+                                  color: currentMonth.statutoryRecoveryMeta?.isActual ? "#166534" : "#475569",
+                                  border: `1px solid ${currentMonth.statutoryRecoveryMeta?.isActual ? "#86efac" : "#cbd5e1"}`,
+                                }}
+                              >
+                                {currentMonth.statutoryRecoveryMeta?.isActual ? "Actual" : "Modelled"}
+                              </span>
+                            )}
+                          </div>
+                          {!isMultiMonth && currentMonth?.isoMonth && !user?.isReadOnly && isAdmin && statRecovEditorOpenYm !== currentMonth.isoMonth && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setStatRecovError("");
+                                setStatRecovSuccess("");
+                                const seedVal = currentMonth.statutoryRecoveryMeta?.isActual
+                                  ? Number(currentMonth.statutoryRecoveryMeta.amount ?? 0)
+                                  : Number(currentMonth.summaryNum?.statutoryRecovery ?? 0);
+                                setStatRecovInputVal(Number.isFinite(seedVal) ? seedVal.toFixed(2) : "0.00");
+                                setStatRecovEditorOpenYm(currentMonth.isoMonth);
+                              }}
+                              style={{
+                                fontSize: "11px",
+                                fontWeight: 600,
+                                color: "#2563eb",
+                                background: "none",
+                                border: "none",
+                                padding: 0,
+                                cursor: "pointer",
+                              }}
+                            >
+                              Edit
+                            </button>
+                          )}
+                        </div>
+                        <div style={{ fontSize: "14px", fontWeight: 600, color: "#0f766e", marginTop: "2px" }}>
+                          {displayedPeriod.summary.statutoryRecovery || formatSignedCurrency(0, monthCurrencySym)}
+                        </div>
+                        {statRecovSuccess && !isMultiMonth && (
+                          <div style={{ fontSize: "11px", color: "#15803d", marginTop: "3px" }}>{statRecovSuccess}</div>
+                        )}
+                        {!isMultiMonth && currentMonth?.isoMonth && statRecovEditorOpenYm === currentMonth.isoMonth && !user?.isReadOnly && isAdmin && (() => {
+                          const submitStatRecovActual = async ({ clear = false } = {}) => {
+                            if (!selectedClient || !selectedClientKey) return;
+                            setStatRecovError("");
+                            setStatRecovSuccess("");
+                            let parsedAmt = 0;
+                            if (!clear) {
+                              const clean = String(statRecovInputVal || "").replace(/[£$€,\s]/g, "").trim();
+                              parsedAmt = Number(clean);
+                              if (clean === "" || !Number.isFinite(parsedAmt) || parsedAmt < 0 || parsedAmt > 1_000_000) {
+                                setStatRecovError("Enter an amount between 0 and 1,000,000.");
+                                return;
+                              }
+                            }
+                            setSavingStatRecovActual(true);
+                            try {
+                              const res = await fetch("/api/pma/salary-adjustments", {
+                                method: "POST",
+                                headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify({
+                                  action: "save_statutory_recovery_actual",
+                                  clientId: selectedClientKey,
+                                  clientName: selectedClient.clientName,
+                                  monthKey: currentMonth.isoMonth,
+                                  amount: parsedAmt,
+                                  source: "manual",
+                                  clear: Boolean(clear),
+                                }),
+                              });
+                              const json = await res.json();
+                              if (!res.ok || !json.success) {
+                                throw new Error(json.error || "Failed to update actual statutory pay recovery");
+                              }
+                              setStatRecovSuccess(clear ? "Reverted to modelled recovery." : `Saved ${formatSignedCurrency(json.amount, monthCurrencySym)} actual.`);
+                              setStatRecovEditorOpenYm("");
+                              await fetchSalaries(selectedClient, true, true);
+                            } catch (err) {
+                              const msg = err.message || "Failed to update actual statutory pay recovery";
+                              setStatRecovError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
+                            } finally {
+                              setSavingStatRecovActual(false);
+                            }
+                          };
+                          return (
+                            <div style={{ marginTop: "6px", paddingTop: "6px", borderTop: "1px solid #e2e8f0", display: "flex", flexDirection: "column", gap: "6px" }}>
+                              <div style={{ display: "flex", alignItems: "center", gap: "5px", flexWrap: "wrap" }}>
+                                <div style={{ display: "inline-flex", alignItems: "center", border: "1px solid #cbd5e1", borderRadius: "4px", background: "#fff", overflow: "hidden" }}>
+                                  <span style={{ padding: "3px 6px", fontSize: "11px", color: "#64748b", background: "#f8fafc", borderRight: "1px solid #e2e8f0" }}>{monthCurrencySym}</span>
+                                  <input
+                                    type="number"
+                                    step="0.01"
+                                    min="0"
+                                    value={statRecovInputVal}
+                                    disabled={savingStatRecovActual}
+                                    onChange={(e) => setStatRecovInputVal(e.target.value)}
+                                    style={{ width: "86px", padding: "3px 6px", border: "none", fontSize: "12px", fontWeight: 600, color: "#0f172a", outline: "none" }}
+                                  />
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={savingStatRecovActual}
+                                  onClick={() => submitStatRecovActual({ clear: false })}
+                                  style={{ padding: "4px 8px", fontSize: "11px", fontWeight: 600, background: "#2563eb", color: "#fff", border: "none", borderRadius: "4px", cursor: savingStatRecovActual ? "wait" : "pointer" }}
+                                >
+                                  {savingStatRecovActual ? "Saving..." : "Save"}
+                                </button>
+                                {currentMonth.statutoryRecoveryMeta?.isActual && (
+                                  <button
+                                    type="button"
+                                    disabled={savingStatRecovActual}
+                                    onClick={() => submitStatRecovActual({ clear: true })}
+                                    style={{ padding: "4px 8px", fontSize: "11px", fontWeight: 600, background: "#fff", color: "#475569", border: "1px solid #cbd5e1", borderRadius: "4px", cursor: savingStatRecovActual ? "wait" : "pointer" }}
+                                  >
+                                    Revert to modelled
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={savingStatRecovActual}
+                                  onClick={() => { setStatRecovEditorOpenYm(""); setStatRecovError(""); }}
+                                  style={{ padding: "4px 6px", fontSize: "11px", color: "#64748b", background: "none", border: "none", cursor: "pointer" }}
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                              {statRecovError && <div style={{ fontSize: "11px", color: "#dc2626" }}>{statRecovError}</div>}
+                            </div>
+                          );
+                        })()}
+                      </div>
+                    )}
 
                     <div style={{ background: "#fff", padding: "8px 12px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
                       <div style={{ fontSize: "11px", color: "#64748b" }}>
@@ -5590,11 +5824,37 @@ export default function SalariesView({
                 />
               </div>
 
-              <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px", marginTop: "18px" }}>
-                <button
-                  type="button"
-                  onClick={() => setEditingEmployee(null)}
-                  disabled={saving}
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px", marginTop: "18px" }}>
+                <div>
+                  {editingEmployee?.employeeUuid && isAdmin && !user?.isReadOnly && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const empId = editingEmployee.employeeUuid;
+                        setEditingEmployee(null);
+                        setTempAdjustmentsOpen({ initialTab: "form", initialEmployeeId: empId });
+                      }}
+                      disabled={saving}
+                      style={{
+                        padding: "7px 12px",
+                        borderRadius: "6px",
+                        border: "1px solid #f59e0b",
+                        background: "#fffbeb",
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                        color: "#92400e",
+                      }}
+                    >
+                      Temporary adjustment / leave
+                    </button>
+                  )}
+                </div>
+                <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px" }}>
+                  <button
+                    type="button"
+                    onClick={() => setEditingEmployee(null)}
+                    disabled={saving}
                   style={{
                     padding: "8px 16px",
                     borderRadius: "6px",
@@ -5628,6 +5888,7 @@ export default function SalariesView({
                   {saving && <Spinner size={14} color="#ffffff" />}
                   Save
                 </button>
+                </div>
               </div>
             </form>
           </div>
@@ -5692,6 +5953,50 @@ export default function SalariesView({
                 handleSaveForecastOverride({ clear: false });
               }}
             >
+              {editingForecastSalary.employee?.hasTemporaryAdjustment && (
+                <div
+                  style={{
+                    marginBottom: "12px",
+                    padding: "9px 11px",
+                    borderRadius: "6px",
+                    background: "#fffbeb",
+                    border: "1px solid #fcd34d",
+                    color: "#92400e",
+                    fontSize: "12px",
+                    lineHeight: 1.45,
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "6px",
+                  }}
+                >
+                  <span>
+                    Temporary adjustment active: <strong>{editingForecastSalary.employee.temporaryAdjustmentSummary || "Statutory or temporary adjustment"}</strong>. Saving a manual forecast override here will supersede the modelled adjustment for the selected month(s).
+                  </span>
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const empId = editingForecastSalary.employee?.employeeUuid || "";
+                        setEditingForecastSalary(null);
+                        setTempAdjustmentsOpen({ initialTab: "list", initialEmployeeId: empId });
+                      }}
+                      style={{
+                        padding: "3px 9px",
+                        borderRadius: "5px",
+                        border: "1px solid #f59e0b",
+                        background: "#ffffff",
+                        color: "#92400e",
+                        fontSize: "11.5px",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                      }}
+                    >
+                      Manage temporary adjustments
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {editingForecastSalary.employee?.hasOneOffBonus && (
                 <div
                   style={{
@@ -7079,6 +7384,31 @@ export default function SalariesView({
               invalidateCachedClientData(targetKey, ["salaries", "outgoings", "expenses", "nbtofind", "budget", "views", "dashboard", "cash"]);
             }
             showSuccess(msg || "Updated one-off bonuses");
+            if (selectedClient) fetchSalaries(selectedClient, true, true);
+          }}
+        />
+      )}
+
+      {isAdmin && (
+        <TemporaryAdjustmentsModal
+          isOpen={Boolean(tempAdjustmentsOpen)}
+          onClose={() => setTempAdjustmentsOpen(null)}
+          selectedClient={selectedClient}
+          employees={salariesData?.employees || []}
+          salaryIncreaseRules={salariesData?.salaryIncreaseRules || []}
+          payrollTaxTables={salariesData?.payrollTaxTables || null}
+          currencySymbol={monthCurrencySym}
+          isSysAdmin={isSysAdmin}
+          mode="live"
+          surface="pma"
+          initialTab={tempAdjustmentsOpen?.initialTab || "list"}
+          initialEmployeeId={tempAdjustmentsOpen?.initialEmployeeId || ""}
+          onSaved={(_data, msg) => {
+            const targetKey = getClientId(selectedClient);
+            if (targetKey && invalidateCachedClientData) {
+              invalidateCachedClientData(targetKey, ["salaries", "outgoings", "expenses", "nbtofind", "budget", "views", "dashboard", "cash"]);
+            }
+            showSuccess(msg || "Updated temporary adjustments");
             if (selectedClient) fetchSalaries(selectedClient, true, true);
           }}
         />

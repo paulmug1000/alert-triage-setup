@@ -52,7 +52,7 @@ const JOB_COL_TO_SQL_FIELD = new Map([
   [107, "copied_to_confirmed"],
 ]);
 
-const MONEY_COLS = new Set(["AG", "I", "AH", "K", "R"]);
+const MONEY_COLS = new Set(["AG", "I", "AH", "K", "Q", "R"]);
 const DATE_COLS = new Set(["D", "F", "G", "AL", "AM"]);
 const LIKELIHOOD_COLS = new Set(["AN", "J"]);
 
@@ -100,9 +100,13 @@ export function getJobFieldLabelByColLetter_(colLetters, tabName = "Confirmed") 
   if (up === "E") return "Lead source";
   if (up === "F" || up === "AL") return "Start date";
   if (up === "G" || up === "AM") return "End date";
+  if (up === "H") return "Fixed or variable";
   if (up === "I" || up === "AG") return "Revenue";
   if (up === "K" || up === "AH") return "Direct costs";
+  if (up === "Q") return "External costs";
   if (up === "R") return "Recharged expenses";
+  if (up === "T") return "Proposal success fee %";
+  if (up === "V") return "Proposal success fee recipient";
   if (up === "AE") return "Revenue split";
   if (up === "AI") return "VAT";
   if (up === "AJ") return "Type";

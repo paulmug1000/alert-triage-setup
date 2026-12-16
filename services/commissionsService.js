@@ -58,6 +58,7 @@ import {
 } from "./contractorCategoriesService.js";
 import { isContractorHeaderByLegacySignals } from "../utils/contractorCategoriesHelpers.js";
 import { canViewSalariesAndDividends } from "./userPermissions.js";
+import { checkEmployeeAdjustmentsSchemaStatus } from "./employeeAdjustmentsSchemaStatus.js";
 import { resolveSupabaseSheetContext } from "./masterEngineCore.js";
 import { clearPortalFeatureFlagsMemoryCache } from "./portalDataService.js";
 import { isPlaceholderExpense, sanitizeFormulaInput, sanitizeSpreadsheetTerms } from "../utils/helpers.js";
@@ -2661,6 +2662,22 @@ async function syncCommissionCashAdjustments_({
           ? salMeta.eaOpeningBalance
           : null;
       const salaryIncreaseRules = Array.isArray(salMeta?.salaryIncreaseRules) ? salMeta.salaryIncreaseRules : [];
+      const statutoryRecoveryActualsByYm =
+        salMeta?.statutoryRecoveryActualsByYm && typeof salMeta.statutoryRecoveryActualsByYm === "object"
+          ? salMeta.statutoryRecoveryActualsByYm
+          : {};
+      const adjStatus = await checkEmployeeAdjustmentsSchemaStatus(supabase).catch(() => ({ schemaReady: false }));
+      const liveEmployeeAdjustments = adjStatus.schemaReady
+        ? await Promise.resolve(
+            supabase
+              .from("pulse_employee_adjustments")
+              .select("id, client_id, scope, employee_id, sheet_row_num, adjustment_type, label, start_date, end_date, enabled, config")
+              .eq("client_id", clientId)
+              .eq("scope", "live")
+              .eq("enabled", true)
+              .limit(500)
+          ).then((r) => (Array.isArray(r?.data) ? r.data : []), () => [])
+        : [];
 
       try {
         const phasedRollup = computeSalariesRollups({
@@ -2670,6 +2687,8 @@ async function syncCommissionCashAdjustments_({
           eaActualsByYm,
           eaOpeningBalance,
           salaryIncreaseRules,
+          employeeAdjustments: liveEmployeeAdjustments,
+          statutoryRecoveryActualsByYm,
         });
         const payoutRollup = computeSalariesRollups({
           employees: payoutEmployees,
@@ -2678,6 +2697,8 @@ async function syncCommissionCashAdjustments_({
           eaActualsByYm,
           eaOpeningBalance,
           salaryIncreaseRules,
+          employeeAdjustments: liveEmployeeAdjustments,
+          statutoryRecoveryActualsByYm,
         });
 
         for (let m = 0; m < fyCalendar.months.length; m++) {
@@ -6603,7 +6624,7 @@ export async function reconcileClientCrmCommissions({
       supabase
         .from("pulse_jobs")
         .select(
-          "id, tab_type, customer_name, job_name, project_code, lead_source, job_type, uneven_split, retainer_series_id, copied_to_confirmed, likelihood_pct, is_job_costing, jc_prop_succ_fee_pct"
+          "id, tab_type, customer_name, job_name, project_code, lead_source, job_type, uneven_split, retainer_series_id, copied_to_confirmed, likelihood_pct, is_job_costing, jc_prop_succ_fee_pct, extra_fields"
         )
         .eq("client_id", clientId)
     ),
@@ -6919,7 +6940,7 @@ export async function reconcileClientCrmCommissions({
       projectCode: String(s.project_code || "").trim(),
       leadSource: String(leadSource || "").trim(),
       isRetainer: true,
-      hasLegacyProposalFee: serJobs.some((j) => toNum(j?.jc_prop_succ_fee_pct, 0) > 0),
+      hasLegacyProposalFee: serJobs.some((j) => toNum(j?.jc_prop_succ_fee_pct, 0) > 0 || Boolean(j?.extra_fields?._commissionCrmSkip)),
       memberJobIds: serJobs.map((j) => j.id).filter(Boolean),
     });
   }
@@ -6941,7 +6962,7 @@ export async function reconcileClientCrmCommissions({
       projectCode: String(j.project_code || "").trim(),
       leadSource: String(j.lead_source || "").trim(),
       isRetainer: Boolean(isRetainerJobRow(j)),
-      hasLegacyProposalFee: toNum(j?.jc_prop_succ_fee_pct, 0) > 0,
+      hasLegacyProposalFee: toNum(j?.jc_prop_succ_fee_pct, 0) > 0 || Boolean(j?.extra_fields?._commissionCrmSkip),
       memberJobIds: [j.id],
     });
   }

@@ -16,6 +16,7 @@ const MONTH_INDEX_BY_SHORT = Object.freeze({
 const ADDITIVE_SUMMARY_KEYS = [
   "totalCostBeforeEA",
   "employmentAllowanceUsage",
+  "statutoryRecovery",
   "adjustedErNic",
   "totalDeliveryStaffCostPostEA",
   "totalNonDeliveryStaffCostPostEA",
@@ -369,6 +370,7 @@ export function aggregateSelectedMonths(months = [], selectedIndices = [], { cur
       colTotals: m.colTotals,
       netPaymentTotals: m.netPaymentTotals,
       summary: m.summary,
+      summaryNum: m.summaryNum || null,
       eaBfMeta: null,
       employeeAmounts: m.employeeAmounts || [],
       periodStatus: m.isActualMonth ? "actual" : "forecast",
@@ -438,9 +440,22 @@ export function aggregateSelectedMonths(months = [], selectedIndices = [], { cur
           forecastCount: 0,
           activeMonthCount: 0,
           hasAnyAmounts: false,
+          hasTemporaryAdjustment: false,
+          temporaryAdjustmentSummaries: [],
+          statutoryRecoveryAmount: 0,
         });
       }
       const acc = empAccMap.get(k);
+      if (ea.hasTemporaryAdjustment) {
+        acc.hasTemporaryAdjustment = true;
+        const lbl = String(ea.temporaryAdjustmentSummary || "").trim();
+        if (lbl && !acc.temporaryAdjustmentSummaries.includes(lbl)) {
+          acc.temporaryAdjustmentSummaries.push(lbl);
+        }
+      }
+      if (Number.isFinite(Number(ea.statutoryRecoveryAmount))) {
+        acc.statutoryRecoveryAmount += Number(ea.statutoryRecoveryAmount);
+      }
       if (hasEmployeeMonthAmounts(ea)) {
         acc.hasAnyAmounts = true;
         acc.activeMonthCount += 1;
@@ -479,6 +494,9 @@ export function aggregateSelectedMonths(months = [], selectedIndices = [], { cur
         isForecastOverride: Boolean(ea?.isForecastOverride),
         type: ea?.type || (ea?.isActual ? "actual" : ea?.isForecastOverride ? "forecast_override" : "forecast"),
         hasAmounts: eaHasAmt,
+        hasTemporaryAdjustment: Boolean(ea?.hasTemporaryAdjustment),
+        temporaryAdjustmentSummary: ea?.temporaryAdjustmentSummary || "",
+        statutoryRecoveryAmount: Number(ea?.statutoryRecoveryAmount) || 0,
       };
     });
 
@@ -502,6 +520,9 @@ export function aggregateSelectedMonths(months = [], selectedIndices = [], { cur
       typeSummary: aggType === "mixed" ? buildMixedTypeSummary(acc.actualCount, acc.forecastOverrideCount, acc.forecastCount) : "",
       activeMonthCount: acc.activeMonthCount,
       hasAnyAmounts: acc.hasAnyAmounts,
+      hasTemporaryAdjustment: acc.hasTemporaryAdjustment,
+      temporaryAdjustmentSummary: acc.temporaryAdjustmentSummaries.join("; "),
+      statutoryRecoveryAmount: Math.round(acc.statutoryRecoveryAmount * 100) / 100,
       salary: formatSignedCurrency(acc.sums.salary, currencySym),
       eeNic: formatSignedCurrency(acc.sums.eeNic, currencySym),
       erNic: formatSignedCurrency(acc.sums.erNic, currencySym),

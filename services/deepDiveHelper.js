@@ -685,6 +685,45 @@ export const PulseMath = {
   },
 };
 
+export function buildJobLinkTarget(job) {
+  if (!job || typeof job !== "object") return null;
+  const rawStage = String(job.type || "").trim().toLowerCase();
+  const stage = rawStage === "pipeline" ? "pipeline" : "confirmed";
+  const isVariableRetainer = Boolean(job.isVariableRetainer || job.isVariableRetainerSeries);
+  const rawJobName = String(job.jobName || job.name || "").trim();
+  const seriesName = isVariableRetainer
+    ? String(
+        job.seriesName ||
+          job.varRetainerMeta?.seriesName ||
+          rawJobName.replace(/\s*-\s*[A-Za-z]{3}\s+\d{4}$/, "")
+      ).trim()
+    : "";
+  const jobId = job.jobUuid ? String(job.jobUuid).trim() : null;
+  const retainerSeriesId = job.retainerSeriesId ? String(job.retainerSeriesId).trim() : null;
+  const projectCode = String(job.projectCode || "").trim();
+  const customerName = String(job.client || "").trim();
+  const jobName = seriesName || rawJobName;
+  if (!jobId && !retainerSeriesId && !projectCode && !rawJobName && !seriesName) {
+    return null;
+  }
+  const likPct = parseLikelihood(
+    job.likelihoodNum !== undefined ? job.likelihoodNum : job.likelihood,
+    stage === "pipeline" ? 0.5 : 1
+  );
+  const isZeroPercent = stage === "pipeline" && Math.abs(likPct) < 0.0001;
+  return {
+    jobId,
+    retainerSeriesId,
+    projectCode,
+    customerName,
+    jobName,
+    rawJobName,
+    stage,
+    isVariableRetainer,
+    isZeroPercent,
+  };
+}
+
 export const DeepDiveEngine = {
   parseHeaderDate(str) {
     if (!str) return null;
@@ -795,8 +834,10 @@ export const DeepDiveEngine = {
           detail = `Project | ${formattedJobAmount}${datesStr}`;
         }
 
+        const jobTarget = buildJobLinkTarget(job);
         results.push({
           jobKey: String(job.jobUuid || job.id || `${job.client || "General"}|${job.jobName || ""}|${job.rowNumber || ""}`),
+          ...(jobTarget ? { jobTarget } : {}),
           client: job.client || "General",
           name: job.jobName || "",
           jobName: job.jobName || "",
@@ -1190,7 +1231,9 @@ export const CashDeepDiveEngine = {
               const vatAmount = amountExVat * currentVatRate;
               const totalAmount = amountExVat + vatAmount;
 
+              const jobTarget = buildJobLinkTarget(job);
               const invData = {
+                ...(jobTarget ? { jobTarget } : {}),
                 client: job.client,
                 jobName: job.jobName,
                 type: job.projectRetainer || "Retainer",
@@ -1233,7 +1276,9 @@ export const CashDeepDiveEngine = {
               ref = `${ref} (part payment)`;
             }
 
+            const jobTarget = buildJobLinkTarget(job);
             const invData = {
+              ...(jobTarget ? { jobTarget } : {}),
               client: job.client,
               jobName: job.jobName,
               type: job.projectRetainer || "Project",
@@ -1411,8 +1456,10 @@ export const CashDeepDiveEngine = {
               const desc = isDirCash
                 ? `Direct cost (Month ${monthCount})`
                 : (ref ? `${ref} (Month ${monthCount})` : `Retainer Month ${monthCount}`);
+              const jobTarget = buildJobLinkTarget(job);
               results.push({
                 jobKey: String(job.jobUuid || job.id || `${job.client || "General"}|${job.jobName || ""}|${job.rowNumber || ""}`),
+                ...(jobTarget ? { jobTarget } : {}),
                 client: job.client,
                 name: job.jobName,
                 desc: isPipelineType ? "" : desc,
@@ -1471,8 +1518,10 @@ export const CashDeepDiveEngine = {
             const grossRounded = Math.round(amount * 100) / 100;
             const netRounded = Math.round(-Math.abs(rawBaseAmount) * 100) / 100;
             const vatRounded = itemVatYes ? Math.round((grossRounded - netRounded) * 100) / 100 : 0;
+            const jobTarget = buildJobLinkTarget(job);
             results.push({
               jobKey: String(job.jobUuid || job.id || `${job.client || "General"}|${job.jobName || ""}|${job.rowNumber || ""}`),
+              ...(jobTarget ? { jobTarget } : {}),
               client: job.client,
               name: job.jobName,
               desc: isPipelineType ? "" : actualDesc,
@@ -2442,6 +2491,7 @@ export function buildDeepDiveData({
         client: i.client,
         detail: i.detail,
         amount: i.amount,
+        ...(i.jobTarget ? { jobTarget: i.jobTarget } : {}),
       })),
       sections: null,
     };
@@ -2478,6 +2528,7 @@ export function buildDeepDiveData({
         client: i.client,
         detail: `${i.likelihood} likelihood • ${i.detail}`,
         amount: i.amount,
+        ...(i.jobTarget ? { jobTarget: i.jobTarget } : {}),
       })),
       sections: null,
     };
@@ -2667,6 +2718,7 @@ export function buildDeepDiveData({
               amount: b.amount,
               totalCost: b.amount,
               pct: 1,
+              ...(jItem.jobTarget ? { jobTarget: jItem.jobTarget } : {}),
             });
           }
         }
@@ -2918,6 +2970,7 @@ export function buildDeepDiveData({
             status: jItem.status,
             type: jItem.type,
             likelihood: jItem.likelihood,
+            ...(jItem.jobTarget ? { jobTarget: jItem.jobTarget } : {}),
           });
         }
       }
@@ -3219,6 +3272,7 @@ export function buildDeepDiveData({
       amount: j.amount,
       isPipeline: false,
       isPartPayment: j.isPartPayment || false,
+      ...(j.jobTarget ? { jobTarget: j.jobTarget } : {}),
     }));
 
     const hasDriftAdj = Math.abs(drift) > 2;
@@ -3255,6 +3309,7 @@ export function buildDeepDiveData({
       status: j.status || "",
       amount: j.amount,
       isPipeline: true,
+      ...(j.jobTarget ? { jobTarget: j.jobTarget } : {}),
     }));
 
     const hasDriftAdj = Math.abs(drift) > 2;
@@ -3416,6 +3471,7 @@ export function buildDeepDiveData({
           amount: j.amount,
           isPipeline: false,
           isPartPayment: j.isPartPayment || false,
+          ...(j.jobTarget ? { jobTarget: j.jobTarget } : {}),
         }));
         const combined = [...outgoingsItems, ...mappedJobItems];
         const operational = [];
@@ -3479,6 +3535,7 @@ export function buildDeepDiveData({
       amount: j.amount,
       isPipeline: false,
       isPartPayment: j.isPartPayment || false,
+      ...(j.jobTarget ? { jobTarget: j.jobTarget } : {}),
     }));
 
     const hasDriftAdj = Math.abs(drift) > 2;

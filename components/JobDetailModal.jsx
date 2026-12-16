@@ -276,6 +276,12 @@ export default function JobDetailModal({
   const [extLinkModalField, setExtLinkModalField] = useState(null);
   const [unlinkingExt, setUnlinkingExt] = useState(false);
   const [noEndDateRetainerMonths, setNoEndDateRetainerMonths] = useState(18);
+  const [clientJobCostingMeta, setClientJobCostingMeta] = useState({
+    isJobCosting: false,
+    standardChargeOutRate: 0,
+    contractorDayRate: 0,
+    commissionsEnabled: false,
+  });
   const [hasAccountingIntegration, setHasAccountingIntegration] = useState(() => {
     return Boolean(
       target?.hasAccountingIntegration ||
@@ -418,6 +424,12 @@ export default function JobDetailModal({
       setDraftEdits({});
       setError(null);
       setLoading(false);
+      setClientJobCostingMeta({
+        isJobCosting: false,
+        standardChargeOutRate: 0,
+        contractorDayRate: 0,
+        commissionsEnabled: false,
+      });
       return;
     }
 
@@ -486,6 +498,12 @@ export default function JobDetailModal({
           if (data.splitEnabled !== undefined) setSplitEnabled(Boolean(data.splitEnabled));
           if (data.externalSheetLinkingEnabled !== undefined) setExternalSheetLinkingEnabled(Boolean(data.externalSheetLinkingEnabled));
           if (typeof data.noEndDateRetainerMonths === "number") setNoEndDateRetainerMonths(data.noEndDateRetainerMonths);
+          setClientJobCostingMeta({
+            isJobCosting: Boolean(data.isJobCosting),
+            standardChargeOutRate: Number(data.standardChargeOutRate) || 0,
+            contractorDayRate: Number(data.contractorDayRate) || 0,
+            commissionsEnabled: Boolean(data.commissionsEnabled),
+          });
 
           const found = matchTargetJob(data.jobs, target);
 
@@ -848,18 +866,73 @@ export default function JobDetailModal({
   const unevenSplitVal = getJobFieldValue("unevenSplit") || parentRow.unevenSplit || "";
   const isVarRetainer = Boolean(isRetainer && parseVariableRetainerTag(unevenSplitVal));
   const isFixedRetainer = isRetainer && !isVarRetainer;
+  const effectiveIsJobCosting = Boolean(job?.isJobCosting || clientJobCostingMeta.isJobCosting);
+  const effectiveCommissionsEnabled = Boolean(clientJobCostingMeta.commissionsEnabled);
+  const jcChargeOutRate = Number(clientJobCostingMeta.standardChargeOutRate) || 2750;
+  const jcDayRate = Number(clientJobCostingMeta.contractorDayRate) || 2000;
+
+  const initialContractorOverride = (() => {
+    const raw = String(parentRow?.contractorCosts ?? "").trim();
+    if (!raw || raw === "—" || raw === "-") return "";
+    const kNum = parseFloat(String(stripCurrency(raw) ?? "").replace(/[£$€,\s]/g, ""));
+    const iNum = parseFloat(String(stripCurrency(parentRow?.jobRevenue || parentRow?.revenue) ?? "").replace(/[£$€,\s]/g, ""));
+    if (!Number.isNaN(kNum) && !Number.isNaN(iNum) && iNum > 0 && jcChargeOutRate > 0) {
+      const autoVal = (iNum / jcChargeOutRate) * jcDayRate;
+      if (Math.abs(kNum - autoVal) <= 0.05) return "";
+    }
+    return formatCurrency(raw);
+  })();
+
+  const fixedVariableVal = draftEdits.fixedVariable !== undefined ? draftEdits.fixedVariable : (parentRow.fixedVariable || "Fixed");
+  const contractorCostsVal = draftEdits.contractorCosts !== undefined ? draftEdits.contractorCosts : initialContractorOverride;
+  const externalCostsVal = draftEdits.externalCosts !== undefined
+    ? draftEdits.externalCosts
+    : (parentRow.externalCosts !== undefined && parentRow.externalCosts !== "" ? formatCurrency(parentRow.externalCosts) : "");
+  const propSuccFeePctVal = draftEdits.propSuccFeePct !== undefined ? draftEdits.propSuccFeePct : (parentRow.propSuccFeePct || "");
+  const propSuccFeeRecVal = draftEdits.propSuccFeeRec !== undefined ? draftEdits.propSuccFeeRec : (parentRow.propSuccFeeRec || "");
+
+  const jcTotals = (() => {
+    const jobRevNum = parseFloat(String(stripCurrency(revVal) ?? "").replace(/[£$€,\s]/g, "")) || 0;
+    const rawContractor = String(contractorCostsVal ?? "").trim();
+    const hasManualContractor = rawContractor !== "";
+    const manualContractorNum = hasManualContractor
+      ? (parseFloat(String(stripCurrency(rawContractor) ?? "").replace(/[£$€,\s]/g, "")) || 0)
+      : 0;
+    const equivDays = hasManualContractor
+      ? (jcDayRate > 0 ? manualContractorNum / jcDayRate : 0)
+      : (jcChargeOutRate > 0 ? jobRevNum / jcChargeOutRate : 0);
+    const equivContractorCosts = equivDays * jcDayRate;
+    const extCostsNum = parseFloat(String(stripCurrency(externalCostsVal) ?? "").replace(/[£$€,\s]/g, "")) || 0;
+    const succPctRaw = parseFloat(String(propSuccFeePctVal ?? "").replace(/[%,\s]/g, ""));
+    const succPct = !isNaN(succPctRaw) ? (succPctRaw > 1 ? succPctRaw / 100 : succPctRaw) : 0;
+    const propSuccFeeAmt = isConfirmed ? Math.max(0, jobRevNum - extCostsNum) * succPct : 0;
+    const totalDcNum = isConfirmed
+      ? (equivContractorCosts + extCostsNum + propSuccFeeAmt)
+      : (effectiveCommissionsEnabled ? equivContractorCosts : equivContractorCosts + jobRevNum * 0.1);
+    return {
+      equivDays,
+      equivContractorCosts,
+      extCostsNum,
+      propSuccFeeAmt,
+      totalDcNum,
+      equivContractorFormatted: formatCurrency(equivContractorCosts),
+      propSuccFeeAmtFormatted: formatCurrency(propSuccFeeAmt),
+      totalDcFormatted: formatCurrency(totalDcNum),
+    };
+  })();
 
   // Distinct options
   const plOptions = Array.from(new Set([...(productLines || []), prodLineVal].filter(Boolean))).sort();
   const lsOptions = Array.from(new Set([...(leadSources || []), leadSrcVal].filter(Boolean))).sort();
 
   // Financial metrics (matches JobsView)
+  const effectiveDirectCostsForDisplay = effectiveIsJobCosting ? jcTotals.totalDcFormatted : directCostsVal;
   const metrics = getJobFinancialMetrics(
     job,
     isRetainer,
     isConfirmed,
     revVal,
-    directCostsVal,
+    effectiveDirectCostsForDisplay,
     noEndDateRetainerMonths,
     endDateVal,
     rechVal
@@ -1431,6 +1504,13 @@ export default function JobDetailModal({
       dateConf: { colLetter: "D", fieldName: tabName === "Pipeline" ? "Date Added" : "Date Confirmed", isDate: true },
       leadSrc: { colLetter: "E", fieldName: "Lead Source" },
       ...(isConfirmed ? { rechargedExpenses: { colLetter: "R", fieldName: "Recharged Expenses" } } : {}),
+      ...(effectiveIsJobCosting ? {
+        fixedVariable: { colLetter: "H", fieldName: "Fixed or variable" },
+        contractorCosts: { colLetter: "K", fieldName: "Contractor costs" },
+        externalCosts: { colLetter: "Q", fieldName: "External costs" },
+        propSuccFeePct: { colLetter: "T", fieldName: "Proposal success fee %" },
+        propSuccFeeRec: { colLetter: "V", fieldName: "Proposal success fee recipient" },
+      } : {}),
       revenue: { colLetter: "AG", fieldName: "Revenue" },
       directCosts: { colLetter: "AH", fieldName: "Direct Costs" },
       vat: { colLetter: "AI", fieldName: "VAT" },
@@ -1558,7 +1638,7 @@ export default function JobDetailModal({
             if (isFieldLocked(f)) return;
             let nextVal = draftEdits[f];
             if (FIELD_MAP[f]?.isDate && nextVal) nextVal = toSheetDateFormat(nextVal);
-            if ((f === "revenue" || f === "directCosts" || f === "rechargedExpenses") && nextVal !== "" && nextVal !== null && nextVal !== undefined) {
+            if ((f === "revenue" || f === "directCosts" || f === "rechargedExpenses" || f === "contractorCosts" || f === "externalCosts") && nextVal !== "" && nextVal !== null && nextVal !== undefined) {
               nextVal = formatCurrency(nextVal);
             }
             if (f === "likelihood" && nextVal !== "" && nextVal !== null && nextVal !== undefined) {
@@ -1566,6 +1646,9 @@ export default function JobDetailModal({
             }
             if (rIdx === 0 || f === "client" || f === "jobName" || f === "vat") nextRow[f] = nextVal;
           });
+          if (rIdx === 0 && effectiveIsJobCosting) {
+            nextRow.directCosts = jcTotals.totalDcFormatted;
+          }
           if (invUpdatesMap.size > 0 && Array.isArray(nextRow.invoiceSlots)) {
             nextRow.invoiceSlots = nextRow.invoiceSlots.map((sl) => {
               const match = invUpdatesMap.get(`${r.rowNum}_${sl.slotNum}`);
@@ -1627,12 +1710,15 @@ export default function JobDetailModal({
       });
 
       hasSavedChangesRef.current = true;
+      if (effectiveIsJobCosting && ["revenue", "contractorCosts", "externalCosts", "propSuccFeePct", "fixedVariable", "propSuccFeeRec"].some((k) => draftEdits[k] !== undefined)) {
+        setReloadTrigger((t) => t + 1);
+      }
       const jobSavedPayload = {
         jobUuid: parentRow?.jobUuid || job?.jobUuid || target?.jobUuid || null,
         jobName: draftEdits.jobName || parentRow.jobName || job?.jobName,
         client: draftEdits.client || parentRow.client || job?.client,
         revenue: draftEdits.revenue !== undefined ? draftEdits.revenue : parentRow?.revenue,
-        directCosts: draftEdits.directCosts !== undefined ? draftEdits.directCosts : parentRow?.directCosts,
+        directCosts: effectiveIsJobCosting ? jcTotals.totalDcFormatted : (draftEdits.directCosts !== undefined ? draftEdits.directCosts : parentRow?.directCosts),
         rechargedExpenses: draftEdits.rechargedExpenses !== undefined ? draftEdits.rechargedExpenses : parentRow?.rechargedExpenses,
         rowNum: parentRowNum,
         draftEdits: { ...draftEdits },
@@ -2758,8 +2844,24 @@ export default function JobDetailModal({
 
                     {/* Direct Costs */}
                     <div>
-                      <label style={{ display: "block", fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "3px" }}>Direct Costs</label>
-                      {(() => {
+                      <label style={{ display: "block", fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "3px" }}>
+                        {effectiveIsJobCosting ? "Total direct costs (excl. VAT)" : "Direct costs"}
+                      </label>
+                      {effectiveIsJobCosting ? (
+                        <input
+                          type="text"
+                          value={jcTotals.totalDcFormatted}
+                          readOnly
+                          disabled
+                          title={isConfirmed ? "Calculated from contractor costs, external costs, and any proposal success fee" : "Auto-calculated from day rates"}
+                          style={{
+                            width: "100%", padding: "6px 8px", borderRadius: "5px",
+                            border: "1px solid #e2e8f0",
+                            fontSize: "13px", fontWeight: "600", color: "#334155", backgroundColor: "#f1f5f9",
+                            cursor: "not-allowed", outline: "none", boxSizing: "border-box"
+                          }}
+                        />
+                      ) : (() => {
                         const dcExtLink = job?.externalSheetLinks?.directCosts || parentRow?.externalSheetLinks?.directCosts || null;
                         const dcExtLinked = Boolean(dcExtLink?.spreadsheetId);
                         const revExtLinkCheck = job?.externalSheetLinks?.revenue || parentRow?.externalSheetLinks?.revenue || null;
@@ -2912,6 +3014,141 @@ export default function JobDetailModal({
                         />
                       )}
                     </div>
+
+                    {isConfirmed && effectiveIsJobCosting && (() => {
+                      const existingFeePctNum = parseFloat(String(propSuccFeePctVal ?? "").replace(/[%,\s]/g, "")) || 0;
+                      const showLegacyPropSuccFee = !effectiveCommissionsEnabled || existingFeePctNum > 0;
+                      const jcFieldLocked = (key) => isFieldLocked(key);
+                      return (
+                        <div style={{ gridColumn: "1 / -1", padding: "10px 12px", background: "#f8fafc", borderRadius: "8px", border: "1px solid #e2e8f0" }}>
+                          <div style={{ fontSize: "11px", fontWeight: "700", color: "#334155", marginBottom: "8px" }}>
+                            Job costing breakdown
+                          </div>
+                          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "10px" }}>
+                            <div>
+                              <label style={{ display: "block", fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "3px" }}>Fixed or variable</label>
+                              <select
+                                value={fixedVariableVal || "Fixed"}
+                                disabled={jcFieldLocked("fixedVariable")}
+                                title={getFieldLockTooltip(jcFieldLocked("fixedVariable"))}
+                                onChange={(e) => handleDraftFieldChange("fixedVariable", e.target.value)}
+                                style={{
+                                  width: "100%", padding: "6px 8px", borderRadius: "5px",
+                                  border: draftEdits.fixedVariable !== undefined ? "1px solid #f59e0b" : "1px solid #cbd5e1",
+                                  fontSize: "13px", color: "#0f172a", background: "#ffffff", outline: "none", boxSizing: "border-box",
+                                  ...getFieldLockedStyle(jcFieldLocked("fixedVariable")),
+                                }}
+                              >
+                                <option value="Fixed">Fixed</option>
+                                <option value="Variable">Variable</option>
+                              </select>
+                            </div>
+                            <div>
+                              <label style={{ display: "block", fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "3px" }}>Contractor costs (override)</label>
+                              <input
+                                type="text"
+                                value={contractorCostsVal}
+                                disabled={jcFieldLocked("contractorCosts")}
+                                readOnly={jcFieldLocked("contractorCosts")}
+                                title={getFieldLockTooltip(jcFieldLocked("contractorCosts"))}
+                                placeholder={`Auto: ${jcTotals.equivContractorFormatted} (${jcTotals.equivDays.toFixed(1)}d)`}
+                                onChange={(e) => handleDraftFieldChange("contractorCosts", e.target.value)}
+                                onBlur={(e) => {
+                                  if (!jcFieldLocked("contractorCosts") && draftEdits.contractorCosts !== undefined) {
+                                    const raw = String(e.target.value || "").trim();
+                                    if (raw !== "") {
+                                      const fmt = formatCurrency(raw);
+                                      if (fmt && fmt !== draftEdits.contractorCosts) handleDraftFieldChange("contractorCosts", fmt);
+                                    }
+                                  }
+                                }}
+                                style={{
+                                  width: "100%", padding: "6px 8px", borderRadius: "5px",
+                                  border: draftEdits.contractorCosts !== undefined ? "1px solid #f59e0b" : "1px solid #cbd5e1",
+                                  fontSize: "13px", color: "#0f172a", outline: "none", boxSizing: "border-box",
+                                  ...getFieldLockedStyle(jcFieldLocked("contractorCosts")),
+                                }}
+                              />
+                              <div style={{ fontSize: "10.5px", color: "#64748b", marginTop: "3px" }}>
+                                Leave blank for day-rate auto ({jcTotals.equivContractorFormatted})
+                              </div>
+                            </div>
+                            <div>
+                              <label style={{ display: "block", fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "3px" }}>External costs</label>
+                              <input
+                                type="text"
+                                value={externalCostsVal}
+                                disabled={jcFieldLocked("externalCosts")}
+                                readOnly={jcFieldLocked("externalCosts")}
+                                title={getFieldLockTooltip(jcFieldLocked("externalCosts"))}
+                                placeholder="£0.00"
+                                onChange={(e) => handleDraftFieldChange("externalCosts", e.target.value)}
+                                onBlur={(e) => {
+                                  if (!jcFieldLocked("externalCosts") && draftEdits.externalCosts !== undefined) {
+                                    const raw = String(e.target.value || "").trim();
+                                    if (raw !== "") {
+                                      const fmt = formatCurrency(raw);
+                                      if (fmt && fmt !== draftEdits.externalCosts) handleDraftFieldChange("externalCosts", fmt);
+                                    }
+                                  }
+                                }}
+                                style={{
+                                  width: "100%", padding: "6px 8px", borderRadius: "5px",
+                                  border: draftEdits.externalCosts !== undefined ? "1px solid #f59e0b" : "1px solid #cbd5e1",
+                                  fontSize: "13px", color: "#0f172a", outline: "none", boxSizing: "border-box",
+                                  ...getFieldLockedStyle(jcFieldLocked("externalCosts")),
+                                }}
+                              />
+                            </div>
+                            {showLegacyPropSuccFee && (
+                              <>
+                                <div>
+                                  <label style={{ display: "block", fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "3px" }}>% prop. success fee</label>
+                                  <input
+                                    type="text"
+                                    value={propSuccFeePctVal}
+                                    disabled={jcFieldLocked("propSuccFeePct")}
+                                    readOnly={jcFieldLocked("propSuccFeePct")}
+                                    title={getFieldLockTooltip(jcFieldLocked("propSuccFeePct"))}
+                                    placeholder="0%"
+                                    onChange={(e) => handleDraftFieldChange("propSuccFeePct", e.target.value)}
+                                    style={{
+                                      width: "100%", padding: "6px 8px", borderRadius: "5px",
+                                      border: draftEdits.propSuccFeePct !== undefined ? "1px solid #f59e0b" : "1px solid #cbd5e1",
+                                      fontSize: "13px", color: "#0f172a", outline: "none", boxSizing: "border-box",
+                                      ...getFieldLockedStyle(jcFieldLocked("propSuccFeePct")),
+                                    }}
+                                  />
+                                </div>
+                                <div>
+                                  <label style={{ display: "block", fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "3px" }}>Prop. success fee rec.</label>
+                                  <input
+                                    type="text"
+                                    value={propSuccFeeRecVal}
+                                    disabled={jcFieldLocked("propSuccFeeRec")}
+                                    readOnly={jcFieldLocked("propSuccFeeRec")}
+                                    title={getFieldLockTooltip(jcFieldLocked("propSuccFeeRec"))}
+                                    placeholder="e.g. Patrick"
+                                    onChange={(e) => handleDraftFieldChange("propSuccFeeRec", e.target.value)}
+                                    style={{
+                                      width: "100%", padding: "6px 8px", borderRadius: "5px",
+                                      border: draftEdits.propSuccFeeRec !== undefined ? "1px solid #f59e0b" : "1px solid #cbd5e1",
+                                      fontSize: "13px", color: "#0f172a", outline: "none", boxSizing: "border-box",
+                                      ...getFieldLockedStyle(jcFieldLocked("propSuccFeeRec")),
+                                    }}
+                                  />
+                                  {jcTotals.propSuccFeeAmt > 0 && (
+                                    <div style={{ fontSize: "10.5px", color: "#64748b", marginTop: "3px" }}>
+                                      Fee: {jcTotals.propSuccFeeAmtFormatted}
+                                    </div>
+                                  )}
+                                </div>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })()}
 
                     {isConfirmed && isRetainer && (
                       <div style={{ gridColumn: "1 / -1", display: "flex", justifyContent: "flex-end", marginTop: "4px" }}>

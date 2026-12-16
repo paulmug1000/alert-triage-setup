@@ -27,6 +27,7 @@ import {
   parsePercentOrDecimal,
   upsertTenantKeyInfo,
 } from "./tenantKeyInfoService.js";
+import { getDefaultStatutoryRatesForTaxYear } from "../utils/payrollCalcCore.js";
 import { recalculateClientPureRelational } from "./calcEngine/pureRelationalCalcEngine.js";
 import { invalidateClientRelationalFinancialsCache } from "./relationalFinancialsService.js";
 import { invalidateClientRelationalMasterCache } from "./relationalMasterService.js";
@@ -134,12 +135,19 @@ const EMPTY_TAX_YEAR = Object.freeze({
   payeTaperEnd: 0,
   payeTaperMaxReduction: 0,
   payeTaperRate: 0,
+  statutoryFamilyWeeklyRate: 0,
+  statutoryLelWeekly: 0,
+  statutoryRecoveryRateStandard: 0,
+  statutoryRecoveryRateSer: 0,
+  sspWeeklyRate: 0,
+  sspEarningsCapPct: 0,
+  sspWaitingDays: 0,
 });
 
 export const DEFAULT_PAYROLL_TAX_TABLES = Object.freeze({
-  "26": { ...DEFAULT_POPULATED_UK_TAX_YEAR },
-  "27": { ...DEFAULT_POPULATED_UK_TAX_YEAR },
-  "28": { ...DEFAULT_POPULATED_UK_TAX_YEAR },
+  "26": { ...DEFAULT_POPULATED_UK_TAX_YEAR, ...getDefaultStatutoryRatesForTaxYear("26") },
+  "27": { ...DEFAULT_POPULATED_UK_TAX_YEAR, ...getDefaultStatutoryRatesForTaxYear("27") },
+  "28": { ...DEFAULT_POPULATED_UK_TAX_YEAR, ...getDefaultStatutoryRatesForTaxYear("28") },
   "29": { ...EMPTY_TAX_YEAR },
   "30": { ...EMPTY_TAX_YEAR },
   "31": { ...EMPTY_TAX_YEAR },
@@ -167,6 +175,13 @@ const BASE_TAX_FIELDS = [
   "payeTaperStart",
   "payeTaperEnd",
   "payeTaperRate",
+  "statutoryFamilyWeeklyRate",
+  "statutoryLelWeekly",
+  "statutoryRecoveryRateStandard",
+  "statutoryRecoveryRateSer",
+  "sspWeeklyRate",
+  "sspEarningsCapPct",
+  "sspWaitingDays",
 ];
 
 function parseNonNegNumber_(val, fallback = 0) {
@@ -198,18 +213,34 @@ function parseNonNegNumber_(val, fallback = 0) {
  * Recomputes the 4 formula-derived fields (`eeNicMaxMain`, `payeBasicTaxMax`,
  * `payeHigherTaxMax`, `payeTaperMaxReduction`) verbatim from `AMD parent` `Info!A59:S87`.
  */
-export function recomputeDerivedPayrollTaxYear(rawYear = {}) {
+export function recomputeDerivedPayrollTaxYear(rawYear = {}, taxYearCode = "") {
   const src = rawYear && typeof rawYear === "object" ? rawYear : {};
   const clean = {};
   let hasNonZeroBase = false;
   for (const field of BASE_TAX_FIELDS) {
     const n = parseNonNegNumber_(src[field], 0);
-    clean[field] = n;
+    clean[field] = field === "sspWaitingDays" ? Math.max(0, Math.min(14, Math.trunc(n))) : n;
     if (n !== 0) hasNonZeroBase = true;
   }
 
   if (!hasNonZeroBase) {
     return { ...EMPTY_TAX_YEAR };
+  }
+
+  if (
+    taxYearCode &&
+    clean.statutoryFamilyWeeklyRate === 0 &&
+    clean.sspWeeklyRate === 0 &&
+    clean.statutoryRecoveryRateStandard === 0
+  ) {
+    const statDefaults = getDefaultStatutoryRatesForTaxYear(taxYearCode);
+    clean.statutoryFamilyWeeklyRate = statDefaults.statutoryFamilyWeeklyRate;
+    clean.statutoryLelWeekly = statDefaults.statutoryLelWeekly;
+    clean.statutoryRecoveryRateStandard = statDefaults.statutoryRecoveryRateStandard;
+    clean.statutoryRecoveryRateSer = statDefaults.statutoryRecoveryRateSer;
+    clean.sspWeeklyRate = statDefaults.sspWeeklyRate;
+    clean.sspEarningsCapPct = statDefaults.sspEarningsCapPct;
+    clean.sspWaitingDays = statDefaults.sspWaitingDays;
   }
 
   return {
@@ -232,12 +263,12 @@ export function normalizePayrollTaxTables(rawTables, fallbackTables = DEFAULT_PA
     .slice(0, 20);
   if (yearKeys.length === 0) {
     for (const [yk, yv] of Object.entries(DEFAULT_PAYROLL_TAX_TABLES)) {
-      out[yk] = recomputeDerivedPayrollTaxYear(yv);
+      out[yk] = recomputeDerivedPayrollTaxYear(yv, yk);
     }
     return out;
   }
   for (const yk of yearKeys) {
-    out[yk] = recomputeDerivedPayrollTaxYear(src[yk]);
+    out[yk] = recomputeDerivedPayrollTaxYear(src[yk], yk);
   }
   return out;
 }

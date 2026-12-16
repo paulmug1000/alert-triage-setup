@@ -54,11 +54,13 @@ const { getProactiveCardTitle } = await import("../../utils/helpers.js");
 const {
   CRM_OVERRIDE_GRACE_DAYS,
   canUserOverrideCrm,
+  extractCrmFieldMappingsFromTki,
   normalizeOverrideProjectCode,
   resolveCrmTabFieldLocks,
   resolveCrmFieldLocksForClient,
   isCrmJobFieldLocked,
 } = await import("../../utils/crmSyncPermissions.js");
+const { resolveCrmSyncLockStateDirect_ } = await import("../../services/relationalWorkspaceJobsCoreService.js");
 
 const {
   reconcileCrmOverridesAgainstDeals,
@@ -1227,4 +1229,116 @@ test("Cat15.6 pure_entity loadDomainContextData_ loads pulse_crm_overrides so pe
     .filter((r) => r.side !== "meta" && String(r.entity_key) === "20985599");
   assert.ok(rowsWithoutOverride.length > 0, "Without override, directCostsMismatch must be persisted");
   assert.equal(rowsWithoutOverride.every((r) => r.discrepancy_flags?.directCostsMismatch === true), true);
+});
+
+test("Cat15.8 extractCrmFieldMappingsFromTki & resolveCrmSyncLockStateDirect_ read top-level crm_field_mappings and fail closed on empty", async () => {
+  const populatedMappings = {
+    leadSource: { crmField: "", formatRule: "Actual" },
+    productLine: { crmField: "", formatRule: "Actual" },
+    dateAddedToPipeline: { crmField: "Created At", formatRule: "" },
+    projectRetainer: { crmField: "", formatRule: "All project" },
+    directCosts: { crmField: "", formatRule: "" },
+  };
+  const legacyMappings = {
+    leadSource: { crmField: "Legacy Source", formatRule: "Actual" },
+  };
+
+  assert.equal(
+    extractCrmFieldMappingsFromTki({
+      crm_field_mappings: populatedMappings,
+      automation_config: { crm: { fieldMappings: legacyMappings } },
+    }),
+    populatedMappings
+  );
+  assert.equal(
+    extractCrmFieldMappingsFromTki({
+      crm_field_mappings: {},
+      automation_config: { crm: { fieldMappings: legacyMappings } },
+    }),
+    legacyMappings
+  );
+  assert.equal(extractCrmFieldMappingsFromTki({ crm_field_mappings: {}, automation_config: { crm: { fieldMappings: {} } } }), null);
+  assert.equal(extractCrmFieldMappingsFromTki({ crm_field_mappings: [] }), null);
+  assert.equal(extractCrmFieldMappingsFromTki(null), null);
+
+  for (const emptyMappings of [{}, [], null]) {
+    const failClosed = resolveCrmFieldLocksForClient({
+      crmTool: "Capsule",
+      crmDrives: "Pipeline",
+      crmFieldMappings: emptyMappings,
+      crmRules: null,
+      isJobCosting: false,
+    });
+    assert.equal(failClosed.Pipeline.lockedFields.leadSrc, true);
+    assert.equal(failClosed.Pipeline.lockedFields.prodLine, true);
+    assert.equal(failClosed.Pipeline.lockedFields.projectRetainer, true);
+    assert.equal(failClosed.Pipeline.lockedFields.dateConf, true);
+  }
+
+  const fixture = buildPureRelationalPhase9TenantFixture();
+  const pipeJob = fixture.tables.pulse_jobs.find((j) => j.id === fixture.jobPipeId);
+  pipeJob.project_code = "CAP-101";
+
+  const oneSidedRules = {
+    dashPipe: [
+      { label: "Client mismatch?", gasAction: "Include" },
+      { label: "Job name mismatch?", gasAction: "Include" },
+      { label: "Revenue mismatch?", gasAction: "Include" },
+      { label: "Direct costs mismatch?", gasAction: "Ignore" },
+      { label: "Start date mismatch?", gasAction: "Include" },
+      { label: "End date mismatch?", gasAction: "Include" },
+      { label: "% likel. mismatch", gasAction: "Include" },
+      { label: "Product line mismatch?", gasAction: "Include" },
+      { label: "Lead source mismatch?", gasAction: "Include" },
+      { label: "Project / retainer mismatch?", gasAction: "Include" },
+      { label: "Date added mismatch?", gasAction: "Include" },
+    ],
+    crmPipe: [
+      { label: "Client mismatch?", gasAction: "Include" },
+      { label: "Job name mismatch?", gasAction: "Include" },
+      { label: "Revenue mismatch?", gasAction: "Include" },
+      { label: "Direct costs mismatch?", gasAction: "Include" },
+      { label: "Start date mismatch?", gasAction: "Include" },
+      { label: "End date mismatch?", gasAction: "Include" },
+      { label: "% likel. mismatch", gasAction: "Include" },
+      { label: "Product line mismatch?", gasAction: "Include" },
+      { label: "Lead source mismatch?", gasAction: "Include" },
+      { label: "Project / retainer mismatch?", gasAction: "Include" },
+      { label: "Date added mismatch?", gasAction: "Include" },
+    ],
+  };
+
+  const { harness } = makeStrictHarness(fixture, {
+    mutateSeeds: (seeds) => {
+      seeds.keyInfo[7][16] = "Capsule";
+      seeds.keyInfo[8][16] = "Pipeline";
+    },
+    crmConfRules: oneSidedRules,
+  });
+  const tkiRow = harness.supabase.__getRows("tenant_key_info")[0];
+  tkiRow.crm_tool = "Capsule";
+  tkiRow.crm_drives = "Pipeline";
+  tkiRow.crm_field_mappings = populatedMappings;
+  if (tkiRow.automation_config?.crm) {
+    delete tkiRow.automation_config.crm.fieldMappings;
+  }
+  harness.supabase.__setRows("tenant_key_info", [tkiRow]);
+  invalidateTenantKeyInfoCache();
+
+  const ctx = await resolveSupabaseSheetContext({ clientName: fixture.clientName });
+  const lock1 = await resolveCrmSyncLockStateDirect_(ctx, "Pipeline", pipeJob);
+  assert.equal(lock1.isCrmSynced, true);
+  assert.equal(lock1.lockedFields.leadSrc, false, "Unmapped leadSource must unlock via tki.crm_field_mappings");
+  assert.equal(lock1.lockedFields.prodLine, false, "Unmapped productLine must unlock via tki.crm_field_mappings");
+  assert.equal(lock1.lockedFields.projectRetainer, true, "Fixed formatRule 'All project' must keep Type locked");
+  assert.equal(lock1.lockedFields.dateConf, true, "Mapped dateAddedToPipeline must keep Date added locked");
+  assert.equal(lock1.lockedFields.directCosts, true, "Single-sided Ignore on Direct costs must stay locked");
+
+  tkiRow.automation_config.crm.rules.crmPipe = oneSidedRules.crmPipe.map((r) =>
+    /direct\s*cost/i.test(r.label) ? { ...r, gasAction: "Ignore" } : r
+  );
+  harness.supabase.__setRows("tenant_key_info", [tkiRow]);
+  invalidateTenantKeyInfoCache();
+  const lock2 = await resolveCrmSyncLockStateDirect_(ctx, "Pipeline", pipeJob);
+  assert.equal(lock2.lockedFields.directCosts, false, "Both-sided Ignore on Direct costs must unlock");
 });

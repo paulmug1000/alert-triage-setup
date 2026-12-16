@@ -42,6 +42,7 @@ import EditClientSelector from "./EditClientSelector";
 import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
 import DeepDivePopover from "./portal/DeepDivePopover";
 import { CopyBudgetSectionModal, PullEmployeesModal, SalaryIncreasesModal } from "./budget/BudgetSalaryModals";
+import TemporaryAdjustmentsModal from "./salaries/TemporaryAdjustmentsModal";
 import ImportBudgetSpreadsheetModal from "./budget/ImportBudgetSpreadsheetModal";
 import {
   resolveSpreadsheetKeyAction,
@@ -348,6 +349,7 @@ export default function BudgetView({
   // Salaries & Expenses Modal States
   const [pullEmployeesOpen, setPullEmployeesOpen] = useState(false);
   const [salaryIncreasesOpen, setSalaryIncreasesOpen] = useState(false);
+  const [tempAdjustmentsOpen, setTempAdjustmentsOpen] = useState(null); // null | { initialTab, initialEmployeeId }
   const [pullCurrentExpensesOpen, setPullCurrentExpensesOpen] = useState(false);
   const [pullCurrentExpensesTarget, setPullCurrentExpensesTarget] = useState(null); // null (full FY) | { monthIdx, monthLabel }
   const [pullPrevFyOpen, setPullPrevFyOpen] = useState(false);
@@ -576,6 +578,7 @@ export default function BudgetView({
     setExpensesFilter("all");
     setPullEmployeesOpen(false);
     setSalaryIncreasesOpen(false);
+    setTempAdjustmentsOpen(null);
     setPullCurrentExpensesOpen(false);
     setPullPrevFyOpen(false);
     setImportSpreadsheetOpen(false);
@@ -999,8 +1002,30 @@ export default function BudgetView({
     const nonDeliveryGrossByMonth = [];
     const applyByMonth = [];
 
+    const allBudgetAdjustments = Array.isArray(budgetData?.temporaryAdjustments)
+      ? budgetData.temporaryAdjustments.filter((a) => a && (a.scope || "budget") === "budget" && a.enabled !== false)
+      : [];
+    const budAdjByItemId = new Map();
+    const budAdjByFyRow = new Map();
+    for (const adj of allBudgetAdjustments) {
+      if (adj.budget_item_id) {
+        const key = String(adj.budget_item_id);
+        if (!budAdjByItemId.has(key)) budAdjByItemId.set(key, []);
+        budAdjByItemId.get(key).push(adj);
+      }
+      const rNum = Number(adj.sheet_row_num);
+      if (Number.isInteger(rNum)) {
+        const fyKey = `${String(adj.fy_start_ym || "").trim()}::${rNum}`;
+        if (!budAdjByFyRow.has(fyKey)) budAdjByFyRow.set(fyKey, []);
+        budAdjByFyRow.get(fyKey).push(adj);
+      }
+    }
+    const serEligible = Boolean(budgetData?.statutoryRecoveryConfig?.smallEmployersReliefEligible);
+    const defaultMatPolicy = budgetData?.statutoryRecoveryConfig?.defaultMaternityPolicy || null;
+
     const salaryDelGross = new Array(12).fill(0);
     const salaryNonDelGross = new Array(12).fill(0);
+    const fyStatRecovSelected = new Array(12).fill(0);
     const salaryByRow = {};
     const breakdownSalaries = [];
 
@@ -1058,6 +1083,11 @@ export default function BudgetView({
         const endStr = row[fMetaCols.endCol]?.v;
         const delPct = parsePct(row[fMetaCols.delCol]?.v);
         const staticSet = new Set(Array.isArray(meta?.staticMonthCols) ? meta.staticMonthCols : []);
+        const itemAdjustments =
+          (meta?.id && budAdjByItemId.get(String(meta.id))) ||
+          budAdjByFyRow.get(`${fStartYm}::${sheetRow}`) ||
+          budAdjByFyRow.get(`::${sheetRow}`) ||
+          [];
 
         let costPm = 0;
         if (fParity) {
@@ -1096,19 +1126,26 @@ export default function BudgetView({
             monthEndSerial: mMeta?.endSerial,
             daysInMonth: mMeta?.daysInMonth,
             ukTaxYearCode: mMeta?.ukTaxYearCode,
+            monthYm: mMeta?.ym || "",
             taxTable: fParity ? mTaxTbl : payrollTaxTable,
             payrollTaxTables: fParity ? budgetData?.payrollTaxTables : null,
             isParityMode: fParity,
             employeeId: meta?.id || null,
             sheetRow,
             rules: fRules,
+            adjustments: itemAdjustments,
+            smallEmployersReliefEligible: serEligible,
+            defaultMaternityPolicy: defaultMatPolicy,
             staticOverrideValue: isStaticOverride ? parseNum(row[cIdx]?.v) : null,
             isStaticOverride,
           });
           rowTotal += calc.value;
           fyDelGross[mIdx] += calc.value * delPct;
           fyNonDelGross[mIdx] += calc.value * (1 - delPct);
-          if (fParity && !isStaticOverride && Number.isFinite(calc.erNic)) {
+          if (fIdx === selectedFyIdx && Number(calc.statutoryRecovery) > 0) {
+            fyStatRecovSelected[mIdx] += Number(calc.statutoryRecovery) || 0;
+          }
+          if ((fParity || calc.hasTemporaryAdjustment) && !isStaticOverride && Number.isFinite(calc.erNic)) {
             fyErNic[mIdx] += calc.erNic;
           } else if (Math.abs(calc.value) > 0.0001) {
             fyErNic[mIdx] += decomposeEmployerCostOverride(
@@ -1410,6 +1447,8 @@ export default function BudgetView({
       eaSteps: activeEaSteps,
       eaClaimedByMonth: eaClaimedArr,
       eaTotal: sumArr(eaClaimedArr),
+      statRecovByMonth: fyStatRecovSelected,
+      statRecovTotal: sumArr(fyStatRecovSelected),
       expDelTotal: sumArr(expDel),
       expNonDelTotal: sumArr(expNonDel),
       breakdown,
@@ -1432,6 +1471,8 @@ export default function BudgetView({
     budgetData?.salaryParityByFy,
     budgetData?.budgetItemMetaByRow,
     budgetData?.budgetItemMetaByFyAndRow,
+    budgetData?.temporaryAdjustments,
+    budgetData?.statutoryRecoveryConfig,
     perFyListsEnabled,
     allSalaryIncreaseRules,
     activeMetaCols.nameCol,
@@ -1855,6 +1896,8 @@ export default function BudgetView({
               ...(data.clientTargets ? { clientTargets: data.clientTargets } : {}),
               ...(data.payrollTaxTables ? { payrollTaxTables: data.payrollTaxTables } : {}),
               ...(data.employmentAllowanceConfig ? { employmentAllowanceConfig: data.employmentAllowanceConfig } : {}),
+              ...(Array.isArray(data.temporaryAdjustments) ? { temporaryAdjustments: data.temporaryAdjustments } : {}),
+              ...(data.statutoryRecoveryConfig ? { statutoryRecoveryConfig: data.statutoryRecoveryConfig } : {}),
               ...(data.salaryParityMinFyStartYm ? { salaryParityMinFyStartYm: data.salaryParityMinFyStartYm } : {}),
               ...(data.salaryParityByFy ? { salaryParityByFy: data.salaryParityByFy } : {}),
             };
@@ -2661,14 +2704,31 @@ export default function BudgetView({
         return {
           sheetRow: s.sheetRow,
           employeeId: meta?.id || null,
+          budgetItemUuid: meta?.id || null,
+          id: meta?.id || null,
           name: s.name,
           equivSalary: salFields.equivSalary,
           fteSalary: salFields.fteSalary,
           fte: salFields.fte,
           pensionOptIn: salFields.hasPension,
+          pension: salFields.hasPension ? "Yes" : "No",
+          startDate: s.row?.[activeMetaCols.startCol]?.v || "",
+          endDate: s.row?.[activeMetaCols.endCol]?.v || "",
+          deliveryPct: s.row?.[activeMetaCols.delCol]?.v || "0%",
         };
       });
-  }, [salaryRows, activeItemMetaByRow, activeMetaCols.equivCol]);
+  }, [salaryRows, activeItemMetaByRow, activeMetaCols]);
+
+  const activeBudgetTempAdjCount = useMemo(() => {
+    const list = Array.isArray(budgetData?.temporaryAdjustments) ? budgetData.temporaryAdjustments : [];
+    const fyItemIds = new Set(activeSalaryEmployees.map((e) => String(e.budgetItemUuid || "")).filter(Boolean));
+    return list.filter((a) => {
+      if (!a || (a.scope || "budget") !== "budget" || a.enabled === false) return false;
+      if (a.fy_start_ym && activeFyStartYm) return a.fy_start_ym === activeFyStartYm;
+      if (a.budget_item_id && fyItemIds.size > 0) return fyItemIds.has(String(a.budget_item_id));
+      return true;
+    }).length;
+  }, [budgetData?.temporaryAdjustments, activeSalaryEmployees, activeFyStartYm]);
 
   // 2. Contractors (Rows 126 to 140)
   const contractorRows = useMemo(() => {
@@ -2975,6 +3035,8 @@ export default function BudgetView({
           ...(data?.clientTargets ? { clientTargets: data.clientTargets } : {}),
           ...(data?.payrollTaxTables ? { payrollTaxTables: data.payrollTaxTables } : {}),
           ...(data?.employmentAllowanceConfig ? { employmentAllowanceConfig: data.employmentAllowanceConfig } : {}),
+          ...(Array.isArray(data?.temporaryAdjustments) ? { temporaryAdjustments: data.temporaryAdjustments } : {}),
+          ...(data?.statutoryRecoveryConfig ? { statutoryRecoveryConfig: data.statutoryRecoveryConfig } : {}),
           ...(data?.salaryParityMinFyStartYm ? { salaryParityMinFyStartYm: data.salaryParityMinFyStartYm } : {}),
           ...(data?.salaryParityByFy ? { salaryParityByFy: data.salaryParityByFy } : {}),
         };
@@ -5114,6 +5176,39 @@ export default function BudgetView({
                         </span>
                       )}
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => setTempAdjustmentsOpen({ initialTab: "list", initialEmployeeId: "" })}
+                      style={{
+                        padding: "5px 10px",
+                        borderRadius: "4px",
+                        border: "1px solid #d97706",
+                        background: activeBudgetTempAdjCount > 0 ? "#92400e" : "#ffffff",
+                        color: activeBudgetTempAdjCount > 0 ? "#ffffff" : "#92400e",
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "5px",
+                      }}
+                    >
+                      <span>Temporary adjustments</span>
+                      {activeBudgetTempAdjCount > 0 && (
+                        <span
+                          style={{
+                            background: "#fde68a",
+                            color: "#78350f",
+                            borderRadius: "10px",
+                            padding: "0 6px",
+                            fontSize: "11px",
+                            fontWeight: 700,
+                          }}
+                        >
+                          {activeBudgetTempAdjCount}
+                        </span>
+                      )}
+                    </button>
                   </>
                 )}
                 <DeferredSearchInput
@@ -5781,7 +5876,9 @@ export default function BudgetView({
                               const mCalc = calcSalaryRow?.months?.[mIdx] || null;
                               const numVal = mCalc ? mCalc.value : parseNum(row[cIdx]?.v);
                               const hasIncrease = Boolean(mCalc?.hasIncrease);
-                              const cellDisplay = hasContent || Math.abs(numVal) > 0.005 ? formatMoney2(numVal) : "";
+                              const hasTempAdj = Boolean(mCalc?.hasTemporaryAdjustment);
+                              const statRecovVal = Number(mCalc?.statutoryRecovery) || 0;
+                              const cellDisplay = hasContent || Math.abs(numVal) > 0.005 || hasTempAdj ? formatMoney2(numVal) : "";
                               const ruleDetails = hasIncrease
                                 ? (mCalc.appliedRules || [])
                                     .map((r) => r.label || `${r.adjustmentType === "pct" ? `${r.value}%` : formatMoney2(r.value)} from ${r.effectiveDate}`)
@@ -5790,6 +5887,15 @@ export default function BudgetView({
                               let tooltipTxt;
                               if (mCalc?.isStaticOverride) {
                                 tooltipTxt = `Manual override: ${formatMoney2(numVal)}`;
+                              } else if (hasTempAdj) {
+                                tooltipTxt = `${mCalc.temporaryAdjustmentSummary || "Temporary salary adjustment"} · Net cost: Gross ${formatMoney2(mCalc.gross || 0)} + Er NIC ${formatMoney2(mCalc.erNic || 0)} + Er pension ${formatMoney2(mCalc.erPension || 0)}`;
+                                if (statRecovVal > 0.005) {
+                                  tooltipTxt += ` - HMRC recovery ${formatMoney2(statRecovVal)}`;
+                                }
+                                tooltipTxt += ` = ${formatMoney2(numVal)}`;
+                                if (hasIncrease && ruleDetails) {
+                                  tooltipTxt += ` (Effective FTE salary: ${formatMoney2(mCalc.effectiveSalary)} · ${ruleDetails})`;
+                                }
                               } else if (isSalaryParityFy && mCalc && Number.isFinite(mCalc.gross) && Math.abs(numVal) > 0.005) {
                                 tooltipTxt = `Gross: ${formatMoney2(mCalc.gross)} + Er NIC: ${formatMoney2(mCalc.erNic)} + Er pension: ${formatMoney2(mCalc.erPension)} = ${formatMoney2(numVal)}`;
                                 if (hasIncrease) {
@@ -5808,9 +5914,9 @@ export default function BudgetView({
                                     padding: "var(--sal-cell-py, 4px) var(--sal-cell-px, 3px)",
                                     textAlign: "right",
                                     borderLeft: "1px solid #f1f5f9",
-                                    background: hasIncrease ? "#eef2ff" : "transparent",
-                                    color: hasIncrease ? "#312e81" : "#334155",
-                                    fontWeight: hasIncrease ? 600 : 400,
+                                    background: hasTempAdj ? "#fffbeb" : hasIncrease ? "#eef2ff" : "transparent",
+                                    color: hasTempAdj ? "#92400e" : hasIncrease ? "#312e81" : "#334155",
+                                    fontWeight: hasTempAdj || hasIncrease ? 600 : 400,
                                     fontSize: "var(--sal-num-font-size, 10px)",
                                     letterSpacing: "-0.015em",
                                     fontVariantNumeric: "tabular-nums",
@@ -6338,6 +6444,72 @@ export default function BudgetView({
                               </td>
                               {isAdmin && <td style={{ background: "#eef2ff" }} />}
                             </tr>
+                            {!salariesSearch.trim() && (Number(computedModel?.statRecovTotal) || 0) > 0.005 && (
+                              <tr
+                                style={{
+                                  background: "#f0fdfa",
+                                  borderTop: "1px solid #99f6e4",
+                                  color: "#0f766e",
+                                  fontWeight: 600,
+                                }}
+                              >
+                                {isAdmin && <td style={{ background: "#f0fdfa" }} />}
+                                <td
+                                  title="Informational total — already netted from affected employee rows and Total salaries above"
+                                  style={{
+                                    padding: "5px 6px",
+                                    fontSize: "var(--sal-font-size, 10px)",
+                                    lineHeight: 1.2,
+                                    maxWidth: "var(--sal-name-max-w, 110px)",
+                                    whiteSpace: "normal",
+                                  }}
+                                >
+                                  Includes HMRC statutory recovery (netted above)
+                                </td>
+                                <td style={{ padding: "5px 2px" }} />
+                                {isSalaryParityFy && (
+                                  <>
+                                    <td style={{ padding: "5px 2px" }} />
+                                    <td style={{ padding: "5px 2px" }} />
+                                  </>
+                                )}
+                                <td style={{ padding: "5px 2px" }} />
+                                <td style={{ padding: "5px 2px" }} />
+                                <td style={{ padding: "5px 2px" }} />
+                                {(computedModel?.statRecovByMonth || new Array(12).fill(0)).map((sr, mIdx) => (
+                                  <td
+                                    key={fyCols[mIdx]}
+                                    title={sr > 0.005 ? `HMRC statutory pay recovery already netted above: -${formatMoney2(sr)}` : undefined}
+                                    style={{
+                                      padding: "5px var(--sal-cell-px, 3px)",
+                                      textAlign: "right",
+                                      borderLeft: "1px solid #ccfbf1",
+                                      fontSize: "var(--sal-num-font-size, 10px)",
+                                      letterSpacing: "-0.015em",
+                                      fontVariantNumeric: "tabular-nums",
+                                      whiteSpace: "nowrap",
+                                    }}
+                                  >
+                                    {sr > 0.005 ? `-${formatMoney2(sr)}` : "—"}
+                                  </td>
+                                ))}
+                                <td
+                                  style={{
+                                    padding: "5px 4px",
+                                    textAlign: "right",
+                                    background: "#ccfbf1",
+                                    borderLeft: "1px solid #5eead4",
+                                    fontSize: "var(--sal-num-font-size, 10px)",
+                                    letterSpacing: "-0.015em",
+                                    fontVariantNumeric: "tabular-nums",
+                                    whiteSpace: "nowrap",
+                                  }}
+                                >
+                                  -{formatMoney2(computedModel?.statRecovTotal || 0)}
+                                </td>
+                                {isAdmin && <td style={{ background: "#f0fdfa" }} />}
+                              </tr>
+                            )}
                           </>
                         );
                       })()}
@@ -9232,6 +9404,48 @@ export default function BudgetView({
             perFyListsEnabled={perFyListsEnabled}
             isSalaryParityFy={isSalaryParityFy}
             onSaved={(data) => handleServerPayloadApplied(data, "Saved planned salary increase rules")}
+          />
+
+          <TemporaryAdjustmentsModal
+            isOpen={Boolean(tempAdjustmentsOpen)}
+            onClose={() => setTempAdjustmentsOpen(null)}
+            selectedClient={selectedClient}
+            employees={activeSalaryEmployees}
+            salaryIncreaseRules={salaryIncreaseRules}
+            payrollTaxTables={budgetData?.payrollTaxTables || null}
+            currencySymbol={currencySymbol}
+            isSysAdmin={isSysAdmin}
+            mode="budget"
+            surface="pma"
+            fyIdx={selectedFyIdx}
+            fyStartYm={activeFyStartYm}
+            fyLabel={activeFyLabel}
+            initialTab={tempAdjustmentsOpen?.initialTab || "list"}
+            initialEmployeeId={tempAdjustmentsOpen?.initialEmployeeId || ""}
+            onSaved={(data, msg) => {
+              const targetKey = getClientId(selectedClient);
+              if (targetKey) {
+                invalidateCachedClientData(targetKey, ["budget", "views", "nbtofind", "dashboard", "expenses", "cash"]);
+              }
+              if (data?.adjustments) {
+                setBudgetData((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        temporaryAdjustments: data.adjustments,
+                        ...(data.statutoryRecoveryConfig
+                          ? { statutoryRecoveryConfig: data.statutoryRecoveryConfig }
+                          : {}),
+                      }
+                    : prev
+                );
+              }
+              if (msg) {
+                setSaveSuccessMsg(msg);
+                setTimeout(() => setSaveSuccessMsg(""), 3500);
+              }
+              if (selectedClient) fetchBudgetData(selectedClient, true, true);
+            }}
           />
 
           {deleteEmpPrompt && (

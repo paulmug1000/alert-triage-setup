@@ -1219,6 +1219,7 @@ export default function ScenariosView({
         onClose={() => setActivePopover(null)}
         isLoading={Boolean(!keyData || isLoading || activePopover?.isLoading)}
         compareSnapshot={activePopover?.compareSnapshot || null}
+        disableJobLinks={true}
       />
 
       {/* Action Bar */}
@@ -2066,6 +2067,7 @@ export default function ScenariosView({
                         thousandsSeparator={thousandsSeparator}
                         isLoading={!keyData && isLoading}
                         compareApi={compareApi}
+                        disableJobLinks={true}
                         buildSubCompareSnapshot={(node, mIdx, rawVal) => {
                           const pLbl =
                             mIdx === -1

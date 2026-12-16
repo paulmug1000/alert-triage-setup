@@ -4143,13 +4143,16 @@ export function isJobCostingStyle({ headers, keyInfoD11 } = {}) {
 /**
  * Returns 0-indexed column -> formula map for a JobCosting row on Confirmed or Pipeline.
  */
-export function getJobCostingRowFormulasMap(sheetNameOrRowNum, maybeRowNumOrOpts) {
+export function getJobCostingRowFormulasMap(sheetNameOrRowNum, maybeRowNumOrOpts, maybeOpts = {}) {
   let sheetName = "Confirmed";
   let rowNum = sheetNameOrRowNum;
+  let opts = (typeof maybeRowNumOrOpts === "object" && maybeRowNumOrOpts !== null) ? maybeRowNumOrOpts : maybeOpts;
   if (typeof sheetNameOrRowNum === "string") {
     sheetName = sheetNameOrRowNum;
     rowNum = maybeRowNumOrOpts;
+    opts = (typeof maybeOpts === "object" && maybeOpts !== null) ? maybeOpts : {};
   }
+  const commissionsEnabled = Boolean(opts?.commissionsEnabled);
   if (sheetName === "Confirmed") {
     return {
       10: `=M${rowNum}*KeyInfo!$D$13`,
@@ -4166,7 +4169,9 @@ export function getJobCostingRowFormulasMap(sheetNameOrRowNum, maybeRowNumOrOpts
   }
   return {
     32: `=I${rowNum}`,
-    33: `=if(AG${rowNum}="","",((AG${rowNum}/KeyInfo!$D$12)*KeyInfo!$D$13)+(AG${rowNum}*0.1))`,
+    33: commissionsEnabled
+      ? `=if(AG${rowNum}="","",((AG${rowNum}/KeyInfo!$D$12)*KeyInfo!$D$13))`
+      : `=if(AG${rowNum}="","",((AG${rowNum}/KeyInfo!$D$12)*KeyInfo!$D$13)+(AG${rowNum}*0.1))`,
     37: `=F${rowNum}`,
     38: `=G${rowNum}`,
     40: `=if(AL${rowNum}>AM${rowNum},"Err","")`,
@@ -4206,7 +4211,9 @@ export function getJobCostingRowFormulasLetterMap(sheetNameOrRowNum, maybeRowNum
     rowNum = maybeRowNumOrOpts;
     opts = (typeof maybeOpts === "object" && maybeOpts !== null) ? maybeOpts : {};
   }
-  const indexMap = getJobCostingRowFormulasMap(sheetName, rowNum);
+  const indexMap = getJobCostingRowFormulasMap(sheetName, rowNum, {
+    commissionsEnabled: Boolean(opts?.commissionsEnabled),
+  });
   const letterMap = {};
   for (const [colIdxStr, formula] of Object.entries(indexMap)) {
     const colIdx = Number(colIdxStr);
@@ -4226,6 +4233,7 @@ export function buildJobRowClearAndRestorePlan({
   rowNums = [],
   isJobCosting = false,
   includeCopiedCol = false,
+  commissionsEnabled = false,
 }) {
   const clearRanges = [];
   const restoreData = [];
@@ -4293,7 +4301,9 @@ export function buildJobRowClearAndRestorePlan({
             values: [
               [
                 `=I${r}`,
-                `=if(AG${r}="","",((AG${r}/KeyInfo!$D$12)*KeyInfo!$D$13)+(AG${r}*0.1))`,
+                commissionsEnabled
+                  ? `=if(AG${r}="","",((AG${r}/KeyInfo!$D$12)*KeyInfo!$D$13))`
+                  : `=if(AG${r}="","",((AG${r}/KeyInfo!$D$12)*KeyInfo!$D$13)+(AG${r}*0.1))`,
               ],
             ],
           },
@@ -4316,8 +4326,10 @@ export function rewriteRowFormulasToTargetRow(
   targetRowNum,
   targetSheetName = null,
   isJobCosting = false,
-  isParentRow = true
+  isParentRow = true,
+  options = {}
 ) {
+  const commissionsEnabled = Boolean(options?.commissionsEnabled);
   const out = Array.isArray(rowArr) ? [...rowArr] : [];
   if (sourceRowNum && targetRowNum && sourceRowNum !== targetRowNum) {
     for (let c = 0; c < out.length; c++) {
@@ -4348,7 +4360,7 @@ export function rewriteRowFormulasToTargetRow(
       (out[6] !== "" && out[6] !== null && out[6] !== undefined) ||
       (out[8] !== "" && out[8] !== null && out[8] !== undefined);
     if (hasFGI || !isParentRow) {
-      const fMap = getJobCostingRowFormulasMap(targetSheetName, targetRowNum);
+      const fMap = getJobCostingRowFormulasMap(targetSheetName, targetRowNum, { commissionsEnabled });
       for (const [colStr, formula] of Object.entries(fMap)) {
         const c = Number(colStr);
         // Keep custom formula in K (col 10) if one was already entered on that row

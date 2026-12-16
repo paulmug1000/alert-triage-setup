@@ -51,6 +51,8 @@ import {
   matchBonusNameToEmployees,
   computeBonusTaxImpactPreview,
 } from "../utils/salaryBonusImport.js";
+import { checkEmployeeAdjustmentsSchemaStatus } from "./employeeAdjustmentsSchemaStatus.js";
+import { computeEmployeeAdjustmentForMonth } from "../utils/salaryAdjustmentCore.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -184,7 +186,13 @@ function hasEmployeeActualPayrollForYm_(emp, ym, salLookup, monthlyOverrides = n
   return false;
 }
 
-function resolveEmployeeBaseForMonth_(emp, curMeta, mInfo, salaryIncreaseRules = []) {
+function resolveEmployeeBaseForMonth_(
+  emp,
+  curMeta,
+  mInfo,
+  salaryIncreaseRules = [],
+  { employeeAdjustments = [], tki = null } = {}
+) {
   const rawScalars = emp.raw_scalars && typeof emp.raw_scalars === "object" ? emp.raw_scalars : {};
   const fteSalaryVal = parseNumericOrDefault_(emp.fte_salary ?? rawScalars["2"], 0);
   const fteVal = parseNumericOrDefault_(emp.fte ?? rawScalars["3"], 1);
@@ -194,6 +202,7 @@ function resolveEmployeeBaseForMonth_(emp, curMeta, mInfo, salaryIncreaseRules =
   const isLegacyManualOverride = Boolean(
     curMeta &&
       !curMeta.managedBySalaryRules &&
+      !curMeta.managedByTemporaryAdjustment &&
       !curMeta.managedByBonusOnly &&
       !curMeta.hasOneOffBonus &&
       curMeta.salary !== undefined &&
@@ -206,6 +215,8 @@ function resolveEmployeeBaseForMonth_(emp, curMeta, mInfo, salaryIncreaseRules =
       baseSource: "manual",
       effectiveFteSalary: fteSalaryVal,
       appliedRuleIds: [],
+      erPensionBaseSalary: null,
+      adjustmentMeta: null,
     };
   }
   if (isLegacyManualOverride) {
@@ -214,6 +225,8 @@ function resolveEmployeeBaseForMonth_(emp, curMeta, mInfo, salaryIncreaseRules =
       baseSource: "manual",
       effectiveFteSalary: fteSalaryVal,
       appliedRuleIds: [],
+      erPensionBaseSalary: null,
+      adjustmentMeta: null,
     };
   }
 
@@ -230,9 +243,14 @@ function resolveEmployeeBaseForMonth_(emp, curMeta, mInfo, salaryIncreaseRules =
       baseSource: "inactive",
       effectiveFteSalary: fteSalaryVal,
       appliedRuleIds: [],
+      erPensionBaseSalary: null,
+      adjustmentMeta: null,
     };
   }
 
+  let effectiveFteSal = fteSalaryVal;
+  let hasSalaryIncrease = false;
+  let appliedRuleIds = [];
   const ruleList = Array.isArray(salaryIncreaseRules) ? salaryIncreaseRules : [];
   if (ruleList.length > 0) {
     const rowNum = Number(emp.sheet_row_num);
@@ -244,20 +262,65 @@ function resolveEmployeeBaseForMonth_(emp, curMeta, mInfo, salaryIncreaseRules =
       rules: ruleList,
     });
     if (resolved.hasIncrease) {
-      const proratedSal = computeProratedMonthlySalaryForEmployee_(
-        resolved.effectiveSalary,
-        fteVal,
-        startSerial,
-        endSerial,
-        mInfo
-      );
+      effectiveFteSal = resolved.effectiveSalary;
+      hasSalaryIncrease = true;
+      appliedRuleIds = (resolved.appliedRules || []).map((r) => r.id).filter(Boolean);
+    }
+  }
+
+  if (Array.isArray(employeeAdjustments) && employeeAdjustments.length > 0) {
+    const extra = tki?.key_info_extra && typeof tki.key_info_extra === "object" ? tki.key_info_extra : {};
+    const serRaw = String(extra.smallEmployersReliefEligible ?? tki?.small_employers_relief_eligible ?? "No")
+      .trim()
+      .toLowerCase();
+    const adjRes = computeEmployeeAdjustmentForMonth({
+      baseFteSalary: fteSalaryVal,
+      effectiveFteSalary: effectiveFteSal,
+      fte: fteVal,
+      empStartSerial: startSerial,
+      empEndSerial: endSerial,
+      monthMeta: mInfo,
+      adjustments: employeeAdjustments,
+      payrollTaxTables: tki?.payroll_tax_tables || {},
+      smallEmployersReliefEligible: serRaw === "yes" || serRaw === "true" || serRaw === "1",
+      defaultMaternityPolicy: extra.defaultMaternityPolicy || null,
+    });
+    if (adjRes?.hasAdjustment) {
       return {
-        baseSalary: round2_(proratedSal),
-        baseSource: "salary_rule",
-        effectiveFteSalary: resolved.effectiveSalary,
-        appliedRuleIds: (resolved.appliedRules || []).map((r) => r.id).filter(Boolean),
+        baseSalary: round2_(adjRes.salary),
+        baseSource: "temporary_adjustment",
+        effectiveFteSalary: effectiveFteSal,
+        appliedRuleIds,
+        erPensionBaseSalary: adjRes.erPensionBaseSalary,
+        adjustmentMeta: {
+          managedByTemporaryAdjustment: true,
+          adjustmentIds: (adjRes.activeAdjustments || []).map((a) => a.id).filter(Boolean),
+          adjustmentTypes: (adjRes.activeAdjustments || []).map((a) => a.adjustment_type).filter(Boolean),
+          phaseSummary: adjRes.phaseSummary || "",
+          erPensionBaseSalary: adjRes.erPensionBaseSalary,
+          statutoryRecoverableGross: adjRes.statutoryRecoverableGross || 0,
+          statutoryRecoveryAmount: adjRes.statutoryRecoveryAmount || 0,
+        },
       };
     }
+  }
+
+  if (hasSalaryIncrease) {
+    const proratedSal = computeProratedMonthlySalaryForEmployee_(
+      effectiveFteSal,
+      fteVal,
+      startSerial,
+      endSerial,
+      mInfo
+    );
+    return {
+      baseSalary: round2_(proratedSal),
+      baseSource: "salary_rule",
+      effectiveFteSalary: effectiveFteSal,
+      appliedRuleIds,
+      erPensionBaseSalary: null,
+      adjustmentMeta: null,
+    };
   }
 
   const defaultProrated = computeProratedMonthlySalaryForEmployee_(
@@ -272,6 +335,8 @@ function resolveEmployeeBaseForMonth_(emp, curMeta, mInfo, salaryIncreaseRules =
     baseSource: "default",
     effectiveFteSalary: fteSalaryVal,
     appliedRuleIds: [],
+    erPensionBaseSalary: null,
+    adjustmentMeta: null,
   };
 }
 
@@ -308,7 +373,8 @@ export async function syncEmployeeOneOffBonusesToEmployees_({
       ? new Set(targetYms.map((y) => String(y || "").trim()).filter((y) => YM_RE.test(y)))
       : null;
 
-  const [empList, resolvedLookups, resolvedTki, bonusRows, resolvedRules] = await Promise.all([
+  const adjStatus = await checkEmployeeAdjustmentsSchemaStatus(sb).catch(() => ({ schemaReady: false }));
+  const [empList, resolvedLookups, resolvedTki, bonusRows, resolvedRules, liveAdjustments] = await Promise.all([
     Array.isArray(employees)
       ? Promise.resolve(employees)
       : fetchPagedList_(() =>
@@ -344,7 +410,33 @@ export async function syncEmployeeOneOffBonusesToEmployees_({
           .maybeSingle()
           .then((r) => (Array.isArray(r?.data?.salaries_rollups?.salaryIncreaseRules) ? r.data.salaries_rollups.salaryIncreaseRules : []))
           .catch(() => []),
+    adjStatus.schemaReady
+      ? fetchPagedList_(
+          () => {
+            let q = sb
+              .from("pulse_employee_adjustments")
+              .select("id, client_id, scope, employee_id, sheet_row_num, adjustment_type, label, start_date, end_date, enabled, config")
+              .eq("client_id", sbCtx.clientId)
+              .eq("scope", "live")
+              .eq("enabled", true)
+              .order("start_date", { ascending: true });
+            if (targetEmpIdSet && targetEmpIdSet.size === 1) {
+              q = q.eq("employee_id", [...targetEmpIdSet][0]);
+            }
+            return q;
+          },
+          { ignoreMissingSchema: true }
+        )
+      : Promise.resolve([]),
   ]);
+
+  const adjustmentsByEmpId = new Map();
+  for (const adj of liveAdjustments || []) {
+    if (!adj?.employee_id || adj.enabled === false) continue;
+    const eid = String(adj.employee_id);
+    if (!adjustmentsByEmpId.has(eid)) adjustmentsByEmpId.set(eid, []);
+    adjustmentsByEmpId.get(eid).push(adj);
+  }
 
   const fyCalendar = computeFyCalendar(resolvedTki?.fy_start_date);
   let salLookup = resolvedLookups?.Salaries;
@@ -440,13 +532,20 @@ export async function syncEmployeeOneOffBonusesToEmployees_({
 
       const bonuses = empBonusesByYm?.get(ym) || [];
       const bonusTotal = round2_(bonuses.reduce((s, b) => s + (Number(b.amount) || 0), 0));
-      const baseRes = resolveEmployeeBaseForMonth_(emp, curMeta, mInfo, resolvedRules);
+      const baseRes = resolveEmployeeBaseForMonth_(emp, curMeta, mInfo, resolvedRules, {
+        employeeAdjustments: adjustmentsByEmpId.get(empId) || [],
+        tki: resolvedTki,
+      });
+      const adjErPensionBase =
+        baseRes.erPensionBaseSalary !== null && baseRes.erPensionBaseSalary !== undefined
+          ? round2_(baseRes.erPensionBaseSalary + bonusTotal)
+          : null;
 
       if (bonusTotal > 0) {
         const combinedSalary = round2_(baseRes.baseSalary + bonusTotal);
         const amounts7 = buildAutoCalculatedSalaryAmounts_(
           combinedSalary,
-          { hasStudentLoan, hasPension },
+          { hasStudentLoan, hasPension, erPensionBaseSalary: adjErPensionBase },
           resolvedTki?.payroll_tax_tables || {},
           mInfo.ukTaxYearCode || ""
         );
@@ -471,15 +570,19 @@ export async function syncEmployeeOneOffBonusesToEmployees_({
                 manualBaseSalary: baseRes.baseSalary,
                 ...(curMeta?.updatedBy ? { updatedBy: curMeta.updatedBy } : {}),
               }
-            : baseRes.baseSource === "salary_rule"
+            : baseRes.baseSource === "temporary_adjustment" && baseRes.adjustmentMeta
               ? {
-                  managedBySalaryRules: true,
-                  effectiveFteSalary: baseRes.effectiveFteSalary,
-                  appliedRuleIds: baseRes.appliedRuleIds,
+                  ...baseRes.adjustmentMeta,
                 }
-              : {
-                  managedByBonusOnly: true,
-                }),
+              : baseRes.baseSource === "salary_rule"
+                ? {
+                    managedBySalaryRules: true,
+                    effectiveFteSalary: baseRes.effectiveFteSalary,
+                    appliedRuleIds: baseRes.appliedRuleIds,
+                  }
+                : {
+                    managedByBonusOnly: true,
+                  }),
         };
 
         const prevNote = inSheetWindow
@@ -541,10 +644,10 @@ export async function syncEmployeeOneOffBonusesToEmployees_({
           outOfWindowNotes[`note:${ym}:salary`] = cleanedNote;
         }
 
-        if (baseRes.baseSource === "manual" || baseRes.baseSource === "salary_rule") {
+        if (baseRes.baseSource === "manual" || baseRes.baseSource === "salary_rule" || baseRes.baseSource === "temporary_adjustment") {
           const amounts7 = buildAutoCalculatedSalaryAmounts_(
             baseRes.baseSalary,
-            { hasStudentLoan, hasPension },
+            { hasStudentLoan, hasPension, erPensionBaseSalary: baseRes.erPensionBaseSalary },
             resolvedTki?.payroll_tax_tables || {},
             mInfo.ukTaxYearCode || ""
           );
@@ -568,13 +671,19 @@ export async function syncEmployeeOneOffBonusesToEmployees_({
                   updatedAt: nowIso,
                   ...(curMeta?.updatedBy ? { updatedBy: curMeta.updatedBy } : {}),
                 }
-              : {
-                  salary: amounts7[0],
-                  effectiveFteSalary: baseRes.effectiveFteSalary,
-                  managedBySalaryRules: true,
-                  appliedRuleIds: baseRes.appliedRuleIds,
-                  updatedAt: nowIso,
-                };
+              : baseRes.baseSource === "temporary_adjustment" && baseRes.adjustmentMeta
+                ? {
+                    salary: amounts7[0],
+                    ...baseRes.adjustmentMeta,
+                    updatedAt: nowIso,
+                  }
+                : {
+                    salary: amounts7[0],
+                    effectiveFteSalary: baseRes.effectiveFteSalary,
+                    managedBySalaryRules: true,
+                    appliedRuleIds: baseRes.appliedRuleIds,
+                    updatedAt: nowIso,
+                  };
         } else {
           if (inSheetWindow) {
             for (let k = 0; k < 7; k++) {

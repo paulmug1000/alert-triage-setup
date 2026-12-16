@@ -295,11 +295,16 @@ function hasStaticJobValueForField_(job, fieldName, col0) {
   return typed !== undefined && typed !== null && String(typed).trim() !== "";
 }
 
+const LEGACY_JC_PIPELINE_DC_SEMANTIC_FORMULA =
+  "=if(@{job.revenue}=\"\",\"\",((@{job.revenue}/@{keyinfo.standard_charge_out_rate})*@{keyinfo.contractor_day_rate})+(@{job.revenue}*0.1))";
+const COMM_JC_PIPELINE_DC_SEMANTIC_FORMULA =
+  "=if(@{job.revenue}=\"\",\"\",((@{job.revenue}/@{keyinfo.standard_charge_out_rate})*@{keyinfo.contractor_day_rate}))";
+
 export function ensureJobCostingSemanticFormulasLocal_(
   job,
   isConfirmed,
   forceReset = false,
-  { isExistingJob = false } = {}
+  { isExistingJob = false, commissionsEnabled = false } = {}
 ) {
   if (!job) return;
   job.is_job_costing = true;
@@ -319,7 +324,7 @@ export function ensureJobCostingSemanticFormulasLocal_(
       }
     : {
         revenue: "=@{job.jc_job_revenue}",
-        direct_costs: "=if(@{job.revenue}=\"\",\"\",((@{job.revenue}/@{keyinfo.standard_charge_out_rate})*@{keyinfo.contractor_day_rate})+(@{job.revenue}*0.1))",
+        direct_costs: commissionsEnabled ? COMM_JC_PIPELINE_DC_SEMANTIC_FORMULA : LEGACY_JC_PIPELINE_DC_SEMANTIC_FORMULA,
         start_date: "=@{job.jc_start_date}",
         end_date: "=@{job.jc_end_date}",
         jc_date_err_check: "=if(@{job.start_date}>@{job.end_date},\"Err\",\"\")",
@@ -327,6 +332,16 @@ export function ensureJobCostingSemanticFormulasLocal_(
   const tabLabel = isConfirmed ? "Confirmed" : "Pipeline";
   for (const [k, f] of Object.entries(map)) {
     if (forceReset) {
+      nextSf[k] = f;
+      continue;
+    }
+    if (
+      !isConfirmed &&
+      commissionsEnabled &&
+      k === "direct_costs" &&
+      nextSf[k] &&
+      String(nextSf[k]).replace(/\s+/g, "") === LEGACY_JC_PIPELINE_DC_SEMANTIC_FORMULA.replace(/\s+/g, "")
+    ) {
       nextSf[k] = f;
       continue;
     }
@@ -777,7 +792,11 @@ function copyPipelineJobToConfirmedPure_({
       field_notes: {},
       semantic_formulas: {},
     };
-    if (isTargetJobCosting) ensureJobCostingSemanticFormulasLocal_(j, true, false);
+    if (isTargetJobCosting) {
+      ensureJobCostingSemanticFormulasLocal_(j, true, false, {
+        commissionsEnabled: Boolean(repo?.tenantKeyInfo?.key_info_extra?.commissions?.enabled),
+      });
+    }
     return j;
   };
 
@@ -1846,7 +1865,10 @@ function updateCheckedRowsOnRepo_({
         }
 
         if (isJobCosting && touchedJcInput) {
-          ensureJobCostingSemanticFormulasLocal_(targetJob, sourceSheetName === "Confirmed", false, { isExistingJob: true });
+          ensureJobCostingSemanticFormulasLocal_(targetJob, sourceSheetName === "Confirmed", false, {
+            isExistingJob: true,
+            commissionsEnabled: Boolean(repo?.tenantKeyInfo?.key_info_extra?.commissions?.enabled),
+          });
           applyEvaluatedJobSemanticFormulas_(repo, targetJob);
         }
 
@@ -1979,7 +2001,11 @@ function updateCheckedRowsOnRepo_({
           field_notes: {},
           semantic_formulas: {},
         };
-        if (isJobCosting) ensureJobCostingSemanticFormulasLocal_(newJob, sourceSheetName === "Confirmed", false);
+        if (isJobCosting) {
+          ensureJobCostingSemanticFormulasLocal_(newJob, sourceSheetName === "Confirmed", false, {
+            commissionsEnabled: Boolean(repo?.tenantKeyInfo?.key_info_extra?.commissions?.enabled),
+          });
+        }
 
         for (let j = 0; j < discrepancyDataNumCols; j++) {
           const val = dataToCopy[j];
@@ -2349,7 +2375,11 @@ function processInstantConfirmedJobsPure_({
         field_notes: {},
         semantic_formulas: {},
       };
-      if (isPipeJobCosting) ensureJobCostingSemanticFormulasLocal_(newPipeJob, false, false);
+      if (isPipeJobCosting) {
+        ensureJobCostingSemanticFormulasLocal_(newPipeJob, false, false, {
+          commissionsEnabled: Boolean(repo?.tenantKeyInfo?.key_info_extra?.commissions?.enabled),
+        });
+      }
 
       const cleanRevenue = parseFloat(String(revenue).replace(/[^0-9.-]/g, "")) || 0;
       const vatStatus = cleanRevenue > 0 ? "Yes" : "No";

@@ -56,6 +56,8 @@ import {
 } from "./formulaOverrideHelper.js";
 import { recordAuthorizedBridgeRowReorder } from "./clientSheetBridgeService.js";
 import { checkBudgetSalaryParitySchemaStatus } from "./budgetSalaryParitySchemaStatus.js";
+import { checkEmployeeAdjustmentsSchemaStatus } from "./employeeAdjustmentsSchemaStatus.js";
+import { DEFAULT_MATERNITY_POLICY, normalizeMaternityPolicy } from "../utils/salaryAdjustmentCore.js";
 import { loadTenantKeyInfo, computeFyCalendar } from "./tenantKeyInfoService.js";
 import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
 import { fetchExpensesData, parseBudgetMonthHeader } from "./expensesService.js";
@@ -392,6 +394,22 @@ async function rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId) {
     typeof relBundle.rollups._budgetRollups.salaryParityByFy === "object"
       ? relBundle.rollups._budgetRollups.salaryParityByFy
       : null;
+  const budgetAdjustments = Array.isArray(relBundle?.employeeAdjustments)
+    ? relBundle.employeeAdjustments.filter((a) => String(a?.scope || "").toLowerCase() === "budget")
+    : [];
+  let temporaryAdjustmentsSchemaReady = budgetAdjustments.length > 0;
+  if (!temporaryAdjustmentsSchemaReady && sbCtx?.clientId) {
+    const st = await checkEmployeeAdjustmentsSchemaStatus(getSupabaseAdmin()).catch(() => ({ schemaReady: false }));
+    temporaryAdjustmentsSchemaReady = Boolean(st?.schemaReady);
+  }
+  const tkiExtra = tki?.key_info_extra && typeof tki.key_info_extra === "object" ? tki.key_info_extra : {};
+  const serRaw = String(tkiExtra.smallEmployersReliefEligible ?? tki?.small_employers_relief_eligible ?? "No")
+    .trim()
+    .toLowerCase();
+  const statutoryRecoveryConfig = {
+    smallEmployersReliefEligible: serRaw === "yes" || serRaw === "true" || serRaw === "1",
+    defaultMaternityPolicy: normalizeMaternityPolicy(tkiExtra.defaultMaternityPolicy || DEFAULT_MATERNITY_POLICY),
+  };
   const clientTargets = buildClientTargetsViewPayload({
     nbRecord: relBundle?.nbRecord || null,
     existingDashR88Row: dash88Res?.data || null,
@@ -403,6 +421,9 @@ async function rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId) {
     perFyListsEnabled,
     fyStartYms,
     salaryIncreaseRules,
+    temporaryAdjustments: budgetAdjustments,
+    temporaryAdjustmentsSchemaReady,
+    statutoryRecoveryConfig,
     payrollTaxTables,
     employmentAllowanceConfig,
     salaryParityMinFyStartYm,
@@ -1203,7 +1224,7 @@ export async function saveBudgetBatch({
     await recordNonJobFormulaOverrides_(supabase, sbCtx.clientId, "Budget", allOverridesToRecord);
   }
 
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
+await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
     deferBackgroundRecompute: true,
     deferComparisonRecompute: true,
   });
@@ -1321,7 +1342,7 @@ export async function addBudgetExpenseCategory({
     });
   }
 
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
+await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
     deferBackgroundRecompute: true,
     deferComparisonRecompute: true,
   });
@@ -1511,7 +1532,7 @@ export async function reorderBudgetExpenseRows({
       maxRow0: 250,
       reason: "budget_expense_reorder",
     });
-    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
+await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
       deferBackgroundRecompute: true,
       deferComparisonRecompute: true,
     });
@@ -1811,13 +1832,41 @@ export async function reorderBudgetSalaryRows({
       }
     }
 
+    // Also remap sheet_row_num on any Budget temporary adjustments
+    const adjStatus = await checkEmployeeAdjustmentsSchemaStatus(supabase).catch(() => ({ schemaReady: false }));
+    if (adjStatus.schemaReady) {
+      const { data: budAdjs } = await Promise.resolve(
+        supabase
+          .from("pulse_employee_adjustments")
+          .select("id, budget_item_id, sheet_row_num")
+          .eq("client_id", sbCtx.clientId)
+          .eq("scope", "budget")
+          .range(0, 999)
+      ).catch(() => ({ data: [] }));
+      for (const adj of budAdjs || []) {
+        const newRow =
+          (adj?.budget_item_id && idToNewRow.get(String(adj.budget_item_id))) ??
+          (Number.isInteger(Number(adj?.sheet_row_num)) && rowMoveMap.get(Number(adj.sheet_row_num))) ??
+          null;
+        if (newRow !== null && newRow !== adj.sheet_row_num) {
+          await Promise.resolve(
+            supabase
+              .from("pulse_employee_adjustments")
+              .update({ sheet_row_num: newRow })
+              .eq("id", adj.id)
+              .eq("client_id", sbCtx.clientId)
+          ).catch(() => {});
+        }
+      }
+    }
+
     await recordAuthorizedBridgeRowReorder(supabase, sbCtx.clientId, {
       tabName: "Budget",
       minRow0: 57,
       maxRow0: 111,
       reason: "budget_salary_reorder",
     });
-    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
+await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
       deferBackgroundRecompute: true,
       deferComparisonRecompute: true,
     });
@@ -2218,7 +2267,7 @@ export async function saveBudgetSalaryIncreaseRules({
     if (insErr) throw new Error(`Failed creating Budget configuration: ${insErr.message}`);
   }
 
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
+await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
     deferBackgroundRecompute: true,
     deferComparisonRecompute: true,
   });
@@ -2929,7 +2978,7 @@ export async function applyPullLatestEmployees({
       maxRow0: 111,
       reason: "budget_salary_overwrite_all",
     });
-    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
+await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
       deferBackgroundRecompute: true,
       deferComparisonRecompute: true,
     });
@@ -3004,7 +3053,7 @@ export async function applyPullLatestEmployees({
 
   await persistBudgetItemUpdates(supabase, sbCtx.clientId, { toInsert, toUpdate });
 
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
+await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
     deferBackgroundRecompute: true,
     deferComparisonRecompute: true,
   });
@@ -3877,7 +3926,7 @@ export async function applyPullExpensesToBudget({
   }
   await persistBudgetItemUpdates(supabase, sbCtx.clientId, { toInsert, toUpdate });
 
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
+await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
     deferBackgroundRecompute: true,
     deferComparisonRecompute: true,
   });
@@ -4098,7 +4147,7 @@ export async function addBudgetSalaryEmployee({
     });
   }
 
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
+await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
     deferBackgroundRecompute: true,
     deferComparisonRecompute: true,
   });
@@ -4247,7 +4296,7 @@ export async function deleteBudgetSalaryEmployee({
     }
   }
 
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
+await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
     deferBackgroundRecompute: true,
     deferComparisonRecompute: true,
   });
@@ -4360,7 +4409,7 @@ export async function addBudgetContractor({
     });
   }
 
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
+await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
     deferBackgroundRecompute: true,
     deferComparisonRecompute: true,
   });
@@ -4532,7 +4581,7 @@ async function clearBudgetSectionRow_({
     }
   }
 
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
+await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
     deferBackgroundRecompute: true,
     deferComparisonRecompute: true,
   });
@@ -5130,7 +5179,7 @@ export async function importBudgetFySpreadsheet({
   }
 
   await persistBudgetItemUpdates(supabase, sbCtx.clientId, { toInsert, toUpdate });
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
+await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
     deferBackgroundRecompute: true,
     deferComparisonRecompute: true,
   });
@@ -5579,6 +5628,7 @@ export async function copyBudgetSectionFromPrevFy({
   targetFyIdx = 1,
   sourceFyIdx = null,
   copySalaryIncreaseRules = false,
+  copyTemporaryAdjustments = false,
   includeMonthlyAmounts = true,
   excludeHistoricalLeavers = true,
   replaceExisting = true,
@@ -5851,6 +5901,62 @@ export async function copyBudgetSectionFromPrevFy({
         budget_rollups: nextRollups,
       });
     if (insErr) throw new Error(`Failed creating per-FY budget configuration: ${insErr.message}`);
+  }
+
+  if (cleanSection === "salary" && copyTemporaryAdjustments) {
+    const adjStatus = await checkEmployeeAdjustmentsSchemaStatus(supabase).catch(() => ({ schemaReady: false }));
+    if (adjStatus.schemaReady) {
+      const { data: srcAdjs } = await Promise.resolve(
+        supabase
+          .from("pulse_employee_adjustments")
+          .select("id, budget_item_id, sheet_row_num, fy_start_ym, adjustment_type, label, start_date, end_date, enabled, config, note")
+          .eq("client_id", sbCtx.clientId)
+          .eq("scope", "budget")
+          .eq("fy_start_ym", sourceFyStartYm)
+          .range(0, 999)
+      ).catch(() => ({ data: [] }));
+      if (replaceExisting) {
+        await Promise.resolve(
+          supabase
+            .from("pulse_employee_adjustments")
+            .delete()
+            .eq("client_id", sbCtx.clientId)
+            .eq("scope", "budget")
+            .eq("fy_start_ym", targetFyStartYm)
+        ).catch(() => {});
+      }
+      const clonedAdjs = [];
+      for (const sa of srcAdjs || []) {
+        const mappedEmp =
+          (sa.budget_item_id && oldIdToNew.get(String(sa.budget_item_id))) ||
+          (Number.isInteger(Number(sa.sheet_row_num)) && oldRowToNew.get(Number(sa.sheet_row_num))) ||
+          null;
+        if (!mappedEmp?.id) continue;
+        const shiftedStart = shiftBudgetDateByYears(sa.start_date || "", yearDelta);
+        const shiftedEnd = shiftBudgetDateByYears(sa.end_date || "", yearDelta);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(shiftedStart) || !/^\d{4}-\d{2}-\d{2}$/.test(shiftedEnd)) continue;
+        clonedAdjs.push({
+          client_id: sbCtx.clientId,
+          client_name: sbCtx.clientName || "",
+          scope: "budget",
+          employee_id: null,
+          budget_item_id: mappedEmp.id,
+          sheet_row_num: mappedEmp.sheetRow ?? null,
+          fy_start_ym: targetFyStartYm,
+          adjustment_type: sa.adjustment_type,
+          label: sa.label || "",
+          start_date: shiftedStart,
+          end_date: shiftedEnd,
+          enabled: sa.enabled !== false,
+          config: sa.config || {},
+          note: sa.note || "",
+          created_by: String(userEmail || "").slice(0, 120),
+        });
+      }
+      if (clonedAdjs.length > 0) {
+        await Promise.resolve(supabase.from("pulse_employee_adjustments").insert(clonedAdjs)).catch(() => {});
+      }
+    }
   }
 
   await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {

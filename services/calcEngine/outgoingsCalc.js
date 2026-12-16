@@ -43,6 +43,7 @@ import {
   ukTaxYearCodeForYm,
 } from "../../utils/budgetCalcHelper.js";
 import { stepEmploymentAllowanceMonth } from "../../utils/payrollCalcCore.js";
+import { computeEmployeeAdjustmentForMonth } from "../../utils/salaryAdjustmentCore.js";
 import {
   ISO_YM_RE,
   PROTOTYPE_KEYS as TARGET_PROTOTYPE_KEYS,
@@ -370,6 +371,7 @@ export function computeBudgetModel({
   fyCalendar,
   windowOffsetMonths = 0,
   salaryIncreaseRules = [],
+  employeeAdjustments = [],
   perFyListsEnabled = false,
   salaryParityMinFyStartYm = DEFAULT_SALARY_PARITY_MIN_FY_START_YM,
   salaryParityByFy = null,
@@ -490,7 +492,39 @@ export function computeBudgetModel({
   const employmentAllowanceSchedule = [];
   const eaDelArr = zerosN(totalMonths);
   const eaNonDelArr = zerosN(totalMonths);
+  const statutoryRecoveryByMonth = zerosN(totalMonths);
+  const deliveryStatutoryRecoveryByMonth = zerosN(totalMonths);
+  const nonDeliveryStatutoryRecoveryByMonth = zerosN(totalMonths);
   let prevEaRemaining = 0;
+
+  const rawSer =
+    tenantKeyInfo?.key_info_extra?.smallEmployersReliefEligible ??
+    tenantKeyInfo?.small_employers_relief_eligible;
+  const smallEmployersReliefEligible =
+    rawSer === true ||
+    isYes_(rawSer) ||
+    String(rawSer ?? "").trim().toLowerCase() === "true" ||
+    String(rawSer ?? "").trim() === "1";
+  const defaultMaternityPolicy =
+    tenantKeyInfo?.key_info_extra?.defaultMaternityPolicy &&
+    typeof tenantKeyInfo.key_info_extra.defaultMaternityPolicy === "object"
+      ? tenantKeyInfo.key_info_extra.defaultMaternityPolicy
+      : null;
+  const budAdjByItemId = new Map();
+  const budAdjByFyRow = new Map();
+  for (const adj of employeeAdjustments || []) {
+    if (!adj || adj.enabled === false) continue;
+    if (String(adj.scope || "").toLowerCase() !== "budget") continue;
+    if (adj.budget_item_id) {
+      const k = String(adj.budget_item_id);
+      if (!budAdjByItemId.has(k)) budAdjByItemId.set(k, []);
+      budAdjByItemId.get(k).push(adj);
+    } else if (Number.isInteger(Number(adj.sheet_row_num))) {
+      const fk = `${String(adj.fy_start_ym || "").trim()}::${Number(adj.sheet_row_num)}`;
+      if (!budAdjByFyRow.has(fk)) budAdjByFyRow.set(fk, []);
+      budAdjByFyRow.get(fk).push(adj);
+    }
+  }
 
   for (const sItem of salaryItems) {
     const rn = Number(sItem?.sheet_row_num);
@@ -612,6 +646,16 @@ export function computeBudgetModel({
     let r113Gross = 0;
     let r114Gross = 0;
     let monthTotalErNic = 0;
+    let monthStatRecov = 0;
+    let monthDelStatRecov = 0;
+    let monthNonDelStatRecov = 0;
+    const mMetaForAdj = {
+      ym,
+      daysInMonth: mDays,
+      startSerial: mStart,
+      endSerial: mEnd,
+      ukTaxYearCode: mUkTaxCode,
+    };
     for (let sIdx = 0; sIdx < salaryItems.length; sIdx++) {
       const sItem = salaryItems[sIdx];
       if (!itemMatchesFy_(sItem, curFyStartYm)) continue;
@@ -637,6 +681,12 @@ export function computeBudgetModel({
       let hasSalVal = false;
       const sStart = parseDateToExcelSerial(sItem.start_date);
       const sEnd = parseDateToExcelSerial(sItem.end_date);
+      const sRowNumAdj = Number(sItem?.sheet_row_num);
+      const itemAdjustments =
+        (sItem?.id && budAdjByItemId.get(String(sItem.id))) ||
+        (Number.isInteger(sRowNumAdj) &&
+          (budAdjByFyRow.get(`${curFyStartYm}::${sRowNumAdj}`) || budAdjByFyRow.get(`::${sRowNumAdj}`))) ||
+        [];
 
       if (isParityMonth) {
         const { fteSalary, fte, equivSalary, hasPension } = resolveBudgetSalaryFields(sItem);
@@ -657,16 +707,43 @@ export function computeBudgetModel({
             monthStartSerial: mStart,
             rules: fyRules,
           });
+          let adjRes = null;
+          if (itemAdjustments.length > 0) {
+            adjRes = computeEmployeeAdjustmentForMonth({
+              baseFteSalary: fteSalary,
+              effectiveFteSalary: eff.effectiveSalary,
+              fte,
+              empStartSerial: sStart,
+              empEndSerial: sEnd,
+              monthMeta: mMetaForAdj,
+              adjustments: itemAdjustments,
+              payrollTaxTables: tenantKeyInfo.payroll_tax_tables || mTaxTbl,
+              smallEmployersReliefEligible,
+              defaultMaternityPolicy,
+            });
+          }
           const baseMonthly = (eff.effectiveSalary * fte) / 12;
-          const proratedGross = prorateMonthlySalary(baseMonthly, sStart, sEnd, mStart, mEnd, mDays);
-          const comp = computeEmployerPayrollComponents(proratedGross, { hasPension }, mTaxTbl);
-          salVal = comp.totalCost;
+          const proratedGross = adjRes?.hasAdjustment
+            ? adjRes.salary
+            : prorateMonthlySalary(baseMonthly, sStart, sEnd, mStart, mEnd, mDays);
+          const comp = computeEmployerPayrollComponents(
+            proratedGross,
+            { hasPension, erPensionBaseSalary: adjRes?.hasAdjustment ? adjRes.erPensionBaseSalary : null },
+            mTaxTbl
+          );
+          const itemStatRecov = adjRes?.hasAdjustment ? Number(adjRes.statutoryRecoveryAmount) || 0 : 0;
+          salVal = comp.totalCost - itemStatRecov;
           hasSalVal = true;
           monthTotalErNic += comp.erNic;
+          if (itemStatRecov > 0) {
+            monthStatRecov += itemStatRecov;
+            monthDelStatRecov += itemStatRecov * delPct;
+            monthNonDelStatRecov += itemStatRecov * (1 - delPct);
+          }
           if (
             Number.isInteger(Number(sItem?.sheet_row_num)) &&
             colIdx >= 0 &&
-            (eff.hasIncrease || Math.abs(salVal - legacyExpected) >= 0.005)
+            (eff.hasIncrease || Boolean(adjRes?.hasAdjustment) || Math.abs(salVal - legacyExpected) >= 0.005)
           ) {
             salaryRuleAppliedCells.push({
               rowNum: Number(sItem.sheet_row_num),
@@ -691,7 +768,7 @@ export function computeBudgetModel({
         }
       } else {
         const eqSal = toNumOrZero(sItem.equiv_salary);
-        const { hasPension } = resolveBudgetSalaryFields(sItem);
+        const { fteSalary, fte, hasPension } = resolveBudgetSalaryFields(sItem);
         const legacyRollTaxTbl = resolvePayrollTaxTableForMonth(tenantKeyInfo.payroll_tax_tables, mUkTaxCode);
         if (!explicit.isBlank) {
           salVal = explicit.value;
@@ -707,11 +784,44 @@ export function computeBudgetModel({
               monthStartSerial: mStart,
               rules: fyRules,
             });
-            salVal = computeEmployerMonthlyCost(eff.effectiveSalary, taxTbl);
-            hasSalVal = true;
-            const decomp = decomposeEmployerCostOverride(salVal, { hasPension }, legacyRollTaxTbl);
-            monthTotalErNic += decomp.erNic;
-            if (eff.hasIncrease && Number.isInteger(Number(sItem?.sheet_row_num)) && colIdx >= 0) {
+            let adjRes = null;
+            if (itemAdjustments.length > 0) {
+              const effFteSalLegacy = fte > 0 ? eff.effectiveSalary / fte : eff.effectiveSalary;
+              adjRes = computeEmployeeAdjustmentForMonth({
+                baseFteSalary: fteSalary,
+                effectiveFteSalary: effFteSalLegacy,
+                fte,
+                empStartSerial: sStart,
+                empEndSerial: sEnd,
+                monthMeta: mMetaForAdj,
+                adjustments: itemAdjustments,
+                payrollTaxTables: tenantKeyInfo.payroll_tax_tables || legacyRollTaxTbl,
+                smallEmployersReliefEligible,
+                defaultMaternityPolicy,
+              });
+            }
+            if (adjRes?.hasAdjustment) {
+              const comp = computeEmployerPayrollComponents(
+                adjRes.salary,
+                { hasPension, erPensionBaseSalary: adjRes.erPensionBaseSalary },
+                legacyRollTaxTbl
+              );
+              const itemStatRecov = Number(adjRes.statutoryRecoveryAmount) || 0;
+              salVal = comp.totalCost - itemStatRecov;
+              hasSalVal = true;
+              monthTotalErNic += comp.erNic;
+              if (itemStatRecov > 0) {
+                monthStatRecov += itemStatRecov;
+                monthDelStatRecov += itemStatRecov * delPct;
+                monthNonDelStatRecov += itemStatRecov * (1 - delPct);
+              }
+            } else {
+              salVal = computeEmployerMonthlyCost(eff.effectiveSalary, taxTbl);
+              hasSalVal = true;
+              const decomp = decomposeEmployerCostOverride(salVal, { hasPension }, legacyRollTaxTbl);
+              monthTotalErNic += decomp.erNic;
+            }
+            if ((eff.hasIncrease || Boolean(adjRes?.hasAdjustment)) && Number.isInteger(Number(sItem?.sheet_row_num)) && colIdx >= 0) {
               salaryRuleAppliedCells.push({
                 rowNum: Number(sItem.sheet_row_num),
                 colIdx,
@@ -734,6 +844,10 @@ export function computeBudgetModel({
       r113Gross += salVal * delPct;
       r114Gross += salVal * (1 - delPct);
     }
+
+    statutoryRecoveryByMonth[m] = Math.round(monthStatRecov * 100) / 100;
+    deliveryStatutoryRecoveryByMonth[m] = Math.round(monthDelStatRecov * 100) / 100;
+    nonDeliveryStatutoryRecoveryByMonth[m] = Math.round(monthNonDelStatRecov * 100) / 100;
 
     const eaStep = stepEmploymentAllowanceMonth({
       mIndex: m,
@@ -1007,6 +1121,9 @@ export function computeBudgetModel({
     salaryItemCostPmByFyAndRow,
     salaryRuleAppliedCells,
     employmentAllowanceSchedule,
+    statutoryRecoveryByMonth,
+    deliveryStatutoryRecoveryByMonth,
+    nonDeliveryStatutoryRecoveryByMonth,
     salaryParityByFy: salaryParityByFyMap,
     breakdown,
   };
@@ -1532,7 +1649,9 @@ export function computeOutgoingsRollups({
     const nb18 = toNumOrZero(nbToFindResult?.R18?.[m]);
     const nb23 = toNumOrZero(nbToFindResult?.R23?.[m]);
 
-    const rawR6 = useGpNo ? toNumOrZero(sr.grossStaffCost) : toNumOrZero(sr.netDeliveryStaffCost);
+    const rawR6 = useGpNo
+      ? toNumOrZero(sr.grossStaffCost) - toNumOrZero(sr.statutoryRecoveryClaimed)
+      : toNumOrZero(sr.netDeliveryStaffCost);
     const rawR7 = useGpNo ? 0 : toNumOrZero(sr.netNonDeliveryStaffCost);
     const release = toNumOrZero(profitShareReleaseTotal[m]);
     let r6 = rawR6;

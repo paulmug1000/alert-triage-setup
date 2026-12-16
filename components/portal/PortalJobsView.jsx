@@ -184,6 +184,8 @@ export default function PortalJobsView({
   modalOnly = false,
   externalOpenJobTarget = null,
   onCloseExternalJobModal = null,
+  onViewInJobs = null,
+  getViewInJobsHref = null,
 }) {
   const [filterType, setFilterType] = useState("all"); // 'all' | 'confirmed' | 'pipeline' | 'project' | 'retainer'
   const [periodPreset, setPeriodPreset] = useState("activeUpcoming");
@@ -1405,6 +1407,7 @@ export default function PortalJobsView({
   };
 
   const isClientJobCosting = Boolean(data?.isJobCosting);
+  const effectiveCommissionsEnabled = Boolean(commissionsData?.settings?.enabled ?? data?.commissionsEnabled);
   const standardChargeOutRate = Number(data?.standardChargeOutRate) || 2750;
   const contractorDayRate = Number(data?.contractorDayRate) || 2000;
 
@@ -1426,6 +1429,7 @@ export default function PortalJobsView({
     const jobRevNum = parseMoney(jobState?.jobRevenue, thousandsSeparator) || 0;
     const rechExpNum = parseMoney(jobState?.rechargedExpenses, thousandsSeparator) || 0;
     const totalRevNum = jobRevNum + rechExpNum;
+    const isPipeState = String(jobState?.type || "").toLowerCase() === "pipeline";
 
     const rawContractor = String(jobState?.contractorCosts ?? "").trim();
     const hasManualContractor = rawContractor !== "";
@@ -1439,11 +1443,11 @@ export default function PortalJobsView({
     const extCostsNum = parseMoney(jobState?.externalCosts, thousandsSeparator) || 0;
     const succPctRaw = parseFloat(String(jobState?.propSuccFeePct ?? "").replace(/[%,\s]/g, ""));
     const succPct = !isNaN(succPctRaw) ? (succPctRaw > 1 ? succPctRaw / 100 : succPctRaw) : 0;
-    const succRecRaw = parseFloat(String(jobState?.propSuccFeeRec ?? "").replace(/[%,\s]/g, ""));
-    const succRec = !isNaN(succRecRaw) ? (succRecRaw > 1 ? succRecRaw / 100 : succRecRaw) : 0;
-    const propSuccFeeAmt = succPct * jobRevNum * succRec;
+    const propSuccFeeAmt = isPipeState ? 0 : Math.max(0, jobRevNum - extCostsNum) * succPct;
 
-    const totalDcNum = equivContractorCosts + extCostsNum + propSuccFeeAmt;
+    const totalDcNum = isPipeState
+      ? (effectiveCommissionsEnabled ? equivContractorCosts : equivContractorCosts + jobRevNum * 0.1)
+      : (equivContractorCosts + extCostsNum + propSuccFeeAmt);
 
     return {
       jobRevNum,
@@ -1892,6 +1896,7 @@ export default function PortalJobsView({
     const targetCode = String(externalOpenJobTarget.projectCode || "").trim().toLowerCase();
     const targetCustomer = String(externalOpenJobTarget.customerName || "").trim().toLowerCase();
     const targetJobName = String(externalOpenJobTarget.jobName || "").trim().toLowerCase();
+    const targetRawJobName = String(externalOpenJobTarget.rawJobName || "").trim().toLowerCase();
     const targetStage = String(externalOpenJobTarget.stage || "").trim().toLowerCase();
 
     let matched = null;
@@ -1918,11 +1923,19 @@ export default function PortalJobsView({
         codeMatches[0] ||
         null;
     }
-    if (!matched && targetJobName) {
+    if (!matched && (targetJobName || targetRawJobName)) {
+      const nameCandidates = [targetJobName, targetRawJobName].filter(Boolean);
       const nameMatches = candidates.filter((j) => {
-        const jName = String(j?.seriesName || j?.jobName || "").trim().toLowerCase();
         const jCust = String(j?.client || "").trim().toLowerCase();
-        return jName === targetJobName && (!targetCustomer || jCust === targetCustomer);
+        if (targetCustomer && jCust !== targetCustomer) return false;
+        const jNames = [
+          String(j?.seriesName || "").trim().toLowerCase(),
+          String(j?.jobName || "").trim().toLowerCase(),
+          ...(Array.isArray(j?.varSeriesMonths)
+            ? j.varSeriesMonths.map((m) => String(m?.jobName || "").trim().toLowerCase())
+            : []),
+        ].filter(Boolean);
+        return nameCandidates.some((targetN) => jNames.includes(targetN));
       });
       matched =
         nameMatches.find((j) => !targetStage || String(j?.type || "").trim().toLowerCase() === targetStage) ||
@@ -5070,7 +5083,46 @@ export default function PortalJobsView({
                   </span>
                 )}
               </div>
-              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                {modalOnly && isPersistedEditingJob && typeof onViewInJobs === "function" && (
+                  <a
+                    href={typeof getViewInJobsHref === "function" ? getViewInJobsHref(editingJob) : "/pulse?view=jobs&period=all"}
+                    onClick={(e) => {
+                      if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || e.button !== 0) {
+                        return;
+                      }
+                      e.preventDefault();
+                      if (isSaving || isConfirming || isDeleting || isMovingInvoice) return;
+                      if (
+                        hasEditingJobChanges() &&
+                        typeof window !== "undefined" &&
+                        !window.confirm("You have unsaved changes to this job. Leave without saving?")
+                      ) {
+                        return;
+                      }
+                      const targetJob = editingJob;
+                      setEditingJob(null);
+                      setCustomModalHeading(null);
+                      onViewInJobs(targetJob);
+                    }}
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      padding: "5px 10px",
+                      borderRadius: "6px",
+                      border: "1px solid #cbd5e1",
+                      background: "#ffffff",
+                      color: "#0047AB",
+                      fontSize: "12px",
+                      fontWeight: 600,
+                      textDecoration: "none",
+                      whiteSpace: "nowrap",
+                      cursor: "pointer",
+                    }}
+                  >
+                    View in jobs →
+                  </a>
+                )}
                 {isPersistedEditingJob && (() => {
                   const jKey = buildJobNoteKey(editingJob);
                   const jSum = getEntitySummary(jKey);
@@ -5725,7 +5777,11 @@ export default function PortalJobsView({
                           </div>
                         </div>
 
-                        <div className="modal-form-row modal-form-row-jc" style={{ display: "grid", gridTemplateColumns: "1.2fr 2fr 2fr 1.4fr 1.4fr 2fr", gap: "0.75rem" }}>
+                        {(() => {
+                          const existingFeePctNum = parseFloat(String(editingJob.propSuccFeePct ?? "").replace(/[%,\s]/g, "")) || 0;
+                          const showLegacyPropSuccFee = !effectiveCommissionsEnabled || existingFeePctNum > 0;
+                          return (
+                        <div className="modal-form-row modal-form-row-jc" style={{ display: "grid", gridTemplateColumns: showLegacyPropSuccFee ? "1.2fr 2fr 2fr 1.4fr 1.4fr 2fr" : "1.2fr 2fr 2fr 2fr", gap: "0.75rem" }}>
                           <div>
                             <label style={formLabelStyle}>Fixed or variable</label>
                             <select
@@ -5763,6 +5819,8 @@ export default function PortalJobsView({
                               style={formInputStyle}
                             />
                           </div>
+                          {showLegacyPropSuccFee && (
+                            <>
                           <div>
                             <label style={formLabelStyle}>% prop. success fee</label>
                             <input
@@ -5780,7 +5838,7 @@ export default function PortalJobsView({
                               type="text"
                               disabled={isReadOnly}
                               value={editingJob.propSuccFeeRec || ""}
-                              placeholder="0%"
+                              placeholder="e.g. Patrick"
                               onChange={(e) => updateJobCostingField({ propSuccFeeRec: e.target.value })}
                               style={formInputStyle}
                             />
@@ -5790,6 +5848,8 @@ export default function PortalJobsView({
                               </div>
                             )}
                           </div>
+                            </>
+                          )}
                           <div>
                             <label style={formLabelStyle}>Total direct costs (excl. VAT)</label>
                             <input
@@ -5801,6 +5861,8 @@ export default function PortalJobsView({
                             />
                           </div>
                         </div>
+                          );
+                        })()}
                       </div>
                     );
                   })() : (() => {

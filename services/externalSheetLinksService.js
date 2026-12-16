@@ -29,7 +29,7 @@ import {
   flushImmediateAndScheduleBackgroundClientRecomputes,
 } from "./masterEngineService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
-import { resolveCrmTabFieldLocks } from "../utils/crmSyncPermissions.js";
+import { extractCrmFieldMappingsFromTki, resolveCrmTabFieldLocks } from "../utils/crmSyncPermissions.js";
 import {
   resolveAuthoritativeJobAnchor,
 } from "./relationalJobsService.js";
@@ -571,7 +571,7 @@ async function checkJobFieldIsCrmLocked_(ctx, job, fieldType) {
     const { lockedFields } = resolveCrmTabFieldLocks({
       crmTool,
       crmDrives,
-      crmFieldMappings: tki?.automation_config?.crm?.fieldMappings || null,
+      crmFieldMappings: extractCrmFieldMappingsFromTki(tki),
       crmRules: tki?.automation_config?.crm?.rules || null,
       tabName: tabTitle,
       isJobCosting: Boolean(job?.is_job_costing) || String(tki?.job_costing_style || "").trim().toLowerCase() === "jobcosting",

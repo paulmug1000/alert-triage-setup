@@ -67,6 +67,8 @@ import {
   saveEmploymentAllowanceOpeningBalanceDirect,
 } from "./relationalWorkspaceService.js";
 import { loadClientProfitShareContextForMonth } from "./profitShareContextHelper.js";
+import { checkEmployeeAdjustmentsSchemaStatus } from "./employeeAdjustmentsSchemaStatus.js";
+import { DEFAULT_MATERNITY_POLICY, normalizeMaternityPolicy } from "../utils/salaryAdjustmentCore.js";
 
 export function colIdxToLetter(colIdx) {
   let temp = colIdx + 1;
@@ -288,6 +290,7 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
     let employeeRowData = [];
     let relLookup = null;
     let relBundleEmployees = [];
+    let relBundleAdjustments = [];
     let usedRelReads = false;
 
     if (useRelReads && sbCtx?.clientId) {
@@ -295,6 +298,7 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
       if ((bundle?.rollups?._salariesRollups && bundle?.rollups?._outgoingsRollups) || (isPureRel && bundle)) {
         usedRelReads = true;
         relBundleEmployees = Array.isArray(bundle?.employees) ? bundle.employees : [];
+        relBundleAdjustments = Array.isArray(bundle?.employeeAdjustments) ? bundle.employeeAdjustments : [];
         const salState = reconstructRelationalTabFromBundle(bundle, "Salaries");
         const outState = reconstructRelationalTabFromBundle(bundle, "Outgoings");
         outgoingsHeaders = sliceRelationalTabValues(outState, "Outgoings", { startRow0: 0, endRow0: 0, startCol0: 0, endCol0: 52, formatted: true })[0] || [];
@@ -779,9 +783,19 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
         const bonusItemsList = hasOneOffBonus && Array.isArray(fcOvEntry?.bonusItems) ? fcOvEntry.bonusItems : [];
         const manualBaseSal =
           isForecastOverride && fcOvEntry?.manualBaseSalary != null ? Number(fcOvEntry.manualBaseSalary) : null;
+        const hasTemporaryAdjustment = Boolean(isForecastOverride && fcOvEntry?.managedByTemporaryAdjustment);
+        const temporaryAdjustmentSummary = hasTemporaryAdjustment ? String(fcOvEntry?.phaseSummary || "") : "";
+        const temporaryAdjustmentTypes =
+          hasTemporaryAdjustment && Array.isArray(fcOvEntry?.adjustmentTypes) ? fcOvEntry.adjustmentTypes : [];
+        const temporaryAdjustmentIds =
+          hasTemporaryAdjustment && Array.isArray(fcOvEntry?.adjustmentIds) ? fcOvEntry.adjustmentIds : [];
+        const empStatRecovAmt = hasTemporaryAdjustment
+          ? Math.round((Number(fcOvEntry?.statutoryRecoveryAmount) || 0) * 100) / 100
+          : 0;
         const isManualForecastOverride = Boolean(
           isForecastOverride &&
             !isPlannedIncrease &&
+            !hasTemporaryAdjustment &&
             !fcOvEntry?.managedByBonusOnly &&
             (!hasCommissionForecast || Math.abs(empSalaryNum - (commBase + commAmt)) >= 0.02)
         );
@@ -802,6 +816,11 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
           isManualForecastOverride,
           isPlannedIncrease,
           plannedIncreaseFteSalary,
+          hasTemporaryAdjustment,
+          temporaryAdjustmentSummary,
+          temporaryAdjustmentTypes,
+          temporaryAdjustmentIds,
+          statutoryRecoveryAmount: empStatRecovAmt,
           hasOneOffBonus,
           bonusAmount: bonusAmt,
           bonusFormatted: hasOneOffBonus ? formatSalaryTwoDecCurrency_(bonusAmt, monthCurrencySym) : "",
@@ -891,9 +910,19 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
         const bonusItemsListOv = hasOneOffBonusOv && Array.isArray(fcOvEntryOv?.bonusItems) ? fcOvEntryOv.bonusItems : [];
         const manualBaseSalOv =
           isForecastOverride && fcOvEntryOv?.manualBaseSalary != null ? Number(fcOvEntryOv.manualBaseSalary) : null;
+        const hasTempAdjOv = Boolean(isForecastOverride && fcOvEntryOv?.managedByTemporaryAdjustment);
+        const tempAdjSummaryOv = hasTempAdjOv ? String(fcOvEntryOv?.phaseSummary || "") : "";
+        const tempAdjTypesOv =
+          hasTempAdjOv && Array.isArray(fcOvEntryOv?.adjustmentTypes) ? fcOvEntryOv.adjustmentTypes : [];
+        const tempAdjIdsOv =
+          hasTempAdjOv && Array.isArray(fcOvEntryOv?.adjustmentIds) ? fcOvEntryOv.adjustmentIds : [];
+        const empStatRecovOv = hasTempAdjOv
+          ? Math.round((Number(fcOvEntryOv?.statutoryRecoveryAmount) || 0) * 100) / 100
+          : 0;
         const isManualOvOv = Boolean(
           isForecastOverride &&
             !isPlannedIncreaseOv &&
+            !hasTempAdjOv &&
             !fcOvEntryOv?.managedByBonusOnly &&
             (!hasCommOv || Math.abs(empSalaryNum - (commBaseOv + commAmtOv)) >= 0.02)
         );
@@ -912,6 +941,11 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
           isManualForecastOverride: isManualOvOv,
           isPlannedIncrease: isPlannedIncreaseOv,
           plannedIncreaseFteSalary: plannedIncreaseFteSalaryOv,
+          hasTemporaryAdjustment: hasTempAdjOv,
+          temporaryAdjustmentSummary: tempAdjSummaryOv,
+          temporaryAdjustmentTypes: tempAdjTypesOv,
+          temporaryAdjustmentIds: tempAdjIdsOv,
+          statutoryRecoveryAmount: empStatRecovOv,
           hasOneOffBonus: hasOneOffBonusOv,
           bonusAmount: bonusAmtOv,
           bonusFormatted: hasOneOffBonusOv ? formatSalaryTwoDecCurrency_(bonusAmtOv, monthCurrencySym) : "",
@@ -981,7 +1015,7 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
       });
     }
 
-    const [psContext, salMetaRes, salTki] = await Promise.all([
+    const [psContext, salMetaRes, salTki, adjCheck] = await Promise.all([
       sbCtx?.clientId ? loadClientProfitShareContextForMonth(sbCtx).catch(() => null) : Promise.resolve(null),
       sbCtx?.clientId
         ? getSupabaseAdmin()
@@ -992,11 +1026,49 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
             .then((r) => r, () => ({ data: null }))
         : Promise.resolve({ data: null }),
       sbCtx?.clientId ? loadTenantKeyInfo(sbCtx.clientId).catch(() => null) : Promise.resolve(null),
+      !usedRelReads && sbCtx?.clientId
+        ? checkEmployeeAdjustmentsSchemaStatus(getSupabaseAdmin()).catch(() => ({ schemaReady: false }))
+        : Promise.resolve({ schemaReady: true }),
     ]);
+    let liveTemporaryAdjustments = [];
+    let temporaryAdjustmentsSchemaReady = Boolean(adjCheck?.schemaReady);
+    if (usedRelReads) {
+      liveTemporaryAdjustments = (relBundleAdjustments || []).filter(
+        (a) => String(a?.scope || "live").toLowerCase() === "live"
+      );
+      if (liveTemporaryAdjustments.length === 0 && sbCtx?.clientId) {
+        const st = await checkEmployeeAdjustmentsSchemaStatus(getSupabaseAdmin()).catch(() => ({ schemaReady: false }));
+        temporaryAdjustmentsSchemaReady = Boolean(st?.schemaReady);
+      } else {
+        temporaryAdjustmentsSchemaReady = true;
+      }
+    } else if (temporaryAdjustmentsSchemaReady && sbCtx?.clientId) {
+      const { data: adjRows } = await Promise.resolve(
+        getSupabaseAdmin()
+          .from("pulse_employee_adjustments")
+          .select("id, client_id, client_name, scope, employee_id, budget_item_id, sheet_row_num, fy_start_ym, adjustment_type, label, start_date, end_date, enabled, config, note, created_by, created_at, updated_at")
+          .eq("client_id", sbCtx.clientId)
+          .eq("scope", "live")
+          .order("start_date", { ascending: true })
+          .range(0, 999)
+      ).catch(() => ({ data: [] }));
+      liveTemporaryAdjustments = Array.isArray(adjRows) ? adjRows : [];
+    }
+
     const eaActualsByYm =
       salMetaRes?.data?.salaries_rollups?.eaActualsByYm &&
       typeof salMetaRes.data.salaries_rollups.eaActualsByYm === "object"
         ? salMetaRes.data.salaries_rollups.eaActualsByYm
+        : {};
+    const statutoryRecoveryActualsByYm =
+      salMetaRes?.data?.salaries_rollups?.statutoryRecoveryActualsByYm &&
+      typeof salMetaRes.data.salaries_rollups.statutoryRecoveryActualsByYm === "object"
+        ? salMetaRes.data.salaries_rollups.statutoryRecoveryActualsByYm
+        : {};
+    const statutoryRecoveryByYm =
+      salMetaRes?.data?.salaries_rollups?.statutoryRecoveryByYm &&
+      typeof salMetaRes.data.salaries_rollups.statutoryRecoveryByYm === "object"
+        ? salMetaRes.data.salaries_rollups.statutoryRecoveryByYm
         : {};
     const eaOpeningVal =
       salTki?.key_info_extra?.employmentAllowanceOpeningBalance ??
@@ -1021,12 +1093,53 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
         source: eaEntry && typeof eaEntry === "object" && eaEntry.source ? String(eaEntry.source) : "",
         updatedAt: eaEntry && typeof eaEntry === "object" && eaEntry.updatedAt ? String(eaEntry.updatedAt) : "",
       };
+
+      const mCurrencySym = detectSalaryCurrencySymbol_([mEntry.summary?.totalLeavingBankPayroll, ...(mEntry.colTotals?.all || [])]);
+      const statActEntry =
+        mEntry?.isoMonth && Object.prototype.hasOwnProperty.call(statutoryRecoveryActualsByYm, mEntry.isoMonth)
+          ? statutoryRecoveryActualsByYm[mEntry.isoMonth]
+          : null;
+      const statActAmt =
+        statActEntry !== null && statActEntry !== undefined
+          ? Number(typeof statActEntry === "object" ? statActEntry.amount : statActEntry)
+          : null;
+      const statRollEntry =
+        mEntry?.isoMonth && Object.prototype.hasOwnProperty.call(statutoryRecoveryByYm, mEntry.isoMonth)
+          ? statutoryRecoveryByYm[mEntry.isoMonth]
+          : null;
+      const empRecovSum = (mEntry.employeeAmounts || []).reduce(
+        (acc, ea) => acc + (Number(ea?.statutoryRecoveryAmount) || 0),
+        0
+      );
+      const modelledRecov = statRollEntry ? Number(statRollEntry.modelled) || 0 : Math.round(empRecovSum * 100) / 100;
+      const isActualStatRecov = statActAmt !== null && Number.isFinite(statActAmt);
+      const claimedRecov = isActualStatRecov
+        ? statActAmt
+        : statRollEntry
+          ? Number(statRollEntry.claimed) || 0
+          : modelledRecov;
+      mEntry.summaryNum.statutoryRecovery = Math.round(claimedRecov * 100) / 100;
+      mEntry.summary.statutoryRecovery = formatSalaryTwoDecCurrency_(mEntry.summaryNum.statutoryRecovery, mCurrencySym);
+      mEntry.statutoryRecoveryMeta = {
+        isActual: isActualStatRecov,
+        amount: isActualStatRecov ? statActAmt : null,
+        claimedAmount: mEntry.summaryNum.statutoryRecovery,
+        modelledAmount: Math.round(modelledRecov * 100) / 100,
+        deliveryAmount: statRollEntry ? Number(statRollEntry.delivery) || 0 : 0,
+        nonDeliveryAmount: statRollEntry ? Number(statRollEntry.nonDelivery) || 0 : 0,
+        source: statActEntry && typeof statActEntry === "object" && statActEntry.source ? String(statActEntry.source) : "",
+        updatedAt: statActEntry && typeof statActEntry === "object" && statActEntry.updatedAt ? String(statActEntry.updatedAt) : "",
+      };
     }
 
     const liveSalaryIncreaseRules = Array.isArray(salMetaRes?.data?.salaries_rollups?.salaryIncreaseRules)
       ? salMetaRes.data.salaries_rollups.salaryIncreaseRules
       : [];
     const payrollTaxTable = extractPayrollTaxTable(salTki?.payroll_tax_tables);
+    const tkiExtra = salTki?.key_info_extra && typeof salTki.key_info_extra === "object" ? salTki.key_info_extra : {};
+    const serRaw = String(tkiExtra.smallEmployersReliefEligible ?? salTki?.small_employers_relief_eligible ?? "No")
+      .trim()
+      .toLowerCase();
 
     const result = {
       success: true,
@@ -1038,7 +1151,15 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
       months,
       dividends: dividendsSection,
       salaryIncreaseRules: liveSalaryIncreaseRules,
+      temporaryAdjustments: liveTemporaryAdjustments,
+      temporaryAdjustmentsActiveCount: liveTemporaryAdjustments.filter((a) => a && a.enabled !== false).length,
+      temporaryAdjustmentsSchemaReady,
+      statutoryRecoveryConfig: {
+        smallEmployersReliefEligible: serRaw === "yes" || serRaw === "true" || serRaw === "1",
+        defaultMaternityPolicy: normalizeMaternityPolicy(tkiExtra.defaultMaternityPolicy || DEFAULT_MATERNITY_POLICY),
+      },
       payrollTaxTable,
+      payrollTaxTables: salTki?.payroll_tax_tables || {},
       profitShareConfig: psContext?.config || { enabled: false, pct: 0, accrualRule: "None", paymentRule: "None" },
       employmentAllowanceConfig: {
         eligible: String(salTki?.employment_allowance_eligible || "").trim().toLowerCase() === "yes",
@@ -1075,6 +1196,8 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
         Array.isArray(p.employees) &&
         Array.isArray(p.months) &&
         Array.isArray(p.salaryIncreaseRules) &&
+        Array.isArray(p.temporaryAdjustments) &&
+        Object.prototype.hasOwnProperty.call(p, "statutoryRecoveryConfig") &&
         Object.prototype.hasOwnProperty.call(p, "profitShareConfig") &&
         (p.months.length === 0 || (Boolean(p.months[0]?.netPaymentTotals) && Boolean(p.months[0]?.summaryNum)))
       ),

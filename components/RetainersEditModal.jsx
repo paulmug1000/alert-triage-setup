@@ -517,7 +517,7 @@ export default function RetainersEditModal({
     }
     setSaving(true);
     try {
-      setSavingMessage("Splitting the retainer at the new amount - this can take a little while...");
+      setSavingMessage("Splitting the retainer at the new amount...");
       const [yr, mo] = changeMonth.split("-").map(Number);
       const res = await fetch("/api/triage", {
         method: "POST", headers: { "Content-Type": "application/json" },

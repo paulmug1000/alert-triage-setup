@@ -4471,7 +4471,7 @@ export async function checkAndSyncClientSheetBridge(
         throw new Error("Primary Google Service Account Drive/Sheets clients unavailable.");
       }
 
-      const [clientRowRes, baseline, driveMeta] = await Promise.all([
+      const [clientRowRes, baseline, driveMeta, tkiCommRes] = await Promise.all([
         supabase
           .from("clients")
           .select("metadata")
@@ -4479,7 +4479,15 @@ export async function checkAndSyncClientSheetBridge(
           .maybeSingle(),
         loadBaselineRecord_(supabase, ctx),
         fetchDriveVersionMeta_(rawDrive, ctx.clientSheetId),
+        ctx.clientId
+          ? supabase
+              .from("tenant_key_info")
+              .select("key_info_extra")
+              .eq("client_id", ctx.clientId)
+              .maybeSingle()
+          : Promise.resolve({ data: null }),
       ]);
+      const bridgeCommissionsEnabled = Boolean(tkiCommRes?.data?.key_info_extra?.commissions?.enabled);
 
       const curMeta = clientRowRes?.data?.metadata || {};
       const curState = curMeta.sheet_bridge_state || {};
@@ -4635,6 +4643,7 @@ export async function checkAndSyncClientSheetBridge(
                     startIndex: curRows,
                     endIndex: neededMax + 15,
                     isJobCosting: Boolean(tmpl?.isJobCosting),
+                    commissionsEnabled: bridgeCommissionsEnabled,
                     canonicalBwTemplate: tmpl?.canonicalBwTemplate || null,
                     canonicalDcTemplate: tmpl?.canonicalDcTemplate || null,
                   })
@@ -4667,6 +4676,7 @@ export async function checkAndSyncClientSheetBridge(
                 startIndex: Number(insRange.startIndex || 0),
                 endIndex: Number(insRange.endIndex || 0),
                 isJobCosting: Boolean(tmpl?.isJobCosting),
+                commissionsEnabled: bridgeCommissionsEnabled,
                 canonicalBwTemplate: tmpl?.canonicalBwTemplate || null,
                 canonicalDcTemplate: tmpl?.canonicalDcTemplate || null,
               })
@@ -5161,6 +5171,7 @@ export async function checkAndSyncClientSheetBridge(
                   startIndex: postRows,
                   endIndex: reqMaxRow + 15,
                   isJobCosting: isJobCostingStyle({ headers: tForms[0] || sheetBundle?.resultByTab?.[tName]?.values?.[0] || [] }),
+                  commissionsEnabled: bridgeCommissionsEnabled,
                   canonicalBwTemplate: tmpl.canonicalBwTemplate,
                   canonicalDcTemplate: tmpl.canonicalDcTemplate,
                 })
@@ -5998,7 +6009,7 @@ export async function repackIdleBridgedClientSheetsIfDue({
  * Supabase virtual client grids while preserving 100% of Google Sheet formulas,
  * and re-anchors `SheetBridgeBaseline` at the resulting Drive version.
  */
-export async function pushSupabaseClientToSheet(clientName) {
+export async function pushSupabaseClientToSheet(clientName, options = {}) {
   if (!isSupabaseConfigured()) throw new Error("Supabase is not configured.");
   const targetClientName =
     typeof clientName === "string"
@@ -6013,11 +6024,27 @@ export async function pushSupabaseClientToSheet(clientName) {
     throw new Error(`Client "${ctx.clientName}" has no Google Client Sheet linked.`);
   }
 
+  const requestedTabs = Array.isArray(options?.tabNames)
+    ? [...new Set(options.tabNames.filter((t) => BRIDGE_ALL_SYNCED_TABS.includes(t)))]
+    : [];
+  const isScopedPush = requestedTabs.length > 0 && requestedTabs.length < BRIDGE_ALL_SYNCED_TABS.length;
+  const tabsToSync = isScopedPush ? requestedTabs : BRIDGE_ALL_SYNCED_TABS;
+  const tabsToFetchFromSheet = isScopedPush
+    ? [...tabsToSync, ...(tabsToSync.includes("Outgoings") ? ["OutgNotes"] : [])]
+    : [...BRIDGE_ALL_SYNCED_TABS, "OutgNotes"];
+
   await flushPendingClientRecomputes(null, ctx.clientName).catch(() => { });
 
   const key = normalizeKey_(ctx.clientName);
   const supabase = getSupabaseAdmin();
-  const lockOk = await acquireRedisBridgeLock_(key, 60, { failClosed: true });
+  const waitMs = Math.max(0, Number(options?.waitForLockMs) || 0);
+  const lockDeadline = Date.now() + waitMs;
+  let lockOk = await acquireRedisBridgeLock_(key, 60, { failClosed: true });
+  while (!lockOk && Date.now() < lockDeadline) {
+    if (!redisClient?.isOpen) break;
+    await new Promise((r) => setTimeout(r, 250));
+    lockOk = await acquireRedisBridgeLock_(key, 60, { failClosed: true });
+  }
   if (!lockOk) {
     throw new Error(`Another sheet bridge operation is currently running for "${ctx.clientName}". Please retry in a moment.`);
   }
@@ -6029,7 +6056,16 @@ export async function pushSupabaseClientToSheet(clientName) {
     }
 
     const existingPushBase = await loadBaselineRecord_(supabase, ctx).catch(() => null);
-    const directBatch = await projectRelationalTabsForBridge(ctx, BRIDGE_ALL_SYNCED_TABS, {
+    let pushCommissionsEnabled = false;
+    if (ctx?.clientId) {
+      const { data: pushTkiRow } = await supabase
+        .from("tenant_key_info")
+        .select("key_info_extra")
+        .eq("client_id", ctx.clientId)
+        .maybeSingle();
+      pushCommissionsEnabled = Boolean(pushTkiRow?.key_info_extra?.commissions?.enabled);
+    }
+    const directBatch = await projectRelationalTabsForBridge(ctx, tabsToSync, {
       includeNotes: true,
       fallbackDeliveredD81: existingPushBase?.tabs?.Delivered?.values?.[80]?.[3],
       keyInfoBaselineGrid: existingPushBase?.tabs?.KeyInfo?.values || null,
@@ -6039,18 +6075,31 @@ export async function pushSupabaseClientToSheet(clientName) {
       directBatch?.Confirmed || null,
       directBatch?.Pipeline || null,
     ];
-    if (!confirmedRec || !Array.isArray(confirmedRec.values_grid) || confirmedRec.values_grid.length === 0) {
-      throw new Error(`"${ctx.clientName}" has no Client Sheet data in Supabase yet. Run "Push sheet data to Supabase" first.`);
+    if (tabsToSync.includes("Confirmed")) {
+      if (!confirmedRec || !Array.isArray(confirmedRec.values_grid) || confirmedRec.values_grid.length === 0) {
+        throw new Error(`"${ctx.clientName}" has no Client Sheet data in Supabase yet. Run "Push sheet data to Supabase" first.`);
+      }
+    } else if (isScopedPush) {
+      const hasAnyTabData = tabsToSync.some(
+        (t) => Array.isArray(directBatch?.[t]?.values_grid) && directBatch[t].values_grid.length > 0
+      );
+      if (!hasAnyTabData) {
+        throw new Error(`"${ctx.clientName}" has no Client Sheet data in Supabase yet. Run "Push sheet data to Supabase" first.`);
+      }
     }
 
     const sheetBundle = await fetchRealSheetTabsAndNotes_(
       rawSheets,
       ctx.clientSheetId,
-      [...BRIDGE_ALL_SYNCED_TABS, "OutgNotes"],
+      tabsToFetchFromSheet,
       {
         minRowHorizonByTab: {
-          Confirmed: findLastActiveJobRowCount_(confirmedRec.values_grid || []),
-          Pipeline: findLastActiveJobRowCount_(pipelineRec?.values_grid || []),
+          ...(tabsToSync.includes("Confirmed")
+            ? { Confirmed: findLastActiveJobRowCount_(confirmedRec?.values_grid || []) }
+            : {}),
+          ...(tabsToSync.includes("Pipeline")
+            ? { Pipeline: findLastActiveJobRowCount_(pipelineRec?.values_grid || []) }
+            : {}),
         },
       }
     );
@@ -6062,6 +6111,12 @@ export async function pushSupabaseClientToSheet(clientName) {
     const maxTargetRowByTab = createSafeMap_();
     const maxTargetColByTab = createSafeMap_();
     const nextBaselineTabs = createSafeMap_();
+    if (isScopedPush && existingPushBase?.tabs && typeof existingPushBase.tabs === "object") {
+      for (const [k, v] of Object.entries(existingPushBase.tabs)) {
+        if (PROTOTYPE_KEYS.has(k) || k.startsWith("__")) continue;
+        nextBaselineTabs[k] = v;
+      }
+    }
     const pushJobMergeResults = [];
     let totalFormulaProtected = 0;
     let tabsSyncedCount = 0;
@@ -6071,7 +6126,7 @@ export async function pushSupabaseClientToSheet(clientName) {
     ]);
     const allConsumedFormulaOverrides = [];
 
-    for (const tabName of BRIDGE_ALL_SYNCED_TABS) {
+    for (const tabName of tabsToSync) {
       const sheetTab = sheetBundle?.resultByTab?.[tabName];
       if (!sheetTab) continue;
 
@@ -6168,7 +6223,11 @@ export async function pushSupabaseClientToSheet(clientName) {
     }
 
     if (redisClient?.isOpen) {
-      redisClient.del(`pulse:sheet_bridge_dirty:${key}`).catch(() => { });
+      if (isScopedPush) {
+        redisClient.sRem(`pulse:sheet_bridge_dirty:${key}`, tabsToSync).catch(() => { });
+      } else {
+        redisClient.del(`pulse:sheet_bridge_dirty:${key}`).catch(() => { });
+      }
     }
 
     // Expand grid rows / columns where Supabase grew beyond the Google Sheet dimensions
@@ -6198,6 +6257,7 @@ export async function pushSupabaseClientToSheet(clientName) {
               startIndex: props.rowCount,
               endIndex: reqMaxRow + 15,
               isJobCosting: isJobCostingStyle({ headers: tForms[0] || sheetBundle?.resultByTab?.[tName]?.values?.[0] || [] }),
+              commissionsEnabled: pushCommissionsEnabled,
               canonicalBwTemplate: tmpl.canonicalBwTemplate,
               canonicalDcTemplate: tmpl.canonicalDcTemplate,
             })
@@ -6312,7 +6372,10 @@ export async function pushSupabaseClientToSheet(clientName) {
                 fields: "sheets(properties.sheetId,properties.title,rowGroups)",
               })
             ),
-            preloadClientRelationalJobsBundle(ctx, { includeConfirmed: true, includePipeline: true }).catch(() => null),
+            preloadClientRelationalJobsBundle(ctx, {
+              includeConfirmed: pushJobMergeResults.some((mr) => mr.tabName === "Confirmed"),
+              includePipeline: pushJobMergeResults.some((mr) => mr.tabName === "Pipeline"),
+            }).catch(() => null),
           ]);
           const liveGroupsMap = new Map();
           for (const sh of liveMeta?.data?.sheets || []) {
@@ -6355,7 +6418,18 @@ export async function pushSupabaseClientToSheet(clientName) {
       }
     }
 
-    await clearPendingStructuralOpsById_(key, null, { clientName: ctx.clientName });
+    if (isScopedPush) {
+      const pendingAll = await loadPendingStructuralOps_(key, { clientName: ctx.clientName, baseline: existingPushBase });
+      const scopedTabSet = new Set(tabsToSync);
+      const scopedOpIds = new Set(
+        pendingAll.filter((op) => op?.opId && scopedTabSet.has(op.tabName)).map((op) => op.opId)
+      );
+      if (scopedOpIds.size > 0) {
+        await clearPendingStructuralOpsById_(key, scopedOpIds, { clientName: ctx.clientName });
+      }
+    } else {
+      await clearPendingStructuralOpsById_(key, null, { clientName: ctx.clientName });
+    }
 
     const outboundTabsChanged = [...new Set(allOutboundDiffs.map((d) => d.tabName).filter(Boolean))];
 
@@ -6412,7 +6486,7 @@ export async function pushSupabaseClientToSheet(clientName) {
       {
         timestamp: nowIso,
         mode: ctx.sheetBridgeMode || "off",
-        direction: "full_push_to_sheet",
+        direction: isScopedPush ? "scoped_push_to_sheet" : "full_push_to_sheet",
         driveVersion: finalDriveMeta.version,
         inboundCount: 0,
         outboundCount: allOutboundDiffs.length,
@@ -6448,7 +6522,7 @@ export async function pushSupabaseClientToSheet(clientName) {
       {
         timestamp: new Date().toISOString(),
         mode: ctx.sheetBridgeMode || "off",
-        direction: "full_push_to_sheet",
+        direction: isScopedPush ? "scoped_push_to_sheet" : "full_push_to_sheet",
         summary: `Full push error: ${err.message}`,
         error: true,
       }

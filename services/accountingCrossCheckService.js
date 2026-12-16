@@ -40,6 +40,7 @@ import {
 import { isActiveClientRow, isPlaceholderInvoice, mapWithConcurrency } from "../utils/helpers.js";
 import { colIdxForMonth36, evalSafeArithmeticFormula_ } from "./calcEngine/outgoingsCalc.js";
 import { computeSalariesRollups } from "./calcEngine/salariesCalc.js";
+import { checkEmployeeAdjustmentsSchemaStatus } from "./employeeAdjustmentsSchemaStatus.js";
 import { resolveBrokerTokenInProcess } from "./brokerTokenService.js";
 import { assertValidQBRealmId } from "./nativeConnectorUtils.js";
 
@@ -1600,6 +1601,24 @@ export async function evaluateClientAccountingCrossCheck(
     ? rawSalRollupsMeta.salaryIncreaseRules
     : [];
 
+  const adjStatus = await checkEmployeeAdjustmentsSchemaStatus(sb).catch(() => ({ schemaReady: false }));
+  const liveEmployeeAdjustments = adjStatus.schemaReady
+    ? await Promise.resolve(
+        sb
+          .from("pulse_employee_adjustments")
+          .select("id, client_id, scope, employee_id, sheet_row_num, adjustment_type, label, start_date, end_date, enabled, config")
+          .eq("client_id", ctx.clientId)
+          .eq("scope", "live")
+          .eq("enabled", true)
+          .limit(500)
+      ).then((r) => (Array.isArray(r?.data) ? r.data : []), () => [])
+    : [];
+  const statutoryRecoveryActualsByYm =
+    rawSalRollupsMeta?.statutoryRecoveryActualsByYm &&
+    typeof rawSalRollupsMeta.statutoryRecoveryActualsByYm === "object"
+      ? rawSalRollupsMeta.statutoryRecoveryActualsByYm
+      : {};
+
   let salariesResult = null;
   const pulseEmployees = Array.isArray(employeesRes?.data) ? employeesRes.data : [];
   if (pulseEmployees.length > 0 && Array.isArray(fyCalendar?.months) && fyCalendar.months.length > 0) {
@@ -1611,6 +1630,8 @@ export async function evaluateClientAccountingCrossCheck(
         eaActualsByYm,
         eaOpeningBalance,
         salaryIncreaseRules: liveSalaryIncreaseRules,
+        employeeAdjustments: liveEmployeeAdjustments,
+        statutoryRecoveryActualsByYm,
       });
     } catch {
       salariesResult = null;
@@ -1684,6 +1705,8 @@ export async function evaluateClientAccountingCrossCheck(
         eaActualsByYm,
         eaOpeningBalance,
         salaryIncreaseRules: liveSalaryIncreaseRules,
+        employeeAdjustments: liveEmployeeAdjustments,
+        statutoryRecoveryActualsByYm,
       });
 
       const phasedRolls = Array.isArray(salariesResult?.monthlyRollups) ? salariesResult.monthlyRollups : [];

@@ -22,6 +22,10 @@ import { gzipSync, gunzipSync } from "node:zlib";
 import { getSupabaseAdmin } from "../supabaseClient.js";
 import { checkStage3SchemaStatus, serializeOutgoingPeriodTransactionsJson } from "../stage3SchemaStatus.js";
 import { checkStage5SchemaStatus } from "../stage5SchemaStatus.js";
+import { checkEmployeeAdjustmentsSchemaStatus } from "../employeeAdjustmentsSchemaStatus.js";
+
+const EMP_ADJ_SELECT_COLS =
+  "id, client_id, client_name, scope, employee_id, budget_item_id, sheet_row_num, fy_start_ym, adjustment_type, label, start_date, end_date, enabled, config, note";
 import {
   computeFyCalendar,
   computeDualFyCalendars,
@@ -1290,6 +1294,9 @@ export async function loadPureRelationalInputs(supabase, clientId, { dirtyDomain
               nonOpSectionsReady: false,
             }))
           : { periodActualsReady: false, cashflowHorizonReady: true, nonOpSectionsReady: true };
+        const adjStatus = (needEmployees || needBudget)
+          ? await checkEmployeeAdjustmentsSchemaStatus(supabase).catch(() => ({ schemaReady: false }))
+          : { schemaReady: false };
 
         const [
           jobs,
@@ -1297,6 +1304,7 @@ export async function loadPureRelationalInputs(supabase, clientId, { dirtyDomain
           expenses,
           retainerPeriods,
           employees,
+          employeeAdjustments,
           outgoingItems,
           contractorEntries,
           budgetItems,
@@ -1314,6 +1322,9 @@ export async function loadPureRelationalInputs(supabase, clientId, { dirtyDomain
           needJobs ? fetchPaginatedByClientId_(supabase, "pulse_job_expenses", clientId) : Promise.resolve([]),
           needJobs ? fetchPaginatedByClientId_(supabase, "pulse_retainer_periods", clientId) : Promise.resolve([]),
           needEmployees ? fetchPaginatedByClientId_(supabase, "pulse_employees", clientId) : Promise.resolve([]),
+          (needEmployees || needBudget) && adjStatus.schemaReady
+            ? fetchPaginatedByClientId_(supabase, "pulse_employee_adjustments", clientId, EMP_ADJ_SELECT_COLS)
+            : Promise.resolve([]),
           needOutgoings || closure.runDash
             ? fetchPaginatedByClientId_(supabase, "pulse_outgoing_items", clientId)
             : Promise.resolve([]),
@@ -1348,6 +1359,7 @@ export async function loadPureRelationalInputs(supabase, clientId, { dirtyDomain
           expenses,
           retainerPeriods,
           employees,
+          employeeAdjustments,
           outgoingItems,
           contractorEntries,
           budgetItems,
@@ -1421,12 +1433,18 @@ export async function loadPureRelationalInputs(supabase, clientId, { dirtyDomain
     cashflowHorizonReady: false,
     nonOpSectionsReady: false,
   }));
-  const [vatPeriodActuals, outgoingPeriodTransactions] = stage3Status.periodActualsReady
-    ? await Promise.all([
-        fetchPaginatedByClientId_(supabase, "pulse_vat_period_actuals", clientId),
-        fetchPaginatedByClientId_(supabase, "pulse_outgoing_period_transactions", clientId),
-      ])
-    : [[], []];
+  const adjStatus = await checkEmployeeAdjustmentsSchemaStatus(supabase).catch(() => ({ schemaReady: false }));
+  const [vatPeriodActuals, outgoingPeriodTransactions, employeeAdjustments] = await Promise.all([
+    stage3Status.periodActualsReady
+      ? fetchPaginatedByClientId_(supabase, "pulse_vat_period_actuals", clientId)
+      : Promise.resolve([]),
+    stage3Status.periodActualsReady
+      ? fetchPaginatedByClientId_(supabase, "pulse_outgoing_period_transactions", clientId)
+      : Promise.resolve([]),
+    adjStatus.schemaReady
+      ? fetchPaginatedByClientId_(supabase, "pulse_employee_adjustments", clientId, EMP_ADJ_SELECT_COLS)
+      : Promise.resolve([]),
+  ]);
 
   const stage5Status = await checkStage5SchemaStatus({ supabase }).catch(() => ({
     metricSeriesReady: false,
@@ -1506,6 +1524,7 @@ export function runPureRelationalCalculation(inputs, options = {}) {
     expenses = [],
     retainerPeriods = [],
     employees = [],
+    employeeAdjustments = [],
     outgoingItems = [],
     contractorEntries = [],
     budgetItems = [],
@@ -1664,6 +1683,22 @@ export function runPureRelationalCalculation(inputs, options = {}) {
         ? rawSalRollupsMeta.eaOpeningBalance
         : null;
 
+  const statutoryRecoveryActualsByYm =
+    options.statutoryRecoveryActualsByYm && typeof options.statutoryRecoveryActualsByYm === "object"
+      ? options.statutoryRecoveryActualsByYm
+      : rawSalRollupsMeta?.statutoryRecoveryActualsByYm &&
+          typeof rawSalRollupsMeta.statutoryRecoveryActualsByYm === "object"
+        ? rawSalRollupsMeta.statutoryRecoveryActualsByYm
+        : null;
+
+  const liveAdjustments = [];
+  const budgetAdjustments = [];
+  for (const adj of employeeAdjustments || []) {
+    if (!adj || adj.enabled === false) continue;
+    if (String(adj.scope || "live").toLowerCase() === "budget") budgetAdjustments.push(adj);
+    else liveAdjustments.push(adj);
+  }
+
   let salariesResult = dv?.salariesResult || null;
   if (closure.runSalaries || !salariesResult) {
     salariesResult = computeSalariesRollups({
@@ -1677,6 +1712,8 @@ export function runPureRelationalCalculation(inputs, options = {}) {
       salaryIncreaseRules: Array.isArray(nbToFindRow?.salaries_rollups?.salaryIncreaseRules)
         ? nbToFindRow.salaries_rollups.salaryIncreaseRules
         : [],
+      employeeAdjustments: liveAdjustments,
+      statutoryRecoveryActualsByYm,
     });
   }
 
@@ -1699,6 +1736,7 @@ export function runPureRelationalCalculation(inputs, options = {}) {
       salaryIncreaseRules: Array.isArray(nbToFindRow?.budget_rollups?.salaryIncreaseRules)
         ? nbToFindRow.budget_rollups.salaryIncreaseRules
         : [],
+      employeeAdjustments: budgetAdjustments,
       perFyListsEnabled: Boolean(nbToFindRow?.budget_rollups?.perFyListsEnabled),
       salaryParityMinFyStartYm: nbToFindRow?.budget_rollups?.salaryParityMinFyStartYm || undefined,
       salaryParityByFy: nbToFindRow?.budget_rollups?.salaryParityByFy || null,
@@ -3710,6 +3748,25 @@ export async function recalculateClientPureRelational({
         }
       }
     }
+    const statRecovByYm = {};
+    for (const sr of result.salariesResult?.monthlyRollups || []) {
+      if (!sr?.ym) continue;
+      if (
+        (sr.statutoryRecoveryModelled || 0) > 0 ||
+        (sr.statutoryRecoveryClaimed || 0) > 0 ||
+        sr.statutoryRecoveryIsActual
+      ) {
+        statRecovByYm[sr.ym] = {
+          modelled: Math.round((sr.statutoryRecoveryModelled || 0) * 100) / 100,
+          claimed: Math.round((sr.statutoryRecoveryClaimed || 0) * 100) / 100,
+          isActual: Boolean(sr.statutoryRecoveryIsActual),
+          delivery: Math.round((sr.deliveryStatutoryRecovery || 0) * 100) / 100,
+          nonDelivery: Math.round((sr.nonDeliveryStatutoryRecovery || 0) * 100) / 100,
+          hmrcPayableBeforeRecovery: Math.round((sr.hmrcPayableBeforeRecovery || 0) * 100) / 100,
+        };
+      }
+    }
+    salRollupPatch.statutoryRecoveryByYm = statRecovByYm;
   }
 
   let outgRollupPatch = nbPrev?.outgoings_rollups ?? { rowCount: 305, rows: {} };

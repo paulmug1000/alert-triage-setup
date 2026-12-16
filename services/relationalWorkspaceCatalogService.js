@@ -28,7 +28,7 @@ import { verifyRelationalInputsParity } from "./relationalInputsService.js";
 import { buildCanonicalJobTabHeaderRow } from "./relationalJobsService.js";
 import { getToleranceValues, buildInvFromAppMetaMap, lookupInvFromAppMeta } from "./sharedHelpers.js";
 import { recordCrmFieldOverrides, recordCrmStageOverride } from "./crmOverridesService.js";
-import { resolveCrmFieldKeyForCol, resolveCrmTabFieldLocks } from "../utils/crmSyncPermissions.js";
+import { extractCrmFieldMappingsFromTki, resolveCrmFieldKeyForCol, resolveCrmTabFieldLocks } from "../utils/crmSyncPermissions.js";
 import {
   convertColMapToYmMap,
   convertSalariesColMapToSemanticMap,
@@ -1875,7 +1875,7 @@ export async function markPipelineAlreadyConfirmedDirect({
       resolvedPipeFieldLocks = resolveCrmTabFieldLocks({
         crmTool,
         crmDrives,
-        crmFieldMappings: tki?.automation_config?.crm?.fieldMappings || null,
+        crmFieldMappings: extractCrmFieldMappingsFromTki(tki),
         crmRules: tki?.automation_config?.crm?.rules || null,
         tabName: "Pipeline",
         isJobCosting: Boolean(job?.is_job_costing) || String(tki?.job_costing_style || "").trim().toLowerCase() === "jobcosting",

@@ -512,6 +512,7 @@ export function buildCanonicalInsertedRowFormulaRequests_({
   startIndex,
   endIndex,
   isJobCosting = false,
+  commissionsEnabled = false,
   canonicalBwTemplate = null,
   canonicalDcTemplate = null,
 } = {}) {
@@ -551,7 +552,12 @@ export function buildCanonicalInsertedRowFormulaRequests_({
       } else {
         cellEntries.push(
           [32, `=I${r1}`],
-          [33, `=if(AG${r1}="","",((AG${r1}/KeyInfo!$D$12)*KeyInfo!$D$13)+(AG${r1}*0.1))`],
+          [
+            33,
+            commissionsEnabled
+              ? `=if(AG${r1}="","",((AG${r1}/KeyInfo!$D$12)*KeyInfo!$D$13))`
+              : `=if(AG${r1}="","",((AG${r1}/KeyInfo!$D$12)*KeyInfo!$D$13)+(AG${r1}*0.1))`,
+          ],
           [37, `=F${r1}`],
           [38, `=G${r1}`]
         );

@@ -448,10 +448,15 @@ function roundTwoDec_(val) {
   return r === 0 ? 0 : r;
 }
 
-export function buildAutoCalculatedSalaryAmounts_(salaryNum, { hasStudentLoan, hasPension }, payrollTaxTables, ukTaxYearCode) {
+export function buildAutoCalculatedSalaryAmounts_(
+  salaryNum,
+  { hasStudentLoan, hasPension, erPensionBaseSalary = null },
+  payrollTaxTables,
+  ukTaxYearCode
+) {
   const res = computePayrollTaxesForMonthlySalary(
     salaryNum,
-    { hasStudentLoan, hasPension },
+    { hasStudentLoan, hasPension, erPensionBaseSalary },
     payrollTaxTables,
     ukTaxYearCode
   );
@@ -603,9 +608,9 @@ export async function syncLiveSalaryIncreaseRulesToEmployees_({
         return (v !== undefined && v !== null && String(v).trim() !== "") || (typeof f === "string" && f.trim().startsWith("="));
       });
 
-      // Never overwrite real payroll actuals or manual/commission/one-off-bonus overrides
+      // Never overwrite real payroll actuals or manual/commission/one-off-bonus/temporary-adjustment overrides
       if (hasExistingOv && !curMeta) continue;
-      if (curMeta && (!curMeta.managedBySalaryRules || curMeta.hasOneOffBonus)) continue;
+      if (curMeta && (!curMeta.managedBySalaryRules || curMeta.hasOneOffBonus || curMeta.managedByTemporaryAdjustment)) continue;
 
       const isActive =
         fteSalaryVal !== 0 &&
@@ -712,6 +717,25 @@ export async function syncLiveSalaryIncreaseRulesToEmployees_({
     updatedCount += 1;
   }
 
+  let adjNotesChanged = false;
+  let adjNotesCleared = false;
+  try {
+    const { syncEmployeeTemporaryAdjustmentsToEmployees_ } = await import("./employeeAdjustmentsService.js");
+    const adjRes = await syncEmployeeTemporaryAdjustmentsToEmployees_({
+      supabase,
+      sbCtx,
+      employees: updatedCount === 0 && Array.isArray(employees) ? employees : null,
+      rules: ruleList,
+      ymLookups: resolvedLookups,
+      tki: resolvedTki,
+      targetEmployeeIds,
+    });
+    adjNotesChanged = Boolean(adjRes?.notesChanged);
+    adjNotesCleared = Boolean(adjRes?.notesCleared);
+  } catch (adjErr) {
+    console.warn("Salary rule -> temporary adjustment sync warning:", adjErr?.message);
+  }
+
   let bonusNotesChanged = false;
   let bonusNotesCleared = false;
   try {
@@ -719,7 +743,7 @@ export async function syncLiveSalaryIncreaseRulesToEmployees_({
     const bonusRes = await syncEmployeeOneOffBonusesToEmployees_({
       supabase,
       sbCtx,
-      employees: updatedCount === 0 && Array.isArray(employees) ? employees : null,
+      employees: null,
       rules: ruleList,
       ymLookups: resolvedLookups,
       tki: resolvedTki,
@@ -731,7 +755,7 @@ export async function syncLiveSalaryIncreaseRulesToEmployees_({
     console.warn("Salary rule -> one-off bonus sync warning:", bonusErr?.message);
   }
 
-  return { updatedCount, bonusNotesChanged, bonusNotesCleared };
+  return { updatedCount, adjNotesChanged, adjNotesCleared, bonusNotesChanged, bonusNotesCleared };
 }
 
 export async function saveEmployeeDataDirect({
@@ -999,12 +1023,12 @@ export async function saveEmployeeDataDirect({
         ymLookups,
         targetEmployeeIds: [savedEmpRow.id],
       });
-      bonusNotesChanged = Boolean(ruleRes?.bonusNotesChanged);
-      bonusNotesCleared = Boolean(ruleRes?.bonusNotesCleared);
+      bonusNotesChanged = Boolean(ruleRes?.bonusNotesChanged || ruleRes?.adjNotesChanged);
+      bonusNotesCleared = Boolean(ruleRes?.bonusNotesCleared || ruleRes?.adjNotesCleared);
     } else {
       try {
-        const { syncEmployeeOneOffBonusesToEmployees_ } = await import("./employeeBonusesService.js");
-        const bonusSyncRes = await syncEmployeeOneOffBonusesToEmployees_({
+        const { syncEmployeeTemporaryAdjustmentsToEmployees_ } = await import("./employeeAdjustmentsService.js");
+        const adjSyncRes = await syncEmployeeTemporaryAdjustmentsToEmployees_({
           supabase,
           sbCtx,
           employees: [savedEmpRow],
@@ -1012,8 +1036,23 @@ export async function saveEmployeeDataDirect({
           ymLookups,
           targetEmployeeIds: [savedEmpRow.id],
         });
-        bonusNotesChanged = Boolean(bonusSyncRes?.notesChanged);
-        bonusNotesCleared = Boolean(bonusSyncRes?.notesCleared);
+        if (adjSyncRes?.notesChanged) bonusNotesChanged = true;
+        if (adjSyncRes?.notesCleared) bonusNotesCleared = true;
+      } catch (adjErr) {
+        console.warn("Employee save -> temporary adjustment sync warning:", adjErr?.message);
+      }
+      try {
+        const { syncEmployeeOneOffBonusesToEmployees_ } = await import("./employeeBonusesService.js");
+        const bonusSyncRes = await syncEmployeeOneOffBonusesToEmployees_({
+          supabase,
+          sbCtx,
+          employees: null,
+          rules: liveRules,
+          ymLookups,
+          targetEmployeeIds: [savedEmpRow.id],
+        });
+        if (bonusSyncRes?.notesChanged) bonusNotesChanged = true;
+        if (bonusSyncRes?.notesCleared) bonusNotesCleared = true;
       } catch (bonusErr) {
         console.warn("Employee save -> one-off bonus sync warning:", bonusErr?.message);
       }
@@ -1482,7 +1521,7 @@ export async function saveSalaryForecastOverrideDirect({
       ? nbMeta.salaries_rollups.salaryIncreaseRules
       : [];
     if (liveRules.length > 0) {
-      await syncLiveSalaryIncreaseRulesToEmployees_({
+      const ruleRes = await syncLiveSalaryIncreaseRulesToEmployees_({
         supabase,
         sbCtx,
         employees: [updatedEmpRow],
@@ -1491,6 +1530,24 @@ export async function saveSalaryForecastOverrideDirect({
         tki,
         targetEmployeeIds: [updatedEmpRow.id],
       });
+      if (ruleRes?.adjNotesChanged) notesChanged = true;
+    } else {
+      try {
+        const { syncEmployeeTemporaryAdjustmentsToEmployees_ } = await import("./employeeAdjustmentsService.js");
+        const adjRes = await syncEmployeeTemporaryAdjustmentsToEmployees_({
+          supabase,
+          sbCtx,
+          employees: [updatedEmpRow],
+          rules: liveRules,
+          ymLookups,
+          tki,
+          targetEmployeeIds: [updatedEmpRow.id],
+          targetYms: updatedMonths,
+        });
+        if (adjRes?.notesChanged) notesChanged = true;
+      } catch (adjErr) {
+        console.warn("Forecast reset -> temporary adjustment resync warning:", adjErr?.message);
+      }
     }
     if (bonusMonthsToResync.length > 0) {
       try {
@@ -2009,7 +2066,11 @@ export async function saveSalaryActualsBatchDirect({
     if (!isClear) {
       settledEmpIds.push(existing.id);
       if (cellNotes[String(startColIdx)]) {
-        const stripped = stripManagedBonusNoteLines(cellNotes[String(startColIdx)]);
+        let stripped = stripManagedBonusNoteLines(cellNotes[String(startColIdx)]);
+        try {
+          const { stripManagedAdjustmentNoteLines } = await import("./employeeAdjustmentsService.js");
+          stripped = stripManagedAdjustmentNoteLines(stripped);
+        } catch {}
         if (stripped !== String(cellNotes[String(startColIdx)])) {
           bonusNotesCleared = true;
           if (stripped) cellNotes[String(startColIdx)] = stripped;

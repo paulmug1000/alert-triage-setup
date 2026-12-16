@@ -203,16 +203,40 @@ function isBothSidesAutoIgnored_(dashList, crmList, fieldKey) {
   return isRuleAutoIgnore_(dashRule) && isRuleAutoIgnore_(crmRule);
 }
 
+function hasExplicitCrmFieldMappings_(crmFieldMappings) {
+  if (!crmFieldMappings || typeof crmFieldMappings !== "object") return false;
+  return Array.isArray(crmFieldMappings)
+    ? crmFieldMappings.length > 0
+    : Object.keys(crmFieldMappings).length > 0;
+}
+
+function getFieldMappingEntry_(crmFieldMappings, key) {
+  if (!crmFieldMappings || typeof crmFieldMappings !== "object") return null;
+  if (Array.isArray(crmFieldMappings)) {
+    return crmFieldMappings.find((m) => m && m.key === key) || null;
+  }
+  return crmFieldMappings[key] || null;
+}
+
+export function extractCrmFieldMappingsFromTki(tki) {
+  if (!tki || typeof tki !== "object") return null;
+  const direct = tki.crm_field_mappings;
+  if (hasExplicitCrmFieldMappings_(direct)) return direct;
+  const legacy = tki.automation_config?.crm?.fieldMappings;
+  if (hasExplicitCrmFieldMappings_(legacy)) return legacy;
+  return null;
+}
+
 function hasMapping_(crmFieldMappings, key) {
-  if (!crmFieldMappings || typeof crmFieldMappings !== "object") return true;
-  const entry = crmFieldMappings[key];
+  if (!hasExplicitCrmFieldMappings_(crmFieldMappings)) return true;
+  const entry = getFieldMappingEntry_(crmFieldMappings, key);
   if (!entry || typeof entry !== "object") return false;
   return String(entry.crmField || "").trim() !== "";
 }
 
 function isProjectRetainerLocked_(crmFieldMappings) {
-  if (!crmFieldMappings || typeof crmFieldMappings !== "object") return true;
-  const entry = crmFieldMappings.projectRetainer;
+  if (!hasExplicitCrmFieldMappings_(crmFieldMappings)) return true;
+  const entry = getFieldMappingEntry_(crmFieldMappings, "projectRetainer");
   if (!entry || typeof entry !== "object") return false;
   if (String(entry.crmField || "").trim() !== "") return true;
   const fmt = String(entry.formatRule || "").trim().toLowerCase();

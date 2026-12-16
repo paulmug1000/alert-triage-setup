@@ -20,6 +20,7 @@ import Spinner from "../../components/Spinner";
 import { PulseNotesProvider } from "../../contexts/PulseNotesContext";
 import { PulseCompareProvider } from "../../contexts/PulseCompareContext";
 import { PortalHelpProvider } from "../../contexts/PortalHelpContext";
+import { PortalJobModalProvider } from "../../contexts/PortalJobModalContext";
 import {
   normalizePortalViewSlug,
   buildPortalViewSwitchUrl,
@@ -262,6 +263,9 @@ export default function PortalPage({
     const prevView = activeViewRef.current;
     const nextView = normalizePortalViewSlug(nextViewRaw);
     setActiveView(nextView);
+    if (nextView === "jobs") {
+      setJobModalTarget(null);
+    }
     if (nextView === "help" && prevView !== "help") {
       setHelpInitialTarget((prev) => ({ articleId: "", categoryId: "", nonce: prev.nonce + 1 }));
     }
@@ -360,7 +364,7 @@ export default function PortalPage({
   // Budget Views data state (Budget Overview, Budget Variance)
   const [budgetData, setBudgetData] = useState(null);
   const [commissionsActivatedLocal, setCommissionsActivatedLocal] = useState(false);
-  const [commissionsJobModalTarget, setCommissionsJobModalTarget] = useState(null);
+  const [jobModalTarget, setJobModalTarget] = useState(null);
   const [commissionsReloadTick, setCommissionsReloadTick] = useState(0);
   const [loadingBudget, setLoadingBudget] = useState(false);
   const [budgetError, setBudgetError] = useState(null);
@@ -1471,7 +1475,7 @@ export default function PortalPage({
     setLoadingInvoices(false);
     setInvoicesError(null);
     setCommissionsActivatedLocal(false);
-    setCommissionsJobModalTarget(null);
+    setJobModalTarget(null);
 
     inFlightDirectCostsClientIdRef.current = null;
     directCostsLoadingVisibleRef.current = false;
@@ -1597,7 +1601,7 @@ export default function PortalPage({
     setLoadingInvoices(false);
     setInvoicesError(null);
     setCommissionsActivatedLocal(false);
-    setCommissionsJobModalTarget(null);
+    setJobModalTarget(null);
 
     inFlightDirectCostsClientIdRef.current = null;
     directCostsLoadingVisibleRef.current = false;
@@ -1640,6 +1644,95 @@ export default function PortalPage({
     }
     return null;
   }, [selectedClient?.clientName, selectedClient?.clientId]);
+
+  const resolveJobSearchInfo = useCallback((jobObj) => {
+    if (!jobObj || typeof jobObj !== "object") {
+      return { query: "", isZeroPct: false };
+    }
+    const isVarRet = Boolean(jobObj.isVariableRetainer || jobObj.isVariableRetainerSeries);
+    const cleanClient = String(jobObj.client || jobObj.customerName || "").trim();
+    const rawName = String(jobObj.seriesName || jobObj.jobName || jobObj.name || "").trim();
+    const cleanName = isVarRet
+      ? rawName.replace(/\s*-\s*[A-Za-z]{3}\s+\d{4}$/, "").trim()
+      : rawName;
+    let query = "";
+    if (cleanClient && cleanName && !cleanName.toLowerCase().includes(cleanClient.toLowerCase())) {
+      query = `${cleanClient} ${cleanName}`;
+    } else {
+      query = cleanName || cleanClient || String(jobObj.projectCode || "").trim();
+    }
+    query = query.trim().slice(0, 120);
+
+    const rawStage = String(jobObj.type || jobObj.stage || "").trim().toLowerCase();
+    const isPipeline = rawStage === "pipeline";
+    let isZeroPct = Boolean(jobObj.isZeroPercent);
+    if (!isZeroPct && isPipeline) {
+      const likVal =
+        typeof jobObj.likelihoodNum === "number" && !Number.isNaN(jobObj.likelihoodNum)
+          ? jobObj.likelihoodNum
+          : parseFloat(String(jobObj.likelihood ?? "").replace(/[%,\s]/g, ""));
+      if (Number.isFinite(likVal) && Math.abs(likVal) < 0.001) {
+        isZeroPct = true;
+      }
+    }
+    return { query, isZeroPct };
+  }, []);
+
+  const buildViewInJobsHref = useCallback(
+    (jobObj) => {
+      const { query, isZeroPct } = resolveJobSearchInfo(jobObj);
+      const p = new URLSearchParams();
+      if (selectedClient?.clientName) {
+        p.set("client", selectedClient.clientName);
+      }
+      p.set("view", "jobs");
+      p.set("period", "all");
+      if (query) p.set("q", query);
+      if (isZeroPct) p.set("zeroPct", "1");
+      const qs = p.toString();
+      return `/pulse${qs ? `?${qs}` : ""}`;
+    },
+    [resolveJobSearchInfo, selectedClient?.clientName]
+  );
+
+  const navigateToJobsScreen = useCallback(
+    (jobObj) => {
+      setJobModalTarget(null);
+      const { query, isZeroPct } = resolveJobSearchInfo(jobObj);
+      if (typeof window !== "undefined") {
+        try {
+          const baseUrl = buildPortalViewSwitchUrl(
+            window.location.pathname,
+            window.location.search,
+            "jobs",
+            { stripViewParams: true }
+          );
+          const u = new URL(baseUrl, window.location.origin);
+          u.searchParams.set("period", "all");
+          if (query) u.searchParams.set("q", query);
+          if (isZeroPct) u.searchParams.set("zeroPct", "1");
+          window.history.pushState({ view: "jobs" }, "", `${u.pathname}${u.search}`);
+        } catch { }
+      }
+      setActiveView("jobs");
+    },
+    [resolveJobSearchInfo]
+  );
+
+  const openJobModal = useCallback(
+    (jobTarget = null) => {
+      const activeClient = selectedClientRef.current;
+      if (!jobTarget || !activeClient?.clientId) return;
+      if (!dataStateRef.current?.keyData && !dataStateRef.current?.loadingKeyData) {
+        fetchKeyData(activeClient, false);
+      }
+      setJobModalTarget({
+        ...jobTarget,
+        requestKey: `${Date.now()}_${Math.random()}`,
+      });
+    },
+    [fetchKeyData]
+  );
 
   useEffect(() => {
     if (oauthEvent?.status === "success" && selectedClient?.clientName) {
@@ -2043,6 +2136,10 @@ export default function PortalPage({
         onSelectView={handleSelectView}
         onOpenHelpCentre={handleOpenPortalHelpCentre}
       >
+      <PortalJobModalProvider
+        openJobModal={openJobModal}
+        buildViewInJobsHref={buildViewInJobsHref}
+      >
       <PortalShell
         clientName={resolvedHeaderClientName}
         clients={clients}
@@ -2398,104 +2495,23 @@ export default function PortalPage({
               )}
 
               {activeView === "commissions" && !isSeniorRestricted && (
-                <>
-                  <PortalCommissionsView
-                    key={selectedClient?.clientId || "commissions"}
-                    clientName={selectedClient?.clientName || "Client"}
-                    clientId={selectedClient?.clientId}
-                    currencySymbol={currencySymbol}
-                    thousandsSeparator={thousandsSeparator}
-                    isReadOnly={isReadOnly}
-                    isSeniorRestricted={isSeniorRestricted}
-                    isSysAdmin={Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin"))}
-                    externalReloadTick={commissionsReloadTick}
-                    onNavigateToJob={(jobTarget = {}) => {
-                      if (selectedClient && !keyData && !loadingKeyData) {
-                        fetchKeyData(selectedClient, false);
-                      }
-                      setCommissionsJobModalTarget({
-                        ...jobTarget,
-                        requestKey: `${Date.now()}_${Math.random()}`,
-                      });
-                    }}
-                    onCommissionsChanged={() => {
-                      setCommissionsActivatedLocal(true);
-                      handleRefreshKeyData();
-                      if (selectedClient) fetchPayload(selectedClient, true);
-                    }}
-                  />
-                  {commissionsJobModalTarget && (
-                    <PortalJobsView
-                      modalOnly={true}
-                      externalOpenJobTarget={commissionsJobModalTarget}
-                      onCloseExternalJobModal={() => setCommissionsJobModalTarget(null)}
-                      clientName={selectedClient?.clientName || "Client"}
-                      clientId={selectedClient?.clientId}
-                      data={keyData}
-                      currencySymbol={currencySymbol}
-                      thousandsSeparator={thousandsSeparator}
-                      isLoading={loadingKeyData}
-                      error={keyDataError}
-                      onRefresh={() => {
-                        handleRefreshKeyData();
-                        setCommissionsReloadTick((t) => t + 1);
-                      }}
-                      onAfterCrmSync={handleAfterCrmSync}
-                      onNavigateToInvoice={(invRef) => {
-                        setCommissionsJobModalTarget(null);
-                        if (typeof window !== "undefined") {
-                          try {
-                            const baseUrl = buildPortalViewSwitchUrl(
-                              window.location.pathname,
-                              window.location.search,
-                              "invoices",
-                              { stripViewParams: true }
-                            );
-                            const u = new URL(baseUrl, window.location.origin);
-                            u.searchParams.set("period", "all");
-                            u.searchParams.set("prePulse", "1");
-                            const cleanRef = String(invRef || "").replace(/^['#]+/, "").trim();
-                            if (cleanRef) u.searchParams.set("q", cleanRef);
-                            window.history.pushState({ view: "invoices" }, "", `${u.pathname}${u.search}`);
-                          } catch { }
-                        }
-                        setActiveView("invoices");
-                      }}
-                      isPassThroughMode={isPassThroughMode}
-                      onNavigateToDirectCost={(searchQuery) => {
-                        setCommissionsJobModalTarget(null);
-                        const targetView = isPassThroughMode ? "passthrough" : "contractors";
-                        if (typeof window !== "undefined") {
-                          try {
-                            const baseUrl = buildPortalViewSwitchUrl(
-                              window.location.pathname,
-                              window.location.search,
-                              targetView,
-                              { stripViewParams: true }
-                            );
-                            const u = new URL(baseUrl, window.location.origin);
-                            if (targetView === "contractors") u.searchParams.set("mode", "jobs");
-                            u.searchParams.set("period", "all");
-                            u.searchParams.set("prePulse", "1");
-                            const cleanQ = String(searchQuery || "").trim();
-                            if (cleanQ) u.searchParams.set("q", cleanQ);
-                            window.history.pushState({ view: targetView }, "", `${u.pathname}${u.search}`);
-                          } catch { }
-                        }
-                        setActiveView(targetView);
-                      }}
-                      isReadOnly={isReadOnly}
-                      isSeniorRestricted={isSeniorRestricted}
-                      commissionsEnabled={commissionsEnabled}
-                      onCommissionsChanged={() => {
-                        setCommissionsActivatedLocal(true);
-                        setCommissionsReloadTick((t) => t + 1);
-                        handleRefreshKeyData();
-                        if (selectedClient) fetchPayload(selectedClient, true);
-                      }}
-                    />
-                  )}
-                </>
+                <PortalCommissionsView
+                  key={selectedClient?.clientId || "commissions"}
+                  clientName={selectedClient?.clientName || "Client"}
+                  clientId={selectedClient?.clientId}
+                  currencySymbol={currencySymbol}
+                  thousandsSeparator={thousandsSeparator}
+                  isReadOnly={isReadOnly}
+                  isSeniorRestricted={isSeniorRestricted}
+                  isSysAdmin={Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin"))}
+                  externalReloadTick={commissionsReloadTick}
+                  onNavigateToJob={(jobTarget = {}) => openJobModal(jobTarget)}
+                  onCommissionsChanged={() => {
+                    setCommissionsActivatedLocal(true);
+                    handleRefreshKeyData();
+                    if (selectedClient) fetchPayload(selectedClient, true);
+                  }}
+                />
               )}
 
               {activeView === "nbtofind" && (
@@ -2648,7 +2664,82 @@ export default function PortalPage({
           )}
         </>
         </ErrorBoundary>
+        {jobModalTarget && selectedClient && (
+          <PortalJobsView
+            key={`jobModal:${selectedClient.clientId}`}
+            modalOnly={true}
+            externalOpenJobTarget={jobModalTarget}
+            onCloseExternalJobModal={() => setJobModalTarget(null)}
+            onViewInJobs={navigateToJobsScreen}
+            getViewInJobsHref={buildViewInJobsHref}
+            clientName={selectedClient?.clientName || "Client"}
+            clientId={selectedClient?.clientId}
+            data={keyData}
+            currencySymbol={currencySymbol}
+            thousandsSeparator={thousandsSeparator}
+            isLoading={loadingKeyData}
+            error={keyDataError}
+            onRefresh={() => {
+              handleRefreshKeyData();
+              setCommissionsReloadTick((t) => t + 1);
+            }}
+            onAfterCrmSync={handleAfterCrmSync}
+            onNavigateToInvoice={(invRef) => {
+              setJobModalTarget(null);
+              if (typeof window !== "undefined") {
+                try {
+                  const baseUrl = buildPortalViewSwitchUrl(
+                    window.location.pathname,
+                    window.location.search,
+                    "invoices",
+                    { stripViewParams: true }
+                  );
+                  const u = new URL(baseUrl, window.location.origin);
+                  u.searchParams.set("period", "all");
+                  u.searchParams.set("prePulse", "1");
+                  const cleanRef = String(invRef || "").replace(/^['#]+/, "").trim();
+                  if (cleanRef) u.searchParams.set("q", cleanRef);
+                  window.history.pushState({ view: "invoices" }, "", `${u.pathname}${u.search}`);
+                } catch { }
+              }
+              setActiveView("invoices");
+            }}
+            isPassThroughMode={isPassThroughMode}
+            onNavigateToDirectCost={(searchQuery) => {
+              setJobModalTarget(null);
+              const targetView = isPassThroughMode ? "passthrough" : "contractors";
+              if (typeof window !== "undefined") {
+                try {
+                  const baseUrl = buildPortalViewSwitchUrl(
+                    window.location.pathname,
+                    window.location.search,
+                    targetView,
+                    { stripViewParams: true }
+                  );
+                  const u = new URL(baseUrl, window.location.origin);
+                  if (targetView === "contractors") u.searchParams.set("mode", "jobs");
+                  u.searchParams.set("period", "all");
+                  u.searchParams.set("prePulse", "1");
+                  const cleanQ = String(searchQuery || "").trim();
+                  if (cleanQ) u.searchParams.set("q", cleanQ);
+                  window.history.pushState({ view: targetView }, "", `${u.pathname}${u.search}`);
+                } catch { }
+              }
+              setActiveView(targetView);
+            }}
+            isReadOnly={isReadOnly}
+            isSeniorRestricted={isSeniorRestricted}
+            commissionsEnabled={commissionsEnabled}
+            onCommissionsChanged={() => {
+              setCommissionsActivatedLocal(true);
+              setCommissionsReloadTick((t) => t + 1);
+              handleRefreshKeyData();
+              if (selectedClient) fetchPayload(selectedClient, true);
+            }}
+          />
+        )}
       </PortalShell>
+      </PortalJobModalProvider>
       </PortalHelpProvider>
       </PulseCompareProvider>
       </PulseNotesProvider>

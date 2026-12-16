@@ -6,7 +6,22 @@ import { DeepDiveEngine, buildDeepDiveData, getDeepDiveType, parseMoney, formatM
 import { downloadCsv } from "../../utils/helpers";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
+import { usePortalJobModal } from "../../contexts/PortalJobModalContext";
 import { buildScreenNoteKey } from "../../utils/pulseNotesKeys";
+
+const breakdownJobLinkBtnStyle = {
+  background: "none",
+  border: "none",
+  padding: 0,
+  margin: 0,
+  font: "inherit",
+  color: "#0047AB",
+  textAlign: "left",
+  cursor: "pointer",
+  textDecoration: "underline",
+  textDecorationColor: "rgba(0, 71, 171, 0.32)",
+  textUnderlineOffset: "2px",
+};
 import {
   readPortalSearchParams,
   syncPortalViewParams,
@@ -109,6 +124,7 @@ export default function PerformanceBreakdownView({
   const [sortBy, setSortBy] = useState("name_asc"); // "name_asc" | "amount_desc"
   const [openAccordions, setOpenAccordions] = useState({});
   const { openNotes, getEntitySummary } = usePulseNotes();
+  const { openJobModal } = usePortalJobModal();
   const popstateTick = usePortalPopstateTick();
   const hydrateKey = String(popstateTick);
   const [urlHydratedKey, setUrlHydratedKey] = useState("");
@@ -739,7 +755,21 @@ export default function PerformanceBreakdownView({
                                   </div>
                                   {item.jobLabel && (
                                     <div style={{ fontSize: "12px", color: "#475569", fontWeight: 400, marginTop: "1px" }}>
-                                      {item.jobLabel}
+                                      {item.jobTarget && openJobModal ? (
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            openJobModal(item.jobTarget);
+                                          }}
+                                          title="Open job details"
+                                          style={breakdownJobLinkBtnStyle}
+                                        >
+                                          {item.jobLabel}
+                                        </button>
+                                      ) : (
+                                        item.jobLabel
+                                      )}
                                     </div>
                                   )}
                                   {item.detail && (
@@ -986,10 +1016,45 @@ export default function PerformanceBreakdownView({
                           <strong style={{ fontWeight: 700 }}>{item.vendor || item.name}</strong>
                           {item.jobLabel && (
                             <div style={{ fontSize: "12.5px", color: "#475569", marginTop: "2px" }}>
-                              {item.jobLabel}
+                              {item.jobTarget && openJobModal ? (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openJobModal(item.jobTarget);
+                                  }}
+                                  title="Open job details"
+                                  style={breakdownJobLinkBtnStyle}
+                                >
+                                  {item.jobLabel}
+                                </button>
+                              ) : (
+                                item.jobLabel
+                              )}
                             </div>
                           )}
                         </>
+                      ) : item.jobTarget && openJobModal ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openJobModal(item.jobTarget);
+                          }}
+                          title="Open job details"
+                          style={breakdownJobLinkBtnStyle}
+                        >
+                          {item.client ? (
+                            <>
+                              <strong style={{ fontWeight: 700 }}>{item.client}</strong>
+                              {(item.name || item.jobName) && (
+                                <span style={{ fontWeight: 500 }}> – {item.jobName || item.name}</span>
+                              )}
+                            </>
+                          ) : (
+                            <strong style={{ fontWeight: 700 }}>{item.name || item.jobName}</strong>
+                          )}
+                        </button>
                       ) : item.client ? (
                         <>
                           <strong style={{ fontWeight: 700 }}>{item.client}</strong>

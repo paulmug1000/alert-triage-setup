@@ -6,7 +6,22 @@ import { DeepDiveSkeleton } from "../Skeleton";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import PulseCompareTrigger from "./PulseCompareTrigger";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
+import { usePortalJobModal } from "../../contexts/PortalJobModalContext";
 import { useModalEscape } from "../../hooks/useModalEscape";
+
+const jobLinkBtnStyle = {
+  background: "none",
+  border: "none",
+  padding: 0,
+  margin: 0,
+  font: "inherit",
+  color: "#0047AB",
+  textAlign: "left",
+  cursor: "pointer",
+  textDecoration: "underline",
+  textDecorationColor: "rgba(0, 71, 171, 0.32)",
+  textUnderlineOffset: "2px",
+};
 
 export default function DeepDivePopover({
   isOpen,
@@ -22,8 +37,16 @@ export default function DeepDivePopover({
   isLoading = false,
   noteTarget = null,
   compareSnapshot = null,
+  disableJobLinks = false,
 }) {
   const { openNotes, getEntitySummary } = usePulseNotes();
+  const { openJobModal } = usePortalJobModal();
+  const canLinkJob = (item) => Boolean(!disableJobLinks && typeof openJobModal === "function" && item?.jobTarget);
+  const handleOpenJob = (e, jobTarget) => {
+    e.stopPropagation();
+    onClose?.();
+    openJobModal?.(jobTarget);
+  };
   const noteSum = noteTarget?.entityKey ? getEntitySummary(noteTarget.entityKey) : null;
   const popoverRef = useRef(null);
   const openWidthRef = useRef(typeof window !== "undefined" ? window.innerWidth : 0);
@@ -493,7 +516,18 @@ export default function DeepDivePopover({
                                   </div>
                                   {item.jobLabel && (
                                     <div style={{ fontSize: "11.5px", color: "#475569", fontWeight: 400, marginTop: "1px" }}>
-                                      {item.jobLabel}
+                                      {canLinkJob(item) ? (
+                                        <button
+                                          type="button"
+                                          onClick={(e) => handleOpenJob(e, item.jobTarget)}
+                                          title="Open job details"
+                                          style={jobLinkBtnStyle}
+                                        >
+                                          {item.jobLabel}
+                                        </button>
+                                      ) : (
+                                        item.jobLabel
+                                      )}
                                     </div>
                                   )}
                                   {item.detail && (
@@ -892,6 +926,22 @@ export default function DeepDivePopover({
                             <span style={{ fontWeight: 600, color: "#0f172a" }}>
                               {item.vendor || item.name}
                             </span>
+                          ) : canLinkJob(item) ? (
+                            <button
+                              type="button"
+                              onClick={(e) => handleOpenJob(e, item.jobTarget)}
+                              title="Open job details"
+                              style={jobLinkBtnStyle}
+                            >
+                              {item.client && item.client !== item.name ? (
+                                <>
+                                  <span style={{ fontWeight: 600 }}>{item.client}</span>
+                                  <span style={{ fontWeight: 500 }}> – {item.name}</span>
+                                </>
+                              ) : (
+                                item.name
+                              )}
+                            </button>
                           ) : item.client && item.client !== item.name ? (
                             <span>
                               <span style={{ fontWeight: 600, color: "#0f172a" }}>{item.client}</span>
@@ -905,7 +955,18 @@ export default function DeepDivePopover({
 
                         {item.isDirectCost && item.jobLabel && (
                           <div style={{ color: "#475569", fontSize: "11.5px", marginTop: "2px", lineHeight: 1.35 }}>
-                            {item.jobLabel}
+                            {canLinkJob(item) ? (
+                              <button
+                                type="button"
+                                onClick={(e) => handleOpenJob(e, item.jobTarget)}
+                                title="Open job details"
+                                style={jobLinkBtnStyle}
+                              >
+                                {item.jobLabel}
+                              </button>
+                            ) : (
+                              item.jobLabel
+                            )}
                             {item.billDesc && item.billDesc !== item.vendor && item.billDesc !== item.jobLabel && (
                               <span style={{ color: "#64748b" }}> • {item.billDesc}</span>
                             )}

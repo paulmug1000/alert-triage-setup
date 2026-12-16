@@ -1445,6 +1445,7 @@ export default function BudgetView({
                         thousandsSeparator={thousandsSeparator}
                         isLoading={Boolean(isLoading && !data?.breakdown)}
                         compareApi={compareApi}
+                        disableJobLinks={true}
                         buildSubCompareSnapshot={(node, mIdx, rawVal) => {
                           const pLbl =
                             mIdx === -1
@@ -1484,6 +1485,7 @@ export default function BudgetView({
         isLoading={Boolean(activePopover?.isLoading)}
         noteTarget={null}
         compareSnapshot={activePopover?.compareSnapshot || null}
+        disableJobLinks={true}
       />
 
       <style jsx>{`

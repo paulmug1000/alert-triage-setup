@@ -18,6 +18,7 @@ import {
   resolvePositionalCrmHeaders,
   transformCrmRows,
 } from "../utils/crmPreviewHelpers";
+import { normalizeMaternityPolicy } from "../utils/salaryAdjustmentCore";
 
 const SECTIONS = [
   { id: "main", label: "Main", icon: "🏢", adminOnly: true },
@@ -3137,6 +3138,164 @@ export default function ClientSettingsView({
                           Remaining Employment Allowance brought forward at the start of FY1 if the financial year does not start in April.
                         </div>
                       </div>
+
+                      <div data-setting-id="setting-main-smallEmployersReliefEligible" style={settingHighlightStyle("setting-main-smallEmployersReliefEligible")}>
+                        <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>
+                          <span>Eligible for Small Employers&apos; Relief?</span>
+                          {renderAdminNote("main.smallEmployersReliefEligible")}
+                        </label>
+                        <select
+                          value={settings.main?.smallEmployersReliefEligible === "Yes" || settings.main?.smallEmployersReliefEligible === true ? "Yes" : "No"}
+                          onChange={(e) => updateSettingsField(prev => ({ ...prev, main: { ...prev.main, smallEmployersReliefEligible: e.target.value } }))}
+                          style={{ width: "100%", padding: "8px 12px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", boxSizing: "border-box" }}
+                        >
+                          {YES_NO_OPTIONS.map(opt => (
+                            <option key={opt} value={opt}>{opt}</option>
+                          ))}
+                        </select>
+                        <div style={{ fontSize: "11px", color: "#64748b", marginTop: "4px", lineHeight: 1.35 }}>
+                          Standard HMRC statutory pay recovery is 92%. Eligible small employers (prior-year Class 1 NICs £45,000 or less) recover 108.5% (109% from 6 April 2026).
+                        </div>
+                      </div>
+
+                      {(() => {
+                        const pol = normalizeMaternityPolicy(settings.main?.defaultMaternityPolicy);
+                        const updateMatPolicy = (patch) => {
+                          const next = normalizeMaternityPolicy({ ...pol, ...patch });
+                          updateSettingsField((prev) => ({
+                            ...prev,
+                            main: { ...prev.main, defaultMaternityPolicy: next },
+                          }));
+                        };
+                        return (
+                          <div
+                            data-setting-id="setting-main-defaultMaternityPolicy"
+                            style={{ ...settingHighlightStyle("setting-main-defaultMaternityPolicy"), gridColumn: "1 / -1", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "12px" }}
+                          >
+                            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px", marginBottom: pol.enabled ? "10px" : "4px" }}>
+                              <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "6px" }}>
+                                <span>Default enhanced maternity policy</span>
+                                {renderAdminNote("main.defaultMaternityPolicy")}
+                              </label>
+                              <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", color: "#334155", cursor: "pointer", fontWeight: 500 }}>
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(pol.enabled)}
+                                  onChange={(e) => {
+                                    if (e.target.checked) {
+                                      updateMatPolicy({
+                                        enabled: true,
+                                        schemeMode: "enhanced",
+                                        enhancedTiers: pol.enhancedTiers.length > 0 ? pol.enhancedTiers : [{ weeks: 12, payPct: 100, includesStatutory: true }],
+                                      });
+                                    } else {
+                                      updateMatPolicy({
+                                        enabled: false,
+                                        schemeMode: "statutory",
+                                        enhancedTiers: [],
+                                      });
+                                    }
+                                  }}
+                                />
+                                Enable enhanced company maternity pay by default
+                              </label>
+                            </div>
+                            <div style={{ fontSize: "11px", color: "#64748b", marginBottom: pol.enabled ? "10px" : "0", lineHeight: 1.35 }}>
+                              Optional client default policy applied when adding maternity leave with &ldquo;Use client default policy&rdquo;.
+                            </div>
+                            {pol.enabled && (
+                              <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                                {pol.enhancedTiers.map((tier, tIdx) => (
+                                  <div key={tIdx} style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                                    <span style={{ fontSize: "11.5px", color: "#475569", minWidth: "44px" }}>Tier {tIdx + 1}:</span>
+                                    <input
+                                      type="number"
+                                      min="1"
+                                      max="52"
+                                      step="1"
+                                      value={tier.weeks}
+                                      onChange={(e) => {
+                                        const nextTiers = pol.enhancedTiers.map((t, i) => (i === tIdx ? { ...t, weeks: Math.max(1, Math.min(52, Number(e.target.value) || 1)) } : t));
+                                        updateMatPolicy({ schemeMode: "enhanced", enhancedTiers: nextTiers });
+                                      }}
+                                      style={{ width: "68px", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px" }}
+                                    />
+                                    <span style={{ fontSize: "11.5px", color: "#475569" }}>weeks at</span>
+                                    <input
+                                      type="number"
+                                      min="0"
+                                      max="200"
+                                      step="1"
+                                      value={tier.payPct}
+                                      onChange={(e) => {
+                                        const nextTiers = pol.enhancedTiers.map((t, i) => (i === tIdx ? { ...t, payPct: Math.max(0, Math.min(200, Number(e.target.value) || 0)) } : t));
+                                        updateMatPolicy({ schemeMode: "enhanced", enhancedTiers: nextTiers });
+                                      }}
+                                      style={{ width: "68px", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px" }}
+                                    />
+                                    <span style={{ fontSize: "11.5px", color: "#475569" }}>% of normal pay</span>
+                                    <label style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "11px", color: "#475569", cursor: "pointer" }}>
+                                      <input
+                                        type="checkbox"
+                                        checked={tier.includesStatutory !== false}
+                                        onChange={(e) => {
+                                          const nextTiers = pol.enhancedTiers.map((t, i) => (i === tIdx ? { ...t, includesStatutory: e.target.checked } : t));
+                                          updateMatPolicy({ schemeMode: "enhanced", enhancedTiers: nextTiers });
+                                        }}
+                                      />
+                                      Inclusive of SMP
+                                    </label>
+                                    {pol.enhancedTiers.length > 1 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => updateMatPolicy({ schemeMode: "enhanced", enhancedTiers: pol.enhancedTiers.filter((_, i) => i !== tIdx) })}
+                                        style={{ padding: "3px 8px", borderRadius: "4px", border: "1px solid #fca5a5", background: "#fff", color: "#b91c1c", fontSize: "11px", cursor: "pointer" }}
+                                      >
+                                        Remove
+                                      </button>
+                                    )}
+                                  </div>
+                                ))}
+                                <div style={{ display: "flex", alignItems: "center", gap: "16px", flexWrap: "wrap", marginTop: "2px" }}>
+                                  {pol.enhancedTiers.length < 4 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => updateMatPolicy({ schemeMode: "enhanced", enhancedTiers: [...pol.enhancedTiers, { weeks: 12, payPct: 50, includesStatutory: true }] })}
+                                      style={{ padding: "4px 10px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#fff", color: "#1e293b", fontSize: "11.5px", fontWeight: 600, cursor: "pointer" }}
+                                    >
+                                      + Add tier
+                                    </button>
+                                  )}
+                                  <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "11.5px", color: "#334155", cursor: "pointer" }}>
+                                    <input
+                                      type="checkbox"
+                                      checked={pol.erPensionOnNormalPayDuringPaidLeave !== false}
+                                      onChange={(e) => updateMatPolicy({ erPensionOnNormalPayDuringPaidLeave: e.target.checked })}
+                                    />
+                                    Employer pension on normal pre-leave pay during paid weeks
+                                  </label>
+                                  <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "11.5px", color: "#334155", cursor: "pointer" }}>
+                                    <input
+                                      type="checkbox"
+                                      checked={Boolean(pol.continuePensionDuringUnpaidLeave)}
+                                      onChange={(e) => updateMatPolicy({ continuePensionDuringUnpaidLeave: e.target.checked })}
+                                    />
+                                    Continue employer pension during unpaid weeks
+                                  </label>
+                                  <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "11.5px", color: "#334155", cursor: "pointer" }}>
+                                    <input
+                                      type="checkbox"
+                                      checked={pol.applyPayRisesDuringLeave !== false}
+                                      onChange={(e) => updateMatPolicy({ applyPayRisesDuringLeave: e.target.checked })}
+                                    />
+                                    Recalculate pay on planned salary increases during leave
+                                  </label>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
 
                       <div data-setting-id="setting-main-contractorsHandling" style={settingHighlightStyle("setting-main-contractorsHandling")}>
                         <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>

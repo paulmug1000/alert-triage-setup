@@ -18,6 +18,7 @@ const {
   shiftBudgetDateByYears,
   filterSalaryIncreaseRulesForFy,
   resolveMakingUpCosPctForFy,
+  computeBudgetSectionCopyPlan,
 } = await import("../../utils/budgetCalcHelper.js");
 
 const { computeBudgetModel } = await import("../../services/calcEngine/outgoingsCalc.js");
@@ -27,12 +28,19 @@ const { reconstructBridgeInputsTabFromBundle } = await import(
   "../../services/sheetBridge/sheetBridgeTabReconstructor.js"
 );
 const { projectRelationalTabForBridge } = await import("../../services/sheetBridge/sheetBridgeProjector.js");
-const { copyBudgetSectionFromPrevFy, applyPullLatestEmployees, importBudgetFySpreadsheet, saveBudgetBatch } = await import(
+const {
+  previewCopyBudgetSectionFromPrevFy,
+  copyBudgetSectionFromPrevFy,
+  applyPullLatestEmployees,
+  importBudgetFySpreadsheet,
+  saveBudgetBatch,
+} = await import(
   "../../services/budgetPmaService.js"
 );
 const { formatCellForDisplay } = await import("../../services/utils/sheetValueUtils.js");
 const { previewPullBudgetSalaryIncreaseRules } = await import("../../services/salariesService.js");
 const { default: portalSalariesHandler } = await import("../../pages/api/portal/salaries.js");
+const { default: pmaBudgetHandler } = await import("../../pages/api/pma/budget.js");
 const { planOutboundTabProtectionRequests_ } = await import(
   "../../services/sheetBridge/sheetBridgeProtectionService.js"
 );
@@ -602,7 +610,7 @@ test("Cat115-4: copyBudgetSectionFromPrevFy clones employees/rules (leaver filte
     },
   });
 
-  // 1. Reject copying from empty FY3 into FY2 before any mutation
+  // 1. Reject copying from empty FY3 (FY28) or empty FY2 (FY27) into another FY using calendar FY labels before any mutation
   await assert.rejects(
     () =>
       copyBudgetSectionFromPrevFy({
@@ -613,7 +621,19 @@ test("Cat115-4: copyBudgetSectionFromPrevFy clones employees/rules (leaver filte
         targetFyIdx: 1,
         sourceFyIdx: 2,
       }),
-    (err) => err?.statusCode === 400 && /No employees found in FY3/.test(err.message)
+    (err) => err?.statusCode === 400 && /No employees found in FY28 to copy\./.test(err.message)
+  );
+  await assert.rejects(
+    () =>
+      copyBudgetSectionFromPrevFy({
+        clientName,
+        clientSheetId,
+        masterSheetId,
+        section: "salary",
+        targetFyIdx: 2,
+        sourceFyIdx: 1,
+      }),
+    (err) => err?.statusCode === 400 && /No employees found in FY27 to copy\./.test(err.message)
   );
 
   // 2. Copy employees FY1 -> FY2 (excluding Left Bob, copying & shifting rules +1 yr)
@@ -997,10 +1017,13 @@ test("Cat115-8: BudgetView, Modals, ExpensesModals, API routes & backfill CLI ca
   assert.ok(salaryModalsSrc.includes("export function CopyBudgetSectionModal"), "BudgetSalaryModals exports CopyBudgetSectionModal");
   assert.ok(salaryModalsSrc.includes("pullAvailableFys"), "SalaryIncreasesModal has FY selector state for Live Pull from budget");
   assert.ok(salaryModalsSrc.includes("Also copy planned salary increase rules"), "CopyBudgetSectionModal includes salary rule copy checkbox");
+  assert.ok(salaryModalsSrc.includes("preview_copy_budget_section_from_prev_fy"), "CopyBudgetSectionModal fetches preview_copy_budget_section_from_prev_fy");
+  assert.ok(salaryModalsSrc.includes("computeBudgetSectionCopyPlan"), "CopyBudgetSectionModal computes reactive copy plan");
 
   assert.ok(expenseModalsSrc.includes("getBudgetFyMetaCols(targetFyIdx, perFyListsEnabled)"), "computeBudgetExpenseBulkCopyPlan uses per-FY meta cols");
   assert.ok(expenseModalsSrc.includes("crossFy"), "computeBudgetExpenseBulkCopyPlan matches categories across FYs by normalized name");
 
+  assert.ok(apiBudgetSrc.includes('action === "preview_copy_budget_section_from_prev_fy"'), "API route supports preview_copy_budget_section_from_prev_fy");
   assert.ok(apiBudgetSrc.includes('action === "copy_budget_section_from_prev_fy"'), "API route supports copy_budget_section_from_prev_fy");
   assert.ok(apiBudgetSrc.includes('section === "salary" && !canViewSalariesAndDividends(sessionUser)'), "API gates salary copy behind canViewSalariesAndDividends");
   assert.ok(apiBudgetSrc.includes("budgetItemMetaByFyAndRow"), "API redacts budgetItemMetaByFyAndRow for restricted users");
@@ -1709,4 +1732,399 @@ test("Cat115-14: Bug C (_salaryRuleCells atomic cleanup) & Bug D (cleared employ
   assert.equal(nbAfter?.budget_rollups?._salaryRuleCells?.["58:27"], undefined, "FY2 rule cell 58:27 pruned");
   assert.equal(nbAfter?.budget_rollups?._prevSalaryRuleCells?.["58:27"], true, "FY2 rule cell 58:27 recorded in _prevSalaryRuleCells");
   assert.notEqual(nbAfter?.budget_rollups?._salaryRuleCells?.["58:42"], undefined, "FY3 rule cell 58:42 preserved");
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 15. READ-ONLY COPY SECTION PREVIEW, COPY PLAN PARITY & API PERMISSIONS
+// ─────────────────────────────────────────────────────────────────────────────
+test("Cat115-15: previewCopyBudgetSectionFromPrevFy, computeBudgetSectionCopyPlan, and /api/pma/budget preview contracts", async () => {
+  const stayId = makeSyntheticUuid(11570);
+  const leaverId = makeSyntheticUuid(11571);
+  const targetExistId = makeSyntheticUuid(11572);
+  const conId = makeSyntheticUuid(11573);
+  const expId = makeSyntheticUuid(11574);
+
+  const { clientId, clientName, masterSheetId, clientSheetId } = makePerFyTenantSetup({
+    clientIdNum: 11570,
+    clientName: "Cat115 Preview Copy Co",
+    budgetItems: [
+      {
+        id: stayId,
+        client_name: "Cat115 Preview Copy Co",
+        section: "salary",
+        sort_order: 58,
+        sheet_row_num: 58,
+        fy_start_ym: "2025-04",
+        name: "Stay Alice",
+        equiv_salary: 50000,
+        start_date: "1-Apr-24",
+        end_date: "",
+        delivery_pct: 1,
+        raw_scalars: { "0": "Stay Alice", "1": 50000, "2": "1-Apr-24", "3": "", "4": "100%" },
+      },
+      {
+        id: leaverId,
+        client_name: "Cat115 Preview Copy Co",
+        section: "salary",
+        sort_order: 59,
+        sheet_row_num: 59,
+        fy_start_ym: "2025-04",
+        name: "Left Bob",
+        equiv_salary: 40000,
+        start_date: "1-Apr-24",
+        end_date: "15-Dec-25",
+        delivery_pct: 0,
+        raw_scalars: { "0": "Left Bob", "1": 40000, "2": "1-Apr-24", "3": "15-Dec-25", "4": "0%" },
+      },
+      {
+        id: targetExistId,
+        client_name: "Cat115 Preview Copy Co",
+        section: "salary",
+        sort_order: 58,
+        sheet_row_num: 58,
+        fy_start_ym: "2026-04",
+        name: "Stay Alice",
+        equiv_salary: 52000,
+        start_date: "1-Apr-26",
+        end_date: "",
+        delivery_pct: 1,
+        raw_scalars: { "0": "Stay Alice", "1": 52000, "2": "1-Apr-26", "3": "", "4": "100%" },
+      },
+      {
+        id: conId,
+        client_name: "Cat115 Preview Copy Co",
+        section: "contractor",
+        sort_order: 126,
+        sheet_row_num: 126,
+        fy_start_ym: "2025-04",
+        name: "Subco A",
+        delivery_pct: 1,
+        monthly_values: { "6": 1500, "7": 1600 },
+        monthly_ym_values: { "2025-04": 1500, "2025-05": 1600 },
+        raw_scalars: { "0": "Subco A", "4": "100%" },
+      },
+      {
+        id: expId,
+        client_name: "Cat115 Preview Copy Co",
+        section: "expense",
+        sort_order: 150,
+        sheet_row_num: 150,
+        fy_start_ym: "2025-04",
+        name: "Rent",
+        delivery_pct: 0,
+        monthly_values: { "6": 2000, "7": 2000 },
+        monthly_ym_values: { "2025-04": 2000, "2025-05": 2000 },
+        raw_scalars: { "0": "Rent", "4": "0%" },
+      },
+    ],
+    rollups: {
+      perFyListsEnabled: true,
+      salaryIncreaseRules: [
+        {
+          id: "rule-all",
+          fyStartYm: "2025-04",
+          scope: "all",
+          excludedEmployeeIds: [stayId],
+          excludedSheetRows: [58],
+          excludedEmployeeNames: ["Stay Alice"],
+          adjustmentType: "pct",
+          value: 4,
+          effectiveDate: "1-Jul-25",
+          label: "Annual inflation",
+          enabled: true,
+        },
+        {
+          id: "rule-leaver",
+          fyStartYm: "2025-04",
+          scope: "employee",
+          employeeId: leaverId,
+          sheetRow: 59,
+          employeeName: "Left Bob",
+          adjustmentType: "fixed",
+          value: 2000,
+          effectiveDate: "1-Oct-25",
+          enabled: true,
+        },
+      ],
+    },
+  });
+
+  // 1) Salary preview resolves FY26/FY27/FY28 labels and strips sheet coordinates
+  const salPreview = await previewCopyBudgetSectionFromPrevFy({
+    clientName,
+    clientSheetId,
+    masterSheetId,
+    section: "salary",
+    targetFyIdx: 1,
+    sourceFyIdx: 0,
+  });
+  assert.equal(salPreview.success, true);
+  assert.equal(salPreview.sourceFyLabel, "FY26");
+  assert.equal(salPreview.targetFyLabel, "FY27");
+  assert.equal(salPreview.targetExistingCount, 1);
+  assert.equal(salPreview.sourceItems.length, 2);
+  assert.equal(salPreview.sourceItems[0].isHistoricalLeaver, false);
+  assert.equal(salPreview.sourceItems[0].existsInTarget, true);
+  assert.equal(salPreview.sourceItems[1].isHistoricalLeaver, true);
+  assert.equal(salPreview.sourceRules.length, 2);
+  assert.equal(salPreview.sourceRules[0].shiftedEffectiveDate, "1-Jul-26");
+  assert.equal(salPreview.availableSourceFys.length, 2);
+  assert.deepEqual(
+    salPreview.availableSourceFys.map((f) => ({ label: f.label, itemCount: f.itemCount, ruleCount: f.ruleCount })),
+    [
+      { label: "FY26", itemCount: 2, ruleCount: 2 },
+      { label: "FY28", itemCount: 0, ruleCount: 0 },
+    ]
+  );
+
+  // Assert zero sheet coordinates exposed in preview items or rules
+  for (const it of salPreview.sourceItems) {
+    assert.equal("sheetRow" in it, false);
+    assert.equal("sheet_row_num" in it, false);
+  }
+  for (const r of salPreview.sourceRules) {
+    assert.equal("sheetRow" in r, false);
+    assert.equal("excludedSheetRows" in r, false);
+  }
+
+  // 2) computeBudgetSectionCopyPlan matches every option combination
+  const planReplaceExclude = computeBudgetSectionCopyPlan({
+    ...salPreview,
+    excludeHistoricalLeavers: true,
+    copySalaryIncreaseRules: true,
+    replaceExisting: true,
+  });
+  assert.deepEqual(planReplaceExclude.itemsToCopy.map((i) => i.name), ["Stay Alice"]);
+  assert.deepEqual(planReplaceExclude.excludedLeavers.map((i) => i.name), ["Left Bob"]);
+  assert.equal(planReplaceExclude.rulesToCopy.length, 1);
+  assert.deepEqual(planReplaceExclude.rulesToCopy[0].remappedExcludedNames, ["Stay Alice"]);
+  assert.equal(planReplaceExclude.skippedRules.length, 1);
+  assert.equal(planReplaceExclude.skippedRules[0].skipReason, "employee_left");
+  assert.equal(planReplaceExclude.replacingExistingCount, 1);
+  assert.equal(planReplaceExclude.canCopy, true);
+
+  const planAddMissingExclude = computeBudgetSectionCopyPlan({
+    ...salPreview,
+    excludeHistoricalLeavers: true,
+    copySalaryIncreaseRules: true,
+    replaceExisting: false,
+  });
+  assert.equal(planAddMissingExclude.itemsToCopy.length, 0);
+  assert.equal(planAddMissingExclude.skippedExisting.length, 1);
+  assert.equal(planAddMissingExclude.skippedExisting[0].skipReason, "already_in_target");
+  assert.equal(planAddMissingExclude.canCopy, true, "All-employee rule still copies when checkbox checked");
+
+  const planAddMissingNoRules = computeBudgetSectionCopyPlan({
+    ...salPreview,
+    excludeHistoricalLeavers: true,
+    copySalaryIncreaseRules: false,
+    replaceExisting: false,
+  });
+  assert.equal(planAddMissingNoRules.canCopy, false);
+
+  const planIncludeLeavers = computeBudgetSectionCopyPlan({
+    ...salPreview,
+    excludeHistoricalLeavers: false,
+    copySalaryIncreaseRules: true,
+    replaceExisting: true,
+  });
+  assert.deepEqual(planIncludeLeavers.itemsToCopy.map((i) => i.name), ["Stay Alice", "Left Bob"]);
+  assert.equal(planIncludeLeavers.rulesToCopy.length, 2);
+  assert.equal(planIncludeLeavers.skippedRules.length, 0);
+
+  const planOverflow = computeBudgetSectionCopyPlan({
+    section: "contractor",
+    sourceItems: Array.from({ length: 5 }, (_, i) => ({ sourceKey: `c${i}`, name: `C${i}`, normName: `c${i}` })),
+    targetExistingNorms: [],
+    targetExistingCount: 12,
+    slotCapacity: 15,
+    usedTargetSlotCount: 12,
+    replaceExisting: false,
+  });
+  assert.equal(planOverflow.freeSlotCount, 3);
+  assert.equal(planOverflow.exceedsSlotCap, true);
+  assert.equal(planOverflow.canCopy, false);
+
+  // 3) Contractor & expense previews carry annualTotal & nonZeroMonthCount
+  const conPreview = await previewCopyBudgetSectionFromPrevFy({
+    clientName,
+    clientSheetId,
+    masterSheetId,
+    section: "contractor",
+    targetFyIdx: 1,
+    sourceFyIdx: 0,
+  });
+  assert.equal(conPreview.sourceItems.length, 1);
+  assert.equal(conPreview.sourceItems[0].annualTotal, 3100);
+  assert.equal(conPreview.sourceItems[0].nonZeroMonthCount, 2);
+
+  const expPreview = await previewCopyBudgetSectionFromPrevFy({
+    clientName,
+    clientSheetId,
+    masterSheetId,
+    section: "expense",
+    targetFyIdx: 2,
+    sourceFyIdx: 1,
+  });
+  assert.equal(expPreview.sourceFyLabel, "FY27");
+  assert.equal(expPreview.targetFyLabel, "FY28");
+  assert.equal(expPreview.sourceItems.length, 0);
+
+  // 4) /api/pma/budget handler enforces salary permission and read-only preview vs write gate
+  const { req: restrReq, res: restrRes } = createMockReqRes({
+    method: "POST",
+    body: {
+      action: "preview_copy_budget_section_from_prev_fy",
+      clientId,
+      clientName,
+      section: "salary",
+      targetFyIdx: 1,
+      sourceFyIdx: 0,
+    },
+    sessionUser: {
+      email: "senior@gothrive.uk",
+      role: "Senior (Restricted)",
+      isAdmin: false,
+      assignedClients: [clientName],
+    },
+  });
+  await pmaBudgetHandler(restrReq, restrRes);
+  assert.equal(restrRes.statusCode, 403);
+
+  const { req: roPreviewReq, res: roPreviewRes } = createMockReqRes({
+    method: "POST",
+    body: {
+      action: "preview_copy_budget_section_from_prev_fy",
+      clientId,
+      clientName,
+      section: "salary",
+      targetFyIdx: 1,
+      sourceFyIdx: 0,
+    },
+    sessionUser: {
+      email: "readonly@gothrive.uk",
+      role: "Admin",
+      isAdmin: true,
+      isReadOnly: true,
+    },
+  });
+  await pmaBudgetHandler(roPreviewReq, roPreviewRes);
+  assert.equal(roPreviewRes.statusCode, 403, "Read-only session cannot access PMA budget endpoint");
+
+  const { req: adminPreviewReq, res: adminPreviewRes } = createMockReqRes({
+    method: "POST",
+    body: {
+      action: "preview_copy_budget_section_from_prev_fy",
+      clientId,
+      clientName,
+      section: "salary",
+      targetFyIdx: 1,
+      sourceFyIdx: 0,
+    },
+    sessionUser: {
+      email: "admin@gothrive.uk",
+      role: "Admin",
+      isAdmin: true,
+    },
+  });
+  await pmaBudgetHandler(adminPreviewReq, adminPreviewRes);
+  assert.equal(adminPreviewRes.statusCode, 200);
+  assert.equal(adminPreviewRes.body.success, true);
+  assert.equal(adminPreviewRes.body.sourceFyLabel, "FY26");
+
+  const { req: unauthMgrReq, res: unauthMgrRes } = createMockReqRes({
+    method: "POST",
+    body: {
+      action: "preview_copy_budget_section_from_prev_fy",
+      clientId,
+      clientName,
+      section: "salary",
+      targetFyIdx: 1,
+      sourceFyIdx: 0,
+    },
+    sessionUser: {
+      email: "other-cm@gothrive.uk",
+      role: "ClientManager",
+      isAdmin: false,
+      assignedClients: ["Other Client"],
+    },
+  });
+  await pmaBudgetHandler(unauthMgrReq, unauthMgrRes);
+  assert.equal(unauthMgrRes.statusCode, 403);
+
+  const { req: mgrReq, res: mgrRes } = createMockReqRes({
+    method: "POST",
+    body: {
+      action: "preview_copy_budget_section_from_prev_fy",
+      clientId,
+      clientName,
+      section: "salary",
+      targetFyIdx: 1,
+      sourceFyIdx: 0,
+    },
+    sessionUser: {
+      email: "cm@gothrive.uk",
+      role: "ClientManager",
+      isAdmin: false,
+      assignedClients: [clientName],
+    },
+  });
+  await pmaBudgetHandler(mgrReq, mgrRes);
+  assert.equal(mgrRes.statusCode, 200);
+  assert.equal(mgrRes.body.success, true);
+  assert.equal(mgrRes.body.sourceItems.length, 2);
+
+  // 5) Legacy (perFyListsEnabled: false, fy_start_ym: null) preview performs virtual lazy-migration with zero DB writes
+  const legacyEmpId = makeSyntheticUuid(11580);
+  const legSetup = makePerFyTenantSetup({
+    clientIdNum: 11580,
+    clientName: "Cat115 Legacy Preview Co",
+    budgetItems: [
+      {
+        id: legacyEmpId,
+        client_name: "Cat115 Legacy Preview Co",
+        section: "salary",
+        sort_order: 58,
+        sheet_row_num: 58,
+        fy_start_ym: null,
+        name: "Legacy Sam",
+        equiv_salary: 48000,
+        start_date: "1-Apr-24",
+        end_date: "",
+        delivery_pct: 1,
+        raw_scalars: { "0": "Legacy Sam", "1": 48000, "2": "1-Apr-24", "3": "", "4": "100%" },
+      },
+    ],
+    rollups: {
+      salaryIncreaseRules: [
+        {
+          id: "leg-rule-1",
+          scope: "employee",
+          employeeId: legacyEmpId,
+          sheetRow: 58,
+          employeeName: "Legacy Sam",
+          adjustmentType: "pct",
+          value: 5,
+          effectiveDate: "1-Jul-25",
+          enabled: true,
+        },
+      ],
+    },
+  });
+  const legPreview = await previewCopyBudgetSectionFromPrevFy({
+    clientName: legSetup.clientName,
+    clientSheetId: legSetup.clientSheetId,
+    masterSheetId: legSetup.masterSheetId,
+    section: "salary",
+    targetFyIdx: 1,
+    sourceFyIdx: 0,
+  });
+  assert.equal(legPreview.sourceItems.length, 1);
+  assert.equal(legPreview.sourceItems[0].name, "Legacy Sam");
+  assert.equal(legPreview.sourceRules.length, 1);
+  assert.equal(legPreview.sourceRules[0].shiftedEffectiveDate, "1-Jul-26");
+  const legItemsAfter = legSetup.supabase.__getRows("pulse_budget_items");
+  assert.equal(legItemsAfter[0].fy_start_ym, null, "Legacy preview must not mutate fy_start_ym");
+  const legNbAfter = legSetup.supabase.__getRows("pulse_nb_to_find")[0];
+  assert.equal(legNbAfter.budget_rollups.perFyListsEnabled, undefined, "Legacy preview must not mutate perFyListsEnabled");
 });

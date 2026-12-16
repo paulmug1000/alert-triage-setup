@@ -8640,6 +8640,9 @@ export default function BudgetView({
               : activeExpenseCount
         }
         sourceRuleCountByFyIdx={sourceRuleCountByFyIdx}
+        currencySymbol={currencySymbol}
+        formatMoney={formatMoney}
+        formatMoney2={formatMoney2}
         isSysAdmin={isSysAdmin}
         onCopied={(data, msg) => handleServerPayloadApplied(data, msg)}
       />

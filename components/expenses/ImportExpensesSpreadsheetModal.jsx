@@ -35,7 +35,7 @@ export default function ImportExpensesSpreadsheetModal({
   const [matchedMonths, setMatchedMonths] = useState([]);
   const [items, setItems] = useState([]);
   const [importMode, setImportMode] = useState("overwrite"); // "overwrite" | "fill_zeros_only"
-  const [clearUnlisted, setClearUnlisted] = useState(false);
+  const [clearUnlisted, setClearUnlisted] = useState(true);
   const [syncMetadata, setSyncMetadata] = useState(false);
   const [formulaOverridePrompt, setFormulaOverridePrompt] = useState(null);
 
@@ -52,7 +52,7 @@ export default function ImportExpensesSpreadsheetModal({
       setMatchedMonths([]);
       setItems([]);
       setImportMode("overwrite");
-      setClearUnlisted(false);
+      setClearUnlisted(true);
       setSyncMetadata(false);
       setFormulaOverridePrompt(null);
     }
@@ -67,6 +67,33 @@ export default function ImportExpensesSpreadsheetModal({
     () => (fyMonthCols || []).map((m, idx) => String(m?.label || `Month ${idx + 1}`)),
     [fyMonthCols]
   );
+
+  const displayMonthCols = useMemo(() => {
+    const count = fyMonthCols?.length > 0 ? Math.min(12, fyMonthCols.length) : 12;
+    return Array.from({ length: count }, (_, idx) => {
+      const mc = fyMonthCols?.[idx];
+      return {
+        fySlotIdx: idx,
+        label: String(mc?.label || `M${idx + 1}`),
+        isReconciled: Boolean(mc?.isReconciled),
+      };
+    });
+  }, [fyMonthCols]);
+
+  const matchedMonthBySlot = useMemo(() => {
+    const map = new Map();
+    for (const m of matchedMonths || []) {
+      if (Number.isInteger(m?.fySlotIdx) && m.fySlotIdx >= 0 && m.fySlotIdx < 12) {
+        map.set(m.fySlotIdx, m);
+      }
+    }
+    return map;
+  }, [matchedMonths]);
+
+  const fmtAmount = (val) => {
+    const num = Number(val) || 0;
+    return formatMoney ? formatMoney(num) : num.toLocaleString("en-GB");
+  };
 
   const parseOptions = useMemo(
     () => ({
@@ -166,16 +193,24 @@ export default function ImportExpensesSpreadsheetModal({
     let matchedCount = 0;
     let newCount = 0;
     let totalUnlockedAmount = 0;
+    let totalLockedAmount = 0;
+    const monthlyTotals = new Array(12).fill(0);
     for (const it of activeItems) {
       if (it.matchedExisting) matchedCount += 1;
       else newCount += 1;
       totalUnlockedAmount += Number(it.unlockedTotal) || 0;
+      totalLockedAmount += Number(it.lockedTotal) || 0;
+      for (let m = 0; m < 12; m++) {
+        monthlyTotals[m] += Number(it.months?.[m]) || 0;
+      }
     }
     return {
       matchedCount,
       newCount,
       total: activeItems.length,
       totalUnlockedAmount: Math.round(totalUnlockedAmount * 100) / 100,
+      totalLockedAmount: Math.round(totalLockedAmount * 100) / 100,
+      monthlyTotals: monthlyTotals.map((v) => Math.round(v * 100) / 100),
     };
   }, [activeItems]);
 
@@ -286,8 +321,8 @@ export default function ImportExpensesSpreadsheetModal({
             background: "#ffffff",
             borderRadius: "10px",
             boxShadow: "0 20px 40px rgba(0, 0, 0, 0.22)",
-            width: "100%",
-            maxWidth: "900px",
+            width: items.length > 0 ? "96vw" : "100%",
+            maxWidth: items.length > 0 ? "1480px" : "900px",
             maxHeight: "90vh",
             display: "flex",
             flexDirection: "column",
@@ -442,7 +477,10 @@ export default function ImportExpensesSpreadsheetModal({
                   </select>
                 </label>
 
-                <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", color: "#334155", cursor: "pointer" }}>
+                <label
+                  title="When checked, matched existing categories update their VAT and delivery % to match the preview values below. When unchecked, existing categories keep their current VAT and delivery % unless you edit them directly in the table. New categories always save the VAT and delivery % shown below."
+                  style={{ display: "inline-flex", alignItems: "center", gap: "6px", color: "#334155", cursor: "pointer" }}
+                >
                   <input
                     type="checkbox"
                     checked={syncMetadata}
@@ -450,6 +488,26 @@ export default function ImportExpensesSpreadsheetModal({
                     disabled={importing}
                   />
                   <span>Update VAT &amp; delivery % for matched categories</span>
+                  <span
+                    aria-hidden="true"
+                    title="When checked, matched existing categories update their VAT and delivery % to match the preview values below. When unchecked, existing categories keep their current VAT and delivery % unless you edit them directly in the table. New categories always save the VAT and delivery % shown below."
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      width: "15px",
+                      height: "15px",
+                      borderRadius: "999px",
+                      border: "1px solid #94a3b8",
+                      color: "#475569",
+                      fontSize: "10px",
+                      fontWeight: 700,
+                      lineHeight: 1,
+                      cursor: "help",
+                    }}
+                  >
+                    ?
+                  </span>
                 </label>
 
                 <label
@@ -553,30 +611,168 @@ export default function ImportExpensesSpreadsheetModal({
                   </div>
                 )}
 
-                <div style={{ border: "1px solid #e2e8f0", borderRadius: "8px", overflowX: "auto", maxHeight: "320px", overflowY: "auto" }}>
-                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                <div style={{ border: "1px solid #e2e8f0", borderRadius: "8px", overflowX: "auto", maxHeight: "min(52vh, 460px)", overflowY: "auto" }}>
+                  <table style={{ width: "100%", minWidth: "1320px", borderCollapse: "separate", borderSpacing: 0, fontSize: "11.5px" }}>
                     <thead>
-                      <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#475569", position: "sticky", top: 0, zIndex: 2 }}>
-                        <th style={{ padding: "8px", textAlign: "center", width: "56px" }}>Import</th>
-                        <th style={{ padding: "8px 10px", textAlign: "left" }}>Expense category</th>
-                        <th style={{ padding: "8px 8px", textAlign: "center", width: "86px" }}>VAT</th>
-                        <th style={{ padding: "8px 8px", textAlign: "right", width: "92px" }}>Del %</th>
-                        <th style={{ padding: "8px 10px", textAlign: "right", width: "140px" }}>{activeFyLabel} import total</th>
+                      <tr style={{ background: "#f8fafc", color: "#475569" }}>
+                        <th
+                          style={{
+                            padding: "8px 6px",
+                            textAlign: "center",
+                            width: "44px",
+                            minWidth: "44px",
+                            maxWidth: "44px",
+                            boxSizing: "border-box",
+                            position: "sticky",
+                            top: 0,
+                            left: 0,
+                            zIndex: 4,
+                            background: "#f8fafc",
+                            borderBottom: "1px solid #e2e8f0",
+                          }}
+                        >
+                          Import
+                        </th>
+                        <th
+                          style={{
+                            padding: "8px 10px",
+                            textAlign: "left",
+                            minWidth: "185px",
+                            maxWidth: "235px",
+                            boxSizing: "border-box",
+                            position: "sticky",
+                            top: 0,
+                            left: "44px",
+                            zIndex: 4,
+                            background: "#f8fafc",
+                            borderBottom: "1px solid #e2e8f0",
+                            boxShadow: "2px 0 4px rgba(15, 23, 42, 0.06)",
+                          }}
+                        >
+                          Expense category
+                        </th>
+                        <th
+                          style={{
+                            padding: "8px 6px",
+                            textAlign: "center",
+                            width: "70px",
+                            minWidth: "70px",
+                            position: "sticky",
+                            top: 0,
+                            zIndex: 2,
+                            background: "#f8fafc",
+                            borderBottom: "1px solid #e2e8f0",
+                          }}
+                        >
+                          VAT
+                        </th>
+                        <th
+                          style={{
+                            padding: "8px 6px",
+                            textAlign: "right",
+                            width: "76px",
+                            minWidth: "76px",
+                            whiteSpace: "nowrap",
+                            position: "sticky",
+                            top: 0,
+                            zIndex: 2,
+                            background: "#f8fafc",
+                            borderBottom: "1px solid #e2e8f0",
+                          }}
+                        >
+                          Del %
+                        </th>
+                        {displayMonthCols.map((col) => {
+                          const mIdx = col.fySlotIdx;
+                          const matched = matchedMonthBySlot.get(mIdx);
+                          const isMatched = Boolean(matched);
+                          const isReconciled = Boolean(matched?.isReconciled ?? col.isReconciled);
+                          const headerTitle = isMatched && isReconciled
+                            ? `${col.label} is reconciled and locked (skipped during import)`
+                            : isMatched && matched.headerText && matched.headerText.toLowerCase() !== col.label.toLowerCase()
+                              ? `Mapped from "${matched.headerText}"`
+                              : isMatched
+                                ? `${col.label} (unlocked — will be imported)`
+                                : `${col.label} was not found in the uploaded file (existing values left unchanged)`;
+                          return (
+                            <th
+                              key={mIdx}
+                              title={headerTitle}
+                              style={{
+                                padding: "8px 6px",
+                                textAlign: "right",
+                                minWidth: "68px",
+                                whiteSpace: "nowrap",
+                                borderLeft: "1px solid #e2e8f0",
+                                borderBottom: "1px solid #e2e8f0",
+                                position: "sticky",
+                                top: 0,
+                                zIndex: 2,
+                                background: isReconciled ? "#f1f5f9" : "#f8fafc",
+                                color: isMatched && !isReconciled ? "#334155" : "#94a3b8",
+                                fontStyle: isMatched ? "normal" : "italic",
+                              }}
+                            >
+                              <span style={{ display: "inline-flex", alignItems: "center", gap: "3px" }}>
+                                {isMatched && isReconciled && (
+                                  <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
+                                    <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                                    <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                                  </svg>
+                                )}
+                                <span>{col.label}</span>
+                              </span>
+                            </th>
+                          );
+                        })}
+                        <th
+                          style={{
+                            padding: "8px 10px",
+                            textAlign: "right",
+                            minWidth: "106px",
+                            whiteSpace: "nowrap",
+                            position: "sticky",
+                            top: 0,
+                            right: 0,
+                            zIndex: 4,
+                            background: "#eef2f7",
+                            color: "#334155",
+                            borderLeft: "1px solid #cbd5e1",
+                            borderBottom: "1px solid #e2e8f0",
+                            boxShadow: "-2px 0 4px rgba(15, 23, 42, 0.06)",
+                          }}
+                        >
+                          {activeFyLabel} import total
+                        </th>
                       </tr>
                     </thead>
                     <tbody>
                       {items.map((item) => {
                         const rowMuted = !item.included;
+                        const rowBg = rowMuted ? "#f8fafc" : "#ffffff";
+                        const totalBg = rowMuted ? "#f1f5f9" : "#f8fafc";
                         return (
                           <tr
                             key={item.id}
                             style={{
-                              borderBottom: "1px solid #f1f5f9",
-                              background: rowMuted ? "#f8fafc" : "#ffffff",
-                              opacity: rowMuted ? 0.6 : 1,
+                              background: rowBg,
                             }}
                           >
-                            <td style={{ padding: "6px 8px", textAlign: "center" }}>
+                            <td
+                              style={{
+                                padding: "6px",
+                                textAlign: "center",
+                                width: "44px",
+                                minWidth: "44px",
+                                maxWidth: "44px",
+                                boxSizing: "border-box",
+                                position: "sticky",
+                                left: 0,
+                                zIndex: 1,
+                                background: rowBg,
+                                borderBottom: "1px solid #f1f5f9",
+                              }}
+                            >
                               <input
                                 type="checkbox"
                                 checked={Boolean(item.included)}
@@ -587,9 +783,24 @@ export default function ImportExpensesSpreadsheetModal({
                                 }
                               />
                             </td>
-                            <td style={{ padding: "6px 10px", fontWeight: 600, color: "#0f172a" }}>
+                            <td
+                              style={{
+                                padding: "6px 10px",
+                                fontWeight: 600,
+                                color: rowMuted ? "#94a3b8" : "#0f172a",
+                                minWidth: "185px",
+                                maxWidth: "235px",
+                                boxSizing: "border-box",
+                                position: "sticky",
+                                left: "44px",
+                                zIndex: 1,
+                                background: rowBg,
+                                borderBottom: "1px solid #f1f5f9",
+                                boxShadow: "2px 0 4px rgba(15, 23, 42, 0.06)",
+                              }}
+                            >
                               <div>{item.name}</div>
-                              <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", marginTop: "2px" }}>
+                              <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", marginTop: "2px", opacity: rowMuted ? 0.65 : 1 }}>
                                 {item.matchedExisting ? (
                                   <span style={{ fontSize: "10.5px", color: "#0369a1", fontWeight: 500 }}>
                                     Matches existing
@@ -606,7 +817,7 @@ export default function ImportExpensesSpreadsheetModal({
                                 )}
                               </div>
                             </td>
-                            <td style={{ padding: "6px 8px", textAlign: "center" }}>
+                            <td style={{ padding: "6px", textAlign: "center", borderBottom: "1px solid #f1f5f9" }}>
                               <select
                                 value={item.vat === "Yes" ? "Yes" : "No"}
                                 onChange={(e) => handleVatChange(item.id, e.target.value)}
@@ -617,14 +828,15 @@ export default function ImportExpensesSpreadsheetModal({
                                   border: "1px solid #cbd5e1",
                                   fontSize: "11.5px",
                                   background: "#fff",
+                                  opacity: rowMuted ? 0.6 : 1,
                                 }}
                               >
                                 <option value="Yes">Yes</option>
                                 <option value="No">No</option>
                               </select>
                             </td>
-                            <td style={{ padding: "6px 8px", textAlign: "right" }}>
-                              <div style={{ display: "inline-flex", alignItems: "center", gap: "2px" }}>
+                            <td style={{ padding: "6px", textAlign: "right", borderBottom: "1px solid #f1f5f9" }}>
+                              <div style={{ display: "inline-flex", alignItems: "center", gap: "2px", opacity: rowMuted ? 0.6 : 1 }}>
                                 <input
                                   type="number"
                                   min="0"
@@ -634,7 +846,7 @@ export default function ImportExpensesSpreadsheetModal({
                                   onChange={(e) => handleDelPctChange(item.id, e.target.value)}
                                   disabled={importing}
                                   style={{
-                                    width: "54px",
+                                    width: "48px",
                                     padding: "3px 5px",
                                     borderRadius: "5px",
                                     border: "1px solid #cbd5e1",
@@ -646,11 +858,65 @@ export default function ImportExpensesSpreadsheetModal({
                                 <span style={{ color: "#64748b", fontSize: "11px" }}>%</span>
                               </div>
                             </td>
-                            <td style={{ padding: "6px 10px", textAlign: "right", fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>
-                              <div>{formatMoney ? formatMoney(item.unlockedTotal) : item.unlockedTotal.toLocaleString("en-GB")}</div>
+                            {displayMonthCols.map((col) => {
+                              const mIdx = col.fySlotIdx;
+                              const matched = matchedMonthBySlot.get(mIdx);
+                              const isMatched = Boolean(matched);
+                              const isReconciled = Boolean(matched?.isReconciled ?? col.isReconciled);
+                              const mv = Number(item.months?.[mIdx]) || 0;
+                              const isZero = Math.abs(mv) < 0.005;
+                              const hasCents = Math.abs(mv % 1) > 0.004;
+                              const cellTitle = !isMatched
+                                ? "Month not in uploaded file (existing value left unchanged)"
+                                : isReconciled
+                                  ? "Reconciled and locked — skipped during import"
+                                  : hasCents
+                                    ? mv.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+                                    : undefined;
+                              return (
+                                <td
+                                  key={mIdx}
+                                  title={cellTitle}
+                                  style={{
+                                    padding: "6px",
+                                    textAlign: "right",
+                                    whiteSpace: "nowrap",
+                                    fontVariantNumeric: "tabular-nums",
+                                    borderLeft: "1px solid #f1f5f9",
+                                    borderBottom: "1px solid #f1f5f9",
+                                    background: isReconciled ? "#f8fafc" : rowBg,
+                                    color: !isMatched
+                                      ? "#cbd5e1"
+                                      : rowMuted || isReconciled || isZero
+                                        ? "#94a3b8"
+                                        : "#1e293b",
+                                  }}
+                                >
+                                  {isMatched ? fmtAmount(mv) : "—"}
+                                </td>
+                              );
+                            })}
+                            <td
+                              style={{
+                                padding: "6px 10px",
+                                textAlign: "right",
+                                whiteSpace: "nowrap",
+                                fontWeight: 700,
+                                fontVariantNumeric: "tabular-nums",
+                                position: "sticky",
+                                right: 0,
+                                zIndex: 1,
+                                background: totalBg,
+                                borderLeft: "1px solid #cbd5e1",
+                                borderBottom: "1px solid #f1f5f9",
+                                boxShadow: "-2px 0 4px rgba(15, 23, 42, 0.06)",
+                                color: rowMuted ? "#94a3b8" : "#0f172a",
+                              }}
+                            >
+                              <div>{fmtAmount(item.unlockedTotal)}</div>
                               {Math.abs(item.lockedTotal || 0) > 0.005 && (
                                 <div style={{ fontSize: "10px", fontWeight: 500, color: "#64748b" }}>
-                                  Locked skipped: {formatMoney ? formatMoney(item.lockedTotal) : item.lockedTotal.toLocaleString("en-GB")}
+                                  Locked skipped: {fmtAmount(item.lockedTotal)}
                                 </div>
                               )}
                             </td>
@@ -659,14 +925,107 @@ export default function ImportExpensesSpreadsheetModal({
                       })}
                     </tbody>
                     <tfoot>
-                      <tr style={{ background: "#f8fafc", borderTop: "1px solid #cbd5e1", position: "sticky", bottom: 0, zIndex: 2 }}>
-                        <td colSpan={4} style={{ padding: "8px 10px", textAlign: "right", fontWeight: 700, color: "#334155" }}>
-                          Selected unlocked total ({activeFyLabel})
+                      <tr>
+                        <td
+                          style={{
+                            padding: "8px 6px",
+                            position: "sticky",
+                            bottom: 0,
+                            left: 0,
+                            zIndex: 4,
+                            background: "#f8fafc",
+                            borderTop: "1px solid #cbd5e1",
+                          }}
+                        />
+                        <td
+                          style={{
+                            padding: "8px 10px",
+                            position: "sticky",
+                            bottom: 0,
+                            left: "44px",
+                            zIndex: 4,
+                            background: "#f8fafc",
+                            borderTop: "1px solid #cbd5e1",
+                            boxShadow: "2px 0 4px rgba(15, 23, 42, 0.06)",
+                            fontWeight: 700,
+                            color: "#334155",
+                          }}
+                        >
+                          Selected total ({activeFyLabel})
                         </td>
-                        <td style={{ padding: "8px 10px", textAlign: "right", fontWeight: 700, color: "#0047AB", fontVariantNumeric: "tabular-nums" }}>
-                          {formatMoney
-                            ? formatMoney(summaryCounts.totalUnlockedAmount)
-                            : summaryCounts.totalUnlockedAmount.toLocaleString("en-GB")}
+                        <td
+                          style={{
+                            padding: "8px 6px",
+                            position: "sticky",
+                            bottom: 0,
+                            zIndex: 2,
+                            background: "#f8fafc",
+                            borderTop: "1px solid #cbd5e1",
+                          }}
+                        />
+                        <td
+                          style={{
+                            padding: "8px 6px",
+                            position: "sticky",
+                            bottom: 0,
+                            zIndex: 2,
+                            background: "#f8fafc",
+                            borderTop: "1px solid #cbd5e1",
+                          }}
+                        />
+                        {displayMonthCols.map((col) => {
+                          const mIdx = col.fySlotIdx;
+                          const matched = matchedMonthBySlot.get(mIdx);
+                          const isMatched = Boolean(matched);
+                          const isReconciled = Boolean(matched?.isReconciled ?? col.isReconciled);
+                          const mTot = summaryCounts.monthlyTotals[mIdx] || 0;
+                          return (
+                            <td
+                              key={mIdx}
+                              title={isReconciled ? "Reconciled month — skipped during import" : undefined}
+                              style={{
+                                padding: "8px 6px",
+                                textAlign: "right",
+                                whiteSpace: "nowrap",
+                                fontWeight: 700,
+                                fontVariantNumeric: "tabular-nums",
+                                borderLeft: "1px solid #e2e8f0",
+                                borderTop: "1px solid #cbd5e1",
+                                position: "sticky",
+                                bottom: 0,
+                                zIndex: 2,
+                                background: isReconciled ? "#f1f5f9" : "#f8fafc",
+                                color: !isMatched ? "#cbd5e1" : isReconciled ? "#94a3b8" : "#0f172a",
+                              }}
+                            >
+                              {isMatched ? fmtAmount(mTot) : "—"}
+                            </td>
+                          );
+                        })}
+                        <td
+                          style={{
+                            padding: "8px 10px",
+                            textAlign: "right",
+                            whiteSpace: "nowrap",
+                            fontWeight: 700,
+                            color: "#0047AB",
+                            fontVariantNumeric: "tabular-nums",
+                            position: "sticky",
+                            bottom: 0,
+                            right: 0,
+                            zIndex: 4,
+                            background: "#eef2f7",
+                            borderLeft: "1px solid #cbd5e1",
+                            borderTop: "1px solid #cbd5e1",
+                            boxShadow: "-2px 0 4px rgba(15, 23, 42, 0.06)",
+                          }}
+                        >
+                          <div>{fmtAmount(summaryCounts.totalUnlockedAmount)}</div>
+                          {Math.abs(summaryCounts.totalLockedAmount) > 0.005 && (
+                            <div style={{ fontSize: "10px", fontWeight: 500, color: "#64748b" }}>
+                              Locked skipped: {fmtAmount(summaryCounts.totalLockedAmount)}
+                            </div>
+                          )}
                         </td>
                       </tr>
                     </tfoot>

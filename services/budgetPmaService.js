@@ -4953,24 +4953,33 @@ export async function importBudgetFySpreadsheet({
   };
 }
 
-/**
- * Copies employees, contractors, or other expenses from a source FY (typically the previous FY)
- * into a target FY under the independent per-FY model. Lazily tags any untagged legacy items
- * with FY1 if `perFyListsEnabled` is not yet enabled, without mutating DB if the source FY is empty.
- */
-export async function copyBudgetSectionFromPrevFy({
+function resolveBudgetFyLabel_(fyIdx, { budHdrRow = null, cal = null, fyStartYm = "" } = {}) {
+  const totalCol = fyIdx === 0 ? 19 : fyIdx === 1 ? 34 : 49;
+  const rawHdr = budHdrRow ? formatCleanFyLabel(budHdrRow[String(totalCol)] || "", "") : "";
+  if (rawHdr && !/^total$/i.test(rawHdr) && !/^fy[1-3]$/i.test(rawHdr)) {
+    return rawHdr;
+  }
+  const cleanYm = String(fyStartYm || "").trim();
+  if (/^\d{4}-\d{2}$/.test(cleanYm)) {
+    const [y, m] = cleanYm.split("-").map(Number);
+    if (Number.isInteger(y) && Number.isInteger(m) && m >= 1 && m <= 12) {
+      const endDt = new Date(Date.UTC(y, m - 1 + 11, 1));
+      return `FY${String(endDt.getUTCFullYear()).slice(-2)}`;
+    }
+  }
+  const endYr = cal?.months?.[fyIdx * 12 + 11]?.year ?? null;
+  if (endYr) return `FY${String(endYr).slice(-2)}`;
+  return rawHdr || `FY${fyIdx + 1}`;
+}
+
+async function loadBudgetSectionCopySnapshot_({
   clientName = "",
   clientSheetId = "",
   masterSheetId = "",
   section = "",
   targetFyIdx = 1,
   sourceFyIdx = null,
-  copySalaryIncreaseRules = false,
-  includeMonthlyAmounts = true,
-  excludeHistoricalLeavers = true,
-  replaceExisting = true,
-  userEmail = "",
-}) {
+} = {}) {
   const cleanSection = String(section || "").trim().toLowerCase();
   if (!["salary", "contractor", "expense"].includes(cleanSection)) {
     const err = new Error("Section must be salary, contractor, or expense.");
@@ -5022,6 +5031,14 @@ export async function copyBudgetSectionFromPrevFy({
     throw err;
   }
 
+  const cal =
+    tki?.bridgeFyCalendar ||
+    tki?.fyCalendar ||
+    (tki?.fy_start_date ? computeFyCalendar(tki.sheet_fy_start_date || tki.fy_start_date, { fyCount: 3 }) : null);
+  const budHdrRow = nbRow?.budget_rollups?.rows?.["0"] || {};
+  const sourceFyLabel = resolveBudgetFyLabel_(rawSource, { budHdrRow, cal, fyStartYm: sourceFyStartYm });
+  const targetFyLabel = resolveBudgetFyLabel_(cleanTargetFyIdx, { budHdrRow, cal, fyStartYm: targetFyStartYm });
+
   const sectionNoun =
     cleanSection === "salary"
       ? "employees"
@@ -5043,6 +5060,16 @@ export async function copyBudgetSectionFromPrevFy({
     return r;
   });
 
+  const prevRollups = nbRow?.budget_rollups && typeof nbRow.budget_rollups === "object" ? nbRow.budget_rollups : { rowCount: 260, rows: {} };
+  const rawPrevRules = Array.isArray(prevRollups.salaryIncreaseRules) ? prevRollups.salaryIncreaseRules : [];
+  const migratedRules = rawPrevRules.map((r) => {
+    if (!r || typeof r !== "object") return r;
+    if (!perFyEnabled && fy0StartYm && !String(r.fyStartYm || "").trim()) {
+      return { ...r, fyStartYm: fy0StartYm };
+    }
+    return r;
+  });
+
   const isInSection = (r) => {
     const rn = Number(r?.sheet_row_num);
     if (cleanSection === "salary") return r?.section === "salary" || (Number.isInteger(rn) && rn >= 58 && rn <= 112);
@@ -5050,44 +5077,361 @@ export async function copyBudgetSectionFromPrevFy({
     return r?.section === "expense" || (Number.isInteger(rn) && rn >= 149 && rn <= 251);
   };
 
-  const hasSectionItemContent = (r) => {
+  const hasSectionItemContent = (r, checkStartCol = srcStartCol) => {
     if (String(r?.name || "").trim() !== "") return true;
     if (cleanSection === "salary") return Number(r?.equiv_salary) > 0;
     const mv = resolveSemanticMonthlyColMap_(r, "monthly_ym_values", "monthly_values", ymLookups.Budget.ymToCol);
     for (let m = 0; m < 12; m++) {
-      if (Math.abs(parseNumericOrDefault_(mv[String(srcStartCol + m)], 0)) > 0.005) return true;
+      if (Math.abs(parseNumericOrDefault_(mv[String(checkStartCol + m)], 0)) > 0.005) return true;
     }
     return false;
   };
 
-  let sourceItems = effectiveRows
-    .filter((r) => isInSection(r) && String(r?.fy_start_ym || "").trim() === sourceFyStartYm && hasSectionItemContent(r))
+  const allSourceRows = effectiveRows
+    .filter((r) => isInSection(r) && String(r?.fy_start_ym || "").trim() === sourceFyStartYm && hasSectionItemContent(r, srcStartCol))
     .sort((a, b) => (Number(a?.sheet_row_num) || Number(a?.sort_order) || 999) - (Number(b?.sheet_row_num) || Number(b?.sort_order) || 999));
 
-  if (cleanSection === "salary" && excludeHistoricalLeavers) {
-    const cal = tki?.fy_start_date ? computeFyCalendar(tki.fy_start_date, { fyCount: 3 }) : null;
-    const targetFyStartSerial =
-      cal?.months?.[cleanTargetFyIdx * 12]?.startSerial ?? parseBudgetDateToSerial(`${targetFyStartYm}-01`);
-    if (targetFyStartSerial !== null) {
-      sourceItems = sourceItems.filter((r) => {
-        const endStr = String(r?.end_date || "").trim();
-        if (!endStr) return true;
-        const endSerial = parseBudgetDateToSerial(endStr);
-        if (endSerial === null) return true;
-        return endSerial >= targetFyStartSerial;
-      });
-    }
-  }
-
-  if (sourceItems.length === 0) {
-    const err = new Error(`No ${sectionNoun} found in FY${rawSource + 1} to copy.`);
-    err.statusCode = 400;
-    throw err;
-  }
+  const targetFyStartSerial =
+    cal?.months?.[cleanTargetFyIdx * 12]?.startSerial ?? parseBudgetDateToSerial(`${targetFyStartYm}-01`);
+  const targetFyStartDate = targetFyStartSerial !== null ? formatBudgetDateDMmmYy(targetFyStartSerial) : "";
+  const isRowHistoricalLeaver = (r) => {
+    if (cleanSection !== "salary" || targetFyStartSerial === null) return false;
+    const endStr = String(r?.end_date || "").trim();
+    if (!endStr) return false;
+    const endSerial = parseBudgetDateToSerial(endStr);
+    if (endSerial === null) return false;
+    return endSerial < targetFyStartSerial;
+  };
 
   const targetExistingRows = effectiveRows.filter(
     (r) => isInSection(r) && String(r?.fy_start_ym || "").trim() === targetFyStartYm
   );
+  const targetExistingWithContentCount = targetExistingRows.filter((r) =>
+    hasSectionItemContent(r, tgtStartCol)
+  ).length;
+  const targetExistingNormsSet = new Set(
+    targetExistingRows.map((r) => normalizeBudgetCategoryName(r?.name)).filter(Boolean)
+  );
+  const allCandidateSlots =
+    cleanSection === "salary"
+      ? Array.from({ length: 55 }, (_, i) => 58 + i)
+      : cleanSection === "contractor"
+        ? Array.from({ length: 15 }, (_, i) => 126 + i)
+        : [...Array.from({ length: 102 }, (_, i) => 150 + i), 149];
+  const occupiedTargetSlots = new Set(
+    targetExistingRows.map((r) => Number(r?.sheet_row_num)).filter(Number.isInteger)
+  );
+  const usedTargetSlotCount = allCandidateSlots.filter((rn) => occupiedTargetSlots.has(rn)).length;
+  const targetExistingRuleCount =
+    cleanSection === "salary"
+      ? filterSalaryIncreaseRulesForFy(migratedRules, targetFyStartYm, true).length
+      : 0;
+
+  const availableSourceFys = [0, 1, 2]
+    .filter((idx) => idx !== cleanTargetFyIdx)
+    .map((idx) => {
+      const fyYm = fyStartYms[idx] || "";
+      const fySrcStartCol = idx === 0 ? 6 : idx === 1 ? 21 : 36;
+      const itemCount = fyYm
+        ? effectiveRows.filter(
+            (r) => isInSection(r) && String(r?.fy_start_ym || "").trim() === fyYm && hasSectionItemContent(r, fySrcStartCol)
+          ).length
+        : 0;
+      const ruleCount =
+        cleanSection === "salary" && fyYm
+          ? filterSalaryIncreaseRulesForFy(migratedRules, fyYm, true).length
+          : 0;
+      return {
+        fyIdx: idx,
+        fyStartYm: fyYm,
+        label: resolveBudgetFyLabel_(idx, { budHdrRow, cal, fyStartYm: fyYm }),
+        itemCount,
+        ruleCount,
+      };
+    });
+
+  // Build opaque preview items & rule matchers without exposing sheet coordinates
+  const keyById = new Map();
+  const keyByRow = new Map();
+  const keysByNormName = new Map();
+  const empNameByKey = new Map();
+  const previewSourceItems = allSourceRows.map((r, idx) => {
+    const sourceKey = r?.id ? String(r.id) : `src_${idx}`;
+    const rawName = stripSheetTextEscape(String(r?.name || "").trim());
+    const normName = normalizeBudgetCategoryName(rawName);
+    if (r?.id) keyById.set(String(r.id), sourceKey);
+    const rn = Number(r?.sheet_row_num);
+    if (Number.isInteger(rn)) keyByRow.set(rn, sourceKey);
+    if (normName) {
+      if (!keysByNormName.has(normName)) keysByNormName.set(normName, []);
+      keysByNormName.get(normName).push(sourceKey);
+    }
+    empNameByKey.set(sourceKey, rawName);
+
+    const delFrac = Math.max(0, Math.min(1, parseDeliveryFraction_(r?.delivery_pct, cleanSection === "contractor" ? 1 : 0)));
+    const deliveryPct = round2(delFrac * 100);
+    const existsInTarget = Boolean(normName && targetExistingNormsSet.has(normName));
+
+    if (cleanSection === "salary") {
+      return {
+        sourceKey,
+        name: rawName,
+        normName,
+        equivSalary: round2(Number(r?.equiv_salary) || 0),
+        startDate: r?.start_date ? formatBudgetDateDMmmYy(r.start_date) : "",
+        endDate: r?.end_date ? formatBudgetDateDMmmYy(r.end_date) : "",
+        deliveryPct,
+        isHistoricalLeaver: isRowHistoricalLeaver(r),
+        existsInTarget,
+        annualTotal: 0,
+        nonZeroMonthCount: 0,
+      };
+    }
+
+    const srcMonthly = resolveSemanticMonthlyColMap_(r, "monthly_ym_values", "monthly_values", ymLookups.Budget.ymToCol);
+    let annualTotal = 0;
+    let nonZeroMonthCount = 0;
+    for (let m = 0; m < 12; m++) {
+      const val = round2(parseNumericOrDefault_(srcMonthly[String(srcStartCol + m)], 0));
+      if (Math.abs(val) > 0.005) {
+        annualTotal = round2(annualTotal + val);
+        nonZeroMonthCount++;
+      }
+    }
+    return {
+      sourceKey,
+      name: rawName,
+      normName,
+      equivSalary: 0,
+      startDate: "",
+      endDate: "",
+      deliveryPct,
+      isHistoricalLeaver: false,
+      existsInTarget,
+      annualTotal,
+      nonZeroMonthCount,
+    };
+  });
+
+  const previewSourceRules = [];
+  if (cleanSection === "salary") {
+    const yearDelta = cleanTargetFyIdx - rawSource;
+    const sourceRules = filterSalaryIncreaseRulesForFy(migratedRules, sourceFyStartYm, true);
+    for (const sr of sourceRules) {
+      if (!sr || typeof sr !== "object") continue;
+      const shiftedEffectiveDate = shiftBudgetDateByYears(sr.effectiveDate || "", yearDelta);
+      if (sr.scope !== "all") {
+        const idMatchKey = sr.employeeId ? keyById.get(String(sr.employeeId)) || "" : "";
+        const rowMatchKey = Number.isInteger(Number(sr.sheetRow)) ? keyByRow.get(Number(sr.sheetRow)) || "" : "";
+        const normEmpName = normalizeBudgetCategoryName(sr.employeeName);
+        const nameMatchKeys = normEmpName ? [...(keysByNormName.get(normEmpName) || [])] : [];
+        previewSourceRules.push({
+          id: String(sr.id || ""),
+          scope: "employee",
+          label: String(sr.label || "").trim(),
+          adjustmentType: sr.adjustmentType || "pct",
+          value: Number(sr.value) || 0,
+          effectiveDate: String(sr.effectiveDate || "").trim(),
+          shiftedEffectiveDate,
+          enabled: sr.enabled !== false,
+          employeeName: String(sr.employeeName || "").trim(),
+          idMatchKey,
+          rowMatchKey,
+          nameMatchKeys,
+          excludedMatchers: [],
+        });
+      } else {
+        const excludedMatchers = [];
+        for (const eid of Array.isArray(sr.excludedEmployeeIds) ? sr.excludedEmployeeIds : []) {
+          const mk = keyById.get(String(eid)) || "";
+          excludedMatchers.push({
+            idMatchKey: mk,
+            rowMatchKey: "",
+            nameMatchKeys: [],
+            name: empNameByKey.get(mk) || "",
+          });
+        }
+        for (const er of Array.isArray(sr.excludedSheetRows) ? sr.excludedSheetRows : []) {
+          const mk = keyByRow.get(Number(er)) || "";
+          excludedMatchers.push({
+            idMatchKey: "",
+            rowMatchKey: mk,
+            nameMatchKeys: [],
+            name: empNameByKey.get(mk) || "",
+          });
+        }
+        for (const en of Array.isArray(sr.excludedEmployeeNames) ? sr.excludedEmployeeNames : []) {
+          const normEx = normalizeBudgetCategoryName(en);
+          excludedMatchers.push({
+            idMatchKey: "",
+            rowMatchKey: "",
+            nameMatchKeys: normEx ? [...(keysByNormName.get(normEx) || [])] : [],
+            name: String(en || "").trim(),
+          });
+        }
+        previewSourceRules.push({
+          id: String(sr.id || ""),
+          scope: "all",
+          label: String(sr.label || "").trim(),
+          adjustmentType: sr.adjustmentType || "pct",
+          value: Number(sr.value) || 0,
+          effectiveDate: String(sr.effectiveDate || "").trim(),
+          shiftedEffectiveDate,
+          enabled: sr.enabled !== false,
+          employeeName: "",
+          idMatchKey: "",
+          rowMatchKey: "",
+          nameMatchKeys: [],
+          excludedMatchers,
+        });
+      }
+    }
+  }
+
+  return {
+    sbCtx,
+    cleanClientId,
+    cleanMasterId,
+    supabase,
+    cleanSection,
+    cleanTargetFyIdx,
+    rawSource,
+    nbRow,
+    perFyEnabled,
+    ymLookups,
+    fy0StartYm,
+    sourceFyStartYm,
+    targetFyStartYm,
+    sourceFyLabel,
+    targetFyLabel,
+    targetFyStartDate,
+    sectionNoun,
+    srcStartCol,
+    tgtStartCol,
+    lazyMigrationUpdates,
+    prevRollups,
+    migratedRules,
+    allSourceRows,
+    isRowHistoricalLeaver,
+    targetExistingRows,
+    targetExistingWithContentCount,
+    targetExistingNormsSet,
+    allCandidateSlots,
+    usedTargetSlotCount,
+    targetExistingRuleCount,
+    availableSourceFys,
+    previewSourceItems,
+    previewSourceRules,
+  };
+}
+
+/**
+ * Read-only preview of copying employees, contractors, or other expenses from a source FY
+ * into a target FY. Computes lazy migration purely in memory with zero database writes.
+ */
+export async function previewCopyBudgetSectionFromPrevFy({
+  clientName = "",
+  clientSheetId = "",
+  masterSheetId = "",
+  section = "",
+  targetFyIdx = 1,
+  sourceFyIdx = null,
+} = {}) {
+  const snap = await loadBudgetSectionCopySnapshot_({
+    clientName,
+    clientSheetId,
+    masterSheetId,
+    section,
+    targetFyIdx,
+    sourceFyIdx,
+  });
+
+  return {
+    success: true,
+    section: snap.cleanSection,
+    sourceFyIdx: snap.rawSource,
+    targetFyIdx: snap.cleanTargetFyIdx,
+    sourceFyStartYm: snap.sourceFyStartYm,
+    targetFyStartYm: snap.targetFyStartYm,
+    sourceFyLabel: snap.sourceFyLabel,
+    targetFyLabel: snap.targetFyLabel,
+    targetFyStartDate: snap.targetFyStartDate,
+    perFyListsEnabled: snap.perFyEnabled,
+    slotCapacity: snap.allCandidateSlots.length,
+    usedTargetSlotCount: snap.usedTargetSlotCount,
+    targetExistingCount: snap.targetExistingWithContentCount,
+    targetExistingRuleCount: snap.targetExistingRuleCount,
+    targetExistingNorms: [...snap.targetExistingNormsSet],
+    availableSourceFys: snap.availableSourceFys,
+    sourceItems: snap.previewSourceItems,
+    sourceRules: snap.previewSourceRules,
+  };
+}
+
+/**
+ * Copies employees, contractors, or other expenses from a source FY (typically the previous FY)
+ * into a target FY under the independent per-FY model. Lazily tags any untagged legacy items
+ * with FY1 if `perFyListsEnabled` is not yet enabled, without mutating DB if the source FY is empty.
+ */
+export async function copyBudgetSectionFromPrevFy({
+  clientName = "",
+  clientSheetId = "",
+  masterSheetId = "",
+  section = "",
+  targetFyIdx = 1,
+  sourceFyIdx = null,
+  copySalaryIncreaseRules = false,
+  includeMonthlyAmounts = true,
+  excludeHistoricalLeavers = true,
+  replaceExisting = true,
+  userEmail = "",
+}) {
+  const snap = await loadBudgetSectionCopySnapshot_({
+    clientName,
+    clientSheetId,
+    masterSheetId,
+    section,
+    targetFyIdx,
+    sourceFyIdx,
+  });
+
+  const {
+    sbCtx,
+    cleanClientId,
+    cleanMasterId,
+    supabase,
+    cleanSection,
+    cleanTargetFyIdx,
+    rawSource,
+    nbRow,
+    ymLookups,
+    sourceFyStartYm,
+    targetFyStartYm,
+    sourceFyLabel,
+    targetFyLabel,
+    sectionNoun,
+    srcStartCol,
+    tgtStartCol,
+    lazyMigrationUpdates,
+    prevRollups,
+    migratedRules,
+    allSourceRows,
+    isRowHistoricalLeaver,
+    targetExistingRows,
+    allCandidateSlots,
+  } = snap;
+
+  let sourceItems = allSourceRows;
+  if (cleanSection === "salary" && excludeHistoricalLeavers) {
+    sourceItems = sourceItems.filter((r) => !isRowHistoricalLeaver(r));
+  }
+
+  if (sourceItems.length === 0) {
+    const err = new Error(`No ${sectionNoun} found in ${sourceFyLabel} to copy.`);
+    err.statusCode = 400;
+    throw err;
+  }
+
   const existingTargetNorms = new Set(
     replaceExisting
       ? []
@@ -5098,12 +5442,6 @@ export async function copyBudgetSectionFromPrevFy({
       ? []
       : targetExistingRows.map((r) => Number(r?.sheet_row_num)).filter(Number.isInteger)
   );
-  const allCandidateSlots =
-    cleanSection === "salary"
-      ? Array.from({ length: 55 }, (_, i) => 58 + i)
-      : cleanSection === "contractor"
-        ? Array.from({ length: 15 }, (_, i) => 126 + i)
-        : [...Array.from({ length: 102 }, (_, i) => 150 + i), 149];
   const freeTargetSlots = allCandidateSlots.filter((rn) => !usedTargetSlots.has(rn));
 
   const itemsToClone = [];
@@ -5116,7 +5454,7 @@ export async function copyBudgetSectionFromPrevFy({
 
   if (itemsToClone.length > freeTargetSlots.length) {
     const err = new Error(
-      `Only ${freeTargetSlots.length} free ${sectionNoun} slot(s) remaining in FY${cleanTargetFyIdx + 1} (need ${itemsToClone.length}).`
+      `Only ${freeTargetSlots.length} free ${sectionNoun} slot(s) remaining in ${targetFyLabel} (need ${itemsToClone.length}).`
     );
     err.statusCode = 400;
     throw err;
@@ -5214,16 +5552,6 @@ export async function copyBudgetSectionFromPrevFy({
 
   // Update budget_rollups.perFyListsEnabled and optionally copy & shift salary increase rules
   const yearDelta = cleanTargetFyIdx - rawSource;
-  const prevRollups = nbRow?.budget_rollups && typeof nbRow.budget_rollups === "object" ? nbRow.budget_rollups : { rowCount: 260, rows: {} };
-  const rawPrevRules = Array.isArray(prevRollups.salaryIncreaseRules) ? prevRollups.salaryIncreaseRules : [];
-  const migratedRules = rawPrevRules.map((r) => {
-    if (!r || typeof r !== "object") return r;
-    if (!perFyEnabled && fy0StartYm && !String(r.fyStartYm || "").trim()) {
-      return { ...r, fyStartYm: fy0StartYm };
-    }
-    return r;
-  });
-
   let nextRules = migratedRules;
   let copiedRulesCount = 0;
 
@@ -5328,11 +5656,13 @@ export async function copyBudgetSectionFromPrevFy({
     clientName: sbCtx.clientName,
     category: "BUDGET",
     action: "Budget Section Copied Across FY",
-    summary: `Copied ${toInsert.length} ${sectionNoun}${copiedRulesCount > 0 ? ` and ${copiedRulesCount} salary increase rule(s)` : ""} from FY${rawSource + 1} to FY${cleanTargetFyIdx + 1}`,
+    summary: `Copied ${toInsert.length} ${sectionNoun}${copiedRulesCount > 0 ? ` and ${copiedRulesCount} salary increase rule(s)` : ""} from ${sourceFyLabel} to ${targetFyLabel}`,
     details: {
       section: cleanSection,
       sourceFyIdx: rawSource,
       targetFyIdx: cleanTargetFyIdx,
+      sourceFyLabel,
+      targetFyLabel,
       copiedCount: toInsert.length,
       copiedRulesCount,
       replaceExisting,
@@ -5347,6 +5677,8 @@ export async function copyBudgetSectionFromPrevFy({
     section: cleanSection,
     sourceFyIdx: rawSource,
     targetFyIdx: cleanTargetFyIdx,
+    sourceFyLabel,
+    targetFyLabel,
     copiedCount: toInsert.length,
     copiedRulesCount,
     ...rebuilt,

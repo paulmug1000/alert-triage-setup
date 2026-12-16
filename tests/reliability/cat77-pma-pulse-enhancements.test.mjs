@@ -521,6 +521,12 @@ test("Expenses spreadsheet import API, service, and UI contracts satisfy hardeni
   );
   assert.ok(modalSrc.includes("MAX_UPLOAD_BYTES"));
   assert.ok(modalSrc.includes("FormulaOverrideConfirmModal"));
+  assert.ok(modalSrc.includes("displayMonthCols"));
+  assert.ok(modalSrc.includes("item.months?.[mIdx]"));
+  assert.ok(modalSrc.includes("monthlyTotals"));
+  assert.ok(modalSrc.includes("1480px"));
+  assert.ok(modalSrc.includes("useState(true)"));
+  assert.ok(modalSrc.includes("When checked, matched existing categories update their VAT and delivery %"));
   assert.ok(modalSrc.includes("sanitizeSpreadsheetTerms"));
   assert.match(modalSrc, /\buseModalEscape\s*\(/);
 

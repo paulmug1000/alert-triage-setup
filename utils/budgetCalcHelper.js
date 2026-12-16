@@ -901,3 +901,189 @@ export function computeDragEdgeScrollDelta(
   }
   return 0;
 }
+
+/**
+ * Computes the exact items, skipped items, salary increase rules, slot usage,
+ * and eligibility for copying a Budget section across financial years, matching
+ * `copyBudgetSectionFromPrevFy` 100% verbatim.
+ */
+export function computeBudgetSectionCopyPlan({
+  section = "salary",
+  sourceItems = [],
+  sourceRules = [],
+  targetExistingNorms = [],
+  targetExistingCount = 0,
+  targetExistingRuleCount = 0,
+  slotCapacity = 55,
+  usedTargetSlotCount = 0,
+  excludeHistoricalLeavers = true,
+  copySalaryIncreaseRules = false,
+  includeMonthlyAmounts = true,
+  replaceExisting = true,
+} = {}) {
+  const cleanSection = String(section || "salary").trim().toLowerCase();
+  const safeSourceItems = Array.isArray(sourceItems) ? sourceItems : [];
+  const safeSourceRules = Array.isArray(sourceRules) ? sourceRules : [];
+  const defaultCap = cleanSection === "salary" ? 55 : cleanSection === "contractor" ? 15 : 103;
+  const resolvedSlotCap = Number.isInteger(Number(slotCapacity)) && Number(slotCapacity) > 0
+    ? Number(slotCapacity)
+    : defaultCap;
+  const resolvedUsedSlots = Math.max(0, Number(usedTargetSlotCount) || 0);
+  const resolvedTargetExistingCount = Math.max(0, Number(targetExistingCount) || 0);
+  const resolvedTargetExistingRuleCount = Math.max(0, Number(targetExistingRuleCount) || 0);
+
+  // 1. Historical leaver filter (salary only)
+  const excludedLeavers = [];
+  const eligibleItems = [];
+  if (cleanSection === "salary" && excludeHistoricalLeavers) {
+    for (const item of safeSourceItems) {
+      if (!item) continue;
+      if (item.isHistoricalLeaver) {
+        excludedLeavers.push(item);
+      } else {
+        eligibleItems.push(item);
+      }
+    }
+  } else {
+    for (const item of safeSourceItems) {
+      if (item) eligibleItems.push(item);
+    }
+  }
+
+  // 2. Replace vs add-missing deduplication (mirrors backend normName Set logic)
+  const initialTargetNorms = new Set(
+    (Array.isArray(targetExistingNorms) || targetExistingNorms instanceof Set ? [...targetExistingNorms] : [])
+      .map((n) => String(n || "").trim())
+      .filter(Boolean)
+  );
+  const seenNorms = new Set(replaceExisting ? [] : initialTargetNorms);
+  const itemsToCopy = [];
+  const skippedExisting = [];
+
+  for (const item of eligibleItems) {
+    const norm = String(item?.normName || "").trim();
+    if (!replaceExisting && norm && seenNorms.has(norm)) {
+      skippedExisting.push({
+        ...item,
+        skipReason: initialTargetNorms.has(norm) ? "already_in_target" : "duplicate_in_source",
+      });
+      continue;
+    }
+    itemsToCopy.push({
+      ...item,
+      includeMonthlyAmounts: cleanSection === "salary" ? false : Boolean(includeMonthlyAmounts),
+    });
+    if (norm) seenNorms.add(norm);
+  }
+
+  // 3. Slot capacity check
+  const freeSlotCount = replaceExisting
+    ? resolvedSlotCap
+    : Math.max(0, resolvedSlotCap - resolvedUsedSlots);
+  const exceedsSlotCap = itemsToCopy.length > freeSlotCount;
+
+  // 4. Salary increase rules mapping & preview (salary only)
+  const rulesToCopy = [];
+  const skippedRules = [];
+  let uncheckedRulesCount = 0;
+
+  if (cleanSection === "salary") {
+    const copiedKeySet = new Set(itemsToCopy.map((i) => String(i.sourceKey || "")).filter(Boolean));
+    const leaverKeySet = new Set(excludedLeavers.map((i) => String(i.sourceKey || "")).filter(Boolean));
+    const skippedKeySet = new Set(skippedExisting.map((i) => String(i.sourceKey || "")).filter(Boolean));
+    const copiedByKey = new Map(
+      itemsToCopy
+        .filter((i) => i?.sourceKey)
+        .map((i) => [String(i.sourceKey), i])
+    );
+
+    const resolveMatcherInSet = (matcher, targetSet) => {
+      if (!matcher || typeof matcher !== "object") return "";
+      const idKey = matcher.idMatchKey ? String(matcher.idMatchKey) : "";
+      if (idKey && targetSet.has(idKey)) return idKey;
+      const rowKey = matcher.rowMatchKey ? String(matcher.rowMatchKey) : "";
+      if (rowKey && targetSet.has(rowKey)) return rowKey;
+      if (Array.isArray(matcher.nameMatchKeys)) {
+        for (const nk of matcher.nameMatchKeys) {
+          const cleanNk = nk ? String(nk) : "";
+          if (cleanNk && targetSet.has(cleanNk)) return cleanNk;
+        }
+      }
+      return "";
+    };
+
+    if (!copySalaryIncreaseRules) {
+      uncheckedRulesCount = safeSourceRules.length;
+    } else {
+      for (const rule of safeSourceRules) {
+        if (!rule || typeof rule !== "object") continue;
+        if (rule.scope !== "all") {
+          const matchedKey = resolveMatcherInSet(rule, copiedKeySet);
+          if (matchedKey) {
+            rulesToCopy.push({
+              ...rule,
+              targetEmployeeName: copiedByKey.get(matchedKey)?.name || rule.employeeName || "",
+            });
+          } else {
+            const matchedLeaver = resolveMatcherInSet(rule, leaverKeySet);
+            const matchedSkipped = matchedLeaver ? "" : resolveMatcherInSet(rule, skippedKeySet);
+            const skipReason = matchedLeaver
+              ? "employee_left"
+              : matchedSkipped
+                ? "employee_exists"
+                : "employee_missing";
+            skippedRules.push({
+              ...rule,
+              skipReason,
+            });
+          }
+        } else {
+          const remappedExcludedNames = [];
+          const droppedExcludedNames = [];
+          const seenRemappedKeys = new Set();
+          for (const ex of Array.isArray(rule.excludedMatchers) ? rule.excludedMatchers : []) {
+            if (!ex || typeof ex !== "object") continue;
+            const matchedKey = resolveMatcherInSet(ex, copiedKeySet);
+            if (matchedKey) {
+              if (!seenRemappedKeys.has(matchedKey)) {
+                seenRemappedKeys.add(matchedKey);
+                remappedExcludedNames.push(copiedByKey.get(matchedKey)?.name || ex.name || "");
+              }
+            } else if (ex.name) {
+              droppedExcludedNames.push(ex.name);
+            }
+          }
+          rulesToCopy.push({
+            ...rule,
+            remappedExcludedNames,
+            droppedExcludedNames,
+          });
+        }
+      }
+    }
+  }
+
+  const canCopy =
+    eligibleItems.length > 0 &&
+    !exceedsSlotCap &&
+    (itemsToCopy.length > 0 ||
+      (cleanSection === "salary" && Boolean(copySalaryIncreaseRules) && rulesToCopy.length > 0));
+
+  return {
+    eligibleItems,
+    itemsToCopy,
+    excludedLeavers,
+    skippedExisting,
+    rulesToCopy,
+    skippedRules,
+    uncheckedRulesCount,
+    freeSlotCount,
+    exceedsSlotCap,
+    canCopy,
+    replacingExistingCount: replaceExisting ? resolvedTargetExistingCount : 0,
+    replacingExistingRuleCount:
+      cleanSection === "salary" && replaceExisting && copySalaryIncreaseRules
+        ? resolvedTargetExistingRuleCount
+        : 0,
+  };
+}

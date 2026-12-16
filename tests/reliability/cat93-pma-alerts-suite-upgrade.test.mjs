@@ -718,6 +718,7 @@ test("Cat93.12: hydrateRevenueMismatchPlaceholderInfo_ hydrates cached alerts wi
       {
         id: "job-1",
         client_id: "client-1",
+        tab_type: "confirmed",
         sheet_row_num: 12,
         customer_name: "Gong cha Ltd",
         job_name: "GC: General account management - 2026",

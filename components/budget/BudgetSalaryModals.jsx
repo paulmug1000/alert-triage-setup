@@ -4,6 +4,7 @@ import DateInput from "../DateInput";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
 import { useModalEscape } from "../../hooks/useModalEscape";
 import {
+  computeBudgetSectionCopyPlan,
   computeEmployerMonthlyCost,
   formatBudgetDateDMmmYy,
   formatCleanFyLabel,
@@ -1957,6 +1958,9 @@ export function CopyBudgetSectionModal({
   fyConfigs = [],
   existingTargetCount = 0,
   sourceRuleCountByFyIdx = [0, 0, 0],
+  currencySymbol = "£",
+  formatMoney,
+  formatMoney2,
   onCopied,
   isSysAdmin = false,
 }) {
@@ -1984,25 +1988,143 @@ export function CopyBudgetSectionModal({
   const [includeMonthlyAmounts, setIncludeMonthlyAmounts] = useState(true);
   const [excludeHistoricalLeavers, setExcludeHistoricalLeavers] = useState(true);
   const [replaceExisting, setReplaceExisting] = useState(true);
+  const [initializedForOpen, setInitializedForOpen] = useState(false);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState("");
+  const [preview, setPreview] = useState(null);
   const [copying, setCopying] = useState(false);
   const [error, setError] = useState("");
-  const wasOpenRef = useRef(false);
+  const rulesCheckboxTouchedRef = useRef(false);
+
+  const sourceOption = useMemo(
+    () => sourceOptions.find((o) => o.idx === sourceFyIdx) || sourceOptions[0] || { idx: 0, label: "FY1" },
+    [sourceOptions, sourceFyIdx]
+  );
 
   useEffect(() => {
     if (!isOpen) {
-      wasOpenRef.current = false;
+      setInitializedForOpen(false);
+      setPreview(null);
+      setPreviewLoading(false);
+      setPreviewError("");
+      setError("");
+      rulesCheckboxTouchedRef.current = false;
       return;
     }
-    if (wasOpenRef.current) return;
-    wasOpenRef.current = true;
     setSourceFyIdx(defaultSourceIdx);
     const hasSrcRules = (Number(sourceRuleCountByFyIdx?.[defaultSourceIdx]) || 0) > 0;
     setCopySalaryIncreaseRules(section === "salary" && hasSrcRules);
     setIncludeMonthlyAmounts(true);
     setExcludeHistoricalLeavers(true);
     setReplaceExisting(true);
+    setPreview(null);
+    setPreviewError("");
     setError("");
+    rulesCheckboxTouchedRef.current = false;
+    setInitializedForOpen(true);
   }, [isOpen, defaultSourceIdx, section, sourceRuleCountByFyIdx]);
+
+  useEffect(() => {
+    if (!isOpen || !initializedForOpen || !selectedClient) return undefined;
+    let cancelled = false;
+    setPreviewLoading(true);
+    setPreviewError("");
+    fetch("/api/pma/budget", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "preview_copy_budget_section_from_prev_fy",
+        clientName: selectedClient.clientName,
+        clientId: selectedClient.clientId,
+        section,
+        targetFyIdx,
+        sourceFyIdx: sourceOption.idx,
+      }),
+    })
+      .then((r) => r.json().then((d) => ({ ok: r.ok, d })))
+      .then(({ ok, d }) => {
+        if (cancelled) return;
+        if (!ok || !d?.success) {
+          throw new Error(d?.error || "Failed to load copy preview");
+        }
+        setPreview(d);
+        if (section === "salary") {
+          const ruleCount = Array.isArray(d.sourceRules) ? d.sourceRules.length : 0;
+          if (ruleCount === 0) {
+            setCopySalaryIncreaseRules(false);
+          } else if (!rulesCheckboxTouchedRef.current) {
+            setCopySalaryIncreaseRules(true);
+          }
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        const msg = err?.message || "Failed to load copy preview";
+        setPreviewError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
+        setPreview(null);
+      })
+      .finally(() => {
+        if (!cancelled) setPreviewLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, initializedForOpen, selectedClient, section, targetFyIdx, sourceOption.idx, isSysAdmin]);
+
+  const effectiveTargetCount =
+    preview && Number.isInteger(preview.targetExistingCount)
+      ? preview.targetExistingCount
+      : existingTargetCount;
+
+  const copyPlan = useMemo(() => {
+    if (!preview) return null;
+    return computeBudgetSectionCopyPlan({
+      section,
+      sourceItems: preview.sourceItems || [],
+      sourceRules: preview.sourceRules || [],
+      targetExistingNorms: preview.targetExistingNorms || [],
+      targetExistingCount: preview.targetExistingCount ?? existingTargetCount,
+      targetExistingRuleCount: preview.targetExistingRuleCount ?? 0,
+      slotCapacity: preview.slotCapacity,
+      usedTargetSlotCount: preview.usedTargetSlotCount ?? 0,
+      excludeHistoricalLeavers: section === "salary" ? excludeHistoricalLeavers : false,
+      copySalaryIncreaseRules: section === "salary" ? copySalaryIncreaseRules : false,
+      includeMonthlyAmounts: section === "salary" ? false : includeMonthlyAmounts,
+      replaceExisting: effectiveTargetCount > 0 ? replaceExisting : true,
+    });
+  }, [
+    preview,
+    section,
+    existingTargetCount,
+    effectiveTargetCount,
+    excludeHistoricalLeavers,
+    copySalaryIncreaseRules,
+    includeMonthlyAmounts,
+    replaceExisting,
+  ]);
+
+  const formatCurrency0 = useCallback(
+    (val) => {
+      if (typeof formatMoney === "function") return formatMoney(val);
+      const n = Math.round(Number(val) || 0);
+      const sign = n < 0 ? "-" : "";
+      return `${sign}${currencySymbol}${Math.abs(n).toLocaleString("en-GB")}`;
+    },
+    [formatMoney, currencySymbol]
+  );
+
+  const formatCurrency2 = useCallback(
+    (val) => {
+      if (typeof formatMoney2 === "function") return formatMoney2(val);
+      const n = Number(val) || 0;
+      const sign = n < 0 ? "-" : "";
+      return `${sign}${currencySymbol}${Math.abs(n).toLocaleString("en-GB", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })}`;
+    },
+    [formatMoney2, currencySymbol]
+  );
 
   useModalEscape(Boolean(isOpen), () => {
     if (!copying) onClose?.();
@@ -2010,10 +2132,12 @@ export function CopyBudgetSectionModal({
 
   if (!isOpen) return null;
 
-  const sourceOption = sourceOptions.find((o) => o.idx === sourceFyIdx) || sourceOptions[0] || { idx: 0, label: "FY1" };
-  const resolvedSourceLabel = sourceOption.label;
-  const resolvedTargetLabel = targetFyLabel || `FY${targetFyIdx + 1}`;
-  const sourceRuleCount = Number(sourceRuleCountByFyIdx?.[sourceOption.idx]) || 0;
+  const resolvedSourceLabel = preview?.sourceFyLabel || sourceOption.label;
+  const resolvedTargetLabel = preview?.targetFyLabel || targetFyLabel || `FY${targetFyIdx + 1}`;
+  const sourceRuleCount =
+    preview && Array.isArray(preview.sourceRules)
+      ? preview.sourceRules.length
+      : Number(sourceRuleCountByFyIdx?.[sourceOption.idx]) || 0;
 
   const sectionNoun =
     section === "salary"
@@ -2021,6 +2145,12 @@ export function CopyBudgetSectionModal({
       : section === "contractor"
         ? "contractors"
         : "expense categories";
+  const sectionNounSingular =
+    section === "salary"
+      ? "employee"
+      : section === "contractor"
+        ? "contractor"
+        : "expense category";
   const sectionNounCap =
     section === "salary"
       ? "Employees"
@@ -2028,8 +2158,32 @@ export function CopyBudgetSectionModal({
         ? "Contractors"
         : "Other expenses";
 
+  const availableSourceMap = new Map(
+    (preview?.availableSourceFys || []).map((f) => [f.fyIdx, f])
+  );
+  const otherPopulatedSource = (preview?.availableSourceFys || []).find(
+    (f) => f.fyIdx !== sourceOption.idx && (Number(f.itemCount) || 0) > 0
+  );
+  const historicalLeaverCount = (preview?.sourceItems || []).filter((i) => i.isHistoricalLeaver).length;
+
+  const describeRuleAdjustment = (r) => {
+    if (r.adjustmentType === "pct") {
+      return `${r.value >= 0 ? "+" : ""}${r.value}%`;
+    }
+    if (r.adjustmentType === "fixed") {
+      return `${r.value >= 0 ? "+" : ""}${formatCurrency2(r.value)} equiv salary`;
+    }
+    return `New equiv salary ${formatCurrency2(r.value)}`;
+  };
+
+  const formatRuleExclusionSummary = (names = []) => {
+    if (!Array.isArray(names) || names.length === 0) return "";
+    if (names.length <= 2) return `excl. ${names.join(", ")}`;
+    return `excl. ${names.slice(0, 2).join(", ")} +${names.length - 2} more`;
+  };
+
   const handleCopy = async () => {
-    if (!selectedClient || copying) return;
+    if (!selectedClient || copying || previewLoading || !copyPlan?.canCopy) return;
     setCopying(true);
     setError("");
     try {
@@ -2043,17 +2197,19 @@ export function CopyBudgetSectionModal({
           section,
           targetFyIdx,
           sourceFyIdx: sourceOption.idx,
-          copySalaryIncreaseRules: section === "salary" ? copySalaryIncreaseRules : false,
+          copySalaryIncreaseRules: section === "salary" ? Boolean(copySalaryIncreaseRules && sourceRuleCount > 0) : false,
           includeMonthlyAmounts: section === "salary" ? false : includeMonthlyAmounts,
           excludeHistoricalLeavers: section === "salary" ? excludeHistoricalLeavers : false,
-          replaceExisting: existingTargetCount > 0 ? replaceExisting : true,
+          replaceExisting: effectiveTargetCount > 0 ? replaceExisting : true,
         }),
       });
       const data = await res.json();
       if (!res.ok || !data?.success) {
         throw new Error(data?.error || `Failed to copy ${sectionNoun}`);
       }
-      const msg = `Copied ${data.copiedCount || 0} ${sectionNoun}${data.copiedRulesCount > 0 ? ` and ${data.copiedRulesCount} salary increase rule${data.copiedRulesCount === 1 ? "" : "s"}` : ""} from ${resolvedSourceLabel} into ${resolvedTargetLabel}`;
+      const copiedCount = data.copiedCount || 0;
+      const itemLabel = copiedCount === 1 ? sectionNounSingular : sectionNoun;
+      const msg = `Copied ${copiedCount} ${itemLabel}${data.copiedRulesCount > 0 ? ` and ${data.copiedRulesCount} salary increase rule${data.copiedRulesCount === 1 ? "" : "s"}` : ""} from ${data.sourceFyLabel || resolvedSourceLabel} into ${data.targetFyLabel || resolvedTargetLabel}`;
       onCopied?.(data, msg);
       onClose?.();
     } catch (err) {
@@ -2063,6 +2219,46 @@ export function CopyBudgetSectionModal({
       setCopying(false);
     }
   };
+
+  const copiedItemCount = copyPlan ? copyPlan.itemsToCopy.length : 0;
+  const copiedRuleCount = copyPlan ? copyPlan.rulesToCopy.length : 0;
+  const notCopiedItems = copyPlan
+    ? [
+        ...copyPlan.excludedLeavers.map((item) => ({
+          ...item,
+          notCopiedReason: item.endDate
+            ? `Left ${item.endDate} (before ${resolvedTargetLabel})`
+            : `Left before ${resolvedTargetLabel}`,
+        })),
+        ...copyPlan.skippedExisting.map((item) => ({
+          ...item,
+          notCopiedReason:
+            item.skipReason === "duplicate_in_source"
+              ? `Duplicate name in ${resolvedSourceLabel}`
+              : `Already in ${resolvedTargetLabel}`,
+        })),
+      ]
+    : [];
+
+  const footerSummary = (() => {
+    if (previewLoading) return "Checking source financial year...";
+    if (!preview || !copyPlan) return "";
+    if (!copyPlan.canCopy) {
+      if (copyPlan.exceedsSlotCap) {
+        return `Exceeds ${copyPlan.freeSlotCount} available ${sectionNounSingular} slot${copyPlan.freeSlotCount === 1 ? "" : "s"}`;
+      }
+      return "Nothing to copy";
+    }
+    const parts = [
+      `${copiedItemCount} ${copiedItemCount === 1 ? sectionNounSingular : sectionNoun}`,
+    ];
+    if (section === "salary" && copySalaryIncreaseRules && copiedRuleCount > 0) {
+      parts.push(`${copiedRuleCount} salary increase rule${copiedRuleCount === 1 ? "" : "s"}`);
+    }
+    return `Will copy ${parts.join(" and ")}`;
+  })();
+
+  const disableCopyBtn = copying || previewLoading || !preview || !copyPlan?.canCopy;
 
   return (
     <div
@@ -2085,7 +2281,10 @@ export function CopyBudgetSectionModal({
           borderRadius: "10px",
           boxShadow: "0 20px 35px rgba(0, 0, 0, 0.22)",
           width: "100%",
-          maxWidth: "520px",
+          maxWidth: "780px",
+          maxHeight: "90vh",
+          display: "flex",
+          flexDirection: "column",
           overflow: "hidden",
           border: "1px solid #cbd5e1",
         }}
@@ -2098,6 +2297,7 @@ export function CopyBudgetSectionModal({
             display: "flex",
             justifyContent: "space-between",
             alignItems: "center",
+            flexShrink: 0,
           }}
         >
           <div>
@@ -2118,7 +2318,7 @@ export function CopyBudgetSectionModal({
           </button>
         </div>
 
-        <div style={{ padding: "18px 20px", display: "flex", flexDirection: "column", gap: "14px" }}>
+        <div style={{ padding: "18px 20px", overflowY: "auto", flex: 1, display: "flex", flexDirection: "column", gap: "14px" }}>
           {error && (
             <div style={{ padding: "10px 12px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", borderRadius: "6px", fontSize: "12.5px" }}>
               {error}
@@ -2135,6 +2335,8 @@ export function CopyBudgetSectionModal({
               onChange={(e) => {
                 const nextIdx = Number(e.target.value);
                 setSourceFyIdx(nextIdx);
+                setError("");
+                rulesCheckboxTouchedRef.current = false;
                 if (section === "salary") {
                   setCopySalaryIncreaseRules((Number(sourceRuleCountByFyIdx?.[nextIdx]) || 0) > 0);
                 }
@@ -2150,11 +2352,25 @@ export function CopyBudgetSectionModal({
                 fontWeight: 600,
               }}
             >
-              {sourceOptions.map((opt) => (
-                <option key={opt.idx} value={opt.idx}>
-                  {opt.label}
-                </option>
-              ))}
+              {sourceOptions.map((opt) => {
+                const meta = availableSourceMap.get(opt.idx);
+                const optLabel = meta?.label || opt.label;
+                let suffix = "";
+                if (meta) {
+                  const cnt = meta.itemCount || 0;
+                  const noun = cnt === 1 ? sectionNounSingular : sectionNoun;
+                  if (section === "salary" && meta.ruleCount > 0) {
+                    suffix = ` (${cnt} ${noun} · ${meta.ruleCount} ${meta.ruleCount === 1 ? "rule" : "rules"})`;
+                  } else {
+                    suffix = ` (${cnt} ${noun})`;
+                  }
+                }
+                return (
+                  <option key={opt.idx} value={opt.idx}>
+                    {optLabel}{suffix}
+                  </option>
+                );
+              })}
             </select>
           </div>
 
@@ -2164,17 +2380,39 @@ export function CopyBudgetSectionModal({
                 <input
                   type="checkbox"
                   checked={excludeHistoricalLeavers}
+                  disabled={copying}
                   onChange={(e) => setExcludeHistoricalLeavers(e.target.checked)}
                   style={{ marginTop: "2px" }}
                 />
-                <span>Exclude employees who left before {resolvedTargetLabel}</span>
+                <span>
+                  Exclude employees who left before {resolvedTargetLabel}
+                  {preview?.targetFyStartDate ? ` (${preview.targetFyStartDate})` : ""}
+                  {preview && historicalLeaverCount > 0 && (
+                    <span style={{ display: "block", fontSize: "11.5px", color: "#64748b", marginTop: "2px" }}>
+                      {historicalLeaverCount} {historicalLeaverCount === 1 ? "employee in" : "employees in"} {resolvedSourceLabel} left before {resolvedTargetLabel}.
+                    </span>
+                  )}
+                </span>
               </label>
 
-              <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", fontSize: "12.5px", color: "#1e293b", cursor: "pointer" }}>
+              <label
+                style={{
+                  display: "flex",
+                  alignItems: "flex-start",
+                  gap: "8px",
+                  fontSize: "12.5px",
+                  color: sourceRuleCount === 0 && preview ? "#64748b" : "#1e293b",
+                  cursor: sourceRuleCount === 0 && preview ? "not-allowed" : "pointer",
+                }}
+              >
                 <input
                   type="checkbox"
                   checked={copySalaryIncreaseRules}
-                  onChange={(e) => setCopySalaryIncreaseRules(e.target.checked)}
+                  disabled={copying || (preview !== null && sourceRuleCount === 0)}
+                  onChange={(e) => {
+                    rulesCheckboxTouchedRef.current = true;
+                    setCopySalaryIncreaseRules(e.target.checked);
+                  }}
                   style={{ marginTop: "2px" }}
                 />
                 <span>
@@ -2192,6 +2430,7 @@ export function CopyBudgetSectionModal({
               <input
                 type="checkbox"
                 checked={includeMonthlyAmounts}
+                disabled={copying}
                 onChange={(e) => setIncludeMonthlyAmounts(e.target.checked)}
                 style={{ marginTop: "2px" }}
               />
@@ -2203,10 +2442,10 @@ export function CopyBudgetSectionModal({
             </label>
           )}
 
-          {existingTargetCount > 0 && (
+          {effectiveTargetCount > 0 && (
             <div style={{ padding: "10px 12px", borderRadius: "6px", background: "#f8fafc", border: "1px solid #e2e8f0" }}>
               <div style={{ fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "8px" }}>
-                {resolvedTargetLabel} already has {existingTargetCount} {existingTargetCount === 1 ? "entry" : "entries"}
+                {resolvedTargetLabel} already has {effectiveTargetCount} {effectiveTargetCount === 1 ? "entry" : "entries"}
               </div>
               <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
                 <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12.5px", color: "#1e293b", cursor: "pointer" }}>
@@ -2214,6 +2453,7 @@ export function CopyBudgetSectionModal({
                     type="radio"
                     name="copyReplaceMode"
                     checked={replaceExisting}
+                    disabled={copying}
                     onChange={() => setReplaceExisting(true)}
                   />
                   <span>Replace existing {sectionNoun} in {resolvedTargetLabel}</span>
@@ -2223,6 +2463,7 @@ export function CopyBudgetSectionModal({
                     type="radio"
                     name="copyReplaceMode"
                     checked={!replaceExisting}
+                    disabled={copying}
                     onChange={() => setReplaceExisting(false)}
                   />
                   <span>Add missing {sectionNoun} only</span>
@@ -2230,6 +2471,243 @@ export function CopyBudgetSectionModal({
               </div>
             </div>
           )}
+
+          {/* Live Copy Preview */}
+          <div style={{ borderTop: "1px solid #e2e8f0", paddingTop: "12px", display: "flex", flexDirection: "column", gap: "12px" }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
+              <span style={{ fontSize: "12.5px", fontWeight: 700, color: "#1e293b" }}>
+                Preview of what will be copied
+              </span>
+              {preview && copyPlan && !previewLoading && (
+                <span style={{ fontSize: "11.5px", color: "#475569", fontWeight: 600 }}>
+                  {copiedItemCount} {copiedItemCount === 1 ? sectionNounSingular : sectionNoun}
+                  {section === "salary" && copySalaryIncreaseRules ? ` · ${copiedRuleCount} ${copiedRuleCount === 1 ? "rule" : "rules"}` : ""}
+                </span>
+              )}
+            </div>
+
+            {previewLoading ? (
+              <div style={{ display: "flex", alignItems: "center", gap: "8px", padding: "18px 12px", justifyContent: "center", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "6px", fontSize: "12.5px", color: "#475569" }}>
+                <Spinner size={15} color="#1e293b" />
+                <span>Loading preview from {resolvedSourceLabel}...</span>
+              </div>
+            ) : previewError ? (
+              <div style={{ padding: "10px 12px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", borderRadius: "6px", fontSize: "12.5px" }}>
+                {previewError}
+              </div>
+            ) : preview && copyPlan ? (
+              preview.sourceItems.length === 0 ? (
+                <div style={{ padding: "12px 14px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "6px", fontSize: "12.5px", color: "#475569", lineHeight: 1.5 }}>
+                  <div style={{ fontWeight: 600, color: "#1e293b" }}>
+                    No {sectionNoun} found in {resolvedSourceLabel} to copy.
+                  </div>
+                  {otherPopulatedSource && (
+                    <div style={{ marginTop: "4px", fontSize: "12px", color: "#64748b" }}>
+                      {otherPopulatedSource.label} currently has {otherPopulatedSource.itemCount}{" "}
+                      {otherPopulatedSource.itemCount === 1 ? sectionNounSingular : sectionNoun} — switch the source financial year above to copy from {otherPopulatedSource.label} instead.
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <>
+                  {copyPlan.exceedsSlotCap && (
+                    <div style={{ padding: "10px 12px", background: "#fef2f2", border: "1px solid #f87171", color: "#b91c1c", borderRadius: "6px", fontSize: "12.5px", fontWeight: 600 }}>
+                      Only {copyPlan.freeSlotCount} free {sectionNounSingular} slot{copyPlan.freeSlotCount === 1 ? "" : "s"} remaining in {resolvedTargetLabel} (need {copiedItemCount}).
+                    </div>
+                  )}
+
+                  {copyPlan.replacingExistingCount > 0 && copiedItemCount > 0 && !copyPlan.exceedsSlotCap && (
+                    <div style={{ padding: "9px 12px", background: "#fffbeb", border: "1px solid #fde68a", color: "#92400e", borderRadius: "6px", fontSize: "12px", lineHeight: 1.45 }}>
+                      Replacing will remove{" "}
+                      <strong>{copyPlan.replacingExistingCount}</strong> existing {copyPlan.replacingExistingCount === 1 ? sectionNounSingular : sectionNoun}
+                      {copyPlan.replacingExistingRuleCount > 0 ? (
+                        <>
+                          {" "}and <strong>{copyPlan.replacingExistingRuleCount}</strong> existing salary increase rule{copyPlan.replacingExistingRuleCount === 1 ? "" : "s"}
+                        </>
+                      ) : null}{" "}
+                      in {resolvedTargetLabel} before copying.
+                    </div>
+                  )}
+
+                  {copiedItemCount === 0 ? (
+                    <div style={{ padding: "12px 14px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "6px", fontSize: "12.5px", color: "#475569", lineHeight: 1.5 }}>
+                      {copyPlan.eligibleItems.length === 0
+                        ? `All ${preview.sourceItems.length} ${preview.sourceItems.length === 1 ? sectionNounSingular : sectionNoun} in ${resolvedSourceLabel} left before ${resolvedTargetLabel}. Uncheck "Exclude employees who left before ${resolvedTargetLabel}" above to include them.`
+                        : `All ${copyPlan.eligibleItems.length} eligible ${copyPlan.eligibleItems.length === 1 ? sectionNounSingular : sectionNoun} from ${resolvedSourceLabel} already exist in ${resolvedTargetLabel}.`}
+                    </div>
+                  ) : (
+                    <div style={{ border: "1px solid #e2e8f0", borderRadius: "6px", overflow: "hidden" }}>
+                      <div style={{ maxHeight: "220px", overflowY: "auto" }}>
+                        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                          <thead style={{ position: "sticky", top: 0, zIndex: 1 }}>
+                            <tr style={{ background: "#f1f5f9", color: "#334155", textAlign: "left" }}>
+                              <th style={{ padding: "7px 10px" }}>
+                                {section === "salary" ? "Employee" : section === "contractor" ? "Contractor" : "Category"}
+                              </th>
+                              {section === "salary" ? (
+                                <>
+                                  <th style={{ padding: "7px 10px", textAlign: "right" }}>Equiv salary</th>
+                                  <th style={{ padding: "7px 10px", textAlign: "center" }}>Start</th>
+                                  <th style={{ padding: "7px 10px", textAlign: "center" }}>End</th>
+                                  <th style={{ padding: "7px 10px", textAlign: "center" }}>Del %</th>
+                                </>
+                              ) : (
+                                <>
+                                  <th style={{ padding: "7px 10px", textAlign: "center" }}>Del %</th>
+                                  <th style={{ padding: "7px 10px", textAlign: "right" }}>
+                                    {includeMonthlyAmounts ? `Annual total (${resolvedSourceLabel})` : "Monthly amounts"}
+                                  </th>
+                                </>
+                              )}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {copyPlan.itemsToCopy.map((item) => (
+                              <tr key={item.sourceKey} style={{ borderTop: "1px solid #f1f5f9", background: "#ffffff" }}>
+                                <td style={{ padding: "7px 10px", fontWeight: 600, color: "#1e293b" }}>
+                                  {item.name || "Unnamed"}
+                                  {section === "salary" && !excludeHistoricalLeavers && item.isHistoricalLeaver && (
+                                    <span style={{ marginLeft: "6px", fontSize: "10.5px", background: "#fef3c7", color: "#92400e", padding: "1px 6px", borderRadius: "4px", fontWeight: 600 }}>
+                                      Left before {resolvedTargetLabel}
+                                    </span>
+                                  )}
+                                  {effectiveTargetCount > 0 && !replaceExisting && (
+                                    <span style={{ marginLeft: "6px", fontSize: "10.5px", background: "#ecfdf5", color: "#166534", padding: "1px 6px", borderRadius: "4px", fontWeight: 600 }}>
+                                      New
+                                    </span>
+                                  )}
+                                </td>
+                                {section === "salary" ? (
+                                  <>
+                                    <td style={{ padding: "7px 10px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                                      {formatCurrency2(item.equivSalary)}
+                                    </td>
+                                    <td style={{ padding: "7px 10px", textAlign: "center" }}>{item.startDate || "—"}</td>
+                                    <td style={{ padding: "7px 10px", textAlign: "center" }}>{item.endDate || "—"}</td>
+                                    <td style={{ padding: "7px 10px", textAlign: "center" }}>{item.deliveryPct}%</td>
+                                  </>
+                                ) : (
+                                  <>
+                                    <td style={{ padding: "7px 10px", textAlign: "center" }}>{item.deliveryPct}%</td>
+                                    <td style={{ padding: "7px 10px", textAlign: "right", fontVariantNumeric: "tabular-nums", color: includeMonthlyAmounts ? "#1e293b" : "#64748b" }}>
+                                      {includeMonthlyAmounts
+                                        ? formatCurrency0(item.annualTotal)
+                                        : section === "contractor"
+                                          ? "Names only"
+                                          : "Categories only"}
+                                    </td>
+                                  </>
+                                )}
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+
+                  {notCopiedItems.length > 0 && (
+                    <div style={{ padding: "9px 12px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "6px" }}>
+                      <div style={{ fontSize: "11.5px", fontWeight: 700, color: "#475569", marginBottom: "6px" }}>
+                        Not copied ({notCopiedItems.length})
+                      </div>
+                      <div style={{ display: "flex", flexDirection: "column", gap: "4px", maxHeight: "110px", overflowY: "auto" }}>
+                        {notCopiedItems.map((item) => (
+                          <div key={item.sourceKey} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px", fontSize: "11.5px", color: "#475569" }}>
+                            <span style={{ fontWeight: 600, color: "#334155" }}>{item.name || "Unnamed"}</span>
+                            <span style={{ color: "#64748b", textAlign: "right" }}>{item.notCopiedReason}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {section === "salary" && preview.sourceRules.length > 0 && (
+                    <div style={{ padding: "10px 12px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "6px", display: "flex", flexDirection: "column", gap: "8px" }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                        <span style={{ fontSize: "12px", fontWeight: 700, color: "#334155" }}>
+                          Planned salary increase rules
+                        </span>
+                        {copySalaryIncreaseRules && (
+                          <span style={{ fontSize: "11.5px", color: "#475569", fontWeight: 600 }}>
+                            {copiedRuleCount} to copy{copyPlan.skippedRules.length > 0 ? ` · ${copyPlan.skippedRules.length} skipped` : ""}
+                          </span>
+                        )}
+                      </div>
+
+                      {!copySalaryIncreaseRules ? (
+                        <div style={{ fontSize: "12px", color: "#64748b" }}>
+                          {preview.sourceRules.length} planned salary increase rule{preview.sourceRules.length === 1 ? "" : "s"} in {resolvedSourceLabel} will not be copied.
+                        </div>
+                      ) : (
+                        <>
+                          {copyPlan.rulesToCopy.length > 0 ? (
+                            <div style={{ display: "flex", flexDirection: "column", gap: "6px", maxHeight: "140px", overflowY: "auto" }}>
+                              {copyPlan.rulesToCopy.map((rule) => {
+                                const scopeText =
+                                  rule.scope === "all"
+                                    ? `All employees${rule.remappedExcludedNames?.length ? ` (${formatRuleExclusionSummary(rule.remappedExcludedNames)})` : ""}`
+                                    : rule.targetEmployeeName || rule.employeeName || "Specific employee";
+                                const dateText =
+                                  rule.effectiveDate && rule.shiftedEffectiveDate && rule.effectiveDate !== rule.shiftedEffectiveDate
+                                    ? `${rule.effectiveDate} → ${rule.shiftedEffectiveDate}`
+                                    : rule.shiftedEffectiveDate || rule.effectiveDate || "—";
+                                return (
+                                  <div key={rule.id || `${scopeText}-${dateText}`} style={{ padding: "7px 9px", background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "5px", fontSize: "11.5px" }}>
+                                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                                      <span style={{ fontWeight: 600, color: "#1e293b" }}>
+                                        {scopeText}: {describeRuleAdjustment(rule)}
+                                        {rule.enabled === false && (
+                                          <span style={{ marginLeft: "6px", fontSize: "10.5px", background: "#f1f5f9", color: "#64748b", padding: "1px 5px", borderRadius: "4px" }}>
+                                            Paused
+                                          </span>
+                                        )}
+                                      </span>
+                                      <span style={{ color: "#475569", fontVariantNumeric: "tabular-nums" }}>{dateText}</span>
+                                    </div>
+                                    {rule.label && (
+                                      <div style={{ color: "#64748b", marginTop: "2px" }}>{rule.label}</div>
+                                    )}
+                                    {rule.scope === "all" && rule.droppedExcludedNames?.length > 0 && (
+                                      <div style={{ color: "#64748b", marginTop: "2px" }}>
+                                        Excluded staff not copied: {rule.droppedExcludedNames.join(", ")}
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          ) : (
+                            <div style={{ fontSize: "12px", color: "#64748b" }}>
+                              No planned salary increase rules match the employees being copied.
+                            </div>
+                          )}
+
+                          {copyPlan.skippedRules.length > 0 && (
+                            <div style={{ fontSize: "11.5px", color: "#64748b", borderTop: "1px solid #e2e8f0", paddingTop: "6px", display: "flex", flexDirection: "column", gap: "3px" }}>
+                              {copyPlan.skippedRules.map((rule) => {
+                                const reasonText =
+                                  rule.skipReason === "employee_left"
+                                    ? `employee left before ${resolvedTargetLabel}`
+                                    : rule.skipReason === "employee_exists"
+                                      ? `employee already in ${resolvedTargetLabel}`
+                                      : "employee not matched";
+                                return (
+                                  <div key={`skip-${rule.id || rule.employeeName}`}>
+                                    Skipped rule for {rule.employeeName || "employee"} ({describeRuleAdjustment(rule)}): {reasonText}.
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  )}
+                </>
+              )
+            ) : null}
+          </div>
         </div>
 
         <div
@@ -2238,48 +2716,55 @@ export function CopyBudgetSectionModal({
             borderTop: "1px solid #e2e8f0",
             background: "#f8fafc",
             display: "flex",
-            justifyContent: "flex-end",
-            gap: "10px",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: "12px",
+            flexShrink: 0,
           }}
         >
-          <button
-            type="button"
-            disabled={copying}
-            onClick={onClose}
-            style={{
-              padding: "7px 14px",
-              borderRadius: "6px",
-              border: "1px solid #cbd5e1",
-              background: "#ffffff",
-              color: "#334155",
-              fontSize: "13px",
-              fontWeight: 600,
-              cursor: "pointer",
-            }}
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            disabled={copying}
-            onClick={handleCopy}
-            style={{
-              padding: "7px 16px",
-              borderRadius: "6px",
-              border: "none",
-              background: "#1e293b",
-              color: "#ffffff",
-              fontSize: "13px",
-              fontWeight: 600,
-              cursor: copying ? "wait" : "pointer",
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "6px",
-            }}
-          >
-            {copying && <Spinner size={13} color="#ffffff" />}
-            <span>Copy from {resolvedSourceLabel}</span>
-          </button>
+          <span style={{ fontSize: "12px", color: copyPlan?.exceedsSlotCap ? "#b91c1c" : "#475569", fontWeight: copyPlan?.exceedsSlotCap ? 600 : 400 }}>
+            {footerSummary}
+          </span>
+          <div style={{ display: "flex", gap: "10px" }}>
+            <button
+              type="button"
+              disabled={copying}
+              onClick={onClose}
+              style={{
+                padding: "7px 14px",
+                borderRadius: "6px",
+                border: "1px solid #cbd5e1",
+                background: "#ffffff",
+                color: "#334155",
+                fontSize: "13px",
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={disableCopyBtn}
+              onClick={handleCopy}
+              style={{
+                padding: "7px 16px",
+                borderRadius: "6px",
+                border: "none",
+                background: disableCopyBtn ? "#94a3b8" : "#1e293b",
+                color: "#ffffff",
+                fontSize: "13px",
+                fontWeight: 600,
+                cursor: copying ? "wait" : disableCopyBtn ? "not-allowed" : "pointer",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "6px",
+              }}
+            >
+              {copying && <Spinner size={13} color="#ffffff" />}
+              <span>Copy from {resolvedSourceLabel}</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>

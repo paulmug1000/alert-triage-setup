@@ -45,6 +45,7 @@ import {
   previewPullCurrentExpenses,
   previewPullPrevFyActualExpenses,
   applyPullExpensesToBudget,
+  previewCopyBudgetSectionFromPrevFy,
   copyBudgetSectionFromPrevFy,
   saveClientTargets,
 } from "../../../services/budgetPmaService.js";
@@ -134,7 +135,8 @@ export default async function handler(req, res) {
     action === "preview_pull_employees" ||
     action === "preview_pull_live_salary_increase_rules" ||
     action === "preview_pull_expenses" ||
-    action === "preview_pull_prev_fy_expenses";
+    action === "preview_pull_prev_fy_expenses" ||
+    action === "preview_copy_budget_section_from_prev_fy";
 
   if (!isReadPreview && isReadOnlySession(sessionUser)) {
     return res.status(403).json({ success: false, error: "Read-only session cannot modify Budget." });
@@ -562,6 +564,25 @@ export default async function handler(req, res) {
           ? body.preserveUncheckedNames.slice(0, 150)
           : [],
         userEmail: sessionUser.email || "",
+      });
+      return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));
+    }
+
+    if (action === "preview_copy_budget_section_from_prev_fy") {
+      const section = String(body.section || "").trim().toLowerCase();
+      if (!["salary", "contractor", "expense"].includes(section)) {
+        return res.status(400).json({ success: false, error: "section must be salary, contractor, or expense." });
+      }
+      if (section === "salary" && !canViewSalariesAndDividends(sessionUser)) {
+        return res.status(403).json({ success: false, error: "Forbidden: Salary access restricted." });
+      }
+      const result = await previewCopyBudgetSectionFromPrevFy({
+        clientName,
+        clientSheetId,
+        masterSheetId,
+        section,
+        targetFyIdx: body.targetFyIdx ?? body.fyIdx ?? 1,
+        sourceFyIdx: body.sourceFyIdx ?? null,
       });
       return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));
     }

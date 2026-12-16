@@ -487,11 +487,12 @@ test("Cat122.2: External payee job_duration phases closed+open P&L, handles late
   assert.equal(vatRes.rows.R19[junIdx], 0);
 
   // Cash Row 17 checks:
-  // Total external phasing in 2026-05 = -800 + (-300) = -1100 -> manual `=250` becomes `=250-(1100.00)` (-850)
+  // Total external phasing in 2026-05 = -800 + (-300) = -1100 -> manual `=250` becomes `=250-(1100)` (-850)
   // Total external phasing in 2026-06 = +400 + 300 = +700 -> Cash Row 17 insert = +700
   const r17May = stub.tables.pulse_cash_adjustments.find((r) => r.sheet_row_num === 17 && r.period_ym === "2026-05");
   const r17Jun = stub.tables.pulse_cash_adjustments.find((r) => r.sheet_row_num === 17 && r.period_ym === "2026-06");
-  assert.equal(r17May.formula, "=250-(1100.00)");
+  assert.equal(r17May.formula, "=250-(1100)");
+  assert.equal(r17May.raw_value, -850);
   assert.equal(r17May.numeric_value, -850);
   assert.match(r17May.cell_note, /^Manual reserve adjustment\n\[Auto Commission Cash: -1100\.00\]$/);
   assert.equal(r17Jun.numeric_value, 700);
@@ -538,6 +539,7 @@ test("Cat122.2: External payee job_duration phases closed+open P&L, handles late
   assert.equal(stub.tables.pulse_outgoing_items.filter(isSystemCommissionPhasingExpenseRow).length, 0);
   const r17MayRestored = stub.tables.pulse_cash_adjustments.find((r) => r.id === r17May.id);
   assert.equal(r17MayRestored.formula, "=250");
+  assert.equal(r17MayRestored.raw_value, 250);
   assert.equal(r17MayRestored.numeric_value, 250);
   assert.equal(r17MayRestored.cell_note, "Manual reserve adjustment");
   assert.equal(stub.tables.pulse_cash_adjustments.some((r) => r.sheet_row_num === 17 && r.period_ym === "2026-06"), false);
@@ -1113,4 +1115,177 @@ test("Cat122.5: Job_duration claims blank 126..223 slot for Commission phasing, 
     ],
   });
   assert.equal(billMatchRes.matchedCount, 0, "Xero lineId already in external_bill_id must never be double-matched");
+});
+
+test("Cat122.6: Cash R17 bank-recon formula preserves numeric raw_value, compiled semantic_formula, normalizes whole-pound offsets, and computeCash ignores corrupted formula raw_value", async () => {
+  const { invalidateTenantKeyInfoCache, computeFyCalendar } = await import("../../services/tenantKeyInfoService.js");
+  const { syncClientCommissionsBeforeRecalc } = await import("../../services/commissionsService.js");
+  const { computeCash, computeVat } = await import("../../services/calcEngine/statementsCalc.js");
+
+  invalidateTenantKeyInfoCache();
+  const clientId = "11111111-1111-4111-8111-111111111601";
+  const jobId = "33333333-3333-4333-8333-333333333601";
+  const expId = "22222222-2222-4222-8222-222222222601";
+  const r17Id = "77777777-7777-4777-8777-777777777601";
+
+  const stub = createCommissionsPhasingStub({
+    tenant_key_info: [{
+      client_id: clientId,
+      client_name: "Eleven Cash Formula Co",
+      fy_start_date: "2026-04-01",
+      fy_count: 3,
+      revenue_spread_method: "EvenByMonth",
+      key_info_extra: {
+        commissions: {
+          enabled: true,
+          pnlRecognitionMode: "job_duration",
+          employeeTimingMode: "same_month",
+        },
+      },
+    }],
+    pulse_vat_period_actuals: [{ client_id: clientId, period_ym: "2026-04", is_reconciled: true }],
+    pulse_outgoing_items: [{
+      id: expId,
+      client_id: clientId,
+      client_name: "Eleven Cash Formula Co",
+      section: "expense",
+      row_type: "item",
+      sheet_row_num: 151,
+      sort_order: 151,
+      name: "Referral fees",
+      vat_applicable: "Yes",
+      invoice_timing: "Curr",
+      payment_timing: "Curr",
+      delivery_pct: 1,
+      monthly_ym_amounts: { "2026-04": 0, "2026-05": 0 },
+      monthly_amounts: {},
+      raw_scalars: { _commissionExclusiveRow: true },
+      field_notes: {},
+      cell_notes: {},
+    }],
+    pulse_jobs: [{
+      id: jobId,
+      client_id: clientId,
+      tab_type: "confirmed",
+      customer_name: "SpecterOps",
+      job_name: "May Build",
+      revenue: 5000,
+      start_date: "2026-05-01",
+      end_date: "2026-05-31",
+      date_confirmed: "2026-05-01",
+    }],
+    pulse_job_invoices: [{
+      id: "44444444-4444-4444-8444-444444444601",
+      client_id: clientId,
+      job_id: jobId,
+      amount: 5000,
+      send_date: "2026-06-05", // Invoiced in Jun while job P&L is in May -> May R17 phasing offset = +250
+    }],
+    pulse_job_commissions: [{
+      id: "44444444-4444-4444-8444-444444444602",
+      client_id: clientId,
+      client_name: "Eleven Cash Formula Co",
+      job_id: jobId,
+      tab_type: "confirmed",
+      payee_type: "contractor",
+      outgoing_item_id: expId,
+      payee_display_name: "Partner",
+      calc_basis: "fixed_amount",
+      fixed_amount: 250,
+      payment_trigger: "on_client_invoice",
+      source: "manual",
+    }],
+    pulse_job_commission_instalments: [{
+      id: "55555555-5555-4555-8555-555555555601",
+      client_id: clientId,
+      commission_id: "44444444-4444-4444-8444-444444444602",
+      job_id: jobId,
+      instalment_index: 0,
+      status: "expected",
+      trigger_date: "2026-06-05",
+      scheduled_ym: "2026-06",
+      payment_date: "2026-06-05",
+      unweighted_amount: 250,
+      likelihood_pct: 1,
+      effective_amount: 250,
+    }],
+    pulse_cash_adjustments: [{
+      id: r17Id,
+      client_id: clientId,
+      client_name: "Eleven Cash Formula Co",
+      sheet_row_num: 17,
+      sheet_col_idx: 2, // Col C (May 2026 in 2026-04..2027-03 calendar)
+      period_ym: "2026-05",
+      section_key: "primary",
+      semantic_line_key: "other_expenses_adjustment",
+      line_key: "Other expenses adjustment",
+      formula: "=-C16-5028.11",
+      semantic_formula: "=-@{cash.primary.other_expenses_outgoing:2026-05}-5028.11",
+      raw_value: 522.456,
+      numeric_value: 522.46,
+      cell_note: "",
+    }],
+  });
+
+  // 1) First sync updates R17 May cleanly with normalized whole-pound formula, numeric raw_value, and compiled semantic_formula
+  await syncClientCommissionsBeforeRecalc(stub, clientId, { clientName: "Eleven Cash Formula Co" });
+  const r17After = stub.tables.pulse_cash_adjustments.find((r) => r.id === r17Id);
+  assert.equal(r17After.formula, "=-C16-5028.11+(250)");
+  assert.equal(typeof r17After.raw_value, "number", "raw_value must remain numeric, never formula text");
+  assert.equal(r17After.numeric_value, 772.46);
+  assert.equal(r17After.semantic_formula, "=-@{cash.primary.other_expenses_outgoing:2026-05}-5028.11+(250)");
+
+  // 2) computeCash evaluates R17[1] to 772.456 (since R16 = -5550.566 -> -(-5550.566) - 5028.11 + 250 = 772.456)
+  const fyCal = computeFyCalendar("2026-04-01", { fyCount: 3 });
+  const r250 = new Array(36).fill(0);
+  r250[1] = 5550.566;
+  const outgRes = { R8: new Array(36).fill(0), R118: new Array(36).fill(0), R246: new Array(36).fill(0), R247: new Array(36).fill(0), R250: r250 };
+  const calcsRollups = Array.from({ length: 36 }, () => ({ confirmed_cash_in: 0, confirmed_direct_costs_out: 0 }));
+  const vatRes = computeVat({ calcsRollups, outgoingsResult: outgRes, fyCalendar: fyCal });
+  const cashRes = computeCash({
+    calcsRollups,
+    outgoingsResult: outgRes,
+    performanceResult: { rows: {}, fyTotals: [{}, {}, {}] },
+    vatResult: vatRes,
+    cashAdjustments: stub.tables.pulse_cash_adjustments,
+    tenantKeyInfo: { fy_start_date: "2026-04-01", fy_count: 3 },
+    fyCalendar: fyCal,
+  });
+  assert.ok(Math.abs(cashRes.rows.R17[1] - 772.456) < 0.001, `Expected Cash R17[1] ~= 772.456, got ${cashRes.rows.R17[1]}`);
+
+  // 3) Re-running sync is idempotent when row is already clean
+  const sync2 = await syncClientCommissionsBeforeRecalc(stub, clientId, { clientName: "Eleven Cash Formula Co" });
+  assert.equal(sync2.dirtyDomains.includes("cash"), false, "Second sync must be idempotent without dirtying cash");
+
+  // 4) Defense-in-depth: computeCash evaluates a legacy corrupted row (raw_value & semantic_formula polluted with A1 formula text) accurately instead of returning 0
+  const corruptedEntry = {
+    ...r17After,
+    formula: "=-C16-5028.11+(250.00)",
+    raw_value: "=-C16-5028.11+(250.00)",
+    semantic_formula: "=-C16-5028.11+(250.00)",
+    numeric_value: 772.46,
+  };
+  const cashFromCorrupted = computeCash({
+    calcsRollups,
+    outgoingsResult: outgRes,
+    performanceResult: { rows: {}, fyTotals: [{}, {}, {}] },
+    vatResult: vatRes,
+    cashAdjustments: [corruptedEntry],
+    tenantKeyInfo: { fy_start_date: "2026-04-01", fy_count: 3 },
+    fyCalendar: fyCal,
+  });
+  assert.ok(
+    Math.abs(cashFromCorrupted.rows.R17[1] - 772.456) < 0.001,
+    `computeCash must evaluate corrupted formula raw_value live (~772.456), got ${cashFromCorrupted.rows.R17[1]}`
+  );
+
+  // 5) Re-syncing automatically self-heals a legacy corrupted row back to numeric raw_value + compiled semantic_formula + normalized formula
+  r17After.formula = "=-C16-5028.11+(250.00)";
+  r17After.raw_value = "=-C16-5028.11+(250.00)";
+  r17After.semantic_formula = "=-C16-5028.11+(250.00)";
+  const healSync = await syncClientCommissionsBeforeRecalc(stub, clientId, { clientName: "Eleven Cash Formula Co" });
+  assert.equal(healSync.dirtyDomains.includes("cash"), true, "Sync must self-heal legacy corrupted Cash row");
+  assert.equal(r17After.formula, "=-C16-5028.11+(250)");
+  assert.equal(typeof r17After.raw_value, "number");
+  assert.equal(r17After.semantic_formula, "=-@{cash.primary.other_expenses_outgoing:2026-05}-5028.11+(250)");
 });

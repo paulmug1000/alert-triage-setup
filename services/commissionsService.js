@@ -36,7 +36,7 @@ import {
   computeSalariesRollups,
   isEmployeeActiveInMonth,
 } from "./calcEngine/salariesCalc.js";
-import { CASH_ROW_TO_SEMANTIC } from "./semanticFormulaService.js";
+import { CASH_ROW_TO_SEMANTIC, compileA1FormulaToSemantic } from "./semanticFormulaService.js";
 import { isCanonicalCashBlueprintFormula } from "./calcEngine/statementsCalc.js";
 import { evalSafeArithmeticFormula_ } from "./calcEngine/outgoingsCalc.js";
 import { loadClientYmLookups_, computeOutgoingFyTotals_ } from "./relationalWorkspaceInputsService.js";
@@ -2622,13 +2622,44 @@ function stripCommissionFormulaOffset_(formulaStr) {
   return `=${body}`;
 }
 
+function formatCommissionFormulaNumber_(offset) {
+  const rounded = round2(Math.abs(toNum(offset, 0)));
+  return String(Number(rounded.toFixed(2)));
+}
+
+function compileCommissionCashSemanticFormula_(formulaStr, { rowNum, colIdx, fyCalendar } = {}) {
+  const f = String(formulaStr || "").trim();
+  if (!f.startsWith("=") || isCanonicalCashBlueprintFormula(f, rowNum) || !fyCalendar) {
+    return "";
+  }
+  const comp = compileA1FormulaToSemantic(f, {
+    contextTab: "Cash",
+    fyCalendar,
+    rowIndex1: Number.isInteger(rowNum) && rowNum > 0 ? rowNum : null,
+    colIndex0: Number.isInteger(colIdx) && colIdx > 0 ? colIdx : null,
+  });
+  if (
+    comp.ok &&
+    comp.semanticFormula &&
+    comp.semanticFormula.startsWith("=") &&
+    comp.kind !== "literal" &&
+    comp.kind !== "standard_template" &&
+    comp.kind !== "importrange" &&
+    Array.isArray(comp.unresolvedRefs) &&
+    comp.unresolvedRefs.length === 0
+  ) {
+    return comp.semanticFormula;
+  }
+  return "";
+}
+
 function composeCommissionCashFormula_(manualFormula, offset) {
   const cleanFormula = String(manualFormula || "").trim();
   if (!cleanFormula) return "";
   const expr = cleanFormula.startsWith("=") ? cleanFormula.slice(1).trim() : cleanFormula;
   if (!expr) return "";
   const signStr = offset >= 0 ? "+" : "-";
-  const absStr = Math.abs(offset).toFixed(2);
+  const absStr = formatCommissionFormulaNumber_(offset);
   return `=${expr}${signStr}(${absStr})`;
 }
 
@@ -2653,31 +2684,6 @@ async function syncCommissionCashAdjustments_({
 }) {
   const isJobDurationMode = String(clientConfig?.pnlRecognitionMode || "job_duration") === "job_duration";
 
-  let existingRows = [];
-  try {
-    const cashRes = await fetchAllPagedRows(() =>
-      supabase
-        .from("pulse_cash_adjustments")
-        .select("id, client_id, client_name, sheet_row_num, sheet_col_idx, period_ym, line_key, raw_value, numeric_value, formula, cell_note")
-        .eq("client_id", clientId)
-        .in("sheet_row_num", [8, 9, 16, 17])
-    );
-    if (cashRes.error) {
-      const msg = String(cashRes.error.message || "").toLowerCase();
-      if (cashRes.error.code === "42P01" || msg.includes("does not exist")) {
-        return { cashChanged: false };
-      }
-      throw new Error(`Failed loading cash adjustments for commissions: ${cashRes.error.message}`);
-    }
-    existingRows = cashRes.data || [];
-  } catch (err) {
-    const msg = String(err?.message || "").toLowerCase();
-    if (msg.includes("42p01") || msg.includes("does not exist")) {
-      return { cashChanged: false };
-    }
-    throw err;
-  }
-
   let hasSemanticCols = false;
   let hasSemanticFormula = false;
   try {
@@ -2695,6 +2701,34 @@ async function syncCommissionCashAdjustments_({
     if (!p2.error) hasSemanticFormula = true;
   } catch {
     // Optional columns absent on older schemas or stubs
+  }
+
+  let existingRows = [];
+  try {
+    const selectCols = hasSemanticFormula
+      ? "id, client_id, client_name, sheet_row_num, sheet_col_idx, period_ym, line_key, raw_value, numeric_value, formula, semantic_formula, cell_note"
+      : "id, client_id, client_name, sheet_row_num, sheet_col_idx, period_ym, line_key, raw_value, numeric_value, formula, cell_note";
+    const cashRes = await fetchAllPagedRows(() =>
+      supabase
+        .from("pulse_cash_adjustments")
+        .select(selectCols)
+        .eq("client_id", clientId)
+        .in("sheet_row_num", [8, 9, 16, 17])
+    );
+    if (cashRes.error) {
+      const msg = String(cashRes.error.message || "").toLowerCase();
+      if (cashRes.error.code === "42P01" || msg.includes("does not exist")) {
+        return { cashChanged: false };
+      }
+      throw new Error(`Failed loading cash adjustments for commissions: ${cashRes.error.message}`);
+    }
+    existingRows = cashRes.data || [];
+  } catch (err) {
+    const msg = String(err?.message || "").toLowerCase();
+    if (msg.includes("42p01") || msg.includes("does not exist")) {
+      return { cashChanged: false };
+    }
+    throw err;
   }
 
   const existingByRowYm = new Map();
@@ -2863,19 +2897,34 @@ async function syncCommissionCashAdjustments_({
           : round2(curNum)
         : 0;
 
+      const effectiveColIdx =
+        Number.isInteger(colIdx) && colIdx > 0
+          ? colIdx
+          : Number.isInteger(Number(ex?.sheet_col_idx)) && Number(ex?.sheet_col_idx) > 0
+            ? Number(ex.sheet_col_idx)
+            : null;
+      const semanticCal = bridgeFyCalendar || fyCalendar || null;
+
       if (Math.abs(desiredOffset) < 0.005) {
         // Reverting / clearing this cell's auto offset
         if (baseFormula) {
           const restoredNum = evalSafeArithmeticFormula_(baseFormula);
           const nextNum = Number.isFinite(restoredNum) ? round2(restoredNum) : baseNumeric;
+          const nextSemFormula = hasSemanticFormula
+            ? compileCommissionCashSemanticFormula_(baseFormula, {
+                rowNum: rNum,
+                colIdx: effectiveColIdx,
+                fyCalendar: semanticCal,
+              })
+            : "";
           toUpdate.push({
             id: ex.id,
             patch: {
               formula: baseFormula,
-              raw_value: baseFormula,
+              raw_value: nextNum,
               numeric_value: nextNum,
               cell_note: manualNote,
-              ...(hasSemanticFormula ? { semantic_formula: baseFormula } : {}),
+              ...(hasSemanticFormula ? { semantic_formula: nextSemFormula } : {}),
             },
           });
         } else if (Math.abs(baseNumeric) >= 0.005 || manualNote !== "") {
@@ -2901,23 +2950,35 @@ async function syncCommissionCashAdjustments_({
       const nextNote = manualNote ? `${manualNote}\n${autoTag}` : autoTag;
 
       let nextFormula = "";
-      let nextRawVal = round2(baseNumeric + desiredOffset);
-      let nextNumVal = nextRawVal;
+      let nextSemFormula = "";
+      let nextNumVal = round2(baseNumeric + desiredOffset);
+      let nextRawVal = nextNumVal;
 
       if (baseFormula) {
         nextFormula = composeCommissionCashFormula_(baseFormula, desiredOffset);
-        nextRawVal = nextFormula;
         const evalRes = evalSafeArithmeticFormula_(nextFormula);
         nextNumVal = Number.isFinite(evalRes) ? round2(evalRes) : round2(baseNumeric + desiredOffset);
+        nextRawVal = nextNumVal;
+        nextSemFormula = hasSemanticFormula
+          ? compileCommissionCashSemanticFormula_(nextFormula, {
+              rowNum: rNum,
+              colIdx: effectiveColIdx,
+              fyCalendar: semanticCal,
+            })
+          : "";
       }
 
       if (ex) {
+        const exRawIsFormula = typeof ex.raw_value === "string" && ex.raw_value.trim().startsWith("=");
+        const exSemMatches = !hasSemanticFormula || String(ex.semantic_formula || "").trim() === nextSemFormula;
         if (
           hasMarker &&
           round2(prevOffset) === round2(desiredOffset) &&
           String(ex.formula || "").trim() === nextFormula &&
           String(ex.cell_note || "").trim() === nextNote &&
-          round2(toNum(ex.numeric_value, NaN)) === round2(nextNumVal)
+          round2(toNum(ex.numeric_value, NaN)) === round2(nextNumVal) &&
+          !exRawIsFormula &&
+          exSemMatches
         ) {
           continue;
         }
@@ -2928,7 +2989,7 @@ async function syncCommissionCashAdjustments_({
             raw_value: nextRawVal,
             numeric_value: nextNumVal,
             cell_note: nextNote,
-            ...(hasSemanticFormula ? { semantic_formula: nextFormula } : {}),
+            ...(hasSemanticFormula ? { semantic_formula: nextSemFormula } : {}),
           },
         });
       } else {
@@ -2947,7 +3008,7 @@ async function syncCommissionCashAdjustments_({
           raw_value: nextRawVal,
           numeric_value: nextNumVal,
           cell_note: nextNote,
-          ...(hasSemanticFormula ? { semantic_formula: nextFormula } : {}),
+          ...(hasSemanticFormula ? { semantic_formula: nextSemFormula } : {}),
         });
       }
     }

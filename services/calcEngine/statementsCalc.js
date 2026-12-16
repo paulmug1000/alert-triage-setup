@@ -1564,20 +1564,27 @@ export function computeCash({
         }
         return null;
       };
-      const hasCachedNumeric =
-        !isBlankCell_(entry.raw_value) ||
-        (typeof entry.numeric_value === "number" && Number.isFinite(entry.numeric_value));
+      const rawIsFormulaText = typeof entry.raw_value === "string" && entry.raw_value.trim().startsWith("=");
+      const parsedRawNum =
+        !rawIsFormulaText && !isBlankCell_(entry.raw_value)
+          ? typeof entry.raw_value === "number"
+            ? entry.raw_value
+            : Number(String(entry.raw_value).replace(/[£$€,\s]/g, ""))
+          : NaN;
+      const hasUsableRawNum = Number.isFinite(parsedRawNum);
+      const hasUsableNumericCol = typeof entry.numeric_value === "number" && Number.isFinite(entry.numeric_value);
+      const hasCachedNumeric = hasUsableRawNum || hasUsableNumericCol;
       const preferLiveCompileBeforeCached =
-        winOff > 0 || /[A-Za-z0-9_]+!/.test(f) || !hasCachedNumeric;
+        winOff > 0 || /[A-Za-z0-9_]+!/.test(f) || !hasCachedNumeric || rawIsFormulaText;
       if (preferLiveCompileBeforeCached) {
         const liveRes = tryCompileAndEvalNonImport_();
         if (liveRes) return liveRes;
       }
       // Prefer cached raw_value / numeric_value when unrolled same-tab formula lacks semantic_formula or IMPORTRANGE reconGrids unavailable
-      if (!isBlankCell_(entry.raw_value)) {
-        return { ok: true, value: toNumOrZero(entry.raw_value) };
+      if (hasUsableRawNum) {
+        return { ok: true, value: parsedRawNum };
       }
-      if (typeof entry.numeric_value === "number" && Number.isFinite(entry.numeric_value)) {
+      if (hasUsableNumericCol) {
         return { ok: true, value: entry.numeric_value };
       }
       if (!preferLiveCompileBeforeCached) {

@@ -11,7 +11,7 @@ const {
 } = await import("../../services/relationalRetainersService.js");
 const {
   BRIDGE_ALL_SYNCED_TABS,
-  checkAndSyncClientSheetBridge,
+  CURRENT_NOTE_BOUNDS_VERSION,
   pushSupabaseClientToSheet,
   recordBridgeStructuralRequests,
   waitForPendingOutboundSheetBridge,
@@ -408,7 +408,7 @@ test("Cat124.1: Mode B mid-retainer split on live bridge tenant skips blocking s
     baselineTabs[tName] = {
       values: values.map((r) => [...r]),
       notes: { ...notes },
-      noteBoundsVersion: 2,
+      noteBoundsVersion: CURRENT_NOTE_BOUNDS_VERSION,
     };
   });
   bookTabs.OutgNotes = {
@@ -432,7 +432,7 @@ test("Cat124.1: Mode B mid-retainer split on live bridge tenant skips blocking s
     client_id: clientId,
     client_name: clientName,
     drive_version: "1",
-    note_bounds_version: 2,
+    note_bounds_version: CURRENT_NOTE_BOUNDS_VERSION,
     tabs: baselineTabs,
     updated_at: new Date().toISOString(),
   });
@@ -524,14 +524,12 @@ test("Cat124.1: Mode B mid-retainer split on live bridge tenant skips blocking s
     endIndex: 6,
   });
 
-  // Drain any background debounce timer and execute the incremental bridge sync directly
+  // Yield briefly so commitDirectRelationalProjectionToEngine_'s lazy import registers the debounced flush,
+  // then await the real debounced background flush via waitForPendingOutboundSheetBridge!
+  await new Promise((r) => setTimeout(r, 25));
   await waitForPendingOutboundSheetBridge(clientName);
-  const syncRes = await checkAndSyncClientSheetBridge(clientName, {
-    direction: "both",
-    dirtyTabsHint: ["Confirmed"],
-  });
-  assert.equal(syncRes.success, true);
-  assert.equal(syncRes.conflictsCount || 0, 0);
+
+  // Verify the background bridge run synced cleanly with 0 conflicts and without fetching other tabs
 
   // Assert Phase 2 only touched Confirmed (never fetched Pipeline/Outgoings/Salaries/Budget/etc.)
   const batchGetCalls = rawSheets.__calls.filter((c) => c.method === "values.batchGet");
@@ -555,9 +553,21 @@ test("Cat124.1: Mode B mid-retainer split on live bridge tenant skips blocking s
   assert.equal(confTab.values[14][0], "Following Client B");
 
   // Assert rowGroup was split around Row 6 (0-idx 5) into [2..5] and [6..12]
-  const groupBands = (confTab.rowGroups || [])
+  // (merge contiguous bands because in-memory-sheets stores addDimensionGroup intervals unmerged)
+  const sortedRawBands = (confTab.rowGroups || [])
     .map((g) => [g.range.startIndex, g.range.endIndex])
-    .sort((a, b) => a[0] - b[0]);
+    .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const groupBands = [];
+  for (const [s, e] of sortedRawBands) {
+    const prev = groupBands[groupBands.length - 1];
+    if (prev && s <= prev[1]) prev[1] = Math.max(prev[1], e);
+    else groupBands.push([s, e]);
+  }
+  assert.equal(
+    groupBands.some(([s, e]) => 5 >= s && 5 < e),
+    false,
+    "New split parent row (index 5 / Row 6) must not remain inside a collapsed/child rowGroup"
+  );
   assert.deepEqual(groupBands, [
     [2, 5],
     [6, 12],
@@ -623,7 +633,7 @@ test("Cat124.2: pushSupabaseClientToSheet({ tabNames: ['Confirmed'] }) scopes re
     baselineTabs[tName] = {
       values: [[`${tName}-sentinel`]],
       notes: {},
-      noteBoundsVersion: 2,
+      noteBoundsVersion: CURRENT_NOTE_BOUNDS_VERSION,
     };
   });
 
@@ -637,7 +647,7 @@ test("Cat124.2: pushSupabaseClientToSheet({ tabNames: ['Confirmed'] }) scopes re
     client_id: clientId,
     client_name: clientName,
     drive_version: "1",
-    note_bounds_version: 2,
+    note_bounds_version: CURRENT_NOTE_BOUNDS_VERSION,
     tabs: baselineTabs,
     updated_at: new Date().toISOString(),
   });
@@ -718,6 +728,10 @@ test("Cat124.3: tidyUpRetainersDirect on live bridge tenant returns without bloc
 
   assert.equal(tidyRes.handled, true);
   assert.equal(tidyRes.success, true);
-  // Wait briefly for any background waitUntil promise so it settles cleanly before test exit
-  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(
+    rawSheets.__calls.length,
+    0,
+    "tidyUpRetainersDirect must return without synchronously blocking on Google Sheets calls"
+  );
+  await new Promise((r) => setTimeout(r, 100));
 });

@@ -1945,7 +1945,6 @@ export default function PortalJobsView({
 
     openedExternalKeyRef.current = reqKey;
     if (matched && typeof handleOpenEditJobRef.current === "function") {
-      externalModalWasOpenedRef.current = true;
       handleOpenEditJobRef.current(matched);
     } else if (!isLoading) {
       onCloseExternalJobModalRef.current?.();
@@ -1953,8 +1952,15 @@ export default function PortalJobsView({
   }, [modalOnly, externalOpenJobTarget, baseVisibleJobs, jobsData?.all, isLoading]);
 
   useEffect(() => {
-    if (!modalOnly) return;
-    if (externalModalWasOpenedRef.current && !editingJob) {
+    if (!modalOnly) {
+      externalModalWasOpenedRef.current = false;
+      return;
+    }
+    if (editingJob) {
+      externalModalWasOpenedRef.current = true;
+      return;
+    }
+    if (externalModalWasOpenedRef.current) {
       externalModalWasOpenedRef.current = false;
       onCloseExternalJobModalRef.current?.();
     }

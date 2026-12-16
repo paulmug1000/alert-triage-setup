@@ -424,7 +424,22 @@ test("Cat123.4: Portal modal host wiring, Scenarios/Budget opt-out, View in jobs
   assert.equal(
     (portalIdx.match(/modalOnly=\{true\}/g) || []).length,
     1,
-    "pages/portal/index.jsx must render a single portal-wide modalOnly PortalJobsView host"
+    "pages/portal/index.jsx must render a single portal-wide modalOnly PortalJobsModalHost"
+  );
+  assert.ok(
+    portalIdx.includes("const PortalJobsModalHost = dynamic") &&
+      portalIdx.includes("<PortalJobsModalHost"),
+    "pages/portal/index.jsx must use PortalJobsModalHost (loading: () => null) for modalOnly"
+  );
+  assert.match(
+    portalJobs,
+    /if\s*\(\s*editingJob\s*\)\s*\{\s*externalModalWasOpenedRef\.current\s*=\s*true;/,
+    "PortalJobsView must only mark externalModalWasOpenedRef after editingJob commits"
+  );
+  assert.equal(
+    (portalJobs.match(/externalModalWasOpenedRef\.current\s*=\s*true/g) || []).length,
+    1,
+    "PortalJobsView must not set externalModalWasOpenedRef.current = true synchronously before editingJob commits"
   );
 
   // Scenarios & Budget overview opt-out on both popovers and expanded rows

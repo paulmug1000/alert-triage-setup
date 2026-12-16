@@ -48,6 +48,9 @@ const CashflowBreakdownView = dynamic(() => import("../../components/portal/Cash
 const PortalJobsView = dynamic(() => import("../../components/portal/PortalJobsView"), {
   loading: () => <PortalTableSkeleton title="Jobs" columns={7} />,
 });
+const PortalJobsModalHost = dynamic(() => import("../../components/portal/PortalJobsView"), {
+  loading: () => null,
+});
 const PortalInvoicesView = dynamic(() => import("../../components/portal/PortalInvoicesView"), {
   loading: () => <PortalTableSkeleton title="Invoices" columns={8} />,
 });
@@ -2665,7 +2668,7 @@ export default function PortalPage({
         </>
         </ErrorBoundary>
         {jobModalTarget && selectedClient && (
-          <PortalJobsView
+          <PortalJobsModalHost
             key={`jobModal:${selectedClient.clientId}`}
             modalOnly={true}
             externalOpenJobTarget={jobModalTarget}

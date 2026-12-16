@@ -1584,6 +1584,158 @@ export function evaluatePortalJobCompletion(
 }
 
 /**
+ * Evaluates whether a PMA job row-group (with rows[].invoiceSlots or varSeriesMonths[].invoiceSlots)
+ * is completed: past its end date (not "No end date"), fully invoiced, and every real invoice is Paid.
+ */
+export function evaluatePmaJobCompletion(
+  job,
+  {
+    todayYmd = getTodayLocalIsoDate(),
+    thousandsSeparator = ",",
+    isConfirmed,
+    billableTotal,
+  } = {}
+) {
+  const b = getDefaultMonthBounds(todayYmd);
+  const parentRow = job?.rows?.[0] || {};
+  const tabName = String(job?.tabName || parentRow.tabName || "").trim().toLowerCase();
+  const confirmed =
+    typeof isConfirmed === "boolean"
+      ? isConfirmed
+      : job?.type === "Confirmed" || tabName === "confirmed";
+  if (!confirmed) {
+    return {
+      isCompleted: false,
+      isFinished: false,
+      isFullyInvoiced: false,
+      isFullyPaid: false,
+      billableTotal: 0,
+      invoicedTotal: 0,
+      leftToInvoice: 0,
+      incompleteReason: "",
+    };
+  }
+
+  const rawEnd = job?.endDate || parentRow.endDate;
+  const noEnd = Boolean(job?.noEndDate || isNoEndDateSentinel(rawEnd));
+  const endYmd = noEnd ? "" : parseInvoiceDateToYmd(rawEnd);
+  const isFinished = Boolean(!noEnd && endYmd && endYmd < b.todayYmd);
+
+  const isVarSeries =
+    Boolean(job?.isVariableRetainerSeries) &&
+    Array.isArray(job?.varSeriesMonths) &&
+    job.varSeriesMonths.length > 0;
+
+  let computedBillable = 0;
+  let allInvoices = [];
+
+  if (isVarSeries) {
+    const rowsForBilling = noEnd
+      ? job.varSeriesMonths.filter((m) => {
+          const mStart = parseInvoiceDateToYmd(m?.startDate);
+          return !mStart || mStart <= b.monthEndYmd;
+        })
+      : job.varSeriesMonths;
+
+    for (const m of rowsForBilling) {
+      if (!m) continue;
+      const mRev = Number.isFinite(Number(m.revNum))
+        ? Number(m.revNum)
+        : (parseMoney(m.revenue, thousandsSeparator) || 0);
+      const mRech = parseMoney(m.rechargedExpenses, thousandsSeparator) || 0;
+      computedBillable = round2(computedBillable + mRev + mRech);
+      const slots = m.invoiceSlots || m.invoices || [];
+      if (Array.isArray(slots) && slots.length > 0) {
+        allInvoices.push(...slots);
+      }
+    }
+  } else {
+    if (typeof billableTotal === "number" && Number.isFinite(billableTotal)) {
+      computedBillable = billableTotal;
+    } else {
+      const rawRev = Number.isFinite(Number(job?.revNum))
+        ? Number(job.revNum)
+        : (parseMoney(parentRow.revenue ?? job?.revenue, thousandsSeparator) || 0);
+      const rawRech =
+        parseMoney(parentRow.rechargedExpenses ?? job?.rechargedExpenses, thousandsSeparator) || 0;
+      computedBillable = round2(rawRev + rawRech);
+    }
+
+    if (Array.isArray(job?.rows) && job.rows.length > 0) {
+      for (const r of job.rows) {
+        if (!r) continue;
+        const slots = r.invoiceSlots || r.invoices || [];
+        if (Array.isArray(slots) && slots.length > 0) {
+          allInvoices.push(...slots);
+        }
+      }
+    } else {
+      const slots = job?.invoiceSlots || job?.invoices || [];
+      if (Array.isArray(slots) && slots.length > 0) {
+        allInvoices.push(...slots);
+      }
+    }
+  }
+
+  let invoicedTotal = 0;
+  let realInvoiceCount = 0;
+  let allRealPaid = true;
+  let hasOpenPlaceholderOrDraft = false;
+
+  for (const inv of allInvoices) {
+    if (!inv) continue;
+    const rawRef = String(inv.ref || "").trim();
+    const rawStatusStr = String(inv.status || "").trim();
+    const st = canonicalizeInvoiceStatus(rawStatusStr);
+    const amt = parseMoney(inv.amount, thousandsSeparator) || 0;
+    const rech = parseMoney(inv.ofWhichRechgd, thousandsSeparator) || 0;
+    const sendYmd = parseInvoiceDateToYmd(inv.sendDate ?? inv.sentDate);
+
+    if (!rawRef && Math.abs(amt) < 0.005 && !sendYmd && Math.abs(rech) < 0.005) {
+      continue;
+    }
+
+    const isPh = isPlaceholderInvoice(rawRef, st);
+    if (isPh || st === "Draft" || st === "None") {
+      if (Math.abs(amt) >= 0.01) {
+        hasOpenPlaceholderOrDraft = true;
+      }
+    } else {
+      realInvoiceCount++;
+      invoicedTotal = round2(invoicedTotal + amt);
+      const lowerRaw = rawStatusStr.toLowerCase();
+      if (st !== "Paid" || lowerRaw.includes("part-paid") || lowerRaw.includes("balance")) {
+        allRealPaid = false;
+      }
+    }
+  }
+
+  const finalBillable = round2(computedBillable);
+  const leftToInvoice = round2(Math.max(0, finalBillable - invoicedTotal));
+  const isFullyInvoiced =
+    finalBillable <= 0.01
+      ? !hasOpenPlaceholderOrDraft
+      : invoicedTotal >= finalBillable - 1 && !hasOpenPlaceholderOrDraft;
+  const isFullyPaid = realInvoiceCount > 0 ? allRealPaid : finalBillable <= 0.01;
+  const isCompleted = Boolean(isFinished && isFullyInvoiced && isFullyPaid);
+  const incompleteReason =
+    !isCompleted && isFinished
+      ? (!isFullyInvoiced ? "toInvoice" : "awaitingPayment")
+      : "";
+
+  return {
+    isCompleted,
+    isFinished,
+    isFullyInvoiced,
+    isFullyPaid,
+    billableTotal: finalBillable,
+    invoicedTotal,
+    leftToInvoice,
+    incompleteReason,
+  };
+}
+
+/**
  * Returns true if a job overlaps the selected bounded period (active during period).
  */
 export function matchesJobActiveInPeriod(

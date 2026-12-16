@@ -2881,6 +2881,13 @@ export function evaluateRelationalCrmDomain({
     const M = gsEq(m2Mode, "Mapped") ? lookupKeyInfo(AN, 22, 36, 4, 5) : AN;
     const N = AO;
 
+    const unmappedLeadSource = gsEq(k2Mode, "Mapped") && !isBlankCell(AL) && isBlankCell(K) ? String(AL).trim() : "";
+    const unmappedProductLine = gsEq(m2Mode, "Mapped") && !isBlankCell(AN) && isBlankCell(M) ? String(AN).trim() : "";
+    const unmappedRaw =
+      unmappedLeadSource || unmappedProductLine
+        ? { leadSource: unmappedLeadSource, productLine: unmappedProductLine }
+        : null;
+
     const sanitized = sanitizeCrmListRow_({
       rowValues: [A, B, C, D, E, F, G, H, I, J, K, L, M, N, AP],
       rawStart: AG,
@@ -2901,6 +2908,7 @@ export function evaluateRelationalCrmDomain({
       cells: sanitized.cells,
       crmDealId: rec.id || null,
       matchedJobId: rec.matched_job_id || null,
+      unmappedRaw,
     });
   }
 
@@ -2953,6 +2961,7 @@ export function evaluateRelationalCrmDomain({
       cells: [A, B, slice[2] ?? "", D, E, ...slice.slice(5, 13)],
       crmDealId: o.crmDealId,
       matchedJobId: o.matchedJobId,
+      unmappedRaw: o.unmappedRaw || null,
     });
   }
 
@@ -2979,6 +2988,7 @@ export function evaluateRelationalCrmDomain({
       mapped,
       crmDealId: o.crmDealId,
       matchedJobId: o.matchedJobId,
+      unmappedRaw: o.unmappedRaw || null,
     });
   }
 
@@ -3052,10 +3062,26 @@ export function evaluateRelationalCrmDomain({
     Object.keys(tkiEntity.crm_field_mappings).length > 0;
   const extraMapped = hasExplicitFieldMappings
     ? {
-        productLine: isCrmExtraFieldMapped(tkiEntity.crm_field_mappings, "productLine"),
-        leadSource: isCrmExtraFieldMapped(tkiEntity.crm_field_mappings, "leadSource"),
-        projectRetainer: isCrmExtraFieldMapped(tkiEntity.crm_field_mappings, "projectRetainer"),
-        dateAddedToPipeline: isCrmExtraFieldMapped(tkiEntity.crm_field_mappings, "dateAddedToPipeline"),
+        productLine: isCrmExtraFieldMapped(tkiEntity.crm_field_mappings, "productLine", {
+          productLineMappings: tkiEntity.product_line_mappings,
+          leadSourceMappings: tkiEntity.lead_source_mappings,
+          crmRawHeaders: rawCrmHeaders,
+        }),
+        leadSource: isCrmExtraFieldMapped(tkiEntity.crm_field_mappings, "leadSource", {
+          productLineMappings: tkiEntity.product_line_mappings,
+          leadSourceMappings: tkiEntity.lead_source_mappings,
+          crmRawHeaders: rawCrmHeaders,
+        }),
+        projectRetainer: isCrmExtraFieldMapped(tkiEntity.crm_field_mappings, "projectRetainer", {
+          productLineMappings: tkiEntity.product_line_mappings,
+          leadSourceMappings: tkiEntity.lead_source_mappings,
+          crmRawHeaders: rawCrmHeaders,
+        }),
+        dateAddedToPipeline: isCrmExtraFieldMapped(tkiEntity.crm_field_mappings, "dateAddedToPipeline", {
+          productLineMappings: tkiEntity.product_line_mappings,
+          leadSourceMappings: tkiEntity.lead_source_mappings,
+          crmRawHeaders: rawCrmHeaders,
+        }),
       }
     : {
         productLine: false,
@@ -3116,7 +3142,7 @@ export function evaluateRelationalCrmDomain({
     if (gsValEq(pulseVal, crmVal)) return true;
     const pSer = parseDateCellForComp_(pulseVal);
     const cSer = parseDateCellForComp_(crmVal);
-    return typeof pSer === "number" && typeof cSer === "number" && Math.abs(pSer - cSer) < 1e-9;
+    return typeof pSer === "number" && typeof cSer === "number" && Math.floor(pSer + 1e-7) === Math.floor(cSer + 1e-7);
   };
 
   const crmTextEq = (a, b) => gsEq(String(a ?? "").trim(), String(b ?? "").trim());
@@ -3279,6 +3305,8 @@ export function evaluateRelationalCrmDomain({
           productLine: AJ,
           extraN: AK,
           extraO: AL,
+          ...(xObj.unmappedRaw?.productLine ? { unmappedProductLine: xObj.unmappedRaw.productLine } : {}),
+          ...(xObj.unmappedRaw?.leadSource ? { unmappedLeadSource: xObj.unmappedRaw.leadSource } : {}),
         },
         pulse_snapshot: {
           projectCode: AO,
@@ -3531,6 +3559,8 @@ export function evaluateRelationalCrmDomain({
           leadSource: crmLeadSrcRight,
           dateAdded: crmDateAddedRight,
           productLine: crmProdLineRight,
+          ...(matchedAObj?.unmappedRaw?.productLine ? { unmappedProductLine: matchedAObj.unmappedRaw.productLine } : {}),
+          ...(matchedAObj?.unmappedRaw?.leadSource ? { unmappedLeadSource: matchedAObj.unmappedRaw.leadSource } : {}),
         },
         pulse_snapshot: {
           client: EF,

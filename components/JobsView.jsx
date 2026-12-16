@@ -31,7 +31,7 @@ import {
   resolveJobAddedBadgeInfo,
   getTodayLocalIsoDate,
 } from "../utils/helpers";
-import { matchesJobActiveInPeriod } from "../utils/portalInvoicesHelpers";
+import { evaluatePmaJobCompletion, matchesJobActiveInPeriod } from "../utils/portalInvoicesHelpers";
 import {
   canUserOverrideCrm,
   isCrmJobFieldLocked,
@@ -284,6 +284,7 @@ export default function JobsView({
   const [filterType, setFilterType] = useState("all");
   const [timeScope, setTimeScope] = useState("activeUpcoming");
   const [showZeroPercentJobs, setShowZeroPercentJobs] = useState(false);
+  const [hideCompletedJobs, setHideCompletedJobs] = useState(false);
   const [onlyLeftToInvoice, setOnlyLeftToInvoice] = useState(false);
   const [focusedRevJobKey, setFocusedRevJobKey] = useState(null);
   const [visibleJobsCount, setVisibleJobsCount] = useState(80);
@@ -329,6 +330,7 @@ export default function JobsView({
     setFilterType("all");
     setTimeScope("activeUpcoming");
     setShowZeroPercentJobs(false);
+    setHideCompletedJobs(false);
     setOnlyLeftToInvoice(false);
     setFocusedRevJobKey(null);
     setJobsSortBy("startDateAsc");
@@ -2075,13 +2077,30 @@ export default function JobsView({
     });
   }, [timeScope, todayYmd, isJobLeftToInvoice]);
 
+  const isJobCompleted = useCallback((job) => {
+    if (!job || isPipelineJob(job)) return false;
+    if (job.isVariableRetainerSeries && Array.isArray(job.varSeriesMonths) && job.varSeriesMonths.length > 0) {
+      return evaluatePmaJobCompletion(job, { todayYmd, isConfirmed: true }).isCompleted;
+    }
+    const parentRow = job.rows?.[0] || {};
+    const typeVal = String(parentRow.projectRetainer || job.projectRetainer || "Project").toLowerCase();
+    const isRet = typeVal.includes("retainer");
+    const metrics = getJobFinancialMetrics(job, isRet, true, undefined, undefined, noEndDateRetainerMonths);
+    return evaluatePmaJobCompletion(job, {
+      todayYmd,
+      isConfirmed: true,
+      billableTotal: metrics.totalBillable,
+    }).isCompleted;
+  }, [isPipelineJob, todayYmd, noEndDateRetainerMonths]);
+
   // Base matched jobs and filter pill counts computed in a single pass
-  const { baseMatchedJobs, counts, scopeCounts } = useMemo(() => {
+  const { baseMatchedJobs, counts, scopeCounts, hiddenCompletedCount } = useMemo(() => {
     if (!jobsData || !Array.isArray(jobsData)) {
       return {
         baseMatchedJobs: [],
         counts: { all: 0, confirmed: 0, pipeline: 0, stalePipeline: 0, leftToInvoice: 0 },
-        scopeCounts: { activeUpcoming: 0, all: 0, past: 0 },
+        scopeCounts: { activeUpcoming: 0, all: 0 },
+        hiddenCompletedCount: 0,
       };
     }
     const hasSearch = Boolean(searchQuery.trim());
@@ -2131,8 +2150,8 @@ export default function JobsView({
         scopeCounts: {
           activeUpcoming: matched.length,
           all: matched.length,
-          past: 0,
         },
+        hiddenCompletedCount: 0,
       };
     }
 
@@ -2245,15 +2264,27 @@ export default function JobsView({
       groupedConf++;
     }
 
-    const activeUpcomingList = finalMatched.filter((j) => isJobInTimeScope(j, "activeUpcoming"));
-    const pastList = finalMatched.filter((j) => isJobInTimeScope(j, "past"));
-    const scopedList = timeScope === "all" ? finalMatched : (timeScope === "past" ? pastList : activeUpcomingList);
+    let hiddenCompletedCountVal = 0;
+    const visibleByCompletion = hideCompletedJobs
+      ? finalMatched.filter((j) => {
+          if (isJobCompleted(j)) {
+            if (timeScope === "all" || isJobInTimeScope(j, "activeUpcoming")) {
+              hiddenCompletedCountVal++;
+            }
+            return false;
+          }
+          return true;
+        })
+      : finalMatched;
+
+    const activeUpcomingList = visibleByCompletion.filter((j) => isJobInTimeScope(j, "activeUpcoming"));
+    const scopedList = timeScope === "all" ? visibleByCompletion : activeUpcomingList;
     const scopedConf = scopedList.filter((x) => !isPipelineJob(x)).length;
     const scopedPipe = scopedList.length - scopedConf;
-    const stalePipeCountFinal = finalMatched.filter(isJobStalePipeline).length;
+    const stalePipeCountFinal = visibleByCompletion.filter(isJobStalePipeline).length;
     const leftToInvoiceCountFinal = scopedList.filter(isJobLeftToInvoice).length;
     return {
-      baseMatchedJobs: finalMatched,
+      baseMatchedJobs: visibleByCompletion,
       counts: {
         all: scopedList.length,
         confirmed: scopedConf,
@@ -2263,11 +2294,11 @@ export default function JobsView({
       },
       scopeCounts: {
         activeUpcoming: activeUpcomingList.length,
-        all: finalMatched.length,
-        past: pastList.length,
+        all: visibleByCompletion.length,
       },
+      hiddenCompletedCount: hiddenCompletedCountVal,
     };
-  }, [jobsData, showZeroPercentJobs, draftEdits, searchQuery, searchScope, isJobCopiedToConfirmed, isJobZeroPercent, isPipelineJob, isJobStalePipeline, isJobLeftToInvoice, isJobInTimeScope, timeScope, effectiveViewMode]);
+  }, [jobsData, showZeroPercentJobs, hideCompletedJobs, draftEdits, searchQuery, searchScope, isJobCopiedToConfirmed, isJobZeroPercent, isPipelineJob, isJobStalePipeline, isJobLeftToInvoice, isJobInTimeScope, isJobCompleted, timeScope, effectiveViewMode]);
 
   // Filtered and sorted jobs list
   const processedJobs = useMemo(() => {
@@ -2477,7 +2508,7 @@ export default function JobsView({
   // Reset progressive render window when filter, tab, client, or search changes
   useEffect(() => {
     setVisibleJobsCount(80);
-  }, [searchQuery, searchScope, sortByRelevance, filterType, timeScope, onlyLeftToInvoice, jobsTab, effectiveViewMode, jobsClientId]);
+  }, [searchQuery, searchScope, sortByRelevance, filterType, timeScope, hideCompletedJobs, onlyLeftToInvoice, jobsTab, effectiveViewMode, jobsClientId]);
 
   const visibleJobs = useMemo(() => {
     if (processedJobs.length <= visibleJobsCount) return processedJobs;
@@ -2820,7 +2851,6 @@ export default function JobsView({
                         {[
                           { key: "activeUpcoming", label: "Active & upcoming", count: scopeCounts.activeUpcoming },
                           { key: "all", label: "All time", count: scopeCounts.all },
-                          { key: "past", label: "Past", count: scopeCounts.past },
                         ].map((sc) => {
                           const isActive = timeScope === sc.key;
                           return (
@@ -2887,13 +2917,8 @@ export default function JobsView({
                           checked={onlyLeftToInvoice}
                           onChange={(e) => {
                             const checked = e.target.checked;
-                            if (checked) {
-                              if (filterType === "pipeline" || filterType === "stale_pipeline") {
-                                setFilterType("all");
-                              }
-                              if (timeScope === "past") {
-                                setTimeScope("activeUpcoming");
-                              }
+                            if (checked && (filterType === "pipeline" || filterType === "stale_pipeline")) {
+                              setFilterType("all");
                             }
                             setOnlyLeftToInvoice(checked);
                           }}
@@ -2918,6 +2943,41 @@ export default function JobsView({
                         >
                           {counts.leftToInvoice || 0}
                         </span>
+                      </label>
+
+                      {/* Hide completed jobs toggle checkbox */}
+                      <label
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: "6px",
+                          fontSize: "13px",
+                          fontWeight: "500",
+                          color: hideCompletedJobs ? "#1d4ed8" : "#475569",
+                          cursor: "pointer",
+                          userSelect: "none",
+                          padding: "5px 10px",
+                          borderRadius: "6px",
+                          background: hideCompletedJobs ? "#eff6ff" : "#ffffff",
+                          border: `1px solid ${hideCompletedJobs ? "#93c5fd" : "#cbd5e1"}`,
+                          boxShadow: "0 1px 2px rgba(0,0,0,0.03)",
+                          transition: "all 0.15s ease"
+                        }}
+                        title="Hide confirmed jobs that are past their end date, fully invoiced, and fully paid"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={hideCompletedJobs}
+                          onChange={(e) => setHideCompletedJobs(e.target.checked)}
+                          style={{
+                            cursor: "pointer",
+                            accentColor: "#2563eb",
+                            width: "14px",
+                            height: "14px",
+                            margin: 0
+                          }}
+                        />
+                        <span>Hide completed jobs</span>
                       </label>
 
                       {/* Show 0% jobs toggle checkbox */}
@@ -3297,27 +3357,47 @@ export default function JobsView({
                             Show all jobs
                           </button>
                         </>
-                      ) : timeScope !== "all" && scopeCounts.all > 0 ? (
+                      ) : (timeScope !== "all" && scopeCounts.all > 0) || (hideCompletedJobs && hiddenCompletedCount > 0) ? (
                         <>
                           <span>
-                            No {filterType === "all" ? "" : `${filterType} `}jobs in {timeScope === "past" ? "past" : "active & upcoming"}.
+                            No {filterType === "all" ? "" : `${filterType} `}jobs in {timeScope === "all" ? "this view" : "active & upcoming"}.
                           </span>
-                          <button
-                            type="button"
-                            onClick={() => setTimeScope("all")}
-                            style={{
-                              padding: "4px 10px",
-                              borderRadius: "6px",
-                              border: "1px solid #93c5fd",
-                              background: "#eff6ff",
-                              color: "#1d4ed8",
-                              fontSize: "12px",
-                              fontWeight: "600",
-                              cursor: "pointer"
-                            }}
-                          >
-                            Show all time ({scopeCounts.all})
-                          </button>
+                          {hideCompletedJobs && hiddenCompletedCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setHideCompletedJobs(false)}
+                              style={{
+                                padding: "4px 10px",
+                                borderRadius: "6px",
+                                border: "1px solid #93c5fd",
+                                background: "#eff6ff",
+                                color: "#1d4ed8",
+                                fontSize: "12px",
+                                fontWeight: "600",
+                                cursor: "pointer"
+                              }}
+                            >
+                              Include completed jobs ({hiddenCompletedCount})
+                            </button>
+                          )}
+                          {timeScope !== "all" && scopeCounts.all > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setTimeScope("all")}
+                              style={{
+                                padding: "4px 10px",
+                                borderRadius: "6px",
+                                border: "1px solid #93c5fd",
+                                background: "#eff6ff",
+                                color: "#1d4ed8",
+                                fontSize: "12px",
+                                fontWeight: "600",
+                                cursor: "pointer"
+                              }}
+                            >
+                              Show all time ({scopeCounts.all})
+                            </button>
+                          )}
                         </>
                       ) : (
                         `No ${filterType === "all" ? "" : filterType} jobs found for this client.`

@@ -202,7 +202,7 @@ function formatShortDateLocal_(val) {
     return Number.isNaN(val.getTime()) ? "" : toSheetDateFormat(val);
   }
   if (typeof val === "number" && Number.isFinite(val) && val > 20000 && val < 90000) {
-    const d = new Date(EPOCH_1899_MS + Math.round(val) * 86400000);
+    const d = new Date(EPOCH_1899_MS + Math.floor(val + 1e-7) * 86400000);
     return Number.isNaN(d.getTime()) ? String(val) : toSheetDateFormat(d);
   }
   const s = String(val).trim();
@@ -213,7 +213,7 @@ function formatShortDateLocal_(val) {
   }
   const ser = parseDateToExcelSerial(s);
   if (ser !== null) {
-    const d = new Date(EPOCH_1899_MS + Math.round(ser) * 86400000);
+    const d = new Date(EPOCH_1899_MS + Math.floor(ser + 1e-7) * 86400000);
     if (!Number.isNaN(d.getTime())) return toSheetDateFormat(d);
   }
   return s;
@@ -223,12 +223,12 @@ function parseDateAny_(val) {
   if (val === null || val === undefined || val === "") return null;
   if (val instanceof Date) return Number.isNaN(val.getTime()) ? null : val;
   if (typeof val === "number" && Number.isFinite(val) && val > 20000 && val < 90000) {
-    return new Date(EPOCH_1899_MS + Math.round(val) * 86400000);
+    return new Date(EPOCH_1899_MS + Math.floor(val + 1e-7) * 86400000);
   }
   const s = String(val).trim();
   if (!s) return null;
   const ser = parseDateToExcelSerial(s);
-  if (ser !== null) return new Date(EPOCH_1899_MS + Math.round(ser) * 86400000);
+  if (ser !== null) return new Date(EPOCH_1899_MS + Math.floor(ser + 1e-7) * 86400000);
   const d = new Date(s);
   return Number.isNaN(d.getTime()) ? null : d;
 }

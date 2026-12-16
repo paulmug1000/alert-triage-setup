@@ -3006,6 +3006,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
         summaryInfo,
         jobName,
         extraExplanationNote = "",
+        unmappedCrmFields = {},
       }) => {
         const tabLabel = tabName === "Pipeline" ? "pipeline jobs" : "confirmed jobs";
         const actions = [];
@@ -3015,6 +3016,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
         const blankCrmStructuredUpdates = [];
         const blankCrmExplanations = [];
         const blankCrmNames = [];
+        const unmappedItems = [];
         const unWritable = [];
 
         for (const fc of fieldConfig) {
@@ -3026,6 +3028,11 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
           const dispSheet = String(fc.sheet ?? "").trim() || "(blank)";
           const dispCrm = String(fc.crm ?? "").trim() || "(blank)";
           const expl = `${fc.name} (${tabName}: "${dispSheet}" → CRM: "${dispCrm}")`;
+          const unmappedRaw = fc.isExtraField ? String(unmappedCrmFields?.[fc.name] || "").trim() : "";
+          if (fc.isExtraField && !String(fc.crm ?? "").trim() && unmappedRaw) {
+            unmappedItems.push({ name: fc.name, rawVal: unmappedRaw, sheetVal: dispSheet });
+            continue;
+          }
           if (fc.isExtraField && !String(fc.crm ?? "").trim()) {
             blankCrmNames.push(fc.name);
             blankCrmExplanations.push(expl);
@@ -3064,6 +3071,9 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
           const blankNote = blankCrmNames.length > 0
             ? ` Blank CRM field(s) (${blankCrmNames.join(", ")}) are not auto-cleared.`
             : "";
+          const unmappedNote = unmappedItems.length > 0
+            ? ` Unmapped CRM value(s) (${unmappedItems.map((u) => `${u.name}: "${u.rawVal}"`).join(", ")}) were left unchanged in Pulse — add their mappings in CRM settings.`
+            : "";
 
           built.push({
             optionId: 1,
@@ -3072,13 +3082,13 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
             matchType: "existing_job",
             jobRow,
             jobName,
-            explanation: `Update ${tabLabel} to match CRM data: ${explanations.join("; ")}.${extraExplanationNote}${blankNote}`,
+            explanation: `Update ${tabLabel} to match CRM data: ${explanations.join("; ")}.${extraExplanationNote}${blankNote}${unmappedNote}`,
             matchingDetails: {
               unmatchedJobSummary: summaryInfo,
             },
             matchAnalysis: {
               matchConfidence: "High",
-              reasonForChoice: `Mismatched fields: ${explanations.join("; ")}. Updating ${tabLabel} to match CRM data.${extraExplanationNote}${blankNote}`,
+              reasonForChoice: `Mismatched fields: ${explanations.join("; ")}. Updating ${tabLabel} to match CRM data.${extraExplanationNote}${blankNote}${unmappedNote}`,
               discrepancies: `Mismatch fields: ${mismatchFields.join(", ")}`,
             },
             cellUpdates: structuredUpdates,
@@ -3095,6 +3105,9 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
           const btnText = blankCrmNames.length === 1
             ? `Clear ${singleField.toLowerCase()} in Pulse`
             : `Clear fields in Pulse`;
+          const unmappedNote = unmappedItems.length > 0
+            ? ` Unmapped CRM value(s) (${unmappedItems.map((u) => `${u.name}: "${u.rawVal}"`).join(", ")}) were left unchanged in Pulse — add their mappings in CRM settings.`
+            : "";
 
           built.push({
             optionId: 1,
@@ -3103,13 +3116,13 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
             matchType: "existing_job",
             jobRow,
             jobName,
-            explanation: `CRM is blank for ${blankCrmNames.join(", ")} while ${tabLabel} currently has a value (${blankCrmExplanations.join("; ")}). Clear in Pulse to match CRM, or ignore to keep the existing Pulse value.`,
+            explanation: `CRM is blank for ${blankCrmNames.join(", ")} while ${tabLabel} currently has a value (${blankCrmExplanations.join("; ")}). Clear in Pulse to match CRM, or ignore to keep the existing Pulse value.${unmappedNote}`,
             matchingDetails: {
               unmatchedJobSummary: summaryInfo,
             },
             matchAnalysis: {
               matchConfidence: "Medium",
-              reasonForChoice: `CRM is blank for ${blankCrmNames.join(", ")}. Confirm whether to clear Pulse or keep existing value.`,
+              reasonForChoice: `CRM is blank for ${blankCrmNames.join(", ")}. Confirm whether to clear Pulse or keep existing value.${unmappedNote}`,
               discrepancies: `Mismatch fields: ${mismatchFields.join(", ")}`,
             },
             cellUpdates: blankCrmStructuredUpdates,
@@ -3118,13 +3131,42 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
               ...blankCrmActions,
             ],
           });
+        } else if (unmappedItems.length > 0) {
+          const first = unmappedItems[0];
+          const titleStr = unmappedItems.length === 1
+            ? `Map CRM value "${first.rawVal}" for ${first.name.toLowerCase()} in settings`
+            : `Map ${unmappedItems.length} unmapped CRM values in settings`;
+          const explStr = unmappedItems.length === 1
+            ? `CRM has "${first.rawVal}" for ${first.name.toLowerCase()}, which is not yet linked to a Pulse ${first.name.toLowerCase()} in settings (Pulse currently has "${first.sheetVal}"). Add a mapping for "${first.rawVal}" under Integrations > CRM settings so it syncs automatically, or ignore this discrepancy to keep the Pulse value.`
+            : `CRM contains unmapped values (${unmappedItems.map((u) => `${u.name}: "${u.rawVal}"`).join(", ")}) that are not yet linked in Settings > Integrations > CRM. Add their mappings in settings so they sync automatically, or ignore to keep Pulse values.`;
+
+          built.push({
+            optionId: 1,
+            title: titleStr,
+            actionButtonText: "Mark as resolved",
+            matchType: "info",
+            jobRow,
+            jobName,
+            explanation: explStr,
+            matchingDetails: {
+              unmatchedJobSummary: summaryInfo,
+            },
+            matchAnalysis: {
+              matchConfidence: "Medium",
+              reasonForChoice: `CRM value(s) (${unmappedItems.map((u) => `${u.name}: "${u.rawVal}"`).join(", ")}) do not have a matching Pulse mapping configured in Settings > Integrations > CRM.`,
+              discrepancies: `Unmapped CRM value(s): ${unmappedItems.map((u) => `${u.name} = "${u.rawVal}"`).join(", ")}`,
+            },
+            recommendedActions: unmappedItems.map(
+              (u) => `Add mapping for "${u.rawVal}" (${u.name.toLowerCase()}) under Settings > Integrations > CRM`
+            ),
+          });
         }
 
         return {
           built,
           unWritable,
           hasAnyWritableAction: actions.length > 0 || blankCrmActions.length > 0,
-          unWritableOptionNeeded: unWritable.length > 0 && actions.length === 0 && blankCrmActions.length === 0,
+          unWritableOptionNeeded: unWritable.length > 0 && actions.length === 0 && blankCrmActions.length === 0 && unmappedItems.length === 0,
         };
       };
 
@@ -3265,6 +3307,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
               tabName,
               summaryInfo: { clientName: summaryClient, jobName: jobName || crmJob, projectCode: projectCode || crmCode },
               jobName: jobName || crmJob,
+              unmappedCrmFields: alert.data?.unmappedCrmFields || {},
             });
             options.push(...optRes.built);
             if (optRes.unWritableOptionNeeded) {
@@ -3591,6 +3634,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
             summaryInfo: { clientName: shtClient || crmClient, jobName: shtJob || crmJob, projectCode: shtCode || crmCode },
             jobName: shtJob || crmJob,
             extraExplanationNote: rechMismatchNote,
+            unmappedCrmFields: alert.data?.unmappedCrmFields || {},
           });
           options.push(...optRes.built);
           const unWritable = optRes.unWritable;

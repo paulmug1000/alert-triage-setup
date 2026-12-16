@@ -1748,6 +1748,12 @@ export default function TriageAnalysisView({
               const displayType = isDash ? pickVal(crmType, shtType) : pickVal(shtType, crmType);
 
               const formatText = (v) => (v !== null && v !== undefined && String(v).trim() !== "" ? String(v) : "(blank)");
+              const unmappedCrmFields = alert.data?.unmappedCrmFields || {};
+              const formatMappedCrmText = (fieldName) => (v) => {
+                if (v !== null && v !== undefined && String(v).trim() !== "") return String(v);
+                const rawUnmapped = String(unmappedCrmFields[fieldName] || "").trim();
+                return rawUnmapped ? `Unmapped CRM value ("${rawUnmapped}")` : "(blank)";
+              };
 
               // Field mismatch definitions
               const FIELD_DEFS = [
@@ -1758,8 +1764,8 @@ export default function TriageAnalysisView({
                 { name: "Start date", crm: crmStart, sheet: shtStart, fmt: formatText },
                 { name: "End date", crm: crmEnd, sheet: shtEnd, fmt: formatText },
                 { name: "% Likelihood", crm: crmLikely, sheet: shtLikely, fmt: formatLikelihood },
-                { name: "Product line", crm: crmProdLine, sheet: shtProdLine, fmt: formatText },
-                { name: "Lead source", crm: crmLeadSrc, sheet: shtLeadSrc, fmt: formatText },
+                { name: "Product line", crm: crmProdLine, sheet: shtProdLine, fmt: formatText, fmtCrm: formatMappedCrmText("Product line") },
+                { name: "Lead source", crm: crmLeadSrc, sheet: shtLeadSrc, fmt: formatText, fmtCrm: formatMappedCrmText("Lead source") },
                 { name: "Project / retainer", crm: crmType, sheet: shtType, fmt: formatText },
                 { name: "Date added", crm: crmDateAdded, sheet: shtDateAdded, fmt: formatText },
               ];
@@ -1900,7 +1906,7 @@ export default function TriageAnalysisView({
                             {mismatchedFields.map((f, idx) => (
                               <tr key={f.name} style={{ borderTop: idx > 0 ? "1px solid #f3e8ff" : "none", backgroundColor: "#faf5ff" }}>
                                 <td style={{ padding: "6px 10px", fontWeight: "600", color: "#4c1d95" }}>{f.name}</td>
-                                <td style={{ padding: "6px 10px", fontWeight: "600", color: "#111827" }}>{f.fmt(f.crm)}</td>
+                                <td style={{ padding: "6px 10px", fontWeight: "600", color: "#111827" }}>{(f.fmtCrm || f.fmt)(f.crm)}</td>
                                 <td style={{ padding: "6px 10px", fontWeight: "600", color: "#b45309" }}>{f.fmt(f.sheet)}</td>
                               </tr>
                             ))}

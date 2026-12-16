@@ -930,7 +930,7 @@ test("Cat94.8: Jobs helpers evaluate completion, active-period overlap, KPIs, an
 
 test("Cat94.9: PortalJobsView and PortalInvoicesView share unified controls, URL keys, and synchronous positioning", () => {
   assert.ok(VIEW_ALLOWED_PARAM_KEYS.jobs.includes("period"));
-  assert.ok(VIEW_ALLOWED_PARAM_KEYS.jobs.includes("completed"));
+  assert.ok(VIEW_ALLOWED_PARAM_KEYS.jobs.includes("hideCompleted"));
   assert.ok(VIEW_ALLOWED_PARAM_KEYS.invoices.includes("prePulse"));
 
   const invSrc = readRel("components/portal/PortalInvoicesView.jsx");
@@ -941,11 +941,15 @@ test("Cat94.9: PortalJobsView and PortalInvoicesView share unified controls, URL
 
   const jobsSrc = readRel("components/portal/PortalJobsView.jsx");
   assert.ok(!/[\u{1F300}-\u{1FAFF}]/u.test(jobsSrc), "PortalJobsView must not contain decorative emojis");
-  assert.ok(jobsSrc.includes("Time period:"), "PortalJobsView must include prominent Time period selector");
-  assert.ok(jobsSrc.includes("Show completed jobs"), "PortalJobsView must include subtle Show completed jobs checkbox");
+  assert.ok(!jobsSrc.includes("portal-jobs-period"), "PortalJobsView must not render the redundant Time period dropdown bar");
+  assert.ok(jobsSrc.includes("Hide completed jobs"), "PortalJobsView must include Hide completed jobs checkbox");
+  assert.ok(
+    jobsSrc.includes("const [hideCompletedJobs, setHideCompletedJobs] = useState(false)"),
+    "PortalJobsView must default hideCompletedJobs to false"
+  );
   assert.ok(jobsSrc.includes('"startDateAsc"'), "PortalJobsView must default sort to startDateAsc");
   assert.ok(jobsSrc.includes('"activeUpcoming"'), "PortalJobsView must default periodPreset to activeUpcoming");
-  assert.ok(jobsSrc.includes("Active & upcoming"), "PortalJobsView must expose Active & upcoming period option");
+  assert.ok(jobsSrc.includes("Active & upcoming") && jobsSrc.includes("All time"), "PortalJobsView must expose Active & upcoming and All time buttons");
   assert.ok(jobsSrc.includes("View in invoices →"), "PortalJobsView modal must offer View in invoices cross-navigation");
 });
 

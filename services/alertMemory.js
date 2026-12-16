@@ -36,6 +36,54 @@ export function normaliseArrayForFingerprint(arr) {
   return (arr || []).map(v => normaliseForFingerprint(String(v ?? "")));
 }
 
+function prepareCrmFingerprintArrays_(alert, canonicalFlagType) {
+  const isCrm =
+    alert?.type === "crm" ||
+    canonicalFlagType === "crmPipeDashDiscr" ||
+    canonicalFlagType === "crmConfDashDiscr" ||
+    canonicalFlagType === "crmPipeAppDiscr" ||
+    canonicalFlagType === "crmConfAppDiscr";
+  if (!isCrm || !alert?.data) return null;
+
+  const flags = Array.isArray(alert.data.flags) ? alert.data.flags : null;
+  const hasExtraFlag = Boolean(flags && flags.slice(8, 12).some((v) => String(v ?? "") === "1"));
+  if (hasExtraFlag) {
+    const unmappedObj = alert.data.unmappedCrmFields;
+    const unmappedEntries =
+      unmappedObj && typeof unmappedObj === "object"
+        ? Object.entries(unmappedObj)
+            .filter(([, v]) => String(v ?? "").trim() !== "")
+            .sort(([a], [b]) => a.localeCompare(b))
+        : [];
+    return {
+      crmData: alert.data.crmData || null,
+      sheetData: alert.data.sheetData || null,
+      flags,
+      unmappedEntries: unmappedEntries.length > 0 ? unmappedEntries : null,
+    };
+  }
+
+  // Backward compatibility: preserve pre-extra-field SHA-256 hashes for all
+  // not_found and traditional 7-field CRM alerts so existing alert_memory ignores stay matched.
+  const isDash = canonicalFlagType === "crmPipeDashDiscr" || canonicalFlagType === "crmConfDashDiscr";
+  const isConfApp = canonicalFlagType === "crmConfAppDiscr";
+  const crmData = Array.isArray(alert.data.crmData)
+    ? alert.data.crmData.slice(0, isDash ? 13 : 10)
+    : null;
+  let sheetData = Array.isArray(alert.data.sheetData)
+    ? alert.data.sheetData.slice(0, isDash ? 9 : 13)
+    : null;
+  if (isConfApp && sheetData) {
+    sheetData = sheetData.map((val, idx) => (idx >= 7 && idx <= 11 ? "" : val));
+  }
+  return {
+    crmData,
+    sheetData,
+    flags: flags ? flags.slice(0, 8) : null,
+    unmappedEntries: null,
+  };
+}
+
 export function buildAlertFingerprint(alert) {
   if (alert.alertKey) {
     return createHash("sha256").update(alert.alertKey).digest("hex").substring(0, 16);
@@ -50,11 +98,19 @@ export function buildAlertFingerprint(alert) {
   parts.push(canonicalFlagType);
 
   if (alert.data) {
+    const crmFp = prepareCrmFingerprintArrays_(alert, canonicalFlagType);
     if (alert.data.accounting) parts.push(JSON.stringify(normaliseArrayForFingerprint(alert.data.accounting)));
     if (alert.data.confirmed) parts.push(JSON.stringify(normaliseArrayForFingerprint(alert.data.confirmed)));
-    if (alert.data.crmData) parts.push(JSON.stringify(normaliseArrayForFingerprint(alert.data.crmData)));
-    if (alert.data.sheetData) parts.push(JSON.stringify(normaliseArrayForFingerprint(alert.data.sheetData)));
-    if (alert.data.flags) parts.push(JSON.stringify(normaliseArrayForFingerprint(alert.data.flags)));
+    if (crmFp) {
+      if (crmFp.crmData) parts.push(JSON.stringify(normaliseArrayForFingerprint(crmFp.crmData)));
+      if (crmFp.sheetData) parts.push(JSON.stringify(normaliseArrayForFingerprint(crmFp.sheetData)));
+      if (crmFp.flags) parts.push(JSON.stringify(normaliseArrayForFingerprint(crmFp.flags)));
+      if (crmFp.unmappedEntries) parts.push(JSON.stringify(crmFp.unmappedEntries));
+    } else {
+      if (alert.data.crmData) parts.push(JSON.stringify(normaliseArrayForFingerprint(alert.data.crmData)));
+      if (alert.data.sheetData) parts.push(JSON.stringify(normaliseArrayForFingerprint(alert.data.sheetData)));
+      if (alert.data.flags) parts.push(JSON.stringify(normaliseArrayForFingerprint(alert.data.flags)));
+    }
   }
 
   const raw = parts.join("|");
@@ -74,11 +130,19 @@ export function buildAlertFingerprintLegacy(alert) {
   parts.push(canonicalFlagType);
 
   if (alert.data) {
+    const crmFp = prepareCrmFingerprintArrays_(alert, canonicalFlagType);
     if (alert.data.accounting) parts.push(JSON.stringify(normaliseArrayForFingerprint(alert.data.accounting)));
     if (alert.data.confirmed) parts.push(JSON.stringify(normaliseArrayForFingerprint(alert.data.confirmed)));
-    if (alert.data.crmData) parts.push(JSON.stringify(normaliseArrayForFingerprint(alert.data.crmData)));
-    if (alert.data.sheetData) parts.push(JSON.stringify(normaliseArrayForFingerprint(alert.data.sheetData)));
-    if (alert.data.flags) parts.push(JSON.stringify(normaliseArrayForFingerprint(alert.data.flags)));
+    if (crmFp) {
+      if (crmFp.crmData) parts.push(JSON.stringify(normaliseArrayForFingerprint(crmFp.crmData)));
+      if (crmFp.sheetData) parts.push(JSON.stringify(normaliseArrayForFingerprint(crmFp.sheetData)));
+      if (crmFp.flags) parts.push(JSON.stringify(normaliseArrayForFingerprint(crmFp.flags)));
+      if (crmFp.unmappedEntries) parts.push(JSON.stringify(crmFp.unmappedEntries));
+    } else {
+      if (alert.data.crmData) parts.push(JSON.stringify(normaliseArrayForFingerprint(alert.data.crmData)));
+      if (alert.data.sheetData) parts.push(JSON.stringify(normaliseArrayForFingerprint(alert.data.sheetData)));
+      if (alert.data.flags) parts.push(JSON.stringify(normaliseArrayForFingerprint(alert.data.flags)));
+    }
   }
 
   const raw = parts.join("|");

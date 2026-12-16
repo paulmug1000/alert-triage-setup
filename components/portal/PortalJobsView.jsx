@@ -85,20 +85,12 @@ import {
   computePortalJobsKpis,
   evaluatePortalJobCompletion,
   matchesJobActiveInPeriod,
-  resolveDateWindowBounds,
-  resolveKeyDataCurrentFyBounds,
 } from "../../utils/portalInvoicesHelpers";
 import { computeMatchInvoicedRevenueTarget } from "../../utils/jobItemsHelpers";
 
 const JOBS_PERIOD_OPTIONS = [
   { id: "activeUpcoming", label: "Active & upcoming" },
-  { id: "thisMonth", label: "This month" },
-  { id: "lastMonth", label: "Last month" },
-  { id: "last3Months", label: "Last 3 months" },
-  { id: "fy", label: "Current financial year" },
-  { id: "past", label: "Past" },
   { id: "all", label: "All time" },
-  { id: "custom", label: "Custom range" },
 ];
 
 const ALLOWED_JOBS_PERIODS = JOBS_PERIOD_OPTIONS.map((o) => o.id);
@@ -206,8 +198,6 @@ export default function PortalJobsView({
 }) {
   const [filterType, setFilterType] = useState("all"); // 'all' | 'confirmed' | 'pipeline' | 'project' | 'retainer'
   const [periodPreset, setPeriodPreset] = useState("activeUpcoming");
-  const [customFrom, setCustomFrom] = useState("");
-  const [customTo, setCustomTo] = useState("");
   const [searchTerm, setSearchTerm] = useState("");
   const [sortBy, setSortBy] = useState("startDateAsc");
   const togglePortalSort = (colBase, defaultDir = "asc") => {
@@ -856,7 +846,7 @@ export default function PortalJobsView({
 
   const jobsData = data?.jobs;
   const [showZeroPercentJobs, setShowZeroPercentJobs] = useState(false);
-  const [showCompletedJobs, setShowCompletedJobs] = useState(false);
+  const [hideCompletedJobs, setHideCompletedJobs] = useState(false);
   const [onlyLeftToInvoice, setOnlyLeftToInvoice] = useState(false);
 
   const rawSymbol =
@@ -985,10 +975,6 @@ export default function PortalJobsView({
   }, [jobsData, optimisticJobs, showZeroPercentJobs, currencySymbol, thousandsSeparator]);
 
   const todayYmd = useMemo(() => data?.todayYmd || getTodayLocalIsoDate(), [data?.todayYmd]);
-  const { fyStartYmd, fyEndYmd } = useMemo(
-    () => resolveKeyDataCurrentFyBounds(data, todayYmd),
-    [data, todayYmd]
-  );
 
   const completionByJob = useMemo(() => {
     const map = new Map();
@@ -1000,42 +986,67 @@ export default function PortalJobsView({
   }, [baseVisibleJobs, todayYmd, thousandsSeparator]);
 
   const hiddenCompletedCount = useMemo(() => {
-    if (!baseVisibleJobs || showCompletedJobs) return 0;
+    if (!baseVisibleJobs || !hideCompletedJobs) return 0;
     let count = 0;
     for (const j of baseVisibleJobs) {
-      if (completionByJob.get(j)?.isCompleted) count++;
+      if (!j || !completionByJob.get(j)?.isCompleted) continue;
+      if (
+        matchesJobActiveInPeriod(j, {
+          period: periodPreset,
+          todayYmd,
+          hasLeftToInvoice: false,
+        })
+      ) {
+        count++;
+      }
     }
     return count;
-  }, [baseVisibleJobs, showCompletedJobs, completionByJob]);
+  }, [baseVisibleJobs, hideCompletedJobs, completionByJob, periodPreset, todayYmd]);
 
   const jobsKpis = useMemo(
     () =>
       computePortalJobsKpis(baseVisibleJobs || [], {
         period: periodPreset,
-        from: customFrom,
-        to: customTo,
-        fyStartYmd,
-        fyEndYmd,
         todayYmd,
         thousandsSeparator,
       }),
-    [baseVisibleJobs, periodPreset, customFrom, customTo, fyStartYmd, fyEndYmd, todayYmd, thousandsSeparator]
+    [baseVisibleJobs, periodPreset, todayYmd, thousandsSeparator]
   );
+
+  const scopeCounts = useMemo(() => {
+    if (!baseVisibleJobs) return { activeUpcoming: 0, all: 0 };
+    const q = searchTerm.toLowerCase().trim();
+    let activeUpcoming = 0;
+    let all = 0;
+    for (const j of baseVisibleJobs) {
+      if (!j) continue;
+      if (hideCompletedJobs && completionByJob.get(j)?.isCompleted) continue;
+      if (q && !getPortalJobSearchText(j).includes(q)) continue;
+      all++;
+      const hasLeftToInvoice = j.type === "Confirmed" && (completionByJob.get(j)?.leftToInvoice || 0) > 0.01;
+      if (
+        matchesJobActiveInPeriod(j, {
+          period: "activeUpcoming",
+          todayYmd,
+          hasLeftToInvoice,
+        })
+      ) {
+        activeUpcoming++;
+      }
+    }
+    return { activeUpcoming, all };
+  }, [baseVisibleJobs, hideCompletedJobs, completionByJob, todayYmd, searchTerm]);
 
   const periodAndSearchJobs = useMemo(() => {
     if (!baseVisibleJobs) return [];
     const q = searchTerm.toLowerCase().trim();
     return baseVisibleJobs.filter((j) => {
       if (!j) return false;
-      if (!showCompletedJobs && completionByJob.get(j)?.isCompleted) return false;
+      if (hideCompletedJobs && completionByJob.get(j)?.isCompleted) return false;
       const hasLeftToInvoice = j.type === "Confirmed" && (completionByJob.get(j)?.leftToInvoice || 0) > 0.01;
       if (
         !matchesJobActiveInPeriod(j, {
           period: periodPreset,
-          from: customFrom,
-          to: customTo,
-          fyStartYmd,
-          fyEndYmd,
           todayYmd,
           hasLeftToInvoice,
         })
@@ -1047,13 +1058,9 @@ export default function PortalJobsView({
     });
   }, [
     baseVisibleJobs,
-    showCompletedJobs,
+    hideCompletedJobs,
     completionByJob,
     periodPreset,
-    customFrom,
-    customTo,
-    fyStartYmd,
-    fyEndYmd,
     todayYmd,
     searchTerm,
   ]);
@@ -1282,10 +1289,6 @@ export default function PortalJobsView({
 
     const nextPeriod = matchCaseInsensitiveOption(sp.get("period"), ALLOWED_JOBS_PERIODS) || "activeUpcoming";
     setPeriodPreset(nextPeriod);
-    const nextFrom = sp.get("from") || "";
-    const nextTo = sp.get("to") || "";
-    setCustomFrom(nextFrom);
-    setCustomTo(nextTo);
 
     const rawQ = sp.get("q");
     setSearchTerm(rawQ ? String(rawQ).slice(0, 120) : "");
@@ -1315,8 +1318,7 @@ export default function PortalJobsView({
     setSortBy(matchedSort || "startDateAsc");
 
     setShowZeroPercentJobs(parseBoolParam(sp.get("zeroPct")));
-    const urlCompleted = parseBoolParam(sp.get("completed"));
-    setShowCompletedJobs(urlCompleted || nextPeriod === "lastMonth" || nextPeriod === "past");
+    setHideCompletedJobs(parseBoolParam(sp.get("hideCompleted")));
     setOnlyLeftToInvoice(parseBoolParam(sp.get("leftToInv")));
 
     const parsedPage = parseInt(sp.get("page") || "", 10);
@@ -1339,12 +1341,10 @@ export default function PortalJobsView({
     syncPortalViewParams("jobs", {
       filter: filterType === "all" ? null : filterType,
       period: periodPreset === "activeUpcoming" ? null : periodPreset,
-      from: periodPreset === "custom" ? (customFrom || null) : null,
-      to: periodPreset === "custom" ? (customTo || null) : null,
       q: cleanQ || null,
       sort: sortBy === "startDateAsc" ? null : sortBy,
       zeroPct: showZeroPercentJobs ? "1" : null,
-      completed: showCompletedJobs ? "1" : null,
+      hideCompleted: hideCompletedJobs ? "1" : null,
       leftToInv: onlyLeftToInvoice ? "1" : null,
       page: currentPage > 1 ? String(currentPage) : null,
     });
@@ -1354,12 +1354,10 @@ export default function PortalJobsView({
     hydrateKey,
     filterType,
     periodPreset,
-    customFrom,
-    customTo,
     searchTerm,
     sortBy,
     showZeroPercentJobs,
-    showCompletedJobs,
+    hideCompletedJobs,
     onlyLeftToInvoice,
     currentPage,
   ]);
@@ -2934,15 +2932,6 @@ export default function PortalJobsView({
     return <PortalTableSkeleton title="Jobs" columns={7} />;
   }
 
-  const jobsWindowBounds = resolveDateWindowBounds({
-    period: periodPreset,
-    from: customFrom,
-    to: customTo,
-    fyStartYmd,
-    fyEndYmd,
-    todayYmd,
-  });
-
   return (
     <div style={modalOnly ? { display: "contents" } : { display: "flex", flexDirection: "column", gap: "1rem", width: "100%", fontFamily: "var(--font-pulse-sans)" }}>
       {!modalOnly && (
@@ -3319,9 +3308,8 @@ export default function PortalJobsView({
           onClick={() => {
             setOnlyLeftToInvoice((prev) => {
               const next = !prev;
-              if (next) {
-                if (filterType === "pipeline") setFilterType("all");
-                if (periodPreset === "past") setPeriodPreset("activeUpcoming");
+              if (next && filterType === "pipeline") {
+                setFilterType("all");
               }
               return next;
             });
@@ -3369,148 +3357,7 @@ export default function PortalJobsView({
         </button>
       </div>
 
-      {/* Prominent Time Period Selector Bar (left-aligned directly beneath first KPI card) */}
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-start", flexWrap: "wrap", gap: "10px" }}>
-        <div
-          className="portal-jobs-period-bar"
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: "10px",
-            flexWrap: "wrap",
-            background: "#ffffff",
-            border: "1.5px solid #cbd5e1",
-            borderLeft: "4px solid #0047AB",
-            borderRadius: "8px",
-            padding: "8px 14px",
-            boxShadow: "0 1px 3px rgba(15, 23, 42, 0.06)",
-          }}
-        >
-          <svg
-            width="17"
-            height="17"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="#0047AB"
-            strokeWidth="2.1"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
-            <line x1="16" y1="2" x2="16" y2="6" />
-            <line x1="8" y1="2" x2="8" y2="6" />
-            <line x1="3" y1="10" x2="21" y2="10" />
-          </svg>
-          <label
-            htmlFor="portal-jobs-period"
-            style={{ fontSize: "14.5px", fontWeight: 700, color: "#0f172a" }}
-          >
-            Time period:
-          </label>
-          <select
-            id="portal-jobs-period"
-            value={periodPreset}
-            onChange={(e) => {
-              const nextVal = e.target.value;
-              if (nextVal === "lastMonth" || nextVal === "past") {
-                setShowCompletedJobs(true);
-              }
-              setPeriodPreset(nextVal);
-              setCurrentPage(1);
-            }}
-            style={{
-              padding: "6px 12px",
-              borderRadius: "6px",
-              border: "1px solid #93c5fd",
-              fontSize: "14.5px",
-              fontWeight: 700,
-              background: "#f8fbff",
-              color: "#0047AB",
-              cursor: "pointer",
-            }}
-          >
-            {JOBS_PERIOD_OPTIONS.map((opt) => (
-              <option key={opt.id} value={opt.id}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
-
-          <div
-            role="group"
-            aria-label="Quick period switch"
-            style={{ display: "inline-flex", alignItems: "center", gap: "4px", background: "#f1f5f9", padding: "3px", borderRadius: "7px", border: "1px solid #e2e8f0" }}
-          >
-            {[
-              { id: "activeUpcoming", label: "Active & upcoming" },
-              { id: "all", label: "All time" },
-              { id: "past", label: "Past" },
-            ].map((qOpt) => {
-              const active = periodPreset === qOpt.id;
-              return (
-                <button
-                  key={qOpt.id}
-                  type="button"
-                  onClick={() => {
-                    if (qOpt.id === "past") {
-                      setShowCompletedJobs(true);
-                    }
-                    setPeriodPreset(qOpt.id);
-                    setCurrentPage(1);
-                  }}
-                  style={{
-                    padding: "4px 9px",
-                    borderRadius: "5px",
-                    border: "none",
-                    background: active ? "#ffffff" : "transparent",
-                    color: active ? "#0047AB" : "#64748b",
-                    fontSize: "12px",
-                    fontWeight: active ? 700 : 600,
-                    cursor: "pointer",
-                    boxShadow: active ? "0 1px 2px rgba(0,0,0,0.08)" : "none",
-                    whiteSpace: "nowrap",
-                  }}
-                >
-                  {qOpt.label}
-                </button>
-              );
-            })}
-          </div>
-
-          {periodPreset === "custom" && (
-            <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-              <DateInput
-                value={customFrom}
-                outputFormat="iso"
-                onChange={(e) => {
-                  setCustomFrom(e.target.value);
-                  setCurrentPage(1);
-                }}
-                aria-label="From date"
-                style={{ padding: "5px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13.5px" }}
-              />
-              <span style={{ fontSize: "13.5px", color: "#64748b", fontWeight: 600 }}>to</span>
-              <DateInput
-                value={customTo}
-                outputFormat="iso"
-                onChange={(e) => {
-                  const nextTo = e.target.value;
-                  setCustomTo(nextTo);
-                  if (nextTo && todayYmd && nextTo < todayYmd) {
-                    setShowCompletedJobs(true);
-                  }
-                  setCurrentPage(1);
-                }}
-                aria-label="To date"
-                style={{ padding: "5px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13.5px" }}
-              />
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Filter Bar (Confirmed / Pipeline selector pills) */}
+      {/* Filter Bar (Confirmed / Pipeline selector pills + Time scope & checkboxes) */}
       <div
         className="portal-filter-container"
         style={{
@@ -3557,8 +3404,66 @@ export default function PortalJobsView({
           ))}
         </div>
 
-        {/* Left to invoice, Completed & Zero percent toggles */}
+        {/* Time scope, Left to invoice, Completed & Zero percent toggles */}
         <div className="portal-search-sort" style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+          <div
+            role="group"
+            aria-label="Jobs time scope"
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "4px",
+              background: "#f1f5f9",
+              padding: "3px",
+              borderRadius: "7px",
+              border: "1px solid #e2e8f0",
+            }}
+          >
+            {JOBS_PERIOD_OPTIONS.map((qOpt) => {
+              const active = periodPreset === qOpt.id;
+              const optCount = qOpt.id === "all" ? scopeCounts.all : scopeCounts.activeUpcoming;
+              return (
+                <button
+                  key={qOpt.id}
+                  type="button"
+                  onClick={() => {
+                    setPeriodPreset(qOpt.id);
+                    setCurrentPage(1);
+                  }}
+                  style={{
+                    padding: "4px 9px",
+                    borderRadius: "5px",
+                    border: "none",
+                    background: active ? "#ffffff" : "transparent",
+                    color: active ? "#0047AB" : "#64748b",
+                    fontSize: "12px",
+                    fontWeight: active ? 700 : 600,
+                    cursor: "pointer",
+                    boxShadow: active ? "0 1px 2px rgba(0,0,0,0.08)" : "none",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "5px",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  <span>{qOpt.label}</span>
+                  <span
+                    style={{
+                      fontSize: "10.5px",
+                      padding: "1px 5px",
+                      borderRadius: "10px",
+                      background: active ? "#eff6ff" : "#e2e8f0",
+                      color: active ? "#0047AB" : "#64748b",
+                      fontWeight: 600,
+                    }}
+                  >
+                    {optCount}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
           <label
             style={{
               display: "inline-flex",
@@ -3581,9 +3486,8 @@ export default function PortalJobsView({
               checked={onlyLeftToInvoice}
               onChange={(e) => {
                 const checked = e.target.checked;
-                if (checked) {
-                  if (filterType === "pipeline") setFilterType("all");
-                  if (periodPreset === "past") setPeriodPreset("activeUpcoming");
+                if (checked && filterType === "pipeline") {
+                  setFilterType("all");
                 }
                 setOnlyLeftToInvoice(checked);
                 setCurrentPage(1);
@@ -3606,21 +3510,21 @@ export default function PortalJobsView({
               gap: "6px",
               fontSize: "12px",
               fontWeight: 500,
-              color: showCompletedJobs ? "#0047AB" : "#475569",
+              color: hideCompletedJobs ? "#0047AB" : "#475569",
               cursor: "pointer",
               userSelect: "none",
               padding: "4px 8px",
               borderRadius: "6px",
-              background: showCompletedJobs ? "#eff6ff" : "#ffffff",
-              border: `1px solid ${showCompletedJobs ? "#93c5fd" : "#cbd5e1"}`,
+              background: hideCompletedJobs ? "#eff6ff" : "#ffffff",
+              border: `1px solid ${hideCompletedJobs ? "#93c5fd" : "#cbd5e1"}`,
             }}
-            title="Include confirmed jobs that are past their end date, fully invoiced, and fully paid"
+            title="Hide confirmed jobs that are past their end date, fully invoiced, and fully paid"
           >
             <input
               type="checkbox"
-              checked={showCompletedJobs}
+              checked={hideCompletedJobs}
               onChange={(e) => {
-                setShowCompletedJobs(e.target.checked);
+                setHideCompletedJobs(e.target.checked);
                 setCurrentPage(1);
               }}
               style={{
@@ -3631,7 +3535,7 @@ export default function PortalJobsView({
                 margin: 0,
               }}
             />
-            <span>Show completed jobs</span>
+            <span>Hide completed jobs</span>
           </label>
 
           <label
@@ -3862,7 +3766,7 @@ export default function PortalJobsView({
                 <tr>
                   <td colSpan={10} style={{ padding: "3rem", textAlign: "center", color: "#64748b", fontSize: "14px" }}>
                     <div>No jobs match your search or filter criteria.</div>
-                    {((!showCompletedJobs && hiddenCompletedCount > 0) || periodPreset !== "all" || onlyLeftToInvoice) && (
+                    {((hideCompletedJobs && hiddenCompletedCount > 0) || periodPreset !== "all" || onlyLeftToInvoice) && (
                       <div style={{ marginTop: "10px", display: "inline-flex", gap: "8px", flexWrap: "wrap", justifyContent: "center" }}>
                         {onlyLeftToInvoice && (
                           <button
@@ -3885,11 +3789,11 @@ export default function PortalJobsView({
                             Show all jobs
                           </button>
                         )}
-                        {!showCompletedJobs && hiddenCompletedCount > 0 && (
+                        {hideCompletedJobs && hiddenCompletedCount > 0 && (
                           <button
                             type="button"
                             onClick={() => {
-                              setShowCompletedJobs(true);
+                              setHideCompletedJobs(false);
                               setCurrentPage(1);
                             }}
                             style={{
@@ -3903,7 +3807,7 @@ export default function PortalJobsView({
                               cursor: "pointer",
                             }}
                           >
-                            Show completed jobs ({hiddenCompletedCount})
+                            Include completed jobs ({hiddenCompletedCount})
                           </button>
                         )}
                         {periodPreset !== "all" && (
@@ -3926,7 +3830,7 @@ export default function PortalJobsView({
                               cursor: "pointer",
                             }}
                           >
-                            Show all time ({jobsWindowBounds.label} active)
+                            Show all time
                           </button>
                         )}
                       </div>
@@ -4386,7 +4290,7 @@ export default function PortalJobsView({
             {paginatedJobs.length === 0 ? (
               <div style={{ padding: "2.25rem 1rem", textAlign: "center", color: "#64748b", fontSize: "13.5px" }}>
                 <div>No jobs match your search or filter criteria.</div>
-                {((!showCompletedJobs && hiddenCompletedCount > 0) || periodPreset !== "all" || onlyLeftToInvoice) && (
+                {((hideCompletedJobs && hiddenCompletedCount > 0) || periodPreset !== "all" || onlyLeftToInvoice) && (
                   <div style={{ marginTop: "10px", display: "inline-flex", gap: "8px", flexWrap: "wrap", justifyContent: "center" }}>
                     {onlyLeftToInvoice && (
                       <button
@@ -4409,11 +4313,11 @@ export default function PortalJobsView({
                         Show all jobs
                       </button>
                     )}
-                    {!showCompletedJobs && hiddenCompletedCount > 0 && (
+                    {hideCompletedJobs && hiddenCompletedCount > 0 && (
                       <button
                         type="button"
                         onClick={() => {
-                          setShowCompletedJobs(true);
+                          setHideCompletedJobs(false);
                           setCurrentPage(1);
                         }}
                         style={{
@@ -4427,7 +4331,7 @@ export default function PortalJobsView({
                           cursor: "pointer",
                         }}
                       >
-                        Show completed jobs ({hiddenCompletedCount})
+                        Include completed jobs ({hiddenCompletedCount})
                       </button>
                     )}
                     {periodPreset !== "all" && (
@@ -4450,7 +4354,7 @@ export default function PortalJobsView({
                           cursor: "pointer",
                         }}
                       >
-                        Show all time ({jobsWindowBounds.label} active)
+                        Show all time
                       </button>
                     )}
                   </div>
@@ -9332,19 +9236,6 @@ export default function PortalJobsView({
           .portal-action-bar h2 {
             font-size: 1.25rem !important;
             line-height: 1.25 !important;
-          }
-          .portal-jobs-period-bar {
-            width: 100% !important;
-            padding: 8px 10px !important;
-            gap: 8px !important;
-          }
-          .portal-jobs-period-bar label,
-          .portal-jobs-period-bar select {
-            font-size: 13px !important;
-          }
-          .portal-jobs-period-bar select {
-            flex: 1 1 150px;
-            min-width: 0;
           }
           .portal-filter-container {
             padding: 0.6rem 0.75rem !important;

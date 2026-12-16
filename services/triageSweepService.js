@@ -1848,6 +1848,14 @@ export async function readCRMCompAlerts(sheets, spreadsheetId, mode, alertTypes,
                     fmtTextCell(p.projOrRet),
                   ];
 
+              const unmappedCrmFields = {};
+              if (app.unmappedProductLine) {
+                unmappedCrmFields["Product line"] = String(app.unmappedProductLine).trim();
+              }
+              if (app.unmappedLeadSource) {
+                unmappedCrmFields["Lead source"] = String(app.unmappedLeadSource).trim();
+              }
+
               relAlerts.push({
                 type: "crm",
                 alertType,
@@ -1856,7 +1864,12 @@ export async function readCRMCompAlerts(sheets, spreadsheetId, mode, alertTypes,
                 mode,
                 sheetName: "CRMComp",
                 rowNumber: 7 + (Number(dRow.row_index) || 0),
-                data: { crmData, sheetData, flags: filteredFlags },
+                data: {
+                  crmData,
+                  sheetData,
+                  flags: filteredFlags,
+                  ...(Object.keys(unmappedCrmFields).length > 0 ? { unmappedCrmFields } : {}),
+                },
                 entityMeta: buildDiscrepancyEntityMeta_(dRow, sbCtx.clientId),
               });
             }

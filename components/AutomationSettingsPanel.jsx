@@ -67,6 +67,9 @@ export default function AutomationSettingsPanel({
   highlightedSettingId = "",
   settingNotes = null,
   crmFieldMappings = null,
+  productLineMappings = null,
+  leadSourceMappings = null,
+  availableCrmHeaders = null,
 }) {
   const highlightStyle = (settingId) =>
     highlightedSettingId && settingId && highlightedSettingId === settingId
@@ -279,7 +282,11 @@ export default function AutomationSettingsPanel({
                       const isUnmappedInCrm = Boolean(
                         extraSpec &&
                         crmFieldMappings &&
-                        !isCrmExtraFieldMapped(crmFieldMappings, extraSpec.mappingKey)
+                        !isCrmExtraFieldMapped(crmFieldMappings, extraSpec.mappingKey, {
+                          productLineMappings,
+                          leadSourceMappings,
+                          crmRawHeaders: availableCrmHeaders,
+                        })
                       );
                       const gasOptions = isAlertOnlyConfirmed
                         ? DISCREPANCY_GAS_OPTIONS.filter((opt) => opt !== "Include")

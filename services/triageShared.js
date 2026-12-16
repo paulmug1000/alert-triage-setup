@@ -1221,7 +1221,13 @@ export async function handleGetPrecomputed(req, res, sheets) {
     const filteredAlerts = data.alerts.filter(alert => {
       if (isClientExcluded(alert.clientName)) return false;
       const hash = alert.fingerprintHash || buildAlertFingerprint(alert);
-      const status = handledMap[hash];
+      let status = handledMap[hash];
+      if (!status && (alert.type === "crm" || String(alert.flagType || alert.alertType || "").startsWith("crm"))) {
+        const recomputed = buildAlertFingerprint(alert);
+        if (recomputed && recomputed !== hash) {
+          status = handledMap[recomputed];
+        }
+      }
       if (!status) return true;
       return status === "cached";
     });

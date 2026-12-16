@@ -7154,6 +7154,9 @@ export default function ClientSettingsView({
                   highlightedSettingId={highlightedSettingId}
                   settingNotes={adminSettingNotes}
                   crmFieldMappings={settings.crm?.fieldMappings || []}
+                  productLineMappings={settings.jobs?.productLineMappings || null}
+                  leadSourceMappings={settings.jobs?.leadSourceMappings || null}
+                  availableCrmHeaders={settings.crm?.availableCrmHeaders || null}
                 />
               )}
 

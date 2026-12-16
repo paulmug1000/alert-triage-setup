@@ -70,7 +70,11 @@ export const CRM_EXTRA_FIELD_SPECS = Object.freeze([
   },
 ]);
 
-export function isCrmExtraFieldMapped(crmFieldMappings, mappingKey) {
+export function isCrmExtraFieldMapped(
+  crmFieldMappings,
+  mappingKey,
+  { productLineMappings = null, leadSourceMappings = null, crmRawHeaders = null } = {}
+) {
   if (!crmFieldMappings || typeof crmFieldMappings !== "object") return false;
   let entry = null;
   if (Array.isArray(crmFieldMappings)) {
@@ -79,7 +83,25 @@ export function isCrmExtraFieldMapped(crmFieldMappings, mappingKey) {
     entry = crmFieldMappings[mappingKey] || null;
   }
   if (!entry || typeof entry !== "object") return false;
-  return String(entry.crmField || "").trim() !== "";
+  const crmField = String(entry.crmField || "").trim();
+  if (!crmField) return false;
+  if (Array.isArray(crmRawHeaders) && crmRawHeaders.length > 0) {
+    const targetLower = crmField.toLowerCase();
+    const headerExists = crmRawHeaders.some((h) => String(h ?? "").trim().toLowerCase() === targetLower);
+    if (!headerExists) return false;
+  }
+  const formatRule = String(entry.formatRule || "").trim().toLowerCase();
+  if (mappingKey === "productLine" && formatRule === "mapped" && Array.isArray(productLineMappings)) {
+    return productLineMappings.some(
+      (m) => String(m?.crmProductLine || "").trim() !== "" && String(m?.mappedTo || "").trim() !== ""
+    );
+  }
+  if (mappingKey === "leadSource" && formatRule === "mapped" && Array.isArray(leadSourceMappings)) {
+    return leadSourceMappings.some(
+      (m) => String(m?.crmSource || "").trim() !== "" && String(m?.mappedTo || "").trim() !== ""
+    );
+  }
+  return true;
 }
 
 export function getDefaultExtraCrmRulesForBucket(bucketKey, crmDrives = "") {

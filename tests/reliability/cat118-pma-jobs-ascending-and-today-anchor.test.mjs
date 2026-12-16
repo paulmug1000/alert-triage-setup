@@ -10,6 +10,7 @@ function readRel(relPath) {
 }
 
 const {
+  evaluatePmaJobCompletion,
   parseInvoiceDateToYmd,
   findAllTimeJobsTodayAnchorIndex,
   matchesJobActiveInPeriod,
@@ -124,12 +125,17 @@ test("Cat118.3: PMA and Pulse Jobs screens default to ascending start date and A
     "JobsView must default timeScope to activeUpcoming"
   );
   assert.ok(
-    jobsSrc.includes("Active & upcoming"),
-    "JobsView must expose Active & upcoming quick scope"
+    jobsSrc.includes("Active & upcoming") && jobsSrc.includes("All time"),
+    "JobsView must expose two-button Active & upcoming and All time scope switches"
   );
   assert.ok(
-    jobsSrc.includes("All time") && jobsSrc.includes("Past"),
-    "JobsView must expose one-click All time and Past scope switches"
+    !jobsSrc.includes('{ key: "past"'),
+    "JobsView must not expose a separate Past button"
+  );
+  assert.ok(
+    jobsSrc.includes("Hide completed jobs") &&
+      jobsSrc.includes("const [hideCompletedJobs, setHideCompletedJobs] = useState(false)"),
+    "JobsView must expose Hide completed jobs checkbox defaulting to false"
   );
   assert.ok(
     !jobsSrc.includes("usePortalTableViewportMaxHeight"),
@@ -150,8 +156,17 @@ test("Cat118.3: PMA and Pulse Jobs screens default to ascending start date and A
     "PortalJobsView must default periodPreset to activeUpcoming"
   );
   assert.ok(
-    portalJobsSrc.includes("Active & upcoming") && portalJobsSrc.includes("All time") && portalJobsSrc.includes("Past"),
-    "PortalJobsView must offer Active & upcoming, All time, and Past options"
+    portalJobsSrc.includes("Active & upcoming") && portalJobsSrc.includes("All time"),
+    "PortalJobsView must expose Active & upcoming and All time buttons"
+  );
+  assert.ok(
+    !portalJobsSrc.includes("portal-jobs-period") && !portalJobsSrc.includes('{ id: "past"'),
+    "PortalJobsView must not render the period dropdown or a separate Past button"
+  );
+  assert.ok(
+    portalJobsSrc.includes("Hide completed jobs") &&
+      portalJobsSrc.includes("const [hideCompletedJobs, setHideCompletedJobs] = useState(false)"),
+    "PortalJobsView must expose Hide completed jobs checkbox defaulting to false"
   );
   assert.ok(
     !portalJobsSrc.includes("usePortalTableViewportMaxHeight"),
@@ -194,4 +209,160 @@ test("Cat118.4: matchesJobActiveInPeriod supports activeUpcoming and past scopes
   const singleDatePast = { startDate: "2026-10-15", endDate: "" };
   assert.equal(matchesJobActiveInPeriod(singleDatePast, { period: "activeUpcoming", todayYmd }), false);
   assert.equal(matchesJobActiveInPeriod(singleDatePast, { period: "past", todayYmd }), true);
+});
+
+test("Cat118.5: evaluatePmaJobCompletion accurately detects completed vs incomplete PMA projects, retainers, and variable retainer series", () => {
+  const todayYmd = "2026-12-16";
+
+  // 1. Finished, fully invoiced, all Paid -> completed
+  const completedProject = {
+    tabName: "Confirmed",
+    rows: [
+      {
+        rowNum: 10,
+        revenue: "£1,200.00",
+        rechargedExpenses: "£0.00",
+        startDate: "01-Oct-26",
+        endDate: "30-Nov-26",
+        invoiceSlots: [{ slotNum: 1, ref: "INV-101", amount: "£1,200.00", sentDate: "01-Nov-26", status: "Paid" }],
+      },
+    ],
+  };
+  assert.equal(evaluatePmaJobCompletion(completedProject, { todayYmd }).isCompleted, true);
+
+  // 2. Finished, fully invoiced, Sent (not Paid) -> incomplete
+  const awaitingPaymentProject = {
+    tabName: "Confirmed",
+    rows: [
+      {
+        rowNum: 11,
+        revenue: "£1,200.00",
+        startDate: "01-Oct-26",
+        endDate: "30-Nov-26",
+        invoiceSlots: [{ slotNum: 1, ref: "INV-102", amount: "£1,200.00", sentDate: "01-Nov-26", status: "Sent" }],
+      },
+    ],
+  };
+  const awaitingRes = evaluatePmaJobCompletion(awaitingPaymentProject, { todayYmd });
+  assert.equal(awaitingRes.isCompleted, false);
+  assert.equal(awaitingRes.incompleteReason, "awaitingPayment");
+
+  // 3. Finished, Part-paid -> incomplete
+  const partPaidProject = {
+    tabName: "Confirmed",
+    rows: [
+      {
+        rowNum: 12,
+        revenue: "£1,200.00",
+        startDate: "01-Oct-26",
+        endDate: "30-Nov-26",
+        invoiceSlots: [{ slotNum: 1, ref: "INV-103", amount: "£1,200.00", sentDate: "01-Nov-26", status: "Part-paid (received)" }],
+      },
+    ],
+  };
+  assert.equal(evaluatePmaJobCompletion(partPaidProject, { todayYmd }).isCompleted, false);
+
+  // 4. Finished, partially invoiced -> incomplete
+  const partialInvProject = {
+    tabName: "Confirmed",
+    rows: [
+      {
+        rowNum: 13,
+        revenue: "£2,000.00",
+        startDate: "01-Oct-26",
+        endDate: "30-Nov-26",
+        invoiceSlots: [{ slotNum: 1, ref: "INV-104", amount: "£1,200.00", sentDate: "01-Nov-26", status: "Paid" }],
+      },
+    ],
+  };
+  const partialRes = evaluatePmaJobCompletion(partialInvProject, { todayYmd });
+  assert.equal(partialRes.isCompleted, false);
+  assert.equal(partialRes.incompleteReason, "toInvoice");
+
+  // 5. Finished, open placeholder / draft invoice -> incomplete
+  const placeholderProject = {
+    tabName: "Confirmed",
+    rows: [
+      {
+        rowNum: 14,
+        revenue: "£1,000.00",
+        startDate: "01-Oct-26",
+        endDate: "30-Nov-26",
+        invoiceSlots: [
+          { slotNum: 1, ref: "INV-105", amount: "£1,000.00", sentDate: "01-Nov-26", status: "Paid" },
+          { slotNum: 2, ref: "PLACE-INV-1", amount: "£200.00", sentDate: "15-Nov-26", status: "Draft" },
+        ],
+      },
+    ],
+  };
+  assert.equal(evaluatePmaJobCompletion(placeholderProject, { todayYmd }).isCompleted, false);
+
+  // 6. Future / ongoing / no end date -> incomplete
+  const ongoingProject = {
+    tabName: "Confirmed",
+    rows: [
+      {
+        rowNum: 15,
+        revenue: "£1,000.00",
+        startDate: "01-Nov-26",
+        endDate: "31-Dec-26",
+        invoiceSlots: [{ slotNum: 1, ref: "INV-106", amount: "£1,000.00", sentDate: "01-Nov-26", status: "Paid" }],
+      },
+    ],
+  };
+  assert.equal(evaluatePmaJobCompletion(ongoingProject, { todayYmd }).isCompleted, false);
+  assert.equal(
+    evaluatePmaJobCompletion(
+      { tabName: "Confirmed", noEndDate: true, rows: [{ rowNum: 16, revenue: "£1,000.00", startDate: "01-Oct-26", endDate: "No end date" }] },
+      { todayYmd }
+    ).isCompleted,
+    false
+  );
+
+  // 7. Pipeline job -> never completed
+  assert.equal(
+    evaluatePmaJobCompletion(
+      { tabName: "Pipeline", rows: [{ rowNum: 17, revenue: "£1,000.00", startDate: "01-Oct-26", endDate: "30-Nov-26" }] },
+      { todayYmd }
+    ).isCompleted,
+    false
+  );
+
+  // 8. Finished multi-row fixed retainer using billableTotal override
+  const fixedRetainer = {
+    tabName: "Confirmed",
+    rows: [
+      {
+        rowNum: 20,
+        projectRetainer: "Retainer",
+        revenue: "£500.00",
+        startDate: "01-Oct-26",
+        endDate: "30-Nov-26",
+        invoiceSlots: [{ slotNum: 1, ref: "INV-201", amount: "£500.00", sentDate: "01-Oct-26", status: "Paid" }],
+      },
+      {
+        rowNum: 21,
+        projectRetainer: "Retainer",
+        invoiceSlots: [{ slotNum: 1, ref: "INV-202", amount: "£500.00", sentDate: "01-Nov-26", status: "Paid" }],
+      },
+    ],
+  };
+  assert.equal(evaluatePmaJobCompletion(fixedRetainer, { todayYmd, billableTotal: 1000 }).isCompleted, true);
+  fixedRetainer.rows[1].invoiceSlots[0].status = "Sent";
+  assert.equal(evaluatePmaJobCompletion(fixedRetainer, { todayYmd, billableTotal: 1000 }).isCompleted, false);
+
+  // 9. Variable retainer series (finished & paid vs open-ended)
+  const varSeriesFinished = {
+    tabName: "Confirmed",
+    isVariableRetainerSeries: true,
+    startDate: "01-Oct-26",
+    endDate: "30-Nov-26",
+    noEndDate: false,
+    varSeriesMonths: [
+      { startDate: "01-Oct-26", revenue: "£400.00", invoiceSlots: [{ ref: "INV-301", amount: "£400.00", status: "Paid" }] },
+      { startDate: "01-Nov-26", revenue: "£600.00", invoiceSlots: [{ ref: "INV-302", amount: "£600.00", status: "Paid" }] },
+    ],
+  };
+  assert.equal(evaluatePmaJobCompletion(varSeriesFinished, { todayYmd }).isCompleted, true);
+  assert.equal(evaluatePmaJobCompletion({ ...varSeriesFinished, noEndDate: true, endDate: "No end date" }, { todayYmd }).isCompleted, false);
 });

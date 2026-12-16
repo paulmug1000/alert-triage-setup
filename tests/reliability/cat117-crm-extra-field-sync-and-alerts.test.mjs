@@ -1,3 +1,4 @@
+import { createHash } from "crypto";
 import { registerHooks } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
@@ -45,6 +46,7 @@ const { evaluateRelationalCrmDomain } = await import("../../services/relationalC
 const { runPureCrmSequenceDirect } = await import("../../services/automators/pureCrmAutomatorService.js");
 const { readCRMCompAlerts } = await import("../../services/triageSweepService.js");
 const { handleAnalyzeAlert } = await import("../../services/triageAnalyzerService.js");
+const { buildAlertFingerprint, buildAlertFingerprintLegacy, normaliseArrayForFingerprint } = await import("../../services/alertMemory.js");
 const { memoryCache } = await import("../../services/cacheService.js");
 const {
   getDefaultExtraCrmRulesForBucket,
@@ -124,12 +126,18 @@ function makeMasterSeedGrids({ crmDrives = "PipeAndConf" } = {}) {
   crmList[1][132] = "And";
   crmList[1][133] = "Won";
   crmList[1][134] = "Lost";
+  const pulseCrmListOutHeaders = [
+    "Client", "Job name", "Project code", "Revenue", "Direct costs",
+    "Start date", "End date", "% likel.", "Status", "Project / retainer",
+    "Lead src", "Date originally added to pipeline", "Prod. line", "VAT?", "Extra",
+  ];
   crmRawHeaders.forEach((h, i) => {
     crmList[1][27 + i] = h;
     crmList[2][i] = h;
-    crmList[2][78 + i] = h;
-    crmList[2][103 + i] = h;
-    crmList[2][124 + i] = h;
+    const outHdr = pulseCrmListOutHeaders[i] || h;
+    crmList[2][78 + i] = outHdr;
+    crmList[2][103 + i] = outHdr;
+    crmList[2][124 + i] = outHdr;
   });
 
   const crmComp = Array.from({ length: 6 }, () => new Array(220).fill(""));
@@ -176,7 +184,7 @@ function makeMasterSeedGrids({ crmDrives = "PipeAndConf" } = {}) {
   return { keyInfo, alert, crmRawHeaders, crmList, crmComp };
 }
 
-function makeStrictHarness(fixture, { crmDrives = "PipeAndConf", fieldMappings = null, crmRules = null, mutateAlertGrid = null } = {}) {
+function makeStrictHarness(fixture, { crmDrives = "PipeAndConf", fieldMappings = null, crmRules = null, mutateAlertGrid = null, mutateKeyInfoGrid = null, mutateCrmListGrid = null } = {}) {
   invalidateSheetContextCache();
   invalidateClientRelationalFinancialsCache();
   invalidateTenantKeyInfoCache();
@@ -189,6 +197,8 @@ function makeStrictHarness(fixture, { crmDrives = "PipeAndConf", fieldMappings =
   const tables = JSON.parse(JSON.stringify(fixture.tables));
   const seeds = makeMasterSeedGrids({ crmDrives });
   if (typeof mutateAlertGrid === "function") mutateAlertGrid(seeds.alert);
+  if (typeof mutateKeyInfoGrid === "function") mutateKeyInfoGrid(seeds.keyInfo);
+  if (typeof mutateCrmListGrid === "function") mutateCrmListGrid(seeds.crmList);
 
   tables.clients = (tables.clients || []).map((c) => ({
     ...c,
@@ -525,7 +535,7 @@ test("Cat117.4 Blank CRM value raises PMA alert without auto-wiping Pulse and of
   const { harness } = makeStrictHarness(fixture, {
     crmDrives: "PipeAndConf",
     fieldMappings: {
-      productLine: { crmField: "Project type", formatRule: "Actual" },
+      productLine: { crmField: "Prod. line", formatRule: "Actual" },
       leadSource: { crmField: "", formatRule: "Actual" },
       projectRetainer: { crmField: "", formatRule: "From CRM" },
       dateAddedToPipeline: { crmField: "", formatRule: "" },
@@ -725,4 +735,385 @@ test("Cat117.6 patchMasterGridsFromTenantKeyInfo caps legacy DataChgAlert rule r
     dataChgAlertGrid: dca,
   });
   assert.equal(patched.dataChgAlertGrid[81][1], "No", "DataChgAlert!B82 must NEVER be overwritten by >8 CRM rules");
+});
+
+test("Cat117.7 buildAlertFingerprint preserves pre-change hashes for not_found and traditional CRM alerts", () => {
+  const hashOf = (parts) => createHash("sha256").update(parts.join("|")).digest("hex").substring(0, 16);
+
+  // 1. crmPipeAppDiscr:not_found (expanded sheetData[13] + flags[8..11]="")
+  const pipeNotFound = {
+    clientName: "APPTEST",
+    type: "crm",
+    flagType: "crmPipeAppDiscr",
+    subType: "not_found",
+    data: {
+      crmData: ["", "", "", "", "", "", "", "", "", "", "", "", ""],
+      sheetData: ["Client A", "Job A", "CODE-1", "1000", "200", "1-Nov-26", "30-Nov-26", "50%", "No", "1-Oct-26", "WEB", "PL1", "Yes", "Project"],
+      flags: ["1", "", "", "", "", "", "", "", "", "", "", ""],
+    },
+  };
+  const oldPipeNotFoundHash = hashOf([
+    "APPTEST",
+    "crm",
+    "crmPipeAppDiscr",
+    JSON.stringify(normaliseArrayForFingerprint(pipeNotFound.data.crmData.slice(0, 10))),
+    JSON.stringify(normaliseArrayForFingerprint(pipeNotFound.data.sheetData.slice(0, 13))),
+    JSON.stringify(normaliseArrayForFingerprint(pipeNotFound.data.flags.slice(0, 8))),
+  ]);
+  assert.equal(buildAlertFingerprint(pipeNotFound), oldPipeNotFoundHash);
+
+  // 2. crmConfAppDiscr:not_found (old Confirmed efObjs blanked sheetData[7..11])
+  const confNotFound = {
+    clientName: "Beyond the Blueprint",
+    type: "crm",
+    flagType: "crmConfAppDiscr",
+    subType: "not_found",
+    data: {
+      crmData: ["", "", "", "", "", "", "", "", "", "", "", "", ""],
+      sheetData: ["Client B", "Job B", "CODE-2", "5000", "1000", "1-Nov-26", "30-Nov-26", "100%", "Yes", "1-Oct-26", "Partner", "PL2", "Yes", "Project"],
+      flags: ["1", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0"],
+    },
+  };
+  const oldConfSd = confNotFound.data.sheetData.slice(0, 13);
+  for (let i = 7; i <= 11; i++) oldConfSd[i] = "";
+  const oldConfHash = hashOf([
+    "Beyond the Blueprint",
+    "crm",
+    "crmConfAppDiscr",
+    JSON.stringify(normaliseArrayForFingerprint(confNotFound.data.crmData.slice(0, 10))),
+    JSON.stringify(normaliseArrayForFingerprint(oldConfSd)),
+    JSON.stringify(normaliseArrayForFingerprint(confNotFound.data.flags.slice(0, 8))),
+  ]);
+  const oldConfLegacyHash = hashOf([
+    "crm",
+    "crmConfAppDiscr",
+    JSON.stringify(normaliseArrayForFingerprint(confNotFound.data.crmData.slice(0, 10))),
+    JSON.stringify(normaliseArrayForFingerprint(oldConfSd)),
+    JSON.stringify(normaliseArrayForFingerprint(confNotFound.data.flags.slice(0, 8))),
+  ]);
+  assert.equal(buildAlertFingerprint(confNotFound), oldConfHash);
+  assert.equal(buildAlertFingerprintLegacy(confNotFound), oldConfLegacyHash);
+
+  // 3. When an extra flag IS active, fingerprint differentiates extra flags & unmappedCrmFields
+  const extraMismatch = {
+    clientName: "Beyond the Blueprint",
+    type: "crm",
+    flagType: "crmConfDashDiscr",
+    subType: "field_mismatch",
+    data: {
+      crmData: ["Client B", "Job B", "CODE-2", "5000", "0", "1-Nov-26", "30-Nov-26", "100%", "Won", "Project", "", "", ""],
+      sheetData: ["CODE-2", "Client B", "Job B", "5000", "0", "1-Nov-26", "30-Nov-26", "", "Project", "", "", "PL2", "Project"],
+      flags: ["", "0", "0", "0", "0", "0", "0", "0", "1", "0", "0", "0"],
+      unmappedCrmFields: { "Product line": "Facilitation" },
+    },
+  };
+  const extraMismatchChanged = {
+    ...extraMismatch,
+    data: {
+      ...extraMismatch.data,
+      unmappedCrmFields: { "Product line": "Workshop" },
+    },
+  };
+  assert.notEqual(buildAlertFingerprint(extraMismatch), buildAlertFingerprint(extraMismatchChanged));
+});
+
+test("Cat117.8 Empty Mapped lookup table or missing CRM header keeps extra fields disabled", async () => {
+  const mappings = {
+    productLine: { crmField: "Account type", formatRule: "Mapped" },
+    leadSource: { crmField: "Lead source", formatRule: "Mapped" },
+  };
+  assert.equal(
+    isCrmExtraFieldMapped(mappings, "productLine", {
+      productLineMappings: [{ crmProductLine: "", mappedTo: "PL1 - Big" }],
+      crmRawHeaders: ["Client", "Job name"],
+    }),
+    false,
+    "Missing header in crm_raw_headers must return false"
+  );
+  assert.equal(
+    isCrmExtraFieldMapped(mappings, "productLine", {
+      productLineMappings: [{ crmProductLine: "", mappedTo: "PL1 - Big" }],
+      crmRawHeaders: ["Client", "Account type"],
+    }),
+    false,
+    "Mapped field with zero non-blank crmProductLine entries must return false"
+  );
+  assert.equal(
+    isCrmExtraFieldMapped(mappings, "productLine", {
+      productLineMappings: [{ crmProductLine: "Enterprise", mappedTo: "PL1 - Big" }],
+      crmRawHeaders: ["Client", "Account type"],
+    }),
+    true
+  );
+
+  const fixture = buildPureRelationalPhase9TenantFixture();
+  const confJob = fixture.tables.pulse_jobs.find((j) => j.id === fixture.jobConfId);
+  confJob.project_code = "EMPTY-MAP-1";
+  confJob.product_line = "PL1 - Big & Corporate";
+  confJob.lead_source = "Inbound";
+  confJob.start_date = "1-Nov-26";
+  confJob.end_date = "30-Nov-26";
+  confJob.raw_scalars = {
+    ...(confJob.raw_scalars || {}),
+    2: "EMPTY-MAP-1",
+    4: "Inbound",
+    36: "PL1 - Big & Corporate",
+    37: "1-Nov-26",
+    38: "30-Nov-26",
+  };
+  fixture.tables.pulse_jobs = [confJob];
+
+  fixture.tables.crm_deals_raw = [
+    {
+      id: makeSyntheticUuid(11708),
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      project_code: "EMPTY-MAP-1",
+      company_name: confJob.customer_name,
+      deal_name: confJob.job_name,
+      revenue: Number(confJob.revenue) || 5000,
+      direct_costs: Number(confJob.direct_costs) || 1000,
+      start_date: "2026-11-01",
+      end_date: "2026-11-30",
+      likelihood: 1,
+      status: "Won",
+      deal_type: "Project",
+      lead_source: "",
+      date_added: "2026-10-10",
+      product_line: "",
+      sheet_row_num: 2,
+      sort_order: 2,
+      raw_row: [confJob.customer_name, confJob.job_name, "EMPTY-MAP-1", Number(confJob.revenue) || 5000, Number(confJob.direct_costs) || 1000, "2026-11-01", "2026-11-30", 1, "Won", "Project", "", "2026-10-10", "", "Yes", ""],
+    },
+  ];
+
+  makeStrictHarness(fixture, {
+    crmDrives: "PipeAndConf",
+    fieldMappings: {
+      productLine: { crmField: "Prod. line", formatRule: "Mapped" },
+      leadSource: { crmField: "Lead src", formatRule: "Mapped" },
+      projectRetainer: { crmField: "", formatRule: "From CRM" },
+      dateAddedToPipeline: { crmField: "", formatRule: "" },
+    },
+  });
+  const ctx = await resolveSupabaseSheetContext({ clientName: fixture.clientName });
+  const repo = await loadPureAutomatorRepo(ctx, { includeConfirmed: true, includePipeline: true, includeMasterTables: ["crmDeals"] });
+  repo.masterBundle.config.product_line_mappings = [{ crmProductLine: "", mappedTo: "PL1 - Big & Corporate" }];
+  repo.masterBundle.config.lead_source_mappings = [];
+  const seeds = buildMasterComparisonSeedGridsFromBundle(repo.masterBundle);
+  const res = evaluateRelationalCrmDomain({
+    clientId: repo.clientId,
+    clientName: repo.clientName,
+    masterBundle: repo.masterBundle,
+    confCalcsGrid: [],
+    pipeCalcsGrid: [],
+    dataChgAlertGrid: repo.masterBundle.config.data_chg_alert_grid,
+    keyInfoGrid: repo.masterBundle.config.master_key_info_grid,
+    crmListSeed: seeds.CRMList,
+    crmCompSeed: seeds.CRMComp,
+    crmMode: "Confirmed",
+    entityInputs: {
+      ...repo.buildComparisonEntityInputs(),
+      tenantKeyInfo: {
+        ...repo.buildComparisonEntityInputs().tenantKeyInfo,
+        product_line_mappings: [{ crmProductLine: "", mappedTo: "PL1 - Big & Corporate" }],
+        lead_source_mappings: [],
+      },
+    },
+  });
+  assert.equal(res.flaggedRows.length, 0, "Empty Mapped lookup tables must never emit Product line or Lead source discrepancies");
+});
+
+test("Cat117.9 Date added ignores same-day timestamps and truncates afternoon serials without +1 day rounding", async () => {
+  const fixture = buildPureRelationalPhase9TenantFixture();
+  const pipeJobSameDay = fixture.tables.pulse_jobs.find((j) => j.id === fixture.jobPipeId);
+  pipeJobSameDay.project_code = "DATE-SAMEDAY";
+  pipeJobSameDay.date_confirmed = "11-Dec-26";
+  pipeJobSameDay.start_date = "1-Nov-26";
+  pipeJobSameDay.end_date = "31-Dec-26";
+  pipeJobSameDay.revenue = 2000;
+  pipeJobSameDay.direct_costs = 500;
+  pipeJobSameDay.likelihood_pct = 0.5;
+  pipeJobSameDay.raw_scalars = {
+    ...(pipeJobSameDay.raw_scalars || {}),
+    2: "DATE-SAMEDAY",
+    3: 46367,
+    32: 2000,
+    33: 500,
+    37: "1-Nov-26",
+    38: "31-Dec-26",
+    39: 0.5,
+  };
+
+  const pipeJobAfternoon = {
+    ...JSON.parse(JSON.stringify(pipeJobSameDay)),
+    id: makeSyntheticUuid(11791),
+    project_code: "DATE-AFTERNOON",
+    job_name: "Afternoon Deal",
+    date_confirmed: "10-Sep-25",
+    sheet_row_num: 3,
+    sort_order: 3,
+    raw_scalars: { ...(pipeJobSameDay.raw_scalars || {}), 1: "Afternoon Deal", 2: "DATE-AFTERNOON", 3: 45910 },
+  };
+  fixture.tables.pulse_jobs = [pipeJobSameDay, pipeJobAfternoon];
+
+  // 46367.42291666667 = 11-Dec-26 10:09, 46363.57638888889 = 07-Dec-26 13:50 (>12:00!)
+  fixture.tables.crm_deals_raw = [
+    {
+      id: makeSyntheticUuid(11709),
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      project_code: "DATE-SAMEDAY",
+      company_name: pipeJobSameDay.customer_name,
+      deal_name: pipeJobSameDay.job_name,
+      revenue: Number(pipeJobSameDay.revenue) || 2000,
+      direct_costs: Number(pipeJobSameDay.direct_costs) || 500,
+      start_date: "2026-11-01",
+      end_date: "2026-12-31",
+      likelihood: 0.5,
+      status: "Open",
+      deal_type: "Project",
+      lead_source: "",
+      date_added: 46367.42291666667,
+      product_line: "",
+      sheet_row_num: 2,
+      sort_order: 2,
+      raw_row: [pipeJobSameDay.customer_name, pipeJobSameDay.job_name, "DATE-SAMEDAY", Number(pipeJobSameDay.revenue) || 2000, Number(pipeJobSameDay.direct_costs) || 500, "2026-11-01", "2026-12-31", 0.5, "Open", "Project", "", 46367.42291666667, "", "Yes", ""],
+    },
+    {
+      id: makeSyntheticUuid(11710),
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      project_code: "DATE-AFTERNOON",
+      company_name: pipeJobAfternoon.customer_name,
+      deal_name: "Afternoon Deal",
+      revenue: Number(pipeJobAfternoon.revenue) || 2000,
+      direct_costs: Number(pipeJobAfternoon.direct_costs) || 500,
+      start_date: "2026-11-01",
+      end_date: "2026-12-31",
+      likelihood: 0.5,
+      status: "Open",
+      deal_type: "Project",
+      lead_source: "",
+      date_added: 46363.57638888889,
+      product_line: "",
+      sheet_row_num: 3,
+      sort_order: 3,
+      raw_row: [pipeJobAfternoon.customer_name, "Afternoon Deal", "DATE-AFTERNOON", Number(pipeJobAfternoon.revenue) || 2000, Number(pipeJobAfternoon.direct_costs) || 500, "2026-11-01", "2026-12-31", 0.5, "Open", "Project", "", 46363.57638888889, "", "Yes", ""],
+    },
+  ];
+
+  const { harness } = makeStrictHarness(fixture, {
+    crmDrives: "Pipeline",
+    fieldMappings: {
+      productLine: { crmField: "", formatRule: "Actual" },
+      leadSource: { crmField: "", formatRule: "Actual" },
+      projectRetainer: { crmField: "", formatRule: "From CRM" },
+      dateAddedToPipeline: { crmField: "Date added", formatRule: "" },
+    },
+  });
+
+  const ctx = await resolveSupabaseSheetContext({ clientName: fixture.clientName });
+  const crmRes = await runPureCrmSequenceDirect(ctx, {
+    dryRun: false,
+    skipPull: true,
+    nowDate: new Date("2026-12-16T06:00:00.000Z"),
+  });
+  assert.equal(crmRes.success, true);
+
+  const jobsAfter = harness.supabase.__getRows("pulse_jobs");
+  const afternoonAfter = jobsAfter.find((j) => j.id === pipeJobAfternoon.id);
+  assert.equal(afternoonAfter.date_confirmed, "7-Dec-26", "Afternoon serial 46363.576 must floor to 7-Dec-26, never round to 8-Dec-26");
+
+  await computeAndPersistNativeMasterComparisons(ctx, { domains: ["crm"], source: "db" });
+  const pipeAlerts = await readCRMCompAlerts(null, fixture.masterSheetId, "Pipeline", ["crmPipeDashDiscr", "crmPipeAppDiscr"], fixture.masterSheetId);
+  const dateAlerts = pipeAlerts.filter((a) => (a.mismatchFields || []).includes("Date added"));
+  assert.equal(dateAlerts.length, 0, "Neither same-day fractional timestamp nor floored afternoon timestamp should raise Date added alerts");
+});
+
+test("Cat117.10 Unmapped Mapped CRM value surfaces settings guidance instead of Clear (CRM is blank)", async () => {
+  const fixture = buildPureRelationalPhase9TenantFixture();
+  const confJob = fixture.tables.pulse_jobs.find((j) => j.id === fixture.jobConfId);
+  confJob.project_code = "UNMAPPED-PL-VAL";
+  confJob.product_line = "PL2 - Business Advisory";
+  confJob.start_date = "1-Nov-26";
+  confJob.end_date = "30-Nov-26";
+  confJob.raw_scalars = {
+    ...(confJob.raw_scalars || {}),
+    2: "UNMAPPED-PL-VAL",
+    36: "PL2 - Business Advisory",
+    37: "1-Nov-26",
+    38: "30-Nov-26",
+  };
+  fixture.tables.pulse_jobs = [confJob];
+
+  fixture.tables.crm_deals_raw = [
+    {
+      id: makeSyntheticUuid(11711),
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      project_code: "UNMAPPED-PL-VAL",
+      company_name: confJob.customer_name,
+      deal_name: confJob.job_name,
+      revenue: Number(confJob.revenue) || 5000,
+      direct_costs: Number(confJob.direct_costs) || 1000,
+      start_date: "2026-11-01",
+      end_date: "2026-11-30",
+      likelihood: 1,
+      status: "Won",
+      deal_type: "Project",
+      lead_source: "",
+      date_added: "",
+      product_line: "Facilitation",
+      sheet_row_num: 2,
+      sort_order: 2,
+      raw_row: [confJob.customer_name, confJob.job_name, "UNMAPPED-PL-VAL", Number(confJob.revenue) || 5000, Number(confJob.direct_costs) || 1000, "2026-11-01", "2026-11-30", 1, "Won", "Project", "", "", "Facilitation", "Yes", ""],
+    },
+  ];
+
+  makeStrictHarness(fixture, {
+    crmDrives: "PipeAndConf",
+    fieldMappings: {
+      productLine: { crmField: "Prod. line", formatRule: "Mapped" },
+      leadSource: { crmField: "", formatRule: "Actual" },
+      projectRetainer: { crmField: "", formatRule: "From CRM" },
+      dateAddedToPipeline: { crmField: "", formatRule: "" },
+    },
+    mutateKeyInfoGrid: (ki) => {
+      ki[1][0] = "Other";
+      ki[22][4] = "Advisory";
+      ki[22][5] = "PL2 - Business Advisory";
+    },
+    mutateCrmListGrid: (cl) => {
+      cl[1][12] = "Mapped";
+    },
+  });
+
+  const ctx = await resolveSupabaseSheetContext({ clientName: fixture.clientName });
+  await computeAndPersistNativeMasterComparisons(ctx, { domains: ["crm"], source: "db" });
+  const alerts = await readCRMCompAlerts(null, fixture.masterSheetId, "Confirmed", ["crmConfDashDiscr"], fixture.masterSheetId);
+  const plAlert = alerts.find((a) => a.mismatchFields?.includes("Product line"));
+  assert.ok(plAlert, "Unmapped 'Facilitation' value should raise a Product line mismatch alert");
+  assert.equal(plAlert.data?.unmappedCrmFields?.["Product line"], "Facilitation");
+
+  const { req, res } = createMockReqRes({
+    method: "POST",
+    body: {
+      alert: {
+        ...plAlert,
+        clientName: fixture.clientName,
+        clientId: fixture.clientSheetId,
+        masterSheetId: fixture.masterSheetId,
+      },
+      automationCommanderSheetId: "ac-sheet",
+    },
+    sessionUser: ADMIN_USER,
+  });
+  await handleAnalyzeAlert(req, res, null);
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body?.success, true);
+  assert.equal(res.body.options[0].matchType, "info");
+  assert.match(res.body.options[0].title, /Map CRM value "Facilitation" for product line in settings/i);
+  assert.doesNotMatch(res.body.options[0].title, /Clear product line in Pulse/i);
+  assert.equal(res.body.options[1].matchType, "ignore");
 });
